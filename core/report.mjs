@@ -4,8 +4,11 @@ import { readStateFile, stateDirectory } from '../tools/state-root.mjs'
 const args = process.argv.slice(2)
 const stateRoot = args[0] === '--state-root' ? args.splice(0, 2)[1] : process.cwd()
 const recall = args[0] === '--recall'
-const terms = [...new Set(args.slice(recall ? 1 : 0).map(term => term.trim().toLowerCase()).filter(Boolean))]
-if (recall && !terms.length) throw Error('Provide one or more keywords')
+const reviewing = recall && args[1] === '--review'
+const reviewId = args[2]
+if (reviewing && (args.length !== 3 || !reviewId?.trim())) throw Error('Provide one lesson ID for review')
+const terms = [...new Set(args.slice(1).map(term => term.trim().toLowerCase()).filter(Boolean))]
+if (recall && !reviewing && !terms.length) throw Error('Provide one or more keywords')
 const crew = stateDirectory(join(stateRoot, '.crew'))
 const history = stateDirectory(join(crew, 'history'))
 const memories = []
@@ -17,6 +20,7 @@ let resolved = 0
 let total = 0
 let missing = 0
 let measured = 0
+let review
 const details = []
 
 for (const [index, line] of lines.split('\n').entries()) {
@@ -34,6 +38,12 @@ for (const [index, line] of lines.split('\n').entries()) {
     if (recall) {
       ids.add(id)
       if (!lesson) continue
+      if (reviewing) {
+        if (id === reviewId && status === 'resolved' && lesson.scope === 'local') {
+          review = { id, task, evidence, scope: lesson.scope, rule: lesson.text }
+        }
+        continue
+      }
       const content = (task + ' ' + lesson.text).toLowerCase()
       const score = terms.filter(term => content.includes(term)).length
       if (score) memories.push({ score, position: index, item: { id, status, rule: lesson.text } })
@@ -79,7 +89,10 @@ function cost(usd, count, pending) {
   const amount = count ? 'USD ' + Number(usd.toFixed(8)) : 'no data'
   return amount + (pending ? ' · unmeasured ' + pending : '')
 }
-if (recall) {
+if (reviewing) {
+  if (!review) throw Error('No resolved local lesson with that ID in the selected project')
+  console.log(JSON.stringify(review))
+} else if (recall) {
   memories.sort((a, b) => b.score - a.score || b.position - a.position)
   console.log(JSON.stringify(memories.slice(0, 3).map(memory => memory.item)))
 } else {

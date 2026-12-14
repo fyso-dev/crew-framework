@@ -45,6 +45,8 @@ crew report
 
 The project history lives in `.crew/history/tasks.jsonl`. Each record contains a task outcome, verifiable evidence, participants and known costs, and an optional lesson. History, debug traces, proposals, live logs, and session logs stay local and are ignored by Git.
 
+For an independent lesson review, `crew recall --review <lesson-id>` returns one resolved local lesson with its original evidence from the selected project. Use that evidence alongside the independent check and record the review in a new outcome. The lookup leaves the original history intact.
+
 ## Evolve a project
 
 Set the agreed goal in `.crew/goal.md`. Run `crew evolve` with an assigned `CREW_SESSION` and reuse that session for the same goal. A turn pursues one verifiable outcome and leaves its changes for independent review. The next turn reads the prior checkpoint. If two turns report the same blocker, the supervisor is prompted to change approach or identify the specific intervention required.
