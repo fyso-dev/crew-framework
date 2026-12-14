@@ -22,8 +22,8 @@ test('Compare lesson retrieval by relevance and date', t => {
   const cwd = mkdtempSync(join(tmpdir(), 'crew-'))
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
   const complete = history.map(x => JSON.stringify(x)).join('\n')
-  mkdirSync(join(cwd, '.crew'))
-  writeFileSync(join(cwd, '.crew/tasks.jsonl'), complete)
+  mkdirSync(join(cwd, '.crew/history'), { recursive: true })
+  writeFileSync(join(cwd, '.crew/history/tasks.jsonl'), complete)
   const report = fileURLToPath(new URL('../core/report.mjs', import.meta.url))
   const cases = [
     ['session privacy', ['A']],

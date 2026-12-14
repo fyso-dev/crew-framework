@@ -1,0 +1,75 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const source = fileURLToPath(new URL('../', import.meta.url))
+const read = file => readFileSync(file, 'utf8')
+
+test('a packed release isolates project histories and carries a reviewed core change to another team', t => {
+  const root = mkdtempSync(join(tmpdir(), 'crew-release-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const prefix = join(root, 'install')
+  const cli = join(prefix, 'bin/crew')
+  function npm(cwd, ...args) {
+    return execFileSync('npm', [...args, '--offline', '--ignore-scripts', '--no-audit', '--no-fund'], {
+      cwd, encoding: 'utf8', env: { ...process.env, npm_config_cache: join(root, 'cache') }
+    })
+  }
+  function install(folder) {
+    const [pack] = JSON.parse(npm(folder, 'pack', '--json', '--pack-destination', root))
+    assert.equal(pack.version, read(join(folder, 'VERSION')).trim())
+    assert.ok(pack.files.every(f => !f.path.startsWith('.crew/') && !f.path.endsWith('.log')))
+    npm(root, 'install', '--global', '--prefix', prefix, join(root, pack.filename))
+  }
+  install(source)
+  const run = (cwd, ...args) => execFileSync(cli, args, { cwd, encoding: 'utf8', stdio: 'pipe' })
+  const first = join(root, 'crew-dev')
+  const second = join(root, 'crew-qa')
+  for (const cwd of [first, second]) {
+    mkdirSync(cwd)
+    run(cwd, 'init', 'Verify Crew releases')
+    assert.ok(JSON.parse(run(cwd, 'status')).compatible)
+    for (const folder of ['agents','skills','history','knowledge']) assert.ok(existsSync(join(cwd, '.crew', folder)))
+  }
+  const task = { id: 'A1', task: 'private-task', status: 'resolved', evidence: 'private-path',
+    agents: { Luna: null }, lesson: { scope: 'candidate', text: 'private-text' }, reuses: [] }
+  const history = join(first, '.crew/history/tasks.jsonl')
+  const original = JSON.stringify(task) + '\n'
+  writeFileSync(history, original)
+  assert.match(run(first, 'report'), /private-task/)
+  assert.doesNotMatch(run(second, 'report'), /private-task/)
+  const summary = 'Check the release archive for local history before installation.'
+  writeFileSync(join(first, 'summary.md'), summary)
+  const proposalPath = run(first, 'contribute', 'A1', 'summary.md').trim()
+  assert.equal(proposalPath, '.crew/proposals/A1.md')
+  const proposal = read(join(first, proposalPath))
+  assert.match(proposal, /Required before sharing/)
+  assert.doesNotMatch(proposal, /private-task|private-path|private-text/)
+  const proposedSummary = proposal.match(/^# Contribution proposal\s*\n+([\s\S]*?)\n\n## Required before sharing/m)?.[1]?.trim()
+  assert.equal(proposedSummary, summary)
+  // Simulate an accepted change in an isolated copy of the package, never in the source checkout.
+  const candidate = join(prefix, 'lib/node_modules/@fyso-dev/crew-framework')
+  const manifest = JSON.parse(read(join(candidate, 'package.json')))
+  const next = manifest.version.split('.')
+  next[2] = String(Number(next[2]) + 1)
+  manifest.version = next.join('.')
+  writeFileSync(join(candidate, 'VERSION'), manifest.version)
+  writeFileSync(join(candidate, 'package.json'), JSON.stringify(manifest))
+  const rule = join(candidate, 'core/learning.md')
+  writeFileSync(rule, read(rule) + '\n' + proposedSummary + '\n')
+  install(candidate)
+  assert.equal(JSON.parse(run(second, 'status')).compatible, false)
+  assert.throws(() => run(second, 'report'))
+  run(second, 'update')
+  assert.equal(JSON.parse(run(second, 'status')).framework, manifest.version)
+  assert.ok(read(rule).includes(proposedSummary))
+  assert.doesNotMatch(read(rule), /private-text/)
+  assert.equal(read(history), original)
+  assert.equal(JSON.parse(run(first, 'status')).compatible, false)
+  run(first, 'update')
+  assert.equal(read(history), original)
+})

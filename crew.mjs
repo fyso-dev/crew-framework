@@ -1,4 +1,6 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+#!/usr/bin/env node
+import { initialize, status, update } from './tools/project.mjs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { basename } from 'node:path'
@@ -15,8 +17,7 @@ const executor = isRun && (args[0] === 'node' || args[0] === process.execPath) ?
 const valid = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/.test(value)
 if (![session, agent, label].every(valid)) throw Error('Invalid session, agent or action label')
 if (isRun && !valid(model)) throw Error('Invalid model')
-const project = '.crew/project.json'
-const history = '.crew/tasks.jsonl'
+const project = '.crew/config.json'
 const version = readFileSync(new URL('./VERSION', import.meta.url), 'utf8').trim()
 const report = fileURLToPath(new URL('./core/report.mjs', import.meta.url))
 const shaPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i
@@ -29,17 +30,6 @@ function headSha() {
   const result = gitRead(['rev-parse', '--verify', 'HEAD'])
   const sha = result.status === 0 ? result.stdout.trim() : ''
   return shaPattern.test(sha) ? sha : null
-}
-
-function initialize() {
-  if (!existsSync(project)) {
-    const config = { name: basename(process.cwd()), framework: version, purpose: args[0] ?? '' }
-    writeFileSync(project, JSON.stringify(config, null, 2) + '\n', { flag: 'wx' })
-  }
-  if (!existsSync(history)) {
-    if (existsSync('tasks.jsonl')) renameSync('tasks.jsonl', history)
-    else writeFileSync(history, '', { flag: 'wx', mode: 0o600 })
-  }
 }
 
 function log(event) {
@@ -59,11 +49,32 @@ function publicMessage(text) {
 
 async function execute() {
   if (command === 'init') {
-    initialize()
+    initialize(version, args[0])
+    return 0
+  }
+  if (command === 'update') update(version)
+  if (command === 'status' || command === 'update') {
+    console.log(JSON.stringify(status(version), null, 2))
     return 0
   }
   const config = JSON.parse(readFileSync(project, 'utf8'))
   if (config.framework !== version) throw Error('Project and framework versions differ')
+  if (command === 'evolve' && !args.length) {
+    if (process.env.CREW_EVOLVING) throw Error('Nested evolution is disabled')
+    const runner = fileURLToPath(new URL('./debug.mjs', import.meta.url))
+    const result = spawnSync(process.execPath, [runner, '--evolve'], {
+      stdio: 'inherit',
+      env: { ...process.env, CREW_EVOLVING: '1', CREW_SESSION: session,
+        CREW_AGENT: process.env.CREW_AGENT ?? 'Crew', CREW_MODEL: process.env.CREW_MODEL ?? 'gpt-6-luna' }
+    })
+    if (result.error) throw result.error
+    return result.status ?? 1
+  }
+  if (command === 'contribute' && args.length === 2) {
+    const { contribute } = await import('./tools/contribute.mjs')
+    console.log(contribute(...args))
+    return 0
+  }
   let invocation
   if (command === 'run' && args.length) invocation = args
   else if (command === 'report' && !args.length) invocation = [process.execPath, report]
@@ -91,7 +102,7 @@ async function execute() {
     }
     return 0
   }
-  else throw Error('Expected init, report, recall <keywords>, verify-push, say <text>, listen, or run <label> <executable> [args]')
+  else throw Error('Expected init, evolve, status, update, contribute <id> <summary-file>, report, recall <keywords>, verify-push, say <text>, listen, or run <label> <executable> [args]')
   const [program, ...parameters] = invocation
   const isGitCommit = command === 'run' && basename(program) === 'git' && parameters[0] === 'commit'
   const previousHead = isGitCommit ? headSha() : null
@@ -104,7 +115,7 @@ async function execute() {
   return result.status ?? 1
 }
 
-if (command !== 'init' && !existsSync(project)) throw Error('Run node crew.mjs init first')
+if (command !== 'init' && !existsSync(project) && !(['status', 'update'].includes(command) && existsSync('.crew/project.json'))) throw Error('Run node crew.mjs init first')
 mkdirSync('.crew/sessions', { recursive: true, mode: 0o700 })
 const start = performance.now()
 log('START')

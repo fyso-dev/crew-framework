@@ -1,0 +1,10 @@
+{
+  "name": "@fyso-dev/crew-framework",
+  "version": "0.2.0",
+  "description": "Portable instructions and local evidence for agent teams",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "bin": { "crew": "crew.mjs" },
+  "files": ["crew.mjs", "debug.mjs", "VERSION", "core/", "skills/", "tools/", "templates/", "CHANGELOG.md"],
+  "scripts": { "test": "node --test" }
+}

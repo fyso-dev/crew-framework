@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 const recall = process.argv[2] === '--recall'
 const terms = [...new Set(process.argv.slice(3).map(term => term.trim().toLowerCase()).filter(Boolean))]
 if (recall && !terms.length) throw Error('Provide one or more keywords')
-const file = '.crew/tasks.jsonl'
+const file = '.crew/history/tasks.jsonl'
 const memories = []
 const lines = readFileSync(file, 'utf8')
 const ids = new Set()

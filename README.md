@@ -1,42 +1,37 @@
 # Crew Framework
 
-Crew is its own first project. The agent in your chat follows [the protocol](core/AGENTS.md). Node.js records command activity and reports outcomes. Node.js 22 or later is the only runtime dependency.
+Crew is a portable Node.js framework for agent teams. It installs a small CLI and reusable core while each project keeps its identity, instructions, history, and session evidence locally in `.crew/`.
 
-## Follow the team
-
-Run these commands at the repository root. Initialization preserves the tracked purpose and existing history. On the first run it moves the previous Crew history from `tasks.jsonl` to `.crew/tasks.jsonl` if the destination is absent.
+Node.js 22 or later is required. From a source checkout, create and install a package with:
 
 ```sh
-node crew.mjs init
-./watch
+npm pack
+npm install --global ./fyso-dev-crew-framework-0.2.0.tgz
 ```
 
-The live log spans all sessions. `./watch` shows only public LLM messages in UTC time, agent, and model format. It starts with the latest 100 log lines and follows new messages. You can also run the script by absolute path from another directory. Use `ls -lt .crew/sessions` to find individual files. Watching logs and running the local report require no model calls.
+The package includes the CLI, versioned core, skills, tools, templates, and changelog. It excludes `.crew/` project data and runtime logs.
 
-For the private instructions, prompt and replies from a recorded turn, use `./watch --debug SELF-003` in the original checkout. See [private prompt tracing](docs/sessions.md#private-prompt-trace) before starting a new turn. Traces are local and do not travel with a clone.
+## Start a project
 
-## Coordinate agents
+Run `crew init` once at the project root. It creates `.crew/config.json`, `.crew/purpose.md`, project-local `agents/`, `skills/`, `knowledge/`, and `history/tasks.jsonl`. Existing project files are preserved. It migrates the previous `.crew/project.json` configuration and `.crew/tasks.jsonl` history; a root `tasks.jsonl` moves only when the checkout has the recognized Crew 0.1.0 project marker.
 
-Use Luna by default for routine execution, testing, and review. Use Sol for more complex implementation when warranted. Reserve Astra for high impact design, unresolved hard blockers, risk, or an explicit request. Reuse active workers when practical. Explain escalations briefly in public progress. These are assignment guidelines. CREW_MODEL identifies the speaker in normal logs. The optional debug runner also passes it to the Codex CLI for its own turn.
+Use `crew status` to see the project name, pinned framework version, installed version, exact-pin compatibility, and installed core instructions path. `crew update` advances to a compatible installed version without changing the project's purpose, history, or other config fields. It rejects downgrades and major-version changes.
 
-Set `CREW_SESSION`, `CREW_AGENT`, and `CREW_MODEL` for each participant. Publish concise progress or a final result with `node crew.mjs say 'public text'`, or provide the message on standard input. Follow agent work by piping `codex exec --json` into `node crew.mjs listen`. It forwards only completed `agent_message` text. See [session observation](docs/sessions.md) for instructions, privacy limits, and pipeline handling.
+## Coordinate and observe
 
-## Work on Crew
+Set `CREW_SESSION`, `CREW_AGENT`, and `CREW_MODEL` for every participant. Publish concise progress through `crew say`, and read completed public agent messages with `codex exec --json | crew listen`.
 
-Use a unique task ID for CREW_SESSION. Set CREW_AGENT and CREW_MODEL for each participant. Without CREW_SESSION each invocation gets a new session ID. Without CREW_AGENT the agent name is local.
+`crew run <label> <command> [args]` records a start and exit result. It records no command arguments, output, or prompts. Commands run with the caller's permissions; this logger is not a sandbox. The local report and retrieval commands need no model call:
 
 ```sh
-node crew.mjs recall session privacy
-node crew.mjs run tests node --test
-node crew.mjs report
+crew recall session privacy
+crew report
 ```
 
-The run command executes the supplied program with your permissions. It is not a sandbox. Use only trusted commands. The logger records UTC time, session, agent, action, START and END or FAIL with exit code and elapsed milliseconds. It omits arguments, output and prompts. Keep labels and IDs public. Commands outside Crew and model activity between commands are invisible. A START without a closing event may indicate an interruption. Model calls made by an agent or child process can still incur costs.
-
-## Record outcomes
-
-Append a JSON object on one line to `.crew/tasks.jsonl`. Use a unique `id`, a `task` description, `status` of resolved or blocked, verifiable `evidence`, and an `agents` object mapping participants to USD cost or null when unknown. Avoid double counting. Set `lesson` to null or an object with `scope` (local or candidate) and `text`. List only earlier IDs actually used in `reuses`. Task closure and cost entry are manual. Recall selects up to three lessons by distinct keyword matches, newest first on ties.
+The project history lives in `.crew/history/tasks.jsonl`. Each record contains a task outcome, verifiable evidence, participants and known costs, and an optional lesson. History, debug traces, proposals, live logs, and session logs stay local and are ignored by Git.
 
 ## Version boundaries
 
-[VERSION](VERSION) identifies the core. [Project settings](.crew/project.json) pin the version and purpose. Review compatibility before updating the pin. Sessions and history are private and ignored by Git. Follow the [agreement](core/agreement.md) for shared changes.
+`VERSION` identifies the installed core. Project settings live in `.crew/config.json`, separate from the reusable framework files. Updates require the same major version and cannot move the project pin backward. Review the [changelog](CHANGELOG.md), [working agreement](core/constitution.md), and [release validation skill](skills/validate-release.md) before adopting a new release.
+
+In the source checkout, run `node crew.mjs` in place of the installed `crew` command. The local `./watch` utility can follow public messages or inspect a private debug trace by session ID; traces are not included in packages.

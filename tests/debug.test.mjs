@@ -11,15 +11,17 @@ const originalPath = process.env.PATH ?? ''
 
 function fixture() {
   const root = mkdtempSync(path.join(os.tmpdir(), 'crew-debug-'))
+  writeFileSync(path.join(root, 'debug.mjs'), readFileSync(debugScript))
   const bin = path.join(root, 'bin')
   mkdirSync(bin)
   mkdirSync(path.join(root, 'core'))
   mkdirSync(path.join(root, '.crew'))
   const contents = {
     'core/AGENTS.md': 'instruction secret\u001b[2Jone\nline two\n',
-    'core/agreement.md': 'agreement secret\n',
+    'core/constitution.md': 'agreement secret\n',
+    '.crew/goal.md': 'Improve this project',
     'AGENTS.md': 'project rules\n',
-    '.crew/project.json': '{"name":"fixture"}\n',
+    '.crew/config.json': '{"name":"fixture"}\n',
   }
   for (const [relative, text] of Object.entries(contents)) {
     const target = path.join(root, relative)
@@ -53,7 +55,7 @@ if (process.env.FAKE_MODE === 'nonzero') process.exitCode = 7
 }
 
 function runDebug(fx, mode, task = 'task secret\nfollow-up line') {
-  return spawnSync(process.execPath, [debugScript], {
+  return spawnSync(process.execPath, [path.join(fx.root, 'debug.mjs')], {
     cwd: fx.root,
     env: {
       ...process.env,
@@ -82,9 +84,9 @@ test('forwards the labeled instruction block and task and logs only sanitized pu
     assert.deepEqual(captured.args, ['exec', '--ephemeral', '--sandbox', 'read-only', '--json', '-m', 'gpt-6-luna', '-'])
     const expectedInstructions = [
       '--- core/AGENTS.md ---\n' + fx.contents['core/AGENTS.md'],
-      '--- core/agreement.md ---\n' + fx.contents['core/agreement.md'],
+      '--- core/constitution.md ---\n' + fx.contents['core/constitution.md'],
       '--- AGENTS.md ---\n' + fx.contents['AGENTS.md'],
-      '--- .crew/project.json ---\n' + fx.contents['.crew/project.json'],
+      '--- .crew/config.json ---\n' + fx.contents['.crew/config.json'],
     ].join('\n')
     assert.equal(captured.input, `=== CREW INSTRUCTIONS ===\n${expectedInstructions}\n=== TASK ===\n${task}`)
 
@@ -135,4 +137,23 @@ test('fails closed for a nonzero CLI exit and a missing completed response', () 
       rmSync(fx.root, { recursive: true, force: true })
     }
   }
+})
+
+test('evolution forwards the project goal and assigned identity to a workspace-limited turn', t => {
+  const fx = fixture()
+  t.after(() => rmSync(fx.root, { recursive: true, force: true }))
+  mkdirSync(path.join(fx.root, '.crew/sessions'))
+  const run = spawnSync(process.execPath, ['debug.mjs', '--evolve'], {
+    cwd: fx.root, encoding: 'utf8',
+    env: { ...process.env, PATH: fx.bin + ":" + path.dirname(process.execPath), CAPTURE_PATH: fx.capturePath,
+      CREW_EVOLVING: '1', FAKE_MODE: 'success', CREW_SESSION: 'SELF', CREW_AGENT: 'Lead', CREW_MODEL: 'gpt-6-luna' }
+  })
+  assert.equal(run.status, 0, run.stderr)
+  const { args, input } = JSON.parse(readFileSync(fx.capturePath))
+  assert.ok(args.includes('workspace-write'))
+  assert.match(input, /CREW_SESSION=SELF CREW_AGENT=Lead CREW_MODEL=gpt-6-luna/)
+  assert.match(input, /Improve this project/)
+  const live = readFileSync(path.join(fx.root, '.crew/live.log'), 'utf8')
+  assert.match(live, /SELF  Lead  listen  MODEL gpt-6-luna MESSAGE Public answer/)
+  assert.doesNotMatch(live, /instruction secret|RAW_DIAGNOSTIC_SECRET/)
 })

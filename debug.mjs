@@ -1,6 +1,8 @@
 import { constants as fsConstants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, closeSync, writeSync } from 'node:fs'
+import { existsSync, appendFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 
+const evolving = process.argv[2] === '--evolve' && process.env.CREW_EVOLVING === '1'
 const identifier = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/
 
 function requiredIdentifier(name) {
@@ -10,19 +12,27 @@ function requiredIdentifier(name) {
 }
 
 function readTask() {
+  if (evolving) {
+    const goal = readFileSync('.crew/goal.md', 'utf8').trim()
+    if (!goal) throw Error('Missing project goal')
+    const { CREW_SESSION, CREW_AGENT, CREW_MODEL } = process.env
+    const identity = 'Assigned identity for all commands and task records: CREW_SESSION=' + CREW_SESSION +
+      ' CREW_AGENT=' + CREW_AGENT + ' CREW_MODEL=' + CREW_MODEL + '. Use this exact session ID for the task. Never invent another identity.'
+    return identity + '\n' + goal + '\nComplete one autonomous iteration now. Read the current state, identify the highest-value unmet criterion you can safely improve, explain your decision briefly, implement a small change and test it. Avoid files with existing changes and other workers’ scopes. If blocked or complete, report why. Leave the diff for independent review. Do not commit, push, delegate, start another model, change permissions or use external services. The host records the transcript. Append your verified outcome to .crew/history/tasks.jsonl and check the report. Return the outcome, evidence and next step.'
+  }
   const task = readFileSync(0, 'utf8')
   if (!task.trim()) throw new Error('task')
   return task
 }
 
 function instructionBlock() {
-  const files = [
-    'core/AGENTS.md',
-    'core/agreement.md',
-    'AGENTS.md',
-    '.crew/project.json',
-  ]
-  return files.map(path => `--- ${path} ---\n${readFileSync(path, 'utf8')}`).join('\n')
+  const core = ['AGENTS.md', 'constitution.md', 'delegation.md', 'learning.md', 'evolution.md']
+  const sections = core.map(name => 'core/' + name).filter(path => existsSync(new URL(path, import.meta.url)))
+    .map(path => [path, new URL(path, import.meta.url)])
+  for (const path of ['AGENTS.md', '.crew/config.json', '.crew/purpose.md']) {
+    if (existsSync(path)) sections.push([path, path])
+  }
+  return sections.map(([path, file]) => `--- ${path} ---\n${readFileSync(file, 'utf8')}`).join('\n')
 }
 
 function cleanTerminalText(value) {
@@ -71,7 +81,7 @@ function invokeCodex(prompt, onMessage) {
   return new Promise((resolve, reject) => {
     let child
     try {
-      child = spawn('codex', ['exec', '--ephemeral', '--sandbox', 'read-only', '--json', '-m', process.env.CREW_MODEL, '-'], {
+      child = spawn('codex', ['exec', '--ephemeral', '--sandbox', evolving ? 'workspace-write' : 'read-only', ...(evolving ? ['--ignore-user-config'] : []), '--json', '-m', process.env.CREW_MODEL, '-'], {
         stdio: ['pipe', 'pipe', 'ignore'],
       })
     } catch {
@@ -141,6 +151,10 @@ async function main() {
     try {
       await invokeCodex(prompt, text => {
         logBlock(fd, 'RESPONSE', text, session, agent, model)
+        if (evolving) {
+          const line = [new Date().toISOString(), session, agent, 'listen', 'MODEL ' + model + ' MESSAGE ' + text.replace(/\s+/g, ' ')].join('  ') + '\n'
+          for (const path of ['.crew/live.log', '.crew/sessions/' + session + '.log']) appendFileSync(path, line, { mode: 0o600 })
+        }
         process.stdout.write(text)
         if (!text.endsWith('\n')) process.stdout.write('\n')
       })

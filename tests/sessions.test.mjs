@@ -27,13 +27,14 @@ function git(cwd, ...args) {
 
 test('init is idempotent and migrates task history', t => {
   const cwd = project(t), history = JSON.stringify({ id: 'old', task: 'Old task', status: 'resolved', evidence: 'verified', agents: { Luna: null }, lesson: null, reuses: [] }) + '\n'
-  writeFileSync(join(cwd, 'tasks.jsonl'), history)
+  mkdirSync(join(cwd, '.crew'))
+  writeFileSync(join(cwd, '.crew/tasks.jsonl'), history)
   assert.equal(run(cwd, 'init').status, 0)
-  const config = readFileSync(join(cwd, '.crew/project.json'), 'utf8')
-  assert.equal(readFileSync(join(cwd, '.crew/tasks.jsonl'), 'utf8'), history)
+  const config = readFileSync(join(cwd, '.crew/config.json'), 'utf8')
+  assert.equal(readFileSync(join(cwd, '.crew/history/tasks.jsonl'), 'utf8'), history)
   assert.equal(run(cwd, 'init').status, 0)
-  assert.equal(readFileSync(join(cwd, '.crew/project.json'), 'utf8'), config)
-  assert.equal(readFileSync(join(cwd, '.crew/tasks.jsonl'), 'utf8'), history)
+  assert.equal(readFileSync(join(cwd, '.crew/config.json'), 'utf8'), config)
+  assert.equal(readFileSync(join(cwd, '.crew/history/tasks.jsonl'), 'utf8'), history)
   assert.match(run(cwd, 'report').stdout, /Old task/)
 })
 
