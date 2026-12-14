@@ -1,7 +1,7 @@
 import {
   constants as fsConstants,
   accessSync,
-  chmodSync,
+  fchmodSync,
   fstatSync,
   linkSync,
   lstatSync,
@@ -31,6 +31,16 @@ function readRegularFile(path, links = 1) {
     const stat = fstatSync(fd)
     if (!stat.isFile() || stat.nlink !== links) throw new Error('Unsafe regular file')
     return readFileSync(fd)
+  } finally {
+    closeSync(fd)
+  }
+}
+
+function writeProposal(path, content) {
+  const fd = openSync(path, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW, 0o600)
+  try {
+    fchmodSync(fd, 0o600)
+    writeFileSync(fd, content)
   } finally {
     closeSync(fd)
   }
@@ -136,19 +146,26 @@ export function contribute(id, summaryFile, root = '.', { replay = false } = {})
   const directoryStat = lstatSync(directory)
   if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink()) throw new Error(`Unsafe proposal directory: ${directory}`)
   const destination = join(directory, `${id}.md`)
+  const existingProposal = () => new Error(`Contribution proposal already exists: ${destination}`)
+  if (!replay) {
+    try { writeProposal(destination, content) } catch (error) {
+      if (error.code === 'EEXIST') throw existingProposal()
+      throw error
+    }
+    return destination
+  }
   const stagePrefix = `.draft-${id}-`
   const staging = mkdtempSync(join(directory, stagePrefix))
   try {
     const draft = join(staging, 'proposal.md')
-    writeFileSync(draft, content, { flag: 'wx', mode: 0o600 })
-    chmodSync(draft, 0o600)
+    writeProposal(draft, content)
     try {
       // Install the fully written draft atomically without replacing an existing entry.
       linkSync(draft, destination)
     } catch (error) {
       if (error.code !== 'EEXIST') throw error
-      if (!replay || !matchesInstalledProposal(destination, Buffer.from(content), stagePrefix)) {
-        throw new Error(`Contribution proposal already exists: ${destination}`)
+      if (!matchesInstalledProposal(destination, Buffer.from(content), stagePrefix)) {
+        throw existingProposal()
       }
     }
   } finally {
