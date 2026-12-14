@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { cpSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,6 +9,40 @@ import { fileURLToPath } from 'node:url'
 
 const source = fileURLToPath(new URL('../', import.meta.url))
 const read = file => readFileSync(file, 'utf8')
+
+test('the documented release inventory check rejects defective manifests', t => {
+  const root = mkdtempSync(join(tmpdir(), 'crew-checksums-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const skill = read(join(source, 'skills/validate-release.md'))
+  const example = skill.match(/^## Optional checksum and inventory check\n[\s\S]*?^```sh\n([\s\S]*?)^```$/m)?.[1]
+  assert.ok(example, 'The inventory check must include a runnable shell example')
+
+  function manifestRow(file, contents, marker = ' ') {
+    writeFileSync(join(root, file), contents)
+    return createHash('sha256').update(contents).digest('hex') + ' ' + marker + file
+  }
+
+  const tar = manifestRow('release.tar.gz', 'tar fixture')
+  const zip = manifestRow('release.zip', 'zip fixture', '*')
+  const extra = manifestRow('extra.txt', 'unexpected fixture')
+  const badDigest = '0'.repeat(64) + tar.slice(64)
+  const cases = [
+    { name: 'clean', rows: [tar, zip] },
+    { name: 'digest mismatch', rows: [badDigest, zip], error: /Checksum mismatch: release\.tar\.gz/ },
+    { name: 'malformed row', rows: [tar, zip, 'invalid row'], error: /Malformed checksum row 3/ },
+    { name: 'missing row', rows: [tar], error: /Missing manifest entry: release\.zip/ },
+    { name: 'duplicate row', rows: [tar, tar], error: /Duplicate manifest entry: release\.tar\.gz/ },
+    { name: 'unexpected row', rows: [tar, zip, extra], error: /Unexpected manifest entry: extra\.txt/ },
+  ]
+  for (const { name, rows, error } of cases) {
+    writeFileSync(join(root, 'SHA256SUMS'), rows.join('\n') + '\n')
+    const result = spawnSync('sh', [], { cwd: root, input: example, encoding: 'utf8' })
+    assert.ifError(result.error)
+    assert.equal(result.status, error ? 1 : 0, `${name}: ${result.stderr}`)
+    if (error) assert.match(result.stderr, error, name)
+    else assert.equal(result.stdout.trim(), 'Checksums and release inventory verified')
+  }
+})
 
 test('a packed release isolates project histories and carries a reviewed core change to another team', t => {
   const root = mkdtempSync(join(tmpdir(), 'crew-release-'))
