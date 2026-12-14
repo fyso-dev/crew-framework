@@ -17,6 +17,17 @@ const project = '.crew/project.json'
 const history = '.crew/tasks.jsonl'
 const version = readFileSync(new URL('./VERSION', import.meta.url), 'utf8').trim()
 const report = fileURLToPath(new URL('./core/report.mjs', import.meta.url))
+const shaPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i
+
+function gitRead(parameters) {
+  return spawnSync('git', parameters, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+}
+
+function headSha() {
+  const result = gitRead(['rev-parse', '--verify', 'HEAD'])
+  const sha = result.status === 0 ? result.stdout.trim() : ''
+  return shaPattern.test(sha) ? sha : null
+}
 
 function initialize() {
   if (!existsSync(project)) {
@@ -55,6 +66,18 @@ async function execute() {
   if (command === 'run' && args.length) invocation = args
   else if (command === 'report' && !args.length) invocation = [process.execPath, report]
   else if (command === 'recall') invocation = [process.execPath, report, '--recall', ...args]
+  else if (command === 'verify-push' && !args.length) {
+    const branchResult = gitRead(['symbolic-ref', '--quiet', '--short', 'HEAD'])
+    const branch = branchResult.status === 0 ? branchResult.stdout.trim() : ''
+    const head = headSha()
+    if (!branch || !head) throw Error('Unable to verify current branch and HEAD')
+    const remote = gitRead(['ls-remote', '--exit-code', 'origin', 'refs/heads/' + branch])
+    const refs = remote.status === 0 ? remote.stdout.trim().split('\n') : []
+    const [remoteSha, remoteRef] = refs.length === 1 ? refs[0].split('\t') : []
+    if (remoteRef !== 'refs/heads/' + branch || !shaPattern.test(remoteSha ?? '') || remoteSha !== head) throw Error('Remote branch does not match local HEAD')
+    log('PUBLISHED ' + head + ' branch=' + branch)
+    return 0
+  }
   else if (command === 'say') {
     publicMessage(args.length ? args.join(' ') : readFileSync(0, 'utf8'))
     return 0
@@ -66,10 +89,16 @@ async function execute() {
     }
     return 0
   }
-  else throw Error('Expected init, report, recall <keywords>, say <text>, listen, or run <label> <executable> [args]')
+  else throw Error('Expected init, report, recall <keywords>, verify-push, say <text>, listen, or run <label> <executable> [args]')
   const [program, ...parameters] = invocation
+  const isGitCommit = command === 'run' && basename(program) === 'git' && parameters[0] === 'commit'
+  const previousHead = isGitCommit ? headSha() : null
   const result = spawnSync(program, parameters, { stdio: 'inherit', env: { ...process.env, CREW_SESSION: session } })
   if (result.error) throw result.error
+  if (isGitCommit && result.status === 0) {
+    const currentHead = headSha()
+    if (currentHead && currentHead !== previousHead) log('COMMIT ' + currentHead)
+  }
   return result.status ?? 1
 }
 

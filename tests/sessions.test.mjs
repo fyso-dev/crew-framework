@@ -1,9 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const cli = fileURLToPath(new URL('../crew.mjs', import.meta.url))
@@ -16,6 +17,9 @@ function run(cwd, ...args) {
   const env = { ...process.env, CREW_SESSION: 'run-1', CREW_AGENT: 'Luna' }
   delete env.CREW_MODEL
   return spawnSync(process.execPath, [cli, ...args], { cwd, encoding: 'utf8', env })
+}
+function git(cwd, ...args) {
+  return execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }).trim()
 }
 
 test('init is idempotent and migrates task history', t => {
@@ -85,4 +89,35 @@ test('listen forwards completed agent messages and ignores other events', t => {
   assert.match(live, /MODEL gpt-6-luna MESSAGE public reply/)
   assert.doesNotMatch(live, /private reasoning|private tool|not completed/)
   assert.equal((live.match(/MESSAGE /g) ?? []).length, 1)
+})
+
+test('records changed commit HEAD and verifies exact origin branch publication', t => {
+  const root = project(t), cwd = join(root, 'repo'), remote = join(root, 'remote.git')
+  mkdirSync(cwd)
+  git(root, 'init', '--bare', remote)
+  git(cwd, 'init', '-b', 'main')
+  git(cwd, 'config', 'user.name', 'Test Agent')
+  git(cwd, 'config', 'user.email', 'test@example.invalid')
+  writeFileSync(join(cwd, 'tracked.txt'), 'initial\n')
+  git(cwd, 'add', 'tracked.txt')
+  git(cwd, 'commit', '-m', 'initial')
+  git(cwd, 'remote', 'add', 'origin', remote)
+  assert.equal(run(cwd, 'init').status, 0)
+
+  const committed = run(cwd, 'run', 'commit', 'git', 'commit', '--allow-empty', '-m', 'secret-commit-message')
+  assert.equal(committed.status, 0)
+  const sha = git(cwd, 'rev-parse', 'HEAD')
+  let live = readFileSync(join(cwd, '.crew/live.log'), 'utf8')
+  assert.match(live, new RegExp('COMMIT ' + sha))
+  assert.doesNotMatch(live, /secret-commit-message/)
+  const count = (live.match(/COMMIT /g) ?? []).length
+  assert.notEqual(run(cwd, 'run', 'commit', 'git', 'commit', '-m', 'no-change').status, 0)
+  assert.equal((readFileSync(join(cwd, '.crew/live.log'), 'utf8').match(/COMMIT /g) ?? []).length, count)
+
+  assert.notEqual(run(cwd, 'verify-push').status, 0)
+  assert.doesNotMatch(readFileSync(join(cwd, '.crew/live.log'), 'utf8'), /PUBLISHED /)
+  git(cwd, 'push', '-u', 'origin', 'main')
+  assert.equal(run(cwd, 'verify-push').status, 0)
+  live = readFileSync(join(cwd, '.crew/live.log'), 'utf8')
+  assert.match(live, new RegExp('PUBLISHED ' + sha + ' branch=main'))
 })
