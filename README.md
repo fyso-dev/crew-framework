@@ -67,3 +67,5 @@ The host records verified outcomes and blockers in the private task history. A b
 `VERSION` identifies the installed core. Project settings live in `.crew/config.json`, separate from the reusable framework files. Updates require the same major version and cannot move the project pin backward. Review the [changelog](CHANGELOG.md), [working agreement](core/constitution.md), and [release validation skill](skills/validate-release.md) before adopting a new release.
 
 In the source checkout, run `node crew.mjs` in place of the installed `crew` command. The local `./watch` utility can follow public messages or inspect a private debug trace by session ID; traces are not included in packages.
+
+`./watch [--state-root DIRECTORY] [--debug SESSION]` uses the checkout's `.crew/` by default. Pass `--state-root` to follow an existing project's public agent messages and recorded tool activity. Relative paths are resolved from the invocation directory. Pass `--debug SESSION` to view a private debug trace explicitly.
