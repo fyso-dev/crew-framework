@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -50,4 +50,31 @@ test('Compare lesson retrieval by relevance and date', t => {
   console.table(summary)
   assert.equal(summary.actual.covered, cases.length)
   assert.ok(summary.actual.bytes < summary.history.bytes)
+})
+
+test('recalls and reports mixed lesson formats without rewriting task history', t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'crew-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const cli = fileURLToPath(new URL('../crew.mjs', import.meta.url))
+  const run = (...args) => execFileSync(process.execPath, [cli, ...args], { cwd, encoding: 'utf8' })
+  run('init')
+  const taskHistory = join(cwd, '.crew/history/tasks.jsonl')
+  const records = [
+    { ...history[0], lesson: 'Keep command arguments private.' },
+    { ...history[1], lesson: { scope: 'candidate', text: 'Preserve task IDs.' }, reuses: ['A'] },
+    { ...history[2], lesson: null },
+  ]
+  const original = records.map(record => JSON.stringify(record)).join('\n') + '\n'
+  writeFileSync(taskHistory, original)
+
+  assert.deepEqual(JSON.parse(run('recall', 'arguments', 'IDs')), [
+    { id: 'B', status: 'resolved', rule: 'Preserve task IDs.' },
+    { id: 'A', status: 'resolved', rule: 'Keep command arguments private.' },
+  ])
+  const report = run('report')
+  assert.match(report, /Tasks 3 · resolved 3 · blocked 0/)
+  assert.match(report, /Lesson local · Keep command arguments private\./)
+  assert.match(report, /Lesson candidate · Preserve task IDs\./)
+  assert.match(report, /Reused · A/)
+  assert.equal(readFileSync(taskHistory, 'utf8'), original)
 })

@@ -22,7 +22,8 @@ const details = []
 for (const [index, line] of lines.split('\n').entries()) {
   if (!line.trim()) continue
   try {
-    const { id, task, status, evidence, agents, lesson, reuses, evolution } = JSON.parse(line)
+    const { id, task, status, evidence, agents, lesson: storedLesson, reuses, evolution } = JSON.parse(line)
+    const lesson = typeof storedLesson === 'string' ? { scope: 'local', text: storedLesson } : storedLesson
     if (![id, task, evidence].every(nonempty) || ids.has(id) ||
         !['resolved', 'blocked'].includes(status) ||
         !Array.isArray(reuses) || !reuses.every(ref => ids.has(ref)) ||

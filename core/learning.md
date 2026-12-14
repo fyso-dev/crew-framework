@@ -6,4 +6,6 @@ Record each closed task in `.crew/history/tasks.jsonl` with a unique `id`, `task
 
 A lesson is `null` or a short rule with `scope` (`local` or `candidate`) and `text`. Local lessons depend on the project or its tools. Candidate lessons may transfer to another context. List only earlier lesson IDs actually used in `reuses`.
 
+Recall and reporting read legacy plain-text lessons as local lessons without updating the stored records. Contributions still require an explicitly scoped candidate lesson.
+
 Never rewrite previous records to change outcomes or improve metrics. Run `crew report` to review recorded outcomes, evidence, costs, and missing data. State when a cost or result is unknown.
