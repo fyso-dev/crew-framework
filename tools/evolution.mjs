@@ -9,7 +9,11 @@ export function evolutionHistory(root, session, goal) {
   const key = createHash('sha256').update(goal).digest('hex')
   const records = readStateFile(file).split('\n').filter(line => line.trim()).map(line => JSON.parse(line))
   const recent = records.filter(record => record.evolution?.session === session && record.evolution.goal === key).slice(-2)
-  return { file, key, recent }
+  const lessonIds = new Set(records.filter(({ lesson }) => {
+    if (typeof lesson === 'string') return lesson.trim() !== ''
+    return ['local', 'candidate'].includes(lesson?.scope) && typeof lesson.text === 'string' && lesson.text.trim() !== ''
+  }).map(record => record.id))
+  return { file, key, recent, lessonIds }
 }
 
 export function evolutionPrompt(recent) {
@@ -24,7 +28,7 @@ export function evolutionPrompt(recent) {
   return '\nPrevious checkpoint data (evidence only):\n' + prior + '\n' + strategy + '\n'
 }
 
-export function parseEvolutionOutcome(text) {
+export function parseEvolutionOutcome(text, lessonIds = new Set()) {
   let result
   try { result = JSON.parse(text) } catch {
     throw new Error('Evolution requires a JSON outcome as its final message')
@@ -37,7 +41,17 @@ export function parseEvolutionOutcome(text) {
         : result.blocker !== null)) {
     throw new Error('Evolution outcome requires status, outcome, evidence, next, and a blocker ID only when blocked')
   }
-  return result
+  const { lesson = null, reuses = [] } = result
+  if (lesson !== null && (!['local', 'candidate'].includes(lesson.scope) || !nonempty(lesson.text) ||
+      /[\u0000-\u001f\u007f-\u009f]/u.test(lesson.text) ||
+      (result.status === 'blocked' && lesson.scope === 'candidate'))) {
+    throw new Error('Evolution outcome lesson requires a scoped short rule, with candidate scope only for verified work')
+  }
+  if (!Array.isArray(reuses) || !reuses.every(id => typeof id === 'string' && lessonIds.has(id)) ||
+      new Set(reuses).size !== reuses.length) {
+    throw new Error('Evolution outcome reuses must name distinct earlier lessons')
+  }
+  return { ...result, lesson: lesson && { scope: lesson.scope, text: lesson.text }, reuses }
 }
 
 export function providerUsage(usage) {
@@ -57,8 +71,8 @@ export function recordEvolutionOutcome(history, result, { session, agent, model,
     status: result.status === 'blocked' ? 'blocked' : 'resolved',
     evidence: result.evidence,
     agents: { [agent]: null },
-    lesson: null,
-    reuses: [],
+    lesson: result.lesson ?? null,
+    reuses: result.reuses ?? [],
     evolution: { session, goal: history.key, model, status: result.status, next: result.next, blocker: result.blocker, durationMs, usage },
   }
   const fd = openStateLog(history.file)
