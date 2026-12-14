@@ -1,0 +1,2 @@
+{"id":"T1","tarea":"Revisar política de cambios","estado":"resuelta","evidencia":"Dos excepciones cotejadas con la política","agentes":{"Luna":0.08,"Sol":0.04},"leccion":{"alcance":"candidata","texto":"Al resumir reglas, comprobar cada excepción con un caso límite."},"reutiliza":[]}
+{"id":"T2","tarea":"Preparar respuesta sobre reembolsos","estado":"bloqueada","evidencia":"El caso límite no figura en la política","agentes":{"Luna":null},"leccion":null,"reutiliza":["T1"]}
