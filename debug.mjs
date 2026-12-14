@@ -2,6 +2,7 @@ import { constants as fsConstants, fchmodSync, openSync, readFileSync, closeSync
 import { spawn } from 'node:child_process'
 import { join } from 'node:path'
 import { appendSessionLog, openStateLog, readStateFile, resolveStateRoot, stateDirectory } from './tools/state-root.mjs'
+import { evolutionHistory, evolutionPrompt, parseEvolutionOutcome, providerUsage, recordEvolutionOutcome } from './tools/evolution.mjs'
 
 const evolving = process.argv[2] === '--evolve' && process.env.CREW_EVOLVING === '1'
 const stateRoot = evolving && process.argv[3] !== undefined
@@ -17,20 +18,30 @@ function requiredIdentifier(name) {
 }
 
 function readTask() {
-  if (evolving) {
-    const goal = readStateFile(join(projectState, 'goal.md')).trim()
-    if (!goal) throw Error('Missing project goal')
-    const { CREW_SESSION, CREW_AGENT, CREW_MODEL } = process.env
-    const identity = 'Assigned identity for all commands and task records: CREW_SESSION=' + CREW_SESSION +
-      ' CREW_AGENT=' + CREW_AGENT + ' CREW_MODEL=' + CREW_MODEL + '. Use this exact session ID for the task. Never invent another identity.'
-    const stateInstructions = stateRoot === process.cwd() ? '' :
-      '\nUse Crew commands with --state-root ' + JSON.stringify(stateRoot) +
-      ' and read roles and knowledge from that root. The code workspace remains the invocation directory. Keep project state private.\n'
-    return identity + stateInstructions + '\n' + goal + '\nComplete one autonomous iteration now. Read the current state, identify the highest-value unmet criterion you can safely improve, explain your decision briefly, implement a small change and test it. Avoid files with existing changes and other workers’ scopes. If blocked or complete, report why. Leave the diff for independent review. Do not commit, push, delegate, start another model, change permissions or use external services. The host records the transcript. Append your verified outcome to ' + join(stateRoot === process.cwd() ? '.' : stateRoot, '.crew', 'history', 'tasks.jsonl') + ' and check the report. Return the outcome, evidence and next step.'
-  }
   const task = readFileSync(0, 'utf8')
   if (!task.trim()) throw new Error('task')
   return task
+}
+
+function evolutionTask(goal, history, session, agent, model) {
+  const identity = `Assigned identity: CREW_SESSION=${session} CREW_AGENT=${agent} CREW_MODEL=${model}. Preserve it in every Crew command.`
+  const stateOption = stateRoot === process.cwd() ? '' : ' --state-root ' + JSON.stringify(stateRoot)
+  const state = `Use Crew commands with the selected state (for example, crew status${stateOption}). The code workspace remains the invocation directory.`
+  const visualQa = process.env.CREW_VISUAL_QA_MODEL
+    ? `\nIf independent visual QA is needed, identify the evidence a reviewer needs. The project selected ${process.env.CREW_VISUAL_QA_MODEL} for that review.`
+    : ''
+  return [
+    identity,
+    state,
+    goal,
+    evolutionPrompt(history.recent),
+    'Deliver one complete, verifiable outcome that advances the agreed goal. Choose the highest-value unmet outcome within the current authority, implement all dependent steps, and run its checks before declaring it verified. A plan, discovery, or partial edit is a checkpoint on the way to the outcome.',
+    'Inspect the working tree and prior evidence. Continue scoped work from this session when ownership is clear. Preserve unrelated work and other workers’ files. Resolve routine decisions and recoverable failures yourself. If blocked, identify the specific intervention and what you tried.',
+    'Deliver the agreed outcome and make the next comparable task easier, cheaper, or more reliable when the evidence supports a reusable improvement. Keep review, testing, permissions, and approval gates. Use observed delays, retries, human interventions, and verified results to choose the smallest useful improvement. Check it on the next comparable task and keep, revise, or retire it. Do not manufacture another task.',
+    'Keep project state and evidence private. For public progress use crew say with a sanitized message. Leave changes for independent review. Do not commit, push, delegate, start another model, change permissions, or use external services.',
+    'Return exactly one JSON object as your final message. Use status "verified" for a finished outcome, "complete" when the goal is verified complete, or "blocked" when progress needs a specific intervention. Include string fields outcome, evidence (the check and its observed result), and next (the next action or reviewer). Include blocker (a stable identifier for the obstacle when blocked, otherwise null). The host writes the record to Crew history.',
+    visualQa,
+  ].join('\n')
 }
 
 function instructionBlock(agent) {
@@ -83,6 +94,7 @@ function invokeCodex(prompt, onMessage) {
 
     let remainder = ''
     let turnCompleted = false
+    let usage = null
     let turnFailed = false
     let sawResponse = false
     let invalidOutput = false
@@ -96,7 +108,10 @@ function invokeCodex(prompt, onMessage) {
         return
       }
       if (event?.type === 'turn.failed') turnFailed = true
-      if (event?.type === 'turn.completed') turnCompleted = true
+      if (event?.type === 'turn.completed') {
+        turnCompleted = true
+        usage = providerUsage(event.usage)
+      }
       if (event?.type === 'item.completed' && event.item?.type === 'agent_message' && typeof event.item.text === 'string') {
         const text = cleanTerminalText(event.item.text)
         if (text.trim()) {
@@ -119,9 +134,9 @@ function invokeCodex(prompt, onMessage) {
     child.on('close', code => {
       if (remainder) consumeLine(remainder)
       if (code !== 0 || spawnError || invalidOutput || turnFailed || !turnCompleted || !sawResponse) {
-        reject(new Error('codex result'))
+        reject(Object.assign(new Error('codex result'), { usage }))
       } else {
-        resolve()
+        resolve(usage)
       }
     })
     child.stdin.on('error', () => { spawnError = true })
@@ -134,7 +149,14 @@ async function main() {
   const agent = requiredIdentifier('CREW_AGENT')
   const model = requiredIdentifier('CREW_MODEL')
   stateDirectory(projectState)
-  const task = readTask()
+  const goal = evolving ? readStateFile(join(projectState, 'goal.md')).trim() : null
+  if (evolving && !goal) throw new Error('Missing project goal')
+  const history = evolving ? evolutionHistory(stateRoot, session, goal) : null
+  if (history?.recent.at(-1)?.evolution.status === 'complete') {
+    process.stdout.write('This session already recorded the goal as complete. Check Crew history for evidence and review.\n')
+    return
+  }
+  const task = evolving ? evolutionTask(goal, history, session, agent, model) : readTask()
   const instructions = instructionBlock(agent)
   const prompt = `=== CREW INSTRUCTIONS ===\n${instructions}\n=== TASK ===\n${task}`
   const fd = ensurePrivateLog(session)
@@ -142,15 +164,50 @@ async function main() {
     logBlock(fd, 'INSTRUCTIONS', cleanTerminalText(instructions), session, agent, model)
     logBlock(fd, 'PROMPT', cleanTerminalText(task), session, agent, model)
     try {
-      await invokeCodex(prompt, text => {
-        logBlock(fd, 'RESPONSE', text, session, agent, model)
-        if (evolving) {
-          const line = [new Date().toISOString(), session, agent, 'listen', 'MODEL ' + model + ' MESSAGE ' + text.replace(/\s+/g, ' ')].join('  ') + '\n'
-          appendSessionLog(stateRoot, session, line)
+      let finalMessage
+      let usage = null
+      const started = performance.now()
+      const evidence = () => ({ session, agent, model, usage, durationMs: Math.round(performance.now() - started) })
+      try {
+        usage = await invokeCodex(prompt, text => {
+          logBlock(fd, 'RESPONSE', text, session, agent, model)
+          finalMessage = text
+          if (!evolving) {
+            process.stdout.write(text)
+            if (!text.endsWith('\n')) process.stdout.write('\n')
+          }
+        })
+      } catch (error) {
+        usage = error.usage ?? null
+        if (evolving) recordEvolutionOutcome(history, {
+          status: 'blocked',
+          outcome: 'Evolution model turn failed',
+          evidence: 'The model process failed to return a successful completed turn.',
+          next: 'Check model availability and the private debug trace before retrying.',
+          blocker: 'model-turn-failed',
+        }, evidence())
+        throw error
+      }
+      if (evolving) {
+        let result
+        try { result = parseEvolutionOutcome(finalMessage) } catch (error) {
+          recordEvolutionOutcome(history, {
+            status: 'blocked',
+            outcome: 'Evolution outcome could not be verified',
+            evidence: error.message,
+            next: 'Check the private trace and return the structured outcome after verifying the work.',
+            blocker: 'invalid-outcome',
+          }, evidence())
+          process.stderr.write(error.message + '\n')
+          throw error
         }
-        process.stdout.write(text)
-        if (!text.endsWith('\n')) process.stdout.write('\n')
-      })
+        recordEvolutionOutcome(history, result, evidence())
+        const message = `Evolution turn ${result.status}. See private Crew history for the evidence.`
+        const line = [new Date().toISOString(), session, agent, 'listen', 'MODEL ' + model + ' MESSAGE ' + message].join('  ') + '\n'
+        appendSessionLog(stateRoot, session, line)
+        process.stdout.write(message + '\n')
+        if (result.status === 'blocked') process.exitCode = 2
+      }
     } catch {
       logBlock(fd, 'ERROR', 'Crew debug failed.', session, agent, model)
       throw new Error('codex result')

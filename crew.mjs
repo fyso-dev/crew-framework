@@ -61,7 +61,7 @@ function publicMessage(text) {
   log('MODEL ' + model + ' MESSAGE ' + message)
 }
 
-async function execute() {
+async function execute(config) {
   if (command === 'update') update(version, stateRoot)
   if (command === 'status' || command === 'update') {
     console.log(JSON.stringify({ ...status(version, stateRoot), stateRoot }, null, 2))
@@ -73,7 +73,9 @@ async function execute() {
     const result = spawnSync(process.execPath, [runner, '--evolve', stateRoot], {
       stdio: 'inherit',
       env: { ...process.env, CREW_EVOLVING: '1', CREW_SESSION: session,
-        CREW_AGENT: process.env.CREW_AGENT ?? 'Crew', CREW_MODEL: process.env.CREW_MODEL ?? 'gpt-6-luna' }
+        CREW_AGENT: process.env.CREW_AGENT ?? 'Crew',
+        CREW_MODEL: process.env.CREW_MODEL ?? config.evolution?.model ?? 'gpt-6-luna',
+        CREW_VISUAL_QA_MODEL: config.evolution?.visualQaModel ?? '' }
     })
     if (result.error) throw result.error
     return result.status ?? 1
@@ -123,18 +125,19 @@ async function execute() {
   return result.status ?? 1
 }
 
+let config
 if (command === 'init') {
   initialize(version, args[0] ?? '', stateRoot)
 } else {
   stateDirectory(join(stateRoot, '.crew'))
-  const config = loadProjectConfig(stateRoot, { allowLegacy })
+  config = loadProjectConfig(stateRoot, { allowLegacy })
   if (!allowLegacy && config.framework !== version) throw Error('Project and framework versions differ')
 }
 const start = performance.now()
 log('START')
 let code = 1
 try {
-  code = command === 'init' ? 0 : await execute()
+  code = command === 'init' ? 0 : await execute(config)
   process.exitCode = code
 } finally {
   log((code === 0 ? 'END' : 'FAIL') + ' exit=' + code + ' ' + Math.round(performance.now() - start) + 'ms')

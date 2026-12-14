@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+
+- Finish one verifiable outcome per evolution turn, record it in task history, and reuse that checkpoint on the next turn.
+- Detect repeated blockers and give the supervisor evidence to change approach.
+- Record elapsed time and available provider token counts in the private history.
+- Allow projects to select the development model and name a separate visual QA model.
+
 ## 0.3.0
 
 - Select a project state root explicitly across worktrees with `--state-root`.

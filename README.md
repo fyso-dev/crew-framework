@@ -6,7 +6,7 @@ Node.js 22 or later is required. From a source checkout, create and install a pa
 
 ```sh
 npm pack
-npm install --global ./fyso-dev-crew-framework-0.3.0.tgz
+npm install --global ./fyso-dev-crew-framework-0.4.0.tgz
 ```
 
 The package includes the CLI, versioned core, skills, tools, templates, and changelog. It excludes `.crew/` project data and runtime logs.
@@ -44,6 +44,23 @@ crew report
 ```
 
 The project history lives in `.crew/history/tasks.jsonl`. Each record contains a task outcome, verifiable evidence, participants and known costs, and an optional lesson. History, debug traces, proposals, live logs, and session logs stay local and are ignored by Git.
+
+## Evolve a project
+
+Set the agreed goal in `.crew/goal.md`. Run `crew evolve` with an assigned `CREW_SESSION` and reuse that session for the same goal. A turn pursues one verifiable outcome and leaves its changes for independent review. The next turn reads the prior checkpoint. If two turns report the same blocker, the supervisor is prompted to change approach or identify the specific intervention required.
+
+Set the project's default development model in `.crew/config.json` under `evolution`. An assigned `CREW_MODEL` takes precedence. Use model IDs available to the Codex account running Crew. The optional visual QA model is recorded in the review instructions for a separate reviewer.
+
+```json
+{
+  "evolution": {
+    "model": "gpt-6.2-sol",
+    "visualQaModel": "gpt-6.1-terra"
+  }
+}
+```
+
+The host records verified outcomes and blockers in the private task history. A blocked outcome returns exit code 2. A failed model process or missing outcome returns exit code 1. If the same goal and session already have a complete record, Crew returns its status without another model call. Use `crew report` to inspect the recorded evidence. The private record includes elapsed time and provider token counts when available. Cached input is part of the input count. Missing counts stay unknown, and token counts do not determine USD cost. A model's record still requires review.
 
 ## Version boundaries
 

@@ -10,3 +10,7 @@ Project configuration and purpose live in `.crew/config.json` and `.crew/purpose
 
 For each verified iteration, run the required checks, stage only your scoped files, and commit them through `node crew.mjs run commit git commit -m '<message>' -- <scoped paths>`. Do not commit another worker's files or push. The coordinator independently verifies combined changes and pushes only when authorized; after an authorized push, run `node crew.mjs verify-push` to check the actual origin branch.
 Run `node crew.mjs run tests node --test` to verify framework changes. Keep project-specific instructions and data separate from reusable core files.
+
+## Supervisor
+
+Deliver the agreed outcome and use evidence to make the next comparable task easier, cheaper, or more reliable. Own the next decision. Use observed delays, retries, human interventions, and verified results to choose the smallest reusable improvement at the right scope. Check the effect on the next comparable task, then keep, revise, or retire the improvement. Preserve review, quality, and authorization gates. Apply an improvement when the evidence calls for it and escalate for genuine authority, risk, or external blockers.
