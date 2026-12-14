@@ -1,29 +1,40 @@
 # Crew Framework
 
-A protocol for agents you already use. Each team has its own framework copy and private history. The chat agent coordinates work using the available tools and permissions.
+Crew is its own first project. The agent in your chat follows [the protocol](core/AGENTS.md). Node.js records command activity and reports outcomes. Node.js 22 or later is the only runtime dependency.
 
-## Try it in a project
+## Follow the team
 
-Clone the framework into a folder for each team. In the project chat, provide the path and goal. For example:
-
-> Follow the AGENTS.md in my crew-framework copy. Prepare a response to the complaint using the current policy. Cite the clause that supports each exception. Do not send anything.
-
-Keep project rules in their original location. Run commands from the framework copy with Node.js 22 or later. No packages need to be installed.
+Run these commands at the repository root. Initialization preserves the tracked purpose and existing history. On the first run it moves the previous Crew history from `tasks.jsonl` to `.crew/tasks.jsonl` if the destination is absent.
 
 ```sh
-node report.mjs example.jsonl
-node report.mjs --recall exception refund
-node report.mjs
+node crew.mjs init
+tail -n 30 -f .crew/live.log
 ```
 
-The first command uses fictitious data. The second returns up to three local lessons. It prioritizes the number of distinct matching terms in the title or text, breaking ties by most recently added. It searches literal fragments, case-insensitively. The third shows the complete local history. In a fresh copy, the last two start empty.
+The live log spans all sessions. Use `ls -lt .crew/sessions` to find individual files. Reading either log and running the local report require no model calls.
 
-## Record a task
+## Coordinate agents
 
-Add one object per line to `tasks.jsonl`, which Git ignores. Follow [the example](example.jsonl). Use a unique ID, status `resolved` or `blocked`, verifiable evidence, and each participant's USD spend according to the provider. Avoid counting the spend of agents included in a total twice. Use null when the amount is unavailable. Recording is manual, with no automatic capture or budget controls.
+Use Luna by default for routine execution, testing, and review. Use Sol for more complex implementation when warranted. Reserve Astra for high impact design, unresolved hard blockers, risk, or an explicit request. Reuse active workers when practical. Explain escalations briefly in public progress. These are assignment guidelines. Setting `CREW_MODEL` records attribution and does not switch the host model.
 
-For `lesson`, use null or a brief rule with a condition and action. Its scope is `local` or `candidate`. In `reuses`, list only previous IDs that were actually used.
+Set `CREW_SESSION`, `CREW_AGENT`, and `CREW_MODEL` for each participant. Publish concise progress or a final result with `node crew.mjs say 'public text'`, or provide the message on standard input. Follow agent work by piping `codex exec --json` into `node crew.mjs listen`. It forwards only completed `agent_message` text. See [session observation](docs/sessions.md) for instructions, privacy limits, and pipeline handling.
 
-## Share improvements
+## Work on Crew
 
-Follow the [agreement](docs/agreement.md). A candidate remains private. A verified and reviewed general practice is incorporated into the central protocol through a Git change. To receive it in another clean copy, run `git pull --ff-only`. The history stays in that copy. Never publish the local history file or credentials.
+Use a unique task ID for CREW_SESSION. Set CREW_AGENT and CREW_MODEL for each participant. Without CREW_SESSION each invocation gets a new session ID; without CREW_AGENT the agent name is local.
+
+```sh
+node crew.mjs recall session privacy
+node crew.mjs run tests node --test
+node crew.mjs report
+```
+
+The run command executes the supplied program with your permissions. It is not a sandbox. Use only trusted commands. The logger records UTC time, session, agent, action, START and END or FAIL with exit code and elapsed milliseconds. It omits arguments, output and prompts. Keep labels and IDs public. Commands outside Crew and model activity between commands are invisible. A START without a closing event may indicate an interruption. Model calls made by an agent or child process can still incur costs.
+
+## Record outcomes
+
+Append a JSON object on one line to `.crew/tasks.jsonl`. Use a unique `id`, a `task` description, `status` of resolved or blocked, verifiable `evidence`, and an `agents` object mapping participants to USD cost or null when unknown. Avoid double counting. Set `lesson` to null or an object with `scope` (local or candidate) and `text`. List only earlier IDs actually used in `reuses`. Task closure and cost entry are manual. Recall selects up to three lessons by distinct keyword matches, newest first on ties.
+
+## Version boundaries
+
+[VERSION](VERSION) identifies the core. [Project settings](.crew/project.json) pin the version and purpose. Review compatibility before updating the pin. Sessions and history are private and ignored by Git. Follow the [agreement](core/agreement.md) for shared changes.

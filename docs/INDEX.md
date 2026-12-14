@@ -1,5 +1,3 @@
-# Team design
+# Design
 
-[Working agreement](agreement.md) defines boundaries, evidence, and how to evaluate an improvement. The index.yaml file records its review status.
-
-[Retrieval experiment](context.md) documents lesson selection.
+[Session observation](sessions.md) and [retrieval measurements](context.md) document Crew behavior. See index.yaml for review status.

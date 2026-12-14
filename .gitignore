@@ -3,3 +3,5 @@ tareas.jsonl
 .env*
 node_modules/
 .DS_Store
+.crew/sessions/
+.crew/live.log

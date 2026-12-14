@@ -1,11 +1,11 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 
 const recall = process.argv[2] === '--recall'
 const terms = [...new Set(process.argv.slice(3).map(term => term.trim().toLowerCase()).filter(Boolean))]
 if (recall && !terms.length) throw Error('Provide one or more keywords')
-const file = recall ? 'tasks.jsonl' : process.argv[2] ?? 'tasks.jsonl'
+const file = '.crew/tasks.jsonl'
 const memories = []
-const lines = (!recall && process.argv[2]) || existsSync(file) ? readFileSync(file, 'utf8') : ''
+const lines = readFileSync(file, 'utf8')
 const ids = new Set()
 const costs = new Map()
 const nonempty = value => typeof value === 'string' && value.trim().length > 0

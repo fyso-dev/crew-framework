@@ -1,0 +1,88 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+
+const cli = fileURLToPath(new URL('../crew.mjs', import.meta.url))
+function project(t) {
+  const cwd = mkdtempSync(join(tmpdir(), 'crew-session-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  return cwd
+}
+function run(cwd, ...args) {
+  const env = { ...process.env, CREW_SESSION: 'run-1', CREW_AGENT: 'Luna' }
+  delete env.CREW_MODEL
+  return spawnSync(process.execPath, [cli, ...args], { cwd, encoding: 'utf8', env })
+}
+
+test('init is idempotent and migrates task history', t => {
+  const cwd = project(t), history = JSON.stringify({ id: 'old', task: 'Old task', status: 'resolved', evidence: 'verified', agents: { Luna: null }, lesson: null, reuses: [] }) + '\n'
+  writeFileSync(join(cwd, 'tasks.jsonl'), history)
+  assert.equal(run(cwd, 'init').status, 0)
+  const config = readFileSync(join(cwd, '.crew/project.json'), 'utf8')
+  assert.equal(readFileSync(join(cwd, '.crew/tasks.jsonl'), 'utf8'), history)
+  assert.equal(run(cwd, 'init').status, 0)
+  assert.equal(readFileSync(join(cwd, '.crew/project.json'), 'utf8'), config)
+  assert.equal(readFileSync(join(cwd, '.crew/tasks.jsonl'), 'utf8'), history)
+  assert.match(run(cwd, 'report').stdout, /Old task/)
+})
+
+test('run logs lifecycle without command output or arguments and preserves failure status', t => {
+  const cwd = project(t)
+  assert.equal(run(cwd, 'init').status, 0)
+  const result = run(cwd, 'run', 'verify', process.execPath, '-e', "process.stdout.write('secret-output'); process.exit(7)", 'secret-argument')
+  assert.equal(result.status, 7)
+  assert.equal(run(cwd, 'run', 'shell', '/bin/sh', '-c', 'exit 0').status, 0)
+  const session = readFileSync(join(cwd, '.crew/sessions/run-1.log'), 'utf8')
+  const live = readFileSync(join(cwd, '.crew/live.log'), 'utf8')
+  for (const log of [session, live]) {
+    assert.match(log, /requested_by=Luna  verify  START executor=node/)
+    assert.match(log, /requested_by=Luna  verify  FAIL exit=7 .* executor=node/)
+    assert.match(log, /requested_by=Luna  shell  START executor=process/)
+    assert.match(log, /requested_by=Luna  shell  END exit=0 .* executor=process/)
+    assert.doesNotMatch(log, /secret-output|secret-argument/)
+  }
+})
+
+test('rejects path traversal session identifiers', t => {
+  const cwd = project(t)
+  assert.equal(run(cwd, 'init').status, 0)
+  const result = spawnSync(process.execPath, [cli, 'report'], { cwd, encoding: 'utf8', env: { ...process.env, CREW_SESSION: '../escape' } })
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /Invalid session/)
+})
+
+test('say logs sanitized argument and stdin messages with validated model', t => {
+  const cwd = project(t)
+  assert.equal(run(cwd, 'init').status, 0)
+  assert.equal(run(cwd, 'say', 'public\ntext').status, 0)
+  const stdin = spawnSync(process.execPath, [cli, 'say'], { cwd, input: 'from stdin\n', encoding: 'utf8', env: { ...process.env, CREW_SESSION: 'run-1', CREW_AGENT: 'Luna', CREW_MODEL: 'gpt-6-luna' } })
+  assert.equal(stdin.status, 0)
+  const live = readFileSync(join(cwd, '.crew/live.log'), 'utf8')
+  assert.match(live, /Luna  say  MODEL unknown MESSAGE public text/)
+  assert.match(live, /Luna  say  MODEL gpt-6-luna MESSAGE from stdin/)
+  assert.equal((live.match(/MESSAGE /g) ?? []).length, 2)
+  const invalid = spawnSync(process.execPath, [cli, 'say', 'hidden'], { cwd, encoding: 'utf8', env: { ...process.env, CREW_SESSION: 'run-1', CREW_AGENT: 'Luna', CREW_MODEL: '../bad' } })
+  assert.notEqual(invalid.status, 0)
+  assert.doesNotMatch(readFileSync(join(cwd, '.crew/live.log'), 'utf8'), /MESSAGE hidden/)
+})
+
+test('listen forwards completed agent messages and ignores other events', t => {
+  const cwd = project(t)
+  assert.equal(run(cwd, 'init').status, 0)
+  const events = [
+    { type: 'item.completed', item: { type: 'reasoning', text: 'private reasoning' } },
+    { type: 'item.completed', item: { type: 'tool_call', text: 'private tool' } },
+    { type: 'item.started', item: { type: 'agent_message', text: 'not completed' } },
+    { type: 'item.completed', item: { type: 'agent_message', text: 'public\nreply' } },
+  ].map(JSON.stringify).join('\n') + '\nnot-json\nnull\n'
+  const result = spawnSync(process.execPath, [cli, 'listen'], { cwd, input: events, encoding: 'utf8', env: { ...process.env, CREW_SESSION: 'run-1', CREW_AGENT: 'Luna', CREW_MODEL: 'gpt-6-luna' } })
+  assert.equal(result.status, 0)
+  const live = readFileSync(join(cwd, '.crew/live.log'), 'utf8')
+  assert.match(live, /MODEL gpt-6-luna MESSAGE public reply/)
+  assert.doesNotMatch(live, /private reasoning|private tool|not completed/)
+  assert.equal((live.match(/MESSAGE /g) ?? []).length, 1)
+})

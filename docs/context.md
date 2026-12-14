@@ -1,21 +1,11 @@
-# Retrieval experiment
+# Retrieval measurements
 
-Before changing the selector, compare the full history, the three most recent matches, and three matches ranked by the number of distinct terms, breaking ties by date added.
+Run `node crew.mjs run context-check node --test tests/context.test.mjs`. Six synthetic regression records describe framework tasks. The test queries session privacy, history migration, ranking with migration, and an absent term.
 
-Measure UTF-8 bytes in the supplied context and whether every task's required identifier is present. Test an old match among recent distractors, a request for two rules, and a search with no results. Use invented data only. A missing reference invalidates the case. Coverage measures available information and by itself does not show that a model uses it.
-
-## Results
-
-Run `node --test context.test.mjs`. The history contains six fictitious tasks. The four queries simulate an old rule about euros, a support referral, two independent rules, and an absent topic.
-
-| Context | Cumulative bytes | Queries with every required rule |
+| Context | UTF-8 bytes across four queries | Positive queries with all required IDs |
 | --- | ---: | ---: |
-| Complete JSONL history | 4244 | 3 of 3 |
-| Three most recent matches | 424 | 2 of 3 |
-| Three ranked by term count, then age, newest first | 431 | 3 of 3 |
+| Full history | 4316 | 3 of 3 |
+| Three recent matches | 373 | 2 of 3 |
+| Three matches ranked by distinct terms, newest first on ties | 383 | 3 of 3 |
 
-The query with no matches counts toward volume. The test also counts that control as a fourth case because it requires no rule. It separately verifies that the selector returns an empty list.
-
-The previous selector lost rule A for the query about euro invoices. The new selection recovered A for 7 additional bytes across the query set. The 89.8% saving compared with the complete history includes omitting metadata and serializing fewer records.
-
-The test measures the data the agent receives. It does not measure billed tokens, latency, or task success. Literal matches can fail with synonyms, and a limit of three can exclude necessary rules. The permissions policy was not changed.
+The fourth query needs no IDs. The test counts it toward coverage and verifies an empty result separately. Ranking recovered the older privacy rule. This measures information available to the agent. It does not measure tokens, billing, latency or task success.

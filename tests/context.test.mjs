@@ -1,18 +1,18 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const history = [
-  ['A', 'Euro invoices', 'Use workflow E42 for euros.'],
-  ['B', 'Premium support', 'Route to queue P17.'],
-  ['C', 'Technical review', 'Request two signatures.'],
-  ['D', 'Pending invoices', 'Review every Monday.'],
-  ['E', 'Local invoices', 'Use workflow L90.'],
-  ['F', 'Overdue invoices', 'Ask the owner.'],
+  ['A', 'Session privacy', 'Keep command arguments private.'],
+  ['B', 'History migration', 'Preserve task IDs.'],
+  ['C', 'Lesson ranking', 'Count distinct terms.'],
+  ['D', 'Session duration', 'Measure elapsed time.'],
+  ['E', 'Session identity', 'Include the agent name.'],
+  ['F', 'Session failure', 'Propagate exit codes.'],
 ].map(([id, task, text]) => ({
   id, task, status: 'resolved', evidence: 'Synthetic case ' + id,
   agents: { Dev: null }, lesson: { scope: 'local', text }, reuses: []
@@ -22,13 +22,14 @@ test('Compare lesson retrieval by relevance and date', t => {
   const cwd = mkdtempSync(join(tmpdir(), 'crew-'))
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
   const complete = history.map(x => JSON.stringify(x)).join('\n')
-  writeFileSync(join(cwd, 'tasks.jsonl'), complete)
-  const report = fileURLToPath(new URL('./report.mjs', import.meta.url))
+  mkdirSync(join(cwd, '.crew'))
+  writeFileSync(join(cwd, '.crew/tasks.jsonl'), complete)
+  const report = fileURLToPath(new URL('../core/report.mjs', import.meta.url))
   const cases = [
-    ['invoices euros', ['A']],
-    ['support premium', ['B']],
-    ['review premium', ['B', 'C']],
-    ['inventory', []],
+    ['session privacy', ['A']],
+    ['history migration', ['B']],
+    ['ranking migration', ['B', 'C']],
+    ['nonexistent', []],
   ]
   const summary = {}
   for (const [query, needed] of cases) {
@@ -42,7 +43,7 @@ test('Compare lesson retrieval by relevance and date', t => {
       result.bytes += Buffer.byteLength(data === history ? complete : JSON.stringify(data))
       if (needed.every(id => data.some(x => x.id === id))) result.covered++
     }
-    if (query === 'invoices euros') assert.deepEqual(actual.map(x => x.id), ['A', 'F', 'E'])
+    if (query === 'session privacy') assert.deepEqual(actual.map(x => x.id), ['A', 'F', 'E'])
     if (!needed.length) assert.deepEqual(actual, [])
     assert.ok(actual.length <= 3)
   }

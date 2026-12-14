@@ -1,0 +1,86 @@
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
+import { basename } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createInterface } from 'node:readline'
+
+const [command, ...args] = process.argv.slice(2)
+const session = process.env.CREW_SESSION ?? randomUUID()
+const agent = process.env.CREW_AGENT ?? 'local'
+const label = command === 'run' ? args.shift() : command
+const isRun = command === 'run'
+const executor = isRun && (args[0] === 'node' || args[0] === process.execPath) ? 'node' : 'process'
+const valid = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/.test(value)
+if (![session, agent, label].every(valid)) throw Error('Invalid session, agent or action label')
+const project = '.crew/project.json'
+const history = '.crew/tasks.jsonl'
+const version = readFileSync(new URL('./VERSION', import.meta.url), 'utf8').trim()
+const report = fileURLToPath(new URL('./core/report.mjs', import.meta.url))
+
+function initialize() {
+  if (!existsSync(project)) {
+    const config = { name: basename(process.cwd()), framework: version, purpose: args[0] ?? '' }
+    writeFileSync(project, JSON.stringify(config, null, 2) + '\n', { flag: 'wx' })
+  }
+  if (!existsSync(history)) {
+    if (existsSync('tasks.jsonl')) renameSync('tasks.jsonl', history)
+    else writeFileSync(history, '', { flag: 'wx', mode: 0o600 })
+  }
+}
+
+function log(event) {
+  const line = [new Date().toISOString(), session, isRun ? 'requested_by=' + agent : agent, label, event + (isRun ? ' executor=' + executor : '')].join('  ') + '\n'
+  for (const file of ['.crew/sessions/' + session + '.log', '.crew/live.log']) {
+    appendFileSync(file, line, { mode: 0o600 })
+  }
+}
+
+function publicMessage(text) {
+  const model = process.env.CREW_MODEL ?? 'unknown'
+  if (!valid(model)) throw Error('Invalid model')
+  const message = text.replace(/[\s\u0000-\u001f\u007f-\u009f]+/gu, ' ').trim()
+  if (!message) throw Error('Message cannot be empty')
+  log('MODEL ' + model + ' MESSAGE ' + message)
+}
+
+async function execute() {
+  if (command === 'init') {
+    initialize()
+    return 0
+  }
+  const config = JSON.parse(readFileSync(project, 'utf8'))
+  if (config.framework !== version) throw Error('Project and framework versions differ')
+  let invocation
+  if (command === 'run' && args.length) invocation = args
+  else if (command === 'report' && !args.length) invocation = [process.execPath, report]
+  else if (command === 'recall') invocation = [process.execPath, report, '--recall', ...args]
+  else if (command === 'say') {
+    publicMessage(args.length ? args.join(' ') : readFileSync(0, 'utf8'))
+    return 0
+  } else if (command === 'listen') {
+    for await (const line of createInterface({ input: process.stdin })) {
+      let event
+      try { event = JSON.parse(line) } catch { continue }
+      if (event?.type === 'item.completed' && event.item?.type === 'agent_message' && typeof event.item.text === 'string') publicMessage(event.item.text)
+    }
+    return 0
+  }
+  else throw Error('Expected init, report, recall <keywords>, say <text>, listen, or run <label> <executable> [args]')
+  const [program, ...parameters] = invocation
+  const result = spawnSync(program, parameters, { stdio: 'inherit', env: { ...process.env, CREW_SESSION: session } })
+  if (result.error) throw result.error
+  return result.status ?? 1
+}
+
+if (command !== 'init' && !existsSync(project)) throw Error('Run node crew.mjs init first')
+mkdirSync('.crew/sessions', { recursive: true, mode: 0o700 })
+const start = performance.now()
+log('START')
+let code = 1
+try {
+  code = await execute()
+  process.exitCode = code
+} finally {
+  log((code === 0 ? 'END' : 'FAIL') + ' exit=' + code + ' ' + Math.round(performance.now() - start) + 'ms')
+}
