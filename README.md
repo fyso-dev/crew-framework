@@ -8,10 +8,10 @@ Run these commands at the repository root. Initialization preserves the tracked 
 
 ```sh
 node crew.mjs init
-tail -n 30 -f .crew/live.log
+./watch
 ```
 
-The live log spans all sessions. Use `ls -lt .crew/sessions` to find individual files. Reading either log and running the local report require no model calls.
+The live log spans all sessions. `./watch` shows only public LLM messages in UTC time, agent, and model format; it starts with the latest 100 log lines and follows new messages. You can also run the script by absolute path from another directory. Use `ls -lt .crew/sessions` to find individual files. Watching logs and running the local report require no model calls.
 
 ## Coordinate agents
 

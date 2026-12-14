@@ -7,11 +7,15 @@ tail -n 30 -f .crew/live.log
 tail -n 30 -f .crew/sessions/SELF-001.log
 ```
 
-For a messages-only view on macOS, use `tail -n 100 -f .crew/live.log | grep --line-buffered ' MESSAGE '`. Session files are private to the checkout that ran the work.
+Run `./watch` for a live view of public messages from the last 100 log lines and subsequent events. It follows `.crew/live.log`, shows UTC time, agent, model, and message text, and filters for actual `say` and `listen` messages. It works by absolute path from any directory. Session files are private to the checkout that ran the work.
 
 ## Command activity
 
 The wrapper records start, exit status and elapsed time. For run events, requested_by identifies the agent that launched the command. The executor field distinguishes Node.js from other processes. A Node.js test run can be initiated by an agent. The test suite itself runs offline.
+
+## Verified iterations and pushes
+
+Commit every verified iteration. Before committing, stage only the files in that worker's scope. Run the commit through `node crew.mjs run commit git commit -m '<message>' -- <scoped paths>` so its outcome is recorded. Workers do not push. The coordinator reviews the combined changes and pushes only when authorized. After an authorized push, the coordinator runs `node crew.mjs verify-push` to confirm whether HEAD is published on the actual `origin` branch of the current branch.
 
 ## Public text
 

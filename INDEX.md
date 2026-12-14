@@ -6,3 +6,4 @@
 - [Project](.crew/INDEX.md) identifies this team.
 - [Tests](tests/INDEX.md) verify behavior.
 - [Documentation](docs/INDEX.md) records measurements and design.
+- [watch](watch) shows public agent messages from the live log.
