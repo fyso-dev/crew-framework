@@ -3,11 +3,13 @@ import { spawn } from 'node:child_process'
 import { join } from 'node:path'
 import { appendSessionLog, openStateLog, readStateFile, resolveStateRoot, stateDirectory } from './tools/state-root.mjs'
 import { evolutionHistory, evolutionPrompt, parseEvolutionOutcome, providerUsage, recordEvolutionOutcome } from './tools/evolution.mjs'
+import { contribute, evolutionSummaryPath } from './tools/contribute.mjs'
 
 const evolving = process.argv[2] === '--evolve' && process.env.CREW_EVOLVING === '1'
 const stateRoot = evolving && process.argv[3] !== undefined
   ? resolveStateRoot(process.argv[3])
   : process.cwd()
+const summaryFile = evolving ? process.argv[4] : undefined
 const projectState = join(stateRoot, '.crew')
 const identifier = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/
 
@@ -35,6 +37,9 @@ function evolutionTask(goal, history, session, agent, model) {
     state,
     goal,
     evolutionPrompt(history.recent),
+    ...(summaryFile === undefined ? [] : [
+      `The operator authorized this literal summary destination: ${JSON.stringify(summaryFile)}. If you earn a resolved candidate, you may author a sanitized summary there or use an existing prepared summary. Keep private history, raw evidence, and raw lesson text out of it. The host can use the file to create a local draft for independent review. Sharing still requires separate approval.`,
+    ]),
     'Deliver one complete, verifiable outcome that advances the agreed goal. Choose the highest-value unmet outcome within the current authority, implement all dependent steps, and run its checks before declaring it verified. A plan, discovery, or partial edit is a checkpoint on the way to the outcome.',
     'Inspect the working tree and prior evidence. Continue scoped work from this session when ownership is clear. Preserve unrelated work and other workers’ files. Resolve routine decisions and recoverable failures yourself. If blocked, identify the specific intervention and what you tried.',
     'Deliver the agreed outcome and make the next comparable task easier, cheaper, or more reliable when the evidence supports a reusable improvement. Keep review, testing, permissions, and approval gates. Use observed delays, retries, human interventions, and verified results to choose the smallest useful improvement. Check it on the next comparable task and keep, revise, or retire it. Do not manufacture another task.',
@@ -145,6 +150,19 @@ function invokeCodex(prompt, onMessage) {
   })
 }
 
+function materializeProposal(record, expectedPath) {
+  try {
+    const path = evolutionSummaryPath(summaryFile, stateRoot)
+    if (expectedPath !== undefined && path !== expectedPath) throw new Error('Summary destination changed')
+    contribute(record.id, path, stateRoot, { replay: true })
+  } catch {
+    process.stderr.write('Local contribution proposal pending. Check the summary and draft, then retry with --contribute in this session.\n')
+    process.exitCode = 1
+    return
+  }
+  process.stdout.write('Local contribution proposal ready for independent review.\n')
+}
+
 async function main() {
   const session = requiredIdentifier('CREW_SESSION')
   const agent = requiredIdentifier('CREW_AGENT')
@@ -153,9 +171,21 @@ async function main() {
   const goal = evolving ? readStateFile(join(projectState, 'goal.md')).trim() : null
   if (evolving && !goal) throw new Error('Missing project goal')
   const history = evolving ? evolutionHistory(stateRoot, session, goal) : null
+  if (summaryFile !== undefined && history.contribution) {
+    materializeProposal(history.contribution)
+    return
+  }
   if (history?.recent.at(-1)?.evolution.status === 'complete') {
     process.stdout.write('This session already recorded the goal as complete. Check Crew history for evidence and review.\n')
     return
+  }
+  let summaryPath
+  if (summaryFile !== undefined) {
+    try { summaryPath = evolutionSummaryPath(summaryFile, stateRoot) } catch {
+      process.stderr.write('Choose a writable summary file inside the workspace and outside private Crew state.\n')
+      process.exitCode = 1
+      return
+    }
   }
   const task = evolving ? evolutionTask(goal, history, session, agent, model) : readTask()
   const instructions = instructionBlock(agent)
@@ -202,7 +232,8 @@ async function main() {
           process.stderr.write(error.message + '\n')
           throw error
         }
-        recordEvolutionOutcome(history, result, evidence())
+        const record = recordEvolutionOutcome(history, result, { ...evidence(), contribute: summaryPath !== undefined })
+        if (record.evolution.contribute) materializeProposal(record, summaryPath)
         const message = `Evolution turn ${result.status}. See private Crew history for the evidence.`
         const line = [new Date().toISOString(), session, agent, 'listen', 'MODEL ' + model + ' MESSAGE ' + message].join('  ') + '\n'
         appendSessionLog(stateRoot, session, line)

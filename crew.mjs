@@ -10,7 +10,8 @@ import { createInterface } from 'node:readline'
 
 const [command, ...args] = process.argv.slice(2)
 const options = new Map()
-while (args[0] === '--state-root' || args[0] === '--cwd') {
+while (args[0] === '--state-root' || args[0] === '--cwd' ||
+    (command === 'evolve' && args[0] === '--contribute')) {
   const [name, value] = args.splice(0, 2)
   if (!value?.trim() || value.startsWith('--')) throw Error(`Expected a path after ${name}`)
   if (options.has(name)) throw Error(`Duplicate option: ${name}`)
@@ -70,7 +71,10 @@ async function execute(config) {
   if (command === 'evolve' && !args.length) {
     if (process.env.CREW_EVOLVING) throw Error('Nested evolution is disabled')
     const runner = fileURLToPath(new URL('./debug.mjs', import.meta.url))
-    const result = spawnSync(process.execPath, [runner, '--evolve', stateRoot], {
+    const summaryFile = options.get('--contribute')
+    const runnerArgs = [runner, '--evolve', stateRoot]
+    if (summaryFile !== undefined) runnerArgs.push(summaryFile)
+    const result = spawnSync(process.execPath, runnerArgs, {
       stdio: 'inherit',
       env: { ...process.env, CREW_EVOLVING: '1', CREW_SESSION: session,
         CREW_AGENT: process.env.CREW_AGENT ?? 'Crew',
@@ -112,7 +116,7 @@ async function execute(config) {
     }
     return 0
   }
-  else throw Error('Expected init, evolve, status, update, contribute <id> <summary-file>, report, recall <keywords>, verify-push, say <text>, listen, or run <label> <executable> [args]')
+  else throw Error('Expected init, evolve [--contribute <summary-file>], status, update, contribute <id> <summary-file>, report, recall <keywords>, verify-push, say <text>, listen, or run <label> <executable> [args]')
   const [program, ...parameters] = invocation
   const isGitCommit = command === 'run' && basename(program) === 'git' && parameters[0] === 'commit'
   const previousHead = isGitCommit ? headSha(codeCwd) : null
