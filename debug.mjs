@@ -40,6 +40,7 @@ function evolutionTask(goal, history, session, agent, model) {
     'Deliver the agreed outcome and make the next comparable task easier, cheaper, or more reliable when the evidence supports a reusable improvement. Keep review, testing, permissions, and approval gates. Use observed delays, retries, human interventions, and verified results to choose the smallest useful improvement. Check it on the next comparable task and keep, revise, or retire it. Do not manufacture another task.',
     'Keep project state and evidence private. For public progress use crew say with a sanitized message. Leave changes for independent review. Do not commit, push, delegate, start another model, change permissions, or use external services.',
     'Return exactly one JSON object as your final message. Use status "verified" for a finished outcome, "complete" when the goal is verified complete, or "blocked" when progress needs a specific intervention. Include string fields outcome, evidence (the check and its observed result), and next (the next action or reviewer). Include blocker (a stable identifier for the obstacle when blocked, otherwise null). The host writes the record to Crew history.',
+    'Before returning the outcome, consider whether the observed evidence supports a short rule worth recalling. If so, include lesson with scope "local" and string text. Use "candidate" only for verified practices supported by evidence in a second context. Include reuses as an array of earlier Crew lesson IDs only if you actually applied them. These fields are optional. Leave them out when no lesson or reuse is supported. The host records them privately. A contribution remains a separate local proposal for human review.',
     visualQa,
   ].join('\n')
 }
@@ -190,7 +191,7 @@ async function main() {
       }
       if (evolving) {
         let result
-        try { result = parseEvolutionOutcome(finalMessage) } catch (error) {
+        try { result = parseEvolutionOutcome(finalMessage, history.lessonIds) } catch (error) {
           recordEvolutionOutcome(history, {
             status: 'blocked',
             outcome: 'Evolution outcome could not be verified',

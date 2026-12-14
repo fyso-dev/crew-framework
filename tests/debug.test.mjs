@@ -5,6 +5,7 @@ import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { parseEvolutionOutcome } from '../tools/evolution.mjs'
 
 const cli = fileURLToPath(new URL('../crew.mjs', import.meta.url))
 const debugScript = fileURLToPath(new URL('../debug.mjs', import.meta.url))
@@ -282,4 +283,76 @@ test('evolution records outcomes and changes approach after the same blocker', t
   const latest = readFileSync(history, 'utf8').trim().split('\n').at(-1)
   assert.equal(JSON.parse(latest).evolution.blocker, 'invalid-outcome')
   assert.doesNotMatch(readFileSync(path.join(fx.root, '.crew/live.log'), 'utf8'), /Private verification evidence|Public answer|Fixture unavailable/)
+})
+
+test('evolution records a private lesson and actual reuse without creating a proposal', t => {
+  const fx = fixture()
+  t.after(() => rmSync(fx.root, { recursive: true, force: true }))
+  const run = (args, result) => spawnSync(process.execPath, [cli, ...args], {
+    cwd: fx.root,
+    env: { ...process.env, PATH: `${fx.bin}:${originalPath}`, CAPTURE_PATH: fx.capturePath,
+      CREW_SESSION: 'LEARN', CREW_AGENT: 'Supervisor', CREW_MODEL: 'test-sol',
+      FAKE_MODE: 'outcome', FAKE_OUTCOME: JSON.stringify(result ?? outcome) },
+    encoding: 'utf8',
+  })
+  writeFileSync(path.join(fx.root, '.crew/config.json'), JSON.stringify({
+    name: 'Project', framework: readFileSync(new URL('../VERSION', import.meta.url), 'utf8').trim(),
+  }))
+  assert.equal(run(['init']).status, 0)
+  const history = path.join(fx.root, '.crew/history/tasks.jsonl')
+  const prior = JSON.stringify({ id: 'legacy', task: 'Prior verification', status: 'resolved', evidence: 'A check passed',
+    agents: { Supervisor: null }, lesson: 'Preserve result identifiers in the report', reuses: [] })
+  writeFileSync(history, prior)
+
+  const lesson = { scope: 'local', text: 'Record the artifact revision beside each smoke result' }
+  const evolved = run(['evolve'], { ...outcome, status: 'complete', lesson, reuses: ['legacy'] })
+  assert.equal(evolved.status, 0, evolved.stderr)
+  const lines = readFileSync(history, 'utf8').trimEnd().split('\n')
+  assert.equal(lines[0], prior)
+  const record = JSON.parse(lines.at(-1))
+  assert.deepEqual(record.lesson, lesson)
+  assert.deepEqual(record.reuses, ['legacy'])
+  assert.match(run(['recall', 'smoke']).stdout, /Record the artifact revision/)
+  assert.doesNotMatch(readFileSync(path.join(fx.root, '.crew/live.log'), 'utf8'), /Record the artifact revision/)
+  const summary = path.join(fx.root, 'summary.md')
+  writeFileSync(summary, 'A sanitized summary')
+  assert.match(run(['contribute', record.id, summary]).stderr, /not a resolved candidate lesson/)
+  assert.equal(existsSync(path.join(fx.root, '.crew/proposals')), false)
+
+  writeFileSync(path.join(fx.root, '.crew/goal.md'), 'Verify the practice in a second context')
+  const candidate = { scope: 'candidate', text: 'Private candidate with details' }
+  const second = run(['evolve'], { ...outcome, status: 'complete', lesson: candidate, reuses: [record.id] })
+  assert.equal(second.status, 0, second.stderr)
+  const learned = JSON.parse(readFileSync(history, 'utf8').trimEnd().split('\n').at(-1))
+  assert.deepEqual(learned.lesson, candidate)
+  assert.equal(existsSync(path.join(fx.root, '.crew/proposals')), false)
+  writeFileSync(summary, 'Unreviewed contact fixtures@example.test')
+  assert.match(run(['contribute', learned.id, summary]).stderr, /must not contain local paths or email addresses/)
+  assert.equal(existsSync(path.join(fx.root, '.crew/proposals')), false)
+  writeFileSync(summary, 'A sanitized summary')
+  const proposed = run(['contribute', learned.id, summary])
+  assert.equal(proposed.status, 0, proposed.stderr)
+  const proposal = readFileSync(path.join(fx.root, '.crew/proposals', `${learned.id}.md`), 'utf8')
+  assert.match(proposal, /A sanitized summary/)
+  assert.match(proposal, /independent review/)
+  assert.doesNotMatch(proposal, /Private candidate with details|Private verification evidence/)
+})
+
+test('evolution rejects malformed learning and unknown or repeated references', () => {
+  const knownLessons = new Set(['previous'])
+  const parse = fields => parseEvolutionOutcome(JSON.stringify({ ...outcome, ...fields }), knownLessons)
+  for (const fields of [
+    { lesson: 'legacy text' },
+    { lesson: { text: 'Scope must be explicit' } },
+    { lesson: { scope: 'public', text: 'Different scope' } },
+    { lesson: { scope: 'local', text: ' ' } },
+    { lesson: { scope: 'local', text: 'one\ntwo' } },
+    { status: 'blocked', blocker: 'no-check', lesson: { scope: 'candidate', text: 'Unverified candidate' } },
+    { reuses: 'previous' },
+    { reuses: ['missing'] },
+    { reuses: ['previous', 'previous'] },
+  ]) {
+    assert.throws(() => parse(fields), /Evolution outcome/)
+  }
+  assert.deepEqual(parse({ lesson: null, reuses: ['previous'] }).reuses, ['previous'])
 })
