@@ -8,11 +8,13 @@ import { createInterface } from 'node:readline'
 const [command, ...args] = process.argv.slice(2)
 const session = process.env.CREW_SESSION ?? randomUUID()
 const agent = process.env.CREW_AGENT ?? 'local'
+const model = process.env.CREW_MODEL ?? 'unknown'
 const label = command === 'run' ? args.shift() : command
 const isRun = command === 'run'
 const executor = isRun && (args[0] === 'node' || args[0] === process.execPath) ? 'node' : 'process'
 const valid = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/.test(value)
 if (![session, agent, label].every(valid)) throw Error('Invalid session, agent or action label')
+if (isRun && !valid(model)) throw Error('Invalid model')
 const project = '.crew/project.json'
 const history = '.crew/tasks.jsonl'
 const version = readFileSync(new URL('./VERSION', import.meta.url), 'utf8').trim()
@@ -41,7 +43,7 @@ function initialize() {
 }
 
 function log(event) {
-  const line = [new Date().toISOString(), session, isRun ? 'requested_by=' + agent : agent, label, event + (isRun ? ' executor=' + executor : '')].join('  ') + '\n'
+  const line = [new Date().toISOString(), session, isRun ? 'requested_by=' + agent : agent, label, event + (isRun ? ' executor=' + executor + ' model=' + model : '')].join('  ') + '\n'
   for (const file of ['.crew/sessions/' + session + '.log', '.crew/live.log']) {
     appendFileSync(file, line, { mode: 0o600 })
   }

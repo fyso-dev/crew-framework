@@ -18,6 +18,9 @@ function run(cwd, ...args) {
   delete env.CREW_MODEL
   return spawnSync(process.execPath, [cli, ...args], { cwd, encoding: 'utf8', env })
 }
+function runAs(cwd, model, ...args) {
+  return spawnSync(process.execPath, [cli, ...args], { cwd, encoding: 'utf8', env: { ...process.env, CREW_SESSION: 'run-1', CREW_AGENT: 'Luna', CREW_MODEL: model } })
+}
 function git(cwd, ...args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }).trim()
 }
@@ -37,18 +40,21 @@ test('init is idempotent and migrates task history', t => {
 test('run logs lifecycle without command output or arguments and preserves failure status', t => {
   const cwd = project(t)
   assert.equal(run(cwd, 'init').status, 0)
-  const result = run(cwd, 'run', 'verify', process.execPath, '-e', "process.stdout.write('secret-output'); process.exit(7)", 'secret-argument')
+  const result = runAs(cwd, 'gpt-6-luna', 'run', 'verify', process.execPath, '-e', "process.stdout.write('secret-output'); process.exit(7)", 'secret-argument')
   assert.equal(result.status, 7)
-  assert.equal(run(cwd, 'run', 'shell', '/bin/sh', '-c', 'exit 0').status, 0)
+  assert.equal(runAs(cwd, 'gpt-6-luna', 'run', 'shell', '/bin/sh', '-c', 'exit 0').status, 0)
   const session = readFileSync(join(cwd, '.crew/sessions/run-1.log'), 'utf8')
   const live = readFileSync(join(cwd, '.crew/live.log'), 'utf8')
   for (const log of [session, live]) {
-    assert.match(log, /requested_by=Luna  verify  START executor=node/)
-    assert.match(log, /requested_by=Luna  verify  FAIL exit=7 .* executor=node/)
-    assert.match(log, /requested_by=Luna  shell  START executor=process/)
-    assert.match(log, /requested_by=Luna  shell  END exit=0 .* executor=process/)
+    assert.match(log, /requested_by=Luna  verify  START executor=node model=gpt-6-luna/)
+    assert.match(log, /requested_by=Luna  verify  FAIL exit=7 .* executor=node model=gpt-6-luna/)
+    assert.match(log, /requested_by=Luna  shell  START executor=process model=gpt-6-luna/)
+    assert.match(log, /requested_by=Luna  shell  END exit=0 .* executor=process model=gpt-6-luna/)
     assert.doesNotMatch(log, /secret-output|secret-argument/)
   }
+  assert.equal(run(cwd, 'run', 'default-model', process.execPath, '-e', 'process.exit(0)').status, 0)
+  assert.match(readFileSync(join(cwd, '.crew/live.log'), 'utf8'), /requested_by=Luna  default-model  START executor=node model=unknown/)
+  assert.notEqual(runAs(cwd, '../bad', 'run', 'invalid-model', process.execPath, '-e', 'process.exit(0)').status, 0)
 })
 
 test('rejects path traversal session identifiers', t => {
