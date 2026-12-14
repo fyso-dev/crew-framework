@@ -1,3 +1,8 @@
-# Core
+# Reusable core
 
-[Protocol](AGENTS.md), [agreement](agreement.md) and report.mjs implement shared behavior.
+- [AGENTS.md](AGENTS.md) is the protocol entry point.
+- [constitution.md](constitution.md) defines human authority, boundaries, and privacy.
+- [delegation.md](delegation.md) covers worker selection, iteration, and delivery review.
+- [learning.md](learning.md) defines task records, costs, recall, and lessons.
+- [evolution.md](evolution.md) explains candidate lessons and human-reviewed contributions.
+- [report.mjs](report.mjs) renders the local task history report.
