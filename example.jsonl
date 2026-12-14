@@ -1,0 +1,2 @@
+{"id":"T1","task":"Review change policy","status":"resolved","evidence":"Two exceptions checked against the policy","agents":{"Luna":0.08,"Sol":0.04},"lesson":{"scope":"candidate","text":"When summarizing rules, check each exception against an edge case."},"reuses":[]}
+{"id":"T2","task":"Prepare a response about refunds","status":"blocked","evidence":"The edge case is not covered by the policy","agents":{"Luna":null},"lesson":null,"reuses":["T1"]}

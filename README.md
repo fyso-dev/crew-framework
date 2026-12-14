@@ -1,29 +1,29 @@
 # Crew Framework
 
-Un protocolo para agentes que ya usás. Cada equipo tiene su propia copia del framework y un historial privado. El agente del chat coordina el trabajo con las herramientas y permisos disponibles.
+A protocol for agents you already use. Each team has its own framework copy and private history. The chat agent coordinates work using the available tools and permissions.
 
-## Probar en un proyecto
+## Try it in a project
 
-Cloná el framework en una carpeta separada por equipo. Desde el chat del proyecto, indicá la ruta y el objetivo. Por ejemplo:
+Clone the framework into a folder for each team. In the project chat, provide the path and goal. For example:
 
-> Seguí el AGENTS.md de mi copia de crew-framework. Prepará una respuesta al reclamo usando la política vigente. Citá la cláusula que respalda cada excepción. No envíes nada.
+> Follow the AGENTS.md in my crew-framework copy. Prepare a response to the complaint using the current policy. Cite the clause that supports each exception. Do not send anything.
 
-Conservá las reglas del proyecto en su ubicación original. Ejecutá los comandos desde la copia del framework con Node.js 22 o posterior. No hay paquetes que instalar.
+Keep project rules in their original location. Run commands from the framework copy with Node.js 22 or later. No packages need to be installed.
 
 ```sh
-node informe.mjs ejemplo.jsonl
-node informe.mjs --recordar excepción reembolso
-node informe.mjs
+node report.mjs example.jsonl
+node report.mjs --recall exception refund
+node report.mjs
 ```
 
-El primer comando usa datos ficticios. El segundo devuelve hasta tres lecciones locales. Prioriza la cantidad de términos distintos encontrados en el título o el texto y desempata por incorporación más reciente. Busca fragmentos literales, sin distinguir mayúsculas. El tercero muestra el historial local completo. En una copia nueva los dos últimos empiezan vacíos.
+The first command uses fictitious data. The second returns up to three local lessons. It prioritizes the number of distinct matching terms in the title or text, breaking ties by most recently added. It searches literal fragments, case-insensitively. The third shows the complete local history. In a fresh copy, the last two start empty.
 
-## Registrar una tarea
+## Record a task
 
-Agregá un objeto por línea a `tareas.jsonl`, ignorado por Git. Seguí [el ejemplo](ejemplo.jsonl). Usá un ID único, estado resuelta o bloqueada, evidencia verificable y el gasto en USD de cada participante según el proveedor. Evitá sumar dos veces el gasto de agentes incluidos en un total. Usá null si falta el importe. El registro es manual, sin captura automática ni control de presupuesto.
+Add one object per line to `tasks.jsonl`, which Git ignores. Follow [the example](example.jsonl). Use a unique ID, status `resolved` or `blocked`, verifiable evidence, and each participant's USD spend according to the provider. Avoid counting the spend of agents included in a total twice. Use null when the amount is unavailable. Recording is manual, with no automatic capture or budget controls.
 
-En leccion usá null o una regla breve con condición y acción. El alcance es local o candidata. En reutiliza anotá solo IDs anteriores realmente utilizados.
+For `lesson`, use null or a brief rule with a condition and action. Its scope is `local` or `candidate`. In `reuses`, list only previous IDs that were actually used.
 
-## Compartir mejoras
+## Share improvements
 
-Seguí el [acuerdo](docs/acuerdo.md). Una candidata sigue siendo privada. Una práctica general comprobada y revisada se incorpora al protocolo central mediante un cambio de Git. Para recibirla en otra copia limpia ejecutá `git pull --ff-only`. El historial queda en esa copia. Nunca publiques el archivo local ni credenciales.
+Follow the [agreement](docs/agreement.md). A candidate remains private. A verified and reviewed general practice is incorporated into the central protocol through a Git change. To receive it in another clean copy, run `git pull --ff-only`. The history stays in that copy. Never publish the local history file or credentials.

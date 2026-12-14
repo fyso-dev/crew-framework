@@ -1,5 +1,5 @@
-# Diseño del equipo
+# Team design
 
-[Acuerdo de trabajo](acuerdo.md) define los límites, la evidencia y cómo evaluar una mejora. El archivo index.yaml registra su estado.
+[Working agreement](agreement.md) defines boundaries, evidence, and how to evaluate an improvement. The index.yaml file records its review status.
 
-[Experimento de recuperación](contexto.md) documenta la selección de lecciones.
+[Retrieval experiment](context.md) documents lesson selection.

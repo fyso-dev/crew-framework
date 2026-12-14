@@ -1,0 +1,74 @@
+import { existsSync, readFileSync } from 'node:fs'
+
+const recall = process.argv[2] === '--recall'
+const terms = [...new Set(process.argv.slice(3).map(term => term.trim().toLowerCase()).filter(Boolean))]
+if (recall && !terms.length) throw Error('Provide one or more keywords')
+const file = recall ? 'tasks.jsonl' : process.argv[2] ?? 'tasks.jsonl'
+const memories = []
+const lines = (!recall && process.argv[2]) || existsSync(file) ? readFileSync(file, 'utf8') : ''
+const ids = new Set()
+const costs = new Map()
+const nonempty = value => typeof value === 'string' && value.trim().length > 0
+let resolved = 0
+let total = 0
+let missing = 0
+let measured = 0
+const details = []
+
+for (const [index, line] of lines.split('\n').entries()) {
+  if (!line.trim()) continue
+  try {
+    const { id, task, status, evidence, agents, lesson, reuses } = JSON.parse(line)
+    if (![id, task, evidence].every(nonempty) || ids.has(id) ||
+        !['resolved', 'blocked'].includes(status) ||
+        !Array.isArray(reuses) || !reuses.every(ref => ids.has(ref)) ||
+        !agents || Array.isArray(agents) || typeof agents !== 'object' || !Object.keys(agents).length ||
+        (lesson !== null && (!nonempty(lesson?.text) || !['local', 'candidate'].includes(lesson.scope)))) {
+      throw Error()
+    }
+    if (recall) {
+      ids.add(id)
+      if (!lesson) continue
+      const content = (task + ' ' + lesson.text).toLowerCase()
+      const score = terms.filter(term => content.includes(term)).length
+      if (score) memories.push({ score, position: index, item: { id, status, rule: lesson.text } })
+      continue
+    }
+    for (const [name, usd] of Object.entries(agents)) {
+      if (!nonempty(name) || !(usd === null || (Number.isFinite(usd) && usd >= 0))) throw Error()
+      const cost = costs.get(name) ?? { usd: 0, pending: 0, measured: 0 }
+      if (usd === null) {
+        cost.pending++
+        missing++
+      } else {
+        cost.usd += usd
+        cost.measured++
+        total += usd
+        measured++
+      }
+      costs.set(name, cost)
+    }
+    ids.add(id)
+    if (status === 'resolved') resolved++
+    details.push(id + ' · ' + status + ' · ' + task + ' · ' + Object.keys(agents).join(', '),
+      '  Evidence · ' + evidence)
+    if (lesson) details.push('  Lesson ' + lesson.scope + ' · ' + lesson.text)
+    if (reuses.length) details.push('  Reused · ' + reuses.join(', '))
+  } catch {
+    throw Error('Invalid record, duplicate ID, or unknown reference on line ' + (index + 1))
+  }
+}
+
+function cost(usd, count, pending) {
+  const amount = count ? 'USD ' + Number(usd.toFixed(8)) : 'no data'
+  return amount + (pending ? ' · unmeasured ' + pending : '')
+}
+if (recall) {
+  memories.sort((a, b) => b.score - a.score || b.position - a.position)
+  console.log(JSON.stringify(memories.slice(0, 3).map(memory => memory.item)))
+} else {
+  console.log('Tasks ' + ids.size + ' · resolved ' + resolved + ' · blocked ' + (ids.size - resolved))
+  console.log('Known spend · ' + cost(total, measured, missing))
+  for (const [name, data] of costs) console.log(name + ' · ' + cost(data.usd, data.measured, data.pending))
+  for (const detail of details) console.log(detail)
+}
