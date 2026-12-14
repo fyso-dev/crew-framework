@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+import { initialize, status, update } from '../tools/project.mjs'
+
+const version = '0.2.0'
+const ignoreRules = ['/history/', '/debug/', '/live.log', '/sessions/', '/proposals/']
+
+function inProject(work) {
+  const previous = process.cwd()
+  const root = mkdtempSync(path.join(os.tmpdir(), 'crew-project-'))
+  try {
+    process.chdir(root)
+    return work(root)
+  } finally {
+    process.chdir(previous)
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+function writeLegacy(root, extras = {}) {
+  mkdirSync(path.join(root, '.crew'), { recursive: true })
+  writeFileSync(path.join(root, '.crew', 'project.json'), JSON.stringify({
+    name: 'old-project',
+    framework: '0.1.0',
+    purpose: 'Keep this purpose',
+    originalField: { keep: true },
+    ...extras,
+  }, null, 2) + '\n')
+}
+
+test('initializes portable local structure and is idempotent around custom files', () => inProject(root => {
+  writeFileSync('tasks.jsonl', 'unrelated root task\n')
+  const first = initialize(version, 'A local project')
+  const config = JSON.parse(readFileSync('.crew/config.json', 'utf8'))
+  assert.deepEqual(config, { name: path.basename(root), framework: version, purpose: 'A local project' })
+  assert.equal(readFileSync('.crew/purpose.md', 'utf8'), 'A local project\n')
+  for (const directory of ['agents', 'skills', 'knowledge', 'history']) {
+    assert.equal(statSync(path.join('.crew', directory)).isDirectory(), true)
+  }
+  assert.equal(readFileSync('.crew/history/tasks.jsonl', 'utf8'), '')
+  assert.equal(statSync('.crew/history/tasks.jsonl').mode & 0o777, 0o600)
+  assert.equal(readFileSync('tasks.jsonl', 'utf8'), 'unrelated root task\n')
+  for (const rule of ignoreRules) assert.ok(readFileSync('.crew/.gitignore', 'utf8').split('\n').includes(rule))
+  assert.deepEqual(first, {
+    name: path.basename(root),
+    framework: version,
+    installed: version,
+    compatible: true,
+    coreInstructionsPath: first.coreInstructionsPath,
+  })
+  assert.ok(path.isAbsolute(first.coreInstructionsPath))
+  assert.ok(first.coreInstructionsPath.endsWith(path.join('core', 'AGENTS.md')))
+
+  writeFileSync('.crew/purpose.md', 'custom purpose\n')
+  writeFileSync('.crew/agents/custom.md', 'custom agent\n')
+  const configBytes = readFileSync('.crew/config.json', 'utf8')
+  initialize(version, 'A replacement purpose')
+  assert.equal(readFileSync('.crew/config.json', 'utf8'), configBytes)
+  assert.equal(readFileSync('.crew/purpose.md', 'utf8'), 'custom purpose\n')
+  assert.equal(readFileSync('.crew/agents/custom.md', 'utf8'), 'custom agent\n')
+}))
+
+test('migrates legacy config and private history without losing original fields', () => inProject(root => {
+  writeLegacy(root)
+  writeFileSync('.crew/tasks.jsonl', 'private legacy history\n')
+  writeFileSync('tasks.jsonl', 'do not replace migrated history\n')
+  const result = initialize(version, 'ignored for legacy')
+  const config = JSON.parse(readFileSync('.crew/config.json', 'utf8'))
+  assert.equal(config.name, 'old-project')
+  assert.equal(config.framework, '0.1.0')
+  assert.equal(config.purpose, 'Keep this purpose')
+  assert.deepEqual(config.originalField, { keep: true })
+  assert.equal(readFileSync('.crew/purpose.md', 'utf8'), 'Keep this purpose\n')
+  assert.equal(readFileSync('.crew/history/tasks.jsonl', 'utf8'), 'private legacy history\n')
+  assert.equal(readFileSync('tasks.jsonl', 'utf8'), 'do not replace migrated history\n')
+  assert.equal(result.compatible, false)
+  initialize(version)
+  assert.equal(JSON.parse(readFileSync('.crew/config.json', 'utf8')).originalField.keep, true)
+  assert.equal(readFileSync('.crew/history/tasks.jsonl', 'utf8'), 'private legacy history\n')
+}))
+
+test('moves root history only when a 0.1.0 Crew checkout proves the legacy layout', () => {
+  inProject(root => {
+    writeLegacy(root)
+    writeFileSync('tasks.jsonl', 'legacy root history\n')
+    initialize(version)
+    assert.equal(readFileSync('.crew/history/tasks.jsonl', 'utf8'), 'legacy root history\n')
+    assert.throws(() => readFileSync('tasks.jsonl', 'utf8'), { code: 'ENOENT' })
+  })
+  inProject(root => {
+    writeFileSync('tasks.jsonl', 'unrelated root file\n')
+    initialize(version)
+    assert.equal(readFileSync('tasks.jsonl', 'utf8'), 'unrelated root file\n')
+    assert.equal(readFileSync('.crew/history/tasks.jsonl', 'utf8'), '')
+  })
+})
+
+test('updates legacy projects through migration and advances only the framework pin', () => inProject(root => {
+  writeLegacy(root)
+  writeFileSync('tasks.jsonl', 'legacy history\n')
+  mkdirSync('.crew/skills', { recursive: true })
+  writeFileSync('.crew/skills/local.md', 'keep local skill\n')
+  const result = update(version)
+  const config = JSON.parse(readFileSync('.crew/config.json', 'utf8'))
+  assert.equal(config.framework, version)
+  assert.equal(config.name, 'old-project')
+  assert.equal(config.purpose, 'Keep this purpose')
+  assert.deepEqual(config.originalField, { keep: true })
+  assert.equal(readFileSync('.crew/history/tasks.jsonl', 'utf8'), 'legacy history\n')
+  assert.equal(readFileSync('.crew/skills/local.md', 'utf8'), 'keep local skill\n')
+  assert.equal(result.compatible, true)
+  assert.equal(result.framework, version)
+  assert.equal(JSON.parse(readFileSync('.crew/project.json', 'utf8')).framework, '0.1.0')
+}))
+
+test('reports compatibility only for an exact pin and rejects downgrade, major jumps, and invalid semver', () => inProject(root => {
+  mkdirSync('.crew', { recursive: true })
+  writeFileSync('.crew/config.json', JSON.stringify({ name: 'project', framework: '0.1.0', purpose: 'local', keep: 9 }, null, 2) + '\n')
+  assert.equal(status(version).compatible, false)
+  update(version)
+  const before = readFileSync('.crew/config.json', 'utf8')
+  assert.throws(() => update('0.1.9'), /downgrade/u)
+  assert.throws(() => update('1.0.0'), /major version/u)
+  assert.throws(() => update('v0.2.0'), /semantic version/u)
+  assert.equal(readFileSync('.crew/config.json', 'utf8'), before)
+  const result = update(version)
+  const config = JSON.parse(readFileSync('.crew/config.json', 'utf8'))
+  assert.equal(result.compatible, true)
+  assert.equal(config.framework, version)
+  assert.equal(config.keep, 9)
+  assert.equal(config.purpose, 'local')
+}))

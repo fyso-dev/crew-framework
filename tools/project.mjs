@@ -1,0 +1,243 @@
+import {
+  constants as fsConstants,
+  chmodSync,
+  lstatSync,
+  linkSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  closeSync,
+  fchmodSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { basename, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const coreInstructionsPath = fileURLToPath(new URL('../core/AGENTS.md', import.meta.url))
+const privateIgnoreRules = ['/history/', '/debug/', '/live.log', '/sessions/', '/proposals/']
+
+function parseVersion(value) {
+  if (typeof value !== 'string' || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(value)) {
+    throw new Error('Version must be a stable semantic version (MAJOR.MINOR.PATCH)')
+  }
+  const [major, minor, patch] = value.split('.').map(Number)
+  return { major, minor, patch }
+}
+
+function compareVersions(left, right) {
+  for (const part of ['major', 'minor', 'patch']) {
+    if (left[part] !== right[part]) return left[part] < right[part] ? -1 : 1
+  }
+  return 0
+}
+
+function ensureDirectory(path) {
+  try {
+    const stat = lstatSync(path)
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error(`Unsafe directory: ${path}`)
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+    mkdirSync(path, { mode: 0o700 })
+  }
+}
+
+function readJsonFile(path, { optional = false } = {}) {
+  let stat
+  try { stat = lstatSync(path) } catch (error) {
+    if (optional && error.code === 'ENOENT') return null
+    throw error
+  }
+  if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`Unsafe file: ${path}`)
+  let value
+  try { value = JSON.parse(readFileSync(path, 'utf8')) } catch {
+    throw new Error(`Invalid JSON file: ${path}`)
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`Invalid project config: ${path}`)
+  return value
+}
+
+function validateConfig(config, path) {
+  if (typeof config.name !== 'string' || !config.name.trim()) throw new Error(`Project config needs a name: ${path}`)
+  parseVersion(config.framework)
+  if (config.purpose !== undefined && typeof config.purpose !== 'string') throw new Error(`Project purpose must be text: ${path}`)
+  return config
+}
+
+function projectPaths() {
+  const root = process.cwd()
+  const crew = join(root, '.crew')
+  return {
+    root,
+    crew,
+    config: join(crew, 'config.json'),
+    legacyConfig: join(crew, 'project.json'),
+    purpose: join(crew, 'purpose.md'),
+    oldHistory: join(crew, 'tasks.jsonl'),
+    rootHistory: join(root, 'tasks.jsonl'),
+    historyDirectory: join(crew, 'history'),
+    history: join(crew, 'history', 'tasks.jsonl'),
+  }
+}
+
+function loadProject(paths, { allowLegacy = false } = {}) {
+  const config = readJsonFile(paths.config, { optional: true })
+  if (config) return validateConfig(config, paths.config)
+  const legacy = allowLegacy ? readJsonFile(paths.legacyConfig, { optional: true }) : null
+  if (legacy) return validateConfig(legacy, paths.legacyConfig)
+  throw new Error('Project is not initialized; run init first')
+}
+
+function writeNewFile(path, contents, mode = 0o600) {
+  try {
+    const fd = openSync(path, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW, mode)
+    try {
+      fchmodSync(fd, mode)
+      writeFileSync(fd, contents)
+    } finally { closeSync(fd) }
+    return true
+  } catch (error) {
+    if (error.code === 'EEXIST') return false
+    throw error
+  }
+}
+
+function ensureLocalIgnore(path) {
+  let content = ''
+  try {
+    const stat = lstatSync(path)
+    if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`Unsafe file: ${path}`)
+    content = readFileSync(path, 'utf8')
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      writeNewFile(path, privateIgnoreRules.join('\n') + '\n', 0o600)
+      return
+    }
+    throw error
+  }
+  const existing = new Set(content.split(/\r?\n/u).map(line => line.trim()))
+  const missing = privateIgnoreRules.filter(rule => !existing.has(rule))
+  if (missing.length) {
+    const separator = content && !content.endsWith('\n') ? '\n' : ''
+    writeFileSync(path, content + separator + missing.join('\n') + '\n')
+  }
+}
+
+function moveIfSafe(source, destination) {
+  let sourceStat
+  try { sourceStat = lstatSync(source) } catch (error) {
+    if (error.code === 'ENOENT') return false
+    throw error
+  }
+  if (!sourceStat.isFile() || sourceStat.isSymbolicLink()) throw new Error(`Unsafe history file: ${source}`)
+  try {
+    lstatSync(destination)
+    return false
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+  try {
+    linkSync(source, destination)
+  } catch (error) {
+    if (error.code === 'EEXIST') return false
+    throw error
+  }
+  chmodSync(destination, 0o600)
+  unlinkSync(source)
+  return true
+}
+
+function ensureHistory(paths, isLegacyCheckout) {
+  let destination
+  try { destination = lstatSync(paths.history) } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+  if (destination && (!destination.isFile() || destination.isSymbolicLink())) throw new Error(`Unsafe history file: ${paths.history}`)
+  if (!destination && moveIfSafe(paths.oldHistory, paths.history)) return
+  if (!destination && isLegacyCheckout) {
+    if (moveIfSafe(paths.rootHistory, paths.history)) return
+  }
+  if (!destination) writeNewFile(paths.history, '', 0o600)
+}
+
+function initialize(version, purpose = '') {
+  parseVersion(version)
+  if (typeof purpose !== 'string') throw new Error('Purpose must be text')
+  const paths = projectPaths()
+  ensureDirectory(paths.crew)
+
+  const existingConfig = readJsonFile(paths.config, { optional: true })
+  const legacy = readJsonFile(paths.legacyConfig, { optional: true })
+  let config = existingConfig
+  if (config) validateConfig(config, paths.config)
+  else if (legacy) {
+    config = { ...validateConfig(legacy, paths.legacyConfig) }
+    if (config.purpose === undefined) config.purpose = purpose
+    writeNewFile(paths.config, JSON.stringify(config, null, 2) + '\n')
+  } else {
+    config = { name: basename(paths.root), framework: version, purpose }
+    writeNewFile(paths.config, JSON.stringify(config, null, 2) + '\n')
+  }
+
+  const isLegacyCheckout = legacy?.framework === '0.1.0'
+  writeNewFile(paths.purpose, config.purpose ?? purpose ? `${config.purpose ?? purpose}\n` : '')
+  ensureDirectory(join(paths.crew, 'agents'))
+  ensureDirectory(join(paths.crew, 'skills'))
+  ensureDirectory(join(paths.crew, 'knowledge'))
+  ensureDirectory(paths.historyDirectory)
+  ensureHistory(paths, isLegacyCheckout)
+  ensureLocalIgnore(join(paths.crew, '.gitignore'))
+  return status(version)
+}
+
+function status(version) {
+  parseVersion(version)
+  const paths = projectPaths()
+  const config = loadProject(paths, { allowLegacy: true })
+  return {
+    name: config.name,
+    framework: config.framework,
+    installed: version,
+    compatible: config.framework === version,
+    coreInstructionsPath,
+  }
+}
+
+function update(version) {
+  const installed = parseVersion(version)
+  const paths = projectPaths()
+  ensureDirectory(paths.crew)
+  let config = readJsonFile(paths.config, { optional: true })
+  let path = paths.config
+  if (!config) {
+    config = readJsonFile(paths.legacyConfig, { optional: true })
+    if (!config) throw new Error('Project is not initialized; run init first')
+    path = paths.legacyConfig
+  }
+  validateConfig(config, path)
+  const current = parseVersion(config.framework)
+  if (installed.major !== current.major) throw new Error('Update cannot change the major version')
+  if (compareVersions(installed, current) < 0) throw new Error('Update cannot downgrade the framework version')
+  if (config.framework === version && path === paths.config) return status(version)
+
+  if (path === paths.legacyConfig) {
+    initialize(version, config.purpose ?? '')
+    config = readJsonFile(paths.config)
+    path = paths.config
+    validateConfig(config, path)
+  }
+  const next = { ...config, framework: version }
+  const stat = lstatSync(paths.config)
+  if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`Unsafe file: ${paths.config}`)
+  const temporary = join(paths.crew, `.config-${randomUUID()}.tmp`)
+  if (!writeNewFile(temporary, JSON.stringify(next, null, 2) + '\n', stat.mode & 0o777)) throw new Error('Unable to prepare project update')
+  try { renameSync(temporary, paths.config) } catch (error) {
+    unlinkSync(temporary)
+    throw error
+  }
+  return status(version)
+}
+
+export { initialize, status, update }
