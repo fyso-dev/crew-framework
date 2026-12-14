@@ -22,7 +22,7 @@ const details = []
 for (const [index, line] of lines.split('\n').entries()) {
   if (!line.trim()) continue
   try {
-    const { id, task, status, evidence, agents, lesson, reuses } = JSON.parse(line)
+    const { id, task, status, evidence, agents, lesson, reuses, evolution } = JSON.parse(line)
     if (![id, task, evidence].every(nonempty) || ids.has(id) ||
         !['resolved', 'blocked'].includes(status) ||
         !Array.isArray(reuses) || !reuses.every(ref => ids.has(ref)) ||
@@ -58,6 +58,15 @@ for (const [index, line] of lines.split('\n').entries()) {
       name + ' (USD ' + (usd === null ? 'unknown' : Number(usd.toFixed(8))) + ')').join(', ')
     details.push(id + ' · ' + status + ' · ' + task + ' · ' + taskAgents,
       '  Evidence · ' + evidence)
+    if (Number.isSafeInteger(evolution?.durationMs) && evolution.durationMs >= 0) {
+      details.push('  Turn duration · ' + evolution.durationMs + ' ms')
+    }
+    if (evolution?.usage) {
+      const tokens = count => Number.isSafeInteger(count) && count >= 0 ? count : 'unknown'
+      const { input_tokens, cached_input_tokens, output_tokens } = evolution.usage
+      details.push('  Tokens · input ' + tokens(input_tokens) + ' · cached input ' + tokens(cached_input_tokens) +
+        ' · output ' + tokens(output_tokens))
+    }
     if (lesson) details.push('  Lesson ' + lesson.scope + ' · ' + lesson.text)
     if (reuses.length) details.push('  Reused · ' + reuses.join(', '))
   } catch {

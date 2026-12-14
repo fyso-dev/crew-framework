@@ -63,6 +63,18 @@ function validateConfig(config, path) {
   if (typeof config.name !== 'string' || !config.name.trim()) throw new Error(`Project config needs a name: ${path}`)
   parseVersion(config.framework)
   if (config.purpose !== undefined && typeof config.purpose !== 'string') throw new Error(`Project purpose must be text: ${path}`)
+  if (config.evolution !== undefined) {
+    const evolution = config.evolution
+    if (!evolution || typeof evolution !== 'object' || Array.isArray(evolution)) {
+      throw new Error(`Project evolution settings must be an object: ${path}`)
+    }
+    for (const field of ['model', 'visualQaModel']) {
+      if (evolution[field] !== undefined &&
+          (typeof evolution[field] !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/.test(evolution[field]))) {
+        throw new Error(`Invalid evolution.${field}: ${path}`)
+      }
+    }
+  }
   return config
 }
 
