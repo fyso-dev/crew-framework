@@ -35,7 +35,21 @@ test('init is idempotent and migrates task history', t => {
   assert.equal(run(cwd, 'init').status, 0)
   assert.equal(readFileSync(join(cwd, '.crew/config.json'), 'utf8'), config)
   assert.equal(readFileSync(join(cwd, '.crew/history/tasks.jsonl'), 'utf8'), history)
-  assert.match(run(cwd, 'report').stdout, /Old task/)
+  assert.match(run(cwd, 'report').stdout, /Old task · Luna \(USD unknown\)/)
+})
+
+test('report shows each task agent USD value or its unknown state', t => {
+  const cwd = project(t)
+  assert.equal(run(cwd, 'init').status, 0)
+  const records = [
+    { id: 'priced', task: 'Measured work', status: 'resolved', evidence: 'Invoice record', agents: { Luna: 0.125 }, lesson: null, reuses: [] },
+    { id: 'unpriced', task: 'Unpriced work', status: 'blocked', evidence: 'No provider record', agents: { Sol: null }, lesson: null, reuses: [] },
+  ]
+  writeFileSync(join(cwd, '.crew/history/tasks.jsonl'), records.map(JSON.stringify).join('\n') + '\n')
+  const result = run(cwd, 'report')
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /priced · resolved · Measured work · Luna \(USD 0\.125\)/)
+  assert.match(result.stdout, /unpriced · blocked · Unpriced work · Sol \(USD unknown\)/)
 })
 
 test('run logs lifecycle without command output or arguments and preserves failure status', t => {

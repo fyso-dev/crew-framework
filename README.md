@@ -6,7 +6,7 @@ Node.js 22 or later is required. From a source checkout, create and install a pa
 
 ```sh
 npm pack
-npm install --global ./fyso-dev-crew-framework-0.2.0.tgz
+npm install --global ./fyso-dev-crew-framework-0.2.1.tgz
 ```
 
 The package includes the CLI, versioned core, skills, tools, templates, and changelog. It excludes `.crew/` project data and runtime logs.

@@ -50,7 +50,9 @@ for (const [index, line] of lines.split('\n').entries()) {
     }
     ids.add(id)
     if (status === 'resolved') resolved++
-    details.push(id + ' · ' + status + ' · ' + task + ' · ' + Object.keys(agents).join(', '),
+    const taskAgents = Object.entries(agents).map(([name, usd]) =>
+      name + ' (USD ' + (usd === null ? 'unknown' : Number(usd.toFixed(8))) + ')').join(', ')
+    details.push(id + ' · ' + status + ' · ' + task + ' · ' + taskAgents,
       '  Evidence · ' + evidence)
     if (lesson) details.push('  Lesson ' + lesson.scope + ' · ' + lesson.text)
     if (reuses.length) details.push('  Reused · ' + reuses.join(', '))
