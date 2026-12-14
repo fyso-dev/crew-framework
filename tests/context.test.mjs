@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const history = [
@@ -76,5 +76,42 @@ test('recalls and reports mixed lesson formats without rewriting task history', 
   assert.match(report, /Lesson local · Keep command arguments private\./)
   assert.match(report, /Lesson candidate · Preserve task IDs\./)
   assert.match(report, /Reused · A/)
+  assert.equal(readFileSync(taskHistory, 'utf8'), original)
+})
+
+test('a reviewer can retrieve exactly one resolved local lesson from the selected project', t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'crew-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const cli = fileURLToPath(new URL('../crew.mjs', import.meta.url))
+  const run = (...args) => spawnSync(process.execPath, [cli, ...args], {
+    cwd, env: { ...process.env, CREW_SESSION: 'REVIEW', CREW_AGENT: 'IndependentReviewer' }, encoding: 'utf8',
+  })
+  assert.equal(run('init').status, 0)
+  mkdirSync(join(cwd, 'project'))
+  assert.equal(run('init', '--state-root', 'project').status, 0)
+  writeFileSync(join(cwd, '.crew/history/tasks.jsonl'), JSON.stringify({
+    ...history[0], evidence: 'Evidence from a different state',
+  }) + '\n')
+  const original = [
+    { ...history[0], lesson: history[0].lesson.text },
+    { ...history[1], lesson: { ...history[1].lesson, scope: 'candidate' } },
+    { ...history[2], status: 'blocked' },
+    ...history.slice(3),
+  ].map(record => JSON.stringify(record)).join('\n') + '\n'
+  const taskHistory = join(cwd, 'project/.crew/history/tasks.jsonl')
+  writeFileSync(taskHistory, original)
+
+  const review = (...args) => run('recall', '--state-root', 'project', '--review', ...args)
+  const lookup = review('A')
+  assert.equal(lookup.status, 0, lookup.stderr)
+  assert.deepEqual(JSON.parse(lookup.stdout), {
+    id: 'A', task: 'Session privacy', evidence: 'Synthetic case A', scope: 'local', rule: 'Keep command arguments private.',
+  })
+  for (const args of [[], ['A', 'extra'], ['missing'], ['a'], ['B'], ['C']]) {
+    const rejected = review(...args)
+    assert.equal(rejected.status, 1)
+    assert.equal(rejected.stdout, '')
+  }
+  assert.doesNotMatch(readFileSync(join(cwd, 'project/.crew/live.log'), 'utf8'), /Synthetic case A|Keep command arguments private/)
   assert.equal(readFileSync(taskHistory, 'utf8'), original)
 })
