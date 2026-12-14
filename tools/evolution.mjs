@@ -8,12 +8,15 @@ export function evolutionHistory(root, session, goal) {
   const file = join(directory, 'tasks.jsonl')
   const key = createHash('sha256').update(goal).digest('hex')
   const records = readStateFile(file).split('\n').filter(line => line.trim()).map(line => JSON.parse(line))
-  const recent = records.filter(record => record.evolution?.session === session && record.evolution.goal === key).slice(-2)
+  const turns = records.filter(record => record.evolution?.session === session && record.evolution.goal === key)
+  const recent = turns.slice(-2)
+  const contribution = turns.findLast(record => record.evolution.contribute === true &&
+    record.status === 'resolved' && record.lesson?.scope === 'candidate')
   const lessonIds = new Set(records.filter(({ lesson }) => {
     if (typeof lesson === 'string') return lesson.trim() !== ''
     return ['local', 'candidate'].includes(lesson?.scope) && typeof lesson.text === 'string' && lesson.text.trim() !== ''
   }).map(record => record.id))
-  return { file, key, recent, lessonIds }
+  return { file, key, recent, contribution, lessonIds }
 }
 
 export function evolutionPrompt(recent) {
@@ -64,7 +67,7 @@ export function providerUsage(usage) {
   return Object.fromEntries(keys.map((key, index) => [key, values[index]]))
 }
 
-export function recordEvolutionOutcome(history, result, { session, agent, model, durationMs, usage }) {
+export function recordEvolutionOutcome(history, result, { session, agent, model, durationMs, usage, contribute }) {
   const record = {
     id: randomUUID(),
     task: result.outcome,
@@ -75,6 +78,9 @@ export function recordEvolutionOutcome(history, result, { session, agent, model,
     reuses: result.reuses ?? [],
     evolution: { session, goal: history.key, model, status: result.status, next: result.next, blocker: result.blocker, durationMs, usage },
   }
+  if (contribute && record.status === 'resolved' && record.lesson?.scope === 'candidate') {
+    record.evolution.contribute = true
+  }
   const fd = openStateLog(history.file)
   try {
     // Legacy history may end with a JSON record without a newline.
@@ -82,4 +88,5 @@ export function recordEvolutionOutcome(history, result, { session, agent, model,
   } finally {
     closeSync(fd)
   }
+  return record
 }

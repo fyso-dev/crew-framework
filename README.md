@@ -64,6 +64,10 @@ Set the project's default development model in `.crew/config.json` under `evolut
 
 The host records verified outcomes and blockers in the private task history. A blocked outcome returns exit code 2. A failed model process or missing outcome returns exit code 1. If the same goal and session already have a complete record, Crew returns its status without another model call. Use `crew report` to inspect the recorded evidence. The private record includes elapsed time and provider token counts when available. Cached input is part of the input count. Missing counts stay unknown, and token counts do not determine USD cost. A model's record still requires review.
 
+Use `crew evolve --contribute <summary-file>` to authorize a local contribution draft if the turn records a verified candidate lesson. Choose a writable file in the current code workspace outside private Crew state. The worker receives the file path and can write a sanitized summary there during the turn, or you can supply a prepared summary. Crew saves the draft in the selected project's private `.crew/proposals/` directory for independent review. Sharing requires separate approval.
+
+If draft creation fails, the candidate remains resolved and the command exits with code 1. Correct the summary and rerun with `--contribute` for the same goal and `CREW_SESSION`. Crew retries the latest opted-in candidate before starting a worker. An identical draft can be reused and an existing draft with different content is preserved. Use plain `crew evolve` to advance a verified checkpoint. You can also use `crew contribute <lesson-id> <summary-file>` to prepare a draft manually.
+
 ## Version boundaries
 
 `VERSION` identifies the installed core. Project settings live in `.crew/config.json`, separate from the reusable framework files. Updates require the same major version and cannot move the project pin backward. Review the [changelog](CHANGELOG.md), [working agreement](core/constitution.md), and [release validation skill](skills/validate-release.md) before adopting a new release.
