@@ -41,6 +41,8 @@ test('rejects local-only lessons and ambiguous IDs', t => {
   const local = { ...candidate, lesson: { scope: 'local', text: candidate.lesson.text } }
   const { root, summaryFile } = fixture(t, [local])
   assert.throws(() => contribute(candidate.id, summaryFile), /candidate/i)
+  writeFileSync(join(root, '.crew/history/tasks.jsonl'), JSON.stringify({ ...candidate, lesson: candidate.lesson.text }) + '\n')
+  assert.throws(() => contribute(candidate.id, summaryFile), /candidate/i)
   writeFileSync(join(root, '.crew/history/tasks.jsonl'), [candidate, candidate].map(JSON.stringify).join('\n'))
   assert.throws(() => contribute(candidate.id, summaryFile), /exactly one/i)
 })
