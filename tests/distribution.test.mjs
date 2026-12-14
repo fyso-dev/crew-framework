@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs'
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -77,4 +77,22 @@ test('a packed release isolates project histories and carries a reviewed core ch
   run(second, 'update', '--state-root', '../crew-dev')
   assert.equal(JSON.parse(run(first, 'status')).framework, manifest.version)
   assert.equal(read(history), original)
+})
+
+test('a fresh source checkout can initialize and run with its tracked framework pin', t => {
+  const checkout = mkdtempSync(join(tmpdir(), 'crew-source-'))
+  t.after(() => rmSync(checkout, { recursive: true, force: true }))
+  for (const entry of ['crew.mjs', 'VERSION', 'core', 'tools']) {
+    cpSync(join(source, entry), join(checkout, entry), { recursive: true })
+  }
+  mkdirSync(join(checkout, '.crew'))
+  cpSync(join(source, '.crew/config.json'), join(checkout, '.crew/config.json'))
+  const run = (...args) => execFileSync(process.execPath, ['crew.mjs', ...args], {
+    cwd: checkout, encoding: 'utf8', stdio: 'pipe',
+  })
+  run('init')
+  const status = JSON.parse(run('status'))
+  assert.equal(status.framework, read(join(checkout, 'VERSION')).trim())
+  assert.equal(status.compatible, true)
+  assert.equal(run('run', 'smoke', process.execPath, '-e', 'console.log("ready")'), 'ready\n')
 })
