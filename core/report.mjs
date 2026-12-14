@@ -1,11 +1,15 @@
-import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { readStateFile, stateDirectory } from '../tools/state-root.mjs'
 
-const recall = process.argv[2] === '--recall'
-const terms = [...new Set(process.argv.slice(3).map(term => term.trim().toLowerCase()).filter(Boolean))]
+const args = process.argv.slice(2)
+const stateRoot = args[0] === '--state-root' ? args.splice(0, 2)[1] : process.cwd()
+const recall = args[0] === '--recall'
+const terms = [...new Set(args.slice(recall ? 1 : 0).map(term => term.trim().toLowerCase()).filter(Boolean))]
 if (recall && !terms.length) throw Error('Provide one or more keywords')
-const file = '.crew/history/tasks.jsonl'
+const crew = stateDirectory(join(stateRoot, '.crew'))
+const history = stateDirectory(join(crew, 'history'))
 const memories = []
-const lines = readFileSync(file, 'utf8')
+const lines = readStateFile(join(history, 'tasks.jsonl'))
 const ids = new Set()
 const costs = new Map()
 const nonempty = value => typeof value === 'string' && value.trim().length > 0

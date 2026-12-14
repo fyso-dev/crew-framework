@@ -1,8 +1,13 @@
-import { constants as fsConstants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, closeSync, writeSync } from 'node:fs'
-import { existsSync, appendFileSync } from 'node:fs'
+import { constants as fsConstants, fchmodSync, openSync, readFileSync, closeSync, writeSync, existsSync } from 'node:fs'
 import { spawn } from 'node:child_process'
+import { join } from 'node:path'
+import { appendSessionLog, openStateLog, readStateFile, resolveStateRoot, stateDirectory } from './tools/state-root.mjs'
 
 const evolving = process.argv[2] === '--evolve' && process.env.CREW_EVOLVING === '1'
+const stateRoot = evolving && process.argv[3] !== undefined
+  ? resolveStateRoot(process.argv[3])
+  : process.cwd()
+const projectState = join(stateRoot, '.crew')
 const identifier = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/
 
 function requiredIdentifier(name) {
@@ -13,26 +18,33 @@ function requiredIdentifier(name) {
 
 function readTask() {
   if (evolving) {
-    const goal = readFileSync('.crew/goal.md', 'utf8').trim()
+    const goal = readStateFile(join(projectState, 'goal.md')).trim()
     if (!goal) throw Error('Missing project goal')
     const { CREW_SESSION, CREW_AGENT, CREW_MODEL } = process.env
     const identity = 'Assigned identity for all commands and task records: CREW_SESSION=' + CREW_SESSION +
       ' CREW_AGENT=' + CREW_AGENT + ' CREW_MODEL=' + CREW_MODEL + '. Use this exact session ID for the task. Never invent another identity.'
-    return identity + '\n' + goal + '\nComplete one autonomous iteration now. Read the current state, identify the highest-value unmet criterion you can safely improve, explain your decision briefly, implement a small change and test it. Avoid files with existing changes and other workers’ scopes. If blocked or complete, report why. Leave the diff for independent review. Do not commit, push, delegate, start another model, change permissions or use external services. The host records the transcript. Append your verified outcome to .crew/history/tasks.jsonl and check the report. Return the outcome, evidence and next step.'
+    const stateInstructions = stateRoot === process.cwd() ? '' :
+      '\nUse Crew commands with --state-root ' + JSON.stringify(stateRoot) +
+      ' and read roles and knowledge from that root. The code workspace remains the invocation directory. Keep project state private.\n'
+    return identity + stateInstructions + '\n' + goal + '\nComplete one autonomous iteration now. Read the current state, identify the highest-value unmet criterion you can safely improve, explain your decision briefly, implement a small change and test it. Avoid files with existing changes and other workers’ scopes. If blocked or complete, report why. Leave the diff for independent review. Do not commit, push, delegate, start another model, change permissions or use external services. The host records the transcript. Append your verified outcome to ' + join(stateRoot === process.cwd() ? '.' : stateRoot, '.crew', 'history', 'tasks.jsonl') + ' and check the report. Return the outcome, evidence and next step.'
   }
   const task = readFileSync(0, 'utf8')
   if (!task.trim()) throw new Error('task')
   return task
 }
 
-function instructionBlock() {
+function instructionBlock(agent) {
   const core = ['AGENTS.md', 'constitution.md', 'delegation.md', 'learning.md', 'evolution.md']
   const sections = core.map(name => 'core/' + name).filter(path => existsSync(new URL(path, import.meta.url)))
-    .map(path => [path, new URL(path, import.meta.url)])
-  for (const path of ['AGENTS.md', '.crew/config.json', '.crew/purpose.md']) {
-    if (existsSync(path)) sections.push([path, path])
+    .map(path => [path, readFileSync(new URL(path, import.meta.url), 'utf8')])
+  if (existsSync('AGENTS.md')) sections.push(['AGENTS.md', readFileSync('AGENTS.md', 'utf8')])
+  const projectFiles = ['config.json', 'purpose.md']
+  if (stateDirectory(join(projectState, 'agents'), { optional: true })) projectFiles.push(join('agents', agent + '.md'))
+  for (const path of projectFiles) {
+    const text = readStateFile(join(projectState, path), { optional: true })
+    if (text !== null) sections.push([join('.crew', path), text])
   }
-  return sections.map(([path, file]) => `--- ${path} ---\n${readFileSync(file, 'utf8')}`).join('\n')
+  return sections.map(([path, text]) => `--- ${path} ---\n${text}`).join('\n')
 }
 
 function cleanTerminalText(value) {
@@ -43,31 +55,11 @@ function cleanTerminalText(value) {
 }
 
 function ensurePrivateLog(session) {
-  const crewStat = lstatSync('.crew')
-  if (!crewStat.isDirectory() || crewStat.isSymbolicLink()) throw new Error('log path')
-  const directory = '.crew/debug'
-  mkdirSync(directory, { recursive: true, mode: 0o700 })
-  const directoryStat = lstatSync(directory)
-  if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink()) throw new Error('log path')
-  const dirFd = openSync(directory, fsConstants.O_RDONLY)
+  stateDirectory(projectState)
+  const directory = stateDirectory(join(projectState, 'debug'), { create: true })
+  const dirFd = openSync(directory, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW)
   try { fchmodSync(dirFd, 0o700) } finally { closeSync(dirFd) }
-
-  const path = `${directory}/${session}.log`
-  let existing
-  try { existing = lstatSync(path) } catch (error) {
-    if (error.code !== 'ENOENT') throw error
-  }
-  if (existing && (!existing.isFile() || existing.isSymbolicLink())) throw new Error('log path')
-  const flags = fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | fsConstants.O_NOFOLLOW
-  const fd = openSync(path, flags, 0o600)
-  try {
-    if (!fstatSync(fd).isFile()) throw new Error('log path')
-    fchmodSync(fd, 0o600)
-  } catch (error) {
-    closeSync(fd)
-    throw error
-  }
-  return fd
+  return openStateLog(join(directory, session + '.log'))
 }
 
 function logBlock(fd, title, body, session, agent, model) {
@@ -141,8 +133,9 @@ async function main() {
   const session = requiredIdentifier('CREW_SESSION')
   const agent = requiredIdentifier('CREW_AGENT')
   const model = requiredIdentifier('CREW_MODEL')
+  stateDirectory(projectState)
   const task = readTask()
-  const instructions = instructionBlock()
+  const instructions = instructionBlock(agent)
   const prompt = `=== CREW INSTRUCTIONS ===\n${instructions}\n=== TASK ===\n${task}`
   const fd = ensurePrivateLog(session)
   try {
@@ -153,7 +146,7 @@ async function main() {
         logBlock(fd, 'RESPONSE', text, session, agent, model)
         if (evolving) {
           const line = [new Date().toISOString(), session, agent, 'listen', 'MODEL ' + model + ' MESSAGE ' + text.replace(/\s+/g, ' ')].join('  ') + '\n'
-          for (const path of ['.crew/live.log', '.crew/sessions/' + session + '.log']) appendFileSync(path, line, { mode: 0o600 })
+          appendSessionLog(stateRoot, session, line)
         }
         process.stdout.write(text)
         if (!text.endsWith('\n')) process.stdout.write('\n')

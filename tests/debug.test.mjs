@@ -1,17 +1,19 @@
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+const cli = fileURLToPath(new URL('../crew.mjs', import.meta.url))
 const debugScript = fileURLToPath(new URL('../debug.mjs', import.meta.url))
 const originalPath = process.env.PATH ?? ''
 
 function fixture() {
   const root = mkdtempSync(path.join(os.tmpdir(), 'crew-debug-'))
   writeFileSync(path.join(root, 'debug.mjs'), readFileSync(debugScript))
+  cpSync(new URL('../tools', import.meta.url), path.join(root, 'tools'), { recursive: true })
   const bin = path.join(root, 'bin')
   mkdirSync(bin)
   mkdirSync(path.join(root, 'core'))
@@ -31,7 +33,7 @@ function fixture() {
   const capturePath = path.join(root, 'captured.json')
   const fake = `#!/usr/bin/env node
 const fs = require('node:fs')
-const captured = { args: process.argv.slice(2), input: fs.readFileSync(0, 'utf8') }
+const captured = { args: process.argv.slice(2), cwd: process.cwd(), input: fs.readFileSync(0, 'utf8') }
 fs.writeFileSync(process.env.CAPTURE_PATH, JSON.stringify(captured))
 process.stderr.write('RAW_DIAGNOSTIC_SECRET\\n')
 const emit = event => process.stdout.write(JSON.stringify(event) + '\\n')
@@ -156,4 +158,46 @@ test('evolution forwards the project goal and assigned identity to a workspace-l
   const live = readFileSync(path.join(fx.root, '.crew/live.log'), 'utf8')
   assert.match(live, /SELF  Lead  listen  MODEL gpt-6-luna MESSAGE Public answer/)
   assert.doesNotMatch(live, /instruction secret|RAW_DIAGNOSTIC_SECRET/)
+})
+
+test('evolve uses the authoritative goal, assigned role, and logs without changing the code cwd', t => {
+  const fx = fixture()
+  t.after(() => rmSync(fx.root, { recursive: true, force: true }))
+  const code = path.join(fx.root, 'code')
+  mkdirSync(code)
+  const state = path.join(fx.root, 'state')
+  mkdirSync(state)
+  const env = {
+    ...process.env,
+    PATH: fx.bin + path.delimiter + path.dirname(process.execPath),
+    CAPTURE_PATH: fx.capturePath,
+    FAKE_MODE: 'success',
+    CREW_SESSION: 'SHARED',
+    CREW_AGENT: 'Lead',
+    CREW_MODEL: 'test-model',
+  }
+  delete env.CREW_EVOLVING
+  const crew = (...args) => spawnSync(process.execPath, [cli, ...args], {
+    cwd: code, env, encoding: 'utf8',
+  })
+  const init = crew('init', '--state-root', '../state', 'Shared project purpose')
+  assert.equal(init.status, 0, init.stderr)
+  writeFileSync(path.join(code, 'AGENTS.md'), 'Code worktree instructions')
+  writeFileSync(path.join(state, '.crew/goal.md'), 'Authoritative goal')
+  writeFileSync(path.join(state, '.crew/agents/Lead.md'), 'Authoritative role')
+  const result = crew('evolve', '--state-root', '../state')
+  assert.equal(result.status, 0, result.stderr)
+  const captured = JSON.parse(readFileSync(fx.capturePath, 'utf8'))
+  assert.equal(captured.cwd, realpathSync(code))
+  assert.ok(captured.args.includes('workspace-write'))
+  assert.ok(!captured.args.includes('--add-dir'))
+  for (const text of ['Code worktree instructions', 'Authoritative goal', 'Authoritative role', 'Shared project purpose', '--state-root']) {
+    assert.ok(captured.input.includes(text))
+  }
+  const live = readFileSync(path.join(state, '.crew/live.log'), 'utf8')
+  const debug = readFileSync(path.join(state, '.crew/debug/SHARED.log'), 'utf8')
+  assert.match(live, /SHARED  Lead  listen  MODEL test-model MESSAGE Public answer/)
+  assert.doesNotMatch(live, /Authoritative goal|Authoritative role|Shared project purpose/)
+  assert.match(debug, /Authoritative role/)
+  assert.equal(existsSync(path.join(code, '.crew')), false)
 })
