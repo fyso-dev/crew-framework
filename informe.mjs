@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 
 const consulta = process.argv[2] === '--recordar'
-const terminos = process.argv.slice(3).map(t => t.toLowerCase())
+const terminos = [...new Set(process.argv.slice(3).map(t => t.trim().toLowerCase()).filter(Boolean))]
 if (consulta && !terminos.length) throw Error('Indicá una o más palabras clave')
 const archivo = consulta ? 'tareas.jsonl' : process.argv[2] ?? 'tareas.jsonl'
 const recuerdos = []
@@ -28,9 +28,10 @@ for (const [i, linea] of lineas.split('\n').entries()) {
     }
     if (consulta) {
       ids.add(id)
-      if (leccion && terminos.some(t => (tarea + ' ' + leccion.texto).toLowerCase().includes(t))) {
-        recuerdos.push({ id, estado, regla: leccion.texto })
-      }
+      if (!leccion) continue
+      const contenido = (tarea + ' ' + leccion.texto).toLowerCase()
+      const puntos = terminos.filter(t => contenido.includes(t)).length
+      if (puntos) recuerdos.push({ puntos, posicion: i, dato: { id, estado, regla: leccion.texto } })
       continue
     }
     for (const [nombre, usd] of Object.entries(agentes)) {
@@ -63,7 +64,8 @@ function costo(usd, medidos, pendientes) {
   return importe + (pendientes ? ' · sin medir ' + pendientes : '')
 }
 if (consulta) {
-  console.log(JSON.stringify(recuerdos.slice(-3)))
+  recuerdos.sort((a, b) => b.puntos - a.puntos || b.posicion - a.posicion)
+  console.log(JSON.stringify(recuerdos.slice(0, 3).map(r => r.dato)))
 } else {
   console.log('Tareas ' + ids.size + ' · resueltas ' + resueltas + ' · bloqueadas ' + (ids.size - resueltas))
   console.log('Gasto conocido · ' + costo(total, conocidos, faltan))

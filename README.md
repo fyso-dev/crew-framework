@@ -16,7 +16,7 @@ node informe.mjs --recordar excepción reembolso
 node informe.mjs
 ```
 
-El primer comando usa datos ficticios. El segundo devuelve hasta tres lecciones locales recientes que contienen alguno de los términos en el título o la lección. El tercero muestra el historial local completo. En una copia nueva los dos últimos empiezan vacíos.
+El primer comando usa datos ficticios. El segundo devuelve hasta tres lecciones locales. Prioriza la cantidad de términos distintos encontrados en el título o el texto y desempata por incorporación más reciente. Busca fragmentos literales, sin distinguir mayúsculas. El tercero muestra el historial local completo. En una copia nueva los dos últimos empiezan vacíos.
 
 ## Registrar una tarea
 
