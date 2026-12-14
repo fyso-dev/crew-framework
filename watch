@@ -1,6 +1,16 @@
 #!/bin/sh
 SCRIPT_DIR=$(CDPATH= cd "$(dirname "$0")" && pwd) || exit 1
 cd "$SCRIPT_DIR" || exit 1
+if [ "$#" -eq 2 ] && [ "$1" = "--debug" ]; then
+  case "$2" in
+    ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9_.-]*) echo 'Invalid session ID' >&2; exit 2 ;;
+  esac
+  exec tail -n +1 -f ".crew/debug/$2.log"
+fi
+if [ "$#" -ne 0 ]; then
+  echo 'Usage: ./watch [--debug SESSION]' >&2
+  exit 2
+fi
 tail -n 100 -f .crew/live.log | awk '
   ($4 != "say" && $4 != "listen") || $5 != "MODEL" || $7 != "MESSAGE" { next }
   {

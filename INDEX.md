@@ -6,4 +6,5 @@
 - [Project](.crew/INDEX.md) identifies this team.
 - [Tests](tests/INDEX.md) verify behavior.
 - [Documentation](docs/INDEX.md) records measurements and design.
-- [watch](watch) shows public agent messages from the live log.
+- [watch](watch) shows public agent messages or a private session trace.
+- [debug.mjs](debug.mjs) runs a read-only Codex turn with private tracing.

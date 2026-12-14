@@ -26,3 +26,11 @@ For a Codex CLI task already authorized to run, pipe its JSON output into `node 
 ## Cost
 
 Reading local files, recording events and filtering an existing stream require no model calls. Writing an update with a model or running a model-backed command can consume tokens. The logger does not meter those costs. Record known spend in the private history and leave unknown amounts null.
+
+## Private prompt trace
+
+Run `./watch --debug SELF-003` to follow this checkout's first private trace. This initial handoff was recorded manually. For new Codex turns started through the debug runner, set CREW_SESSION, CREW_AGENT and CREW_MODEL, then pass the task on standard input to `node debug.mjs`. Use a model ID available to your Codex account.
+
+The runner sends the Crew files and task to Codex in a single request through the CLI. INSTRUCTIONS contains the files Crew includes, PROMPT contains the submitted task and RESPONSE contains completed public agent messages. These are the inputs Crew controls. Provider system instructions, internal reasoning, tool activity and other chat sessions are outside this trace.
+
+The viewer only reads local files. The runner starts a real model turn and can incur costs. Only use it with trusted project files and non-sensitive tasks. Full text remains in `.crew/debug/<session>.log` until you remove it. Git ignores the directory. Keep these files private.

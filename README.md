@@ -11,17 +11,19 @@ node crew.mjs init
 ./watch
 ```
 
-The live log spans all sessions. `./watch` shows only public LLM messages in UTC time, agent, and model format; it starts with the latest 100 log lines and follows new messages. You can also run the script by absolute path from another directory. Use `ls -lt .crew/sessions` to find individual files. Watching logs and running the local report require no model calls.
+The live log spans all sessions. `./watch` shows only public LLM messages in UTC time, agent, and model format. It starts with the latest 100 log lines and follows new messages. You can also run the script by absolute path from another directory. Use `ls -lt .crew/sessions` to find individual files. Watching logs and running the local report require no model calls.
+
+For the private instructions, prompt and replies from a recorded turn, use `./watch --debug SELF-003` in the original checkout. See [private prompt tracing](docs/sessions.md#private-prompt-trace) before starting a new turn. Traces are local and do not travel with a clone.
 
 ## Coordinate agents
 
-Use Luna by default for routine execution, testing, and review. Use Sol for more complex implementation when warranted. Reserve Astra for high impact design, unresolved hard blockers, risk, or an explicit request. Reuse active workers when practical. Explain escalations briefly in public progress. These are assignment guidelines. Setting `CREW_MODEL` records attribution and does not switch the host model.
+Use Luna by default for routine execution, testing, and review. Use Sol for more complex implementation when warranted. Reserve Astra for high impact design, unresolved hard blockers, risk, or an explicit request. Reuse active workers when practical. Explain escalations briefly in public progress. These are assignment guidelines. CREW_MODEL identifies the speaker in normal logs. The optional debug runner also passes it to the Codex CLI for its own turn.
 
 Set `CREW_SESSION`, `CREW_AGENT`, and `CREW_MODEL` for each participant. Publish concise progress or a final result with `node crew.mjs say 'public text'`, or provide the message on standard input. Follow agent work by piping `codex exec --json` into `node crew.mjs listen`. It forwards only completed `agent_message` text. See [session observation](docs/sessions.md) for instructions, privacy limits, and pipeline handling.
 
 ## Work on Crew
 
-Use a unique task ID for CREW_SESSION. Set CREW_AGENT and CREW_MODEL for each participant. Without CREW_SESSION each invocation gets a new session ID; without CREW_AGENT the agent name is local.
+Use a unique task ID for CREW_SESSION. Set CREW_AGENT and CREW_MODEL for each participant. Without CREW_SESSION each invocation gets a new session ID. Without CREW_AGENT the agent name is local.
 
 ```sh
 node crew.mjs recall session privacy
