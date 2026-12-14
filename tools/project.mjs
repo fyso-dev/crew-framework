@@ -66,8 +66,7 @@ function validateConfig(config, path) {
   return config
 }
 
-function projectPaths() {
-  const root = process.cwd()
+function projectPaths(root = process.cwd()) {
   const crew = join(root, '.crew')
   return {
     root,
@@ -88,6 +87,10 @@ function loadProject(paths, { allowLegacy = false } = {}) {
   const legacy = allowLegacy ? readJsonFile(paths.legacyConfig, { optional: true }) : null
   if (legacy) return validateConfig(legacy, paths.legacyConfig)
   throw new Error('Project is not initialized; run init first')
+}
+
+export function loadProjectConfig(root, options) {
+  return loadProject(projectPaths(root), options)
 }
 
 function writeNewFile(path, contents, mode = 0o600) {
@@ -162,10 +165,10 @@ function ensureHistory(paths, isLegacyCheckout) {
   if (!destination) writeNewFile(paths.history, '', 0o600)
 }
 
-function initialize(version, purpose = '') {
+function initialize(version, purpose = '', root = process.cwd()) {
   parseVersion(version)
   if (typeof purpose !== 'string') throw new Error('Purpose must be text')
-  const paths = projectPaths()
+  const paths = projectPaths(root)
   ensureDirectory(paths.crew)
 
   const existingConfig = readJsonFile(paths.config, { optional: true })
@@ -189,12 +192,12 @@ function initialize(version, purpose = '') {
   ensureDirectory(paths.historyDirectory)
   ensureHistory(paths, isLegacyCheckout)
   ensureLocalIgnore(join(paths.crew, '.gitignore'))
-  return status(version)
+  return status(version, root)
 }
 
-function status(version) {
+function status(version, root = process.cwd()) {
   parseVersion(version)
-  const paths = projectPaths()
+  const paths = projectPaths(root)
   const config = loadProject(paths, { allowLegacy: true })
   return {
     name: config.name,
@@ -205,9 +208,9 @@ function status(version) {
   }
 }
 
-function update(version) {
+function update(version, root = process.cwd()) {
   const installed = parseVersion(version)
-  const paths = projectPaths()
+  const paths = projectPaths(root)
   ensureDirectory(paths.crew)
   let config = readJsonFile(paths.config, { optional: true })
   let path = paths.config
@@ -220,10 +223,10 @@ function update(version) {
   const current = parseVersion(config.framework)
   if (installed.major !== current.major) throw new Error('Update cannot change the major version')
   if (compareVersions(installed, current) < 0) throw new Error('Update cannot downgrade the framework version')
-  if (config.framework === version && path === paths.config) return status(version)
+  if (config.framework === version && path === paths.config) return status(version, root)
 
   if (path === paths.legacyConfig) {
-    initialize(version, config.purpose ?? '')
+    initialize(version, config.purpose ?? '', root)
     config = readJsonFile(paths.config)
     path = paths.config
     validateConfig(config, path)
@@ -237,7 +240,7 @@ function update(version) {
     unlinkSync(temporary)
     throw error
   }
-  return status(version)
+  return status(version, root)
 }
 
 export { initialize, status, update }

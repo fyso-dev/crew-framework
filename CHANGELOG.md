@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- Select a project state root explicitly across worktrees with `--state-root`.
+- Set the code directory separately with `crew run --cwd` and forward child arguments unchanged.
+- Keep sessions, reports, contribution drafts, and evolution evidence in the selected project.
+
 ## 0.2.1
 
 - Display recorded USD for each task agent and label null values as USD unknown. Do not infer dollar costs from Codex token telemetry.

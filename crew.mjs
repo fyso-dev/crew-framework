@@ -1,13 +1,30 @@
 #!/usr/bin/env node
-import { initialize, status, update } from './tools/project.mjs'
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { initialize, loadProjectConfig, status, update } from './tools/project.mjs'
+import { appendSessionLog, resolveStateRoot, stateDirectory } from './tools/state-root.mjs'
+import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { basename } from 'node:path'
+import { basename, resolve, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createInterface } from 'node:readline'
 
 const [command, ...args] = process.argv.slice(2)
+const options = new Map()
+while (args[0] === '--state-root' || args[0] === '--cwd') {
+  const [name, value] = args.splice(0, 2)
+  if (!value?.trim() || value.startsWith('--')) throw Error(`Expected a path after ${name}`)
+  if (options.has(name)) throw Error(`Duplicate option: ${name}`)
+  if (name === '--cwd' && command !== 'run') throw Error('--cwd requires the run command')
+  options.set(name, value)
+}
+if (args[0] === '--') args.shift()
+const invocationCwd = process.cwd()
+const stateOption = options.get('--state-root')
+const codeCwd = resolve(invocationCwd, options.get('--cwd') ?? '.')
+const allowLegacy = command === 'status' || command === 'update'
+const stateRoot = stateOption === undefined ? invocationCwd :
+  resolveStateRoot(stateOption, invocationCwd, { initialize: command === 'init', allowLegacy })
+
 const session = process.env.CREW_SESSION ?? randomUUID()
 const agent = process.env.CREW_AGENT ?? 'local'
 const model = process.env.CREW_MODEL ?? 'unknown'
@@ -17,26 +34,23 @@ const executor = isRun && (args[0] === 'node' || args[0] === process.execPath) ?
 const valid = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/.test(value)
 if (![session, agent, label].every(valid)) throw Error('Invalid session, agent or action label')
 if (isRun && !valid(model)) throw Error('Invalid model')
-const project = '.crew/config.json'
 const version = readFileSync(new URL('./VERSION', import.meta.url), 'utf8').trim()
 const report = fileURLToPath(new URL('./core/report.mjs', import.meta.url))
 const shaPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i
 
-function gitRead(parameters) {
-  return spawnSync('git', parameters, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+function gitRead(parameters, cwd = invocationCwd) {
+  return spawnSync('git', parameters, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
 }
 
-function headSha() {
-  const result = gitRead(['rev-parse', '--verify', 'HEAD'])
+function headSha(cwd) {
+  const result = gitRead(['rev-parse', '--verify', 'HEAD'], cwd)
   const sha = result.status === 0 ? result.stdout.trim() : ''
   return shaPattern.test(sha) ? sha : null
 }
 
 function log(event) {
   const line = [new Date().toISOString(), session, isRun ? 'requested_by=' + agent : agent, label, event + (isRun ? ' executor=' + executor + ' model=' + model : '')].join('  ') + '\n'
-  for (const file of ['.crew/sessions/' + session + '.log', '.crew/live.log']) {
-    appendFileSync(file, line, { mode: 0o600 })
-  }
+  appendSessionLog(stateRoot, session, line)
 }
 
 function publicMessage(text) {
@@ -48,21 +62,15 @@ function publicMessage(text) {
 }
 
 async function execute() {
-  if (command === 'init') {
-    initialize(version, args[0])
-    return 0
-  }
-  if (command === 'update') update(version)
+  if (command === 'update') update(version, stateRoot)
   if (command === 'status' || command === 'update') {
-    console.log(JSON.stringify(status(version), null, 2))
+    console.log(JSON.stringify({ ...status(version, stateRoot), stateRoot }, null, 2))
     return 0
   }
-  const config = JSON.parse(readFileSync(project, 'utf8'))
-  if (config.framework !== version) throw Error('Project and framework versions differ')
   if (command === 'evolve' && !args.length) {
     if (process.env.CREW_EVOLVING) throw Error('Nested evolution is disabled')
     const runner = fileURLToPath(new URL('./debug.mjs', import.meta.url))
-    const result = spawnSync(process.execPath, [runner, '--evolve'], {
+    const result = spawnSync(process.execPath, [runner, '--evolve', stateRoot], {
       stdio: 'inherit',
       env: { ...process.env, CREW_EVOLVING: '1', CREW_SESSION: session,
         CREW_AGENT: process.env.CREW_AGENT ?? 'Crew', CREW_MODEL: process.env.CREW_MODEL ?? 'gpt-6-luna' }
@@ -72,13 +80,13 @@ async function execute() {
   }
   if (command === 'contribute' && args.length === 2) {
     const { contribute } = await import('./tools/contribute.mjs')
-    console.log(contribute(...args))
+    console.log(contribute(args[0], args[1], stateOption === undefined ? '.' : stateRoot))
     return 0
   }
   let invocation
   if (command === 'run' && args.length) invocation = args
-  else if (command === 'report' && !args.length) invocation = [process.execPath, report]
-  else if (command === 'recall') invocation = [process.execPath, report, '--recall', ...args]
+  else if (command === 'report' && !args.length) invocation = [process.execPath, report, '--state-root', stateRoot]
+  else if (command === 'recall') invocation = [process.execPath, report, '--state-root', stateRoot, '--recall', ...args]
   else if (command === 'verify-push' && !args.length) {
     const branchResult = gitRead(['symbolic-ref', '--quiet', '--short', 'HEAD'])
     const branch = branchResult.status === 0 ? branchResult.stdout.trim() : ''
@@ -105,23 +113,28 @@ async function execute() {
   else throw Error('Expected init, evolve, status, update, contribute <id> <summary-file>, report, recall <keywords>, verify-push, say <text>, listen, or run <label> <executable> [args]')
   const [program, ...parameters] = invocation
   const isGitCommit = command === 'run' && basename(program) === 'git' && parameters[0] === 'commit'
-  const previousHead = isGitCommit ? headSha() : null
-  const result = spawnSync(program, parameters, { stdio: 'inherit', env: { ...process.env, CREW_SESSION: session } })
+  const previousHead = isGitCommit ? headSha(codeCwd) : null
+  const result = spawnSync(program, parameters, { cwd: codeCwd, stdio: 'inherit', env: { ...process.env, CREW_SESSION: session, CREW_STATE_ROOT: stateRoot } })
   if (result.error) throw result.error
   if (isGitCommit && result.status === 0) {
-    const currentHead = headSha()
+    const currentHead = headSha(codeCwd)
     if (currentHead && currentHead !== previousHead) log('COMMIT ' + currentHead)
   }
   return result.status ?? 1
 }
 
-if (command !== 'init' && !existsSync(project) && !(['status', 'update'].includes(command) && existsSync('.crew/project.json'))) throw Error('Run node crew.mjs init first')
-mkdirSync('.crew/sessions', { recursive: true, mode: 0o700 })
+if (command === 'init') {
+  initialize(version, args[0] ?? '', stateRoot)
+} else {
+  stateDirectory(join(stateRoot, '.crew'))
+  const config = loadProjectConfig(stateRoot, { allowLegacy })
+  if (!allowLegacy && config.framework !== version) throw Error('Project and framework versions differ')
+}
 const start = performance.now()
 log('START')
 let code = 1
 try {
-  code = await execute()
+  code = command === 'init' ? 0 : await execute()
   process.exitCode = code
 } finally {
   log((code === 0 ? 'END' : 'FAIL') + ' exit=' + code + ' ' + Math.round(performance.now() - start) + 'ms')

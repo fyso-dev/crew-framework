@@ -1,37 +1,91 @@
-import { lstatSync, readFileSync } from 'node:fs'
-import { isAbsolute, resolve, join } from 'node:path'
+import {
+  closeSync,
+  constants,
+  fchmodSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  writeSync,
+} from 'node:fs'
+import { resolve, join } from 'node:path'
+import { loadProjectConfig } from './project.mjs'
 
-function safeDirectory(path) {
+export function stateDirectory(path, { create = false, optional = false } = {}) {
+  if (create) mkdirSync(path, { recursive: true, mode: 0o700 })
   let stat
   try { stat = lstatSync(path) } catch (error) {
-    if (error.code === 'ENOENT') throw new Error(`Project state directory does not exist: ${path}`)
-    throw error
+    if (error.code !== 'ENOENT') throw error
+    if (optional) return null
+    throw new Error(`Project state directory does not exist: ${path}`)
   }
-  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error(`Unsafe project state directory: ${path}`)
+  if (!stat.isDirectory()) throw new Error(`Unsafe project state directory: ${path}`)
+  return path
 }
 
-export function resolveStateRoot(value, invocationCwd = process.cwd()) {
-  if (typeof value !== 'string' || !value.trim()) throw new Error('State root must be a non-empty path')
-  const root = resolve(invocationCwd, value)
-  if (!isAbsolute(root)) throw new Error('State root must resolve to an absolute path')
-
-  safeDirectory(root)
-  const crew = join(root, '.crew')
-  safeDirectory(crew)
-  const configPath = join(crew, 'config.json')
-  let stat
-  try { stat = lstatSync(configPath) } catch (error) {
-    if (error.code === 'ENOENT') throw new Error(`Project state config is missing: ${configPath}`)
+export function readStateFile(path, { optional = false } = {}) {
+  let fd
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  } catch (error) {
+    if (optional && error.code === 'ENOENT') return null
+    if (error.code === 'ELOOP') throw new Error(`Unsafe project state file: ${path}`)
     throw error
   }
-  if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`Unsafe project state config: ${configPath}`)
-
-  let config
-  try { config = JSON.parse(readFileSync(configPath, 'utf8')) } catch {
-    throw new Error(`Invalid project state config: ${configPath}`)
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error(`Unsafe project state file: ${path}`)
+    return readFileSync(fd, 'utf8')
+  } finally {
+    closeSync(fd)
   }
-  if (!config || typeof config !== 'object' || Array.isArray(config) || typeof config.name !== 'string' || !config.name.trim() || typeof config.framework !== 'string' || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(config.framework)) {
-    throw new Error(`Invalid project state config: ${configPath}`)
+}
+
+export function resolveStateRoot(value, invocationCwd = process.cwd(), { initialize = false, allowLegacy = false } = {}) {
+  if (typeof value !== 'string' || !value.trim()) throw new Error('State root must be a non-empty path')
+  const root = stateDirectory(resolve(invocationCwd, value))
+  const crew = stateDirectory(join(root, '.crew'), { optional: initialize })
+  if (!initialize) loadProjectConfig(root, { allowLegacy })
+  if (crew) {
+    for (const name of ['agents', 'skills', 'knowledge', 'history', 'sessions', 'debug', 'proposals']) {
+      stateDirectory(join(crew, name), { optional: true })
+    }
   }
   return root
+}
+
+export function openStateLog(path) {
+  let stat
+  try { stat = lstatSync(path) } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+  if (stat && (!stat.isFile() || stat.nlink !== 1)) throw new Error(`Unsafe project state log: ${path}`)
+  const fd = openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600)
+  try {
+    const opened = fstatSync(fd)
+    if (!opened.isFile() || opened.nlink !== 1) throw new Error(`Unsafe project state log: ${path}`)
+    fchmodSync(fd, 0o600)
+    return fd
+  } catch (error) {
+    closeSync(fd)
+    throw error
+  }
+}
+
+export function appendSessionLog(root, session, line) {
+  const crew = stateDirectory(join(root, '.crew'))
+  const sessions = stateDirectory(join(crew, 'sessions'), { create: true })
+  const sessionLog = openStateLog(join(sessions, session + '.log'))
+  try {
+    const liveLog = openStateLog(join(crew, 'live.log'))
+    try {
+      // One append write per record per file keeps concurrent writers from interleaving records.
+      writeSync(sessionLog, line)
+      writeSync(liveLog, line)
+    } finally {
+      closeSync(liveLog)
+    }
+  } finally {
+    closeSync(sessionLog)
+  }
 }

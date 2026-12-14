@@ -42,6 +42,10 @@ test('a packed release isolates project histories and carries a reviewed core ch
   writeFileSync(history, original)
   assert.match(run(first, 'report'), /private-task/)
   assert.doesNotMatch(run(second, 'report'), /private-task/)
+  assert.match(run(second, 'report', '--state-root', '../crew-dev'), /private-task/)
+  const codeCwd = run(first, 'run', '--state-root', '.', '--cwd', '../crew-qa', 'cwd',
+    process.execPath, '-e', 'console.log(require("node:path").basename(process.cwd()))')
+  assert.equal(codeCwd.trim(), 'crew-qa')
   const summary = 'Check the release archive for local history before installation.'
   writeFileSync(join(first, 'summary.md'), summary)
   const proposalPath = run(first, 'contribute', 'A1', 'summary.md').trim()
@@ -70,6 +74,7 @@ test('a packed release isolates project histories and carries a reviewed core ch
   assert.doesNotMatch(read(rule), /private-text/)
   assert.equal(read(history), original)
   assert.equal(JSON.parse(run(first, 'status')).compatible, false)
-  run(first, 'update')
+  run(second, 'update', '--state-root', '../crew-dev')
+  assert.equal(JSON.parse(run(first, 'status')).framework, manifest.version)
   assert.equal(read(history), original)
 })
