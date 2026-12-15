@@ -15,6 +15,8 @@ import { crewFiles, crewCatalog } from './crew.mjs'
 import { bounded } from './redact.mjs'
 import { codexConversations } from './transcripts.mjs'
 import { codexThreadId } from '../tools/state-root.mjs'
+import { readHeartbeats } from '../tools/run-liveness.mjs'
+import { enqueueQuestion, InboxRequestError, listQuestions, questionTicket, readQuestion } from '../tools/supervisor-inbox.mjs'
 
 import { trackCrewChanges } from './changes.mjs'
 
@@ -54,10 +56,13 @@ async function recentEvents(log, {etendo}) {
     const chat = message.exec(detail)
     if (!chat && action === 'say') return []
     const requested = identity.startsWith('requested_by=')
+    const execution = requested && /^(?:START|END|FAIL)\b/.test(detail) &&
+      / execution=([a-f0-9-]{36})$/.exec(detail)
     return [{time, session, agent:identity.replace(/^requested_by=/, ''), action,
+      ...(execution ? {executionId:execution[1]} : {}),
       ...(!etendo && requested ? {requested} : {}),
       ...(!etendo && action === 'listen' && !requested ? {provider:'Codex'} : {}),
-      type:chat ? 'message' : 'activity', model:chat?.[1] ?? null, text:bounded(chat?.[2] ?? detail, 16000)}]
+      type:chat ? 'message' : 'activity', model:chat?.[1] ?? null, text:bounded(chat?.[2] ?? (execution ? detail.slice(0,execution.index) : detail), 16000)}]
   })
 }
 
@@ -157,7 +162,7 @@ function linkLaunches(events, launches, available) {
     if (event.run || event.boundId) {
       return available.has(event.session + '/' + event.boundId) ? {...event, conversationId:event.boundId} : event
     }
-    const key = JSON.stringify([event.session, event.agent, event.action])
+    const key = JSON.stringify([event.session, event.agent, event.action, event.executionId])
     const running = active.get(key) ?? []
     if (phase === 'START') {
       const id = launches.get(event)
@@ -205,9 +210,49 @@ export async function startUi(logPath, {etendo = false, mode, transcriptRoots = 
       res.writeHead(status, { ...headers, 'Content-Type': type })
       res.end(body)
     }
-    if (req.method !== 'GET' || req.headers.host !== `127.0.0.1:${server.address().port}`) {
+    const host = `127.0.0.1:${server.address().port}`
+    if (req.headers.host !== host) {
       return send(403, 'text/plain', 'Forbidden')
     }
+    if (!etendo && (req.url === '/questions' || req.url?.startsWith('/questions?'))) {
+      const origin = 'http://' + host
+      const site = req.headers['sec-fetch-site']
+      const post = req.method === 'POST'
+      const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
+      if (req.headersDistinct.host?.length !== 1 ||
+          (site && site !== 'same-origin' && (post || site !== 'none')) ||
+          (req.headers.origin !== undefined && req.headers.origin !== origin) ||
+          (post && (req.headers.origin !== origin || req.headers['x-crew-request'] !== 'supervisor'))) {
+        return json(403, {error:'Forbidden'})
+      }
+      if (!post && req.method !== 'GET') return json(405, {error:'Method not allowed'})
+      try {
+        const query = new URLSearchParams(req.url.slice('/questions?'.length))
+        if (post ? req.url !== '/questions' : query.size !== 1 || !query.has('ticket')) {
+          return json(400, {error:'Invalid question request'})
+        }
+        const question = post ? await readQuestion(req) : null
+        const ticket = question?.ticket ?? query.get('ticket')
+        if (!questionTicket.test(ticket)) return json(400, {error:'Invalid ticket'})
+        const known = lines => lines.some(line => row.exec(line)?.[2] === ticket)
+        if (!known(await recentLines(log, {privateFile:true}))) {
+          const sessions = resolve(state, 'sessions')
+          const folder = await lstat(sessions).catch(() => null)
+          if (!folder?.isDirectory() || (folder.mode & 0o022) ||
+              !known(await recentLines(resolve(sessions, ticket + '.log'), {privateFile:true}))) {
+            return json(404, {error:'Unknown ticket'})
+          }
+        }
+        return json(200, {questions:question ? enqueueQuestion(state, question) : listQuestions(state, ticket)})
+      } catch (error) {
+        if (error instanceof InboxRequestError) {
+          req.resume()
+          return json(error.status, {error:error.message})
+        }
+        return json(503, {error:'Supervisor inbox unavailable'})
+      }
+    }
+    if (req.method !== 'GET') return send(403, 'text/plain', 'Forbidden')
     if (req.url === '/') return send(200, 'text/html; charset=utf-8', page)
     if (req.url !== '/events' && req.url !== '/catalog') return send(404, 'text/plain', 'Not found')
     const fetchSite = req.headers['sec-fetch-site']
@@ -226,6 +271,7 @@ export async function startUi(logPath, {etendo = false, mode, transcriptRoots = 
         return send(200, 'application/json; charset=utf-8', JSON.stringify(catalog))
       }
       const recentCrew = await recentEvents(log,{etendo})
+      await readHeartbeats(state,recentCrew)
       const crew = etendo ? await bindRuns(recentCrew,state) : recentCrew
       const empty = {events:[], usage:{}, instructions:{}}
       const codexRoot = process.env.CODEX_HOME && resolve(process.env.CODEX_HOME, 'sessions')
@@ -246,7 +292,8 @@ export async function startUi(logPath, {etendo = false, mode, transcriptRoots = 
       const events = [...linked, ...native.filter(e => e.marker || recent.has(e))].sort(byTime)
       const instructions = {...codex.instructions, ...claude.instructions}
       const progressEvents = project ? [...linked, ...native.filter(event => event.marker)] : linked
-      const body = JSON.stringify({events, progress:progress(progressEvents,{etendo}), usage:{...codex.usage, ...claude.usage}, instructions,
+      const body = JSON.stringify({events:events.map(({executionId,live,lastActivity,...event}) => event),
+        progress:progress(progressEvents,{etendo}), usage:{...codex.usage, ...claude.usage}, instructions,
         limits:codex.limits ?? [], optimization:etendo ? await optimizationReports(log) : await projectOptimization(state,crew), changes:await scanChanges(),
         files:await crewFiles(workspace, Object.values(instructions).map(item => item.role))})
       headers.ETag = '"' + createHash('sha256').update(body).digest('base64url') + '"'

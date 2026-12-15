@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os'
 import { delimiter as pathDelimiter, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
+import { setTimeout as delay } from 'node:timers/promises'
+import { heartbeatInterval, heartbeatLifetime } from '../tools/run-liveness.mjs'
 
 const source = fileURLToPath(new URL('../', import.meta.url))
 const read = file => readFileSync(file, 'utf8')
@@ -97,7 +99,7 @@ async function openUi(program, args, options, check) {
   }
 }
 
-async function checkRoleView(html, data, task, threadId) {
+function roleUi(html, data, {hash = '',mode = 'project-transcripts',storage = new Map()} = {}) {
   class Node {
     children = []
     dataset = {}
@@ -128,23 +130,42 @@ async function checkRoleView(html, data, task, threadId) {
   const descendants = (node, match) => node.children.flatMap(child =>
     typeof child === 'string' ? [] : [...(match(child) ? [child] : []), ...descendants(child,match)])
   const body = node => [node.textContent,...node.children.map(child => typeof child === 'string' ? child : body(child))].filter(Boolean).join(' ')
-  const document = {documentElement:{dataset:{ui:'project-transcripts'}}, querySelector:select,
+  const document = {documentElement:{dataset:{ui:mode}}, querySelector:select,
     createElementNS:(_namespace,tag) => new Node(tag),
     createElement:tag => new Node(tag), createTextNode:text => text}
   select('#activity').checked = true
-  const location = new URL('http://fixture/#view=progress&ticket=' + task)
+  const location = new URL('http://fixture/#' + hash)
   const buttons = () => select('#timeline').querySelectorAll('[data-thread]')
   const labels = id => descendants(select(id),node => node.tag === 'strong').map(node => node.textContent)
   const click = button => button.onclick({preventDefault() {}})
   let hashchange
   let snapshot = data
+  let answerQuestions = () => ({ok:true,json:async () => ({questions:[]})})
+  const requests = []
+  let nextId = 0
   const script = html.split('<script>')[1].split('</script>')[0].replace(/\brefresh\(\);\s*$/, '')
   const ui = runInNewContext(script + '\n({refresh, roleLabel})', {
-    document, location, URL, URLSearchParams, setInterval() {}, setTimeout() {},
+    document, location, URL, URLSearchParams, AbortSignal, setInterval() {}, setTimeout() {},
+    crypto:{randomUUID:() => '00000000-0000-4000-8000-' + String(++nextId).padStart(12,'0')},
+    sessionStorage:{getItem:key => storage.get(key),setItem:(key,value) => storage.set(key,value)},
     history:{replaceState:(_state,_title,url) => { location.hash = url.hash }, pushState:(_state,_title,url) => { location.hash = url.hash }},
     window:{addEventListener:(_, listener) => { hashchange = listener }},
-    fetch:async () => ({ok:true, json:async () => snapshot, headers:{get:() => null}}),
+    fetch:async (path,options) => {
+      if (path === 'events') return {ok:true, json:async () => snapshot, headers:{get:() => null}}
+      requests.push({path,options})
+      return answerQuestions(path,options)
+    },
   })
+  return {
+    ui, select, document, location, buttons, labels, click, descendants, body, hashchange, requests, storage,
+    set snapshot(value) { snapshot = value },
+    set answerQuestions(value) { answerQuestions = value },
+  }
+}
+
+async function checkRoleView(html, data, task, threadId) {
+  const fixture = roleUi(html,data,{hash:'view=progress&ticket=' + task})
+  const {ui, select, document, location, buttons, labels, click, descendants, body, hashchange} = fixture
   await ui.refresh()
   assert.deepEqual(['developer','reviewer','supervisor','qa','Luna','Usuario'].map(ui.roleLabel),
     ['Desarrollador','Revisor','Supervisor','QA','Luna','Usuario'])
@@ -173,6 +194,43 @@ async function checkRoleView(html, data, task, threadId) {
   assert.match(body(rounds[1]),/Falló/)
   assert.doesNotMatch(body(select('#timeline')),/Original request|detalle extenso|Terminó listen|00000000/)
   assert.equal((body(select('#timeline')).match(/reviewer 7 reply/g) ?? []).length,1)
+
+  const roleSnapshot = (state) => {
+    fixture.snapshot = {...data,progress:data.progress.map(ticket => ticket.session !== task ? ticket : {
+      ...ticket, steps:ticket.steps.map(step => step.conversationId !== threadId('8') ? step :
+        {...step,end:undefined,exit:undefined,...state}),
+    })}
+  }
+  roleSnapshot({live:true,lastActivity:Date.now()})
+  await ui.refresh()
+  const liveReply = select('#timeline').children[1]
+  const green = node => descendants(node,item => item.className === 'dot live').length
+  assert.match(body(liveReply),/En curso/)
+  assert.equal(green(liveReply),1)
+  assert.equal(green(select('#crew-strip')),1)
+  assert.equal(green(select('#timeline').children[0]),0)
+  click(buttons()[2])
+  assert.equal(green(select('#native-status')),1)
+  select('#activity').checked = false
+  select('#activity').onchange()
+  assert.match(body(select('#native-status')),/En curso/)
+  select('#activity').checked = true
+  select('#activity').onchange()
+  roleSnapshot({lastActivity:Date.now()})
+  await ui.refresh()
+  assert.match(body(select('#native-status')),/Estado sin confirmar.*Última actividad/)
+  assert.equal(green(select('#crew-strip')),0)
+  location.hash = '#view=progress&ticket=' + task
+  hashchange()
+  assert.match(body(select('#progress')),/Estado sin confirmar.*Última actividad/)
+  roleSnapshot({live:true})
+  await ui.refresh()
+  assert.match(body(select('#progress')),/En curso/)
+  assert.equal(green(select('#progress')),2)
+  fixture.snapshot = data
+  await ui.refresh()
+  location.hash = '#ticket=' + task
+  hashchange()
 
   const trigger = buttons()[2]
   const openLabel = trigger.attributes['aria-label']
@@ -204,7 +262,8 @@ async function checkRoleView(html, data, task, threadId) {
   const newer = structuredClone(data.events.find(event => event.marker && event.sessionId === threadId('9')))
   newer.sessionId = '99999999-9999-4999-8999-999999999999'
   newer.time = '2099-01-01T00:00:00Z'
-  snapshot = {...data,events:[...data.events,newer,{...newer,session:'NEW-TASK', sessionId:'88888888-8888-4888-8888-888888888888'}]}
+  let snapshot = {...data,events:[...data.events,newer,{...newer,session:'NEW-TASK', sessionId:'88888888-8888-4888-8888-888888888888'}]}
+  fixture.snapshot = snapshot
   await ui.refresh()
   assert.equal(select('#native-heading').textContent,'Desarrollador')
   assert.match(body(select('#native-timeline')),/developer 8 reply/)
@@ -214,13 +273,14 @@ async function checkRoleView(html, data, task, threadId) {
   assert.equal(refreshedTrigger.textContent,'Cerrar conversación')
   assert.equal(refreshedTrigger.attributes['aria-expanded'],'true')
   snapshot = {...snapshot,events:snapshot.events.filter(event => event.sessionId !== threadId('8'))}
+  fixture.snapshot = snapshot
   await ui.refresh()
   assert.match(body(select('#native-timeline')),/Esta conversación no está disponible/)
   assert.match(location.hash,new RegExp(threadId('8')))
   click(select('#thread-back'))
   assert.equal(document.activeElement,select('#narrative-heading'))
   const afterClose = {...newer,agent:'reviewer',sessionId:'77777777-7777-4777-8777-777777777777'}
-  snapshot = {...snapshot,events:[...snapshot.events,afterClose]}
+  fixture.snapshot = {...snapshot,events:[...snapshot.events,afterClose]}
   await ui.refresh()
   assert.equal(select('#thread-pane').hidden,true)
 
@@ -236,6 +296,237 @@ async function checkRoleView(html, data, task, threadId) {
   assert.equal(buttons()[0].dataset.thread,threadId('1'))
   assert.equal(select('#thread-pane').hidden,true)
 }
+
+function ticketChatFixture() {
+  const uiFile = name => read(join(source,'crew-ui',name))
+  const html = uiFile('index.html')
+    .replace('/*__MARKDOWN__*/',() => uiFile('markdown.mjs').replace(/^export /gm,''))
+    .replace('/*__CONVERSATIONS__*/',() => uiFile('conversations.mjs').replace(/^export /gm,''))
+  const thread = number => '00000000-0000-4000-8000-' + String(number).padStart(12,'0')
+  const time = minute => new Date(Date.UTC(2026,0,1,0,minute)).toISOString()
+  const run = (session,number,agent) => [
+    {session,sessionId:thread(number),agent,provider:'Codex',time:time(number),type:'activity',action:'Sesión',marker:true},
+    {session,sessionId:thread(number),agent,time:time(number),type:'message',text:session + ' transcript ' + number},
+  ]
+  const message = (session,text,minute) => ({session,text,time:time(minute),agent:'supervisor',type:'message',action:'say'})
+  const data = {events:[...run('ONE',1,'reviewer'),...run('ONE',2,'developer'),...run('TWO',3,'reviewer'),
+    ...run('TWO',4,'developer'),...run('TWO',5,'qa'),message('ONE','Answer from ONE',7),message('THREE','Answer from THREE',8)],
+  progress:[
+    {session:'ONE',steps:[],conversations:[{id:thread(1)},{id:thread(2)}]},
+    {session:'TWO',steps:[
+      {agent:'developer',action:'build',start:Date.parse(time(4)),exact:true,conversationId:thread(4)},
+      {agent:'qa',action:'build',start:Date.parse(time(5)),exact:false,conversationId:thread(5)},
+    ],conversations:[{id:thread(3)}]},
+  ],usage:{}}
+  return {html,data,thread,message}
+}
+
+test('project ticket chat keeps the pane open and remembers exact conversations per ticket', async () => {
+  const {html,data,thread} = ticketChatFixture()
+  const fixture = roleUi(html,data,{hash:'ticket=ONE&session=' + thread(1) + '&live=0'})
+  const {ui,select,body,click,location,hashchange,document,storage} = fixture
+  await ui.refresh()
+  const choose = ticket => click(select('#sessions').children.find(button => button.dataset.ticket === ticket))
+  const transcript = () => body(select('#native-timeline'))
+  assert.match(transcript(),/ONE transcript 1/)
+  choose('TWO')
+  assert.equal(select('#thread-pane').hidden,false)
+  assert.match(transcript(),/TWO transcript 4/)
+  assert.doesNotMatch(transcript(),/ONE transcript|TWO transcript 5/)
+  assert.equal(location.hash,'#ticket=TWO&session=' + thread(4) + '&live=0')
+  location.hash = 'ticket=THREE'
+  hashchange()
+  assert.equal(location.hash,'#ticket=THREE&session=supervisor&live=0')
+  assert.match(transcript(),/Answer from THREE/)
+  assert.doesNotMatch(transcript(),/Answer from ONE|TWO transcript/)
+  const reloaded = roleUi(html,data,{hash:location.hash.slice(1),storage})
+  await reloaded.ui.refresh()
+  assert.equal(reloaded.select('#thread-pane').hidden,false)
+  reloaded.click(reloaded.select('#sessions').children.find(button => button.dataset.ticket === 'ONE'))
+  assert.match(reloaded.body(reloaded.select('#native-timeline')),/ONE transcript 1/)
+
+  const navigateFromAgent = select('#sessions').children.find(button => button.dataset.ticket === 'ONE')
+  navigateFromAgent.focus()
+  click(navigateFromAgent)
+  assert.equal(document.activeElement.dataset.ticket,'ONE')
+  assert.match(transcript(),/ONE transcript 1/)
+  select('#thread-pane').onkeydown({key:'Escape',preventDefault() {}})
+  choose('TWO')
+  assert.equal(select('#thread-pane').hidden,true)
+  assert.equal(select('#open-supervisor').hidden,false)
+  click(select('#open-supervisor'))
+  assert.equal(document.activeElement,select('#thread-back'))
+  assert.doesNotMatch(transcript(),/Answer from ONE|Answer from THREE|transcript/)
+  click(select('#thread-back'))
+  assert.equal(document.activeElement,select('#open-supervisor'))
+  assert.equal(fixture.requests.filter(request => request.options.method === 'POST').length,0)
+})
+
+test('project supervisor questions scope drafts, delivery, retries and late results to their ticket', async () => {
+  const {html,data,thread,message} = ticketChatFixture()
+  const fixture = roleUi(html,data,{hash:'ticket=ONE&session=' + thread(1)})
+  const {ui,select,body,click,document,requests} = fixture
+  const response = questions => ({ok:true,json:async () => ({questions})})
+  const waiting = Promise.withResolvers()
+  const firstPost = Promise.withResolvers()
+  const delivered = {id:'delivered-two',text:'Question for TWO',status:'delivered',createdAt:'2026-01-01'}
+  let posts = 0
+  fixture.answerQuestions = (path,options) => {
+    if (path === 'questions?ticket=ONE') return waiting.promise
+    if (path === 'questions?ticket=TWO') return response([delivered])
+    const {text,id} = JSON.parse(options.body)
+    if (++posts === 1) return firstPost.promise
+    return response([{id,text,status:'pending',createdAt:'2026-01-01'}])
+  }
+  await ui.refresh()
+  const choose = ticket => click(select('#sessions').children.find(button => button.dataset.ticket === ticket))
+  const draft = select('#supervisor-draft')
+  const enter = text => { draft.value = text; draft.oninput() }
+  const submit = () => select('#supervisor-form').onsubmit({preventDefault() {}})
+  const list = () => body(select('#supervisor-questions'))
+  assert.equal(select('#supervisor-form').hidden,false)
+  assert.match(select('#native-subtitle').textContent,/Solo lectura/)
+  draft.focus()
+  enter('a'.repeat(2001))
+  await submit()
+  assert.equal(posts,0)
+  enter('Question for ONE')
+  await ui.refresh()
+  assert.equal(document.activeElement,draft)
+  assert.equal(draft.value,'Question for ONE')
+  assert.equal(requests.filter(request => request.path === 'questions?ticket=ONE').length,1)
+  const sending = submit()
+  await submit()
+  assert.equal(posts,1)
+  choose('TWO')
+  assert.equal(draft.value,'')
+  enter('Draft for TWO')
+  await ui.refresh()
+  assert.match(list(),/Entregada Question for TWO/)
+  firstPost.resolve({ok:false})
+  await sending
+  assert.equal(draft.value,'Draft for TWO')
+  assert.doesNotMatch(select('#supervisor-feedback').textContent,/reintentar/)
+  choose('ONE')
+  assert.equal(draft.value,'Question for ONE')
+  assert.match(select('#supervisor-feedback').textContent,/reintentar/)
+  assert.doesNotMatch(list(),/Question for TWO/)
+  await submit()
+  assert.equal(draft.value,'')
+  assert.match(list(),/Para el próximo turno Question for ONE/)
+  waiting.resolve(response([]))
+  await ui.refresh()
+  assert.match(list(),/Para el próximo turno Question for ONE/)
+  const [original,retry] = requests.filter(request => request.options.method === 'POST')
+  assert.equal(original.options.body,retry.options.body)
+  assert.deepEqual(JSON.parse(retry.options.body),{
+    ticket:'ONE',text:'Question for ONE',id:'00000000-0000-4000-8000-000000000001',
+  })
+  assert.equal(retry.options.headers['Content-Type'],'application/json')
+  assert.equal(retry.options.headers['X-Crew-Request'],'supervisor')
+
+  click(select('#switch-supervisor'))
+  assert.match(body(select('#native-timeline')),/Answer from ONE/)
+  assert.doesNotMatch(body(select('#native-timeline')),/Answer from THREE|Question for ONE/)
+  fixture.snapshot = {...data,events:[...data.events,message('ONE','New live answer from ONE',9)]}
+  draft.focus()
+  await ui.refresh()
+  assert.equal(document.activeElement,draft)
+  assert.match(body(select('#native-timeline')),/New live answer from ONE/)
+  choose('TWO')
+  assert.equal(draft.value,'Draft for TWO')
+  choose('')
+  assert.equal(select('#supervisor-form').hidden,true)
+  assert.equal(select('#open-supervisor').hidden,true)
+  const etendo = roleUi(html,data,{hash:'ticket=ONE&session=' + thread(1),mode:'etendo'})
+  await etendo.ui.refresh()
+  assert.equal(etendo.select('#thread-pane').hidden,false)
+  assert.equal(etendo.select('#supervisor-form').hidden,true)
+  assert.equal(etendo.requests.length,0)
+})
+
+test('live Crew refresh verifies exact executions and expires a crashed runner without new log lines', async t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'crew-live-'))
+  t.after(() => rmSync(cwd,{recursive:true,force:true}))
+  const cli = join(source,'crew.mjs')
+  const env = {...process.env,CREW_SESSION:'live-check',CREW_AGENT:'developer',CREW_MODEL:'fixture',CREW_UI_PORT:'0'}
+  const options = {cwd,env}
+  execFileSync(process.execPath,[cli,'init'],{cwd,env:{...env,CREW_SESSION:'setup'}})
+  const log = join(cwd,'.crew','live.log')
+  appendFileSync(log,'2026-01-01T00:00:00.000Z  live-check  requested_by=developer  legacy-check  START executor=node model=fixture\n')
+
+  async function hold(code) {
+    const program = 'process.stdin.resume(); process.stdin.once("end", () => process.exit(Number(process.argv[1]))); console.log("ready")'
+    const child = spawn(process.execPath,[cli,'run','same-check',process.execPath,'-e',program,String(code),'private-argument'],options)
+    const exited = once(child,'exit')
+    try {
+      assert.match(String((await once(child.stdout,'data',{signal:AbortSignal.timeout(5000)}))[0]),/ready/)
+    } catch (error) {
+      child.stdin.end()
+      throw error
+    }
+    return {child,exited}
+  }
+
+  await openUi(process.execPath,[cli,'ui'],options,async request => {
+    const first = await hold(7)
+    try {
+      const second = await hold(0)
+      try {
+        const runs = join(cwd,'.crew','sessions','runs')
+        const steps = data => data.progress.find(ticket => ticket.session === env.CREW_SESSION).steps
+        const firstResponse = await request('events')
+        const active = await firstResponse.json()
+        assert.deepEqual(steps(active).map(step => step.live),[undefined,true,true])
+        assert.equal(steps(active)[0].lastActivity,Date.parse('2026-01-01T00:00:00.000Z'))
+        assert.doesNotMatch(JSON.stringify(active),/executionId|execution=|private-argument|process\.stdin|sessions\/runs/)
+        assert.equal(statSync(runs).mode & 0o777,0o700)
+        const files = readdirSync(runs).map(name => join(runs,name))
+        assert.equal(files.length,2)
+        for (const path of files) {
+          const file = statSync(path)
+          assert.equal(file.mode & 0o777,0o600)
+          assert.equal(file.size,0)
+        }
+        const beats = files.map(path => statSync(path).mtimeMs)
+        const unchanged = read(log)
+        await delay(heartbeatInterval * 2)
+        assert.ok(files.every((path,index) => statSync(path).mtimeMs > beats[index]))
+        assert.equal(read(log),unchanged)
+        assert.equal((await request('events',{headers:{'If-None-Match':firstResponse.headers.get('etag')}})).status,304)
+
+        // Exit the newer run first. The older run with the same label stays live.
+        second.child.stdin.end()
+        assert.equal((await second.exited)[0],0)
+        assert.equal(readdirSync(runs).length,1)
+        const beforeCrash = await request('events')
+        const [,stillLive,ended] = steps(await beforeCrash.json())
+        assert.equal(stillLive.live,true)
+        assert.equal(ended.exit,'0')
+        assert.equal(ended.live,undefined)
+        const unchangedAfterCrash = read(log)
+        first.child.kill('SIGKILL')
+        assert.equal((await first.exited)[1],'SIGKILL')
+        first.child.stdin.end()
+        const lastBeat = Math.floor(statSync(join(runs,readdirSync(runs)[0])).mtimeMs)
+        await delay(Math.max(0,lastBeat + heartbeatLifetime - Date.now()) + 50)
+        const expired = await request('events',{headers:{'If-None-Match':beforeCrash.headers.get('etag')}})
+        assert.equal(expired.status,200)
+        const [,stale] = steps(await expired.json())
+        assert.equal(stale.live,undefined)
+        assert.equal(stale.end,undefined)
+        assert.equal(stale.lastActivity,lastBeat)
+        assert.equal(read(log),unchangedAfterCrash)
+      } finally {
+        second.child.stdin.end()
+        await second.exited
+      }
+    } finally {
+      first.child.stdin.end()
+      await first.exited
+    }
+  })
+})
 
 test('offline npm install serves Crew logs and only explicitly selected project transcripts', async t => {
   const {root, cli, run} = installedCrew(t)

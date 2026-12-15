@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 import { initialize, loadProjectConfig, status, update } from './tools/project.mjs'
 import { appendSessionLog, codexThreadId, recordCodexThread, resolveStateRoot, stateDirectory } from './tools/state-root.mjs'
+import { startHeartbeat } from './tools/run-liveness.mjs'
+import { supervisorContext } from './tools/supervisor-inbox.mjs'
 import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { constants as osConstants } from 'node:os'
 import { basename, resolve, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createInterface } from 'node:readline'
@@ -46,6 +49,7 @@ const agent = process.env.CREW_AGENT ?? 'local'
 const model = process.env.CREW_MODEL ?? 'unknown'
 const label = command === 'run' ? args.shift() : command
 const isRun = command === 'run'
+const executionId = isRun ? randomUUID() : undefined
 const executor = isRun && (args[0] === 'node' || args[0] === process.execPath) ? 'node' : 'process'
 const valid = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/.test(value)
 if (![session, agent, label].every(valid)) throw Error('Invalid session, agent or action label')
@@ -66,9 +70,66 @@ function headSha(cwd) {
 
 function log(event) {
   const time = new Date().toISOString()
-  const line = [time, session, isRun ? 'requested_by=' + agent : agent, label, event + (isRun ? ' executor=' + executor + ' model=' + model : '')].join('  ') + '\n'
+  const metadata = isRun ? ' executor=' + executor + ' model=' + model : ''
+  const execution = isRun && /^(START|END|FAIL)\b/.test(event) ? ' execution=' + executionId : ''
+  const line = [time, session, isRun ? 'requested_by=' + agent : agent, label, event + metadata + execution].join('  ') + '\n'
   appendSessionLog(stateRoot, session, line)
   return time
+}
+
+function runProgram(program, parameters, options, started, context) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(program, parameters, options)
+    let stopInput
+    if (context) {
+      const input = child.stdin
+      const finishInput = () => input.end('\n' + context.input)
+      input.on('error', () => { /* A failing Codex process may close stdin early. */ })
+      input.once('finish', () => { context.inputWritten = true })
+      child.once('spawn', () => {
+        try { context.started(child.pid) } catch {
+          input.destroy()
+          child.kill()
+          return
+        }
+        if (process.stdin.isTTY || process.stdin.readableEnded) finishInput()
+        else {
+          process.stdin.pipe(input, {end:false})
+          process.stdin.once('end', finishInput)
+          stopInput = () => {
+            process.stdin.unpipe(input)
+            process.stdin.off('end', finishInput)
+            process.stdin.pause()
+          }
+        }
+      })
+    }
+    let stopHeartbeat, interrupted
+    const handlers = new Map(['SIGINT','SIGTERM','SIGHUP'].map(signal => [signal, () => {
+      if (context) context.interrupted = true
+      interrupted ??= signal
+      child.kill(signal)
+    }]))
+    for (const [signal, handler] of handlers) process.on(signal, handler)
+    const cleanup = () => {
+      stopInput?.()
+      for (const [signal, handler] of handlers) process.off(signal, handler)
+      try { stopHeartbeat?.() } catch { /* Unrenewed evidence expires. */ }
+    }
+    child.once('spawn', () => {
+      try {
+        stopHeartbeat = startHeartbeat(join(stateRoot, '.crew'), {executionId, time:started, session, agent, action:label})
+      } catch { /* The command can run without liveness evidence. */ }
+    })
+    child.once('error', error => {
+      cleanup()
+      reject(error)
+    })
+    child.once('exit', status => {
+      cleanup()
+      resolve(status ?? (interrupted ? 128 + osConstants.signals[interrupted] : 1))
+    })
+  })
 }
 
 function publicMessage(text) {
@@ -148,13 +209,27 @@ async function execute(config, started) {
   const [program, ...parameters] = invocation
   const isGitCommit = command === 'run' && basename(program) === 'git' && parameters[0] === 'commit'
   const previousHead = isGitCommit ? headSha(codeCwd) : null
-  const result = spawnSync(program, parameters, { cwd: codeCwd, stdio: 'inherit', env: { ...process.env, CREW_SESSION: session, CREW_STATE_ROOT: stateRoot } })
-  if (result.error) throw result.error
-  if (isGitCommit && result.status === 0) {
+  const processOptions = { cwd: codeCwd, stdio: 'inherit', env: { ...process.env, CREW_SESSION: session, CREW_STATE_ROOT: stateRoot } }
+  let exitCode
+  if (isRun) {
+    const context = process.env.CREW_SESSION && supervisorContext(join(stateRoot, '.crew'), session, agent, program, parameters)
+    if (context) processOptions.stdio = ['pipe', 'inherit', 'inherit']
+    try {
+      exitCode = await runProgram(program, context?.parameters ?? parameters, processOptions, started, context)
+    } finally {
+      context?.finish(exitCode === 0 && context.inputWritten && !context.interrupted)
+    }
+  }
+  else {
+    const result = spawnSync(program, parameters, processOptions)
+    if (result.error) throw result.error
+    exitCode = result.status ?? 1
+  }
+  if (isGitCommit && exitCode === 0) {
     const currentHead = headSha(codeCwd)
     if (currentHead && currentHead !== previousHead) log('COMMIT ' + currentHead)
   }
-  return result.status ?? 1
+  return exitCode
 }
 
 let config

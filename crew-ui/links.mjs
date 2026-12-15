@@ -58,7 +58,7 @@ export function linkListeners(events, bindings, available) {
     const time = Date.parse(event.time)
     if (!phase || !Number.isFinite(time)) continue
     const owner = actor(event)
-    const key = JSON.stringify([owner, listener, event.action])
+    const key = JSON.stringify([owner, listener, event.action, event.executionId])
     const running = active.get(key) ?? {count:0, intervals:[]}
     if (phase === 'START') {
       const interval = {event, start:time, end:Infinity}
@@ -73,8 +73,7 @@ export function linkListeners(events, bindings, available) {
         if (id && available.has(event.session + '/' + id)) links.set(event,id)
       }
     } else if (running.count && --running.count === 0) {
-      // Overlapping instances of the same action have no recorded instance ID.
-      // Keep every possible interval open until all instances have closed.
+      // For legacy overlaps, keep every possible interval open until all instances close.
       for (const interval of running.intervals) interval.end = time
       active.delete(key)
     }
