@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { bindRuns, linkListeners } from './links.mjs'
 import { progress } from './progress.mjs'
 import { recentMetrics, metricsSummary } from './context.mjs'
@@ -211,6 +213,22 @@ function linkLaunches(events, launches, available) {
   })
 }
 
+const runFile = promisify(execFile);
+
+async function reviewQueueControl(state) {
+  const file = resolve(state, 'sessions', 'review-queue.sqlite');
+  const script = await lstat(resolve(state, 'tools', 'review-queue.py')).catch(() => null);
+  const metadata = await lstat(file).catch(() => null);
+  if (!script?.isFile() || !metadata?.isFile() || metadata.nlink !== 1 || (metadata.mode & 0o077)) return null;
+  try {
+    const { DatabaseSync } = await import('node:sqlite');
+    const db = new DatabaseSync(file, {readOnly:true});
+    try {
+      return {paused:Boolean(db.prepare('SELECT paused FROM queue_control WHERE id=1').get()?.paused)};
+    } finally { db.close(); }
+  } catch { return null; }
+}
+
 async function reviewQueue(state) {
   const folder = resolve(state, 'sessions');
   const file = resolve(folder, 'review-queue.sqlite');
@@ -264,6 +282,20 @@ export async function startUi(logPath, {etendo = false, mode, transcriptRoots = 
     const host = `127.0.0.1:${server.address().port}`
     if (req.headers.host !== host) {
       return send(403, 'text/plain', 'Forbidden')
+    }
+    if (etendo && ['/review-queue/pause','/review-queue/continue'].includes(req.url)) {
+      if (req.method !== 'POST' || req.headers.origin !== 'http://' + host ||
+          req.headers['x-crew-request'] !== 'review-queue' ||
+          (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) {
+        return send(403, 'text/plain', 'Forbidden');
+      }
+      if (!await reviewQueueControl(state)) return send(404, 'text/plain', 'Queue controls unavailable');
+      try {
+        req.resume();
+        await runFile('python3', [resolve(state,'tools','review-queue.py'), req.url.split('/').at(-1)],
+          {cwd:workspace,timeout:10000,maxBuffer:4096});
+        return send(200, 'application/json', JSON.stringify(await reviewQueueControl(state)));
+      } catch { return send(500, 'text/plain', 'Queue update failed'); }
     }
     if (!etendo && (req.url === '/questions' || req.url?.startsWith('/questions?'))) {
       const origin = 'http://' + host
@@ -344,7 +376,7 @@ export async function startUi(logPath, {etendo = false, mode, transcriptRoots = 
       const instructions = {...codex.instructions, ...claude.instructions}
       const progressEvents = project ? [...linked, ...native.filter(event => event.marker)] : linked
       const body = JSON.stringify({events:events.map(({executionId,live,lastActivity,...event}) => event),
-        progress:progress(progressEvents,{etendo}), queue:etendo ? await reviewQueue(state) : [], usage:{...codex.usage, ...claude.usage}, instructions,
+        progress:progress(progressEvents,{etendo}), queue:etendo ? await reviewQueue(state) : [], queueControl:etendo ? await reviewQueueControl(state) : null, usage:{...codex.usage, ...claude.usage}, instructions,
         limits:codex.limits ?? [], optimization:etendo ? await optimizationReports(log) : await projectOptimization(state,crew), changes:await scanChanges(),
         files:await crewFiles(workspace, Object.values(instructions).map(item => item.role))})
       headers.ETag = '"' + createHash('sha256').update(body).digest('base64url') + '"'

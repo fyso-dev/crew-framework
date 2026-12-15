@@ -473,6 +473,8 @@ let roleChoice = '', roleOptions = '', hasLoaded = false;
 live.checked = new URLSearchParams(location.hash.slice(1)).get('live') !== '0';
 let progressData = [];
 let reviewQueue = [];
+let queueControl = null;
+let queueFeedback = "";
 function improvementView() {
   return new URLSearchParams(location.hash.slice(1)).get('view') === 'improve';
 }
@@ -658,7 +660,7 @@ let queueSignature;
 let pausedQueueOpen = false;
 function renderReviewQueue() {
   const panel = document.querySelector('#review-queue');
-  const signature = JSON.stringify([selected,reviewQueue]);
+  const signature = JSON.stringify([selected,reviewQueue,queueControl,queueFeedback]);
   if (signature === queueSignature) return;
   queueSignature = signature;
   panel.hidden = !reviewQueue.length;
@@ -693,6 +695,29 @@ function renderReviewQueue() {
   const paused = reviewQueue.filter(isPaused);
   panel.replaceChildren(element('h2','Cola de revisión','side-title'),
     ...reviewQueue.filter(item => !isPaused(item)).map(renderEntry));
+  if (queueControl) {
+    const action = queueControl.paused ? 'continue' : 'pause';
+    const button = element('button', queueControl.paused ? 'Continuar' : 'Detener cola', 'pill line');
+    button.type = 'button';
+    const feedback = element('small', queueFeedback || (queueControl.paused ? 'Cola detenida' : ''));
+    feedback.setAttribute('role','status');
+    button.onclick = async () => {
+      button.disabled = true;
+      try {
+        const response = await fetch('/review-queue/' + action,{
+          method:'POST',headers:{'X-Crew-Request':'review-queue'},
+        });
+        if (!response.ok) throw Error();
+        queueControl = await response.json();
+        queueFeedback = queueControl.paused ? 'Se detendrá en el próximo punto de control.' : 'Cola habilitada.';
+      } catch { queueFeedback = 'No se pudo actualizar la cola.'; }
+      finally { button.disabled = false; renderReviewQueue(); }
+    };
+    const controls = element('div');
+    controls.style.cssText = 'display:flex;align-items:center;gap:8px;padding:4px 10px 8px';
+    controls.append(button, feedback);
+    panel.insertBefore(controls,panel.children[1] ?? null);
+  }
   if (paused.length) {
     const group = element('details');
     group.open = pausedQueueOpen;
@@ -2205,7 +2230,7 @@ async function refresh() {
     const res = await fetch('events', {cache:'no-store', headers: etag ? {'If-None-Match':etag} : {}});
     if (res.status !== 304) {
       if (!res.ok) throw new Error();
-      ({events:all, progress:progressData = [], queue:reviewQueue = [], usage, optimization = {reports:[]}, limits = [], changes = [], instructions = {}, files = {purpose:null, roles:{}}} = await res.json());
+      ({events:all, progress:progressData = [], queue:reviewQueue = [], queueControl = null, usage, optimization = {reports:[]}, limits = [], changes = [], instructions = {}, files = {purpose:null, roles:{}}} = await res.json());
       etag = res.headers.get('ETag') ?? '';
       hasLoaded = true;
       render();
