@@ -151,7 +151,7 @@ async function delegate() {
       'Return exactly one JSON object with role (name), assignment (text), and profile (null for reuse, English text for a new role).\n' +
       'Existing reviewer profiles: ' + JSON.stringify(Object.fromEntries(profiles)))
     const {role, assignment, profile} = structured(selection, ['role', 'assignment', 'profile'], phase)
-    if (!validRole(role) || role === supervisor || !validText(assignment, 4_000) ||
+    if (!validRole(role) || role === supervisor || role === autopilot || !validText(assignment, 4_000) ||
         (profiles.has(role) ? profile !== null : !validText(profile, 2_000))) {
       throw Error('Invalid delegation role, assignment or profile')
     }

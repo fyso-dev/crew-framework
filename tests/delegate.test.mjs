@@ -163,6 +163,15 @@ test('rejects unsafe or conflicting selections and nested or unassigned invocati
   assert.doesNotMatch(f.log(), /Delegué|PRIVATE_/)
 })
 
+test('rejects the reserved autopilot role without creating a profile or publishing a notice', t => {
+  const f = fixture(t)
+  const result = f.invoke({STUB_SELECTION: JSON.stringify({role: 'autopilot', assignment, profile})})
+  assert.equal(result.status, 1)
+  assert.deepEqual(f.calls().map(call => call.step), ['selection'])
+  assert.deepEqual(readdirSync(f.agents), [])
+  assert.doesNotMatch(f.log(), /Delegué/)
+})
+
 test('rejects a symlink created during selection and on subsequent inventory reads', t => {
   const f = fixture(t)
   const outside = join(f.root, 'outside')
