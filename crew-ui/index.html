@@ -2001,23 +2001,38 @@ if (document.documentElement.dataset.operator) {
   const knownTickets = () => [...new Set([...all.map(event => event.session), ...progressData.map(item => item.session)].filter(name => typeof name === 'string' && ticketOk.test(name)))];
   const operatorIds = new Set();   // the operator's own conversations: never shown to it as sessions to continue
   const acks = [];                 // outcome of the latest UI actions, reported with the next state
-  const storeKey = 'crew.operator.' + projectPath;
-  const thread = {messages:[], session:''};
-  try {
-    const saved = JSON.parse(sessionStorage.getItem(storeKey) ?? 'null');
-    if (Array.isArray(saved?.messages)) thread.messages = saved.messages.slice(-40).filter(item => item && typeof item.text === 'string')
-      .map(item => ({me:item.me === true, note:item.note === true, text:item.text.slice(0, 20000)}));
-    if (uuid.test(saved?.session ?? '')) thread.session = saved.session;
-  } catch {}
-  const persist = () => { try { sessionStorage.setItem(storeKey, JSON.stringify({messages:thread.messages.slice(-40), session:thread.session})); } catch {} };
+  // The project thread (messages and Claude session) lives on the server: a reload, a new tab or a restarted UI all read the same one.
+  const thread = {messages:[], session:'', pending:null};
+  const operatorHeaders = {'X-Crew-Request':'operator'};
   // The chat itself is the vendored Deep Chat component. It is configured before it enters the page.
   const widget = document.createElement('deep-chat');
-  Object.assign(widget, chatOptions(), {history:thread.messages.map(chatMessage)});
+  Object.assign(widget, chatOptions());
   let busy = false;
   const inputBox = () => widget.shadowRoot?.querySelector('#text-input') ?? null;
+  const signature = (messages, pending) => JSON.stringify([messages.map(item => [item.me === true, item.text]), pending?.text ?? null]);
+  const shown = () => thread.pending ? [...thread.messages, {me:true, text:thread.pending.text}] : thread.messages;
+  // Reads the server's thread. Nothing is replaced while this tab is sending, and the page only redraws when something differs.
+  let syncing = false;
+  async function sync() {
+    if (syncing || busy) return;
+    syncing = true;
+    try {
+      const response = await fetch('operator-chat', {cache:'no-store', signal:AbortSignal.timeout(5000), headers:operatorHeaders});
+      if (!response.ok || busy) return;
+      const server = await response.json();
+      const messages = (Array.isArray(server.messages) ? server.messages : []).filter(item => item && typeof item.text === 'string')
+        .map(item => ({me:item.role === 'user', text:item.text.slice(0, 20000)}));
+      const pending = server.pending && typeof server.pending.text === 'string' ? {text:server.pending.text.slice(0, 20000)} : null;
+      if (uuid.test(server.session ?? '')) { thread.session = server.session; operatorIds.add(server.session); }
+      const changed = signature(messages, pending) !== signature(thread.messages, thread.pending);
+      thread.messages = messages; thread.pending = pending;
+      if (changed) redraw();
+      feedback.textContent = pending ? 'Claude está respondiendo…' : '';
+    } catch {} finally { syncing = false; }
+  }
   const redraw = () => {
     widget.clearMessages(true);
-    for (const item of thread.messages) widget.addMessage(chatMessage(item));
+    for (const item of shown()) widget.addMessage(chatMessage(item));
     widget.scrollToBottom();
   };
   let painted = null;
@@ -2034,7 +2049,6 @@ if (document.documentElement.dataset.operator) {
   };
   const note = text => {
     const message = {note:true, text};
-    thread.messages.push(message); persist();
     widget.addMessage(chatMessage(message));
   };
   operatorPane.hidden = false;
@@ -2113,28 +2127,28 @@ if (document.documentElement.dataset.operator) {
     } catch {} finally { pulling = false; }
   }
   setInterval(() => { paint(); void pull().then(publish); }, 1000);
+  void sync(); setInterval(() => { if (!document.hidden) void sync(); }, 3000);
   // Deep Chat shows the user's bubble and the pending bubble itself; this handler only talks to the operator endpoints.
   widget.connect = {stream:false, handler: async (body, signals) => {
     const text = String(body?.messages?.at(-1)?.text ?? '').trim();
-    if (!text || busy) { signals.onResponse({error:'No se pudo enviar el mensaje.'}); return; }
+    if (!text || busy || thread.pending) { signals.onResponse({error:thread.pending ? 'Claude sigue respondiendo en otra pestaña.' : 'No se pudo enviar el mensaje.'}); return; }
     const ticket = ticketNow(), mine = {me:true, text};
-    thread.messages.push(mine); persist();
+    thread.messages.push(mine);
     busy = true; widget.setAttribute('aria-busy', 'true');
     error.hidden = true; feedback.textContent = 'Claude está respondiendo…';
     await publish();
     try {
-      const query = new URLSearchParams({...(ticket ? {ticket} : {}), ...(thread.session ? {session:thread.session} : {})});
-      const response = await fetch('operator-chat?' + query, {method:'POST', cache:'no-store', signal:AbortSignal.timeout(130000),
+      // No session id is sent: the server resumes the project's one Claude conversation.
+      const response = await fetch('operator-chat?' + new URLSearchParams(ticket ? {ticket} : {}), {method:'POST', cache:'no-store', signal:AbortSignal.timeout(130000),
         headers:{'Content-Type':'text/plain', 'X-Crew-Request':'operator'}, body:text});
       const answer = await response.json();
-      if (response.status === 404) { thread.session = ''; persist(); }   // that conversation is gone: the next message starts a new one
       if (!response.ok) throw new Error(answer.error || 'Error');
       thread.session = answer.sessionId; operatorIds.add(answer.sessionId);
       const reply = {me:false, text:answer.reply};
-      thread.messages.push(reply); persist();
+      thread.messages.push(reply);
       await signals.onResponse(chatMessage(reply));   // always ends the widget's pending state
     } catch (failure) {   // give the text back so it can be edited and sent again
-      thread.messages.splice(thread.messages.indexOf(mine), 1); persist();
+      thread.messages.splice(thread.messages.indexOf(mine), 1);
       await signals.onResponse({error:'No se pudo enviar el mensaje.'});
       redraw();
       const box = inputBox();
