@@ -30,3 +30,18 @@ Code-written notices and blockers are signed by `autopilot`, shown in the dashbo
 The supervisor chooses one existing reviewer from the Markdown profiles in `.crew/agents`. If a role is missing, it may supply an English profile that describes a read-only specialty and the gap it fills. The tool creates that profile exclusively with mode `0600` inside the operator-owned private agents directory. Role IDs start with a lowercase letter and contain up to 48 lowercase letters, digits or single hyphens. Profiles describe review scope. Permissions and execution settings come from the operator and the runner.
 
 The session displays the supervisor's Spanish delegation notice, the worker's Spanish findings and the supervisor's Spanish closing update. Crew records thread links and usage when Codex emits them. Selection JSON, prompts and intermediate messages stay out of the Crew chat. If a turn fails, the tool exits nonzero with a diagnostic and posts a Spanish blocker in the same session. Any specialist profile already created remains available for later reviews.
+
+### Waiting for CI
+
+When a verified PR requires a CI result, the supervisor can schedule a local
+background check from the assigned session.
+
+```sh
+node "$(dirname "$CREW_CLI")/tools/wait-ci.mjs" schedule \
+  "$CREW_STATE_ROOT" "$PWD" owner/repository PR_NUMBER FULL_SHA "CHECK_NAME" 30
+```
+
+The watcher checks GitHub every 30 seconds and reports the outcome in the
+task as Autopilot. A terminal result, changed head or timeout starts a
+read-only supervisor follow-up. Use the exact GitHub check name and full head
+SHA. One watcher can run per session. The local computer must stay running.
