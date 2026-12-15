@@ -165,6 +165,30 @@ test('a non-Etendo project starts and continues a named session from the project
   } finally { await p.close() }
 })
 
+test('valid session names that match Object properties keep their own registration and lock', async () => {
+  const p = await project()
+  const session = 'constructor'
+  try {
+    const empty = await p.call('crew_status', {session})
+    assert.equal(empty.error, false, empty.body)
+    assert.deepEqual(empty.data.resumable, [])
+    const started = await start(p, {session})
+    assert.equal(started.error, false, started.body)
+    await until(p.claude)
+    const active = (await p.call('crew_status', {session})).data
+    assert.equal(active.running, true)
+    assert.deepEqual(active.resumable, [started.data.sessionId])
+    assert.deepEqual((await p.call('crew_status', {session:'toString'})).data.resumable, [])
+    assert.match((await start(p, {session})).body, /already running for this session/)
+    assert.equal((await p.claude()).length, 1)
+    await p.release('start', session)
+    await until(async () => !existsSync(lockPath(p, 'session-' + session)))
+    const finished = (await p.call('crew_status', {session})).data
+    assert.equal(finished.running, false)
+    assert.deepEqual(finished.resumable, [started.data.sessionId])
+  } finally { await p.close() }
+})
+
 test('inputs are validated before anything starts: roles, names, models, and nothing from the caller changes the directory or executable', async () => {
   const p = await project()
   try {

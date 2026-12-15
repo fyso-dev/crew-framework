@@ -100,7 +100,10 @@ export async function writeJson(path, value) {
 }
 
 export async function readRegistry(state) {
-  try { return JSON.parse(await readFile(registryPath(state), 'utf8')) } catch { return {} }
+  // A valid session name can be "constructor" or "toString". Only saved entries own a session.
+  const registry = Object.create(null)
+  try { return Object.assign(registry, JSON.parse(await readFile(registryPath(state), 'utf8'))) }
+  catch { return registry }
 }
 
 export async function recordSession(state, ticket, kind, id) {
