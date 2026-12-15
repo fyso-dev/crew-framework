@@ -241,12 +241,14 @@ async function reviewQueue(state) {
     const { DatabaseSync } = await import('node:sqlite');
     const db = new DatabaseSync(file, {readOnly:true});
     try {
-      const verdictColumn = db.prepare('PRAGMA table_info(tasks)').all().some(column => column.name === 'verdict');
-      const verdict = verdictColumn ? 'verdict' : "'unreviewed' AS verdict";
-      return db.prepare(`SELECT ticket, status, priority, note, ${verdict} FROM tasks
+      const columns = new Set(db.prepare('PRAGMA table_info(tasks)').all().map(column => column.name));
+      const verdict = columns.has('verdict') ? 'verdict' : "'unreviewed' AS verdict";
+      const stopRequested = columns.has('stop_requested') ? 'stop_requested' : '0 AS stop_requested';
+      return db.prepare(`SELECT ticket, status, priority, note, ${verdict}, ${stopRequested} FROM tasks
         ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'checkpoint' THEN 1 WHEN 'done' THEN 3 ELSE 2 END,
         priority, id`).all().filter(row => /^ETP-[0-9]+$/.test(row.ticket))
-        .map(({ticket,status,priority,note,verdict}) => ({ticket,status,priority,note:bounded(note,240),verdict}));
+        .map(({ticket,status,priority,note,verdict,stop_requested}) =>
+          ({ticket,status,priority,note:bounded(note,240),verdict,stopRequested:Boolean(stop_requested)}));
     } finally { db.close(); }
   } catch { return []; }
 }
@@ -297,7 +299,8 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     if (req.headers.host !== host) {
       return send(403, 'text/plain', 'Forbidden')
     }
-    if (etendo && ['/review-queue/pause','/review-queue/continue'].includes(req.url)) {
+    const taskAction = /^\/review-queue\/(pause-task|continue-task|archive-task)\/(ETP-[0-9]+)$/.exec(req.url ?? '');
+    if (etendo && (taskAction || ['/review-queue/pause','/review-queue/continue'].includes(req.url))) {
       if (req.method !== 'POST' || req.headers.origin !== 'http://' + host ||
           req.headers['x-crew-request'] !== 'review-queue' ||
           (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) {
@@ -306,7 +309,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       if (!await reviewQueueControl(state)) return send(404, 'text/plain', 'Queue controls unavailable');
       try {
         req.resume();
-        await runFile('python3', [resolve(state,'tools','review-queue.py'), req.url.split('/').at(-1)],
+        await runFile('python3', [resolve(state,'tools','review-queue.py'), ...(taskAction ? [taskAction[1], taskAction[2]] : [req.url.split('/').at(-1)])],
           {cwd:workspace,timeout:10000,maxBuffer:4096});
         return send(200, 'application/json', JSON.stringify(await reviewQueueControl(state)));
       } catch { return send(500, 'text/plain', 'Queue update failed'); }
