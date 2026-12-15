@@ -22,7 +22,7 @@ import { readHeartbeats } from '../tools/run-liveness.mjs'
 import { enqueueQuestion, InboxRequestError, listQuestions, questionTicket, readQuestion } from '../tools/supervisor-inbox.mjs'
 
 import { trackCrewChanges } from './changes.mjs'
-import { chatSessions, consumeUiActions, identityPattern, maxText, runOperatorChat, readyTickets, sanitizeUiState, uuidPattern, workspaceId, writeUiState } from './operator.mjs'
+import { chatSessions, consumeUiActions, readThread, identityPattern, maxText, runOperatorChat, readyTickets, sanitizeUiState, uuidPattern, workspaceId, writeUiState } from './operator.mjs'
 
 // The Markdown module is inlined so the page stays a single script under the CSP.
 const markdown = (await readFile(new URL('./markdown.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
@@ -394,6 +394,15 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         }
         return json(200, {actions:await consumeUiActions(state, project)})
       } catch (error) { return json(error.status ?? 500, {error:error.status ? error.message : 'Operator request failed'}) }
+    }
+    // The project thread for a (re)loaded or new page: read only, never starts Claude. Same guards as the POST routes, no body, no query.
+    if (operator && req.method === 'GET' && req.url === '/operator-chat') {
+      const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
+      const site = req.headers['sec-fetch-site']
+      if (req.headers['x-crew-request'] !== 'operator') return send(404, 'text/plain', 'Not found')
+      if (req.socket.remoteAddress !== '127.0.0.1' && req.socket.remoteAddress !== '::ffff:127.0.0.1' ||
+          req.headersDistinct.host?.length !== 1 || (site && site !== 'same-origin') || (req.headers.origin && req.headers.origin !== 'http://' + host)) return json(403, {error:'Forbidden'})
+      try { return json(200, await readThread(state, workspace)) } catch { return json(500, {error:'Operator request failed'}) }
     }
     if (req.method !== 'GET') return send(403, 'text/plain', 'Forbidden')
     if (req.url === '/') return send(200, 'text/html; charset=utf-8',
