@@ -260,6 +260,51 @@ test('a receipt only promotes the reviewed revision and an invalid audit cannot 
   assert.equal(JSON.parse(fx.tool(['list']).stdout)[0].active,false)
 })
 
+test('a missing final withdrawal or quarantine must never revive an earlier tool approval', t => {
+  for (const action of ['disable','evaluate']) {
+    const fx = fixture(t)
+    const made = JSON.parse(fx.make('brief').stdout)
+    approve(fx,'brief')
+    assert.equal(fx.tool(['run','brief',made.proof],'FAIL initial').status,0)
+    if (action === 'disable') assert.equal(fx.tool(['disable','brief']).status,0)
+    else {
+      const cases = [
+        {input:['FAIL repeated','FAIL repeated'],output:['FAIL repeated','FAIL repeated']},
+        {input:['ok new'],output:[]},
+      ]
+      const lost = fx.tool(['evaluate','brief',made.proof],JSON.stringify({cases}))
+      assert.notEqual(lost.status,0)
+      assert.equal(JSON.parse(lost.stdout).assessment.quality,false)
+    }
+    const path = join(fx.tools,'brief.3.event')
+    const decision = readFileSync(path)
+    assert.notEqual(fx.tool(['run','brief'],'FAIL retired').status,0)
+    rmSync(path)
+    assert.notEqual(fx.tool(['run','brief',made.proof],'FAIL retired').status,0,action)
+    assert.equal(JSON.parse(fx.tool(['list']).stdout)[0].active,false)
+    assert.notEqual(fx.tool(['revise','brief','--spec'],JSON.stringify(recipe)).status,0)
+    writeFileSync(path,decision)
+    const restored = JSON.parse(fx.tool(['show','brief']).stdout)
+    assert.equal(restored.active,false)
+    assert.equal(restored.runs,1)
+  }
+})
+
+test('a missing approval seal or interrupted next decision leaves the tool unavailable', t => {
+  const fx = fixture(t)
+  const made = JSON.parse(fx.make('verified').stdout)
+  approve(fx,'verified')
+  const seal = join(fx.tools,'verified.2.event.seal')
+  const proof = readFileSync(seal)
+  rmSync(seal)
+  assert.notEqual(fx.tool(['run','verified',made.proof],'FAIL unsealed').status,0)
+  writeFileSync(seal,proof)
+  assert.equal(fx.tool(['run','verified',made.proof],'FAIL restored').status,0)
+  writeFileSync(join(fx.tools,'verified.3.event.seal'),'pending')
+  assert.notEqual(fx.tool(['run','verified',made.proof],'FAIL pending').status,0)
+  assert.equal(JSON.parse(fx.tool(['list']).stdout)[0].active,false)
+})
+
 function assistant(t) {
   const fx = fixture(t)
   const bin = join(fx.state,'bin')

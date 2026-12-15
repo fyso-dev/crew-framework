@@ -19,8 +19,13 @@ export function toolDirectory(root, create = false) {
 function publish(directory, path, data) {
   const tmp = join(directory,'.' + randomUUID() + '.tmp')
   const proof = digest(data)
-  writeFileSync(tmp,JSON.stringify({...data,proof}) + '\n',{mode:0o600,flag:'wx'})
-  try { linkSync(tmp,path) } finally { unlinkSync(tmp) }
+  writeFileSync(tmp,JSON.stringify({...data,proof}) + '\n',{mode:0o600,flag:'wx',flush:true})
+  try {
+    // Reserve this sequence number before publishing the decision. Losing a
+    // tail event or crashing in between must never reactivate the older tool.
+    if (data.sealed) writeFileSync(path+'.seal',proof,{mode:0o600,flag:'wx',flush:true})
+    linkSync(tmp,path)
+  } finally { unlinkSync(tmp) }
   return proof
 }
 
@@ -29,6 +34,13 @@ function read(path) {
   if (!stat.isFile() || stat.nlink !== 1 || stat.size > 65536) throw Error('Invalid tool file')
   const {proof,...data} = JSON.parse(readStateFile(path))
   if (proof !== digest(data)) throw Error('Tool verification mismatch')
+  if (data.sealed) {
+    const seal = path+'.seal'
+    const stat = lstatSync(seal)
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size !== 64 || readStateFile(seal) !== proof) {
+      throw Error('Invalid tool decision seal')
+    }
+  }
   return {...data,proof}
 }
 
@@ -38,7 +50,7 @@ function stamp({session,agent}) {
 
 export function available(directory,name) {
   return validName(name) && !exists(entry(directory,name,0)) && !exists(join(directory,name+'.disabled')) &&
-    !exists(entry(directory,name,1))
+    !exists(entry(directory,name,1)) && !exists(entry(directory,name,1)+'.seal')
 }
 
 function definition(name,spec,identity,origin,generation) {
@@ -75,6 +87,7 @@ export function readTool(directory,name) {
   let active, disabled = false
   let last = first.proof
   const count = readdirSync(directory).filter(file => file.startsWith(name+'.') && file.endsWith('.event')).length
+  if (exists(entry(directory,name,count+1)+'.seal')) throw Error('Incomplete tool history')
   for (let n=1; n<=count; n++) {
     const event = read(entry(directory,name,n))
     const {action,revision,previous,proof,agent,session,at} = event
@@ -115,7 +128,7 @@ export function readTool(directory,name) {
   const latest = versions.at(-1)
   function record(action,target,data={}) {
     if (disabled) throw Error('Tool disabled')
-    const event = {name,action,revision:target.revision,definitionProof:target.proof,previous:last,...data}
+    const event = {name,action,revision:target.revision,definitionProof:target.proof,previous:last,sealed:true,...data}
     return publish(directory,entry(directory,name,history.length),event)
   }
   return {name,active,latest,history,versions,disabled,last,
