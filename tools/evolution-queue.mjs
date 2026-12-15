@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { append, journal, records } from './queue-journal.mjs'
 import { join } from 'node:path'
 import { appendSessionLog } from './state-root.mjs'
-import { hash, queueInputs, revision, runCheck, safeOutputs, validId } from './queue-check.mjs'
+import { hash, queueEnvironment, queueInputs, revision, runCheck, safeOutputs, validId } from './queue-check.mjs'
 import { proposeTool, toolDirectory } from './tool-registry.mjs'
 import { revokedLessons } from './project.mjs'
 
@@ -94,7 +94,7 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
     return code
   }
   let input
-  try { input = queueInputs(root, name, agent) } catch (error) {
+  try { input = queueInputs(queueEnvironment(root, name, agent)) } catch (error) {
     return stop(error.message === 'Queue permissions required' ? 'permission-denied' : 'invalid-queue', 2)
   }
   const { tasks, checks, goal, history, timeoutMs, fingerprint, unchanged } = input

@@ -167,6 +167,38 @@ After review and installation into the Etendo workspace toolchain, use the works
 
 Etendo continues to use `bin/crew ui [--codex|--claude]`, `bin/crew token-saver`, and its guarded ticket commands. The Etendo adapter remains under `crew-ui/`. Token Saver scheduling uses macOS launchd.
 
+## Plan from acceptance criteria
+
+Use `crew plan --state-root ../state batch` to check a request offline. The operator controls the goal, checks, scope and coordinator grants in the same external project as a manual queue. Keep the request and manual queue formats separate. For this example add the following settings inside `evolution.queue` in `../state/.crew/config.json`.
+
+```json
+{
+  "agents":{"operator":["start","review","complete","block","retry","plan","revise","substitute"]},
+  "checks":["normalize","count"],
+  "roles":{
+    "editor":{"capabilities":["normalize"],"read":["raw.txt"],"write":["clean.txt"]},
+    "counter":{"capabilities":["count"],"read":["clean.txt"],"write":["total.txt"]}
+  }
+}
+```
+
+Save the following request as `../state/.crew/history/batch.request.json`. The inputs that have no producer must already exist. Provide a trusted check for each capability in `../state/.crew/skills/`. The operator's goal and checks set the quality bar. A request cannot add commands, roles or permissions.
+
+```json
+{
+  "objective":"Prepare a normalized sample and its character count.",
+  "constraints":{"maxTurns":10},
+  "criteria":[
+    {"id":"total","requirement":"Count the characters in the normalized line.","check":"count","inputs":["clean.txt"],"output":"total.txt"},
+    {"id":"line","requirement":"Trim and lowercase the source as one line.","check":"normalize","inputs":["raw.txt"],"output":"clean.txt"}
+  ]
+}
+```
+
+Each of 1–100 criteria names one output, a check and an array of inputs. Use regular files in the worktree. Hidden paths and agent instruction files are excluded. Crew infers dependencies by matching outputs to inputs and sorts eligible steps by ID. Each worker must have the capability and access to all declared files. A role may set a shorter `timeoutMs` and can suggest tools only with both `proposeTool: true` and the coordinator grant. Planning lists each decision and distinguishes a missing capability from denied file access. It makes no provider calls.
+
+Repeating the same plan returns the stored version. To change an input or a requirement, review the request and run `crew plan --state-root ../state batch revise preserve-accents` with a short reason code and the separate `revise` grant. Each new version records its author, parent and invalidated criteria, including dependent steps. A revision cannot increase the original turn limit.
+
 ## Evolve a project
 
 Set the agreed goal in `.crew/goal.md`. Run `crew evolve` with an assigned `CREW_SESSION` and reuse that session for the same goal. A turn pursues one verifiable outcome and leaves its changes for independent review. The next turn reads the prior checkpoint. If two turns report the same blocker, the supervisor is prompted to change approach or identify the specific intervention required.

@@ -266,6 +266,11 @@ async function main() {
     if (process.env.CREW_LOCK_OWNER !== String(process.pid)) throw new Error('Missing evolution lock')
     if (budget !== null && (!Number.isInteger(budget) || budget < 1 || budget > 100)) throw new Error('Invalid turn budget')
     const queue = process.argv[6]
+    if (process.argv[7]) {
+      const { planCommand } = await import('./tools/queue-plan.mjs')
+      process.exitCode = planCommand(stateRoot,process.argv[7],identity,process.argv[8] || undefined)
+      return
+    }
     if (queue) {
       const { runQueue } = await import('./tools/evolution-queue.mjs')
       process.exitCode = await runQueue({ root: stateRoot, name: queue, budget, identity, invokeCodex })
