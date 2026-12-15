@@ -101,6 +101,20 @@ function loadProject(paths, { allowLegacy = false } = {}) {
   throw new Error('Project is not initialized; run init first')
 }
 
+// Revocation is a project decision. Keep historical outcomes intact while
+// excluding retired lessons from recall and new reuse claims.
+export function revokedLessons(root, records) {
+  const config = readJsonFile(projectPaths(root).config, { optional: true })
+  const ids = config?.evolution?.queue?.revokedLessons ?? []
+  if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string' && id.trim())) throw Error('Invalid revoked lessons')
+  const inactive = new Set(ids)
+  for (const row of records) {
+    const retired = row?.queue?.retired
+    if (retired && Array.isArray(row.reuses) && row.reuses.includes(retired)) inactive.add(retired)
+  }
+  return inactive
+}
+
 export function loadProjectConfig(root, options) {
   return loadProject(projectPaths(root), options)
 }
@@ -119,7 +133,7 @@ function writeNewFile(path, contents, mode = 0o600) {
   }
 }
 
-function ensureLocalIgnore(path) {
+function ensureLocalIgnore(path, rules = privateIgnoreRules) {
   let content = ''
   try {
     const stat = lstatSync(path)
@@ -127,13 +141,13 @@ function ensureLocalIgnore(path) {
     content = readFileSync(path, 'utf8')
   } catch (error) {
     if (error.code === 'ENOENT') {
-      writeNewFile(path, privateIgnoreRules.join('\n') + '\n', 0o600)
+      writeNewFile(path, rules.join('\n') + '\n', 0o600)
       return
     }
     throw error
   }
   const existing = new Set(content.split(/\r?\n/u).map(line => line.trim()))
-  const missing = privateIgnoreRules.filter(rule => !existing.has(rule))
+  const missing = rules.filter(rule => !existing.has(rule))
   if (missing.length) {
     const separator = content && !content.endsWith('\n') ? '\n' : ''
     writeFileSync(path, content + separator + missing.join('\n') + '\n')
@@ -177,6 +191,21 @@ function ensureHistory(paths, isLegacyCheckout) {
   if (!destination) writeNewFile(paths.history, '', 0o600)
 }
 
+function ensureToolMaker(crew) {
+  const agents = join(crew, 'agents')
+  ensureDirectory(agents)
+  const path = join(agents, 'tool-maker.md')
+  const profile = readFileSync(new URL('../core/roles/tool-maker.md', import.meta.url), 'utf8')
+  if (writeNewFile(path, profile, 0o600)) {
+    // Keep only the generated copy local. A pre-existing custom profile
+    // retains its original tracking policy.
+    ensureLocalIgnore(join(crew,'.gitignore'), [...privateIgnoreRules, '/agents/tool-maker.md'])
+    return
+  }
+  const stat = lstatSync(path)
+  if (!stat.isFile() || stat.nlink !== 1) throw Error('Unsafe tool-maker profile')
+}
+
 function initialize(version, purpose = '', root = process.cwd()) {
   parseVersion(version)
   if (typeof purpose !== 'string') throw new Error('Purpose must be text')
@@ -198,7 +227,7 @@ function initialize(version, purpose = '', root = process.cwd()) {
 
   const isLegacyCheckout = legacy?.framework === '0.1.0'
   writeNewFile(paths.purpose, config.purpose ?? purpose ? `${config.purpose ?? purpose}\n` : '')
-  ensureDirectory(join(paths.crew, 'agents'))
+  ensureToolMaker(paths.crew)
   ensureDirectory(join(paths.crew, 'skills'))
   ensureDirectory(join(paths.crew, 'knowledge'))
   ensureDirectory(paths.historyDirectory)
@@ -235,6 +264,7 @@ function update(version, root = process.cwd()) {
   const current = parseVersion(config.framework)
   if (installed.major !== current.major) throw new Error('Update cannot change the major version')
   if (compareVersions(installed, current) < 0) throw new Error('Update cannot downgrade the framework version')
+  if (path === paths.config) ensureToolMaker(paths.crew)
   if (config.framework === version && path === paths.config) return status(version, root)
 
   if (path === paths.legacyConfig) {

@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { setTimeout as delay } from 'node:timers/promises'
 import { heartbeatInterval, heartbeatLifetime } from '../tools/run-liveness.mjs'
+import { fixture as queueFixture, compare } from './fixtures/evolution-queue.mjs'
 
 const source = fileURLToPath(new URL('../', import.meta.url))
 const read = file => readFileSync(file, 'utf8')
@@ -788,6 +789,7 @@ test('a packed release isolates project histories and carries a reviewed core ch
   for (const cwd of [first, second]) {
     mkdirSync(cwd)
     run(cwd, 'init', 'Verify Crew releases')
+    assert.match(read(join(cwd, '.crew/agents/tool-maker.md')), /^description: .*repetitive.*tokens/m)
     assert.ok(JSON.parse(run(cwd, 'status')).compatible)
     for (const folder of ['agents','skills','history','knowledge']) assert.ok(existsSync(join(cwd, '.crew', folder)))
   }
@@ -833,6 +835,16 @@ test('a packed release isolates project histories and carries a reviewed core ch
   run(second, 'update', '--state-root', '../crew-dev')
   assert.equal(JSON.parse(run(first, 'status')).framework, manifest.version)
   assert.equal(read(history), original)
+})
+
+test('the installed crew executable verifies two local tasks and reuses only a reviewed lesson', t => {
+  const {cli} = installedCrew(t)
+  const fx = queueFixture(t, cli)
+  const cold = compare(fx, 'first')
+  const warm = compare(fx, 'second')
+  assert.deepEqual([cold.launches, warm.launches, cold.retries, warm.retries], [1, 1, 1, 0])
+  assert.deepEqual([cold.reviews, warm.reviews], [2, 2])
+  t.diagnostic(JSON.stringify({ cold, warm }))
 })
 
 test('installed evolve recovers an opted-in candidate without launching a second turn', t => {
@@ -952,6 +964,31 @@ console.log(JSON.stringify({type: 'turn.completed'}))
     linkSync(tasks, hardlink)
     assert.equal(evolve(['--contribute', 'history-alias']).status, 1)
   }
+})
+
+test('the installed tool maker keeps tested recipes local and reuses them without a model', t => {
+  const { root, cli, run } = installedCrew(t)
+  const cwd = join(root,'operator')
+  mkdirSync(cwd)
+  run(cwd,'init')
+  // A parent crew run exports its own CREW_STATE_ROOT. Pin the test project.
+  const tool = (args, input) => execFileSync(cli,['tool','--state-root','.',...args],{cwd,input,encoding:'utf8'})
+  const recipe = {
+    steps:[{op:'include',any:['FAIL ']},{op:'unique'},{op:'sort'}],
+    examples:[{input:['ok','FAIL B','FAIL A','FAIL A'],output:['FAIL A','FAIL B']},
+      {input:['normal'],output:[]}],
+  }
+  const made = JSON.parse(tool(['make','failures','--spec'],JSON.stringify(recipe)))
+  assert.equal(made.tests,2)
+  for (const id of ['X','Y']) {
+    const text = ('ok\nFAIL ' + id + '\n').repeat(100)
+    assert.equal(tool(['run','failures'],text),'FAIL ' + id + '\n')
+  }
+  assert.ok(existsSync(join(cwd,'.crew/history/tools/failures.json')))
+  const report = JSON.parse(tool(['show','failures']))
+  assert.equal(report.runs,2)
+  assert.ok(report.outputBytes < report.inputBytes / 100)
+  assert.equal(JSON.parse(tool(['disable','failures'])).active,false)
 })
 
 test('a fresh source checkout can initialize and run with its tracked framework pin', t => {

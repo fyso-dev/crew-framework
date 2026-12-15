@@ -448,7 +448,9 @@ export async function runOperatorChat({workspace, state, ticket = '', text, sess
       id = chat.current || randomUUID()
       // A first turn reserves its id before Claude runs, so a failed or timed-out turn is retried on the same session, never on a new one.
       resume = Boolean(chat.current) && (chat.started || await sessionExists(real, id, env))
-      await updateProjectChat(state, workspace, stored => ({...stored, sessions:[...stored.sessions, id], current:id, started:resume, pending:{text, at:Date.now()}}))
+      // Reserve an empty transcript too. A concurrent reload must not import this live turn as a legacy conversation.
+      await updateProjectChat(state, workspace, stored => ({...stored, sessions:[...stored.sessions, id], current:id,
+        messages:stored.messages ?? [], started:resume, pending:{text, at:Date.now()}}))
       reserved = true
     }
     await writeJson(config, mcpServerConfig({workspace:real, state:realState, chatSession:id, etendo, env}))

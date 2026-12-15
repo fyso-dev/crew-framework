@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add opt-in local task queues with bounded corrections, durable handoff, fresh acceptance checks, read-only review and revocable preflight lessons.
+- Include a default tool-maker role and `crew tool` for tested, reusable text and JSON transformations. Local use records input and output byte counts.
+- Reject stale supervised completion and failed model streams. Correct relative CI watcher roots, initial heartbeat timing and a first-turn chat reload race.
+
 - Operator chat reads the Claude CLI's `stream-json` output and stores, per response, the Crew MCP tools it reported (name and outcome) and its reported input/output/cache tokens. A collapsed "Detalles por respuesta" panel beside the chat shows them; earlier messages and missing usage are stated as missing. Tools of a running turn follow the existing 3 s thread poll (not real time). No quota, cost or totals are computed.
 - Etendo launches validate the ticket worktree (real git checkout, no symlinks, no fallback) before `bin/crew run`; `crew run` refuses a real directory outside `CREW_REQUIRE_CWD_WITHIN` and records the real directory in `.crew/sessions/run-cwd.jsonl`.
 - `crew_status` and the UI show each session's placement (inside, outside with its real path, or unknown for sessions without evidence).

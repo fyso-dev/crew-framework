@@ -1,4 +1,5 @@
 import { test } from 'node:test'
+import { readHeartbeats, startHeartbeat } from '../tools/run-liveness.mjs'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -24,6 +25,19 @@ function runAs(cwd, model, ...args) {
 function git(cwd, ...args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }).trim()
 }
+
+test('the initial heartbeat uses the same clock as START, including on a lagging filesystem', async t => {
+  const state = project(t)
+  mkdirSync(join(state, 'sessions'))
+  const now = Date.now() + 2000
+  t.mock.method(Date, 'now', () => now)
+  const event = {executionId:'one', time:new Date(now).toISOString(), session:'clock', agent:'worker', action:'test', text:'START check'}
+  const stop = startHeartbeat(state, event)
+  try {
+    await readHeartbeats(state, [event])
+    assert.equal(event.live, true)
+  } finally { stop() }
+})
 
 test('init is idempotent and migrates task history', t => {
   const cwd = project(t), history = JSON.stringify({ id: 'old', task: 'Old task', status: 'resolved', evidence: 'verified', agents: { Luna: null }, lesson: null, reuses: [] }) + '\n'
@@ -135,8 +149,19 @@ test('records changed commit HEAD and verifies exact origin branch publication',
   assert.notEqual(run(cwd, 'run', 'commit', 'git', 'commit', '-m', 'no-change').status, 0)
   assert.equal((readFileSync(join(cwd, '.crew/live.log'), 'utf8').match(/COMMIT /g) ?? []).length, count)
 
-  assert.notEqual(run(cwd, 'verify-push').status, 0)
-  assert.doesNotMatch(readFileSync(join(cwd, '.crew/live.log'), 'utf8'), /PUBLISHED /)
+  const rejection = expected => {
+    const result = run(cwd, 'verify-push')
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, expected)
+    assert.doesNotMatch(result.stderr, /private-origin/)
+    assert.doesNotMatch(readFileSync(join(cwd, '.crew/live.log'), 'utf8'), /PUBLISHED /)
+  }
+  rejection(/Remote branch was not found/)
+  git(cwd, 'remote', 'set-url', 'origin', join(root, 'private-origin'))
+  rejection(/Could not read origin/)
+  git(cwd, 'remote', 'set-url', 'origin', remote)
+  git(cwd, 'push', 'origin', 'HEAD~1:refs/heads/main')
+  rejection(/Remote branch does not match local HEAD/)
   git(cwd, 'push', '-u', 'origin', 'main')
   assert.equal(run(cwd, 'verify-push').status, 0)
   live = readFileSync(join(cwd, '.crew/live.log'), 'utf8')

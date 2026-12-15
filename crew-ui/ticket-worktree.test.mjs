@@ -33,7 +33,15 @@ const call = (handle, name, args = {}) => handle({jsonrpc:'2.0', id:1, method:'t
 const text = response => response.result.content[0].text
 
 async function until(read, ms = 8000) {
-  for (let waited = 0; waited < ms; waited += 50) { const value = await read(); if (value?.length ?? value) return value; await wait(50) }
+  for (let waited = 0; waited < ms; waited += 50) {
+    const value = await read()
+    // A launch directory can contain a staging name while writeJson is
+    // publishing the record. Never use its temporary suffix as a session ID.
+    const pending = Array.isArray(value) && value.some(entry =>
+      typeof entry === 'string' && /^ETP-\d+-[\da-f-]{36}\.json\./i.test(entry))
+    if (!pending && (value?.length ?? value)) return value
+    await wait(50)
+  }
   throw Error('timed out')
 }
 
@@ -101,7 +109,17 @@ let input = ''; process.stdin.on('data', c => input += c).on('end', () => { fs.a
   const env = {...process.env, CREW_REPO:fileURLToPath(new URL('..', import.meta.url)), CREW_CLAUDE_BIN:fakeClaude, FAKE_ADAPTER_LOG:logs.adapter,
     FAKE_WT_LOG:logs.worktree, FAKE_CLAUDE_LOG:logs.claude, CLAUDE_CONFIG_DIR:join(root, 'claude-config'), ANTHROPIC_API_KEY:'secret'}
   const state = join(workspace, '.crew')
-  const handle = createHandler({workspace, state, etendo:true, env})
+  const dispatch = createHandler({workspace, state, etendo:true, env})
+  // This fixture models sequential launches. Log output precedes process exit
+  // and lock release, so neither a log line nor a fixed delay is a barrier.
+  const handle = async request => {
+    const result = await dispatch(request)
+    const {name, arguments:args} = request.params ?? {}
+    if (['crew_start_session','crew_continue_session'].includes(name) && !result.result?.isError) {
+      await until(() => !existsSync(join(state, 'operator-chat', args.ticket + '.lock')))
+    }
+    return result
+  }
   return {root, workspace, state, env, logs, claudeRoot, handle, project:workspaceId(workspace)}
 }
 

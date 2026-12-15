@@ -136,7 +136,7 @@ test('reuses an existing role and preserves its profile', t => {
   assert.ok(f.calls()[1].args.at(-1).includes('Existing QA profile'))
   assert.equal(f.calls()[1].role, 'qa')
   assert.equal(readFileSync(existing, 'utf8'), 'Existing QA profile')
-  assert.deepEqual(readdirSync(f.agents), ['qa.md'])
+  assert.deepEqual(readdirSync(f.agents).sort(), ['qa.md', 'tool-maker.md'])
 })
 
 test('passes only bounded profile excerpts during selection and the full profile to the worker', t => {
@@ -179,7 +179,7 @@ test('rejects unsafe or conflicting selections and nested or unassigned invocati
   assert.equal(f.invoke({CREW_SESSION: ''}).status, 1)
   assert.ok(f.calls().every(call => call.step === 'selection'))
   assert.equal(f.calls().length, 7)
-  assert.deepEqual(readdirSync(f.agents), ['qa.md'])
+  assert.deepEqual(readdirSync(f.agents).sort(), ['qa.md', 'tool-maker.md'])
   assert.doesNotMatch(f.log(), /Delegué|PRIVATE_/)
 })
 
@@ -188,7 +188,7 @@ test('rejects the reserved autopilot role without creating a profile or publishi
   const result = f.invoke({STUB_SELECTION: JSON.stringify({role: 'autopilot', assignment, profile})})
   assert.equal(result.status, 1)
   assert.deepEqual(f.calls().map(call => call.step), ['selection'])
-  assert.deepEqual(readdirSync(f.agents), [])
+  assert.deepEqual(readdirSync(f.agents), ['tool-maker.md'])
   assert.doesNotMatch(f.log(), /Delegué/)
 })
 

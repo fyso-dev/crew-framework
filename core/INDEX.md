@@ -6,3 +6,4 @@
 - [learning.md](learning.md) defines task records, costs, recall, and lessons.
 - [evolution.md](evolution.md) explains candidate lessons and human-reviewed contributions.
 - [report.mjs](report.mjs) renders the local task history report.
+- [Tool maker](roles/tool-maker.md) is the default on-demand specialist for reusable, tested local tools.

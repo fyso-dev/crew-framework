@@ -20,7 +20,7 @@ let globalUi = false
 while ((command === 'ui' && ['--claude', '--codex', '--global'].includes(args[0])) ||
     args[0] === '--state-root' || args[0] === '--cwd' ||
     (command === 'ui' && args[0] === '--transcript-root') ||
-    (command === 'evolve' && ['--contribute', '--supervise'].includes(args[0]))) {
+    (command === 'evolve' && ['--contribute', '--supervise', '--queue'].includes(args[0]))) {
   if (command === 'ui' && args[0] === '--global') {
     if (globalUi) throw Error('Duplicate option: --global')
     globalUi = true
@@ -48,7 +48,7 @@ if (args[0] === '--') args.shift()
 const invocationCwd = process.cwd()
 const isContext = command === 'context'
 const usesContext = isContext || command === 'show'
-const stateOption = options.get('--state-root') ?? (usesContext ? process.env.CREW_STATE_ROOT : undefined)
+const stateOption = options.get('--state-root') ?? (usesContext || command === 'tool' ? process.env.CREW_STATE_ROOT : undefined)
 const codeCwd = resolve(invocationCwd, options.get('--cwd') ?? '.')
 let effectiveCwd = null // real run directory, set (and guarded) before START
 const allowLegacy = command === 'status' || command === 'update'
@@ -71,8 +71,8 @@ const report = fileURLToPath(new URL('./core/report.mjs', import.meta.url))
 const cli = fileURLToPath(import.meta.url)
 const shaPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i
 
-function gitRead(parameters, cwd = invocationCwd) {
-  return spawnSync('git', parameters, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+function gitRead(parameters, cwd = invocationCwd, options = {}) {
+  return spawnSync('git', parameters, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], ...options })
 }
 
 function headSha(cwd) {
@@ -160,11 +160,21 @@ async function execute(config, started, output) {
     console.log(JSON.stringify({ ...status(version, stateRoot), stateRoot }, null, 2))
     return 0
   }
+  if (command === 'tool') {
+    const { localTool } = await import('./tools/local-tool.mjs')
+    await localTool(stateRoot, args, {session,agent,model:process.env.CREW_MODEL ?? config.evolution?.model ?? 'gpt-6-luna'})
+    return 0
+  }
   if (command === 'evolve' && !args.length) {
     if (process.env.CREW_EVOLVING) throw Error('Nested evolution is disabled')
     const runner = fileURLToPath(new URL('./debug.mjs', import.meta.url))
     const summaryFile = options.get('--contribute')
-    const runnerArgs = [runner, '--evolve', stateRoot, summaryFile ?? '', options.get('--supervise') ?? '']
+    const queue = options.get('--queue')
+    if (queue && (!valid(queue) || !options.has('--supervise') || summaryFile ||
+        !process.env.CREW_SESSION || !process.env.CREW_AGENT)) {
+      throw Error('--queue requires a queue ID, --supervise, CREW_SESSION and CREW_AGENT, without --contribute')
+    }
+    const runnerArgs = [runner, '--evolve', stateRoot, summaryFile ?? '', options.get('--supervise') ?? '', queue ?? '']
     const result = spawnSync(process.execPath, runnerArgs, {
       stdio: 'inherit',
       env: { ...process.env, CREW_EVOLVING: '1', CREW_SESSION: session,
@@ -189,10 +199,17 @@ async function execute(config, started, output) {
     const branch = branchResult.status === 0 ? branchResult.stdout.trim() : ''
     const head = headSha()
     if (!branch || !head) throw Error('Unable to verify current branch and HEAD')
-    const remote = gitRead(['ls-remote', '--exit-code', 'origin', 'refs/heads/' + branch])
-    const refs = remote.status === 0 ? remote.stdout.trim().split('\n') : []
+    const ref = 'refs/heads/' + branch
+    const remote = gitRead(['ls-remote', '--exit-code', 'origin', ref], invocationCwd, {
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, timeout: 30000,
+    })
+    if (remote.error?.code === 'ETIMEDOUT') throw Error('Timed out reading origin. Publication is unverified.')
+    if (remote.status === 2) throw Error('Remote branch was not found on origin')
+    if (remote.error || remote.status !== 0) throw Error('Could not read origin. Publication is unverified.')
+    const refs = remote.stdout.trim().split('\n')
     const [remoteSha, remoteRef] = refs.length === 1 ? refs[0].split('\t') : []
-    if (remoteRef !== 'refs/heads/' + branch || !shaPattern.test(remoteSha ?? '') || remoteSha !== head) throw Error('Remote branch does not match local HEAD')
+    if (remoteRef !== ref || !shaPattern.test(remoteSha ?? '')) throw Error('Invalid branch response from origin')
+    if (remoteSha !== head) throw Error('Remote branch does not match local HEAD')
     log('PUBLISHED ' + head + ' branch=' + branch)
     return 0
   }
@@ -219,7 +236,7 @@ async function execute(config, started, output) {
     }
     return 0
   }
-  else throw Error('Expected init, ui [--state-root <path>] [--claude|--codex], evolve [--supervise <turns>] [--contribute <summary-file>], status, update, contribute <id> <summary-file>, report, recall <keywords>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
+  else throw Error('Expected init, ui [--state-root <path>] [--claude|--codex], evolve [--supervise <turns>] [--queue <id> | --contribute <summary-file>], status, update, contribute <id> <summary-file>, report, recall <keywords>, tool <make|run|list|show|disable>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
   const [program, ...parameters] = invocation
   const isGitCommit = isRun && basename(program) === 'git' && parameters[0] === 'commit'
   const previousHead = isGitCommit ? headSha(codeCwd) : null
