@@ -159,7 +159,7 @@ The dashboard shows recent Crew messages, run results, agent activity, and impro
 
 Provider transcripts are off by default. With `--codex`, Crew opens recent Codex transcripts that match an exact thread ID recorded by `crew listen` with an assigned `CREW_SESSION` and `CREW_AGENT`. When listening from a repository that shares state, pass the same `--state-root` to `listen` and `ui`. The transcript's canonical working directory must be within the state root or a directory explicitly approved with the repeatable `--transcript-root` option. Project state does not grant access to additional roots. Codex reads `~/.codex/sessions` or `$CODEX_HOME/sessions`.
 
-With `--claude`, Crew opens recent transcripts scoped to the project from `~/.claude/projects` or `$CLAUDE_CONFIG_DIR/projects`. The selected data is available to clients that can access the live loopback server.
+With `--claude`, Crew opens recent transcripts from `~/.claude/projects` or `$CLAUDE_CONFIG_DIR/projects` only for sessions this project's own records bind to it: sessions started or continued through Crew (including launch adapter worktrees) and the project operator conversation. Other native sessions under the project folder, including those of nested projects, are not opened. The selected data is available to clients that can access the live loopback server.
 
 ### Etendo workspace adapter
 

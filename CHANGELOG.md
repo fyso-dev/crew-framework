@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Outside Etendo, the project page with `--claude` now shows only the Claude sessions its own records bind to it (Crew launches and the project operator), under their session name and role. Native sessions started by hand under the project folder, and sessions of nested or other Crew projects, no longer appear. Etendo is unchanged.
 - The project operator chat now runs in YOLO mode: Claude's native shell and file tools, no approval prompts, no command sandbox. It is not confined to the project directory. Ticket and session workers are unchanged.
 - The project page has **Iniciar** (in Claude operator mode: explicit session name, configured role, model and prompt, with the same launch rules as `crew_start_project_session`) and **Archivar** / **Restaurar** for sessions that are not Etendo tickets. Archiving only hides a name from that project's page (`.crew/operator-chat/archive.json`); running sessions are refused and no record or native log is changed.
 - Require reviewed reference files for simple evolution completion. Pending checkpoints and exhausted turn budgets exit 2. Queue users retain independent behavioral checks and review.
