@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The project operator chat now runs in YOLO mode: Claude's native shell and file tools, no approval prompts, no command sandbox. It is not confined to the project directory. Ticket and session workers are unchanged.
 - Add opt-in local task queues with bounded corrections, durable handoff, fresh acceptance checks, read-only review and revocable preflight lessons.
 - Include a default tool-maker role and `crew tool` for tested, reusable text and JSON transformations. Local use records input and output byte counts.
 - Reject stale supervised completion and failed model streams. Correct relative CI watcher roots, initial heartbeat timing and a first-turn chat reload race.

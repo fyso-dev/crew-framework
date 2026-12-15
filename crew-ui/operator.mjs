@@ -1,4 +1,4 @@
-// Operator chat: runs the native Claude CLI from a validated ticket worktree with only the Crew MCP.
+// Operator chat: runs the native Claude CLI from the project root in YOLO mode, with the Crew MCP as its only MCP server.
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
@@ -426,8 +426,13 @@ export async function readonlyMcpConfig({workspace, state, ticket, etendo = true
   return path
 }
 
+// YOLO, for the project operator only: no approval prompts and no command sandbox. Ticket and session workers (launch.mjs) keep acceptEdits.
+const operatorModeArgs = ['--dangerously-skip-permissions', '--settings', JSON.stringify({sandbox:{enabled:false}})]
+
 const instructions = (project, ticket, etendo) => `You are the Crew operator assistant for the project "${project}", started in the project directory. ` +
-  'Answer briefly in the user\'s language. Use only the Crew tools; you have no shell or file tools, so do not claim to run anything else. ' +
+  'Answer briefly in the user\'s language. Your shell and file tools run without approval prompts or a sandbox, so only do what the user asked, ' +
+  'stay inside this project, never print or move credentials, and report only what you actually ran. ' +
+  'Use the Crew tools for sessions, worktrees and the page. ' +
   'ui_snapshot shows what the open Crew page shows: the selected ticket (if any), the live toggle and the Claude sessions of that ticket you may continue. ' +
   'ui_select_ticket, ui_select_session and ui_set_live ask the open page to change that view; a ticket change shows up in ui_snapshot a moment later. ' +
   'crew_status without a ticket reports the project. ' +
@@ -465,7 +470,7 @@ export async function runOperatorChat({workspace, state, ticket = '', text, sess
       reserved = true
     }
     await writeJson(config, mcpServerConfig({workspace:real, state:realState, chatSession:id, etendo, env}))
-    const args = ['-p', '--output-format', 'stream-json', '--verbose', '--mcp-config', config, '--strict-mcp-config', '--tools', '',
+    const args = ['-p', '--output-format', 'stream-json', '--verbose', '--mcp-config', config, '--strict-mcp-config', ...operatorModeArgs,
       '--allowedTools', crewToolList(etendo).join(','), '--append-system-prompt', instructions(basename(real), ticket, etendo),
       ...(resume ? ['--resume', id] : ['--session-id', id])]
     // Tools the CLI has reported so far are stored with the pending turn (one write at a time, newest wins), so the thread poll that

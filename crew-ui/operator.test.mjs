@@ -59,7 +59,7 @@ const browserState = (threads = [], extra = {}) => sanitizeUiState({session:'', 
 const idOf = async workspace => workspaceId(await realpath(workspace))
 const thread = (sessionId, provider = 'Claude') => ({sessionId, agent:'schema-forge-developer', run:'2', time:'2026-01-01T00:00:00Z', provider})
 
-test('chat runs Claude from the project root with strict MCP, no tools, no API key, with or without a ticket', async () => {
+test('chat runs Claude from the project root with strict MCP, no API key, with or without a ticket', async () => {
   const {root, workspace, state, env, logs} = await fixture()
   try {
     const real = await realpath(workspace)
@@ -68,10 +68,9 @@ test('chat runs Claude from the project root with strict MCP, no tools, no API k
     const [call1] = await lines(logs.claude)
     assert.equal(call1.cwd, real, 'started in the project directory, no ticket needed')
     assert.ok(call1.argv.includes('--strict-mcp-config') && call1.argv.includes('--mcp-config') && call1.argv.includes('--session-id'))
-    assert.equal(call1.argv[call1.argv.indexOf('--tools') + 1], '')
     const allowed = call1.argv[call1.argv.indexOf('--allowedTools') + 1]
     assert.match(allowed, /^mcp__crew__crew_status,/)
-    assert.ok(allowed.includes('mcp__crew__ui_select_ticket') && allowed.includes('mcp__crew__crew_start_session') && !call1.argv.join(' ').includes('Bash'))
+    assert.ok(allowed.includes('mcp__crew__ui_select_ticket') && allowed.includes('mcp__crew__crew_start_session'))
     assert.equal(call1.key, null)
     assert.deepEqual((await readdir(join(state, 'operator-chat'))).filter(name => name.startsWith('mcp-')), [], 'temporary config removed')
     // One thread per project: with a ticket (with or without worktree) or none, the same conversation resumes.
