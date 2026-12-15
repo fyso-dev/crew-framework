@@ -401,7 +401,7 @@ export async function relocateSession({workspace, state, project, ticket, sessio
   if (typeof agent !== 'string' || typeof model !== 'string') throw fail('agent and model are required to start the continuation session', 'missing_agent_model', 400)
   if (!(await agentRoles(workspace)).includes(agent)) throw fail('Unknown agent role', 'invalid_agent', 400)
   if (!modelPattern.test(model)) throw fail('Invalid model', 'invalid_model', 400)
-  const lock = await acquireLock(state, ticket, process.pid, 'relocate-' + ticket)
+  const lock = await acquireLock(state, ticket, process.pid, 'relocate-' + ticket, {sessionId, agent, model, cwd:plan.source?.cwd})
   if (!lock) throw fail('A relocation is already running for this ticket', 'in_progress')
   const recoveryId = prior?.recoveryId ?? randomUUID()
   const journal = prior ?? {ticket, sessionId, recoveryId, step:'planned', status:'running', startedAt:new Date().toISOString(),

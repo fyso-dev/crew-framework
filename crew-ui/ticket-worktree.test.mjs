@@ -785,3 +785,97 @@ test('UI: the feed exposes readiness and placements; the ticket actions are same
     await r.cleanup()
   }
 })
+
+// --- stale task locks ------------------------------------------------------------------------------------------------
+
+test('stale locks: crew_status shows task liveness, clear is explicit and dry-runnable, a launch is not blocked, a live lock is denied', async () => {
+  const f = await fixture()
+  try {
+    const gone = Number(execFileSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], {encoding:'utf8'}))
+    const lock = join(f.state, 'operator-chat', 'ETP-1.lock')
+    await mkdir(join(f.state, 'operator-chat'), {recursive:true})
+    await writeFile(lock, String(gone))
+    await writeLaunchRecord(f.state, {ticket:'ETP-1', sessionId:sid(3), pid:gone, started:'Tue Dec 15 14:04:57 2026', cwd:join(f.workspace, 'worktrees', 'ETP-1'), agent:'qa', model:'opus', at:'2026-12-15T17:04:57.441Z'})
+    const status = payload(await call(f.handle, 'crew_status', {ticket:'ETP-1'}))
+    assert.equal(status.running, false)
+    assert.deepEqual([status.task.state, status.task.cause, status.task.pid, status.task.sessionId, status.task.agent, status.task.legacy], ['stale', 'pid_not_found', gone, sid(3), 'qa', true])
+    assert.deepEqual(payload(await call(f.handle, 'crew_status')).staleTasks.map(item => [item.ticket, item.kind, item.cause]), [['ETP-1', 'session', 'pid_not_found']])
+    // Exposed only to Etendo operators, with an explicit ticket.
+    assert.ok((await f.handle({jsonrpc:'2.0', id:1, method:'tools/list'})).result.tools.some(tool => tool.name === 'crew_clear_stale_task'))
+    assert.equal((await call(createHandler({workspace:f.workspace, state:f.state, etendo:false, env:f.env}), 'crew_clear_stale_task', {ticket:'ETP-1'})).result.isError, true)
+    assert.equal((await call(f.handle, 'crew_clear_stale_task', {})).result.isError, true)
+    assert.equal((await call(f.handle, 'crew_clear_stale_task', {ticket:'ETP-1', dry_run:'yes'})).result.isError, true)
+    const readonly = createHandler({workspace:f.workspace, state:f.state, ticket:'ETP-1', mode:'readonly', etendo:true, env:f.env})
+    assert.equal((await call(readonly, 'crew_clear_stale_task', {ticket:'ETP-1'})).result.isError, true)
+    // dry_run changes nothing.
+    const dry = payload(await call(f.handle, 'crew_clear_stale_task', {ticket:'ETP-1', dry_run:true}))
+    assert.deepEqual([dry.status, dry.locks[0].action], ['would_release', 'would_release'])
+    assert.equal(existsSync(lock), true)
+    assert.equal(existsSync(join(f.state, 'operator-chat', 'task-lock-audit.jsonl')), false)
+    // A new launch is not blocked by the proven stale lock and takes the lock over (audited).
+    const started = payload(await start(f.handle, 'ETP-1'))
+    assert.equal(started.started, true)
+    assert.deepEqual((await lines(join(f.state, 'operator-chat', 'task-lock-audit.jsonl'))).map(line => [line.action, line.by, line.sessionId]), [['reclaimed', 'acquire', sid(3)]])
+    await until(async () => !existsSync(lock))
+    // Explicit clear of a stale lock, and the audit line.
+    await writeFile(lock, String(gone))
+    const cleared = payload(await call(f.handle, 'crew_clear_stale_task', {ticket:'ETP-1'}))
+    assert.deepEqual([cleared.status, cleared.locks[0].action], ['released', 'released'])
+    assert.equal(existsSync(lock), false)
+    assert.equal((await lines(join(f.state, 'operator-chat', 'task-lock-audit.jsonl'))).at(-1).action, 'released')
+    // A live holder (this test process) is denied and untouched.
+    await writeFile(lock, String(process.pid))
+    const denied = payload(await call(f.handle, 'crew_clear_stale_task', {ticket:'ETP-1'}))
+    assert.deepEqual([denied.status, denied.locks[0].action], ['denied', 'denied'])
+    assert.equal(payload(await call(f.handle, 'crew_status', {ticket:'ETP-1'})).running, true)
+    assert.equal(await readFile(lock, 'utf8'), String(process.pid))
+  } finally { await rm(f.root, {recursive:true, force:true, maxRetries:10, retryDelay:150}) }
+})
+
+test('stale locks: startup reconcile, the feed, the same-origin clear action and the page hooks', async () => {
+  const f = await fixture()
+  const saved = {...process.env}
+  let server
+  try {
+    const gone = Number(execFileSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], {encoding:'utf8'}))
+    const area = join(f.state, 'operator-chat')
+    await mkdir(area, {recursive:true})
+    await writeFile(join(area, 'ETP-1.lock'), String(gone)); await writeFile(join(area, 'worktree-ETP-6.lock'), String(gone))
+    await writeFile(join(area, 'ETP-2.lock'), String(process.pid))        // a healthy task of a previous run: must be left alone
+    await writeFile(join(area, 'chat-project.lock'), String(gone))       // task-agnostic: never reconciled
+    Object.assign(process.env, {...f.env, CREW_UI_PORT:'0'})
+    const {startUi} = await import('./server.mjs')
+    await writeFile(join(f.state, 'live.log'), '')
+    server = await startUi(join(f.state, 'live.log'), {etendo:true, mode:'--claude'})
+    const origin = new URL(await until(async () => JSON.parse(await readFile(join(f.state, 'crew-ui.json'), 'utf8').catch(() => 'null'))?.url)).origin
+    await until(async () => (await readdir(join(area, 'stale-tasks')).catch(() => [])).length === 2)
+    assert.deepEqual((await readdir(join(area, 'stale-tasks'))).sort(), ['ETP-1.json', 'worktree-ETP-6.json'])
+    assert.equal(await readFile(join(area, 'ETP-2.lock'), 'utf8'), String(process.pid)); assert.equal(existsSync(join(area, 'chat-project.lock')), true)
+    // The feed carries the liveness; the page has the badge and the same-origin action.
+    const feed = await (await fetch(origin + '/events')).json()
+    assert.deepEqual(feed.taskLocks.map(item => [item.name, item.state, item.cause]).sort(), [['ETP-1', 'stale', 'pid_not_found'], ['ETP-2', 'alive', 'running'], ['worktree-ETP-6', 'stale', 'pid_not_found']])
+    const page = await (await fetch(origin + '/')).text()
+    for (const hook of ['Obsoleta', 'Liberar', "ticketAction('clear-stale'", 'taskLocks']) assert.ok(page.includes(hook), hook)
+    for (const [, code] of page.matchAll(/<script(?![^>]*src)[^>]*>([\s\S]*?)<\/script>/g)) if (code.trim().length < 2_000_000) assert.doesNotThrow(() => new vm.Script(code))
+    const good = {Origin:origin, 'X-Crew-Request':'ticket-action'}
+    const post = (path, headers = good) => fetch(origin + path, {method:'POST', headers})
+    assert.equal((await post('/ticket-actions/clear-stale?ticket=ETP-1', {Origin:'http://evil.example', 'X-Crew-Request':'ticket-action'})).status, 403)
+    assert.equal((await post('/ticket-actions/clear-stale?ticket=ETP-1', {Origin:origin})).status, 403)
+    assert.equal((await fetch(origin + '/ticket-actions/clear-stale?ticket=ETP-1')).status, 404)
+    for (const bad of ['', '?ticket=../x', '?ticket=ETP-1&path=/tmp']) assert.equal((await post('/ticket-actions/clear-stale' + bad)).status, 400, bad)
+    assert.equal(existsSync(join(area, 'ETP-1.lock')), true, 'rejected requests changed nothing')
+    const dry = await (await post('/ticket-actions/clear-stale?ticket=ETP-1&dry_run=1')).json()
+    assert.deepEqual([dry.status, existsSync(join(area, 'ETP-1.lock'))], ['would_release', true])
+    const released = await (await post('/ticket-actions/clear-stale?ticket=ETP-1')).json()
+    assert.deepEqual([released.status, existsSync(join(area, 'ETP-1.lock'))], ['released', false])
+    assert.deepEqual((await (await fetch(origin + '/events')).json()).taskLocks.map(item => item.name).sort(), ['ETP-2', 'worktree-ETP-6'])
+    // The healthy task is denied through the same route.
+    const live = await (await post('/ticket-actions/clear-stale?ticket=ETP-2')).json()
+    assert.equal(live.status, 'denied'); assert.equal(await readFile(join(area, 'ETP-2.lock'), 'utf8'), String(process.pid))
+  } finally {
+    for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key]
+    Object.assign(process.env, saved)
+    server?.close?.(); server?.closeAllConnections?.()
+    await rm(f.root, {recursive:true, force:true, maxRetries:10, retryDelay:150})
+  }
+})

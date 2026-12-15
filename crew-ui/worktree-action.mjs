@@ -55,7 +55,7 @@ export async function createTicketWorktree({workspace, state, ticket, dryRun = f
     const output = await execute(path, [ticket, '--dry-run'], {cwd:root, env, timeoutMs:120000})
     return {ticket, status:'dry_run', created:false, exitCode:output.code, output:output.text, note:'Preview only: nothing was created.'}
   }
-  const lock = await acquireLock(state, ticket, process.pid, 'worktree-' + ticket)
+  const lock = await acquireLock(state, ticket, process.pid, 'worktree-' + ticket, {cwd:root})
   if (!lock) return {ticket, status:'in_progress', created:false, path:target, note:'A worktree creation for this ticket is already running.'}
   const started = Date.now()
   try {

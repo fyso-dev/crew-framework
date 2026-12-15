@@ -9,8 +9,9 @@ import { pathToFileURL } from 'node:url'
 
 import {
   agentRoles, chatSessions, harnessEnv, identityPattern, maxText, queueUiAction, readRegistry, readUiState,
-  runningTask, ticketPattern, uiThreads, workspaceId,
+  ticketPattern, uiThreads, workspaceId,
 } from './operator.mjs'
+import { clearStaleTask, staleRecords, taskLocks } from './task-locks.mjs'
 import { launch } from './launch.mjs'
 import { claudeProjectsRoot, launchTarget, readRunCwds, readyLaunchTickets, sessionPlacement } from './placement.mjs'
 import { relocateSession } from './recovery.mjs'
@@ -43,6 +44,8 @@ const worktreeTools = [
   {name:'crew_relocate_session', description:'Etendo only. A session that ran outside its ticket worktree (see crew_status sessions[].placement) is stopped (only the exact process Crew launched), its changes and context are preserved in a recovery artifact, provable changes are carried into the worktree without overwriting anything, and a new session continues there from a handoff (the provider cannot resume across directories). apply=false (default) only returns the plan; apply=true needs agent and model. Safe to repeat: it resumes or returns the finished result.',
     inputSchema:object({ticket:ticketProperty, session_id:{type:'string'}, apply:{type:'boolean'}, agent:{type:'string'}, model:{type:'string'}, start_without_changes:{type:'boolean', description:'Continue from the handoff even when the changes cannot be carried; they stay in the original checkout and the artifact.'}}, ['ticket', 'session_id'])},
 ]
+const clearStaleTool = {name:'crew_clear_stale_task', description:'Etendo only. Release the task locks of an explicit ticket whose process is proven gone (crew_status locks[].state "stale": pid_not_found, pid_reused or invalid_lock). A lock whose task is alive or whose liveness cannot be proven is never released, and no process is ever signalled. dry_run=true only reports what would be released and changes nothing. Every release is audited and acknowledges the stale record.',
+  inputSchema:object({ticket:ticketProperty, dry_run:{type:'boolean'}}, ['ticket'])}
 const readonlyTools = [{name:'crew_status', description:'Bounded Crew status of the ticket this session belongs to.', inputSchema:object({})}]
 
 const bounded = (value, size = 4000) => String(value).slice(0, size)
@@ -70,7 +73,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
     const reply = result => ({jsonrpc:'2.0', id, result})
     if (method === 'initialize') return reply({protocolVersion:params?.protocolVersion ?? '2024-11-05', capabilities:{tools:{}}, serverInfo:{name:'crew', version:'3'}})
     if (method === 'ping') return reply({})
-    if (method === 'tools/list') return reply({tools:readonly ? readonlyTools : [...projectTools, ...(etendo ? [...taskTools(await agentRoles(workspace)), ...worktreeTools, readSessionTool] : [])]})
+    if (method === 'tools/list') return reply({tools:readonly ? readonlyTools : [...projectTools, ...(etendo ? [...taskTools(await agentRoles(workspace)), ...worktreeTools, readSessionTool, clearStaleTool] : [])]})
     if (method === 'tools/call') {
       const text = value => reply({content:[{type:'text', text:typeof value === 'string' ? value : JSON.stringify(value)}]})
       const fail = message => reply({isError:true, content:[{type:'text', text:message}]})
@@ -102,14 +105,18 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
               ...(registry.moved?.[sessionId] ? {relocatedTo:registry.moved[sessionId].to, recoveryId:registry.moved[sessionId].recoveryId} : {})})))
             const diagnosis = await diagnoseSessions({state, ticket:at, ids, workspace, claudeRoot:claudeProjectsRoot(env), trusted:registry.dev}).catch(() => ({}))
             for (const item of sessions) Object.assign(item, {lastState:diagnosis[item.sessionId]?.lastState ?? 'unknown', lastError:diagnosis[item.sessionId]?.lastError ?? null})
-            const base = {ticket:at, running:Boolean(await runningTask(state, at)), resumable:ids, sessions,
+            // Task liveness comes from the lock's own evidence (process start time, session), never from a bare pid.
+            const locks = await taskLocks(state, {ticket:at})
+            const task = locks.find(item => item.kind === 'session') ?? null
+            const base = {ticket:at, running:Boolean(task && task.state !== 'stale'), task, locks, resumable:ids, sessions,
               outsideWorktree:sessions.filter(item => item.placement.state === 'outside').map(item => ({sessionId:item.sessionId, path:item.placement.path})),
               worktree:target.error ? {ready:false, error:target.error, code:target.code, create:'crew_create_worktree'} : {ready:true, path:target.worktree, cwd:target.cwd}}
             if (target.error) return text({...base, adapter:'No adapter status: the ticket has no usable worktree', creation:await readWorktreeJournal(state, at)})
             return text({...base, adapter:await adapterStatus(workspace, at, target.cwd, env)})
           }
           const ui = await readUiState(state, project)
-          return text({project:basename(workspace), workspace, etendo, ...(etendo ? {readyTickets:await readyLaunchTickets(workspace)} : {}),
+          return text({project:basename(workspace), workspace, etendo, ...(etendo ? {readyTickets:await readyLaunchTickets(workspace), staleTasks:(await taskLocks(state)).filter(item => item.state === 'stale').map(({ticket:at, kind, cause, pid, sessionId}) => ({ticket:at, kind, cause, pid, sessionId})),
+              unacknowledgedStale:(await staleRecords(state)).map(({ticket:at, kind, cause, detectedAt}) => ({ticket:at, kind, cause, detectedAt}))} : {}),
             page:{connected:Boolean(ui?.fresh), selectedTicket:ui?.fresh ? ui.ticket : null, tickets:ui?.fresh ? ui.tickets : []}})
         }
         if (readonly) return fail('Not available in read-only mode')
@@ -125,6 +132,12 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           const at = await explicitTicket(args.ticket)
           const resume = name === 'crew_continue_session'
           return text(await launch({workspace, state, project, ticket:at, prompt:args.prompt, agent:args.agent, model:args.model, sessionId:args.session_id, resume, env, chatIds:await chatIds(at)}))
+        }
+        if (name === 'crew_clear_stale_task') {
+          if (!etendo) throw Error('Ticket tools are only available in Etendo projects')
+          if (!ticketPattern.test(args.ticket ?? '')) throw Error('An explicit ticket (ETP-n) is required')
+          if (args.dry_run !== undefined && typeof args.dry_run !== 'boolean') throw Error('dry_run must be true or false')
+          return text(await clearStaleTask(state, {ticket:args.ticket, dryRun:args.dry_run === true, by:'mcp'}))
         }
         if (name === 'crew_create_worktree') {
           if (!etendo) throw Error('Ticket tools are only available in Etendo projects')
