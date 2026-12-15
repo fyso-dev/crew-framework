@@ -580,8 +580,15 @@ test('#33 an interruption after the changes were carried resumes without applyin
 test('#33 an invalid agent, model or missing input is rejected before anything is stopped, archived or written', async () => {
   const r = await relocationFixture()
   try {
+    await writeFile(join(r.state, 'agents', 'tool-maker.md'), '# Tool maker\n')
     const before = r.snapshot()
-    for (const [input, code] of [[{agent:'no-such-role', model:'sonnet'}, 'invalid_agent'], [{agent:'qa', model:'not a model'}, 'invalid_model'], [{agent:'qa'}, 'missing_agent_model'], [{model:'sonnet'}, 'missing_agent_model']]) {
+    for (const [input, code] of [
+      [{agent:'no-such-role', model:'sonnet'}, 'invalid_agent'],
+      [{agent:'tool-maker', model:'sonnet'}, 'invalid_agent'],
+      [{agent:'qa', model:'not a model'}, 'invalid_model'],
+      [{agent:'qa'}, 'missing_agent_model'],
+      [{model:'sonnet'}, 'missing_agent_model'],
+    ]) {
       await assert.rejects(r.run({apply:true, ...input}), {code})
       assert.equal(alive(r.live.pid), true, 'the session was not stopped')
       assert.equal(existsSync(join(r.state, 'recovery')), false)

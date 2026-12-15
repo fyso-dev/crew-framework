@@ -17,7 +17,8 @@ export const maxText = 4000
 const baseTools = ['mcp__crew__crew_status', 'mcp__crew__ui_snapshot', 'mcp__crew__ui_select_ticket', 'mcp__crew__ui_select_session', 'mcp__crew__ui_set_live']
 const taskTools = ['mcp__crew__crew_start_session', 'mcp__crew__crew_continue_session', 'mcp__crew__crew_create_worktree', 'mcp__crew__crew_relocate_session', 'mcp__crew__crew_read_session', 'mcp__crew__crew_clear_stale_task']
 /** Tools the operator may call: ticket development tools exist only in Etendo projects. */
-export const crewToolList = etendo => etendo ? [...baseTools, ...taskTools] : baseTools
+const projectSessionTools = ['mcp__crew__crew_start_project_session', 'mcp__crew__crew_continue_project_session']
+export const crewToolList = etendo => etendo ? [...baseTools, ...taskTools, ...projectSessionTools] : [...baseTools, ...projectSessionTools]
 export const crewTools = crewToolList(true)
 export const modelPattern = /^(?:opus|sonnet|haiku|fable|claude-[a-z0-9][a-z0-9.-]{0,60})$/
 export const uiFreshMs = 20000
@@ -60,10 +61,15 @@ export async function readyTickets(workspace, check = ticketCodeDir) {
   return ready
 }
 
-/** Roles of the workspace (.crew/agents/<role>.md): the only agent names a launch may use. */
+/** Inventory of workspace profiles, including specialists with dedicated entry points. */
 export async function agentRoles(workspace) {
   const names = await readdir(join(workspace, '.crew', 'agents')).catch(() => [])
   return names.filter(name => /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}\.md$/.test(name)).map(name => name.slice(0, -3)).sort()
+}
+
+// Development launches run with acceptEdits. Tool design has its own read-only path.
+export async function developmentRoles(workspace) {
+  return (await agentRoles(workspace)).filter(role => role !== 'tool-maker')
 }
 
 export const area = state => join(state, 'operator-chat')
@@ -94,7 +100,10 @@ export async function writeJson(path, value) {
 }
 
 export async function readRegistry(state) {
-  try { return JSON.parse(await readFile(registryPath(state), 'utf8')) } catch { return {} }
+  // A valid session name can be "constructor" or "toString". Only saved entries own a session.
+  const registry = Object.create(null)
+  try { return Object.assign(registry, JSON.parse(await readFile(registryPath(state), 'utf8'))) }
+  catch { return registry }
 }
 
 export async function recordSession(state, ticket, kind, id) {
@@ -120,7 +129,7 @@ export async function linkRelocation(state, ticket, from, to, recoveryId) {
 const launchPath = (state, ticket, id) => join(area(state), 'launches', `${ticket}-${id}.json`)
 export const writeLaunchRecord = (state, record) => writeJson(launchPath(state, record.ticket, record.sessionId), record)
 export async function readLaunchRecord(state, ticket, id) {
-  if (!ticketPattern.test(ticket ?? '') || !uuidPattern.test(id ?? '')) return null
+  if (!identityPattern.test(ticket ?? '') || !uuidPattern.test(id ?? '')) return null
   try { return JSON.parse(await readFile(launchPath(state, ticket, id), 'utf8')) } catch { return null }
 }
 
@@ -405,13 +414,15 @@ export function mcpServerConfig({workspace, state, ticket = '', mode = 'operator
     ...(etendo ? {CREW_MCP_ETENDO: '1'} : {}),
     ...(chatSession ? {CREW_MCP_CHAT_SESSION: chatSession} : {}),
     ...(env.CREW_CLAUDE_BIN ? {CREW_CLAUDE_BIN: env.CREW_CLAUDE_BIN} : {}),
+    ...(mode !== 'readonly' && env.CREW_LAUNCH_ADAPTERS ? {CREW_LAUNCH_ADAPTERS: env.CREW_LAUNCH_ADAPTERS} : {}),
   }}}}
 }
 
 /** Read-only Crew status for development sessions: it cannot start or continue anything, so there is no recursion. */
-export async function readonlyMcpConfig({workspace, state, ticket, env = process.env}) {
+export async function readonlyMcpConfig({workspace, state, ticket, etendo = true, env = process.env}) {
   const path = join(area(state), `mcp-readonly-${ticket}.json`)
-  await writeJson(path, mcpServerConfig({workspace, state, ticket, mode:'readonly', etendo:true, env}))
+  // An Etendo ticket keeps its ticket-aware status; any other named session gets the generic one.
+  await writeJson(path, mcpServerConfig({workspace, state, ticket, mode:'readonly', etendo, env}))
   return path
 }
 
@@ -423,7 +434,7 @@ const instructions = (project, ticket, etendo) => `You are the Crew operator ass
   (ticket ? `The page currently shows ticket ${ticket}; treat it as context, not as a default for actions. ` : 'No ticket is selected: this is the project overview. ') +
   (etendo ? 'crew_status, crew_start_session and crew_continue_session act on a ticket only when you pass its explicit id (ETP-n); they fail if that ticket has no worktree, so say so instead of guessing another checkout. ' +
     'crew_create_worktree creates the ticket worktree through the workspace bin/worktree (existing worktrees are kept). crew_relocate_session moves a session that ran outside its ticket worktree; call it with apply=false first to show the plan and only apply when the user confirms.'
-    : 'This project has no Etendo ticket tools.')
+    : 'This project has no Etendo ticket tools. crew_start_project_session and crew_continue_project_session start or continue a named development session (for example crew-optimization) from the project root with a configured role.')
 
 /** Operator turn. Runs the native Claude CLI from the project root (never a ticket checkout) with only the Crew MCP, and keeps one thread per project. */
 export async function runOperatorChat({workspace, state, ticket = '', text, sessionId, etendo = false, env = process.env, timeoutMs = 120000}) {

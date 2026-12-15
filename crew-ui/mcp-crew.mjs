@@ -8,11 +8,12 @@ import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import {
-  agentRoles, chatSessions, harnessEnv, identityPattern, maxText, queueUiAction, readRegistry, readUiState,
+  chatSessions, developmentRoles, harnessEnv, identityPattern, maxText, queueUiAction, readRegistry, readUiState,
   ticketPattern, uiThreads, workspaceId,
 } from './operator.mjs'
-import { clearStaleTask, staleRecords, taskLocks } from './task-locks.mjs'
-import { launch } from './launch.mjs'
+import { classifyLock, clearStaleTask, staleRecords, taskLocks } from './task-locks.mjs'
+import { launch, scopeLock } from './launch.mjs'
+import { createAdapterRegistry, loadAdapters } from './launch-adapters.mjs'
 import { claudeProjectsRoot, launchTarget, readRunCwds, readyLaunchTickets, sessionPlacement } from './placement.mjs'
 import { relocateSession } from './recovery.mjs'
 import { diagnoseSessions, readSession } from './session-read.mjs'
@@ -20,8 +21,9 @@ import { createTicketWorktree, readWorktreeJournal } from './worktree-action.mjs
 
 const object = (properties, required = []) => ({type:'object', properties, required, additionalProperties:false})
 const ticketProperty = {type:'string', description:'Explicit Etendo ticket id, ETP-n. Never defaulted from the page selection.'}
+const sessionProperty = {type:'string', description:'Explicit project session name (letters, digits, "_", "." and "-"), for example crew-optimization. Never defaulted from the page selection.'}
 const projectTools = [
-  {name:'crew_status', description:'Status of this project (no arguments). In Etendo projects, pass ticket (ETP-n) for that ticket: its running task, resumable sessions and bin/crew status.', inputSchema:object({ticket:ticketProperty})},
+  {name:'crew_status', description:'Status of this project (no arguments). In Etendo projects, pass ticket (ETP-n) for that ticket: its running task, resumable sessions and bin/crew status. In any project, pass session for a named project session: its running task and resumable sessions.', inputSchema:object({ticket:ticketProperty, session:sessionProperty})},
   {name:'ui_snapshot', description:'What the open Crew page shows for this project: selected ticket (empty on the overview), selected conversation, live toggle, known tickets, and the Claude sessions of the selected ticket you may continue (the operator itself is excluded).', inputSchema:object({})},
   {name:'ui_select_ticket', description:'Ask the open Crew page to show a ticket of this project, or "none" for the project overview.',
     inputSchema:object({ticket:{type:'string', description:'A ticket from ui_snapshot.tickets, or "none"'}}, ['ticket'])},
@@ -34,6 +36,12 @@ const taskTools = roles => [
     inputSchema:object({ticket:ticketProperty, agent:{type:'string', enum:roles}, model:{type:'string', description:'opus, sonnet, haiku or a claude-* model id'}, prompt:{type:'string', maxLength:maxText}}, ['ticket', 'agent', 'model', 'prompt'])},
   {name:'crew_continue_session', description:'Etendo only. Continue a Claude session of an explicit ticket (from crew_status resumable, or ui_snapshot threads while the page shows that ticket).',
     inputSchema:object({ticket:ticketProperty, agent:{type:'string', enum:roles}, model:{type:'string'}, session_id:{type:'string'}, prompt:{type:'string', maxLength:maxText}}, ['ticket', 'agent', 'model', 'session_id', 'prompt'])},
+]
+const projectSessionTools = roles => [
+  {name:'crew_start_project_session', description:'Start a new Claude development session with a configured role, named by an explicit session name, from the project root through the core crew run. Works in every project; Etendo tickets keep crew_start_session. Roles: ' + (roles.join(', ') || 'none') + '.',
+    inputSchema:object({session:sessionProperty, agent:{type:'string', enum:roles}, model:{type:'string', description:'opus, sonnet, haiku or a claude-* model id'}, prompt:{type:'string', maxLength:maxText}}, ['session', 'agent', 'model', 'prompt'])},
+  {name:'crew_continue_project_session', description:'Continue a Claude session that Crew started under an explicit project session name (see crew_status with session). A session that ran elsewhere or belongs to another name is refused.',
+    inputSchema:object({session:sessionProperty, agent:{type:'string', enum:roles}, model:{type:'string'}, session_id:{type:'string'}, prompt:{type:'string', maxLength:maxText}}, ['session', 'agent', 'model', 'session_id', 'prompt'])},
 ]
 const readSessionTool = {name:'crew_read_session', description:'Etendo only, read-only. Diagnose one Claude development session of an explicit ticket: agent, model, real directory, start/end, run count, final lifecycle (running/completed/failed/interrupted with exit code or cause), the latest recorded error with its run, and the last messages. Needs ticket (ETP-n) and the full session_id UUID (see crew_status sessions[]); a session that is not registered for that ticket is refused. Works for tickets whose worktree no longer exists. Output is redacted and capped (~30k characters).',
   inputSchema:object({ticket:ticketProperty, session_id:{type:'string', description:'Full session UUID. Never taken from the page selection.'}, tail:{type:'integer', minimum:1, maximum:50, description:'Final messages to return (default 20, max 50).'},
@@ -63,17 +71,37 @@ function adapterStatus(workspace, ticket, cwd, env) {
   })
 }
 
-export function createHandler({workspace, state, ticket = '', env = process.env, mode = 'operator', chatSession = '', etendo = false}) {
+/** Status of a named project session: lock evidence, resumable ids and where each ran. Needs no adapter, so a launched session can read its own. */
+async function sessionStatus({workspace, state, scope, env, adapters}) {
+  const adapter = adapters.resolve(scope)
+  const registry = (await readRegistry(state))[scope] ?? {chat:[], dev:[]}
+  const lock = await classifyLock(state, scopeLock(adapter, scope))
+  const root = await realpath(workspace)
+  const runs = await readRunCwds(state)
+  const sessions = await Promise.all(registry.dev.map(async sessionId => ({sessionId, placement:await sessionPlacement({workspace, state, ticket:scope, sessionId, runs, claudeRoot:claudeProjectsRoot(env), worktree:root})
+    .then(({state:placementState, path, source}) => ({state:placementState, path, source}))})))
+  const liveness = lock?.state ?? 'none'
+  return {session:scope, adapter:adapter.id, root, liveness, running:liveness === 'alive', blocked:liveness !== 'none' && liveness !== 'stale',
+    task:lock ? {state:lock.state, cause:lock.cause, pid:lock.pid, sessionId:lock.sessionId, agent:lock.agent, model:lock.model, cwd:lock.cwd} : null, resumable:registry.dev, sessions}
+}
+
+export function createHandler({workspace, state, ticket = '', env = process.env, mode = 'operator', chatSession = '', etendo = false, adapters: extensions = []}) {
   const readonly = mode === 'readonly'
-  if (readonly && !ticketPattern.test(ticket)) throw Error('Invalid ticket')
+  if (readonly && !identityPattern.test(ticket)) throw Error('Invalid ticket')
   if (ticket && !identityPattern.test(ticket)) throw Error('Invalid ticket')
+  const adapters = createAdapterRegistry({etendo, adapters:extensions})
   const project = workspaceId(realpathSync(workspace))
   return async function handle(request) {
     const {id, method, params} = request
     const reply = result => ({jsonrpc:'2.0', id, result})
     if (method === 'initialize') return reply({protocolVersion:params?.protocolVersion ?? '2024-11-05', capabilities:{tools:{}}, serverInfo:{name:'crew', version:'3'}})
     if (method === 'ping') return reply({})
-    if (method === 'tools/list') return reply({tools:readonly ? readonlyTools : [...projectTools, ...(etendo ? [...taskTools(await agentRoles(workspace)), ...worktreeTools, readSessionTool, clearStaleTool] : [])]})
+    if (method === 'tools/list') {
+      if (readonly) return reply({tools:readonlyTools})
+      const roles = await developmentRoles(workspace)
+      const tickets = etendo ? [...taskTools(roles), ...worktreeTools, readSessionTool, clearStaleTool] : []
+      return reply({tools:[...projectTools, ...tickets, ...projectSessionTools(roles)]})
+    }
     if (method === 'tools/call') {
       const text = value => reply({content:[{type:'text', text:typeof value === 'string' ? value : JSON.stringify(value)}]})
       const fail = message => reply({isError:true, content:[{type:'text', text:message}]})
@@ -90,6 +118,11 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           return value
         }
         if (name === 'crew_status') {
+          if (args.session !== undefined && args.ticket !== undefined) throw Error('Pass either ticket or session, not both')
+          // A generic session (not an Etendo ticket) reports from Crew's own records only.
+          // Read-only sessions are classified by how Crew configured them (Etendo flag), never by what the name looks like.
+          if (readonly ? !etendo : args.session !== undefined)
+            return text(await sessionStatus({workspace, state, scope:readonly ? ticket : args.session, env, adapters}))
           if (readonly || args.ticket) {
             const at = readonly ? ticket : args.ticket
             if (!etendo && !readonly) throw Error('Ticket tools are only available in Etendo projects')
@@ -118,7 +151,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
             return text({...base, adapter:await adapterStatus(workspace, at, target.cwd, env)})
           }
           const ui = await readUiState(state, project)
-          return text({project:basename(workspace), workspace, etendo, ...(etendo ? {readyTickets:await readyLaunchTickets(workspace), staleTasks:(await taskLocks(state)).filter(item => item.state === 'stale').map(({ticket:at, kind, cause, pid, sessionId}) => ({ticket:at, kind, cause, pid, sessionId})),
+          return text({project:basename(workspace), workspace, etendo, launchAdapters:adapters.ids(), ...(etendo ? {readyTickets:await readyLaunchTickets(workspace), staleTasks:(await taskLocks(state)).filter(item => item.state === 'stale').map(({ticket:at, kind, cause, pid, sessionId}) => ({ticket:at, kind, cause, pid, sessionId})),
               unacknowledgedStale:(await staleRecords(state)).map(({ticket:at, kind, cause, detectedAt}) => ({ticket:at, kind, cause, detectedAt}))} : {}),
             page:{connected:Boolean(ui?.fresh), selectedTicket:ui?.fresh ? ui.ticket : null, tickets:ui?.fresh ? ui.tickets : []}})
         }
@@ -135,6 +168,14 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           const at = await explicitTicket(args.ticket)
           const resume = name === 'crew_continue_session'
           return text(await launch({workspace, state, project, ticket:at, prompt:args.prompt, agent:args.agent, model:args.model, sessionId:args.session_id, resume, env, chatIds:await chatIds(at)}))
+        }
+        if (name === 'crew_start_project_session' || name === 'crew_continue_project_session') {
+          // The adapter that owns the name decides directory and invocation; an Etendo ticket name goes through the Etendo adapter and its safeguards.
+          const scope = args.session
+          const adapter = adapters.resolve(scope)
+          if (adapter.id === 'etendo') await explicitTicket(scope)
+          const resume = name === 'crew_continue_project_session'
+          return text(await launch({workspace, state, project, ticket:scope, adapter, prompt:args.prompt, agent:args.agent, model:args.model, sessionId:args.session_id, resume, env, chatIds:await chatIds(scope)}))
         }
         if (name === 'crew_clear_stale_task') {
           if (!etendo) throw Error('Ticket tools are only available in Etendo projects')
@@ -190,7 +231,9 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const workspace = await realpath(process.env.CREW_MCP_WORKSPACE)
   const handle = createHandler({workspace, state:process.env.CREW_MCP_STATE, ticket:process.env.CREW_MCP_TICKET ?? '',
-    mode:process.env.CREW_MCP_MODE === 'readonly' ? 'readonly' : 'operator', etendo:process.env.CREW_MCP_ETENDO === '1', chatSession:process.env.CREW_MCP_CHAT_SESSION ?? ''})
+    mode:process.env.CREW_MCP_MODE === 'readonly' ? 'readonly' : 'operator', etendo:process.env.CREW_MCP_ETENDO === '1', chatSession:process.env.CREW_MCP_CHAT_SESSION ?? '',
+    // Trusted adapters come only from the environment of whoever started Crew, never from a tool argument.
+    adapters:process.env.CREW_MCP_MODE === 'readonly' ? [] : await loadAdapters(process.env.CREW_LAUNCH_ADAPTERS ?? '')})
   for await (const line of createInterface({input:process.stdin})) {
     let request
     try { request = JSON.parse(line) } catch { continue }
