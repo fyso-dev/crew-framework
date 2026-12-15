@@ -25,6 +25,8 @@ The state root selects the private Crew project and session logs. The operator s
 
 Both supervisor turns and the worker turn use local Codex through `crew run` with `gpt-6.2-sol`, medium reasoning and a read-only sandbox. Each turn has its own thread and uses the operator's session. The two supervisor turns use the `supervisor` role, so Crew delivers pending inbox questions through its normal private stdin path. Nested delegation is disabled.
 
+Code-written notices and blockers are signed by `autopilot`, shown in the dashboard as "Piloto automático".
+
 The supervisor chooses one existing reviewer from the Markdown profiles in `.crew/agents`. If a role is missing, it may supply an English profile that describes a read-only specialty and the gap it fills. The tool creates that profile exclusively with mode `0600` inside the operator-owned private agents directory. Role IDs start with a lowercase letter and contain up to 48 lowercase letters, digits or single hyphens. Profiles describe review scope. Permissions and execution settings come from the operator and the runner.
 
 The session displays the supervisor's Spanish delegation notice, the worker's Spanish findings and the supervisor's Spanish closing update. Crew records thread links and usage when Codex emits them. Selection JSON, prompts and intermediate messages stay out of the Crew chat. If a turn fails, the tool exits nonzero with a diagnostic and posts a Spanish blocker in the same session. Any specialist profile already created remains available for later reviews.

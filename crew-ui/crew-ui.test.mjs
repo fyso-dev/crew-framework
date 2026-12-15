@@ -3,6 +3,8 @@ import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/prom
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { readFile } from 'node:fs/promises'
+import { runInNewContext } from 'node:vm'
 
 import { claudeEvents } from './claude.mjs'
 import { conversationView, isAutopilot } from './conversations.mjs'
@@ -215,4 +217,57 @@ test('conversationView: legacy supervisor notice has no system key', () => {
   assert.equal(view.supervised,true)
   assert.equal('system' in view.groups[0],false)
   assert.equal(view.groups[0].replies.length,1)
+})
+
+test('dashboard labels the autopilot and draws it as a faceless gray gear', async () => {
+  const page = await readFile(new URL('./index.html',import.meta.url),'utf8')
+  const block = page.slice(page.indexOf('const projectRoles'),page.indexOf('function icon('))
+  const fakeNode = (tag) => ({tag,attrs:{},children:[],setAttribute(key,value) { this.attrs[key] = value },append(...items) { this.children.push(...items) }})
+  const scope = {document:{createElementNS:(_ns,tag) => fakeNode(tag)}}
+  runInNewContext(block + '\nthis.roleLabel = roleLabel; this.mascot = mascot',scope)
+  assert.equal(scope.roleLabel('autopilot'),'Piloto automático')
+  assert.equal(scope.roleLabel('supervisor'),'Supervisor')
+  const gear = scope.mascot('autopilot',40)
+  assert.equal(gear.tag,'svg')
+  assert.equal(gear.attrs.role,'img')
+  assert.equal(gear.attrs.class,'mascot')
+  assert.equal(gear.attrs['aria-label'],'Piloto automático')
+  assert.equal(gear.attrs.width,'40')
+  const all = node => [node,...node.children.flatMap(child => typeof child === 'string' ? [] : all(child))]
+  const tags = all(gear).map(node => node.tag)
+  assert.ok(!tags.includes('rect'),'a gear has no face')
+  assert.ok(!all(gear).some(node => node.attrs.fill === '#ffffff'),'a gear has no white face parts')
+  const stops = all(gear).filter(node => node.tag === 'stop').map(node => node.attrs['stop-color'])
+  assert.equal(stops[1],'#A8ADB4')
+  const supervisor = scope.mascot('supervisor',40)
+  assert.ok(all(supervisor).some(node => node.tag === 'rect'),'the supervisor keeps its face')
+  assert.notEqual(all(supervisor).find(node => node.tag === 'stop' && node.attrs.offset === '55%').attrs['stop-color'],'#A8ADB4')
+})
+
+test('dashboard renders autopilot records as compact system rows, not chat bubbles', async () => {
+  const page = await readFile(new URL('./index.html',import.meta.url),'utf8')
+  const start = page.indexOf('function renderSystemRow')
+  assert.ok(start > 0,'renderSystemRow exists')
+  const row = page.slice(start,page.indexOf('\n}\n',start) + 3)
+  const made = []
+  const scope = {
+    element:(tag,text,css) => { const node = {tag,text,css,children:[],append(...items) { this.children.push(...items) }}; made.push(node); return node },
+    mascot:(name,size) => ({mascot:name,size}),
+    roleLabel:agent => agent === 'autopilot' ? 'Piloto automático' : agent,
+    formatTime:() => '10:00',
+    messageBody:text => ({body:text}),
+    selected:'s1',
+  }
+  runInNewContext(row + '\nthis.renderSystemRow = renderSystemRow',scope)
+  const node = scope.renderSystemRow({type:'message',agent:'autopilot',session:'s1',time:'t',text:'Delegado a worker'})
+  assert.match(node.css,/system-row/)
+  assert.doesNotMatch(node.css,/bubble|message/)
+  const flat = JSON.stringify(node)
+  assert.match(flat,/"mascot":"autopilot"/)
+  assert.match(flat,/Delegado a worker/)
+  assert.match(flat,/Piloto automático/)
+  // Routing: every message renderer and the supervisor chat treat autopilot as a system record.
+  assert.match(page,/isSupervisor\(event\.agent\) \|\| isAutopilot\(event\.agent\)/)
+  assert.match(page,/if \(isAutopilot\(event\.agent\)\) return renderSystemRow\(event\)/)
+  assert.match(page,/group\.system/)
 })

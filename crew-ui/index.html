@@ -129,6 +129,12 @@ h1 { font:700 28px/1.2 var(--fy-display); letter-spacing:-.015em; overflow-wrap:
 .narrative-group .message.lead-message .bubble { background:#f6f1ff; border:1px solid var(--fy-accent-soft); }
 .narrative-group .replies { margin:8px 0 0 16px; border-left:2px solid var(--fy-accent-soft); padding-left:14px; }
 .replies > .reply:last-child { margin-bottom:0; }
+.system-row { display:flex; align-items:flex-start; gap:8px; margin:0 0 10px; color:var(--fy-mute); font-size:12px; }
+.system-row .mascot { flex:none; margin-top:1px; }
+.system-copy { min-width:0; }
+.system-copy .meta { margin:0 0 1px; }
+.system-copy .markdown { color:var(--fy-mute); font-size:12px; }
+.system-copy .markdown > * { margin:0 0 4px; }
 .reply { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:start; gap:9px;
   border:1px solid var(--fy-line); border-radius:var(--fy-r3); padding:10px 12px; margin:0 0 8px; }
 .reply:has(.thread-link[aria-current=true]) { border-color:var(--fy-accent-soft); background:#fbf9ff; }
@@ -497,7 +503,7 @@ function element(tag, text, css) {
   if (css) node.className = css;
   return node;
 }
-const projectRoles = new Map([['developer','Desarrollador'],['reviewer','Revisor'],['supervisor','Supervisor'],['qa','QA']]);
+const projectRoles = new Map([['developer','Desarrollador'],['reviewer','Revisor'],['supervisor','Supervisor'],['qa','QA'],['autopilot','Piloto automático']]);
 const roleLabel = agent => projectRoles.get(agent?.toLowerCase()) ?? agent;
 // Mascot body paths adapted from OpenMausBot (Apache-2.0), see crew-ui/OPENMAUSBOT-LICENSE
 // Each body is [path, fit transform, face x, face y].
@@ -532,10 +538,34 @@ function svgNode(tag, attributes, children = []) {
   node.append(...children);
   return node;
 }
+// The autopilot is code, not an agent: a gray gear with no face. Eight teeth around a centered hole.
+function gearPath() {
+  const point = (degrees, radius) => (114.27 + radius * Math.cos(degrees * Math.PI / 180)).toFixed(2) + ' ' + (114.27 + radius * Math.sin(degrees * Math.PI / 180)).toFixed(2);
+  const outline = [];
+  for (let tooth = 0; tooth < 8; tooth++) {
+    const at = tooth * 45;
+    outline.push([at - 11, 78], [at - 7, 104], [at + 7, 104], [at + 11, 78], [at + 22.5, 78]);
+  }
+  const hole = 'M' + point(0, 32) + ['A32 32 0 1 0 ' + point(180, 32), 'A32 32 0 1 0 ' + point(0, 32)].join(' ') + 'Z';
+  return 'M' + outline.map(([degrees, radius]) => point(degrees, radius)).join(' L') + ' Z ' + hole;
+}
+function gearMascot(size) {
+  const id = 'mascot-' + (++mascotCount);
+  const gradient = svgNode('linearGradient', {id, x1:'1', y1:'0', x2:'0', y2:'1'}, [
+    svgNode('stop', {offset:'0%', 'stop-color':mascotMix(MASCOT_SILVER, 255, 0.55)}),
+    svgNode('stop', {offset:'55%', 'stop-color':MASCOT_SILVER}),
+    svgNode('stop', {offset:'100%', 'stop-color':mascotMix(MASCOT_SILVER, 0, 0.42)}),
+  ]);
+  return svgNode('svg', {width:String(size), height:String(size), viewBox:'-15 -15 258.541 258.541', role:'img', 'aria-label':roleLabel('autopilot'), class:'mascot'}, [
+    svgNode('defs', {}, [gradient]),
+    svgNode('path', {d:gearPath(), 'fill-rule':'evenodd', fill:'url(#' + id + ')'}),
+  ]);
+}
 // Agent avatar built only with DOM APIs. The look depends on the name, so an agent keeps its face everywhere.
 // dormant paints it silver.
 function mascot(name, size = 32, dormant = false) {
   const label = String(name || 'Agente');
+  if (label === 'autopilot') return gearMascot(size);
   const [body, color] = mascotLook(label);
   const [path, fit, faceX, faceY] = MASCOT_BODIES[body];
   const tint = dormant ? MASCOT_SILVER : MASCOT_COLORS[color];
@@ -674,7 +704,7 @@ function render(force = false) {
     saveSelection();
   }
   supervisorMessages = selected ? view.groups.map(group => group.anchor)
-    .filter(event => event?.type === 'message' && event.session === selected && isSupervisor(event.agent)) : [];
+    .filter(event => event?.type === 'message' && event.session === selected && (isSupervisor(event.agent) || isAutopilot(event.agent))) : [];
   renderNarrative(view);
   renderCrewStrip(scoped, view.threads);
   renderProjectActivity(scoped);
@@ -1489,7 +1519,7 @@ function renderNarrative(view) {
 }
 
 function renderNarrativeGroup(group, existing) {
-  const section = existing ?? element('section',undefined,'narrative-group');
+  const section = existing ?? element('section',undefined,'narrative-group' + (group.system ? ' system-group' : ''));
   if (!existing) {
     const anchor = element('div');
     const replies = element('div',undefined,'replies');
@@ -2020,10 +2050,23 @@ function messageBody(text) {
   return body;
 }
 
+// Notices written by code, not by an agent: a compact muted row, never a chat bubble.
+function renderSystemRow(event) {
+  const row = element('article',undefined,'system-row');
+  const copy = element('div',undefined,'system-copy');
+  const meta = element('div',undefined,'meta');
+  meta.append(element('strong',roleLabel(event.agent)),
+    element('small',[!selected && !event.sessionId && event.session,formatTime(event.time)].filter(Boolean).join(' · ')));
+  copy.append(meta,messageBody(event.text));
+  row.append(mascot(event.agent,20),copy);
+  return row;
+}
+
 function renderEvent(event) {
   const when = formatTime(event.time);
   if (event.type === 'tool') return renderTool(event,when);
   if (event.type !== 'message') return renderLogEvidence(event);
+  if (isAutopilot(event.agent)) return renderSystemRow(event);
   const user = event.agent === 'Usuario';
   const entry = element('article',undefined,'message' + (user ? ' user' : isSupervisor(event.agent) ? ' lead-message' : ''));
   const bubble = element('div',undefined,'bubble');

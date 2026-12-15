@@ -36,6 +36,8 @@ Put Crew options before the run label. Everything after the label is passed to t
 
 Set `CREW_SESSION`, `CREW_AGENT`, and `CREW_MODEL` for every participant. Publish concise progress through `crew say`, and read completed public agent messages with `codex exec --json | crew listen`.
 
+Notices and blockers written by code rather than by an agent are signed by `autopilot`, and the dashboard shows them as "Piloto automático" with a gray gear icon.
+
 `crew run <label> <command> [args]` records a start and exit result. It records no command arguments, output, or prompts. Commands run with the caller's permissions; this logger is not a sandbox. The local report and retrieval commands need no model call:
 
 ```sh
