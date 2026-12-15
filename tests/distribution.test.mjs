@@ -12,6 +12,7 @@ import { runInNewContext } from 'node:vm'
 import { setTimeout as delay } from 'node:timers/promises'
 import { heartbeatInterval, heartbeatLifetime } from '../tools/run-liveness.mjs'
 import { fixture as queueFixture, compare } from './fixtures/evolution-queue.mjs'
+import { planned, worker } from './fixtures/queue-plan.mjs'
 
 const source = fileURLToPath(new URL('../', import.meta.url))
 const read = file => readFileSync(file, 'utf8')
@@ -846,6 +847,28 @@ test('the installed crew executable verifies two local tasks and reuses only a r
   assert.deepEqual([cold.launches, warm.launches, cold.retries, warm.retries], [1, 1, 1, 0])
   assert.deepEqual([cold.reviews, warm.reviews], [2, 2])
   t.diagnostic(JSON.stringify({ cold, warm }))
+})
+
+test('the installed CLI builds and resumes a plan with a verified per-criterion report', t => {
+  const {cli} = installedCrew(t)
+  const fx = planned(t,cli)
+  worker(fx,'repair')
+  const plan = fx.plan()
+  assert.equal(plan.status,0,plan.stdout + plan.stderr)
+  const version = JSON.parse(plan.stdout)
+  assert.equal(version.steps[0].id,'line')
+  assert.equal(fx.invoke('batch','ok',2).status,2)
+  assert.ok(!existsSync(join(fx.work,'clean.txt')))
+  assert.equal(fx.invoke('batch','ok',3).status,0)
+  const result = fx.plan('batch','report')
+  assert.equal(result.status,0,result.stdout + result.stderr)
+  const report = JSON.parse(result.stdout)
+  assert.equal(report.plan.id,version.id)
+  assert.equal(report.accepted,2)
+  assert.equal(report.turns,5)
+  assert.equal(report.retries,1)
+  assert.equal(fx.calls().length,5)
+  assert.equal(fx.get('total.txt'),'10\n')
 })
 
 test('installed evolve recovers an opted-in candidate without launching a second turn', t => {

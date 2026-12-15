@@ -3,6 +3,7 @@ import { hash, queueEnvironment, revision, safeOutputs, validFile, validId } fro
 import { join } from 'node:path'
 import { journal, records } from './queue-journal.mjs'
 import { revokedLessons } from './project.mjs'
+import { planReport } from './queue-report.mjs'
 import { chooseTeam } from './queue-memory.mjs'
 
 const digest = value => hash(JSON.stringify(value))
@@ -129,10 +130,16 @@ export function ensurePlan(input,identity,audit,reason) {
   return plan
 }
 
-export function planCommand(root,name,identity,reason) {
+export function planCommand(root,name,identity,reason,action) {
   try {
     const input = compile(queueEnvironment(root,name,identity.agent),identity)
-    const plan = ensurePlan(input,identity,journal(input.history,name),reason)
+    const audit = journal(input.history,name)
+    if (action === 'report') {
+      const result = planReport(input,identity,audit)
+      process.stdout.write(JSON.stringify(result) + '\n')
+      return result.status === 'complete' ? 0 : 2
+    }
+    const plan = ensurePlan(input,identity,audit,reason)
     process.stdout.write(JSON.stringify(plan) + '\n')
     return plan.status === 'blocked' ? 2 : 0
   } catch (error) {

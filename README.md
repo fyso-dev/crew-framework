@@ -203,6 +203,21 @@ Execute the request with `crew evolve --state-root ../state --queue batch --supe
 
 Planned workers, trusted checks and reviewers receive separate temporary copies of declared inputs and at most one output. Each check gets the input paths as the JSON array `CREW_TASK_INPUTS`. The worker environment is limited to runtime settings and Crew identity. Use a trusted sandbox and operator-controlled credentials. A temporary directory and a filtered environment alone do not provide operating-system isolation. Candidate files up to 8 MiB stay in private history until the check and read-only review succeed. Crew verifies the destination again before installing the approved result. Keep the private state and the worktree together across restarts.
 
+Use `crew plan --state-root ../state batch report` to read the current result without dispatching work. It returns JSON and exits 0 only for a complete plan. It rechecks approved files and dependencies. Each criterion includes its requirement, responsible worker, status, reason, attempts, check and exact review proof. Its counters cover the version that produced the current result. Overall and role totals include earlier attempts and replaced versions. `turnMs` and `checkMs` measure recorded operation durations. Provider tokens sum input and output once. Missing observations stay unknown.
+
+For optional human activity and actual charges, supply `../state/.crew/history/batch.measurements.json`. Use the current plan ID and the event IDs of the launches into `working` or `reviewing`. The operator supplies these observations outside the model. Example values below are illustrative.
+
+```json
+{
+  "plan":"PLAN_ID",
+  "coverage":"partial",
+  "interventions":[{"task":"line","kind":"approval","seconds":30}],
+  "charges":[{"event":"WORKER_LAUNCH_EVENT_ID","usd":0.02}]
+}
+```
+
+Use `approval` for a mandatory decision, `assistance` for an extra human intervention and `consultation` for a status inquiry. Exclude the initial request. Use `complete` only if every relevant human channel was observed across the run. `knownCostUSD` counts supplied charges. `actualCostUSD` needs a charge for every turn in the subtotal. Invalid, duplicate or out-of-date measurements cannot contribute to totals or change acceptance.
+
 ## Evolve a project
 
 Set the agreed goal in `.crew/goal.md`. Run `crew evolve` with an assigned `CREW_SESSION` and reuse that session for the same goal. A turn pursues one verifiable outcome and leaves its changes for independent review. The next turn reads the prior checkpoint. If two turns report the same blocker, the supervisor is prompted to change approach or identify the specific intervention required.

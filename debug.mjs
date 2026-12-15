@@ -268,7 +268,7 @@ async function main() {
     const queue = process.argv[6]
     if (process.argv[7]) {
       const { planCommand } = await import('./tools/queue-plan.mjs')
-      process.exitCode = planCommand(stateRoot,process.argv[7],identity,process.argv[8] || undefined)
+      process.exitCode = planCommand(stateRoot,process.argv[7],identity,process.argv[8] || undefined,process.argv[9])
       return
     }
     if (queue) {
