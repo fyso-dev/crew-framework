@@ -72,6 +72,45 @@ When a preview shortens the result, it includes the ID for `crew show`. Omit the
 
 Keep credentials, environment dumps, private records, and other sensitive output out of context commands. Crew guards common sensitive invocations, and arbitrary programs can still emit sensitive data. Original files are unredacted and stay on disk until removed. Session scoping applies to Crew lookups, and users with filesystem access to the project data can read the files directly.
 
+## Ask the tool maker
+
+`crew init` and compatible `crew update` install a default `tool-maker` role in `.crew/agents/` and preserve existing custom profiles. Use it when the same extraction or grouping keeps coming up. Check `crew tool list` first. For a one-off preview with recoverable original output, use `crew context`.
+
+```sh
+crew tool make failures "Keep lines containing FAIL or ERROR. Remove exact duplicates in first-seen order."
+crew tool show failures
+printf 'ok\nFAIL one\nFAIL one\nERROR two\n' | crew tool run failures
+```
+
+A natural-language request uses one ephemeral, read-only Codex turn in an empty temporary directory. Crew uses the assigned or configured development model and the selected project's tool-maker profile. The host validates a declarative recipe and checks 2–10 distinct synthetic examples before saving it. These examples come from the designer. Inspect the steps and check a fresh case before relying on a summary. The result of the example above should be `FAIL one` and `ERROR two`, each on its own line.
+
+You can also create a tool entirely offline with a recipe and your own examples. The following alternative uses a different name.
+
+```sh
+crew tool make failed-ids --spec <<'JSON'
+{
+  "steps": [
+    {"op":"where","key":"status","equals":"failed"},
+    {"op":"pick","keys":["id"]},
+    {"op":"unique"}
+  ],
+  "examples": [
+    {"input":["{\"id\":1,\"status\":\"ok\"}"],"output":[]},
+    {"input":["{\"id\":2,\"status\":\"failed\"}"],"output":["{\"id\":2}"]}
+  ]
+}
+JSON
+printf '%s\n' '{"id":3,"status":"failed"}' '{"id":4,"status":"ok"}' | crew tool run failed-ids
+crew tool show failed-ids
+crew tool disable failed-ids
+```
+
+Use a name of up to 48 lowercase letters, digits and single hyphens, starting with a letter. A tool can combine 1–8 operations on UTF-8 lines. `include` matches any case-sensitive literal in `any`. For one JSON object per line, `where` checks scalar equality and `pick` keeps named scalar fields. Missing or malformed fields stop the run. `unique` keeps first occurrences, `sort` orders lines by UTF-16 values and `count` emits each frequency, a tab and the original line. Input is limited to 2 MiB and 50,000 lines. Use only non-sensitive data and parameters.
+
+Reusing a tool makes no model calls. A successful run emits only the transformed text. Check the original command's exit status separately when filtering logs. Summaries can omit important details. `show` reports setup usage when available, the tested steps, runs and original and returned byte counts. Bytes alone cannot establish token or cost savings.
+
+Definitions, including literal parameters, and usage metadata stay in `.crew/history/tools/`. Crew records hashes and byte counts without storing the example bodies or run data. `disable` preserves the history and prevents reuse. Names are immutable. Choose another name for a revision. Use `crew tool --state-root ../team-state list` to select another project. Inside `crew run`, the tool command inherits `CREW_STATE_ROOT`. Creation and deactivation require an explicit request outside supervised evolution or read-only delegation.
+
 ## View live Crew sessions
 
 Start the dashboard from an initialized project or choose its state root explicitly.
@@ -132,6 +171,62 @@ The supervised command prints its stop reason and turn count and records them in
 You can combine `--supervise` with `--contribute <summary-file>` to authorize one local draft. A successfully created or replayed draft consumes that authorization. Later turns can still record lessons and reuse prior ones. A draft error stops the run so you can correct the summary.
 
 Both evolution modes use a nonblocking OS file lock in the selected private history directory. Evolution requires Perl with `flock` support and a filesystem that supports advisory locks. Use the same `--state-root` from each worktree sharing project state. A competing invocation exits 2 before starting a worker. When a runner crashes, its worker retains the lock until it exits. The OS then releases the lock automatically. Leave the lock file in place.
+
+### Run a local queue with independent review
+
+Add `--queue <id>` to supervised evolution to hand off between tasks in the same worktree. The operator supplies a separate state directory, a goal, the allowed agents and a trusted acceptance check for each context. Queue turns use these inputs and a fixed worker or reviewer prompt. Include all mandatory constraints in the goal and checks. Queue mode is opt-in. Its journal is local and separate from issue trackers. It does not change a board, merge code or publish a contribution.
+
+For example, start in a disposable Git worktree with two sample text files, `a.txt` and `b.txt`. Create an empty sibling directory `../state` and run `crew init --state-root ../state` once. Set `../state/.crew/goal.md` to “Normalize the samples to one trimmed, lowercase line each. Preserve the words.” Add the following `queue` field inside the existing `evolution` object in `../state/.crew/config.json`, keeping other settings.
+
+```json
+{
+  "queue": {
+    "agents": { "operator": ["start", "review", "complete", "block", "retry"] },
+    "checks": ["normalize"],
+    "timeoutMs": 120000,
+    "revokedLessons": []
+  }
+}
+```
+
+The caller needs an assigned `CREW_SESSION` and an authorized `CREW_AGENT` (`operator` here). The grants `start`, `review`, `complete` and `block` are required. Omit `retry` to forbid automatic corrections. The host reserves `reviewer` for separate read-only Codex processes. Use a trusted launcher to assign identities and protect state outside the worker's writable workspace. The local policy checks the assigned name and relies on the launcher's existing access controls.
+
+Save this array in `../state/.crew/history/sprint.queue.json`. Use 1–100 tasks, distinct worktree-relative output files and optional dependencies on earlier task IDs. Include every file needed to verify each result. Files may be created during the turn. Aliases, symlinks and shared output paths are rejected.
+
+```json
+[
+  {"id":"A","goal":"Normalize the first sample","context":"normalize","files":["a.txt"]},
+  {"id":"B","goal":"Normalize the second sample","context":"normalize","files":["b.txt"],"after":["A"]}
+]
+```
+
+Create the operator-reviewed check at `../state/.crew/skills/normalize.test.mjs`. Crew runs it directly with Node in the worktree. The check receives `CREW_TASK_ID`, `CREW_ATTEMPT` and `CREW_TASK_FILES` (a JSON array). It executes with the host's privileges. Keep it self-contained and read-only. Treat workspace contents as data and never evaluate commands from tasks, files, model messages or history. A short test name such as `newline-required` supplies a diagnostic for a correction.
+
+```js
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+
+test('newline-required', () => {
+  for (const file of JSON.parse(process.env.CREW_TASK_FILES)) {
+    assert.match(readFileSync(file, 'utf8'), /^[^\r\n]+\n$/)
+  }
+})
+```
+
+With the assigned environment and a working Codex CLI, run the following commands from the worktree.
+
+```sh
+crew evolve --state-root ../state --supervise 6 --queue sprint
+crew report --state-root ../state
+```
+
+- The 1–100 turn budget counts each worker and reviewer launch. Each process and check has its own deadline (500–900000 ms, default 120000). A worker can request a retry for a temporary failure. Failed checks, requested changes and interrupted edits allow at most one correction with a new attempt ID and diagnosis. An interrupted review or timed-out check can repeat the read-only stage once with new evidence.
+- Crew records each transition in `../state/.crew/history/sprint.events.jsonl`. A task needs a successful check with at least one passing test, no skips or failures and a separate approval tied to the exact attempt, file digests and check run. A merge alone cannot complete a task. Permanent blockers leave dependents pending and allow independent tasks to proceed.
+- Exit 0 means every task passed and the reviewed files still match. Exit 2 covers a blocked queue, exhausted budget, changed evidence or busy lock. Invalid arguments and runner errors return a nonzero status. Repeat the same command after a budget stop or restart. The deadline process keeps the lock until the active worker exits or times out, even after a runner crash. Preserve the journal. For changed inputs, stale approvals or a terminal blocker, inspect the evidence and use a new queue ID for revised work. Keep the same worktree, model, goal, manifest and checks while resuming.
+- Only a failed check followed by changed output, a fresh pass and approval can earn a local lesson. Its only effect is to run the same check before a comparable edit in this worktree, goal, context and model. The diagnostic comes from the new run. The normal check and review are still mandatory. A reuse that needs another edit or ends blocked retires the lesson. To revoke one manually, add its task history ID to `revokedLessons`. Prior evidence stays visible in `crew report`.
+
+Reproduce the two-task comparison offline from source with `node crew.mjs run tests node --test tests/evolution-queue.test.mjs tests/distribution.test.mjs`. Only the model calls are simulated for this comparison. The fixture measures both launches and retries and verifies the resulting files.
 
 ### Measure follow-through
 
