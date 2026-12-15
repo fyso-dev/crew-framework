@@ -63,7 +63,7 @@ export async function launch({workspace, state, project, ticket, adapter = etend
   await (adapter.preflight ?? (() => {}))({workspace, scope, target})
   const id = resume ? sessionId : newSessionId ?? randomUUID()
   const lock = await acquireLock(state, scope, process.pid, scopeLock(adapter, scope), {sessionId:id, agent, model, cwd})
-  if (!lock) throw Error(`A task is already running for this ${adapter.id === 'etendo' ? 'ticket' : 'session'}`)
+  if (!lock) throw Object.assign(Error(`A task is already running for this ${adapter.id === 'etendo' ? 'ticket' : 'session'}`), {code:'busy'})
   try {
     await mkdir(join(state, 'operator-chat'), {recursive:true, mode:0o700})
     const prepared = await adapter.prepare({workspace, scope, target, exception})
@@ -71,7 +71,7 @@ export async function launch({workspace, state, project, ticket, adapter = etend
     const log = await open(join(state, 'operator-chat', `${scope}-${id}.log`), 'a', 0o600)
     const label = 'claude-' + id.slice(0, 8)
     const claude = [claudeBinary(env), '-p', '--model', model, '--permission-mode', 'acceptEdits', '--mcp-config', config,
-      '--allowedTools', 'mcp__crew__crew_status', ...(prepared?.flags ?? []), ...(resume ? ['--resume', id] : ['--session-id', id])]
+      '--allowedTools', 'mcp__crew__crew_status', 'mcp__crew__crew_schedule_current', 'mcp__crew__crew_schedule_new', ...(prepared?.flags ?? []), ...(resume ? ['--resume', id] : ['--session-id', id])]
     const run = adapter.invocation({workspace, scope, label, claude, target:{...target, cwd}, env})
     const child = spawn(run.program, run.args, {cwd, env:harnessEnv(env, {...(run.env ?? {}), CREW_AGENT:agent, CREW_MODEL:model, CREW_REQUIRE_CWD_WITHIN:root}), detached:true, stdio:['pipe', log.fd, log.fd]})
     await log.close()
