@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { createHandler } from './mcp-crew.mjs'
 import {
   acquireLock, consumeUiActions, harnessEnv, queueUiAction, readRegistry, recordSession, runOperatorChat, sanitizeUiState, ticketCodeDir,
-  ticketWorktree, writeUiState,
+  ticketWorktree, readyTickets, writeUiState,
 } from './operator.mjs'
 
 const uuid = '11111111-2222-4333-8444-555555555555'
@@ -254,6 +254,12 @@ test('HTTP endpoints are same-origin, bounded, plain text and Claude-mode only; 
     assert.equal((await post('/operator-chat?ticket=ETP-9', good)).status, 404)
     assert.equal((await post('/operator-chat?ticket=ETP-1', good, 'x'.repeat(4001))).status, 413)
     assert.equal((await fetch(origin + '/operator-chat?ticket=ETP-1')).status, 404)
+    const feed = await (await fetch(origin + '/events')).json()
+    assert.deepEqual(feed.operatorReady, ['ETP-1', 'ETP-2'], 'feed lists only tickets with a safe worktree (ETP-3 is a symlink)')
+    await mkdir(join(workspace, 'worktrees', 'ETP-5'))
+    assert.deepEqual((await (await fetch(origin + '/events')).json()).operatorReady, ['ETP-1', 'ETP-2', 'ETP-5'], 'a new worktree becomes ready')
+    await rm(join(workspace, 'worktrees', 'ETP-5'), {recursive:true})
+    assert.deepEqual((await (await fetch(origin + '/events')).json()).operatorReady, ['ETP-1', 'ETP-2'], 'a vanished worktree is not ready')
     const html = await (await fetch(origin + '/')).text()
     assert.match(html, /data-operator="1"/)
     assert.ok(html.includes('function chatOptions') && !html.includes('__OPERATOR_CHAT__') && !/^export /m.test(html), 'chat module inlined')
@@ -307,4 +313,14 @@ test('global picker in Etendo Claude mode routes the descendant operator POST to
     Object.assign(process.env, saved)
     await rm(root, {recursive:true, force:true})
   }
+})
+
+test('readyTickets lists only safely resolvable ticket worktrees and creates nothing', async () => {
+  const {root, workspace} = await fixture()
+  try {
+    await mkdir(join(workspace, 'worktrees', 'not-a-ticket'))
+    assert.deepEqual(await readyTickets(workspace), ['ETP-1', 'ETP-2'])
+    assert.deepEqual(await readdir(join(workspace, 'worktrees')), ['ETP-1', 'ETP-2', 'ETP-3', 'not-a-ticket'])
+    assert.deepEqual(await readyTickets(join(root, 'empty')), [])
+  } finally { await rm(root, {recursive:true, force:true}) }
 })

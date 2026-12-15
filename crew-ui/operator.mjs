@@ -47,6 +47,16 @@ export async function ticketCodeDir(workspace, ticket) {
   return real
 }
 
+/** Tickets whose worktree and code directory resolve safely: what the operator chat may use. Read-only; never creates or guesses folders. */
+export async function readyTickets(workspace) {
+  const names = await readdir(join(workspace, 'worktrees')).catch(() => [])
+  const ready = []
+  for (const name of names.filter(name => ticketPattern.test(name)).sort()) {
+    if (await ticketCodeDir(workspace, name).then(() => true, () => false)) ready.push(name)
+  }
+  return ready
+}
+
 /** Roles of the workspace (.crew/agents/<role>.md): the only agent names a launch may use. */
 export async function agentRoles(workspace) {
   const names = await readdir(join(workspace, '.crew', 'agents')).catch(() => [])

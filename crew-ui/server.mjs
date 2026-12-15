@@ -22,7 +22,7 @@ import { readHeartbeats } from '../tools/run-liveness.mjs'
 import { enqueueQuestion, InboxRequestError, listQuestions, questionTicket, readQuestion } from '../tools/supervisor-inbox.mjs'
 
 import { trackCrewChanges } from './changes.mjs'
-import { consumeUiActions, maxText, readRegistry, runOperatorChat, sanitizeUiState, ticketPattern, ticketWorktree, uuidPattern, writeUiState } from './operator.mjs'
+import { consumeUiActions, maxText, readRegistry, runOperatorChat, readyTickets, sanitizeUiState, ticketPattern, ticketWorktree, uuidPattern, writeUiState } from './operator.mjs'
 
 // The Markdown module is inlined so the page stays a single script under the CSP.
 const markdown = (await readFile(new URL('./markdown.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
@@ -436,7 +436,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       const instructions = {...codex.instructions, ...claude.instructions}
       const progressEvents = project ? [...linked, ...native.filter(event => event.marker)] : linked
       const body = JSON.stringify({events:events.map(({executionId,live,lastActivity,...event}) => event),
-        progress:progress(progressEvents,{etendo}), queue:etendo ? await reviewQueue(state) : [], queueControl:etendo ? await reviewQueueControl(state) : null, usage:{...codex.usage, ...claude.usage}, instructions,
+        progress:progress(progressEvents,{etendo}), queue:etendo ? await reviewQueue(state) : [], queueControl:etendo ? await reviewQueueControl(state) : null, ...(operator ? {operatorReady:await readyTickets(workspace)} : {}), usage:{...codex.usage, ...claude.usage}, instructions,
         limits:codex.limits ?? [], optimization:etendo ? await optimizationReports(log) : await projectOptimization(state,crew), changes:await scanChanges(),
         files:await crewFiles(workspace, Object.values(instructions).map(item => item.role))})
       headers.ETag = '"' + createHash('sha256').update(body).digest('base64url') + '"'

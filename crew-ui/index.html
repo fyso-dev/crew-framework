@@ -414,6 +414,9 @@ html[data-operator] .shell:has(#operator-chat:not([hidden])) { grid-template-col
 #operator-chat small { color:var(--fy-mute,#666); min-height:1em; }
 #operator-error { margin:0; color:var(--fy-down,#b00020); font-size:13px; }
 #operator-error[hidden] { display:none; }
+#operator-hint { margin:0; padding:8px 10px; border:1px dashed var(--fy-line,#ddd); border-radius:8px; color:var(--fy-mute,#666); font-size:13px; }
+#operator-hint[hidden] { display:none; }
+#operator-widget[inert] { opacity:.55; }
 @media(max-width:850px) { #operator-chat { height:min(70dvh,560px); } }
 </style>
 <header class="topbar">
@@ -476,6 +479,7 @@ html[data-operator] .shell:has(#operator-chat:not([hidden])) { grid-template-col
 </section></main>
 <aside id="operator-chat" aria-label="Chat del operador" hidden><div class="operator-head"><h2 class="side-title">Operador (Claude)</h2><span id="operator-ticket"></span></div>
 <div id="operator-widget"></div>
+<p id="operator-hint" role="status" hidden></p>
 <p id="operator-error" role="alert" hidden></p>
 <small id="operator-feedback" role="status"></small></aside>
 </div>
@@ -551,6 +555,7 @@ live.checked = new URLSearchParams(location.hash.slice(1)).get('live') !== '0';
 let progressData = [];
 let reviewQueue = [];
 let queueControl = null;
+let operatorReady = null;   // tickets with a usable worktree, from the feed; null until the first feed answer
 let queueFeedback = "";
 const taskFeedback = Object.create(null);
 function improvementView() {
@@ -1986,7 +1991,11 @@ function focusNarrative(id) {
 const operatorPane = document.querySelector('#operator-chat');
 if (document.documentElement.dataset.operator) {
   const feedback = document.querySelector('#operator-feedback'), error = document.querySelector('#operator-error');
-  const ticketLabel = document.querySelector('#operator-ticket');
+  const ticketLabel = document.querySelector('#operator-ticket'), hint = document.querySelector('#operator-hint');
+  const cooldown = new Map();      // ticket -> time before which a 404 from the server keeps it paused (worktree vanished mid-use)
+  // Ready only when the feed lists a usable worktree for the ticket. Unknown (feed not loaded yet) counts as not ready.
+  const ready = ticket => !!ticket && !!operatorReady?.includes(ticket) && (cooldown.get(ticket) ?? 0) <= Date.now();
+  const unavailable = status => status === 404 || status === 403;
   const threads = new Map();
   const operatorIds = new Set();   // the operator's own conversations: never shown to it as sessions to continue
   const acks = [];                 // outcome of the latest UI actions, reported with the next state
@@ -2005,9 +2014,20 @@ if (document.documentElement.dataset.operator) {
     shownTicket = ticket;
     widget.scrollToBottom();
   };
+  let paintedReady = null;
+  const paintReady = ticket => {   // the composer stays in the page (draft and history kept) but cannot be used
+    const ok = ready(ticket);
+    if (ok === paintedReady) return;
+    paintedReady = ok;
+    widget.parentElement.toggleAttribute('inert', !ok);
+    widget.parentElement.setAttribute('aria-disabled', String(!ok));
+    hint.hidden = ok || !ticket || operatorReady === null;
+    hint.textContent = 'Este ticket todavía no tiene worktree, así que el operador no está disponible. Créalo con bin/worktree ' + ticket + '; el chat se activa solo cuando aparezca.';
+  };
   const paint = () => {
     const ticket = ticketNow();
     operatorPane.hidden = !ticket;
+    paintedReady = null; paintReady(ticket);
     if (ticket !== shownTicket) {   // each ticket keeps its own unsent text and history
       if (shownTicket) threadFor(shownTicket).draft = inputBox()?.innerText ?? '';
       error.hidden = true; ticketLabel.textContent = ticket;
@@ -2034,7 +2054,7 @@ if (document.documentElement.dataset.operator) {
   let lastSignature = '', lastSent = 0, publishing = false;
   async function publish() {
     const ticket = ticketNow();
-    if (!ticket || publishing) return;
+    if (!ready(ticket) || publishing) return;
     const body = JSON.stringify({session:uuid.test(chosenSession) && !operatorIds.has(chosenSession) ? chosenSession : '', live:live.checked, acks:acks.slice(-10),
       threads:claudeThreads().slice(-40).map(thread => ({sessionId:thread.sessionId, agent:String(thread.agent ?? ''), run:String(thread.run ?? ''), time:String(thread.time ?? ''),
         provider:String(thread.provider ?? usage[thread.sessionId]?.provider ?? 'Claude')}))});
@@ -2042,6 +2062,7 @@ if (document.documentElement.dataset.operator) {
     publishing = true;
     try {
       const response = await call('state', ticket, body);
+      if (unavailable(response.status)) cooldown.set(ticket, Date.now() + 15000);
       if (response.ok) {
         for (const id of (await response.json()).chat ?? []) if (uuid.test(id)) operatorIds.add(id);
         lastSignature = body; lastSent = Date.now();
@@ -2077,24 +2098,27 @@ if (document.documentElement.dataset.operator) {
   let pulling = false;
   async function pull() {
     const ticket = ticketNow();
-    if (!ticket || pulling) return;
+    if (!ready(ticket) || pulling) return;
     pulling = true;
     try {
       const response = await call('actions', ticket, '');
+      if (unavailable(response.status)) cooldown.set(ticket, Date.now() + 15000);
       if (!response.ok) return;
       const {actions = []} = await response.json();
-      for (const action of actions.slice(0, 8)) acks.push(apply(action));
+      // A late answer for a ticket that is no longer selected must not act on the page now showing another one.
+      for (const action of actions.slice(0, 8)) acks.push(ticketNow() === ticket ? apply(action) : {id:String(action?.id ?? ''), ok:false, reason:'ticket-changed'});
       acks.splice(0, Math.max(0, acks.length - 10));
     } catch {} finally { pulling = false; }
   }
   setInterval(() => {
     if (shownTicket !== ticketNow() || operatorPane.hidden !== !ticketNow()) paint();
+    else paintReady(ticketNow());
     void pull().then(publish);
   }, 1000);
   // Deep Chat shows the user's bubble and the pending bubble itself; this handler only talks to the operator endpoints.
   widget.connect = {stream:false, handler: async (body, signals) => {
     const ticket = ticketNow(), text = String(body?.messages?.at(-1)?.text ?? '').trim();
-    if (!ticket || !text || busy) { signals.onResponse({error:'No se pudo enviar el mensaje.'}); return; }
+    if (!ticket || !text || busy || !ready(ticket)) { signals.onResponse({error:'No se pudo enviar el mensaje.'}); return; }
     const thread = threadFor(ticket), mine = {me:true, text};
     thread.messages.push(mine);
     busy = true; widget.setAttribute('aria-busy', 'true');
@@ -2105,6 +2129,7 @@ if (document.documentElement.dataset.operator) {
       const response = await fetch('operator-chat?' + query, {method:'POST', cache:'no-store', signal:AbortSignal.timeout(130000),
         headers:{'Content-Type':'text/plain', 'X-Crew-Request':'operator'}, body:text});
       const answer = await response.json();
+      if (unavailable(response.status)) cooldown.set(ticket, Date.now() + 15000);
       if (!response.ok) throw new Error(answer.error || 'Error');
       thread.session = answer.sessionId; operatorIds.add(answer.sessionId);
       const reply = {me:false, text:answer.reply};
@@ -2495,7 +2520,7 @@ async function refresh() {
     const res = await fetch('events', {cache:'no-store', headers: etag ? {'If-None-Match':etag} : {}});
     if (res.status !== 304) {
       if (!res.ok) throw new Error();
-      ({events:all, progress:progressData = [], queue:reviewQueue = [], queueControl = null, usage, optimization = {reports:[]}, limits = [], changes = [], instructions = {}, files = {purpose:null, roles:{}}} = await res.json());
+      ({events:all, progress:progressData = [], queue:reviewQueue = [], queueControl = null, usage, optimization = {reports:[]}, limits = [], changes = [], instructions = {}, files = {purpose:null, roles:{}}, operatorReady = null} = await res.json());
       const archived = new Set(reviewQueue.filter(task => task.status === 'archived').map(task => task.ticket));
       reviewQueue = reviewQueue.filter(task => !archived.has(task.ticket));
       all = all.filter(event => !archived.has(event.session));
