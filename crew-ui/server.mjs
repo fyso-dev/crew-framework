@@ -30,6 +30,7 @@ import { clearStaleTask, reconcileLocks, taskLocks } from './task-locks.mjs'
 import { launchProjectSession } from './launch.mjs'
 import { createAdapterRegistry, loadAdapters } from './launch-adapters.mjs'
 import { archiveSession, archiveView, restoreSession } from './session-archive.mjs'
+import { createDispatcher, startScheduler } from './scheduler.mjs'
 
 // The Markdown module is inlined so the page stays a single script under the CSP.
 const markdown = (await readFile(new URL('./markdown.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
@@ -592,12 +593,18 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     }
     catch { send(503, 'application/json', '{"error":"Crew log unavailable"}') }
   }
-  return {handler, identity, state}
+  return {handler, identity, state, workspace, operator}
+}
+
+/** Scheduled tasks start Claude, so only a Claude-mode server dispatches them. Any number of servers may share a project. */
+function projectScheduler({workspace, state, etendo, operator, mode}) {
+  if (mode !== '--claude' || process.env.CREW_SCHEDULER === '0') return null
+  return startScheduler({state, dispatch:createDispatcher({workspace, state, etendo, operator})})
 }
 
 export async function startUi(logPath, options = {}) {
   const {etendo, mode} = options
-  const {handler, identity, state} = await createProjectUi(logPath, options)
+  const {handler, identity, state, workspace, operator} = await createProjectUi(logPath, options)
   const port = uiPort()
   const server = createServer((req, res) => handler(req, res, `127.0.0.1:${server.address().port}`))
 
@@ -617,7 +624,10 @@ export async function startUi(logPath, options = {}) {
     process.exitCode = 1
   })
 
+  let scheduler
+  server.on('close', () => scheduler?.stop())
   server.listen(port, '127.0.0.1', async () => {
+    scheduler = projectScheduler({workspace, state, etendo, operator, mode})
     const url = `http://127.0.0.1:${server.address().port}/`
     if (etendo) {
       const stateFile = resolve(state,'crew-ui.json')
@@ -666,6 +676,16 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
   const entries = new Map([initial, ...await readProjectRegistry(registry)].map(path => [idFor(path), path]))
   const active = new Map()
   let pendingSave = Promise.resolve()
+  // One scheduler per saved project, started with the server: a restart picks up due tasks without anybody opening the page.
+  const schedulers = new Map()
+  let listening = false
+  async function schedule(path) {
+    if (!listening || schedulers.has(path)) return
+    const workspace = await projectPath(path).catch(() => null)
+    if (!workspace || !listening || schedulers.has(path)) return
+    const scheduler = projectScheduler({workspace, state:resolve(workspace,'.crew'), etendo:path === etendo, operator:true, mode})
+    if (scheduler) schedulers.set(path, scheduler)
+  }
 
   function saveProject(workspace) {
     const id = idFor(workspace)
@@ -677,6 +697,7 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
         await writeFile(temporary, JSON.stringify(saved, null, 2) + '\n', {flag:'wx', mode:0o600})
         await rename(temporary, registry)
         for (const path of saved) entries.set(idFor(path), path)
+        for (const path of saved) await schedule(path)
       } finally { await rm(temporary,{force:true}) }
       return id
     })
@@ -773,6 +794,12 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
       ready()
     })
   })
+  listening = true
+  server.on('close', () => {
+    listening = false
+    for (const scheduler of schedulers.values()) scheduler.stop()
+  })
+  for (const path of entries.values()) await schedule(path)
   console.log(`Crew · ${entries.size} proyectos guardados · http://127.0.0.1:${server.address().port}/`)
   return server
 }

@@ -7,6 +7,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { processIdentity } from './processes.mjs'
 import { acquireLock, runningTask } from './task-locks.mjs'
 
 export const ticketPattern = /^ETP-[0-9]+$/
@@ -14,11 +15,12 @@ export const ticketPattern = /^ETP-[0-9]+$/
 export const identityPattern = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/
 export const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export const maxText = 4000
+const scheduleTools = ['mcp__crew__crew_schedule_current', 'mcp__crew__crew_schedule_new']
 const baseTools = ['mcp__crew__crew_status', 'mcp__crew__ui_snapshot', 'mcp__crew__ui_select_ticket', 'mcp__crew__ui_select_session', 'mcp__crew__ui_set_live']
 const taskTools = ['mcp__crew__crew_start_session', 'mcp__crew__crew_continue_session', 'mcp__crew__crew_create_worktree', 'mcp__crew__crew_relocate_session', 'mcp__crew__crew_read_session', 'mcp__crew__crew_clear_stale_task']
 /** Tools the operator may call: ticket development tools exist only in Etendo projects. */
 const projectSessionTools = ['mcp__crew__crew_start_project_session', 'mcp__crew__crew_continue_project_session']
-export const crewToolList = etendo => etendo ? [...baseTools, ...taskTools, ...projectSessionTools] : [...baseTools, ...projectSessionTools]
+export const crewToolList = etendo => etendo ? [...baseTools, ...taskTools, ...scheduleTools, ...projectSessionTools] : [...baseTools, ...scheduleTools, ...projectSessionTools]
 export const crewTools = crewToolList(true)
 export const modelPattern = /^(?:opus|sonnet|haiku|fable|claude-[a-z0-9][a-z0-9.-]{0,60})$/
 export const uiFreshMs = 20000
@@ -73,6 +75,8 @@ export async function developmentRoles(workspace) {
 }
 
 export const area = state => join(state, 'operator-chat')
+/** Running operator turns by pid, so `crew schedule current` run from the operator's shell can be verified. */
+export const callerDirectory = state => join(state, 'scheduler', 'callers')
 const registryPath = state => join(area(state), 'sessions.json')
 
 /** Cross-process mutex (server and MCP both write shared files). A crashed holder expires after 5 seconds. */
@@ -433,6 +437,7 @@ const instructions = (project, ticket, etendo) => `You are the Crew operator ass
   'Answer briefly in the user\'s language. Your shell and file tools run without approval prompts or a sandbox, so only do what the user asked, ' +
   'stay inside this project, never print or move credentials, and report only what you actually ran. ' +
   'Use the Crew tools for sessions, worktrees and the page. ' +
+  'crew_schedule_current resumes this conversation at a later time and crew_schedule_new starts a new one; both need an ISO time with a timezone. ' +
   'ui_snapshot shows what the open Crew page shows: the selected ticket (if any), the live toggle and the Claude sessions of that ticket you may continue. ' +
   'ui_select_ticket, ui_select_session and ui_set_live ask the open page to change that view; a ticket change shows up in ui_snapshot a moment later. ' +
   'crew_status without a ticket reports the project. ' +
@@ -453,9 +458,9 @@ export async function runOperatorChat({workspace, state, ticket = '', text, sess
   if (sessionId && !legacy && !(await readProjectChat(state, workspace)).sessions.includes(sessionId)) throw fail('Unknown conversation for this project', 404)
   const cwd = legacy ? await ticketWorktree(workspace, ticket) : real
   const lock = await acquireLock(state, 'project', process.pid, legacy ? 'chat-' + ticket : 'chat-project')
-  if (!lock) throw fail('A chat is already running for this ' + (legacy ? 'ticket' : 'project'), 409)
+  if (!lock) throw Object.assign(fail('A chat is already running for this ' + (legacy ? 'ticket' : 'project'), 409), {code:'busy'})
   const config = join(area(state), `mcp-${process.pid}-${randomUUID()}.json`)
-  let reserved = false, latest = null, writing = Promise.resolve()
+  let reserved = false, latest = null, writing = Promise.resolve(), caller = null, registering = Promise.resolve()
   try {
     // The server's record is authoritative: under the lock, every project turn resumes the one known Claude session. A page-supplied id never forks it.
     let id = sessionId, resume = Boolean(sessionId)
@@ -484,6 +489,11 @@ export async function runOperatorChat({workspace, state, ticket = '', text, sess
     await new Promise((resolveRun, reject) => {
       const child = spawn(claudeBinary(env), args, {cwd, env:harnessEnv(env), stdio:['pipe', 'pipe', 'pipe']})
       lock.set(child.pid).catch(() => {})
+      registering = processIdentity(child.pid).then(identity => {
+        if (!identity) return
+        caller = join(callerDirectory(state), child.pid + '.json')
+        return writeJson(caller, {kind:'operator', pid:child.pid, started:identity.started, sessionId:id, ticket:legacy ? ticket : ''})
+      }).catch(() => {})
       let failure = ''
       const timer = setTimeout(() => { child.kill('SIGKILL'); reject(fail('Claude timed out', 504)) }, timeoutMs)
       child.stdout.setEncoding('utf8')
@@ -512,6 +522,8 @@ export async function runOperatorChat({workspace, state, ticket = '', text, sess
     if (reserved) await updateProjectChat(state, workspace, stored => ({...stored, pending:null})).catch(() => {})
     throw error
   } finally {
+    await registering
+    if (caller) await rm(caller, {force:true})
     await rm(config, {force:true}); await lock.release()
   }
 }

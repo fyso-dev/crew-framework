@@ -171,7 +171,7 @@ test('development launches need an explicit validated ticket and go through bin/
   try {
     const handle = createHandler({workspace, state, env, etendo:true})
     const names = (await rpc(handle, 'tools/list')).result.tools.map(tool => tool.name)
-    assert.deepEqual(names, ['crew_status', 'ui_snapshot', 'ui_select_ticket', 'ui_select_session', 'ui_set_live', 'crew_start_session', 'crew_continue_session', 'crew_create_worktree', 'crew_relocate_session', 'crew_read_session', 'crew_clear_stale_task', 'crew_start_project_session', 'crew_continue_project_session'])
+    assert.deepEqual(names, ['crew_status', 'ui_snapshot', 'ui_select_ticket', 'ui_select_session', 'ui_set_live', 'crew_start_session', 'crew_continue_session', 'crew_create_worktree', 'crew_relocate_session', 'crew_read_session', 'crew_clear_stale_task', 'crew_schedule_current', 'crew_schedule_new', 'crew_start_project_session', 'crew_continue_project_session'])
     const start = (await rpc(handle, 'tools/list')).result.tools.find(tool => tool.name === 'crew_start_session')
     assert.deepEqual(start.inputSchema.properties.agent.enum, ['qa', 'schema-forge-developer'])
     assert.ok(start.inputSchema.required.includes('ticket'))
@@ -206,7 +206,7 @@ test('development launches need an explicit validated ticket and go through bin/
     assert.equal(config.env.CREW_MCP_TICKET, 'ETP-1')
     assert.equal(config.env.CREW_MCP_CHAT_SESSION, undefined)
     const readonly = createHandler({workspace, state, ticket:'ETP-1', env, mode:'readonly', etendo:true})
-    assert.deepEqual((await rpc(readonly, 'tools/list')).result.tools.map(tool => tool.name), ['crew_status'])
+    assert.deepEqual((await rpc(readonly, 'tools/list')).result.tools.map(tool => tool.name), ['crew_status', 'crew_schedule_current', 'crew_schedule_new'])
     for (const name of ['crew_start_session', 'ui_set_live', 'ui_snapshot', 'ui_select_ticket'])
       assert.match((await call(readonly, name, {prompt:'x', agent:'qa', model:'sonnet', enabled:true, ticket:'ETP-2'})).result.content[0].text, /read-only/)
     assert.match(payload(await call(readonly, 'crew_status', {ticket:'ETP-2'})).ticket, /ETP-1/, 'a development session cannot ask about another ticket')
@@ -224,7 +224,7 @@ test('a project without Etendo gets navigation and status only, and no ticket to
   const {root, workspace, state, env, logs} = await fixture()
   try {
     const handle = createHandler({workspace, state, env, etendo:false})
-    assert.deepEqual((await rpc(handle, 'tools/list')).result.tools.map(tool => tool.name), ['crew_status', 'ui_snapshot', 'ui_select_ticket', 'ui_select_session', 'ui_set_live', 'crew_start_project_session', 'crew_continue_project_session'])
+    assert.deepEqual((await rpc(handle, 'tools/list')).result.tools.map(tool => tool.name), ['crew_status', 'ui_snapshot', 'ui_select_ticket', 'ui_select_session', 'ui_set_live', 'crew_schedule_current', 'crew_schedule_new', 'crew_start_project_session', 'crew_continue_project_session'])
     const status = payload(await call(handle, 'crew_status'))
     assert.equal(status.etendo, false)
     assert.equal(status.readyTickets, undefined)
@@ -316,7 +316,7 @@ test('MCP stdio protocol round trip', async () => {
     child.stdin.write(JSON.stringify({jsonrpc:'2.0', id:2, method:'tools/list'}) + '\n')
     await until(() => output.length >= 2 && output)
     child.kill()
-    assert.equal(JSON.parse(output[1]).result.tools.length, 13)
+    assert.equal(JSON.parse(output[1]).result.tools.length, 15)
   } finally { await rm(root, {recursive:true, force:true}) }
 })
 
