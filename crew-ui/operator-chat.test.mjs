@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
-import { chatKind, chatMaxLength, chatMessage, chatOptions } from './operator-chat.mjs'
+import { chatDetails, chatKind, chatMaxLength, chatMessage, chatOptions, chatWidthForKey, chatWidthKey, chatWidthLimits, chatWidthRange, clampChatWidth } from './operator-chat.mjs'
 
 const vendor = name => new URL('./vendor/deep-chat/' + name, import.meta.url)
 
@@ -41,4 +41,45 @@ test('the served page hosts the widget in a labelled pane with status/alert regi
   assert.match(page, /<small id="operator-feedback" role="status">/)
   assert.doesNotMatch(page, /<textarea id="operator-draft"/)
   assert.ok(page.includes('/*__OPERATOR_CHAT__*/') && page.includes('<!--__DEEP_CHAT__-->'))
+})
+
+test('chat width is clamped so the main column keeps its room, and bad stored values fall back to the default', () => {
+  assert.deepEqual(chatWidthLimits(1600), {min:260, max:640})
+  assert.deepEqual(chatWidthLimits(1280), {min:260, max:604}, 'main keeps 360px')
+  assert.deepEqual(chatWidthLimits(900), {min:260, max:260}, 'a narrow window never pushes the chat under its minimum')
+  assert.equal(clampChatWidth(10, 1600), 260)
+  assert.equal(clampChatWidth(5000, 1600), 640)
+  assert.equal(clampChatWidth('412', 1600), 412)
+  for (const bad of [null, undefined, '', 'abc', NaN, Infinity]) assert.equal(clampChatWidth(bad, 1600), chatWidthRange.def, String(bad))
+  assert.equal(chatWidthKey('abc123'), 'crew.operator.width.abc123', 'one preference per project')
+})
+
+test('keyboard moves the separator: left widens, right narrows, Home/End jump, Enter resets', () => {
+  const at = (key, current = 300, big = false) => chatWidthForKey(key, current, 1600, big)
+  assert.equal(at('ArrowLeft'), 324)
+  assert.equal(at('ArrowRight'), 276)
+  assert.equal(at('ArrowLeft', 300, true), 396)
+  assert.equal(at('ArrowRight', 270), 260, 'stops at the minimum')
+  assert.equal(at('ArrowLeft', 630), 640, 'stops at the maximum')
+  assert.equal(at('Home'), 260)
+  assert.equal(at('End'), 640)
+  assert.equal(at('Enter', 500), 300)
+  assert.equal(at('a'), null)
+})
+
+test('details only list recorded facts and say so when one is missing', () => {
+  const rows = Object.fromEntries(chatDetails({project:'demo', cwd:'/p/demo', ticket:'ETP-1', session:'s', sessions:2, messages:[{me:true}, {me:false}, {me:false}]}))
+  assert.deepEqual(rows, {Proyecto:'demo', Directorio:'/p/demo', Contexto:'Ticket ETP-1', 'Sesión actual':'s', 'Sesiones de Claude':'2', 'Mensajes guardados':'1 tuyos · 2 del operador'})
+  const empty = Object.fromEntries(chatDetails({}))
+  assert.equal(empty.Directorio, 'sin dato'); assert.equal(empty['Sesiones de Claude'], 'sin dato'); assert.equal(empty['Sesión actual'], 'Aún no hay sesión')
+  assert.doesNotMatch(JSON.stringify(chatDetails({})), /token|coste|cost/i, 'nothing invented about usage')
+})
+
+test('the page has a keyboard separator and a collapsed details panel, hidden on narrow layouts', async () => {
+  const page = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+  assert.match(page, /<div id="operator-resizer" role="separator" aria-orientation="vertical"[^>]*tabindex="0"/)
+  assert.match(page, /<details id="operator-details"><summary>Detalles<\/summary>/)
+  assert.doesNotMatch(page, /<details id="operator-details" open/)
+  assert.match(page, /@media\(max-width:850px\) \{.*#operator-resizer \{ display:none; \}/)
+  assert.match(page, /grid-template-columns:220px minmax\(0,1fr\) var\(--operator-w,300px\)/)
 })

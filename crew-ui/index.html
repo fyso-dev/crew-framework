@@ -413,8 +413,20 @@ details[open] > summary .more::before { content:"Ocultar"; }
 .task-header-copy { flex:1 1 240px; min-width:0; }
 @keyframes queue-motion { to { transform:rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { #review-queue .queue-motion { animation:none; } }
-html[data-operator] .shell:has(#operator-chat:not([hidden])) { grid-template-columns:220px minmax(0,1fr) 300px; }
-#operator-chat { min-width:0; display:grid; grid-template-rows:auto minmax(0,1fr) auto auto; gap:8px; align-self:start; height:calc(100dvh - 120px); min-height:360px; }
+html[data-operator] .shell:has(#operator-chat:not([hidden])) { grid-template-columns:220px minmax(0,1fr) var(--operator-w,300px); }
+#operator-chat { position:relative; overflow:visible; min-width:0; display:grid; grid-template-rows:auto auto minmax(0,1fr) auto auto; gap:8px; align-self:start; height:calc(100dvh - 120px); min-height:360px; }
+#operator-resizer { position:absolute; top:0; bottom:0; left:-17px; width:10px; cursor:col-resize; touch-action:none; z-index:2; border-radius:5px; }
+#operator-resizer::before { content:""; position:absolute; top:0; bottom:0; left:4px; width:2px; border-radius:1px; background:var(--fy-line-2,#bbb); }
+#operator-resizer::after { content:""; position:absolute; top:50%; left:1px; width:8px; height:44px; margin-top:-22px; border-radius:4px; background:var(--fy-line-2,#bbb); }
+#operator-resizer:hover::before, #operator-resizer:hover::after, #operator-resizer.dragging::before, #operator-resizer.dragging::after, #operator-resizer:focus-visible::before, #operator-resizer:focus-visible::after { background:var(--fy-accent,#6e1fff); }
+#operator-resizer:focus-visible { outline:2px solid var(--fy-accent,#6e1fff); outline-offset:2px; }
+body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-select:none; }
+#operator-details { font-size:12px; color:var(--fy-mute,#666); }
+#operator-details summary { cursor:pointer; font-weight:700; }
+#operator-details dl { margin:6px 0 0; display:grid; grid-template-columns:max-content minmax(0,1fr); gap:2px 10px; }
+#operator-details dt { font-weight:700; }
+#operator-details dd { margin:0; font-family:var(--fy-mono,monospace); overflow-wrap:anywhere; }
+#operator-details p { margin:6px 0 0; }
 #operator-chat[hidden] { display:none; }
 .operator-head { display:flex; align-items:baseline; justify-content:space-between; gap:8px; }
 .operator-head .side-title { margin:0; }
@@ -427,7 +439,7 @@ html[data-operator] .shell:has(#operator-chat:not([hidden])) { grid-template-col
 #operator-hint { margin:0; padding:8px 10px; border:1px dashed var(--fy-line,#ddd); border-radius:8px; color:var(--fy-mute,#666); font-size:13px; }
 #operator-hint[hidden] { display:none; }
 #operator-widget[inert] { opacity:.55; }
-@media(max-width:850px) { #operator-chat { height:min(70dvh,560px); } }
+@media(max-width:850px) { #operator-chat { height:min(70dvh,560px); } #operator-resizer { display:none; } }
 </style>
 <header class="topbar">
 <div class="brand"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="8" fill="#6e1fff"/><rect x="8" y="8" width="4" height="9" rx="2" fill="#fff"/><rect x="16" y="8" width="4" height="9" rx="2" fill="#fff"/><path d="M10.5 20.5q3.5 2.5 7 0" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg><span>Crew</span><small>Etendo AI</small></div>
@@ -488,6 +500,9 @@ html[data-operator] .shell:has(#operator-chat:not([hidden])) { grid-template-col
 </section><div id="catalog-list"></div>
 </section></main>
 <aside id="operator-chat" aria-label="Chat del operador" hidden><div class="operator-head"><h2 class="side-title">Operador (Claude)</h2><span id="operator-ticket">Proyecto</span></div>
+<div id="operator-resizer" role="separator" aria-orientation="vertical" aria-controls="operator-chat" aria-label="Ancho del chat del operador" tabindex="0" title="Arrastra para cambiar el ancho; doble clic o Enter para restablecer"></div>
+<details id="operator-details"><summary>Detalles</summary><dl id="operator-detail-rows"></dl>
+<p>Solo datos que Crew ya registra. El uso de tokens y las herramientas en curso no se capturan en este chat, por eso no aparecen.</p></details>
 <div id="operator-widget"></div>
 <p id="operator-hint" role="status" hidden></p>
 <p id="operator-error" role="alert" hidden></p>
@@ -2133,6 +2148,10 @@ if (document.documentElement.dataset.operator) {
       if (uuid.test(server.session ?? '')) { thread.session = server.session; operatorIds.add(server.session); }
       const changed = signature(messages, pending) !== signature(thread.messages, thread.pending);
       thread.messages = messages; thread.pending = pending;
+      const details = server.details ?? {};
+      serverDetails = {name:typeof details.name === 'string' ? details.name.slice(0, 200) : '', cwd:typeof details.cwd === 'string' ? details.cwd.slice(0, 1000) : '',
+        sessions:Number.isInteger(details.sessions) ? details.sessions : null};
+      paintDetails();
       if (changed) redraw();
       feedback.textContent = pending ? 'Claude está respondiendo…' : '';
     } catch {} finally { syncing = false; }
@@ -2160,6 +2179,57 @@ if (document.documentElement.dataset.operator) {
   };
   operatorPane.hidden = false;
   document.querySelector('#operator-widget').append(widget);
+  // Chat width: dragged with the pointer or moved with the keyboard, kept per project, and always clamped to what fits the window.
+  {
+    const bar = document.querySelector('#operator-resizer'), shell = document.querySelector('.shell'), key = chatWidthKey(project);
+    const read = () => { try { const value = localStorage.getItem(key); return value === null ? chatWidthRange.def : Number(value); } catch { return chatWidthRange.def; } };
+    let wanted = read();   // the preference; the applied width follows the window without overwriting it
+    const current = () => clampChatWidth(wanted, innerWidth);
+    const apply = () => {
+      const {min, max} = chatWidthLimits(innerWidth), width = current();
+      shell.style.setProperty('--operator-w', width + 'px');
+      bar.setAttribute('aria-valuemin', min); bar.setAttribute('aria-valuemax', max); bar.setAttribute('aria-valuenow', width);
+      bar.setAttribute('aria-valuetext', width + ' píxeles');
+    };
+    const save = () => { try { localStorage.setItem(key, String(current())); } catch {} };
+    const set = (value, persist = true) => { wanted = clampChatWidth(value, innerWidth); apply(); if (persist) save(); };
+    let drag = null;
+    const finish = event => {
+      if (!drag) return;
+      const id = drag.id; drag = null;
+      bar.classList.remove('dragging'); document.body.classList.remove('operator-resizing');
+      if (bar.hasPointerCapture(id)) bar.releasePointerCapture(id);
+      save();
+    };
+    bar.addEventListener('pointerdown', event => {
+      if (event.button !== 0 || drag) return;
+      event.preventDefault();
+      drag = {id:event.pointerId, x:event.clientX, width:current()};
+      bar.setPointerCapture(event.pointerId); bar.classList.add('dragging'); document.body.classList.add('operator-resizing');
+    });
+    // The chat is on the right: moving the pointer left makes it wider.
+    bar.addEventListener('pointermove', event => { if (drag && event.pointerId === drag.id) set(drag.width + drag.x - event.clientX, false); });
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) bar.addEventListener(type, finish);
+    bar.addEventListener('dblclick', () => set(chatWidthRange.def));
+    bar.addEventListener('keydown', event => {
+      const next = chatWidthForKey(event.key, current(), innerWidth, event.shiftKey);
+      if (next === null || event.altKey || event.ctrlKey || event.metaKey) return;
+      event.preventDefault(); set(next);
+    });
+    addEventListener('resize', apply);
+    addEventListener('storage', event => { if (event.key === key) { wanted = read(); apply(); } });
+    apply();
+  }
+  // Collapsed details: only what the page or the server really has. Nothing here is estimated.
+  const detailRows = document.querySelector('#operator-detail-rows');
+  let serverDetails = {cwd:'', sessions:null}, detailsSignature = '';
+  const paintDetails = () => {
+    const rows = chatDetails({project:serverDetails.name, cwd:serverDetails.cwd, ticket:ticketNow(), session:thread.session, sessions:serverDetails.sessions, messages:thread.messages});
+    const next = JSON.stringify(rows);
+    if (next === detailsSignature) return;
+    detailsSignature = next;
+    detailRows.replaceChildren(...rows.flatMap(([name, value]) => { const term = document.createElement('dt'), definition = document.createElement('dd'); term.textContent = name; definition.textContent = value; return [term, definition]; }));
+  };
   // Markdown images would be remote fetches (the CSP blocks them anyway): drop them as soon as they appear.
   new MutationObserver(() => widget.shadowRoot.querySelectorAll('img[src^="http"]').forEach(image => image.remove()))
     .observe(widget.shadowRoot, {childList:true, subtree:true});
@@ -2233,7 +2303,7 @@ if (document.documentElement.dataset.operator) {
       acks.splice(0, Math.max(0, acks.length - 10));
     } catch {} finally { pulling = false; }
   }
-  setInterval(() => { paint(); void pull().then(publish); }, 1000);
+  setInterval(() => { paint(); paintDetails(); void pull().then(publish); }, 1000);
   void sync(); setInterval(() => { if (!document.hidden) void sync(); }, 3000);
   // Deep Chat shows the user's bubble and the pending bubble itself; this handler only talks to the operator endpoints.
   widget.connect = {stream:false, handler: async (body, signals) => {

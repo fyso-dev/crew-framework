@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { execFileSync, spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
@@ -341,6 +341,8 @@ test('HTTP endpoints are same-origin, bounded, plain text and Claude-mode only; 
     assert.equal((await post('/operator-chat?session=11111111-2222-4333-8444-555555555555', good)).status, 404)
     assert.equal((await post('/operator-chat', good, 'x'.repeat(4001))).status, 413)
     assert.equal((await fetch(origin + '/operator-chat')).status, 404)
+    const read = await (await fetch(origin + '/operator-chat', {headers:{'X-Crew-Request':'operator'}})).json()
+    assert.deepEqual(read.details, {name:basename(workspace), cwd:await realpath(workspace), sessions:1}, 'details are the real workspace and one project session')
     const feed = await (await fetch(origin + '/events')).json()
     assert.deepEqual(feed.operatorReady, ['ETP-1', 'ETP-2'], 'feed lists only tickets with a safe worktree (ETP-3 is a symlink)')
     await mkdir(join(workspace, 'worktrees', 'ETP-5'))

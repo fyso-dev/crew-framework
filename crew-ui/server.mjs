@@ -22,7 +22,7 @@ import { readHeartbeats } from '../tools/run-liveness.mjs'
 import { enqueueQuestion, InboxRequestError, listQuestions, questionTicket, readQuestion } from '../tools/supervisor-inbox.mjs'
 
 import { trackCrewChanges } from './changes.mjs'
-import { chatSessions, consumeUiActions, identityPattern, maxText, readRegistry, readThread, readUiState, runOperatorChat, sanitizeUiState, ticketPattern, uiThreads, uuidPattern, workspaceId, writeUiState } from './operator.mjs'
+import { chatSessions, consumeUiActions, identityPattern, maxText, readProjectChat, readRegistry, readThread, readUiState, runOperatorChat, sanitizeUiState, ticketPattern, uiThreads, uuidPattern, workspaceId, writeUiState } from './operator.mjs'
 import { claudeProjectsRoot, readRunCwds, readyLaunchTickets, sessionPlacement } from './placement.mjs'
 import { relocateSession } from './recovery.mjs'
 import { createTicketWorktree } from './worktree-action.mjs'
@@ -458,7 +458,8 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       if (req.headers['x-crew-request'] !== 'operator') return send(404, 'text/plain', 'Not found')
       if (req.socket.remoteAddress !== '127.0.0.1' && req.socket.remoteAddress !== '::ffff:127.0.0.1' ||
           req.headersDistinct.host?.length !== 1 || (site && site !== 'same-origin') || (req.headers.origin && req.headers.origin !== 'http://' + host)) return json(403, {error:'Forbidden'})
-      try { return json(200, await readThread(state, workspace)) } catch { return json(500, {error:'Operator request failed'}) }
+      // Read-only facts for the chat's "Detalles": the directory the operator runs in and how many Claude sessions the project thread has used.
+      try { return json(200, {...await readThread(state, workspace), details:{name:basename(workspace), cwd:workspace, sessions:(await readProjectChat(state, workspace)).sessions.length}}) } catch { return json(500, {error:'Operator request failed'}) }
     }
     if (req.method !== 'GET') return send(403, 'text/plain', 'Forbidden')
     if (req.url === '/') return send(200, 'text/html; charset=utf-8',
