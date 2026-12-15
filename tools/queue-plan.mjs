@@ -4,8 +4,10 @@ import { join } from 'node:path'
 import { journal, records } from './queue-journal.mjs'
 import { revokedLessons } from './project.mjs'
 import { digest as artifactDigest, replay, terminal } from './queue-evidence.mjs'
+import { discard } from './queue-work.mjs'
 import { planReport } from './queue-report.mjs'
 import { chooseTeam } from './queue-memory.mjs'
+import { readTool, toolDirectory, validName } from './tool-registry.mjs'
 
 const digest = value => hash(JSON.stringify(value))
 const object = value => value && typeof value === 'object' && !Array.isArray(value)
@@ -16,6 +18,14 @@ const allowed = path => validFile(path) && path.length <= 512 &&
 const files = paths => Array.isArray(paths) && paths.length <= 100 &&
   new Set(paths).size === paths.length && paths.every(allowed)
 
+function pin(root,tool) {
+  try {
+    const {active} = readTool(toolDirectory(root),tool.name)
+    if (active?.proof === tool.proof) return {name:tool.name,proof:active.proof,revision:active.revision}
+  } catch { /* An unavailable definition never falls back to a model run in that role. */ }
+  return null
+}
+
 function workers({policy,timeoutMs}) {
   const roles = policy.roles ?? {}
   if (!object(roles) || Object.keys(roles).length > 100) throw Error('Invalid roles')
@@ -24,7 +34,9 @@ function workers({policy,timeoutMs}) {
     const limit = role?.timeoutMs ?? timeoutMs
     if (!/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(name) || name.length > 48 ||
         ['tool-maker','reviewer','autopilot','supervisor'].includes(name) ||
-        !fields(role,['capabilities','read','write','timeoutMs','proposeTool']) ||
+        !fields(role,['capabilities','read','write','timeoutMs','proposeTool','tool']) ||
+        (role.tool !== undefined && (!fields(role.tool,['name','proof']) || !validName(role.tool.name) ||
+          typeof role.tool.proof !== 'string' || !/^[a-f0-9]{64}$/.test(role.tool.proof))) ||
         !Array.isArray(role.capabilities) || !role.capabilities.length ||
         !role.capabilities.every(c => policy.checks.includes(c)) || !files(role.read) || !files(role.write) ||
         !Number.isInteger(limit) || limit < 500 || limit > timeoutMs ||
@@ -70,7 +82,7 @@ export function compile(environment,identity) {
   }
   const external = [...paths].filter(path => !producers.has(path)).sort()
   const snapshots = new Map(external.map(file => [file,revision({files:[file]})]))
-  const tasks = [], steps = [], keys = new Map()
+  const tasks = [], steps = [], keys = new Map(), pinned = new Map()
   while (pending.size) {
     const id = [...pending.keys()].sort().find(key =>
       pending.get(key).inputs.every(file => !pending.has(producers.get(file))))
@@ -78,19 +90,29 @@ export function compile(environment,identity) {
     const {inputs,output,requirement,check:context} = pending.get(id)
     const after = inputs.filter(file => producers.has(file)).map(file => producers.get(file))
     const qualified = roles.filter(r => r.capabilities.includes(context))
-    const grants = qualified.filter(r => r.name !== identity.agent && r.write.includes(output) &&
-      inputs.every(file => r.read.includes(file))).map(r => ({
-      name:r.name,timeoutMs:r.timeoutMs,proposals:environment.proposals && r.proposeTool === true,
-    }))
+    const scoped = qualified.filter(r => r.name !== identity.agent && r.write.includes(output) &&
+      inputs.every(file => r.read.includes(file)) && (!r.tool || (permissions.includes('use-tool') && inputs.length === 1)))
+    const grants = []
+    for (const role of scoped) {
+      const tool = role.tool && pin(environment.root,role.tool)
+      if (role.tool && !tool) continue
+      if (tool) pinned.set(tool.proof,tool)
+      grants.push({name:role.name,timeoutMs:role.timeoutMs,tool,
+        proposals:environment.proposals && role.proposeTool === true && !tool})
+    }
     const eligible = grants.map(role => role.name)
-    const reason = eligible.length ? undefined : qualified.length ? 'scope-denied' : 'missing-capability'
+    const reason = eligible.length ? undefined : scoped.length ? 'tool-unavailable' :
+      qualified.length ? 'scope-denied' : 'missing-capability'
+    const proposal = reason === 'missing-capability' || reason === 'scope-denied'
+      ? {kind:'specialist',capabilities:[context],read:inputs,write:[output],
+        timeoutMs:environment.timeoutMs,requires:'operator-approval'} : undefined
     const task = {id,goal:requirement,context,inputs,files:[output],after}
     const checkHash = check(context)
     const scope = digest([cwd,goal,context,checkHash,identity.model])
     const sources = inputs.map(file => snapshots.get(file) ?? keys.get(producers.get(file)))
     const key = digest([name,scope,task,sources,grants])
     keys.set(id,key)
-    steps.push({id,context,inputs,files:task.files,after,key,scope,check:checkHash,eligible,grants,
+    steps.push({id,context,inputs,files:task.files,after,key,scope,check:checkHash,eligible,grants,proposal,
       worker:eligible[0] ?? null,selection:reason ? 'unavailable' : 'capability',reason,reviewer:'reviewer'})
     tasks.push(task)
     pending.delete(id)
@@ -99,8 +121,17 @@ export function compile(environment,identity) {
   const fingerprint = digest([name,workspace,identity.model,maxTurns,steps.map(s => s.key),
     environment.retry,permissions.includes('substitute')])
   const unchanged = () => environment.unchanged() &&
+    [...pinned.values()].every(tool => pin(environment.root,tool)) &&
     external.every(file => revision({files:[file]}) === snapshots.get(file))
   return {...environment,goal,tasks,steps,workspace,maxTurns,fingerprint,unchanged}
+}
+
+function clearSuperseded(history,events,plan) {
+  if (plan.resume?.to !== 'superseded') return
+  for (const event of events) {
+    if (event.id === plan.id) break
+    if (event.task === plan.resume.task && event.to === 'working') discard(history,event.attempt)
+  }
 }
 
 export function ensurePlan(input,identity,audit,reason) {
@@ -111,6 +142,7 @@ export function ensurePlan(input,identity,audit,reason) {
       current.model !== identity.model)) throw Error('checkpoint-mismatch')
   if (current && !reason) {
     if (current.fingerprint !== fingerprint) throw Error('revision-required')
+    clearSuperseded(input.history,events,current)
     return current
   }
   const outcomes = records(join(input.history,'tasks.jsonl'))
@@ -125,8 +157,9 @@ export function ensurePlan(input,identity,audit,reason) {
     if (!last || terminal(last.to)) continue
     // In-flight writes or approvals need normal recovery under the prior plan.
     // An untouched candidate can move to a new plan only via a fresh check.
-    if (changed || resume || !['checking','review','retry'].includes(last.to)) throw Error('invalid-revision')
-    resume = {task:step.id,event:last.id,from:last.to,to:last.to === 'retry' ? 'retry' : 'checking'}
+    if ((changed && last.to === 'retry') || resume || !['checking','review','retry'].includes(last.to)) throw Error('invalid-revision')
+    resume = {task:step.id,event:last.id,from:last.to,
+      to:changed ? 'superseded' : last.to === 'retry' ? 'retry' : 'checking'}
   }
   if (reason && (!current || !validId(reason) || !permissions.includes('revise') ||
       maxTurns > current.maxTurns || (current.fingerprint === fingerprint && !invalidated.length))) {
@@ -140,6 +173,7 @@ export function ensurePlan(input,identity,audit,reason) {
     status:steps.some(step => !step.worker) ? 'blocked' : 'planned'}
   if (!input.unchanged()) throw Error('inputs-changed')
   audit.save(plan)
+  clearSuperseded(input.history,events,plan)
   return plan
 }
 

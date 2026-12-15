@@ -58,8 +58,10 @@ function totals(turns,observations) {
     if (Number.isFinite(end?.durationMs)) { timed++; duration += end.durationMs }
     if (observations.charges.has(start.id)) { priced++; usd += observations.charges.get(start.id) }
   }
-  return {turns:turns.length,turnMs:timed === turns.length ? duration : null,
-    tokens:measured === turns.length && measured ? tokens : null,measuredTurns:measured,
+  const toolRuns = turns.filter(t => t.start.to === 'working' && t.start.tool).length
+  const modelTurns = turns.length - toolRuns
+  return {turns:turns.length,toolRuns,modelTurns,turnMs:timed === turns.length ? duration : null,
+    tokens:measured === modelTurns && turns.length ? tokens : null,measuredTurns:measured,
     knownCostUSD:priced ? usd : null,actualCostUSD:priced === turns.length && priced ? usd : null,pricedTurns:priced}
 }
 
@@ -107,7 +109,7 @@ export function planReport(input,identity,{events}) {
       reviewer:last.review,decision:last.decision,event:last.id} : null
     criteria.push({id:step.id,requirement:task.goal,version,state,reason,waiting,worker:last?.worker ?? step.worker,
       inputs:task.inputs,files:task.files,after:task.after,context:task.context,
-      check:last?.check ?? null,approval,lesson:last?.reuse ?? null,
+      check:last?.check ?? null,approval,tool:last?.tool ?? null,lesson:last?.reuse ?? null,
       ...totals(owned,observed),...summarize(rows,observed,step.id)})
   }
   const accepted = criteria.filter(task => task.state === 'done').length

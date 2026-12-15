@@ -149,6 +149,7 @@ export function fixture(t, cli = sourceCli) {
   t?.after(cleanup)
   return { root, work, state, history, checkPath, calls:() => read(calls), seed, policy, actions, goal, queue, events,
     audit: name => read(events(name)), outcomes:() => read(join(history, 'tasks.jsonl')), cleanup,
+    tool:(args,input='') => spawnSync(program,[...prefix,'tool','--state-root','../state',...args],{...base,input}),
     release:() => writeFileSync(release, ''),
     launches,
     invoke(name, mode = 'ok', budget = 10, extra) {

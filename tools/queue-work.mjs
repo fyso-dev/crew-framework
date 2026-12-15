@@ -1,6 +1,9 @@
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
   readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { maxBytes } from './tool-recipe.mjs'
 import { dirname, join } from 'node:path'
 import { revision, safeOutputs } from './queue-check.mjs'
 import { stateDirectory } from './state-root.mjs'
@@ -112,4 +115,19 @@ export function deliver(history,task,event) {
 export function discard(history,attempt) {
   const path = pending(history,attempt)
   try { unlinkSync(path) } catch (error) { if (error.code !== 'ENOENT') throw error }
+}
+
+// Execute the same approved recipe and usage recorder as the portable CLI.
+// This child has no model and accepts only the operator-pinned definition.
+export function runRecipe(root,grant,area,task) {
+  const file = join(area.cwd,task.inputs[0])
+  if (lstatSync(file).size > maxBytes) throw Error('Tool input too large')
+  const {tool,timeoutMs} = grant
+  const cli = fileURLToPath(new URL('../crew.mjs',import.meta.url))
+  const result = spawnSync(process.execPath,[cli,'tool','--state-root',root,'run',tool.name,tool.proof],{
+    cwd:area.cwd,env:area.env,timeout:timeoutMs,maxBuffer:maxBytes,killSignal:'SIGKILL',
+    input:readFileSync(file),stdio:['pipe','pipe','ignore',3],
+  })
+  if (result.error || result.status !== 0 || result.signal) throw Error('Tool run failed')
+  writeFileSync(join(area.cwd,task.files[0]),result.stdout)
 }

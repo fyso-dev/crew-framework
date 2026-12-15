@@ -68,6 +68,8 @@ test('plan distinguishes missing capabilities from an unavailable scope and reco
   assert.deepEqual(result.steps.map(step => step.reason),['missing-capability','scope-denied'])
   assert.equal(fx.audit('batch').length,1)
   assert.equal(fx.audit('batch')[0].steps[0].worker,null)
+  assert.deepEqual(result.steps[0].proposal,{kind:'specialist',capabilities:['normalize'],
+    read:['raw.txt'],write:['clean.txt'],timeoutMs:5000,requires:'operator-approval'})
   assert.deepEqual(fx.calls(),[])
   fx.setup()
   assert.equal(output(fx.plan('batch','revise','add-approved-roles')).status,'planned')
@@ -521,4 +523,116 @@ test('a pending correction keeps its single remaining attempt after a revision',
   assert.equal(fx.calls().length,2)
   assert.equal(fx.invoke('batch').status,2)
   assert.equal(fx.calls().length,2)
+})
+
+function toolPlan(t,{grant=true,pinned=true,approved=true}={}) {
+  const fx = planned(t)
+  worker(fx,'tool-review')
+  const name = 'find-failures'
+  const definition = {
+    steps:[{op:'include',any:['FAIL']},{op:'unique'}],
+    examples:[{input:['FAIL 1','ok'],output:['FAIL 1']},{input:['all good'],output:[]}],
+  }
+  const parse = (args,value) => output(fx.tool(args,JSON.stringify(value)))
+  const candidate = parse(['make',name,'--spec'],definition)
+  if (approved) {
+    const {receipt} = parse(['test',name],[
+      {input:['FAIL 2','FAIL 2'],output:['FAIL 2']},{input:['ok','quit'],output:[]},
+    ])
+    parse(['approve',name,receipt])
+  }
+  const tool = {name,proof:pinned ? candidate.proof : '0'.repeat(64)}
+  const role = {capabilities:['extract'],read:['raw.txt'],write:['clean.txt'],tool}
+  fx.setup({checks:['extract'],roles:{summarizer:role},
+    agents:{operator:grant ? [...fx.actions,'use-tool'] : fx.actions}})
+  writeFileSync(join(fx.state,'.crew','skills','extract.test.mjs'),[
+    "import assert from 'node:assert/strict'",
+    "import {readFileSync} from 'node:fs'",
+    "import test from 'node:test'",
+    "test('unique-failures', () => assert.equal(readFileSync('clean.txt','utf8'),'FAIL 9\\n'))",
+  ].join('\n'))
+  fx.put('raw.txt','ok\nFAIL 9\nFAIL 9\n')
+  fx.save({objective:'Extract distinct failures.',constraints:{maxTurns:4},criteria:[
+    {id:'failures',requirement:'Keep each failure once.',check:'extract',inputs:['raw.txt'],output:'clean.txt'},
+  ]})
+  return {...fx,name,candidate}
+}
+
+test('a pinned tool can perform the planned edit without a model call and still needs a separate approval', t => {
+  const fx = toolPlan(t)
+  const plan = output(fx.plan())
+  assert.equal(plan.steps[0].grants[0].tool.proof,fx.candidate.proof)
+  assert.equal(fx.invoke('batch','ok',1).status,2)
+  assert.deepEqual(fx.calls(),[])
+  assert.ok(!existsSync(join(fx.work,'clean.txt')))
+  const pending = fx.audit('batch').at(-1)
+  assert.equal(pending.to,'review')
+  assert.equal(fx.invoke('batch','ok',1).status,0)
+  assert.equal(fx.get('clean.txt'),'FAIL 9\n')
+  assert.equal(fx.calls().length,1)
+  assert.equal(fx.calls()[0].actor,'reviewer')
+  assert.equal(fx.calls()[0].proof,pending.proof)
+  assert.equal(fx.invoke('batch').status,0)
+  assert.equal(output(fx.tool(['show',fx.name])).runs,1)
+  const report = output(fx.plan('batch','report'))
+  assert.equal(report.toolRuns,1)
+  assert.equal(report.modelTurns,1)
+  assert.equal(report.tokens,24)
+  assert.equal(report.criteria[0].tool.revision,1)
+  assert.equal(report.criteria[0].tool.proof,fx.candidate.proof)
+  assert.doesNotMatch(JSON.stringify(fx.audit('batch')),/FAIL 9|FAIL 1|FAIL 2/)
+})
+
+test('missing grants, untested or mismatched definitions and retirement prevent planned tool use', t => {
+  for (const settings of [{grant:false},{approved:false},{pinned:false}]) {
+    const fx = toolPlan(t,settings)
+    const plan = output(fx.plan(),2)
+    assert.equal(plan.steps[0].reason,settings.grant === false ? 'scope-denied' : 'tool-unavailable')
+    assert.equal(fx.invoke('batch').status,2)
+    assert.equal(fx.calls().length,0)
+    assert.equal(output(fx.tool(['show',fx.name])).runs,0)
+  }
+  const fx = toolPlan(t)
+  assert.equal(fx.invoke('batch','ok',1).status,2)
+  assert.equal(fx.audit('batch').at(-1).to,'review')
+  assert.equal(fx.tool(['disable',fx.name]).status,0)
+  assert.equal(fx.invoke('batch').status,2)
+  assert.equal(fx.calls().length,0)
+  assert.ok(!existsSync(join(fx.work,'clean.txt')))
+})
+
+test('retiring a tool during a pause allows a reviewed replacement without delivering the old bytes', t => {
+  const fx = toolPlan(t)
+  assert.equal(fx.invoke('batch','ok',1).status,2)
+  const before = fx.audit('batch').at(-1)
+  assert.equal(before.to,'review')
+  assert.equal(fx.tool(['disable',fx.name]).status,0)
+  const next = output(fx.plan('batch','revise','withdraw-tool'),2)
+  assert.equal(next.version,2)
+  assert.equal(next.resume.to,'superseded')
+  assert.equal(next.resume.event,before.id)
+  assert.deepEqual(readdirSync(join(fx.history,'pending')),[])
+  assert.equal(fx.invoke('batch').status,2)
+  assert.equal(fx.outcomes()[0].queue.reason,'tool-unavailable')
+  assert.ok(!existsSync(join(fx.work,'clean.txt')))
+  assert.deepEqual(fx.calls(),[])
+  fx.setup({checks:['extract'],roles:{replacement:{
+    capabilities:['extract'],read:['raw.txt'],write:['clean.txt'],
+  }}})
+  assert.equal(output(fx.plan('batch','revise','replace-worker')).version,3)
+  assert.equal(fx.invoke('batch').status,0)
+  assert.deepEqual(fx.calls().map(c=>c.actor),['replacement','reviewer'])
+  assert.notEqual(fx.calls().at(-1).proof,before.proof)
+  assert.equal(fx.get('clean.txt'),'FAIL 9\n')
+})
+
+test('a failed deterministic transform without an alternate is blocked once and cannot teach a lesson', t => {
+  const fx = toolPlan(t)
+  fx.put('raw.txt','FAIL other\n')
+  for (let i=0; i<2; i++) assert.equal(fx.invoke('batch').status,2)
+  assert.equal(fx.outcomes()[0].queue.reason,'check-failed')
+  assert.equal(fx.outcomes()[0].lesson,null)
+  assert.equal(output(fx.tool(['show',fx.name])).runs,1)
+  assert.ok(!existsSync(join(fx.work,'clean.txt')))
+  assert.deepEqual(fx.calls(),[])
 })

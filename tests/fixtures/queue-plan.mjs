@@ -65,7 +65,7 @@ const finish = value => {
 }
 const raw = fs.readFileSync(task.inputs[0],'utf8')
 const dest = task.files[0]
-const expected = (task.context === 'normalize' ? raw.trim().toLowerCase() : String(raw.trim().length)) + '\n'
+const expected = mode === 'tool-review' ? 'FAIL 9\n' : (task.context === 'normalize' ? raw.trim().toLowerCase() : String(raw.trim().length)) + '\n'
 if (review) {
   const actual = fs.readFileSync(dest,'utf8')
   if (mode === 'review-edit') fs.appendFileSync(dest,'modified')

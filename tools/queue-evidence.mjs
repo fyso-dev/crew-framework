@@ -40,7 +40,8 @@ function validTransition(event, prior, task, state) {
     if (event.from === 'ready' && event.to === 'blocked') {
       return !task.worker && event.number === 0 && event.reason === task.reason
     }
-    if (!task.eligible.includes(event.worker) || !event.original ||
+    const grant = task.grants.find(role => role.name === event.worker)
+    if (!grant || JSON.stringify(grant.tool) !== JSON.stringify(event.tool) || !event.original ||
         (prior && prior.original !== event.original)) return false
     if (event.to === 'working') {
       if (event.declined && (prior || event.reuse || event.declined !== task.memory?.selected)) return false
@@ -83,9 +84,15 @@ function replay(events, outcomes, input, model, scope) {
         const keep = event.steps.some(s => s.key === previous.key) && !event.invalidated.includes(id)
         if (!terminal(prior.to)) {
           const resume = event.resume
-          if (!keep || resumed || resume?.task !== id || resume.event !== prior.id || resume.from !== prior.to ||
-              !['checking','review','retry'].includes(prior.to) ||
-              resume.to !== (prior.to === 'retry' ? 'retry' : 'checking')) mismatch()
+          if (resumed || resume?.task !== id || resume.event !== prior.id || resume.from !== prior.to ||
+              !['checking','review','retry'].includes(prior.to)) mismatch()
+          if (!keep) {
+            if (prior.to === 'retry' || resume.to !== 'superseded' || !event.invalidated.includes(id)) mismatch()
+            latest.delete(id)
+            resumed = true
+            continue
+          }
+          if (resume.to !== (prior.to === 'retry' ? 'retry' : 'checking')) mismatch()
           // The linked plan is the transition. It never carries approval proof
           // into the new version. Recheck the same candidate before review.
           latest.set(id,{...prior,to:resume.to,check:undefined,proof:undefined})

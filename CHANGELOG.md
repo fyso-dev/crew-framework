@@ -4,6 +4,7 @@
 
 - Require reviewed reference files for simple evolution completion. Pending checkpoints and exhausted turn budgets exit 2. Queue users retain independent behavioral checks and review.
 - Include chat, recovery and optimization records in local Git exclusions on initialization and compatible updates.
+- Run approved, pinned tools as local workers under an explicit grant, with the same acceptance checks and review as model edits.
 - Preserve pending candidates and retry limits across unrelated revisions. Recheck carried work before issuing a new review proof.
 - Report current per-criterion evidence and per-role usage, with optional operator-recorded costs and human interventions.
 - Prefer a still-authorized worker who completed a verified correction. Record excluded sources and honor revocation before dispatch.

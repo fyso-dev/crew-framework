@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { baseline, deliver, discard, stagedRevision, workspace } from './queue-work.mjs'
+import { baseline, deliver, discard, runRecipe, stagedRevision, workspace } from './queue-work.mjs'
 import { compile, ensurePlan } from './queue-plan.mjs'
 import { append, journal, records } from './queue-journal.mjs'
 import { join } from 'node:path'
@@ -127,7 +127,7 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
     const prior = latest.get(task.id)
     const event = { id: randomUUID(), at: new Date().toISOString(), fingerprint, session, agent, model,
       task: task.id, context: task.context, scope: scope(task), from: prior?.to ?? 'ready', to,
-      ...(plan ? {plan:plan.id,version:plan.version,worker:prior?.worker,original:prior?.original} : {}),
+      ...(plan ? {plan:plan.id,version:plan.version,worker:prior?.worker,tool:prior?.tool,original:prior?.original} : {}),
       attempt: prior?.attempt, number: prior?.number, reuse: prior?.reuse, ...evidence }
     if (!validTransition(event, prior, stepFor(task) ?? task, plan ?? input)) throw Error('Invalid queue transition')
     audit.save(event)
@@ -142,7 +142,8 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
       // A read-only failure needs a fresh proof, never a second edit.
       return move(task, 'checking', { ...evidence, reason, revision: prior.revision, resumed: true })
     }
-    const retry = retryable.has(reason) && prior.number === 1 && input.retry
+    const different = !prior.tool || (plan.substitute && stepFor(task).eligible.length > 1)
+    const retry = retryable.has(reason) && prior.number === 1 && input.retry && different
     move(task, retry ? 'retry' : 'blocked', { ...evidence, reason })
   }
 
@@ -159,11 +160,17 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
       const started = performance.now()
       let answer, usage, reason
       try {
-        usage = await invokeCodex(prompt(goal,task,current.attempt,current.diagnosis,current.proof,proposals,current.worker),
-          text => { answer = text }, {review,timeoutMs:grant?.timeoutMs ?? timeoutMs,cwd:area?.cwd,env:area?.env})
+        if (!review && grant?.tool) {
+          runRecipe(root,grant,area,task)
+          answer = JSON.stringify({attempt:current.attempt,status:'ready'})
+        } else {
+          usage = await invokeCodex(prompt(goal,task,current.attempt,current.diagnosis,current.proof,proposals,current.worker),
+            text => { answer = text }, {review,timeoutMs:grant?.timeoutMs ?? timeoutMs,cwd:area?.cwd,env:area?.env})
+        }
       } catch (error) {
         usage = error.usage ?? null
-        reason = error.timedOut ? (review ? 'review-timeout' : 'worker-timeout') : 'model-error'
+        reason = !review && grant?.tool ? 'tool-error' :
+          error.timedOut ? (review ? 'review-timeout' : 'worker-timeout') : 'model-error'
       }
       const metrics = { durationMs:Math.round(performance.now()-started),usage }
       if (review) metrics.review = 'reviewer'
@@ -292,6 +299,7 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
       }
     }
     if (details.preflight && (!safeOutputs(task) || !currentApprovals())) return stop('stale-work', 2)
+    if (step) details.tool = step.grants.find(role => role.name === details.worker).tool
     await turn(task, move(task, 'working', details), false, last)
   }
 }
