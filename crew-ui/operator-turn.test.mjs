@@ -46,7 +46,6 @@ test('stream-json is requested and the turn keeps observed tools and reported to
     const args = call.argv
     assert.equal(args[args.indexOf('--output-format') + 1], 'stream-json')
     assert.ok(args.includes('--verbose') && args.includes('--strict-mcp-config') && args.includes('--session-id'))
-    assert.equal(args[args.indexOf('--tools') + 1], '', 'still no native tools')
     const stored = await readFile(join(state, 'operator-chat', 'project-chat.json'), 'utf8')
     assert.doesNotMatch(stored, /TOPSECRET|boom|total_cost|service_tier|0\.5/, 'no tool payloads, cost or extra fields are stored')
     const thread = await readThread(state, workspace, env)

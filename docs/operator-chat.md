@@ -4,7 +4,13 @@ Scope: **Claude only** (`crew ui --claude`). Codex and the normal/non-Claude mod
 
 The operator is a **project agent**. It starts in the project root, not in a ticket checkout, and there is **one resumable thread per project** (`<state>/operator-chat/project-chat.json`, stamped with the workspace realpath; a record found under another workspace is ignored, and an unknown session id is a 404). It works on the project overview, with a ticket selected, and with a selected ticket that has no worktree.
 
-Available for the Etendo project and for every project opened through the global picker in `--claude` mode. Auth is the CLI's own subscription login (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN` are stripped). `CREW_CLAUDE_BIN` overrides the binary (tests). The CLI gets a strict per-process MCP config, `--tools ""`, and only the Crew MCP.
+Available for the Etendo project and for every project opened through the global picker in `--claude` mode. Auth is the CLI's own subscription login (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN` are stripped). `CREW_CLAUDE_BIN` overrides the binary (tests). The CLI gets a strict per-process MCP config with only the Crew MCP.
+
+## YOLO mode
+
+The project operator (the project thread and earlier per-ticket chats) always runs with `--dangerously-skip-permissions` and `--settings '{"sandbox":{"enabled":false}}'`, with Claude's native shell and file tools available. There is no toggle and no approval prompt. It starts in the project root, but **nothing confines it to that directory**: it can do whatever the user running `crew ui` can do, including reading that user's files and credentials. Staying inside the project is an instruction in its system prompt, not an enforced boundary. Managed (organization) settings, deny rules and hooks of the Claude installation are not overridden by Crew.
+
+Ticket and session workers are unchanged: they keep `--permission-mode acceptEdits`. The loopback, `Host`, same-origin and `x-crew-request` checks are unchanged; they stop other web pages, not other local processes, which can now reach a shell through this route.
 
 ## MCP tools
 
@@ -27,6 +33,7 @@ State and actions are per project files (`ui.json`, `ui-actions.json`) stamped w
 
 ## Limits
 
+- A turn is stopped after 120 s by killing the Claude process. Commands it started may keep running.
 - `ui_*` tools need the page open and fresh (< 20 s).
 - To open a thread of another ticket: `ui_select_ticket`, wait for `ui_snapshot`, then `ui_select_session`.
 - Earlier per-ticket chat sessions still resume from their worktree; new chats use the project thread.
