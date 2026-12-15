@@ -94,7 +94,7 @@ test('the per-response disclosure is collapsed, labelled, text-only and states w
   const sync = page.slice(page.indexOf('async function sync()'), page.indexOf('// Per-response disclosure'))
   assert.doesNotMatch(sync, /if \(syncing \|\| busy\)/, 'the poll runs while this tab is sending')
   assert.match(sync, /started !== epoch/, 'a read that began before a send started or settled is dropped')
-  assert.match(page, /busy = true; epoch\+\+; thread\.live = \{tools:\[\]\}; paintTurns\(\);/, 'the running entry shows the moment a send starts')
+  assert.match(page, /busy = true; epoch\+\+; thread\.live = \{tools:\[\], at:Date\.now\(\)\}; paintTurns\(\);/, 'the running entry shows the moment a send starts')
   const script = page.slice(page.indexOf('function paintTurns()'), page.indexOf('const redraw'))
   assert.doesNotMatch(script, /innerHTML|insertAdjacentHTML/, 'details are built with textContent only')
   assert.doesNotMatch(page.slice(page.indexOf('id="operator-turns"'), page.indexOf('operator-turn-list')), /https?:/)
