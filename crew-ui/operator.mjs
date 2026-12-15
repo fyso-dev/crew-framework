@@ -13,7 +13,7 @@ export const identityPattern = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/
 export const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export const maxText = 4000
 const baseTools = ['mcp__crew__crew_status', 'mcp__crew__ui_snapshot', 'mcp__crew__ui_select_ticket', 'mcp__crew__ui_select_session', 'mcp__crew__ui_set_live']
-const taskTools = ['mcp__crew__crew_start_session', 'mcp__crew__crew_continue_session', 'mcp__crew__crew_create_worktree', 'mcp__crew__crew_relocate_session']
+const taskTools = ['mcp__crew__crew_start_session', 'mcp__crew__crew_continue_session', 'mcp__crew__crew_create_worktree', 'mcp__crew__crew_relocate_session', 'mcp__crew__crew_read_session']
 /** Tools the operator may call: ticket development tools exist only in Etendo projects. */
 export const crewToolList = etendo => etendo ? [...baseTools, ...taskTools] : baseTools
 export const crewTools = crewToolList(true)
