@@ -87,13 +87,43 @@ export function queueInputs(root, name, agent) {
 }
 
 // Bind evidence to the actual declared artifacts, including uncommitted bytes.
-export function revision(task) {
-  return hash(JSON.stringify(task.files.map(file => {
+function outputSnapshot(task) {
+  return task.files.map(file => {
     const path = join(process.cwd(), file)
     const stat = lstatSync(path)
     if (!stat.isFile() || stat.nlink !== 1 || realpathSync(path) !== path) throw Error('Invalid output')
     return [file, stat.mode, hash(readFileSync(path))]
-  })))
+  })
+}
+
+export function revision(task) {
+  return hash(JSON.stringify(outputSnapshot(task)))
+}
+
+// Exact outputs reviewed in advance by the operator. For behavioral acceptance
+// use the external queue's trusted check and independent read-only review.
+export function goalAcceptance(root, key) {
+  const path = join(root, '.crew', 'config.json')
+  const snapshot = readStateFile(path)
+  const policy = JSON.parse(snapshot).evolution?.acceptance
+  return attempt => {
+    if (!policy) return { reason: 'acceptance-required' }
+    const files = Object.keys(policy.files ?? {})
+    if (policy.goalSha256 !== key || !files.length || files.length > 100 ||
+        Array.isArray(policy.files) || typeof policy.files !== 'object' ||
+        !Object.keys(policy).every(k => ['goalSha256', 'files'].includes(k)) ||
+        files.some(f => !validFile(f) || typeof policy.files[f] !== 'string' || !/^[a-f0-9]{64}$/.test(policy.files[f]))) {
+      return { reason: 'acceptance-invalid' }
+    }
+    try {
+      if (readStateFile(path) !== snapshot || !safeOutputs({ files })) return { reason: 'acceptance-changed' }
+      const outputs = outputSnapshot({ files })
+      if (outputs.some(([file, , sha]) => policy.files[file] !== sha)) return { reason: 'acceptance-failed' }
+      const revision = hash(JSON.stringify(outputs))
+      const proof = hash(JSON.stringify([key, process.cwd(), attempt, policy, revision]))
+      return { kind: 'operator-reference', attempt, revision, proof }
+    } catch { return { reason: 'acceptance-failed' } }
+  }
 }
 
 export function runCheck(task, attempt, check, timeoutMs) {

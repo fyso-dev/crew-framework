@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { reference } from './fixtures/approved-reference.mjs'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { createHash } from 'node:crypto'
@@ -868,6 +869,8 @@ console.log(JSON.stringify({type: 'turn.completed'}))
     run(cwd, 'init', '--state-root', state, 'Verify proposal recovery')
     const privateState = join(state, '.crew')
     writeFileSync(join(privateState, 'goal.md'), 'Verify proposal recovery')
+    reference(state, cwd)
+    const expected = status === 'complete' ? 0 : 2
     const tasks = join(privateState, 'history/tasks.jsonl')
     const calls = join(root, status + '-calls')
     const prompt = join(root, status + '-prompt')
@@ -896,7 +899,7 @@ console.log(JSON.stringify({type: 'turn.completed'}))
     assert.doesNotMatch(read(prompt), /UNSAFE_SUMMARY|RAW_EVIDENCE|RAW_LESSON/)
     const originalHistory = read(tasks)
     const record = JSON.parse(originalHistory)
-    assert.equal(record.status, 'resolved')
+    assert.equal(record.status, status === 'verified' ? 'checkpoint' : 'resolved')
     assert.equal(record.evolution.contribute, true)
     const proposals = join(privateState, 'proposals')
     assert.equal(existsSync(proposals), false)
@@ -906,13 +909,13 @@ console.log(JSON.stringify({type: 'turn.completed'}))
     }
     writeFileSync(destination, 'Prepared summary for independent review.')
     const recovery = evolve(option)
-    assert.equal(recovery.status, 0, recovery.stderr)
+    assert.equal(recovery.status, expected, recovery.stderr)
     const draft = join(proposals, record.id + '.md')
     const draftContent = read(draft)
     assert.match(draftContent, /Prepared summary for independent review/)
     assert.match(draftContent, /Required before sharing/)
     assert.doesNotMatch(draftContent + read(join(privateState, 'live.log')), /RAW_|UNSAFE_SUMMARY/)
-    assert.equal(evolve(option).status, 0)
+    assert.equal(evolve(option).status, expected)
     const outsideLink = join(cwd, 'draft-alias')
     linkSync(draft, outsideLink)
     assert.equal(evolve(option).status, 1, 'An unrelated hard link cannot be reused')
@@ -921,7 +924,7 @@ console.log(JSON.stringify({type: 'turn.completed'}))
     const interruptedStage = join(proposals, '.draft-' + record.id + '-interrupted')
     mkdirSync(interruptedStage, { mode: 0o700 })
     linkSync(draft, join(interruptedStage, 'proposal.md'))
-    assert.equal(evolve(option).status, 0, 'An interrupted private install can be recovered')
+    assert.equal(evolve(option).status, expected, 'An interrupted private install can be recovered')
     assert.equal(existsSync(interruptedStage), false)
     assert.throws(() => run(cwd, 'contribute', '--state-root', state, record.id, destination), /already exists/)
     writeFileSync(destination, 'A different summary')
@@ -931,7 +934,7 @@ console.log(JSON.stringify({type: 'turn.completed'}))
     assert.equal(read(calls), 'called\n')
     assert.equal(read(tasks), originalHistory)
     if (status === 'verified') {
-      const next = { ...candidate, status: 'complete', lesson: null }
+      const next = { ...candidate, status: 'complete', evidence: 'Fresh check', lesson: null }
       assert.equal(evolve([], { OUTCOME: JSON.stringify(next) }).status, 0)
       assert.equal(read(calls), 'called\ncalled\n')
       assert.deepEqual(readdirSync(proposals), [record.id + '.md'])
@@ -941,24 +944,25 @@ console.log(JSON.stringify({type: 'turn.completed'}))
     assert.equal(existsSync(freshDestination), false)
     const fresh = evolve(['--contribute', freshName], { CREW_SESSION: 'other-session',
       SUMMARY_FILE: freshDestination, SUMMARY_TEXT: 'A safe summary prepared during the turn.' })
-    assert.equal(fresh.status, 0, fresh.stderr)
+    assert.equal(fresh.status, expected, fresh.stderr)
     assert.ok(read(prompt).includes(JSON.stringify(freshName)))
     assert.equal(read(freshDestination), 'A safe summary prepared during the turn.')
     const freshRecord = JSON.parse(read(tasks).trimEnd().split('\n').at(-1))
     assert.match(read(join(proposals, freshRecord.id + '.md')), /A safe summary prepared during the turn/)
     assert.equal(readdirSync(proposals).length, 2)
-    assert.equal(evolve([], { CREW_SESSION: 'ordinary' }).status, 0)
+    assert.equal(evolve([], { CREW_SESSION: 'ordinary' }).status, expected)
     assert.equal(readdirSync(proposals).length, 2)
     for (const [session, result] of [
       ['local-only', { ...candidate, lesson: { scope: 'local', text: 'Local lesson' } }],
       ['blocked', { ...candidate, status: 'blocked', blocker: 'test-blocker', lesson: null }],
     ]) {
       assert.equal(evolve(option, { CREW_SESSION: session, OUTCOME: JSON.stringify(result) }).status,
-        session === 'blocked' ? 2 : 0)
+        session === 'blocked' ? 2 : expected)
       assert.equal(readdirSync(proposals).length, 2)
     }
     writeFileSync(join(privateState, 'goal.md'), 'Verify a different goal')
-    assert.equal(evolve(option).status, 0)
+    reference(state, cwd)
+    assert.equal(evolve(option).status, expected)
     assert.equal(readdirSync(proposals).length, 3)
     const hardlink = join(cwd, 'history-alias')
     linkSync(tasks, hardlink)

@@ -22,6 +22,7 @@ const ids = new Set()
 const costs = new Map()
 const nonempty = value => typeof value === 'string' && value.trim().length > 0
 let resolved = 0
+let checkpoints = 0
 let total = 0
 let missing = 0
 let measured = 0
@@ -34,7 +35,7 @@ for (const [index, record] of records.entries()) {
     const { id, task, status, evidence, agents, lesson: storedLesson, reuses, evolution, queue } = record
     const lesson = typeof storedLesson === 'string' ? { scope: 'local', text: storedLesson } : storedLesson
     if (![id, task, evidence].every(nonempty) || ids.has(id) ||
-        !['resolved', 'blocked'].includes(status) ||
+        (!['resolved', 'blocked'].includes(status) && !(status === 'checkpoint' && evolution?.status === 'verified')) ||
         !Array.isArray(reuses) || !reuses.every(ref => ids.has(ref)) ||
         !agents || Array.isArray(agents) || typeof agents !== 'object' || !Object.keys(agents).length ||
         (lesson !== null && (!nonempty(lesson?.text) || !['local', 'candidate'].includes(lesson.scope)))) {
@@ -69,11 +70,16 @@ for (const [index, record] of records.entries()) {
       costs.set(name, cost)
     }
     ids.add(id)
-    if (status === 'resolved') resolved++
+    // Keep historical turn records readable without counting their claims as accepted goals.
+    const pending = status === 'checkpoint' || (status === 'resolved' && evolution &&
+      (evolution.status !== 'complete' || !evolution.acceptance?.proof))
+    if (pending) checkpoints++
+    else if (status === 'resolved') resolved++
     const taskAgents = Object.entries(agents).map(([name, usd]) =>
       name + ' (USD ' + (usd === null ? 'unknown' : Number(usd.toFixed(8))) + ')').join(', ')
-    details.push(id + ' · ' + status + ' · ' + task + ' · ' + taskAgents,
+    details.push(id + ' · ' + (pending ? 'checkpoint' : status) + ' · ' + task + ' · ' + taskAgents,
       '  Evidence · ' + evidence)
+    if (evolution?.acceptance?.proof) details.push('  Accepted reference · ' + evolution.acceptance.proof)
     if (Number.isSafeInteger(evolution?.durationMs) && evolution.durationMs >= 0) {
       details.push('  Turn duration · ' + evolution.durationMs + ' ms')
     }
@@ -103,7 +109,7 @@ if (reviewing) {
   memories.sort((a, b) => b.score - a.score || b.position - a.position)
   console.log(JSON.stringify(memories.slice(0, 3).map(memory => memory.item)))
 } else {
-  console.log('Tasks ' + ids.size + ' · resolved ' + resolved + ' · blocked ' + (ids.size - resolved))
+  console.log('Tasks ' + ids.size + ' · resolved ' + resolved + ' · blocked ' + (ids.size - resolved - checkpoints) + (checkpoints ? ' · checkpoints ' + checkpoints : ''))
   console.log('Known spend · ' + cost(total, measured, missing))
   for (const [name, data] of costs) console.log(name + ' · ' + cost(data.usd, data.measured, data.pending))
   for (const detail of details) console.log(detail)

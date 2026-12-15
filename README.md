@@ -156,17 +156,32 @@ Set the project's default development model in `.crew/config.json` under `evolut
 }
 ```
 
-The host records verified outcomes and blockers in the private task history. A blocked outcome returns exit code 2. A failed model process or missing outcome returns exit code 1. If the same goal and session already have a complete record, Crew returns its status without another model call. Use `crew report` to inspect the recorded evidence. The private record includes elapsed time and provider token counts when available. Cached input is part of the input count. Missing counts stay unknown, and token counts do not determine USD cost. A model's record still requires review.
+A one-shot `verified` result records a **checkpoint** and exits 2. A blocked outcome or an exhausted turn budget also exits 2. Failed providers or malformed results exit 1. Only a verified goal exits 0. `crew report` separates checkpoints from resolved tasks and preserves the time and provider token counts when available. Cached input is part of the input count. Missing counts stay unknown.
+
+For an exact deliverable, the operator can pin a reviewed reference in the selected project's private `.crew/config.json` under `evolution.acceptance`. Generate the value from an independently approved file outside the worktree. Keep the policy in a separate, trusted state directory. The worker never selects which files or hashes to accept.
+
+```sh
+node --input-type=module - ../state/.crew/goal.md ../references/approved.txt <<'JS'
+import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+const sha = data => createHash('sha256').update(data).digest('hex')
+const goalSha256 = sha(readFileSync(process.argv[2], 'utf8').trim())
+const files = { 'result.txt': sha(readFileSync(process.argv[3])) }
+console.log(JSON.stringify({ goalSha256, files }))
+JS
+```
+
+The file map accepts 1–100 relative output paths. The host checks every byte against the references, rejects links and binds the proof to the goal, workspace, file modes and attempt. It checks the current files again on replay. A missing policy, a legacy claim without proof or a changed output leaves the goal pending. To replace an old acceptance, review the new reference and start a fresh session. For behavioral criteria or a separate reviewer, use a queue below.
 
 Use `crew evolve --contribute <summary-file>` to authorize a local contribution draft if the turn records a verified candidate lesson. Choose a writable file in the current code workspace outside private Crew state. The worker receives the file path and can write a sanitized summary there during the turn, or you can supply a prepared summary. Crew saves the draft in the selected project's private `.crew/proposals/` directory for independent review. Sharing requires separate approval.
 
-If draft creation fails, the candidate remains resolved and the command exits with code 1. Correct the summary and rerun with `--contribute` for the same goal and `CREW_SESSION`. Crew retries the latest opted-in candidate before starting a worker. An identical draft can be reused and an existing draft with different content is preserved. Use plain `crew evolve` to advance a verified checkpoint. You can also use `crew contribute <lesson-id> <summary-file>` to prepare a draft manually.
+If draft creation fails, the candidate remains recorded and the command exits with code 1. Correct the summary and rerun with `--contribute` for the same goal and `CREW_SESSION`. Crew retries the latest opted-in candidate before starting a worker. An identical draft can be reused and an existing draft with different content is preserved. Use plain `crew evolve` to advance a verified checkpoint. You can also use `crew contribute <lesson-id> <summary-file>` to prepare a draft manually.
 
 ### Run bounded follow-through
 
 `crew evolve --supervise 3` authorizes up to three sequential worker turns for the current goal and session. The budget accepts 1–100 turns and counts attempted worker turns. A blocked result allows another turn only if it includes `"retryable": true` for a materially different action within the current authority. Independent review and decisions requiring the operator are stop points. Plain `crew evolve` still runs one turn.
 
-The supervised command prints its stop reason and turn count and records them in the session log. It exits 0 on completion or budget exhaustion after a verified checkpoint. A budget stop leaves the goal unfinished. It exits 2 on a blocked outcome (including a retryable blocker on the last turn), repeated blocker ID, repeated verification evidence, or a changed goal. Model errors exit 1 even if followed by a completion event. Crew compares both `verified` and `complete` against prior verified evidence in the same goal and session after normalizing whitespace. The worker supplies the check and its observed result, which remains subject to independent review. The turn budget leaves per-turn duration and provider cost variable. Crew checks the starting goal file between turns and after the worker returns. If it changed during a turn, review the workspace before resuming.
+The supervised command prints its stop reason and turn count and records them in the session log. It exits 0 only on verified completion. A budget stop exits 2 and leaves the goal unfinished. It exits 2 on a blocked outcome (including a retryable blocker on the last turn), repeated blocker ID, repeated verification evidence, or a changed goal. Model errors exit 1 even if followed by a completion event. Crew compares both `verified` and `complete` against prior verified evidence in the same goal and session after normalizing whitespace. The host checks the reviewed reference independently of the worker's evidence text. The turn budget leaves per-turn duration and provider cost variable. Crew checks the starting goal file between turns and after the worker returns. If it changed during a turn, review the workspace before resuming.
 
 You can combine `--supervise` with `--contribute <summary-file>` to authorize one local draft. A successfully created or replayed draft consumes that authorization. Later turns can still record lessons and reuse prior ones. A draft error stops the run so you can correct the summary.
 
