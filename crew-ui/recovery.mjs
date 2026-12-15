@@ -21,6 +21,7 @@ import {
 import { launch } from './launch.mjs'
 import { git, launchTarget, nativeClaudeCwd, nativeTranscript, readRunCwds, sessionPlacement, within, claudeProjectsRoot } from './placement.mjs'
 import { processesForSession, processIdentity, sameProcess, stopRecordedProcess } from './processes.mjs'
+import { ticketRepoDirs } from './ticket-settings.mjs'
 import { bounded, redact } from './redact.mjs'
 
 const steps = ['planned', 'stopped', 'archived', 'applied', 'started', 'verified']
@@ -171,10 +172,17 @@ export async function gatherPlan({workspace, state, ticket, sessionId, claudeRoo
   let carry = {mode:'nothing', files:[]}
   const carried = [...attributed.tracked, ...attributed.untracked]
   if (source && carried.length) {
-    const targetCommon = await git(target.cwd, ['rev-parse', '--git-common-dir']).then(text => realpath(resolve(target.cwd, text.trim()))).catch(() => null)
+    // The session ran in one repository: its changes are carried into the ticket repository (root, schema-forge, ...) of the same Git repository.
+    const commonOf = dir => git(dir, ['rev-parse', '--git-common-dir']).then(text => realpath(resolve(dir, text.trim()))).catch(() => null)
+    let targetCommon = null
+    for (const repo of (await ticketRepoDirs(target.worktree).catch(() => ({repos:[]}))).repos) {
+      const common = await commonOf(repo.path)
+      if (common && common === source.common) { target.carryDir = repo.path; targetCommon = common; break }
+    }
+    if (!targetCommon) targetCommon = await commonOf(target.cwd)
     if (!source.common || source.common !== targetCommon) carry = {mode:'artifact_only', files:carried, reason:'The original checkout belongs to a different repository than the worktree checkout.'}
     else {
-      const conflicts = await targetConflicts(target.cwd, attributed.tracked, attributed.untracked, source.top)
+      const conflicts = await targetConflicts(target.carryDir ?? target.cwd, attributed.tracked, attributed.untracked, source.top)
       carry = conflicts.length ? {mode:'blocked', files:carried, conflicts, reason:'Carrying the changes would overwrite existing changes in the worktree.'} : {mode:'apply', files:carried}
     }
   }
@@ -183,7 +191,7 @@ export async function gatherPlan({workspace, state, ticket, sessionId, claudeRoo
 
 const view = plan => ({
   ticket:plan.ticket, sessionId:plan.sessionId, placement:{state:plan.placement.state, path:plan.placement.path, source:plan.placement.source},
-  target:{worktree:plan.target.worktree, cwd:plan.target.cwd},
+  target:{worktree:plan.target.worktree, cwd:plan.target.cwd, ...(plan.target.carryDir ? {carryDir:plan.target.carryDir} : {})},
   ...(plan.source ? {source:{cwd:plan.source.cwd, checkout:plan.source.top, head:plan.source.head, branch:plan.source.branch,
     changedFiles:plan.source.tracked.length + plan.source.untracked.length}} : {}),
   ...(plan.process ? {process:plan.process} : {}),
@@ -313,15 +321,16 @@ async function carryChanges({plan, artifact}) {
   if (plan.carry.mode !== 'apply') return done
   const patch = await readFile(join(artifact.dir, 'attributed.patch'))
   // Every destination is validated before the first write, so an unsafe path leaves the worktree exactly as it was.
-  const realRoot = await realpath(target.cwd)
+  const carryDir = target.carryDir ?? target.cwd
+  const realRoot = await realpath(carryDir)
   for (const path of plan.attributed.untracked) await checkTargetPath(realRoot, path)
   if (patch.length) {
-    const applied = await git(target.cwd, ['apply', '--check', '--reverse', '-'], {input:patch}).then(() => true, () => false)
+    const applied = await git(carryDir, ['apply', '--check', '--reverse', '-'], {input:patch}).then(() => true, () => false)
     if (!applied) {
-      try { await git(target.cwd, ['apply', '--check', '-'], {input:patch}) } catch (error) {
+      try { await git(carryDir, ['apply', '--check', '-'], {input:patch}) } catch (error) {
         throw fail('The attributed changes do not apply cleanly to the worktree: ' + bounded(error.stderr ?? error.message, 400), 'apply_conflict')
       }
-      await git(target.cwd, ['apply', '-'], {input:patch})   // all or nothing
+      await git(carryDir, ['apply', '-'], {input:patch})   // all or nothing
     }
     done.tracked = plan.attributed.tracked
   }
