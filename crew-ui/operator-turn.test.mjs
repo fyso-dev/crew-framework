@@ -6,7 +6,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { cleanTurn, createTurnReader, readProjectChat, readThread, runOperatorChat } from './operator.mjs'
-import { turnLabel, turnRows } from './operator-chat.mjs'
+import { activityText, chatStream, turnLabel, turnRows } from './operator-chat.mjs'
 
 const fakeSource = fileURLToPath(new URL('../tests/fixtures/fake-claude-stream.mjs', import.meta.url))
 const lines = async path => (await readFile(path, 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line))
@@ -213,4 +213,29 @@ test('page rows show durations, metadata, Crew highlights and a total only when 
   assert.equal(turnRows({tools:[], usage:{input:5, output:1}}).usage.at(-1)[0], 'Total (entrada + salida)')
   assert.ok(!turnRows({tools:[], usage:{output:3}}).usage.some(row => row[0].startsWith('Total')))
   assert.equal(turnRows(undefined).elapsed, '')
+})
+
+test('the chat stream carries one activity line per turn, between the message and its reply', () => {
+  const turn = {ms:12300, tools:[{name:'Read', status:'ok'}, {name:'mcp__crew__crew_status', status:'error'}]}
+  const stream = chatStream([{me:true, text:'uno'}, {me:false, text:'a', turn}, {me:true, text:'dos'}, {me:false, text:'b'}], {text:'tres', tools:[{name:'Bash', status:'pending'}]})
+  assert.deepEqual(stream.map(item => item.role), ['user', 'activity', 'ai', 'user', 'activity', 'ai', 'user', 'activity'])
+  assert.equal(stream[1].text, 'Actividad · 2 herramientas: `Read`, `mcp__crew__crew_status` · 1 con error · 12,3 s')
+  assert.equal(stream[4].text, 'Actividad · sin registro para esta respuesta')
+  assert.equal(stream[7].text, 'Actividad en curso · ejecutando `Bash` · 1 herramienta observada')
+})
+
+test('activity text stays compact and states only what was observed', () => {
+  assert.equal(activityText(undefined, {pending:true}), 'Actividad en curso · todavía sin herramientas observadas')
+  assert.equal(activityText({tools:[], ms:900}), 'Actividad · sin herramientas observadas · 900 ms')
+  const many = activityText({tools:['A', 'B', 'C', 'D', 'E', 'A'].map(name => ({name, status:'ok'})), more:2})
+  assert.equal(many, 'Actividad · 8 herramientas: `A`, `B`, `C` y más')
+  assert.equal(activityText({tools:[{name:'<img src=x>`**', status:'ok'}]}), 'Actividad · 1 herramienta')
+  assert.equal(activityText({tools:[{name:'Read', status:'ok'}]}, {pending:true}), 'Actividad en curso · 1 herramienta observada')
+})
+
+test('the page keeps the activity line in the chat stream, labelled and updated in place', async () => {
+  const page = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+  assert.match(page, /for \(const message of chatStream\(thread\.messages, thread\.pending\)\) widget\.addMessage\(message\)/)
+  assert.match(page, /current\.text !== message\.text\) \{? ?widget\.updateMessage\(message, running\)/, 'unchanged activity is never rewritten')
+  assert.match(page, /setAttribute\('aria-label', 'Actividad de la respuesta'\)/)
 })

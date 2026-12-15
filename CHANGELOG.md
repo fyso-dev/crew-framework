@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Each operator chat turn shows a compact activity line between the message and its reply, updated while the turn runs.
 - The operator chat’s per-response details show elapsed time, per-tool timing, safe metadata about each call and result (never commands, patterns, prompts or contents), observed Crew files and skills, and a per-response token total.
 - The project operator chat now runs in YOLO mode: Claude's native shell and file tools, no approval prompts, no command sandbox. It is not confined to the project directory. Ticket and session workers are unchanged.
 - The project page has **Iniciar** (in Claude operator mode: explicit session name, configured role, model and prompt, with the same launch rules as `crew_start_project_session`) and **Archivar** / **Restaurar** for sessions that are not Etendo tickets. Archiving only hides a name from that project's page (`.crew/operator-chat/archive.json`); running sessions are refused and no record or native log is changed.

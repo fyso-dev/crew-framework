@@ -2290,7 +2290,15 @@ if (document.documentElement.dataset.operator) {
   let busy = false;
   const inputBox = () => widget.shadowRoot?.querySelector('#text-input') ?? null;
   const signature = (messages, pending) => JSON.stringify([messages.map(item => [item.me === true, item.text]), pending?.text ?? null]);
-  const shown = () => thread.pending ? [...thread.messages, {me:true, text:thread.pending.text}] : thread.messages;
+  // The activity line of the running turn is rewritten in place, and only when it says something new: no redraw, no scroll jump.
+  let running = -1;
+  const labelActivity = () => {
+    for (const node of widget.shadowRoot?.querySelectorAll('.activity-message') ?? []) { node.setAttribute('role', 'note'); node.setAttribute('aria-label', 'Actividad de la respuesta'); }
+  };
+  const showActivity = message => {
+    const current = widget.getMessages()[running];
+    if (current?.role === 'activity' && current.text !== message.text) { widget.updateMessage(message, running); labelActivity(); }
+  };
   // Reads the server's thread. Nothing is replaced while this tab is sending, and the page only redraws when something differs.
   // `epoch` changes whenever this tab starts or settles a send: a read that began before that is stale and is dropped, so it cannot overwrite newer state.
   let syncing = false, epoch = 0;
@@ -2304,7 +2312,7 @@ if (document.documentElement.dataset.operator) {
       const server = await response.json();
       if (started !== epoch) return;
       // While this tab is sending, only the observed tools of the running turn are refreshed: the messages stay as they are.
-      if (busy) { thread.live = server.pending && typeof server.pending.text === 'string' ? {tools:server.pending.tools, more:server.pending.more, at:server.pending.at} : null; paintTurns(); return; }
+      if (busy) { thread.live = server.pending && typeof server.pending.text === 'string' ? {tools:server.pending.tools, more:server.pending.more, at:server.pending.at} : null; if (thread.live) showActivity(activityMessage(thread.live, {pending:true})); paintTurns(); return; }
       const messages = (Array.isArray(server.messages) ? server.messages : []).filter(item => item && typeof item.text === 'string')
         .map(item => ({me:item.role === 'user', text:item.text.slice(0, 20000), id:typeof item.id === 'string' ? item.id.slice(0, 40) : '', at:typeof item.at === 'string' ? item.at.slice(0, 40) : '',
           ...(item.role !== 'user' && item.turn && typeof item.turn === 'object' ? {turn:item.turn} : {})}));
@@ -2318,6 +2326,7 @@ if (document.documentElement.dataset.operator) {
         sessions:Number.isInteger(details.sessions) ? details.sessions : null};
       paintDetails();
       if (changed) redraw();
+      else if (pending) showActivity(activityMessage(pending, {pending:true}));
       feedback.textContent = pending ? 'Claude está respondiendo…' : '';
     } catch {} finally { syncing = false; }
   }
@@ -2373,7 +2382,9 @@ if (document.documentElement.dataset.operator) {
   }
   const redraw = () => {
     widget.clearMessages(true);
-    for (const item of shown()) widget.addMessage(chatMessage(item));
+    for (const message of chatStream(thread.messages, thread.pending)) widget.addMessage(message);
+    running = thread.pending ? widget.getMessages().length - 1 : -1;
+    labelActivity();
     widget.scrollToBottom();
   };
   let painted = null;
@@ -2531,6 +2542,9 @@ if (document.documentElement.dataset.operator) {
     thread.messages.push(mine);
     busy = true; epoch++; thread.live = {tools:[], at:Date.now()}; paintTurns(); widget.setAttribute('aria-busy', 'true');
     error.hidden = true; feedback.textContent = 'Claude está respondiendo…';
+    widget.addMessage(activityMessage(thread.live, {pending:true}));
+    running = widget.getMessages().findLastIndex(message => message.role === 'activity');
+    labelActivity();
     await publish();
     try {
       // No session id is sent: the server resumes the project's one Claude conversation.
@@ -2541,6 +2555,7 @@ if (document.documentElement.dataset.operator) {
       thread.session = answer.sessionId; operatorIds.add(answer.sessionId);
       const reply = {me:false, text:answer.reply, ...(answer.turn && typeof answer.turn === 'object' ? {turn:answer.turn} : {})};
       thread.messages.push(reply);
+      showActivity(activityMessage(reply.turn));
       await signals.onResponse(chatMessage(reply));   // always ends the widget's pending state
     } catch (failure) {   // give the text back so it can be edited and sent again
       thread.messages.splice(thread.messages.indexOf(mine), 1);

@@ -9,6 +9,35 @@ export const chatMessage = message => ({role:{me:'user', operator:'ai', note:'no
 
 export const chatMaxLength = 4000
 
+/** One compact line about what a turn did, from observed tools only. Names go in code spans so Markdown cannot restyle them; anything else is left out. */
+export function activityText(turn, {pending = false} = {}) {
+  const head = pending ? 'Actividad en curso' : 'Actividad'
+  if (!turn && !pending) return head + ' · sin registro para esta respuesta'
+  const tools = (Array.isArray(turn?.tools) ? turn.tools : []).filter(tool => tool && typeof tool.name === 'string')
+  const calls = tools.length + (Number.isInteger(turn?.more) && turn.more > 0 ? turn.more : 0)
+  if (!calls) return [head, pending ? 'todavía sin herramientas observadas' : 'sin herramientas observadas', pending ? '' : chatDuration(turn.ms)].filter(Boolean).join(' · ')
+  const safe = name => /^[A-Za-z0-9_.:-]{1,80}$/.test(name)
+  const count = calls + (calls === 1 ? ' herramienta' : ' herramientas')
+  // A running turn names only the call in flight, so the line changes when the work does, not on every poll.
+  if (pending) {
+    const running = tools.findLast(tool => tool.status === 'pending' && safe(tool.name))
+    return [head, running ? 'ejecutando `' + running.name + '`' : '', count + (calls === 1 ? ' observada' : ' observadas')].filter(Boolean).join(' · ')
+  }
+  const names = [...new Set(tools.map(tool => tool.name).filter(safe))]
+  const listed = names.slice(0, 3).map(name => '`' + name + '`').join(', ') + (names.length > 3 ? ' y más' : '')
+  const failed = tools.filter(tool => tool.status === 'error').length
+  return [head, count + (listed ? ': ' + listed : ''), failed ? failed + ' con error' : '', chatDuration(turn.ms)].filter(Boolean).join(' · ')
+}
+
+export const activityMessage = (turn, options) => ({role:'activity', text:activityText(turn, options)})
+
+/** Deep Chat messages of the thread: each reply is preceded by its own activity line; a running turn ends with one. */
+export function chatStream(messages, pending = null) {
+  const stream = messages.flatMap(item => chatKind(item) === 'operator' ? [activityMessage(item.turn), chatMessage(item)] : [chatMessage(item)])
+  if (pending) stream.push(chatMessage({me:true, text:pending.text}), activityMessage(pending, {pending:true}))
+  return stream
+}
+
 // Everything the widget is configured with. Plain properties on the element: nothing is read from attributes,
 // so the component never builds code from strings and the CSP needs no 'unsafe-eval'.
 export function chatOptions() {
@@ -18,6 +47,7 @@ export function chatOptions() {
     messageStyles: {default: {
       user: bubble({backgroundColor:'var(--fy-accent, #5b3df5)', color:'#fff'}),
       ai: bubble({backgroundColor:'var(--fy-accent-soft, #e0d0ff)', color:'inherit'}),
+      activity: bubble({backgroundColor:'transparent', color:'var(--fy-mute, #666)', fontSize:'11px', padding:'0 4px'}),
       note: bubble({backgroundColor:'transparent', color:'var(--fy-mute, #666)', fontStyle:'italic', border:'1px dashed var(--fy-line, #ddd)', fontSize:'12px'}),
     }},
     textInput: {characterLimit:chatMaxLength, placeholder:{text:'Mensaje para Crew…'},
