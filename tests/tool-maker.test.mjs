@@ -325,3 +325,77 @@ test('invalid or failed model output cannot install a tool, even after a complet
   assert.equal(fx.calls().length,4)
   assert.deepEqual(JSON.parse(fx.tool(['list']).stdout),[])
 })
+
+test('evaluate a pinned tool on new pairs and include setup and re-reads in net savings', t => {
+  const fx = fixture(t)
+  const {proof} = JSON.parse(fx.make('brief').stdout)
+  approve(fx,'brief')
+  const cases = [1,2,3,4].map(n => ({
+    input:['ok','FAIL new-'+n,'FAIL new-'+n],output:['FAIL new-'+n],
+    baselineTokens:250, toolTokens:50, rereadTokens:20,
+  }))
+  const evaluate = (input,key=proof,env={}) => fx.tool(['evaluate','brief',key],JSON.stringify(input),env)
+  const sample = {setupTokens:700,cases}
+  for (const row of [recipe.examples[0],reserved[0],cases[0],{...cases[1],toolTokens:-1}]) {
+    assert.notEqual(evaluate({...sample,cases:[cases[0],row]}).status,0)
+  }
+  assert.notEqual(evaluate(sample,'stale').status,0)
+  assert.notEqual(evaluate(sample,proof,{CREW_EVOLVING:'1'}).status,0)
+  const result = evaluate(sample)
+  assert.equal(result.status,0,result.stderr)
+  const {assessment:m} = JSON.parse(result.stdout)
+  assert.equal(m.source,'operator-paired')
+  assert.equal(m.quality,true)
+  assert.equal(m.accepted,4)
+  assert.equal(m.usageTokens,280)
+  assert.equal(m.rereadTokens,80)
+  assert.equal(m.netTokens,20)
+  assert.equal(m.netPercent,2)
+  assert.equal(m.firstPositiveUse,4)
+  assert.equal(m.projectedPositiveUse,4)
+  assert.equal(m.recommendation,'keep')
+  assert.ok(m.inputBytes > m.outputBytes && m.durationMs >= 0)
+  const shown = JSON.parse(fx.tool(['show','brief']).stdout)
+  assert.deepEqual(shown.assessment,m)
+  assert.equal(shown.history.filter(e => e.action==='evaluate').length,1)
+  assert.equal(shown.runs,0)
+  assert.ok(!shown.inputs && !shown.holdoutInputs)
+  for (const file of readdirSync(fx.tools)) {
+    assert.doesNotMatch(readFileSync(join(fx.tools,file),'utf8'),/new-1|FAIL fresh/)
+  }
+  const even = JSON.parse(evaluate({...sample,setupTokens:720}).stdout).assessment
+  assert.equal(even.netTokens,0)
+  assert.equal(even.firstPositiveUse,null)
+  assert.equal(even.projectedPositiveUse,5)
+  assert.equal(even.recommendation,'revise-or-retire')
+  const worse = JSON.parse(evaluate({cases:cases.map(c => ({...c,baselineTokens:0})),setupTokens:0}).stdout).assessment
+  assert.equal(worse.netTokens,-280)
+  assert.equal(worse.netPercent,null)
+  assert.equal(worse.projectedPositiveUse,null)
+  const missing = JSON.parse(evaluate({...sample,cases:[cases[0],{...cases[1],rereadTokens:undefined}]}).stdout).assessment
+  assert.equal(missing.source,'unmeasured')
+  assert.equal(missing.recommendation,'measure')
+  assert.equal(missing.netTokens,null)
+  assert.equal(missing.netPercent,null)
+  assert.equal(missing.firstPositiveUse,null)
+})
+
+test('evaluate quarantines lossy results and never counts them as savings', t => {
+  const fx = fixture(t)
+  const {proof} = JSON.parse(fx.make('brief').stdout)
+  approve(fx,'brief')
+  const pairs = [['ok'],['FAIL twice','FAIL twice']].map((input,i) => ({
+    input,output:i ? input : [],baselineTokens:300,toolTokens:20,rereadTokens:0,
+  }))
+  const result = fx.tool(['evaluate','brief',proof],JSON.stringify({setupTokens:1,cases:pairs}))
+  assert.notEqual(result.status,0)
+  const shown = JSON.parse(fx.tool(['show','brief']).stdout)
+  assert.equal(shown.stage,'quarantined')
+  assert.equal(shown.active,false)
+  assert.equal(shown.assessment.quality,false)
+  assert.equal(shown.assessment.accepted,1)
+  assert.equal(shown.assessment.netTokens,null)
+  assert.equal(shown.assessment.recommendation,'quarantine')
+  assert.notEqual(fx.tool(['run','brief'],'FAIL hidden').status,0)
+  assert.notEqual(fx.tool(['rollback','brief','1']).status,0)
+})

@@ -1,6 +1,7 @@
 import { closeSync, lstatSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { openStateLog, readStateFile } from './state-root.mjs'
+import { evaluateTool } from './tool-evaluation.mjs'
 import { asText, maxBytes, transform } from './tool-recipe.mjs'
 import { available, proposeTool, readTool, toolDirectory, toolIndex, validName } from './tool-registry.mjs'
 
@@ -42,10 +43,10 @@ function measurements(path,registry,selected) {
 
 export async function localTool(root, args, identity) {
   const [action, name, request] = args
-  const size = {make:3,revise:3,test:2,approve:3,rollback:3,run:2,list:1,show:2,disable:2}
+  const size = {make:3,revise:3,test:2,approve:3,evaluate:3,rollback:3,run:2,list:1,show:2,disable:2}
   if (!Object.hasOwn(size,action) || (size[action] !== args.length && !(action === 'show' && args.length === 3)) ||
       (action !== 'list' && !validName(name))) {
-    throw Error('Use crew tool make|revise NAME <request|--spec>, test NAME, approve NAME RECEIPT, rollback NAME REVISION, run NAME, list, show NAME [REVISION] or disable NAME')
+    throw Error('Use crew tool make|revise NAME <request|--spec>, test NAME, approve NAME RECEIPT, evaluate NAME PROOF, rollback NAME REVISION, run NAME, list, show NAME [REVISION] or disable NAME')
   }
   if (!['run','list','show'].includes(action) &&
       (process.env.CREW_DELEGATING || process.env.CREW_EVOLVING || process.env.CREW_MAKING_TOOL || identity.agent === 'tool-maker')) {
@@ -73,11 +74,19 @@ export async function localTool(root, args, identity) {
   if (action === 'approve') return print(registry.approve(request,identity))
   if (action === 'rollback') return print(registry.rollback(request,identity))
   if (action === 'disable') return print(registry.disable(identity))
+  if (action === 'evaluate') {
+    if (registry.active?.proof !== request) throw Error('Select the exact approved tool')
+    const assessment = evaluateTool(registry.active,await jsonInput())
+    const result = registry.evaluate(assessment,identity)
+    print(result)
+    if (!assessment.quality) throw Error('Comparison failed. Tool quarantined')
+    return
+  }
   const path = join(directory,name + '.runs.jsonl')
   if (action === 'show') {
     const selected = request === undefined ? registry.latest : registry.versions.find(v => String(v.revision) === request)
     if (!selected) throw Error('Unknown tool revision')
-    const {inputs,...visible} = selected
+    const {inputs,holdoutInputs,...visible} = selected
     return print({...visible,stage:registry.disabled ? 'retired' : selected.stage,
       active:selected === registry.active,activeRevision:registry.active?.revision ?? null,
       history:registry.history,...measurements(path,registry,selected)})

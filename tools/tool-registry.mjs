@@ -88,17 +88,24 @@ export function readTool(directory,name) {
       target.stage = 'tested'
       target.receipt = proof
       target.holdouts = event.count
+      target.holdoutInputs = event.inputs
     } else if (action === 'approve' && target === versions.at(-1) && target.stage === 'tested' &&
         target.receipt === event.receipt) {
       target.stage = 'approved'
       active = target
+    } else if (action === 'evaluate' && target === active && target.stage === 'approved') {
+      target.assessment = event.assessment
+      if (!target.assessment.quality) {
+        target.stage = 'quarantined'
+        active = undefined
+      }
     } else if (action === 'rollback' && target.stage === 'approved') active = target
     else if (action === 'quarantine' && ['candidate','approved'].includes(target.stage)) {
       target.stage = 'quarantined'
       if (target === active) active = undefined
     } else if (action === 'disable') disabled = true
     else throw Error('Invalid tool transition')
-    history.push({action,revision,agent,session,at,proof,reason:event.reason})
+    history.push({action,revision,agent,session,at,proof,reason:event.reason,assessment:event.assessment})
     last = proof
   }
   if (disabled || exists(join(directory,name+'.disabled'))) {
@@ -131,7 +138,7 @@ export function readTool(directory,name) {
         record('quarantine',latest,{...evidence,reason:'holdout-failed'})
         throw Error('Held-out checks failed. Candidate quarantined')
       }
-      const receipt = record('test',latest,evidence)
+      const receipt = record('test',latest,{...evidence,inputs:examples.map(pair => digest(pair.input))})
       return {name,revision:latest.revision,stage:'tested',receipt}
     },
     approve(receipt,identity) {
@@ -149,9 +156,10 @@ export function readTool(directory,name) {
       record('disable',active ?? latest,stamp(identity))
       return {name,active:false,stage:'retired'}
     },
-    quarantine(identity,reason) {
+    evaluate(assessment,identity) {
       if (!active) throw Error('No active tool')
-      record('quarantine',active,{...stamp(identity),reason})
+      const receipt = record('evaluate',active,{...stamp(identity),assessment})
+      return {name,revision:active.revision,receipt,assessment}
     },
   }
 }

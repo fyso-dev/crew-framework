@@ -118,6 +118,19 @@ Use a name of up to 48 lowercase letters, digits and single hyphens, starting wi
 
 Reusing a tool makes no model calls. A successful run emits only the transformed text. Check the original command's exit status separately when filtering logs. Summaries can omit important details. `show` reports setup usage when available, the tested steps, runs and original and returned byte counts. Bytes alone cannot establish token or cost savings.
 
+To evaluate a tool, copy the active version's `proof` from `show`. Prepare 2–100 distinct reference cases outside both earlier suites. Keep the input, acceptance criteria, model and cache policy fixed for each pair. Alternate the order and include unsuccessful attempts, verification and coordination. Pass total design, validation and maintenance tokens once as `setupTokens`. For each case supply total tokens without the tool, tokens with the tool excluding re-reads, and the re-reads separately. Avoid counting cache or reasoning twice. These numbers are illustrative.
+
+```sh
+crew tool evaluate failures "$PROOF" <<'JSON'
+{"setupTokens":700,"cases":[
+  {"input":["ok","FAIL example A"],"output":["FAIL example A"],"baselineTokens":250,"toolTokens":50,"rereadTokens":20},
+  {"input":["ERROR example B","ERROR example B"],"output":["ERROR example B"],"baselineTokens":250,"toolTokens":50,"rereadTokens":20}
+]}
+JSON
+```
+
+Crew checks the actual output against each reference and quarantines a revision that loses required information. `show` reports accepted cases, bytes and runtime alongside operator-supplied paired counts. Net tokens subtract usage, re-reads and setup from baseline. The example is still 340 tokens short after two uses. At that rate, the fourth use would give the first positive balance. Omit unavailable counts. The result then has unknown savings. Revise or disable a recipe if repeated measurements show a net loss.
+
 The designer's examples only produce a candidate. Inspect the steps with `show`. Test 2–10 new cases from stdin using `test` and inspect the results before calling `approve` with the exact test receipt. Use cases whose inputs the designer never saw. A wrong result quarantines that candidate. The operator authorizes these actions outside a supervised turn. `run` and Mi Crew's catalog use only the approved revision. The catalog exposes its name, revision, operation names and test count. Literal parameters and session records remain private.
 
 Use `crew tool revise NAME --spec` or `crew tool revise NAME "request"` to create a replacement. The active tool keeps working until an approval. `show NAME` describes the newest candidate and names the active revision. `show NAME 1` inspects a specific revision. `rollback NAME 1` selects another previously approved revision. `disable NAME` retires the entire name, including rollback. Legacy definitions without input hashes remain inspectable. Revise and independently check them before reuse.
