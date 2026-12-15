@@ -409,6 +409,23 @@ details[open] > summary .more::before { content:"Ocultar"; }
 #task-queue-controls[hidden] { display:none; }
 #task-queue-controls button { display:inline-flex; align-items:center; gap:8px; min-height:42px; padding:8px 14px; font-size:14px; font-weight:700; cursor:pointer; white-space:nowrap; }
 #task-queue-controls .control-icon { font-size:17px; line-height:1; }
+#session-controls { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:8px; margin-left:auto; }
+#session-controls[hidden], #session-controls button[hidden] { display:none; }
+#session-controls button { min-height:36px; height:auto; padding:6px 14px; font-size:13px; }
+#session-feedback:empty { display:none; }
+#start-session { width:min(520px,calc(100vw - 32px)); max-height:calc(100dvh - 32px); padding:20px; border:1px solid var(--fy-line); border-radius:var(--fy-r5); background:var(--fy-surface); color:var(--fy-text); }
+#start-session::backdrop { background:rgba(10,10,15,.4); }
+#start-session form { display:grid; gap:10px; }
+#start-session label { display:grid; gap:4px; font-size:13px; font-weight:700; }
+#start-session :is(input,select,textarea) { width:100%; min-width:0; padding:8px 10px; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); background:var(--fy-surface); font-weight:400; }
+#start-session textarea { min-height:120px; resize:vertical; }
+#start-session .dialog-actions { display:flex; justify-content:flex-end; gap:8px; }
+#start-error { margin:0; color:var(--fy-down); font-size:13px; overflow-wrap:anywhere; }
+#start-error:empty { display:none; }
+#archived-sessions { margin:8px 6px; font-size:12px; color:var(--fy-mute); }
+#archived-sessions ul { list-style:none; margin:6px 0 0; padding:0; display:grid; gap:4px; }
+#archived-sessions li { display:flex; align-items:center; justify-content:space-between; gap:6px; }
+#archived-sessions li span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:var(--fy-mono); }
 .task-header { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; flex-wrap:wrap; }
 .task-header-copy { flex:1 1 240px; min-width:0; }
 @keyframes queue-motion { to { transform:rotate(360deg); } }
@@ -452,6 +469,17 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
 #operator-widget[inert] { opacity:.55; }
 @media(max-width:850px) { #operator-chat { height:min(70dvh,560px); } #operator-resizer { display:none; } }
 </style>
+<dialog id="start-session" aria-labelledby="start-title"><form id="start-form">
+<h2 id="start-title">Iniciar sesión</h2>
+<p class="muted">Se ejecuta con Claude en este proyecto y puede editar archivos.</p>
+<label>Nombre de la sesión <input name="session" required maxlength="80" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,79}" autocomplete="off" spellcheck="false" placeholder="mejora-ui"></label>
+<label>Rol <select name="agent" required></select></label>
+<label>Modelo <input name="model" required maxlength="68" list="start-models" autocomplete="off" spellcheck="false" placeholder="opus, sonnet, haiku o claude-…"></label>
+<datalist id="start-models"><option value="opus"></option><option value="sonnet"></option><option value="haiku"></option><option value="fable"></option></datalist>
+<label>Pedido <textarea name="prompt" required maxlength="4000"></textarea></label>
+<p id="start-error" role="alert"></p>
+<div class="dialog-actions"><button type="button" class="pill line" id="cancel-start">Cancelar</button><button type="submit" class="pill soft" id="submit-start">Iniciar</button></div>
+</form></dialog>
 <header class="topbar">
 <div class="brand"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="8" fill="#6e1fff"/><rect x="8" y="8" width="4" height="9" rx="2" fill="#fff"/><rect x="16" y="8" width="4" height="9" rx="2" fill="#fff"/><path d="M10.5 20.5q3.5 2.5 7 0" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg><span>Crew</span><small>Etendo AI</small></div>
 <div class="controls">
@@ -471,9 +499,10 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
 </nav>
 <section id="review-queue" aria-label="Cola de revisión" hidden></section>
 <div class="side-title">Tus sesiones</div>
-<nav id="sessions" aria-label="Sesiones"></nav></aside>
+<nav id="sessions" aria-label="Sesiones"></nav>
+<details id="archived-sessions" hidden><summary id="archived-summary"></summary><ul id="archived-list"></ul></details></aside>
 <main>
-<div class="page-head task-header"><div class="task-header-copy"><h1 id="heading">Tu equipo está en marcha</h1><p class="lead" id="lead"></p><p id="task-pull-requests" hidden></p><div id="ticket-worktree" hidden aria-live="polite"></div></div><div id="task-queue-controls" hidden></div></div>
+<div class="page-head task-header"><div class="task-header-copy"><h1 id="heading">Tu equipo está en marcha</h1><p class="lead" id="lead"></p><p id="task-pull-requests" hidden></p><div id="ticket-worktree" hidden aria-live="polite"></div></div><div id="task-queue-controls" hidden></div><div id="session-controls" hidden><small id="session-feedback" role="status"></small><button type="button" class="pill line" id="archive-session" hidden>Archivar</button><button type="button" class="pill soft" id="open-start-session" aria-haspopup="dialog" hidden>Iniciar</button></div></div>
 <section id="crew-strip" aria-label="Quién está trabajando" hidden></section>
 <div id="conversations" class="split">
 <section class="pane" aria-labelledby="narrative-heading"><div><div class="pane-bar"><h2 id="narrative-heading" tabindex="-1">Conversación de Crew</h2>
@@ -592,6 +621,7 @@ let followThread = false;
 let roleChoice = '', roleOptions = '', hasLoaded = false;
 live.checked = new URLSearchParams(location.hash.slice(1)).get('live') !== '0';
 let progressData = [];
+let archived = [];             // sessions hidden from this project's page: {session, at, active}
 let reviewQueue = [];
 let queueControl = null;
 let worktreeReady = null;   // Etendo tickets a launch accepts (feed); null until known
@@ -1008,13 +1038,99 @@ function renderReviewQueue() {
   }
 }
 
+const hiddenSession = key => archived.some(item => item.session === key && !item.active);
+const sessionFeedback = document.querySelector('#session-feedback');
+async function sessionRequest(path, body) {
+  const response = await fetch(path, {cache:'no-store', method:body ? 'POST' : 'GET',
+    headers:{'X-Crew-Request':'project-session', ...(body ? {'Content-Type':'application/json'} : {})}, ...(body ? {body:JSON.stringify(body)} : {})});
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw Error(result.error || 'No se pudo completar la acción.');
+  return result;
+}
+// The next answer must not be a cached one: the archive changed.
+async function reload() { etag = ''; await load(); }
+async function setArchived(session, value) {
+  sessionFeedback.textContent = '';
+  try {
+    await sessionRequest('session-archive/' + (value ? 'archive' : 'restore'), {session});
+    if (value) {
+      sessionFeedback.textContent = session + ' archivada. Podés restaurarla desde «Archivadas».';
+      if (selected === session) { selectTicket(''); saveSelection(); }
+    } else sessionFeedback.textContent = session + ' restaurada.';
+    await reload();
+  } catch (error) { sessionFeedback.textContent = error.message; render(); }
+}
+let archivedSignature = '';
+function renderSessionControls(showSessions) {
+  const operator = Boolean(document.documentElement.dataset.operator);
+  // Etendo tickets are archived from the review queue; every other session from here.
+  const generic = showSessions && !!selected && !(etendo && /^ETP-\d+$/.test(selected));
+  const stored = generic && archived.some(item => item.session === selected);
+  const archive = document.querySelector('#archive-session');
+  archive.hidden = !generic;
+  archive.textContent = stored ? 'Restaurar' : 'Archivar';
+  archive.onclick = () => setArchived(selected, !stored);
+  document.querySelector('#open-start-session').hidden = !operator || !showSessions;
+  document.querySelector('#session-controls').hidden = !showSessions;
+  const box = document.querySelector('#archived-sessions');
+  const signature = JSON.stringify(archived);
+  box.hidden = !archived.length;
+  if (signature === archivedSignature) return;
+  archivedSignature = signature;
+  document.querySelector('#archived-summary').textContent = 'Archivadas (' + archived.length + ')';
+  document.querySelector('#archived-list').replaceChildren(...archived.map(item => {
+    const row = element('li');
+    const name = element('span', item.session + (item.active ? ' · en curso' : ''));
+    name.title = item.session;
+    const restore = element('button', 'Restaurar', 'pill line');
+    restore.type = 'button';
+    restore.setAttribute('aria-label', 'Restaurar ' + item.session);
+    restore.onclick = () => setArchived(item.session, false);
+    row.append(name, restore);
+    return row;
+  }));
+}
+const startDialog = document.querySelector('#start-session');
+{
+  const form = document.querySelector('#start-form'), error = document.querySelector('#start-error');
+  const submit = document.querySelector('#submit-start');
+  document.querySelector('#open-start-session').onclick = async () => {
+    error.textContent = '';
+    startDialog.showModal();
+    try {
+      const {roles} = await sessionRequest('project-sessions');
+      const choice = form.elements.agent.value;
+      form.elements.agent.replaceChildren(new Option('Elegí un rol', ''), ...roles.map(role => new Option(role, role)));
+      form.elements.agent.value = roles.includes(choice) ? choice : '';
+      if (!roles.length) error.textContent = 'Este proyecto no tiene roles en .crew/agents.';
+    } catch (failure) { error.textContent = failure.message; }
+  };
+  document.querySelector('#cancel-start').onclick = () => startDialog.close();
+  form.onsubmit = async event => {
+    event.preventDefault();
+    error.textContent = '';
+    submit.disabled = true;
+    const body = Object.fromEntries(['session', 'agent', 'model', 'prompt'].map(name => [name, form.elements[name].value]));
+    try {
+      await sessionRequest('project-sessions/start', body);
+      startDialog.close();
+      form.reset();
+      selectTicket(body.session);
+      saveSelection();
+      sessionFeedback.textContent = body.session + ' iniciada.';
+      await reload();
+    } catch (failure) { error.textContent = failure.message; }
+    finally { submit.disabled = false; }
+  };
+}
+
 function render(force = false) {
   renderReviewQueue();
   renderTicketPlacement();
   const pinned = force || (live.checked && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90);
   const sessionEvents = all.filter(event => event.type !== 'activity' || isConversationActivity(event.action));
   const keys = [...new Set([...sessionEvents].reverse().map(e => e.session).concat(optimization.reports.map(report => report.ticket)))];
-  if (selected && !keys.includes(selected)) keys.unshift(selected);
+  if (selected && !keys.includes(selected) && !hiddenSession(selected)) keys.unshift(selected);
   const counts = new Map();
   for (const event of sessionEvents) counts.set(event.session, (counts.get(event.session) ?? 0) + 1);
   const sessionState = key => {
@@ -1056,6 +1172,7 @@ function render(force = false) {
   document.querySelector('#optimization').hidden = !showOptimization;
   const showSessions = !showImprove && !showProgress && !showOptimization && !showCatalog;
   document.querySelector('#sessions-nav').setAttribute('aria-current', showSessions ? 'page' : 'false');
+  renderSessionControls(showSessions);
   const improveCount = document.querySelector('#improve-count');
   improveCount.textContent = String((optimization.improvements ?? []).length);
   improveCount.hidden = !(optimization.improvements ?? []).length;
@@ -2784,22 +2901,25 @@ window.addEventListener('hashchange', () => {
 });
 render();
 let etag = '';
-async function refresh() {
-  try {
+async function load() {
     const res = await fetch('events', {cache:'no-store', headers: etag ? {'If-None-Match':etag} : {}});
     if (res.status !== 304) {
       if (!res.ok) throw new Error();
-      ({events:all, progress:progressData = [], queue:reviewQueue = [], queueControl = null, usage, optimization = {reports:[]}, limits = [], changes = [], instructions = {}, files = {purpose:null, roles:{}}, operatorReady = null, worktreeReady = null, placements = {}, taskLocks = []} = await res.json());
-      const archived = new Set(reviewQueue.filter(task => task.status === 'archived').map(task => task.ticket));
-      reviewQueue = reviewQueue.filter(task => !archived.has(task.ticket));
-      all = all.filter(event => !archived.has(event.session));
-      progressData = progressData.filter(ticket => !archived.has(ticket.session));
-      optimization.reports = optimization.reports.filter(report => !archived.has(report.ticket));
-      if (archived.has(selected)) selectTicket('');
+      ({events:all, progress:progressData = [], queue:reviewQueue = [], queueControl = null, usage, optimization = {reports:[]}, limits = [], changes = [], instructions = {}, files = {purpose:null, roles:{}}, operatorReady = null, worktreeReady = null, placements = {}, taskLocks = [], archived = []} = await res.json());
+      const closed = new Set(reviewQueue.filter(task => task.status === 'archived').map(task => task.ticket));
+      reviewQueue = reviewQueue.filter(task => !closed.has(task.ticket));
+      all = all.filter(event => !closed.has(event.session));
+      progressData = progressData.filter(ticket => !closed.has(ticket.session));
+      optimization.reports = optimization.reports.filter(report => !closed.has(report.ticket));
+      if (closed.has(selected)) selectTicket('');
       etag = res.headers.get('ETag') ?? '';
       hasLoaded = true;
       render();
     }
+}
+async function refresh() {
+  try {
+    await load();
     connection.textContent = 'Conectado';
     connection.dataset.state = 'ok';
     connection.setAttribute('role','status');
