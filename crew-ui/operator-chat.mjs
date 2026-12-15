@@ -74,3 +74,27 @@ export function chatDetails({project = '', cwd = '', ticket = '', session = '', 
     ['Mensajes guardados', messages.filter(item => item.me).length + ' tuyos · ' + messages.filter(item => !item.me).length + ' del operador'],
   ]
 }
+
+// Per-response details (tools the CLI reported, tokens it reported). Rendered by the page with textContent only, beside the chat.
+export const toolStatusLabels = {ok:'correcta', error:'con error', pending:'en curso', unknown:'sin resultado observado'}
+export const maxTurnRows = 20
+const tokenFormat = new Intl.NumberFormat('es')
+
+/** Rows for one response. `turn` is the server's bounded record, or undefined for a message stored before details existed.
+ * A missing piece is stated as missing; no total, quota or cost is ever computed. */
+export function turnRows(turn, {pending = false} = {}) {
+  if (!turn) return {tools:[], toolsNote:'Sin detalles registrados para esta respuesta (anterior a esta función).', usage:[], usageNote:'Sin uso de tokens informado.'}
+  const tools = (Array.isArray(turn.tools) ? turn.tools : []).filter(tool => tool && typeof tool.name === 'string').map(tool => [tool.name.slice(0, 80), toolStatusLabels[tool.status] ?? toolStatusLabels.unknown])
+  const more = Number.isInteger(turn.more) && turn.more > 0 ? turn.more : 0
+  const toolsNote = tools.length || more ? (more ? '+' + more + ' llamadas más no listadas.' : '') : pending ? 'Aún no se observan herramientas.' : 'Sin herramientas observadas.'
+  const labels = [['input', 'Entrada'], ['output', 'Salida'], ['cacheCreation', 'Caché creada'], ['cacheRead', 'Caché leída']]
+  const usage = labels.filter(([key]) => Number.isSafeInteger(turn.usage?.[key])).map(([key, label]) => [label, tokenFormat.format(turn.usage[key])])
+  return {tools, toolsNote, usage, usageNote:usage.length ? '' : pending ? 'Claude informa los tokens al terminar la respuesta.' : 'Sin uso de tokens informado.'}
+}
+
+/** Short label tying a disclosure to its response: time and the start of the answer. */
+export function turnLabel(message, at = '') {
+  const time = /^\d{4}-\d\d-\d\dT(\d\d:\d\d)/.exec(at)?.[1]
+  const preview = String(message.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 60)
+  return 'Respuesta' + (time ? ' · ' + time : '') + (preview ? ' — ' + preview : '')
+}

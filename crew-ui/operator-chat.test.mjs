@@ -83,3 +83,13 @@ test('the page has a keyboard separator and a collapsed details panel, hidden on
   assert.match(page, /@media\(max-width:850px\) \{.*#operator-resizer \{ display:none; \}/)
   assert.match(page, /grid-template-columns:220px minmax\(0,1fr\) var\(--operator-w,300px\)/)
 })
+
+test('the per-response disclosure is collapsed, labelled, text-only and states what is and is not live', async () => {
+  const page = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+  assert.match(page, /<details id="operator-turns"><summary>Detalles por respuesta<\/summary>/)
+  assert.match(page, /<ol id="operator-turn-list" aria-label=/)
+  assert.match(page, /no en tiempo real/)
+  const script = page.slice(page.indexOf('function paintTurns()'), page.indexOf('const redraw'))
+  assert.doesNotMatch(script, /innerHTML|insertAdjacentHTML/, 'details are built with textContent only')
+  assert.doesNotMatch(page.slice(page.indexOf('id="operator-turns"'), page.indexOf('operator-turn-list')), /https?:/)
+})
