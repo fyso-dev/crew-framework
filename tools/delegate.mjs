@@ -71,6 +71,15 @@ function humanText(text, field) {
   return value.trim()
 }
 
+const PROFILE_EXCERPT_LENGTH = 700
+
+function profileExcerpt(text) {
+  let end = Math.min(text.length, PROFILE_EXCERPT_LENGTH)
+  const last = text.charCodeAt(end - 1)
+  if (end < text.length && last >= 0xd800 && last <= 0xdbff) end -= 1
+  return text.slice(0, end)
+}
+
 async function delegate() {
   if (process.env.CREW_DELEGATING) throw Error('Nested delegation is disabled')
   if (!questionTicket.test(process.env.CREW_SESSION ?? '')) throw Error('An assigned CREW_SESSION is required')
@@ -149,7 +158,8 @@ async function delegate() {
       'Role names use lowercase letters, digits and single hyphens, start with a letter and are at most 48 characters. ' +
       'Assign concrete evidence and checks, including the exact local commit or range when relevant. ' +
       'Return exactly one JSON object with role (name), assignment (text), and profile (null for reuse, English text for a new role).\n' +
-      'Existing reviewer profiles: ' + JSON.stringify(Object.fromEntries(profiles)))
+      'Existing reviewer profile excerpts: ' + JSON.stringify(Object.fromEntries(
+        [...profiles].map(([name, text]) => [name, profileExcerpt(text)]))))
     const {role, assignment, profile} = structured(selection, ['role', 'assignment', 'profile'], phase)
     if (!validRole(role) || role === supervisor || role === autopilot || !validText(assignment, 4_000) ||
         (profiles.has(role) ? profile !== null : !validText(profile, 2_000))) {

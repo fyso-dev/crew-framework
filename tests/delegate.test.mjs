@@ -139,6 +139,24 @@ test('reuses an existing role and preserves its profile', t => {
   assert.deepEqual(readdirSync(f.agents), ['qa.md'])
 })
 
+test('passes only bounded profile excerpts during selection and the full profile to the worker', t => {
+  const f = fixture(t)
+  const tail = 'TAIL_MARKER_BEYOND_EXCERPT'
+  for (let i = 0; i < 60; i++) {
+    const body = `# role ${i}\n` + 'x'.repeat(20_000 - 100) + (i === 42 ? tail : '')
+    writeFileSync(join(f.agents, `role-${String(i).padStart(3, '0')}.md`), body, {mode: 0o600})
+  }
+  const result = f.invoke({STUB_SELECTION: JSON.stringify({role: 'role-042', assignment, profile: null})})
+  assert.equal(result.status, 0, result.stderr)
+  const [selection, worker] = f.calls()
+  assert.equal(selection.step, 'selection')
+  assert.ok(!selection.args.at(-1).includes(tail))
+  assert.ok(selection.args.at(-1).length < 60_000, String(selection.args.at(-1).length))
+  assert.ok(selection.args.at(-1).includes('role-042'))
+  assert.equal(worker.role, 'role-042')
+  assert.ok(worker.args.at(-1).includes(tail))
+})
+
 test('rejects unsafe or conflicting selections and nested or unassigned invocations', t => {
   const f = fixture(t)
   writeFileSync(join(f.agents, 'qa.md'), 'Existing QA profile')
