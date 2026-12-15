@@ -79,10 +79,14 @@ Start the dashboard from an initialized project or choose its state root explici
 ```sh
 crew ui
 crew ui --state-root ../team-state
+crew ui --global
 crew ui --state-root ../team-state --codex
 crew ui --state-root ../team-state --codex --transcript-root ../application --transcript-root ../library
 crew ui --state-root ../team-state --claude
 ```
+
+In global mode, use the project picker in the top bar to open a saved workspace or register the path to an initialized Crew project. The registry is stored in the launching project's private `.crew` directory.
+
 
 Open [http://127.0.0.1:55124/](http://127.0.0.1:55124/) and stop the server with Ctrl+C. The dashboard listens on IPv4 loopback. Set `CREW_UI_PORT` when you need a separate local instance. From this source checkout, use `node crew.mjs ui` with the same options.
 
