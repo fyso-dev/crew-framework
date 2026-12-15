@@ -406,12 +406,17 @@ details[open] > summary .more::before { content:"Ocultar"; }
 html[data-operator] .shell:has(#operator-chat:not([hidden])) { grid-template-columns:220px minmax(0,1fr) 300px; }
 #operator-chat { min-width:0; display:grid; grid-template-rows:auto minmax(0,1fr) auto; gap:8px; align-self:start; max-height:calc(100vh - 120px); }
 #operator-chat[hidden] { display:none; }
-#operator-log { overflow:auto; display:grid; gap:6px; min-height:120px; }
-#operator-log p { margin:0; padding:6px 8px; border:1px solid var(--fy-line); border-radius:8px; white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; }
-#operator-log p.me { background:var(--fy-soft,#f3efff); }
-#operator-log p.note { font-style:italic; color:var(--fy-muted,#666); border-style:dashed; }
+#operator-log { overflow:auto; display:grid; align-content:start; gap:6px; min-height:120px; }
+.chat-msg { padding:6px 8px; border:1px solid var(--fy-line); border-radius:8px; font-size:13px; overflow-wrap:anywhere; }
+.chat-who { display:block; font-size:11px; color:var(--fy-muted,#666); }
+.chat-body > :first-child { margin-top:0; } .chat-body > :last-child { margin-bottom:0; }
+.chat-msg.me { background:var(--fy-soft,#f3efff); } .chat-msg.me .chat-body { white-space:pre-wrap; }
+.chat-msg.note { font-style:italic; color:var(--fy-muted,#666); border-style:dashed; }
 #operator-form { display:grid; gap:5px; }
-#operator-form textarea { min-height:64px; resize:vertical; }
+#operator-form textarea { min-height:64px; max-height:200px; resize:none; }
+#operator-form small { color:var(--fy-muted,#666); }
+#operator-error { margin:0; color:var(--fy-down,#b00020); font-size:13px; }
+#operator-error[hidden] { display:none; }
 </style>
 <header class="topbar">
 <div class="brand"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="8" fill="#6e1fff"/><rect x="8" y="8" width="4" height="9" rx="2" fill="#fff"/><rect x="16" y="8" width="4" height="9" rx="2" fill="#fff"/><path d="M10.5 20.5q3.5 2.5 7 0" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg><span>Crew</span><small>Etendo AI</small></div>
@@ -471,13 +476,15 @@ html[data-operator] .shell:has(#operator-chat:not([hidden])) { grid-template-col
 <p id="project-role-method" hidden>Actividad del registro reciente del proyecto. Activo con al menos cinco sesiones o inicios y actividad en los últimos 90 días. Especialista con uso observado. Dormido sin actividad observada.</p></details>
 </section><div id="catalog-list"></div>
 </section></main>
-<aside id="operator-chat" aria-label="Chat del operador" hidden><h2 class="side-title">Operador (Claude)</h2><div id="operator-log" role="log" aria-live="polite"></div>
-<form id="operator-form"><label for="operator-draft">Mensaje para Crew</label><textarea id="operator-draft" maxlength="4000" required></textarea>
-<button class="thread-link" id="operator-send" type="submit">Enviar</button><small id="operator-feedback" role="status"></small></form></aside>
+<aside id="operator-chat" aria-label="Chat del operador" hidden><h2 class="side-title">Operador (Claude)</h2><div id="operator-log" role="log" aria-live="polite" aria-label="Conversación con el operador" tabindex="0"></div>
+<form id="operator-form"><label for="operator-draft">Mensaje para Crew</label><textarea id="operator-draft" maxlength="4000" required aria-describedby="operator-hint operator-error" rows="3"></textarea>
+<small id="operator-hint">Enter envía · Mayús+Enter añade una línea</small>
+<button class="thread-link" id="operator-send" type="submit">Enviar</button><small id="operator-feedback" role="status"></small><p id="operator-error" role="alert" hidden></p></form></aside>
 </div>
 <script>
 /*__MARKDOWN__*/
 /*__CONVERSATIONS__*/
+/*__OPERATOR_CHAT__*/
 const etendo = document.documentElement.dataset.ui === 'etendo';
 document.querySelector('#project-role-method').hidden = etendo;
 const sessions = document.querySelector('#sessions');
@@ -1986,16 +1993,23 @@ if (document.documentElement.dataset.operator) {
   const acks = [];                 // outcome of the latest UI actions, reported with the next state
   const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
   const ticketNow = () => selected && /^ETP-[0-9]+$/.test(selected) ? selected : '';
-  const paint = () => {
+  const threadFor = ticket => threads.get(ticket) ?? threads.set(ticket, {messages:[], session:'', draft:''}).get(ticket);
+  const view = createChatView(log, {render: text => parseMarkdown(text).map(buildMarkdown)});
+  const error = document.querySelector('#operator-error');
+  let draftTicket = '';
+  const paint = (follow = false) => {
     const ticket = ticketNow();
     operatorPane.hidden = !ticket;
-    log.replaceChildren(...(threads.get(ticket)?.messages ?? []).map(item => element('p', item.text, item.me ? 'me' : item.note ? 'note' : '')));
-    log.scrollTop = log.scrollHeight;
+    if (ticket !== draftTicket) {   // each ticket keeps its own unsent text
+      if (draftTicket) threadFor(draftTicket).draft = draft.value;
+      draftTicket = ticket; draft.value = ticket ? threadFor(ticket).draft : ''; chatAutosize(draft); error.hidden = true;
+    }
+    view.show(ticket, threads.get(ticket)?.messages ?? [], {follow});
   };
   const note = text => {
     const ticket = ticketNow();
     if (!ticket) return;
-    (threads.get(ticket) ?? threads.set(ticket, {messages:[], session:''}).get(ticket)).messages.push({note:true, text});
+    threadFor(ticket).messages.push({note:true, text});
     paint();
   };
   // Claude conversations of the selected ticket that the page is showing, without the operator's own.
@@ -2063,12 +2077,17 @@ if (document.documentElement.dataset.operator) {
     if (operatorPane.hidden !== !ticketNow()) paint();
     void pull().then(publish);
   }, 1000);
-  document.querySelector('#operator-form').addEventListener('submit', async event => {
+  const form = document.querySelector('#operator-form');
+  draft.addEventListener('input', () => chatAutosize(draft));
+  draft.addEventListener('keydown', event => { if (chatShouldSend(event)) { event.preventDefault(); form.requestSubmit(); } });
+  form.addEventListener('submit', async event => {
     event.preventDefault();
     const ticket = ticketNow(), text = draft.value.trim();
     if (!ticket || !text || send.disabled) return;
-    const thread = threads.get(ticket) ?? threads.set(ticket, {messages:[], session:''}).get(ticket);
-    thread.messages.push({me:true, text}); draft.value = ''; send.disabled = true; feedback.textContent = 'Enviando…'; paint();
+    const thread = threadFor(ticket), mine = {me:true, text};
+    thread.messages.push(mine); draft.value = ''; thread.draft = ''; chatAutosize(draft);
+    send.disabled = true; send.textContent = 'Enviando…'; log.setAttribute('aria-busy', 'true');
+    error.hidden = true; feedback.textContent = 'Claude está respondiendo…'; paint(true);
     await publish();
     try {
       const query = new URLSearchParams({ticket, ...(thread.session ? {session:thread.session} : {})});
@@ -2077,9 +2096,13 @@ if (document.documentElement.dataset.operator) {
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || 'Error');
       thread.session = body.sessionId; operatorIds.add(body.sessionId);
-      thread.messages.push({me:false, text:body.reply}); feedback.textContent = '';
-    } catch (error) { feedback.textContent = 'No se pudo enviar: ' + error.message; }
-    send.disabled = false; paint();
+      thread.messages.push({me:false, text:body.reply});
+    } catch (failure) {   // give the text back so it can be edited and sent again
+      thread.messages.splice(thread.messages.indexOf(mine), 1);
+      if (ticketNow() === ticket && !draft.value) { draft.value = text; chatAutosize(draft); } else if (!thread.draft) thread.draft = text;
+      error.textContent = 'No se pudo enviar: ' + failure.message + '. Tu mensaje sigue en el cuadro para reintentar.'; error.hidden = false;
+    }
+    feedback.textContent = ''; log.removeAttribute('aria-busy'); send.disabled = false; send.textContent = 'Enviar'; paint();
   });
 }
 
