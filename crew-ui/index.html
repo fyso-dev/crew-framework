@@ -98,7 +98,7 @@ h1 { font:700 28px/1.2 var(--fy-display); letter-spacing:-.015em; overflow-wrap:
 .split { min-height:0; min-width:0; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:20px; }
 .split:not(.with-thread) { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr); }
 .pane { min-width:0; min-height:0; display:grid; grid-template-rows:auto minmax(0,1fr); background:var(--fy-surface); border-radius:var(--fy-r4); box-shadow:var(--fy-shadow); overflow:hidden; }
-.pane.native { grid-template-rows:auto auto minmax(0,1fr) auto; }
+.pane.native { grid-template-rows:auto minmax(0,max-content) minmax(0,1fr) auto; }
 .pane-bar { min-height:56px; padding:10px 18px; display:flex; align-items:center; gap:12px; border-bottom:1px solid var(--fy-line); }
 .pane-bar:has(#open-supervisor:not([hidden])),.native .pane-bar { flex-wrap:wrap; }
 .pane-bar h2 { font-size:15px; }
@@ -327,6 +327,7 @@ details[open] > summary .more::before { content:"Ocultar"; }
 
 @media(max-width:1100px) {
   .split { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr) minmax(0,1fr); }
+  html:not([data-ui="etendo"]) .split.with-thread { grid-template-rows:minmax(0,2fr) minmax(0,3fr); }
   #info { max-height:18dvh; }
 }
 @media(max-width:850px) {
@@ -346,6 +347,7 @@ details[open] > summary .more::before { content:"Ocultar"; }
   main > * { margin-bottom:16px; }
   main > .split,main > #progress,main > #improve,main > #optimization,main > #catalog { min-height:auto; }
   .split { display:grid; grid-template-rows:auto; }
+  html:not([data-ui="etendo"]) .split.with-thread { grid-template-rows:auto auto; }
   .feed { max-height:60dvh; min-height:200px; }
   #info { max-height:30dvh; }
   #progress,#improve,#optimization,#catalog { overflow:visible; }
@@ -471,7 +473,7 @@ function saveSelection({push = false} = {}) {
   history[push ? 'pushState' : 'replaceState'](null,'',url);
 }
 function rememberThread() {
-  if (etendo || !selected || !chosenSession) return;
+  if (etendo || !selected || !chosenSession || lastThreads.get(selected) === chosenSession) return;
   lastThreads.set(selected,chosenSession);
   try { sessionStorage.setItem('crew.thread.' + selected,chosenSession); } catch {}
 }

@@ -140,24 +140,29 @@ function roleUi(html, data, {hash = '',mode = 'project-transcripts',storage = ne
   const click = button => button.onclick({preventDefault() {}})
   let hashchange
   let snapshot = data
+  let notModified = false
+  let elapsed = 0
   let answerQuestions = () => ({ok:true,json:async () => ({questions:[]})})
   const requests = []
   let nextId = 0
   const script = html.split('<script>')[1].split('</script>')[0].replace(/\brefresh\(\);\s*$/, '')
   const ui = runInNewContext(script + '\n({refresh, roleLabel})', {
     document, location, URL, URLSearchParams, AbortSignal, setInterval() {}, setTimeout() {},
+    Date:class extends Date { static now() { return super.now() + elapsed } },
     crypto:{randomUUID:() => '00000000-0000-4000-8000-' + String(++nextId).padStart(12,'0')},
     sessionStorage:{getItem:key => storage.get(key),setItem:(key,value) => storage.set(key,value)},
     history:{replaceState:(_state,_title,url) => { location.hash = url.hash }, pushState:(_state,_title,url) => { location.hash = url.hash }},
     window:{addEventListener:(_, listener) => { hashchange = listener }},
     fetch:async (path,options) => {
-      if (path === 'events') return {ok:true, json:async () => snapshot, headers:{get:() => null}}
+      if (path === 'events') return notModified ? {status:304} : {ok:true, json:async () => snapshot, headers:{get:() => null}}
       requests.push({path,options})
       return answerQuestions(path,options)
     },
   })
   return {
     ui, select, document, location, buttons, labels, click, descendants, body, hashchange, requests, storage,
+    advance:milliseconds => { elapsed += milliseconds },
+    set notModified(value) { notModified = value },
     set snapshot(value) { snapshot = value },
     set answerQuestions(value) { answerQuestions = value },
   }
@@ -424,6 +429,14 @@ test('project supervisor questions scope drafts, delivery, retries and late resu
   })
   assert.equal(retry.options.headers['Content-Type'],'application/json')
   assert.equal(retry.options.headers['X-Crew-Request'],'supervisor')
+
+  fixture.answerQuestions = () => response([{id:JSON.parse(retry.options.body).id,text:'Question for ONE',status:'delivered'}])
+  fixture.advance(10001)
+  fixture.notModified = true
+  await ui.refresh()
+  await new Promise(setImmediate)
+  assert.match(list(),/Entregada Question for ONE/)
+  fixture.notModified = false
 
   click(select('#switch-supervisor'))
   assert.match(body(select('#native-timeline')),/Answer from ONE/)
