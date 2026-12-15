@@ -82,7 +82,11 @@ if (review) {
 } else if (mode === 'block' && task.id === 'line') {
   finish({attempt,status:'blocked',reason:'permission-required',retryable:true})
 } else {
-  const fail = mode === 'fail' || (mode === 'repair' && task.context === 'normalize' && !diagnosis)
+  // In the comparison, the specialist knows the rule. The generalist
+  // needs the specific diagnostic. An absent file conveys no useful hint.
+  const needsHint = mode === 'comparison' && task.context === 'normalize' &&
+    actor === 'backup' && diagnosis?.code !== 'newline-required'
+  const fail = mode === 'fail' || needsHint || (mode === 'repair' && task.context === 'normalize' && !diagnosis)
   const wrongCase = mode === 'format-only' || (mode === 'review-changes' && !diagnosis)
   const value = wrongCase && task.context === 'normalize' ? raw.trim()+'\n' :
     fail ? expected.trimEnd() : expected
