@@ -33,12 +33,14 @@ while ((command === 'ui' && ['--claude', '--codex'].includes(args[0])) ||
     continue
   }
   if (options.has(name)) throw Error(`Duplicate option: ${name}`)
-  if (name === '--cwd' && command !== 'run') throw Error('--cwd requires the run command')
+  if (name === '--cwd' && !['run', 'context'].includes(command)) throw Error('--cwd requires run or context')
   options.set(name, value)
 }
 if (args[0] === '--') args.shift()
 const invocationCwd = process.cwd()
-const stateOption = options.get('--state-root')
+const isContext = command === 'context'
+const usesContext = isContext || command === 'show'
+const stateOption = options.get('--state-root') ?? (usesContext ? process.env.CREW_STATE_ROOT : undefined)
 const codeCwd = resolve(invocationCwd, options.get('--cwd') ?? '.')
 const allowLegacy = command === 'status' || command === 'update'
 const stateRoot = stateOption === undefined ? invocationCwd :
@@ -47,8 +49,9 @@ const stateRoot = stateOption === undefined ? invocationCwd :
 const session = process.env.CREW_SESSION ?? randomUUID()
 const agent = process.env.CREW_AGENT ?? 'local'
 const model = process.env.CREW_MODEL ?? 'unknown'
-const label = command === 'run' ? args.shift() : command
-const isRun = command === 'run'
+if (usesContext && !process.env.CREW_SESSION) throw Error('context and show require an assigned CREW_SESSION')
+const isRun = command === 'run' || isContext
+const label = isRun ? args.shift() : command
 const executionId = isRun ? randomUUID() : undefined
 const executor = isRun && (args[0] === 'node' || args[0] === process.execPath) ? 'node' : 'process'
 const valid = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/.test(value)
@@ -56,6 +59,7 @@ if (![session, agent, label].every(valid)) throw Error('Invalid session, agent o
 if (isRun && !valid(model)) throw Error('Invalid model')
 const version = readFileSync(new URL('./VERSION', import.meta.url), 'utf8').trim()
 const report = fileURLToPath(new URL('./core/report.mjs', import.meta.url))
+const cli = fileURLToPath(import.meta.url)
 const shaPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i
 
 function gitRead(parameters, cwd = invocationCwd) {
@@ -125,9 +129,10 @@ function runProgram(program, parameters, options, started, context) {
       cleanup()
       reject(error)
     })
-    child.once('exit', status => {
+    child.once('exit', (status, signal) => {
       cleanup()
-      resolve(status ?? (interrupted ? 128 + osConstants.signals[interrupted] : 1))
+      const termination = interrupted ?? (isContext ? signal : null)
+      resolve(status ?? (termination ? 128 + osConstants.signals[termination] : 1))
     })
   })
 }
@@ -140,7 +145,7 @@ function publicMessage(text) {
   log('MODEL ' + model + ' MESSAGE ' + message)
 }
 
-async function execute(config, started) {
+async function execute(config, started, output) {
   if (command === 'update') update(version, stateRoot)
   if (command === 'status' || command === 'update') {
     console.log(JSON.stringify({ ...status(version, stateRoot), stateRoot }, null, 2))
@@ -167,7 +172,7 @@ async function execute(config, started) {
     return 0
   }
   let invocation
-  if (command === 'run' && args.length) invocation = args
+  if (isRun && args.length) invocation = args
   else if (command === 'report' && !args.length) invocation = [process.execPath, report, '--state-root', stateRoot]
   else if (command === 'recall') invocation = [process.execPath, report, '--state-root', stateRoot, '--recall', ...args]
   else if (command === 'verify-push' && !args.length) {
@@ -205,15 +210,18 @@ async function execute(config, started) {
     }
     return 0
   }
-  else throw Error('Expected init, ui [--state-root <path>] [--claude|--codex], evolve [--supervise <turns>] [--contribute <summary-file>], status, update, contribute <id> <summary-file>, report, recall <keywords>, verify-push, say <text>, listen, or run <label> <executable> [args]')
+  else throw Error('Expected init, ui [--state-root <path>] [--claude|--codex], evolve [--supervise <turns>] [--contribute <summary-file>], status, update, contribute <id> <summary-file>, report, recall <keywords>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
   const [program, ...parameters] = invocation
-  const isGitCommit = command === 'run' && basename(program) === 'git' && parameters[0] === 'commit'
+  const isGitCommit = isRun && basename(program) === 'git' && parameters[0] === 'commit'
   const previousHead = isGitCommit ? headSha(codeCwd) : null
-  const processOptions = { cwd: codeCwd, stdio: 'inherit', env: { ...process.env, CREW_SESSION: session, CREW_STATE_ROOT: stateRoot } }
+  const processOptions = {
+    cwd: codeCwd, stdio: ['inherit', output ?? 'inherit', output ?? 'inherit'],
+    env: { ...process.env, CREW_SESSION: session, CREW_STATE_ROOT: stateRoot, CREW_CLI: cli },
+  }
   let exitCode
   if (isRun) {
     const context = process.env.CREW_SESSION && supervisorContext(join(stateRoot, '.crew'), session, agent, program, parameters)
-    if (context) processOptions.stdio = ['pipe', 'inherit', 'inherit']
+    if (context) processOptions.stdio[0] = 'pipe'
     try {
       exitCode = await runProgram(program, context?.parameters ?? parameters, processOptions, started, context)
     } finally {
@@ -245,12 +253,20 @@ if (command === 'ui') {
   if (transcriptRoots.length && uiMode !== '--codex') throw Error('--transcript-root requires --codex')
   const { startUi } = await import('./crew-ui/server.mjs')
   await startUi(join(stateRoot, '.crew', 'live.log'), {mode:uiMode,transcriptRoots})
+} else if (command === 'show') {
+  const { showContext } = await import('./crew-ui/context.mjs')
+  await showContext(stateRoot, session, args)
 } else {
   const start = performance.now()
   const started = log('START')
   let code = 1
   try {
-    code = command === 'init' ? 0 : await execute(config, started)
+    if (isContext) {
+      const { captureContext } = await import('./crew-ui/context.mjs')
+      code = await captureContext({stateRoot, ticket:session, agent, command:args, cli}, fd => execute(config, started, fd))
+    } else {
+      code = command === 'init' ? 0 : await execute(config, started)
+    }
     process.exitCode = code
   } finally {
     log((code === 0 ? 'END' : 'FAIL') + ' exit=' + code + ' ' + Math.round(performance.now() - start) + 'ms')

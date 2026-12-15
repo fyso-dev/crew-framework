@@ -74,6 +74,16 @@ export function family(action) {
   if (/fix|implementation|edit/.test(action)) return 'development'
   return action
 }
+function projectOperation(action, session) {
+  // Strip task identifiers at label boundaries while preserving the actual operation.
+  const issue = /(?:^|[-_.])([a-z][a-z0-9]*[-_.]\d+)$/i.exec(session)?.[1]
+  const number = /(?:^|[-_.])(\d+)$/.exec(session)?.[1]
+  const identifiers = [...new Set([session,issue,number].filter(Boolean))]
+    .map(value=>value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'))
+  const withoutTask = action.replace(new RegExp('(^|[-_.])(?:' + identifiers.join('|') + ')(?=$|[-_.])','gi'),'$1')
+  if (withoutTask === action) return action
+  return withoutTask.replace(/[-_.]{2,}/g,'-').replace(/^[-_.]+|[-_.]+$/g,'') || action
+}
 function signal(step,kind,etendo) {
   if (kind === 'overlap') return step.overlap.length > 0 && (!etendo ||
     !/:(?:publish|ci)$/.test(phase(step.action)) && family(step.action) !== 'delivery')
@@ -92,7 +102,8 @@ export function optimize(tickets, previous = [], now = Date.now(), {etendo = tru
   for (const ticket of tickets) {
     for (const step of ticket.steps) {
       if (!step.end || (etendo && (step.local || !step.model || step.model === 'unknown'))) continue
-      const key = [step.agent,step.model ?? 'unknown',etendo ? family(step.action) : step.action].join('/')
+      const key = [step.agent,step.model ?? 'unknown',
+        etendo ? family(step.action) : projectOperation(step.action,ticket.session)].join('/')
       if (!groups.has(key)) groups.set(key,[])
       groups.get(key).push({...step,ticket:ticket.session})
     }
@@ -101,7 +112,7 @@ export function optimize(tickets, previous = [], now = Date.now(), {etendo = tru
   for (const old of previous) {
     const key = old.key
     // Earlier delivery experiments inferred contention from the action label alone.
-    if (old.kind === 'overlap' && /(?:\/delivery$|ci-watch)/.test(key)) {
+    if (etendo && old.kind === 'overlap' && /(?:\/delivery$|ci-watch)/.test(key)) {
       plans.push({...old,status:'unverified'})
       continue
     }
@@ -118,7 +129,8 @@ export function optimize(tickets, previous = [], now = Date.now(), {etendo = tru
         after.failures/after.runs <= before.failures/before.runs
       status = better ? 'review' : 'withdrawn'
     }
-    plans.push({...old,after,status,closed:status === 'trial' ? undefined : now})
+    const closed = status === 'trial' ? undefined : !etendo && status === 'expired' ? old.created+windowMs : now
+    plans.push({...old,after,status,closed})
   }
   for (const [key,rows] of groups) {
     const earlier = plans.filter(plan=>plan.key === key)
@@ -128,13 +140,146 @@ export function optimize(tickets, previous = [], now = Date.now(), {etendo = tru
     const rule = rules.find(([kind])=>sample.filter(s=>signal(s,kind,etendo)).length >= 2)
     if (!rule) continue
     const [kind,title,action] = rule
+    const hits = sample.filter(s=>signal(s,kind,etendo))
     const created = etendo ? now : sample[0].end
     const id = createHash('sha256').update(key+kind+created).digest('hex').slice(0,16)
     plans.push({id,key,kind,title,action,created,status:etendo ? 'trial' : 'candidate',
       before:stats(sample,kind,etendo),after:stats([],kind,etendo),
-      tickets:[...new Set(sample.filter(s=>signal(s,kind,etendo)).map(s=>s.ticket))]})
+      tickets:[...new Set(hits.map(s=>s.ticket))],
+      ...(!etendo ? {evidence:hits.slice(0,5).map(s=>({session:s.ticket,action:s.action,
+        time:new Date(s.end).toISOString(),elapsedMs:s.end-s.start,exit:s.exit})),
+      check:'En las próximas 3 ejecuciones comparables, registrá cuántas veces se repite el patrón y comprobá que los resultados y la tasa de fallos se mantengan.'} : {}),
+    })
   }
   return plans.sort((a,b)=>b.before.hits-a.before.hits)
+}
+
+const largeOutputBytes = 16 * 1024
+const handoffMinutes = 15
+const identifier = /^[a-z0-9][a-z0-9_.-]{0,79}$/i
+const contextId = /^[a-f0-9]{24}$/
+const operations = {
+  diff:'crew context diff git diff',
+  history:'crew context history git log -p -5',
+  search:'crew context search rg -n TODO README.md',
+  tests:'crew context tests node --test',
+  log:'crew context build-log npm run build',
+}
+
+export function projectContextMetrics(rows) {
+  const runs = new Map()
+  const reads = []
+  const isBytes = value => Number.isSafeInteger(value) && value >= 0
+  for (const row of rows) {
+    if (typeof row?.id !== 'string' || !contextId.test(row.id) || !isBytes(row.sent)) continue
+    if (row.kind === 'read') reads.push({kind:'read',id:row.id,sent:row.sent,session:row.ticket})
+    if (row.kind !== 'run' || !isBytes(row.raw) || row.sent > row.raw || runs.has(row.id) ||
+        typeof row.filter !== 'string' || !/^(?:full|rtk-(?:log|diff)|crew-[a-z]+)$/.test(row.filter)) continue
+    runs.set(row.id,{
+      kind:'run', id:row.id, raw:row.raw, sent:row.sent, filter:row.filter,
+      agent:typeof row.agent === 'string' && identifier.test(row.agent) ? row.agent : undefined,
+      operation:Object.hasOwn(operations,row.operation) ? row.operation : undefined,
+      session:typeof row.ticket === 'string' && identifier.test(row.ticket) ? row.ticket : undefined,
+      time:typeof row.time === 'string' && Number.isFinite(Date.parse(row.time)) ? new Date(row.time).toISOString() : undefined,
+    })
+  }
+  const measured = [...runs.values()]
+  const matchedReads = reads.filter(read=>{
+    const run = runs.get(read.id)
+    return run && (!read.session || !run.session || read.session === run.session)
+  })
+  const recovery = new Map()
+  for (const read of matchedReads) {
+    recovery.set(read.id,(recovery.get(read.id) ?? 0) + read.sent)
+  }
+  const advice = new Map()
+  for (const run of measured) {
+    run.recovered = recovery.get(run.id) ?? 0
+    if (!run.operation) continue
+    advice.set(run.operation,(advice.get(run.operation) ?? 0) + Number(run.raw >= largeOutputBytes))
+  }
+  const operation = [...advice].sort((a,b)=>b[1]-a[1])[0]?.[0] ?? 'diff'
+  const example = measured.findLast(run=>run.session && run.filter !== 'full')
+  return {
+    runs:measured, reads:matchedReads, command:operations[operation], operation,
+    ...(example ? {show:{session:example.session,command:'crew show ' + example.id}} : {}),
+  }
+}
+
+function observedHandoffs(events) {
+  const pending = new Map()
+  const handoffs = []
+  for (const event of [...events].sort((a,b)=>Date.parse(a.time)-Date.parse(b.time))) {
+    const {session,agent,action,type,text} = event
+    const time = Date.parse(event.time)
+    if (!Number.isFinite(time)) continue
+    const worker = /^(?:developer|dev|implementer|reviewer|review|qa)(?:[-_.][a-z0-9]+)*$/i.test(agent)
+    const supervisor = /^(?:supervisor|coordinator)(?:[-_.][a-z0-9]+)*$/i.test(agent)
+    const turnCompleted = action === 'listen' && /^USAGE input=\d+ output=\d+$/.test(text)
+    const completed = type === 'activity' && (event.requested && /^END exit=0\b/.test(text) || turnCompleted)
+    if (worker && completed) pending.set(session,{agent,action,time})
+    const next = supervisor && (type === 'message' ||
+      type === 'activity' && (event.requested && /^START\b/.test(text) ||
+        /^(?:COMMIT|PUBLISHED)\b/.test(text) || turnCompleted))
+    if (!next || !pending.has(session)) continue
+    const completion = pending.get(session)
+    pending.delete(session)
+    if (time < completion.time) continue
+    handoffs.push({session,agent:completion.agent,completion:completion.action,
+      action,from:new Date(completion.time).toISOString(),to:new Date(time).toISOString(),
+      elapsedMs:time-completion.time,supervisorAgent:agent})
+  }
+  return {handoffs, pending:pending.size}
+}
+
+export function projectImprovements(tickets, events, runs, previous = [], now = Date.now()) {
+  const plans = optimize(tickets,previous,now,{etendo:false})
+  const outputGroups = new Map()
+  for (const run of runs) {
+    if (!run.agent || !run.operation) continue
+    const key = run.agent + '/' + run.operation
+    if (!outputGroups.has(key)) outputGroups.set(key,[])
+    outputGroups.get(key).push(run)
+  }
+  const {handoffs,pending} = observedHandoffs(events)
+  const handoffGroups = new Map()
+  for (const handoff of handoffs) {
+    const key = handoff.agent + '/' + handoff.supervisorAgent
+    if (!handoffGroups.has(key)) handoffGroups.set(key,[])
+    handoffGroups.get(key).push(handoff)
+  }
+  function add(key, kind, rows, hits, details) {
+    if (hits.length < 2 || plans.some(plan=>plan.key === key && plan.kind === kind &&
+        ['trial','review','verified'].includes(plan.status))) return
+    plans.push({id:kind+'/'+key,key,kind,status:'candidate',before:{hits:hits.length,runs:rows.length},
+      tickets:[...new Set(hits.map(row=>row.session).filter(Boolean))].slice(-8),...details})
+  }
+  for (const [key,rows] of outputGroups) {
+    const hits = rows.filter(run=>run.raw >= largeOutputBytes)
+    add(key,'large-output',rows,hits,{
+      title:'Salidas grandes repetidas',
+      action:'Acotá la misma operación por archivo, rango o prueba. Usá el resumen de Crew y recuperá el original cuando necesites más detalle.',
+      command:operations[rows[0].operation],
+      check:'En las próximas 3 ejecuciones comparables, registrá los bytes originales, entregados y recuperados. Confirmá que disminuya el volumen leído y que sigan visibles los resultados y errores necesarios.',
+      evidence:hits.slice(-5).map(({session,time,filter,raw,sent,recovered})=>({session,time,filter,raw,sent,recovered})),
+    })
+  }
+  for (const [key,rows] of handoffGroups) {
+    const hits = rows.filter(row=>row.elapsedMs >= handoffMinutes*60000)
+    add(key,'handoff',rows,hits,{
+      title:'Demoras entre el cierre y la siguiente acción de supervisión',
+      action:'Al cerrar la ejecución o revisión, dejá el resultado, la comprobación y la decisión pendiente en la misma sesión. Pedile a supervisión que registre el próximo paso ahí.',
+      check:'En los próximos 3 traspasos comparables, medí el tiempo hasta la primera acción registrada de supervisión y confirmá que se mantengan las revisiones y aprobaciones requeridas.',
+      evidence:hits.slice(-5).map(({session,completion,action,from,to,elapsedMs})=>({session,completion,action,from,to,elapsedMs})),
+    })
+  }
+  return {plans:plans.sort((a,b)=>b.before.hits-a.before.hits),coverage:{
+    events:events.length, sessions:new Set(events.map(event=>event.session)).size,
+    completed:tickets.reduce((total,ticket)=>total+ticket.steps.filter(step=>step.end).length,0),
+    contextRuns:runs.length, groupedRuns:[...outputGroups.values()].reduce((total,rows)=>total+rows.length,0),
+    largeOutputs:runs.filter(run=>run.raw >= largeOutputBytes).length, largeOutputBytes,
+    handoffs:handoffs.length, pendingHandoffs:pending, handoffMinutes,
+  }}
 }
 
 export async function improvements(crew) {

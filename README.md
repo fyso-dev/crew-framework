@@ -28,7 +28,7 @@ crew run --state-root ../team-state --cwd ../app-worktree tests npm test
 crew report --state-root ../team-state
 ```
 
-Put Crew options before the run label. Everything after the label is passed to the executable as written. The run's code directory defaults to the invocation directory and can be set separately with `--cwd`. Child processes receive the resolved `CREW_STATE_ROOT` for their own use. To select state in another Crew command, pass `--state-root` explicitly.
+Put Crew options before the run label. Everything after the label is passed to the executable as written. The run's code directory defaults to the invocation directory and can be set separately with `--cwd`. Child processes receive the resolved `CREW_STATE_ROOT` and the absolute JavaScript entry point in `CREW_CLI`. The context and show commands use that state root automatically. For other Crew commands, pass `--state-root` explicitly.
 
 `status` returns the resolved `stateRoot`. Use that directory for `.crew/agents/<agent>.md`, `.crew/knowledge/`, and the task history. `evolve` reads the selected project's goal and matching role and runs in the invocation directory with its existing permissions. A selected state directory outside the model's writable workspace may be read-only to the model. `contribute` writes a local proposal to the selected state directory and reads the prepared summary relative to the invocation directory. Keep summaries outside Crew state.
 
@@ -46,6 +46,29 @@ crew report
 The project history lives in `.crew/history/tasks.jsonl`. Each record contains a task outcome, verifiable evidence, participants and known costs, and an optional lesson. History, debug traces, proposals, live logs, and session logs stay local and are ignored by Git.
 
 For an independent lesson review, `crew recall --review <lesson-id>` returns one resolved local lesson with its original evidence from the selected project. Use that evidence alongside the independent check and record the review in a new outcome. The lookup leaves the original history intact.
+
+## Keep noisy checks readable
+
+Use `crew context` by default for noisy, non-sensitive tests, build logs, and diffs. Both commands require an assigned `CREW_SESSION`. Select the same project state and session when recovering output.
+
+```sh
+crew context --state-root ../team-state --cwd ../app-worktree tests npm test
+crew context --state-root ../team-state changes git diff
+crew show --state-root ../team-state <id> 10 30
+```
+
+In an agent launched through `crew run`, use the entry point and state supplied by the launcher, including from a separate worktree.
+
+```sh
+node "$CREW_CLI" context tests node --test
+node "$CREW_CLI" show <id>
+```
+
+`context` runs the original executable once through the normal run path, with hooks and run evidence intact. It returns the executable's exit code and combines stdout and stderr into a private original. Small results pass through in full. For suitable large logs and diffs, Crew tries the optional `rtk` executable on `PATH` with the captured output on stdin. Crew uses its own previews when RTK is unavailable or fails, and retains useful test totals and failure excerpts. Output arrives after the check exits, so use `crew run` for interactive commands or when live output is needed.
+
+When a preview shortens the result, it includes the ID for `crew show`. Omit the range for the entire original or give an inclusive, one-based line range to inspect a smaller excerpt. Stored results and byte measurements live in `.crew/optimization/context/` under the selected state root. Measurements count original bytes, returned bytes, and recovery reads. They do not measure provider tokens or billing.
+
+Keep credentials, environment dumps, private records, and other sensitive output out of context commands. Crew guards common sensitive invocations, and arbitrary programs can still emit sensitive data. Original files are unredacted and stay on disk until removed. Session scoping applies to Crew lookups, and users with filesystem access to the project data can read the files directly.
 
 ## View live Crew sessions
 

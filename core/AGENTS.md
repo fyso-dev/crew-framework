@@ -9,3 +9,7 @@ The installed command is `crew`; use it from an installed project. In the source
 3. Work within the human-defined goal, permissions, and budget. Choose and verify the next useful step within that scope; continue while evidence supports progress toward the active goal.
 4. Record the outcome and known costs in the project history, then run `crew report`. Use `crew update` only when the update is authorized and compatibility has been reviewed.
 5. Propose reusable lessons through `crew contribute <lesson-id> <sanitized-summary-file>`; this creates a local proposal for human review and does not publish or merge it.
+
+Use `crew context <label> <program> [args]` by default for noisy, non-sensitive checks such as test runs, build logs, and large diffs. It runs the check once and preserves its exit status. Use `crew show <id> [first last]` with the same `CREW_SESSION` to inspect original evidence as needed. Use full output for review when the acceptance criteria require it.
+
+Agents launched through `crew run` can use `node "$CREW_CLI" context <label> <program> [args]` and `node "$CREW_CLI" show <id> [first last]` from their worktree. These commands inherit the selected `CREW_STATE_ROOT` and assigned session. Pass `--state-root` explicitly to select another initialized project. Supply `--cwd` before the context label when the check needs another code directory. Use context only for commands whose arguments and output are safe to retain in project state.

@@ -721,7 +721,11 @@ test('offline npm install serves Crew logs and only explicitly selected project 
     assert.ok(events.filter(event => event.sessionId).every(event => event.sessionId === threadId('2')))
     assert.deepEqual(optimization.turns,[])
     assert.deepEqual(optimization.improvements,[])
-    assert.equal(optimization.context,undefined)
+    assert.deepEqual(optimization.context, {
+      runs:0, raw:0, sent:0, recovered:0, reads:0, rtk:0, native:0, full:0, net:0,
+      operation:'diff', command:'crew context diff git diff',
+    })
+    assert.equal(optimization.coverage.contextRuns,0)
   })
   assert.throws(() => execFileSync(cli,[...args,'--transcript-root',other],{...options,encoding:'utf8',stdio:'pipe'}), {
     stderr:/--transcript-root requires --codex/,
