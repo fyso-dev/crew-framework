@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Require reviewed reference files for simple evolution completion. Pending checkpoints and exhausted turn budgets exit 2. Queue users retain independent behavioral checks and review.
+- Prefer a still-authorized worker who completed a verified correction. Record excluded sources and honor revocation before dispatch.
 - Execute planned criteria in isolated copies with cumulative budgets, optional role substitution, fresh review and recoverable delivery.
 - Compile approved checks, file scopes and unordered criteria into versioned local plans with explicit revisions.
 - Add opt-in local task queues with bounded corrections, durable handoff, fresh acceptance checks, read-only review and revocable preflight lessons.

@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { hash, queueEnvironment, revision, safeOutputs, validFile, validId } from './queue-check.mjs'
-import { journal } from './queue-journal.mjs'
+import { join } from 'node:path'
+import { journal, records } from './queue-journal.mjs'
+import { revokedLessons } from './project.mjs'
+import { chooseTeam } from './queue-memory.mjs'
 
 const digest = value => hash(JSON.stringify(value))
 const object = value => value && typeof value === 'object' && !Array.isArray(value)
@@ -113,6 +116,8 @@ export function ensurePlan(input,identity,audit,reason) {
   if (current && events.at(-1).kind !== 'plan' && !['done','blocked'].includes(events.at(-1).to)) {
     throw Error('invalid-revision')
   }
+  const outcomes = records(join(input.history,'tasks.jsonl'))
+  chooseTeam(input,outcomes,revokedLessons(input.root,outcomes),events)
   const invalidated = current?.steps.filter(old => !steps.some(step => step.key === old.key)).map(s => s.id) ?? []
   const plan = {kind:'plan',name,id:randomUUID(),at:new Date().toISOString(),session:identity.session,
     author:identity.agent,model:identity.model,workspace,fingerprint,version:(current?.version ?? 0)+1,

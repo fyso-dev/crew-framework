@@ -7,7 +7,8 @@ import { appendSessionLog } from './state-root.mjs'
 import { hash, queueEnvironment, queueInputs, runCheck, safeOutputs, validId } from './queue-check.mjs'
 import { proposeTool, toolDirectory } from './tool-registry.mjs'
 import { revokedLessons } from './project.mjs'
-import { terminal, strategy, retryable, digest, proofFor, passed, improved,
+import { evidence } from './queue-memory.mjs'
+import { terminal, strategy, retryable, digest, proofFor, improved,
   validTransition, replay } from './queue-evidence.mjs'
 
 // Only the host may create an inert candidate. Invalid optional proposals
@@ -89,19 +90,10 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
     try { return stagedRevision(history,task,event) } catch { return null }
   }
 
-  function canReuse(row, task) {
-    const source = row.queue
-    if (row.status !== 'resolved' || row.lesson?.scope !== 'local' || source?.strategy !== strategy ||
-        source.scope !== scope(task) || retired.has(row.id) || !validId(source.name)) return false
-    // History is a lookup index. Require the matching failed run, new bytes,
-    // fresh passing run, and independent approval in the original journal.
-    try {
-      const sourceEvents = source.name === name ? events : journal(history, source.name).events
-      const done = sourceEvents.find(e => e.id === row.id && e.task === source.task && e.attempt === source.attempt)
-      return ['reviewing','approved'].includes(done?.from) && done.to === 'done' && done.scope === source.scope &&
-        done.review === 'reviewer' && done.decision === 'approve' && done.proof === source.proof &&
-        passed(done, checks.get(task.context).digest) && improved(sourceEvents, done)
-    } catch { return false }
+  function canReuse(row,task) {
+    const load = id => id === name ? events : journal(history,id).events
+    const {done} = evidence(row,scope(task),checks.get(task.context).digest,retired,load)
+    return Boolean(done && (!plan || stepFor(task).eligible.includes(done.worker)))
   }
 
   function recordOutcome(event) {
@@ -269,7 +261,7 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
     const details = { attempt, number: last ? 2 : 1 }
     if (step) {
       details.original = last?.original ?? baseline(task)
-      details.worker = step.worker
+      details.worker = last?.worker ?? step.worker
       if (last && plan.substitute && step.eligible.length > 1) {
         details.replaced = last.worker
         details.worker = step.eligible.find(role => role !== last.worker)
@@ -278,7 +270,14 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
     if (last) {
       details.diagnosis = { reason: last.reason, code: last.diagnosis }
     } else {
-      const lesson = outcomes.findLast(row => canReuse(row, task))
+      const selected = step?.memory?.selected
+      const lesson = selected
+        ? outcomes.find(row => row.id === selected && canReuse(row,task))
+        : outcomes.findLast(row => canReuse(row,task))
+      if (selected && !lesson) {
+        details.declined = selected
+        details.worker = step.eligible[0]
+      }
       if (lesson) {
         // Never inject history text. A lesson only schedules a fresh diagnostic
         // on this task. It cannot serve as acceptance evidence.

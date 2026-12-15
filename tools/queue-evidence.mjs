@@ -24,7 +24,7 @@ function passed(event, expectedCheck) {
 
 function improved(events, current) {
   return current.number === 2 && !current.reuse && events.some(e =>
-    e.task === current.task && e.fingerprint === current.fingerprint && e.scope === current.scope &&
+    e.task === current.task && e.plan === current.plan && e.fingerprint === current.fingerprint && e.scope === current.scope &&
     e.from === 'checking' && e.to === 'retry' && e.reason === 'check-failed' && e.check?.exit === 1 &&
     e.check.check === current.check.check && e.check.run !== current.check.run &&
     e.attempt !== current.attempt && e.revision !== current.revision)
@@ -43,8 +43,10 @@ function validTransition(event, prior, task, state) {
     if (!task.eligible.includes(event.worker) || !event.original ||
         (prior && prior.original !== event.original)) return false
     if (event.to === 'working') {
+      if (event.declined && (prior || event.reuse || event.declined !== task.memory?.selected)) return false
+      const initial = event.declined ? task.eligible[0] : task.worker
       const expected = prior && state.substitute && task.eligible.length > 1
-        ? task.eligible.find(name => name !== task.worker) : task.worker
+        ? task.eligible.find(name => name !== prior.worker) : prior?.worker ?? initial
       if (event.worker !== expected) return false
     } else if (prior?.worker !== event.worker) return false
   } else if (event.plan || event.to === 'approved' || event.from === 'approved' ||

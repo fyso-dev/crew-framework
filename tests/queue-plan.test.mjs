@@ -295,3 +295,75 @@ test('a crash either side of installation does not repeat the approval or an exi
     if (installed) assert.equal(statSync(dest,{bigint:true}).ctimeNs,before)
   }
 })
+
+function variant(name) {
+  const job = structuredClone(request)
+  job.criteria[0].inputs = ['other-clean.txt']
+  job.criteria[0].output = 'other-total.txt'
+  job.criteria[1].inputs = ['other.txt']
+  job.criteria[1].output = 'other-clean.txt'
+  if (name === 'different') job.objective += ' This is a different context.'
+  return job
+}
+
+test('only a verified, live, scoped correction can guide the next team and preflight', t => {
+  const fx = planned(t)
+  worker(fx,'repair')
+  assert.equal(fx.invoke('batch').status,0)
+  const source = fx.outcomes()[0]
+  assert.equal(source.queue.worker,'cleanup')
+  assert.ok(source.lesson)
+  assert.equal(fx.calls().length,5)
+  const [cold] = fx.audit('batch')
+  assert.equal(cold.steps[0].worker,'backup')
+  assert.equal(cold.steps[0].memory.considered,0)
+  fx.save(variant(),'warm')
+  const warm = output(fx.plan('warm'))
+  assert.equal(warm.steps[0].worker,'cleanup')
+  assert.equal(warm.steps[0].selection,'verified-correction')
+  assert.equal(warm.steps[0].memory.selected,source.id)
+  assert.equal(warm.steps[1].memory.skipped['different-context'],1)
+  assert.equal(fx.invoke('warm').status,0)
+  const used = fx.audit('warm').find(e => e.to === 'working')
+  assert.equal(used.worker,'cleanup')
+  assert.equal(used.reuse,source.id)
+  assert.ok(used.preflight.run)
+  assert.equal(fx.calls().length,9)
+  assert.equal(fx.get('other-total.txt'),'7\n')
+  fx.save(variant('different'),'different')
+  const different = output(fx.plan('different'))
+  assert.equal(different.steps[0].worker,'backup')
+  assert.equal(different.steps[0].memory.skipped['different-context'],1)
+  fx.save(variant(),'prepared')
+  assert.equal(output(fx.plan('prepared')).steps[0].worker,'cleanup')
+  fx.setup({revokedLessons:[source.id]})
+  fx.save(variant(),'revoked')
+  const revoked = output(fx.plan('revoked'))
+  assert.equal(revoked.steps[0].worker,'backup')
+  assert.equal(revoked.steps[0].memory.skipped.revoked,1)
+  // Revocation also applies to a frozen plan that has not yet started.
+  assert.equal(fx.invoke('prepared').status,0)
+  const reverted = fx.audit('prepared').find(e => e.to === 'working')
+  assert.equal(reverted.worker,'backup')
+  assert.equal(reverted.declined,source.id)
+  assert.equal(reverted.reuse,undefined)
+  assert.equal(fx.calls().length,14)
+  assert.deepEqual(fx.outcomes()[0],source)
+})
+
+test('missing journal evidence or a withdrawn worker grant cannot steer a later plan', t => {
+  const fx = planned(t)
+  worker(fx,'repair')
+  assert.equal(fx.invoke('batch').status,0)
+  fx.setup({roles:{backup:roles.backup,counter:roles.counter}})
+  fx.save(variant(),'restricted')
+  const [restricted] = output(fx.plan('restricted')).steps
+  assert.equal(restricted.worker,'backup')
+  assert.equal(restricted.memory.skipped['worker-unavailable'],1)
+  fx.setup()
+  writeFileSync(fx.events('batch'),'')
+  fx.save(variant(),'unverified')
+  const [other] = output(fx.plan('unverified')).steps
+  assert.equal(other.worker,'backup')
+  assert.equal(other.memory.skipped.unverified,1)
+})
