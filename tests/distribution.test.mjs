@@ -966,6 +966,29 @@ console.log(JSON.stringify({type: 'turn.completed'}))
   }
 })
 
+test('the installed tool maker keeps tested recipes local and reuses them without a model', t => {
+  const { root, cli, run } = installedCrew(t)
+  const cwd = join(root,'operator')
+  mkdirSync(cwd)
+  run(cwd,'init')
+  const tool = (args, input) => execFileSync(cli,['tool',...args],{cwd,input,encoding:'utf8'})
+  const recipe = {
+    steps:[{op:'include',any:['FAIL ']},{op:'unique'},{op:'sort'}],
+    examples:[{input:['ok','FAIL B','FAIL A','FAIL A'],output:['FAIL A','FAIL B']},
+      {input:['normal'],output:[]}],
+  }
+  const made = JSON.parse(tool(['make','failures','--spec'],JSON.stringify(recipe)))
+  assert.equal(made.tests,2)
+  for (const id of ['X','Y']) {
+    const text = ('ok\nFAIL ' + id + '\n').repeat(100)
+    assert.equal(tool(['run','failures'],text),'FAIL ' + id + '\n')
+  }
+  const report = JSON.parse(run(cwd,'tool','show','failures'))
+  assert.equal(report.runs,2)
+  assert.ok(report.outputBytes < report.inputBytes / 100)
+  assert.equal(JSON.parse(run(cwd,'tool','disable','failures')).active,false)
+})
+
 test('a fresh source checkout can initialize and run with its tracked framework pin', t => {
   const checkout = mkdtempSync(join(tmpdir(), 'crew-source-'))
   t.after(() => rmSync(checkout, { recursive: true, force: true }))

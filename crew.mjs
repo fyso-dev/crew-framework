@@ -48,7 +48,7 @@ if (args[0] === '--') args.shift()
 const invocationCwd = process.cwd()
 const isContext = command === 'context'
 const usesContext = isContext || command === 'show'
-const stateOption = options.get('--state-root') ?? (usesContext ? process.env.CREW_STATE_ROOT : undefined)
+const stateOption = options.get('--state-root') ?? (usesContext || command === 'tool' ? process.env.CREW_STATE_ROOT : undefined)
 const codeCwd = resolve(invocationCwd, options.get('--cwd') ?? '.')
 let effectiveCwd = null // real run directory, set (and guarded) before START
 const allowLegacy = command === 'status' || command === 'update'
@@ -160,6 +160,11 @@ async function execute(config, started, output) {
     console.log(JSON.stringify({ ...status(version, stateRoot), stateRoot }, null, 2))
     return 0
   }
+  if (command === 'tool') {
+    const { localTool } = await import('./tools/local-tool.mjs')
+    await localTool(stateRoot, args, {session,agent})
+    return 0
+  }
   if (command === 'evolve' && !args.length) {
     if (process.env.CREW_EVOLVING) throw Error('Nested evolution is disabled')
     const runner = fileURLToPath(new URL('./debug.mjs', import.meta.url))
@@ -224,7 +229,7 @@ async function execute(config, started, output) {
     }
     return 0
   }
-  else throw Error('Expected init, ui [--state-root <path>] [--claude|--codex], evolve [--supervise <turns>] [--queue <id> | --contribute <summary-file>], status, update, contribute <id> <summary-file>, report, recall <keywords>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
+  else throw Error('Expected init, ui [--state-root <path>] [--claude|--codex], evolve [--supervise <turns>] [--queue <id> | --contribute <summary-file>], status, update, contribute <id> <summary-file>, report, recall <keywords>, tool <make|run|list|show|disable>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
   const [program, ...parameters] = invocation
   const isGitCommit = isRun && basename(program) === 'git' && parameters[0] === 'commit'
   const previousHead = isGitCommit ? headSha(codeCwd) : null
