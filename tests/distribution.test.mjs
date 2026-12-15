@@ -174,7 +174,29 @@ async function checkRoleView(html, data, task, threadId) {
   assert.doesNotMatch(body(select('#timeline')),/Original request|detalle extenso|Terminó listen|00000000/)
   assert.equal((body(select('#timeline')).match(/reviewer 7 reply/g) ?? []).length,1)
 
-  click(buttons()[2])
+  const trigger = buttons()[2]
+  const openLabel = trigger.attributes['aria-label']
+  const directHref = trigger.href
+  click(trigger)
+  assert.equal(select('#thread-pane').hidden,false)
+  assert.equal(document.activeElement,select('#thread-back'))
+  assert.equal(trigger.attributes['aria-expanded'],'true')
+  assert.equal(trigger.textContent,'Cerrar conversación')
+  assert.match(trigger.attributes['aria-label'],/^Cerrar conversación de Desarrollador, ejecución 2 · /)
+  assert.ok(buttons().filter(link => link !== trigger).every(link => link.textContent === 'Abrir conversación'))
+  click(trigger)
+  assert.equal(select('#thread-pane').hidden,true)
+  assert.equal(document.activeElement,trigger)
+  assert.equal(location.hash,'#ticket=' + task)
+  assert.equal(trigger.href,directHref)
+  assert.equal(trigger.textContent,'Abrir conversación')
+  assert.equal(trigger.attributes['aria-label'],openLabel)
+  assert.equal(trigger.attributes['aria-expanded'],'false')
+
+  click(buttons()[1])
+  click(trigger)
+  assert.equal(buttons()[1].textContent,'Abrir conversación')
+  assert.equal(buttons()[1].attributes['aria-expanded'],'false')
   assert.equal(select('#native-heading').textContent,'Desarrollador')
   assert.match(select('#native-subtitle').textContent,/Ejecución 2/)
   assert.match(body(select('#native-timeline')),/developer 8 reply/)
@@ -188,6 +210,9 @@ async function checkRoleView(html, data, task, threadId) {
   assert.match(body(select('#native-timeline')),/developer 8 reply/)
   assert.match(location.hash,new RegExp('ticket=' + task))
   assert.equal(buttons().length,5)
+  const refreshedTrigger = buttons().find(link => link.dataset.thread === threadId('8'))
+  assert.equal(refreshedTrigger.textContent,'Cerrar conversación')
+  assert.equal(refreshedTrigger.attributes['aria-expanded'],'true')
   snapshot = {...snapshot,events:snapshot.events.filter(event => event.sessionId !== threadId('8'))}
   await ui.refresh()
   assert.match(body(select('#native-timeline')),/Esta conversación no está disponible/)
