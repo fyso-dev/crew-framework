@@ -2,11 +2,13 @@
 // `deps` so no real process is ever signalled; the dead pids come from short-lived children that really exited.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { renameSync, rmSync, writeFileSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
+import { alive } from './operator.mjs'
 import { area, writeLaunchRecord } from './operator.mjs'
 import { acquireLock, classifyLock, clearStaleTask, reconcileLocks, runningTask, staleRecords, taskLocks } from './task-locks.mjs'
 
@@ -78,19 +80,26 @@ test('the ETP-5417 shape: a legacy pid-only lock with a matching launch record, 
   } finally { await f.cleanup() }
 })
 
-test('a legacy pid-only lock whose process is alive stays alive and is not released', async () => {
+test('a legacy pid-only lock whose pid exists is unknown (blocks, never released); malformed or unsafe locks are unknown at any age', async () => {
   const f = await setup()
   try {
     await put(f.state, 'ETP-2', process.pid)
     const info = await classifyLock(f.state, 'ETP-2')
-    assert.deepEqual([info.state, info.legacy, info.evidence.identity], ['alive', true, 'pid_only'])
+    assert.deepEqual([info.state, info.cause, info.legacy], ['unknown', 'identity_unverified', true])
     assert.equal((await clearStaleTask(f.state, {ticket:'ETP-2'})).locks[0].action, 'denied')
     assert.equal(await acquireLock(f.state, 'ETP-2'), null)
-    // Garbage that is old enough is provably invalid; fresh garbage is a half write, which stays untouched.
+    // Garbage proves no dead owner, however old: unknown, denied by clear, and it blocks a launch.
     await writeFile(join(area(f.state), 'ETP-3.lock'), 'not a pid')
-    assert.deepEqual((await classifyLock(f.state, 'ETP-3')).cause, 'incomplete_lock')
-    await utimes(join(area(f.state), 'ETP-3.lock'), new Date(Date.now() - 120000), new Date(Date.now() - 120000))
-    assert.deepEqual([(await classifyLock(f.state, 'ETP-3')).state, (await classifyLock(f.state, 'ETP-3')).cause], ['stale', 'invalid_lock'])
+    await utimes(join(area(f.state), 'ETP-3.lock'), new Date(Date.now() - 3600000), new Date(Date.now() - 3600000))
+    assert.deepEqual([(await classifyLock(f.state, 'ETP-3')).state, (await classifyLock(f.state, 'ETP-3')).cause], ['unknown', 'invalid_lock'])
+    assert.equal((await clearStaleTask(f.state, {ticket:'ETP-3'})).locks[0].action, 'denied')
+    assert.equal(await acquireLock(f.state, 'ETP-3'), null)
+    assert.equal(await readFile(join(area(f.state), 'ETP-3.lock'), 'utf8'), 'not a pid')
+    // A directory or an oversized file in the lock's place is unsafe, not stale.
+    await mkdir(join(area(f.state), 'ETP-4.lock'))
+    await writeFile(join(area(f.state), 'ETP-5.lock'), '1'.repeat(500))
+    for (const name of ['ETP-4', 'ETP-5']) assert.deepEqual([(await classifyLock(f.state, name)).state, (await classifyLock(f.state, name)).cause], ['unknown', 'unsafe_lock'])
+    assert.ok((await clearStaleTask(f.state, {ticket:'ETP-4'})).locks.every(item => item.action === 'denied'))
   } finally { await f.cleanup() }
 })
 
@@ -113,9 +122,9 @@ test('pid reuse is stale with its own cause, from the lock, the launch record or
     await put(f.state, 'ETP-3', pid)
     await utimes(join(area(f.state), 'ETP-3.lock'), new Date('2026-12-15T10:00:00'), new Date('2026-12-15T10:00:00'))
     assert.equal((await classifyLock(f.state, 'ETP-3', reused)).cause, 'pid_reused')
-    // ...while a process that started before the write is the holder.
+    // ...while a process that started before the write has no independent identity to confirm it: unknown, never alive.
     await utimes(join(area(f.state), 'ETP-3.lock'), new Date('2026-12-15T16:00:00'), new Date('2026-12-15T16:00:00'))
-    assert.equal((await classifyLock(f.state, 'ETP-3', reused)).state, 'alive')
+    assert.deepEqual([(await classifyLock(f.state, 'ETP-3', reused)).state, (await classifyLock(f.state, 'ETP-3', reused)).cause], ['unknown', 'identity_unverified'])
     // 4. same start time but a command line without the session: unknown, not stale
     const odd = world({[pid]:{started, command:'something else'}})
     assert.deepEqual([(await classifyLock(f.state, 'ETP-1', odd)).state, (await classifyLock(f.state, 'ETP-1', odd)).cause], ['unknown', 'command_mismatch'])
@@ -220,7 +229,7 @@ test('races: one acquirer wins over a stale lock, one clear releases it, a live 
     const stale = await classifyLock(f.state, 'ETP-4')
     await writeFile(join(area(f.state), 'ETP-4.lock'), String(process.pid))
     assert.equal((await clearStaleTask(f.state, {ticket:'ETP-4'})).locks[0].action, 'denied')
-    assert.equal(stale.state, 'stale'); assert.equal((await classifyLock(f.state, 'ETP-4')).state, 'alive')
+    assert.equal(stale.state, 'stale'); assert.equal((await classifyLock(f.state, 'ETP-4')).state, 'unknown')
   } finally { await f.cleanup() }
 })
 
@@ -235,5 +244,38 @@ test('clear_stale validates the ticket and reports each shared variant separatel
     assert.equal(result.status, 'partial')
     assert.deepEqual(result.locks.map(item => [item.kind, item.action]), [['session', 'released'], ['relocate', 'denied']])
     assert.ok((await files(f.state)).includes('relocate-ETP-1.lock'))
+  } finally { await f.cleanup() }
+})
+
+test('the public view never carries command lines, but the command identity is still checked', async () => {
+  const f = await setup()
+  try {
+    const pid = 6161, command = `claude --session-id ${sid(4)} --mcp-config /secret/path/config.json`
+    await acquireLock(f.state, 'ETP-4', pid, 'ETP-4', {sessionId:sid(4)}, world({[pid]:{started, command}}))
+    const raw = await readFile(join(area(f.state), 'ETP-4.lockmeta.json'), 'utf8')
+    assert.ok(!raw.includes('/secret/path'))                     // only a digest is stored
+    for (const live of [world({[pid]:{started, command}}), world({[pid]:{started:'Tue Dec 15 15:00:00 2026', command}})]) {
+      assert.ok(!JSON.stringify(await taskLocks(f.state, {deps:live})).includes('/secret/path'))
+      assert.ok(!JSON.stringify(await clearStaleTask(f.state, {ticket:'ETP-4', dryRun:true, deps:live})).includes('/secret/path'))
+    }
+    // Same start time and session id on the command line, but a different command: not confirmed.
+    const changed = world({[pid]:{started, command:command + ' --extra'}})
+    assert.deepEqual([(await classifyLock(f.state, 'ETP-4', changed)).state, (await classifyLock(f.state, 'ETP-4', changed)).cause], ['unknown', 'command_mismatch'])
+    assert.equal((await classifyLock(f.state, 'ETP-4', world({[pid]:{started, command}}))).state, 'alive')
+  } finally { await f.cleanup() }
+})
+
+test('a legacy lock replaced while it is being cleared is rejected, not removed', async () => {
+  const f = await setup()
+  try {
+    const gone = deadPid(), path = join(area(f.state), 'ETP-1.lock')
+    await put(f.state, 'ETP-1', gone)
+    let calls = 0
+    // The second look at the lock (under the mutex) finds a different file with the same pid: another record, same text.
+    const deps = {isAlive: pid => { if (++calls === 2) { renameSync(path, path + '.x'); writeFileSync(path, String(gone)); rmSync(path + '.x') } return alive(pid) }, identity: async () => null}
+    const result = await clearStaleTask(f.state, {ticket:'ETP-1', deps})
+    assert.deepEqual([result.status, result.locks[0].action], ['denied', 'changed'])
+    assert.equal(await readFile(path, 'utf8'), String(gone))
+    assert.deepEqual(await lines(join(area(f.state), 'task-lock-audit.jsonl')), [])
   } finally { await f.cleanup() }
 })

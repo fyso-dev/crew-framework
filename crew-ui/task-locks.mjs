@@ -13,12 +13,13 @@
 //
 // A lock is classified from evidence only:
 //   alive    the recorded process is running (same start time, and the session id is on its command line)
-//   stale    proven dead: pid_not_found | pid_reused | invalid_lock
-//   unknown  cannot be proven either way (ps unavailable, command mismatch, half-written file): never released
+//   stale    proven dead: pid_not_found | pid_reused (a missing pid is sufficient proof)
+//   unknown  no proven owner state: a legacy pid-only lock whose pid exists but has no independent identity, ps unavailable, a
+//            command or session mismatch, a malformed or unsafe lock file. Blocks like alive, is reported as unknown, never released.
 // Nothing here ever signals a process. A stale lock is released only by (a) the next acquisition, which does not wait for any
 // acknowledgement, or (b) an explicit clear; both re-classify under a per-lock mutex and check the same pid and token first.
 // Every detection and release leaves an audit line and a stale record that stays until it is acknowledged.
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { appendFile, link, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
@@ -27,7 +28,6 @@ import { processIdentity } from './processes.mjs'
 
 export const sharedKinds = ['session', 'create_worktree', 'relocate']
 const shapes = [['session', /^(ETP-[0-9]+)$/], ['create_worktree', /^worktree-(ETP-[0-9]+)$/], ['relocate', /^relocate-(ETP-[0-9]+)$/]]
-const invalidAfterMs = 30000      // a lock file with no readable pid is a half write for this long, then it is provably invalid
 const startSkewMs = 5000          // ps start times have a one second resolution; the lock is written after the process starts
 
 export function lockKind(name) {
@@ -51,12 +51,16 @@ const owner = (identity = processIdentity) => identity === processIdentity
   ? (ownerIdentity ??= identity(process.pid).then(found => ({pid:process.pid, started:found?.started ?? null})))
   : identity(process.pid).then(found => ({pid:process.pid, started:found?.started ?? null}))
 
+const fileIdOf = info => `${info.dev}:${info.ino}:${info.mtimeMs}:${info.size}`
+const digest = command => typeof command === 'string' && command ? createHash('sha256').update(command).digest('hex') : null
+
+/** The lock file and the identity of that very file (device, inode, mtime, size), so a later removal can prove it is the same record. */
 async function readLockFile(path) {
   const info = await lstat(path).catch(() => null)
   if (!info) return null
-  if (!info.isFile()) return {raw:'', mtimeMs:info.mtimeMs}
+  if (!info.isFile() || info.nlink !== 1 || info.size > 64) return {raw:'', mtimeMs:info.mtimeMs, fileId:fileIdOf(info), unsafe:true}
   const raw = await readFile(path, 'utf8').catch(() => null)
-  return raw === null ? null : {raw, mtimeMs:info.mtimeMs}
+  return raw === null ? null : {raw, mtimeMs:info.mtimeMs, fileId:fileIdOf(info)}
 }
 
 /** The launch record Crew wrote for this ticket and pid: trustworthy enrichment for a pid-only lock. */
@@ -84,16 +88,14 @@ export async function classifyLock(state, name, {isAlive = alive, identity = pro
   const meta = stored && pid && stored.pid === pid ? stored : null
   const record = !meta?.started && kind === 'session' && ticket && pid ? await launchRecordFor(state, ticket, pid) : null
   const recorded = meta?.started ? {started:meta.started, source:'lock'} : record?.started ? {started:record.started, source:'launch_record'} : null
-  const view = {name, kind, ticket, pid:pid || null, token:meta?.token ?? null, legacy:!meta, lockedAt:new Date(found.mtimeMs).toISOString(),
+  const view = {name, kind, ticket, fileId:found.fileId, pid:pid || null, token:meta?.token ?? null, legacy:!meta, lockedAt:new Date(found.mtimeMs).toISOString(),
     sessionId:meta?.sessionId ?? record?.sessionId ?? null, agent:meta?.agent ?? record?.agent ?? null, model:meta?.model ?? record?.model ?? null,
     cwd:meta?.cwd ?? record?.cwd ?? null, acquiredAt:meta?.acquiredAt ?? null, started:meta?.started ?? record?.started ?? null,
-    command:meta?.command ?? null, enrichedFrom:record ? 'launch_record' : null}
+    commandHash:meta?.commandHash ?? null, enrichedFrom:record ? 'launch_record' : null}
   const verdict = (status, cause, evidence = {}) => ({...view, state:status, cause, evidence})
-  if (!pid) {
-    return now() - found.mtimeMs > invalidAfterMs
-      ? verdict('stale', 'invalid_lock', {content:cut(found.raw, 40) ?? ''})
-      : verdict('unknown', 'incomplete_lock', {note:'The lock file has no readable pid yet; it may still be being written.'})
-  }
+  // A malformed or unsafe file proves nothing about an owner: it is unknown however old it is, and only a person can decide.
+  if (found.unsafe) return verdict('unknown', 'unsafe_lock', {note:'The lock is not a plain single-link file of the expected size.'})
+  if (!pid) return verdict('unknown', 'invalid_lock', {note:'The lock file has no readable pid.'})
   const restarted = async () => {
     if (!meta?.owner?.pid) return null
     if (meta.owner.pid === process.pid) return false
@@ -108,18 +110,21 @@ export async function classifyLock(state, name, {isAlive = alive, identity = pro
     return isAlive(pid) ? verdict('unknown', 'process_unreadable', {note:'The pid exists but its start time and command could not be read.'})
       : verdict('stale', 'pid_not_found', {serverRestart:await restarted(), recorded})
   }
-  const seen = {started:live.started, command:cut(live.command, 200)}
+  // Command lines are only compared, never reported: they can carry paths and arguments.
+  const seen = {started:live.started}
   if (recorded) {
     if (recorded.started !== live.started) return verdict('stale', 'pid_reused', {recorded, live:seen, serverRestart:await restarted()})
-    if (view.sessionId && !live.command.includes(view.sessionId)) return verdict('unknown', 'command_mismatch', {recorded, live:seen, note:'Same pid and start time, but the command line does not mention the recorded session.'})
-    return verdict('alive', 'running', {recorded, live:seen})
+    if (view.sessionId && !live.command.includes(view.sessionId)) return verdict('unknown', 'command_mismatch', {recorded, live:seen, commandVerified:false, note:'Same pid and start time, but the command line does not mention the recorded session.'})
+    if (view.commandHash && view.commandHash !== digest(live.command)) return verdict('unknown', 'command_mismatch', {recorded, live:seen, commandVerified:false, note:'Same pid and start time, but the command line differs from the recorded one.'})
+    return verdict('alive', 'running', {recorded, live:seen, commandVerified:Boolean(view.sessionId || view.commandHash)})
   }
   // No recorded start time (a legacy pid-only lock without a launch record): the lock file itself is the only clock.
   // The holder is written into the lock after it started, so a process that started well after the last write cannot be it.
   const startedAt = Date.parse(live.started)
   if (Number.isFinite(startedAt) && startedAt > found.mtimeMs + startSkewMs)
     return verdict('stale', 'pid_reused', {live:seen, lockWrittenAt:view.lockedAt, note:'The live process started after the lock was last written.'})
-  return verdict('alive', 'running', {live:seen, identity:'pid_only'})
+  // A bare pid that exists, with nothing recorded to compare it with, cannot be told from a reused one: unknown, and it blocks.
+  return verdict('unknown', 'identity_unverified', {live:seen, note:'A legacy pid-only lock with no recorded start time or session: the process cannot be confirmed to be the holder.'})
 }
 
 async function writeMeta(state, name, meta) { await writeJson(metaFile(state, name), meta) }
@@ -163,9 +168,19 @@ async function removeStale(state, seen, resolution, by, deps) {
   return withMutex(state, mutexName(seen.name), async () => {
     const again = await classifyLock(state, seen.name, deps)
     if (!again) return 'gone'
-    if (again.state !== 'stale' || again.pid !== seen.pid || again.token !== seen.token) return false
+    if (again.state !== 'stale' || again.pid !== seen.pid || again.token !== seen.token || again.fileId !== seen.fileId) return false
+    // A legacy writer does not take our mutex, so the file is moved aside atomically and checked once more: if it is not the
+    // very record that was proven stale (same inode, mtime, size and pid), it is put back and nothing is removed.
+    const path = lockFile(state, seen.name), aside = `${path}.${randomUUID().slice(0, 8)}.removing`
+    try { await rename(path, aside) } catch (error) { if (error.code === 'ENOENT') return 'gone'; throw error }
+    const moved = await readLockFile(aside)
+    if (!moved || moved.fileId !== seen.fileId || parsePid(moved.raw) !== seen.pid) {
+      try { await link(aside, path) } catch { /* a newer lock already exists: it stays */ }
+      await rm(aside, {force:true})
+      return false
+    }
     await acknowledge(state, again, resolution, by)
-    await rm(lockFile(state, seen.name), {force:true}); await rm(metaFile(state, seen.name), {force:true})
+    await rm(aside, {force:true}); await rm(metaFile(state, seen.name), {force:true})
     return true
   })
 }
@@ -185,7 +200,7 @@ export async function acquireLock(state, ticket, pid = process.pid, name = ticke
       const now = new Date().toISOString()
       const held = await (deps.identity ?? processIdentity)(pid)
       try {
-        await writeMeta(state, name, {v:1, token, kind, ticket:forTicket, pid, started:held?.started ?? null, command:cut(held?.command, 300),
+        await writeMeta(state, name, {v:1, token, kind, ticket:forTicket, pid, started:held?.started ?? null, commandHash:digest(held?.command),
           sessionId:meta.sessionId ?? null, agent:meta.agent ?? null, model:meta.model ?? null, cwd:meta.cwd ?? null,
           owner:await owner(deps.identity), acquiredAt:now, updatedAt:now})
       } catch (error) { await rm(path, {force:true}); throw error }
@@ -219,7 +234,7 @@ function handle(state, name, first, token, deps) {
         await writeFile(temporary, String(next), {mode:0o600})
         await rename(temporary, path)
         const stored = await readJson(metaFile(state, name))
-        await writeMeta(state, name, {...stored, v:1, token, pid:next, started:held?.started ?? null, command:cut(held?.command, 300), updatedAt:new Date().toISOString()})
+        await writeMeta(state, name, {...stored, v:1, token, pid:next, started:held?.started ?? null, commandHash:digest(held?.command), updatedAt:new Date().toISOString()})
         current = next
         return true
       })
@@ -241,7 +256,7 @@ export async function runningTask(state, name, deps) {
 }
 
 const publicView = (info, record) => ({name:info.name, kind:info.kind, ticket:info.ticket, state:info.state, cause:info.cause, pid:info.pid, sessionId:info.sessionId, agent:info.agent, model:info.model,
-  cwd:info.cwd, lockedAt:info.lockedAt, started:info.started, command:info.command, legacy:info.legacy, evidence:info.evidence,
+  cwd:info.cwd, lockedAt:info.lockedAt, started:info.started, legacy:info.legacy, evidence:info.evidence,
   ...(info.enrichedFrom ? {enrichedFrom:info.enrichedFrom} : {}), ...(record ? {detectedAt:record.detectedAt, detectedBy:record.detectedBy} : {})})
 
 /** Read only: every shared lock (of one ticket, or all), classified now. */

@@ -822,7 +822,7 @@ function renderTicketPlacement() {
   }
   const staleLocks = locks.filter(lock => lock.state === 'stale');
   const taskName = {session:'La sesión', create_worktree:'La creación del worktree', relocate:'El traslado'};
-  const causeText = {pid_not_found:'su proceso (pid ' , pid_reused:'su pid ya pertenece a otro proceso (pid ', invalid_lock:'el archivo de bloqueo no es válido ('};
+  const causeText = {pid_not_found:'su proceso (pid ' , pid_reused:'su pid ya pertenece a otro proceso (pid '};
   for (const lock of staleLocks) {
     const row = element('div', undefined, 'wt-row bad');
     row.append(element('span', 'Obsoleta', 'placement-flag stale-badge'),
