@@ -2,7 +2,7 @@ import { hash, revision, validId } from './queue-check.mjs'
 
 const terminal = phase => phase === 'done' || phase === 'blocked'
 const strategy = 'preflight-check'
-const retryable = new Set(['worker-timeout', 'interrupted', 'check-failed', 'review-changes', 'missing-output', 'transient'])
+const retryable = new Set(['worker-timeout', 'interrupted', 'check-failed', 'reference-mismatch', 'review-changes', 'missing-output', 'transient'])
 const digest = task => {
   try { return revision(task) } catch { return null }
 }
@@ -15,9 +15,9 @@ const edges = {
 const proofFor = (fingerprint, task, attempt, revision, check) =>
   hash(JSON.stringify([fingerprint, task, attempt, revision, check]))
 
-function passed(event, expectedCheck) {
+function passed(event, expectedCheck, reference) {
   const { check, revision, proof } = event
-  return check?.check === expectedCheck && check.exit === 0 && !check.reason &&
+  return check?.check === expectedCheck && check.reference === reference && check.exit === 0 && !check.reason &&
     Number.isSafeInteger(check.tests) && check.tests > 0 && check.tests === check.passed &&
     proof === proofFor(event.fingerprint, event.task, event.attempt, revision, check)
 }
@@ -66,7 +66,7 @@ function validTransition(event, prior, task, state) {
     (event.resumed && !prior.resumed && prior.revision === event.revision)
   if (event.to === 'done' && event.from !== (planned ? 'approved' : 'reviewing')) return false
   const digest = planned ? task.check : state.checks.get(task.context).digest
-  return passed(event,digest) && event.revision === prior.revision &&
+  return passed(event,digest,task.reference) && event.revision === prior.revision &&
     (event.to === 'review' || event.proof === prior.proof) &&
     (!['done','approved'].includes(event.to) || (event.decision === 'approve' && event.review === 'reviewer'))
 }

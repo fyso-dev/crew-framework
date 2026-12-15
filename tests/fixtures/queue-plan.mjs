@@ -75,7 +75,7 @@ if (review) {
     },20)
   } else if (mode === 'blocked-review') finish({attempt,proof,decision:'blocked',reason:'manual-required'})
   else if (mode === 'stale-review') finish({attempt,proof:'old',decision:'approve'})
-  else if (actual === expected) finish({attempt,proof,decision:'approve'})
+  else if (actual === expected || (mode === 'format-only' && actual.endsWith('\n'))) finish({attempt,proof,decision:'approve'})
   else finish({attempt,proof,decision:'changes',reason:'content'})
 } else if (mode === 'timeout' && !diagnosis) {
   setInterval(() => {},1000)
@@ -83,7 +83,8 @@ if (review) {
   finish({attempt,status:'blocked',reason:'permission-required',retryable:true})
 } else {
   const fail = mode === 'fail' || (mode === 'repair' && task.context === 'normalize' && !diagnosis)
-  const value = mode === 'review-changes' && !diagnosis && task.context === 'normalize' ? raw.trim()+'\n' :
+  const wrongCase = mode === 'format-only' || (mode === 'review-changes' && !diagnosis)
+  const value = wrongCase && task.context === 'normalize' ? raw.trim()+'\n' :
     fail ? expected.trimEnd() : expected
   if (mode !== 'empty') fs.writeFileSync(dest,value)
   if (mode === 'input-edit') fs.writeFileSync(task.inputs[0],'changed')

@@ -109,6 +109,7 @@ export function planReport(input,identity,{events}) {
       reviewer:last.review,decision:last.decision,event:last.id} : null
     criteria.push({id:step.id,requirement:task.goal,version,state,reason,waiting,worker:last?.worker ?? step.worker,
       inputs:task.inputs,files:task.files,after:task.after,context:task.context,
+      reference:step.reference ? (approval ? 'matched' : reason === 'reference-mismatch' ? 'mismatch' : 'pending') : null,
       check:last?.check ?? null,approval,tool:last?.tool ?? null,lesson:last?.reuse ?? null,
       ...totals(owned,observed),...summarize(rows,observed,step.id)})
   }

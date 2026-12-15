@@ -15,8 +15,11 @@ export function evidence(row,scope,check,retired,load) {
       const index = events.findIndex(e => e.id === row.id && e.task === source.task && e.attempt === source.attempt)
       const done = events[index]
       const approval = done.plan ? events[index-1] : done
+      const step = done.plan && events.find(e => e.kind === 'plan' && e.id === done.plan)
+        ?.steps.find(s => s.id === done.task)
+      if (done.plan && (step?.scope !== scope || step.check !== check)) return {reason:'unverified'}
       if (done?.to === 'done' && done.learn && done.scope === scope && done.proof === source.proof &&
-          done.review === 'reviewer' && done.decision === 'approve' && passed(done,check) && improved(events,done) &&
+          done.review === 'reviewer' && done.decision === 'approve' && passed(done,check,step?.reference) && improved(events,done) &&
           approval.from === 'reviewing' && approval.decision === 'approve' && approval.proof === done.proof &&
           approval.attempt === done.attempt && approval.worker === done.worker) return {done}
     } catch { /* Ignore unreadable or incomplete sources. */ }

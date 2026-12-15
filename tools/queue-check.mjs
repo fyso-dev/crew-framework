@@ -79,6 +79,8 @@ export function queueEnvironment(root, name, agent) {
 
 export function queueInputs(environment) {
   const { source, policy, name, cwd, goal, checks, check } = environment
+  // Manual queues write in place. They cannot enforce a pre-delivery gate.
+  if (policy.references !== undefined) throw Error('References require a planned queue')
   const tasks = JSON.parse(source)
   const ids = new Set()
   const outputs = new Set()
@@ -115,6 +117,14 @@ function outputSnapshot(task,cwd=process.cwd(),candidate) {
 
 export function revision(task,cwd,candidate) {
   return hash(JSON.stringify(outputSnapshot(task,cwd,candidate)))
+}
+
+// Return the output digest from the same snapshot that authenticated the
+// candidate and its inputs. A planned step always has one output.
+export function checkedOutput(task,cwd,expectedRevision) {
+  const snapshot = outputSnapshot(task,cwd)
+  if (hash(JSON.stringify(snapshot)) !== expectedRevision) throw Error('Changed candidate')
+  return snapshot[0][2]
 }
 
 // Exact outputs reviewed in advance by the operator. For behavioral acceptance

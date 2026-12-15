@@ -63,7 +63,8 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
   const { tasks, checks, goal, history, timeoutMs, fingerprint } = input
   const unchanged = () => { try { return input.unchanged() } catch { return false } }
   const file = join(history,'tasks.jsonl')
-  const scope = task => hash(JSON.stringify([process.cwd(),goal,task.context,checks.get(task.context).digest,model]))
+  const scope = task => plan ? stepFor(task).scope :
+    hash(JSON.stringify([process.cwd(),goal,task.context,checks.get(task.context).digest,model]))
   let audit, outcomes, latest, plan
   try {
     audit = journal(history,name)
@@ -244,7 +245,11 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
       try {
         if (plan) area = workspace(history,task,last)
         result = runCheck(task,last.attempt,check,timeoutMs,area?.cwd)
-        area?.inspect()
+        const actual = area?.inspect()
+        if (!result.reason && step?.reference) {
+          result.reference = actual
+          if (actual !== step.reference) result.reason = 'reference-mismatch'
+        }
       } catch { fail(task,'stale-work'); continue } finally { area?.clean() }
       const evidence = { revision: last.revision, check: result }
       if (!unchanged()) return stop('inputs-changed', 2)

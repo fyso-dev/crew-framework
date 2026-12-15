@@ -45,6 +45,20 @@ function workers({policy,timeoutMs}) {
   })
 }
 
+// Exact expected bytes are an operator decision. A configured project must
+// cover this entire plan, including any output added by a later revision.
+function references({policy,name},producers) {
+  const registry = policy.references
+  if (registry === undefined) return
+  const files = object(registry) && Object.hasOwn(registry,name) && registry[name]
+  if (!object(files) || Object.keys(files).length !== producers.size ||
+      [...producers.keys()].some(path => !Object.hasOwn(files,path) ||
+        typeof files[path] !== 'string' || !/^[a-f0-9]{64}$/.test(files[path]))) {
+    throw Error('Invalid queue references')
+  }
+  return files
+}
+
 // The request names verifiable results. The operator alone supplies roles,
 // grants and executable checks. No user-specified order or worker is accepted.
 export function compile(environment,identity) {
@@ -80,6 +94,7 @@ export function compile(environment,identity) {
       if (paths.has(segments.join('/'))) throw Error('Overlapping paths')
     }
   }
+  const expected = references(environment,producers)
   const external = [...paths].filter(path => !producers.has(path)).sort()
   const snapshots = new Map(external.map(file => [file,revision({files:[file]})]))
   const tasks = [], steps = [], keys = new Map(), pinned = new Map()
@@ -108,11 +123,14 @@ export function compile(environment,identity) {
         timeoutMs:environment.timeoutMs,requires:'operator-approval'} : undefined
     const task = {id,goal:requirement,context,inputs,files:[output],after}
     const checkHash = check(context)
-    const scope = digest([cwd,goal,context,checkHash,identity.model])
+    const reference = expected?.[output]
+    // Keep a comparable scope across samples while binding the actual
+    // reference to this step. Preserve existing unpinned plan fingerprints.
+    const scope = digest([cwd,goal,context,checkHash,identity.model,...(reference ? ['reference',requirement] : [])])
     const sources = inputs.map(file => snapshots.get(file) ?? keys.get(producers.get(file)))
-    const key = digest([name,scope,task,sources,grants])
+    const key = digest([name,scope,task,sources,grants,...(reference ? [reference] : [])])
     keys.set(id,key)
-    steps.push({id,context,inputs,files:task.files,after,key,scope,check:checkHash,eligible,grants,proposal,
+    steps.push({id,context,inputs,files:task.files,after,key,scope,check:checkHash,reference,eligible,grants,proposal,
       worker:eligible[0] ?? null,selection:reason ? 'unavailable' : 'capability',reason,reviewer:'reviewer'})
     tasks.push(task)
     pending.delete(id)
