@@ -10,12 +10,14 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { createAdapterRegistry, etendoAdapter, genericAdapter, loadAdapters } from './launch-adapters.mjs'
-import { readLaunchRecord, readRegistry } from './operator.mjs'
+import { createHandler } from './mcp-crew.mjs'
+import { readLaunchRecord, readRegistry, workspaceId, writeUiState } from './operator.mjs'
 
 const repo = fileURLToPath(new URL('..', import.meta.url))
 const mcpScript = join(repo, 'crew-ui', 'mcp-crew.mjs')
 const sitesAdapter = join(repo, 'tests', 'fixtures', 'launch-adapter-sites.mjs')
 const escapeAdapter = join(repo, 'tests', 'fixtures', 'launch-adapter-escape.mjs')
+const envAdapter = join(repo, 'tests', 'fixtures', 'launch-adapter-env.mjs')
 const wait = ms => new Promise(done => setTimeout(done, ms))
 const lines = async path => (await readFile(path, 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line))
 const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {cwd, stdio:'pipe'})
@@ -254,4 +256,74 @@ test('adapter registry: reserved ids, malformed adapters, ambiguous claims, fail
   await assert.rejects(loadAdapters('/definitely/not/here.mjs'))
   assert.deepEqual((await loadAdapters(sitesAdapter)).map(adapter => adapter.id), ['sites'])
   assert.equal(etendoAdapter.id, 'etendo')
+})
+
+test('generic and custom continuation is authorized only by Crew records for the exact scope, never by browser UI state', async () => {
+  const p = await project({adapters:sitesAdapter})
+  try {
+    const a = await start(p, {session:'crew-optimization'})
+    const b = await start(p, {session:'CREW-IMPROVE'})
+    const site = await start(p, {session:'SITE-2'})
+    await until(async () => { const all = await p.claude(); return all.length > 2 && all })
+    for (const [name, gated] of [['crew-optimization', a], ['CREW-IMPROVE', b], ['SITE-2', site]]) await p.release('start', name)
+    await until(async () => !existsSync(lockPath(p, 'session-crew-optimization')) && !existsSync(lockPath(p, 'session-CREW-IMPROVE')) && !existsSync(lockPath(p, 'session-SITE-2')))
+    const fabricated = '99999999-aaaa-4bbb-8ccc-dddddddddddd'
+    // A fresh page state that claims sessions for the wrong scope: another scope's id and an id Crew never created.
+    const page = (ticket, ids) => writeUiState(p.state, workspaceId(p.workspace), {ticket, tickets:[ticket], session:'', live:false, at:Date.now(),
+      threads:ids.map(sessionId => ({sessionId, agent:'x', run:'1', time:'', provider:'claude'})), acks:[]})
+    await page('crew-optimization', [fabricated, b.data.sessionId])
+    const cont = (session, session_id) => p.call('crew_continue_project_session', {session, agent:'token-saver', model:'sonnet', session_id, prompt:'x'})
+    for (const [session, id] of [['crew-optimization', fabricated], ['crew-optimization', b.data.sessionId], ['CREW-IMPROVE', a.data.sessionId], ['SITE-2', a.data.sessionId], ['crew-optimization', site.data.sessionId]]) {
+      const refused = await cont(session, id)
+      assert.deepEqual([refused.error, /Unknown Claude session/.test(refused.body)], [true, true], `${session} ${id}`)
+    }
+    assert.equal((await p.claude()).length, 3, 'nothing was launched for a wrong scope')
+    // Records are required, not only the registry: a registry entry without a matching launch record is refused too.
+    await rm(join(p.state, 'operator-chat', 'launches', `crew-optimization-${a.data.sessionId}.json`))
+    assert.equal((await cont('crew-optimization', a.data.sessionId)).error, true)
+    // The same session under its own scope still resumes, and so does the custom adapter's.
+    assert.equal((await cont('CREW-IMPROVE', b.data.sessionId)).error, false)
+    assert.equal((await cont('SITE-2', site.data.sessionId)).error, false)
+    const resumed = await until(async () => { const all = await p.claude(); return all.length > 4 && all })
+    assert.deepEqual(resumed.slice(3).map(row => row.cwd).sort(), [p.workspace, join(p.workspace, 'sites', '2')].sort())
+    await p.release('resume', 'CREW-IMPROVE'); await p.release('resume', 'SITE-2')
+  } finally { await p.close() }
+})
+
+test('a generic project session named like an Etendo ticket reports generic status, also from its read-only server', async () => {
+  const p = await project()
+  try {
+    const started = await start(p, {session:'ETP-123'})
+    assert.equal(started.error, false, started.body)
+    assert.equal(started.data.adapter, 'generic')
+    const [call] = await until(p.claude)
+    assert.equal(call.cwd, p.workspace)
+    assert.ok(existsSync(lockPath(p, 'session-ETP-123')) && !existsSync(lockPath(p, 'ETP-123')))
+    const config = JSON.parse(await readFile(join(p.state, 'operator-chat', 'mcp-readonly-ETP-123.json'), 'utf8')).mcpServers.crew.env
+    assert.deepEqual([config.CREW_MCP_MODE, config.CREW_MCP_ETENDO, config.CREW_MCP_TICKET], ['readonly', undefined, 'ETP-123'])
+    // The read-only server of the launched session, configured exactly like that.
+    const readonly = createHandler({workspace:p.workspace, state:p.state, ticket:'ETP-123', mode:'readonly', etendo:false, env:{...process.env, CLAUDE_CONFIG_DIR:join(p.root, 'claude-config')}})
+    const status = JSON.parse((await readonly({jsonrpc:'2.0', id:1, method:'tools/call', params:{name:'crew_status', arguments:{}}})).result.content[0].text)
+    assert.deepEqual([status.session, status.adapter, status.root, status.liveness, status.running, status.worktree], ['ETP-123', 'generic', p.workspace, 'alive', true, undefined])
+    assert.deepEqual(status.resumable, [started.data.sessionId])
+    // Etendo configured read-only servers keep the ticket status.
+    const etendoStatus = await createHandler({workspace:p.workspace, state:p.state, ticket:'ETP-123', mode:'readonly', etendo:true, env:process.env})({jsonrpc:'2.0', id:2, method:'tools/call', params:{name:'crew_status', arguments:{}}})
+    assert.match(etendoStatus.result.content[0].text, /worktree/)
+    // And ticket tools stay closed in this non-Etendo project.
+    assert.match((await p.call('crew_status', {ticket:'ETP-123'})).body, /only available in Etendo/)
+    await p.release('start', 'ETP-123')
+  } finally { await p.close() }
+})
+
+test('an extension cannot override the core guard, role, model or credential variables through its invocation env', async () => {
+  const p = await project({adapters:envAdapter})
+  try {
+    const started = await start(p, {session:'ENV-1'})
+    assert.equal(started.error, false, started.body)
+    const [call] = await until(p.claude)
+    assert.deepEqual([call.cwd, call.agent, call.model, call.key, call.session], [join(p.workspace, 'sites', '2'), 'token-saver', 'sonnet', null, 'ENV-1'])
+    const [row] = await until(async () => (await lines(join(p.state, 'sessions', 'run-cwd.jsonl'))).filter(item => item.session === 'ENV-1'))
+    assert.deepEqual([row.requiredRoot, row.agent, row.cwd], [join(p.workspace, 'sites', '2'), 'token-saver', join(p.workspace, 'sites', '2')])
+    await p.release('start', 'ENV-1')
+  } finally { await p.close() }
 })

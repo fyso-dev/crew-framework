@@ -80,7 +80,8 @@ async function sessionStatus({workspace, state, scope, env, adapters}) {
   const runs = await readRunCwds(state)
   const sessions = await Promise.all(registry.dev.map(async sessionId => ({sessionId, placement:await sessionPlacement({workspace, state, ticket:scope, sessionId, runs, claudeRoot:claudeProjectsRoot(env), worktree:root})
     .then(({state:placementState, path, source}) => ({state:placementState, path, source}))})))
-  return {session:scope, adapter:adapter.id, root, running:Boolean(lock && lock.state !== 'stale'),
+  const liveness = lock?.state ?? 'none'
+  return {session:scope, adapter:adapter.id, root, liveness, running:liveness === 'alive', blocked:liveness !== 'none' && liveness !== 'stale',
     task:lock ? {state:lock.state, cause:lock.cause, pid:lock.pid, sessionId:lock.sessionId, agent:lock.agent, model:lock.model, cwd:lock.cwd} : null, resumable:registry.dev, sessions}
 }
 
@@ -114,7 +115,8 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
         if (name === 'crew_status') {
           if (args.session !== undefined && args.ticket !== undefined) throw Error('Pass either ticket or session, not both')
           // A generic session (not an Etendo ticket) reports from Crew's own records only.
-          if (readonly ? !ticketPattern.test(ticket) : args.session !== undefined)
+          // Read-only sessions are classified by how Crew configured them (Etendo flag), never by what the name looks like.
+          if (readonly ? !etendo : args.session !== undefined)
             return text(await sessionStatus({workspace, state, scope:readonly ? ticket : args.session, env, adapters}))
           if (readonly || args.ticket) {
             const at = readonly ? ticket : args.ticket

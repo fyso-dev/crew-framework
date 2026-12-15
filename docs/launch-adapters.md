@@ -17,7 +17,7 @@ Example: role `token-saver` on session `crew-optimization` (or `CREW-IMPROVE`).
 - The generic adapter runs the core `crew run --state-root <project> --cwd <project root>` of this checkout, with `CREW_SESSION=<name>`, `CREW_AGENT`, `CREW_MODEL` and `CREW_REQUIRE_CWD_WITHIN=<project root>`. Core `crew run` logs START/END and records the real directory in `.crew/sessions/run-cwd.jsonl`.
 - The Claude CLI runs on the user's own login (API keys are stripped from the environment), with the prompt on stdin and the same read-only `crew_status` MCP as ticket sessions.
 - One running task per name: the lock is `session-<name>.lock` (never shared with `ETP-n` ticket locks) with the identity and stale-lock rules of `task-locks.mjs`. A launch record (`operator-chat/launches/<name>-<id>.json`) and the registry entry (`sessions.json`) bind the session id to the name.
-- Continue works only for a session id Crew itself started under **that name**, from the same root; a session of another name, of a ticket, an operator chat or an unknown UUID is refused, and one that ran outside the root is refused.
+- Continue is authorized only by Crew's own records: the id must be in that name's registry entry **and** have a launch record for that name, adapter and root. What a browser page reports (`ui_snapshot` threads) is never proof outside Etendo. A session of another name, of a ticket, an operator chat or an unknown UUID is refused; a session of another name, of a ticket, an operator chat or an unknown UUID is refused, and one that ran outside the root is refused.
 - Whatever an adapter returns is re-checked: root and directory must be real directories inside the project workspace (symlinks resolved), otherwise nothing is launched.
 
 ## Etendo
@@ -36,7 +36,7 @@ An adapter is an ES module that exports `adapter` (or a default) with this shape
 | `target({workspace, scope})` | returns `{root, cwd}`: the containment root and the launch directory |
 | `resume({workspace, state, scope, sessionId, target, claudeRoot})` | returns `{cwd}` to continue from (may throw) |
 | `preflight(...)` (optional), `prepare({workspace, scope, target, exception})` | checks before the lock; returns `{flags}` extra Claude flags |
-| `invocation({workspace, scope, label, claude, target, env})` | returns `{program, args, env}`; use `coreRunInvocation()` for the core `crew run` |
+| `invocation({workspace, scope, label, claude, target, env})` | returns `{program, args, env}`; the core applies `CREW_AGENT`, `CREW_MODEL` and `CREW_REQUIRE_CWD_WITHIN` after this env and strips API keys, so they cannot be overridden; use `coreRunInvocation()` for the core `crew run` |
 
 Trust model: adapters are code installed by the person running Crew. They are loaded only from absolute paths listed in `CREW_LAUNCH_ADAPTERS` (path-delimiter separated) in the environment of the Crew UI/MCP process, or passed as `createHandler({adapters})`. A browser, a prompt or a tool argument can choose only a session name, role, model and prompt text, never an executable, a module or a directory. Adapter ids `generic` and `etendo` are reserved, and an adapter cannot claim an Etendo ticket in an Etendo project.
 

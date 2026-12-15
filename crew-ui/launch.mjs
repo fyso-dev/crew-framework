@@ -8,7 +8,7 @@ import { mkdir, open, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import {
-  acquireLock, agentRoles, claudeBinary, harnessEnv, knownSession, maxText, modelPattern, readUiState, readonlyMcpConfig, recordSession,
+  acquireLock, agentRoles, claudeBinary, harnessEnv, knownSession, maxText, modelPattern, readLaunchRecord, readUiState, readonlyMcpConfig, recordSession,
   uiThreads, uuidPattern, writeLaunchRecord,
 } from './operator.mjs'
 import { contained, etendoAdapter, genericAdapter } from './launch-adapters.mjs'
@@ -25,10 +25,12 @@ export async function launch({workspace, state, project, ticket, adapter = etend
   if (!(await agentRoles(workspace)).includes(agent)) throw Error('Unknown agent role')
   if (typeof model !== 'string' || !modelPattern.test(model)) throw Error('Invalid model')
   if (newSessionId !== undefined && (resume || !uuidPattern.test(newSessionId))) throw Error('Invalid new session id')
-  if (resume) {
+  if (resume && (!uuidPattern.test(sessionId ?? '') || chatIds.includes(sessionId))) throw Error(`Unknown Claude session for this ${adapter.id === 'etendo' ? 'ticket' : 'session name'}`)
+  // Etendo keeps its ticket rule (Crew's registry or the page's feed for that ticket). Every other scope is authorized only by
+  // Crew's own records, checked below once the root is known: never by what a browser reports.
+  if (resume && adapter.id === 'etendo') {
     const feed = (await uiThreads(state, scope, await readUiState(state, project), chatIds)).some(item => item.sessionId === sessionId)
-    if (!uuidPattern.test(sessionId ?? '') || chatIds.includes(sessionId) ||
-        !(feed || await knownSession(state, scope, 'dev', sessionId))) throw Error(`Unknown Claude session for this ${adapter.id === 'etendo' ? 'ticket' : 'session name'}`)
+    if (!(feed || await knownSession(state, scope, 'dev', sessionId))) throw Error('Unknown Claude session for this ticket')
   }
   // Validated before the lock and before any process: a scope without a usable directory fails here, explicitly.
   let target
@@ -39,6 +41,11 @@ export async function launch({workspace, state, project, ticket, adapter = etend
   const base = await contained(root, target.cwd, 'Launch directory')
   target = {...target, root, cwd:base}
   let cwd = base, exception = null
+  if (resume && adapter.id !== 'etendo') {
+    const record = await readLaunchRecord(state, scope, sessionId)
+    if (!await knownSession(state, scope, 'dev', sessionId) || !record || record.ticket !== scope || record.sessionId !== sessionId || record.adapter !== adapter.id || record.root !== root)
+      throw Error('Unknown Claude session for this session name')
+  }
   if (resume) {
     const placed = await adapter.resume({workspace, state, scope, sessionId, target, claudeRoot})
     cwd = await contained(root, placed.cwd, 'Launch directory')
@@ -57,7 +64,7 @@ export async function launch({workspace, state, project, ticket, adapter = etend
     const claude = [claudeBinary(env), '-p', '--model', model, '--permission-mode', 'acceptEdits', '--mcp-config', config,
       '--allowedTools', 'mcp__crew__crew_status', ...(prepared?.flags ?? []), ...(resume ? ['--resume', id] : ['--session-id', id])]
     const run = adapter.invocation({workspace, scope, label, claude, target:{...target, cwd}, env})
-    const child = spawn(run.program, run.args, {cwd, env:harnessEnv(env, {CREW_AGENT:agent, CREW_MODEL:model, CREW_REQUIRE_CWD_WITHIN:root, ...(run.env ?? {})}), detached:true, stdio:['pipe', log.fd, log.fd]})
+    const child = spawn(run.program, run.args, {cwd, env:harnessEnv(env, {...(run.env ?? {}), CREW_AGENT:agent, CREW_MODEL:model, CREW_REQUIRE_CWD_WITHIN:root}), detached:true, stdio:['pipe', log.fd, log.fd]})
     await log.close()
     child.on('error', () => lock.release())
     child.on('close', () => lock.release())
