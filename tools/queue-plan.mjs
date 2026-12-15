@@ -59,6 +59,18 @@ function references({policy,name},producers) {
   return files
 }
 
+// These controls affect selection on a subsequent plan, never the final
+// acceptance process. Omitted settings preserve older plan keys.
+function reusePolicy({reuse,checks}) {
+  if (reuse === undefined) return
+  if (!fields(reuse,['mode','draftOnly'])) throw Error('Invalid reuse policy')
+  const {mode = 'both',draftOnly = []} = reuse
+  if (!['off','diagnostic','worker','both'].includes(mode) ||
+      !Array.isArray(draftOnly) || new Set(draftOnly).size !== draftOnly.length ||
+      !draftOnly.every(id => checks.includes(id))) throw Error('Invalid reuse policy')
+  return {mode,draftOnly}
+}
+
 // The request names verifiable results. The operator alone supplies roles,
 // grants and executable checks. No user-specified order or worker is accepted.
 export function compile(environment,identity) {
@@ -95,6 +107,7 @@ export function compile(environment,identity) {
     }
   }
   const expected = references(environment,producers)
+  const learning = reusePolicy(environment.policy)
   const external = [...paths].filter(path => !producers.has(path)).sort()
   const snapshots = new Map(external.map(file => [file,revision({files:[file]})]))
   const tasks = [], steps = [], keys = new Map(), pinned = new Map()
@@ -128,9 +141,11 @@ export function compile(environment,identity) {
     // reference to this step. Preserve existing unpinned plan fingerprints.
     const scope = digest([cwd,goal,context,checkHash,identity.model,...(reference ? ['reference',requirement] : [])])
     const sources = inputs.map(file => snapshots.get(file) ?? keys.get(producers.get(file)))
-    const key = digest([name,scope,task,sources,grants,...(reference ? [reference] : [])])
+    const reuse = learning && {mode:learning.mode,draftOnly:learning.draftOnly.includes(context)}
+    const key = digest([name,scope,task,sources,grants,...(reference ? [reference] : []),...(reuse ? [reuse] : [])])
     keys.set(id,key)
     steps.push({id,context,inputs,files:task.files,after,key,scope,check:checkHash,reference,eligible,grants,proposal,
+      requirementHash:hash(requirement),reuse,
       worker:eligible[0] ?? null,selection:reason ? 'unavailable' : 'capability',reason,reviewer:'reviewer'})
     tasks.push(task)
     pending.delete(id)

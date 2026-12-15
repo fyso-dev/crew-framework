@@ -7,7 +7,7 @@ import { appendSessionLog } from './state-root.mjs'
 import { hash, queueEnvironment, queueInputs, runCheck, safeOutputs, validId } from './queue-check.mjs'
 import { proposeTool, toolDirectory } from './tool-registry.mjs'
 import { revokedLessons } from './project.mjs'
-import { evidence, ineligible } from './queue-memory.mjs'
+import { evidence, ineligible, reuseDecision } from './queue-memory.mjs'
 import { terminal, strategy, retryable, digest, proofFor, improved,
   validTransition, replay, replacement } from './queue-evidence.mjs'
 
@@ -93,8 +93,8 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
 
   function canReuse(row,task) {
     const load = id => id === name ? events : journal(history,id).events
-    const {done} = evidence(row,scope(task),checks.get(task.context).digest,retired,load)
-    return Boolean(done && (!plan || !ineligible(stepFor(task),done)))
+    const found = evidence(row,scope(task),checks.get(task.context).digest,retired,load)
+    return Boolean(found.done && (!plan || !ineligible(stepFor(task),found)))
   }
 
   function recordOutcome(event) {
@@ -287,22 +287,24 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
       details.diagnosis = { reason: last.reason, code: last.diagnosis }
     } else {
       const selected = step?.memory?.selected
-      const lesson = selected
+      const lesson = step?.reuse?.mode === 'off' ? null : selected
         ? outcomes.find(row => row.id === selected && canReuse(row,task))
         : outcomes.findLast(row => canReuse(row,task))
-      if (selected && !lesson) {
-        details.declined = selected
-        details.worker = step.eligible[0]
+      if (step) {
+        details.learning = reuseDecision(step,lesson,details.original)
+        if (selected && details.learning.reason) {
+          details.declined = selected
+          details.worker = step.eligible[0]
+        }
       }
-      if (lesson) {
-        // Never inject history text. A lesson only schedules a fresh diagnostic
-        // on this task. It cannot serve as acceptance evidence.
+      if (lesson && !details.learning?.reason) details.reuse = lesson.id
+      if (details.reuse && (!step || details.learning.diagnostic)) {
+        // Never inject history text or treat a diagnostic as acceptance.
         let area
         try {
           if (plan) area = workspace(history,task,details)
           details.preflight = runCheck(task,attempt,check,timeoutMs,area?.cwd)
         } finally { area?.clean() }
-        details.reuse = lesson.id
         details.diagnosis = { reason: details.preflight.reason ?? 'preflight-passed', code: details.preflight.diagnosis }
         if (!unchanged()) return stop('inputs-changed', 2)
       }

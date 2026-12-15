@@ -80,7 +80,7 @@ export function queueEnvironment(root, name, agent) {
 export function queueInputs(environment) {
   const { source, policy, name, cwd, goal, checks, check } = environment
   // Manual queues write in place. They cannot enforce a pre-delivery gate.
-  if (policy.references !== undefined) throw Error('References require a planned queue')
+  if (policy.references !== undefined || policy.reuse !== undefined) throw Error('Policy requires a planned queue')
   const tasks = JSON.parse(source)
   const ids = new Set()
   const outputs = new Set()
