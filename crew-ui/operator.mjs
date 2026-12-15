@@ -152,8 +152,31 @@ export function boundMessages(messages) {
   return kept
 }
 
+// Per-turn details come only from what the Claude CLI itself reported (stream-json): the tools it called with their outcome, and the usage
+// block of its result. Names and numbers only, rebuilt field by field; tool inputs/outputs and quota are never stored or estimated.
+export const maxTurnTools = 40
+const toolName = /^[A-Za-z0-9_.:-]{1,80}$/
+const toolStatuses = ['pending', 'ok', 'error', 'unknown']
+const usageFields = {input:'input_tokens', output:'output_tokens', cacheCreation:'cache_creation_input_tokens', cacheRead:'cache_read_input_tokens'}
+const count = value => Number.isSafeInteger(value) && value >= 0 && value <= 1e12 ? value : undefined
+
+/** Bounded, validated turn details; undefined for anything without usable data (older messages, odd records). */
+export function cleanTurn(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const tools = (Array.isArray(value.tools) ? value.tools : []).filter(tool => tool && toolName.test(tool.name ?? '')).slice(0, maxTurnTools)
+    .map(tool => ({name:tool.name, status:toolStatuses.includes(tool.status) ? tool.status : 'unknown'}))
+  const more = count(value.more) ?? 0
+  const usage = {}
+  for (const key of Object.keys(usageFields)) { const number = count(value.usage?.[key]); if (number !== undefined) usage[key] = number }
+  const turn = {tools, ...(more ? {more} : {}), ...(Object.keys(usage).length ? {usage} : {})}
+  return tools.length || more || turn.usage ? turn : undefined
+}
+
 const cleanMessages = value => Array.isArray(value) ? boundMessages(value.filter(item => item && (item.role === 'user' || item.role === 'operator') && typeof item.text === 'string')
-  .map(item => ({id:typeof item.id === 'string' ? item.id.slice(0, 40) : randomUUID(), role:item.role, text:item.text.slice(0, 20000), at:typeof item.at === 'string' ? item.at.slice(0, 40) : ''}))) : undefined
+  .map(item => {
+    const turn = item.role === 'operator' ? cleanTurn(item.turn) : undefined
+    return {id:typeof item.id === 'string' ? item.id.slice(0, 40) : randomUUID(), role:item.role, text:item.text.slice(0, 20000), at:typeof item.at === 'string' ? item.at.slice(0, 40) : '', ...(turn ? {turn} : {})}
+  })) : undefined
 
 /** The project thread of this workspace: Claude session ids, the authoritative current one, and the bounded visible transcript.
  * `messages` is undefined for a record written before transcripts were stored (see recoverThread). */
@@ -164,7 +187,8 @@ export async function readProjectChat(state, workspace) {
     if (value?.workspace !== real || !Array.isArray(value.sessions)) throw 0
     const sessions = value.sessions.filter(id => uuidPattern.test(id))
     const current = sessions.includes(value.current) ? value.current : ''
-    const pending = value.pending && typeof value.pending.text === 'string' ? {text:value.pending.text.slice(0, maxText), at:Number(value.pending.at) || 0} : null
+    const observed = value.pending && cleanTurn({tools:value.pending.tools, more:value.pending.more})
+    const pending = value.pending && typeof value.pending.text === 'string' ? {text:value.pending.text.slice(0, maxText), at:Number(value.pending.at) || 0, ...(observed ? {tools:observed.tools, ...(observed.more ? {more:observed.more} : {})} : {})} : null
     return {sessions, current, started:value.started !== false, messages:cleanMessages(value.messages), rev:Number.isSafeInteger(value.rev) ? value.rev : 0, pending}
   } catch { return {sessions:[], current:'', started:true, messages:undefined, rev:0, pending:null} }
 }
@@ -272,6 +296,62 @@ export async function acquireLock(state, ticket, pid = process.pid, name = ticke
 export async function runningTask(state, ticket) {
   const owner = Number(await readFile(join(area(state), ticket + '.lock'), 'utf8').catch(() => 0))
   return owner > 0 && alive(owner) ? owner : null
+}
+
+/** Reads the CLI's `--output-format stream-json` lines as they arrive. Keeps only what the details need: tool names with their outcome,
+ * the result text, the reported session id and the result's own usage block. A single-JSON or plain-text reply (older CLI, fake harness) still works. */
+export function createTurnReader(onTools = () => {}) {
+  const calls = new Map(), tools = []
+  let buffer = '', skipping = false, more = 0, result = null, plain = '', structured = false
+  const snapshot = () => ({tools:tools.map(tool => ({...tool})), ...(more ? {more} : {})})
+  const handle = row => {
+    if (!row || typeof row !== 'object' || Array.isArray(row) || row.type === undefined && typeof row.result !== 'string') return false
+    if (row.type === 'result' || (row.type === undefined && typeof row.result === 'string')) { structured = true; result = row; return }
+    if (row.parent_tool_use_id) return
+    const content = Array.isArray(row.message?.content) ? row.message.content : []
+    if (row.type === 'assistant') {
+      structured = true
+      for (const part of content) {
+        if (part?.type !== 'tool_use' || typeof part.id !== 'string' || calls.has(part.id)) continue
+        if (tools.length >= maxTurnTools || !toolName.test(part.name ?? '')) { more++; calls.set(part.id, null); onTools(snapshot()); continue }
+        const tool = {name:part.name, status:'pending'}
+        calls.set(part.id, tool); tools.push(tool); onTools(snapshot())
+      }
+    } else if (row.type === 'user') {
+      for (const part of content) {
+        const tool = part?.type === 'tool_result' ? calls.get(part.tool_use_id) : null
+        if (tool && tool.status === 'pending') { tool.status = part.is_error ? 'error' : 'ok'; onTools(snapshot()) }
+      }
+    } else if (row.type === 'system') structured = true
+  }
+  const line = text => {
+    if (!text.trim()) return
+    let row
+    try { row = JSON.parse(text) } catch { if (plain.length < 200000) plain += text + '\n'; return }
+    if (handle(row) === false) plain += text + '\n'
+  }
+  return {
+    push(chunk) {
+      buffer += chunk
+      let index
+      while ((index = buffer.indexOf('\n')) >= 0) {
+        const text = buffer.slice(0, index); buffer = buffer.slice(index + 1)
+        if (skipping) skipping = false
+        else line(text)
+      }
+      // A line with no end yet that is already huge is dropped whole instead of held in memory.
+      if (buffer.length > 4 * 1024 * 1024) { buffer = ''; skipping = true }
+    },
+    end() {
+      if (buffer && !skipping) line(buffer)
+      buffer = ''
+      // A call that never reported a result is not claimed to have succeeded.
+      const finished = tools.map(tool => ({name:tool.name, status:tool.status === 'pending' ? 'unknown' : tool.status}))
+      const usage = Object.fromEntries(Object.entries(usageFields).map(([key, field]) => [key, result?.usage?.[field]]))
+      const turn = cleanTurn({tools:finished, more, usage})
+      return {reply:typeof result?.result === 'string' ? result.result : (structured ? '' : plain.trim()), reported:uuidPattern.test(result?.session_id ?? '') ? result.session_id : '', turn}
+    },
+  }
 }
 
 // --- Browser <-> MCP bridge -------------------------------------------------------------------------------------
@@ -387,7 +467,7 @@ export async function runOperatorChat({workspace, state, ticket = '', text, sess
   const lock = await acquireLock(state, 'project', process.pid, legacy ? 'chat-' + ticket : 'chat-project')
   if (!lock) throw fail('A chat is already running for this ' + (legacy ? 'ticket' : 'project'), 409)
   const config = join(area(state), `mcp-${process.pid}-${randomUUID()}.json`)
-  let reserved = false
+  let reserved = false, latest = null, writing = Promise.resolve()
   try {
     // The server's record is authoritative: under the lock, every project turn resumes the one known Claude session. A page-supplied id never forks it.
     let id = sessionId, resume = Boolean(sessionId)
@@ -400,38 +480,45 @@ export async function runOperatorChat({workspace, state, ticket = '', text, sess
       reserved = true
     }
     await writeJson(config, mcpServerConfig({workspace:real, state:realState, chatSession:id, etendo, env}))
-    const args = ['-p', '--output-format', 'json', '--mcp-config', config, '--strict-mcp-config', '--tools', '',
+    const args = ['-p', '--output-format', 'stream-json', '--verbose', '--mcp-config', config, '--strict-mcp-config', '--tools', '',
       '--allowedTools', crewToolList(etendo).join(','), '--append-system-prompt', instructions(basename(real), ticket, etendo),
       ...(resume ? ['--resume', id] : ['--session-id', id])]
-    const output = await new Promise((resolveRun, reject) => {
+    // Tools the CLI has reported so far are stored with the pending turn (one write at a time, newest wins), so the thread poll that
+    // already exists shows them. Nothing is polled or guessed beyond what the CLI printed.
+    const publish = observed => {
+      if (legacy) return
+      latest = observed
+      writing = writing.then(() => latest && updateProjectChat(state, workspace, stored => stored.pending ? {...stored, pending:{...stored.pending, ...(cleanTurn(latest) ?? {})}} : stored)).catch(() => {})
+    }
+    const reader = createTurnReader(publish)
+    await new Promise((resolveRun, reject) => {
       const child = spawn(claudeBinary(env), args, {cwd, env:harnessEnv(env), stdio:['pipe', 'pipe', 'pipe']})
       lock.set(child.pid).catch(() => {})
-      let out = '', failure = ''
+      let failure = ''
       const timer = setTimeout(() => { child.kill('SIGKILL'); reject(fail('Claude timed out', 504)) }, timeoutMs)
-      child.stdout.on('data', chunk => { if (out.length < 200000) out += chunk })
+      child.stdout.setEncoding('utf8')
+      child.stdout.on('data', chunk => reader.push(chunk))
       child.stderr.on('data', chunk => { if (failure.length < 2000) failure += chunk })
       child.on('error', error => { clearTimeout(timer); reject(fail('Claude CLI unavailable: ' + error.code, 503)) })
-      child.on('close', code => { clearTimeout(timer); code === 0 ? resolveRun(out) : reject(fail('Claude failed', 502)) })
+      child.on('close', code => { clearTimeout(timer); code === 0 ? resolveRun() : reject(fail('Claude failed', 502)) })
       child.stdin.end(text)
     })
-    let reply = output.trim(), reported = ''
-    try {
-      const parsed = JSON.parse(reply)
-      reply = typeof parsed.result === 'string' ? parsed.result : reply
-      reported = uuidPattern.test(parsed.session_id ?? '') ? parsed.session_id : ''
-    } catch { /* plain text */ }
+    latest = null; await writing
+    const {reply: raw, reported, turn} = reader.end()
+    let reply = raw
     reply = reply.slice(0, 20000)
     if (legacy) await recordSession(state, ticket, 'chat', id)
     else {
       // If the CLI reports a different session for the turn it just ran, that one holds the conversation now: the next turn resumes it.
       const final = reported || id, at = new Date().toISOString()
       await updateProjectChat(state, workspace, stored => ({...stored, sessions:[...stored.sessions, final], current:final, started:true, pending:null,
-        messages:boundMessages([...(stored.messages ?? []), {id:randomUUID(), role:'user', text, at}, {id:randomUUID(), role:'operator', text:reply, at:new Date().toISOString()}])}))
+        messages:boundMessages([...(stored.messages ?? []), {id:randomUUID(), role:'user', text, at}, {id:randomUUID(), role:'operator', text:reply, at:new Date().toISOString(), ...(turn ? {turn} : {})}])}))
       id = final
     }
-    return {reply, sessionId: id}
+    return {reply, sessionId: id, ...(turn ? {turn} : {})}
   } catch (error) {
     // The turn did not happen: its text goes back to the page's input; the session id stays reserved.
+    latest = null; await writing.catch(() => {})
     if (reserved) await updateProjectChat(state, workspace, stored => ({...stored, pending:null})).catch(() => {})
     throw error
   } finally {

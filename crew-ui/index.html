@@ -427,6 +427,15 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
 #operator-details dt { font-weight:700; }
 #operator-details dd { margin:0; font-family:var(--fy-mono,monospace); overflow-wrap:anywhere; }
 #operator-details p { margin:6px 0 0; }
+#operator-turns { font-size:12px; color:var(--fy-mute,#666); }
+#operator-turns > summary { cursor:pointer; font-weight:700; }
+#operator-turns p { margin:6px 0 0; }
+#operator-turn-list { list-style:none; margin:6px 0 0; padding:0; max-height:220px; overflow:auto; display:grid; gap:4px; }
+#operator-turn-list summary { cursor:pointer; overflow-wrap:anywhere; }
+#operator-turn-list dl { margin:4px 0 4px 12px; display:grid; grid-template-columns:max-content minmax(0,1fr); gap:2px 10px; }
+#operator-turn-list dt { font-weight:700; }
+#operator-turn-list dd { margin:0; font-family:var(--fy-mono,monospace); overflow-wrap:anywhere; }
+#operator-turn-list h3 { margin:4px 0 0 12px; font-size:12px; }
 #operator-chat[hidden] { display:none; }
 .operator-head { display:flex; align-items:baseline; justify-content:space-between; gap:8px; }
 .operator-head .side-title { margin:0; }
@@ -502,8 +511,11 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
 <aside id="operator-chat" aria-label="Chat del operador" hidden><div class="operator-head"><h2 class="side-title">Operador (Claude)</h2><span id="operator-ticket">Proyecto</span></div>
 <div id="operator-resizer" role="separator" aria-orientation="vertical" aria-controls="operator-chat" aria-label="Ancho del chat del operador" tabindex="0" title="Arrastra para cambiar el ancho; doble clic o Enter para restablecer"></div>
 <details id="operator-details"><summary>Detalles</summary><dl id="operator-detail-rows"></dl>
-<p>Solo datos que Crew ya registra. El uso de tokens y las herramientas en curso no se capturan en este chat, por eso no aparecen.</p></details>
+<p>Solo datos que Crew ya registra. Las herramientas y los tokens de cada respuesta están en «Detalles por respuesta».</p></details>
 <div id="operator-widget"></div>
+<details id="operator-turns"><summary>Detalles por respuesta</summary>
+<p id="operator-turns-note">Herramientas del MCP de Crew y tokens tal como los informa Claude para cada respuesta. No incluye cuota de suscripción ni coste, y no se suman ni se estiman. Las herramientas de una respuesta en curso se actualizan con la consulta del hilo (cada 3 s aprox.), no en tiempo real; los tokens aparecen al terminar.</p>
+<ol id="operator-turn-list" aria-label="Respuestas del operador"></ol></details>
 <p id="operator-hint" role="status" hidden></p>
 <p id="operator-error" role="alert" hidden></p>
 <small id="operator-feedback" role="status"></small></aside>
@@ -2124,7 +2136,7 @@ if (document.documentElement.dataset.operator) {
   const operatorIds = new Set();   // the operator's own conversations: never shown to it as sessions to continue
   const acks = [];                 // outcome of the latest UI actions, reported with the next state
   // The project thread (messages and Claude session) lives on the server: a reload, a new tab or a restarted UI all read the same one.
-  const thread = {messages:[], session:'', pending:null};
+  const thread = {messages:[], session:'', pending:null, live:null};
   const operatorHeaders = {'X-Crew-Request':'operator'};
   // The chat itself is the vendored Deep Chat component. It is configured before it enters the page.
   const widget = document.createElement('deep-chat');
@@ -2140,14 +2152,18 @@ if (document.documentElement.dataset.operator) {
     syncing = true;
     try {
       const response = await fetch('operator-chat', {cache:'no-store', signal:AbortSignal.timeout(5000), headers:operatorHeaders});
-      if (!response.ok || busy) return;
+      if (!response.ok) return;
       const server = await response.json();
+      // While this tab is sending, only the observed tools of the running turn are refreshed: the messages stay as they are.
+      if (busy) { thread.live = server.pending && typeof server.pending.text === 'string' ? {tools:server.pending.tools, more:server.pending.more} : null; paintTurns(); return; }
       const messages = (Array.isArray(server.messages) ? server.messages : []).filter(item => item && typeof item.text === 'string')
-        .map(item => ({me:item.role === 'user', text:item.text.slice(0, 20000)}));
-      const pending = server.pending && typeof server.pending.text === 'string' ? {text:server.pending.text.slice(0, 20000)} : null;
+        .map(item => ({me:item.role === 'user', text:item.text.slice(0, 20000), id:typeof item.id === 'string' ? item.id.slice(0, 40) : '', at:typeof item.at === 'string' ? item.at.slice(0, 40) : '',
+          ...(item.role !== 'user' && item.turn && typeof item.turn === 'object' ? {turn:item.turn} : {})}));
+      const pending = server.pending && typeof server.pending.text === 'string' ? {text:server.pending.text.slice(0, 20000), tools:server.pending.tools, more:server.pending.more} : null;
       if (uuid.test(server.session ?? '')) { thread.session = server.session; operatorIds.add(server.session); }
       const changed = signature(messages, pending) !== signature(thread.messages, thread.pending);
-      thread.messages = messages; thread.pending = pending;
+      thread.messages = messages; thread.pending = pending; thread.live = pending;
+      paintTurns();
       const details = server.details ?? {};
       serverDetails = {name:typeof details.name === 'string' ? details.name.slice(0, 200) : '', cwd:typeof details.cwd === 'string' ? details.cwd.slice(0, 1000) : '',
         sessions:Number.isInteger(details.sessions) ? details.sessions : null};
@@ -2155,6 +2171,40 @@ if (document.documentElement.dataset.operator) {
       if (changed) redraw();
       feedback.textContent = pending ? 'Claude está respondiendo…' : '';
     } catch {} finally { syncing = false; }
+  }
+  // Per-response disclosure beside the chat (Deep Chat's own bubbles stay plain). Everything is set with textContent; open state survives a repaint.
+  const turnList = document.querySelector('#operator-turn-list');
+  const openTurns = new Set();
+  let turnsSignature = '';
+  function paintTurns() {
+    const answers = thread.messages.filter(item => !item.me).slice(-maxTurnRows).reverse();
+    const entries = [];
+    if (busy || thread.live) entries.push({key:'running', label:'Respuesta en curso', turn:thread.live ?? {tools:[]}, pending:true});
+    for (const [index, item] of answers.entries()) entries.push({key:item.id || 'n' + index, label:turnLabel(item, item.at), turn:item.turn, pending:false});
+    const next = JSON.stringify(entries);
+    if (next === turnsSignature) return;
+    turnsSignature = next;
+    const list = (title, rows, note) => {
+      const nodes = [], head = document.createElement('h3');
+      head.textContent = title; nodes.push(head);
+      if (rows.length) {
+        const dl = document.createElement('dl');
+        for (const [name, value] of rows) { const term = document.createElement('dt'), definition = document.createElement('dd'); term.textContent = name; definition.textContent = value; dl.append(term, definition); }
+        nodes.push(dl);
+      }
+      if (note) { const p = document.createElement('p'); p.textContent = note; nodes.push(p); }
+      return nodes;
+    };
+    turnList.replaceChildren(...entries.map(entry => {
+      const li = document.createElement('li'), box = document.createElement('details'), summary = document.createElement('summary');
+      const rows = turnRows(entry.turn, {pending:entry.pending});
+      summary.textContent = entry.label;
+      box.open = openTurns.has(entry.key);
+      box.addEventListener('toggle', () => { box.open ? openTurns.add(entry.key) : openTurns.delete(entry.key); });
+      box.append(summary, ...list('Herramientas de Crew', rows.tools, rows.toolsNote), ...list('Tokens informados por Claude', rows.usage, rows.usageNote));
+      li.append(box);
+      return li;
+    }));
   }
   const redraw = () => {
     widget.clearMessages(true);
@@ -2311,7 +2361,7 @@ if (document.documentElement.dataset.operator) {
     if (!text || busy || thread.pending) { signals.onResponse({error:thread.pending ? 'Claude sigue respondiendo en otra pestaña.' : 'No se pudo enviar el mensaje.'}); return; }
     const ticket = ticketNow(), mine = {me:true, text};
     thread.messages.push(mine);
-    busy = true; widget.setAttribute('aria-busy', 'true');
+    busy = true; thread.live = null; widget.setAttribute('aria-busy', 'true');
     error.hidden = true; feedback.textContent = 'Claude está respondiendo…';
     await publish();
     try {
@@ -2321,7 +2371,7 @@ if (document.documentElement.dataset.operator) {
       const answer = await response.json();
       if (!response.ok) throw new Error(answer.error || 'Error');
       thread.session = answer.sessionId; operatorIds.add(answer.sessionId);
-      const reply = {me:false, text:answer.reply};
+      const reply = {me:false, text:answer.reply, ...(answer.turn && typeof answer.turn === 'object' ? {turn:answer.turn} : {})};
       thread.messages.push(reply);
       await signals.onResponse(chatMessage(reply));   // always ends the widget's pending state
     } catch (failure) {   // give the text back so it can be edited and sent again
@@ -2332,7 +2382,7 @@ if (document.documentElement.dataset.operator) {
       if (box && !box.innerText.trim()) { box.textContent = text; box.dispatchEvent(new Event('input', {bubbles:true})); }
       error.textContent = 'No se pudo enviar: ' + failure.message + '. Tu mensaje sigue en el cuadro para reintentar.'; error.hidden = false;
     }
-    feedback.textContent = ''; widget.removeAttribute('aria-busy'); busy = false;
+    feedback.textContent = ''; widget.removeAttribute('aria-busy'); busy = false; thread.live = null; paintTurns();
   }};
 }
 
