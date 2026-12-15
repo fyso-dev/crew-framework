@@ -18,6 +18,7 @@
     "!crew-ui/*.test.mjs",
     "crew-ui/*.py",
     "crew-ui/index.html",
+    "crew-ui/OPENMAUSBOT-LICENSE",
     "skills/",
     "tools/",
     "templates/",
