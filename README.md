@@ -68,6 +68,22 @@ Use `crew evolve --contribute <summary-file>` to authorize a local contribution 
 
 If draft creation fails, the candidate remains resolved and the command exits with code 1. Correct the summary and rerun with `--contribute` for the same goal and `CREW_SESSION`. Crew retries the latest opted-in candidate before starting a worker. An identical draft can be reused and an existing draft with different content is preserved. Use plain `crew evolve` to advance a verified checkpoint. You can also use `crew contribute <lesson-id> <summary-file>` to prepare a draft manually.
 
+### Run bounded follow-through
+
+`crew evolve --supervise 3` authorizes up to three sequential worker turns for the current goal and session. The budget accepts 1–100 turns and counts attempted worker turns. A blocked result allows another turn only if it includes `"retryable": true` for a materially different action within the current authority. Independent review and decisions requiring the operator are stop points. Plain `crew evolve` still runs one turn.
+
+The supervised command prints its stop reason and turn count and records them in the session log. It exits 0 on completion or budget exhaustion, 2 on a blocked outcome, repeated blocker ID, repeated verification evidence, or a changed goal, and 1 on errors. Crew compares verified evidence within the same goal and session after normalizing whitespace. The worker supplies the check and its observed result, which remains subject to independent review. The turn budget leaves per-turn duration and provider cost variable. Crew checks the starting goal file between turns and after the worker returns. If it changed during a turn, review the workspace before resuming.
+
+You can combine `--supervise` with `--contribute <summary-file>` to authorize one local draft. A successfully created or replayed draft consumes that authorization. Later turns can still record lessons and reuse prior ones. A draft error stops the run so you can correct the summary.
+
+Both evolution modes use a nonblocking OS file lock in the selected private history directory. Evolution requires Perl with `flock` support and a filesystem that supports advisory locks. Use the same `--state-root` from each worktree sharing project state. A competing invocation exits 2 before starting a worker. When a runner crashes, its worker retains the lock until it exits. The OS then releases the lock automatically. Leave the lock file in place.
+
+### Measure follow-through
+
+Compare one-shot and supervised runs on comparable goals with the same acceptance checks, model, and permissions. Count operator launches and interventions, time from the first launch to verified completion, repeated checks or blockers, and final acceptance results. Use the timestamps and stop reasons in the private session log and the durations, evidence, and available provider usage in `crew report`. Keep unavailable usage and cost marked unknown.
+
+The offline two-turn fixture uses two operator launches in one-shot mode and one in supervised mode. Both paths run two workers and record the same verification evidence. Run `node crew.mjs run tests node --test tests/supervisor.test.mjs` from the source checkout to reproduce that comparison.
+
 ## Version boundaries
 
 `VERSION` identifies the installed core. Project settings live in `.crew/config.json`, separate from the reusable framework files. Updates require the same major version and cannot move the project pin backward. Review the [changelog](CHANGELOG.md), [working agreement](core/constitution.md), and [release validation skill](skills/validate-release.md) before adopting a new release.
