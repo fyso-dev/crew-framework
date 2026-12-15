@@ -42,7 +42,14 @@ function fixture(t) {
     "setTimeout(() => process.exit(Number(process.env.CODEX_EXIT || 0)), Number(process.env.CODEX_DELAY || 0));",
   ].join('\n'), {mode:0o700})
   env.CODEX_REPORT = report
-  const records = () => existsSync(report) ? readFileSync(report, 'utf8').trim().split('\n').map(JSON.parse) : []
+  const records = ({polling = false} = {}) => {
+    if (!existsSync(report)) return []
+    const lines = readFileSync(report, 'utf8').split('\n')
+    // The stub creates the file before appending its first line. Only a newline
+    // publishes a record to an in-flight reader. Final reads remain strict.
+    if (polling || lines.at(-1) === '') lines.pop()
+    return lines.map(JSON.parse)
+  }
   const invoke = (args = board, options = {}) => run(['run', 'turn', 'codex', ...args], options)
   return {root, state, env, run, invoke, log, inbox, ticketPath, records}
 }
@@ -197,11 +204,25 @@ function runningTurn(t, f, env = {}) {
 
 async function waitForRecord(f, count) {
   for (let attempt = 0; attempt < 150; attempt++) {
-    if (f.records().length >= count) return
+    if (f.records({polling:true}).length >= count) return
     await delay(10)
   }
   assert.fail('Codex stub did not receive stdin')
 }
+
+test('inbox polling waits for a complete stub record without hiding broken lines', t => {
+  const f = fixture(t)
+  const polling = () => f.records({polling:true})
+  writeFileSync(f.env.CODEX_REPORT, '')
+  assert.deepEqual(polling(), [])
+  writeFileSync(f.env.CODEX_REPORT, '{"id":1}\n{"id":')
+  assert.deepEqual(polling(), [{id:1}])
+  assert.throws(() => f.records(), SyntaxError)
+  writeFileSync(f.env.CODEX_REPORT, '{"id":1}\n{"id":2}\n')
+  assert.deepEqual(polling(), [{id:1},{id:2}])
+  writeFileSync(f.env.CODEX_REPORT, 'broken\n')
+  assert.throws(polling, SyntaxError)
+})
 
 test('concurrent supervisors claim one delivery, and later turns recover a stale claim', {timeout:15000}, async t => {
   const f = fixture(t)
