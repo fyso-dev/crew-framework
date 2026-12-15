@@ -602,6 +602,11 @@ test('offline npm install serves Crew logs and only explicitly selected project 
       {type:'user',cwd,sessionId:id,message:{content:title + ' Claude transcript'}},
     ]))
   }
+  writeFileSync(join(claude,'projects',workspace.replace(/[^a-zA-Z0-9]/g,'-'),threadId('4') + '.jsonl'),rows([
+    {type:'user',cwd:workspace,sessionId:threadId('4'),message:{content:'unbound Claude transcript'}},
+  ]))
+  mkdirSync(join(workspace,'.crew/operator-chat'),{recursive:true,mode:0o700})
+  writeFileSync(join(workspace,'.crew/operator-chat/sessions.json'),JSON.stringify({'BOARD-003':{chat:[],dev:[threadId('1')]}}),{mode:0o600})
   const options = {cwd:other,env:{...actor,CREW_UI_PORT:'0',CODEX_HOME:codex,CLAUDE_CONFIG_DIR:claude}}
   const args = ['ui','--state-root',workspace]
   await openUi(cli,args,options,async request => {

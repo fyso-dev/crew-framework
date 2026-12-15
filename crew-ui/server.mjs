@@ -22,7 +22,7 @@ import { readHeartbeats } from '../tools/run-liveness.mjs'
 import { enqueueQuestion, InboxRequestError, listQuestions, questionTicket, readQuestion } from '../tools/supervisor-inbox.mjs'
 
 import { trackCrewChanges } from './changes.mjs'
-import { chatSessions, consumeUiActions, developmentRoles, identityPattern, maxText, readProjectChat, readRegistry, readThread, readUiState, runOperatorChat, sanitizeUiState, ticketPattern, uiThreads, uuidPattern, workspaceId, writeUiState } from './operator.mjs'
+import { chatSessions, consumeUiActions, developmentRoles, identityPattern, maxText, ownedSessions, readProjectChat, readRegistry, readThread, readUiState, runOperatorChat, sanitizeUiState, ticketPattern, uiThreads, uuidPattern, workspaceId, writeUiState } from './operator.mjs'
 import { claudeProjectsRoot, readRunCwds, readyLaunchTickets, sessionPlacement } from './placement.mjs'
 import { relocateSession } from './recovery.mjs'
 import { createTicketWorktree } from './worktree-action.mjs'
@@ -577,7 +577,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       const empty = {events:[], usage:{}, instructions:{}}
       const codexRoot = process.env.CODEX_HOME && resolve(process.env.CODEX_HOME, 'sessions')
       const claudeRoot = process.env.CLAUDE_CONFIG_DIR && resolve(process.env.CLAUDE_CONFIG_DIR, 'projects')
-      const providerScope = {generic:!etendo}
+      const providerScope = etendo ? {} : {generic:true, owned:mode === '--claude' ? await ownedSessions(state,workspace) : undefined}
       const project = !etendo && mode === '--codex' ? {roots, bindings:await projectBindings(state)} : undefined
       const codex = mode === '--codex' || (etendo && mode === '--claude')
         ? await codexConversations(resolve(workspace,'worktrees'),codexRoot || undefined,crew,{project}) : empty

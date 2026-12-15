@@ -81,8 +81,10 @@ async function subagentMessages(sessionDir) {
   return result
 }
 
-export async function claudeEvents(workspace, crew, projects = join(homedir(), '.claude', 'projects'), {generic = false} = {}) {
+export async function claudeEvents(workspace, crew, projects = join(homedir(), '.claude', 'projects'), {generic = false, owned = new Map()} = {}) {
   const key = workspace.replace(/[^a-zA-Z0-9]/g,'-')
+  // A project outside Etendo may contain other projects and unrelated native sessions, so location alone proves nothing there:
+  // only sessions bound by Crew's records (`owned`, or a launch bound in the log) are even opened.
   // Etendo: every folder inside the workspace, so a session that ran outside its ticket worktree is still observed.
   const prefix = key + '-'
   const folders = (await rows(projects)).filter(e => e.isDirectory() && (e.name === key || e.name.startsWith(prefix)))
@@ -92,6 +94,9 @@ export async function claudeEvents(workspace, crew, projects = join(homedir(), '
     const base = join(projects, folder.name)
     for (const entry of await rows(base)) {
       if (!entry.isFile() || !/^[a-f0-9-]{36}\.jsonl$/i.test(entry.name)) continue
+      const id = entry.name.slice(0,-6)
+      const binding = owned.get(id)
+      if (generic && !binding && !starts.some(event => event.boundId === id)) continue
       let file
       try {
         const path = join(base, entry.name)
@@ -102,7 +107,6 @@ export async function claudeEvents(workspace, crew, projects = join(homedir(), '
         const first = await file.read(head,0,head.length,0)
         const initial = parse(head.subarray(0,first.bytesRead).toString())
         const root = initial.find(row => userText(row) && typeof row.cwd === 'string')
-        const id = entry.name.slice(0,-6)
         if (!root || root.sessionId !== id) continue
         const rel = relative(workspace,root.cwd).split(sep)
         const direct = rel[0] === 'worktrees' && /^ETP-\d+$/.test(rel[1]) ? rel[1] : null
@@ -111,11 +115,11 @@ export async function claudeEvents(workspace, crew, projects = join(homedir(), '
         const match = generic ? starts.find(event => event.boundId === id)
           : resolveClaude(starts,direct,prompt,root.timestamp,id)
         if (!generic && !direct && !match) continue
-        const session = generic ? match?.session ?? id : direct ?? match.session
+        const session = generic ? match?.session ?? binding.session : direct ?? match.session
         const main = await follow(path, file, stat, createState, consume(id, workspace))
         found.push({id, match, main, started:String(root.timestamp), session, cwd:root.cwd,
-          agent:match?.agent ?? (generic ? 'Agente' : 'Claude'), subagents:await subagentMessages(join(base, id)),
-          instructions:{recorded:{time:String(root.timestamp), text:bounded(prompt, 16000)}, role:match?.agent ?? null}})
+          agent:match?.agent ?? (generic ? binding.agent ?? 'Agente' : 'Claude'), subagents:await subagentMessages(join(base, id)),
+          instructions:{recorded:{time:String(root.timestamp), text:bounded(prompt, 16000)}, role:match?.agent ?? binding?.agent ?? null}})
       } catch { /* A concurrent write or rotation must not stop the feed. */ }
       finally { await file?.close() }
     }
