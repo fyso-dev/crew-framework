@@ -1,8 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import { createHash } from 'node:crypto'
-import { cpSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync, symlinkSync, linkSync } from 'node:fs'
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync, symlinkSync, linkSync, readlinkSync, realpathSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter as pathDelimiter, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -58,12 +59,157 @@ function installedCrew(t) {
     const [pack] = JSON.parse(npm(folder, 'pack', '--json', '--pack-destination', root))
     assert.equal(pack.version, read(join(folder, 'VERSION')).trim())
     assert.ok(pack.files.every(f => !f.path.startsWith('.crew/') && !f.path.endsWith('.log')))
-    npm(root, 'install', '--global', '--prefix', prefix, join(root, pack.filename))
+    const tarball = join(root, pack.filename)
+    npm(root, 'install', '--global', '--prefix', prefix, tarball)
+    return tarball
   }
-  install(source)
+  const tarball = install(source)
   const run = (cwd, ...args) => execFileSync(cli, args, { cwd, encoding: 'utf8', stdio: 'pipe' })
-  return { root, prefix, cli, run, install }
+  return { root, prefix, cli, run, install, npm, tarball }
 }
+
+async function openUi(program, args, options, check) {
+  const child = spawn(program, args, {...options, stdio:['ignore','pipe','pipe']})
+  const closed = once(child, 'close')
+  const failed = new AbortController()
+  const timeout = setTimeout(() => failed.abort(), 5000)
+  let stderr = '', output = ''
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
+  child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk })
+  try {
+    const url = await new Promise((resolve, reject) => {
+      failed.signal.addEventListener('abort', () => reject(Error('Crew UI startup timed out: ' + stderr)), {once:true})
+      child.once('error', reject)
+      child.once('close', code => reject(Error('Crew UI exited: ' + code + ' ' + stderr)))
+      child.stdout.on('data', () => {
+        const address = output.match(/http:\/\/127\.0\.0\.1:\d+\//)?.[0]
+        if (address) resolve(address)
+      })
+    })
+    clearTimeout(timeout)
+    const request = (path = '', init = {}) => fetch(new URL(path,url), {...init, signal:AbortSignal.timeout(5000)})
+    await check(request)
+  } finally {
+    clearTimeout(timeout)
+    child.kill()
+    await closed
+  }
+}
+
+test('offline npm install serves Crew logs and only explicitly selected project transcripts', async t => {
+  const {root, cli, run} = installedCrew(t)
+  const workspace = join(realpathSync(root),'Crew project')
+  const other = workspace + '-other'
+  mkdirSync(workspace)
+  mkdirSync(other)
+  run(workspace,'init','Fixture purpose')
+  run(other,'init','Other purpose')
+  const actor = { ...process.env, CREW_SESSION:'example-session', CREW_AGENT:'builder', CREW_MODEL:'fixture' }
+  const crew = (cwd,...args) => execFileSync(cli,args,{cwd,env:actor,encoding:'utf8'})
+  crew(workspace,'say','visible Crew message')
+  crew(workspace,'run','fixture-check',process.execPath,'-e','')
+  crew(other,'say','other Crew message')
+  writeFileSync(join(workspace,'.crew/agents/builder.md'),'Fixture role')
+
+  const codex = join(root,'codex')
+  const claude = join(root,'claude')
+  const day = join(codex,'sessions','2026','12','14')
+  mkdirSync(day,{recursive:true})
+  const time = new Date().toISOString()
+  const rows = records => records.map(item => JSON.stringify({timestamp:time,...item})).join('\n') + '\n'
+  for (const [cwd, title, suffix] of [[workspace,'local','1'],[other,'foreign','2']]) {
+    const id = '00000000-0000-4000-8000-00000000000' + suffix
+    writeFileSync(join(day,'rollout-' + suffix + '.jsonl'),rows([
+      {type:'session_meta',payload:{id,cwd}},
+      {type:'event_msg',payload:{type:'agent_message',message:title + ' Codex transcript'}},
+    ]))
+    const folder = join(claude,'projects',cwd.replace(/[^a-zA-Z0-9]/g,'-'))
+    mkdirSync(folder,{recursive:true})
+    writeFileSync(join(folder,id + '.jsonl'),rows([
+      {type:'user',cwd,sessionId:id,message:{content:title + ' Claude transcript'}},
+    ]))
+  }
+  const options = {cwd:other,env:{...actor,CREW_UI_PORT:'0',CODEX_HOME:codex,CLAUDE_CONFIG_DIR:claude}}
+  const args = ['ui','--state-root',workspace]
+  await openUi(cli,args,options,async request => {
+    const page = await request()
+    assert.equal(page.status,200)
+    const html = await page.text()
+    assert.match(html,/<title>Crew<\/title>/)
+    assert.match(html,/data-ui="project"/)
+    assert.doesNotMatch(html,/__MARKDOWN__/)
+    const response = await request('events')
+    assert.equal(response.status,200)
+    assert.equal(response.headers.get('cache-control'),'no-store')
+    const events = await response.json()
+    assert.ok(events.events.some(event => event.session === 'example-session' && event.text === 'visible Crew message'))
+    assert.ok(events.progress.find(item => item.session === 'example-session').steps
+      .some(step => step.action === 'fixture-check' && step.exit === '0'))
+    assert.doesNotMatch(JSON.stringify(events),/other Crew message|transcript/i)
+    assert.equal((await request('events',{headers:{'If-None-Match':response.headers.get('etag')}})).status,304)
+    assert.equal((await request('events',{headers:{'Sec-Fetch-Site':'cross-site'}})).status,403)
+    const catalog = await (await request('catalog')).json()
+    assert.ok(catalog.some(item => item.name === 'builder' && item.text === 'Fixture role'))
+  })
+  for (const [flag, provider, otherProvider] of [['--codex','Codex','Claude'],['--claude','Claude','Codex']]) {
+    await openUi(cli,['ui',flag,'--state-root',workspace],options,async request => {
+      const response = await request('events')
+      assert.equal(response.status,200)
+      const {events} = await response.json()
+      assert.ok(events.some(event => event.text === 'local ' + provider + ' transcript'))
+      assert.ok(events.every(event => !event.text.includes('foreign ') && !event.text.includes(otherProvider + ' transcript')))
+    })
+  }
+  assert.throws(() => execFileSync(cli,[...args,'--codex','--claude'],{...options,encoding:'utf8',stdio:'pipe'}), {
+    stderr:/Choose one of/,
+  })
+})
+
+test('Etendo wrapper survives npm executable replacement in the installed UI layout', async t => {
+  const {root,npm,tarball} = installedCrew(t)
+  const workspace = join(root,'Etendo workspace')
+  const toolchain = join(workspace,'.crew/toolchain')
+  const modules = join(toolchain,'node_modules')
+  const ui = join(modules,'@fyso-dev/crew-framework/crew-ui')
+  const legacy = join(workspace,'bin/crew-ui')
+  const cli = join(modules,'.bin/crew')
+  const cwd = join(workspace,'worktrees/ETP-1')
+  mkdirSync(toolchain,{recursive:true})
+  mkdirSync(join(workspace,'bin'),{recursive:true})
+  mkdirSync(cwd,{recursive:true})
+  npm(toolchain,'install',tarball)
+  symlinkSync('../.crew/toolchain/node_modules/@fyso-dev/crew-framework/crew-ui',legacy)
+  const env = {...process.env, CREW_SESSION:'ETP-1',CREW_MODEL:'fixture',CREW_UI_PORT:'0'}
+  const call = (program,args,from = cwd) => execFileSync(program,args,{cwd:from,env,encoding:'utf8'})
+  call(cli,['init','Etendo fixture'],workspace)
+  const stock = readlinkSync(cli)
+  const install = dir => call(process.execPath,[join(dir,'install-entry.mjs')])
+  install(ui)
+  install(legacy)
+  const wrapped = '../../../../bin/crew-ui/entry.mjs'
+  assert.equal(readlinkSync(cli),wrapped)
+  unlinkSync(cli)
+  symlinkSync(stock,cli)
+  install(legacy)
+  assert.equal(readlinkSync(cli),wrapped)
+  call('git',['init','-q'])
+  call(cli,['run','--state-root',workspace,'fixture-publish',process.execPath,'-e',''])
+  const delivery = read(join(workspace,'.crew/optimization/delivery-events.jsonl')).trim().split('\n').map(JSON.parse)
+  assert.deepEqual(delivery.map(record => [record.ticket,record.operation,record.event]),[
+    ['ETP-1','publish','start'],['ETP-1','publish','end'],
+  ])
+  assert.equal(delivery[1].exit,0)
+  call(process.execPath,[join(legacy,'context.mjs'),workspace,'ETP-1','context','fixture',process.execPath,'-e','console.log("context fixture")'])
+  const status = call(process.execPath,[join(legacy,'token-background.mjs'),workspace,'status'])
+  assert.match(JSON.parse(status).reports,/Etendo workspace/)
+  await openUi(process.execPath,[join(legacy,'server.mjs'),join(workspace,'.crew/live.log')],{cwd,env},async request => {
+    assert.match(await (await request()).text(),/<title>Crew · Etendo AI<\/title>/)
+    const response = await request('events')
+    assert.equal(response.status,200)
+    const body = await response.json()
+    assert.ok(body.progress.find(item => item.session === 'ETP-1').steps.some(step => step.action === 'fixture-publish'))
+  })
+})
 
 test('a packed release isolates project histories and carries a reviewed core change to another team', t => {
   const { root, prefix, run, install } = installedCrew(t)
