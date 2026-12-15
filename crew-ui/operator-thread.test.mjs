@@ -58,6 +58,31 @@ test('the project thread persists server-side and every turn resumes the same Cl
   } finally { await rm(root, {recursive:true, force:true}) }
 })
 
+test('a reload during the first turn cannot import its still-running transcript as legacy history', async () => {
+  const {root, workspace, state, env, logs} = await fixture()
+  const running = runOperatorChat({workspace, state, text:'uno', env:{...env, FAKE_SLEEP_MS:'900'}})
+  try {
+    for (let i = 0; i < 100 && !(await lines(logs)).length; i++) await wait(20)
+    const {current:id} = await readProjectChat(state, workspace)
+    assert.ok(id)
+    const dir = join(env.CLAUDE_CONFIG_DIR, 'projects', (await realpath(workspace)).replace(/[^a-zA-Z0-9]/g, '-'))
+    await mkdir(dir, {recursive:true})
+    await writeFile(join(dir, id + '.jsonl'), [
+      {type:'user', sessionId:id, message:{content:'uno'}},
+      {type:'assistant', sessionId:id, message:{content:[{type:'text', text:'echo:uno'}]}},
+    ].map(row => JSON.stringify(row)).join('\n'))
+    const pending = await readThread(state, workspace, env)
+    await running
+    assert.deepEqual((await readThread(state, workspace, env)).messages.map(m => m.text), ['uno', 'echo:uno'])
+    assert.equal(pending.pending?.text, 'uno')
+    assert.deepEqual(pending.messages, [])
+    assert.equal((await lines(logs)).length, 1)
+  } finally {
+    await running.catch(() => {})
+    await rm(root, {recursive:true, force:true})
+  }
+})
+
 test('a failing resume neither forks nor resets: same id, same transcript, pending cleared', async () => {
   const {root, workspace, state, env, logs} = await fixture()
   try {
