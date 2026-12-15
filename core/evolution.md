@@ -2,6 +2,8 @@
 
 In an evolution turn, choose one complete, verifiable outcome within the agreed goal. Finish its dependent steps and record the check and observed result. Continue from the project's recorded checkpoint, preserve unrelated work, and leave the change for independent review. Use prior evidence to change approach after a repeated blocker. Escalate when progress requires new authority, a risk decision, or an external action.
 
+With `crew evolve --supervise <turns>`, the operator authorizes bounded follow-through for one goal and session. A verified outcome needs new check evidence. Report a blocker when further progress needs the operator or independent review. Set `retryable: true` on a blocked outcome only when the evidence supports a materially different next action within the existing authority.
+
 Use delays, retries, human interventions, and verified results to identify friction. When a reusable change is warranted, apply the smallest one at the appropriate scope, measure its effect on the next comparable task, and keep, revise, or retire it. Preserve review, testing, and approval gates.
 
 Keep project-specific lessons local by default. A practice becomes a candidate only when evidence suggests it may transfer beyond its project and it has been tried in a second context. Remove names, paths, private data, and client-specific details from any candidate summary. Include the evidence, comparable test results, known cost, and limitations.

@@ -1,7 +1,41 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, writeSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { openStateLog, readStateFile, stateDirectory } from './state-root.mjs'
+
+// Keep a stable inode. The OS releases the lock when the runner and worker
+// both close fd 3, including after a crash. Never unlink an active lock file.
+export function runLockedEvolution(root, script, args) {
+  const directory = stateDirectory(join(root, '.crew', 'history'))
+  const fd = openStateLog(join(directory, '.evolution.lock'))
+  try {
+    const lock = `
+      use Fcntl qw(LOCK_EX LOCK_NB);
+      use Errno qw(EAGAIN EWOULDBLOCK);
+      $^F = 3;
+      open(my $lock, ">&=3") or die "Cannot open Crew evolution lock: $!\\n";
+      unless (flock($lock, LOCK_EX | LOCK_NB)) {
+        if ($! == EAGAIN || $! == EWOULDBLOCK) {
+          print STDERR "Crew evolution is already running for this state root.\\n";
+          exit 2;
+        }
+        die "Cannot acquire Crew evolution lock: $!\\n";
+      }
+      $ENV{CREW_LOCK_OWNER} = $$;
+      exec { $ARGV[0] } @ARGV or die "Cannot start Crew evolution runner: $!\\n";
+    `
+    const perlArgs = ['-e', lock, '--', process.execPath, script, '--locked-evolve', ...args]
+    const options = { stdio: ['inherit', 'inherit', 'inherit', fd] }
+    let result = spawnSync('perl', perlArgs, options)
+    if (result.error?.code === 'ENOENT') result = spawnSync('/usr/bin/perl', perlArgs, options)
+    if (result.error?.code === 'ENOENT') throw new Error('Crew evolution requires Perl with flock support')
+    if (result.error) throw result.error
+    return result.status ?? 1
+  } finally {
+    closeSync(fd)
+  }
+}
 
 export function evolutionHistory(root, session, goal) {
   const directory = stateDirectory(join(root, '.crew', 'history'))
@@ -16,7 +50,7 @@ export function evolutionHistory(root, session, goal) {
     if (typeof lesson === 'string') return lesson.trim() !== ''
     return ['local', 'candidate'].includes(lesson?.scope) && typeof lesson.text === 'string' && lesson.text.trim() !== ''
   }).map(record => record.id))
-  return { file, key, recent, contribution, lessonIds }
+  return { file, key, turns, recent, contribution, lessonIds }
 }
 
 export function evolutionPrompt(recent) {
@@ -45,6 +79,9 @@ export function parseEvolutionOutcome(text, lessonIds = new Set()) {
     throw new Error('Evolution outcome requires status, outcome, evidence, next, and a blocker ID only when blocked')
   }
   const { lesson = null, reuses = [] } = result
+  if (result.status === 'blocked' && result.retryable !== undefined && typeof result.retryable !== 'boolean') {
+    throw new Error('Evolution retryable must be a boolean')
+  }
   if (lesson !== null && (!['local', 'candidate'].includes(lesson.scope) || !nonempty(lesson.text) ||
       /[\u0000-\u001f\u007f-\u009f]/u.test(lesson.text) ||
       (result.status === 'blocked' && lesson.scope === 'candidate'))) {
