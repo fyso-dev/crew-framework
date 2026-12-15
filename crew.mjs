@@ -2,6 +2,7 @@
 import { initialize, loadProjectConfig, status, update } from './tools/project.mjs'
 import { appendSessionLog, codexThreadId, recordCodexThread, resolveStateRoot, stateDirectory } from './tools/state-root.mjs'
 import { startHeartbeat } from './tools/run-liveness.mjs'
+import { assertCwdWithin, realRunCwd, recordRunCwd } from './tools/run-cwd.mjs'
 import { supervisorContext } from './tools/supervisor-inbox.mjs'
 import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
@@ -49,6 +50,7 @@ const isContext = command === 'context'
 const usesContext = isContext || command === 'show'
 const stateOption = options.get('--state-root') ?? (usesContext ? process.env.CREW_STATE_ROOT : undefined)
 const codeCwd = resolve(invocationCwd, options.get('--cwd') ?? '.')
+let effectiveCwd = null // real run directory, set (and guarded) before START
 const allowLegacy = command === 'status' || command === 'update'
 const stateRoot = stateOption === undefined ? invocationCwd :
   resolveStateRoot(stateOption, invocationCwd, { initialize: command === 'init', allowLegacy })
@@ -222,9 +224,11 @@ async function execute(config, started, output) {
   const isGitCommit = isRun && basename(program) === 'git' && parameters[0] === 'commit'
   const previousHead = isGitCommit ? headSha(codeCwd) : null
   const processOptions = {
-    cwd: codeCwd, stdio: ['inherit', output ?? 'inherit', output ?? 'inherit'],
+    cwd: effectiveCwd ?? codeCwd, stdio: ['inherit', output ?? 'inherit', output ?? 'inherit'],
     env: { ...process.env, CREW_SESSION: session, CREW_STATE_ROOT: stateRoot, CREW_CLI: cli },
   }
+  // The launch guard applies to this run only; nested runs (for example CI watchers from the workspace root) keep their own directory.
+  delete processOptions.env.CREW_REQUIRE_CWD_WITHIN
   let exitCode
   if (isRun) {
     const context = process.env.CREW_SESSION && supervisorContext(join(stateRoot, '.crew'), session, agent, program, parameters)
@@ -269,10 +273,20 @@ if (command === 'ui') {
   const { showContext } = await import('./crew-ui/context.mjs')
   await showContext(stateRoot, session, args)
 } else {
+  // Effective-directory guard: a launcher that requires a root (CREW_REQUIRE_CWD_WITHIN) never gets a run outside it,
+  // and nothing is logged for a refused run. Every run records the real directory it executes in.
+  if (isRun) {
+    const required = process.env.CREW_REQUIRE_CWD_WITHIN
+    effectiveCwd = required ? assertCwdWithin(codeCwd, required) : (() => { try { return realRunCwd(codeCwd) } catch { return null } })()
+  }
   const start = performance.now()
   const started = log('START')
   let code = 1
   try {
+    if (isRun && effectiveCwd) {
+      try { recordRunCwd(stateRoot, {time:started, session, agent, label, executionId, cwd:effectiveCwd, pid:process.pid, ...(process.env.CREW_REQUIRE_CWD_WITHIN ? {requiredRoot:process.env.CREW_REQUIRE_CWD_WITHIN} : {})}) }
+      catch { /* Evidence is best effort; the guard above already ran. */ }
+    }
     if (isContext) {
       const { captureContext } = await import('./crew-ui/context.mjs')
       code = await captureContext({stateRoot, ticket:session, agent, command:args, cli}, fd => execute(config, started, fd))

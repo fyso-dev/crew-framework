@@ -83,7 +83,8 @@ async function subagentMessages(sessionDir) {
 
 export async function claudeEvents(workspace, crew, projects = join(homedir(), '.claude', 'projects'), {generic = false} = {}) {
   const key = workspace.replace(/[^a-zA-Z0-9]/g,'-')
-  const prefix = key + (generic ? '-' : '-worktrees-ETP-')
+  // Etendo: every folder inside the workspace, so a session that ran outside its ticket worktree is still observed.
+  const prefix = key + '-'
   const folders = (await rows(projects)).filter(e => e.isDirectory() && (e.name === key || e.name.startsWith(prefix)))
   const starts = crew.filter(e => e.type === 'activity' && /^START\b/.test(e.text) && (e.provider === 'claude' || /\bmodel=claude(?:[-.]|$)/i.test(e.text)))
   const found = []
@@ -105,14 +106,14 @@ export async function claudeEvents(workspace, crew, projects = join(homedir(), '
         if (!root || root.sessionId !== id) continue
         const rel = relative(workspace,root.cwd).split(sep)
         const direct = rel[0] === 'worktrees' && /^ETP-\d+$/.test(rel[1]) ? rel[1] : null
-        if (generic ? !inWorkspace(workspace,root.cwd) : !direct && root.cwd !== workspace) continue
+        if (generic ? !inWorkspace(workspace,root.cwd) : !direct && root.cwd !== workspace && !inWorkspace(workspace,root.cwd)) continue
         const prompt = userText(root)
         const match = generic ? starts.find(event => event.boundId === id)
           : resolveClaude(starts,direct,prompt,root.timestamp,id)
         if (!generic && !direct && !match) continue
         const session = generic ? match?.session ?? id : direct ?? match.session
         const main = await follow(path, file, stat, createState, consume(id, workspace))
-        found.push({id, match, main, started:String(root.timestamp), session,
+        found.push({id, match, main, started:String(root.timestamp), session, cwd:root.cwd,
           agent:match?.agent ?? (generic ? 'Agente' : 'Claude'), subagents:await subagentMessages(join(base, id)),
           instructions:{recorded:{time:String(root.timestamp), text:bounded(prompt, 16000)}, role:match?.agent ?? null}})
       } catch { /* A concurrent write or rotation must not stop the feed. */ }
@@ -122,7 +123,7 @@ export async function claudeEvents(workspace, crew, projects = join(homedir(), '
   const events = [], usage = {}, instructions = {}, launches = new Map()
   // Oldest first: a forked transcript repeats its parent's messages, counted once.
   const counted = new Set()
-  for (const {id, match, main, started, session, agent, subagents, instructions:recorded} of found.sort((a,b) => a.started.localeCompare(b.started))) {
+  for (const {id, match, main, started, session, agent, subagents, instructions:recorded, cwd} of found.sort((a,b) => a.started.localeCompare(b.started))) {
     if (match) launches.set(match, launches.has(match) ? null : id)
     instructions[id] = recorded
     const own = sumClaude(main.state.messages, counted)
@@ -134,7 +135,7 @@ export async function claudeEvents(workspace, crew, projects = join(homedir(), '
     usage[id].firstObservedInput = observed[0] ?? null
     usage[id].peakObservedInput = observed.reduce((peak,value) => Math.max(peak ?? 0,value), null)
     const source = generic ? {session, provider:'Claude'} : {session}
-    events.push({time:started, ...source, sessionId:id, type:'activity', agent, action:'Sesión', marker:true, text:'Conversación local'})
+    events.push({time:started, ...source, sessionId:id, type:'activity', agent, action:'Sesión', marker:true, text:'Conversación local', ...(cwd ? {cwd} : {})})
     for (const event of main.state.events) events.push({...event, ...source, agent:event.agent ?? agent})
   }
   return {events, usage, instructions, launches}
