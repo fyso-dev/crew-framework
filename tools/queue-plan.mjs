@@ -214,10 +214,10 @@ export function planCommand(root,name,identity,reason,action) {
   try {
     const input = compile(queueEnvironment(root,name,identity.agent),identity)
     const audit = journal(input.history,name)
-    if (action === 'report') {
-      const result = planReport(input,identity,audit)
+    if (action === 'report' || action === 'pilot') {
+      const result = planReport(input,identity,audit,action)
       process.stdout.write(JSON.stringify(result) + '\n')
-      return result.status === 'complete' ? 0 : 2
+      return result.status === (action === 'pilot' ? 'verified' : 'complete') ? 0 : 2
     }
     const plan = ensurePlan(input,identity,audit,reason)
     process.stdout.write(JSON.stringify(plan) + '\n')

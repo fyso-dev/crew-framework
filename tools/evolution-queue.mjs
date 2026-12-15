@@ -46,6 +46,7 @@ function prompt(goal, task, attempt, diagnosis, proof, proposals, worker) {
 // into Crew history. A crash between the two appends never relaunches a task.
 export async function runQueue({ root, name, budget, identity, invokeCodex }) {
   const { agent, session, model } = identity
+  const invocation = randomUUID()
   let turns = 0
   const stop = (reason, code) => {
     const message = 'Evolution queue stopped: ' + reason + ' (' + turns + ' turns).'
@@ -128,7 +129,7 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
     const prior = latest.get(task.id)
     const event = { id: randomUUID(), at: new Date().toISOString(), fingerprint, session, agent, model,
       task: task.id, context: task.context, scope: scope(task), from: prior?.to ?? 'ready', to,
-      ...(plan ? {plan:plan.id,version:plan.version,worker:prior?.worker,tool:prior?.tool,original:prior?.original} : {}),
+      ...(plan ? {invocation,plan:plan.id,version:plan.version,worker:prior?.worker,tool:prior?.tool,original:prior?.original} : {}),
       attempt: prior?.attempt, number: prior?.number, reuse: prior?.reuse, ...evidence }
     if (!validTransition(event, prior, stepFor(task) ?? task, plan ?? input)) throw Error('Invalid queue transition')
     audit.save(event)
