@@ -377,6 +377,11 @@ details[open] > summary .more::before { content:"Ocultar"; }
 #review-queue .queue-motion { display:inline-block; flex:none; width:12px; height:12px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; color:var(--fy-ok); animation:queue-motion .8s linear infinite; }
 @keyframes queue-motion { to { transform:rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { #review-queue .queue-motion { animation:none; } }
+.task-header { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.task-header-copy { flex:1 1 240px; min-width:0; }
+#task-queue-controls { display:flex; align-items:center; justify-content:flex-end; gap:8px; margin-left:auto; }
+#task-queue-controls[hidden] { display:none; }
+#task-queue-controls button { cursor:pointer; white-space:nowrap; }
 </style>
 <header class="topbar">
 <div class="brand"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="8" fill="#6e1fff"/><rect x="8" y="8" width="4" height="9" rx="2" fill="#fff"/><rect x="16" y="8" width="4" height="9" rx="2" fill="#fff"/><path d="M10.5 20.5q3.5 2.5 7 0" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg><span>Crew</span><small>Etendo AI</small></div>
@@ -399,7 +404,7 @@ details[open] > summary .more::before { content:"Ocultar"; }
 <div class="side-title">Tus sesiones</div>
 <nav id="sessions" aria-label="Sesiones"></nav></aside>
 <main>
-<div class="page-head"><h1 id="heading">Tu equipo está en marcha</h1><p class="lead" id="lead"></p><p id="task-pull-requests" hidden></p></div>
+<div class="page-head task-header"><div class="task-header-copy"><h1 id="heading">Tu equipo está en marcha</h1><p class="lead" id="lead"></p><p id="task-pull-requests" hidden></p></div><div id="task-queue-controls" hidden></div></div>
 <section id="crew-strip" aria-label="Quién está trabajando" hidden></section>
 <div id="conversations" class="split">
 <section class="pane" aria-labelledby="narrative-heading"><div><div class="pane-bar"><h2 id="narrative-heading" tabindex="-1">Conversación de Crew</h2>
@@ -660,7 +665,8 @@ let queueSignature;
 let pausedQueueOpen = false;
 function renderReviewQueue() {
   const panel = document.querySelector('#review-queue');
-  const signature = JSON.stringify([selected,reviewQueue,queueControl,queueFeedback]);
+  const taskView = !improvementView() && !progressView() && !optimizationView() && !catalogView();
+  const signature = JSON.stringify([selected,taskView,reviewQueue,queueControl,queueFeedback]);
   if (signature === queueSignature) return;
   queueSignature = signature;
   panel.hidden = !reviewQueue.length;
@@ -695,8 +701,11 @@ function renderReviewQueue() {
   const paused = reviewQueue.filter(isPaused);
   panel.replaceChildren(element('h2','Cola de revisión','side-title'),
     ...reviewQueue.filter(item => !isPaused(item)).map(renderEntry));
-  const item = reviewQueue.find(row => row.ticket === selected);
-  if (queueControl && item && item.status !== 'done') {
+  const controls = document.querySelector('#task-queue-controls');
+  controls.replaceChildren();
+  const item = taskView ? reviewQueue.find(row => row.ticket === selected) : undefined;
+  controls.hidden = !queueControl || !item || item.status === 'done';
+  if (!controls.hidden) {
     const continuing = item.stopRequested || ['paused','waiting','checkpoint'].includes(item.status);
     const action = continuing ? 'continue-task' : 'pause-task';
     const button = element('button', continuing ? 'Continuar' : 'Detener', 'pill line');
@@ -716,10 +725,7 @@ function renderReviewQueue() {
       } catch { queueFeedback[item.ticket] = 'No se pudo actualizar la tarea.'; }
       finally { button.disabled = false; renderReviewQueue(); }
     };
-    const controls = element('div');
-    controls.style.cssText = 'display:flex;align-items:center;gap:8px;padding:4px 10px 8px';
-    controls.append(button, feedback);
-    panel.insertBefore(controls,panel.children[1] ?? null);
+    controls.append(feedback,button);
   }
   if (paused.length) {
     const group = element('details');
