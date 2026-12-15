@@ -74,25 +74,25 @@ export function family(action) {
   if (/fix|implementation|edit/.test(action)) return 'development'
   return action
 }
-function signal(step,kind) {
-  if (kind === 'overlap') return !/:(?:publish|ci)$/.test(phase(step.action)) &&
-    family(step.action) !== 'delivery' && step.overlap.length > 0
+function signal(step,kind,etendo) {
+  if (kind === 'overlap') return step.overlap.length > 0 && (!etendo ||
+    !/:(?:publish|ci)$/.test(phase(step.action)) && family(step.action) !== 'delivery')
   if (kind === 'retry') return step.retry
   if (kind === 'interrupted') return step.exit === '143'
   if (kind === 'slow') return step.end-step.start >= 900000
   return step.failed
 }
-function stats(steps,kind) {
-  return {runs:steps.length,hits:steps.filter(s=>signal(s,kind)).length,
+function stats(steps,kind,etendo) {
+  return {runs:steps.length,hits:steps.filter(s=>signal(s,kind,etendo)).length,
     failures:steps.filter(s=>s.failed).length,
     seconds:steps.length ? Math.round(steps.reduce((sum,s)=>sum+s.end-s.start,0)/steps.length/1000) : null}
 }
-export function optimize(tickets, previous = [], now = Date.now()) {
+export function optimize(tickets, previous = [], now = Date.now(), {etendo = true} = {}) {
   const groups = new Map()
   for (const ticket of tickets) {
     for (const step of ticket.steps) {
-      if (!step.end || step.local || !step.model || step.model === 'unknown') continue
-      const key = [step.agent,step.model,family(step.action)].join('/')
+      if (!step.end || (etendo && (step.local || !step.model || step.model === 'unknown'))) continue
+      const key = [step.agent,step.model ?? 'unknown',etendo ? family(step.action) : step.action].join('/')
       if (!groups.has(key)) groups.set(key,[])
       groups.get(key).push({...step,ticket:ticket.session})
     }
@@ -109,7 +109,7 @@ export function optimize(tickets, previous = [], now = Date.now()) {
     const rows = groups.get(key) ?? []
     const trials = [...new Map(rows.filter(step=>step.run && step.experiment === old.id && step.start >= old.created)
       .map(step=>[step.run,step])).values()]
-    const after = stats(trials,old.kind)
+    const after = stats(trials,old.kind,etendo)
     const before = old.before
     let status = old.status
     if (now-old.created >= windowMs) status = 'expired'
@@ -125,12 +125,14 @@ export function optimize(tickets, previous = [], now = Date.now()) {
     if (earlier.some(plan=>plan.status === 'trial')) continue
     const last = Math.max(0,...earlier.map(plan=>plan.closed ?? plan.created))
     const sample = rows.filter(s=>!s.experiment && s.end > last && s.end >= now-windowMs).sort((a,b)=>b.end-a.end).slice(0,12)
-    const rule = rules.find(([kind])=>sample.filter(s=>signal(s,kind)).length >= 2)
+    const rule = rules.find(([kind])=>sample.filter(s=>signal(s,kind,etendo)).length >= 2)
     if (!rule) continue
     const [kind,title,action] = rule
-    const id = createHash('sha256').update(key+kind+now).digest('hex').slice(0,16)
-    plans.push({id,key,kind,title,action,created:now,status:'trial',before:stats(sample,kind),after:stats([],kind),
-      tickets:[...new Set(sample.filter(s=>signal(s,kind)).map(s=>s.ticket))]})
+    const created = etendo ? now : sample[0].end
+    const id = createHash('sha256').update(key+kind+created).digest('hex').slice(0,16)
+    plans.push({id,key,kind,title,action,created,status:etendo ? 'trial' : 'candidate',
+      before:stats(sample,kind,etendo),after:stats([],kind,etendo),
+      tickets:[...new Set(sample.filter(s=>signal(s,kind,etendo)).map(s=>s.ticket))]})
   }
   return plans.sort((a,b)=>b.before.hits-a.before.hits)
 }

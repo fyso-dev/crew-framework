@@ -21,7 +21,7 @@ Commit every verified iteration. Before committing, stage only the files in that
 
 Each participant sets CREW_SESSION, CREW_AGENT and CREW_MODEL. The supplied model name is attribution only. Use `node crew.mjs say` with a public message on stdin or as an argument. Publish updates, blockers and outcomes. Keep labels and messages free of secrets.
 
-For a Codex CLI task already authorized to run, pipe its JSON output into `node crew.mjs listen`. Enable `set -o pipefail` first to preserve failures from the upstream command. The listener forwards completed agent messages as they arrive. It skips reasoning, tool events and malformed lines. It cannot detect confidential text quoted in a public response. A successful listener exit only confirms that the stream was read.
+For a Codex CLI task already authorized to run, pipe its JSON output into `node crew.mjs listen`. Enable `set -o pipefail` first to preserve failures from the upstream command. The listener forwards completed agent messages as they arrive and logs input and output token counts when Codex reports a completed turn. With an assigned session and actor, the listener stores the exact `thread.started` ID in a private binding under `.crew/sessions/` for the opt-in dashboard. It skips reasoning, tool events and malformed lines. It cannot detect confidential text quoted in a public response. A successful listener exit only confirms that the stream was read.
 
 ## Cost
 

@@ -1,8 +1,9 @@
-import { open, readdir } from 'node:fs/promises'
+import { open, readdir, realpath } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, relative, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 
+import { codexThreadId } from '../tools/state-root.mjs'
 import { inWorkspace } from './crew.mjs'
 import { follow, keep } from './follow.mjs'
 import { bounded } from './redact.mjs'
@@ -13,6 +14,22 @@ const record = line => { try { return JSON.parse(line) } catch { return null } }
 const maxBytes = 256 * 1024
 const directories = async path => (await readdir(path, {withFileTypes:true}).catch(() => []))
   .filter(e => e.isDirectory() && /^\d{2,4}$/.test(e.name)).map(e => e.name).sort().reverse()
+
+async function sessionMetadata(file, size) {
+  const chunks = []
+  const limit = Math.min(size,maxBytes)
+  for (let offset = 0; offset < limit;) {
+    const head = Buffer.alloc(Math.min(4096,limit-offset))
+    const {bytesRead} = await file.read(head,0,head.length,offset)
+    if (!bytesRead) break
+    const data = head.subarray(0,bytesRead)
+    const newline = data.indexOf(10)
+    chunks.push(newline < 0 ? data : data.subarray(0,newline))
+    if (newline >= 0) break
+    offset += bytesRead
+  }
+  return record(Buffer.concat(chunks).toString('utf8'))
+}
 
 // Codex has written messages in three shapes; only one of them is shown.
 const createState = () => ({legacy:[], items:[], responses:[], tools:[], calls:new Map(), snapshot:null, firstInput:null, peakInput:null, limits:new Map(), model:null, first:null})
@@ -70,7 +87,9 @@ function consume(state, row, scope) {
   }
 }
 
-export async function codexConversations(worktrees, sessionsRoot = join(homedir(), '.codex', 'sessions'), launches = [], {generic = false} = {}) {
+export async function codexConversations(worktrees, sessionsRoot = join(homedir(), '.codex', 'sessions'), launches = [], {project} = {}) {
+  const events = [], usage = {}, instructions = {}, limits = new Map()
+  if (project && !project.bindings.size) return {events, usage, instructions, limits:[]}
   const days = []
   for (const year of (await directories(sessionsRoot)).slice(0,2)) {
     const yearPath = join(sessionsRoot, year)
@@ -81,27 +100,37 @@ export async function codexConversations(worktrees, sessionsRoot = join(homedir(
     }
     if (days.length >= 3) break
   }
-  const events = [], usage = {}, instructions = {}, limits = new Map()
   const workspace = dirname(worktrees)
+  const seen = new Set()
   for (const day of days.slice(0,3)) {
     for (const entry of await readdir(day, {withFileTypes:true}).catch(() => [])) {
       if (!entry.isFile() || !/^rollout-.*\.jsonl$/.test(entry.name)) continue
+      const listedId = entry.name.slice(-42, -6).toLowerCase()
+      if (project && (!project.bindings.has(listedId) || seen.has(listedId))) continue
       let file
       try {
         const path = join(day,entry.name)
         file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
         const stat = await file.stat()
         if (!stat.isFile()) continue
-        const head = Buffer.alloc(Math.min(stat.size, maxBytes))
-        const {bytesRead} = await file.read(head,0,head.length,0)
-        const meta = record(head.subarray(0,bytesRead).toString('utf8').split('\n',1)[0])
+        const meta = await sessionMetadata(file,stat.size)
         if (meta?.type !== 'session_meta') continue
-        const {cwd,id} = meta.payload ?? {}
+        let {cwd,id} = meta.payload ?? {}
         if (typeof cwd !== 'string' || !/^[\da-f-]{36}$/i.test(id ?? '')) continue
-        const bound = launches.find(event => event.provider === 'codex' && event.boundId === id)
-        const ticket = cwd === workspace ? bound?.session : relative(worktrees,cwd).split(sep)[0]
-        if (generic ? !inWorkspace(workspace,cwd) : !/^ETP-\d+$/.test(ticket)) continue
-        const session = generic ? bound?.session ?? id : ticket
+        let bound, session
+        if (project) {
+          id = id.toLowerCase()
+          if (!codexThreadId.test(id) || id !== listedId || !isAbsolute(cwd)) continue
+          cwd = await realpath(cwd)
+          if (!project.roots.some(root => inWorkspace(root,cwd))) continue
+          bound = project.bindings.get(id)
+          session = bound.session
+          seen.add(id)
+        } else {
+          bound = launches.find(event => event.provider === 'codex' && event.boundId === id)
+          session = cwd === workspace ? bound?.session : relative(worktrees,cwd).split(sep)[0]
+          if (!/^ETP-\d+$/.test(session)) continue
+        }
         const {state, partial} = await follow(path, file, stat, createState,
           (state, row) => consume(state, row, {workspace, cwd}))
         const messages = state.legacy.some(m => m.agent === 'Codex') ? state.legacy
@@ -110,14 +139,18 @@ export async function codexConversations(worktrees, sessionsRoot = join(homedir(
         usage[id] = codexUsage(state.snapshot, {partial})
         usage[id].firstObservedInput = state.firstInput
         usage[id].peakObservedInput = state.peakInput
-        for (const [key, item] of state.limits) {
+        for (const [key, item] of project ? [] : state.limits) {
           if (!limits.has(key) || item.time > limits.get(key).time) limits.set(key, item)
         }
         // Only the typed user message counts; developer and system context is never read.
         instructions[id] = {recorded:partial ? null : state.first, role:bound?.session === session ? bound.agent : null}
-        events.push({time:meta.timestamp, ...common, type:'activity', agent:'Codex', action:'Sesión', marker:true,
+        if (project) common.provider = 'Codex'
+        events.push({time:meta.timestamp, ...common, type:'activity', agent:project ? bound.agent : 'Codex', action:'Sesión', marker:true,
           text:messages.length || state.tools.length ? 'Conversación local' : 'Aún no hay mensajes disponibles'})
-        for (const event of [...messages, ...state.tools]) events.push({...event, ...common})
+        for (const event of [...messages, ...state.tools]) {
+          const agent = project && event.agent !== 'Usuario' ? bound.agent : event.agent
+          events.push({...event, ...common, agent})
+        }
       } catch { /* The session may disappear while Codex rotates local files. */ }
       finally { await file?.close() }
     }

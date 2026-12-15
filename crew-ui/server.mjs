@@ -1,8 +1,10 @@
-import { bindRuns } from './links.mjs'
+import { bindRuns, linkListeners } from './links.mjs'
 import { progress } from './progress.mjs'
 import { recentMetrics, metricsSummary } from './context.mjs'
+import { optimize } from './improvement.mjs'
+import { projectRoles } from './lifecycle.mjs'
 import { createServer } from 'node:http'
-import { open, readFile, readdir, realpath } from 'node:fs/promises'
+import { lstat, open, readFile, readdir, realpath, stat } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { dirname, resolve } from 'node:path'
@@ -12,6 +14,7 @@ import { claudeEvents } from './claude.mjs'
 import { crewFiles, crewCatalog } from './crew.mjs'
 import { bounded } from './redact.mjs'
 import { codexConversations } from './transcripts.mjs'
+import { codexThreadId } from '../tools/state-root.mjs'
 
 import { trackCrewChanges } from './changes.mjs'
 
@@ -22,29 +25,91 @@ const row = /^(\S+) {2}(\S+) {2}(\S+) {2}(\S+) {2}(.*)$/
 const message = /^MODEL (\S+) MESSAGE (.*)$/
 const maxBytes = 512 * 1024
 
-async function recentEvents(log) {
+async function recentLines(log, {privateFile = false} = {}) {
   let file
   try { file = await open(log, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK) }
   catch (error) { if (error.code === 'ENOENT') return []; throw error }
   try {
     const stat = await file.stat()
     if (!stat.isFile()) throw new Error('Expected a regular log file')
+    if (privateFile && (stat.nlink !== 1 || (stat.mode & 0o077))) return []
     const start = Math.max(0, stat.size - maxBytes)
     const buffer = Buffer.alloc(stat.size - start)
     const { bytesRead } = await file.read(buffer, 0, buffer.length, start)
     const lines = buffer.subarray(0, bytesRead).toString('utf8').split('\n')
     if (start) lines.shift()
     lines.pop()
-    return lines.slice(-2000).flatMap(line => {
-      const parts = row.exec(line)
-      if (!parts) return []
-      const [, time, session, identity, action, detail] = parts
-      const chat = message.exec(detail)
-      if (!chat && action === 'say') return []
-      return [{time, session, agent: identity.replace(/^requested_by=/, ''), action,
-        type: chat ? 'message' : 'activity', model: chat?.[1] ?? null, text: bounded(chat?.[2] ?? detail, 16000)}]
-    })
+    return lines
   } finally { await file.close() }
+}
+
+async function recentEvents(log, {etendo}) {
+  return (await recentLines(log)).slice(-2000).flatMap(line => {
+    const parts = row.exec(line)
+    if (!parts) return []
+    const [, time, session, identity, action, detail] = parts
+    const chat = message.exec(detail)
+    if (!chat && action === 'say') return []
+    const requested = identity.startsWith('requested_by=')
+    return [{time, session, agent:identity.replace(/^requested_by=/, ''), action,
+      ...(!etendo && requested ? {requested} : {}),
+      ...(!etendo && action === 'listen' && !requested ? {provider:'Codex'} : {}),
+      type:chat ? 'message' : 'activity', model:chat?.[1] ?? null, text:bounded(chat?.[2] ?? detail, 16000)}]
+  })
+}
+
+const identityPart = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/
+async function projectBindings(state) {
+  const bindings = new Map()
+  const directory = resolve(state,'sessions')
+  if (!(await lstat(directory).catch(() => null))?.isDirectory()) return bindings
+  const lines = await recentLines(resolve(directory,'codex-links.jsonl'), {privateFile:true}).catch(() => [])
+  for (const line of lines) {
+    let binding
+    try { binding = JSON.parse(line) } catch { continue }
+    if (typeof binding?.id !== 'string' || !codexThreadId.test(binding.id) ||
+        typeof binding.session !== 'string' || !identityPart.test(binding.session) ||
+        typeof binding.agent !== 'string' || !identityPart.test(binding.agent) ||
+        typeof binding.started !== 'string' || !Number.isFinite(Date.parse(binding.started))) continue
+    const id = binding.id.toLowerCase()
+    const prior = bindings.get(id)
+    if (prior === null) continue
+    if (prior && (prior.session !== binding.session || prior.agent !== binding.agent)) {
+      bindings.set(id,null)
+      continue
+    }
+    if (prior) prior.starts.add(binding.started)
+    else bindings.set(id,{id,session:binding.session,agent:binding.agent,starts:new Set([binding.started])})
+  }
+  for (const [id, binding] of bindings) if (!binding) bindings.delete(id)
+  return bindings
+}
+
+async function projectOptimization(state, events) {
+  const scope = {etendo:false}
+  const tickets = progress(events.filter(event => event.requested),scope)
+  const improvements = optimize(tickets,[],Date.now(),scope)
+  const turns = new Map()
+  for (const event of events) {
+    if (event.action !== 'listen' || event.type !== 'activity') continue
+    const usage = /^USAGE input=(\d+) output=(\d+)$/.exec(event.text)
+    if (!usage) continue
+    const [input,output] = usage.slice(1).map(Number)
+    const entry = turns.get(event.session) ?? {session:event.session, turns:0, input:0, output:0}
+    if (![input+entry.input,output+entry.output].every(Number.isSafeInteger)) continue
+    entry.turns++
+    entry.input += input
+    entry.output += output
+    turns.set(event.session,entry)
+  }
+  let context
+  const directory = resolve(state,'optimization')
+  const folder = resolve(directory,'context')
+  if ((await lstat(directory).catch(() => null))?.isDirectory() &&
+      (await lstat(folder).catch(() => null))?.isDirectory()) {
+    try { context = metricsSummary(recentMetrics(folder)) } catch { /* No readable project metrics. */ }
+  }
+  return {context, reports:[], improvements, turns:[...turns.values()], observedAt:events.at(-1)?.time}
 }
 
 async function optimizationReports(log) {
@@ -107,15 +172,21 @@ function linkLaunches(events, launches, available) {
   })
 }
 
-export async function startUi(logPath, {etendo = false, mode} = {}) {
+export async function startUi(logPath, {etendo = false, mode, transcriptRoots = []} = {}) {
   const log = resolve(logPath)
   const state = dirname(log)
   const workspace = await realpath(resolve(state,'..'))
+  const roots = [workspace]
+  for (const path of transcriptRoots) {
+    const root = await realpath(path)
+    if (!(await stat(root)).isDirectory()) throw Error('Expected a transcript root directory')
+    roots.push(root)
+  }
   const scanChanges = trackCrewChanges(state)
   const rawPort = process.env.CREW_UI_PORT ?? '55124'
   const port = Number(rawPort)
   if (!/^\d+$/.test(rawPort) || port > 65535) throw Error('Invalid CREW_UI_PORT')
-  const identity = createHash('sha256').update(JSON.stringify([workspace,etendo,mode])).digest('base64url')
+  const identity = createHash('sha256').update(JSON.stringify([workspace,etendo,mode,[...new Set(roots)].sort()])).digest('base64url')
   const page = template.replace('<html lang="es">', '<html lang="es" data-ui="' +
     (etendo ? 'etendo' : mode ? 'project-transcripts' : 'project') + '">')
     .replace('<title>Crew · Etendo AI</title>', etendo ? '<title>Crew · Etendo AI</title>' : '<title>Crew</title>')
@@ -145,20 +216,21 @@ export async function startUi(logPath, {etendo = false, mode} = {}) {
         const catalog = await crewCatalog(workspace)
         const report = etendo
           ? await readFile(resolve(state,'optimization','roles.json'),'utf8').then(JSON.parse).catch(() => null)
-          : null
+          : {roles:projectRoles(catalog,await recentEvents(log,{etendo}))}
         for (const item of catalog) {
           if (item.group === 'agents') item.lifecycle = report?.roles?.find(role => role.name === item.name)
         }
         return send(200, 'application/json; charset=utf-8', JSON.stringify(catalog))
       }
-      const recentCrew = await recentEvents(log)
+      const recentCrew = await recentEvents(log,{etendo})
       const crew = etendo ? await bindRuns(recentCrew,state) : recentCrew
       const empty = {events:[], usage:{}, instructions:{}}
       const codexRoot = process.env.CODEX_HOME && resolve(process.env.CODEX_HOME, 'sessions')
       const claudeRoot = process.env.CLAUDE_CONFIG_DIR && resolve(process.env.CLAUDE_CONFIG_DIR, 'projects')
       const providerScope = {generic:!etendo}
+      const project = !etendo && mode === '--codex' ? {roots, bindings:await projectBindings(state)} : undefined
       const codex = mode === '--codex' || (etendo && mode === '--claude')
-        ? await codexConversations(resolve(workspace,'worktrees'),codexRoot || undefined,crew,providerScope) : empty
+        ? await codexConversations(resolve(workspace,'worktrees'),codexRoot || undefined,crew,{project}) : empty
       const claude = mode === '--claude'
         ? await claudeEvents(workspace,crew,claudeRoot || undefined,providerScope) : empty
       const byTime = (a,b) => String(a.time).localeCompare(String(b.time))
@@ -166,11 +238,13 @@ export async function startUi(logPath, {etendo = false, mode} = {}) {
       // Session markers survive the cap so every conversation stays selectable.
       const recent = new Set(native.slice(-2000))
       const available = new Set(native.filter(event => event.marker).map(event => event.session + '/' + event.sessionId))
-      const linked = linkLaunches(crew, claude.launches ?? new Map(),available)
+      const launches = linkLaunches(crew, claude.launches ?? new Map(),available)
+      const linked = project ? linkListeners(launches,project.bindings,available) : launches
       const events = [...linked, ...native.filter(e => e.marker || recent.has(e))].sort(byTime)
       const instructions = {...codex.instructions, ...claude.instructions}
-      const body = JSON.stringify({events, progress:progress(linked,{etendo}), usage:{...codex.usage, ...claude.usage}, instructions,
-        limits:codex.limits ?? [], optimization:etendo ? await optimizationReports(log) : {reports:[]}, changes:await scanChanges(),
+      const progressEvents = project ? [...linked, ...native.filter(event => event.marker)] : linked
+      const body = JSON.stringify({events, progress:progress(progressEvents,{etendo}), usage:{...codex.usage, ...claude.usage}, instructions,
+        limits:codex.limits ?? [], optimization:etendo ? await optimizationReports(log) : await projectOptimization(state,crew), changes:await scanChanges(),
         files:await crewFiles(workspace, Object.values(instructions).map(item => item.role))})
       headers.ETag = '"' + createHash('sha256').update(body).digest('base64url') + '"'
       if (req.headers['if-none-match'] === headers.ETag) return send(304, 'application/json; charset=utf-8')

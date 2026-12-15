@@ -113,7 +113,7 @@ export async function claudeEvents(workspace, crew, projects = join(homedir(), '
         const session = generic ? match?.session ?? id : direct ?? match.session
         const main = await follow(path, file, stat, createState, consume(id, workspace))
         found.push({id, match, main, started:String(root.timestamp), session,
-          agent:match?.agent ?? 'Claude', subagents:await subagentMessages(join(base, id)),
+          agent:match?.agent ?? (generic ? 'Agente' : 'Claude'), subagents:await subagentMessages(join(base, id)),
           instructions:{recorded:{time:String(root.timestamp), text:bounded(prompt, 16000)}, role:match?.agent ?? null}})
       } catch { /* A concurrent write or rotation must not stop the feed. */ }
       finally { await file?.close() }
@@ -133,8 +133,9 @@ export async function claudeEvents(workspace, crew, projects = join(homedir(), '
       .map(item => item.input + item.cacheRead + item.cacheWrite)
     usage[id].firstObservedInput = observed[0] ?? null
     usage[id].peakObservedInput = observed.reduce((peak,value) => Math.max(peak ?? 0,value), null)
-    events.push({time:started, session, sessionId:id, type:'activity', agent, action:'Sesión', marker:true, text:'Conversación local'})
-    for (const event of main.state.events) events.push({...event, session, agent:event.agent ?? agent})
+    const source = generic ? {session, provider:'Claude'} : {session}
+    events.push({time:started, ...source, sessionId:id, type:'activity', agent, action:'Sesión', marker:true, text:'Conversación local'})
+    for (const event of main.state.events) events.push({...event, ...source, agent:event.agent ?? agent})
   }
   return {events, usage, instructions, launches}
 }

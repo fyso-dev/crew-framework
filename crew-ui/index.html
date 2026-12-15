@@ -34,7 +34,7 @@ small { color:var(--fy-mute); font-size:12px; }
 .topbar { position:sticky; top:0; z-index:5; flex:none; display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; min-height:56px; padding:8px 16px; background:var(--fy-surface); border-bottom:1px solid var(--fy-line); }
 .brand { display:flex; align-items:center; gap:10px; font-weight:700; font-size:15px; }
 .brand small { height:26px; padding:0 10px; display:inline-flex; align-items:center; border-radius:var(--fy-pill); background:var(--fy-bg); color:var(--fy-text); font-size:12px; font-weight:700; }
-html:not([data-ui="etendo"]) :is(.brand small, #improve-nav, #optimization-nav, #role-summary),
+html:not([data-ui="etendo"]) :is(.brand small, .etendo-only),
 html[data-ui="project"] :is(.native, #live, label:has(#live), #total) { display:none; }
 .controls { margin-left:auto; display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; font-size:13px; }
 .seg { display:inline-flex; padding:2px; border-radius:var(--fy-pill); background:var(--fy-bg); }
@@ -337,18 +337,19 @@ details[open] > summary .more::before { content:"Ocultar"; }
 <div class="catalog-bar"><div id="catalog-controls" role="group" aria-label="Qué mirar"></div>
 <label class="search"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="catalog-search" type="search" placeholder="Buscá un agente o una capacidad" aria-label="Buscar en Mi Crew"></label></div>
 <section id="role-summary" hidden>
-<p>Los roles activos se ofrecen al iniciar. Para buscar en toda la biblioteca, usá <code>bin/crew agents Cypress</code> o escribí en el buscador el nombre de una capacidad.</p>
+<p class="etendo-only">Los roles activos se ofrecen al iniciar. Para buscar en toda la biblioteca, usá <code>bin/crew agents Cypress</code> o escribí en el buscador el nombre de una capacidad.</p>
 <label>Estado <select id="role-filter"><option value="">Todos</option></select></label>
 <details><summary>Cómo se clasifica el equipo</summary>
-<p>Activo con 5 sesiones históricas o 5 inicios de Crew y actividad en los últimos 90 días. Especialista con uso previo o una función protegida. Dormido sin actividad identificada. Se propone revisar roles sin uso con al menos 80 % de coincidencia de vocabulario en su descripción.</p>
-<p>Historial local de Etendo AI y Schema Forge. Sesiones e inicios pueden coincidir. Los resultados de comandos no acreditan la aceptación de una tarea. Las referencias indican rutas mencionadas por herramientas.</p>
-</details>
+<p class="etendo-only">Activo con 5 sesiones históricas o 5 inicios de Crew y actividad en los últimos 90 días. Especialista con uso previo o una función protegida. Dormido sin actividad identificada. Se propone revisar roles sin uso con al menos 80 % de coincidencia de vocabulario en su descripción.</p>
+<p class="etendo-only">Historial local de Etendo AI y Schema Forge. Sesiones e inicios pueden coincidir. Los resultados de comandos no acreditan la aceptación de una tarea. Las referencias indican rutas mencionadas por herramientas.</p>
+<p id="project-role-method" hidden>Actividad del registro reciente del proyecto. Activo con al menos cinco sesiones o inicios y actividad en los últimos 90 días. Especialista con uso observado. Dormido sin actividad observada.</p></details>
 </section><div id="catalog-list"></div>
 </section></main>
 </div>
 <script>
 /*__MARKDOWN__*/
 const etendo = document.documentElement.dataset.ui === 'etendo';
+document.querySelector('#project-role-method').hidden = etendo;
 const sessions = document.querySelector('#sessions');
 const feed = document.querySelector('#feed');
 const timeline = document.querySelector('#timeline');
@@ -374,7 +375,7 @@ let shown = '', knownSessions = null;
 live.checked = new URLSearchParams(location.hash.slice(1)).get('live') !== '0';
 let progressData = [];
 function improvementView() {
-  return etendo && new URLSearchParams(location.hash.slice(1)).get('view') === 'improve';
+  return new URLSearchParams(location.hash.slice(1)).get('view') === 'improve';
 }
 function progressView() {
   return new URLSearchParams(location.hash.slice(1)).get('view') === 'progress';
@@ -383,7 +384,7 @@ function catalogView() {
   return new URLSearchParams(location.hash.slice(1)).get('view') === 'crew';
 }
 function optimizationView() {
-  return etendo && new URLSearchParams(location.hash.slice(1)).get('view') === 'token-saver';
+  return new URLSearchParams(location.hash.slice(1)).get('view') === 'token-saver';
 }
 function saveSelection() {
   const url = new URL(location.href);
@@ -400,6 +401,8 @@ function element(tag, text, css) {
   if (css) node.className = css;
   return node;
 }
+const projectRoles = new Map([['developer','Desarrollador'],['reviewer','Revisor'],['supervisor','Supervisor'],['qa','QA']]);
+const roleLabel = agent => etendo ? agent : projectRoles.get(agent?.toLowerCase()) ?? agent;
 // Mascot body paths adapted from OpenMausBot (Apache-2.0), see crew-ui/OPENMAUSBOT-LICENSE
 // Each body is [path, fit transform, face x, face y].
 const MASCOT_BODIES = {
@@ -451,7 +454,7 @@ function mascot(name, size = 32, dormant = false) {
     svgNode('rect', {x:'17', y:'-28', width:'20', height:'47', rx:'10'}),
     svgNode('path', {d:'M-13 30 Q0 42 13 30', fill:'none', stroke:'#ffffff', 'stroke-width':'7', 'stroke-linecap':'round'}),
   ]);
-  const svg = svgNode('svg', {width:String(size), height:String(size), viewBox:'-15 -15 258.541 258.541', role:'img', 'aria-label':label, class:'mascot'}, [
+  const svg = svgNode('svg', {width:String(size), height:String(size), viewBox:'-15 -15 258.541 258.541', role:'img', 'aria-label':roleLabel(label), class:'mascot'}, [
     svgNode('defs', {}, [gradient]),
     svgNode('path', {transform:fit, d:path, fill:'url(#' + id + ')'}),
     face,
@@ -545,14 +548,16 @@ function render(force = false) {
   if (showProgress) { renderProgress(); return; }
   if (showCatalog) { renderCatalog(); return; }
   if (showOptimization) {
-    renderOptimization();
+    if (etendo) renderOptimization();
+    else renderProjectOptimization();
     return;
   }
   const scoped = all.filter(e => !selected || e.session === selected);
-  const visible = scoped.filter(e => !e.sessionId && (activity.checked || e.type === 'message'));
+  const visible = scoped.filter(e => !e.sessionId && (e.type === 'message' ||
+    (activity.checked && (etendo || e.action !== 'listen' || e.requested))));
   const sessionLinks = new Map();
   for (const event of scoped) {
-    if (!event.sessionId || sessionLinks.has(event.sessionId)) continue;
+    if (!event.sessionId || (!etendo && !event.marker) || sessionLinks.has(event.sessionId)) continue;
     sessionLinks.set(event.sessionId, {...event, type:'session-link'});
   }
   const items = [...visible, ...sessionLinks.values()].sort((a,b) => String(a.time).localeCompare(String(b.time)));
@@ -568,13 +573,41 @@ function duration(ms) {
   return Math.floor(seconds/60) + ' min ' + seconds%60 + ' s';
 }
 let improvementSignature = '';
+function renderProjectImprovements(box, plans, proposals) {
+  box.replaceChildren(element('p', optimization.observedAt
+    ? 'Última actividad observada · ' + clock.format(new Date(optimization.observedAt))
+    : 'Sin actividad registrada.'));
+  if (!plans.length) box.append(element('p','Aún no hay evidencia de patrones repetidos en el registro reciente.'));
+  for (const plan of plans) {
+    const card = element('article');
+    const sample = plan.before;
+    card.append(element('h2',plan.title),element('small',plan.key.split('/').join(' · ')),
+      element('p',sample.hits + ' de ' + sample.runs + ' con esta señal · ' + sample.failures + ' fallos · ' + duration(sample.seconds*1000) + ' de media'),
+      element('p',plan.action),element('small','Propuesta pendiente de verificar en una ejecución comparable.'));
+    for (const session of plan.tickets) {
+      const link = element('a',session,'session-link');
+      link.href = '#' + new URLSearchParams({view:'progress',ticket:session});
+      card.append(' ',link);
+    }
+    box.append(card);
+  }
+  if (proposals.length) box.append(element('h2','Propuestas del equipo'));
+  for (const event of proposals.reverse()) {
+    const card = element('article');
+    const link = element('a',event.session,'session-link');
+    link.href = '#' + new URLSearchParams({ticket:event.session});
+    card.append(element('strong',event.agent), ' · ', link, element('p',event.text.slice(8)));
+    box.append(card);
+  }
+}
 function renderImprovements() {
   const plans = optimization.improvements ?? [];
   const proposals = all.filter(event=>event.type === 'message' && event.text.startsWith('IMPROVE '));
-  const signature = JSON.stringify([plans,proposals,optimization.checkedAt]);
+  const signature = JSON.stringify([plans,proposals,optimization.checkedAt,optimization.observedAt]);
   if (signature === improvementSignature) return;
   improvementSignature = signature;
   const box = document.querySelector('#improve');
+  if (!etendo) return renderProjectImprovements(box,plans,proposals);
   box.replaceChildren(element('small',optimization.checkedAt ? 'Última evaluación · ' + clock.format(new Date(optimization.checkedAt)) : 'Esperando la primera evaluación'));
   const how = element('section', undefined, 'how');
   how.setAttribute('aria-label', 'Cómo funciona');
@@ -706,7 +739,9 @@ function renderProgress() {
       const row = element('div',undefined,'step' + (alerts.length || step.failed ? ' warn' : step.end ? '' : ' busy') + (step.failed ? ' failed' : ''));
       const top = element('div', undefined, 'step-top');
       const who = element('div');
-      who.append(element('strong', step.action), element('small', step.agent || 'Sin agente'));
+      const agent = step.agent || 'Sin agente';
+      who.append(element('strong', etendo ? step.action : roleLabel(agent)),
+        element('small', etendo ? agent : step.action));
       top.append(mascot(step.agent || 'Agente', 30), who);
       const foot = element('div', undefined, 'step-foot');
       const elapsedText = element('span',duration(elapsed),'dur');
@@ -716,18 +751,41 @@ function renderProgress() {
       if (step.conversationId) {
         const link = element('a', step.exact ? 'Conversación' : 'Conversación probable','session-link');
         link.href = '#' + new URLSearchParams({ticket:ticket.session,session:step.conversationId});
+        if (!etendo) link.setAttribute('aria-label', 'Abrir conversación de ' + roleLabel(step.agent));
         row.append(link);
       }
       const source = step.local ? 'Proceso local' : step.conversationId ? '' : 'Sin sesión vinculada';
-      row.append(element('small',[clock.format(new Date(step.start)),source,step.exit && 'exit=' + step.exit].filter(Boolean).join(' · ')));
+      row.append(element('small',[!etendo && step.provider, !etendo && step.model !== 'unknown' && step.model,
+        !etendo && step.conversationId, clock.format(new Date(step.start)), source,
+        step.exit && 'exit=' + step.exit].filter(Boolean).join(' · ')));
       if (alerts.length) row.append(element('div',alerts.join(' · '),'step-alert'));
       if (step.end) finished.append(row);
       else running.append(row);
     }
     if (running.childElementCount) card.append(running);
     history.append(finished);
-    for (const block of ticket.blocked) history.append(element('p',block.action + ' · Duplicado evitado · ' + clock.format(new Date(block.time)), 'muted'));
-    if (!active.length && ended.length) card.append(element('p','Último cierre registrado · ' + ended.sort((a,b)=>b.end-a.end)[0].action, 'muted'));
+    for (const block of ticket.blocked) history.append(element('p',
+      (etendo ? [block.action, 'Duplicado evitado'] : [roleLabel(block.agent), 'Duplicado evitado', block.action])
+        .concat(clock.format(new Date(block.time))).join(' · '), 'muted'));
+    if (!active.length && ended.length) {
+      const last = ended.sort((a,b)=>b.end-a.end)[0];
+      card.append(element('p','Último cierre registrado · ' + (etendo ? last.action : roleLabel(last.agent)), 'muted'));
+    }
+    const conversations = element('div', undefined, 'steps');
+    for (const conversation of ticket.conversations ?? []) {
+      const label = roleLabel(conversation.agent);
+      const row = element('div', undefined, 'step');
+      const top = element('div', undefined, 'step-top');
+      const who = element('div');
+      who.append(element('strong', label), element('small', conversation.provider));
+      top.append(mascot(conversation.agent, 30), who);
+      const link = element('a','Conversación','session-link');
+      link.href = '#' + new URLSearchParams({ticket:ticket.session,session:conversation.id});
+      link.setAttribute('aria-label', 'Abrir conversación de ' + label);
+      row.append(top, link, element('small', conversation.id));
+      conversations.append(row);
+    }
+    if (conversations.childElementCount) card.append(conversations);
     card.append(history);
     box.append(card);
   }
@@ -812,7 +870,7 @@ function catalogEntry(item, group, calls, asChip) {
   if (role) {
     const date = role.last ? ' · Último uso ' + new Date(role.last).toLocaleDateString('es-AR') : '';
     content.append(element('p', roleLabels[role.status] + date));
-    content.append(element('p', 'Sesiones con rol · Etendo AI ' + (role.sessions-role.schema) + ' · Schema Forge ' + role.schema));
+    content.append(element('p', etendo ? 'Sesiones con rol · Etendo AI ' + (role.sessions-role.schema) + ' · Schema Forge ' + role.schema : 'Sesiones recientes con actividad · ' + role.sessions));
     content.append(element('p', 'Crew · ' + role.starts + ' inicios · ' + role.passed + ' comandos correctos · ' + role.failed + ' fallidos'));
     content.append(element('p', role.measured ? 'Promedio de tokens registrados por sesión · ' + Math.round(role.tokens/role.measured).toLocaleString('es-AR') + ' (' + role.measured + ' sesiones medidas)' : 'Consumo por sesión sin datos suficientes'));
     if (role.protected) content.append(element('p','Función protegida. Mantener disponible.'));
@@ -907,6 +965,53 @@ function kpi(value, label) {
   const tile = element('div', undefined, 'kpi');
   tile.append(element('div', label, 'lbl'), element('div', value, 'num'));
   return tile;
+}
+function renderProjectOptimization() {
+  const turns = optimization.turns ?? [];
+  const metrics = optimization.context;
+  const markers = all.filter(event => event.marker && usage[event.sessionId]?.known);
+  const signature = JSON.stringify([turns,metrics,markers]);
+  if (signature === optimizationSignature) return;
+  optimizationSignature = signature;
+  document.querySelector('#optimization-label').textContent = 'Mediciones del proyecto';
+  const box = document.querySelector('#optimization-reports');
+  box.replaceChildren();
+  const format = value => value.toLocaleString('es-AR');
+  if (turns.length) {
+    box.append(element('h3','Tokens registrados por Crew'));
+    for (const {session, turns:count, input, output} of turns) {
+      const row = element('p');
+      const link = element('a',session,'session-link');
+      link.href = '#' + new URLSearchParams({ticket:session});
+      row.append(link, ' · ' + count + (count === 1 ? ' turno' : ' turnos') + ' · ' + format(input) +
+        ' tokens de entrada · ' + format(output) + ' de salida');
+      box.append(row);
+    }
+    box.append(element('small','Turnos completados informados por Codex en el registro reciente de Crew.'));
+  } else {
+    box.append(element('p','Sin tokens registrados en el registro reciente de Crew.'));
+  }
+  if (metrics?.runs) {
+    const bytes = value => format(value) + ' B';
+    const saved = metrics.raw - metrics.sent - metrics.recovered;
+    box.append(element('h3','Context Optimizer · ' + metrics.runs + ' ejecuciones'),
+      element('p','Original · ' + bytes(metrics.raw) + ' · Entregado · ' + bytes(metrics.sent) +
+        ' · Recuperado · ' + bytes(metrics.recovered)),
+      element('p',(saved >= 0 ? 'Reducción neta · ' : 'Volumen adicional · ') + bytes(Math.abs(saved))));
+  } else {
+    box.append(element('p','Sin mediciones del Context Optimizer.'));
+  }
+  if (markers.length) {
+    box.append(element('h3','Conversaciones con uso medido'));
+    for (const {session,sessionId,agent} of markers) {
+      const link = element('a',session + ' · ' + agent + ' · ' + sessionId.slice(0,8),'session-link');
+      link.href = '#' + new URLSearchParams({ticket:session,session:sessionId});
+      box.append(link);
+    }
+  }
+  const link = element('a','Ver mejoras basadas en la actividad registrada','session-link');
+  link.href = '#view=improve';
+  box.append(link);
 }
 function renderOptimization() {
   const reports = optimization.reports;
@@ -1067,7 +1172,7 @@ let crewSignature = '';
 function renderProjectActivity(scoped) {
   const accesses = scoped.filter(e => e.crew?.some(path => /(?:^|\/)\.crew\/(?:skills|agents|knowledge|tools)(?:\/|$)/.test(path)));
   const recent = [
-    ...accesses.slice(-10).map(e => ({time:Date.parse(e.time), label:e.agent + ' · ' + e.action + ' · ' + e.crew.join(', ') + ' · ' + (statusLabels[e.status] ?? 'referenciado')})),
+    ...accesses.slice(-10).map(e => ({time:Date.parse(e.time), label:roleLabel(e.agent) + ' · ' + e.action + ' · ' + e.crew.join(', ') + ' · ' + (statusLabels[e.status] ?? 'referenciado')})),
     ...changes.map(e => ({time:e.time, label:e.kind + ' · ' + e.path + ' · sin atribución'})),
   ].sort((a,b) => b.time-a.time).slice(0,10);
   const signature = JSON.stringify(recent);
@@ -1085,7 +1190,7 @@ function renderNative(scoped, force) {
     const prior = options.get(event.sessionId);
     options.set(event.sessionId, {
       id:event.sessionId, ticket:event.session, time:event.time, started:prior?.started ?? event.time,
-      agent:event.agent === 'Usuario' ? prior?.agent ?? 'Agente' : event.agent
+      agent:!etendo && prior && !event.marker ? prior.agent : event.agent === 'Usuario' ? prior?.agent ?? 'Agente' : event.agent
     });
   }
   const ordered = [...options.values()].sort((a,b) => String(b.time).localeCompare(String(a.time)));
@@ -1097,7 +1202,10 @@ function renderNative(scoped, force) {
   const placeholder = element('option', 'Sin sesiones');
   placeholder.value = '';
   nativeSession.replaceChildren(...(ordered.length ? ordered.map(session => {
-    const option = element('option', [selected ? null : session.ticket, usage[session.id]?.provider, session.agent, session.id.slice(0,8)].filter((part,index,list) => part && list.indexOf(part) === index).join(' · '));
+    const identity = etendo
+      ? [selected ? null : session.ticket, usage[session.id]?.provider, session.agent]
+      : [roleLabel(session.agent), usage[session.id]?.provider, selected ? null : session.ticket];
+    const option = element('option', [...identity, etendo ? session.id.slice(0,8) : session.id].filter((part,index,list) => part && list.indexOf(part) === index).join(' · '));
     option.value = session.id;
     return option;
   }) : [placeholder]));
@@ -1199,7 +1307,7 @@ function renderInstructions(active) {
   if (!active) return;
   const details = element('details');
   details.open = open;
-  details.append(element('summary', 'Instrucciones de Crew · ' + (role ? 'rol ' + role : 'sin rol identificado')));
+  details.append(element('summary', 'Instrucciones de Crew · ' + (role ? 'rol ' + roleLabel(role) : 'sin rol identificado')));
   const block = (title, note, text) => {
     details.append(element('h3', title), element('p', note));
     if (text === null) return;
@@ -1216,7 +1324,7 @@ function renderInstructions(active) {
     info?.recorded?.text ?? null);
   block('Actual · definición del rol' + (roleFile ? ' (.crew/agents/' + role + '.md)' : ''),
     roleFile ? 'Archivo en disco, modificado el ' + when(roleFile.modified) + '.' + changed(roleFile)
-        + ' El vínculo sesión–rol está reconstruido a partir del inicio registrado en live.log.'
+        + (etendo ? ' El vínculo sesión–rol proviene del inicio registrado.' : ' El vínculo sesión–rol proviene del hilo registrado por Crew.')
       : role ? 'No disponible: no existe .crew/agents/' + role + '.md.' : 'No disponible: ningún rol de Crew quedó vinculado a esta sesión.',
     roleFile?.text ?? null);
   block('Actual · propósito del proyecto (.crew/purpose.md)',
@@ -1246,9 +1354,10 @@ function renderTool(e, when) {
   const elapsed = Number.isFinite(e.durationMs)
     ? ' · ' + (e.durationMs < 1000 ? e.durationMs + ' ms' : (e.durationMs / 1000).toLocaleString('es', {maximumFractionDigits:2}) + ' s')
     : '';
-  summary.append(element('strong', e.agent), document.createTextNode(' · ' + e.action + ' '),
+  summary.append(element('strong', roleLabel(e.agent)), document.createTextNode(' · ' + e.action + ' '),
     element('span', statusLabels[e.status] ?? statusLabels.unknown, 'badge'),
-    document.createTextNode(e.title ? ' ' + e.title + ' ' : ' '), element('small', when + elapsed));
+    document.createTextNode(e.title ? ' ' + e.title + ' ' : ' '),
+    element('small', [e.provider, when + elapsed].filter(Boolean).join(' · ')));
   if (e.crew) summary.append(document.createTextNode(' '), element('span', '.crew', 'crew-badge'));
   entry.append(summary, element('small', 'ID de llamada: ' + e.callId));
   if (e.crew) {
@@ -1264,10 +1373,12 @@ function renderTool(e, when) {
 function renderEvent(e) {
     if (e.type === 'session-link') {
       const row = element('div',undefined,'activity');
-      const link = element('a',e.sessionId,'session-link');
+      const link = element('a',etendo ? e.sessionId : 'Conversación','session-link');
       link.href = '#' + new URLSearchParams({ticket:e.session,session:e.sessionId});
       link.title = 'Abrir conversación de solo lectura';
-      row.append(element('strong',e.agent), document.createTextNode(' · Sesión · '), link);
+      if (!etendo) link.setAttribute('aria-label', 'Abrir conversación de ' + roleLabel(e.agent));
+      row.append(element('strong',roleLabel(e.agent)), etendo ? ' · Sesión · ' : ' · ', link);
+      if (!etendo) row.append(element('small',[e.provider,e.sessionId].filter(Boolean).join(' · ')));
       return row;
     }
     const time = new Date(e.time);
@@ -1276,20 +1387,22 @@ function renderEvent(e) {
     if (e.type !== 'message') {
       const entry = element('div', undefined, /^FAIL\b/.test(e.text) ? 'activity failed' : 'activity');
       const status = e.text.replace(/^START\b/, 'Inició').replace(/^END\b/, 'Terminó').replace(/^FAIL\b/, 'Falló');
-      entry.append(element('strong', e.agent), document.createTextNode(' · ' + e.action + ' · ' + status + ' · '),
-        element('small', [selected ? null : e.session, e.sessionId, when].filter(Boolean).join(' · ')));
+      entry.append(element('strong', roleLabel(e.agent)), document.createTextNode(' · ' + e.action + ' · ' + status + ' · '),
+        element('small', [e.provider, selected ? null : e.session, e.sessionId, when].filter(Boolean).join(' · ')));
       if (e.conversationId) {
         const link = element('a', e.boundId ? 'Abrir conversación' : 'Conversación probable', 'session-link');
         link.href = '#' + new URLSearchParams({ticket:e.session, session:e.conversationId});
+        if (!etendo) link.setAttribute('aria-label', 'Abrir conversación de ' + roleLabel(e.agent));
         entry.append(' · ', link);
       }
       return entry;
     }
     const entry = element('article', undefined, e.agent === 'Usuario' ? 'message user' : 'message');
+    const label = roleLabel(e.agent);
     const avatar = e.agent === 'Usuario' ? null : mascot(e.agent, 32);
     const bubble = element('div', undefined, 'bubble');
     const meta = element('div', undefined, 'meta');
-    meta.append(element('strong',e.agent), element('small', [selected ? null : e.session, e.sessionId, e.model === 'unknown' ? null : e.model, when].filter(Boolean).join(' · ')));
+    meta.append(element('strong',label), element('small', [e.provider, selected ? null : e.session, e.sessionId, e.model === 'unknown' ? null : e.model, when].filter(Boolean).join(' · ')));
     const body = element('div', undefined, 'markdown');
     body.append(...parseMarkdown(e.text).map(buildMarkdown));
     bubble.append(meta, body);

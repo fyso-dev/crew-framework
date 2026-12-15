@@ -6,14 +6,14 @@ const protectedRoles = new Set(['alex','qa','workflow','token-saver','vigia-ui']
 const words = text => new Set(text.toLowerCase().match(/[a-z0-9]{3,}/g) ?? [])
 const shared = (left,right) => [...left].filter(word => right.has(word)).length
 
-export function classify(roles, now = Date.now()) {
+export function classify(roles, now = Date.now(), {etendo = true} = {}) {
   for (const role of roles) {
     const age = (now - Date.parse(role.last)) / 86400000
     const recurring = Math.max(role.sessions,role.starts) >= 5 && age <= 90
-    role.status = recurring ? 'active' : role.last || protectedRoles.has(role.name) ? 'specialist' : 'dormant'
-    role.protected = protectedRoles.has(role.name)
+    role.protected = etendo && protectedRoles.has(role.name)
+    role.status = recurring ? 'active' : role.last || role.protected ? 'specialist' : 'dormant'
     if (role.protected || role.last || role.terms.size < 5) continue
-    const similar = roles.find(other => other !== role && !protectedRoles.has(other.name)
+    const similar = roles.find(other => other !== role && (!etendo || !protectedRoles.has(other.name))
       && shared(role.terms,other.terms) / new Set([...role.terms,...other.terms]).size >= 0.8)
     if (similar) {
       role.status = 'review'
@@ -21,6 +21,24 @@ export function classify(roles, now = Date.now()) {
     }
   }
   return roles.map(({terms,...role}) => role)
+}
+
+export function projectRoles(catalog, events) {
+  const roles = new Map(catalog.filter(item => item.group === 'agents').map(item => [item.name, {
+    name:item.name, terms:words(item.text?.match(/^description: *(.*)$/m)?.[1] ?? ''),
+    sessions:new Set(), starts:0, passed:0, failed:0, last:null,
+  }]))
+  for (const event of events) {
+    const role = roles.get(event.agent)
+    if (!role || !(event.type === 'message' || event.requested || event.action === 'listen')) continue
+    role.sessions.add(event.session)
+    if (event.time > (role.last ?? '')) role.last = event.time
+    if (!event.requested) continue
+    if (/^START\b/.test(event.text)) role.starts++
+    if (/^END exit=0\b/.test(event.text)) role.passed++
+    if (/^FAIL\b/.test(event.text)) role.failed++
+  }
+  return classify([...roles.values()].map(role => ({...role,sessions:role.sessions.size})), Date.now(), {etendo:false})
 }
 
 export async function refreshRoles(workspace, state) {

@@ -3,10 +3,11 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { createHash } from 'node:crypto'
-import { cpSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync, symlinkSync, linkSync, readlinkSync, realpathSync, unlinkSync } from 'node:fs'
+import { appendFileSync, cpSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync, symlinkSync, linkSync, readlinkSync, realpathSync, unlinkSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter as pathDelimiter, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
 
 const source = fileURLToPath(new URL('../', import.meta.url))
 const read = file => readFileSync(file, 'utf8')
@@ -96,6 +97,63 @@ async function openUi(program, args, options, check) {
   }
 }
 
+function checkRoleView(html, data, task, developerId, reviewerId) {
+  class Node {
+    children = []
+    dataset = {}
+    constructor(tag) { this.tag = tag }
+    append(...children) { this.children.push(...children) }
+    replaceChildren(...children) { this.children = children }
+    insertBefore(node, before) {
+      this.children = this.children.filter(child => child !== node)
+      this.children.splice(before ? this.children.indexOf(before) : this.children.length, 0, node)
+      node.remove = () => { this.children = this.children.filter(child => child !== node) }
+    }
+    get childElementCount() { return this.children.filter(child => child instanceof Node).length }
+    get lastElementChild() { return this.children.at(-1) }
+    closest() { return this }
+    querySelector() { return null }
+    querySelectorAll() { return [] }
+    setAttribute() {}
+  }
+  const nodes = new Map()
+  const select = id => {
+    if (!nodes.has(id)) nodes.set(id,new Node(id))
+    return nodes.get(id)
+  }
+  const descendants = (node, tag) => node.children.flatMap(child =>
+    typeof child === 'string' ? [] : [...(child.tag === tag ? [child] : []), ...descendants(child,tag)])
+  const document = {documentElement:{dataset:{ui:'project-transcripts'}}, querySelector:select,
+    createElementNS:(_namespace, tag) => new Node(tag),
+    createElement:tag => new Node(tag), createTextNode:text => text}
+  select('#activity').checked = true
+  const location = {hash:'#view=progress&ticket=' + task}
+  const labels = []
+  let hashchange
+  const script = html.split('<script>')[1].split('</script>')[0].replace(/\brefresh\(\);\s*$/, '')
+  runInNewContext(script + `
+    ({events:all, progress:progressData, usage, instructions, files} = data);
+    testLabels.push(...['developer', 'reviewer', 'supervisor', 'qa', 'Luna', 'Usuario'].map(roleLabel));
+    render(true);
+  `,{document, location, URLSearchParams, setInterval:() => {},
+    window:{addEventListener:(_, listener) => { hashchange = listener }}, data, testLabels: labels})
+  assert.deepEqual(labels,['Desarrollador','Revisor','Supervisor','QA','Luna','Usuario'])
+  const labelsIn = id => descendants(select(id),'strong').map(node => node.textContent)
+  assert.deepEqual(labelsIn('#progress'),['Revisor','Desarrollador'])
+  const reviewLink = descendants(select('#progress'),'a').find(node => node.href.includes(reviewerId))
+  assert.ok(reviewLink)
+  location.hash = reviewLink.href
+  hashchange()
+  assert.equal(select('#native-session').value,reviewerId)
+  assert.deepEqual(labelsIn('#native-timeline'),['Usuario','Revisor','Revisor'])
+  const options = select('#native-session').children
+  assert.ok(options.find(node => node.value === developerId).textContent.startsWith('Desarrollador · Codex'))
+  assert.ok(options.find(node => node.value === reviewerId).textContent.startsWith('Revisor · Codex'))
+  assert.equal(descendants(select('#timeline'),'a').filter(node => node.textContent === 'Conversación').length,2)
+  assert.ok(labelsIn('#timeline').every(label => ['Desarrollador','Revisor'].includes(label)))
+  assert.doesNotMatch(JSON.stringify(select('#timeline')),/ · listen · /)
+}
+
 test('offline npm install serves Crew logs and only explicitly selected project transcripts', async t => {
   const {root, cli, run} = installedCrew(t)
   const workspace = join(realpathSync(root),'Crew project')
@@ -104,12 +162,35 @@ test('offline npm install serves Crew logs and only explicitly selected project 
   mkdirSync(other)
   run(workspace,'init','Fixture purpose')
   run(other,'init','Other purpose')
-  const actor = { ...process.env, CREW_SESSION:'example-session', CREW_AGENT:'builder', CREW_MODEL:'fixture' }
+  const actor = { ...process.env, CREW_SESSION:'BOARD-003', CREW_AGENT:'builder', CREW_MODEL:'fixture' }
   const crew = (cwd,...args) => execFileSync(cli,args,{cwd,env:actor,encoding:'utf8'})
+  const threadId = suffix => '00000000-0000-4000-8000-00000000000' + suffix
+  const listen = (cwd, suffix, state, extra = []) => execFileSync(cli,['listen','--state-root',state],{
+    cwd,env:actor,encoding:'utf8',input:[{type:'thread.started',thread_id:threadId(suffix)}, ...extra]
+      .map(event => JSON.stringify(event)).join('\n') + '\n',
+  })
   crew(workspace,'say','visible Crew message')
+  crew(workspace,'say','IMPROVE Fixture proposal')
   crew(workspace,'run','fixture-check',process.execPath,'-e','')
+  for (let i = 0; i < 2; i++) {
+    assert.equal(spawnSync(cli,['run','fixture-check',process.execPath,'-e','process.exit(1)'],{cwd:workspace,env:actor}).status,1)
+  }
   crew(other,'say','other Crew message')
   writeFileSync(join(workspace,'.crew/agents/builder.md'),'Fixture role')
+  writeFileSync(join(other,'.crew/agents/builder.md'),'Other role')
+
+  listen(workspace,'1',workspace,[{type:'turn.completed',usage:{input_tokens:120,output_tokens:14}},
+    {type:'turn.completed',usage:{input_tokens:4,output_tokens:2}},
+    {type:'turn.completed',usage:{input_tokens:-5,output_tokens:1}}])
+  listen(other,'2',other)
+  listen(other,'3',workspace)
+  const alias = join(workspace,'escape')
+  symlinkSync(other,alias,'dir')
+  listen(workspace,'5',workspace)
+  const binding = join(workspace,'.crew/sessions/codex-links.jsonl')
+  assert.equal(statSync(binding).mode & 0o777,0o600)
+  assert.deepEqual(Object.keys(JSON.parse(read(binding).split('\n')[0])).sort(),['agent','id','session','started'])
+  assert.doesNotMatch(read(join(workspace,'.crew/live.log')),new RegExp(threadId('1')))
 
   const codex = join(root,'codex')
   const claude = join(root,'claude')
@@ -117,12 +198,14 @@ test('offline npm install serves Crew logs and only explicitly selected project 
   mkdirSync(day,{recursive:true})
   const time = new Date().toISOString()
   const rows = records => records.map(item => JSON.stringify({timestamp:time,...item})).join('\n') + '\n'
-  for (const [cwd, title, suffix] of [[workspace,'local','1'],[other,'foreign','2']]) {
-    const id = '00000000-0000-4000-8000-00000000000' + suffix
-    writeFileSync(join(day,'rollout-' + suffix + '.jsonl'),rows([
+  for (const [cwd, title, suffix] of [[workspace,'local','1'],[other,'foreign','2'],[other,'shared','3'],
+    [workspace,'unbound','4'],[alias,'alias','5']]) {
+    const id = threadId(suffix)
+    writeFileSync(join(day,'rollout-fixture-' + id + '.jsonl'),rows([
       {type:'session_meta',payload:{id,cwd}},
       {type:'event_msg',payload:{type:'agent_message',message:title + ' Codex transcript'}},
     ]))
+    if (!['1','2'].includes(suffix)) continue
     const folder = join(claude,'projects',cwd.replace(/[^a-zA-Z0-9]/g,'-'))
     mkdirSync(folder,{recursive:true})
     writeFileSync(join(folder,id + '.jsonl'),rows([
@@ -142,24 +225,107 @@ test('offline npm install serves Crew logs and only explicitly selected project 
     assert.equal(response.status,200)
     assert.equal(response.headers.get('cache-control'),'no-store')
     const events = await response.json()
-    assert.ok(events.events.some(event => event.session === 'example-session' && event.text === 'visible Crew message'))
-    assert.ok(events.progress.find(item => item.session === 'example-session').steps
+    assert.ok(events.events.some(event => event.session === 'BOARD-003' && event.text === 'visible Crew message'))
+    assert.ok(events.progress.find(item => item.session === 'BOARD-003').steps
       .some(step => step.action === 'fixture-check' && step.exit === '0'))
     assert.doesNotMatch(JSON.stringify(events),/other Crew message|transcript/i)
+    assert.deepEqual(events.optimization.turns,[{session:'BOARD-003',turns:2,input:124,output:16}])
+    assert.ok(events.optimization.improvements.some(plan => plan.status === 'candidate' && plan.before.failures === 2 &&
+      plan.tickets.includes('BOARD-003')))
     assert.equal((await request('events',{headers:{'If-None-Match':response.headers.get('etag')}})).status,304)
     assert.equal((await request('events',{headers:{'Sec-Fetch-Site':'cross-site'}})).status,403)
     const catalog = await (await request('catalog')).json()
-    assert.ok(catalog.some(item => item.name === 'builder' && item.text === 'Fixture role'))
+    const role = catalog.find(item => item.name === 'builder')
+    assert.equal(role.text,'Fixture role')
+    assert.equal(role.lifecycle.sessions,1)
+    assert.equal(role.lifecycle.starts,3)
+    assert.equal(role.lifecycle.passed,1)
+    assert.equal(role.lifecycle.failed,2)
   })
+  const task = 'fyso-business-661'
+  const at = milliseconds => new Date(Date.parse(time) + milliseconds).toISOString()
+  const runStart = 'START executor=process model=gpt-6.2-sol'
+  const runEnd = 'END exit=0 550ms executor=process model=gpt-6.2-sol'
+  appendFileSync(join(workspace,'.crew/live.log'), [
+    [10,'BOARD','requested_by=developer','board-check',runStart],
+    [20,task,'developer','listen','START'],
+    [30,task,'requested_by=developer','developer-661',runStart],
+    [45,task,'requested_by=reviewer','reviewer-661',runStart],
+    [55,task,'reviewer','listen','START'],
+    [80,task,'reviewer','listen','MODEL gpt-6.2-sol MESSAGE Crew review'],
+    [580,task,'requested_by=developer','developer-661',runEnd],
+    [590,task,'developer','listen','END exit=0 570ms'],
+    [595,task,'requested_by=reviewer','reviewer-661',runEnd],
+    [600,task,'reviewer','listen','END exit=0 545ms'],
+    [700,'BOARD','requested_by=developer','board-check','END exit=0 690ms executor=process model=gpt-6.2-sol'],
+  ].map(([offset,...columns]) => [at(offset),...columns].join('  ')).join('\n') + '\n')
+  for (const [suffix, agent, start] of [['6','developer',20],['7','reviewer',55]]) {
+    const id = threadId(suffix)
+    appendFileSync(binding, JSON.stringify({id, session:task, agent, started:at(start)}) + '\n')
+    writeFileSync(join(day,'rollout-fixture-' + id + '.jsonl'),rows([
+      {type:'session_meta',timestamp:at(start),payload:{id,cwd:workspace}},
+      {type:'event_msg',timestamp:at(start+1),payload:{type:'user_message',message:'Original request'}},
+      {type:'event_msg',timestamp:at(start+2),payload:{type:'agent_message',message:agent + ' reply'}},
+      {type:'response_item',timestamp:at(start+3),payload:{type:'function_call',call_id:'call-' + suffix,name:'fixture-tool',arguments:'{}'}},
+    ]))
+  }
   for (const [flag, provider, otherProvider] of [['--codex','Codex','Claude'],['--claude','Claude','Codex']]) {
     await openUi(cli,['ui',flag,'--state-root',workspace],options,async request => {
       const response = await request('events')
       assert.equal(response.status,200)
-      const {events} = await response.json()
+      const data = await response.json()
+      const {events,progress} = data
       assert.ok(events.some(event => event.text === 'local ' + provider + ' transcript'))
-      assert.ok(events.every(event => !event.text.includes('foreign ') && !event.text.includes(otherProvider + ' transcript')))
+      assert.ok(events.every(event => !/^(foreign|shared|unbound|alias) /u.test(event.text) && !event.text?.includes(otherProvider + ' transcript')))
+      if (flag === '--codex') {
+        assert.ok(events.some(event => event.marker && event.session === 'BOARD-003' &&
+          event.sessionId === threadId('1') && event.agent === 'builder'))
+        assert.equal(events.find(event => event.text === 'local Codex transcript').agent,'builder')
+        const custom = progress.find(item => item.session === 'BOARD-003')
+        assert.ok(custom.steps.every(step => step.action !== 'listen'))
+        assert.ok(custom.conversations.some(conversation =>
+          conversation.id === threadId('1') && conversation.agent === 'builder'))
+        const ticket = progress.find(item => item.session === task)
+        assert.deepEqual(ticket.steps.map(step => [step.agent,step.action,step.conversationId,step.exact]),[
+          ['developer','developer-661',threadId('6'),true],
+          ['reviewer','reviewer-661',threadId('7'),true],
+        ])
+        assert.deepEqual(ticket.conversations,[])
+        assert.equal(progress.find(item => item.session === 'BOARD').steps[0].conversationId,undefined)
+        for (const [suffix, agent] of [['6','developer'],['7','reviewer']]) {
+          const native = events.filter(event => event.sessionId === threadId(suffix))
+          assert.ok(native.some(event => event.marker))
+          assert.ok(native.some(event => event.type === 'tool'))
+          assert.ok(native.some(event => event.text === 'Original request' && event.agent === 'Usuario'))
+          assert.ok(native.every(event => event.session === task && event.provider === 'Codex' &&
+            event.agent === (event.text === 'Original request' ? 'Usuario' : agent)))
+        }
+        assert.ok(events.some(event => event.session === task && event.action === 'listen' && event.text === 'START'))
+        assert.ok(events.some(event => event.session === task && event.agent === 'reviewer' && event.text === 'Crew review'))
+        checkRoleView(await (await request()).text(),data,task,threadId('6'),threadId('7'))
+      } else {
+        const marker = events.find(event => event.marker)
+        assert.equal(marker.agent,'Agente')
+        assert.equal(marker.provider,'Claude')
+      }
     })
   }
+  await openUi(cli,[...args,'--codex','--transcript-root',other],options,async request => {
+    const {events} = await (await request('events')).json()
+    assert.ok(events.some(event => event.text === 'shared Codex transcript' && event.session === 'BOARD-003'))
+    assert.ok(!events.some(event => event.sessionId === threadId('2') || event.sessionId === threadId('4')))
+  })
+  await openUi(cli,['ui','--state-root',other,'--codex'],options,async request => {
+    const {events,optimization} = await (await request('events')).json()
+    assert.ok(events.some(event => event.text === 'foreign Codex transcript' && event.session === 'BOARD-003'))
+    assert.ok(events.filter(event => event.sessionId).every(event => event.sessionId === threadId('2')))
+    assert.deepEqual(optimization.turns,[])
+    assert.deepEqual(optimization.improvements,[])
+    assert.equal(optimization.context,undefined)
+  })
+  assert.throws(() => execFileSync(cli,[...args,'--transcript-root',other],{...options,encoding:'utf8',stdio:'pipe'}), {
+    stderr:/--transcript-root requires --codex/,
+  })
   assert.throws(() => execFileSync(cli,[...args,'--codex','--claude'],{...options,encoding:'utf8',stdio:'pipe'}), {
     stderr:/Choose one of/,
   })

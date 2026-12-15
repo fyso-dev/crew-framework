@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { initialize, loadProjectConfig, status, update } from './tools/project.mjs'
-import { appendSessionLog, resolveStateRoot, stateDirectory } from './tools/state-root.mjs'
+import { appendSessionLog, codexThreadId, recordCodexThread, resolveStateRoot, stateDirectory } from './tools/state-root.mjs'
 import { readFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
@@ -10,9 +10,11 @@ import { createInterface } from 'node:readline'
 
 const [command, ...args] = process.argv.slice(2)
 const options = new Map()
+const transcriptRoots = []
 let uiMode
 while ((command === 'ui' && ['--claude', '--codex'].includes(args[0])) ||
     args[0] === '--state-root' || args[0] === '--cwd' ||
+    (command === 'ui' && args[0] === '--transcript-root') ||
     (command === 'evolve' && ['--contribute', '--supervise'].includes(args[0]))) {
   if (command === 'ui' && ['--claude', '--codex'].includes(args[0])) {
     if (uiMode) throw Error('Choose one of --claude or --codex')
@@ -23,6 +25,10 @@ while ((command === 'ui' && ['--claude', '--codex'].includes(args[0])) ||
   if (name === '--supervise') {
     if (!/^(?:[1-9][0-9]?|100)$/.test(value ?? '')) throw Error('--supervise requires a turn budget from 1 to 100')
   } else if (!value?.trim() || value.startsWith('--')) throw Error(`Expected a path after ${name}`)
+  if (name === '--transcript-root') {
+    transcriptRoots.push(resolve(value))
+    continue
+  }
   if (options.has(name)) throw Error(`Duplicate option: ${name}`)
   if (name === '--cwd' && command !== 'run') throw Error('--cwd requires the run command')
   options.set(name, value)
@@ -59,8 +65,10 @@ function headSha(cwd) {
 }
 
 function log(event) {
-  const line = [new Date().toISOString(), session, isRun ? 'requested_by=' + agent : agent, label, event + (isRun ? ' executor=' + executor + ' model=' + model : '')].join('  ') + '\n'
+  const time = new Date().toISOString()
+  const line = [time, session, isRun ? 'requested_by=' + agent : agent, label, event + (isRun ? ' executor=' + executor + ' model=' + model : '')].join('  ') + '\n'
   appendSessionLog(stateRoot, session, line)
+  return time
 }
 
 function publicMessage(text) {
@@ -71,7 +79,7 @@ function publicMessage(text) {
   log('MODEL ' + model + ' MESSAGE ' + message)
 }
 
-async function execute(config) {
+async function execute(config, started) {
   if (command === 'update') update(version, stateRoot)
   if (command === 'status' || command === 'update') {
     console.log(JSON.stringify({ ...status(version, stateRoot), stateRoot }, null, 2))
@@ -117,9 +125,21 @@ async function execute(config) {
     publicMessage(args.length ? args.join(' ') : readFileSync(0, 'utf8'))
     return 0
   } else if (command === 'listen') {
+    let bound = false
     for await (const line of createInterface({ input: process.stdin })) {
       let event
       try { event = JSON.parse(line) } catch { continue }
+      if (!bound && event?.type === 'thread.started' && typeof event.thread_id === 'string' &&
+          codexThreadId.test(event.thread_id) && process.env.CREW_SESSION && process.env.CREW_AGENT) {
+        recordCodexThread(stateRoot, {id:event.thread_id.toLowerCase(), session, agent, started})
+        bound = true
+      }
+      if (event?.type === 'turn.completed') {
+        const {input_tokens:input, output_tokens:output} = event.usage ?? {}
+        if ([input,output].every(value => Number.isSafeInteger(value) && value >= 0)) {
+          log(`USAGE input=${input} output=${output}`)
+        }
+      }
       if (event?.type === 'item.completed' && event.item?.type === 'agent_message' && typeof event.item.text === 'string') publicMessage(event.item.text)
     }
     return 0
@@ -146,15 +166,16 @@ if (command === 'init') {
   if (!allowLegacy && config.framework !== version) throw Error('Project and framework versions differ')
 }
 if (command === 'ui') {
-  if (args.length) throw Error('Usage: crew ui [--state-root <path>] [--claude|--codex]')
+  if (args.length) throw Error('Usage: crew ui [--state-root <path>] [--claude|--codex [--transcript-root <path>]...]')
+  if (transcriptRoots.length && uiMode !== '--codex') throw Error('--transcript-root requires --codex')
   const { startUi } = await import('./crew-ui/server.mjs')
-  await startUi(join(stateRoot, '.crew', 'live.log'), {mode:uiMode})
+  await startUi(join(stateRoot, '.crew', 'live.log'), {mode:uiMode,transcriptRoots})
 } else {
   const start = performance.now()
-  log('START')
+  const started = log('START')
   let code = 1
   try {
-    code = command === 'init' ? 0 : await execute(config)
+    code = command === 'init' ? 0 : await execute(config, started)
     process.exitCode = code
   } finally {
     log((code === 0 ? 'END' : 'FAIL') + ' exit=' + code + ' ' + Math.round(performance.now() - start) + 'ms')

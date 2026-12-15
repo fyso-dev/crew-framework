@@ -55,12 +55,17 @@ Start the dashboard from an initialized project or choose its state root explici
 crew ui
 crew ui --state-root ../team-state
 crew ui --state-root ../team-state --codex
+crew ui --state-root ../team-state --codex --transcript-root ../application --transcript-root ../library
 crew ui --state-root ../team-state --claude
 ```
 
 Open [http://127.0.0.1:55124/](http://127.0.0.1:55124/) and stop the server with Ctrl+C. The dashboard listens on IPv4 loopback. Set `CREW_UI_PORT` when you need a separate local instance. From this source checkout, use `node crew.mjs ui` with the same options.
 
-The dashboard shows recent Crew messages, run results, and the project catalog. Provider transcripts are off by default. Each provider flag opts into recent local transcripts whose recorded working directory is inside the selected project. Codex reads `~/.codex/sessions` or `$CODEX_HOME/sessions`. Claude reads `~/.claude/projects` or `$CLAUDE_CONFIG_DIR/projects`. The selected data is available to clients that can access the live loopback server.
+The dashboard shows recent Crew messages, run results, agent activity, and improvement proposals backed by repeated observations. Token Saver shows reported completed-turn token counts from `crew listen` and Context Optimizer measurements when available. Missing measurements are shown explicitly.
+
+Provider transcripts are off by default. With `--codex`, Crew opens recent Codex transcripts that match an exact thread ID recorded by `crew listen` with an assigned `CREW_SESSION` and `CREW_AGENT`. When listening from a repository that shares state, pass the same `--state-root` to `listen` and `ui`. The transcript's canonical working directory must be within the state root or a directory explicitly approved with the repeatable `--transcript-root` option. Project state does not grant access to additional roots. Codex reads `~/.codex/sessions` or `$CODEX_HOME/sessions`.
+
+With `--claude`, Crew opens recent transcripts scoped to the project from `~/.claude/projects` or `$CLAUDE_CONFIG_DIR/projects`. The selected data is available to clients that can access the live loopback server.
 
 ### Etendo workspace adapter
 
