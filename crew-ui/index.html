@@ -262,6 +262,7 @@ details > .steps { flex-wrap:wrap; overflow:visible; margin-top:10px; }
 .card-foot .pill.session-link { text-decoration:none; }
 .card > .row { display:flex; align-items:baseline; gap:8px; }
 .note { font-size:13px; color:var(--fy-mute); }
+.project-evidence { margin:0; padding-left:20px; font-size:13px; overflow-wrap:anywhere; }
 
 /* Mi Crew */
 #catalog-purpose { background:var(--fy-surface); border-radius:var(--fy-r4); box-shadow:var(--fy-shadow); padding:12px 16px; font-size:13px; color:var(--fy-body); white-space:pre-line; max-height:120px; overflow:auto; }
@@ -308,6 +309,9 @@ details[open] > summary .more::before { content:"Ocultar"; }
 .chip .markdown { padding:12px; background:var(--fy-bg); border-radius:var(--fy-r2); margin-top:8px; }
 
 /* Token Saver */
+.context-command { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.context-command code { overflow-wrap:anywhere; }
+.context-command button { padding:4px 10px; cursor:pointer; }
 .hero { flex-direction:row; flex-wrap:wrap; align-items:center; gap:24px; padding:24px; border-radius:var(--fy-r5); }
 .hero .grow { flex:1 1 280px; min-width:0; display:flex; flex-direction:column; gap:8px; }
 .hero .big { font-size:40px; color:var(--fy-accent); }
@@ -716,6 +720,19 @@ function renderProjectImprovements(box, plans, proposals) {
   box.replaceChildren(element('small', optimization.observedAt
     ? 'Última actividad observada · ' + clock.format(new Date(optimization.observedAt))
     : 'Sin actividad registrada.'), howStrip());
+  const coverage = optimization.coverage;
+  if (coverage) {
+    const card = element('section', undefined, 'card');
+    card.append(element('h2', 'Cobertura del registro reciente'),
+      element('p', coverage.events + ' eventos en ' + coverage.sessions + ' sesiones · ' + coverage.completed + ' ejecuciones con inicio y cierre'),
+      element('p', coverage.contextRuns + ' ejecuciones de contexto · ' + coverage.groupedRuns + ' con agente y operación · ' +
+        coverage.largeOutputs + ' salidas de al menos ' + formatBytes(coverage.largeOutputBytes)),
+      element('p', coverage.handoffs + ' traspasos con siguiente acción en la misma sesión · ' + coverage.pendingHandoffs +
+        ' sesiones con un cierre aún sin acción posterior registrada'),
+      element('small', 'Busco al menos dos salidas grandes por agente y operación, o dos traspasos de ' + coverage.handoffMinutes +
+        ' minutos o más entre los mismos agentes. La espera se mide entre eventos registrados.'));
+    box.append(card);
+  }
   if (!plans.length) {
     const none = element('section', undefined, 'card');
     const head = element('div', undefined, 'card-head');
@@ -729,21 +746,55 @@ function renderProjectImprovements(box, plans, proposals) {
     const agent = plan.key.split('/')[0];
     const text = element('div');
     const title = element('p');
-    title.append(element('h2', plan.title), ' ', element('span', 'Pendiente de verificar', 'pill warn'));
+    const labels = {candidate:'Pendiente de verificar',trial:'Prueba activa',review:'Requiere validar calidad',verified:'Verificada',
+      withdrawn:'Retirada',expired:'Sin muestra suficiente',unverified:'Sin verificación'};
+    title.append(element('h2', plan.title), ' ', element('span', labels[plan.status] ?? labels.candidate, 'pill warn'));
     text.append(title, element('p', plan.action));
     if (agent) head.append(mascot(agent, 56));
     head.append(text);
-    card.append(head, samplePanel('Antes', plan.before),
-      element('small', 'Propuesta pendiente de verificar en una ejecución comparable.'));
+    card.append(head);
+    if (plan.evidence) {
+      const output = plan.kind === 'large-output';
+      const handoff = plan.kind === 'handoff';
+      const finding = output ? 'salidas de al menos ' + formatBytes(coverage.largeOutputBytes) :
+        handoff ? 'traspasos de al menos ' + coverage.handoffMinutes + ' minutos' : 'ejecuciones con este patrón';
+      card.append(element('p', plan.before.hits + ' de ' + plan.before.runs + ' · ' + finding));
+      const list = element('ul', undefined, 'project-evidence');
+      for (const row of plan.evidence) {
+        const item = element('li');
+        if (row.session) item.append(projectSessionLink(row.session), ' · ');
+        if (output) {
+          if (row.time) item.append(new Date(row.time).toLocaleString('es-AR'), ' · ');
+          item.append(row.filter + ' · ' + formatBytes(row.raw) + ' originales · ' + formatBytes(row.sent) +
+            ' entregados · ' + formatBytes(row.recovered) + ' recuperados');
+        } else if (handoff) {
+          item.append(row.completion + ' (' + new Date(row.from).toLocaleString('es-AR') + ') → ' +
+            row.action + ' (' + new Date(row.to).toLocaleString('es-AR') + ') · ' +
+            (row.elapsedMs / 1000).toLocaleString('es-AR') + ' s');
+        } else {
+          item.append(row.action + ' · ' + new Date(row.time).toLocaleString('es-AR') + ' · ' +
+            (row.elapsedMs / 1000).toLocaleString('es-AR') + ' s' + (row.exit ? ' · exit=' + row.exit : ''));
+        }
+        list.append(item);
+      }
+      card.append(element('strong', 'Evidencia reciente'), list);
+    } else {
+      const compare = element('div', undefined, 'compare');
+      compare.append(samplePanel('Antes', plan.before));
+      if (plan.after?.runs) compare.append(samplePanel('Con el consejo', plan.after));
+      card.append(compare);
+    }
+    if (plan.command) card.append(copyContextCommand(plan.command));
+    if (plan.check) {
+      const check = element('div', undefined, 'note');
+      check.append(element('strong','Cómo verificar'), element('p',plan.check));
+      card.append(check);
+    }
     const foot = element('div', undefined, 'card-foot');
     foot.append('Alcance: ');
     for (const part of plan.key.split('/')) foot.append(element('span', part, 'pill line key'));
     if (plan.tickets.length) foot.append(' Sesiones: ');
-    for (const session of plan.tickets) {
-      const link = element('a', session, 'session-link pill soft');
-      link.href = '#' + new URLSearchParams({view:'progress',ticket:session});
-      foot.append(link);
-    }
+    for (const session of plan.tickets) foot.append(projectSessionLink(session, 'session-link pill soft'));
     card.append(foot);
     box.append(card);
   }
@@ -763,10 +814,15 @@ function renderProjectImprovements(box, plans, proposals) {
     box.append(card);
   }
 }
+function projectSessionLink(session, style = 'session-link') {
+  const link = element('a', session, style);
+  link.href = '#' + new URLSearchParams({view:'progress',ticket:session});
+  return link;
+}
 function renderImprovements() {
   const plans = optimization.improvements ?? [];
   const proposals = all.filter(event=>event.type === 'message' && event.text.startsWith('IMPROVE '));
-  const signature = JSON.stringify([plans,proposals,optimization.checkedAt,optimization.observedAt]);
+  const signature = JSON.stringify([plans,proposals,optimization.checkedAt,optimization.observedAt,optimization.coverage]);
   if (signature === improvementSignature) return;
   improvementSignature = signature;
   const box = document.querySelector('#improve');
@@ -1129,6 +1185,63 @@ function kpi(value, label) {
   tile.append(element('div', label, 'lbl'), element('div', value, 'num'));
   return tile;
 }
+function formatBytes(value) {
+  return value.toLocaleString('es-AR') + ' B';
+}
+function copyContextCommand(command) {
+  const row = element('div', undefined, 'context-command');
+  const code = element('code', command);
+  const button = element('button', 'Copiar', 'pill line');
+  button.type = 'button';
+  button.setAttribute('aria-label', 'Copiar ' + command);
+  button.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(command);
+      button.textContent = 'Copiado';
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(code);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      button.textContent = 'Seleccionado';
+    }
+  });
+  row.append(code, button);
+  return row;
+}
+function projectContextCard(metrics) {
+  const card = element('section', undefined, 'card');
+  const runs = metrics?.runs ?? 0;
+  card.append(element('h2', 'Context Optimizer'),
+    element('p', runs ? runs + ' ejecuciones medidas en el registro reciente del proyecto.' :
+      'Todavía no hay ejecuciones de contexto medidas en este proyecto.'));
+  const tiles = element('div', undefined, 'kpis');
+  tiles.append(kpi(metrics?.rtk ?? 0, 'Resúmenes con RTK'), kpi(metrics?.native ?? 0, 'Filtros nativos de Crew'),
+    kpi(metrics?.full ?? 0, 'Salidas completas'), kpi(metrics?.reads ?? 0, 'Consultas al original'));
+  card.append(tiles);
+  if (runs) {
+    const bytes = element('div', undefined, 'kpis');
+    bytes.append(kpi(formatBytes(metrics.raw), 'Originales'), kpi(formatBytes(metrics.sent), 'Entregados'),
+      kpi(formatBytes(metrics.recovered), 'Recuperados'),
+      kpi(formatBytes(metrics.net), metrics.net < 0 ? 'Ahorro neto negativo' : 'Ahorro neto'));
+    card.append(bytes, element('small', 'El ahorro en bytes se calcula restando del original lo entregado y lo recuperado.'));
+  }
+  const examples = {diff:'un diff largo',history:'el historial detallado de Git',search:'una búsqueda con muchas coincidencias',
+    tests:'una corrida de pruebas con salida extensa',log:'un log de compilación extenso'};
+  card.append(element('p', 'En tu sesión de Crew, probá con ' + (examples[metrics?.operation] ?? examples.diff) +
+    '. Cambiá la etiqueta y el comando para ajustarlos a tu tarea. Crew registra RTK cuando usa su resumen.'));
+  card.append(copyContextCommand(metrics?.command ?? 'crew context diff git diff'));
+  const retrieve = element('p', 'Para recuperar el original desde la misma sesión, usá el ID que devuelve el resumen con ');
+  retrieve.append(element('code', 'crew show <id>'), '.');
+  card.append(retrieve);
+  if (metrics?.show) {
+    const session = element('p', 'Ejemplo registrado en ');
+    session.append(projectSessionLink(metrics.show.session), '.');
+    card.append(session, copyContextCommand(metrics.show.command));
+  }
+  return card;
+}
 function renderProjectOptimization() {
   const turns = optimization.turns ?? [];
   const metrics = optimization.context;
@@ -1139,7 +1252,7 @@ function renderProjectOptimization() {
   document.querySelector('#optimization-label').textContent = 'Mediciones del proyecto';
   const box = document.querySelector('#optimization-reports');
   const hero = document.querySelector('#optimization-hero');
-  box.replaceChildren();
+  box.replaceChildren(projectContextCard(metrics));
   hero.replaceChildren();
   hero.hidden = true;
   const format = value => value.toLocaleString('es-AR');
@@ -1189,27 +1302,6 @@ function renderProjectOptimization() {
     none.append(head);
     box.append(none);
   }
-  const optimizer = element('section', undefined, 'card');
-  if (metrics?.runs) {
-    const bytes = value => format(value) + ' B';
-    const saved = metrics.raw - metrics.sent - metrics.recovered;
-    const share = metrics.raw > 0 ? saved / metrics.raw * 100 : 0;
-    const bar = element('div', undefined, 'bar big-bar');
-    const fill = element('i');
-    fill.style.width = Math.min(100, Math.max(0, share)) + '%';
-    bar.append(fill);
-    const figure = element('div', undefined, 'row');
-    figure.append(element('span', Math.abs(share).toLocaleString('es-AR', {maximumFractionDigits:1}) + ' %', 'big'),
-      element('span', saved >= 0 ? 'de contexto evitado' : 'de contexto adicional', 'muted'));
-    optimizer.append(element('h2', 'Context Optimizer · ' + metrics.runs + (metrics.runs === 1 ? ' ejecución' : ' ejecuciones')), figure, bar,
-      element('span', 'Original · ' + bytes(metrics.raw) + ' · Entregado · ' + bytes(metrics.sent) + ' · Recuperado · ' + bytes(metrics.recovered), 'muted'),
-      element('strong', (saved >= 0 ? 'Reducción neta · ' : 'Volumen adicional · ') + bytes(Math.abs(saved))));
-  } else {
-    const head = element('div', undefined, 'card-head');
-    head.append(mascot('token-saver', 40), element('p', 'Sin mediciones del Context Optimizer todavía.', 'muted'));
-    optimizer.append(head);
-  }
-  box.append(optimizer);
   if (markers.length) {
     box.append(element('h2', 'Conversaciones con uso medido', 'sec-title'));
     const chips = element('div', undefined, 'chips');

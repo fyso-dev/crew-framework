@@ -1,7 +1,7 @@
 import { bindRuns, linkListeners } from './links.mjs'
 import { progress } from './progress.mjs'
 import { recentMetrics, metricsSummary } from './context.mjs'
-import { optimize } from './improvement.mjs'
+import { projectContextMetrics, projectImprovements } from './improvement.mjs'
 import { projectRoles } from './lifecycle.mjs'
 import { createServer } from 'node:http'
 import { lstat, open, readFile, readdir, realpath, stat } from 'node:fs/promises'
@@ -93,10 +93,9 @@ async function projectBindings(state) {
   return bindings
 }
 
-async function projectOptimization(state, events) {
+export async function projectOptimization(state, events) {
   const scope = {etendo:false}
   const tickets = progress(events.filter(event => event.requested),scope)
-  const improvements = optimize(tickets,[],Date.now(),scope)
   const turns = new Map()
   for (const event of events) {
     if (event.action !== 'listen' || event.type !== 'activity') continue
@@ -110,14 +109,46 @@ async function projectOptimization(state, events) {
     entry.output += output
     turns.set(event.session,entry)
   }
-  let context
+  let metrics = []
+  let previous = []
   const directory = resolve(state,'optimization')
   const folder = resolve(directory,'context')
-  if ((await lstat(directory).catch(() => null))?.isDirectory() &&
-      (await lstat(folder).catch(() => null))?.isDirectory()) {
-    try { context = metricsSummary(recentMetrics(folder)) } catch { /* No readable project metrics. */ }
+  const dir = await lstat(directory).catch(() => null)
+  if (dir?.isDirectory() && !(dir.mode & 0o022)) {
+    const contextDir = await lstat(folder).catch(() => null)
+    if (contextDir?.isDirectory() && !(contextDir.mode & 0o077)) {
+      try { metrics = recentMetrics(folder) } catch { /* No readable project metrics. */ }
+    }
+    try {
+      const file = await open(resolve(directory,'improvements.json'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+      try {
+        const stat = await file.stat()
+        if (stat.isFile() && stat.nlink === 1 && !(stat.mode & 0o022) && stat.size <= maxBytes) {
+          const buffer = Buffer.alloc(stat.size)
+          const {bytesRead} = await file.read(buffer)
+          const stored = JSON.parse(buffer.subarray(0,bytesRead).toString('utf8'))
+          const counts = sample => sample && Object.fromEntries(['runs','hits','failures','seconds']
+            .filter(key=>Number.isFinite(sample[key])).map(key=>[key,sample[key]]))
+          if (Array.isArray(stored)) previous = stored.filter(plan=>typeof plan?.key === 'string' &&
+            plan.key.split('/').every(part=>identityPart.test(part)) &&
+            typeof plan.kind === 'string' && identityPart.test(plan.kind) &&
+            Number.isFinite(plan.created) && Number.isFinite(plan.before?.hits) && Array.isArray(plan.tickets))
+            .map(({id,key,kind,title,action,created,closed,status,before,after,tickets})=>({
+              id:typeof id === 'string' ? bounded(id,200) : undefined,key,kind,title:bounded(title,200),action:bounded(action,400),
+              created,closed:Number.isFinite(closed) ? closed : undefined,status:typeof status === 'string' ? bounded(status,40) : undefined,
+              before:counts(before),after:counts(after),
+              tickets:tickets.filter(ticket=>typeof ticket === 'string' && identityPart.test(ticket)),
+            }))
+        }
+      } finally { await file.close() }
+    } catch { /* No readable project trials. */ }
   }
-  return {context, reports:[], improvements, turns:[...turns.values()], observedAt:events.at(-1)?.time}
+  const {runs,reads,...advice} = projectContextMetrics(metrics)
+  const summary = metricsSummary([...runs,...reads])
+  const context = {...summary,...advice,native:runs.filter(run=>run.filter.startsWith('crew-')).length,
+    full:runs.filter(run=>run.filter === 'full').length,net:summary.raw-summary.sent-summary.recovered}
+  const {plans,coverage} = projectImprovements(tickets,events,runs,previous)
+  return {context, reports:[], improvements:plans, coverage, turns:[...turns.values()], observedAt:events.at(-1)?.time}
 }
 
 async function optimizationReports(log) {
