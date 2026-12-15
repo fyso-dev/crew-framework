@@ -221,9 +221,12 @@ async function reviewQueue(state) {
     const { DatabaseSync } = await import('node:sqlite');
     const db = new DatabaseSync(file, {readOnly:true});
     try {
-      return db.prepare('SELECT ticket, status, priority, note FROM tasks WHERE status <> ? ORDER BY priority, id LIMIT 100')
-        .all('done').filter(row => /^ETP-[0-9]+$/.test(row.ticket))
-        .map(({ticket,status,priority,note}) => ({ticket,status,priority,note:bounded(note,240)}));
+      const verdictColumn = db.prepare('PRAGMA table_info(tasks)').all().some(column => column.name === 'verdict');
+      const verdict = verdictColumn ? 'verdict' : "'unreviewed' AS verdict";
+      return db.prepare(`SELECT ticket, status, priority, note, ${verdict} FROM tasks
+        ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'checkpoint' THEN 1 WHEN 'done' THEN 3 ELSE 2 END,
+        priority, id`).all().filter(row => /^ETP-[0-9]+$/.test(row.ticket))
+        .map(({ticket,status,priority,note,verdict}) => ({ticket,status,priority,note:bounded(note,240),verdict}));
     } finally { db.close(); }
   } catch { return []; }
 }

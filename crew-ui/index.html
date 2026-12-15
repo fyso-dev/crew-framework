@@ -367,6 +367,9 @@ details[open] > summary .more::before { content:"Ocultar"; }
   .hero { padding:18px; gap:16px; }
   .nums { grid-template-columns:repeat(2,minmax(0,1fr)); }
 }
+#review-queue { max-height:38vh; overflow:auto; }
+#review-queue .queue-entry { display:grid; gap:2px; min-width:0; }
+#review-queue .queue-entry small { display:block; }
 #review-queue .queue-motion { display:inline-block; flex:none; width:12px; height:12px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; color:var(--fy-ok); animation:queue-motion .8s linear infinite; }
 @keyframes queue-motion { to { transform:rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { #review-queue .queue-motion { animation:none; } }
@@ -651,7 +654,7 @@ function renderReviewQueue() {
   const panel = document.querySelector('#review-queue');
   panel.hidden = !reviewQueue.length;
   const labels = {
-    running:'En curso', waiting:'En espera', checkpoint:'En punto de control', queued:'En pausa',
+    running:'En curso', waiting:'En espera', checkpoint:'En punto de control', queued:'En pausa', done:'Revisión cerrada',
   };
   panel.replaceChildren(element('h2','Cola de revisión','side-title'), ...reviewQueue.map(item => {
     const link = element('a', undefined, 'navitem');
@@ -663,7 +666,11 @@ function renderReviewQueue() {
       icon.setAttribute('aria-hidden', 'true');
       link.append(icon);
     }
-    link.append(element('span', item.ticket, 'label'), element('small', label));
+    const verdict = item.verdict === 'approved' ? 'Aprobada'
+      : item.verdict === 'changes-requested' ? 'Cambios solicitados' : 'Sin veredicto';
+    const entry = element('span', undefined, 'queue-entry');
+    entry.append(element('strong',item.ticket), element('small',label + ' · ' + verdict));
+    link.append(entry);
     return link;
   }));
 }
