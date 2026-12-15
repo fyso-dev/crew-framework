@@ -6,10 +6,11 @@ import { recentMetrics, metricsSummary } from './context.mjs'
 import { projectContextMetrics, projectImprovements } from './improvement.mjs'
 import { projectRoles } from './lifecycle.mjs'
 import { createServer } from 'node:http'
-import { lstat, open, readFile, readdir, realpath, stat } from 'node:fs/promises'
+import { lstat, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { constants } from 'node:fs'
-import { createHash } from 'node:crypto'
-import { dirname, resolve } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+import { homedir } from 'node:os'
+import { basename, dirname, isAbsolute, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { claudeEvents } from './claude.mjs'
@@ -249,7 +250,18 @@ async function reviewQueue(state) {
   } catch { return []; }
 }
 
-export async function startUi(logPath, {etendo = false, mode, transcriptRoots = []} = {}) {
+function uiPort() {
+  const raw = process.env.CREW_UI_PORT ?? '55124'
+  const port = Number(raw)
+  if (!/^\d+$/.test(raw) || port > 65535) throw Error('Invalid CREW_UI_PORT')
+  return port
+}
+
+const escapeHtml = text => text.replace(/[&<>"']/g, character => ({
+  '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;',
+})[character])
+
+async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots = [], navigation = ''} = {}) {
   const log = resolve(logPath)
   const state = dirname(log)
   const workspace = await realpath(resolve(state,'..'))
@@ -260,14 +272,13 @@ export async function startUi(logPath, {etendo = false, mode, transcriptRoots = 
     roots.push(root)
   }
   const scanChanges = trackCrewChanges(state)
-  const rawPort = process.env.CREW_UI_PORT ?? '55124'
-  const port = Number(rawPort)
-  if (!/^\d+$/.test(rawPort) || port > 65535) throw Error('Invalid CREW_UI_PORT')
   const identity = createHash('sha256').update(JSON.stringify([workspace,etendo,mode,[...new Set(roots)].sort()])).digest('base64url')
   const page = template.replace('<html lang="es">', '<html lang="es" data-ui="' +
-    (etendo ? 'etendo' : mode ? 'project-transcripts' : 'project') + '">')
-    .replace('<title>Crew · Etendo AI</title>', etendo ? '<title>Crew · Etendo AI</title>' : '<title>Crew</title>')
-  const server = createServer(async (req, res) => {
+    (etendo ? 'etendo' : mode ? 'project-transcripts' : 'project') + '"' + '>')
+    .replace('<title>Crew · Etendo AI</title>', () => '<title>Crew · ' + escapeHtml(etendo ? 'Etendo AI' : basename(workspace)) + '</title>')
+    .replace('<small>Etendo AI</small>', '<!-- crew-projects -->')
+    .replace('<html lang="es"', navigation ? '<html lang="es" data-global-ui' : '<html lang="es"')
+  const handler = async (req, res, host) => {
     const headers = {
       'Cache-Control': 'no-store',
       'Referrer-Policy': 'no-referrer',
@@ -279,7 +290,6 @@ export async function startUi(logPath, {etendo = false, mode, transcriptRoots = 
       res.writeHead(status, { ...headers, 'Content-Type': type })
       res.end(body)
     }
-    const host = `127.0.0.1:${server.address().port}`
     if (req.headers.host !== host) {
       return send(403, 'text/plain', 'Forbidden')
     }
@@ -336,7 +346,9 @@ export async function startUi(logPath, {etendo = false, mode, transcriptRoots = 
       }
     }
     if (req.method !== 'GET') return send(403, 'text/plain', 'Forbidden')
-    if (req.url === '/') return send(200, 'text/html; charset=utf-8', page)
+    if (req.url === '/') return send(200, 'text/html; charset=utf-8',
+      page.replace('<!-- crew-projects -->', () => typeof navigation === 'function' ? navigation() :
+        '<small>' + escapeHtml(etendo ? 'Etendo AI' : basename(workspace)) + '</small>'))
     if (req.url !== '/events' && req.url !== '/catalog') return send(404, 'text/plain', 'Not found')
     const fetchSite = req.headers['sec-fetch-site']
     if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
@@ -384,7 +396,15 @@ export async function startUi(logPath, {etendo = false, mode, transcriptRoots = 
       send(200, 'application/json; charset=utf-8', body)
     }
     catch { send(503, 'application/json', '{"error":"Crew log unavailable"}') }
-  })
+  }
+  return {handler, identity, state}
+}
+
+export async function startUi(logPath, options = {}) {
+  const {etendo, mode} = options
+  const {handler, identity, state} = await createProjectUi(logPath, options)
+  const port = uiPort()
+  const server = createServer((req, res) => handler(req, res, `127.0.0.1:${server.address().port}`))
 
   // A second launch reports the URL only if it matches this project and mode.
   server.on('error', async error => {
@@ -419,6 +439,146 @@ export async function startUi(logPath, {etendo = false, mode, transcriptRoots = 
     }
     console.log(`Crew en vivo · ${url}`)
   })
+}
+
+async function readProjectRegistry(file) {
+  let handle
+  try {
+    handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const metadata = await handle.stat()
+    if (!metadata.isFile() || metadata.nlink !== 1 || metadata.mode & 0o077 || metadata.size > 1024 * 1024) {
+      throw Error('Expected a private Crew project registry')
+    }
+    const paths = JSON.parse(await handle.readFile('utf8'))
+    if (!Array.isArray(paths) || paths.some(path => typeof path !== 'string' || !isAbsolute(path))) {
+      throw Error('Invalid Crew project registry')
+    }
+    return paths
+  } catch (error) {
+    if (error.code === 'ENOENT') return []
+    throw error
+  } finally { await handle?.close() }
+}
+
+export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode} = {}) {
+  const initial = await realpath(stateRoot)
+  const etendo = etendoMode ? initial : undefined
+  const registry = resolve(initial,'.crew','global-projects.json')
+  const idFor = path => createHash('sha256').update(path).digest('hex').slice(0,16)
+  const defaultId = idFor(initial)
+  const href = id => '/projects/' + id + '/'
+  const entries = new Map([initial, ...await readProjectRegistry(registry)].map(path => [idFor(path), path]))
+  const active = new Map()
+  let pendingSave = Promise.resolve()
+
+  function saveProject(workspace) {
+    const id = idFor(workspace)
+    const save = pendingSave.then(async () => {
+      if (entries.has(id)) return id
+      const temporary = registry + '.' + randomUUID()
+      try {
+        const saved = [...new Set([...await readProjectRegistry(registry), workspace])].filter(path => path !== initial)
+        await writeFile(temporary, JSON.stringify(saved, null, 2) + '\n', {flag:'wx', mode:0o600})
+        await rename(temporary, registry)
+        for (const path of saved) entries.set(idFor(path), path)
+      } finally { await rm(temporary,{force:true}) }
+      return id
+    })
+    pendingSave = save.catch(() => {})
+    return save
+  }
+
+  async function projectPath(path) {
+    const workspace = await realpath(path)
+    if (!(await stat(resolve(workspace,'.crew'))).isDirectory()) throw Error('Expected a Crew project')
+    return workspace
+  }
+
+  function navigation(current) {
+    const label = path => escapeHtml(path === etendo ? 'Etendo AI' : basename(path))
+    return '<details class="project-picker"><summary class="project-trigger" aria-label="Cambiar proyecto"><span>' +
+      label(entries.get(current)) + '</span></summary><div class="project-popover"><h2>Proyectos guardados</h2><div class="project-options">' +
+      [...entries].map(([id,path]) => '<a class="project-option" href="' + href(id) + '" title="' + escapeHtml(path) + '"' +
+        (id === current ? ' aria-current="page"' : '') + '><span>' + label(path) + '</span></a>').join('') +
+      '</div><details class="project-add"><summary>+ Agregar proyecto</summary>' +
+      '<form id="crew-add-project"><label for="crew-project-path">Ruta del proyecto</label>' +
+      '<input id="crew-project-path" type="text" placeholder="/ruta/al/proyecto" required maxlength="4096">' +
+      '<button class="pill line" type="submit">Agregar y abrir</button><p role="status"></p></form></details></div></details>'
+  }
+
+  const server = createServer(async (req, res) => {
+    const host = `127.0.0.1:${server.address().port}`
+    if (req.headers.host !== host) {
+      res.writeHead(403).end()
+      return
+    }
+    if (req.url === '/' && req.method === 'GET') {
+      res.writeHead(302, {Location:href(defaultId), 'Cache-Control':'no-store'}).end()
+      return
+    }
+    if (req.url === '/projects' && req.method === 'POST') {
+      const json = (status, body) => res.writeHead(status, {
+        'Content-Type':'application/json; charset=utf-8', 'Cache-Control':'no-store', 'X-Content-Type-Options':'nosniff',
+      }).end(JSON.stringify(body))
+      if (req.headers.origin !== 'http://' + host || req.headers['x-crew-request'] !== 'add-project') {
+        req.resume()
+        return json(403, {error:'Solicitud no autorizada.'})
+      }
+      const chunks = []
+      let length = 0
+      for await (const chunk of req.iterator({destroyOnReturn:false})) {
+        length += chunk.length
+        if (length > 16384) {
+          req.resume()
+          return json(413, {error:'La ruta es demasiado larga.'})
+        }
+        chunks.push(chunk)
+      }
+      let workspace
+      try {
+        const {path} = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        const expanded = path.startsWith('~/') ? resolve(homedir(),path.slice(2)) : path
+        if (!isAbsolute(expanded)) return json(400, {error:'Ingresá una ruta absoluta.'})
+        workspace = await projectPath(expanded)
+      } catch {
+        return json(400, {error:'La ruta debe apuntar a un proyecto con una carpeta .crew.'})
+      }
+      try { return json(200, {url:href(await saveProject(workspace))}) }
+      catch { return json(500, {error:'No se pudo guardar el proyecto.'}) }
+    }
+    const route = /^\/projects\/([a-f0-9]{16})(\/.*)$/.exec(req.url ?? '')
+    const workspace = route && entries.get(route[1])
+    if (!workspace) {
+      res.writeHead(404).end()
+      return
+    }
+    const id = route[1]
+    if (!active.has(id)) {
+      active.set(id, projectPath(workspace).then(path => createProjectUi(resolve(path,'.crew','live.log'),
+        {etendo:path === etendo, mode, navigation:() => navigation(id)})).catch(error => {
+        active.delete(id)
+        throw error
+      }))
+    }
+    let project
+    try { project = await active.get(id) }
+    catch {
+      res.writeHead(404, {'Content-Type':'text/html; charset=utf-8', 'Cache-Control':'no-store'}).end(
+        '<p>La carpeta del proyecto guardado no está disponible.</p><a href="/">Volver a Crew</a>')
+      return
+    }
+    req.url = route[2]
+    return project.handler(req,res,host)
+  })
+  await new Promise((ready, fail) => {
+    server.once('error', fail)
+    server.listen(uiPort(), '127.0.0.1', () => {
+      server.off('error', fail)
+      ready()
+    })
+  })
+  console.log(`Crew · ${entries.size} proyectos guardados · http://127.0.0.1:${server.address().port}/`)
+  return server
 }
 
 const entry = process.argv[1] && await realpath(process.argv[1]).catch(() => null)
