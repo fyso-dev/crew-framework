@@ -9,7 +9,7 @@ npm pack
 npm install --global ./fyso-dev-crew-framework-0.4.0.tgz
 ```
 
-The package includes the CLI, versioned core, skills, tools, templates, and changelog. It excludes `.crew/` project data and runtime logs.
+The package includes the CLI, versioned core, dashboard, skills, tools, templates, and changelog. It excludes `.crew/` project data and runtime logs.
 
 ## Start a project
 
@@ -46,6 +46,27 @@ crew report
 The project history lives in `.crew/history/tasks.jsonl`. Each record contains a task outcome, verifiable evidence, participants and known costs, and an optional lesson. History, debug traces, proposals, live logs, and session logs stay local and are ignored by Git.
 
 For an independent lesson review, `crew recall --review <lesson-id>` returns one resolved local lesson with its original evidence from the selected project. Use that evidence alongside the independent check and record the review in a new outcome. The lookup leaves the original history intact.
+
+## View live Crew sessions
+
+Start the dashboard from an initialized project or choose its state root explicitly.
+
+```sh
+crew ui
+crew ui --state-root ../team-state
+crew ui --state-root ../team-state --codex
+crew ui --state-root ../team-state --claude
+```
+
+Open [http://127.0.0.1:55124/](http://127.0.0.1:55124/) and stop the server with Ctrl+C. The dashboard listens on IPv4 loopback. Set `CREW_UI_PORT` when you need a separate local instance. From this source checkout, use `node crew.mjs ui` with the same options.
+
+The dashboard shows recent Crew messages, run results, and the project catalog. Provider transcripts are off by default. Each provider flag opts into recent local transcripts whose recorded working directory is inside the selected project. Codex reads `~/.codex/sessions` or `$CODEX_HOME/sessions`. Claude reads `~/.claude/projects` or `$CLAUDE_CONFIG_DIR/projects`. The selected data is available to clients that can access the live loopback server.
+
+### Etendo workspace adapter
+
+After review and installation into the Etendo workspace toolchain, use the workspace-relative symlink `bin/crew-ui -> ../.crew/toolchain/node_modules/@fyso-dev/crew-framework/crew-ui`. From the workspace root, run `node bin/crew-ui/install-entry.mjs` to point the toolchain's `.bin/crew` back through the adapter. Re-run the installer if npm restores its stock executable link. The installer also works with the legacy `bin/crew-ui/` directory.
+
+Etendo continues to use `bin/crew ui [--codex|--claude]`, `bin/crew token-saver`, and its guarded ticket commands. The Etendo adapter remains under `crew-ui/`. Token Saver scheduling uses macOS launchd.
 
 ## Evolve a project
 

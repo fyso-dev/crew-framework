@@ -1,0 +1,52 @@
+// Pair by ticket, role and label. Recorded durations disambiguate parallel starts.
+export function phase(label) {
+  const repo = label.split('-')[0]
+  if (/(?:^|-)ci-watch(?:-|$)/.test(label)) return repo + ':ci'
+  if (/(?:^|-)(push|publish|delivery|sync-published-base|refresh-base|pin-and-hook)(?:-|$)/.test(label) &&
+      !/(handoff|obsolete|review|stop)/.test(label)) return repo + ':publish'
+  return label
+}
+
+export function progress(events, {etendo = true} = {}) {
+  const tickets = new Map()
+  for (const event of events) {
+    const {session,agent,action,text,time} = event
+    if (event.type !== 'activity' || (etendo && !/^ETP-\d+$/.test(session))) continue
+    const kind = text.split(' ')[0]
+    if (!['START','END','FAIL','COMMIT','PUBLISHED','BLOCKED'].includes(kind)) continue
+    const timestamp = Date.parse(time)
+    if (!Number.isFinite(timestamp)) continue
+    const ticket = tickets.get(session) ?? {session,steps:[],blocked:[],checkpoint:0}
+    tickets.set(session,ticket)
+    if (kind === 'COMMIT' || kind === 'PUBLISHED') {
+      ticket.checkpoint = timestamp
+      continue
+    }
+    if (kind === 'BLOCKED') {
+      ticket.blocked.push({action,time})
+      continue
+    }
+    const group = etendo ? phase(action) : action
+    if (kind === 'START') {
+      const overlapping = ticket.steps.filter(step => !step.end && step.group === group)
+      const prior = ticket.steps.findLast(step => step.action === action && step.end)
+      ticket.steps.push({action,group,agent,start:timestamp,local:/model=local\b/.test(text),
+        overlap:overlapping.map(step=>step.action),
+        retry:!!prior?.failed && prior.end > ticket.checkpoint,
+        model:text.match(/model=(\S+)/)?.[1],experiment:event.experiment,run:event.run,exact:!!event.boundId,conversationId:event.conversationId})
+      continue
+    }
+    const duration = Number(text.match(/ (\d+)ms\b/)?.[1])
+    const candidates = ticket.steps.filter(step => !step.end && step.run === event.run && step.action === action && step.agent === agent)
+    const match = Number.isFinite(duration)
+      ? candidates.sort((a,b) => Math.abs(timestamp-a.start-duration) - Math.abs(timestamp-b.start-duration))[0]
+      : candidates[0]
+    if (!match) continue
+    match.end = timestamp
+    match.failed = kind === 'FAIL'
+    match.exit = text.match(/exit=(\d+)/)?.[1]
+  }
+  const recent = ticket => Math.max(ticket.steps.at(-1)?.start ?? 0, Date.parse(ticket.blocked.at(-1)?.time) || 0)
+  return [...tickets.values()].filter(ticket => ticket.steps.length || ticket.blocked.length)
+    .sort((a,b) => recent(b) - recent(a))
+}

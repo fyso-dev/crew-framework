@@ -1,0 +1,221 @@
+import { bindRuns } from './links.mjs'
+import { progress } from './progress.mjs'
+import { recentMetrics, metricsSummary } from './context.mjs'
+import { createServer } from 'node:http'
+import { open, readFile, readdir, realpath } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { dirname, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+import { claudeEvents } from './claude.mjs'
+import { crewFiles, crewCatalog } from './crew.mjs'
+import { bounded } from './redact.mjs'
+import { codexConversations } from './transcripts.mjs'
+
+import { trackCrewChanges } from './changes.mjs'
+
+// The Markdown module is inlined so the page stays a single script under the CSP.
+const markdown = (await readFile(new URL('./markdown.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
+const template = (await readFile(new URL('./index.html', import.meta.url), 'utf8')).replace('/*__MARKDOWN__*/', () => markdown)
+const row = /^(\S+) {2}(\S+) {2}(\S+) {2}(\S+) {2}(.*)$/
+const message = /^MODEL (\S+) MESSAGE (.*)$/
+const maxBytes = 512 * 1024
+
+async function recentEvents(log) {
+  let file
+  try { file = await open(log, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK) }
+  catch (error) { if (error.code === 'ENOENT') return []; throw error }
+  try {
+    const stat = await file.stat()
+    if (!stat.isFile()) throw new Error('Expected a regular log file')
+    const start = Math.max(0, stat.size - maxBytes)
+    const buffer = Buffer.alloc(stat.size - start)
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, start)
+    const lines = buffer.subarray(0, bytesRead).toString('utf8').split('\n')
+    if (start) lines.shift()
+    lines.pop()
+    return lines.slice(-2000).flatMap(line => {
+      const parts = row.exec(line)
+      if (!parts) return []
+      const [, time, session, identity, action, detail] = parts
+      const chat = message.exec(detail)
+      if (!chat && action === 'say') return []
+      return [{time, session, agent: identity.replace(/^requested_by=/, ''), action,
+        type: chat ? 'message' : 'activity', model: chat?.[1] ?? null, text: bounded(chat?.[2] ?? detail, 16000)}]
+    })
+  } finally { await file.close() }
+}
+
+async function optimizationReports(log) {
+  const directory = resolve(dirname(log), 'optimization')
+  async function load(name) {
+    try {
+      const file = await open(resolve(directory, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+      try {
+        const stat = await file.stat()
+        if (!stat.isFile() || stat.size > maxBytes) return null
+        return JSON.parse(await file.readFile('utf8'))
+      } finally { await file.close() }
+    } catch { return null }
+  }
+  const names = await readdir(directory).catch(() => [])
+  const tickets = names.filter(name => /^ETP-\d+\.json$/.test(name))
+  const reports = await Promise.all(tickets.map(async name => {
+    const report = await load(name)
+    if (!report || !Array.isArray(report.findings)) return null
+    return {
+      ticket:name.slice(0,-5), time:report.time,
+      sessions:report.audit?.sessions?.length,
+      findings:report.findings.map(item => ({
+        id:item.id, agent:bounded(item.agent ?? '', 100), provider:item.provider,
+        first:item.firstObservedInput, peak:item.peakObservedInput,
+        evidence:bounded(item.evidence ?? '', 256), action:bounded(item.action ?? '', 512), check:bounded(item.check ?? '', 300),
+      })),
+    }
+  }))
+  const status = await load('status.json')
+  const context = metricsSummary(recentMetrics(resolve(directory,'context')))
+  const improvements = await load('improvements.json')
+  const delivery = await load('delivery-report.json')
+  return { context, delivery, improvements:improvements ?? [], checkedAt:status?.checkedAt, reports:reports.filter(Boolean).sort((a,b) => String(b.time).localeCompare(String(a.time))) }
+}
+
+function linkLaunches(events, launches, available) {
+  const active = new Map()
+  return events.map(event => {
+    const phase = /^(START|END|FAIL)\b/.exec(event.text)?.[1]
+    if (event.type !== 'activity' || !phase) return event
+    if (event.run || event.boundId) {
+      return available.has(event.session + '/' + event.boundId) ? {...event, conversationId:event.boundId} : event
+    }
+    const key = JSON.stringify([event.session, event.agent, event.action])
+    const running = active.get(key) ?? []
+    if (phase === 'START') {
+      const id = launches.get(event)
+      running.push(id)
+      active.set(key, running)
+      return id ? {...event, conversationId:id} : event
+    }
+    if (running.length > 1) {
+      // The completion order of overlapping runs is unknown.
+      running.fill(null)
+    }
+    const id = running.shift()
+    if (!running.length) active.delete(key)
+    return id ? {...event, conversationId:id} : event
+  })
+}
+
+export async function startUi(logPath, {etendo = false, mode} = {}) {
+  const log = resolve(logPath)
+  const state = dirname(log)
+  const workspace = await realpath(resolve(state,'..'))
+  const scanChanges = trackCrewChanges(state)
+  const rawPort = process.env.CREW_UI_PORT ?? '55124'
+  const port = Number(rawPort)
+  if (!/^\d+$/.test(rawPort) || port > 65535) throw Error('Invalid CREW_UI_PORT')
+  const identity = createHash('sha256').update(JSON.stringify([workspace,etendo,mode])).digest('base64url')
+  const page = template.replace('<html lang="es">', '<html lang="es" data-ui="' +
+    (etendo ? 'etendo' : mode ? 'project-transcripts' : 'project') + '">')
+    .replace('<title>Crew · Etendo AI</title>', etendo ? '<title>Crew · Etendo AI</title>' : '<title>Crew</title>')
+  const server = createServer(async (req, res) => {
+    const headers = {
+      'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Crew-UI': identity,
+      'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+    }
+    const send = (status, type, body) => {
+      res.writeHead(status, { ...headers, 'Content-Type': type })
+      res.end(body)
+    }
+    if (req.method !== 'GET' || req.headers.host !== `127.0.0.1:${server.address().port}`) {
+      return send(403, 'text/plain', 'Forbidden')
+    }
+    if (req.url === '/') return send(200, 'text/html; charset=utf-8', page)
+    if (req.url !== '/events' && req.url !== '/catalog') return send(404, 'text/plain', 'Not found')
+    const fetchSite = req.headers['sec-fetch-site']
+    if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
+      return send(403, 'text/plain', 'Forbidden')
+    }
+    try {
+      if (req.url === '/catalog') {
+        const catalog = await crewCatalog(workspace)
+        const report = etendo
+          ? await readFile(resolve(state,'optimization','roles.json'),'utf8').then(JSON.parse).catch(() => null)
+          : null
+        for (const item of catalog) {
+          if (item.group === 'agents') item.lifecycle = report?.roles?.find(role => role.name === item.name)
+        }
+        return send(200, 'application/json; charset=utf-8', JSON.stringify(catalog))
+      }
+      const recentCrew = await recentEvents(log)
+      const crew = etendo ? await bindRuns(recentCrew,state) : recentCrew
+      const empty = {events:[], usage:{}, instructions:{}}
+      const codexRoot = process.env.CODEX_HOME && resolve(process.env.CODEX_HOME, 'sessions')
+      const claudeRoot = process.env.CLAUDE_CONFIG_DIR && resolve(process.env.CLAUDE_CONFIG_DIR, 'projects')
+      const providerScope = {generic:!etendo}
+      const codex = mode === '--codex' || (etendo && mode === '--claude')
+        ? await codexConversations(resolve(workspace,'worktrees'),codexRoot || undefined,crew,providerScope) : empty
+      const claude = mode === '--claude'
+        ? await claudeEvents(workspace,crew,claudeRoot || undefined,providerScope) : empty
+      const byTime = (a,b) => String(a.time).localeCompare(String(b.time))
+      const native = [...codex.events, ...claude.events].sort(byTime)
+      // Session markers survive the cap so every conversation stays selectable.
+      const recent = new Set(native.slice(-2000))
+      const available = new Set(native.filter(event => event.marker).map(event => event.session + '/' + event.sessionId))
+      const linked = linkLaunches(crew, claude.launches ?? new Map(),available)
+      const events = [...linked, ...native.filter(e => e.marker || recent.has(e))].sort(byTime)
+      const instructions = {...codex.instructions, ...claude.instructions}
+      const body = JSON.stringify({events, progress:progress(linked,{etendo}), usage:{...codex.usage, ...claude.usage}, instructions,
+        limits:codex.limits ?? [], optimization:etendo ? await optimizationReports(log) : {reports:[]}, changes:await scanChanges(),
+        files:await crewFiles(workspace, Object.values(instructions).map(item => item.role))})
+      headers.ETag = '"' + createHash('sha256').update(body).digest('base64url') + '"'
+      if (req.headers['if-none-match'] === headers.ETag) return send(304, 'application/json; charset=utf-8')
+      send(200, 'application/json; charset=utf-8', body)
+    }
+    catch { send(503, 'application/json', '{"error":"Crew log unavailable"}') }
+  })
+
+  // A second launch reports the URL only if it matches this project and mode.
+  server.on('error', async error => {
+    if (error.code !== 'EADDRINUSE') throw error
+    const url = `http://127.0.0.1:${port}/`
+    try {
+      const response = await fetch(url, {signal:AbortSignal.timeout(2000)})
+      await response.body?.cancel()
+      if (response.ok && response.headers.get('x-crew-ui') === identity) {
+        console.log(`Crew en vivo ya está corriendo · ${url}`)
+        return
+      }
+    } catch { /* The process using the port may have stopped. */ }
+    console.error(`El puerto ${port} está ocupado. Detené el proceso previo o elegí otro CREW_UI_PORT.`)
+    process.exitCode = 1
+  })
+
+  server.listen(port, '127.0.0.1', async () => {
+    const url = `http://127.0.0.1:${server.address().port}/`
+    if (etendo) {
+      const stateFile = resolve(state,'crew-ui.json')
+      try {
+        const file = await open(stateFile, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600)
+        try {
+          const stat = await file.stat()
+          if (!stat.isFile() || stat.nlink !== 1) throw Error('Expected a private state file')
+          await file.chmod(0o600)
+          await file.truncate()
+          await file.writeFile(JSON.stringify({url, mode:mode ?? 'solo log de crew'}))
+        } finally { await file.close() }
+      } catch (error) { console.error(`No se pudo guardar ${stateFile}: ${error.message}`) }
+    }
+    console.log(`Crew en vivo · ${url}`)
+  })
+}
+
+const entry = process.argv[1] && await realpath(process.argv[1]).catch(() => null)
+if (entry && import.meta.url === pathToFileURL(entry).href) {
+  const [, , log, mode] = process.argv
+  await startUi(log,{etendo:true,mode})
+}

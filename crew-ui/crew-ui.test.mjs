@@ -1,0 +1,184 @@
+import assert from 'node:assert/strict'
+import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+
+import { claudeEvents } from './claude.mjs'
+import { crewFiles, crewPaths } from './crew.mjs'
+import { parseMarkdown } from './markdown.mjs'
+import { bounded, describeInput, redact } from './redact.mjs'
+import { codexStatus } from './tools.mjs'
+import { codexConversations } from './transcripts.mjs'
+
+const jsonl = rows => rows.map(row => JSON.stringify(row)).join('\n') + '\n'
+const walk = nodes => nodes.flatMap(node => typeof node === 'string' ? [] : [node, ...walk(node[2])])
+// Secrets are assembled at runtime so this file never contains one.
+const fake = (...parts) => parts.join('')
+
+test('Markdown never produces unsafe elements or links', () => {
+  const nodes = walk(parseMarkdown([
+    '<script>alert(1)</script> <img src=x onerror=alert(1)>',
+    '[a](javascript:alert(1)) [b](data:text/html,x) ![i](https://example.com/i.png)',
+    '| <b>x</b> | y |\n|---|---|\n| <iframe> | [c](https://example.com/ok) |',
+    '```html\n<script>alert(2)</script>\n```',
+  ].join('\n\n')))
+  const allowed = new Set(['p','a','code','pre','strong','em','del','table','thead','tbody','tr','th','td','ul','ol','li','blockquote','hr','h3','h4','h5','h6'])
+  for (const [tag, attributes] of nodes) {
+    assert.ok(allowed.has(tag), tag)
+    assert.deepEqual(Object.keys(attributes).filter(name => !['href','start'].includes(name)), [])
+    if (attributes.href) assert.match(attributes.href, /^https?:\/\//)
+  }
+  assert.ok(JSON.stringify(parseMarkdown('<script>x</script>')).includes('<script>x</script>'), 'kept as text')
+})
+
+test('Markdown parses common blocks and survives hostile input quickly', () => {
+  const tags = walk(parseMarkdown('# T\n\n- a\n  - b\n\n1. c\n\n> q\n\n**bold** `code`')).map(node => node[0])
+  for (const tag of ['h3','ul','li','ol','blockquote','strong','code']) assert.ok(tags.includes(tag), tag)
+  const started = Date.now()
+  parseMarkdown('**'.repeat(8000)); parseMarkdown('['.repeat(16000)); parseMarkdown('> '.repeat(8000))
+  assert.ok(Date.now() - started < 3000)
+})
+
+test('credentials are masked before truncation', () => {
+  const secrets = [fake('ghp', '_', 'a'.repeat(36)), fake('sk-ant-', 'b'.repeat(30)), fake('eyJ', 'abcdefgh.', 'ijklmnop.', 'qrstuvwx')]
+  const text = [
+    ...secrets,
+    fake('PGPASSWORD=', 'hunter2secret psql'),
+    fake('Authorization: Bearer ', 'zzzzzzzzzzzzzzzz'),
+    fake('postgres://user:', 'pa55word', '@localhost/db'),
+    fake('{\\"client_secret\\":\\"', 'topsecretvalue', '\\"}'),
+    fake('curl -u admin:', 'adminpass http://localhost'),
+  ].join('\n')
+  const clean = redact(text)
+  for (const secret of [...secrets, 'hunter2secret', 'zzzzzzzzzzzzzzzz', 'pa55word', 'topsecretvalue', 'adminpass']) {
+    assert.ok(!clean.includes(secret), secret)
+  }
+  assert.equal(redact('"input_tokens": 1234, max_tokens=99'), '"input_tokens": 1234, max_tokens=99')
+  assert.ok(!bounded('x'.repeat(60) + ' ' + secrets[0], 70).includes('ghp_a'))
+  assert.ok(bounded('y'.repeat(200000), 1000).length < 1200)
+  assert.ok(!describeInput({password:'plainvalue', nested:{apiKey:'othervalue'}}).input.match(/plainvalue|othervalue/))
+})
+
+test('Claude pairs tools and counts each response once', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'crew-ui-'))
+  t.after(() => rm(root, {recursive:true, force:true}))
+  const workspace = '/work/etendo', id = '11111111-1111-1111-1111-111111111111'
+  const folder = join(root, '-work-etendo-worktrees-ETP-1')
+  await mkdir(join(folder, id, 'subagents'), {recursive:true})
+  const base = {sessionId:id, timestamp:new Date().toISOString(), cwd:workspace + '/worktrees/ETP-1'}
+  const usage = {input_tokens:10, cache_read_input_tokens:100, cache_creation_input_tokens:20, output_tokens:30, output_tokens_details:{thinking_tokens:25}}
+  const assistant = (messageId, part) => ({...base, type:'assistant', message:{id:messageId, model:'claude-x', usage, content:[part]}})
+  const result = (callId, extra) => ({...base, type:'user', timestamp:new Date(Date.parse(base.timestamp) + 1250).toISOString(), toolUseResult:{}, message:{content:[{type:'tool_result', tool_use_id:callId, ...extra}]}})
+  const log = join(folder, id + '.jsonl')
+  await writeFile(log, jsonl([
+    {...base, type:'user', message:{content:'hola'}},
+    assistant('m1', {type:'text', text:'voy'}),
+    assistant('m1', {type:'tool_use', id:'t1', name:'Bash', input:{command:'false'}}),
+    assistant('m1', {type:'tool_use', id:'t2', name:'Read', input:{file_path:'/work/etendo/.env'}}),
+    result('t2', {content:'UNNAMED_VALUE=leak-me'}),
+    result('t1', {content:'boom', is_error:true}),
+  ]))
+  const other = {input_tokens:1, cache_read_input_tokens:2, cache_creation_input_tokens:3, output_tokens:4, output_tokens_details:{thinking_tokens:0}}
+  await writeFile(join(folder, id, 'subagents', 'agent-a1.jsonl'),
+    jsonl([{type:'assistant', isSidechain:true, message:{id:'s1', model:'claude-x', usage:other, content:[]}}]))
+
+  let view = await claudeEvents(workspace, [], root)
+  const tool = name => view.events.find(e => e.type === 'tool' && e.action === name)
+  assert.equal(tool('Bash').status, 'error')
+  assert.equal(tool('Bash').durationMs, 1250)
+  assert.equal(tool('Bash').output, 'boom')
+  assert.equal(tool('Read').status, 'ok')
+  assert.ok(!JSON.stringify(view).includes('leak-me'))
+  assert.deepEqual(
+    [view.usage[id].input, view.usage[id].cacheRead, view.usage[id].cacheWrite, view.usage[id].output, view.usage[id].total, view.usage[id].subagents],
+    [11, 102, 23, 34, 170, 10])
+
+  // Appending must update live without counting the earlier rows again.
+  await appendFile(log, jsonl([assistant('m1', {type:'text', text:'listo'}), assistant('m2', {type:'tool_use', id:'t3', name:'Bash', input:{}})]) + '{"partial":')
+  view = await claudeEvents(workspace, [], root)
+  assert.equal(view.usage[id].total, 330)
+  assert.equal(view.events.filter(e => e.type === 'tool').length, 3)
+  assert.equal(view.events.filter(e => e.type === 'tool' && e.status === 'pending').length, 1)
+  assert.deepEqual(view.instructions[id].recorded, {time:base.timestamp, text:'hola'})
+  assert.equal(view.instructions[id].role, null)
+})
+
+test('Codex uses the latest snapshot, reads new messages and stays inside Etendo', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'crew-ui-'))
+  t.after(() => rm(root, {recursive:true, force:true}))
+  const day = join(root, '2026', '12', '14')
+  await mkdir(day, {recursive:true})
+  const time = new Date().toISOString()
+  const row = (type, payload) => ({timestamp:time, type, payload})
+  const meta = (id, cwd) => row('session_meta', {id, cwd})
+  const snapshot = n => row('event_msg', {type:'token_count', info:{total_token_usage:{
+    input_tokens:100 * n, cached_input_tokens:60 * n, cache_write_input_tokens:0, output_tokens:10 * n, reasoning_output_tokens:4 * n, total_tokens:110 * n}}})
+  const id = '22222222-2222-2222-2222-222222222222', silent = '33333333-3333-3333-3333-333333333333'
+  await writeFile(join(day, 'rollout-a.jsonl'), jsonl([
+    meta(id, '/work/etendo/worktrees/ETP-2'),
+    row('response_item', {type:'message', role:'developer', content:[{type:'input_text', text:'system-only'}]}),
+    row('event_msg', {type:'item_completed', item:{type:'UserMessage', content:[{type:'text', text:'pregunta'}]}}),
+    row('response_item', {type:'custom_tool_call', name:'exec', call_id:'c1', input:'run()'}),
+    row('response_item', {type:'custom_tool_call_output', call_id:'c1', output:[{type:'input_text', text:'Script failed\n'}]}),
+    row('event_msg', {type:'item_completed', item:{type:'AgentMessage', content:[{type:'Text', text:'respuesta'}]}}),
+    snapshot(1), snapshot(2), snapshot(2),
+  ]))
+  await writeFile(join(day, 'rollout-b.jsonl'), jsonl([meta(silent, '/work/etendo/worktrees/ETP-3')]))
+  await writeFile(join(day, 'rollout-c.jsonl'), jsonl([meta('44444444-4444-4444-4444-444444444444', '/work/other'),
+    row('event_msg', {type:'user_message', message:'unrelated'})]))
+
+  const view = await codexConversations('/work/etendo/worktrees', root)
+  assert.deepEqual(view.events.filter(e => e.type === 'message').map(e => e.text).sort(), ['pregunta','respuesta'])
+  assert.equal(view.events.find(e => e.type === 'tool').status, 'error')
+  assert.deepEqual([view.usage[id].input, view.usage[id].cacheRead, view.usage[id].output, view.usage[id].total], [200, 120, 20, 220])
+  assert.equal(view.usage[silent].known, false)
+  assert.equal(view.usage[silent].total, null)
+  assert.equal(view.instructions[id].recorded.text, 'pregunta')
+  assert.equal(view.instructions[silent].recorded, null)
+  assert.ok(!JSON.stringify(view).match(/unrelated|system-only/))
+})
+
+test('Codex tool status comes from the runtime header', () => {
+  assert.equal(codexStatus('aborted'), 'aborted')
+  assert.equal(codexStatus([{text:'Script completed\n'}, {text:'{"exit_code":1}'}]), 'error')
+  assert.equal(codexStatus([{text:'Script completed\n'}]), 'ok')
+  assert.equal(codexStatus('Wall time: 1s'), 'unknown')
+})
+
+test('only structured paths into the project .crew are highlighted', () => {
+  const scope = {workspace:'/work/etendo', cwd:'/work/etendo/worktrees/ETP-1/schema-forge'}
+  const paths = (name, input) => crewPaths(name, input, scope)
+  assert.deepEqual(paths('Read', {file_path:'/work/etendo/.crew/agents/alex.md'}), ['.crew/agents/alex.md'])
+  assert.deepEqual(paths('Read', {file_path:'/work/etendo/.crew/knowledge/con espacio.md'}), ['.crew/knowledge/con espacio.md'])
+  assert.deepEqual(paths('Bash', {command:'cd /work/etendo && cat .crew/skills/local-env/SKILL.md'}), ['.crew/skills/local-env/SKILL.md'])
+  assert.deepEqual(paths('Bash', {command:'ls ../../../.crew/sessions'}), ['.crew/sessions'])
+  assert.deepEqual(paths('Glob', {pattern:'.crew/skills/*', path:'/work/etendo'}), ['.crew/skills/*'])
+  assert.deepEqual(paths('exec_command', JSON.stringify({cmd:'cat live.log', workdir:'/work/etendo/.crew'})), ['.crew'])
+  assert.deepEqual(paths('apply_patch', '*** Begin Patch\n*** Update File: /work/etendo/.crew/purpose.md\n+x\n*** End Patch'), ['.crew/purpose.md'])
+  // Outside the project, unrelated names, or text that is only file content.
+  for (const [name, input] of [
+    ['Read', {file_path:'/work/other/.crew/agents/alex.md'}],
+    ['Read', {file_path:'/work/etendo/notes.crew'}],
+    ['Bash', {command:'cat /home/x/.crew/purpose.md'}],
+    ['Write', {file_path:'/work/etendo/README.md', content:'see /work/etendo/.crew/purpose.md'}],
+    ['Grep', {pattern:'\\.crew/', path:'/work/etendo/bin'}],
+    ['Bash', {command:"cat > README.md <<'EOF'\nsee .crew/purpose.md\nEOF"}],
+    ['apply_patch', '*** Begin Patch\n*** Update File: /work/etendo/README.md\n+.crew/purpose.md\n*** End Patch'],
+  ]) assert.deepEqual(paths(name, input), [], JSON.stringify(input))
+})
+
+test('Crew files are read only from the project, masked, and missing roles stay missing', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'crew-ui-'))
+  t.after(() => rm(workspace, {recursive:true, force:true}))
+  await mkdir(join(workspace, '.crew', 'agents'), {recursive:true})
+  await writeFile(join(workspace, '.crew', 'purpose.md'), 'propósito')
+  await writeFile(join(workspace, '.crew', 'agents', 'alex.md'), fake('rol TOKEN=', 'abcdef123456'))
+  await writeFile(join(workspace, 'outside.md'), 'outside')
+  await symlink(join(workspace, 'outside.md'), join(workspace, '.crew', 'agents', 'link.md'))
+  const files = await crewFiles(workspace, ['alex', 'link', 'missing', '../../outside', null])
+  assert.deepEqual(Object.keys(files.roles), ['alex'])
+  assert.equal(files.purpose.text, 'propósito')
+  assert.ok(!files.roles.alex.text.includes('abcdef123456'))
+  assert.ok(files.roles.alex.modified)
+})

@@ -10,8 +10,15 @@ import { createInterface } from 'node:readline'
 
 const [command, ...args] = process.argv.slice(2)
 const options = new Map()
-while (args[0] === '--state-root' || args[0] === '--cwd' ||
+let uiMode
+while ((command === 'ui' && ['--claude', '--codex'].includes(args[0])) ||
+    args[0] === '--state-root' || args[0] === '--cwd' ||
     (command === 'evolve' && ['--contribute', '--supervise'].includes(args[0]))) {
+  if (command === 'ui' && ['--claude', '--codex'].includes(args[0])) {
+    if (uiMode) throw Error('Choose one of --claude or --codex')
+    uiMode = args.shift()
+    continue
+  }
   const [name, value] = args.splice(0, 2)
   if (name === '--supervise') {
     if (!/^(?:[1-9][0-9]?|100)$/.test(value ?? '')) throw Error('--supervise requires a turn budget from 1 to 100')
@@ -117,7 +124,7 @@ async function execute(config) {
     }
     return 0
   }
-  else throw Error('Expected init, evolve [--supervise <turns>] [--contribute <summary-file>], status, update, contribute <id> <summary-file>, report, recall <keywords>, verify-push, say <text>, listen, or run <label> <executable> [args]')
+  else throw Error('Expected init, ui [--state-root <path>] [--claude|--codex], evolve [--supervise <turns>] [--contribute <summary-file>], status, update, contribute <id> <summary-file>, report, recall <keywords>, verify-push, say <text>, listen, or run <label> <executable> [args]')
   const [program, ...parameters] = invocation
   const isGitCommit = command === 'run' && basename(program) === 'git' && parameters[0] === 'commit'
   const previousHead = isGitCommit ? headSha(codeCwd) : null
@@ -138,12 +145,18 @@ if (command === 'init') {
   config = loadProjectConfig(stateRoot, { allowLegacy })
   if (!allowLegacy && config.framework !== version) throw Error('Project and framework versions differ')
 }
-const start = performance.now()
-log('START')
-let code = 1
-try {
-  code = command === 'init' ? 0 : await execute(config)
-  process.exitCode = code
-} finally {
-  log((code === 0 ? 'END' : 'FAIL') + ' exit=' + code + ' ' + Math.round(performance.now() - start) + 'ms')
+if (command === 'ui') {
+  if (args.length) throw Error('Usage: crew ui [--state-root <path>] [--claude|--codex]')
+  const { startUi } = await import('./crew-ui/server.mjs')
+  await startUi(join(stateRoot, '.crew', 'live.log'), {mode:uiMode})
+} else {
+  const start = performance.now()
+  log('START')
+  let code = 1
+  try {
+    code = command === 'init' ? 0 : await execute(config)
+    process.exitCode = code
+  } finally {
+    log((code === 0 ? 'END' : 'FAIL') + ' exit=' + code + ' ' + Math.round(performance.now() - start) + 'ms')
+  }
 }
