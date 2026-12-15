@@ -14,6 +14,7 @@ import {
 import { launch } from './launch.mjs'
 import { claudeProjectsRoot, launchTarget, readRunCwds, readyLaunchTickets, sessionPlacement } from './placement.mjs'
 import { relocateSession } from './recovery.mjs'
+import { diagnoseSessions, readSession } from './session-read.mjs'
 import { createTicketWorktree, readWorktreeJournal } from './worktree-action.mjs'
 
 const object = (properties, required = []) => ({type:'object', properties, required, additionalProperties:false})
@@ -33,6 +34,9 @@ const taskTools = roles => [
   {name:'crew_continue_session', description:'Etendo only. Continue a Claude session of an explicit ticket (from crew_status resumable, or ui_snapshot threads while the page shows that ticket).',
     inputSchema:object({ticket:ticketProperty, agent:{type:'string', enum:roles}, model:{type:'string'}, session_id:{type:'string'}, prompt:{type:'string', maxLength:maxText}}, ['ticket', 'agent', 'model', 'session_id', 'prompt'])},
 ]
+const readSessionTool = {name:'crew_read_session', description:'Etendo only, read-only. Diagnose one Claude development session of an explicit ticket: agent, model, real directory, start/end, run count, final lifecycle (running/completed/failed/interrupted with exit code or cause), the latest recorded error with its run, and the last messages. Needs ticket (ETP-n) and the full session_id UUID (see crew_status sessions[]); a session that is not registered for that ticket is refused. Works for tickets whose worktree no longer exists. Output is redacted and capped (~30k characters).',
+  inputSchema:object({ticket:ticketProperty, session_id:{type:'string', description:'Full session UUID. Never taken from the page selection.'}, tail:{type:'integer', minimum:1, maximum:50, description:'Final messages to return (default 20, max 50).'},
+    include_tools:{type:'boolean', description:'Also return bounded tool calls and results for those messages (default false).'}}, ['ticket', 'session_id'])}
 const worktreeTools = [
   {name:'crew_create_worktree', description:'Etendo only. Create the worktree of an explicit ticket by running the workspace bin/worktree (the only command used). An existing worktree is kept unchanged. dry_run=true previews without creating anything. Afterwards crew_status and crew_start_session work for that ticket.',
     inputSchema:object({ticket:ticketProperty, dry_run:{type:'boolean'}}, ['ticket'])},
@@ -66,7 +70,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
     const reply = result => ({jsonrpc:'2.0', id, result})
     if (method === 'initialize') return reply({protocolVersion:params?.protocolVersion ?? '2024-11-05', capabilities:{tools:{}}, serverInfo:{name:'crew', version:'3'}})
     if (method === 'ping') return reply({})
-    if (method === 'tools/list') return reply({tools:readonly ? readonlyTools : [...projectTools, ...(etendo ? [...taskTools(await agentRoles(workspace)), ...worktreeTools] : [])]})
+    if (method === 'tools/list') return reply({tools:readonly ? readonlyTools : [...projectTools, ...(etendo ? [...taskTools(await agentRoles(workspace)), ...worktreeTools, readSessionTool] : [])]})
     if (method === 'tools/call') {
       const text = value => reply({content:[{type:'text', text:typeof value === 'string' ? value : JSON.stringify(value)}]})
       const fail = message => reply({isError:true, content:[{type:'text', text:message}]})
@@ -96,6 +100,8 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
             const sessions = await Promise.all(ids.map(async sessionId => ({sessionId, placement:await sessionPlacement({workspace, state, ticket:at, sessionId, runs, claudeRoot:claudeProjectsRoot(env),
               worktree:target.worktree}).then(({state:placementState, path, source, conflict}) => ({state:placementState, path, source, ...(conflict ? {conflict} : {})})),
               ...(registry.moved?.[sessionId] ? {relocatedTo:registry.moved[sessionId].to, recoveryId:registry.moved[sessionId].recoveryId} : {})})))
+            const diagnosis = await diagnoseSessions({state, ticket:at, ids}).catch(() => ({}))
+            for (const item of sessions) Object.assign(item, {lastState:diagnosis[item.sessionId]?.lastState ?? 'unknown', lastError:diagnosis[item.sessionId]?.lastError ?? null})
             const base = {ticket:at, running:Boolean(await runningTask(state, at)), resumable:ids, sessions,
               outsideWorktree:sessions.filter(item => item.placement.state === 'outside').map(item => ({sessionId:item.sessionId, path:item.placement.path})),
               worktree:target.error ? {ready:false, error:target.error, code:target.code, create:'crew_create_worktree'} : {ready:true, path:target.worktree, cwd:target.cwd}}
@@ -107,6 +113,11 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
             page:{connected:Boolean(ui?.fresh), selectedTicket:ui?.fresh ? ui.ticket : null, tickets:ui?.fresh ? ui.tickets : []}})
         }
         if (readonly) return fail('Not available in read-only mode')
+        if (name === 'crew_read_session') {
+          if (!etendo) throw Error('Ticket tools are only available in Etendo projects')
+          // Authority comes only from Crew's own records for this ticket; the page state and the worktree are not consulted.
+          return text(await readSession({workspace, state, ticket:args.ticket, sessionId:args.session_id, tail:args.tail, includeTools:args.include_tools === true, claudeRoot:claudeProjectsRoot(env)}))
+        }
         if (name === 'crew_start_session' || name === 'crew_continue_session') {
           if (!etendo) throw Error('Ticket tools are only available in Etendo projects')
           const at = await explicitTicket(args.ticket)
