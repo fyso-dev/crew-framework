@@ -24,6 +24,12 @@ export function evidence(row,scope,check,retired,load) {
   return {reason:'unverified'}
 }
 
+export function ineligible(step,done) {
+  const grant = step.grants.find(g => g.name === done.worker)
+  if (!grant) return 'worker-unavailable'
+  if (grant.tool?.proof !== done.tool?.proof) return 'worker-changed'
+}
+
 export function chooseTeam(input, outcomes, retired, events) {
   const lessons = outcomes.filter(row => row.queue?.strategy === strategy).reverse()
   const cache = new Map([[input.name,events]])
@@ -35,8 +41,7 @@ export function chooseTeam(input, outcomes, retired, events) {
     const memory = {considered:lessons.length,selected:null,skipped:{},examples:[]}
     for (const row of lessons) {
       const result = evidence(row,step.scope,step.check,retired,load)
-      let reason = result.reason
-      if (!reason && !step.eligible.includes(result.done.worker)) reason = 'worker-unavailable'
+      let reason = result.reason ?? ineligible(step,result.done)
       if (!reason && memory.selected) reason = 'earlier'
       if (reason) {
         memory.skipped[reason] = (memory.skipped[reason] ?? 0) + 1

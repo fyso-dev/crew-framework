@@ -30,6 +30,12 @@ function improved(events, current) {
     e.attempt !== current.attempt && e.revision !== current.revision)
 }
 
+// A renamed role pointing to the same deterministic recipe cannot change the result.
+export function replacement(task, prior) {
+  return task.grants.find(g => g.name !== prior.worker &&
+    (!prior.tool || g.tool?.proof !== prior.tool.proof))?.name
+}
+
 function validTransition(event, prior, task, state) {
   if (!task || event.fingerprint !== state.fingerprint || event.context !== task.context ||
       event.from !== (prior?.to ?? 'ready') || !edges[event.from]?.includes(event.to) ||
@@ -46,9 +52,9 @@ function validTransition(event, prior, task, state) {
     if (event.to === 'working') {
       if (event.declined && (prior || event.reuse || event.declined !== task.memory?.selected)) return false
       const initial = event.declined ? task.eligible[0] : task.worker
-      const expected = prior && state.substitute && task.eligible.length > 1
-        ? task.eligible.find(name => name !== prior.worker) : prior?.worker ?? initial
-      if (event.worker !== expected) return false
+      const alternate = prior && state.substitute && replacement(task,prior)
+      const expected = alternate || prior?.worker || initial
+      if (event.worker !== expected || (prior?.tool && !alternate)) return false
     } else if (prior?.worker !== event.worker) return false
   } else if (event.plan || event.to === 'approved' || event.from === 'approved' ||
       (event.from === 'ready' && event.to === 'blocked')) return false

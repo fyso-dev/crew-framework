@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { planned, request, roles, worker } from './fixtures/queue-plan.mjs'
@@ -553,7 +553,7 @@ function toolPlan(t,{grant=true,pinned=true,approved=true}={}) {
   ].join('\n'))
   fx.put('raw.txt','ok\nFAIL 9\nFAIL 9\n')
   fx.save({objective:'Extract distinct failures.',constraints:{maxTurns:4},criteria:[
-    {id:'failures',requirement:'Keep each failure once.',check:'extract',inputs:['raw.txt'],output:'clean.txt'},
+    {id:'failures',requirement:'Keep each line starting with FAIL once.',check:'extract',inputs:['raw.txt'],output:'clean.txt'},
   ]})
   return {...fx,name,candidate}
 }
@@ -635,4 +635,67 @@ test('a failed deterministic transform without an alternate is blocked once and 
   assert.equal(output(fx.tool(['show',fx.name])).runs,1)
   assert.ok(!existsSync(join(fx.work,'clean.txt')))
   assert.deepEqual(fx.calls(),[])
+})
+
+function extractionRoles(fx,newRoles,actions=fx.actions) {
+  const base = {capabilities:['extract'],read:['raw.txt'],write:['clean.txt']}
+  const tool = {name:fx.name,proof:fx.candidate.proof}
+  const roles = Object.fromEntries(Object.entries(newRoles).map(([key,local]) => [key,local ? {...base,tool} : base]))
+  fx.setup({checks:['extract'],roles,agents:{operator:[...actions,'use-tool']}})
+}
+
+test('a role alias cannot repeat the same deterministic failure or hide the genuine replacement', t => {
+  for (const alternate of [false,true]) {
+    const fx = toolPlan(t)
+    extractionRoles(fx,{first:true,second:true,...(alternate ? {third:false} : {})})
+    fx.put('raw.txt','XFAIL ignored\nFAIL 9\n')
+    assert.equal(fx.invoke('batch').status,alternate ? 0 : 2)
+    assert.equal(output(fx.tool(['show',fx.name])).runs,1)
+    assert.deepEqual(fx.calls().map(c=>c.actor),alternate ? ['third','reviewer'] : [])
+    assert.deepEqual(fx.audit('batch').filter(e=>e.to==='working').map(e=>e.worker),
+      alternate ? ['first','third'] : ['first'])
+    assert.equal(fx.invoke('batch').status,alternate ? 0 : 2)
+    assert.equal(output(fx.tool(['show',fx.name])).runs,1)
+  }
+})
+
+test('a verified tool correction cannot select a different implementation under the same role name', t => {
+  const fx = toolPlan(t)
+  extractionRoles(fx,{first:false,second:true})
+  worker(fx,'fail')
+  assert.match(fx.invoke('batch','ok',1).stdout,/retry-pending/)
+  worker(fx,'tool-review')
+  assert.equal(fx.invoke('batch').status,0)
+  const [source] = fx.outcomes()
+  assert.ok(source.lesson)
+  assert.equal(source.queue.worker,'second')
+  const job = JSON.parse(readFileSync(join(fx.history,'batch.request.json'),'utf8'))
+  fx.put('raw.txt','ok\nFAIL 9\n')
+  fx.save(job,'same')
+  assert.equal(output(fx.plan('same')).steps[0].worker,'second')
+  extractionRoles(fx,{first:false,second:false})
+  fx.save(job,'changed')
+  const [step] = output(fx.plan('changed')).steps
+  assert.equal(step.worker,'first')
+  assert.equal(step.memory.skipped['worker-changed'],1)
+  assert.equal(fx.invoke('changed').status,0)
+  const launch = fx.audit('changed').find(e=>e.to==='working')
+  assert.equal(launch.worker,'first')
+  assert.equal(launch.reuse,undefined)
+  assert.equal(launch.preflight,undefined)
+})
+
+test('withdrawing substitution while a deterministic retry is pending records a permanent blocker', t => {
+  const fx = toolPlan(t)
+  extractionRoles(fx,{first:true,second:false})
+  fx.put('raw.txt','XFAIL ignored\nFAIL 9\n')
+  assert.match(fx.invoke('batch','ok',1).stdout,/retry-pending/)
+  extractionRoles(fx,{first:true,second:false},fx.actions.filter(a=>a!=='substitute'))
+  assert.equal(output(fx.plan('batch','revise','withdraw-substitution')).resume.to,'retry')
+  assert.equal(fx.invoke('batch').status,2)
+  assert.equal(fx.audit('batch').at(-1).reason,'retry-denied')
+  assert.equal(fx.outcomes()[0].queue.attempts,1)
+  assert.equal(fx.invoke('batch').status,2)
+  assert.deepEqual(fx.calls(),[])
+  assert.equal(output(fx.tool(['show',fx.name])).runs,1)
 })

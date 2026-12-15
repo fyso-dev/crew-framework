@@ -7,9 +7,9 @@ import { appendSessionLog } from './state-root.mjs'
 import { hash, queueEnvironment, queueInputs, runCheck, safeOutputs, validId } from './queue-check.mjs'
 import { proposeTool, toolDirectory } from './tool-registry.mjs'
 import { revokedLessons } from './project.mjs'
-import { evidence } from './queue-memory.mjs'
+import { evidence, ineligible } from './queue-memory.mjs'
 import { terminal, strategy, retryable, digest, proofFor, improved,
-  validTransition, replay } from './queue-evidence.mjs'
+  validTransition, replay, replacement } from './queue-evidence.mjs'
 
 // Only the host may create an inert candidate. Invalid optional proposals
 // cannot run code, approve a tool or turn a correct task into a failure.
@@ -93,7 +93,7 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
   function canReuse(row,task) {
     const load = id => id === name ? events : journal(history,id).events
     const {done} = evidence(row,scope(task),checks.get(task.context).digest,retired,load)
-    return Boolean(done && (!plan || stepFor(task).eligible.includes(done.worker)))
+    return Boolean(done && (!plan || !ineligible(stepFor(task),done)))
   }
 
   function recordOutcome(event) {
@@ -142,7 +142,7 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
       // A read-only failure needs a fresh proof, never a second edit.
       return move(task, 'checking', { ...evidence, reason, revision: prior.revision, resumed: true })
     }
-    const different = !prior.tool || (plan.substitute && stepFor(task).eligible.length > 1)
+    const different = !prior.tool || (plan?.substitute && replacement(stepFor(task),prior))
     const retry = retryable.has(reason) && prior.number === 1 && input.retry && different
     move(task, retry ? 'retry' : 'blocked', { ...evidence, reason })
   }
@@ -262,16 +262,20 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
       continue
     }
     if (last && last.to !== 'retry') return stop('invalid-checkpoint', 2)
-    if (last && !input.retry) { fail(task, 'retry-denied'); continue }
+    if (last && (!input.retry || (last.tool && !(plan?.substitute && replacement(step,last))))) {
+      fail(task, 'retry-denied')
+      continue
+    }
     if (!safeOutputs(task)) return stop('invalid-outputs', 2)
     const attempt = randomUUID()
     const details = { attempt, number: last ? 2 : 1 }
     if (step) {
       details.original = last?.original ?? baseline(task)
       details.worker = last?.worker ?? step.worker
-      if (last && plan.substitute && step.eligible.length > 1) {
+      const alternate = last && plan.substitute && replacement(step,last)
+      if (alternate) {
         details.replaced = last.worker
-        details.worker = step.eligible.find(role => role !== last.worker)
+        details.worker = alternate
       }
     }
     if (last) {
