@@ -395,6 +395,12 @@ details[open] > summary .more::before { content:"Ocultar"; }
 #review-queue .queue-entry { display:grid; gap:2px; min-width:0; }
 #review-queue .queue-entry small { display:block; }
 #review-queue .queue-motion { display:inline-block; flex:none; width:12px; height:12px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; color:var(--fy-ok); animation:queue-motion .8s linear infinite; }
+#task-queue-controls { display:flex; align-items:center; justify-content:flex-end; gap:8px; margin-left:auto; }
+#task-queue-controls[hidden] { display:none; }
+#task-queue-controls button { display:inline-flex; align-items:center; gap:8px; min-height:42px; padding:8px 14px; font-size:14px; font-weight:700; cursor:pointer; white-space:nowrap; }
+#task-queue-controls .control-icon { font-size:17px; line-height:1; }
+.task-header { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.task-header-copy { flex:1 1 240px; min-width:0; }
 @keyframes queue-motion { to { transform:rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { #review-queue .queue-motion { animation:none; } }
 html[data-operator] .shell:has(#operator-chat:not([hidden])) { grid-template-columns:220px minmax(0,1fr) 300px; }
@@ -428,7 +434,7 @@ html[data-operator] .shell:has(#operator-chat:not([hidden])) { grid-template-col
 <div class="side-title">Tus sesiones</div>
 <nav id="sessions" aria-label="Sesiones"></nav></aside>
 <main>
-<div class="page-head"><h1 id="heading">Tu equipo está en marcha</h1><p class="lead" id="lead"></p><p id="task-pull-requests" hidden></p></div>
+<div class="page-head task-header"><div class="task-header-copy"><h1 id="heading">Tu equipo está en marcha</h1><p class="lead" id="lead"></p><p id="task-pull-requests" hidden></p></div><div id="task-queue-controls" hidden></div></div>
 <section id="crew-strip" aria-label="Quién está trabajando" hidden></section>
 <div id="conversations" class="split">
 <section class="pane" aria-labelledby="narrative-heading"><div><div class="pane-bar"><h2 id="narrative-heading" tabindex="-1">Conversación de Crew</h2>
@@ -540,6 +546,7 @@ let progressData = [];
 let reviewQueue = [];
 let queueControl = null;
 let queueFeedback = "";
+const taskFeedback = Object.create(null);
 function improvementView() {
   return new URLSearchParams(location.hash.slice(1)).get('view') === 'improve';
 }
@@ -725,18 +732,19 @@ let queueSignature;
 let pausedQueueOpen = false;
 function renderReviewQueue() {
   const panel = document.querySelector('#review-queue');
-  const signature = JSON.stringify([selected,reviewQueue,queueControl,queueFeedback]);
+  const taskView = !improvementView() && !progressView() && !optimizationView() && !catalogView();
+  const signature = JSON.stringify([selected,taskView,reviewQueue,queueControl,queueFeedback,taskFeedback]);
   if (signature === queueSignature) return;
   queueSignature = signature;
   panel.hidden = !reviewQueue.length;
   const labels = {
-    running:'En curso', waiting:'En espera', checkpoint:'En punto de control', queued:'En pausa', done:'Revisión cerrada',
+    running:'En curso', waiting:'En espera', checkpoint:'En punto de control', queued:'En pausa', paused:'Detenida', done:'Revisión cerrada',
   };
   const renderEntry = item => {
     const link = element('a', undefined, 'navitem');
     link.href = '#' + new URLSearchParams({ticket:item.ticket});
     link.setAttribute('aria-current', String(selected === item.ticket));
-    const label = item.status === 'queued' && item.priority === 0 ? 'Próximo turno' : labels[item.status] || item.status;
+    const label = item.stopRequested && item.status === 'running' ? 'Deteniéndose' : item.status === 'queued' && item.priority === 0 ? 'Próximo turno' : labels[item.status] || item.status;
     if (item.status === 'running') {
       const icon = element('span', undefined, 'queue-motion');
       icon.setAttribute('aria-hidden', 'true');
@@ -756,7 +764,7 @@ function renderReviewQueue() {
     }
     return row;
   };
-  const isPaused = item => item.status === 'queued' && item.priority !== 0;
+  const isPaused = item => item.status === 'paused' || (item.status === 'queued' && item.priority !== 0);
   const paused = reviewQueue.filter(isPaused);
   panel.replaceChildren(element('h2','Cola de revisión','side-title'),
     ...reviewQueue.filter(item => !isPaused(item)).map(renderEntry));
@@ -782,6 +790,52 @@ function renderReviewQueue() {
     controls.style.cssText = 'display:flex;align-items:center;gap:8px;padding:4px 10px 8px';
     controls.append(button, feedback);
     panel.insertBefore(controls,panel.children[1] ?? null);
+  }
+  const taskControls = document.querySelector('#task-queue-controls');
+  taskControls.replaceChildren();
+  const task = taskView ? reviewQueue.find(row => row.ticket === selected) : undefined;
+  taskControls.hidden = !queueControl || !task;
+  if (!taskControls.hidden && task.status !== 'done') {
+    const continuing = task.stopRequested || task.status !== 'running';
+    const action = continuing ? 'continue-task' : 'pause-task';
+    const button = element('button', undefined, 'pill line');
+    const icon = element('span', continuing ? '▶' : '⏸', 'control-icon');
+    icon.setAttribute('aria-hidden','true');
+    button.append(icon, element('span', continuing ? 'Continuar' : 'Detener'));
+    button.type = 'button';
+    const feedback = element('small', taskFeedback[task.ticket] || task.ticket);
+    feedback.setAttribute('role','status');
+    button.onclick = async () => {
+      button.disabled = true;
+      try {
+        const response = await fetch('review-queue/' + action + '/' + encodeURIComponent(task.ticket),{
+          method:'POST',headers:{'X-Crew-Request':'review-queue'},
+        });
+        if (!response.ok) throw Error();
+        taskFeedback[task.ticket] = continuing ? 'Prioridad para el próximo turno.' :
+          task.status === 'running' ? 'Se detendrá al terminar el turno.' : 'Tarea detenida.';
+        await refresh();
+      } catch { taskFeedback[task.ticket] = 'No se pudo actualizar la tarea.'; }
+      finally { button.disabled = false; renderReviewQueue(); }
+    };
+    taskControls.append(feedback,button);
+  }
+  if (!taskControls.hidden && task.status !== 'running') {
+    const archive = element('button', 'Archivar', 'pill line');
+    archive.type = 'button';
+    archive.onclick = async () => {
+      archive.disabled = true;
+      try {
+        const response = await fetch('review-queue/archive-task/' + encodeURIComponent(task.ticket), {
+          method:'POST', headers:{'X-Crew-Request':'review-queue'},
+        });
+        if (!response.ok) throw Error();
+        await refresh();
+      } catch {
+        taskControls.append(element('small', 'No se pudo archivar la tarea.'));
+      } finally { archive.disabled = false; }
+    };
+    taskControls.append(archive);
   }
   if (paused.length) {
     const group = element('details');
@@ -2402,6 +2456,12 @@ async function refresh() {
     if (res.status !== 304) {
       if (!res.ok) throw new Error();
       ({events:all, progress:progressData = [], queue:reviewQueue = [], queueControl = null, usage, optimization = {reports:[]}, limits = [], changes = [], instructions = {}, files = {purpose:null, roles:{}}} = await res.json());
+      const archived = new Set(reviewQueue.filter(task => task.status === 'archived').map(task => task.ticket));
+      reviewQueue = reviewQueue.filter(task => !archived.has(task.ticket));
+      all = all.filter(event => !archived.has(event.session));
+      progressData = progressData.filter(ticket => !archived.has(ticket.session));
+      optimization.reports = optimization.reports.filter(report => !archived.has(report.ticket));
+      if (archived.has(selected)) selectTicket('');
       etag = res.headers.get('ETag') ?? '';
       hasLoaded = true;
       render();
