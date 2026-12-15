@@ -118,7 +118,7 @@ function invokeCodex(prompt, onMessage) {
         invalidOutput = true
         return
       }
-      if (event?.type === 'turn.failed') turnFailed = true
+      if (event?.type === 'turn.failed' || event?.type === 'error') turnFailed = true
       if (event?.type === 'turn.completed') {
         turnCompleted = true
         usage = providerUsage(event.usage)
@@ -273,7 +273,7 @@ async function evolve(identity) {
           result = { status: 'blocked', outcome: 'Goal changed during evolution',
             evidence: 'The goal file no longer matched the starting snapshot after the worker finished.',
             next: 'Review the workspace and confirm the active goal before resuming.', blocker: interrupted }
-        } else if (supervised && outcome.status === 'verified' && seenEvidence.has(normalizeEvidence(outcome.evidence))) {
+        } else if (supervised && outcome.status !== 'blocked' && seenEvidence.has(normalizeEvidence(outcome.evidence))) {
           interrupted = 'no-progress'
           result = { status: 'blocked', outcome: 'Evolution repeated earlier verification evidence',
             evidence: outcome.evidence, next: 'Review the checkpoint and identify a new in-scope check.', blocker: interrupted }
@@ -288,7 +288,7 @@ async function evolve(identity) {
       if (result.status === 'complete') return stop('complete', 0)
       if (result.status === 'blocked') {
         if (supervised && seenBlockers.has(result.blocker)) return stop('repeat-blocker', 2)
-        if (!supervised || result.retryable !== true) return stop('blocked', 2)
+        if (!supervised || result.retryable !== true || turns >= budget) return stop('blocked', 2)
         seenBlockers.add(result.blocker)
       } else {
         seenEvidence.add(normalizeEvidence(result.evidence))

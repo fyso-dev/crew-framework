@@ -140,6 +140,43 @@ for (const [reason, steps, count, code, flags] of [
   })
 }
 
+test('supervisor reports a retryable blocker when no more turns are authorized', t => {
+  const fx = fixture(t)
+  const run = fx.run([blocked], ['--supervise', '1'])
+  assert.equal(fx.count(), 1)
+  assert.equal(fx.records().at(-1).evolution.status, 'blocked')
+  assert.equal(run.status, 2, run.stderr)
+  assert.match(run.stdout, /stopped: blocked/)
+})
+
+test('supervisor can recover from a retryable blocker within the authorized budget', t => {
+  const fx = fixture(t)
+  const run = fx.run([blocked, complete], ['--supervise', '2'])
+  assert.equal(run.status, 0, run.stderr)
+  assert.match(run.stdout, /stopped: complete/)
+  assert.deepEqual(fx.records().map(record => record.evolution.status), ['blocked', 'complete'])
+})
+
+const repeatedComplete = { ...complete, evidence: '  Check  A exited 0 ' }
+
+test('supervisor rejects completion that repeats earlier verification evidence', t => {
+  const fx = fixture(t)
+  const run = fx.run([verified, repeatedComplete], ['--supervise', '2'])
+  assert.equal(fx.count(), 2)
+  assert.equal(run.status, 2, run.stderr)
+  assert.match(run.stdout, /stopped: no-progress/)
+  assert.deepEqual(fx.records().map(record => record.evolution.status), ['verified', 'blocked'])
+})
+
+test('supervisor rejects completion that repeats evidence from an earlier invocation', t => {
+  const fx = fixture(t)
+  assert.equal(fx.run([verified], ['--supervise', '1']).status, 0)
+  const run = fx.run([null, repeatedComplete], ['--supervise', '1'])
+  assert.equal(run.status, 2, run.stderr)
+  assert.match(run.stdout, /stopped: no-progress/)
+  assert.deepEqual(fx.records().map(record => record.evolution.status), ['verified', 'blocked'])
+})
+
 test('invalid supervisor budgets fail before starting a worker', t => {
   const fx = fixture(t)
   for (const budget of ['0', '1.5', '101', 'NaN']) {

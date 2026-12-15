@@ -39,7 +39,8 @@ const captured = { args: process.argv.slice(2), cwd: process.cwd(), input: fs.re
 fs.writeFileSync(process.env.CAPTURE_PATH, JSON.stringify(captured))
 process.stderr.write('RAW_DIAGNOSTIC_SECRET\\n')
 const emit = event => process.stdout.write(JSON.stringify(event) + '\\n')
-if (process.env.FAKE_MODE === 'success') {
+if (process.env.FAKE_MODE === 'success' || process.env.FAKE_MODE === 'error-event') {
+  if (process.env.FAKE_MODE === 'error-event') emit({ type: 'error', message: 'HIDDEN_ERROR_SECRET' })
   emit({ type: 'item.completed', item: { type: 'reasoning', text: 'HIDDEN_REASONING_SECRET' } })
   emit({ type: 'item.completed', item: { type: 'agent_message', text: 'Public answer\\nwith second line\\u001b[31m!' } })
   emit({ type: 'turn.completed' })
@@ -131,8 +132,8 @@ test('fails closed when the CLI reports a failed turn', () => {
   }
 })
 
-test('fails closed for a nonzero CLI exit and a missing completed response', () => {
-  for (const mode of ['nonzero', 'missing']) {
+test('fails closed for a nonzero exit, missing response or error event even with a later completion', () => {
+  for (const mode of ['nonzero', 'missing', 'error-event']) {
     const fx = fixture()
     try {
       const result = runDebug(fx, mode)
