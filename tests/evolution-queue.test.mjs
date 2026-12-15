@@ -124,8 +124,39 @@ test('an expired worker and a crash both preserve the correction limit across re
   }
 })
 
+test('the deadline survives a runner crash and releases a hung worker without manual cleanup', async t => {
+  const fx = fixture(t)
+  fx.seed('orphan',1)
+  fx.policy({timeoutMs:1400})
+  const parent = fx.start('orphan','hold')
+  const closed = once(parent,'close')
+  try {
+    for (let i=0; i<180 && !fx.calls().length; i++) await delay(20)
+    const [worker] = fx.calls()
+    assert.ok(Number.isInteger(worker?.runner) && worker.runner > 1)
+    process.kill(worker.runner,'SIGKILL')
+    assert.deepEqual(await closed,[1,null])
+    const competing = fx.invoke('orphan')
+    assert.equal(competing.status,2)
+    assert.match(competing.stderr,/already running/)
+    await delay(1600)
+    const resumed = fx.invoke('orphan')
+    assert.equal(resumed.status,0,resumed.stderr + resumed.stdout)
+    const [aborted, next, review] = fx.calls()
+    assert.equal(fx.calls().length,3)
+    assert.notEqual(aborted.attempt,next.attempt)
+    assert.deepEqual(next.diagnosis,{reason:'interrupted'})
+    assert.equal(next.attempt,review.attempt)
+    assert.equal(fx.outcomes().length,1)
+    assert.equal(fx.outcomes()[0].status,'resolved')
+  } finally {
+    fx.release()
+    await closed
+  }
+})
+
 for (const [mode, expected, calls] of [
-  ['permanent','worker-blocked',1], ['exit','model-error',1], ['error','model-error',1],
+  ['permanent','worker-blocked',1], ['exit','model-error',1], ['exit124','model-error',1], ['error','model-error',1],
   ['merge','invalid-response',1], ['review-exit','model-error',2],
   ['stale-attempt','stale-attempt',1], ['stale-review','stale-review',2],
   ['replay','stale-review',4], ['drift','stale-review',2],

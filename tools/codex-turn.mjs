@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { providerUsage } from './evolution.mjs'
 
 export function cleanTerminalText(value) {
@@ -15,7 +16,10 @@ export function codexTurn(prompt, onMessage, { evolving = false, review = false,
       const args = ['exec', '--ephemeral', '--sandbox', evolving && !review ? 'workspace-write' : 'read-only']
       if (evolving || cwd) args.push('--ignore-user-config')
       if (cwd) args.push('--skip-git-repo-check')
-      child = spawn('codex', [...args, '--json', '-m', env.CREW_MODEL, '-'], {
+      args.push('--json', '-m', env.CREW_MODEL, '-')
+      if (timeoutMs) args.unshift(fileURLToPath(new URL('./deadline.mjs',import.meta.url)),
+        evolving ? 'worker' : 'design', String(timeoutMs))
+      child = spawn(timeoutMs ? process.execPath : 'codex', args, {
         cwd,
         stdio: ['pipe', 'pipe', 'ignore', ...(evolving ? [3] : [])],
         detached: Boolean(timeoutMs),
@@ -26,15 +30,6 @@ export function codexTurn(prompt, onMessage, { evolving = false, review = false,
       return
     }
 
-    let timedOut = false
-    const timer = timeoutMs && setTimeout(() => {
-      timedOut = true
-      // Queue workers own a process group so a timed-out helper cannot keep
-      // writing after the next attempt starts. Wait for close before returning.
-      if (child.pid) {
-        try { process.kill(-child.pid, 'SIGKILL') } catch { child.kill('SIGKILL') }
-      }
-    }, timeoutMs)
     let remainder = ''
     let turnCompleted = false
     let usage = null
@@ -75,7 +70,7 @@ export function codexTurn(prompt, onMessage, { evolving = false, review = false,
       }
     })
     child.on('close', code => {
-      clearTimeout(timer)
+      const timedOut = Boolean(timeoutMs) && code === 124
       if (remainder) consumeLine(remainder)
       if (timedOut || code !== 0 || spawnError || invalidOutput || turnFailed || !turnCompleted || !sawResponse) {
         reject(Object.assign(new Error('codex result'), { usage, timedOut }))

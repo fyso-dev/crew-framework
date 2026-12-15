@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { readStateFile, stateDirectory } from './state-root.mjs'
 import { withinRoot, assertCwdWithin } from './run-cwd.mjs'
 
@@ -97,9 +98,10 @@ export function revision(task) {
 
 export function runCheck(task, attempt, check, timeoutMs) {
   const run = randomUUID()
-  const result = spawnSync(process.execPath, ['--test-reporter=tap', check.path], {
+  const deadline = fileURLToPath(new URL('./deadline.mjs',import.meta.url))
+  const result = spawnSync(process.execPath, [deadline, 'check', String(timeoutMs), '--test-reporter=tap', check.path], {
     env: { CREW_TASK_ID: task.id, CREW_TASK_FILES: JSON.stringify(task.files), CREW_ATTEMPT: attempt },
-    stdio: ['ignore', 'pipe', 'pipe', 3], timeout: timeoutMs, killSignal: 'SIGKILL', encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore', 3], encoding: 'utf8',
   })
   const output = result.stdout ?? ''
   const counts = new Map()
@@ -111,7 +113,7 @@ export function runCheck(task, attempt, check, timeoutMs) {
   const passed = count('pass')
   const failed = count('fail')
   const evidence = { run, check: check.digest, output: hash(output), exit: result.status, tests, passed }
-  if (result.error?.code === 'ETIMEDOUT') return { ...evidence, reason: 'check-timeout' }
+  if (result.status === 124) return { ...evidence, reason: 'check-timeout' }
   if (result.error || result.signal || tests < 1 || passed < 0 || failed < 0 ||
       passed + failed !== tests || ['skipped', 'todo', 'cancelled'].some(name => count(name) !== 0)) {
     return { ...evidence, reason: 'check-error' }

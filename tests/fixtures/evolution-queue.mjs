@@ -24,7 +24,7 @@ if (sandbox !== (proof ? 'read-only' : 'workspace-write') ||
 const log = {task:task.id, attempt, proof, role, diagnosis, sandbox}
 if (mode === 'hold' && first) {
   log.pid = process.pid
-  log.runner = process.ppid
+  log.runner = Number(env.CREW_LOCK_OWNER)
 }
 fs.appendFileSync(calls, JSON.stringify(log) + '\n')
 const emit = data => process.stdout.write(JSON.stringify(data) + '\n')
@@ -33,6 +33,7 @@ const finish = value => {
   if (mode === 'error') emit({type:'error', message:'private error'})
   emit({type:'turn.completed', usage:{input_tokens:3, output_tokens:2}})
   if (mode === 'exit') process.exitCode = 7
+  if (mode === 'exit124') process.exitCode = 124
 }
 if (proof && (mode === 'stalled-review' || (mode === 'timeout-review' && first))) {
   setInterval(() => {}, 1000)
