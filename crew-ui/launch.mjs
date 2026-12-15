@@ -45,9 +45,9 @@ export async function launch({workspace, state, project, ticket, prompt, agent, 
     }
   }
   if (!(await stat(join(workspace, 'bin', 'crew')).catch(() => null))?.isFile()) throw Error('This project has no bin/crew adapter')
-  const lock = await acquireLock(state, ticket)
-  if (!lock) throw Error('A task is already running for this ticket')
   const id = resume ? sessionId : newSessionId ?? randomUUID()
+  const lock = await acquireLock(state, ticket, process.pid, ticket, {sessionId:id, agent, model, cwd})
+  if (!lock) throw Error('A task is already running for this ticket')
   try {
     await mkdir(join(state, 'operator-chat'), {recursive:true, mode:0o700})
     // One shared permission file for every role; created or merged (never narrowed) at each launch.

@@ -26,6 +26,7 @@ import { chatSessions, consumeUiActions, identityPattern, maxText, readProjectCh
 import { claudeProjectsRoot, readRunCwds, readyLaunchTickets, sessionPlacement } from './placement.mjs'
 import { relocateSession } from './recovery.mjs'
 import { createTicketWorktree } from './worktree-action.mjs'
+import { clearStaleTask, reconcileLocks, taskLocks } from './task-locks.mjs'
 
 // The Markdown module is inlined so the page stays a single script under the CSP.
 const markdown = (await readFile(new URL('./markdown.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
@@ -319,6 +320,14 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     return {worktreeReady, placements}
   }
   let recentMarkers = []
+  // Liveness of the shared task locks for the page (read only; a ps call per lock, so at most every 2 seconds).
+  let locksCache = {at:0, value:[]}
+  async function lockReport() {
+    if (Date.now() - locksCache.at > 2000) locksCache = {at:Date.now(), value:(await taskLocks(state).catch(() => [])).map(({name, kind, ticket, state:lock, cause, pid, sessionId, agent, cwd, lockedAt}) => ({name, kind, ticket, state:lock, cause, pid, sessionId, agent, cwd, lockedAt}))}
+    return locksCache.value
+  }
+  // Startup: proven stale locks of a previous run get an audit line and a stale record; healthy and detached-alive tasks are untouched.
+  if (etendo) reconcileLocks(state).catch(() => {})
   const handler = async (req, res, host) => {
     const headers = {
       'Cache-Control': 'no-store',
@@ -389,7 +398,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     }
     // Explicit Etendo ticket actions (create the worktree, relocate a mislocated session). Same-origin, local, POST only;
     // the ticket and session come from validated query parameters and the actions are the same functions the MCP calls.
-    if (etendo && req.method === 'POST' && /^\/ticket-actions\/(?:worktree|relocate)(?:\?|$)/.test(req.url ?? '')) {
+    if (etendo && req.method === 'POST' && /^\/ticket-actions\/(?:worktree|relocate|clear-stale)(?:\?|$)/.test(req.url ?? '')) {
       const origin = 'http://' + host
       const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
       const site = req.headers['sec-fetch-site']
@@ -401,11 +410,13 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       req.resume()
       const url = new URL(req.url, origin)
       const relocate = url.pathname.endsWith('/relocate')
+      const clear = url.pathname.endsWith('/clear-stale')
       const allowed = relocate ? ['ticket', 'session', 'apply', 'agent', 'model', 'start_without_changes'] : ['ticket', 'dry_run']
       const ticket = url.searchParams.get('ticket') ?? ''
       if ([...url.searchParams.keys()].some(key => !allowed.includes(key)) || !ticketPattern.test(ticket)) return json(400, {error:'Invalid request'})
       const flag = name => url.searchParams.get(name) === '1'
       try {
+        if (clear) { locksCache.at = 0; return json(200, await clearStaleTask(state, {ticket, dryRun:flag('dry_run'), by:'ui'})) }
         if (!relocate) return json(200, await createTicketWorktree({workspace, state, ticket, dryRun:flag('dry_run')}))
         const sessionId = url.searchParams.get('session') ?? ''
         if (!uuidPattern.test(sessionId)) return json(400, {error:'Invalid request'})
@@ -505,7 +516,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       const instructions = {...codex.instructions, ...claude.instructions}
       const progressEvents = project ? [...linked, ...native.filter(event => event.marker)] : linked
       const body = JSON.stringify({events:events.map(({executionId,live,lastActivity,...event}) => event),
-        progress:progress(progressEvents,{etendo}), queue:etendo ? await reviewQueue(state) : [], queueControl:etendo ? await reviewQueueControl(state) : null, ...(operator ? {operatorReady:await readyLaunchTickets(workspace)} : {}), ...(etendo ? await placementReport() : {}), usage:{...codex.usage, ...claude.usage}, instructions,
+        progress:progress(progressEvents,{etendo}), queue:etendo ? await reviewQueue(state) : [], queueControl:etendo ? await reviewQueueControl(state) : null, ...(operator ? {operatorReady:await readyLaunchTickets(workspace)} : {}), ...(etendo ? {...await placementReport(), taskLocks:await lockReport()} : {}), usage:{...codex.usage, ...claude.usage}, instructions,
         limits:codex.limits ?? [], optimization:etendo ? await optimizationReports(log) : await projectOptimization(state,crew), changes:await scanChanges(),
         files:await crewFiles(workspace, Object.values(instructions).map(item => item.role))})
       headers.ETag = '"' + createHash('sha256').update(body).digest('base64url') + '"'

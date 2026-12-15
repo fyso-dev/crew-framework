@@ -596,6 +596,7 @@ let reviewQueue = [];
 let queueControl = null;
 let worktreeReady = null;   // Etendo tickets a launch accepts (feed); null until known
 let placements = {};        // sessionId -> {ticket,state,path,source}: where each observed session really ran
+let taskLocks = [];         // shared task locks with their proven liveness (Etendo feed)
 let operatorReady = null;   // tickets with a usable worktree, from the feed; null until the first feed answer
 let queueFeedback = "";
 const taskFeedback = Object.create(null);
@@ -793,11 +794,12 @@ function renderTicketPlacement() {
   const outside = Object.entries(placements).filter(([, place]) => place.ticket === selected && place.state === 'outside');
   const unknown = Object.values(placements).filter(place => place.ticket === selected && place.state === 'unknown').length;
   const missing = etendo && !!selected && Array.isArray(worktreeReady) && !worktreeReady.includes(selected);
-  const signature = JSON.stringify([etendo, selected, missing, outside, unknown, ticketFeedback[selected]]);
+  const locks = etendo && selected ? taskLocks.filter(lock => lock.ticket === selected && lock.state !== 'alive') : [];
+  const signature = JSON.stringify([etendo, selected, missing, outside, unknown, locks, ticketFeedback[selected]]);
   if (signature === ticketPanelSignature) return;
   ticketPanelSignature = signature;
   panel.replaceChildren();
-  panel.hidden = !etendo || !selected || !(missing || outside.length || ticketFeedback[selected]);
+  panel.hidden = !etendo || !selected || !(missing || outside.length || locks.length || ticketFeedback[selected]);
   if (panel.hidden) return;
   const report = (text, tone) => { ticketFeedback[selected] = {text, tone}; ticketPanelSignature = undefined; renderTicketPlacement(); };
   if (missing) {
@@ -816,6 +818,30 @@ function renderTicketPlacement() {
       } catch (error) { report(error.message, 'bad'); }
     };
     row.append(create);
+    panel.append(row);
+  }
+  const staleLocks = locks.filter(lock => lock.state === 'stale');
+  const taskName = {session:'La sesión', create_worktree:'La creación del worktree', relocate:'El traslado'};
+  const causeText = {pid_not_found:'su proceso (pid ' , pid_reused:'su pid ya pertenece a otro proceso (pid ', invalid_lock:'el archivo de bloqueo no es válido ('};
+  for (const lock of staleLocks) {
+    const row = element('div', undefined, 'wt-row bad');
+    row.append(element('span', 'Obsoleta', 'placement-flag stale-badge'),
+      element('span', (taskName[lock.kind] ?? 'La tarea') + (lock.sessionId ? ' ' + lock.sessionId.slice(0, 8) : '') + ' ya no está en ejecución: ' + (causeText[lock.cause] ?? '') + (lock.pid ?? '') + (lock.cause === 'pid_not_found' ? ') ya no existe.' : ').') + ' Sigue bloqueando el ticket hasta que se libere.'));
+    const release = element('button', 'Liberar', 'pill line release-stale'); release.type = 'button';
+    release.onclick = async () => {
+      release.disabled = true;
+      try {
+        const result = await ticketAction('clear-stale', {ticket:selected});
+        report(result.status === 'released' ? 'Bloqueo liberado.' : result.status === 'no_lock' ? 'No había ningún bloqueo.' : 'No se liberó: ' + (result.locks.find(item => item.action !== 'released')?.reason ?? result.status), result.status === 'released' || result.status === 'no_lock' ? 'ok' : 'bad');
+        await refresh();
+      } catch (error) { report(error.message, 'bad'); }
+    };
+    row.append(release);
+    panel.append(row);
+  }
+  for (const lock of locks.filter(lock => lock.state === 'unknown')) {
+    const row = element('div', undefined, 'wt-row warn');
+    row.append(element('span', 'Estado incierto', 'placement-flag'), element('span', 'No se puede comprobar si la tarea ' + (lock.sessionId ? lock.sessionId.slice(0, 8) + ' ' : '') + 'sigue en ejecución (' + lock.cause + '). No se libera sola.'));
     panel.append(row);
   }
   for (const [sessionId, place] of outside) {
@@ -2763,7 +2789,7 @@ async function refresh() {
     const res = await fetch('events', {cache:'no-store', headers: etag ? {'If-None-Match':etag} : {}});
     if (res.status !== 304) {
       if (!res.ok) throw new Error();
-      ({events:all, progress:progressData = [], queue:reviewQueue = [], queueControl = null, usage, optimization = {reports:[]}, limits = [], changes = [], instructions = {}, files = {purpose:null, roles:{}}, operatorReady = null, worktreeReady = null, placements = {}} = await res.json());
+      ({events:all, progress:progressData = [], queue:reviewQueue = [], queueControl = null, usage, optimization = {reports:[]}, limits = [], changes = [], instructions = {}, files = {purpose:null, roles:{}}, operatorReady = null, worktreeReady = null, placements = {}, taskLocks = []} = await res.json());
       const archived = new Set(reviewQueue.filter(task => task.status === 'archived').map(task => task.ticket));
       reviewQueue = reviewQueue.filter(task => !archived.has(task.ticket));
       all = all.filter(event => !archived.has(event.session));

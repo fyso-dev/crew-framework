@@ -7,13 +7,15 @@ import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { acquireLock, runningTask } from './task-locks.mjs'
+
 export const ticketPattern = /^ETP-[0-9]+$/
 // A page selection: Etendo tickets are ETP-n, other projects use any session name the page lists.
 export const identityPattern = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/
 export const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export const maxText = 4000
 const baseTools = ['mcp__crew__crew_status', 'mcp__crew__ui_snapshot', 'mcp__crew__ui_select_ticket', 'mcp__crew__ui_select_session', 'mcp__crew__ui_set_live']
-const taskTools = ['mcp__crew__crew_start_session', 'mcp__crew__crew_continue_session', 'mcp__crew__crew_create_worktree', 'mcp__crew__crew_relocate_session', 'mcp__crew__crew_read_session']
+const taskTools = ['mcp__crew__crew_start_session', 'mcp__crew__crew_continue_session', 'mcp__crew__crew_create_worktree', 'mcp__crew__crew_relocate_session', 'mcp__crew__crew_read_session', 'mcp__crew__crew_clear_stale_task']
 /** Tools the operator may call: ticket development tools exist only in Etendo projects. */
 export const crewToolList = etendo => etendo ? [...baseTools, ...taskTools] : baseTools
 export const crewTools = crewToolList(true)
@@ -265,29 +267,8 @@ export async function chatSessions(state, workspace, ticket = '') {
 
 export const alive = pid => { try { process.kill(pid, 0); return true } catch (error) { return error.code === 'EPERM' } }
 
-/** One running task per ticket. Returns a release function, or null if a live task holds the lock. */
-export async function acquireLock(state, ticket, pid = process.pid, name = ticket) {
-  const path = join(area(state), name + '.lock')
-  await mkdir(dirname(path), {recursive:true, mode:0o700})
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const file = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
-      await file.writeFile(String(pid)); await file.close()
-      return {path, set: async next => writeFile(path, String(next)), release: () => rm(path, {force:true})}
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error
-      const owner = Number(await readFile(path, 'utf8').catch(() => 0))
-      if (owner > 0 && alive(owner)) return null
-      await rm(path, {force:true})
-    }
-  }
-  return null
-}
-
-export async function runningTask(state, ticket) {
-  const owner = Number(await readFile(join(area(state), ticket + '.lock'), 'utf8').catch(() => 0))
-  return owner > 0 && alive(owner) ? owner : null
-}
+// One running task per ticket, with a real identity per lock and proven-stale reclaim: see task-locks.mjs.
+export { acquireLock, runningTask } from './task-locks.mjs'
 
 /** Reads the CLI's `--output-format stream-json` lines as they arrive. Keeps only what the details need: tool names with their outcome,
  * the result text, the reported session id and the result's own usage block. A single-JSON or plain-text reply (older CLI, fake harness) still works. */

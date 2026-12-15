@@ -48,6 +48,11 @@ await session(outsideId, source, key + '-stack-etendo_core', 'qa')
 await writeFile(join(workspace, '.crew', 'live.log'), `${iso(0)}  ETP-1  requested_by=qa  claude-11111111  START executor=process model=claude-sonnet execution=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\n`)
 await mkdir(join(workspace, '.crew', 'operator-chat'), {recursive:true})
 await writeFile(join(workspace, '.crew', 'operator-chat', 'sessions.json'), JSON.stringify({'ETP-1':{chat:[], dev:[outsideId, '22222222-aaaa-4bbb-8ccc-dddddddddddd']}}))
+// ETP-1 also has a task lock whose process is gone (a legacy pid-only lock with its launch record): the UI shows "Obsoleta" and "Liberar".
+const goneProcess = execFileSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], {encoding:'utf8'})
+await writeFile(join(workspace, '.crew', 'operator-chat', 'ETP-1.lock'), goneProcess)
+await mkdir(join(workspace, '.crew', 'operator-chat', 'launches'), {recursive:true})
+await writeFile(join(workspace, '.crew', 'operator-chat', 'launches', `ETP-1-${outsideId}.json`), JSON.stringify({ticket:'ETP-1', sessionId:outsideId, pid:Number(goneProcess), started:'Tue Dec 15 14:04:57 2026', cwd:source, agent:'qa', model:'opus', at:iso(0)}))
 const live = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)', '--', '--session-id', outsideId], {stdio:'ignore', detached:true})
 live.unref()
 const env = {...process.env, CLAUDE_CONFIG_DIR:join(root, 'claude-config'), CREW_UI_PORT:String(process.env.CREW_UI_PORT ?? 0), CREW_CLAUDE_BIN:'/usr/bin/true'}
