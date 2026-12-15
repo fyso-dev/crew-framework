@@ -8,6 +8,8 @@
 - New `crew_create_worktree` MCP tool and UI button run the workspace `bin/worktree <ticket>` (idempotent, never overwrites a partial worktree).
 - New `crew_relocate_session` MCP tool and UI action: scoped stop of the exact launched process, hashed recovery artifact, provable changes carried without overwriting, and a verified context handoff to a new session in the worktree.
 
+- New read-only `crew_read_session` MCP tool (operator, Etendo only): explicit ticket plus full session UUID, authorized only by Crew's own records for that ticket (never by page state); returns agent, model, real directory, run count, final lifecycle (running/completed/failed/interrupted with exit code or cause), the latest recorded error and the last redacted messages, capped near 30k characters. `crew_status` sessions now carry `lastState` and a one-line `lastError`.
+
 ## 0.4.0
 
 - Finish one verifiable outcome per evolution turn, record it in task history, and reuse that checkpoint on the next turn.
