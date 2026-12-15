@@ -1,16 +1,21 @@
 // Operator chat: runs the native Claude CLI from a validated ticket worktree with only the Crew MCP.
 import { spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
-import { dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const ticketPattern = /^ETP-[0-9]+$/
+// A page selection: Etendo tickets are ETP-n, other projects use any session name the page lists.
+export const identityPattern = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/
 export const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export const maxText = 4000
-export const crewTools = ['mcp__crew__crew_status', 'mcp__crew__crew_start_session', 'mcp__crew__crew_continue_session',
-  'mcp__crew__ui_snapshot', 'mcp__crew__ui_select_session', 'mcp__crew__ui_set_live']
+const baseTools = ['mcp__crew__crew_status', 'mcp__crew__ui_snapshot', 'mcp__crew__ui_select_ticket', 'mcp__crew__ui_select_session', 'mcp__crew__ui_set_live']
+const taskTools = ['mcp__crew__crew_start_session', 'mcp__crew__crew_continue_session']
+/** Tools the operator may call: ticket development tools exist only in Etendo projects. */
+export const crewToolList = etendo => etendo ? [...baseTools, ...taskTools] : baseTools
+export const crewTools = crewToolList(true)
 export const modelPattern = /^(?:opus|sonnet|haiku|fable|claude-[a-z0-9][a-z0-9.-]{0,60})$/
 export const uiFreshMs = 20000
 export const maxUiActions = 8
@@ -21,6 +26,9 @@ const inside = (root, path) => {
   return rel === '' || (rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel))
 }
 const fail = (message, status) => Object.assign(Error(message), {status})
+
+/** Stable public id of a workspace (its realpath): stamps UI state and actions so they cannot cross projects. */
+export const workspaceId = real => createHash('sha256').update(real).digest('hex').slice(0, 16)
 
 /** Realpath of the ticket worktree, which must stay under <workspace>/worktrees. Core-only tickets have no schema-forge directory. */
 export async function ticketWorktree(workspace, ticket) {
@@ -107,6 +115,33 @@ export async function knownSession(state, ticket, kind, id) {
   return uuidPattern.test(id ?? '') && Boolean((await readRegistry(state))[ticket]?.[kind]?.includes(id))
 }
 
+// One operator thread per project, whatever ticket the page shows. The file records the workspace it belongs to;
+// a copy found under another workspace is ignored, so a session can only be resumed where it was created.
+const projectChatPath = state => join(area(state), 'project-chat.json')
+
+export async function readProjectChat(state, workspace) {
+  try {
+    const value = JSON.parse(await readFile(projectChatPath(state), 'utf8'))
+    const real = await realpath(workspace)
+    if (value?.workspace !== real || !Array.isArray(value.sessions)) return {sessions:[], current:''}
+    const sessions = value.sessions.filter(id => uuidPattern.test(id))
+    return {sessions, current:sessions.includes(value.current) ? value.current : ''}
+  } catch { return {sessions:[], current:''} }
+}
+
+export async function recordProjectChat(state, workspace, id) {
+  const real = await realpath(workspace)
+  await withMutex(state, 'project-chat', async () => {
+    const stored = await readProjectChat(state, workspace)
+    await writeJson(projectChatPath(state), {workspace:real, sessions:[...new Set([...stored.sessions, id])].slice(-50), current:id})
+  })
+}
+
+/** Ids of every operator conversation of this project (project thread and any earlier per-ticket ones). */
+export async function chatSessions(state, workspace, ticket = '') {
+  return [...new Set([...(await readProjectChat(state, workspace)).sessions, ...((await readRegistry(state))[ticket]?.chat ?? [])])]
+}
+
 const alive = pid => { try { process.kill(pid, 0); return true } catch (error) { return error.code === 'EPERM' } }
 
 /** One running task per ticket. Returns a release function, or null if a live task holds the lock. */
@@ -135,56 +170,62 @@ export async function runningTask(state, ticket) {
 
 // --- Browser <-> MCP bridge -------------------------------------------------------------------------------------
 // The open page publishes its sidebar state; the MCP queues structured actions; the page consumes and validates them.
+// State and actions are per project (one file each under the project's own .crew), stamped with the workspace id.
 
 const clip = (value, size) => typeof value === 'string' ? value.slice(0, size) : ''
 
-/** Rebuilds the browser's state field by field, so nothing unexpected reaches the file or the model. */
-export function sanitizeUiState(body, ticket) {
+/** Rebuilds the browser's state field by field, so nothing unexpected reaches the file or the model. `ticket` is the fallback selection. */
+export function sanitizeUiState(body, ticket = '') {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw fail('Invalid state', 400)
   if (body.session !== '' && !uuidPattern.test(body.session ?? '')) throw fail('Invalid session', 400)
   if (typeof body.live !== 'boolean') throw fail('Invalid live flag', 400)
+  const selected = body.ticket === undefined ? ticket : body.ticket
+  if (selected !== '' && !(typeof selected === 'string' && identityPattern.test(selected))) throw fail('Invalid ticket', 400)
+  const tickets = [...new Set((Array.isArray(body.tickets) ? body.tickets : []).filter(item => typeof item === 'string' && identityPattern.test(item)))].slice(0, 60)
   const threads = (Array.isArray(body.threads) ? body.threads : []).slice(0, 40).filter(item => item && uuidPattern.test(item.sessionId ?? ''))
     .map(item => ({sessionId:item.sessionId, agent:clip(item.agent, 60), run:clip(String(item.run ?? ''), 20), time:clip(item.time, 40), provider:clip(item.provider, 20)}))
   const acks = (Array.isArray(body.acks) ? body.acks : []).slice(-10).filter(item => item && uuidPattern.test(item.id ?? ''))
     .map(item => ({id:item.id, ok:item.ok === true, reason:clip(item.reason, 60)}))
-  return {ticket, at:Date.now(), session:body.session, live:body.live, threads, acks}
+  return {ticket:selected, tickets, at:Date.now(), session:body.session, live:body.live, threads, acks}
 }
 
-const uiStatePath = (state, ticket) => join(area(state), `ui-${ticket}.json`)
-const uiActionsPath = (state, ticket) => join(area(state), `ui-actions-${ticket}.json`)
+const uiStatePath = state => join(area(state), 'ui.json')
+const uiActionsPath = state => join(area(state), 'ui-actions.json')
 
-export const writeUiState = (state, ticket, value) => writeJson(uiStatePath(state, ticket), value)
+/** `project` is the workspace id; a state stamped for another workspace is refused when read. */
+export const writeUiState = (state, project, value) => writeJson(uiStatePath(state), {...value, project})
 
-export async function readUiState(state, ticket) {
+export async function readUiState(state, project) {
   try {
-    const value = JSON.parse(await readFile(uiStatePath(state, ticket), 'utf8'))
-    return value?.ticket === ticket ? {...value, fresh:Date.now() - value.at < uiFreshMs} : null
+    const value = JSON.parse(await readFile(uiStatePath(state), 'utf8'))
+    return value?.project === project ? {...value, fresh:Date.now() - value.at < uiFreshMs} : null
   } catch { return null }
 }
 
-/** Claude threads of this ticket that the page shows, minus the operator's own conversations. */
-export async function uiThreads(state, ticket, ui, chatSession = '') {
-  if (!ui) return []
-  const chat = new Set([...((await readRegistry(state))[ticket]?.chat ?? []), chatSession].filter(Boolean))
+/** Claude threads of the ticket the page is showing, minus the operator's own conversations. Another ticket has none. */
+export async function uiThreads(state, ticket, ui, chatIds = []) {
+  if (!ui || !ticket || ui.ticket !== ticket) return []
+  const chat = new Set([...((await readRegistry(state))[ticket]?.chat ?? []), ...chatIds].filter(Boolean))
   return ui.threads.filter(item => item.provider.toLowerCase() === 'claude' && !chat.has(item.sessionId))
 }
 
-export async function queueUiAction(state, ticket, action) {
-  return withMutex(state, 'ui-actions-' + ticket, async () => {
+export async function queueUiAction(state, project, action) {
+  return withMutex(state, 'ui-actions', async () => {
     const now = Date.now()
-    const pending = (await readFile(uiActionsPath(state, ticket), 'utf8').then(JSON.parse).catch(() => [])).filter(item => now - item.at < 60000)
+    const pending = (await readFile(uiActionsPath(state), 'utf8').then(JSON.parse).catch(() => [])).filter(item => now - item.at < 60000 && item.project === project)
     if (pending.length >= maxUiActions) throw fail('Too many pending UI actions', 429)
-    const queued = {id:randomUUID(), at:now, ...action}
-    await writeJson(uiActionsPath(state, ticket), [...pending, queued])
+    const queued = {id:randomUUID(), at:now, project, ...action}
+    await writeJson(uiActionsPath(state), [...pending, queued])
     return queued
   })
 }
 
-export async function consumeUiActions(state, ticket) {
-  return withMutex(state, 'ui-actions-' + ticket, async () => {
+export async function consumeUiActions(state, project) {
+  return withMutex(state, 'ui-actions', async () => {
     const now = Date.now()
-    const pending = (await readFile(uiActionsPath(state, ticket), 'utf8').then(JSON.parse).catch(() => [])).filter(item => now - item.at < 60000)
-    if (pending.length) await writeJson(uiActionsPath(state, ticket), [])
+    const all = await readFile(uiActionsPath(state), 'utf8').then(JSON.parse).catch(() => [])
+    const pending = all.filter(item => now - item.at < 60000 && item.project === project)
+    if (all.length) await writeJson(uiActionsPath(state), [])
     return pending
   })
 }
@@ -198,10 +239,12 @@ export function harnessEnv(env = process.env, extra = {}) {
 
 export const claudeBinary = (env = process.env) => env.CREW_CLAUDE_BIN || 'claude'
 
-/** Static MCP config for one ticket. Server entries carry only identifiers and the mode, never credentials. */
-export function mcpServerConfig({workspace, state, ticket, mode = 'operator', chatSession, env = process.env}) {
+/** Static MCP config for the project operator (or, in "readonly" mode, for one ticket's development session). Identifiers only, never credentials. */
+export function mcpServerConfig({workspace, state, ticket = '', mode = 'operator', chatSession, etendo = false, env = process.env}) {
   return {mcpServers:{crew:{command:process.execPath, args:[mcpScript], env:{
-    CREW_MCP_WORKSPACE: workspace, CREW_MCP_STATE: state, CREW_MCP_TICKET: ticket, CREW_MCP_MODE: mode,
+    CREW_MCP_WORKSPACE: workspace, CREW_MCP_STATE: state, CREW_MCP_MODE: mode,
+    ...(ticket ? {CREW_MCP_TICKET: ticket} : {}),
+    ...(etendo ? {CREW_MCP_ETENDO: '1'} : {}),
     ...(chatSession ? {CREW_MCP_CHAT_SESSION: chatSession} : {}),
     ...(env.CREW_CLAUDE_BIN ? {CREW_CLAUDE_BIN: env.CREW_CLAUDE_BIN} : {}),
   }}}}
@@ -210,30 +253,41 @@ export function mcpServerConfig({workspace, state, ticket, mode = 'operator', ch
 /** Read-only Crew status for development sessions: it cannot start or continue anything, so there is no recursion. */
 export async function readonlyMcpConfig({workspace, state, ticket, env = process.env}) {
   const path = join(area(state), `mcp-readonly-${ticket}.json`)
-  await writeJson(path, mcpServerConfig({workspace, state, ticket, mode:'readonly', env}))
+  await writeJson(path, mcpServerConfig({workspace, state, ticket, mode:'readonly', etendo:true, env}))
   return path
 }
 
-const instructions = ticket => `You are the Crew operator assistant for ticket ${ticket}. Answer briefly in the user's language. ` +
-  'Use only the Crew tools. crew_status inspects the ticket. crew_start_session starts a Claude development session (it needs an agent role and a model) ' +
-  'and crew_continue_session continues a known one. ui_snapshot shows the Crew UI sidebar: the selected conversation, the live toggle and the ' +
-  'Claude sessions of this ticket you may continue. ui_select_session and ui_set_live ask the open page to change that view. ' +
-  'You have no shell or file tools; do not claim to run anything else.'
+const instructions = (project, ticket, etendo) => `You are the Crew operator assistant for the project "${project}", started in the project directory. ` +
+  'Answer briefly in the user\'s language. Use only the Crew tools; you have no shell or file tools, so do not claim to run anything else. ' +
+  'ui_snapshot shows what the open Crew page shows: the selected ticket (if any), the live toggle and the Claude sessions of that ticket you may continue. ' +
+  'ui_select_ticket, ui_select_session and ui_set_live ask the open page to change that view; a ticket change shows up in ui_snapshot a moment later. ' +
+  'crew_status without a ticket reports the project. ' +
+  (ticket ? `The page currently shows ticket ${ticket}; treat it as context, not as a default for actions. ` : 'No ticket is selected: this is the project overview. ') +
+  (etendo ? 'crew_status, crew_start_session and crew_continue_session act on a ticket only when you pass its explicit id (ETP-n); they fail if that ticket has no worktree, so say so instead of guessing another checkout.'
+    : 'This project has no Etendo ticket tools.')
 
-export async function runOperatorChat({workspace, state, ticket, text, sessionId, env = process.env, timeoutMs = 120000}) {
+/** Operator turn. Runs the native Claude CLI from the project root (never a ticket checkout) with only the Crew MCP, and keeps one thread per project. */
+export async function runOperatorChat({workspace, state, ticket = '', text, sessionId, etendo = false, env = process.env, timeoutMs = 120000}) {
   if (typeof text !== 'string' || !text.trim() || Buffer.byteLength(text) > maxText) throw fail('Invalid message', 400)
-  if (sessionId && !(await knownSession(state, ticket, 'chat', sessionId))) throw fail('Unknown conversation for this ticket', 404)
-  const cwd = await ticketWorktree(workspace, ticket)
-  const lock = await acquireLock(state, ticket, process.pid, 'chat-' + ticket)
-  if (!lock) throw fail('A chat is already running for this ticket', 409)
-  const config = join(area(state), `mcp-${process.pid}-${randomUUID()}.json`)
+  if (ticket && !identityPattern.test(ticket)) throw fail('Invalid ticket', 400)
+  if (sessionId && !uuidPattern.test(sessionId)) throw fail('Invalid conversation', 400)
   const real = await realpath(workspace)
+  const realState = await realpath(state)
+  // Earlier per-ticket conversations keep running from their own worktree, as before.
+  const legacy = Boolean(sessionId && ticketPattern.test(ticket) && (await readRegistry(state))[ticket]?.chat?.includes(sessionId))
+  const project = await readProjectChat(state, workspace)
+  if (sessionId && !legacy && !project.sessions.includes(sessionId)) throw fail('Unknown conversation for this project', 404)
+  const cwd = legacy ? await ticketWorktree(workspace, ticket) : real
+  const resume = sessionId || project.current
+  const lock = await acquireLock(state, 'project', process.pid, legacy ? 'chat-' + ticket : 'chat-project')
+  if (!lock) throw fail('A chat is already running for this ' + (legacy ? 'ticket' : 'project'), 409)
+  const config = join(area(state), `mcp-${process.pid}-${randomUUID()}.json`)
   try {
-    const id = sessionId || randomUUID()
-    await writeJson(config, mcpServerConfig({workspace:real, state:await realpath(state), ticket, chatSession:id, env}))
+    const id = resume || randomUUID()
+    await writeJson(config, mcpServerConfig({workspace:real, state:realState, chatSession:id, etendo, env}))
     const args = ['-p', '--output-format', 'json', '--mcp-config', config, '--strict-mcp-config', '--tools', '',
-      '--allowedTools', crewTools.join(','), '--append-system-prompt', instructions(ticket),
-      ...(sessionId ? ['--resume', id] : ['--session-id', id])]
+      '--allowedTools', crewToolList(etendo).join(','), '--append-system-prompt', instructions(basename(real), ticket, etendo),
+      ...(resume ? ['--resume', id] : ['--session-id', id])]
     const output = await new Promise((resolveRun, reject) => {
       const child = spawn(claudeBinary(env), args, {cwd, env:harnessEnv(env), stdio:['pipe', 'pipe', 'pipe']})
       lock.set(child.pid).catch(() => {})
@@ -247,7 +301,8 @@ export async function runOperatorChat({workspace, state, ticket, text, sessionId
     })
     let reply = output.trim()
     try { const parsed = JSON.parse(reply); reply = typeof parsed.result === 'string' ? parsed.result : reply } catch { /* plain text */ }
-    await recordSession(state, ticket, 'chat', id)
+    if (legacy) await recordSession(state, ticket, 'chat', id)
+    else await recordProjectChat(state, workspace, id)
     return {reply: reply.slice(0, 20000), sessionId: id}
   } finally {
     await rm(config, {force:true}); await lock.release()

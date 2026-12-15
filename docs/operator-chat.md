@@ -1,32 +1,31 @@
 # Operator chat (Crew UI sidebar)
 
-Scope today: **Claude only**. Codex is not implemented; the sidebar and the `data-operator` attribute exist only for `crew ui --claude` in the Etendo adapter (`bin/crew ui --claude`).
+Scope: **Claude only** (`crew ui --claude`). Codex and the normal/non-Claude modes have no operator.
 
-## Local usage
+The operator is a **project agent**. It starts in the project root, not in a ticket checkout, and there is **one resumable thread per project** (`<state>/operator-chat/project-chat.json`, stamped with the workspace realpath; a record found under another workspace is ignored, and an unknown session id is a 404). It works on the project overview, with a ticket selected, and with a selected ticket that has no worktree.
 
-1. `bin/crew ui --claude`, then open a ticket (`#ticket=ETP-n`). The right-hand chat appears.
-2. Messages run the native `claude` CLI (`-p`, configured CLI auth; `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN` are stripped). `CREW_CLAUDE_BIN` overrides the binary (tests).
-3. The CLI gets a strict per-process MCP config (`--strict-mcp-config`) with only the Crew MCP and `--tools ""` (no shell/file tools), run from the ticket worktree (`schema-forge` when it exists, else the worktree).
+Available for the Etendo project and for every project opened through the global picker in `--claude` mode. Auth is the CLI's own subscription login (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN` are stripped). `CREW_CLAUDE_BIN` overrides the binary (tests). The CLI gets a strict per-process MCP config, `--tools ""`, and only the Crew MCP.
 
 ## MCP tools
 
-| Tool | Effect |
-|---|---|
-| `crew_status` | ticket state, running task, resumable sessions, `bin/crew <ticket> status` output |
-| `crew_start_session` / `crew_continue_session` | launch/continue a development session. Needs `agent` (a `.crew/agents/*.md` role), `model` (`opus|sonnet|haiku|fable|claude-…`) and `prompt` |
-| `ui_snapshot` | selection, live toggle and resumable Claude threads the page reports (fresh < 20 s; the operator's own session is excluded) |
-| `ui_select_session` | ask the page to open a thread of this ticket, or `none` to close |
-| `ui_set_live` | ask the page to toggle live follow |
+| Tool | Projects | Effect |
+|---|---|---|
+| `crew_status` | all | no args: project status (Etendo: ready tickets, page state). `ticket` (Etendo only): that ticket's task, resumable sessions, `bin/crew status` |
+| `ui_snapshot` | all | selected ticket (empty on overview), conversation, live toggle, known tickets, Claude threads of the selected ticket |
+| `ui_select_ticket` | all | ask the page to open a known ticket, or `none` for the overview |
+| `ui_select_session` | all | open a Claude thread of the ticket the page shows, or `none` |
+| `ui_set_live` | all | toggle live follow |
+| `crew_start_session` / `crew_continue_session` | Etendo only | need an **explicit** `ticket` (ETP-n); its worktree is revalidated at call time in this workspace. No worktree: refused, never guessed. Resume only for known dev sessions or threads the page shows for that same ticket |
 
-Development launches always go through `bin/crew <ticket> run -- claude-<id8> <claude> …` (logs in `.crew/sessions/<ticket>.log`), with `CREW_AGENT`/`CREW_MODEL` set, the executable fixed by the server, and the prompt on stdin. Only one development task and one chat per ticket can run (pid locks). Resume is allowed only for sessions in the registry or visible in the page feed. The developer child receives the same MCP in **read-only mode** (`crew_status` only), so it cannot recurse.
+Development launches go through `bin/crew <ticket> run -- ...`; the developer child gets a read-only MCP bound to its ticket.
 
 ## Browser bridge
 
-The MCP is a separate process, so it talks to the page through files under `<state>/operator-chat/`: the page POSTs its state to `/operator-ui/state`; the MCP queues at most 8 actions (60 s TTL); the page pulls them from `/operator-ui/actions`, re-validates each one and applies it with its existing select/follow functions (no DOM or script access), reporting acks. All routes: loopback, same-origin, `x-crew-request: operator`, `text/plain`, bounded bodies.
+State and actions are per project files (`ui.json`, `ui-actions.json`) stamped with the workspace id; the page refuses actions for another id. The page POSTs state to `operator-ui/state`, the MCP queues at most 8 actions (60 s TTL), the page pulls them from `operator-ui/actions`, revalidates each and applies it with its own select/live functions. All routes: loopback, same-origin, `x-crew-request: operator`, `text/plain`, bounded bodies. The `ticket` query is optional context.
 
 ## Limits
 
-- Needs the page open and fresh for `ui_*` tools.
-- Development sessions run detached with `--permission-mode acceptEdits`; shell permissions depend on project settings.
-- Resumable sessions come from the Claude feed, so a session must already appear there.
-- Codex not supported.
+- `ui_*` tools need the page open and fresh (< 20 s).
+- To open a thread of another ticket: `ui_select_ticket`, wait for `ui_snapshot`, then `ui_select_session`.
+- Earlier per-ticket chat sessions still resume from their worktree; new chats use the project thread.
+- Chat bubbles are restored from `sessionStorage` after a reload (last 40); the server thread itself persists.

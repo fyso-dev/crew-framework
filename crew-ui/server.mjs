@@ -22,7 +22,7 @@ import { readHeartbeats } from '../tools/run-liveness.mjs'
 import { enqueueQuestion, InboxRequestError, listQuestions, questionTicket, readQuestion } from '../tools/supervisor-inbox.mjs'
 
 import { trackCrewChanges } from './changes.mjs'
-import { consumeUiActions, maxText, readRegistry, runOperatorChat, readyTickets, sanitizeUiState, ticketPattern, ticketWorktree, uuidPattern, writeUiState } from './operator.mjs'
+import { chatSessions, consumeUiActions, identityPattern, maxText, runOperatorChat, readyTickets, sanitizeUiState, uuidPattern, workspaceId, writeUiState } from './operator.mjs'
 
 // The Markdown module is inlined so the page stays a single script under the CSP.
 const markdown = (await readFile(new URL('./markdown.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
@@ -280,9 +280,11 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
   }
   const scanChanges = trackCrewChanges(state)
   const identity = createHash('sha256').update(JSON.stringify([workspace,etendo,mode,[...new Set(roots)].sort()])).digest('base64url')
-  const operator = etendo && mode === '--claude'
+  // The operator is a project agent: Etendo projects and every project opened through the global picker in Claude mode.
+  const operator = mode === '--claude' && (etendo || Boolean(navigation))
+  const project = workspaceId(workspace)
   const page = template.replace('<!--__DEEP_CHAT__-->', () => operator ? deepChat : '').replace('<html lang="es">', '<html lang="es" data-ui="' +
-    (etendo ? 'etendo' : mode ? 'project-transcripts' : 'project') + '"' + (etendo && mode === '--claude' ? ' data-operator="1"' : '') + '>')
+    (etendo ? 'etendo' : mode ? 'project-transcripts' : 'project') + '"' + (operator ? ' data-operator="1" data-project="' + project + '"' : '') + '>')
     .replace('<title>Crew · Etendo AI</title>', () => {
       const projectName = etendo ? 'Etendo AI' : navigation ? basename(workspace) : ''
       return '<title>Crew' + (projectName ? ' · ' + escapeHtml(projectName) : '') + '</title>'
@@ -357,7 +359,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         return json(503, {error:'Supervisor inbox unavailable'})
       }
     }
-    if (etendo && mode === '--claude' && req.method === 'POST' && /^\/operator-(?:chat|ui\/(?:state|actions))(?:\?|$)/.test(req.url ?? '')) {
+    if (operator && req.method === 'POST' && /^\/operator-(?:chat|ui\/(?:state|actions))(?:\?|$)/.test(req.url ?? '')) {
       const origin = 'http://' + host
       const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
       const site = req.headers['sec-fetch-site']
@@ -369,9 +371,10 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       }
       const url = new URL(req.url, origin)
       const chat = url.pathname === '/operator-chat'
+      // The ticket is optional context (the page's selection), never a requirement: the operator belongs to the project.
       const ticket = url.searchParams.get('ticket') ?? '', session = url.searchParams.get('session') || undefined
       if ([...url.searchParams.keys()].some(key => !(chat ? ['ticket', 'session'] : ['ticket']).includes(key)) ||
-          !ticketPattern.test(ticket) || (session && !uuidPattern.test(session))) { req.resume(); return json(400, {error:'Invalid request'}) }
+          (ticket && !identityPattern.test(ticket)) || (session && !uuidPattern.test(session))) { req.resume(); return json(400, {error:'Invalid request'}) }
       const limit = chat ? maxText : url.pathname.endsWith('/state') ? 16384 : 16
       const chunks = []; let size = 0
       for await (const chunk of req) {
@@ -382,15 +385,14 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       if (size > limit) return json(413, {error:'Message too long'})
       const body = Buffer.concat(chunks).toString('utf8')
       try {
-        if (chat) return json(200, await runOperatorChat({workspace, state, ticket, text:body, sessionId:session}))
-        await ticketWorktree(workspace, ticket)
+        if (chat) return json(200, await runOperatorChat({workspace, state, ticket, text:body, sessionId:session, etendo}))
         if (url.pathname.endsWith('/state')) {
           let parsed
           try { parsed = JSON.parse(body) } catch { return json(400, {error:'Invalid state'}) }
-          await writeUiState(state, ticket, sanitizeUiState(parsed, ticket))
-          return json(200, {chat:(await readRegistry(state))[ticket]?.chat ?? []})
+          await writeUiState(state, project, sanitizeUiState(parsed, ticket))
+          return json(200, {chat:await chatSessions(state, workspace, ticket)})
         }
-        return json(200, {actions:await consumeUiActions(state, ticket)})
+        return json(200, {actions:await consumeUiActions(state, project)})
       } catch (error) { return json(error.status ?? 500, {error:error.status ? error.message : 'Operator request failed'}) }
     }
     if (req.method !== 'GET') return send(403, 'text/plain', 'Forbidden')
