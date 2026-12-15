@@ -5,7 +5,7 @@ export const isConversationActivity = action => !maintenanceActions.has(action)
 
 export function executionState(step) {
   if (!step) return ['Conversación registrada', '']
-  if (!step.end) return ['Sin cierre registrado', 'warn']
+  if (!step.end) return step.live ? ['En curso', 'live'] : ['Estado sin confirmar', 'warn']
   if (step.exit === '143') return ['Interrumpido', 'warn']
   return step.failed ? ['Falló', 'down'] : ['Ejecución finalizada', 'ok']
 }

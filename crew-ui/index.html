@@ -18,7 +18,7 @@
 }
 * { box-sizing:border-box; }
 body { margin:0; height:100dvh; display:flex; flex-direction:column; overflow:hidden; background:var(--fy-bg); color:var(--fy-text); font:14px/1.45 var(--fy-font); }
-button,select,input { font:inherit; color:inherit; }
+button,select,input,textarea { font:inherit; color:inherit; }
 button { cursor:pointer; }
 a { color:var(--fy-accent); }
 a:hover { color:var(--fy-accent-hover); }
@@ -93,11 +93,14 @@ h1 { font:700 28px/1.2 var(--fy-display); letter-spacing:-.015em; overflow-wrap:
 .who > div { min-width:0; }
 .who strong,.who small { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .who small { font-size:13px; }
+.status-live { display:inline-flex; align-items:center; gap:5px; color:var(--fy-ok); }
+.dot.live { background:var(--fy-ok); }
 .split { min-height:0; min-width:0; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:20px; }
 .split:not(.with-thread) { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr); }
 .pane { min-width:0; min-height:0; display:grid; grid-template-rows:auto minmax(0,1fr); background:var(--fy-surface); border-radius:var(--fy-r4); box-shadow:var(--fy-shadow); overflow:hidden; }
-.pane.native { grid-template-rows:auto auto minmax(0,1fr); }
+.pane.native { grid-template-rows:auto minmax(0,max-content) minmax(0,1fr) auto; }
 .pane-bar { min-height:56px; padding:10px 18px; display:flex; align-items:center; gap:12px; border-bottom:1px solid var(--fy-line); }
+.pane-bar:has(#open-supervisor:not([hidden])),.native .pane-bar { flex-wrap:wrap; }
 .pane-bar h2 { font-size:15px; }
 .pane-bar select { margin-left:auto; max-width:52%; height:32px; padding:0 12px; border:1px solid var(--fy-line-2); border-radius:var(--fy-pill); background:var(--fy-surface); font-size:13px; font-weight:700; }
 .who.lead-agent { box-shadow:inset 0 0 0 1px var(--fy-accent-soft), var(--fy-shadow); }
@@ -110,6 +113,17 @@ h1 { font:700 28px/1.2 var(--fy-display); letter-spacing:-.015em; overflow-wrap:
 .thread-link { justify-self:start; }
 .thread-link:focus-visible,.thread-back:focus-visible { outline:2px solid var(--fy-accent); outline-offset:2px; }
 .thread-link[aria-current=true] { box-shadow:inset 0 0 0 1px var(--fy-accent); }
+#open-supervisor { margin-left:auto; }
+.thread-actions { margin-left:auto; display:flex; flex-wrap:wrap; gap:6px; }
+.supervisor-form { padding:8px 12px; border-top:1px solid var(--fy-line); display:grid; gap:5px; min-width:0; }
+.supervisor-form label { font-size:12px; font-weight:700; }
+.supervisor-input { display:flex; align-items:flex-end; gap:8px; }
+.supervisor-input textarea { flex:1; min-width:0; height:46px; resize:none; padding:5px 8px; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); background:var(--fy-surface); }
+.supervisor-input [aria-disabled="true"] { opacity:.55; cursor:default; }
+#supervisor-questions { max-height:clamp(32px,12dvh,100px); overflow:auto; margin:0; padding:0; list-style:none; font-size:12px; }
+#supervisor-questions li { padding:3px 0; white-space:pre-wrap; overflow-wrap:anywhere; }
+#supervisor-questions .pill { margin-right:6px; }
+#supervisor-feedback:empty { display:none; }
 .narrative-group { margin:0 0 14px; }
 .narrative-group > .message { margin-bottom:0; }
 .narrative-group .message.lead-message .bubble { background:#f6f1ff; border:1px solid var(--fy-accent-soft); }
@@ -313,6 +327,7 @@ details[open] > summary .more::before { content:"Ocultar"; }
 
 @media(max-width:1100px) {
   .split { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr) minmax(0,1fr); }
+  html:not([data-ui="etendo"]) .split.with-thread { grid-template-rows:minmax(0,2fr) minmax(0,3fr); }
   #info { max-height:18dvh; }
 }
 @media(max-width:850px) {
@@ -332,6 +347,7 @@ details[open] > summary .more::before { content:"Ocultar"; }
   main > * { margin-bottom:16px; }
   main > .split,main > #progress,main > #improve,main > #optimization,main > #catalog { min-height:auto; }
   .split { display:grid; grid-template-rows:auto; }
+  html:not([data-ui="etendo"]) .split.with-thread { grid-template-rows:auto auto; }
   .feed { max-height:60dvh; min-height:200px; }
   #info { max-height:30dvh; }
   #progress,#improve,#optimization,#catalog { overflow:visible; }
@@ -366,17 +382,26 @@ details[open] > summary .more::before { content:"Ocultar"; }
 <section id="crew-strip" aria-label="Quién está trabajando" hidden></section>
 <div id="conversations" class="split">
 <section class="pane" aria-labelledby="narrative-heading"><div><div class="pane-bar"><h2 id="narrative-heading" tabindex="-1">Conversación de Crew</h2>
-<select id="conversation-role" aria-label="Filtrar conversación por rol" hidden></select></div>
+<select id="conversation-role" aria-label="Filtrar conversación por rol" hidden></select>
+<button class="thread-link" id="open-supervisor" type="button" aria-controls="thread-pane" hidden>Abrir chat del supervisor</button></div>
 <details class="live-crew"><summary id="crew-label">Qué usó el equipo de .crew</summary><ul id="crew-events"></ul></details>
 </div>
 <div class="feed" id="feed"><div class="timeline" id="timeline"></div>
 <details class="timeline" id="log-evidence" hidden><summary>Registro de ejecuciones</summary><div id="log-events"></div></details>
 </div></section>
 <section class="pane native" id="thread-pane" aria-labelledby="native-heading" hidden><div class="pane-bar"><span id="native-mascot"></span>
-<div><h2 id="native-heading">Conversación del agente</h2><small id="native-subtitle">Solo lectura</small></div>
-<button class="thread-back" id="thread-back" type="button">Volver</button></div>
+<div><h2 id="native-heading">Conversación del agente</h2><small id="native-subtitle">Solo lectura</small><div id="native-status" hidden></div></div>
+<div class="thread-actions"><button class="thread-link" id="switch-supervisor" type="button" hidden>Chat del supervisor</button>
+<button class="thread-back" id="thread-back" type="button">Volver</button></div></div>
 <div id="info"><div id="instructions"></div><div id="usage"></div></div>
-<div class="feed" id="native-feed"><div class="timeline" id="native-timeline"></div></div></section>
+<div class="feed" id="native-feed"><div class="timeline" id="native-timeline"></div></div>
+<form class="supervisor-form" id="supervisor-form" hidden>
+<ul id="supervisor-questions" aria-label="Preguntas al supervisor" hidden></ul>
+<label for="supervisor-draft">Preguntarle al supervisor</label>
+<div class="supervisor-input"><textarea id="supervisor-draft" maxlength="2000" required></textarea>
+<button class="thread-link" id="send-question" type="submit">Enviar</button></div>
+<small id="supervisor-feedback" role="status"></small>
+</form></section>
 </div><section id="progress" hidden></section><section id="improve" hidden></section><section id="optimization" hidden><div id="optimization-hero" class="card hero" hidden></div><h2 id="optimization-label" class="sec-title"></h2><div id="optimization-reports"></div></section><section id="catalog" hidden>
 <div id="catalog-purpose"></div>
 <div class="catalog-bar"><div id="catalog-controls" role="group" aria-label="Qué mirar"></div>
@@ -403,6 +428,8 @@ const activity = document.querySelector('#activity');
 const conversationRole = document.querySelector('#conversation-role');
 const threadPane = document.querySelector('#thread-pane');
 const threadBack = document.querySelector('#thread-back');
+const openSupervisor = document.querySelector('#open-supervisor');
+const switchSupervisor = document.querySelector('#switch-supervisor');
 const nativeFeed = document.querySelector('#native-feed');
 const nativeTimeline = document.querySelector('#native-timeline');
 const connection = document.querySelector('#connection');
@@ -414,10 +441,13 @@ function ticketFromUrl() {
 }
 function sessionFromUrl() {
   const id = new URLSearchParams(location.hash.slice(1)).get('session') ?? '';
+  if (id === 'supervisor' && !etendo && ticketFromUrl()) return id;
   return /^[a-f0-9-]{36}$/i.test(id) ? id : '';
 }
 let optimization = {reports:[]};
 let all = [], usage = {}, limits = [], changes = [], instructions = {}, files = {purpose:null, roles:{}}, selected = ticketFromUrl(), chosenSession = sessionFromUrl();
+const lastThreads = new Map();
+let followThread = false;
 let roleChoice = '', roleOptions = '', hasLoaded = false;
 live.checked = new URLSearchParams(location.hash.slice(1)).get('live') !== '0';
 let progressData = [];
@@ -441,6 +471,21 @@ function saveSelection({push = false} = {}) {
   if (!live.checked) hash.set('live','0');
   url.hash = hash.toString();
   history[push ? 'pushState' : 'replaceState'](null,'',url);
+}
+function rememberThread() {
+  if (etendo || !selected || !chosenSession || lastThreads.get(selected) === chosenSession) return;
+  lastThreads.set(selected,chosenSession);
+  try { sessionStorage.setItem('crew.thread.' + selected,chosenSession); } catch {}
+}
+function rememberedThread(ticket) {
+  if (lastThreads.has(ticket)) return lastThreads.get(ticket);
+  try { return sessionStorage.getItem('crew.thread.' + ticket) || ''; } catch { return ''; }
+}
+function selectTicket(ticket, session = '') {
+  followThread = !etendo && !!ticket && ticket !== selected && !session && !!(chosenSession || followThread);
+  if (ticket !== selected) roleChoice = '';
+  selected = ticket;
+  chosenSession = session;
 }
 function element(tag, text, css) {
   const node = document.createElement(tag);
@@ -550,24 +595,28 @@ function render(force = false) {
   for (const event of sessionEvents) counts.set(event.session, (counts.get(event.session) ?? 0) + 1);
   const sessionState = key => {
     const steps = progressData.find(ticket => ticket.session === key)?.steps.filter(step => isConversationActivity(step.action)) ?? [];
-    return !steps.length ? 'idle' : steps.some(step => !step.end) ? 'run' : steps.at(-1).failed ? 'bad' : 'ok';
+    return steps.some(step => step.live) ? 'live' : !steps.length || steps.some(step => !step.end) ? 'idle' : steps.at(-1).failed ? 'bad' : 'ok';
   };
+  const focusedTicket = document.activeElement?.dataset.ticket;
   sessions.replaceChildren(...['', ...keys].map(key => {
     const button = element('button', undefined, 'navitem');
     button.type = 'button';
+    button.dataset.ticket = key;
     button.title = key || 'Todas las sesiones';
     button.append(element('span', undefined, 'dot ' + (key ? sessionState(key) : 'idle')), element('span', key || 'Todas las sesiones', key ? 'label' : 'label all'),
       element('span', String(key ? counts.get(key) ?? 0 : sessionEvents.length), 'count'));
     button.setAttribute('aria-current', String(!improvementView() && !progressView() && !optimizationView() && !catalogView() && key === selected));
     button.onclick = () => {
-      selected = key;
-      chosenSession = '';
+      if (key !== selected || etendo) selectTicket(key);
       roleChoice = '';
       saveSelection();
       render(true);
     };
     return button;
   }));
+  if (focusedTicket !== undefined && !sessions.contains(document.activeElement)) {
+    [...sessions.children].find(button => button.dataset.ticket === focusedTicket)?.focus();
+  }
   const showImprove = improvementView();
   document.querySelector('#improve-nav').setAttribute('aria-current', showImprove ? 'page' : 'false');
   document.querySelector('#improve').hidden = !showImprove;
@@ -592,7 +641,10 @@ function render(force = false) {
     : showCatalog ? 'Tu equipo: agentes, skills, herramientas y conocimiento, con lo que hizo cada uno.'
     : showOptimization ? 'Reviso cuánto contexto lee tu equipo y te propongo un ahorro concreto, sin aflojar ningún control de entrega.'
     : selected ? 'Conversación y actividad de esta sesión.' : 'Elegí una sesión para ver qué hizo cada agente.';
-  if (!showSessions) document.querySelector('#crew-strip').hidden = true;
+  if (!showSessions) {
+    document.querySelector('#crew-strip').hidden = true;
+    renderQuestions('');
+  }
   for (const control of [activity, live]) control.closest('label').hidden = showImprove || showProgress || showOptimization || showCatalog;
   document.querySelector('#total').hidden = showImprove || showProgress || showOptimization || showCatalog;
   if (showImprove) { renderImprovements(); return; }
@@ -604,7 +656,21 @@ function render(force = false) {
     return;
   }
   const scoped = all.filter(e => !selected || e.session === selected);
-  const view = conversationView(scoped, progressData.filter(ticket => !selected || ticket.session === selected), instructions);
+  const tickets = progressData.filter(ticket => !selected || ticket.session === selected);
+  const view = conversationView(scoped, tickets, instructions);
+  if (followThread && hasLoaded) {
+    const ticket = tickets[0];
+    const exact = new Set([
+      ...(ticket?.steps ?? []).filter(step => step.exact).map(step => step.conversationId),
+      ...(ticket?.conversations ?? []).map(conversation => conversation.id),
+    ]);
+    chosenSession = rememberedThread(selected) ||
+      view.threads.findLast(thread => exact.has(thread.sessionId))?.sessionId || 'supervisor';
+    followThread = false;
+    saveSelection();
+  }
+  supervisorMessages = selected ? view.groups.map(group => group.anchor)
+    .filter(event => event?.type === 'message' && event.session === selected && isSupervisor(event.agent)) : [];
   renderNarrative(view);
   renderCrewStrip(scoped, view.threads);
   renderProjectActivity(scoped);
@@ -756,6 +822,17 @@ function renderImprovements() {
     box.append(card);
   }
 }
+function statusLabel(label, tone, className = 'pill sm') {
+  const badge = element('span',undefined,className + (tone === 'live' ? ' status-live' : ' ' + tone));
+  if (tone === 'live') badge.append(element('span',undefined,'dot live'));
+  badge.append(label);
+  return badge;
+}
+
+function activityStamp(step) {
+  return !step?.end && !step?.live && step?.lastActivity ? 'Última actividad · ' + formatTime(step.lastActivity) : '';
+}
+
 function renderProgress() {
   const box = document.querySelector('#progress');
   const open = new Set([...box.querySelectorAll('details[open]')].map(node=>node.id));
@@ -777,7 +854,8 @@ function renderProgress() {
     chat.href = '#ticket=' + ticket.session;
     const heading = element('h2');
     heading.append(chat);
-    const active = ticket.steps.filter(step=>!step.end);
+    const active = ticket.steps.filter(step=>step.live);
+    const unknown = ticket.steps.filter(step=>!step.end && !step.live);
     const ended = ticket.steps.filter(step=>step.end);
     const interruptions = ended.filter(step=>step.exit === '143').length;
     const failures = ended.filter(step=>step.failed).length - interruptions;
@@ -795,10 +873,11 @@ function renderProgress() {
     if (involved.length > 4) stack.append(element('span', '+' + (involved.length - 4), 'more'));
     if (involved.length) head.append(stack);
     head.append(heading,
-      active.length ? element('span','Sin cierre registrado','pill warn') : failures > 0 ? element('span','Con fallas','pill down')
+      active.length ? statusLabel('En curso','live') : unknown.length ? element('span','Estado sin confirmar','pill warn')
+        : failures > 0 ? element('span','Con fallas','pill down')
         : ended.length ? element('span','Con cierre registrado','pill ok') : element('span','Conversaciones registradas','pill'));
     const counters = element('span', undefined, 'ticket-meta');
-    const incidents = [['Sin cierre',active.length,'down'],['Interrupciones',interruptions,'down'],['Otros fallos',failures,'down'],
+    const incidents = [['Estado sin confirmar',unknown.length,'warn'],['Interrupciones',interruptions,'down'],['Otros fallos',failures,'down'],
       ['Solapamientos',overlaps],['Reintentos',retries],['Duplicados evitados',ticket.blocked.length]].filter(([, count]) => count > 0);
     for (const [label, count, tone] of incidents) counters.append(element('span', label + ': ' + count, 'pill sm ' + (tone ?? '')));
     if (!incidents.length) counters.append(element('span', 'Sin incidencias', 'pill sm'));
@@ -811,17 +890,14 @@ function renderProgress() {
     const running = element('div', undefined, 'steps');
     const finished = element('div', undefined, 'steps');
     for (const step of [...ticket.steps].reverse()) {
-      const elapsed = (step.end ?? Date.now()) - step.start;
-      const wait = step.group.endsWith(':ci');
+      const elapsed = (step.end ?? (step.live ? Date.now() : step.lastActivity ?? step.start)) - step.start;
       const long = elapsed >= 15*60000;
       const alerts = [];
       if (step.overlap.length) alerts.push('Coincidió con ' + step.overlap.join(', '));
       if (step.retry) alerts.push('Reintento tras fallo sin commit o publicación registrados entre ambos');
-      if (long) alerts.push(step.end ? 'Superó 15 min' : 'Más de 15 min sin cierre. Comprobá el proceso antes de reintentar.');
-      const status = step.end ? step.failed ? step.exit === '143' ? 'Interrumpido' : 'Falló' : 'Terminó'
-        : wait ? 'Esperando CI' : 'Sin cierre registrado';
-      const tone = step.end ? step.failed ? 'down' : 'ok' : 'warn';
-      const row = element('div',undefined,'step' + (alerts.length || step.failed ? ' warn' : step.end ? '' : ' busy') + (step.failed ? ' failed' : ''));
+      if (long) alerts.push('Superó 15 min');
+      const [status,tone] = executionState(step);
+      const row = element('div',undefined,'step' + (alerts.length || step.failed ? ' warn' : step.live ? ' busy' : '') + (step.failed ? ' failed' : ''));
       const top = element('div', undefined, 'step-top');
       const who = element('div');
       const agent = step.agent || 'Sin agente';
@@ -830,8 +906,10 @@ function renderProgress() {
       top.append(mascot(step.agent || 'Agente', 30), who);
       const foot = element('div', undefined, 'step-foot');
       const elapsedText = element('span',duration(elapsed),'dur');
-      if (!step.end) elapsedText.dataset.started = step.start;
-      foot.append(element('span', undefined, 'dot ' + tone), element('span', status, 'res ' + tone), elapsedText);
+      if (step.live) elapsedText.dataset.started = step.start;
+      if (tone !== 'live') foot.append(element('span',undefined,'dot ' + tone));
+      foot.append(statusLabel(status,tone,'res'));
+      if (step.live || step.end) foot.append(elapsedText);
       row.append(top, foot);
       if (step.conversationId) {
         const link = element('a', step.exact ? 'Conversación' : 'Conversación probable','session-link');
@@ -841,7 +919,7 @@ function renderProgress() {
       }
       const source = step.local ? 'Proceso local' : step.conversationId ? '' : 'Sin sesión vinculada';
       row.append(element('small',[!etendo && step.provider, !etendo && step.model !== 'unknown' && step.model,
-        clock.format(new Date(step.start)), source,
+        activityStamp(step) || clock.format(new Date(step.start)), source,
         step.exit && 'exit=' + step.exit].filter(Boolean).join(' · ')));
       if (alerts.length) row.append(element('div',alerts.join(' · '),'step-alert'));
       if (step.end) finished.append(row);
@@ -852,7 +930,7 @@ function renderProgress() {
     for (const block of ticket.blocked) history.append(element('p',
       (etendo ? [block.action, 'Duplicado evitado'] : [roleLabel(block.agent), 'Duplicado evitado', block.action])
         .concat(clock.format(new Date(block.time))).join(' · '), 'muted'));
-    if (!active.length && ended.length) {
+    if (!active.length && !unknown.length && ended.length) {
       const last = ended.sort((a,b)=>b.end-a.end)[0];
       card.append(element('p','Último cierre registrado · ' + (etendo ? last.action : roleLabel(last.agent)), 'muted'));
     }
@@ -1349,7 +1427,9 @@ function renderReply(record) {
   const stamp = [!selected && record.session, thread && 'Ejecución ' + record.run, formatTime(record.time)].filter(Boolean).join(' · ');
   const state = thread ? executionState(record.step) : record.type === 'execution' ? executionState(record)
     : [record.type === 'message' ? 'Mensaje registrado' : milestoneLabel(record), ''];
-  meta.append(element('strong',label), element('small',stamp), element('span',state[0],'pill sm ' + state[1]));
+  const lastActivity = activityStamp(thread ? record.step : record.type === 'execution' ? record : undefined);
+  meta.append(element('strong',label), element('small',stamp), statusLabel(...state));
+  if (lastActivity) meta.append(element('small',lastActivity));
   copy.append(meta);
   if (record.type === 'execution') {
     const title = executionTitle(record.action);
@@ -1368,9 +1448,12 @@ function renderReply(record) {
         closeThread();
         return;
       }
-      chosenSession = record.sessionId;
+      const changedTicket = !etendo && record.session !== selected;
+      if (changedTicket) selectTicket(record.session,record.sessionId);
+      else chosenSession = record.sessionId;
       saveSelection({push:true});
-      showThread();
+      if (changedTicket) render(true);
+      else showThread();
       threadBack.focus();
     };
     copy.append(link);
@@ -1418,7 +1501,6 @@ function renderCrewStrip(scoped, threads) {
     if (event.type === 'message') observe(event.agent,event.time,'Mensaje registrado');
     else if (/^(COMMIT|PUBLISHED|BLOCKED)\b/.test(event.text)) observe(event.agent,event.time,milestoneLabel(event));
     else if (event.type === 'activity' && isConversationActivity(event.action)) {
-      if (event.text.startsWith('START')) observe(event.agent,event.time,'Ejecución iniciada');
       if (event.text.startsWith('END')) observe(event.agent,event.time,'Ejecución finalizada');
       if (event.text.startsWith('FAIL')) observe(event.agent,event.time,/\bexit=143\b/.test(event.text) ? 'Interrumpido' : 'Ejecución fallida');
     }
@@ -1431,16 +1513,33 @@ function renderCrewStrip(scoped, threads) {
       : last?.type === 'message' && last.agent !== 'Usuario' ? ['Mensaje registrado'] : ['Conversación registrada'];
     observe(thread.agent,time,label);
   }
+  const runs = new Map();
+  for (const ticket of progressData) {
+    if (selected && ticket.session !== selected) continue;
+    for (const step of ticket.steps) {
+      if (!isConversationActivity(step.action)) continue;
+      const prior = runs.get(step.agent);
+      if (!prior || Number(!!step.live) > Number(!!prior.live) ||
+          (!!step.live === !!prior.live && step.start >= prior.start)) runs.set(step.agent,step);
+    }
+  }
+  for (const [agent,step] of runs) {
+    if (step.end) continue;
+    const [label,tone] = executionState(step);
+    latest.set(agent,{agent,time:new Date(step.lastActivity ?? step.start).toISOString(),label,tone,stamp:activityStamp(step)});
+  }
   const recent = [...latest.values()].sort((a,b) =>
-    Number(isSupervisor(b.agent)) - Number(isSupervisor(a.agent)) || String(b.time).localeCompare(String(a.time))).slice(0,4);
+    Number(isSupervisor(b.agent)) - Number(isSupervisor(a.agent)) ||
+    Number(b.tone === 'live') - Number(a.tone === 'live') || String(b.time).localeCompare(String(a.time))).slice(0,4);
   strip.hidden = !recent.length;
   const signature = JSON.stringify(recent);
   if (signature === stripSignature) return;
   stripSignature = signature;
-  strip.replaceChildren(...recent.map(({agent,label}) => {
+  strip.replaceChildren(...recent.map(({agent,label,tone,stamp}) => {
     const card = element('div',undefined,'who' + (isSupervisor(agent) ? ' lead-agent' : ''));
     const text = element('div');
-    text.append(element('strong',roleLabel(agent)),element('small',label));
+    text.append(element('strong',roleLabel(agent)), tone ? statusLabel(label,tone,'pill sm') : element('small',label));
+    if (stamp) text.append(element('small',stamp));
     card.append(mascot(agent,36),text);
     return card;
   }));
@@ -1461,15 +1560,21 @@ function renderProjectActivity(scoped) {
 let renderedSession = '';
 let nativeMascotName;
 let visibleThreads = [];
+let supervisorMessages = [];
 function showThread() {
   renderNative(visibleThreads);
 }
 
 function renderNative(threads, force = false) {
   visibleThreads = threads;
+  const supervisor = chosenSession === 'supervisor';
+  const open = !!(chosenSession || followThread);
   const active = chosenSession ? threads.find(thread => thread.sessionId === chosenSession) : undefined;
-  threadPane.hidden = !chosenSession;
-  document.querySelector('#conversations').classList.toggle('with-thread',!!chosenSession);
+  if (supervisor || active) rememberThread();
+  threadPane.hidden = !open;
+  openSupervisor.hidden = etendo || !selected || open;
+  switchSupervisor.hidden = etendo || !selected || !open || supervisor;
+  document.querySelector('#conversations').classList.toggle('with-thread',open);
   for (const link of timeline.querySelectorAll('[data-thread]')) {
     const current = link.dataset.thread === chosenSession;
     const action = current ? 'Cerrar conversación' : 'Abrir conversación';
@@ -1480,22 +1585,30 @@ function renderNative(threads, force = false) {
   }
   const pinned = force || renderedSession !== chosenSession || (live.checked &&
     nativeFeed.scrollHeight - nativeFeed.scrollTop - nativeFeed.clientHeight < 90);
-  const agent = active?.agent ?? null;
+  const agent = supervisor ? 'supervisor' : active?.agent ?? null;
   if (agent !== nativeMascotName) {
     nativeMascotName = agent;
     document.querySelector('#native-mascot').replaceChildren(...(agent ? [mascot(agent,36)] : []));
   }
-  document.querySelector('#native-heading').textContent = agent ? roleLabel(agent) : 'Conversación del agente';
-  document.querySelector('#native-subtitle').textContent = [active && 'Ejecución ' + active.run, active && formatTime(active.time),
+  document.querySelector('#native-heading').textContent = supervisor ? 'Conversación del supervisor' : agent ? roleLabel(agent) : 'Conversación del agente';
+  document.querySelector('#native-subtitle').textContent = supervisor ? '' : [active && 'Ejecución ' + active.run, active && formatTime(active.time),
     active && (active.provider ?? usage[active.sessionId]?.provider), 'Solo lectura'].filter(Boolean).join(' · ');
-  threadBack.textContent = document.querySelector('#narrative-heading').textContent === 'Conversación del supervisor'
+  const nativeStatus = document.querySelector('#native-status');
+  nativeStatus.hidden = !active?.step;
+  nativeStatus.replaceChildren(...(active?.step ? [statusLabel(...executionState(active.step))] : []));
+  const stamp = activityStamp(active?.step);
+  if (stamp) nativeStatus.append(element('small',' ' + stamp));
+  threadBack.textContent = !etendo && selected ? 'Cerrar' : document.querySelector('#narrative-heading').textContent === 'Conversación del supervisor'
     ? 'Volver al supervisor' : 'Volver';
-  const events = active?.events.filter(event => activity.checked || event.type === 'message').map(event =>
+  const events = supervisor ? supervisorMessages : active?.events.filter(event => activity.checked || event.type === 'message').map(event =>
     event.agent === 'Usuario' ? event : {...event,agent:active.agent}) ?? [];
-  sync(nativeTimeline, bundleTools(events), cache.native, active ? 'Esta ejecución todavía no tiene mensajes para mostrar.'
-    : hasLoaded ? 'Esta conversación no está disponible en el registro reciente.' : 'Buscando la conversación…', renderNativeRecord);
+  sync(nativeTimeline, bundleTools(events), cache.native, supervisor ? 'Todavía no hay mensajes del supervisor en este ticket.'
+    : active ? 'Esta ejecución todavía no tiene mensajes para mostrar.'
+    : !hasLoaded ? 'Buscando la conversación…' : 'Esta conversación no está disponible en el registro reciente.', renderNativeRecord);
   renderUsage(active?.sessionId, threads.map(thread => ({id:thread.sessionId})));
   renderInstructions(active && {id:active.sessionId});
+  renderQuestions(!etendo && open ? selected : '');
+  void refreshQuestions();
   renderedSession = chosenSession;
   if (pinned) nativeFeed.scrollTop = nativeFeed.scrollHeight;
 }
@@ -1503,6 +1616,7 @@ function renderNative(threads, force = false) {
 function closeThread() {
   const id = chosenSession;
   chosenSession = '';
+  followThread = false;
   saveSelection();
   showThread();
   focusNarrative(id);
@@ -1510,8 +1624,116 @@ function closeThread() {
 
 function focusNarrative(id) {
   const trigger = [...timeline.querySelectorAll('[data-thread]')].find(link => link.dataset.thread === id);
-  (trigger ?? document.querySelector('#narrative-heading')).focus();
+  (trigger ?? (id === 'supervisor' && !openSupervisor.hidden ? openSupervisor : document.querySelector('#narrative-heading'))).focus();
 }
+
+const supervisorForm = document.querySelector('#supervisor-form');
+const supervisorDraft = document.querySelector('#supervisor-draft');
+const questionList = document.querySelector('#supervisor-questions');
+const questionFeedback = document.querySelector('#supervisor-feedback');
+const sendQuestion = document.querySelector('#send-question');
+const questionsByTicket = new Map();
+let questionTicket = '', questionSignature = '';
+
+function renderQuestions(ticket) {
+  supervisorForm.hidden = !ticket;
+  if (ticket !== questionTicket) {
+    questionTicket = ticket;
+    if (ticket && !questionsByTicket.has(ticket)) questionsByTicket.set(ticket,{
+      draft:'', questions:[], retries:new Map(), revision:0, checkedAt:0,
+    });
+    supervisorDraft.value = questionsByTicket.get(ticket)?.draft ?? '';
+  }
+  const state = questionsByTicket.get(ticket);
+  const questions = state?.questions ?? [];
+  const signature = JSON.stringify([ticket,questions]);
+  if (signature !== questionSignature) {
+    questionSignature = signature;
+    questionList.hidden = !questions.length;
+    questionList.replaceChildren(...questions.map(question => {
+      const row = element('li');
+      const delivered = question.status === 'delivered';
+      row.append(element('span',delivered ? 'Entregada' : 'Para el próximo turno','pill sm ' + (delivered ? 'ok' : 'soft')),question.text);
+      return row;
+    }));
+    questionList.scrollTop = questionList.scrollHeight;
+  }
+  const feedback = state?.sending ? 'Enviando…' : state?.sendError ||
+    (state?.readError ? 'No se pudieron cargar las preguntas.' : '');
+  if (questionFeedback.textContent !== feedback) questionFeedback.textContent = feedback;
+  sendQuestion.setAttribute('aria-disabled', String(!state?.draft.trim() || state.draft.trim().length > 2000 || !!state.sending));
+}
+
+async function requestQuestions(path, options) {
+  const response = await fetch(path,{...options, cache:'no-store', signal:AbortSignal.timeout(10000)});
+  if (!response.ok) throw new Error();
+  const {questions} = await response.json();
+  if (!Array.isArray(questions)) throw new Error();
+  return questions;
+}
+
+async function refreshQuestions() {
+  const ticket = questionTicket;
+  const state = questionsByTicket.get(ticket);
+  if (!state || state.reading || state.sending || (state.checkedAt && Date.now() - state.checkedAt < 10000)) return;
+  state.reading = true;
+  state.checkedAt = Date.now();
+  const revision = state.revision;
+  try {
+    const questions = await requestQuestions('questions?' + new URLSearchParams({ticket}));
+    if (state.revision === revision) {
+      state.questions = questions;
+      state.readError = false;
+    }
+  } catch {
+    if (state.revision === revision) state.readError = true;
+  } finally {
+    state.reading = false;
+    if (questionTicket === ticket) renderQuestions(ticket);
+  }
+}
+
+supervisorDraft.oninput = () => {
+  const state = questionsByTicket.get(questionTicket);
+  if (!state) return;
+  state.draft = supervisorDraft.value;
+  state.sendError = '';
+  renderQuestions(questionTicket);
+};
+
+supervisorForm.onsubmit = async event => {
+  event.preventDefault();
+  const ticket = questionTicket;
+  const state = questionsByTicket.get(ticket);
+  if (!state || state.sending) return;
+  const draft = state.draft;
+  const text = draft.trim();
+  if (!text || text.length > 2000) return;
+  state.sending = true;
+  state.revision++;
+  renderQuestions(ticket);
+  try {
+    const id = state.retries.get(text) ?? crypto.randomUUID();
+    state.retries.set(text,id);
+    state.questions = await requestQuestions('questions',{
+      method:'POST', headers:{'Content-Type':'application/json','X-Crew-Request':'supervisor'},
+      body:JSON.stringify({ticket,text,id}),
+    });
+    state.checkedAt = Date.now();
+    state.readError = false;
+    state.sendError = '';
+    state.retries.delete(text);
+    if (state.draft === draft) {
+      state.draft = '';
+      if (questionTicket === ticket) supervisorDraft.value = '';
+    }
+  } catch {
+    state.sendError = 'No se pudo enviar. Podés reintentar.';
+  } finally {
+    state.sending = false;
+    if (questionTicket === ticket) renderQuestions(ticket);
+  }
+};
 
 const number = new Intl.NumberFormat('es');
 const tokens = value => Number.isFinite(value) ? number.format(value) : 'desconocido';
@@ -1729,8 +1951,19 @@ function renderEvent(event) {
 }
 
 threadBack.onclick = closeThread;
+openSupervisor.onclick = switchSupervisor.onclick = () => {
+  if (etendo || !selected) return;
+  chosenSession = 'supervisor';
+  followThread = false;
+  saveSelection({push:true});
+  showThread();
+  threadBack.focus();
+};
 threadPane.onkeydown = event => {
-  if (event.key === 'Escape') closeThread();
+  if (event.key === 'Escape' && !event.isComposing) {
+    event.preventDefault();
+    closeThread();
+  }
 };
 activity.onchange = () => render();
 conversationRole.onchange = () => { roleChoice = conversationRole.value; render(); };
@@ -1739,9 +1972,7 @@ window.addEventListener('hashchange', () => {
   const priorThread = chosenSession;
   const ticket = ticketFromUrl();
   const changedTicket = ticket !== selected;
-  if (changedTicket) roleChoice = '';
-  selected = ticket;
-  chosenSession = sessionFromUrl();
+  selectTicket(ticket,sessionFromUrl());
   const liveParam = new URLSearchParams(location.hash.slice(1)).get('live');
   if (liveParam !== null) live.checked = liveParam !== '0';
   render(changedTicket);
@@ -1763,6 +1994,7 @@ async function refresh() {
     connection.textContent = 'Conectado';
     connection.dataset.state = 'ok';
     connection.setAttribute('role','status');
+    void refreshQuestions();
   } catch {
     connection.textContent = 'Sin conexión · reintentando';
     connection.dataset.state = 'error';
