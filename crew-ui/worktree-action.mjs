@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { acquireLock, area, harnessEnv, ticketPattern, writeJson } from './operator.mjs'
 import { launchTarget, within } from './placement.mjs'
 import { bounded } from './redact.mjs'
+import { ensureTicketSettings } from './ticket-settings.mjs'
 
 const journalPath = (state, ticket) => join(area(state), `worktree-${ticket}.json`)
 const fail = (message, code, status = 409) => Object.assign(Error(message), {code, status})
@@ -72,8 +73,11 @@ export async function createTicketWorktree({workspace, state, ticket, dryRun = f
       await writeJson(journalPath(state, ticket), {...done, status:'failed', verification:verified.error.message})
       return {...done, status:'failed', created:false, path:target, verification:verified.error.message, note:'bin/worktree finished but the result is not a usable worktree.'}
     }
-    await writeJson(journalPath(state, ticket), {...done, status:'created', worktree:verified.worktree, cwd:verified.cwd})
-    return {...done, status:'created', created:true, worktree:verified.worktree, cwd:verified.cwd}
+    // Permissions for every role are written here by this framework, so a toolchain older than this feature still gets them.
+    const settings = await ensureTicketSettings(verified.worktree).then(
+      ({file, changed, repos, skipped}) => ({file, changed, repos, skipped}), error => ({error:error.message}))
+    await writeJson(journalPath(state, ticket), {...done, status:'created', worktree:verified.worktree, cwd:verified.cwd, settings})
+    return {...done, status:'created', created:true, worktree:verified.worktree, cwd:verified.cwd, settings}
   } finally { await lock.release() }
 }
 

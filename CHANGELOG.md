@@ -10,6 +10,10 @@
 
 - New read-only `crew_read_session` MCP tool (operator, Etendo only): explicit ticket plus full session UUID, authorized only by Crew's own records for that ticket (never by page state); returns agent, model, real directory, run count, final lifecycle (running/completed/failed/interrupted with exit code or cause), the latest recorded error and the last redacted messages, capped near 30k characters. `crew_status` sessions now carry `lastState` and a one-line `lastError`.
 
+- Etendo ticket sessions now always start in the ticket worktree root (Etendo core) for every role. The other three repositories (`schema-forge`, `schema_forge_core`, `modules/com.etendoerp.go`) are reached from it. Exception: an older native Claude session that began in a directory inside the same worktree resumes from exactly that validated directory (with `--add-dir <worktree>` and `--settings <worktree>/.claude/settings.local.json` passed to the Claude executable only); the exception is returned and recorded in the launch record.
+- One shared `<worktree>/.claude/settings.local.json` generation (`crew-ui/ticket-settings.mjs`, also a CLI: `node ticket-settings.mjs <worktree>`), identical for developers, QA and reviewers: `Read`, `Edit`, `Write` and `Bash(git -C <repo> *)` allow rules per existing, symlink-free repository directory. It merges into any existing file (keys, rules, deny, hooks, mode preserved), is idempotent, refuses symlinked `.claude` or settings files and invalid JSON, and writes no `defaultMode`, bypass or global setting. Written when `crew_create_worktree` creates a ticket (so an older adapter toolchain still gets it), by `bin/worktree` when the installed toolchain has the generator, and at every launch.
+- Relocating a session carries its changes into the ticket repository that shares the original checkout's Git repository, not only the worktree root.
+
 ## 0.4.0
 
 - Finish one verifiable outcome per evolution turn, record it in task history, and reuse that checkpoint on the next turn.

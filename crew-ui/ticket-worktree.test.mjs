@@ -18,6 +18,7 @@ import { launchTarget, readRunCwds, sessionPlacement } from './placement.mjs'
 import { processIdentity } from './processes.mjs'
 import { relocateSession, verifyArtifact } from './recovery.mjs'
 import { createTicketWorktree } from './worktree-action.mjs'
+import { ensureTicketSettings } from './ticket-settings.mjs'
 
 const crewCli = fileURLToPath(new URL('../crew.mjs', import.meta.url))
 const wait = ms => new Promise(done => setTimeout(done, ms))
@@ -44,7 +45,7 @@ action="\${1:-help}"; (($#)) && shift
 task="$workspace/worktrees/$ticket"
 [[ -d "$task" && ! -L "$task" ]] || { echo 'crew: missing ticket worktree' >&2; exit 2; }
 here="$(pwd -P)"
-case "$here" in "$task"|"$task"/*) code="$here" ;; *) code="$task/schema-forge" ;; esac
+case "$here" in "$task"|"$task"/*) code="$here" ;; *) code="$task" ;; esac
 [[ -d "$code" ]] || { echo 'crew: missing checkout' >&2; exit 2; }
 [[ -z "\${FAKE_ADAPTER_ESCAPE:-}" ]] || code="$FAKE_ADAPTER_ESCAPE"
 export CREW_SESSION="$ticket" CREW_AGENT="\${CREW_AGENT:-EtendoAgent}" CREW_MODEL="\${CREW_MODEL:-unknown}"
@@ -130,27 +131,64 @@ test('#30 unsafe or non-checkout worktrees are refused: symlinks, non-git direct
     await mkdir(join(workspace, 'worktrees', 'ETP-4', 'schema-forge'), {recursive:true})       // plain schema-forge inside a git worktree root
     git(join(workspace, 'worktrees', 'ETP-4'), 'init', '-q')
     await mkdir(join(workspace, 'worktrees', 'ETP-5'))
+    git(join(workspace, 'worktrees', 'ETP-5'), 'init', '-q')
     await symlink(join(root, 'elsewhere', 'schema-forge'), join(workspace, 'worktrees', 'ETP-5', 'schema-forge')) // checkout symlinked out
     const codes = {}
     for (const ticket of ['ETP-2', 'ETP-3', 'ETP-4', 'ETP-5']) codes[ticket] = (await launchTarget(workspace, ticket).catch(error => error)).code
-    assert.deepEqual(codes, {'ETP-2':'unsafe_worktree', 'ETP-3':'not_a_checkout', 'ETP-4':'wrong_checkout', 'ETP-5':'unsafe_worktree'})
-    for (const ticket of Object.keys(codes)) assert.equal((await start(f.handle, ticket)).result.isError, true)
-    assert.deepEqual(await rawLines(f.logs.adapter), [], 'none of them reached bin/crew')
+    // The directory is always the worktree root, so a plain or symlinked schema-forge no longer decides launchability.
+    assert.deepEqual(codes, {'ETP-2':'unsafe_worktree', 'ETP-3':'not_a_checkout', 'ETP-4':undefined, 'ETP-5':undefined})
+    for (const ticket of ['ETP-2', 'ETP-3']) assert.equal((await start(f.handle, ticket)).result.isError, true)
+    assert.deepEqual(await rawLines(f.logs.adapter), [], 'the refused ones never reached bin/crew')
+    // The symlinked checkout is never granted: it stays out of the shared settings.
+    const settings = await ensureTicketSettings(join(workspace, 'worktrees', 'ETP-5'))
+    assert.deepEqual([settings.repos, settings.skipped.map(item => item.repo).includes('schema-forge')], [['.'], true])
   } finally { await rm(f.root, {recursive:true, force:true, maxRetries:10, retryDelay:150}) }
 })
 
-test('#30 a valid worktree runs in its authorized checkout: the real directory is the schema-forge checkout inside the ticket worktree', async () => {
+test('#30 a valid worktree runs in the ticket worktree root for every role, with the shared settings written first', async () => {
   const f = await fixture()
   try {
     const started = payload(await start(f.handle, 'ETP-1'))
-    const code = join(f.workspace, 'worktrees', 'ETP-1', 'schema-forge')
+    const code = join(f.workspace, 'worktrees', 'ETP-1')
     assert.equal(started.cwd, code)
+    const settingsFile = join(code, '.claude', 'settings.local.json')
+    const permissions = JSON.parse(await readFile(settingsFile, 'utf8')).permissions.allow
+    assert.ok(permissions.includes(`Bash(git -C ${join(code, 'schema-forge')} *)`) && permissions.includes(`Edit(/${code}/**)`))
     const claudeRun = (await until(async () => (await lines(f.logs.claude)).filter(entry => entry.argv))).at(0)
     assert.equal(await realpath(claudeRun.cwd), code, 'the Claude process really ran in the authorized checkout')
     const [evidence] = await until(() => readRunCwds(f.state))
     assert.equal(evidence.cwd, code)
     assert.equal(evidence.requiredRoot, join(f.workspace, 'worktrees', 'ETP-1'))
     assert.equal(evidence.session, 'ETP-1')
+  } finally { await rm(f.root, {recursive:true, force:true, maxRetries:10, retryDelay:150}) }
+})
+
+test('#30 every role gets the same root directory and the same settings; an old native session resumes where it began', async () => {
+  const f = await fixture()
+  try {
+    const root = join(f.workspace, 'worktrees', 'ETP-1'), forge = join(root, 'schema-forge')
+    const first = payload(await start(f.handle, 'ETP-1', {agent:'qa'}))
+    const settingsFile = join(root, '.claude', 'settings.local.json')
+    const afterQa = await readFile(settingsFile, 'utf8')
+    await until(async () => (await lines(f.logs.claude)).filter(entry => entry.argv))
+    await until(async () => !(await rawLines(join(f.state, 'operator-chat')).catch(() => []).length)) // lock is released when the fake exits
+    const second = payload(await start(f.handle, 'ETP-1', {agent:'schema-forge-developer'}))
+    assert.deepEqual([first.cwd, second.cwd], [root, root])
+    assert.equal(await readFile(settingsFile, 'utf8'), afterQa, 'a different role changes nothing')
+    // An older session that began in schema-forge (native transcript) is resumed from exactly that directory.
+    const old = sid(5)
+    await transcript(f, old, forge)
+    await recordSession(f.state, 'ETP-1', 'dev', old)
+    await until(async () => !(await lines(f.logs.claude)).length || (await lines(f.logs.claude)).filter(entry => entry.argv).length >= 2)
+    const resumed = payload(await call(f.handle, 'crew_continue_session', {ticket:'ETP-1', agent:'qa', model:'sonnet', session_id:old, prompt:'sigue'}))
+    assert.equal(resumed.cwd, forge)
+    assert.equal(resumed.exception.kind, 'legacy_resume_cwd')
+    const runs = (await until(async () => { const all = (await lines(f.logs.claude)).filter(entry => entry.argv); return all.length >= 3 && all })).at(-1)
+    assert.equal(await realpath(runs.cwd), forge)
+    assert.deepEqual(runs.argv.slice(runs.argv.indexOf('--add-dir'), runs.argv.indexOf('--add-dir') + 4), ['--add-dir', root, '--settings', settingsFile])
+    assert.ok(runs.argv.includes('--resume'))
+    const wrapped = (await rawLines(f.logs.adapter)).filter(line => / run /.test(line)).at(-1)
+    assert.doesNotMatch(wrapped.split(' -- ')[0] ?? '', /--add-dir|--settings/, 'the flags go to the Claude executable only')
   } finally { await rm(f.root, {recursive:true, force:true, maxRetries:10, retryDelay:150}) }
 })
 
@@ -256,7 +294,12 @@ test('#32 creating a ticket worktree runs only bin/worktree <ticket>, verifies t
     assert.equal(before.worktree.create, 'crew_create_worktree')
     const created = payload(await call(f.handle, 'crew_create_worktree', {ticket:'ETP-7'}))
     assert.deepEqual([created.status, created.created], ['created', true])
-    assert.equal(created.cwd, join(f.workspace, 'worktrees', 'ETP-7', 'schema-forge'))
+    assert.equal(created.cwd, join(f.workspace, 'worktrees', 'ETP-7'))
+    // Fresh creation writes the shared permissions itself, whatever toolchain the adapter has: the fake bin/worktree never does.
+    const settingsFile = join(f.workspace, 'worktrees', 'ETP-7', '.claude', 'settings.local.json')
+    assert.equal(created.settings.file, settingsFile)
+    assert.deepEqual(created.settings.repos, ['.', 'schema-forge'])
+    assert.ok(JSON.parse(await readFile(settingsFile, 'utf8')).permissions.allow.includes(`Bash(git -C ${join(f.workspace, 'worktrees', 'ETP-7', 'schema-forge')} *)`))
     assert.deepEqual((await readFile(f.logs.worktree, 'utf8')).trim().split('\n'), ['ETP-7'], 'fixed argument vector: the ticket only')
     const after = payload(await call(f.handle, 'crew_status', {ticket:'ETP-7'}))
     assert.equal(after.worktree.ready, true)
@@ -401,13 +444,13 @@ test('#33 apply stops only the owned process, preserves everything in a verified
     assert.equal(await readFile(join(r.code, 'b.txt'), 'utf8'), 'one\n')
     // The new session is linked and verified in the worktree; the provider cannot resume across directories.
     assert.equal(done.newSession.verified, true)
-    assert.equal(done.newSession.evidence.cwd, r.code)
+    assert.equal(done.newSession.evidence.cwd, r.task)
     assert.deepEqual([done.continuation.mode, done.continuation.providerResume], ['context-handoff', 'unavailable'])
     const registry = (await readRegistry(r.state))['ETP-1']
     assert.equal(registry.moved[r.id].to, done.newSession.sessionId)
     assert.ok(registry.dev.includes(done.newSession.sessionId))
     const claudeRun = (await until(async () => (await lines(r.logs.claude)).filter(entry => entry.argv))).at(0)
-    assert.equal(await realpath(claudeRun.cwd), r.code, 'the continuation really runs in the worktree')
+    assert.equal(await realpath(claudeRun.cwd), r.task, 'the continuation really runs in the worktree')
     assert.ok(claudeRun.argv.includes('--session-id') && !claudeRun.argv.includes('--resume'), 'a new session, never a resume in another directory')
     const prompt = (await until(async () => (await lines(r.logs.claude)).filter(entry => entry.stdin))).at(0).stdin
     assert.match(prompt, new RegExp(done.recoveryId)); assert.match(prompt, /HANDOFF\.md/)
@@ -479,7 +522,7 @@ test('#33 a conflict keeps every change recoverable, overwrites nothing and resu
     const blocked = await r.run({apply:true, agent:'qa', model:'sonnet'})
     assert.equal(blocked.status, 'blocked')
     assert.match(blocked.reason, /overwrite existing changes/)
-    assert.equal(blocked.where.original, r.source); assert.ok(blocked.where.artifact); assert.equal(blocked.where.worktree, r.code)
+    assert.equal(blocked.where.original, r.source); assert.ok(blocked.where.artifact); assert.equal(blocked.where.worktree, r.task)
     assert.equal(await readFile(join(r.code, 'a.txt'), 'utf8'), 'one\nlocal edit in the worktree\n', 'target changes were not overwritten')
     assert.equal(existsSync(join(r.code, 'new.txt')), false)
     assert.ok(await verifyArtifact(blocked.where.artifact), 'the artifact preserved the changes')
@@ -634,7 +677,7 @@ case "$action" in run) shift; shift; cd "$code"; exec "$@" ;; *) exit 2 ;; esac
 `
   const launches = r => join(r.state, 'operator-chat', 'launches')
   const newSession = async r => (await until(async () => (await readdir(launches(r))).filter(name => !name.includes(r.id)))).at(0).replace(/^ETP-1-/, '').replace(/\.json$/, '')
-  for (const [cwdOf, verified] of [[r => r.code, true], [r => r.source, false], [null, false]]) {
+  for (const [cwdOf, verified] of [[r => r.task, true], [r => r.source, false], [null, false]]) {
     const r = await relocationFixture()
     try {
       await writeFile(join(r.workspace, 'bin', 'crew'), old, {mode:0o755})
@@ -646,7 +689,7 @@ case "$action" in run) shift; shift; cd "$code"; exec "$@" ;; *) exit 2 ;; esac
       if (verified) {
         assert.equal(done.status, 'done', JSON.stringify(done))
         assert.equal(done.newSession.evidence.source, 'claude-transcript')
-        assert.equal(done.newSession.evidence.cwd, r.code)
+        assert.equal(done.newSession.evidence.cwd, r.task)
       } else {
         // Neither a contradicting transcript nor the mere launch record (the directory Crew asked for) proves the placement.
         assert.equal(done.status, 'started_unverified')
@@ -726,7 +769,7 @@ test('UI: the feed exposes readiness and placements; the ticket actions are same
     assert.equal(existsSync(r.logs.worktree), false, 'no rejected request reached bin/worktree')
     // Create, then repeat: the second call keeps the worktree.
     const created = await (await post('/ticket-actions/worktree?ticket=ETP-7')).json()
-    assert.deepEqual([created.status, created.cwd], ['created', join(r.workspace, 'worktrees', 'ETP-7', 'schema-forge')])
+    assert.deepEqual([created.status, created.cwd], ['created', join(r.workspace, 'worktrees', 'ETP-7')])
     assert.equal((await (await post('/ticket-actions/worktree?ticket=ETP-7')).json()).status, 'exists')
     assert.deepEqual((await (await fetch(origin + '/events')).json()).worktreeReady, ['ETP-1', 'ETP-7'])
     // Relocation plan over HTTP changes nothing.

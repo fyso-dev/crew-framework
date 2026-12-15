@@ -28,7 +28,7 @@ async function fixture() {
   const workspace = join(root, 'ws')
   for (const path of ['.crew/agents', 'bin', 'worktrees/ETP-1/schema-forge', 'worktrees/ETP-2']) await mkdir(join(workspace, path), {recursive:true})
   // A usable worktree is a real git checkout: a launch refuses a directory that is not one.
-  for (const path of ['worktrees/ETP-1/schema-forge', 'worktrees/ETP-2']) execFileSync('git', ['init', '-q'], {cwd:join(workspace, path)})
+  for (const path of ['worktrees/ETP-1', 'worktrees/ETP-1/schema-forge', 'worktrees/ETP-2']) execFileSync('git', ['init', '-q'], {cwd:join(workspace, path)})
   await mkdir(join(root, 'outside'))
   await symlink(join(root, 'outside'), join(workspace, 'worktrees', 'ETP-3'))
   for (const role of ['schema-forge-developer', 'qa']) await writeFile(join(workspace, '.crew', 'agents', role + '.md'), '# role\n')
@@ -140,8 +140,8 @@ test('ticket, code directory and text validation', async () => {
   const {root, workspace, state, env} = await fixture()
   try {
     for (const ticket of ['ETP-3', 'ETP-9', '../x', 'ETP-1; ls']) await assert.rejects(ticketWorktree(workspace, ticket))
-    assert.match(await ticketCodeDir(workspace, 'ETP-1'), /worktrees\/ETP-1\/schema-forge$/)
-    assert.match(await ticketCodeDir(workspace, 'ETP-2'), /worktrees\/ETP-2$/, 'Core-only root has no schema-forge')
+    assert.match(await ticketCodeDir(workspace, 'ETP-1'), /worktrees\/ETP-1$/, 'the root is the directory even when schema-forge exists')
+    assert.match(await ticketCodeDir(workspace, 'ETP-2'), /worktrees\/ETP-2$/)
     await assert.rejects(runOperatorChat({workspace, state, text:'x'.repeat(4001), env}), {status:400})
     await assert.rejects(runOperatorChat({workspace, state, text:'  ', env}), {status:400})
     assert.equal(harnessEnv({ANTHROPIC_API_KEY:'k', CLAUDE_CODE_OAUTH_TOKEN:'t', A:'1'}).CLAUDE_CODE_OAUTH_TOKEN, undefined)
@@ -180,7 +180,7 @@ test('development launches need an explicit validated ticket and go through bin/
     assert.equal((await lines(logs.crew)).length, 0, 'project status does not touch any ticket checkout')
     const status = await call(handle, 'crew_status', {ticket:'ETP-1'})
     assert.match(payload(status).adapter, /adapter ETP-1 status/)
-    assert.match((await lines(logs.crew))[0].cwd, /worktrees\/ETP-1\/schema-forge$/)
+    assert.match((await lines(logs.crew))[0].cwd, /worktrees\/ETP-1$/)
     const ok = {prompt:'x', agent:'qa', model:'sonnet', ticket:'ETP-1'}
     for (const bad of [{agent:'root'}, {model:'sonnet; rm -rf /'}, {model:'../claude'}, {model:undefined}, {agent:undefined}, {prompt:''}, {ticket:undefined}, {ticket:'ETP-9'}, {ticket:'ETP-3'}, {ticket:'../ETP-1'}, {ticket:'ETP-1; ls'}])
       assert.equal((await call(handle, 'crew_start_session', {...ok, ...bad})).result.isError, true, JSON.stringify(bad))
@@ -199,7 +199,7 @@ test('development launches need an explicit validated ticket and go through bin/
     assert.equal(run.model, 'claude-sonnet-5-5')
     assert.equal(run.stdin, 'trabaja --version', 'the prompt travels on stdin, never as an argument')
     assert.equal(run.key, null)
-    assert.match(run.cwd, /worktrees\/ETP-1\/schema-forge$/)
+    assert.match(run.cwd, /worktrees\/ETP-1$/)
     // The developer gets the same Crew MCP, read-only and bound to its ticket, so it cannot start more sessions.
     const config = JSON.parse(await readFile(run.argv[run.argv.indexOf('--mcp-config') + 1], 'utf8')).mcpServers.crew
     assert.equal(config.env.CREW_MCP_MODE, 'readonly')

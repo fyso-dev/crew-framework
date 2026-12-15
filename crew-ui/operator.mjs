@@ -44,17 +44,8 @@ export async function ticketWorktree(workspace, ticket) {
   return real
 }
 
-/** Where bin/crew runs the agent: the schema-forge checkout when the ticket has one, else the worktree itself (Core-only). */
-export async function ticketCodeDir(workspace, ticket) {
-  const worktree = await ticketWorktree(workspace, ticket)
-  const path = join(worktree, 'schema-forge')
-  const metadata = await lstat(path).catch(() => null)
-  if (!metadata) return worktree
-  if (!metadata.isDirectory() || metadata.isSymbolicLink()) throw fail('Unexpected schema-forge entry', 403)
-  const real = await realpath(path)
-  if (real !== join(worktree, 'schema-forge')) throw fail('Checkout outside worktree', 403)
-  return real
-}
+/** Where bin/crew runs the agent: always the ticket worktree root (Etendo core), the same for every role and every repository. */
+export const ticketCodeDir = ticketWorktree
 
 /** Tickets whose worktree and code directory resolve safely: what the operator chat may use. Read-only; never creates or guesses folders.
  *  `check` is the validation a launch itself would run (placement.launchTarget), so "ready" means "launchable". */
