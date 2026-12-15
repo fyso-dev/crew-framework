@@ -256,7 +256,8 @@ test('HTTP endpoints are same-origin, bounded, plain text and Claude-mode only; 
     assert.equal((await fetch(origin + '/operator-chat?ticket=ETP-1')).status, 404)
     const html = await (await fetch(origin + '/')).text()
     assert.match(html, /data-operator="1"/)
-    assert.ok(html.includes('function createChatView') && !html.includes('__OPERATOR_CHAT__') && !/^export /m.test(html), 'chat module inlined')
+    assert.ok(html.includes('function chatOptions') && !html.includes('__OPERATOR_CHAT__') && !/^export /m.test(html), 'chat module inlined')
+    assert.ok(html.includes('customElements.define("deep-chat"') && !html.includes('__DEEP_CHAT__') && html.indexOf('<script>(()=>{') < html.indexOf('function chatOptions') && !/export\{/.test(html), 'vendored chat component inlined')
     // Page -> server -> MCP.
     const page = JSON.stringify({session:'', live:true, threads:[thread(uuid), thread(sessionId)]})
     assert.equal((await post('/operator-ui/state?ticket=ETP-1', {...good, Origin:'http://evil.example'}, page)).status, 403)

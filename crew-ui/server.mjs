@@ -28,6 +28,8 @@ import { consumeUiActions, maxText, readRegistry, runOperatorChat, sanitizeUiSta
 const markdown = (await readFile(new URL('./markdown.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
 const conversations = (await readFile(new URL('./conversations.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
 const operatorChat = (await readFile(new URL('./operator-chat.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
+// Vendored chat component (see vendor/deep-chat/README.md): inlined in its own IIFE-wrapped script, only for the operator page.
+const deepChat = '<script>(()=>{' + (await readFile(new URL('./vendor/deep-chat/deepChat.bundle.js', import.meta.url), 'utf8')).replace(/;?export\{[^}]*\};?\s*$/, ';') + '})()</script>'
 const template = (await readFile(new URL('./index.html', import.meta.url), 'utf8'))
   .replace('/*__MARKDOWN__*/', () => markdown)
   .replace('/*__OPERATOR_CHAT__*/', () => operatorChat)
@@ -278,7 +280,8 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
   }
   const scanChanges = trackCrewChanges(state)
   const identity = createHash('sha256').update(JSON.stringify([workspace,etendo,mode,[...new Set(roots)].sort()])).digest('base64url')
-  const page = template.replace('<html lang="es">', '<html lang="es" data-ui="' +
+  const operator = etendo && mode === '--claude'
+  const page = template.replace('<!--__DEEP_CHAT__-->', () => operator ? deepChat : '').replace('<html lang="es">', '<html lang="es" data-ui="' +
     (etendo ? 'etendo' : mode ? 'project-transcripts' : 'project') + '"' + (etendo && mode === '--claude' ? ' data-operator="1"' : '') + '>')
     .replace('<title>Crew · Etendo AI</title>', () => {
       const projectName = etendo ? 'Etendo AI' : navigation ? basename(workspace) : ''

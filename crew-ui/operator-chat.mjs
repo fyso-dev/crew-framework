@@ -1,49 +1,31 @@
-// Operator chat view helpers. Plain DOM, no framework. Inlined into the page like markdown.mjs
-// (the CSP only allows the page's own script), so every top-level name must stay unique there.
+// Operator chat helpers for the vendored Deep Chat component (vendor/deep-chat). Inlined into the page like
+// markdown.mjs (the CSP only allows the page's own script), so every top-level name must stay unique there.
 export const chatRoles = {me:'Tú', operator:'Operador', note:'Aviso'}
 export const chatKind = message => message.me ? 'me' : message.note ? 'note' : 'operator'
 
-// Enter sends, Shift+Enter (or any modifier) keeps the newline. Never while an IME composition is open.
-export const chatShouldSend = event => event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey &&
-  !event.isComposing && event.keyCode !== 229
+// Stored message -> Deep Chat message. Operator replies and notices go through its Markdown renderer
+// (raw HTML stays off); the user's own text is shown as typed.
+export const chatMessage = message => ({role:{me:'user', operator:'ai', note:'note'}[chatKind(message)], text:message.text})
 
-// True when the reader is already at (or within `slack` px of) the end, so new text may follow along.
-export const chatNearBottom = (box, slack = 48) => box.scrollHeight - box.scrollTop - box.clientHeight <= slack
+export const chatMaxLength = 4000
 
-// Grow the composer with its text up to `max` px, then let it scroll.
-export function chatAutosize(input, max = 200) {
-  input.style.height = 'auto'
-  input.style.height = Math.min(input.scrollHeight, max) + 'px'
-}
-
-// Append-only log: messages are only ever pushed, so a ticket already on screen gets just its new
-// messages (screen readers announce those, not the whole history). It follows the end only when the
-// reader was already there or `follow` forces it (their own send); a ticket switch always starts at the end.
-export function createChatView(log, {render = text => [text], doc} = {}) {
-  const make = doc ?? document
-  let shown = '', count = 0
-  const entry = message => {
-    const kind = chatKind(message)
-    const article = make.createElement('article')
-    article.className = 'chat-msg ' + kind
-    const who = make.createElement('strong')
-    who.className = 'chat-who'
-    who.textContent = chatRoles[kind]
-    const body = make.createElement('div')
-    body.className = 'chat-body'
-    if (kind === 'operator') body.append(...render(message.text))
-    else body.textContent = message.text
-    article.append(who, body)
-    return article
-  }
+// Everything the widget is configured with. Plain properties on the element: nothing is read from attributes,
+// so the component never builds code from strings and the CSP needs no 'unsafe-eval'.
+export function chatOptions() {
+  const bubble = extra => ({bubble:{maxWidth:'92%', padding:'6px 10px', borderRadius:'12px', fontSize:'13px', lineHeight:'1.45', ...extra}})
   return {
-    show(key, messages, {follow = false} = {}) {
-      const fresh = key !== shown || messages.length < count
-      const stick = fresh || follow || chatNearBottom(log)
-      if (fresh) { log.replaceChildren(); count = 0; shown = key }
-      if (messages.length > count) log.append(...messages.slice(count).map(entry))
-      count = messages.length
-      if (stick) log.scrollTop = log.scrollHeight
-    },
+    chatStyle: {width:'100%', height:'100%', border:'1px solid var(--fy-line, #ddd)', borderRadius:'12px', backgroundColor:'var(--fy-surface, #fff)', fontFamily:'inherit'},
+    messageStyles: {default: {
+      user: bubble({backgroundColor:'var(--fy-accent, #5b3df5)', color:'#fff'}),
+      ai: bubble({backgroundColor:'var(--fy-accent-soft, #e0d0ff)', color:'inherit'}),
+      note: bubble({backgroundColor:'transparent', color:'var(--fy-mute, #666)', fontStyle:'italic', border:'1px dashed var(--fy-line, #ddd)', fontSize:'12px'}),
+    }},
+    textInput: {characterLimit:chatMaxLength, placeholder:{text:'Mensaje para Crew…'},
+      styles:{container:{borderRadius:'18px', border:'1px solid var(--fy-line, #ccc)', padding:'6px 12px', fontSize:'13px'}}},
+    inputAreaStyle: {padding:'8px', borderTop:'1px solid var(--fy-line, #ddd)'},
+    displayLoadingBubble: true,
+    scrollButton: true,
+    remarkable: {html:false, breaks:true, linkTarget:'_blank'},
+    errorMessages: {displayServiceErrorMessages:true, overrides:{default:'No se pudo enviar el mensaje.'}},
   }
 }
