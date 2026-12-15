@@ -33,7 +33,12 @@ State and actions are per project files (`ui.json`, `ui-actions.json`) stamped w
 
 ## Limits
 
-- A turn is stopped after 120 s by killing the Claude process. Commands it started may keep running.
+- A turn is stopped by killing the Claude process when it stops progressing. Commands it started may keep running. The limits, in milliseconds (1 s to 1 h), are read from the environment of `crew ui`:
+  - `CREW_OPERATOR_IDLE_MS` (default 180000): silence with nothing pending. Progress means streamed model output, a tool call or result (subagents' too), or a background task starting or ending. Heartbeats, status rows and stray output do not count.
+  - `CREW_OPERATOR_TOOL_MS` (default 660000): silence while a tool or background task is pending.
+  - `CREW_OPERATOR_MAX_MS` (default 1800000): the whole turn.
+- A CLI still running 10 s after its final result, with nothing pending, is stopped and the reply is delivered. A reply already produced is also delivered when a later limit is reached.
+- The message is never sent to Claude twice. A turn longer than 60 s answers HTTP 200 early so the browser keeps waiting; a later failure arrives as `error` in the body.
 - `ui_*` tools need the page open and fresh (< 20 s).
 - To open a thread of another ticket: `ui_select_ticket`, wait for `ui_snapshot`, then `ui_select_session`.
 - Earlier per-ticket chat sessions still resume from their worktree; new chats use the project thread.

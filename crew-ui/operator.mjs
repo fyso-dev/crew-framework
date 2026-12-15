@@ -281,12 +281,39 @@ export { acquireLock, runningTask } from './task-locks.mjs'
 
 /** Reads the CLI's `--output-format stream-json` lines as they arrive. Keeps only what the details need: tool names with their outcome,
  * the result text, the reported session id and the result's own usage block. A single-JSON or plain-text reply (older CLI, fake harness) still works. */
-export function createTurnReader(onTools = () => {}) {
+export function createTurnReader(onTools = () => {}, onProgress = () => {}) {
   const calls = new Map(), tools = []
+  // What the turn is waiting on, for its deadlines: tools without a result (subagents' too) and background tasks.
+  const open = new Map(), tasks = new Set()
+  let finished = false, outcome = ''
   let buffer = '', skipping = false, more = 0, result = null, plain = '', structured = false
   const snapshot = () => ({tools:tools.map(tool => ({...tool})), ...(more ? {more} : {})})
+  // Only protocol events that show the turn advancing count. Heartbeats (tool_progress, ping, status) and stray output do not.
+  const progress = row => {
+    const parts = Array.isArray(row.message?.content) ? row.message.content : []
+    if (row.type === 'result' || (row.type === undefined && typeof row.result === 'string')) {
+      finished = true; outcome = row.is_error ? 'error' : 'ok'; open.clear()
+      return onProgress()
+    }
+    if (row.type === 'system') {
+      if (row.subtype === 'task_started') tasks.add(row.task_id)
+      else if (row.subtype === 'task_notification') tasks.delete(row.task_id)
+      else if (row.subtype === 'task_updated' && ['completed', 'failed', 'killed', 'stopped'].includes(row.patch?.status)) return void tasks.delete(row.task_id)
+      else if (row.subtype !== 'init' && row.subtype !== 'task_progress') return
+    } else if (row.type === 'assistant') {
+      if (!parts.length) return
+      for (const part of parts) if (part?.type === 'tool_use') open.set(part.id, toolName.test(part.name ?? '') ? part.name : 'a tool')
+    } else if (row.type === 'user') {
+      const results = parts.filter(part => part?.type === 'tool_result')
+      if (!results.length) return
+      for (const part of results) open.delete(part.tool_use_id)
+    } else if (row.type !== 'stream_event' || row.event?.type === 'ping') return
+    finished = false
+    onProgress()
+  }
   const handle = row => {
     if (!row || typeof row !== 'object' || Array.isArray(row) || row.type === undefined && typeof row.result !== 'string') return false
+    progress(row)
     if (row.type === 'result' || (row.type === undefined && typeof row.result === 'string')) { structured = true; result = row; return }
     if (row.parent_tool_use_id) return
     const content = Array.isArray(row.message?.content) ? row.message.content : []
@@ -312,6 +339,7 @@ export function createTurnReader(onTools = () => {}) {
     if (handle(row) === false) plain += text + '\n'
   }
   return {
+    waiting: () => ({tools:[...new Set(open.values())], tasks:tasks.size, finished, outcome}),
     push(chunk) {
       buffer += chunk
       let index
@@ -441,8 +469,66 @@ const instructions = (project, ticket, etendo) => `You are the Crew operator ass
     'crew_create_worktree creates the ticket worktree through the workspace bin/worktree (existing worktrees are kept). crew_relocate_session moves a session that ran outside its ticket worktree; call it with apply=false first to show the plan and only apply when the user confirms.'
     : 'This project has no Etendo ticket tools. crew_start_project_session and crew_continue_project_session start or continue a named development session (for example crew-optimization) from the project root with a configured role.')
 
+// Turn deadlines: silence without progress, silence while a tool or background task runs (Bash allows 10 minutes), and the whole turn.
+const turnLimits = {idleMs:['CREW_OPERATOR_IDLE_MS', 180000], toolMs:['CREW_OPERATOR_TOOL_MS', 660000], maxMs:['CREW_OPERATOR_MAX_MS', 1800000]}
+const minLimitMs = 1000, maxLimitMs = 3600000
+// Time a CLI gets to exit by itself after its final result, or to drain its pipes after exiting.
+const exitGraceMs = 10000
+
+export function operatorLimits(env = process.env) {
+  const limits = Object.fromEntries(Object.entries(turnLimits).map(([key, [name, fallback]]) => {
+    const value = Number(env[name])
+    return [key, Number.isInteger(value) && value > 0 ? Math.min(maxLimitMs, Math.max(minLimitMs, value)) : fallback]
+  }))
+  return {...limits, graceMs:exitGraceMs}
+}
+
+/** Runs one CLI turn under its deadlines. A turn that already has a successful result is delivered even if the CLI never exits. */
+function runTurn({args, cwd, env, text, limits, publish, onSpawn}) {
+  return new Promise((resolveRun, reject) => {
+    let failure = '', quiet, drain, settled = false
+    const reader = createTurnReader(publish, () => arm())
+    const child = spawn(claudeBinary(env), args, {cwd, env:harnessEnv(env), stdio:['pipe', 'pipe', 'pipe']})
+    const settle = error => {
+      if (settled) return
+      settled = true
+      clearTimeout(quiet); clearTimeout(cap); clearTimeout(drain)
+      child.stdout.destroy(); child.stderr.destroy()
+      error ? reject(error) : resolveRun(reader)
+    }
+    const stop = reason => {
+      child.kill('SIGKILL')
+      const {outcome, finished} = reader.waiting()
+      if (finished && outcome === 'error') return settle(fail('Claude failed', 502))
+      if (outcome === 'ok') return settle()
+      console.error(`Crew operator turn stopped: ${reason}`)
+      settle(fail(`Claude timed out: ${reason}`, 504))
+    }
+    const arm = () => {
+      if (settled) return
+      clearTimeout(quiet)
+      const {tools, tasks, finished} = reader.waiting()
+      const budget = tools.length || tasks ? limits.toolMs : finished ? limits.graceMs : limits.idleMs
+      const what = tools.length ? ' while waiting on ' + tools.join(', ') : tasks ? ' while waiting on a background task' : ''
+      quiet = setTimeout(() => stop(`no progress for ${budget / 1000} s${what}`), budget)
+    }
+    const cap = setTimeout(() => stop(`reached the ${limits.maxMs / 1000} s turn limit`), limits.maxMs)
+    onSpawn(child)
+    arm()
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', chunk => reader.push(chunk))
+    child.stderr.on('data', chunk => { if (failure.length < 2000) failure += chunk })
+    child.on('error', error => settle(fail('Claude CLI unavailable: ' + error.code, 503)))
+    const closed = code => settle(code === 0 ? undefined : fail('Claude failed', 502))
+    // 'close' also waits for every process holding the pipes, such as a command the turn left in the background.
+    child.on('exit', code => { clearTimeout(quiet); clearTimeout(cap); drain = setTimeout(() => closed(code), limits.graceMs) })
+    child.on('close', closed)
+    child.stdin.end(text)
+  })
+}
+
 /** Operator turn. Runs the native Claude CLI from the project root (never a ticket checkout) with only the Crew MCP, and keeps one thread per project. */
-export async function runOperatorChat({workspace, state, ticket = '', text, sessionId, etendo = false, env = process.env, timeoutMs = 120000}) {
+export async function runOperatorChat({workspace, state, ticket = '', text, sessionId, etendo = false, env = process.env, limits}) {
   if (typeof text !== 'string' || !text.trim() || Buffer.byteLength(text) > maxText) throw fail('Invalid message', 400)
   if (ticket && !identityPattern.test(ticket)) throw fail('Invalid ticket', 400)
   if (sessionId && !uuidPattern.test(sessionId)) throw fail('Invalid conversation', 400)
@@ -470,7 +556,7 @@ export async function runOperatorChat({workspace, state, ticket = '', text, sess
       reserved = true
     }
     await writeJson(config, mcpServerConfig({workspace:real, state:realState, chatSession:id, etendo, env}))
-    const args = ['-p', '--output-format', 'stream-json', '--verbose', '--mcp-config', config, '--strict-mcp-config', ...operatorModeArgs,
+    const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--mcp-config', config, '--strict-mcp-config', ...operatorModeArgs,
       '--allowedTools', crewToolList(etendo).join(','), '--append-system-prompt', instructions(basename(real), ticket, etendo),
       ...(resume ? ['--resume', id] : ['--session-id', id])]
     // Tools the CLI has reported so far are stored with the pending turn (one write at a time, newest wins), so the thread poll that
@@ -480,19 +566,7 @@ export async function runOperatorChat({workspace, state, ticket = '', text, sess
       latest = observed
       writing = writing.then(() => latest && updateProjectChat(state, workspace, stored => stored.pending ? {...stored, pending:{...stored.pending, ...(cleanTurn(latest) ?? {})}} : stored)).catch(() => {})
     }
-    const reader = createTurnReader(publish)
-    await new Promise((resolveRun, reject) => {
-      const child = spawn(claudeBinary(env), args, {cwd, env:harnessEnv(env), stdio:['pipe', 'pipe', 'pipe']})
-      lock.set(child.pid).catch(() => {})
-      let failure = ''
-      const timer = setTimeout(() => { child.kill('SIGKILL'); reject(fail('Claude timed out', 504)) }, timeoutMs)
-      child.stdout.setEncoding('utf8')
-      child.stdout.on('data', chunk => reader.push(chunk))
-      child.stderr.on('data', chunk => { if (failure.length < 2000) failure += chunk })
-      child.on('error', error => { clearTimeout(timer); reject(fail('Claude CLI unavailable: ' + error.code, 503)) })
-      child.on('close', code => { clearTimeout(timer); code === 0 ? resolveRun() : reject(fail('Claude failed', 502)) })
-      child.stdin.end(text)
-    })
+    const reader = await runTurn({args, cwd, env, text, limits:{...operatorLimits(env), ...limits}, publish, onSpawn:child => lock.set(child.pid).catch(() => {})})
     latest = null; await writing
     const {reply: raw, reported, turn} = reader.end()
     let reply = raw

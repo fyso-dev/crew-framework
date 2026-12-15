@@ -275,7 +275,7 @@ const escapeHtml = text => text.replace(/[&<>"']/g, character => ({
   '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;',
 })[character])
 
-async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots = [], navigation = ''} = {}) {
+async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots = [], navigation = '', operatorHeartbeatMs = 60000} = {}) {
   const log = resolve(logPath)
   const state = dirname(log)
   const workspace = await realpath(resolve(state,'..'))
@@ -468,7 +468,19 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       if (size > limit) return json(413, {error:'Message too long'})
       const body = Buffer.concat(chunks).toString('utf8')
       try {
-        if (chat) return json(200, await runOperatorChat({workspace, state, ticket, text:body, sessionId:session, etendo}))
+        if (chat) {
+          // A browser gives up on a response with no headers after about 5 minutes, while the turn keeps running. A long turn
+          // answers 200 early and pads with spaces; a failure then travels in the body as `error`.
+          const beat = setInterval(() => {
+            if (!res.headersSent) res.writeHead(200, {...headers, 'Content-Type':'application/json; charset=utf-8'})
+            res.write(' ')
+          }, operatorHeartbeatMs)
+          let status = 200, answer
+          try { answer = await runOperatorChat({workspace, state, ticket, text:body, sessionId:session, etendo}) }
+          catch (error) { status = error.status ?? 500; answer = {error:error.status ? error.message : 'Operator request failed'} }
+          finally { clearInterval(beat) }
+          return res.headersSent ? res.end(JSON.stringify(answer)) : json(status, answer)
+        }
         if (url.pathname.endsWith('/state')) {
           let parsed
           try { parsed = JSON.parse(body) } catch { return json(400, {error:'Invalid state'}) }

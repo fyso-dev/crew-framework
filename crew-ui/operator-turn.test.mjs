@@ -105,7 +105,7 @@ test('failure, timeout and retry behave as before and leave no half turn or stal
     const reserved = (await readProjectChat(state, workspace)).current
     await rm(env.FAKE_FAIL)
     await play([{after:3000, out:{type:'result', result:'tarde', session_id:sid}}])
-    await assert.rejects(runOperatorChat({workspace, state, text:'lento', env, timeoutMs:300}), {status:504})
+    await assert.rejects(runOperatorChat({workspace, state, text:'lento', env, limits:{idleMs:300}}), {status:504})
     thread = await readThread(state, workspace, env)
     assert.deepEqual([thread.messages, thread.pending, thread.session], [[], null, reserved])
     await play(sample())

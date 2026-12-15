@@ -2514,10 +2514,10 @@ if (document.documentElement.dataset.operator) {
     await publish();
     try {
       // No session id is sent: the server resumes the project's one Claude conversation.
-      const response = await fetch('operator-chat?' + new URLSearchParams(ticket ? {ticket} : {}), {method:'POST', cache:'no-store', signal:AbortSignal.timeout(130000),
+      const response = await fetch('operator-chat?' + new URLSearchParams(ticket ? {ticket} : {}), {method:'POST', cache:'no-store', signal:AbortSignal.timeout(3700000),
         headers:{'Content-Type':'text/plain', 'X-Crew-Request':'operator'}, body:text});
       const answer = await response.json();
-      if (!response.ok) throw new Error(answer.error || 'Error');
+      if (!response.ok || answer.error) throw new Error(answer.error || 'Error');
       thread.session = answer.sessionId; operatorIds.add(answer.sessionId);
       const reply = {me:false, text:answer.reply, ...(answer.turn && typeof answer.turn === 'object' ? {turn:answer.turn} : {})};
       thread.messages.push(reply);
