@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The project page has **Iniciar** (in Claude operator mode: explicit session name, configured role, model and prompt, with the same launch rules as `crew_start_project_session`) and **Archivar** / **Restaurar** for sessions that are not Etendo tickets. Archiving only hides a name from that project's page (`.crew/operator-chat/archive.json`); running sessions are refused and no record or native log is changed.
 - Add opt-in local task queues with bounded corrections, durable handoff, fresh acceptance checks, read-only review and revocable preflight lessons.
 - Include a default tool-maker role and `crew tool` for tested, reusable text and JSON transformations. Local use records input and output byte counts.
 - Reject stale supervised completion and failed model streams. Correct relative CI watcher roots, initial heartbeat timing and a first-turn chat reload race.

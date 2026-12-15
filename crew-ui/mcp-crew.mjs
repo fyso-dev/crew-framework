@@ -12,7 +12,7 @@ import {
   ticketPattern, uiThreads, workspaceId,
 } from './operator.mjs'
 import { classifyLock, clearStaleTask, staleRecords, taskLocks } from './task-locks.mjs'
-import { launch, scopeLock } from './launch.mjs'
+import { launch, launchProjectSession, scopeLock } from './launch.mjs'
 import { createAdapterRegistry, loadAdapters } from './launch-adapters.mjs'
 import { claudeProjectsRoot, launchTarget, readRunCwds, readyLaunchTickets, sessionPlacement } from './placement.mjs'
 import { relocateSession } from './recovery.mjs'
@@ -170,12 +170,8 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           return text(await launch({workspace, state, project, ticket:at, prompt:args.prompt, agent:args.agent, model:args.model, sessionId:args.session_id, resume, env, chatIds:await chatIds(at)}))
         }
         if (name === 'crew_start_project_session' || name === 'crew_continue_project_session') {
-          // The adapter that owns the name decides directory and invocation; an Etendo ticket name goes through the Etendo adapter and its safeguards.
-          const scope = args.session
-          const adapter = adapters.resolve(scope)
-          if (adapter.id === 'etendo') await explicitTicket(scope)
           const resume = name === 'crew_continue_project_session'
-          return text(await launch({workspace, state, project, ticket:scope, adapter, prompt:args.prompt, agent:args.agent, model:args.model, sessionId:args.session_id, resume, env, chatIds:await chatIds(scope)}))
+          return text(await launchProjectSession({adapters, workspace, state, project, session:args.session, prompt:args.prompt, agent:args.agent, model:args.model, sessionId:args.session_id, resume, env, chatIds:await chatIds(args.session)}))
         }
         if (name === 'crew_clear_stale_task') {
           if (!etendo) throw Error('Ticket tools are only available in Etendo projects')
