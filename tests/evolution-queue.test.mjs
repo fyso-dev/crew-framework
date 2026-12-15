@@ -157,7 +157,7 @@ test('the deadline survives a runner crash and releases a hung worker without ma
 
 for (const [mode, expected, calls] of [
   ['permanent','worker-blocked',1], ['exit','model-error',1], ['exit124','model-error',1], ['error','model-error',1],
-  ['merge','invalid-response',1], ['review-exit','model-error',2],
+  ['merge','invalid-response',1], ['review-exit','model-error',2], ['late-review','model-error',2],
   ['stale-attempt','stale-attempt',1], ['stale-review','stale-review',2],
   ['replay','stale-review',4], ['drift','stale-review',2],
   ['always-fail','check-failed',2], ['always-timeout','worker-timeout',2],
@@ -467,4 +467,122 @@ test('a partial journal line blocks recovery with a specific reason and no model
   assert.match(result.stdout,/checkpoint-mismatch/)
   assert.equal(fx.calls().length,1)
   assert.deepEqual(fx.outcomes(),[])
+})
+
+test('an interrupted check or read-only review resumes without relaunching the writer', async t => {
+  for (const stage of ['check','review']) {
+    const fx = fixture(t)
+    const name = 'pause-' + stage
+    fx.seed(name,1)
+    const marker = join(fx.root,'check-count')
+    const release = join(fx.root,'release')
+    appendFileSync(fx.checkPath, [
+      "import {appendFileSync,existsSync} from 'node:fs'",
+      "import {setTimeout as wait} from 'node:timers/promises'",
+      "appendFileSync(" + JSON.stringify(marker) + ",'x')",
+      stage === 'check' ? "while (!existsSync(" + JSON.stringify(release) + ")) await wait(25)" : '',
+    ].join('\n'))
+    const child = fx.start(name,'hold-'+stage)
+    const closed = once(child,'close')
+    try {
+      for (let i=0; i<200; i++) {
+        if (statSync(marker,{throwIfNoEntry:false}) && fx.calls().length === (stage==='check' ? 1 : 2)) break
+        await delay(20)
+      }
+      assert.equal(readFileSync(marker,'utf8'),'x')
+      const before = fx.audit(name).at(-1)
+      assert.equal(before.to,stage === 'check' ? 'checking' : 'reviewing')
+      const pid = fx.calls().at(-1).runner
+      assert.ok(Number.isInteger(pid) && pid > 1)
+      process.kill(pid,'SIGKILL')
+      assert.deepEqual(await closed,[1,null])
+      assert.match(fx.invoke(name).stderr,/already running/)
+      fx.release()
+      let resumed
+      for (let i=0; i<30; i++) {
+        resumed = fx.invoke(name)
+        if (!/already running/.test(resumed.stderr)) break
+        await delay(20)
+      }
+      assert.equal(resumed.status,0,resumed.stderr + resumed.stdout)
+      assert.equal(fx.calls().filter(row => row.role === 'worker').length,1)
+      assert.equal(fx.calls().filter(row => row.role === 'reviewer').length,stage === 'check' ? 1 : 2)
+      assert.equal(readFileSync(marker,'utf8'),'xx')
+      assert.equal(fx.outcomes().length,1)
+      const approved = fx.audit(name).at(-1)
+      assert.equal(approved.to,'done')
+      assert.equal(approved.attempt,before.attempt)
+      assert.notEqual(approved.proof,before.proof)
+      assert.equal(fx.invoke(name).status,0)
+      assert.equal(readFileSync(marker,'utf8'),'xx')
+    } finally {
+      fx.release()
+      await closed
+    }
+  }
+})
+
+test('a valid JSON prefix of an unfinished journal must not dispatch the same work again', t => {
+  for (const problem of ['truncate','empty','edit']) {
+    const fx = fixture(t)
+    fx.seed(problem,1)
+    assert.equal(fx.invoke(problem,'ok',1).status,2)
+    const events = fx.audit(problem)
+    assert.equal(events.at(-1).to,'review')
+    if (problem === 'truncate') events.length = 1
+    if (problem === 'empty') events.length = 0
+    if (problem === 'edit') events[0].agent = 'other'
+    writeFileSync(fx.events(problem),events.map(e => JSON.stringify(e)).join('\n'))
+    const replay = fx.invoke(problem)
+    assert.equal(replay.status,2,problem)
+    assert.match(replay.stdout,/checkpoint-mismatch/)
+    assert.equal(fx.calls().length,1)
+    assert.deepEqual(fx.outcomes(),[])
+  }
+})
+
+test('one fully written event after the cursor survives a crash before cursor replacement', t => {
+  const fx = fixture(t)
+  fx.seed('lag',1)
+  assert.equal(fx.invoke('lag','ok',1).status,2)
+  const head = join(fx.history,'lag.events.head')
+  const records = fx.audit('lag')
+  assert.equal(statSync(head).mode & 0o777,0o600)
+  writeFileSync(head,JSON.stringify({count:records.length-1,head:records.at(-1).previous}))
+  assert.equal(fx.invoke('lag').status,0)
+  assert.deepEqual(fx.calls().map(row => row.role),['worker','reviewer'])
+  assert.equal(JSON.parse(readFileSync(head,'utf8')).count,fx.audit('lag').length)
+})
+
+test('a supervised worker can only propose an inactive recipe under a specific grant', t => {
+  const fx = fixture(t)
+  const {actions} = fx
+  for (const mode of ['denied','invalid','stale-attempt','candidate']) {
+    fx.policy({agents:{operator:mode === 'denied' ? actions : [...actions,'propose-tool']}})
+    fx.seed(mode,1)
+    const r = fx.invoke(mode,mode,2,{FIXTURE_TOOL:mode})
+    assert.equal(r.status,mode === 'stale-attempt' ? 2 : 0,r.stdout+r.stderr)
+    const rows = fx.audit(mode)
+    const proposal = rows.find(e => e.proposal)?.proposal
+    assert.doesNotMatch(JSON.stringify(rows),/sensitive-example|unexpected-command/)
+    if (mode === 'stale-attempt') assert.equal(proposal,undefined)
+    else if (mode !== 'candidate') assert.equal(proposal?.stage,mode)
+    else {
+      assert.equal(proposal.stage,'candidate')
+      assert.equal(proposal.active,false)
+      assert.equal(proposal.tests,2)
+      const load = () => JSON.parse(fx.run('tool','--state-root','../state','show',mode).stdout)
+      assert.equal(load().origin.task,rows[0].task)
+      assert.equal(load().origin.attempt,rows[0].attempt)
+      assert.equal(load().origin.queue,mode)
+      assert.equal(load().proof,proposal.proof)
+      assert.equal(load().active,false)
+      assert.notEqual(fx.run('tool','--state-root','../state','approve',mode,proposal.proof).status,0)
+      const calls = fx.calls().length
+      assert.equal(fx.invoke(mode).status,0)
+      assert.equal(fx.calls().length,calls)
+      assert.equal(load().history.length,1)
+    }
+  }
+  assert.deepEqual(JSON.parse(fx.run('tool','--state-root','../state','list').stdout).map(r=>r.name),['candidate'])
 })

@@ -31,6 +31,7 @@ export function codexTurn(prompt, onMessage, { evolving = false, review = false,
     }
 
     let remainder = ''
+    let turnStarted = false
     let turnCompleted = false
     let usage = null
     let turnFailed = false
@@ -45,8 +46,19 @@ export function codexTurn(prompt, onMessage, { evolving = false, review = false,
         invalidOutput = true
         return
       }
-      if (event?.type === 'turn.failed' || event?.type === 'error') turnFailed = true
-      if (event?.type === 'turn.completed') {
+      // Each exec invocation owns one turn. A later message cannot replace the
+      // reviewed answer, and an earlier end marker cannot certify a new reply.
+      if (turnCompleted || typeof event?.type !== 'string') {
+        invalidOutput = true
+        return
+      }
+      if (event.type === 'turn.started') {
+        if (turnStarted || sawResponse) invalidOutput = true
+        turnStarted = true
+      }
+      if (event.type === 'turn.failed' || event.type === 'error') turnFailed = true
+      if (event.type === 'turn.completed') {
+        if (!sawResponse) invalidOutput = true
         turnCompleted = true
         usage = providerUsage(event.usage)
       }

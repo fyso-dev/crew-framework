@@ -20,6 +20,12 @@ Example: role `token-saver` on session `crew-optimization` (or `CREW-IMPROVE`).
 - Continue is authorized only by Crew's own records: the id must be in that name's registry entry **and** have a launch record for that name, adapter and root. What a browser page reports (`ui_snapshot` threads) is never proof outside Etendo. A session of another name, of a ticket, an operator chat or an unknown UUID is refused.
 - Whatever an adapter returns is re-checked: root and directory must be real directories inside the project workspace (symlinks resolved), otherwise nothing is launched.
 
+## From the project page
+
+**Iniciar** sends `session`, `agent`, `model` and `prompt` to the same launch path as `crew_start_project_session`. It is offered where the operator chat is (`--claude` in an Etendo or global UI). The name is always typed, never taken from the selection. Requests must be local, same-origin `POST`s of this project.
+
+**Archivar** hides a session name from the sidebar and feed of one project. The list is kept in `.crew/operator-chat/archive.json`; logs, transcripts, registry and launch records are not touched. A session with a task lock or a live run is refused, and an archived name with a task in progress stays visible. **Restaurar** (or starting work under the name again) shows it again. Etendo tickets keep their review queue controls.
+
 ## Etendo
 
 Etendo is one adapter (`etendo`, `ETP-n`). Its tools are unchanged: `crew_start_session`, `crew_continue_session`, `crew_create_worktree`, `crew_relocate_session`, `crew_read_session`, `crew_clear_stale_task`. They require an explicit ticket, a validated ticket worktree, the workspace `bin/crew` and the shared ticket settings. The generic tools also accept an `ETP-n` name in an Etendo project, but then the Etendo adapter owns it and all its safeguards apply. In a project that is not Etendo, `ETP-1` is just a session name.

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { reference } from './fixtures/approved-reference.mjs'
 import { cpSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -157,7 +158,7 @@ test('evolution forwards the project goal and assigned identity to a workspace-l
     env: { ...process.env, PATH: fx.bin + ":" + path.dirname(process.execPath), CAPTURE_PATH: fx.capturePath,
       CREW_EVOLVING: '1', FAKE_MODE: 'outcome', FAKE_OUTCOME: JSON.stringify(outcome), CREW_SESSION: 'SELF', CREW_AGENT: 'Lead', CREW_MODEL: 'gpt-6-luna' }
   })
-  assert.equal(run.status, 0, run.stderr)
+  assert.equal(run.status, 2, run.stderr)
   const { args, input } = JSON.parse(readFileSync(fx.capturePath))
   assert.ok(args.includes('workspace-write'))
   assert.match(input, /CREW_SESSION=SELF CREW_AGENT=Lead CREW_MODEL=gpt-6-luna/)
@@ -194,7 +195,7 @@ test('evolve uses the authoritative goal, assigned role, and logs without changi
   writeFileSync(path.join(state, '.crew/goal.md'), 'Authoritative goal')
   writeFileSync(path.join(state, '.crew/agents/Lead.md'), 'Authoritative role')
   const result = crew('evolve', '--state-root', '../state')
-  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.status, 2, result.stderr)
   const captured = JSON.parse(readFileSync(fx.capturePath, 'utf8'))
   assert.equal(captured.cwd, realpathSync(code))
   assert.ok(captured.args.includes('workspace-write'))
@@ -248,6 +249,7 @@ test('evolution records outcomes and changes approach after the same blocker', t
   assert.match(prior().input, /Find a supported fixture/)
   assert.doesNotMatch(prior().input, /last two turns hit the same blocker/)
   const usage = { input_tokens: 120, cached_input_tokens: 50, output_tokens: 17 }
+  reference(fx.root)
   const success = evolve({ ...outcome, status: 'complete' }, {
     CREW_MODEL: 'assigned-model',
     FAKE_USAGE: JSON.stringify(usage),
@@ -306,6 +308,7 @@ test('evolution records a private lesson and actual reuse without creating a pro
   writeFileSync(history, prior)
 
   const lesson = { scope: 'local', text: 'Record the artifact revision beside each smoke result' }
+  reference(fx.root)
   const evolved = run(['evolve'], { ...outcome, status: 'complete', lesson, reuses: ['legacy'] })
   assert.equal(evolved.status, 0, evolved.stderr)
   const lines = readFileSync(history, 'utf8').trimEnd().split('\n')
@@ -322,6 +325,7 @@ test('evolution records a private lesson and actual reuse without creating a pro
 
   writeFileSync(path.join(fx.root, '.crew/goal.md'), 'Verify the practice in a second context')
   const candidate = { scope: 'candidate', text: 'Private candidate with details' }
+  reference(fx.root)
   const second = run(['evolve'], { ...outcome, status: 'complete', lesson: candidate, reuses: [record.id] })
   assert.equal(second.status, 0, second.stderr)
   const learned = JSON.parse(readFileSync(history, 'utf8').trimEnd().split('\n').at(-1))

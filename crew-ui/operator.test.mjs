@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { waitForLaunchCleanup } from '../tests/fixtures/launch-drain.mjs'
 import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { execFileSync, spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
@@ -213,7 +214,10 @@ test('development launches need an explicit validated ticket and go through bin/
     payload(await call(handle, 'crew_start_session', {...ok, prompt:'core', model:'opus', ticket:'ETP-2'}))
     const coreRun = (await until(async () => (await lines(logs.crew)).filter(entry => entry.argv[0] === 'ETP-2' && entry.argv[1] === 'run')))[0]
     assert.match(coreRun.cwd, /worktrees\/ETP-2$/)
-  } finally { await rm(root, {recursive:true, force:true}) }
+  } finally {
+    await waitForLaunchCleanup(state)
+    await rm(root, {recursive:true, force:true})
+  }
 })
 
 test('a project without Etendo gets navigation and status only, and no ticket tool works', async () => {
@@ -247,7 +251,10 @@ test('continue accepts only known dev sessions or Claude sessions of this ticket
     const run = (await until(async () => (await lines(logs.crew)).filter(entry => entry.argv[1] === 'run')))[0]
     assert.ok(run.argv.includes('--resume') && run.argv.includes(uuid))
     assert.equal(run.argv[0], 'ETP-1')
-  } finally { await rm(root, {recursive:true, force:true}) }
+  } finally {
+    await waitForLaunchCleanup(state)
+    await rm(root, {recursive:true, force:true})
+  }
 })
 
 test('UI tools: project-wide snapshot, ticket navigation, actions validated against the page and the workspace, consumed once', async () => {

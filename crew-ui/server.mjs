@@ -22,11 +22,14 @@ import { readHeartbeats } from '../tools/run-liveness.mjs'
 import { enqueueQuestion, InboxRequestError, listQuestions, questionTicket, readQuestion } from '../tools/supervisor-inbox.mjs'
 
 import { trackCrewChanges } from './changes.mjs'
-import { chatSessions, consumeUiActions, identityPattern, maxText, readProjectChat, readRegistry, readThread, readUiState, runOperatorChat, sanitizeUiState, ticketPattern, uiThreads, uuidPattern, workspaceId, writeUiState } from './operator.mjs'
+import { chatSessions, consumeUiActions, developmentRoles, identityPattern, maxText, readProjectChat, readRegistry, readThread, readUiState, runOperatorChat, sanitizeUiState, ticketPattern, uiThreads, uuidPattern, workspaceId, writeUiState } from './operator.mjs'
 import { claudeProjectsRoot, readRunCwds, readyLaunchTickets, sessionPlacement } from './placement.mjs'
 import { relocateSession } from './recovery.mjs'
 import { createTicketWorktree } from './worktree-action.mjs'
 import { clearStaleTask, reconcileLocks, taskLocks } from './task-locks.mjs'
+import { launchProjectSession } from './launch.mjs'
+import { createAdapterRegistry, loadAdapters } from './launch-adapters.mjs'
+import { archiveSession, archiveView, restoreSession } from './session-archive.mjs'
 
 // The Markdown module is inlined so the page stays a single script under the CSP.
 const markdown = (await readFile(new URL('./markdown.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
@@ -287,6 +290,19 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
   // The operator is a project agent: Etendo projects and every project opened through the global picker in Claude mode.
   const operator = mode === '--claude' && (etendo || Boolean(navigation))
   const project = workspaceId(workspace)
+  // Loaded on the first launch: trusted adapters come only from the environment of whoever started Crew, as for the MCP.
+  let registry
+  const launchAdapters = () => registry ??= loadAdapters(process.env.CREW_LAUNCH_ADAPTERS ?? '')
+    .then(adapters => createAdapterRegistry({etendo, adapters}))
+    .catch(error => { registry = undefined; throw error })
+  // Session names this project's own records mention: only those can be archived.
+  async function knownSessions() {
+    const events = await recentEvents(log,{etendo})
+    await readHeartbeats(state,events)
+    const names = new Set([...events.map(event => event.session), ...Object.keys(await readRegistry(state)),
+      ...[...(await projectBindings(state)).values()].map(binding => binding.session)])
+    return {names, live:new Set(events.filter(event => event.live).map(event => event.session))}
+  }
   const page = template.replace('<!--__DEEP_CHAT__-->', () => operator ? deepChat : '').replace('<html lang="es">', '<html lang="es" data-ui="' +
     (etendo ? 'etendo' : mode ? 'project-transcripts' : 'project') + '"' + (operator ? ' data-operator="1" data-project="' + project + '"' : '') + '>')
     .replace('<title>Crew · Etendo AI</title>', () => {
@@ -472,6 +488,53 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       // Read-only facts for the chat's "Detalles": the directory the operator runs in and how many Claude sessions the project thread has used.
       try { return json(200, {...await readThread(state, workspace), details:{name:basename(workspace), cwd:workspace, sessions:(await readProjectChat(state, workspace)).sessions.length}}) } catch { return json(500, {error:'Operator request failed'}) }
     }
+    // "Iniciar" and "Archivar" of the page. Local, same origin and this project only; launching also needs the operator's mode.
+    if (req.url === '/project-sessions' || req.url === '/project-sessions/start' || req.url === '/session-archive/archive' || req.url === '/session-archive/restore') {
+      const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
+      const origin = 'http://' + host
+      const site = req.headers['sec-fetch-site']
+      const post = req.url !== '/project-sessions'
+      if (req.socket.remoteAddress !== '127.0.0.1' && req.socket.remoteAddress !== '::ffff:127.0.0.1' ||
+          req.headersDistinct.host?.length !== 1 || (site && site !== 'same-origin') ||
+          (req.headers.origin !== undefined && req.headers.origin !== origin) || req.headers['x-crew-request'] !== 'project-session' ||
+          (post && (req.headers.origin !== origin || String(req.headers['content-type'] ?? '').split(';')[0].trim() !== 'application/json'))) {
+        req.resume(); return json(403, {error:'Forbidden'})
+      }
+      const launching = req.url.startsWith('/project-sessions')
+      if (launching && !operator) { req.resume(); return json(404, {error:'El inicio de sesiones no está disponible en este modo.'}) }
+      if (req.method !== (post ? 'POST' : 'GET')) { req.resume(); return json(405, {error:'Method not allowed'}) }
+      try {
+        if (!post) return json(200, {roles:await developmentRoles(workspace)})
+        const chunks = []; let size = 0
+        for await (const chunk of req) {
+          size += chunk.length
+          if (size <= 32768) chunks.push(chunk)
+          else if (size > 1024 * 1024) { req.destroy(); return }
+        }
+        if (size > 32768) return json(413, {error:'El pedido es demasiado largo.'})
+        let body
+        try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return json(400, {error:'Pedido inválido.'}) }
+        const allowed = launching ? ['session', 'agent', 'model', 'prompt'] : ['session']
+        if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !allowed.includes(key)) ||
+            typeof body.session !== 'string' || !identityPattern.test(body.session)) return json(400, {error:'Pedido inválido.'})
+        const {session} = body
+        if (launching) {
+          try {
+            return json(200, await launchProjectSession({adapters:await launchAdapters(), workspace, state, project, session, prompt:body.prompt, agent:body.agent, model:body.model,
+              resume:false, env:process.env, chatIds:await chatSessions(state, workspace, session)}))
+          } catch (error) { return json(400, {error:bounded(error.message, 600)}) }
+        }
+        if (req.url === '/session-archive/restore') {
+          return await restoreSession(state, session) ? json(200, {session, archived:false}) : json(404, {error:'La sesión no está archivada.'})
+        }
+        // Etendo tickets keep their own queue controls.
+        if (etendo && ticketPattern.test(session)) return json(400, {error:'Los tickets de Etendo se archivan desde la cola de revisión.'})
+        const {names, live} = await knownSessions()
+        if (!names.has(session)) return json(404, {error:'Sesión desconocida en este proyecto.'})
+        await archiveSession(state, session, {running:live.has(session)})
+        return json(200, {session, archived:true})
+      } catch (error) { return json(error.status ?? 500, {error:error.status ? error.message : 'No se pudo completar la acción.'}) }
+    }
     if (req.method !== 'GET') return send(403, 'text/plain', 'Forbidden')
     if (req.url === '/') return send(200, 'text/html; charset=utf-8',
       page.replace('<!-- crew-projects -->', () => typeof navigation === 'function' ? navigation() :
@@ -494,7 +557,11 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       }
       const recentCrew = await recentEvents(log,{etendo})
       await readHeartbeats(state,recentCrew)
-      const crew = etendo ? await bindRuns(recentCrew,state) : recentCrew
+      const allCrew = etendo ? await bindRuns(recentCrew,state) : recentCrew
+      // Archived sessions leave the feed before anything is derived from it. The records themselves stay as they are.
+      const {archived, hidden} = await archiveView(state, new Set(allCrew.filter(event => event.live).map(event => event.session)))
+      const visible = event => !hidden.has(event.session)
+      const crew = allCrew.filter(visible)
       const empty = {events:[], usage:{}, instructions:{}}
       const codexRoot = process.env.CODEX_HOME && resolve(process.env.CODEX_HOME, 'sessions')
       const claudeRoot = process.env.CLAUDE_CONFIG_DIR && resolve(process.env.CLAUDE_CONFIG_DIR, 'projects')
@@ -505,7 +572,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       const claude = mode === '--claude'
         ? await claudeEvents(workspace,crew,claudeRoot || undefined,providerScope) : empty
       const byTime = (a,b) => String(a.time).localeCompare(String(b.time))
-      const native = [...codex.events, ...claude.events].sort(byTime)
+      const native = [...codex.events, ...claude.events].filter(visible).sort(byTime)
       // Session markers survive the cap so every conversation stays selectable.
       const recent = new Set(native.slice(-2000))
       const available = new Set(native.filter(event => event.marker).map(event => event.session + '/' + event.sessionId))
@@ -517,7 +584,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       const progressEvents = project ? [...linked, ...native.filter(event => event.marker)] : linked
       const body = JSON.stringify({events:events.map(({executionId,live,lastActivity,...event}) => event),
         progress:progress(progressEvents,{etendo}), queue:etendo ? await reviewQueue(state) : [], queueControl:etendo ? await reviewQueueControl(state) : null, ...(operator ? {operatorReady:await readyLaunchTickets(workspace)} : {}), ...(etendo ? {...await placementReport(), taskLocks:await lockReport()} : {}), usage:{...codex.usage, ...claude.usage}, instructions,
-        limits:codex.limits ?? [], optimization:etendo ? await optimizationReports(log) : await projectOptimization(state,crew), changes:await scanChanges(),
+        limits:codex.limits ?? [], optimization:etendo ? await optimizationReports(log) : await projectOptimization(state,allCrew), archived, changes:await scanChanges(),
         files:await crewFiles(workspace, Object.values(instructions).map(item => item.role))})
       headers.ETag = '"' + createHash('sha256').update(body).digest('base64url') + '"'
       if (req.headers['if-none-match'] === headers.ETag) return send(304, 'application/json; charset=utf-8')

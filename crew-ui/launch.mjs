@@ -12,11 +12,20 @@ import {
   uiThreads, uuidPattern, writeLaunchRecord,
 } from './operator.mjs'
 import { contained, etendoAdapter, genericAdapter } from './launch-adapters.mjs'
-import { claudeProjectsRoot } from './placement.mjs'
+import { claudeProjectsRoot, launchTarget } from './placement.mjs'
 import { processIdentity } from './processes.mjs'
+import { restoreSession } from './session-archive.mjs'
 
 /** Lock name of a scope. Etendo keeps its ticket lock; every other scope has its own namespace, never shared with ticket locks. */
 export const scopeLock = (adapter, scope) => adapter.id === 'etendo' ? scope : 'session-' + scope
+
+/** A named project session, as the MCP tools and the page request it: the adapter that owns the name decides directory and invocation.
+ *  An Etendo ticket name goes through the Etendo adapter, which also requires its validated worktree. */
+export async function launchProjectSession({adapters, session, ...options}) {
+  const adapter = adapters.resolve(session)
+  if (adapter.id === 'etendo') await launchTarget(options.workspace, session)
+  return launch({...options, ticket:session, adapter})
+}
 
 export async function launch({workspace, state, project, ticket, adapter = etendoAdapter, prompt, agent, model, sessionId, resume, env, chatIds, newSessionId, claudeRoot = claudeProjectsRoot(env)}) {
   const scope = ticket
@@ -73,6 +82,8 @@ export async function launch({workspace, state, project, ticket, adapter = etend
     child.unref()
     await lock.set(child.pid)
     await recordSession(state, scope, 'dev', id)
+    // Starting work under an archived name brings it back to the page. The task is already running, so this never fails the launch.
+    await restoreSession(state, scope).catch(() => {})
     const identity = await processIdentity(child.pid)
     await writeLaunchRecord(state, {ticket:scope, sessionId:id, pid:child.pid, started:identity?.started ?? null, cwd, worktree:target.worktree ?? root, root, adapter:adapter.id, agent, model, label, resume:Boolean(resume), ...(exception ? {exception} : {}), at:new Date().toISOString()})
     return {sessionId:id, pid:child.pid, started:true, agent, model, label, cwd, ...(adapter.id === 'etendo' ? {} : {session:scope, adapter:adapter.id}), ...(exception ? {exception} : {})}

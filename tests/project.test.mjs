@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { linkSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -172,4 +173,35 @@ test('reports compatibility only for an exact pin and rejects downgrade, major j
   assert.equal(config.framework, version)
   assert.equal(config.keep, 9)
   assert.equal(config.purpose, 'local')
+}))
+
+test('private chat, recovery and measurements are ignored by Git after init and compatible updates', () => inProject(() => {
+  execFileSync('git',['init','--quiet'])
+  initialize(version)
+  const file = '.crew/.gitignore'
+  const privateFiles = ['operator-chat/thread.json','recovery/task/work.patch',
+    'optimization/roles.json','optimization/launches/model.json','history/pending/file','history/batch.events.head']
+    .map(s => '.crew/'+s)
+  const check = () => {
+    const output = execFileSync('git',['check-ignore','--no-index','--stdin'],{
+      input:[...privateFiles,'.crew/config.json','.crew/agents/local.md'].join('\n')+'\n',encoding:'utf8',
+    })
+    assert.deepEqual(output.trim().split('\n'),privateFiles)
+  }
+  check()
+  writeFileSync(file,'/custom/\n/agents/tool-maker.md')
+  assert.throws(() => update('1.0.0'),/major/)
+  assert.equal(readFileSync(file,'utf8'),'/custom/\n/agents/tool-maker.md')
+  update(version)
+  check()
+  const bytes = readFileSync(file,'utf8')
+  assert.ok(bytes.startsWith('/custom/\n/agents/tool-maker.md\n'))
+  update(version)
+  initialize(version)
+  assert.equal(readFileSync(file,'utf8'),bytes)
+  rmSync(file)
+  writeFileSync('external','do not modify')
+  linkSync('external',file)
+  assert.throws(() => update(version),/Unsafe/)
+  assert.equal(readFileSync('external','utf8'),'do not modify')
 }))
