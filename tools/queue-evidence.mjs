@@ -1,0 +1,101 @@
+import { hash, revision, validId } from './queue-check.mjs'
+
+const terminal = phase => phase === 'done' || phase === 'blocked'
+const strategy = 'preflight-check'
+const retryable = new Set(['worker-timeout', 'interrupted', 'check-failed', 'review-changes', 'missing-output', 'transient'])
+const digest = task => {
+  try { return revision(task) } catch { return null }
+}
+
+const edges = {
+  ready: ['working','blocked'], working: ['checking', 'retry', 'blocked'], retry: ['working', 'blocked'],
+  checking: ['checking', 'review', 'retry', 'blocked'], review: ['reviewing', 'blocked'],
+  reviewing: ['checking', 'approved', 'done', 'retry', 'blocked'], approved: ['done','blocked'],
+}
+const proofFor = (fingerprint, task, attempt, revision, check) =>
+  hash(JSON.stringify([fingerprint, task, attempt, revision, check]))
+
+function passed(event, expectedCheck) {
+  const { check, revision, proof } = event
+  return check?.check === expectedCheck && check.exit === 0 && !check.reason &&
+    Number.isSafeInteger(check.tests) && check.tests > 0 && check.tests === check.passed &&
+    proof === proofFor(event.fingerprint, event.task, event.attempt, revision, check)
+}
+
+function improved(events, current) {
+  return current.number === 2 && !current.reuse && events.some(e =>
+    e.task === current.task && e.fingerprint === current.fingerprint && e.scope === current.scope &&
+    e.from === 'checking' && e.to === 'retry' && e.reason === 'check-failed' && e.check?.exit === 1 &&
+    e.check.check === current.check.check && e.check.run !== current.check.run &&
+    e.attempt !== current.attempt && e.revision !== current.revision)
+}
+
+function validTransition(event, prior, task, state) {
+  if (!task || event.fingerprint !== state.fingerprint || event.context !== task.context ||
+      event.from !== (prior?.to ?? 'ready') || !edges[event.from]?.includes(event.to) ||
+      !validId(event.id) || !validId(event.attempt)) return false
+  const planned = state.kind === 'plan'
+  if (planned) {
+    if (event.plan !== state.id || event.version !== state.version || event.scope !== task.scope) return false
+    if (event.from === 'ready' && event.to === 'blocked') {
+      return !task.worker && event.number === 0 && event.reason === task.reason
+    }
+    if (!task.eligible.includes(event.worker) || !event.original ||
+        (prior && prior.original !== event.original)) return false
+    if (event.to === 'working') {
+      const expected = prior && state.substitute && task.eligible.length > 1
+        ? task.eligible.find(name => name !== task.worker) : task.worker
+      if (event.worker !== expected) return false
+    } else if (prior?.worker !== event.worker) return false
+  } else if (event.plan || event.to === 'approved' || event.from === 'approved' ||
+      (event.from === 'ready' && event.to === 'blocked')) return false
+  if (event.to === 'working') return event.attempt !== prior?.attempt && event.number === (prior ? 2 : 1)
+  if (event.attempt !== prior.attempt || event.number !== prior.number) return false
+  if (event.to === 'retry') return event.number === 1 && retryable.has(event.reason)
+  if (event.to === 'blocked') return validId(event.reason)
+  if (event.to === 'checking') return event.from === 'working' ||
+    (event.resumed && !prior.resumed && prior.revision === event.revision)
+  if (event.to === 'done' && event.from !== (planned ? 'approved' : 'reviewing')) return false
+  const digest = planned ? task.check : state.checks.get(task.context).digest
+  return passed(event,digest) && event.revision === prior.revision &&
+    (event.to === 'review' || event.proof === prior.proof) &&
+    (!['done','approved'].includes(event.to) || (event.decision === 'approve' && event.review === 'reviewer'))
+}
+
+// Rebuild the active frontier. A revision may retain a terminal receipt only
+// when the criterion, inputs, permissions and all producer keys still match.
+function replay(events, outcomes, input, model, scope) {
+  const latest = new Map(), finals = new Map(), seen = new Set()
+  const mismatch = () => { throw Error('checkpoint-mismatch') }
+  let state = input.plan ? null : input
+  for (const event of events) {
+    if (event.model !== model || seen.has(event.id)) mismatch()
+    seen.add(event.id)
+    if (event.kind === 'plan') {
+      if (!input.plan || event.name !== input.name || event.workspace !== input.workspace ||
+          event.parent !== (state?.id ?? null) || event.version !== (state?.version ?? 0)+1 ||
+          (state && event.maxTurns > state.maxTurns)) mismatch()
+      for (const [id,prior] of latest) {
+        if (!terminal(prior.to)) mismatch()
+        const previous = state.steps.find(s => s.id === id)
+        if (!event.steps.some(s => s.key === previous.key) || event.invalidated.includes(id)) latest.delete(id)
+      }
+      state = event
+      continue
+    }
+    const task = (state?.steps ?? state?.tasks)?.find(t => t.id === event.task)
+    if (!state || !validTransition(event,latest.get(event.task),task,state) ||
+        (event.learn && (event.to !== 'done' || !improved(events,event))) ||
+        (!input.plan && event.scope !== scope(task)) || task.after?.some(id => latest.get(id)?.to !== 'done')) mismatch()
+    latest.set(event.task,event)
+    if (terminal(event.to)) finals.set(event.id,event)
+  }
+  for (const row of outcomes.filter(row => row.queue?.name === input.name)) {
+    const final = finals.get(row.id)
+    if (!final || row.queue.task !== final.task || row.queue.attempt !== final.attempt ||
+        row.queue.proof !== final.proof || row.status !== (final.to === 'done' ? 'resolved' : 'blocked')) mismatch()
+  }
+  return latest
+}
+
+export { terminal, strategy, retryable, digest, proofFor, passed, improved, validTransition, replay }

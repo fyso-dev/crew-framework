@@ -102,17 +102,19 @@ export function queueInputs(environment) {
 }
 
 // Bind evidence to the actual declared artifacts, including uncommitted bytes.
-function outputSnapshot(task) {
-  return task.files.map(file => {
-    const path = join(process.cwd(), file)
+function outputSnapshot(task,cwd=process.cwd(),candidate) {
+  return [...task.files,...(task.inputs ?? [])].map(file => {
+    const staged = candidate && file === task.files[0]
+    const path = staged ? candidate : join(cwd,file)
     const stat = lstatSync(path)
     if (!stat.isFile() || stat.nlink !== 1 || realpathSync(path) !== path) throw Error('Invalid output')
-    return [file, stat.mode, hash(readFileSync(path))]
+    const mode = staged ? (lstatSync(file,{throwIfNoEntry:false})?.mode ?? 0o100600) : stat.mode
+    return [file, mode, hash(readFileSync(path))]
   })
 }
 
-export function revision(task) {
-  return hash(JSON.stringify(outputSnapshot(task)))
+export function revision(task,cwd,candidate) {
+  return hash(JSON.stringify(outputSnapshot(task,cwd,candidate)))
 }
 
 // Exact outputs reviewed in advance by the operator. For behavioral acceptance
@@ -141,11 +143,13 @@ export function goalAcceptance(root, key) {
   }
 }
 
-export function runCheck(task, attempt, check, timeoutMs) {
+export function runCheck(task, attempt, check, timeoutMs, cwd) {
+  const start = performance.now()
   const run = randomUUID()
   const deadline = fileURLToPath(new URL('./deadline.mjs',import.meta.url))
   const result = spawnSync(process.execPath, [deadline, 'check', String(timeoutMs), '--test-reporter=tap', check.path], {
-    env: { CREW_TASK_ID: task.id, CREW_TASK_FILES: JSON.stringify(task.files), CREW_ATTEMPT: attempt },
+    cwd, env: { CREW_TASK_ID: task.id, CREW_TASK_FILES: JSON.stringify(task.files),
+      CREW_TASK_INPUTS: JSON.stringify(task.inputs ?? []), CREW_ATTEMPT: attempt },
     stdio: ['ignore', 'pipe', 'ignore', 3], encoding: 'utf8',
   })
   const output = result.stdout ?? ''
@@ -157,7 +161,7 @@ export function runCheck(task, attempt, check, timeoutMs) {
   const tests = count('tests')
   const passed = count('pass')
   const failed = count('fail')
-  const evidence = { run, check: check.digest, output: hash(output), exit: result.status, tests, passed }
+  const evidence = { run, durationMs:Math.round(performance.now()-start), check: check.digest, output: hash(output), exit: result.status, tests, passed }
   if (result.status === 124) return { ...evidence, reason: 'check-timeout' }
   if (result.error || result.signal || tests < 1 || passed < 0 || failed < 0 ||
       passed + failed !== tests || ['skipped', 'todo', 'cancelled'].some(name => count(name) !== 0)) {

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
-import { writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import test from 'node:test'
-import { planned, request, roles } from './fixtures/queue-plan.mjs'
+import { planned, request, roles, worker } from './fixtures/queue-plan.mjs'
 
 function output(result,code=0) {
   assert.equal(result.status,code,result.stdout+result.stderr)
@@ -96,4 +97,201 @@ test('reject ambiguous dependencies, command fields, unavailable inputs and rese
   assert.equal(fx.plan().status,2)
   assert.deepEqual(fx.audit('batch'),[])
   assert.deepEqual(fx.calls(),[])
+})
+
+test('planned steps run in order, stage work privately until approval, then hand off without another request', t => {
+  const fx = planned(t)
+  worker(fx)
+  const run = fx.invoke('batch','ok',4,{UNRELATED_INPUT:'ignored'})
+  assert.equal(run.status,0,run.stdout+run.stderr)
+  assert.match(run.stdout,/complete \(4 turns\)/)
+  assert.equal(fx.get('clean.txt'),'mixed case\n')
+  assert.equal(fx.get('total.txt'),'10\n')
+  assert.equal(fx.get('raw.txt'),'  MIXED CASE   ')
+  assert.equal(fx.get('unrelated.txt'),'leave alone')
+  assert.deepEqual(fx.calls().map(c => [c.id,c.actor]),[
+    ['line','backup'],['line','reviewer'],['total','counter'],['total','reviewer'],
+  ])
+  assert.deepEqual(fx.calls().map(c => c.files),[
+    ['raw.txt'],['clean.txt','raw.txt'],['clean.txt'],['clean.txt','total.txt'],
+  ])
+  const [plan,...events] = fx.audit('batch')
+  const approved = events.filter(e => e.to === 'done')
+  assert.equal(approved.length,2)
+  assert.ok(events.every(e => e.plan === plan.id && e.version === 1 && e.worker && e.agent === 'operator'))
+  assert.notEqual(approved[0].proof,approved[1].proof)
+  assert.equal(approved[0].proof,fx.calls()[1].proof)
+  assert.equal(approved[1].proof,fx.calls()[3].proof)
+  assert.equal(fx.invoke('batch').status,0)
+  assert.equal(fx.calls().length,4)
+  assert.equal(fx.outcomes().length,2)
+  assert.deepEqual(readdirSync(join(fx.history,'pending')),[])
+})
+
+test('planned work pauses before delivery and resumes its review on the same bytes and attempt', t => {
+  const fx = planned(t)
+  worker(fx)
+  fx.put('clean.txt','original')
+  assert.equal(fx.invoke('batch','ok',1).status,2)
+  const pause = fx.audit('batch').at(-1)
+  assert.equal(pause.to,'review')
+  assert.equal(fx.get('clean.txt'),'original')
+  assert.equal(fx.outcomes().length,0)
+  assert.equal(fx.invoke('batch','ok',3,{CREW_SESSION:'other'}).status,0)
+  assert.equal(fx.calls()[1].attempt,pause.attempt)
+  assert.equal(fx.calls()[1].proof,pause.proof)
+  assert.equal(fx.calls().length,4)
+  assert.equal(fx.get('clean.txt'),'mixed case\n')
+})
+
+test('stage guards reject undeclared edits, changed inputs, review drift and invalid provider output', t => {
+  for (const mode of ['input-edit','extra','alias','review-edit','blocked-review','stale-review','stale','error','fail']) {
+    const fx = planned(t)
+    worker(fx,mode)
+    fx.put('clean.txt','original')
+    const result = fx.invoke('batch')
+    assert.equal(result.status,2,mode+' '+result.stdout+result.stderr)
+    assert.equal(fx.get('clean.txt'),'original',mode)
+    assert.equal(fx.get('raw.txt'),'  MIXED CASE   ',mode)
+    assert.ok(!existsSync(join(fx.work,'unexpected.txt')))
+    assert.ok(!existsSync(join(fx.work,'total.txt')))
+    assert.equal(fx.outcomes().length,1,mode)
+    assert.equal(fx.outcomes()[0].status,'blocked',mode)
+    assert.equal(fx.outcomes()[0].lesson,null)
+    const count = fx.calls().length
+    assert.ok(count <= 2 && count >= 1)
+    assert.equal(fx.invoke('batch').status,2)
+    assert.equal(fx.calls().length,count)
+  }
+})
+
+test('a failed check or review may change the worker once only when authorized, with fresh evidence', t => {
+  for (const mode of ['repair','review-changes','same-worker']) {
+    const fx = planned(t)
+    if (mode === 'same-worker') fx.setup({agents:{operator:fx.actions.filter(a => a!=='substitute')}})
+    worker(fx,mode === 'same-worker' ? 'repair' : mode)
+    const result = fx.invoke('batch')
+    assert.equal(result.status,0,result.stdout+result.stderr)
+    const rows = fx.audit('batch').filter(e => e.task === 'line')
+    const failed = rows.find(e => e.to === 'retry')
+    const second = rows.find(e => e.to === 'working' && e.number === 2)
+    const done = rows.at(-1)
+    assert.equal(failed.reason,mode === 'review-changes' ? mode : 'check-failed')
+    assert.equal(second.diagnosis.code,mode === 'review-changes' ? 'content' : 'newline-required')
+    assert.equal(second.worker,mode === 'same-worker' ? 'backup' : 'cleanup')
+    assert.equal(second.replaced,mode === 'same-worker' ? undefined : 'backup')
+    assert.equal(done.worker,second.worker)
+    assert.notEqual(done.attempt,failed.attempt)
+    assert.notEqual(done.revision,failed.revision)
+    assert.notEqual(done.check.run,failed.check.run)
+    assert.equal(done.review,'reviewer')
+    assert.equal(done.proof,fx.calls().findLast(c => c.id === 'line').proof)
+    assert.equal(done.to,'done')
+    assert.equal(fx.outcomes().length,2)
+  }
+})
+
+test('a plan enforces its cumulative ceiling across restarts and the caller cannot raise it by revising', t => {
+  const fx = planned(t)
+  worker(fx)
+  fx.save({...request,constraints:{maxTurns:2}})
+  for (let i=0; i<3; i++) assert.equal(fx.invoke('batch','ok',100).status,2)
+  assert.equal(fx.calls().length,2)
+  assert.equal(fx.outcomes().length,1)
+  assert.equal(fx.get('clean.txt'),'mixed case\n')
+  assert.ok(!existsSync(join(fx.work,'total.txt')))
+  fx.save(request)
+  assert.equal(fx.plan('batch','revise','increase').status,2)
+  assert.equal(fx.invoke('batch').status,2)
+  assert.equal(fx.calls().length,2)
+})
+
+test('a revised criterion preserves unchanged approvals and invalidates affected work and descendants', t => {
+  const fx = planned(t)
+  worker(fx)
+  assert.equal(fx.invoke('batch').status,0)
+  const first = fx.outcomes()[0]
+  const revised = structuredClone(request)
+  revised.criteria[0].requirement += ' Include internal spaces.'
+  fx.save(revised)
+  assert.match(fx.invoke('batch').stdout,/revision-required/)
+  const second = output(fx.plan('batch','revise','count-spaces'))
+  assert.deepEqual(second.invalidated,['total'])
+  assert.equal(fx.invoke('batch').status,0)
+  assert.equal(fx.calls().length,6)
+  assert.deepEqual(fx.outcomes()[0],first)
+  assert.equal(fx.outcomes().length,3)
+  fx.put('raw.txt','  MORE  ')
+  assert.equal(fx.invoke('batch').status,2)
+  const third = output(fx.plan('batch','revise','new-input'))
+  assert.deepEqual(third.invalidated,['line','total'])
+  assert.equal(fx.invoke('batch').status,0)
+  assert.equal(fx.get('clean.txt'),'more\n')
+  assert.equal(fx.get('total.txt'),'4\n')
+  assert.equal(fx.calls().length,10)
+  assert.equal(fx.outcomes().length,5)
+  assert.equal(fx.invoke('batch').status,0)
+})
+
+test('drift in the pending copy or destination rejects the approval without overwriting user edits', t => {
+  for (const kind of ['candidate','destination']) {
+    const fx = planned(t)
+    worker(fx)
+    assert.equal(fx.invoke('batch','ok',1).status,2)
+    const last = fx.audit('batch').at(-1)
+    const path = kind === 'candidate' ? join(fx.history,'pending',last.attempt) : join(fx.work,'clean.txt')
+    writeFileSync(path,'different')
+    assert.equal(fx.invoke('batch').status,2)
+    assert.equal(fx.calls().length,1)
+    assert.equal(fx.outcomes()[0].queue.reason,'stale-work')
+    if (kind === 'destination') assert.equal(fx.get('clean.txt'),'different')
+    else assert.ok(!existsSync(join(fx.work,'clean.txt')))
+  }
+})
+
+test('an unavailable capability or a permanent blocker leaves independent results eligible', t => {
+  for (const mode of ['missing','block']) {
+    const fx = planned(t)
+    worker(fx,mode)
+    const job = structuredClone(request)
+    job.criteria.push({...job.criteria[1],id:'separate',inputs:['other.txt'],output:'other-clean.txt'})
+    fx.save(job)
+    if (mode === 'missing') fx.setup({roles:{counter:roles.counter,other:{...roles.cleanup,write:['other-clean.txt']}}})
+    const result = fx.invoke('batch')
+    assert.match(result.stdout,/stopped: blocked/)
+    assert.deepEqual(fx.outcomes().map(r=>r.status),['blocked','resolved'])
+    assert.equal(fx.outcomes()[0].queue.reason,mode === 'missing' ? 'scope-denied' : 'worker-blocked')
+    assert.equal(fx.get('other-clean.txt'),'série b\n')
+    assert.ok(!existsSync(join(fx.work,'total.txt')))
+    assert.equal(fx.invoke('batch').status,2)
+    assert.equal(fx.calls().length,mode === 'missing' ? 2 : 3)
+  }
+})
+
+test('a crash either side of installation does not repeat the approval or an existing delivery', t => {
+  for (const installed of [true,false]) {
+    const fx = planned(t)
+    worker(fx)
+    assert.equal(fx.invoke('batch','ok',2).status,2)
+    const events = fx.audit('batch')
+    const final = events.pop()
+    assert.equal(events.at(-1).to,'approved')
+    const dest = join(fx.work,'clean.txt')
+    const before = statSync(dest,{bigint:true}).ctimeNs
+    // Restore the durable prefix and cursor at the exact pre-projection point.
+    writeFileSync(fx.events('batch'),events.map(e => JSON.stringify(e)).join('\n')+'\n')
+    writeFileSync(join(fx.history,'batch.events.head'),JSON.stringify({count:events.length,head:final.previous}))
+    writeFileSync(join(fx.history,'tasks.jsonl'),'')
+    if (!installed) {
+      writeFileSync(join(fx.history,'pending',final.attempt),fx.get('clean.txt'))
+      unlinkSync(dest)
+    }
+    const result = fx.invoke('batch','ok',2)
+    assert.equal(result.status,0,result.stdout+result.stderr)
+    assert.equal(fx.calls().length,4)
+    assert.equal(fx.get('clean.txt'),'mixed case\n')
+    assert.equal(fx.outcomes().length,2)
+    assert.equal(fx.outcomes()[0].queue.proof,final.proof)
+    if (installed) assert.equal(statSync(dest,{bigint:true}).ctimeNs,before)
+  }
 })

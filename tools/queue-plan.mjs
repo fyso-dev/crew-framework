@@ -110,9 +110,13 @@ export function ensurePlan(input,identity,audit,reason) {
   }
   if (reason && (!current || !validId(reason) || !permissions.includes('revise') ||
       maxTurns > current.maxTurns || current.fingerprint === fingerprint)) throw Error('invalid-revision')
+  if (current && events.at(-1).kind !== 'plan' && !['done','blocked'].includes(events.at(-1).to)) {
+    throw Error('invalid-revision')
+  }
   const invalidated = current?.steps.filter(old => !steps.some(step => step.key === old.key)).map(s => s.id) ?? []
   const plan = {kind:'plan',name,id:randomUUID(),at:new Date().toISOString(),session:identity.session,
     author:identity.agent,model:identity.model,workspace,fingerprint,version:(current?.version ?? 0)+1,
+    substitute:permissions.includes('substitute'),
     parent:current?.id ?? null,reason:reason ?? 'initial',maxTurns,steps,invalidated,
     status:steps.some(step => !step.worker) ? 'blocked' : 'planned'}
   if (!input.unchanged()) throw Error('inputs-changed')
