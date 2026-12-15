@@ -650,13 +650,18 @@ function renderTaskPullRequests(ticket) {
   })] : []));
 }
 
+let queueSignature;
+let pausedQueueOpen = false;
 function renderReviewQueue() {
   const panel = document.querySelector('#review-queue');
+  const signature = JSON.stringify(reviewQueue);
+  if (signature === queueSignature) return;
+  queueSignature = signature;
   panel.hidden = !reviewQueue.length;
   const labels = {
     running:'En curso', waiting:'En espera', checkpoint:'En punto de control', queued:'En pausa', done:'Revisión cerrada',
   };
-  panel.replaceChildren(element('h2','Cola de revisión','side-title'), ...reviewQueue.map(item => {
+  const renderEntry = item => {
     const link = element('a', undefined, 'navitem');
     link.href = '#' + new URLSearchParams({ticket:item.ticket});
     link.title = item.note || item.ticket;
@@ -673,7 +678,18 @@ function renderReviewQueue() {
     if (item.note && item.status === 'waiting') entry.append(element('small',item.note,'muted'));
     link.append(entry);
     return link;
-  }));
+  };
+  const isPaused = item => item.status === 'queued' && item.priority !== 0;
+  const paused = reviewQueue.filter(isPaused);
+  panel.replaceChildren(element('h2','Cola de revisión','side-title'),
+    ...reviewQueue.filter(item => !isPaused(item)).map(renderEntry));
+  if (paused.length) {
+    const group = element('details');
+    group.open = pausedQueueOpen;
+    group.ontoggle = () => { pausedQueueOpen = group.open; };
+    group.append(element('summary','En pausa (' + paused.length + ')'), ...paused.map(renderEntry));
+    panel.append(group);
+  }
 }
 
 function render(force = false) {
