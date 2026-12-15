@@ -275,7 +275,10 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
   const identity = createHash('sha256').update(JSON.stringify([workspace,etendo,mode,[...new Set(roots)].sort()])).digest('base64url')
   const page = template.replace('<html lang="es">', '<html lang="es" data-ui="' +
     (etendo ? 'etendo' : mode ? 'project-transcripts' : 'project') + '"' + '>')
-    .replace('<title>Crew · Etendo AI</title>', () => '<title>Crew · ' + escapeHtml(etendo ? 'Etendo AI' : basename(workspace)) + '</title>')
+    .replace('<title>Crew · Etendo AI</title>', () => {
+      const projectName = etendo ? 'Etendo AI' : navigation ? basename(workspace) : ''
+      return '<title>Crew' + (projectName ? ' · ' + escapeHtml(projectName) : '') + '</title>'
+    })
     .replace('<small>Etendo AI</small>', '<!-- crew-projects -->')
     .replace('<html lang="es"', navigation ? '<html lang="es" data-global-ui' : '<html lang="es"')
   const handler = async (req, res, host) => {
