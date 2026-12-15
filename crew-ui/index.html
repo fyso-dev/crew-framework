@@ -34,6 +34,22 @@ small { color:var(--fy-mute); font-size:12px; }
 .topbar { position:sticky; top:0; z-index:5; flex:none; display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; min-height:56px; padding:8px 16px; background:var(--fy-surface); border-bottom:1px solid var(--fy-line); }
 .brand { display:flex; align-items:center; gap:10px; font-weight:700; font-size:15px; }
 .brand small { height:26px; padding:0 10px; display:inline-flex; align-items:center; border-radius:var(--fy-pill); background:var(--fy-bg); color:var(--fy-text); font-size:12px; font-weight:700; }
+.project-picker { position:relative; min-width:0; }
+.project-picker summary { list-style:none; cursor:pointer; }
+.project-picker summary::-webkit-details-marker { display:none; }
+.project-trigger { display:flex; align-items:center; gap:9px; padding:6px 11px; border:1px solid var(--fy-line); border-radius:var(--fy-pill); background:var(--fy-bg); color:var(--fy-text); font-size:13px; }
+.project-trigger span { max-width:min(190px,40vw); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.project-trigger::after { content:""; width:6px; height:6px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:translateY(-2px) rotate(45deg); }
+.project-picker[open] .project-trigger { background:var(--fy-surface); border-color:var(--fy-accent); }
+.project-popover { position:absolute; z-index:10; top:calc(100% + 9px); left:0; width:min(320px,calc(100vw - 118px)); padding:8px; border:1px solid var(--fy-line); border-radius:14px; background:var(--fy-surface); box-shadow:0 12px 34px rgba(27,19,49,.15); font-weight:400; }
+.project-popover h2 { padding:6px 9px; color:var(--fy-mute); font-size:12px; }
+.project-options { display:grid; gap:2px; max-height:min(250px,40vh); overflow:auto; }
+.project-option { display:flex; justify-content:space-between; gap:8px; padding:8px 9px; border-radius:8px; color:var(--fy-text); font-size:13px; text-decoration:none; }
+.project-option span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.project-option:hover, .project-option[aria-current=page] { background:var(--fy-bg); color:var(--fy-text); }
+.project-option[aria-current=page]::after { content:"✓"; color:var(--fy-accent); }
+.project-add { margin-top:7px; padding-top:6px; border-top:1px solid var(--fy-line); }
+.project-add > summary { padding:7px 9px; color:var(--fy-accent); font-size:13px; font-weight:700; }
 html:not([data-ui="etendo"]) :is(.brand small, .etendo-only),
 html[data-ui="project"] #total { display:none; }
 .controls { margin-left:auto; display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; font-size:13px; }
@@ -56,6 +72,10 @@ nav { display:flex; flex-direction:column; gap:2px; }
 .navitem { display:flex; align-items:center; gap:12px; width:100%; height:38px; padding:0 13px; border:0; border-radius:var(--fy-r2); background:none; color:var(--fy-text); font:inherit; text-align:left; text-decoration:none; cursor:pointer; }
 .navitem:hover { background:rgba(38,37,45,.05); color:var(--fy-text); }
 .navitem[aria-current=page],.navitem[aria-current=true] { background:var(--fy-surface); box-shadow:var(--fy-shadow); font-weight:700; }
+#crew-add-project { display:grid; gap:7px; padding:4px 9px 8px; font-size:13px; }
+#crew-add-project input { width:100%; min-width:0; padding:7px; border:1px solid #7778; border-radius:var(--fy-r2); background:var(--fy-surface); color:var(--fy-text); font:inherit; }
+#crew-add-project button { justify-self:start; }
+#crew-add-project [role=status]:empty { display:none; }
 .navitem svg { flex:none; }
 .navitem[aria-current=page] svg { stroke:var(--fy-accent); }
 .navitem .count { margin-left:auto; font-size:12px; font-weight:400; color:var(--fy-mute); }
@@ -455,6 +475,39 @@ html[data-operator] .shell:has(#operator-chat:not([hidden])) { grid-template-col
 const etendo = document.documentElement.dataset.ui === 'etendo';
 document.querySelector('#project-role-method').hidden = etendo;
 const sessions = document.querySelector('#sessions');
+const globalUi = document.documentElement.dataset.globalUi !== undefined;
+const projectPath = globalUi ? location.pathname : '';
+const projectPicker = globalUi ? document.querySelector('.project-picker') : null;
+if (projectPicker) {
+  document.addEventListener('pointerdown', event => {
+    if (!projectPicker.contains(event.target)) projectPicker.open = false;
+  });
+  projectPicker.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !projectPicker.open) return;
+    projectPicker.open = false;
+    projectPicker.querySelector('summary').focus();
+  });
+}
+const addProject = globalUi ? document.querySelector('#crew-add-project') : null;
+addProject?.addEventListener('submit', async event => {
+  event.preventDefault();
+  const path = addProject.querySelector('input').value.trim();
+  const status = addProject.querySelector('[role="status"]');
+  const button = addProject.querySelector('button');
+  button.disabled = true;
+  status.textContent = '';
+  try {
+    const response = await fetch('/projects', {
+      method:'POST', headers:{'Content-Type':'application/json','X-Crew-Request':'add-project'},
+      body:JSON.stringify({path}),
+    });
+    const result = await response.json();
+    if (!response.ok) throw Error(result.error);
+    location.assign(result.url);
+  } catch (error) {
+    status.textContent = error.message || 'No se pudo agregar el proyecto.';
+  } finally { button.disabled = false; }
+});
 const feed = document.querySelector('#feed');
 const timeline = document.querySelector('#timeline');
 const activity = document.querySelector('#activity');
@@ -511,11 +564,11 @@ function saveSelection({push = false} = {}) {
 function rememberThread() {
   if (etendo || !selected || !chosenSession || lastThreads.get(selected) === chosenSession) return;
   lastThreads.set(selected,chosenSession);
-  try { sessionStorage.setItem('crew.thread.' + selected,chosenSession); } catch {}
+  try { sessionStorage.setItem('crew.thread.' + projectPath + selected,chosenSession); } catch {}
 }
 function rememberedThread(ticket) {
   if (lastThreads.has(ticket)) return lastThreads.get(ticket);
-  try { return sessionStorage.getItem('crew.thread.' + ticket) || ''; } catch { return ''; }
+  try { return sessionStorage.getItem('crew.thread.' + projectPath + ticket) || ''; } catch { return ''; }
 }
 function selectTicket(ticket, session = '') {
   followThread = !etendo && !!ticket && ticket !== selected && !session && !!(chosenSession || followThread);
@@ -716,7 +769,7 @@ function renderReviewQueue() {
     button.onclick = async () => {
       button.disabled = true;
       try {
-        const response = await fetch('/review-queue/' + action,{
+        const response = await fetch('review-queue/' + action,{
           method:'POST',headers:{'X-Crew-Request':'review-queue'},
         });
         if (!response.ok) throw Error();

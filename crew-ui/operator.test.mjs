@@ -279,3 +279,29 @@ test('HTTP endpoints are same-origin, bounded, plain text and Claude-mode only; 
     await rm(root, {recursive:true, force:true})
   }
 })
+
+test('global picker in Etendo Claude mode routes the descendant operator POST to the operator', async () => {
+  const {root, workspace, state, env} = await fixture()
+  const saved = {...process.env}
+  let server
+  try {
+    Object.assign(process.env, {CREW_CLAUDE_BIN:env.CREW_CLAUDE_BIN, FAKE_LOG:env.FAKE_LOG, CREW_UI_PORT:'0'})
+    const { startGlobalUi } = await import('./server.mjs')
+    server = await startGlobalUi(workspace, {etendo:true, mode:'--claude'})
+    const origin = 'http://127.0.0.1:' + server.address().port
+    const redirect = await fetch(origin + '/', {redirect:'manual'})
+    const base = origin + redirect.headers.get('location')
+    const page = await (await fetch(base)).text()
+    assert.match(page, /data-operator="1"/)
+    assert.match(page, /data-global-ui/)
+    const good = {'Content-Type':'text/plain', Origin:origin, 'X-Crew-Request':'operator'}
+    const post = (headers) => fetch(base + 'operator-chat?ticket=ETP-1', {method:'POST', headers, body:'hola'})
+    assert.equal((await post(good)).status, 200)
+    assert.equal((await post({...good, Origin:'http://evil.example'})).status, 403)
+    assert.equal((await fetch(base + 'operator-chat?ticket=ETP-1')).status, 404)
+  } finally {
+    if (server) await new Promise(resolve => server.close(resolve))
+    Object.assign(process.env, saved)
+    await rm(root, {recursive:true, force:true})
+  }
+})

@@ -15,10 +15,17 @@ const [command, ...args] = process.argv.slice(2)
 const options = new Map()
 const transcriptRoots = []
 let uiMode
-while ((command === 'ui' && ['--claude', '--codex'].includes(args[0])) ||
+let globalUi = false
+while ((command === 'ui' && ['--claude', '--codex', '--global'].includes(args[0])) ||
     args[0] === '--state-root' || args[0] === '--cwd' ||
     (command === 'ui' && args[0] === '--transcript-root') ||
     (command === 'evolve' && ['--contribute', '--supervise'].includes(args[0]))) {
+  if (command === 'ui' && args[0] === '--global') {
+    if (globalUi) throw Error('Duplicate option: --global')
+    globalUi = true
+    args.shift()
+    continue
+  }
   if (command === 'ui' && ['--claude', '--codex'].includes(args[0])) {
     if (uiMode) throw Error('Choose one of --claude or --codex')
     uiMode = args.shift()
@@ -249,10 +256,15 @@ if (command === 'init') {
   if (!allowLegacy && config.framework !== version) throw Error('Project and framework versions differ')
 }
 if (command === 'ui') {
-  if (args.length) throw Error('Usage: crew ui [--state-root <path>] [--claude|--codex [--transcript-root <path>]...]')
+  if (args.length) throw Error('Usage: crew ui [--global] [--state-root <path>] [--claude|--codex [--transcript-root <path>]...]')
   if (transcriptRoots.length && uiMode !== '--codex') throw Error('--transcript-root requires --codex')
-  const { startUi } = await import('./crew-ui/server.mjs')
-  await startUi(join(stateRoot, '.crew', 'live.log'), {mode:uiMode,transcriptRoots})
+  const { startGlobalUi, startUi } = await import('./crew-ui/server.mjs')
+  if (globalUi) {
+    if (transcriptRoots.length) throw Error('--transcript-root requires single-project mode')
+    await startGlobalUi(stateRoot, {mode:uiMode})
+  } else {
+    await startUi(join(stateRoot, '.crew', 'live.log'), {mode:uiMode,transcriptRoots})
+  }
 } else if (command === 'show') {
   const { showContext } = await import('./crew-ui/context.mjs')
   await showContext(stateRoot, session, args)
