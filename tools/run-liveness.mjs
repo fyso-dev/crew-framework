@@ -17,10 +17,15 @@ export function startHeartbeat(state, execution) {
   // The empty file holds only its last heartbeat time. The open descriptor keeps
   // renewal attached to this file even if its directory entry changes.
   const file = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600)
-  const timer = setInterval(() => {
-    const now = Date.now() / 1000
+  function beat() {
+    // Creation mtime can lag the JS clock used by START. Stamp the first beat
+    // as well as renewals, in the middle of the current millisecond to avoid
+    // losing a microsecond when futimes converts fractional seconds.
+    const now = (Date.now() + 0.5) / 1000
     try { futimesSync(file, now, now) } catch { /* Unrenewed evidence expires. */ }
-  }, heartbeatInterval).unref()
+  }
+  beat()
+  const timer = setInterval(beat, heartbeatInterval).unref()
   return () => {
     clearInterval(timer)
     closeSync(file)

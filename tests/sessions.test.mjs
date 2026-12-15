@@ -1,4 +1,5 @@
 import { test } from 'node:test'
+import { readHeartbeats, startHeartbeat } from '../tools/run-liveness.mjs'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -24,6 +25,19 @@ function runAs(cwd, model, ...args) {
 function git(cwd, ...args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }).trim()
 }
+
+test('the initial heartbeat uses the same clock as START, including on a lagging filesystem', async t => {
+  const state = project(t)
+  mkdirSync(join(state, 'sessions'))
+  const now = Date.now() + 2000
+  t.mock.method(Date, 'now', () => now)
+  const event = {executionId:'one', time:new Date(now).toISOString(), session:'clock', agent:'worker', action:'test', text:'START check'}
+  const stop = startHeartbeat(state, event)
+  try {
+    await readHeartbeats(state, [event])
+    assert.equal(event.live, true)
+  } finally { stop() }
+})
 
 test('init is idempotent and migrates task history', t => {
   const cwd = project(t), history = JSON.stringify({ id: 'old', task: 'Old task', status: 'resolved', evidence: 'verified', agents: { Luna: null }, lesson: null, reuses: [] }) + '\n'

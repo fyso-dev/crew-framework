@@ -33,7 +33,7 @@ if (mode === 'schedule') {
   if (readPr().headRefOid !== sha) throw Error('The PR head changed')
   const fd = openSync(lock,'wx',0o600)
   try {
-    const child = spawn(process.execPath, [fileURLToPath(import.meta.url),'watch',root,cwd,repository,number,sha,check,minutes], {
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url),'watch',stateRoot,cwd,repository,number,sha,check,minutes], {
       detached:true, stdio:['ignore',fd,fd], cwd,
     })
     await new Promise((done, fail) => { child.once('spawn',done); child.once('error',fail) })
