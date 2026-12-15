@@ -170,7 +170,11 @@ th,td { border:1px solid var(--fy-line); padding:3px 8px; text-align:left; verti
 #progress article { background:var(--fy-surface); border-radius:var(--fy-r4); box-shadow:var(--fy-shadow); padding:16px 18px; display:flex; flex-direction:column; gap:14px; min-width:0; }
 .ticket-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px 10px; }
 .ticket-head h2 { font:700 15px/1.3 var(--fy-mono); }
-.ticket-meta { margin-left:auto; font-size:12px; color:var(--fy-mute); }
+.ticket-meta { margin-left:auto; display:flex; flex-wrap:wrap; gap:6px; }
+.mascot-stack { display:inline-flex; align-items:center; }
+.mascot-stack .face { display:inline-flex; border-radius:50%; background:var(--fy-surface); box-shadow:0 0 0 2px var(--fy-surface); }
+.mascot-stack .face + .face, .mascot-stack .more { margin-left:-8px; }
+.mascot-stack .more { font-size:11px; font-weight:700; color:var(--fy-mute); padding-left:12px; }
 .steps { display:flex; gap:10px; overflow-x:auto; padding-bottom:4px; }
 details > .steps { flex-wrap:wrap; overflow:visible; margin-top:10px; }
 .step { flex:0 0 200px; min-width:0; display:flex; flex-direction:column; gap:10px; padding:12px; border-radius:var(--fy-r3); background:var(--fy-bg); overflow-wrap:anywhere; font-size:13px; }
@@ -209,6 +213,8 @@ details > .steps { flex-wrap:wrap; overflow:visible; margin-top:10px; }
 .nums .lbl { font-size:12px; }
 .card-foot { display:flex; flex-wrap:wrap; align-items:center; gap:8px 10px; font-size:12px; color:var(--fy-mute); }
 .card-foot .key { font-family:var(--fy-mono); }
+.card-foot .pill.session-link { text-decoration:none; }
+.card > .row { display:flex; align-items:baseline; gap:8px; }
 .note { font-size:13px; color:var(--fy-mute); }
 
 /* Mi Crew */
@@ -573,30 +579,83 @@ function duration(ms) {
   return Math.floor(seconds/60) + ' min ' + seconds%60 + ' s';
 }
 let improvementSignature = '';
+// Four-step strip and number panels shared by the Etendo and project improvement views.
+function howStrip() {
+  const how = element('section', undefined, 'how');
+  how.setAttribute('aria-label', 'Cómo funciona');
+  for (const [index, [title, text]] of [['Detecta','Demoras, reintentos y trabajo repetido.'],['Propone','La mejora más chica que pueda servir.'],
+    ['Verifica','La mide en el próximo ticket parecido.'],['Decide','La mantiene, la ajusta o la retira.']].entries()) {
+    const step = element('div');
+    step.append(element('span', String(index + 1), index < 2 ? 'n' : 'n soft'), element('b', title), element('span', text, 't'));
+    how.append(step);
+  }
+  return how;
+}
+function statCell(value, label, tone) {
+  const cell = element('div');
+  cell.append(element('div', String(value), 'num' + (tone ? ' ' + tone : '')), element('div', label, 'lbl'));
+  return cell;
+}
+function samplePanel(title, value) {
+  const card = element('div', undefined, 'panel');
+  const nums = element('div', undefined, 'nums');
+  nums.append(statCell(value.runs, 'corridas'), statCell(value.hits, 'con la señal'), statCell(value.failures, 'fallos', value.failures ? 'down' : ''),
+    statCell((value.seconds / 60).toLocaleString('es-AR', {maximumFractionDigits:1}), 'min de media'));
+  const bar = element('div', undefined, 'bar');
+  const fill = element('i');
+  fill.style.width = (value.runs ? Math.round(100 * value.hits / value.runs) : 0) + '%';
+  bar.append(fill);
+  card.append(element('b', title), nums, bar, element('small', value.hits + ' de ' + value.runs + ' con esta señal · ' + duration(value.seconds*1000) + ' de media'));
+  return card;
+}
 function renderProjectImprovements(box, plans, proposals) {
-  box.replaceChildren(element('p', optimization.observedAt
+  box.replaceChildren(element('small', optimization.observedAt
     ? 'Última actividad observada · ' + clock.format(new Date(optimization.observedAt))
-    : 'Sin actividad registrada.'));
-  if (!plans.length) box.append(element('p','Aún no hay evidencia de patrones repetidos en el registro reciente.'));
+    : 'Sin actividad registrada.'), howStrip());
+  if (!plans.length) {
+    const none = element('section', undefined, 'card');
+    const head = element('div', undefined, 'card-head');
+    head.append(mascot('coordinator', 56), element('p', 'Aún no hay evidencia de patrones repetidos en el registro reciente. Cuando el equipo repita una demora o un reintento, te propongo un cambio acá.', 'muted'));
+    none.append(head);
+    box.append(none);
+  }
   for (const plan of plans) {
     const card = element('article');
-    const sample = plan.before;
-    card.append(element('h2',plan.title),element('small',plan.key.split('/').join(' · ')),
-      element('p',sample.hits + ' de ' + sample.runs + ' con esta señal · ' + sample.failures + ' fallos · ' + duration(sample.seconds*1000) + ' de media'),
-      element('p',plan.action),element('small','Propuesta pendiente de verificar en una ejecución comparable.'));
+    const head = element('div', undefined, 'card-head');
+    const agent = plan.key.split('/')[0];
+    const text = element('div');
+    const title = element('p');
+    title.append(element('h2', plan.title), ' ', element('span', 'Pendiente de verificar', 'pill warn'));
+    text.append(title, element('p', plan.action));
+    if (agent) head.append(mascot(agent, 56));
+    head.append(text);
+    card.append(head, samplePanel('Antes', plan.before),
+      element('small', 'Propuesta pendiente de verificar en una ejecución comparable.'));
+    const foot = element('div', undefined, 'card-foot');
+    foot.append('Alcance: ');
+    for (const part of plan.key.split('/')) foot.append(element('span', part, 'pill line key'));
+    if (plan.tickets.length) foot.append(' Sesiones: ');
     for (const session of plan.tickets) {
-      const link = element('a',session,'session-link');
+      const link = element('a', session, 'session-link pill soft');
       link.href = '#' + new URLSearchParams({view:'progress',ticket:session});
-      card.append(' ',link);
+      foot.append(link);
     }
+    card.append(foot);
     box.append(card);
   }
-  if (proposals.length) box.append(element('h2','Propuestas del equipo'));
+  if (proposals.length) box.append(element('h2', 'Propuestas del equipo', 'sec-title'));
   for (const event of proposals.reverse()) {
     const card = element('article');
-    const link = element('a',event.session,'session-link');
+    const head = element('div', undefined, 'card-head');
+    const link = element('a', event.session, 'session-link');
     link.href = '#' + new URLSearchParams({ticket:event.session});
-    card.append(element('strong',event.agent), ' · ', link, element('p',event.text.slice(8)));
+    const who = element('strong', event.agent);
+    const text = element('div');
+    const byline = element('p');
+    byline.append(who, ' · ', link);
+    text.append(byline, element('p', event.text.slice(8)));
+    head.append(mascot(event.agent, 40), text);
+    card.append(head);
     box.append(card);
   }
 }
@@ -609,35 +668,10 @@ function renderImprovements() {
   const box = document.querySelector('#improve');
   if (!etendo) return renderProjectImprovements(box,plans,proposals);
   box.replaceChildren(element('small',optimization.checkedAt ? 'Última evaluación · ' + clock.format(new Date(optimization.checkedAt)) : 'Esperando la primera evaluación'));
-  const how = element('section', undefined, 'how');
-  how.setAttribute('aria-label', 'Cómo funciona');
-  for (const [index, [title, text]] of [['Detecta','Demoras, reintentos y trabajo repetido.'],['Propone','La mejora más chica que pueda servir.'],
-    ['Verifica','La mide en el próximo ticket parecido.'],['Decide','La mantiene, la ajusta o la retira.']].entries()) {
-    const step = element('div');
-    step.append(element('span', String(index + 1), index < 2 ? 'n' : 'n soft'), element('b', title), element('span', text, 't'));
-    how.append(step);
-  }
-  box.append(how);
+  box.append(howStrip());
   const labels = {trial:'Prueba activa',review:'Requiere validar calidad',withdrawn:'Retirada',expired:'Sin muestra suficiente',
     unverified:'Medición anterior sin repositorio verificado'};
   const tones = {trial:'soft', review:'warn'};
-  const stat = (value, label, tone) => {
-    const cell = element('div');
-    cell.append(element('div', String(value), 'num' + (tone ? ' ' + tone : '')), element('div', label, 'lbl'));
-    return cell;
-  };
-  const panel = (title, value) => {
-    const card = element('div', undefined, 'panel');
-    const nums = element('div', undefined, 'nums');
-    nums.append(stat(value.runs, 'corridas'), stat(value.hits, 'con la señal'), stat(value.failures, 'fallos', value.failures ? 'down' : ''),
-      stat((value.seconds / 60).toLocaleString('es-AR', {maximumFractionDigits:1}), 'min de media'));
-    const bar = element('div', undefined, 'bar');
-    const fill = element('i');
-    fill.style.width = (value.runs ? Math.round(100 * value.hits / value.runs) : 0) + '%';
-    bar.append(fill);
-    card.append(element('b', title), nums, bar, element('small', value.hits + ' de ' + value.runs + ' con esta señal · ' + duration(value.seconds*1000) + ' de media'));
-    return card;
-  };
   if (!plans.length) {
     const none = element('section', undefined, 'card');
     none.append(element('p','Sin patrones repetidos en las etapas observadas.', 'muted'));
@@ -656,8 +690,8 @@ function renderImprovements() {
     card.append(head);
     if (plan.status !== 'unverified') {
       const compare = element('div', undefined, 'compare');
-      compare.append(panel('Antes', plan.before));
-      if (plan.after.runs) compare.append(panel('Con el consejo', plan.after));
+      compare.append(samplePanel('Antes', plan.before));
+      if (plan.after.runs) compare.append(samplePanel('Con el consejo', plan.after));
       else compare.append(element('div', 'Sin ejecuciones comparables con el consejo.', 'panel dashed'));
       card.append(compare);
     }
@@ -712,12 +746,24 @@ function renderProgress() {
     const overlaps = ticket.steps.filter(step=>step.overlap.length).length;
     const retries = ticket.steps.filter(step=>step.retry).length;
     const head = element('div', undefined, 'ticket-head');
+    const involved = [...new Set([...ticket.steps.map(step => step.agent), ...(ticket.conversations ?? []).map(conversation => conversation.agent)].filter(Boolean))];
+    const stack = element('span', undefined, 'mascot-stack');
+    for (const name of involved.slice(0, 4)) {
+      const face = element('span', undefined, 'face');
+      face.title = roleLabel(name);
+      face.append(mascot(name, 26));
+      stack.append(face);
+    }
+    if (involved.length > 4) stack.append(element('span', '+' + (involved.length - 4), 'more'));
+    if (involved.length) head.append(stack);
     head.append(heading,
-      active.length ? element('span','En curso','pill warn') : failures > 0 ? element('span','Con fallas','pill down') : element('span','Terminado','pill ok'),
-      element('span',[
-        'Sin cierre: ' + active.length, 'Interrupciones: ' + interruptions, 'Otros fallos: ' + failures,
-        'Solapamientos: ' + overlaps,'Reintentos: ' + retries,'Duplicados evitados: ' + ticket.blocked.length
-      ].join(' · '),'ticket-meta'));
+      active.length ? element('span','En curso','pill warn') : failures > 0 ? element('span','Con fallas','pill down') : element('span','Terminado','pill ok'));
+    const counters = element('span', undefined, 'ticket-meta');
+    const incidents = [['Sin cierre',active.length,'down'],['Interrupciones',interruptions,'down'],['Otros fallos',failures,'down'],
+      ['Solapamientos',overlaps],['Reintentos',retries],['Duplicados evitados',ticket.blocked.length]].filter(([, count]) => count > 0);
+    for (const [label, count, tone] of incidents) counters.append(element('span', label + ': ' + count, 'pill sm ' + (tone ?? '')));
+    if (!incidents.length) counters.append(element('span', 'Sin incidencias', 'pill sm'));
+    head.append(counters);
     card.append(head);
     const history = element('details');
     history.id = 'history-' + ticket.session;
@@ -975,39 +1021,89 @@ function renderProjectOptimization() {
   optimizationSignature = signature;
   document.querySelector('#optimization-label').textContent = 'Mediciones del proyecto';
   const box = document.querySelector('#optimization-reports');
+  const hero = document.querySelector('#optimization-hero');
   box.replaceChildren();
+  hero.replaceChildren();
+  hero.hidden = true;
   const format = value => value.toLocaleString('es-AR');
+  const totals = turns.reduce((sum, row) => ({turns:sum.turns + row.turns, input:sum.input + row.input, output:sum.output + row.output}),
+    {turns:0, input:0, output:0});
   if (turns.length) {
-    box.append(element('h3','Tokens registrados por Crew'));
-    for (const {session, turns:count, input, output} of turns) {
-      const row = element('p');
-      const link = element('a',session,'session-link');
-      link.href = '#' + new URLSearchParams({ticket:session});
-      row.append(link, ' · ' + count + (count === 1 ? ' turno' : ' turnos') + ' · ' + format(input) +
-        ' tokens de entrada · ' + format(output) + ' de salida');
-      box.append(row);
-    }
-    box.append(element('small','Turnos completados informados por Codex en el registro reciente de Crew.'));
-  } else {
-    box.append(element('p','Sin tokens registrados en el registro reciente de Crew.'));
+    const summary = element('div', undefined, 'grow');
+    const figure = element('div', undefined, 'row');
+    figure.append(element('span', format(totals.input + totals.output), 'big'), element('span', 'tokens en total, entrada y salida', 'muted'));
+    summary.append(element('h2', 'Tokens registrados por Crew'), figure,
+      element('span', format(totals.turns) + (totals.turns === 1 ? ' turno' : ' turnos') + ' en ' + format(turns.length) +
+        (turns.length === 1 ? ' sesión' : ' sesiones') + ' · ' + format(totals.input) + ' de entrada · ' + format(totals.output) + ' de salida', 'muted'),
+      element('small', 'Turnos completados informados por Codex en el registro reciente de Crew.'));
+    hero.append(mascot('token-saver', 88), summary);
+    hero.hidden = false;
   }
+  const tiles = element('div', undefined, 'kpis');
+  tiles.append(kpi(format(totals.turns), 'Turnos'), kpi(format(totals.input), 'Tokens de entrada'),
+    kpi(format(totals.output), 'Tokens de salida'), kpi(format(markers.length), 'Conversaciones medidas'));
+  box.append(tiles);
+  if (turns.length) {
+    const biggest = Math.max(1, ...turns.map(row => row.input + row.output));
+    const agentOf = session => markers.find(event => event.session === session)?.agent ??
+      all.find(event => event.session === session && event.agent && event.agent !== 'Usuario')?.agent;
+    for (const {session, turns:count, input, output} of turns) {
+      const card = element('section', undefined, 'card');
+      const head = element('div', undefined, 'card-head');
+      const text = element('div');
+      const link = element('a', session, 'session-link');
+      link.href = '#' + new URLSearchParams({ticket:session});
+      const title = element('h3');
+      title.append(link);
+      text.append(title, element('p', count + (count === 1 ? ' turno' : ' turnos') + ' · ' + format(input) +
+        ' tokens de entrada · ' + format(output) + ' de salida', 'muted'));
+      head.append(mascot(agentOf(session) ?? 'token-saver', 40), text, element('strong', format(input + output) + ' tokens', 'pill soft'));
+      const bar = element('div', undefined, 'bar');
+      const fill = element('i');
+      fill.style.width = Math.round(100 * (input + output) / biggest) + '%';
+      bar.append(fill);
+      card.append(head, bar);
+      box.append(card);
+    }
+  } else {
+    const none = element('section', undefined, 'card');
+    const head = element('div', undefined, 'card-head');
+    head.append(mascot('token-saver', 56), element('p', 'Sin tokens registrados en el registro reciente de Crew. Cuando el equipo complete turnos, vas a ver cuánto contexto usó cada sesión.', 'muted'));
+    none.append(head);
+    box.append(none);
+  }
+  const optimizer = element('section', undefined, 'card');
   if (metrics?.runs) {
     const bytes = value => format(value) + ' B';
     const saved = metrics.raw - metrics.sent - metrics.recovered;
-    box.append(element('h3','Context Optimizer · ' + metrics.runs + ' ejecuciones'),
-      element('p','Original · ' + bytes(metrics.raw) + ' · Entregado · ' + bytes(metrics.sent) +
-        ' · Recuperado · ' + bytes(metrics.recovered)),
-      element('p',(saved >= 0 ? 'Reducción neta · ' : 'Volumen adicional · ') + bytes(Math.abs(saved))));
+    const share = metrics.raw > 0 ? saved / metrics.raw * 100 : 0;
+    const bar = element('div', undefined, 'bar big-bar');
+    const fill = element('i');
+    fill.style.width = Math.min(100, Math.max(0, share)) + '%';
+    bar.append(fill);
+    const figure = element('div', undefined, 'row');
+    figure.append(element('span', Math.abs(share).toLocaleString('es-AR', {maximumFractionDigits:1}) + ' %', 'big'),
+      element('span', saved >= 0 ? 'de contexto evitado' : 'de contexto adicional', 'muted'));
+    optimizer.append(element('h2', 'Context Optimizer · ' + metrics.runs + (metrics.runs === 1 ? ' ejecución' : ' ejecuciones')), figure, bar,
+      element('span', 'Original · ' + bytes(metrics.raw) + ' · Entregado · ' + bytes(metrics.sent) + ' · Recuperado · ' + bytes(metrics.recovered), 'muted'),
+      element('strong', (saved >= 0 ? 'Reducción neta · ' : 'Volumen adicional · ') + bytes(Math.abs(saved))));
   } else {
-    box.append(element('p','Sin mediciones del Context Optimizer.'));
+    const head = element('div', undefined, 'card-head');
+    head.append(mascot('token-saver', 40), element('p', 'Sin mediciones del Context Optimizer todavía.', 'muted'));
+    optimizer.append(head);
   }
+  box.append(optimizer);
   if (markers.length) {
-    box.append(element('h3','Conversaciones con uso medido'));
+    box.append(element('h2', 'Conversaciones con uso medido', 'sec-title'));
+    const chips = element('div', undefined, 'chips');
     for (const {session,sessionId,agent} of markers) {
-      const link = element('a',session + ' · ' + agent + ' · ' + sessionId.slice(0,8),'session-link');
+      const chip = element('span', undefined, 'agent-chip');
+      const link = element('a', session + ' · ' + agent + ' · ' + sessionId.slice(0,8), 'session-link');
       link.href = '#' + new URLSearchParams({ticket:session,session:sessionId});
-      box.append(link);
+      chip.append(mascot(agent, 24), link);
+      chips.append(chip);
     }
+    box.append(chips);
   }
   const link = element('a','Ver mejoras basadas en la actividad registrada','session-link');
   link.href = '#view=improve';
