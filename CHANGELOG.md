@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Etendo launches validate the ticket worktree (real git checkout, no symlinks, no fallback) before `bin/crew run`; `crew run` refuses a real directory outside `CREW_REQUIRE_CWD_WITHIN` and records the real directory in `.crew/sessions/run-cwd.jsonl`.
+- `crew_status` and the UI show each session's placement (inside, outside with its real path, or unknown for sessions without evidence).
+- New `crew_create_worktree` MCP tool and UI button run the workspace `bin/worktree <ticket>` (idempotent, never overwrites a partial worktree).
+- New `crew_relocate_session` MCP tool and UI action: scoped stop of the exact launched process, hashed recovery artifact, provable changes carried without overwriting, and a verified context handoff to a new session in the worktree.
+
 ## 0.4.0
 
 - Finish one verifiable outcome per evolution turn, record it in task history, and reuse that checkpoint on the next turn.

@@ -22,7 +22,10 @@ import { readHeartbeats } from '../tools/run-liveness.mjs'
 import { enqueueQuestion, InboxRequestError, listQuestions, questionTicket, readQuestion } from '../tools/supervisor-inbox.mjs'
 
 import { trackCrewChanges } from './changes.mjs'
-import { chatSessions, consumeUiActions, identityPattern, maxText, runOperatorChat, readyTickets, sanitizeUiState, uuidPattern, workspaceId, writeUiState } from './operator.mjs'
+import { chatSessions, consumeUiActions, identityPattern, maxText, runOperatorChat, readRegistry, sanitizeUiState, ticketPattern, uiThreads, readUiState, uuidPattern, workspaceId, writeUiState } from './operator.mjs'
+import { claudeProjectsRoot, readRunCwds, readyLaunchTickets, sessionPlacement } from './placement.mjs'
+import { relocateSession } from './recovery.mjs'
+import { createTicketWorktree } from './worktree-action.mjs'
 
 // The Markdown module is inlined so the page stays a single script under the CSP.
 const markdown = (await readFile(new URL('./markdown.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
@@ -291,6 +294,31 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     })
     .replace('<small>Etendo AI</small>', '<!-- crew-projects -->')
     .replace('<html lang="es"', navigation ? '<html lang="es" data-global-ui' : '<html lang="es"')
+  // Placement of every observed Etendo session against its ticket worktree. "unknown" stays unknown (no recorded directory).
+  const placementCache = new Map()
+  async function placementReport() {
+    const runs = await readRunCwds(state)
+    const claudeRoot = claudeProjectsRoot({...process.env})
+    const worktreeReady = await readyLaunchTickets(workspace)
+    const seen = new Map()
+    for (const event of recentMarkers) seen.set(event.sessionId, event)
+    for (const [ticket, entry] of Object.entries(await readRegistry(state))) for (const id of entry.dev ?? []) if (!seen.has(id)) seen.set(id, {session:ticket, sessionId:id})
+    const placements = {}
+    for (const [id, event] of seen) {
+      if (!ticketPattern.test(event.session ?? '')) continue
+      const key = id + '|' + (event.cwd ?? '')
+      const cached = placementCache.get(key)
+      if (cached && Date.now() - cached.at < 5000) { placements[id] = cached.value; continue }
+      const placement = await sessionPlacement({workspace, state, ticket:event.session, sessionId:id, runs, claudeRoot, nativeCwd:event.cwd}).catch(() => null)
+      if (!placement) continue
+      const value = {ticket:event.session, state:placement.state, path:placement.path, source:placement.source, ...(placement.conflict ? {conflict:true} : {})}
+      placementCache.set(key, {at:Date.now(), value})
+      if (placementCache.size > 500) placementCache.delete(placementCache.keys().next().value)
+      placements[id] = value
+    }
+    return {worktreeReady, placements}
+  }
+  let recentMarkers = []
   const handler = async (req, res, host) => {
     const headers = {
       'Cache-Control': 'no-store',
@@ -358,6 +386,34 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         }
         return json(503, {error:'Supervisor inbox unavailable'})
       }
+    }
+    // Explicit Etendo ticket actions (create the worktree, relocate a mislocated session). Same-origin, local, POST only;
+    // the ticket and session come from validated query parameters and the actions are the same functions the MCP calls.
+    if (etendo && req.method === 'POST' && /^\/ticket-actions\/(?:worktree|relocate)(?:\?|$)/.test(req.url ?? '')) {
+      const origin = 'http://' + host
+      const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
+      const site = req.headers['sec-fetch-site']
+      if (req.socket.remoteAddress !== '127.0.0.1' && req.socket.remoteAddress !== '::ffff:127.0.0.1' ||
+          req.headersDistinct.host?.length !== 1 || (site && site !== 'same-origin') ||
+          req.headers.origin !== origin || req.headers['x-crew-request'] !== 'ticket-action') {
+        req.resume(); return json(403, {error:'Forbidden'})
+      }
+      req.resume()
+      const url = new URL(req.url, origin)
+      const relocate = url.pathname.endsWith('/relocate')
+      const allowed = relocate ? ['ticket', 'session', 'apply', 'agent', 'model', 'start_without_changes'] : ['ticket', 'dry_run']
+      const ticket = url.searchParams.get('ticket') ?? ''
+      if ([...url.searchParams.keys()].some(key => !allowed.includes(key)) || !ticketPattern.test(ticket)) return json(400, {error:'Invalid request'})
+      const flag = name => url.searchParams.get(name) === '1'
+      try {
+        if (!relocate) return json(200, await createTicketWorktree({workspace, state, ticket, dryRun:flag('dry_run')}))
+        const sessionId = url.searchParams.get('session') ?? ''
+        if (!uuidPattern.test(sessionId)) return json(400, {error:'Invalid request'})
+        const chatIds = await chatSessions(state, workspace, ticket)
+        const feedIds = (await uiThreads(state, ticket, await readUiState(state, project), chatIds)).map(item => item.sessionId)
+        return json(200, await relocateSession({workspace, state, project, ticket, sessionId, apply:flag('apply'), agent:url.searchParams.get('agent') ?? undefined,
+          model:url.searchParams.get('model') ?? undefined, startWithoutChanges:flag('start_without_changes'), env:process.env, chatIds, feedIds}))
+      } catch (error) { return json(error.status ?? 500, {error:error.code ? error.message : 'Ticket action failed', code:error.code, ...(error.recovery ? {recovery:error.recovery} : {})}) }
     }
     if (operator && req.method === 'POST' && /^\/operator-(?:chat|ui\/(?:state|actions))(?:\?|$)/.test(req.url ?? '')) {
       const origin = 'http://' + host
@@ -435,10 +491,11 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       const launches = linkLaunches(crew, claude.launches ?? new Map(),available)
       const linked = project ? linkListeners(launches,project.bindings,available) : launches
       const events = [...linked, ...native.filter(e => e.marker || recent.has(e))].sort(byTime)
+      recentMarkers = native.filter(event => event.marker && event.sessionId)
       const instructions = {...codex.instructions, ...claude.instructions}
       const progressEvents = project ? [...linked, ...native.filter(event => event.marker)] : linked
       const body = JSON.stringify({events:events.map(({executionId,live,lastActivity,...event}) => event),
-        progress:progress(progressEvents,{etendo}), queue:etendo ? await reviewQueue(state) : [], queueControl:etendo ? await reviewQueueControl(state) : null, ...(operator ? {operatorReady:await readyTickets(workspace)} : {}), usage:{...codex.usage, ...claude.usage}, instructions,
+        progress:progress(progressEvents,{etendo}), queue:etendo ? await reviewQueue(state) : [], queueControl:etendo ? await reviewQueueControl(state) : null, ...(operator ? {operatorReady:await readyLaunchTickets(workspace)} : {}), ...(etendo ? await placementReport() : {}), usage:{...codex.usage, ...claude.usage}, instructions,
         limits:codex.limits ?? [], optimization:etendo ? await optimizationReports(log) : await projectOptimization(state,crew), changes:await scanChanges(),
         files:await crewFiles(workspace, Object.values(instructions).map(item => item.role))})
       headers.ETag = '"' + createHash('sha256').update(body).digest('base64url') + '"'

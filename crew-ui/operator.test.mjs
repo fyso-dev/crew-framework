@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -27,6 +27,8 @@ async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'operator-'))
   const workspace = join(root, 'ws')
   for (const path of ['.crew/agents', 'bin', 'worktrees/ETP-1/schema-forge', 'worktrees/ETP-2']) await mkdir(join(workspace, path), {recursive:true})
+  // A usable worktree is a real git checkout: a launch refuses a directory that is not one.
+  for (const path of ['worktrees/ETP-1/schema-forge', 'worktrees/ETP-2']) execFileSync('git', ['init', '-q'], {cwd:join(workspace, path)})
   await mkdir(join(root, 'outside'))
   await symlink(join(root, 'outside'), join(workspace, 'worktrees', 'ETP-3'))
   for (const role of ['schema-forge-developer', 'qa']) await writeFile(join(workspace, '.crew', 'agents', role + '.md'), '# role\n')
@@ -169,7 +171,7 @@ test('development launches need an explicit validated ticket and go through bin/
   try {
     const handle = createHandler({workspace, state, env, etendo:true})
     const names = (await rpc(handle, 'tools/list')).result.tools.map(tool => tool.name)
-    assert.deepEqual(names, ['crew_status', 'ui_snapshot', 'ui_select_ticket', 'ui_select_session', 'ui_set_live', 'crew_start_session', 'crew_continue_session'])
+    assert.deepEqual(names, ['crew_status', 'ui_snapshot', 'ui_select_ticket', 'ui_select_session', 'ui_set_live', 'crew_start_session', 'crew_continue_session', 'crew_create_worktree', 'crew_relocate_session'])
     const start = (await rpc(handle, 'tools/list')).result.tools.find(tool => tool.name === 'crew_start_session')
     assert.deepEqual(start.inputSchema.properties.agent.enum, ['qa', 'schema-forge-developer'])
     assert.ok(start.inputSchema.required.includes('ticket'))
@@ -182,8 +184,8 @@ test('development launches need an explicit validated ticket and go through bin/
     const ok = {prompt:'x', agent:'qa', model:'sonnet', ticket:'ETP-1'}
     for (const bad of [{agent:'root'}, {model:'sonnet; rm -rf /'}, {model:'../claude'}, {model:undefined}, {agent:undefined}, {prompt:''}, {ticket:undefined}, {ticket:'ETP-9'}, {ticket:'ETP-3'}, {ticket:'../ETP-1'}, {ticket:'ETP-1; ls'}])
       assert.equal((await call(handle, 'crew_start_session', {...ok, ...bad})).result.isError, true, JSON.stringify(bad))
-    assert.match((await call(handle, 'crew_start_session', {...ok, ticket:'ETP-9'})).result.content[0].text, /no usable worktree/)
-    assert.match((await call(handle, 'crew_status', {ticket:'ETP-9'})).result.content[0].text, /no usable worktree/)
+    assert.match((await call(handle, 'crew_start_session', {...ok, ticket:'ETP-9'})).result.content[0].text, /no worktree/)
+    assert.deepEqual(Object.values(payload(await call(handle, 'crew_status', {ticket:'ETP-9'})).worktree).slice(0, 1), [false], 'status answers explicitly and offers the create action')
     assert.equal((await lines(logs.crew)).filter(entry => entry.argv[1] === 'run').length, 0)
     const started = payload(await call(handle, 'crew_start_session', {...ok, prompt:'trabaja --version', agent:'schema-forge-developer', model:'claude-sonnet-5-5'}))
     assert.ok(started.started && started.sessionId)
@@ -308,7 +310,7 @@ test('MCP stdio protocol round trip', async () => {
     child.stdin.write(JSON.stringify({jsonrpc:'2.0', id:2, method:'tools/list'}) + '\n')
     await until(() => output.length >= 2 && output)
     child.kill()
-    assert.equal(JSON.parse(output[1]).result.tools.length, 7)
+    assert.equal(JSON.parse(output[1]).result.tools.length, 9)
   } finally { await rm(root, {recursive:true, force:true}) }
 })
 
@@ -342,6 +344,8 @@ test('HTTP endpoints are same-origin, bounded, plain text and Claude-mode only; 
     const feed = await (await fetch(origin + '/events')).json()
     assert.deepEqual(feed.operatorReady, ['ETP-1', 'ETP-2'], 'feed lists only tickets with a safe worktree (ETP-3 is a symlink)')
     await mkdir(join(workspace, 'worktrees', 'ETP-5'))
+    assert.deepEqual((await (await fetch(origin + '/events')).json()).operatorReady, ['ETP-1', 'ETP-2'], 'a directory that is not a git checkout is not ready')
+    execFileSync('git', ['init', '-q'], {cwd:join(workspace, 'worktrees', 'ETP-5')})
     assert.deepEqual((await (await fetch(origin + '/events')).json()).operatorReady, ['ETP-1', 'ETP-2', 'ETP-5'], 'a new worktree becomes ready')
     await rm(join(workspace, 'worktrees', 'ETP-5'), {recursive:true})
     assert.deepEqual((await (await fetch(origin + '/events')).json()).operatorReady, ['ETP-1', 'ETP-2'], 'a vanished worktree is not ready')

@@ -1,17 +1,20 @@
 // Stdio MCP server for the operator chat. Bounded Crew status, Claude development sessions and the Crew UI sidebar.
 // Mode "readonly" (given to development sessions) exposes crew_status only, so a launched session cannot launch more.
 import { spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { createInterface } from 'node:readline'
-import { mkdir, open, realpath, stat } from 'node:fs/promises'
+import { realpath } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import {
-  acquireLock, agentRoles, chatSessions, claudeBinary, harnessEnv, identityPattern, knownSession, maxText, modelPattern, queueUiAction, readRegistry, readUiState,
-  readyTickets, readonlyMcpConfig, recordSession, runningTask, ticketCodeDir, ticketPattern, uiThreads, uuidPattern, workspaceId,
+  agentRoles, chatSessions, harnessEnv, identityPattern, maxText, queueUiAction, readRegistry, readUiState,
+  runningTask, ticketPattern, uiThreads, workspaceId,
 } from './operator.mjs'
+import { launch } from './launch.mjs'
+import { claudeProjectsRoot, launchTarget, readRunCwds, readyLaunchTickets, sessionPlacement } from './placement.mjs'
+import { relocateSession } from './recovery.mjs'
+import { createTicketWorktree, readWorktreeJournal } from './worktree-action.mjs'
 
 const object = (properties, required = []) => ({type:'object', properties, required, additionalProperties:false})
 const ticketProperty = {type:'string', description:'Explicit Etendo ticket id, ETP-n. Never defaulted from the page selection.'}
@@ -30,6 +33,12 @@ const taskTools = roles => [
   {name:'crew_continue_session', description:'Etendo only. Continue a Claude session of an explicit ticket (from crew_status resumable, or ui_snapshot threads while the page shows that ticket).',
     inputSchema:object({ticket:ticketProperty, agent:{type:'string', enum:roles}, model:{type:'string'}, session_id:{type:'string'}, prompt:{type:'string', maxLength:maxText}}, ['ticket', 'agent', 'model', 'session_id', 'prompt'])},
 ]
+const worktreeTools = [
+  {name:'crew_create_worktree', description:'Etendo only. Create the worktree of an explicit ticket by running the workspace bin/worktree (the only command used). An existing worktree is kept unchanged. dry_run=true previews without creating anything. Afterwards crew_status and crew_start_session work for that ticket.',
+    inputSchema:object({ticket:ticketProperty, dry_run:{type:'boolean'}}, ['ticket'])},
+  {name:'crew_relocate_session', description:'Etendo only. A session that ran outside its ticket worktree (see crew_status sessions[].placement) is stopped (only the exact process Crew launched), its changes and context are preserved in a recovery artifact, provable changes are carried into the worktree without overwriting anything, and a new session continues there from a handoff (the provider cannot resume across directories). apply=false (default) only returns the plan; apply=true needs agent and model. Safe to repeat: it resumes or returns the finished result.',
+    inputSchema:object({ticket:ticketProperty, session_id:{type:'string'}, apply:{type:'boolean'}, agent:{type:'string'}, model:{type:'string'}, start_without_changes:{type:'boolean', description:'Continue from the handoff even when the changes cannot be carried; they stay in the original checkout and the artifact.'}}, ['ticket', 'session_id'])},
+]
 const readonlyTools = [{name:'crew_status', description:'Bounded Crew status of the ticket this session belongs to.', inputSchema:object({})}]
 
 const bounded = (value, size = 4000) => String(value).slice(0, size)
@@ -47,43 +56,6 @@ function adapterStatus(workspace, ticket, cwd, env) {
   })
 }
 
-/** Development launch. Always through "bin/crew <ticket> run" so it is logged; stdin carries the prompt; the executable is fixed. */
-async function launch({workspace, state, project, ticket, prompt, agent, model, sessionId, resume, env, chatIds}) {
-  if (!ticketPattern.test(ticket ?? '')) throw Error('An explicit ticket (ETP-n) is required')
-  if (typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > maxText) throw Error('Invalid prompt')
-  if (!(await agentRoles(workspace)).includes(agent)) throw Error('Unknown agent role')
-  if (typeof model !== 'string' || !modelPattern.test(model)) throw Error('Invalid model')
-  if (resume) {
-    const feed = (await uiThreads(state, ticket, await readUiState(state, project), chatIds)).some(item => item.sessionId === sessionId)
-    if (!uuidPattern.test(sessionId ?? '') || chatIds.includes(sessionId) ||
-        !(feed || await knownSession(state, ticket, 'dev', sessionId))) throw Error('Unknown Claude session for this ticket')
-  }
-  const cwd = await ticketCodeDir(workspace, ticket)
-  if (!(await stat(join(workspace, 'bin', 'crew')).catch(() => null))?.isFile()) throw Error('This project has no bin/crew adapter')
-  const lock = await acquireLock(state, ticket)
-  if (!lock) throw Error('A task is already running for this ticket')
-  const id = resume ? sessionId : randomUUID()
-  try {
-    await mkdir(join(state, 'operator-chat'), {recursive:true, mode:0o700})
-    const config = await readonlyMcpConfig({workspace, state, ticket, env})
-    const log = await open(join(state, 'operator-chat', `${ticket}-${id}.log`), 'a', 0o600)
-    const label = 'claude-' + id.slice(0, 8)
-    const claude = ['-p', '--model', model, '--permission-mode', 'acceptEdits', '--mcp-config', config,
-      '--allowedTools', 'mcp__crew__crew_status', ...(resume ? ['--resume', id] : ['--session-id', id])]
-    const child = spawn(join(workspace, 'bin', 'crew'), [ticket, 'run', '--', label, claudeBinary(env), ...claude],
-      {cwd, env:harnessEnv(env, {CREW_AGENT:agent, CREW_MODEL:model}), detached:true, stdio:['pipe', log.fd, log.fd]})
-    await log.close()
-    child.on('error', () => lock.release())
-    child.on('close', () => lock.release())
-    child.stdin.on('error', () => {})
-    child.stdin.end(prompt)
-    child.unref()
-    await lock.set(child.pid)
-    await recordSession(state, ticket, 'dev', id)
-    return {sessionId:id, pid:child.pid, started:true, agent, model, label}
-  } catch (error) { await lock.release(); throw error }
-}
-
 export function createHandler({workspace, state, ticket = '', env = process.env, mode = 'operator', chatSession = '', etendo = false}) {
   const readonly = mode === 'readonly'
   if (readonly && !ticketPattern.test(ticket)) throw Error('Invalid ticket')
@@ -94,7 +66,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
     const reply = result => ({jsonrpc:'2.0', id, result})
     if (method === 'initialize') return reply({protocolVersion:params?.protocolVersion ?? '2024-11-05', capabilities:{tools:{}}, serverInfo:{name:'crew', version:'3'}})
     if (method === 'ping') return reply({})
-    if (method === 'tools/list') return reply({tools:readonly ? readonlyTools : [...projectTools, ...(etendo ? taskTools(await agentRoles(workspace)) : [])]})
+    if (method === 'tools/list') return reply({tools:readonly ? readonlyTools : [...projectTools, ...(etendo ? [...taskTools(await agentRoles(workspace)), ...worktreeTools] : [])]})
     if (method === 'tools/call') {
       const text = value => reply({content:[{type:'text', text:typeof value === 'string' ? value : JSON.stringify(value)}]})
       const fail = message => reply({isError:true, content:[{type:'text', text:message}]})
@@ -107,19 +79,31 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
         const explicitTicket = async value => {
           if (!etendo && !readonly) throw Error('Ticket tools are only available in Etendo projects')
           if (!ticketPattern.test(value ?? '')) throw Error('An explicit ticket (ETP-n) is required')
-          await ticketCodeDir(workspace, value).catch(() => { throw Error('Ticket ' + value + ' has no usable worktree in this project') })
+          await launchTarget(workspace, value).catch(error => { throw Error(error.message) })
           return value
         }
         if (name === 'crew_status') {
           if (readonly || args.ticket) {
-            const at = await explicitTicket(readonly ? ticket : args.ticket)
+            const at = readonly ? ticket : args.ticket
+            if (!etendo && !readonly) throw Error('Ticket tools are only available in Etendo projects')
+            if (!ticketPattern.test(at ?? '')) throw Error('An explicit ticket (ETP-n) is required')
             const registry = (await readRegistry(state))[at] ?? {chat:[], dev:[]}
             const feed = (await uiThreads(state, at, await readUiState(state, project), await chatIds(at))).map(item => item.sessionId)
-            return text({ticket:at, running:Boolean(await runningTask(state, at)), resumable:[...new Set([...registry.dev, ...feed])],
-              adapter:await adapterStatus(workspace, at, await ticketCodeDir(workspace, at), env)})
+            const target = await launchTarget(workspace, at).catch(error => ({error:error.message, code:error.code}))
+            // A ticket without a (usable) worktree still answers: it says so and how to create it, and lists known sessions as unknown.
+            const ids = [...new Set([...registry.dev, ...feed])]
+            const runs = await readRunCwds(state)
+            const sessions = await Promise.all(ids.map(async sessionId => ({sessionId, placement:await sessionPlacement({workspace, state, ticket:at, sessionId, runs, claudeRoot:claudeProjectsRoot(env),
+              worktree:target.worktree}).then(({state:placementState, path, source, conflict}) => ({state:placementState, path, source, ...(conflict ? {conflict} : {})})),
+              ...(registry.moved?.[sessionId] ? {relocatedTo:registry.moved[sessionId].to, recoveryId:registry.moved[sessionId].recoveryId} : {})})))
+            const base = {ticket:at, running:Boolean(await runningTask(state, at)), resumable:ids, sessions,
+              outsideWorktree:sessions.filter(item => item.placement.state === 'outside').map(item => ({sessionId:item.sessionId, path:item.placement.path})),
+              worktree:target.error ? {ready:false, error:target.error, code:target.code, create:'crew_create_worktree'} : {ready:true, path:target.worktree, cwd:target.cwd}}
+            if (target.error) return text({...base, adapter:'No adapter status: the ticket has no usable worktree', creation:await readWorktreeJournal(state, at)})
+            return text({...base, adapter:await adapterStatus(workspace, at, target.cwd, env)})
           }
           const ui = await readUiState(state, project)
-          return text({project:basename(workspace), workspace, etendo, ...(etendo ? {readyTickets:await readyTickets(workspace)} : {}),
+          return text({project:basename(workspace), workspace, etendo, ...(etendo ? {readyTickets:await readyLaunchTickets(workspace)} : {}),
             page:{connected:Boolean(ui?.fresh), selectedTicket:ui?.fresh ? ui.ticket : null, tickets:ui?.fresh ? ui.tickets : []}})
         }
         if (readonly) return fail('Not available in read-only mode')
@@ -128,6 +112,17 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           const at = await explicitTicket(args.ticket)
           const resume = name === 'crew_continue_session'
           return text(await launch({workspace, state, project, ticket:at, prompt:args.prompt, agent:args.agent, model:args.model, sessionId:args.session_id, resume, env, chatIds:await chatIds(at)}))
+        }
+        if (name === 'crew_create_worktree') {
+          if (!etendo) throw Error('Ticket tools are only available in Etendo projects')
+          return text(await createTicketWorktree({workspace, state, ticket:args.ticket, dryRun:args.dry_run === true, env}))
+        }
+        if (name === 'crew_relocate_session') {
+          if (!etendo) throw Error('Ticket tools are only available in Etendo projects')
+          const at = await explicitTicket(args.ticket)
+          const feedIds = (await uiThreads(state, at, await readUiState(state, project), await chatIds(at))).map(item => item.sessionId)
+          return text(await relocateSession({workspace, state, project, ticket:at, sessionId:args.session_id, apply:args.apply === true,
+            agent:args.agent, model:args.model, startWithoutChanges:args.start_without_changes === true, env, chatIds:await chatIds(at), feedIds}))
         }
         if (name === 'ui_snapshot') {
           const ui = await readUiState(state, project)
@@ -146,7 +141,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           }
           if (name === 'ui_select_ticket') {
             const wanted = args.ticket === 'none' ? '' : args.ticket
-            if (wanted !== '' && (!identityPattern.test(wanted ?? '') || !ui.tickets.includes(wanted) && !(etendo && (await readyTickets(workspace)).includes(wanted))))
+            if (wanted !== '' && (!identityPattern.test(wanted ?? '') || !ui.tickets.includes(wanted) && !(etendo && (await readyLaunchTickets(workspace)).includes(wanted))))
               throw Error('Not a ticket of this project; use one from ui_snapshot.tickets')
             return text({queued:await queueUiAction(state, project, {type:'select_ticket', ticket:wanted}), note:'Check recentActions in ui_snapshot to see if the page applied it'})
           }
@@ -156,7 +151,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           return text({queued:await queueUiAction(state, project, {type:'select_session', ticket:ui.ticket, sessionId:wanted === 'none' ? '' : wanted}), note:'Check recentActions in ui_snapshot to see if the page applied it'})
         }
         return fail('Unknown tool')
-      } catch (error) { return fail(bounded(error.message, 300)) }
+      } catch (error) { return fail(bounded(error.message + (error.recovery ? ' ' + JSON.stringify(error.recovery) : ''), 2500)) }
     }
     if (id === undefined) return null
     return {jsonrpc:'2.0', id, error:{code:-32601, message:'Method not found'}}

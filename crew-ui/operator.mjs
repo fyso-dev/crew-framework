@@ -12,7 +12,7 @@ export const identityPattern = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/
 export const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export const maxText = 4000
 const baseTools = ['mcp__crew__crew_status', 'mcp__crew__ui_snapshot', 'mcp__crew__ui_select_ticket', 'mcp__crew__ui_select_session', 'mcp__crew__ui_set_live']
-const taskTools = ['mcp__crew__crew_start_session', 'mcp__crew__crew_continue_session']
+const taskTools = ['mcp__crew__crew_start_session', 'mcp__crew__crew_continue_session', 'mcp__crew__crew_create_worktree', 'mcp__crew__crew_relocate_session']
 /** Tools the operator may call: ticket development tools exist only in Etendo projects. */
 export const crewToolList = etendo => etendo ? [...baseTools, ...taskTools] : baseTools
 export const crewTools = crewToolList(true)
@@ -55,12 +55,13 @@ export async function ticketCodeDir(workspace, ticket) {
   return real
 }
 
-/** Tickets whose worktree and code directory resolve safely: what the operator chat may use. Read-only; never creates or guesses folders. */
-export async function readyTickets(workspace) {
+/** Tickets whose worktree and code directory resolve safely: what the operator chat may use. Read-only; never creates or guesses folders.
+ *  `check` is the validation a launch itself would run (placement.launchTarget), so "ready" means "launchable". */
+export async function readyTickets(workspace, check = ticketCodeDir) {
   const names = await readdir(join(workspace, 'worktrees')).catch(() => [])
   const ready = []
   for (const name of names.filter(name => ticketPattern.test(name)).sort()) {
-    if (await ticketCodeDir(workspace, name).then(() => true, () => false)) ready.push(name)
+    if (await check(workspace, name).then(() => true, () => false)) ready.push(name)
   }
   return ready
 }
@@ -71,7 +72,7 @@ export async function agentRoles(workspace) {
   return names.filter(name => /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}\.md$/.test(name)).map(name => name.slice(0, -3)).sort()
 }
 
-const area = state => join(state, 'operator-chat')
+export const area = state => join(state, 'operator-chat')
 const registryPath = state => join(area(state), 'sessions.json')
 
 /** Cross-process mutex (server and MCP both write shared files). A crashed holder expires after 5 seconds. */
@@ -91,7 +92,7 @@ export async function withMutex(state, name, work) {
   try { return await work() } finally { await rm(dir, {recursive:true, force:true}) }
 }
 
-async function writeJson(path, value) {
+export async function writeJson(path, value) {
   await mkdir(dirname(path), {recursive:true, mode:0o700})
   const temporary = path + '.' + process.pid + '.' + randomUUID().slice(0, 8)
   await writeFile(temporary, JSON.stringify(value), {mode:0o600})
@@ -109,6 +110,24 @@ export async function recordSession(state, ticket, kind, id) {
     if (!entry[kind].includes(id)) entry[kind] = [...entry[kind], id].slice(-50)
     await writeJson(registryPath(state), registry)
   })
+}
+
+/** Durable link from a mislocated session to the session that continued it in the right worktree. */
+export async function linkRelocation(state, ticket, from, to, recoveryId) {
+  await withMutex(state, 'registry', async () => {
+    const registry = await readRegistry(state)
+    const entry = registry[ticket] ??= {chat:[], dev:[]}
+    entry.moved = {...entry.moved, [from]:{to, recoveryId, at:new Date().toISOString()}}
+    await writeJson(registryPath(state), registry)
+  })
+}
+
+/** Launch records: the exact process (pid + start time) and directory behind each session Crew started. */
+const launchPath = (state, ticket, id) => join(area(state), 'launches', `${ticket}-${id}.json`)
+export const writeLaunchRecord = (state, record) => writeJson(launchPath(state, record.ticket, record.sessionId), record)
+export async function readLaunchRecord(state, ticket, id) {
+  if (!ticketPattern.test(ticket ?? '') || !uuidPattern.test(id ?? '')) return null
+  try { return JSON.parse(await readFile(launchPath(state, ticket, id), 'utf8')) } catch { return null }
 }
 
 export async function knownSession(state, ticket, kind, id) {
@@ -142,7 +161,7 @@ export async function chatSessions(state, workspace, ticket = '') {
   return [...new Set([...(await readProjectChat(state, workspace)).sessions, ...((await readRegistry(state))[ticket]?.chat ?? [])])]
 }
 
-const alive = pid => { try { process.kill(pid, 0); return true } catch (error) { return error.code === 'EPERM' } }
+export const alive = pid => { try { process.kill(pid, 0); return true } catch (error) { return error.code === 'EPERM' } }
 
 /** One running task per ticket. Returns a release function, or null if a live task holds the lock. */
 export async function acquireLock(state, ticket, pid = process.pid, name = ticket) {
@@ -263,7 +282,8 @@ const instructions = (project, ticket, etendo) => `You are the Crew operator ass
   'ui_select_ticket, ui_select_session and ui_set_live ask the open page to change that view; a ticket change shows up in ui_snapshot a moment later. ' +
   'crew_status without a ticket reports the project. ' +
   (ticket ? `The page currently shows ticket ${ticket}; treat it as context, not as a default for actions. ` : 'No ticket is selected: this is the project overview. ') +
-  (etendo ? 'crew_status, crew_start_session and crew_continue_session act on a ticket only when you pass its explicit id (ETP-n); they fail if that ticket has no worktree, so say so instead of guessing another checkout.'
+  (etendo ? 'crew_status, crew_start_session and crew_continue_session act on a ticket only when you pass its explicit id (ETP-n); they fail if that ticket has no worktree, so say so instead of guessing another checkout. ' +
+    'crew_create_worktree creates the ticket worktree through the workspace bin/worktree (existing worktrees are kept). crew_relocate_session moves a session that ran outside its ticket worktree; call it with apply=false first to show the plan and only apply when the user confirms.'
     : 'This project has no Etendo ticket tools.')
 
 /** Operator turn. Runs the native Claude CLI from the project root (never a ticket checkout) with only the Crew MCP, and keeps one thread per project. */
