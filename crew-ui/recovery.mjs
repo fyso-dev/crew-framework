@@ -16,10 +16,10 @@ import { chmod, copyFile, lstat, mkdir, readFile, readdir, realpath, rename, rm,
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 import {
-  acquireLock, area, knownSession, linkRelocation, readLaunchRecord, ticketPattern, uuidPattern, withMutex, writeJson,
+  acquireLock, agentRoles, area, knownSession, linkRelocation, modelPattern, readLaunchRecord, ticketPattern, uuidPattern, withMutex, writeJson,
 } from './operator.mjs'
 import { launch } from './launch.mjs'
-import { git, launchTarget, nativeTranscript, readRunCwds, sessionPlacement, within, claudeProjectsRoot } from './placement.mjs'
+import { git, launchTarget, nativeClaudeCwd, nativeTranscript, readRunCwds, sessionPlacement, within, claudeProjectsRoot } from './placement.mjs'
 import { processesForSession, processIdentity, sameProcess, stopRecordedProcess } from './processes.mjs'
 import { bounded, redact } from './redact.mjs'
 
@@ -80,13 +80,47 @@ async function touchedFiles(transcript, top) {
   return touched
 }
 
+/**
+ * Fails closed unless `path` is a plain relative path whose every EXISTING ancestor inside the checkout is a real directory
+ * (never a symlink) under `realRoot`. Nothing is created or written. Returns the segments to create or write.
+ */
+async function checkTargetPath(realRoot, path) {
+  if (typeof path !== 'string' || !path || path.includes('\0') || isAbsolute(path)) throw fail(`${path} is not a safe relative path`, 'apply_conflict')
+  const parts = path.split('/')
+  if (parts.some(part => !part || part === '.' || part === '..' || part === '.git')) throw fail(`${path} is not a safe relative path`, 'apply_conflict')
+  let current = realRoot
+  for (const part of parts.slice(0, -1)) {
+    current = join(current, part)
+    const info = await lstat(current).catch(() => null)
+    if (!info) break    // the rest does not exist yet; each directory is checked again right before it is created
+    if (info.isSymbolicLink() || !info.isDirectory()) throw fail(`${path} would be written through ${relative(realRoot, current)}, which is a symlink or not a directory in the worktree`, 'apply_conflict')
+    if (!within(realRoot, await realpath(current))) throw fail(`${path} resolves outside the worktree`, 'apply_conflict')
+  }
+  return parts
+}
+
+/** Creates the missing directories one by one, re-checking each, then returns the destination. Never follows a symlink. */
+async function prepareTargetPath(realRoot, path) {
+  const parts = await checkTargetPath(realRoot, path)
+  let current = realRoot
+  for (const part of parts.slice(0, -1)) {
+    current = join(current, part)
+    let info = await lstat(current).catch(() => null)
+    if (!info) { await mkdir(current).catch(error => { if (error.code !== 'EEXIST') throw error }); info = await lstat(current) }
+    if (info.isSymbolicLink() || !info.isDirectory() || !within(realRoot, await realpath(current))) throw fail(`${path} would be written outside the worktree`, 'apply_conflict')
+  }
+  return join(current, parts.at(-1))
+}
+
 async function targetConflicts(target, tracked, untracked, source) {
   const conflicts = []
+  const realRoot = await realpath(target).catch(() => null)
   if (tracked.length) {
     const dirty = (await git(target, ['status', '--porcelain=v1', '-z', '--', ...tracked.map(path => ':(literal)' + path)])).split('\0').filter(Boolean)
     for (const entry of dirty) conflicts.push({path:entry.slice(3), reason:'has uncommitted changes in the worktree'})
   }
   for (const path of untracked) {
+    try { await checkTargetPath(realRoot, path) } catch (error) { conflicts.push({path, reason:error.message}); continue }
     const existing = await lstat(join(target, path)).catch(() => null)
     if (!existing) continue
     const same = existing.isFile() && sha(await readFile(join(target, path))).slice(0, 16) === sha(await readFile(join(source, path)).catch(() => '')).slice(0, 16)
@@ -278,6 +312,9 @@ async function carryChanges({plan, artifact}) {
   const done = {tracked:[], untracked:[], mode:plan.carry.mode}
   if (plan.carry.mode !== 'apply') return done
   const patch = await readFile(join(artifact.dir, 'attributed.patch'))
+  // Every destination is validated before the first write, so an unsafe path leaves the worktree exactly as it was.
+  const realRoot = await realpath(target.cwd)
+  for (const path of plan.attributed.untracked) await checkTargetPath(realRoot, path)
   if (patch.length) {
     const applied = await git(target.cwd, ['apply', '--check', '--reverse', '-'], {input:patch}).then(() => true, () => false)
     if (!applied) {
@@ -290,16 +327,15 @@ async function carryChanges({plan, artifact}) {
   }
   for (const path of plan.attributed.untracked) {
     const from = join(artifact.dir, 'untracked', path)
-    const to = join(target.cwd, path)
-    const exists = await lstat(to).catch(() => null)
     const wanted = await readFile(from).catch(() => null)
     if (wanted === null) continue    // skipped when archiving (size or symlink): stays in the original checkout
+    const to = await prepareTargetPath(realRoot, path)
+    const exists = await lstat(to).catch(() => null)
     if (exists) {
-      if (exists.isFile() && sha(await readFile(to)) === sha(wanted)) { done.untracked.push(path); continue }
+      if (exists.isFile() && !exists.isSymbolicLink() && sha(await readFile(to)) === sha(wanted)) { done.untracked.push(path); continue }
       throw fail(`${path} already exists in the worktree with different content`, 'apply_conflict')
     }
-    await mkdir(dirname(to), {recursive:true})
-    await copyFile(from, to, constants.COPYFILE_EXCL)
+    await copyFile(from, to, constants.COPYFILE_EXCL)   // EXCL: never writes through an existing entry, symlink included
     done.untracked.push(path)
   }
   return done
@@ -315,11 +351,25 @@ function summary(journal, extra = {}) {
     continuation, ...extra}
 }
 
-async function waitForRunCwd(state, ticket, label, since, timeoutMs) {
+/**
+ * Observed directory of the new session: the run record of the current CLI, or the directory Claude itself wrote into the
+ * session transcript (the only evidence an adapter with an older CLI that never logs run directories can give). The
+ * directory Crew asked for at launch is never evidence. The first observation wins; a later contradiction is reported by the caller.
+ */
+async function waitForNoOwner(sessionId, timeoutMs, pollMs = 150) {
+  const deadline = Date.now() + timeoutMs
+  let others = await processesForSession(sessionId)
+  while (others.length && Date.now() < deadline) { await new Promise(done => setTimeout(done, pollMs)); others = await processesForSession(sessionId) }
+  return others
+}
+
+async function waitForObservedCwd(state, ticket, label, sessionId, claudeRoot, since, timeoutMs) {
   const deadline = Date.now() + timeoutMs
   do {
     const run = (await readRunCwds(state)).findLast(row => row.session === ticket && row.label === label && Date.parse(row.time) >= since - 2000)
-    if (run) return run
+    if (run) return {source:'crew-run', cwd:run.cwd, time:run.time}
+    const native = await nativeClaudeCwd(claudeRoot, sessionId)
+    if (native) return {source:'claude-transcript', cwd:native.cwd, time:new Date().toISOString()}
     await new Promise(done => setTimeout(done, 150))
   } while (Date.now() < deadline)
   return null
@@ -337,6 +387,11 @@ export async function relocateSession({workspace, state, project, ticket, sessio
   if (!apply) return {status:'plan', ...view(plan), ...(prior ? {previousAttempt:summary(prior)} : {}), next:'Run again with apply=true (and agent and model) to stop the session, preserve its changes and continue in the worktree.'}
   if (!plan.source) throw fail(plan.blockers.map(item => item.message).join(' ') || 'This session cannot be relocated', plan.blockers[0]?.code ?? 'not_relocatable')
   if (plan.blockers.length) throw fail(plan.blockers.map(item => item.message).join(' '), plan.blockers[0].code)
+  // The continuation's inputs are checked now, before the lock, the stop or any write: a bad agent or model must never cost a stopped session.
+  agent ??= prior?.agent; model ??= prior?.model
+  if (typeof agent !== 'string' || typeof model !== 'string') throw fail('agent and model are required to start the continuation session', 'missing_agent_model', 400)
+  if (!(await agentRoles(workspace)).includes(agent)) throw fail('Unknown agent role', 'invalid_agent', 400)
+  if (!modelPattern.test(model)) throw fail('Invalid model', 'invalid_model', 400)
   const lock = await acquireLock(state, ticket, process.pid, 'relocate-' + ticket)
   if (!lock) throw fail('A relocation is already running for this ticket', 'in_progress')
   const recoveryId = prior?.recoveryId ?? randomUUID()
@@ -354,6 +409,12 @@ export async function relocateSession({workspace, state, project, ticket, sessio
         stop = await stopRecordedProcess(plan.launchRecord, {graceMs})
         if (stop.state === 'still_running') {
           await save({status:'blocked', reason:'The session process did not exit after SIGTERM and SIGKILL; nothing was moved.', where:{original:plan.source.cwd}})
+          return summary(journal)
+        }
+        // The tracked process is only the wrapper: a child it started (the Claude binary) can outlive it and keep writing.
+        const remaining = await waitForNoOwner(sessionId, Math.min(graceMs, 5000))
+        if (remaining.length) {
+          await save({status:'blocked', reason:`The wrapper stopped but ${remaining.length === 1 ? 'a process' : 'processes'} still mention this session (pid ${remaining.map(item => item.pid).join(', ')}). Crew did not launch ${remaining.length === 1 ? 'it' : 'them'} directly, so ${remaining.length === 1 ? 'it was' : 'they were'} not signalled and nothing was copied or moved. Stop ${remaining.length === 1 ? 'it' : 'them'} yourself and run this again.`, where:{original:plan.source.cwd}})
           return summary(journal)
         }
       }
@@ -381,9 +442,13 @@ export async function relocateSession({workspace, state, project, ticket, sessio
         await save({status:'blocked', where, reason:`${plan.carry.reason} The changes stay in the original checkout and the artifact; rerun with start_without_changes=true to continue from the handoff.`})
         return summary(journal)
       }
+      // start_without_changes is an explicit choice: the changes are not carried even when they would apply cleanly (an apply
+      // that was already interrupted is finished instead, so the worktree is never left half carried).
+      const skip = startWithoutChanges && plan.carry.mode === 'apply' && !journal.applying
+      const carry = skip ? 'skipped' : plan.carry.mode
       let carried
-      if (plan.carry.mode === 'apply') await save({applying:true})
-      try { carried = plan.carry.mode === 'apply' ? await carryChanges({plan, artifact}) : {tracked:[], untracked:[], mode:plan.carry.mode} } catch (error) {
+      if (carry === 'apply') await save({applying:true})
+      try { carried = carry === 'apply' ? await carryChanges({plan, artifact}) : {tracked:[], untracked:[], mode:carry} } catch (error) {
         if (error.code !== 'apply_conflict') throw error
         await save({status:'blocked', where, reason:error.message + ' The changes stay in the original checkout and the artifact.'})
         return summary(journal)
@@ -392,7 +457,6 @@ export async function relocateSession({workspace, state, project, ticket, sessio
     }
     // 4. Continue in a NEW session started in the worktree. Its id is journaled first so a retry never starts a second one.
     if (!reached('started')) {
-      if (typeof agent !== 'string' || typeof model !== 'string') throw fail('agent and model are required to start the continuation session', 'missing_agent_model', 400)
       const newSessionId = journal.newSessionId ?? randomUUID()
       await save({newSessionId, startedAt:Date.now()})
       const handedOff = journal.carried?.tracked?.length + journal.carried?.untracked?.length
@@ -408,12 +472,13 @@ export async function relocateSession({workspace, state, project, ticket, sessio
     }
     // 5. Verify the effective directory of the new session from the run evidence.
     const label = 'claude-' + journal.newSessionId.slice(0, 8)
-    const run = await waitForRunCwd(state, ticket, label, journal.startedAt, verifyMs)
+    const run = await waitForObservedCwd(state, ticket, label, journal.newSessionId, claudeRoot, journal.startedAt, verifyMs)
     const expected = await realpath(plan.target.cwd)
-    if (run && run.cwd === expected) {
-      await save({step:'verified', status:'done', where, verified:{source:'crew-run', cwd:run.cwd, time:run.time}})
+    const observed = run && await realpath(run.cwd).catch(() => run.cwd)
+    if (run && observed === expected) {
+      await save({step:'verified', status:'done', where, verified:{source:run.source, cwd:observed, time:run.time}})
     } else {
-      await save({status:'started_unverified', where, reason:run ? `The new session ran in ${run.cwd}, not the worktree ${expected}.` : 'No run-directory evidence for the new session yet; check crew_status for its placement.'})
+      await save({status:'started_unverified', where, reason:run ? `The new session ran in ${observed}, not the worktree ${expected}.` : 'No run-directory or Claude transcript evidence for the new session yet; check crew_status for its placement.'})
     }
     return summary(journal)
   } catch (error) {

@@ -3,7 +3,7 @@
 // production code); bin/worktree, the Claude binary and the live processes are fakes. Git repositories are real temporary ones.
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -497,13 +497,15 @@ test('#33 a conflict keeps every change recoverable, overwrites nothing and resu
 test('#33 an interruption after the changes were carried resumes without applying them twice or starting two sessions', async () => {
   const r = await relocationFixture()
   try {
-    // The continuation cannot be started (unknown agent role): the relocation is interrupted after stop, archive and apply.
-    const error = await r.run({apply:true, agent:'no-such-role', model:'sonnet'}).catch(error => error)
-    assert.match(error.message, /Unknown agent role/)
+    // The continuation cannot be started (the adapter is missing): the relocation is interrupted after stop, archive and apply.
+    await rename(join(r.workspace, 'bin', 'crew'), join(r.workspace, 'bin', 'crew.off'))
+    const error = await r.run({apply:true, agent:'qa', model:'sonnet'}).catch(error => error)
+    assert.match(error.message, /no bin\/crew adapter/)
     assert.equal(error.recovery.status, 'interrupted')
     assert.equal(error.recovery.step, 'applied')
     assert.ok(error.recovery.where.artifact && error.recovery.where.original)
     assert.equal(await readFile(join(r.code, 'a.txt'), 'utf8'), 'one\nsession change\n')
+    await rename(join(r.workspace, 'bin', 'crew.off'), join(r.workspace, 'bin', 'crew'))
     const done = await r.run({apply:true, agent:'qa', model:'sonnet'})
     assert.equal(done.status, 'done')
     assert.equal(done.recoveryId, error.recovery.recoveryId)
@@ -511,6 +513,147 @@ test('#33 an interruption after the changes were carried resumes without applyin
     assert.equal((await readdir(join(r.state, 'recovery', 'ETP-1'))).length, 1)
     assert.equal((await rawLines(r.logs.adapter)).filter(line => /run/.test(line)).length ?? 1, 1, 'exactly one continuation session')
   } finally { await r.cleanup() }
+})
+
+test('#33 an invalid agent, model or missing input is rejected before anything is stopped, archived or written', async () => {
+  const r = await relocationFixture()
+  try {
+    const before = r.snapshot()
+    for (const [input, code] of [[{agent:'no-such-role', model:'sonnet'}, 'invalid_agent'], [{agent:'qa', model:'not a model'}, 'invalid_model'], [{agent:'qa'}, 'missing_agent_model'], [{model:'sonnet'}, 'missing_agent_model']]) {
+      await assert.rejects(r.run({apply:true, ...input}), {code})
+      assert.equal(alive(r.live.pid), true, 'the session was not stopped')
+      assert.equal(existsSync(join(r.state, 'recovery')), false)
+      assert.equal(existsSync(join(r.state, 'operator-chat', 'relocations')), false)
+      assert.equal(existsSync(join(r.code, 'new.txt')), false)
+      assert.deepEqual(r.snapshot(), before)
+    }
+  } finally { await r.cleanup() }
+})
+
+test('#33 a child that outlives the stopped wrapper blocks the copy: nothing is archived, carried or started', async () => {
+  const r = await relocationFixture()
+  const child = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)', '--', '--session-id', r.id], {stdio:'ignore', detached:true})
+  child.unref()
+  try {
+    await until(() => processIdentity(child.pid))
+    const blocked = await r.run({apply:true, agent:'qa', model:'sonnet', graceMs:600})
+    assert.equal(blocked.status, 'blocked')
+    assert.match(blocked.reason, new RegExp('pid ' + child.pid))
+    assert.equal(alive(r.live.pid), false, 'the recorded wrapper was stopped')
+    assert.equal(alive(child.pid), true, 'the child Crew did not launch was not signalled')
+    assert.equal(existsSync(join(r.state, 'recovery')), false)
+    assert.equal(existsSync(join(r.code, 'new.txt')), false)
+    assert.equal(r.snapshot().a, 'one\nsession change\n')
+    child.kill('SIGKILL')
+    await until(() => !alive(child.pid))
+    const done = await r.run({apply:true, agent:'qa', model:'sonnet'})
+    assert.equal(done.status, 'done', JSON.stringify(done))
+    assert.equal(done.recoveryId, blocked.recoveryId)
+  } finally { try { child.kill('SIGKILL') } catch {} await r.cleanup() }
+})
+
+test('#33 start_without_changes leaves the worktree untouched even when the changes would apply cleanly', async () => {
+  const r = await relocationFixture()
+  try {
+    const done = await r.run({apply:true, agent:'qa', model:'sonnet', startWithoutChanges:true})
+    assert.equal(done.status, 'done', JSON.stringify(done))
+    assert.equal(done.changes.mode, 'skipped')
+    assert.deepEqual([done.changes.tracked, done.changes.untracked], [[], []])
+    assert.equal(await readFile(join(r.code, 'a.txt'), 'utf8'), 'one\n')
+    assert.equal(existsSync(join(r.code, 'new.txt')), false)
+    assert.ok(await verifyArtifact(done.artifact.dir), 'the changes stay recoverable in the artifact')
+    assert.equal(r.snapshot().a, 'one\nsession change\n')
+    const prompt = (await until(async () => (await lines(r.logs.claude)).filter(entry => entry.stdin))).at(0).stdin
+    assert.match(prompt, /No changes were carried/)
+  } finally { await r.cleanup() }
+})
+
+/** A relocation whose only attributed change is an untracked file under `sub/`, and whose worktree has `sub` pointing outside. */
+async function symlinkFixture(link) {
+  const r = await relocationFixture()
+  await mkdir(join(r.source, 'sub'))
+  await writeFile(join(r.source, 'sub', 'x.txt'), 'escape?\n')
+  await transcript(r, r.id, r.source, {edits:[join(r.source, 'a.txt'), join(r.source, 'new.txt'), join(r.source, 'sub', 'x.txt')]})
+  const outside = join(r.root, 'outside')
+  await mkdir(outside)
+  await link(r, outside)
+  return {...r, outside}
+}
+
+test('#33 an untracked file is never written through a symlinked parent of the worktree: blocked, nothing written anywhere', async () => {
+  const r = await symlinkFixture(async (f, outside) => { await symlink(outside, join(f.code, 'sub')) })
+  try {
+    const plan = await r.run()
+    assert.equal(plan.changes.carry, 'blocked')
+    assert.match(JSON.stringify(plan.changes.conflicts), /symlink/)
+    const blocked = await r.run({apply:true, agent:'qa', model:'sonnet'})
+    assert.equal(blocked.status, 'blocked')
+    assert.deepEqual(await readdir(r.outside), [], 'nothing escaped the worktree')
+    assert.equal(existsSync(join(r.code, 'new.txt')), false, 'all-or-nothing: no other file was written either')
+    assert.equal(await readFile(join(r.code, 'a.txt'), 'utf8'), 'one\n')
+    assert.ok(await verifyArtifact(blocked.where.artifact))
+    assert.equal(r.snapshot().a, 'one\nsession change\n')
+    // Explicitly continuing without the changes is still safe.
+    const done = await r.run({apply:true, agent:'qa', model:'sonnet', startWithoutChanges:true})
+    assert.equal(done.status, 'done', JSON.stringify(done))
+    assert.deepEqual(await readdir(r.outside), [])
+  } finally { await r.cleanup() }
+})
+
+test('#33 a target that turns into a symlink after planning is still refused at write time (fail closed, no write)', async () => {
+  const r = await symlinkFixture(async () => {})
+  try {
+    const plan = await r.run()
+    assert.equal(plan.changes.carry, 'apply')
+    // The parent becomes a symlink between planning and applying: the carry re-validates every ancestor before its first write.
+    await symlink(r.outside, join(r.code, 'sub'))
+    const blocked = await r.run({apply:true, agent:'qa', model:'sonnet'})
+    assert.equal(blocked.status, 'blocked')
+    assert.deepEqual(await readdir(r.outside), [])
+    assert.equal(existsSync(join(r.code, 'new.txt')), false)
+    assert.equal(await readFile(join(r.code, 'a.txt'), 'utf8'), 'one\n')
+  } finally { await r.cleanup() }
+})
+
+test('#33 a symlink at the destination itself is not written through either', async () => {
+  const r = await symlinkFixture(async (f, outside) => { await mkdir(join(f.code, 'sub')); await symlink(join(outside, 'target.txt'), join(f.code, 'sub', 'x.txt')) })
+  try {
+    const blocked = await r.run({apply:true, agent:'qa', model:'sonnet'})
+    assert.equal(blocked.status, 'blocked')
+    assert.deepEqual(await readdir(r.outside), [])
+  } finally { await r.cleanup() }
+})
+
+test('#33 with an older installed CLI that logs no run directory, the new session\'s native Claude transcript verifies the worktree', async () => {
+  const old = `#!/usr/bin/env bash
+set -euo pipefail
+ticket="$1"; shift; action="$1"; shift
+workspace="$(cd "$(dirname "$0")/.." && pwd -P)"
+code="$workspace/worktrees/$ticket/schema-forge"
+case "$action" in run) shift; shift; cd "$code"; exec "$@" ;; *) exit 2 ;; esac
+`
+  const launches = r => join(r.state, 'operator-chat', 'launches')
+  const newSession = async r => (await until(async () => (await readdir(launches(r))).filter(name => !name.includes(r.id)))).at(0).replace(/^ETP-1-/, '').replace(/\.json$/, '')
+  for (const [cwdOf, verified] of [[r => r.code, true], [r => r.source, false], [null, false]]) {
+    const r = await relocationFixture()
+    try {
+      await writeFile(join(r.workspace, 'bin', 'crew'), old, {mode:0o755})
+      const pending = r.run({apply:true, agent:'qa', model:'sonnet', verifyMs:2500})
+      const id = await newSession(r)
+      if (cwdOf) await transcript(r, id, cwdOf(r))
+      const done = await pending
+      assert.deepEqual(await readRunCwds(r.state), [], 'the old adapter records no run directory')
+      if (verified) {
+        assert.equal(done.status, 'done', JSON.stringify(done))
+        assert.equal(done.newSession.evidence.source, 'claude-transcript')
+        assert.equal(done.newSession.evidence.cwd, r.code)
+      } else {
+        // Neither a contradicting transcript nor the mere launch record (the directory Crew asked for) proves the placement.
+        assert.equal(done.status, 'started_unverified')
+        assert.equal(done.newSession.verified, false)
+      }
+    } finally { await r.cleanup() }
+  }
 })
 
 test('#33 changes that cannot be carried (different repository) stay put; start_without_changes continues from the handoff', async () => {
