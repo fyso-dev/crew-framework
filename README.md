@@ -45,7 +45,7 @@ crew recall session privacy
 crew report
 ```
 
-The project history lives in `.crew/history/tasks.jsonl`. Each record contains a task outcome, verifiable evidence, participants and known costs, and an optional lesson. History, debug traces, proposals, live logs, and session logs stay local and are ignored by Git.
+The project history lives in `.crew/history/tasks.jsonl`. Each record contains a task outcome, verifiable evidence, participants and known costs, and an optional lesson. Initialization and compatible updates add Git exclusions for history, debug traces, proposals, live and session logs, operator chat, recovery artifacts and optimization data. These rules keep new records private in ordinary Git workflows. Check previously tracked files separately.
 
 For an independent lesson review, `crew recall --review <lesson-id>` returns one resolved local lesson with its original evidence from the selected project. Use that evidence alongside the independent check and record the review in a new outcome. The lookup leaves the original history intact.
 

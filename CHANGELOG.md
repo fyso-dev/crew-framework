@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Require reviewed reference files for simple evolution completion. Pending checkpoints and exhausted turn budgets exit 2. Queue users retain independent behavioral checks and review.
+- Include chat, recovery and optimization records in local Git exclusions on initialization and compatible updates.
 - Report current per-criterion evidence and per-role usage, with optional operator-recorded costs and human interventions.
 - Prefer a still-authorized worker who completed a verified correction. Record excluded sources and honor revocation before dispatch.
 - Execute planned criteria in isolated copies with cumulative budgets, optional role substitution, fresh review and recoverable delivery.

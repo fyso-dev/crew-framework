@@ -17,7 +17,8 @@ import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const coreInstructionsPath = fileURLToPath(new URL('../core/AGENTS.md', import.meta.url))
-const privateIgnoreRules = ['/history/', '/debug/', '/live.log', '/sessions/', '/proposals/']
+const privateIgnoreRules = ['/history/', '/debug/', '/live.log', '/sessions/', '/proposals/',
+  '/operator-chat/', '/recovery/', '/optimization/']
 
 function parseVersion(value) {
   if (typeof value !== 'string' || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(value)) {
@@ -137,7 +138,7 @@ function ensureLocalIgnore(path, rules = privateIgnoreRules) {
   let content = ''
   try {
     const stat = lstatSync(path)
-    if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`Unsafe file: ${path}`)
+    if (!stat.isFile() || stat.nlink !== 1) throw new Error(`Unsafe file: ${path}`)
     content = readFileSync(path, 'utf8')
   } catch (error) {
     if (error.code === 'ENOENT') {
@@ -264,7 +265,10 @@ function update(version, root = process.cwd()) {
   const current = parseVersion(config.framework)
   if (installed.major !== current.major) throw new Error('Update cannot change the major version')
   if (compareVersions(installed, current) < 0) throw new Error('Update cannot downgrade the framework version')
-  if (path === paths.config) ensureToolMaker(paths.crew)
+  if (path === paths.config) {
+    ensureLocalIgnore(join(paths.crew,'.gitignore'))
+    ensureToolMaker(paths.crew)
+  }
   if (config.framework === version && path === paths.config) return status(version, root)
 
   if (path === paths.legacyConfig) {
