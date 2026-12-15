@@ -9,7 +9,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { promisify } from 'node:util'
 
-import { readLaunchRecord, readyTickets, ticketCodeDir, ticketPattern, ticketWorktree, uuidPattern } from './operator.mjs'
+import { readLaunchRecord, readyTickets, ticketPattern, ticketWorktree, uuidPattern } from './operator.mjs'
 
 const run = promisify(execFile)
 const readFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
@@ -34,8 +34,8 @@ export const within = (root, path) => {
 const fail = (message, code, status = 409) => Object.assign(Error(message), {code, status})
 
 /**
- * The only directory a launch may use for a ticket. It fails with an explicit error, before any process starts, when the
- * ticket has no worktree, when its entries are symlinks or resolve elsewhere, or when the code directory is not itself a
+ * The only directory a launch may use for a ticket: the worktree root. It fails with an explicit error, before any process starts, when the
+ * ticket has no worktree, when its entry is a symlink or resolves elsewhere, or when the root is not itself a
  * git checkout (git would otherwise silently resolve a parent checkout).
  */
 export async function launchTarget(workspace, ticket) {
@@ -48,9 +48,7 @@ export async function launchTarget(workspace, ticket) {
     if (error.status === 404) throw fail(`Ticket ${ticket} has no worktree in this project; nothing was launched. Create it with the create-worktree action (bin/worktree ${ticket}). No other checkout is used.`, 'no_worktree', 404)
     throw fail(`Ticket ${ticket} worktree is not usable: ${error.message}`, 'unsafe_worktree', error.status ?? 403)
   }
-  try { cwd = await ticketCodeDir(workspace, ticket) } catch (error) {
-    throw fail(`Ticket ${ticket} checkout is not usable: ${error.message}`, 'unsafe_worktree', error.status ?? 403)
-  }
+  cwd = worktree  // The working directory is always the worktree root; the other repositories are reached from it.
   let top
   try { top = await realpath((await git(cwd, ['rev-parse', '--show-toplevel'])).trim()) } catch {
     throw fail(`Ticket ${ticket} directory ${cwd} is not a git checkout; nothing was launched`, 'not_a_checkout')
