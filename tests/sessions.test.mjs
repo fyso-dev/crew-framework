@@ -149,8 +149,19 @@ test('records changed commit HEAD and verifies exact origin branch publication',
   assert.notEqual(run(cwd, 'run', 'commit', 'git', 'commit', '-m', 'no-change').status, 0)
   assert.equal((readFileSync(join(cwd, '.crew/live.log'), 'utf8').match(/COMMIT /g) ?? []).length, count)
 
-  assert.notEqual(run(cwd, 'verify-push').status, 0)
-  assert.doesNotMatch(readFileSync(join(cwd, '.crew/live.log'), 'utf8'), /PUBLISHED /)
+  const rejection = expected => {
+    const result = run(cwd, 'verify-push')
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr, expected)
+    assert.doesNotMatch(result.stderr, /private-origin/)
+    assert.doesNotMatch(readFileSync(join(cwd, '.crew/live.log'), 'utf8'), /PUBLISHED /)
+  }
+  rejection(/Remote branch was not found/)
+  git(cwd, 'remote', 'set-url', 'origin', join(root, 'private-origin'))
+  rejection(/Could not read origin/)
+  git(cwd, 'remote', 'set-url', 'origin', remote)
+  git(cwd, 'push', 'origin', 'HEAD~1:refs/heads/main')
+  rejection(/Remote branch does not match local HEAD/)
   git(cwd, 'push', '-u', 'origin', 'main')
   assert.equal(run(cwd, 'verify-push').status, 0)
   live = readFileSync(join(cwd, '.crew/live.log'), 'utf8')

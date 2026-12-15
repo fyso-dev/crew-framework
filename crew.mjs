@@ -71,8 +71,8 @@ const report = fileURLToPath(new URL('./core/report.mjs', import.meta.url))
 const cli = fileURLToPath(import.meta.url)
 const shaPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i
 
-function gitRead(parameters, cwd = invocationCwd) {
-  return spawnSync('git', parameters, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+function gitRead(parameters, cwd = invocationCwd, options = {}) {
+  return spawnSync('git', parameters, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], ...options })
 }
 
 function headSha(cwd) {
@@ -199,10 +199,17 @@ async function execute(config, started, output) {
     const branch = branchResult.status === 0 ? branchResult.stdout.trim() : ''
     const head = headSha()
     if (!branch || !head) throw Error('Unable to verify current branch and HEAD')
-    const remote = gitRead(['ls-remote', '--exit-code', 'origin', 'refs/heads/' + branch])
-    const refs = remote.status === 0 ? remote.stdout.trim().split('\n') : []
+    const ref = 'refs/heads/' + branch
+    const remote = gitRead(['ls-remote', '--exit-code', 'origin', ref], invocationCwd, {
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, timeout: 30000,
+    })
+    if (remote.error?.code === 'ETIMEDOUT') throw Error('Timed out reading origin. Publication is unverified.')
+    if (remote.status === 2) throw Error('Remote branch was not found on origin')
+    if (remote.error || remote.status !== 0) throw Error('Could not read origin. Publication is unverified.')
+    const refs = remote.stdout.trim().split('\n')
     const [remoteSha, remoteRef] = refs.length === 1 ? refs[0].split('\t') : []
-    if (remoteRef !== 'refs/heads/' + branch || !shaPattern.test(remoteSha ?? '') || remoteSha !== head) throw Error('Remote branch does not match local HEAD')
+    if (remoteRef !== ref || !shaPattern.test(remoteSha ?? '')) throw Error('Invalid branch response from origin')
+    if (remoteSha !== head) throw Error('Remote branch does not match local HEAD')
     log('PUBLISHED ' + head + ' branch=' + branch)
     return 0
   }
