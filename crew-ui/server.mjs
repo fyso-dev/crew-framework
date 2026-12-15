@@ -22,6 +22,7 @@ import { readHeartbeats } from '../tools/run-liveness.mjs'
 import { enqueueQuestion, InboxRequestError, listQuestions, questionTicket, readQuestion } from '../tools/supervisor-inbox.mjs'
 
 import { trackCrewChanges } from './changes.mjs'
+import { consumeUiActions, maxText, readRegistry, runOperatorChat, sanitizeUiState, ticketPattern, ticketWorktree, uuidPattern, writeUiState } from './operator.mjs'
 
 // The Markdown module is inlined so the page stays a single script under the CSP.
 const markdown = (await readFile(new URL('./markdown.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
@@ -274,7 +275,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
   const scanChanges = trackCrewChanges(state)
   const identity = createHash('sha256').update(JSON.stringify([workspace,etendo,mode,[...new Set(roots)].sort()])).digest('base64url')
   const page = template.replace('<html lang="es">', '<html lang="es" data-ui="' +
-    (etendo ? 'etendo' : mode ? 'project-transcripts' : 'project') + '"' + '>')
+    (etendo ? 'etendo' : mode ? 'project-transcripts' : 'project') + '"' + (etendo && mode === '--claude' ? ' data-operator="1"' : '') + '>')
     .replace('<title>Crew · Etendo AI</title>', () => {
       const projectName = etendo ? 'Etendo AI' : navigation ? basename(workspace) : ''
       return '<title>Crew' + (projectName ? ' · ' + escapeHtml(projectName) : '') + '</title>'
@@ -347,6 +348,42 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         }
         return json(503, {error:'Supervisor inbox unavailable'})
       }
+    }
+    if (etendo && mode === '--claude' && req.method === 'POST' && /^\/operator-(?:chat|ui\/(?:state|actions))(?:\?|$)/.test(req.url ?? '')) {
+      const origin = 'http://' + host
+      const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
+      const site = req.headers['sec-fetch-site']
+      const type = String(req.headers['content-type'] ?? '').split(';')[0].trim()
+      if (req.socket.remoteAddress !== '127.0.0.1' && req.socket.remoteAddress !== '::ffff:127.0.0.1' ||
+          req.headersDistinct.host?.length !== 1 || (site && site !== 'same-origin') ||
+          req.headers.origin !== origin || req.headers['x-crew-request'] !== 'operator' || type !== 'text/plain') {
+        req.resume(); return json(403, {error:'Forbidden'})
+      }
+      const url = new URL(req.url, origin)
+      const chat = url.pathname === '/operator-chat'
+      const ticket = url.searchParams.get('ticket') ?? '', session = url.searchParams.get('session') || undefined
+      if ([...url.searchParams.keys()].some(key => !(chat ? ['ticket', 'session'] : ['ticket']).includes(key)) ||
+          !ticketPattern.test(ticket) || (session && !uuidPattern.test(session))) { req.resume(); return json(400, {error:'Invalid request'}) }
+      const limit = chat ? maxText : url.pathname.endsWith('/state') ? 16384 : 16
+      const chunks = []; let size = 0
+      for await (const chunk of req) {
+        size += chunk.length
+        if (size <= limit) chunks.push(chunk)
+        else if (size > 1024 * 1024) { req.destroy(); return }
+      }
+      if (size > limit) return json(413, {error:'Message too long'})
+      const body = Buffer.concat(chunks).toString('utf8')
+      try {
+        if (chat) return json(200, await runOperatorChat({workspace, state, ticket, text:body, sessionId:session}))
+        await ticketWorktree(workspace, ticket)
+        if (url.pathname.endsWith('/state')) {
+          let parsed
+          try { parsed = JSON.parse(body) } catch { return json(400, {error:'Invalid state'}) }
+          await writeUiState(state, ticket, sanitizeUiState(parsed, ticket))
+          return json(200, {chat:(await readRegistry(state))[ticket]?.chat ?? []})
+        }
+        return json(200, {actions:await consumeUiActions(state, ticket)})
+      } catch (error) { return json(error.status ?? 500, {error:error.status ? error.message : 'Operator request failed'}) }
     }
     if (req.method !== 'GET') return send(403, 'text/plain', 'Forbidden')
     if (req.url === '/') return send(200, 'text/html; charset=utf-8',
@@ -442,6 +479,7 @@ export async function startUi(logPath, options = {}) {
     }
     console.log(`Crew en vivo · ${url}`)
   })
+  return server
 }
 
 async function readProjectRegistry(file) {

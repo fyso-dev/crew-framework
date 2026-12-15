@@ -397,6 +397,15 @@ details[open] > summary .more::before { content:"Ocultar"; }
 #review-queue .queue-motion { display:inline-block; flex:none; width:12px; height:12px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; color:var(--fy-ok); animation:queue-motion .8s linear infinite; }
 @keyframes queue-motion { to { transform:rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { #review-queue .queue-motion { animation:none; } }
+html[data-operator] .shell:has(#operator-chat:not([hidden])) { grid-template-columns:220px minmax(0,1fr) 300px; }
+#operator-chat { min-width:0; display:grid; grid-template-rows:auto minmax(0,1fr) auto; gap:8px; align-self:start; max-height:calc(100vh - 120px); }
+#operator-chat[hidden] { display:none; }
+#operator-log { overflow:auto; display:grid; gap:6px; min-height:120px; }
+#operator-log p { margin:0; padding:6px 8px; border:1px solid var(--fy-line); border-radius:8px; white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; }
+#operator-log p.me { background:var(--fy-soft,#f3efff); }
+#operator-log p.note { font-style:italic; color:var(--fy-muted,#666); border-style:dashed; }
+#operator-form { display:grid; gap:5px; }
+#operator-form textarea { min-height:64px; resize:vertical; }
 </style>
 <header class="topbar">
 <div class="brand"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="8" fill="#6e1fff"/><rect x="8" y="8" width="4" height="9" rx="2" fill="#fff"/><rect x="16" y="8" width="4" height="9" rx="2" fill="#fff"/><path d="M10.5 20.5q3.5 2.5 7 0" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg><span>Crew</span><small>Etendo AI</small></div>
@@ -456,6 +465,9 @@ details[open] > summary .more::before { content:"Ocultar"; }
 <p id="project-role-method" hidden>Actividad del registro reciente del proyecto. Activo con al menos cinco sesiones o inicios y actividad en los últimos 90 días. Especialista con uso observado. Dormido sin actividad observada.</p></details>
 </section><div id="catalog-list"></div>
 </section></main>
+<aside id="operator-chat" aria-label="Chat del operador" hidden><h2 class="side-title">Operador (Claude)</h2><div id="operator-log" role="log" aria-live="polite"></div>
+<form id="operator-form"><label for="operator-draft">Mensaje para Crew</label><textarea id="operator-draft" maxlength="4000" required></textarea>
+<button class="thread-link" id="operator-send" type="submit">Enviar</button><small id="operator-feedback" role="status"></small></form></aside>
 </div>
 <script>
 /*__MARKDOWN__*/
@@ -1909,6 +1921,112 @@ function closeThread() {
 function focusNarrative(id) {
   const trigger = [...timeline.querySelectorAll('[data-thread]')].find(link => link.dataset.thread === id);
   (trigger ?? (id === 'supervisor' && !openSupervisor.hidden ? openSupervisor : document.querySelector('#narrative-heading'))).focus();
+}
+
+const operatorPane = document.querySelector('#operator-chat');
+if (document.documentElement.dataset.operator) {
+  const log = document.querySelector('#operator-log'), draft = document.querySelector('#operator-draft');
+  const feedback = document.querySelector('#operator-feedback'), send = document.querySelector('#operator-send');
+  const threads = new Map();
+  const operatorIds = new Set();   // the operator's own conversations: never shown to it as sessions to continue
+  const acks = [];                 // outcome of the latest UI actions, reported with the next state
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  const ticketNow = () => selected && /^ETP-[0-9]+$/.test(selected) ? selected : '';
+  const paint = () => {
+    const ticket = ticketNow();
+    operatorPane.hidden = !ticket;
+    log.replaceChildren(...(threads.get(ticket)?.messages ?? []).map(item => element('p', item.text, item.me ? 'me' : item.note ? 'note' : '')));
+    log.scrollTop = log.scrollHeight;
+  };
+  const note = text => {
+    const ticket = ticketNow();
+    if (!ticket) return;
+    (threads.get(ticket) ?? threads.set(ticket, {messages:[], session:''}).get(ticket)).messages.push({note:true, text});
+    paint();
+  };
+  // Claude conversations of the selected ticket that the page is showing, without the operator's own.
+  const claudeThreads = () => visibleThreads.filter(thread => uuid.test(thread.sessionId) && !operatorIds.has(thread.sessionId) &&
+    (!thread.session || thread.session === selected) && String(thread.provider ?? usage[thread.sessionId]?.provider ?? 'Claude').toLowerCase() === 'claude');
+  const call = (path, ticket, body) => fetch('operator-ui/' + path + '?' + new URLSearchParams({ticket}), {method:'POST', cache:'no-store',
+    signal:AbortSignal.timeout(5000), headers:{'Content-Type':'text/plain', 'X-Crew-Request':'operator'}, body});
+  let lastSignature = '', lastSent = 0, publishing = false;
+  async function publish() {
+    const ticket = ticketNow();
+    if (!ticket || publishing) return;
+    const body = JSON.stringify({session:uuid.test(chosenSession) && !operatorIds.has(chosenSession) ? chosenSession : '', live:live.checked, acks:acks.slice(-10),
+      threads:claudeThreads().slice(-40).map(thread => ({sessionId:thread.sessionId, agent:String(thread.agent ?? ''), run:String(thread.run ?? ''), time:String(thread.time ?? ''),
+        provider:String(thread.provider ?? usage[thread.sessionId]?.provider ?? 'Claude')}))});
+    if (body === lastSignature && Date.now() - lastSent < 5000) return;
+    publishing = true;
+    try {
+      const response = await call('state', ticket, body);
+      if (response.ok) {
+        for (const id of (await response.json()).chat ?? []) if (uuid.test(id)) operatorIds.add(id);
+        lastSignature = body; lastSent = Date.now();
+      }
+    } catch {} finally { publishing = false; }
+  }
+  // Every action is checked again here, then applied with the page's own functions. Nothing else can be asked of the page.
+  function apply(action) {
+    const id = String(action?.id ?? '');
+    const result = (ok, reason = '') => ({id, ok, reason});
+    if (action?.type === 'set_live' && typeof action.enabled === 'boolean') {
+      live.checked = action.enabled;
+      saveSelection();
+      note('Vista en vivo ' + (action.enabled ? 'activada' : 'desactivada') + ' por el operador.');
+      return result(true);
+    }
+    if (action?.type === 'select_session' && typeof action.sessionId === 'string') {
+      if (action.sessionId === '') {
+        chosenSession = ''; followThread = false;
+        saveSelection(); showThread();
+        note('Conversación cerrada por el operador.');
+        return result(true);
+      }
+      const thread = claudeThreads().find(item => item.sessionId === action.sessionId);
+      if (!thread) return result(false, 'not-visible');
+      chosenSession = thread.sessionId;
+      saveSelection({push:true}); showThread();
+      note('Conversación abierta por el operador: ' + roleLabel(thread.agent) + ', ejecución ' + thread.run + '.');
+      return result(true);
+    }
+    return result(false, 'unsupported');
+  }
+  let pulling = false;
+  async function pull() {
+    const ticket = ticketNow();
+    if (!ticket || pulling) return;
+    pulling = true;
+    try {
+      const response = await call('actions', ticket, '');
+      if (!response.ok) return;
+      const {actions = []} = await response.json();
+      for (const action of actions.slice(0, 8)) acks.push(apply(action));
+      acks.splice(0, Math.max(0, acks.length - 10));
+    } catch {} finally { pulling = false; }
+  }
+  setInterval(() => {
+    if (operatorPane.hidden !== !ticketNow()) paint();
+    void pull().then(publish);
+  }, 1000);
+  document.querySelector('#operator-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const ticket = ticketNow(), text = draft.value.trim();
+    if (!ticket || !text || send.disabled) return;
+    const thread = threads.get(ticket) ?? threads.set(ticket, {messages:[], session:''}).get(ticket);
+    thread.messages.push({me:true, text}); draft.value = ''; send.disabled = true; feedback.textContent = 'Enviando…'; paint();
+    await publish();
+    try {
+      const query = new URLSearchParams({ticket, ...(thread.session ? {session:thread.session} : {})});
+      const response = await fetch('operator-chat?' + query, {method:'POST', cache:'no-store', signal:AbortSignal.timeout(130000),
+        headers:{'Content-Type':'text/plain', 'X-Crew-Request':'operator'}, body:text});
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || 'Error');
+      thread.session = body.sessionId; operatorIds.add(body.sessionId);
+      thread.messages.push({me:false, text:body.reply}); feedback.textContent = '';
+    } catch (error) { feedback.textContent = 'No se pudo enviar: ' + error.message; }
+    send.disabled = false; paint();
+  });
 }
 
 const supervisorForm = document.querySelector('#supervisor-form');
