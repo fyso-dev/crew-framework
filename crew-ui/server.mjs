@@ -211,6 +211,23 @@ function linkLaunches(events, launches, available) {
   })
 }
 
+async function reviewQueue(state) {
+  const folder = resolve(state, 'sessions');
+  const file = resolve(folder, 'review-queue.sqlite');
+  if (!(await lstat(folder).catch(() => null))?.isDirectory()) return [];
+  const metadata = await lstat(file).catch(() => null);
+  if (!metadata?.isFile() || metadata.nlink !== 1 || (metadata.mode & 0o077)) return [];
+  try {
+    const { DatabaseSync } = await import('node:sqlite');
+    const db = new DatabaseSync(file, {readOnly:true});
+    try {
+      return db.prepare('SELECT ticket, status, priority, note FROM tasks WHERE status <> ? ORDER BY priority, id LIMIT 100')
+        .all('done').filter(row => /^ETP-[0-9]+$/.test(row.ticket))
+        .map(({ticket,status,priority,note}) => ({ticket,status,priority,note:bounded(note,240)}));
+    } finally { db.close(); }
+  } catch { return []; }
+}
+
 export async function startUi(logPath, {etendo = false, mode, transcriptRoots = []} = {}) {
   const log = resolve(logPath)
   const state = dirname(log)
@@ -324,7 +341,7 @@ export async function startUi(logPath, {etendo = false, mode, transcriptRoots = 
       const instructions = {...codex.instructions, ...claude.instructions}
       const progressEvents = project ? [...linked, ...native.filter(event => event.marker)] : linked
       const body = JSON.stringify({events:events.map(({executionId,live,lastActivity,...event}) => event),
-        progress:progress(progressEvents,{etendo}), usage:{...codex.usage, ...claude.usage}, instructions,
+        progress:progress(progressEvents,{etendo}), queue:etendo ? await reviewQueue(state) : [], usage:{...codex.usage, ...claude.usage}, instructions,
         limits:codex.limits ?? [], optimization:etendo ? await optimizationReports(log) : await projectOptimization(state,crew), changes:await scanChanges(),
         files:await crewFiles(workspace, Object.values(instructions).map(item => item.role))})
       headers.ETag = '"' + createHash('sha256').update(body).digest('base64url') + '"'

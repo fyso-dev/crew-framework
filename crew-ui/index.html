@@ -367,6 +367,9 @@ details[open] > summary .more::before { content:"Ocultar"; }
   .hero { padding:18px; gap:16px; }
   .nums { grid-template-columns:repeat(2,minmax(0,1fr)); }
 }
+#review-queue .queue-motion { display:inline-block; flex:none; width:12px; height:12px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; color:var(--fy-ok); animation:queue-motion .8s linear infinite; }
+@keyframes queue-motion { to { transform:rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { #review-queue .queue-motion { animation:none; } }
 </style>
 <header class="topbar">
 <div class="brand"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="8" fill="#6e1fff"/><rect x="8" y="8" width="4" height="9" rx="2" fill="#fff"/><rect x="16" y="8" width="4" height="9" rx="2" fill="#fff"/><path d="M10.5 20.5q3.5 2.5 7 0" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg><span>Crew</span><small>Etendo AI</small></div>
@@ -385,10 +388,11 @@ details[open] > summary .more::before { content:"Ocultar"; }
 <a class="navitem" id="improve-nav" href="#view=improve"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 17l6-6 4 4 6-6"/><path d="M14 9h6v6"/></svg>Mejora continua<span class="count warn" id="improve-count" hidden></span></a>
 <a class="navitem" id="optimization-nav" href="#view=token-saver"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M13 3 5 14h6l-1 7 8-11h-6z"/></svg>Token Saver</a>
 </nav>
+<section id="review-queue" aria-label="Cola de revisión" hidden></section>
 <div class="side-title">Tus sesiones</div>
 <nav id="sessions" aria-label="Sesiones"></nav></aside>
 <main>
-<div class="page-head"><h1 id="heading">Tu equipo está en marcha</h1><p class="lead" id="lead"></p></div>
+<div class="page-head"><h1 id="heading">Tu equipo está en marcha</h1><p class="lead" id="lead"></p><p id="task-pull-requests" hidden></p></div>
 <section id="crew-strip" aria-label="Quién está trabajando" hidden></section>
 <div id="conversations" class="split">
 <section class="pane" aria-labelledby="narrative-heading"><div><div class="pane-bar"><h2 id="narrative-heading" tabindex="-1">Conversación de Crew</h2>
@@ -461,6 +465,7 @@ let followThread = false;
 let roleChoice = '', roleOptions = '', hasLoaded = false;
 live.checked = new URLSearchParams(location.hash.slice(1)).get('live') !== '0';
 let progressData = [];
+let reviewQueue = [];
 function improvementView() {
   return new URLSearchParams(location.hash.slice(1)).get('view') === 'improve';
 }
@@ -620,7 +625,51 @@ function sync(container, events, nodes, emptyText, draw = renderEvent, identify 
 function recordKey(e) {
   return JSON.stringify([e.type,e.session,e.sessionId,e.callId ?? (e.type === 'thread' ? null : e.time),e.agent,e.action]);
 }
+function renderTaskPullRequests(ticket) {
+  const panel = document.querySelector('#task-pull-requests');
+  const links = new Map();
+  if (ticket) for (const event of all) {
+    if (event.session !== ticket || event.type !== 'message') continue;
+    for (const match of event.text.matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\b/g)) {
+      const [, repository, number] = match;
+      if (repository.split('/').some(part => part === '.' || part === '..')) continue;
+      const url = 'https://github.com/' + repository + '/pull/' + number;
+      links.set(url.toLowerCase(), {url, label: repository + ' #' + number});
+    }
+  }
+  panel.hidden = links.size === 0;
+  panel.replaceChildren(...(links.size ? ['PR vinculados ', ...[...links.values()].flatMap(({url, label}) => {
+    const link = element('a', label, 'pill soft session-link');
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    return [link, ' '];
+  })] : []));
+}
+
+function renderReviewQueue() {
+  const panel = document.querySelector('#review-queue');
+  panel.hidden = !reviewQueue.length;
+  const labels = {
+    running:'En curso', waiting:'En espera', checkpoint:'En punto de control', queued:'En pausa',
+  };
+  panel.replaceChildren(element('h2','Cola de revisión','side-title'), ...reviewQueue.map(item => {
+    const link = element('a', undefined, 'navitem');
+    link.href = '#' + new URLSearchParams({ticket:item.ticket});
+    link.title = item.note || item.ticket;
+    const label = item.status === 'queued' && item.priority === 0 ? 'Próximo turno' : labels[item.status] || item.status;
+    if (item.status === 'running') {
+      const icon = element('span', undefined, 'queue-motion');
+      icon.setAttribute('aria-hidden', 'true');
+      link.append(icon);
+    }
+    link.append(element('span', item.ticket, 'label'), element('small', label));
+    return link;
+  }));
+}
+
 function render(force = false) {
+  renderReviewQueue();
   const pinned = force || (live.checked && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90);
   const sessionEvents = all.filter(event => event.type !== 'activity' || isConversationActivity(event.action));
   const keys = [...new Set([...sessionEvents].reverse().map(e => e.session).concat(optimization.reports.map(report => report.ticket)))];
@@ -669,6 +718,7 @@ function render(force = false) {
   const improveCount = document.querySelector('#improve-count');
   improveCount.textContent = String((optimization.improvements ?? []).length);
   improveCount.hidden = !(optimization.improvements ?? []).length;
+  renderTaskPullRequests(showImprove || showProgress || showOptimization || showCatalog ? '' : selected);
   document.querySelector('#heading').textContent = showImprove ? 'Mejora continua' : showProgress ? 'Seguimiento' : showCatalog ? 'Mi Crew' : showOptimization ? 'Token Saver' : selected || 'Tu equipo está en marcha';
   document.querySelector('#lead').textContent = showImprove ? 'Crew aprende de cada ticket: detecta lo que costó de más, propone un cambio chico y comprueba si ayudó.'
     : showProgress ? 'Cómo avanza cada ticket, paso a paso, y quién del equipo se encargó.'
@@ -2121,7 +2171,7 @@ async function refresh() {
     const res = await fetch('events', {cache:'no-store', headers: etag ? {'If-None-Match':etag} : {}});
     if (res.status !== 304) {
       if (!res.ok) throw new Error();
-      ({events:all, progress:progressData = [], usage, optimization = {reports:[]}, limits = [], changes = [], instructions = {}, files = {purpose:null, roles:{}}} = await res.json());
+      ({events:all, progress:progressData = [], queue:reviewQueue = [], usage, optimization = {reports:[]}, limits = [], changes = [], instructions = {}, files = {purpose:null, roles:{}}} = await res.json());
       etag = res.headers.get('ETag') ?? '';
       hasLoaded = true;
       render();
