@@ -93,6 +93,20 @@ test('the default role creates a private tool and reuses it on fresh input from 
   assert.equal(JSON.parse(fx.tool(['show','failures']).stdout).runs,2)
 })
 
+test('the tool maker cannot start a writable worker or a generic command', t => {
+  const fx = fixture(t)
+  const restricted = {CREW_AGENT:'tool-maker'}
+  for (const command of ['run','context']) {
+    const result = fx.run([command,'--state-root','../state','sample',process.execPath,'-e','process.exit(0)'],'',restricted)
+    assert.notEqual(result.status,0)
+    assert.match(result.stderr,/tool-maker/)
+  }
+  const run = fx.run(['evolve','--state-root','../state'],'',restricted)
+  assert.notEqual(run.status,0)
+  assert.match(run.stderr,/tool-maker/)
+  assert.equal(fx.tool(['list'],'',restricted).status,0)
+})
+
 test('compose strict JSON field selection, grouping and counts without evaluating data', t => {
   const fx = fixture(t)
   const json = (id,status='failed') => JSON.stringify({id,status,private:'discard'})

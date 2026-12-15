@@ -64,6 +64,9 @@ const label = isRun ? args.shift() : command
 const executionId = isRun ? randomUUID() : undefined
 const executor = isRun && (args[0] === 'node' || args[0] === process.execPath) ? 'node' : 'process'
 const valid = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/.test(value)
+if ((agent === 'tool-maker' || process.env.CREW_MAKING_TOOL) && !['status','tool'].includes(command)) {
+  throw Error('The tool-maker role can only inspect status and use approved local tools')
+}
 if (![session, agent, label].every(valid)) throw Error('Invalid session, agent or action label')
 if (isRun && !valid(model)) throw Error('Invalid model')
 const version = readFileSync(new URL('./VERSION', import.meta.url), 'utf8').trim()

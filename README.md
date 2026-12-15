@@ -230,7 +230,9 @@ For example, start in a disposable Git worktree with two sample text files, `a.t
 }
 ```
 
-The caller needs an assigned `CREW_SESSION` and an authorized `CREW_AGENT` (`operator` here). The grants `start`, `review`, `complete` and `block` are required. Omit `retry` to forbid automatic corrections. The host reserves `reviewer` for separate read-only Codex processes. Use a trusted launcher to assign identities and protect state outside the worker's writable workspace. The local policy checks the assigned name and relies on the launcher's existing access controls.
+The caller needs an assigned `CREW_SESSION` and an authorized `CREW_AGENT` (`operator` here). The grants `start`, `review`, `complete` and `block` are required. Omit `retry` to forbid automatic corrections. To allow a worker to suggest a tool, explicitly add `propose-tool` to the coordinator's grants. A ready response may include `toolProposal` with a name and a declarative spec using synthetic examples. The host records at most one inactive candidate per task, tagged with the queue, task, attempt and author. The proposal supplies no acceptance evidence. Test fresh cases and approve separately. The dedicated `tool-maker` role cannot launch general commands or writable workers through Crew.
+
+The host reserves `reviewer` for separate read-only Codex processes. Use a trusted launcher to assign identities and protect state outside the worker's writable workspace. The local policy checks the assigned name and relies on the launcher's existing access controls.
 
 Save this array in `../state/.crew/history/sprint.queue.json`. Use 1–100 tasks, distinct worktree-relative output files and optional dependencies on earlier task IDs. Include every file needed to verify each result. Files may be created during the turn. Aliases, symlinks and shared output paths are rejected.
 

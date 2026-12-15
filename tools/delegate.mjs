@@ -20,7 +20,7 @@ const limits = 'Review only the operator goal and the selected worktree using re
   'Do not call crew say or quote private inbox questions, prompts, or credentials.'
 
 function validRole(role) {
-  return typeof role === 'string' && role.length <= 48 && roleName.test(role)
+  return typeof role === 'string' && role !== 'tool-maker' && role.length <= 48 && roleName.test(role)
 }
 
 function validText(value, maximum) {
@@ -102,6 +102,9 @@ function profileCatalog(profiles) {
 }
 
 async function delegate() {
+  if (process.env.CREW_AGENT === 'tool-maker' || process.env.CREW_MAKING_TOOL || process.env.CREW_EVOLVING) {
+    throw Error('Delegation is disabled for this role or supervised turn')
+  }
   if (process.env.CREW_DELEGATING) throw Error('Nested delegation is disabled')
   if (!questionTicket.test(process.env.CREW_SESSION ?? '')) throw Error('An assigned CREW_SESSION is required')
   const [root, directory, goal] = parseOptions(process.argv.slice(2))

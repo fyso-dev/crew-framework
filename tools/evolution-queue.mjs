@@ -3,6 +3,7 @@ import { append, journal, records } from './queue-journal.mjs'
 import { join } from 'node:path'
 import { appendSessionLog } from './state-root.mjs'
 import { hash, queueInputs, revision, runCheck, safeOutputs, validId } from './queue-check.mjs'
+import { proposeTool, toolDirectory } from './tool-registry.mjs'
 import { revokedLessons } from './project.mjs'
 
 const terminal = phase => phase === 'done' || phase === 'blocked'
@@ -51,7 +52,18 @@ function validTransition(event, prior, input) {
     (event.to !== 'done' || (event.decision === 'approve' && event.review === 'reviewer'))
 }
 
-function prompt(goal, task, attempt, diagnosis, proof) {
+// Only the host may create an inert candidate. Invalid optional proposals
+// cannot run code, approve a tool or turn a correct task into a failure.
+function candidate(root, proposal, identity, origin, allowed) {
+  if (!allowed) return { stage:'denied' }
+  try {
+    if (Object.keys(proposal).length !== 2 || !proposal.name || !proposal.spec ||
+        Buffer.byteLength(JSON.stringify(proposal)) > 65536) throw Error('Invalid proposal')
+    return proposeTool(toolDirectory(root,true), proposal.name, proposal.spec, identity, origin)
+  } catch { return { stage:'invalid' } }
+}
+
+function prompt(goal, task, attempt, diagnosis, proof, proposals) {
   const data = { task, attempt, diagnosis, proof }
   return [
     'Work only within the operator goal and the listed files. Do not commit, message others, change permissions,',
@@ -61,6 +73,11 @@ function prompt(goal, task, attempt, diagnosis, proof) {
     proof
       ? 'Independently inspect the actual files read-only against the goal. Return { "attempt": "...", "proof": "...", "decision": "approve" | "changes" | "blocked" }. Echo both exact IDs. For changes or blockers add a short reason code (letters, digits, dots, underscores or hyphens).'
       : 'Inspect existing work first. Make only necessary changes. Address the diagnosis if present. The host runs acceptance tests and a separate review. Return { "attempt": "...", "status": "ready" } with the exact attempt ID, or status "blocked" with a short reason code. Use reason "transient" and retryable: true only for a temporary problem with a different safe approach.',
+    ...(proposals && !proof ? [
+      'For repeated work you may include toolProposal: {name, spec:{steps,examples}} on ready. This only proposes an inactive candidate.',
+      'Use a short lowercase hyphenated name, 1-8 operations (include with any, where with key and equals, pick with keys, unique, sort, count),',
+      'and 2-10 distinct synthetic examples with input and output arrays of lines. No workspace contents, secrets or executable text.',
+    ] : []),
     'Queue data: ' + JSON.stringify(data),
   ].join('\n')
 }
@@ -176,7 +193,7 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
     const started = performance.now()
     let answer, usage, reason
     try {
-      usage = await invokeCodex(prompt(goal, task, current.attempt, current.diagnosis, current.proof),
+      usage = await invokeCodex(prompt(goal, task, current.attempt, current.diagnosis, current.proof, input.proposals),
         text => { answer = text }, { review, timeoutMs })
     } catch (error) {
       usage = error.usage ?? null
@@ -203,6 +220,11 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
     } else if (reply.status === 'ready') {
       const revision = digest(task)
       if (!revision) return fail(task, 'missing-output', metrics)
+      if (Object.hasOwn(reply,'toolProposal')) {
+        const allowed = input.proposals && !events.some(e => e.task === task.id && e.proposal?.stage === 'candidate')
+        metrics.proposal = candidate(root,reply.toolProposal,identity,
+          {queue:name,task:task.id,attempt:current.attempt},allowed)
+      }
       move(task, 'checking', { ...metrics, revision })
     } else if (reply.status === 'blocked' && validId(reply.reason)) {
       fail(task, reply.reason === 'transient' && reply.retryable === true ? 'transient' : 'worker-blocked',

@@ -553,3 +553,36 @@ test('one fully written event after the cursor survives a crash before cursor re
   assert.deepEqual(fx.calls().map(row => row.role),['worker','reviewer'])
   assert.equal(JSON.parse(readFileSync(head,'utf8')).count,fx.audit('lag').length)
 })
+
+test('a supervised worker can only propose an inactive recipe under a specific grant', t => {
+  const fx = fixture(t)
+  const {actions} = fx
+  for (const mode of ['denied','invalid','stale-attempt','candidate']) {
+    fx.policy({agents:{operator:mode === 'denied' ? actions : [...actions,'propose-tool']}})
+    fx.seed(mode,1)
+    const r = fx.invoke(mode,mode,2,{FIXTURE_TOOL:mode})
+    assert.equal(r.status,mode === 'stale-attempt' ? 2 : 0,r.stdout+r.stderr)
+    const rows = fx.audit(mode)
+    const proposal = rows.find(e => e.proposal)?.proposal
+    assert.doesNotMatch(JSON.stringify(rows),/sensitive-example|unexpected-command/)
+    if (mode === 'stale-attempt') assert.equal(proposal,undefined)
+    else if (mode !== 'candidate') assert.equal(proposal?.stage,mode)
+    else {
+      assert.equal(proposal.stage,'candidate')
+      assert.equal(proposal.active,false)
+      assert.equal(proposal.tests,2)
+      const load = () => JSON.parse(fx.run('tool','--state-root','../state','show',mode).stdout)
+      assert.equal(load().origin.task,rows[0].task)
+      assert.equal(load().origin.attempt,rows[0].attempt)
+      assert.equal(load().origin.queue,mode)
+      assert.equal(load().proof,proposal.proof)
+      assert.equal(load().active,false)
+      assert.notEqual(fx.run('tool','--state-root','../state','approve',mode,proposal.proof).status,0)
+      const calls = fx.calls().length
+      assert.equal(fx.invoke(mode).status,0)
+      assert.equal(fx.calls().length,calls)
+      assert.equal(load().history.length,1)
+    }
+  }
+  assert.deepEqual(JSON.parse(fx.run('tool','--state-root','../state','list').stdout).map(r=>r.name),['candidate'])
+})

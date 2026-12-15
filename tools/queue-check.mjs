@@ -50,7 +50,7 @@ export function queueInputs(root, name, agent) {
   const permissions = policy?.agents?.[agent]
   const timeoutMs = policy?.timeoutMs ?? 120000
   const revoked = policy?.revokedLessons ?? []
-  if (agent === 'reviewer' || !Array.isArray(permissions) ||
+  if (['reviewer','tool-maker'].includes(agent) || !Array.isArray(permissions) ||
       !['start', 'review', 'complete', 'block'].every(action => permissions.includes(action))) {
     throw Error('Queue permissions required')
   }
@@ -83,7 +83,8 @@ export function queueInputs(root, name, agent) {
   const unchanged = () => readStateFile(configFile) === config && readStateFile(goalFile) === goal &&
     readStateFile(queueFile) === source && [...checks.values()].every(({path, digest}) =>
       lstatSync(path).nlink === 1 && hash(readStateFile(path)) === digest)
-  return { history, goal, tasks, checks, timeoutMs, fingerprint, unchanged, retry: permissions.includes('retry') }
+  return { history, goal, tasks, checks, timeoutMs, fingerprint, unchanged,
+    retry: permissions.includes('retry'), proposals: permissions.includes('propose-tool') }
 }
 
 // Bind evidence to the actual declared artifacts, including uncommitted bytes.
