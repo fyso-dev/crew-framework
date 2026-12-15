@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, writeSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
-import { revokedLessons } from './project.mjs'
+import { acceptedEvolution, revokedLessons } from './project.mjs'
 import { openStateLog, readStateFile, stateDirectory } from './state-root.mjs'
 
 // Keep a stable inode. The OS releases the lock when the runner and worker
@@ -46,10 +46,15 @@ export function evolutionHistory(root, session, goal) {
   const turns = records.filter(record => record.evolution?.session === session && record.evolution.goal === key)
   const recent = turns.slice(-2)
   const contribution = turns.findLast(record => record.evolution.contribute === true &&
-    record.status === 'resolved' && record.lesson?.scope === 'candidate')
+    ['resolved', 'checkpoint'].includes(record.status) && record.lesson?.scope === 'candidate')
   const revoked = revokedLessons(root, records)
-  const lessonIds = new Set(records.filter(({ id, lesson }) => {
+  const lessonIds = new Set(records.filter(record => {
+    const {id,lesson,evolution,status} = record
     if (revoked.has(id)) return false
+    // An unfinished checkpoint can inform only its own continuation.
+    const continuing = status === 'checkpoint' && evolution?.status === 'verified' &&
+      evolution.session === session && evolution.goal === key
+    if (evolution && !continuing && !acceptedEvolution(record)) return false
     if (typeof lesson === 'string') return lesson.trim() !== ''
     return ['local', 'candidate'].includes(lesson?.scope) && typeof lesson.text === 'string' && lesson.text.trim() !== ''
   }).map(record => record.id))
@@ -107,18 +112,18 @@ export function providerUsage(usage) {
   return Object.fromEntries(keys.map((key, index) => [key, values[index]]))
 }
 
-export function recordEvolutionOutcome(history, result, { session, agent, model, durationMs, usage, contribute }) {
+export function recordEvolutionOutcome(history, result, { session, agent, model, durationMs, usage, contribute, acceptance }) {
   const record = {
-    id: randomUUID(),
+    id: acceptance?.attempt ?? randomUUID(),
     task: result.outcome,
-    status: result.status === 'blocked' ? 'blocked' : 'resolved',
+    status: result.status === 'complete' ? 'resolved' : result.status === 'verified' ? 'checkpoint' : 'blocked',
     evidence: result.evidence,
     agents: { [agent]: null },
     lesson: result.lesson ?? null,
     reuses: result.reuses ?? [],
-    evolution: { session, goal: history.key, model, status: result.status, next: result.next, blocker: result.blocker, durationMs, usage },
+    evolution: { session, goal: history.key, model, status: result.status, next: result.next, blocker: result.blocker, durationMs, usage, acceptance },
   }
-  if (contribute && record.status === 'resolved' && record.lesson?.scope === 'candidate') {
+  if (contribute && record.status !== 'blocked' && record.lesson?.scope === 'candidate') {
     record.evolution.contribute = true
   }
   const fd = openStateLog(history.file)

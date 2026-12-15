@@ -64,6 +64,9 @@ const label = isRun ? args.shift() : command
 const executionId = isRun ? randomUUID() : undefined
 const executor = isRun && (args[0] === 'node' || args[0] === process.execPath) ? 'node' : 'process'
 const valid = value => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/.test(value)
+if ((agent === 'tool-maker' || process.env.CREW_MAKING_TOOL) && !['status','tool'].includes(command)) {
+  throw Error('The tool-maker role can only inspect status and use approved local tools')
+}
 if (![session, agent, label].every(valid)) throw Error('Invalid session, agent or action label')
 if (isRun && !valid(model)) throw Error('Invalid model')
 const version = readFileSync(new URL('./VERSION', import.meta.url), 'utf8').trim()
@@ -165,16 +168,24 @@ async function execute(config, started, output) {
     await localTool(stateRoot, args, {session,agent,model:process.env.CREW_MODEL ?? config.evolution?.model ?? 'gpt-6-luna'})
     return 0
   }
-  if (command === 'evolve' && !args.length) {
+  if (command === 'plan' || (command === 'evolve' && !args.length)) {
     if (process.env.CREW_EVOLVING) throw Error('Nested evolution is disabled')
     const runner = fileURLToPath(new URL('./debug.mjs', import.meta.url))
     const summaryFile = options.get('--contribute')
+    const planning = command === 'plan'
+    if (planning && (!valid(args[0]) || !process.env.CREW_SESSION || !process.env.CREW_AGENT ||
+        process.env.CREW_DELEGATING || !(args.length === 1 || (args.length === 2 && args[1] === 'report') ||
+          (args.length === 3 && args[1] === 'revise' && valid(args[2]))))) {
+      process.stderr.write('Use crew plan NAME [revise REASON | report] with an assigned session and agent.\n')
+      return 2
+    }
     const queue = options.get('--queue')
     if (queue && (!valid(queue) || !options.has('--supervise') || summaryFile ||
         !process.env.CREW_SESSION || !process.env.CREW_AGENT)) {
       throw Error('--queue requires a queue ID, --supervise, CREW_SESSION and CREW_AGENT, without --contribute')
     }
     const runnerArgs = [runner, '--evolve', stateRoot, summaryFile ?? '', options.get('--supervise') ?? '', queue ?? '']
+    if (planning) runnerArgs.push(args[0],args[2] ?? '',args[1] ?? '')
     const result = spawnSync(process.execPath, runnerArgs, {
       stdio: 'inherit',
       env: { ...process.env, CREW_EVOLVING: '1', CREW_SESSION: session,
@@ -236,7 +247,7 @@ async function execute(config, started, output) {
     }
     return 0
   }
-  else throw Error('Expected init, ui [--state-root <path>] [--claude|--codex], evolve [--supervise <turns>] [--queue <id> | --contribute <summary-file>], status, update, contribute <id> <summary-file>, report, recall <keywords>, tool <make|run|list|show|disable>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
+  else throw Error('Expected init, ui [--state-root <path>] [--claude|--codex], evolve [--supervise <turns>] [--queue <id> | --contribute <summary-file>], plan NAME [revise REASON | report], status, update, contribute <id> <summary-file>, report, recall <keywords>, tool <make|revise|test|approve|evaluate|rollback|run|list|show|disable>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
   const [program, ...parameters] = invocation
   const isGitCommit = isRun && basename(program) === 'git' && parameters[0] === 'commit'
   const previousHead = isGitCommit ? headSha(codeCwd) : null

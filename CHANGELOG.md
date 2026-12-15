@@ -2,7 +2,18 @@
 
 ## Unreleased
 
+- Require reviewed reference files for simple evolution completion. Pending checkpoints and exhausted turn budgets exit 2. Queue users retain independent behavioral checks and review.
+- Include chat, recovery and optimization records in local Git exclusions on initialization and compatible updates.
+- Run approved, pinned tools as local workers under an explicit grant, with the same acceptance checks and review as model edits.
+- Preserve pending candidates and retry limits across unrelated revisions. Recheck carried work before issuing a new review proof.
+- Report current per-criterion evidence and per-role usage, with optional operator-recorded costs and human interventions.
+- Prefer a still-authorized worker who completed a verified correction. Record excluded sources and honor revocation before dispatch.
+- Execute planned criteria in isolated copies with cumulative budgets, optional role substitution, fresh review and recoverable delivery.
+- Compile approved checks, file scopes and unordered criteria into versioned local plans with explicit revisions.
 - Add opt-in local task queues with bounded corrections, durable handoff, fresh acceptance checks, read-only review and revocable preflight lessons.
+- Allow explicitly authorized queue workers to suggest inactive tool candidates. Reserve tool-maker for its restricted workflow.
+- Compare tool output on fresh pairs and include setup and re-reads in measured net tokens. Quarantine versions that lose required information.
+- Keep new tools inactive until an operator reviews fresh tests. Versioned revisions support quarantine and rollback. Mi Crew lists approved recipes without exposing their inputs.
 - Include a default tool-maker role and `crew tool` for tested, reusable text and JSON transformations. Local use records input and output byte counts.
 - Reject stale supervised completion and failed model streams. Correct relative CI watcher roots, initial heartbeat timing and a first-turn chat reload race.
 

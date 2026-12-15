@@ -125,7 +125,8 @@ export function contribute(id, summaryFile, root = '.', { replay = false } = {})
   const matches = records.filter(item => item?.id === id)
   if (matches.length !== 1) throw new Error('Lesson id must identify exactly one record')
   const record = matches[0]
-  if (record.status !== 'resolved' || record.lesson?.scope !== 'candidate' || typeof record.lesson?.text !== 'string') {
+  const verified = record.status === 'checkpoint' && record.evolution?.status === 'verified'
+  if ((!verified && record.status !== 'resolved') || record.lesson?.scope !== 'candidate' || typeof record.lesson?.text !== 'string') {
     throw new Error('Lesson is not a resolved candidate lesson')
   }
 

@@ -1,5 +1,7 @@
 # Task history and learning
 
+Evolution also records a `checkpoint` for a verified turn with a pending goal. A checkpoint can support a local draft for review and never counts as an accepted goal. Its lesson is available only within the same goal and session. Blocked evolution notes stay private. General recall requires an accepted evolution outcome.
+
 Use `crew recall` with relevant terms before work. Apply only lessons that fit the current goal. A prior lesson's reuse does not prove that it worked.
 
 Record each closed task in `.crew/history/tasks.jsonl` with a unique `id`, `task`, `status` (`resolved` or `blocked`), verifiable `evidence`, an `agents` map, a `lesson`, and `reuses`. For each agent, record known cost in USD or `null` when unavailable. Do not double-count costs already included in a total. Cost entry is manual unless the project has verified provider data.
