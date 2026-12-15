@@ -91,18 +91,29 @@ function logBlock(fd, title, body, session, agent, model) {
   writeSync(fd, header + body + (body.endsWith('\n') ? '' : '\n'))
 }
 
-function invokeCodex(prompt, onMessage) {
+function invokeCodex(prompt, onMessage, { review = false, timeoutMs } = {}) {
   return new Promise((resolve, reject) => {
     let child
     try {
-      child = spawn('codex', ['exec', '--ephemeral', '--sandbox', evolving ? 'workspace-write' : 'read-only', ...(evolving ? ['--ignore-user-config'] : []), '--json', '-m', process.env.CREW_MODEL, '-'], {
+      child = spawn('codex', ['exec', '--ephemeral', '--sandbox', evolving && !review ? 'workspace-write' : 'read-only', ...(evolving ? ['--ignore-user-config'] : []), '--json', '-m', process.env.CREW_MODEL, '-'], {
         stdio: ['pipe', 'pipe', 'ignore', ...(evolving ? [3] : [])],
+        detached: Boolean(timeoutMs),
+        env: review ? { ...process.env, CREW_AGENT: 'reviewer' } : process.env,
       })
     } catch {
       reject(new Error('codex'))
       return
     }
 
+    let timedOut = false
+    const timer = timeoutMs && setTimeout(() => {
+      timedOut = true
+      // Queue workers own a process group so a timed-out helper cannot keep
+      // writing after the next attempt starts. Wait for close before returning.
+      if (child.pid) {
+        try { process.kill(-child.pid, 'SIGKILL') } catch { child.kill('SIGKILL') }
+      }
+    }, timeoutMs)
     let remainder = ''
     let turnCompleted = false
     let usage = null
@@ -143,9 +154,10 @@ function invokeCodex(prompt, onMessage) {
       }
     })
     child.on('close', code => {
+      clearTimeout(timer)
       if (remainder) consumeLine(remainder)
-      if (code !== 0 || spawnError || invalidOutput || turnFailed || !turnCompleted || !sawResponse) {
-        reject(Object.assign(new Error('codex result'), { usage }))
+      if (timedOut || code !== 0 || spawnError || invalidOutput || turnFailed || !turnCompleted || !sawResponse) {
+        reject(Object.assign(new Error('codex result'), { usage, timedOut }))
       } else {
         resolve(usage)
       }
@@ -313,7 +325,11 @@ async function main() {
   if (evolving) {
     if (process.env.CREW_LOCK_OWNER !== String(process.pid)) throw new Error('Missing evolution lock')
     if (budget !== null && (!Number.isInteger(budget) || budget < 1 || budget > 100)) throw new Error('Invalid turn budget')
-    process.exitCode = await evolve(identity)
+    const queue = process.argv[6]
+    if (queue) {
+      const { runQueue } = await import('./tools/evolution-queue.mjs')
+      process.exitCode = await runQueue({ root: stateRoot, name: queue, budget, identity, invokeCodex })
+    } else process.exitCode = await evolve(identity)
   } else {
     await runTurn(readTask(), identity)
   }

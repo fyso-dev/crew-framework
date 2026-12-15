@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { setTimeout as delay } from 'node:timers/promises'
 import { heartbeatInterval, heartbeatLifetime } from '../tools/run-liveness.mjs'
+import { fixture as queueFixture, compare } from './fixtures/evolution-queue.mjs'
 
 const source = fileURLToPath(new URL('../', import.meta.url))
 const read = file => readFileSync(file, 'utf8')
@@ -833,6 +834,16 @@ test('a packed release isolates project histories and carries a reviewed core ch
   run(second, 'update', '--state-root', '../crew-dev')
   assert.equal(JSON.parse(run(first, 'status')).framework, manifest.version)
   assert.equal(read(history), original)
+})
+
+test('the installed crew executable verifies two local tasks and reuses only a reviewed lesson', t => {
+  const {cli} = installedCrew(t)
+  const fx = queueFixture(t, cli)
+  const cold = compare(fx, 'first')
+  const warm = compare(fx, 'second')
+  assert.deepEqual([cold.launches, warm.launches, cold.retries, warm.retries], [1, 1, 1, 0])
+  assert.deepEqual([cold.reviews, warm.reviews], [2, 2])
+  t.diagnostic(JSON.stringify({ cold, warm }))
 })
 
 test('installed evolve recovers an opted-in candidate without launching a second turn', t => {

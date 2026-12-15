@@ -101,6 +101,20 @@ function loadProject(paths, { allowLegacy = false } = {}) {
   throw new Error('Project is not initialized; run init first')
 }
 
+// Revocation is a project decision. Keep historical outcomes intact while
+// excluding retired lessons from recall and new reuse claims.
+export function revokedLessons(root, records) {
+  const config = readJsonFile(projectPaths(root).config, { optional: true })
+  const ids = config?.evolution?.queue?.revokedLessons ?? []
+  if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string' && id.trim())) throw Error('Invalid revoked lessons')
+  const inactive = new Set(ids)
+  for (const row of records) {
+    const retired = row?.queue?.retired
+    if (retired && Array.isArray(row.reuses) && row.reuses.includes(retired)) inactive.add(retired)
+  }
+  return inactive
+}
+
 export function loadProjectConfig(root, options) {
   return loadProject(projectPaths(root), options)
 }

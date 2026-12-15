@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import { revokedLessons } from '../tools/project.mjs'
 import { readStateFile, stateDirectory } from '../tools/state-root.mjs'
 
 const args = process.argv.slice(2)
@@ -12,7 +13,11 @@ if (recall && !reviewing && !terms.length) throw Error('Provide one or more keyw
 const crew = stateDirectory(join(stateRoot, '.crew'))
 const history = stateDirectory(join(crew, 'history'))
 const memories = []
-const lines = readStateFile(join(history, 'tasks.jsonl'))
+const records = readStateFile(join(history, 'tasks.jsonl')).split('\n').map((line, index) => {
+  if (!line.trim()) return undefined
+  try { return JSON.parse(line) } catch { throw Error('Invalid record on line ' + (index + 1)) }
+})
+const revoked = revokedLessons(stateRoot, records)
 const ids = new Set()
 const costs = new Map()
 const nonempty = value => typeof value === 'string' && value.trim().length > 0
@@ -23,10 +28,10 @@ let measured = 0
 let review
 const details = []
 
-for (const [index, line] of lines.split('\n').entries()) {
-  if (!line.trim()) continue
+for (const [index, record] of records.entries()) {
+  if (record === undefined) continue
   try {
-    const { id, task, status, evidence, agents, lesson: storedLesson, reuses, evolution } = JSON.parse(line)
+    const { id, task, status, evidence, agents, lesson: storedLesson, reuses, evolution, queue } = record
     const lesson = typeof storedLesson === 'string' ? { scope: 'local', text: storedLesson } : storedLesson
     if (![id, task, evidence].every(nonempty) || ids.has(id) ||
         !['resolved', 'blocked'].includes(status) ||
@@ -37,7 +42,7 @@ for (const [index, line] of lines.split('\n').entries()) {
     }
     if (recall) {
       ids.add(id)
-      if (!lesson) continue
+      if (!lesson || revoked.has(id)) continue
       if (reviewing) {
         if (id === reviewId && status === 'resolved' && lesson.scope === 'local') {
           review = { id, task, evidence, scope: lesson.scope, rule: lesson.text }
@@ -78,8 +83,10 @@ for (const [index, line] of lines.split('\n').entries()) {
       details.push('  Tokens · input ' + tokens(input_tokens) + ' · cached input ' + tokens(cached_input_tokens) +
         ' · output ' + tokens(output_tokens))
     }
-    if (lesson) details.push('  Lesson ' + lesson.scope + ' · ' + lesson.text)
+    if (lesson) details.push('  Lesson ' + lesson.scope + (revoked.has(id) ? ' (revoked)' : '') + ' · ' + lesson.text)
     if (reuses.length) details.push('  Reused · ' + reuses.join(', '))
+    if (queue?.retired) details.push('  Retired · ' + queue.retired)
+    if (queue?.attempts) details.push('  Attempts · ' + queue.attempts)
   } catch {
     throw Error('Invalid record, duplicate ID, or unknown reference on line ' + (index + 1))
   }

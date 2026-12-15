@@ -20,7 +20,7 @@ let globalUi = false
 while ((command === 'ui' && ['--claude', '--codex', '--global'].includes(args[0])) ||
     args[0] === '--state-root' || args[0] === '--cwd' ||
     (command === 'ui' && args[0] === '--transcript-root') ||
-    (command === 'evolve' && ['--contribute', '--supervise'].includes(args[0]))) {
+    (command === 'evolve' && ['--contribute', '--supervise', '--queue'].includes(args[0]))) {
   if (command === 'ui' && args[0] === '--global') {
     if (globalUi) throw Error('Duplicate option: --global')
     globalUi = true
@@ -164,7 +164,12 @@ async function execute(config, started, output) {
     if (process.env.CREW_EVOLVING) throw Error('Nested evolution is disabled')
     const runner = fileURLToPath(new URL('./debug.mjs', import.meta.url))
     const summaryFile = options.get('--contribute')
-    const runnerArgs = [runner, '--evolve', stateRoot, summaryFile ?? '', options.get('--supervise') ?? '']
+    const queue = options.get('--queue')
+    if (queue && (!valid(queue) || !options.has('--supervise') || summaryFile ||
+        !process.env.CREW_SESSION || !process.env.CREW_AGENT)) {
+      throw Error('--queue requires a queue ID, --supervise, CREW_SESSION and CREW_AGENT, without --contribute')
+    }
+    const runnerArgs = [runner, '--evolve', stateRoot, summaryFile ?? '', options.get('--supervise') ?? '', queue ?? '']
     const result = spawnSync(process.execPath, runnerArgs, {
       stdio: 'inherit',
       env: { ...process.env, CREW_EVOLVING: '1', CREW_SESSION: session,
@@ -219,7 +224,7 @@ async function execute(config, started, output) {
     }
     return 0
   }
-  else throw Error('Expected init, ui [--state-root <path>] [--claude|--codex], evolve [--supervise <turns>] [--contribute <summary-file>], status, update, contribute <id> <summary-file>, report, recall <keywords>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
+  else throw Error('Expected init, ui [--state-root <path>] [--claude|--codex], evolve [--supervise <turns>] [--queue <id> | --contribute <summary-file>], status, update, contribute <id> <summary-file>, report, recall <keywords>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
   const [program, ...parameters] = invocation
   const isGitCommit = isRun && basename(program) === 'git' && parameters[0] === 'commit'
   const previousHead = isGitCommit ? headSha(codeCwd) : null

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, writeSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
+import { revokedLessons } from './project.mjs'
 import { openStateLog, readStateFile, stateDirectory } from './state-root.mjs'
 
 // Keep a stable inode. The OS releases the lock when the runner and worker
@@ -46,7 +47,9 @@ export function evolutionHistory(root, session, goal) {
   const recent = turns.slice(-2)
   const contribution = turns.findLast(record => record.evolution.contribute === true &&
     record.status === 'resolved' && record.lesson?.scope === 'candidate')
-  const lessonIds = new Set(records.filter(({ lesson }) => {
+  const revoked = revokedLessons(root, records)
+  const lessonIds = new Set(records.filter(({ id, lesson }) => {
+    if (revoked.has(id)) return false
     if (typeof lesson === 'string') return lesson.trim() !== ''
     return ['local', 'candidate'].includes(lesson?.scope) && typeof lesson.text === 'string' && lesson.text.trim() !== ''
   }).map(record => record.id))
