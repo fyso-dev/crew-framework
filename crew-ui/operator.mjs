@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -138,22 +139,108 @@ export async function knownSession(state, ticket, kind, id) {
 // a copy found under another workspace is ignored, so a session can only be resumed where it was created.
 const projectChatPath = state => join(area(state), 'project-chat.json')
 
+export const maxThreadMessages = 100
+export const maxThreadChars = 400000
+const maxTranscriptBytes = 8 * 1024 * 1024
+const clean = chat => ({sessions:chat.sessions, current:chat.current, started:chat.started, messages:chat.messages, rev:chat.rev, pending:chat.pending})
+
+/** Keeps the newest messages within both the count and the size budget. */
+export function boundMessages(messages) {
+  const kept = messages.slice(-maxThreadMessages)
+  let total = kept.reduce((sum, item) => sum + item.text.length, 0)
+  while (kept.length > 1 && total > maxThreadChars) total -= kept.shift().text.length
+  return kept
+}
+
+const cleanMessages = value => Array.isArray(value) ? boundMessages(value.filter(item => item && (item.role === 'user' || item.role === 'operator') && typeof item.text === 'string')
+  .map(item => ({id:typeof item.id === 'string' ? item.id.slice(0, 40) : randomUUID(), role:item.role, text:item.text.slice(0, 20000), at:typeof item.at === 'string' ? item.at.slice(0, 40) : ''}))) : undefined
+
+/** The project thread of this workspace: Claude session ids, the authoritative current one, and the bounded visible transcript.
+ * `messages` is undefined for a record written before transcripts were stored (see recoverThread). */
 export async function readProjectChat(state, workspace) {
   try {
     const value = JSON.parse(await readFile(projectChatPath(state), 'utf8'))
     const real = await realpath(workspace)
-    if (value?.workspace !== real || !Array.isArray(value.sessions)) return {sessions:[], current:''}
+    if (value?.workspace !== real || !Array.isArray(value.sessions)) throw 0
     const sessions = value.sessions.filter(id => uuidPattern.test(id))
-    return {sessions, current:sessions.includes(value.current) ? value.current : ''}
-  } catch { return {sessions:[], current:''} }
+    const current = sessions.includes(value.current) ? value.current : ''
+    const pending = value.pending && typeof value.pending.text === 'string' ? {text:value.pending.text.slice(0, maxText), at:Number(value.pending.at) || 0} : null
+    return {sessions, current, started:value.started !== false, messages:cleanMessages(value.messages), rev:Number.isSafeInteger(value.rev) ? value.rev : 0, pending}
+  } catch { return {sessions:[], current:'', started:true, messages:undefined, rev:0, pending:null} }
 }
 
-export async function recordProjectChat(state, workspace, id) {
+/** Read-modify-write of the project thread under its mutex. `change` receives the stored thread and returns the next one (or nothing to mutate in place). */
+async function updateProjectChat(state, workspace, change) {
   const real = await realpath(workspace)
-  await withMutex(state, 'project-chat', async () => {
+  return withMutex(state, 'project-chat', async () => {
     const stored = await readProjectChat(state, workspace)
-    await writeJson(projectChatPath(state), {workspace:real, sessions:[...new Set([...stored.sessions, id])].slice(-50), current:id})
+    const next = (await change(stored)) ?? stored
+    next.rev = stored.rev + 1
+    next.sessions = [...new Set(next.sessions)].slice(-50)
+    await writeJson(projectChatPath(state), {workspace:real, ...clean(next)})
+    return next
   })
+}
+
+export const recordProjectChat = (state, workspace, id) => updateProjectChat(state, workspace, chat => ({...chat, sessions:[...chat.sessions, id], current:id, started:true}))
+
+const claudeProjects = env => join(env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects')
+const transcriptPath = (real, id, env) => join(claudeProjects(env), real.replace(/[^a-zA-Z0-9]/g, '-'), id + '.jsonl')
+const sessionExists = async (real, id, env) => Boolean((await lstat(transcriptPath(real, id, env)).catch(() => null))?.isFile())
+
+const rowText = row => {
+  const content = row.message?.content
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content) || !content.length || content.some(part => part?.type !== 'text')) return ''
+  return content.map(part => part.text).filter(text => typeof text === 'string').join('\n')
+}
+
+/** Visible turns of one Claude session, rebuilt from the CLI's own transcript: each user message with the last assistant text that answered it. */
+export async function transcriptMessages(real, id, env = process.env) {
+  const path = transcriptPath(real, id, env)
+  const info = await lstat(path).catch(() => null)
+  if (!info?.isFile() || info.size > maxTranscriptBytes) return []
+  const result = []
+  let user = null, answer = null
+  const flush = () => {
+    if (user && answer) result.push({id:randomUUID(), role:'user', text:user.text.slice(0, maxText), at:user.at}, {id:randomUUID(), role:'operator', text:answer.text.slice(0, 20000), at:answer.at})
+    user = answer = null
+  }
+  for (const line of (await readFile(path, 'utf8').catch(() => '')).split('\n')) {
+    let row
+    try { row = JSON.parse(line) } catch { continue }
+    if (!row || row.isSidechain || row.isMeta || row.isCompactSummary || (row.sessionId && row.sessionId !== id)) continue
+    const at = typeof row.timestamp === 'string' ? row.timestamp : ''
+    if (row.type === 'user' && !row.toolUseResult) {
+      const text = rowText(row)
+      if (text.trim()) { flush(); user = {text, at} }
+    } else if (row.type === 'assistant' && user) {
+      const text = (Array.isArray(row.message?.content) ? row.message.content : []).filter(part => part?.type === 'text' && typeof part.text === 'string').map(part => part.text).join('\n')
+      if (text.trim()) answer = {text, at}
+    }
+  }
+  flush()
+  return result
+}
+
+/** A thread recorded before transcripts were stored gets its visible messages from the Claude transcripts of its sessions, once. */
+async function recoverThread(state, workspace, env) {
+  const stored = await readProjectChat(state, workspace)
+  if (stored.messages !== undefined || !stored.sessions.length) return stored
+  const real = await realpath(workspace)
+  return updateProjectChat(state, workspace, async chat => {
+    if (chat.messages !== undefined) return chat
+    const recovered = []
+    for (const id of chat.sessions) recovered.push(...await transcriptMessages(real, id, env))
+    return {...chat, messages:boundMessages(recovered)}
+  })
+}
+
+/** What a page needs to draw the project chat: read only, never starts Claude. `pending` is a turn that is running right now. */
+export async function readThread(state, workspace, env = process.env) {
+  const chat = await recoverThread(state, workspace, env)
+  const running = await runningTask(state, 'chat-project')
+  return {session:chat.current, messages:chat.messages ?? [], rev:chat.rev, pending:running && chat.pending ? chat.pending : null}
 }
 
 /** Ids of every operator conversation of this project (project thread and any earlier per-ticket ones). */
@@ -295,15 +382,23 @@ export async function runOperatorChat({workspace, state, ticket = '', text, sess
   const realState = await realpath(state)
   // Earlier per-ticket conversations keep running from their own worktree, as before.
   const legacy = Boolean(sessionId && ticketPattern.test(ticket) && (await readRegistry(state))[ticket]?.chat?.includes(sessionId))
-  const project = await readProjectChat(state, workspace)
-  if (sessionId && !legacy && !project.sessions.includes(sessionId)) throw fail('Unknown conversation for this project', 404)
+  if (sessionId && !legacy && !(await readProjectChat(state, workspace)).sessions.includes(sessionId)) throw fail('Unknown conversation for this project', 404)
   const cwd = legacy ? await ticketWorktree(workspace, ticket) : real
-  const resume = sessionId || project.current
   const lock = await acquireLock(state, 'project', process.pid, legacy ? 'chat-' + ticket : 'chat-project')
   if (!lock) throw fail('A chat is already running for this ' + (legacy ? 'ticket' : 'project'), 409)
   const config = join(area(state), `mcp-${process.pid}-${randomUUID()}.json`)
+  let reserved = false
   try {
-    const id = resume || randomUUID()
+    // The server's record is authoritative: under the lock, every project turn resumes the one known Claude session. A page-supplied id never forks it.
+    let id = sessionId, resume = Boolean(sessionId)
+    if (!legacy) {
+      const chat = await recoverThread(state, workspace, env)
+      id = chat.current || randomUUID()
+      // A first turn reserves its id before Claude runs, so a failed or timed-out turn is retried on the same session, never on a new one.
+      resume = Boolean(chat.current) && (chat.started || await sessionExists(real, id, env))
+      await updateProjectChat(state, workspace, stored => ({...stored, sessions:[...stored.sessions, id], current:id, started:resume, pending:{text, at:Date.now()}}))
+      reserved = true
+    }
     await writeJson(config, mcpServerConfig({workspace:real, state:realState, chatSession:id, etendo, env}))
     const args = ['-p', '--output-format', 'json', '--mcp-config', config, '--strict-mcp-config', '--tools', '',
       '--allowedTools', crewToolList(etendo).join(','), '--append-system-prompt', instructions(basename(real), ticket, etendo),
@@ -319,11 +414,26 @@ export async function runOperatorChat({workspace, state, ticket = '', text, sess
       child.on('close', code => { clearTimeout(timer); code === 0 ? resolveRun(out) : reject(fail('Claude failed', 502)) })
       child.stdin.end(text)
     })
-    let reply = output.trim()
-    try { const parsed = JSON.parse(reply); reply = typeof parsed.result === 'string' ? parsed.result : reply } catch { /* plain text */ }
+    let reply = output.trim(), reported = ''
+    try {
+      const parsed = JSON.parse(reply)
+      reply = typeof parsed.result === 'string' ? parsed.result : reply
+      reported = uuidPattern.test(parsed.session_id ?? '') ? parsed.session_id : ''
+    } catch { /* plain text */ }
+    reply = reply.slice(0, 20000)
     if (legacy) await recordSession(state, ticket, 'chat', id)
-    else await recordProjectChat(state, workspace, id)
-    return {reply: reply.slice(0, 20000), sessionId: id}
+    else {
+      // If the CLI reports a different session for the turn it just ran, that one holds the conversation now: the next turn resumes it.
+      const final = reported || id, at = new Date().toISOString()
+      await updateProjectChat(state, workspace, stored => ({...stored, sessions:[...stored.sessions, final], current:final, started:true, pending:null,
+        messages:boundMessages([...(stored.messages ?? []), {id:randomUUID(), role:'user', text, at}, {id:randomUUID(), role:'operator', text:reply, at:new Date().toISOString()}])}))
+      id = final
+    }
+    return {reply, sessionId: id}
+  } catch (error) {
+    // The turn did not happen: its text goes back to the page's input; the session id stays reserved.
+    if (reserved) await updateProjectChat(state, workspace, stored => ({...stored, pending:null})).catch(() => {})
+    throw error
   } finally {
     await rm(config, {force:true}); await lock.release()
   }
