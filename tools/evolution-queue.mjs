@@ -94,7 +94,7 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
 
   function canReuse(row,task) {
     const load = id => id === name ? events : journal(history,id).events
-    const found = evidence(row,scope(task),checks.get(task.context).digest,retired,load)
+    const found = evidence(row,scope(task),checks.get(task.context).digest,retired,load,history)
     return Boolean(found.done && (!plan || !ineligible(stepFor(task),found)))
   }
 

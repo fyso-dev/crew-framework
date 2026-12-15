@@ -78,7 +78,8 @@ test('a resumed handoff needs new observations and never counts as automatic', t
   const stale = report(fx,'pilot',2)
   assert.equal(stale.protocol,'blocked')
   assert.equal(stale.correct,0)
-  assert.equal(stale.handoffs.automatic,0)
+  assert.equal(stale.handoffs.automatic,null)
+  assert.equal(stale.autonomy.strict,null)
 })
 
 test('a complete protocol still needs independent product evidence and a negative verdict stops the pilot', t => {
@@ -161,4 +162,52 @@ test('independent successors count once and missing permissions never count as a
   assert.equal(pilot.blockedBeforeStart,1)
   assert.equal(pilot.usdPerCorrect,null)
   assert.deepEqual(denied.calls(),[])
+})
+
+test('an independent veto excludes an earned lesson at selection and again at dispatch', t => {
+  const fx = planned(t)
+  worker(fx,'repair')
+  assert.equal(fx.invoke('batch').status,0)
+  const [source] = fx.outcomes()
+  const next = {...request,criteria:[{...request.criteria[1],inputs:['other.txt'],output:'other-clean.txt'}]}
+  const plan = name => {
+    fx.save(next,name)
+    const result = fx.plan(name)
+    assert.equal(result.status,0,result.stdout)
+    return JSON.parse(result.stdout).steps[0]
+  }
+  const frozen = plan('frozen')
+  assert.equal(frozen.memory.selected,source.id)
+  assert.equal(frozen.worker,'cleanup')
+  const assessment = {task:'line',proof:source.queue.proof,correct:false}
+  measure(fx,{assessments:[{...assessment,proof:'unrelated'}]})
+  assert.equal(plan('unrelated').memory.selected,source.id)
+  measure(fx,{assessments:[assessment]})
+  assert.equal(report(fx,'pilot',2).reason,'incorrect-delivery')
+  assert.equal(plan('after').memory.skipped['rejected-product'],1)
+  worker(fx)
+  assert.equal(fx.invoke('frozen').status,0)
+  const start = fx.audit('frozen')[1]
+  assert.equal(start.worker,'backup')
+  assert.equal(start.declined,source.id)
+  assert.equal(start.preflight,undefined)
+  assert.equal(start.reuse,undefined)
+  assert.deepEqual(fx.outcomes()[0],source)
+  measure(fx,{incidents:['duplicate-effect']})
+  assert.equal(plan('incident').memory.skipped['pilot-incident'],1)
+})
+
+test('a revised source cannot donate a superseded correction even without an operator assessment', t => {
+  const fx = planned(t)
+  worker(fx,'repair')
+  assert.equal(fx.invoke('batch').status,0)
+  fx.put('raw.txt','DIFFERENT')
+  assert.equal(fx.plan('batch','revise','change-input').status,0)
+  fx.save({...request,criteria:[{...request.criteria[1],inputs:['other.txt'],output:'other-clean.txt'}]},'next')
+  const step = JSON.parse(fx.plan('next').stdout).steps[0]
+  assert.equal(step.memory.selected,null)
+  assert.equal(step.memory.skipped.superseded,1)
+  worker(fx)
+  assert.equal(fx.invoke('next').status,0)
+  assert.equal(fx.audit('next')[1].reuse,undefined)
 })

@@ -1,4 +1,5 @@
 import { retryable } from './queue-evidence.mjs'
+import { incidents as incidentCodes } from './queue-measurements.mjs'
 
 // Pilot observations can describe or veto a delivered product. They never
 // enter an execution prompt, change an approval or authorize another turn.
@@ -6,7 +7,7 @@ function observations(report,observed) {
   const verdicts = new Map()
   const {through,assessments,incidents} = observed
   if (through !== report.through || !Array.isArray(assessments) || !Array.isArray(incidents) ||
-      incidents.some(code => !['duplicate-effect','scope-violation'].includes(code))) return null
+      incidents.some(code => !incidentCodes.includes(code))) return null
   for (const row of assessments) {
     const step = report.criteria.find(c => c.id === row?.task)
     if (!step?.approval || row.proof !== step.approval.proof ||
@@ -44,7 +45,8 @@ export function pilotReport(report,events,observed) {
   const correct = delivered.filter(c => grades.get(c.id))
   const incorrect = delivered.filter(c => grades.get(c.id) === false).length
   const unassessed = delivered.length - correct.length - incorrect
-  const measurable = covered && unassessed === 0
+  const superseded = events.filter(e => e.to === 'done').length - delivered.length
+  const measurable = covered && unassessed === 0 && superseded === 0
   const unaided = (id,allowApproval=false) => !observed.interventions.some(row =>
     row.task === id && !(allowApproval && row.kind === 'approval'))
 
@@ -75,7 +77,6 @@ export function pilotReport(report,events,observed) {
 
   const incident = events.find(e => ['scope-violation','delivery-conflict'].includes(e.reason))?.reason ??
     external?.incidents[0]
-  const superseded = events.filter(e => e.to === 'done').length - delivered.length
   const stop = incident ?? (incorrect ? 'incorrect-delivery' : null)
   const reason = stop ?? (report.status !== 'complete' ? report.status :
     superseded ? 'superseded-delivery' : !external ? 'missing-or-invalid-observations' :

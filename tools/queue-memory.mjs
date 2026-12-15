@@ -1,10 +1,11 @@
 import { journal } from './queue-journal.mjs'
 import { validId } from './queue-check.mjs'
+import { feedbackVeto } from './queue-measurements.mjs'
 import { improved, passed, strategy } from './queue-evidence.mjs'
 
 // History locates a possible lesson. Select a strategy and an actor only
 // from the original verified attempt. Never copy text into an instruction.
-export function evidence(row,scope,check,retired,load) {
+export function evidence(row,scope,check,retired,load,history) {
   const source = row.queue
   if (retired.has(row.id)) return {reason:'revoked'}
   if (source?.scope !== scope) return {reason:'different-context'}
@@ -21,7 +22,10 @@ export function evidence(row,scope,check,retired,load) {
       if (done?.to === 'done' && done.learn && done.scope === scope && done.proof === source.proof &&
           done.review === 'reviewer' && done.decision === 'approve' && passed(done,check,step?.reference) && improved(events,done) &&
           approval.from === 'reviewing' && approval.decision === 'approve' && approval.proof === done.proof &&
-          approval.attempt === done.attempt && approval.worker === done.worker) return {done,step}
+          approval.attempt === done.attempt && approval.worker === done.worker) {
+        const reason = done.plan && feedbackVeto(history,source.name,events,index)
+        return reason ? {reason} : {done,step}
+      }
     } catch { /* Ignore unreadable or incomplete sources. */ }
   }
   return {reason:'unverified'}
@@ -70,7 +74,7 @@ export function chooseTeam(input, outcomes, retired, events) {
       continue
     }
     for (const row of lessons) {
-      const result = evidence(row,step.scope,step.check,retired,load)
+      const result = evidence(row,step.scope,step.check,retired,load,input.history)
       let reason = result.reason ?? ineligible(step,result)
       if (!reason && memory.selected) reason = 'earlier'
       if (reason) {
