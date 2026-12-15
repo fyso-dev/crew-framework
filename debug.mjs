@@ -228,7 +228,7 @@ async function evolve(identity) {
   const stop = (reason, code) => {
     if (supervised) {
       const message = `Evolution supervisor stopped: ${reason} (${turns} turn${turns === 1 ? '' : 's'}).`
-      appendSessionLog(stateRoot, session, [new Date().toISOString(), session, agent, 'evolve', message].join('  ') + '\n')
+      appendSessionLog(stateRoot, session, [new Date().toISOString(), session, 'autopilot', 'evolve', message].join('  ') + '\n')
       process.stdout.write(message + '\n')
     }
     return code

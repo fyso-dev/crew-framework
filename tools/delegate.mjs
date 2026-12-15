@@ -12,6 +12,7 @@ import { questionTicket } from './supervisor-inbox.mjs'
 const cli = fileURLToPath(new URL('../crew.mjs', import.meta.url))
 const model = 'gpt-6.2-sol'
 const supervisor = 'supervisor'
+const autopilot = 'autopilot'
 const roleName = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
 const limits = 'Review only the operator goal and the selected worktree using read-only checks. ' +
   'Do not modify code or project state, request more access, use external services, or delegate. ' +
@@ -150,7 +151,7 @@ async function delegate() {
       'Return exactly one JSON object with role (name), assignment (text), and profile (null for reuse, English text for a new role).\n' +
       'Existing reviewer profiles: ' + JSON.stringify(Object.fromEntries(profiles)))
     const {role, assignment, profile} = structured(selection, ['role', 'assignment', 'profile'], phase)
-    if (!validRole(role) || role === supervisor || !validText(assignment, 4_000) ||
+    if (!validRole(role) || role === supervisor || role === autopilot || !validText(assignment, 4_000) ||
         (profiles.has(role) ? profile !== null : !validText(profile, 2_000))) {
       throw Error('Invalid delegation role, assignment or profile')
     }
@@ -163,7 +164,7 @@ async function delegate() {
         mode: 0o600,
       })
     }
-    say(supervisor, `Delegué la verificación independiente a ${role} con acceso de solo lectura.`)
+    say(autopilot, `Delegué la verificación independiente a ${role} con acceso de solo lectura.`)
     phase = 'verification'
     const report = humanText(await turn(role, phase, scope + '\n' +
       'Independently check the assignment against local evidence. For commit review, identify the exact SHA, ' +
@@ -185,7 +186,7 @@ async function delegate() {
       verification: 'La revisión se detuvo sin un resultado verificable del agente.',
       summary: 'El informe del agente está disponible. Falló el cierre del supervisor.',
     }
-    try { say(supervisor, blocker[phase]) } catch { /* Preserve the original failure. */ }
+    try { say(autopilot, blocker[phase]) } catch { /* Preserve the original failure. */ }
     throw error
   }
 }

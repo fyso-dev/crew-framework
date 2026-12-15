@@ -182,3 +182,12 @@ test('both modes exclude another worktree even after a runner crash until its wo
   assert.equal(retry.status, 0, retry.stderr)
   assert.equal(fx.count(), 2)
 })
+
+test('supervised stop is logged by autopilot', t => {
+  const fx = fixture(t)
+  const run = fx.run([complete], ['--supervise', '4'], undefined, { CREW_AGENT: 'tester' })
+  assert.equal(run.status, 0, run.stderr)
+  const log = readFileSync(join(fx.root, 'state/.crew/sessions/SUPERVISE.log'), 'utf8')
+  assert.match(log, /  autopilot  evolve  Evolution supervisor stopped: complete \(1 turn\)\./)
+  assert.doesNotMatch(log, /tester {2}evolve {2}Evolution supervisor stopped/)
+})

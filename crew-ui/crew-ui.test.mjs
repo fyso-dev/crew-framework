@@ -3,8 +3,11 @@ import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/prom
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { readFile } from 'node:fs/promises'
+import { runInNewContext } from 'node:vm'
 
 import { claudeEvents } from './claude.mjs'
+import { conversationView, isAutopilot } from './conversations.mjs'
 import { crewFiles, crewPaths } from './crew.mjs'
 import { parseMarkdown } from './markdown.mjs'
 import { bounded, describeInput, redact } from './redact.mjs'
@@ -181,4 +184,153 @@ test('Crew files are read only from the project, masked, and missing roles stay 
   assert.equal(files.purpose.text, 'propósito')
   assert.ok(!files.roles.alex.text.includes('abcdef123456'))
   assert.ok(files.roles.alex.modified)
+})
+
+const msg = (agent,time,text) => ({type:'message',session:'s1',agent,time,text,action:'say'})
+
+test('conversationView shows autopilot records as system events', () => {
+  assert.equal(isAutopilot('autopilot'),true)
+  assert.equal(isAutopilot('supervisor'),false)
+  assert.equal(isAutopilot('Autopilot'),true)
+  const view = conversationView([
+    msg('autopilot','2026-01-01T00:00:01Z','delegating'),
+    msg('supervisor','2026-01-01T00:00:02Z','update'),
+    msg('worker','2026-01-01T00:00:03Z','report'),
+  ],[])
+  assert.equal(view.groups.length,2)
+  assert.equal(view.groups[0].system,true)
+  assert.equal(view.groups[0].anchor.agent,'autopilot')
+  assert.deepEqual(view.groups[0].replies,[])
+  assert.equal(view.supervised,true)
+  assert.equal(view.groups[1].replies[0].agent,'worker')
+  assert.equal('system' in view.groups[1],false)
+})
+
+test('conversationView: worker report after the autopilot notice replies to the system group', () => {
+  const view = conversationView([
+    msg('autopilot','2026-01-01T00:00:01Z','delegating'),
+    msg('invoice-qa','2026-01-01T00:00:02Z','report'),
+    msg('supervisor','2026-01-01T00:00:03Z','update'),
+    msg('invoice-qa','2026-01-01T00:00:04Z','report 2'),
+  ],[])
+  assert.equal(view.supervised,true)
+  assert.equal(view.groups.length,2)
+  assert.equal(view.groups[0].system,true)
+  assert.deepEqual(view.groups[0].replies.map(reply => reply.text),['report'])
+  assert.equal(view.groups[1].anchor.agent,'supervisor')
+  assert.deepEqual(view.groups[1].replies.map(reply => reply.text),['report 2'])
+  assert.ok(view.groups.every(group => group.anchor),'no anchorless context group')
+})
+
+test('conversationView: a delegation that fails after selection is not supervised', () => {
+  const view = conversationView([
+    msg('autopilot','2026-01-01T00:00:01Z','delegating'),
+    msg('autopilot','2026-01-01T00:00:02Z','BLOCKED delegation failed'),
+    msg('worker','2026-01-01T00:00:03Z','partial'),
+  ],[])
+  assert.equal(view.supervised,false)
+  assert.equal(view.groups[0].system,true)
+  assert.equal(view.groups.filter(group => group.system).length,2)
+})
+
+test('conversationView: autopilot notice without a supervisor keeps workers as separate context', () => {
+  const view = conversationView([
+    msg('autopilot','2026-01-01T00:00:01Z','x'),
+    msg('worker','2026-01-01T00:00:02Z','r'),
+  ],[])
+  assert.equal(view.supervised,false)
+  assert.equal(view.groups.length,2)
+  assert.equal(view.groups[0].replies.length,0)
+})
+
+test('conversationView: autopilot blocker alone is not supervised', () => {
+  const view = conversationView([msg('autopilot','2026-01-01T00:00:01Z','BLOCKED x')],[])
+  assert.equal(view.groups.length,1)
+  assert.equal(view.groups[0].system,true)
+  assert.equal(view.supervised,false)
+})
+
+test('conversationView: legacy supervisor notice has no system key', () => {
+  const view = conversationView([msg('supervisor','2026-01-01T00:00:01Z','notice'),msg('worker','2026-01-01T00:00:02Z','r')],[])
+  assert.equal(view.supervised,true)
+  assert.equal('system' in view.groups[0],false)
+  assert.equal(view.groups[0].replies.length,1)
+})
+
+test('dashboard labels the autopilot and draws it as a faceless gray gear', async () => {
+  const page = await readFile(new URL('./index.html',import.meta.url),'utf8')
+  const block = page.slice(page.indexOf('const projectRoles'),page.indexOf('function icon('))
+  const fakeNode = (tag) => ({tag,attrs:{},children:[],setAttribute(key,value) { this.attrs[key] = value },append(...items) { this.children.push(...items) }})
+  const scope = {document:{createElementNS:(_ns,tag) => fakeNode(tag)},isAutopilot}
+  runInNewContext(block + '\nthis.roleLabel = roleLabel; this.mascot = mascot',scope)
+  assert.equal(scope.roleLabel('autopilot'),'Piloto automático')
+  assert.equal(scope.roleLabel('supervisor'),'Supervisor')
+  const gear = scope.mascot('autopilot',40)
+  assert.equal(gear.tag,'svg')
+  assert.equal(gear.attrs.role,'img')
+  assert.equal(gear.attrs.class,'mascot')
+  assert.equal(gear.attrs['aria-label'],'Piloto automático')
+  assert.equal(gear.attrs.width,'40')
+  const all = node => [node,...node.children.flatMap(child => typeof child === 'string' ? [] : all(child))]
+  const tags = all(gear).map(node => node.tag)
+  assert.ok(!tags.includes('rect'),'a gear has no face')
+  assert.ok(!all(gear).some(node => node.attrs.fill === '#ffffff'),'a gear has no white face parts')
+  const stops = all(gear).filter(node => node.tag === 'stop').map(node => node.attrs['stop-color'])
+  assert.equal(stops[1],'#A8ADB4')
+  const supervisor = scope.mascot('supervisor',40)
+  assert.ok(all(supervisor).some(node => node.tag === 'rect'),'the supervisor keeps its face')
+  assert.notEqual(all(supervisor).find(node => node.tag === 'stop' && node.attrs.offset === '55%').attrs['stop-color'],'#A8ADB4')
+})
+
+test('dashboard renders autopilot records as compact system rows, not chat bubbles', async () => {
+  const page = await readFile(new URL('./index.html',import.meta.url),'utf8')
+  const start = page.indexOf('function renderSystemRow')
+  assert.ok(start > 0,'renderSystemRow exists')
+  const row = page.slice(start,page.indexOf('\n}\n',start) + 3)
+  const made = []
+  const scope = {
+    element:(tag,text,css) => { const node = {tag,text,css,children:[],append(...items) { this.children.push(...items) }}; made.push(node); return node },
+    mascot:(name,size) => ({mascot:name,size}),
+    roleLabel:agent => agent === 'autopilot' ? 'Piloto automático' : agent,
+    formatTime:() => '10:00',
+    messageBody:text => ({body:text}),
+    selected:'s1',
+  }
+  runInNewContext(row + '\nthis.renderSystemRow = renderSystemRow',scope)
+  const node = scope.renderSystemRow({type:'message',agent:'autopilot',session:'s1',time:'t',text:'Delegado a worker'})
+  assert.match(node.css,/system-row/)
+  assert.doesNotMatch(node.css,/bubble|message/)
+  const flat = JSON.stringify(node)
+  assert.match(flat,/"mascot":"autopilot"/)
+  assert.match(flat,/Delegado a worker/)
+  assert.match(flat,/Piloto automático/)
+  // Routing: every message renderer and the supervisor chat treat autopilot as a system record.
+  assert.match(page,/isSupervisor\(event\.agent\) \|\| isAutopilot\(event\.agent\)/)
+  assert.match(page,/if \(isAutopilot\(event\.agent\)\) return renderSystemRow\(event\)/)
+  assert.match(page,/group\.system/)
+})
+
+test('dashboard keeps the autopilot out of generic agent lists and matches it case-insensitively', async () => {
+  const page = await readFile(new URL('./index.html',import.meta.url),'utf8')
+  const strip = page.slice(page.indexOf('function renderCrewStrip'),page.indexOf('let crewSignature'))
+  assert.match(strip,/const observe = \(agent,time,label\) => \{\s*if \(!agent \|\| agent === 'Usuario' \|\| isAutopilot\(agent\)\) return;/)
+  const narrative = page.slice(page.indexOf('function renderNarrative('),page.indexOf('function renderNarrativeGroup'))
+  assert.match(narrative,/agent !== 'Usuario' && !isAutopilot\(agent\)/)
+  const mascotSource = page.slice(page.indexOf('function mascot('),page.indexOf('const [body, color]'))
+  assert.match(mascotSource,/isAutopilot\(label\)/)
+  assert.doesNotMatch(mascotSource,/label === 'autopilot'/)
+  // A system group with replies still renders the anchor row and the replies container.
+  const group = page.slice(page.indexOf('function renderNarrativeGroup'),page.indexOf('function renderNarrativeRecord'))
+  assert.match(group,/group\.system \? ' system-group'/)
+  assert.match(group,/sync\(replies, group\.replies/)
+})
+
+test('dashboard gear label and icon agree for a differently cased autopilot', async () => {
+  const page = await readFile(new URL('./index.html',import.meta.url),'utf8')
+  const block = page.slice(page.indexOf('const projectRoles'),page.indexOf('function icon('))
+  const fakeNode = (tag) => ({tag,attrs:{},children:[],setAttribute(key,value) { this.attrs[key] = value },append(...items) { this.children.push(...items) }})
+  const scope = {document:{createElementNS:(_ns,tag) => fakeNode(tag)},isAutopilot}
+  runInNewContext(block + '\nthis.roleLabel = roleLabel; this.mascot = mascot',scope)
+  assert.equal(scope.roleLabel('Autopilot'),'Piloto automático')
+  assert.equal(scope.mascot('Autopilot',40).attrs['aria-label'],'Piloto automático')
 })

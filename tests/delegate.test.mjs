@@ -114,10 +114,11 @@ test('creates a private specialist, shares Spanish updates, and preserves the su
 
   const messages = f.log().split('\n').filter(line => line.includes(' MESSAGE '))
   assert.deepEqual(messages.map(line => line.split('  ').slice(1).join('  ')), [
-    `${session}  supervisor  say  MODEL ${model} MESSAGE Delegué la verificación independiente a invoice-qa con acceso de solo lectura.`,
+    `${session}  autopilot  say  MODEL ${model} MESSAGE Delegué la verificación independiente a invoice-qa con acceso de solo lectura.`,
     `${session}  invoice-qa  say  MODEL ${model} MESSAGE ${report}`,
     `${session}  supervisor  say  MODEL ${model} MESSAGE ${update}`,
   ])
+  assert.match(f.log(), new RegExp(`${session}  supervisor  say  MODEL `))
   assert.doesNotMatch(f.log(), /PRIVATE_|"assignment"|"report"|touch unexpected/)
   assert.doesNotMatch(f.log('other'), /Delegué|invoice-qa|Verifiqué/)
   const links = readFileSync(join(f.state, 'sessions', 'codex-links.jsonl'), 'utf8').trim().split('\n').map(JSON.parse)
@@ -162,6 +163,15 @@ test('rejects unsafe or conflicting selections and nested or unassigned invocati
   assert.doesNotMatch(f.log(), /Delegué|PRIVATE_/)
 })
 
+test('rejects the reserved autopilot role without creating a profile or publishing a notice', t => {
+  const f = fixture(t)
+  const result = f.invoke({STUB_SELECTION: JSON.stringify({role: 'autopilot', assignment, profile})})
+  assert.equal(result.status, 1)
+  assert.deepEqual(f.calls().map(call => call.step), ['selection'])
+  assert.deepEqual(readdirSync(f.agents), [])
+  assert.doesNotMatch(f.log(), /Delegué/)
+})
+
 test('rejects a symlink created during selection and on subsequent inventory reads', t => {
   const f = fixture(t)
   const outside = join(f.root, 'outside')
@@ -174,6 +184,14 @@ test('rejects a symlink created during selection and on subsequent inventory rea
   assert.match(result.stderr, /Unsafe project state file/)
   assert.deepEqual(f.calls().map(call => call.step), ['selection'])
   assert.equal(readFileSync(outside, 'utf8'), 'External content')
+})
+
+test('signs a selection blocker as autopilot, not supervisor', t => {
+  const f = fixture(t)
+  const result = f.invoke({STUB_SELECTION: 'PRIVATE_INVALID_JSON'})
+  assert.equal(result.status, 1)
+  assert.match(f.log(), /autopilot  say  .*La delegación se detuvo antes de iniciar la revisión\./)
+  assert.doesNotMatch(f.log(), /supervisor  say/)
 })
 
 test('stops after a failed worker, preserving a Spanish blocker without publishing raw output', t => {
