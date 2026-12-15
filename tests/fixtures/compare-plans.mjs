@@ -4,6 +4,7 @@
 // starts with a fresh state root. STDOUT is JSON Lines without prompts or file bodies.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { planned, request, worker } from './queue-plan.mjs'
@@ -15,7 +16,7 @@ const samples = [
   ['  Doc E  ','doc e\n','5\n'],
 ]
 const variants = ['cold','learned','revoked','different']
-const trial = {sha,node:process.version,provider:'fixture',tokens:null,actualCostUSD:null,
+const trial = {experiment:randomUUID(),sha,node:process.version,provider:'fixture',model:'fixture',tokens:null,actualCostUSD:null,
   approvalsByHuman:0,assistance:0,extraPrompts:0}
 const write = row => console.log(JSON.stringify({...trial,...row}))
 
@@ -35,8 +36,19 @@ function measure(fx,sample,variant,name,expected,options={}) {
       artifacts.every((file,i) => existsSync(join(fx.work,file)) && fx.get(file) === expected[i])
     : artifacts.every(file => !existsSync(join(fx.work,file))))
   const reason = report.criteria?.find(c => c.state === 'blocked')?.reason ?? report.reason ?? null
-  const row = {sample,variant,at,status:report.status,reason,exit,quality,durationMs,
-    launches:results.length,automaticRestarts:results.length-1,
+  const first = events.findIndex(e => e.task === 'line' && e.to === 'done')
+  const next = events.findIndex(e => e.task === 'total' && e.to === 'working')
+  const handoffMs = first >= 0 && next > first ? Date.parse(events[next].at) - Date.parse(events[first].at) : null
+  // Keep synthetic transition IDs for independent verification. Exclude messages,
+  // file contents and fixture usage counts, which are not provider measurements.
+  const transitions = events.filter(e=>e.task).map(e=>({
+    id:e.id,at:e.at,session:e.session,plan:e.plan,task:e.task,attempt:e.attempt,from:e.from,to:e.to,
+    coordinator:e.agent,worker:e.worker,reviewer:e.review,reason:e.reason,decision:e.decision,
+    revision:e.revision,proof:e.proof,check:e.check?.run,diagnostic:e.preflight?.run,
+    turnMs:e.durationMs,checkMs:e.from === 'checking' ? e.check?.durationMs : undefined,
+  }))
+  const row = {sample,variant,at,status:report.status,reason,exit,quality,durationMs,handoffMs,transitions,
+    launches:results.length,scriptedResumes:results.length-1,
     accepted:report.accepted ?? 0,attempts:report.attempts ?? 0,retries:report.retries ?? 0,
     reviews:report.reviews ?? 0,checks:report.checks ?? 0,preflights:report.preflights ?? 0,
     actors:events.filter(e => e.to === 'working').map(e => e.worker),
@@ -48,6 +60,18 @@ function measure(fx,sample,variant,name,expected,options={}) {
   assert.equal(accepted,!options.blocker)
   assert.equal(reason,options.blocker ?? null)
   assert.ok(quality)
+  if (accepted) {
+    assert.ok(first >= 0 && next > first)
+    assert.equal(new Set(receipts.map(c => c.approval.attempt)).size,2)
+    assert.equal(new Set(receipts.map(c => c.check.run)).size,2)
+    for (const retry of events.filter(e => e.to === 'retry')) {
+      const done = events.find(e => e.task === retry.task && e.to === 'done')
+      assert.notEqual(done.attempt,retry.attempt)
+      assert.notEqual(done.check.run,retry.check?.run)
+      assert.notEqual(done.revision,retry.revision)
+      assert.equal(done.decision,'approve')
+    }
+  }
   return row
 }
 
