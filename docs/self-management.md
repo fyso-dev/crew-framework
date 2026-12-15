@@ -184,6 +184,113 @@ for (const check of ['format','content']) for (const review of ['format','conten
 JS
 ```
 
+## When the diagnostic is unhelpful
+
+A missing file and a wrong draft can share the same goal, check, model and authorized role. The next experiment fixes the worker to `backup` and makes it lowercase the input **only** when it receives the specific code `lowercase`. A missing output produces `missing-file`. Two isolated projects each run three comparable tasks. They differ only in whether the second task starts with an uppercase draft. The third task always starts with a draft.
+
+| Second task starts with | First task | Second task | Third task |
+| --- | --- | --- | --- |
+| An empty destination (file absent) | 2 edits, 2 checks. Learn. | `missing-file`. 2 edits, 3 checks. Retire the source. | Skip that source. 2 edits, 2 checks. Earn a new lesson. |
+| An uppercase draft | 2 edits, 2 checks. Learn. | `lowercase`. 1 edit, 2 checks. Keep the source. | Reuse the source. 1 edit, 2 checks. |
+
+All six products matched independent references and each received one review. The first path spent one extra check on the second task and lost a useful option for the third. This is an example of the limits of the current scope and retirement policy with a scripted worker. It cannot estimate how a real provider would react.
+
+**Proposed follow-up.** Record whether a candidate existed before the preflight. Compare first writes with revisions separately. Test a policy that skips uninformative preflights on missing outputs against the current policy. Keep post-edit checks, review and revocation unchanged. Reject the proposal if it causes any incorrect delivery or raises cost without improving quality.
+
+<details>
+<summary>Reproduce the six decisions and verify retirement from the source checkout</summary>
+
+```sh
+node crew.mjs run diagnostic-check node --input-type=module - <<'JS'
+import { planned, request } from './tests/fixtures/queue-plan.mjs'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import assert from 'node:assert/strict'
+
+// The fixture owns its temporary bin/ directory. Only its mock provider changes.
+function provider() {
+  const fs = require('node:fs')
+  const prompt = fs.readFileSync(0, 'utf8')
+  const { task, attempt, diagnosis, proof } = JSON.parse(prompt.split('Queue data: ').at(-1))
+  const source = fs.readFileSync(task.inputs[0], 'utf8').trim()
+  const file = task.files[0]
+  let answer
+  if (proof) {
+    const text = fs.readFileSync(file, 'utf8')
+    const ok = text === source.toLowerCase() + '\n'
+    answer = ok ? {attempt, proof, decision:'approve'}
+      : {attempt, proof, decision:'changes', reason:'casing'}
+  } else {
+    fs.writeFileSync(file, (diagnosis?.code === 'lowercase' ? source.toLowerCase() : source) + '\n')
+    answer = {attempt, status:'ready'}
+  }
+  console.log(JSON.stringify({type:'item.completed',
+    item:{type:'agent_message', text:JSON.stringify(answer)}}))
+  console.log(JSON.stringify({type:'turn.completed'}))
+}
+
+
+for (const draft of [false,true]) {
+  const fx = planned()
+  try {
+    fx.setup({roles:{backup:{capabilities:['normalize'],
+      read:['a.txt','b.txt','c.txt'],write:['a-out.txt','b-out.txt','c-out.txt']}}})
+    writeFileSync(join(fx.root,'bin','codex'),
+      '#!' + process.execPath + '\n(' + provider.toString() + ')()\n')
+    writeFileSync(fx.checkPath, [
+      "import test from 'node:test'",
+      "import assert from 'node:assert/strict'",
+      "import {existsSync, readFileSync} from 'node:fs'",
+      "const path = key => JSON.parse(process.env[key])[0]",
+      "const file = path('CREW_TASK_FILES')",
+      "if (!existsSync(file)) test('missing-file', () => assert.fail())",
+      "else test('lowercase', () => assert.equal(readFileSync(file,'utf8'),",
+      "  readFileSync(path('CREW_TASK_INPUTS'),'utf8').trim().toLowerCase() + '\\n'))",
+    ].join('\n'))
+    let source
+    for (const [name,raw,reference] of [['a','  MIXED CASE  ','mixed case\n'],
+        ['b','  SÉRIE B   ','série b\n'],['c','  TERCERA   ','tercera\n']]) {
+      const input = name+'.txt', output = name+'-out.txt'
+      fx.put(input,raw)
+      if (name==='c' || (name==='b' && draft)) fx.put(output,raw.trim()+'\n')
+      const criterion = {...request.criteria[1],inputs:[input],output}
+      fx.save({...request,objective:'Return one trimmed lowercase line.',criteria:[criterion]},name)
+      const run = fx.invoke(name)
+      assert.equal(run.status,0,run.stdout + run.stderr)
+      const result = fx.plan(name,'report')
+      assert.equal(result.status,0,result.stdout + result.stderr)
+      const report = JSON.parse(result.stdout)
+      const events = fx.audit(name)
+      const row = fx.outcomes().at(-1)
+      const edits = events.filter(e=>e.to==='working')
+      if (name==='a') source=row.id
+      const retired = row.queue.retired===source
+      const reused = row.reuses.includes(source)
+      const skipped = events[0].steps[0].memory.skipped.revoked ?? 0
+      const preflight = edits[0].preflight?.diagnosis ?? null
+      const correct = fx.get(output)===reference
+      console.log(JSON.stringify({draft,name,status:report.status,correct,preflight,
+        worker:edits[0].worker,attempts:edits.length,checks:report.checks,reviews:report.reviews,
+        learned:Boolean(row.lesson),reused,retired,skipped}))
+      assert.equal(report.status,'complete')
+      assert.equal(correct,true)
+      assert.equal(edits.every(e=>e.worker==='backup'),true)
+      assert.equal(retired,!draft && name==='b')
+      assert.equal(reused,name==='b'||(name==='c'&&draft))
+      assert.equal(skipped,Number(!draft && name==='c'))
+      assert.equal(edits.length,name==='a'||!draft ? 2 : 1)
+      assert.equal(Boolean(row.lesson),name==='a' || (!draft && name==='c'))
+      assert.equal(report.reviews,1)
+      assert.equal(report.checks,edits.length + Number(reused))
+      assert.equal(preflight,name==='b' && !draft ? 'missing-file' : reused ? 'lowercase' : null)
+    }
+  } finally {fx.cleanup()}
+}
+JS
+```
+
+</details>
+
 ## What to measure before broader use
 
 ```sh
