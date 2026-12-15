@@ -169,6 +169,8 @@ Etendo continues to use `bin/crew ui [--codex|--claude]`, `bin/crew token-saver`
 
 ## Plan from acceptance criteria
 
+The [engineering guide to self-management and learning](docs/self-management.md) explains plan execution, recovery and the limits of a verified correction. It includes an offline comparison of independent product references against the decisions in the queue.
+
 Use `crew plan --state-root ../state batch` to check a request offline. The operator controls the goal, checks, scope and coordinator grants in the same external project as a manual queue. Keep the request and manual queue formats separate. For this example add the following settings inside `evolution.queue` in `../state/.crew/config.json`.
 
 ```json
