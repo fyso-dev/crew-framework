@@ -369,9 +369,19 @@ export async function startUi(logPath, {etendo = false, mode, transcriptRoots = 
       const codexRoot = process.env.CODEX_HOME && resolve(process.env.CODEX_HOME, 'sessions')
       const claudeRoot = process.env.CLAUDE_CONFIG_DIR && resolve(process.env.CLAUDE_CONFIG_DIR, 'projects')
       const providerScope = {generic:!etendo}
-      const project = !etendo && mode === '--codex' ? {roots, bindings:await projectBindings(state)} : undefined
-      const codex = mode === '--codex' || (etendo && mode === '--claude')
-        ? await codexConversations(resolve(workspace,'worktrees'),codexRoot || undefined,crew,{project}) : empty
+      const readsCodex = mode === '--codex' || (etendo && mode === '--claude')
+      const project = readsCodex ? {roots, bindings:await projectBindings(state)} : undefined
+      const worktrees = resolve(workspace,'worktrees')
+      const codex = readsCodex
+        ? await codexConversations(worktrees,codexRoot || undefined,crew,{project}) : empty
+      if (readsCodex && etendo) {
+        const historical = await codexConversations(worktrees,codexRoot || undefined,crew)
+        const exact = new Set(codex.events.map(event => event.sessionId))
+        codex.events.push(...historical.events.filter(event => !exact.has(event.sessionId)))
+        codex.usage = {...historical.usage, ...codex.usage}
+        codex.instructions = {...historical.instructions, ...codex.instructions}
+        codex.limits = historical.limits
+      }
       const claude = mode === '--claude'
         ? await claudeEvents(workspace,crew,claudeRoot || undefined,providerScope) : empty
       const byTime = (a,b) => String(a.time).localeCompare(String(b.time))

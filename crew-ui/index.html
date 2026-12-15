@@ -540,7 +540,7 @@ const MASCOT_BODIES = {
 };
 const MASCOT_COLORS = {green:'#009957', blue:'#377FE6', red:'#D94B52', orange:'#E78531', purple:'#8057C8', cyan:'#0EA5C6', pink:'#D84F8B', yellow:'#D8A729', teal:'#01A492', coral:'#E5634E'};
 const MASCOT_SILVER = '#A8ADB4';
-const MASCOT_AGENTS = {alex:['squircle','purple'], developer:['circle','blue'], supervisor:['squircle','purple'], reviewer:['shield','teal'], workflow:['hexagon','teal'], 'schema-forge-developer':['capsule','orange'],
+const MASCOT_AGENTS = {alex:['squircle','purple'], developer:['circle','blue'], supervisor:['hexagon','coral'], reviewer:['shield','teal'], workflow:['hexagon','teal'], 'schema-forge-developer':['capsule','orange'],
   qa:['circle','pink'], 'token-saver':['capsule','yellow'], coordinator:['drop','orange'], documentarian:['drop','cyan'], 'tenant-fixer':['shield','coral'], EtendoAgent:['shield','green']};
 const SVG_NS = 'http://www.w3.org/2000/svg';
 let mascotCount = 0;
@@ -1724,6 +1724,12 @@ function renderReply(record) {
       else showThread();
       threadBack.focus();
     };
+    const newTab = element('a','Abrir en otra pestaña ↗','session-link');
+    newTab.href = link.href;
+    newTab.target = '_blank';
+    newTab.rel = 'noopener noreferrer';
+    newTab.setAttribute('aria-label','Abrir conversación de ' + label + ' en otra pestaña');
+    copy.append(newTab);
     copy.append(link);
   } else {
     const details = element('details');
