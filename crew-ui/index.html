@@ -681,7 +681,7 @@ function renderReviewQueue() {
   queueSignature = signature;
   panel.hidden = !reviewQueue.length;
   const labels = {
-    running:'En curso', waiting:'En espera', checkpoint:'En punto de control', queued:'En cola', paused:'Detenida', done:'Revisión cerrada',
+    running:'En curso', waiting:'Requiere intervención', checkpoint:'En punto de control', queued:'En cola', paused:'Detenida', done:'Revisión cerrada',
   };
   const renderEntry = item => {
     const link = element('a', undefined, 'navitem');
@@ -702,7 +702,7 @@ function renderReviewQueue() {
     row.append(link);
     if (item.note && item.status === 'waiting') {
       const detail = element('details', undefined, 'queue-note');
-      detail.append(element('summary','Motivo de espera'), element('p',item.note));
+      detail.append(element('summary','Motivo del bloqueo'), element('p',item.note));
       row.append(detail);
     }
     return row;
@@ -717,15 +717,21 @@ function renderReviewQueue() {
   const result = document.querySelector('#task-review-result');
   const label = item?.verdict === 'approved' ? 'Aprobada'
     : item?.verdict === 'changes-requested' ? 'Cambios solicitados'
-    : item?.status === 'waiting' ? 'En espera' : 'Sin veredicto';
+    : item?.status === 'waiting' ? 'Requiere intervención' : 'Sin veredicto';
   const open = result.querySelector('details')?.open ?? false;
   result.hidden = !item;
   result.replaceChildren();
   if (item?.note) {
     const detail = element('details');
     detail.open = open;
-    detail.append(element('summary','Revisión local · ' + label), element('p',item.note));
-    result.append(detail);
+    const plain = item.note.replace(/[`*]/g, '').trim().replace(/\s+/g, ' ');
+    const firstSentence = plain.split(/(?<=[.!?])\s+/u)[0];
+    const brief = firstSentence.length > 220 ? firstSentence.slice(0,217).trimEnd() + '…' : firstSentence;
+    result.append(element('strong','Revisión local · ' + label), element('p',brief));
+    if (brief !== plain) {
+      detail.append(element('summary','Ver conclusión completa'), element('p',item.note));
+      result.append(detail);
+    }
   } else if (item) {
     result.append(element('span','Revisión local · ' + label));
   }
