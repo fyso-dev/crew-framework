@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { revokedLessons } from '../tools/project.mjs'
+import { acceptedEvolution, revokedLessons } from '../tools/project.mjs'
 import { readStateFile, stateDirectory } from '../tools/state-root.mjs'
 
 const args = process.argv.slice(2)
@@ -41,9 +41,10 @@ for (const [index, record] of records.entries()) {
         (lesson !== null && (!nonempty(lesson?.text) || !['local', 'candidate'].includes(lesson.scope)))) {
       throw Error()
     }
+    const draft = evolution && !acceptedEvolution(record)
     if (recall) {
       ids.add(id)
-      if (!lesson || revoked.has(id)) continue
+      if (!lesson || draft || revoked.has(id)) continue
       if (reviewing) {
         if (id === reviewId && status === 'resolved' && lesson.scope === 'local') {
           review = { id, task, evidence, scope: lesson.scope, rule: lesson.text }
@@ -71,15 +72,14 @@ for (const [index, record] of records.entries()) {
     }
     ids.add(id)
     // Keep historical turn records readable without counting their claims as accepted goals.
-    const pending = status === 'checkpoint' || (status === 'resolved' && evolution &&
-      (evolution.status !== 'complete' || !evolution.acceptance?.proof))
+    const pending = status === 'checkpoint' || (status === 'resolved' && draft)
     if (pending) checkpoints++
     else if (status === 'resolved') resolved++
     const taskAgents = Object.entries(agents).map(([name, usd]) =>
       name + ' (USD ' + (usd === null ? 'unknown' : Number(usd.toFixed(8))) + ')').join(', ')
     details.push(id + ' · ' + (pending ? 'checkpoint' : status) + ' · ' + task + ' · ' + taskAgents,
       '  Evidence · ' + evidence)
-    if (evolution?.acceptance?.proof) details.push('  Accepted reference · ' + evolution.acceptance.proof)
+    if (evolution && !draft) details.push('  Accepted reference · ' + evolution.acceptance.proof)
     if (Number.isSafeInteger(evolution?.durationMs) && evolution.durationMs >= 0) {
       details.push('  Turn duration · ' + evolution.durationMs + ' ms')
     }
@@ -89,7 +89,7 @@ for (const [index, record] of records.entries()) {
       details.push('  Tokens · input ' + tokens(input_tokens) + ' · cached input ' + tokens(cached_input_tokens) +
         ' · output ' + tokens(output_tokens))
     }
-    if (lesson) details.push('  Lesson ' + lesson.scope + (revoked.has(id) ? ' (revoked)' : '') + ' · ' + lesson.text)
+    if (lesson) details.push('  Lesson ' + lesson.scope + (revoked.has(id) ? ' (revoked)' : draft ? ' (draft)' : '') + ' · ' + lesson.text)
     if (reuses.length) details.push('  Reused · ' + reuses.join(', '))
     if (queue?.retired) details.push('  Retired · ' + queue.retired)
     if (queue?.attempts) details.push('  Attempts · ' + queue.attempts)

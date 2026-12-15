@@ -102,6 +102,16 @@ function loadProject(paths, { allowLegacy = false } = {}) {
   throw new Error('Project is not initialized; run init first')
 }
 
+// Historical acceptance is distinct from rechecking today's worktree. Only
+// the runner can revalidate the files, using the operator reference on replay.
+export function acceptedEvolution(record) {
+  const receipt = record.evolution?.acceptance
+  const hash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+  return record.status === 'resolved' && record.evolution?.status === 'complete' &&
+    receipt?.kind === 'operator-reference' && receipt.attempt === record.id &&
+    hash(receipt.proof) && hash(receipt.revision) && hash(record.evolution.goal)
+}
+
 // Revocation is a project decision. Keep historical outcomes intact while
 // excluding retired lessons from recall and new reuse claims.
 export function revokedLessons(root, records) {

@@ -48,8 +48,14 @@ if (!step || step.fail) process.exit(7)
 if (step.goal) fs.writeFileSync(process.env.STUB_GOAL, step.goal)
 if (step.summary) fs.writeFileSync('summary.md', step.summary)
 function finish() {
-  console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(step) } }))
-  console.log(JSON.stringify({ type: 'turn.completed', usage: { output_tokens: 4 } }))
+  const stream = process.env.STUB_STREAM
+  const reply = () => console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(step) } }))
+  const end = () => console.log(JSON.stringify({ type: 'turn.completed', usage: { output_tokens: 4 } }))
+  if (stream !== 'too-early') reply()
+  end()
+  if (stream === 'duplicate-end') end()
+  if (stream === 'later-message' || stream === 'too-early') reply()
+  if (stream === 'new-turn') console.log(JSON.stringify({ type: 'turn.started' }))
 }
 if (step.hold) {
   fs.writeFileSync(path.join(dir, 'worker'), JSON.stringify({ pid: process.pid, runner: process.ppid }))
@@ -97,6 +103,39 @@ test('supervisor continues from verified evidence in the same goal and session',
   assert.equal(fx.records().at(-1).evolution.usage.output_tokens, 4)
   assert.equal(fx.run([]).status, 0)
   assert.equal(fx.count(), 2)
+})
+
+test('supervisor never accepts a response from outside the completed turn', t => {
+  for (const stream of ['too-early','duplicate-end','later-message','new-turn']) {
+    const fx = fixture(t)
+    const run = fx.run([complete],['--supervise','1'],fx.work,{STUB_STREAM:stream})
+    assert.equal(run.status,1,stream + ' ' + run.stdout)
+    const [record] = fx.records()
+    assert.equal(record.status,'blocked')
+    assert.equal(record.evolution.blocker,'model-turn-failed')
+    assert.equal(record.evolution.acceptance,undefined)
+    assert.equal(fx.count(),1)
+  }
+})
+
+test('only accepted evolution lessons leave the original goal and session', t => {
+  for (const item of [blocked,verified,complete]) {
+    const fx = fixture(t)
+    const lesson = {scope:'local',text:'Check exact bytes before shipping the sample.'}
+    const accepted = item.status==='complete'
+    const code = accepted ? 0 : 2
+    assert.equal(fx.run([{...item,lesson}],['--supervise','1']).status,code)
+    const [source] = fx.records()
+    const lookup = spawnSync(process.execPath,[cli,'recall','--state-root',fx.state,'shipping'],
+      {cwd:fx.work,encoding:'utf8'})
+    assert.equal(lookup.status,0,lookup.stderr)
+    assert.deepEqual(JSON.parse(lookup.stdout).map(row=>row.id),accepted ? [source.id] : [],item.status)
+    const next = fx.run([null,{...complete,reuses:[source.id]}],['--supervise','1'],fx.work,{CREW_SESSION:'OTHER'})
+    assert.equal(next.status,accepted ? 0 : 1,next.stdout)
+    const [,result] = fx.records()
+    assert.equal(result.status,accepted ? 'resolved' : 'blocked')
+    if (!accepted) assert.equal(result.evolution.blocker,'invalid-outcome')
+  }
 })
 
 test('one supervised invocation reaches the same two checkpoints as two one-shot invocations', t => {

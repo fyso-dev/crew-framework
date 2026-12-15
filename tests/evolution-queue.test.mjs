@@ -157,7 +157,7 @@ test('the deadline survives a runner crash and releases a hung worker without ma
 
 for (const [mode, expected, calls] of [
   ['permanent','worker-blocked',1], ['exit','model-error',1], ['exit124','model-error',1], ['error','model-error',1],
-  ['merge','invalid-response',1], ['review-exit','model-error',2],
+  ['merge','invalid-response',1], ['review-exit','model-error',2], ['late-review','model-error',2],
   ['stale-attempt','stale-attempt',1], ['stale-review','stale-review',2],
   ['replay','stale-review',4], ['drift','stale-review',2],
   ['always-fail','check-failed',2], ['always-timeout','worker-timeout',2],

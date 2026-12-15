@@ -32,6 +32,7 @@ const finish = value => {
   emit({type:'item.completed', item:{type:'agent_message', text:JSON.stringify(value)}})
   if (mode === 'error') emit({type:'error', message:'private error'})
   emit({type:'turn.completed', usage:{input_tokens:3, output_tokens:2}})
+  if (mode === 'late-review' && proof) emit({type:'item.completed',item:{type:'agent_message',text:JSON.stringify(value)}})
   if (mode === 'exit') process.exitCode = 7
   if (mode === 'exit124') process.exitCode = 124
 }

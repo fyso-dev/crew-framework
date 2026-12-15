@@ -235,6 +235,8 @@ Set the project's default development model in `.crew/config.json` under `evolut
 }
 ```
 
+Crew accepts a single completed provider turn per launch. A message after completion, a duplicate end marker or an unfinished additional turn invalidates that launch. A blocked turn's lesson stays in the private report as a draft. A verified checkpoint may inform the same session and goal. Only lessons with a recorded goal acceptance enter general recall from simple evolution. The historical report describes the original decision. Run the goal again to verify that the files still match.
+
 A one-shot `verified` result records a **checkpoint** and exits 2. A blocked outcome or an exhausted turn budget also exits 2. Failed providers or malformed results exit 1. Only a verified goal exits 0. `crew report` separates checkpoints from resolved tasks and preserves the time and provider token counts when available. Cached input is part of the input count. Missing counts stay unknown.
 
 For an exact deliverable, the operator can pin a reviewed reference in the selected project's private `.crew/config.json` under `evolution.acceptance`. Generate the value from an independently approved file outside the worktree. Keep the policy in a separate, trusted state directory. The worker never selects which files or hashes to accept.
