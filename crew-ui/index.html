@@ -474,7 +474,7 @@ live.checked = new URLSearchParams(location.hash.slice(1)).get('live') !== '0';
 let progressData = [];
 let reviewQueue = [];
 let queueControl = null;
-let queueFeedback = "";
+const queueFeedback = Object.create(null);
 function improvementView() {
   return new URLSearchParams(location.hash.slice(1)).get('view') === 'improve';
 }
@@ -665,13 +665,13 @@ function renderReviewQueue() {
   queueSignature = signature;
   panel.hidden = !reviewQueue.length;
   const labels = {
-    running:'En curso', waiting:'En espera', checkpoint:'En punto de control', queued:'En pausa', done:'Revisión cerrada',
+    running:'En curso', waiting:'En espera', checkpoint:'En punto de control', queued:'En cola', paused:'Detenida', done:'Revisión cerrada',
   };
   const renderEntry = item => {
     const link = element('a', undefined, 'navitem');
     link.href = '#' + new URLSearchParams({ticket:item.ticket});
     link.setAttribute('aria-current', String(selected === item.ticket));
-    const label = item.status === 'queued' && item.priority === 0 ? 'Próximo turno' : labels[item.status] || item.status;
+    const label = item.stopRequested && item.status === 'running' ? 'Deteniéndose' : item.status === 'queued' && item.priority === 0 ? 'Próximo turno' : labels[item.status] || item.status;
     if (item.status === 'running') {
       const icon = element('span', undefined, 'queue-motion');
       icon.setAttribute('aria-hidden', 'true');
@@ -691,26 +691,29 @@ function renderReviewQueue() {
     }
     return row;
   };
-  const isPaused = item => item.status === 'queued' && item.priority !== 0;
+  const isPaused = item => item.status === 'paused' || (item.status === 'queued' && item.priority !== 0);
   const paused = reviewQueue.filter(isPaused);
   panel.replaceChildren(element('h2','Cola de revisión','side-title'),
     ...reviewQueue.filter(item => !isPaused(item)).map(renderEntry));
-  if (queueControl) {
-    const action = queueControl.paused ? 'continue' : 'pause';
-    const button = element('button', queueControl.paused ? 'Continuar' : 'Detener cola', 'pill line');
+  const item = reviewQueue.find(row => row.ticket === selected);
+  if (queueControl && item && item.status !== 'done') {
+    const continuing = item.stopRequested || ['paused','waiting','checkpoint'].includes(item.status);
+    const action = continuing ? 'continue-task' : 'pause-task';
+    const button = element('button', continuing ? 'Continuar' : 'Detener', 'pill line');
     button.type = 'button';
-    const feedback = element('small', queueFeedback || (queueControl.paused ? 'Cola detenida' : ''));
+    const feedback = element('small', queueFeedback[item.ticket] || item.ticket);
     feedback.setAttribute('role','status');
     button.onclick = async () => {
       button.disabled = true;
       try {
-        const response = await fetch('/review-queue/' + action,{
+        const response = await fetch('/review-queue/' + action + '/' + encodeURIComponent(item.ticket),{
           method:'POST',headers:{'X-Crew-Request':'review-queue'},
         });
         if (!response.ok) throw Error();
-        queueControl = await response.json();
-        queueFeedback = queueControl.paused ? 'Se detendrá en el próximo punto de control.' : 'Cola habilitada.';
-      } catch { queueFeedback = 'No se pudo actualizar la cola.'; }
+        queueFeedback[item.ticket] = continuing ? 'Prioridad para el próximo turno.' :
+          item.status === 'running' ? 'Se detendrá al terminar el turno.' : 'Tarea detenida.';
+        await refresh();
+      } catch { queueFeedback[item.ticket] = 'No se pudo actualizar la tarea.'; }
       finally { button.disabled = false; renderReviewQueue(); }
     };
     const controls = element('div');
