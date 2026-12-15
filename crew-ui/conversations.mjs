@@ -1,7 +1,7 @@
 // Project the visible event window without deriving parentage or outcomes from prose.
 export const isSupervisor = agent => agent?.toLowerCase() === 'supervisor'
 const maintenanceActions = new Set(['init','listen','say','status','update','report','recall'])
-export const isAutopilot = agent => agent === 'autopilot'
+export const isAutopilot = agent => agent?.toLowerCase() === 'autopilot'
 export const isConversationActivity = action => !maintenanceActions.has(action)
 
 export function executionState(step) {
@@ -109,7 +109,10 @@ export function conversationView(events, tickets, roles = {}) {
   const groups = []
   for (const record of narrative) {
     if (isAutopilot(record.agent)) {
-      groups.push({anchor:record, replies:[], system:true})
+      const group = {anchor:record, replies:[], system:true}
+      groups.push(group)
+      // In a supervised session the delegation notice leads the workers' reports that follow it.
+      if (supervisors.has(record.session)) contexts.set(record.session,group)
     } else if (!supervisors.has(record.session) || isSupervisor(record.agent) || record.agent === 'Usuario') {
       const group = {anchor:record, replies:[]}
       groups.push(group)

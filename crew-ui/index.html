@@ -565,7 +565,7 @@ function gearMascot(size) {
 // dormant paints it silver.
 function mascot(name, size = 32, dormant = false) {
   const label = String(name || 'Agente');
-  if (label === 'autopilot') return gearMascot(size);
+  if (isAutopilot(label)) return gearMascot(size);
   const [body, color] = mascotLook(label);
   const [path, fit, faceX, faceY] = MASCOT_BODIES[body];
   const tint = dormant ? MASCOT_SILVER : MASCOT_COLORS[color];
@@ -1489,7 +1489,7 @@ function renderNarrative(view) {
   const heading = document.querySelector('#narrative-heading');
   heading.textContent = view.supervised ? 'Conversación del supervisor' : 'Conversación de Crew';
   const roles = [...new Set(view.groups.flatMap(group =>
-    [group.anchor, ...group.replies].filter(Boolean).map(record => record.agent)).filter(agent => agent && agent !== 'Usuario'))];
+    [group.anchor, ...group.replies].filter(Boolean).map(record => record.agent)).filter(agent => agent && agent !== 'Usuario' && !isAutopilot(agent)))];
   roles.sort((a,b) => Number(isSupervisor(b)) - Number(isSupervisor(a)) || roleLabel(a).localeCompare(roleLabel(b),'es'));
   const options = JSON.stringify(roles);
   if (options !== roleOptions) {
@@ -1615,7 +1615,7 @@ function renderCrewStrip(scoped, threads) {
   const strip = document.querySelector('#crew-strip');
   const latest = new Map();
   const observe = (agent,time,label) => {
-    if (!agent || agent === 'Usuario') return;
+    if (!agent || agent === 'Usuario' || isAutopilot(agent)) return;
     if (!latest.has(agent) || String(time) >= String(latest.get(agent).time)) latest.set(agent,{agent,time,label});
   };
   for (const event of scoped) {
@@ -1646,7 +1646,7 @@ function renderCrewStrip(scoped, threads) {
     }
   }
   for (const [agent,step] of runs) {
-    if (step.end) continue;
+    if (step.end || isAutopilot(agent)) continue;
     const [label,tone] = executionState(step);
     latest.set(agent,{agent,time:new Date(step.lastActivity ?? step.start).toISOString(),label,tone,stamp:activityStamp(step)});
   }
