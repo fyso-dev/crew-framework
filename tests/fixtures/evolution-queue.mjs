@@ -41,6 +41,7 @@ if (proof && (mode === 'stalled-review' || (mode === 'timeout-review' && first))
   const value = fs.readFileSync(file, 'utf8')
   const approve = value === value.trim().toLowerCase() + '\n'
   if (mode === 'drift') fs.appendFileSync(file, 'changed during review')
+  if (mode === 'drift-prior') fs.appendFileSync(env.FIXTURE_PRIOR, 'changed during review')
   const decision = approve ? 'approve' : 'changes'
   const review = {attempt, proof, decision, ...(approve ? {} : {reason:'lowercase-required'})}
   if (mode === 'stale-review') review.proof = 'old'

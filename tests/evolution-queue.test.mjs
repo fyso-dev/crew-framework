@@ -363,3 +363,77 @@ test('the queue repairs a missing history projection after a crash without repea
   assert.deepEqual(fx.outcomes(),records)
   assert.equal(fx.calls().length,2)
 })
+
+test('recheck closed outputs before dispatch and before replaying completion', t => {
+  for (const budget of [2,4]) {
+    const fx = fixture(t)
+    const [first] = fx.seed('closed')
+    assert.equal(fx.invoke('closed','ok',budget).status,budget === 2 ? 2 : 0)
+    const events = fx.audit('closed')
+    const outcomes = fx.outcomes()
+    appendFileSync(join(fx.work,first.files[0]),'other edit\n')
+    const result = fx.invoke('closed')
+    assert.equal(result.status,2)
+    assert.match(result.stdout,/stale-work/)
+    assert.equal(fx.calls().length,budget)
+    assert.deepEqual(fx.audit('closed'),events)
+    assert.deepEqual(fx.outcomes(),outcomes)
+  }
+})
+
+test('do not close a dependent task if its prerequisite changes during review', t => {
+  const fx = fixture(t)
+  const [first] = fx.seed('handoff')
+  assert.equal(fx.invoke('handoff','ok',3).status,2)
+  const result = fx.invoke('handoff','drift-prior',1,{FIXTURE_PRIOR:first.files[0]})
+  assert.equal(result.status,2)
+  assert.match(result.stdout,/stale-work/)
+  assert.equal(fx.calls().length,4)
+  assert.deepEqual(fx.outcomes().map(row => row.status),['resolved','blocked'])
+  assert.equal(fx.outcomes()[1].queue.reason,'stale-work')
+})
+
+test('reject overlapping or aliased queue outputs before any worker or check runs', t => {
+  for (const kind of ['overlap','link','parent-link']) {
+    const fx = fixture(t)
+    const jobs = fx.seed(kind)
+    if (kind === 'overlap') jobs[1].files = jobs[0].files
+    if (kind === 'link') {
+      symlinkSync(jobs[0].files[0],join(fx.work,'alias'))
+      jobs[0].files = ['alias']
+    }
+    if (kind === 'parent-link') {
+      symlinkSync('.',join(fx.work,'alias'))
+      jobs[0].files = ['alias/' + jobs[0].files[0]]
+    }
+    writeFileSync(fx.queue(kind),JSON.stringify(jobs))
+    const result = fx.invoke(kind)
+    assert.equal(result.status,2,kind)
+    assert.deepEqual(fx.calls(),[])
+    assert.deepEqual(fx.outcomes(),[])
+  }
+})
+
+test('a different model cannot inherit the previous model’s pending correction or lesson', t => {
+  const fx = fixture(t)
+  fx.seed('model',1)
+  assert.equal(fx.invoke('model','learn',1).status,2)
+  const next = fx.invoke('model','learn',2,{CREW_MODEL:'other'})
+  assert.equal(next.status,2)
+  assert.match(next.stdout,/checkpoint-mismatch/)
+  assert.deepEqual(fx.outcomes(),[])
+  assert.equal(fx.calls().length,1)
+  assert.equal(fx.invoke('model','learn',2).status,0)
+})
+
+test('a partial journal line blocks recovery with a specific reason and no model call', t => {
+  const fx = fixture(t)
+  fx.seed('truncated',1)
+  assert.equal(fx.invoke('truncated','ok',1).status,2)
+  appendFileSync(fx.events('truncated'),'{"to":"revi')
+  const result = fx.invoke('truncated')
+  assert.equal(result.status,2)
+  assert.match(result.stdout,/checkpoint-mismatch/)
+  assert.equal(fx.calls().length,1)
+  assert.deepEqual(fx.outcomes(),[])
+})

@@ -11,6 +11,23 @@ const list = values => Array.isArray(values) && values.length > 0 && new Set(val
 const validFile = file => typeof file === 'string' && file.split('/').every(part =>
   part && part !== '..' && part !== '.' && part !== '.git' && part !== '.crew' && !/[\\:\0-\x1f]/.test(part))
 
+// A missing path can be created by the worker. Existing paths must resolve
+// directly inside the worktree, including before running a diagnostic.
+export function safeOutputs(task) {
+  return task.files.every(file => {
+    const parts = file.split('/')
+    let path = process.cwd()
+    for (const [index, part] of parts.entries()) {
+      path = join(path, part)
+      const stat = lstatSync(path, { throwIfNoEntry: false })
+      if (!stat) return true
+      if (index === parts.length - 1) return stat.isFile() && stat.nlink === 1
+      if (!stat.isDirectory()) return false
+    }
+    return false
+  })
+}
+
 // Only an operator-selected, external project can supply checks and policy.
 // Neither queue records nor model replies contain commands or executable paths.
 export function queueInputs(root, name, agent) {
@@ -42,6 +59,7 @@ export function queueInputs(root, name, agent) {
   const tasks = JSON.parse(source)
   const checks = new Map()
   const ids = new Set()
+  const outputs = new Set()
   if (!Array.isArray(tasks) || !tasks.length || tasks.length > 100) throw Error('Invalid queue size')
   for (const task of tasks) {
     if (!validId(task?.id) || ids.has(task.id) || !policy.checks.includes(task.context) ||
@@ -51,6 +69,9 @@ export function queueInputs(root, name, agent) {
         !Object.keys(task).every(key => ['id','goal','context','files','after'].includes(key))) {
       throw Error('Invalid task or dependency')
     }
+    // A later task must never overwrite the evidence of an earlier one.
+    if (task.files.some(file => outputs.has(file)) || !safeOutputs(task)) throw Error('Invalid queue outputs')
+    task.files.forEach(file => outputs.add(file))
     ids.add(task.id)
     if (checks.has(task.context)) continue
     const path = join(skills, task.context + '.test.mjs')

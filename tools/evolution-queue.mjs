@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { closeSync, fsyncSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { appendSessionLog, openStateLog, readStateFile } from './state-root.mjs'
-import { hash, queueInputs, revision, runCheck, validId } from './queue-check.mjs'
+import { hash, queueInputs, revision, runCheck, safeOutputs, validId } from './queue-check.mjs'
 import { revokedLessons } from './project.mjs'
 
 const records = file => (readStateFile(file, { optional: true }) ?? '').split('\n').filter(s => s.trim()).map(JSON.parse)
@@ -92,9 +92,19 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
   const { tasks, checks, goal, history, timeoutMs, fingerprint, unchanged } = input
   const audit = join(history, name + '.events.jsonl')
   const file = join(history, 'tasks.jsonl')
-  const events = records(audit)
-  const outcomes = records(file)
+  let events, outcomes
+  try {
+    events = records(audit)
+    outcomes = records(file)
+    if ([...events, ...outcomes].some(row => !row || typeof row !== 'object' || Array.isArray(row))) {
+      return stop('checkpoint-mismatch', 2)
+    }
+  } catch { return stop('checkpoint-mismatch', 2) }
   const latest = new Map()
+  const currentApprovals = () => tasks.every(task => {
+    const last = latest.get(task.id)
+    return last?.to !== 'done' || digest(task) === last.revision
+  })
   const retired = revokedLessons(root, outcomes)
   const scope = task => hash(JSON.stringify([process.cwd(), goal, task.context, checks.get(task.context).digest, model]))
 
@@ -134,8 +144,12 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
   }
 
   for (const event of events) {
-    if (!validTransition(event, latest.get(event.task), input) ||
+    if (event.model !== model || !validTransition(event, latest.get(event.task), input) ||
         (event.learn && (event.to !== 'done' || !improved(events, event)))) return stop('checkpoint-mismatch', 2)
+    const task = tasks.find(item => item.id === event.task)
+    if (event.scope !== scope(task) || task.after?.some(id => latest.get(id)?.to !== 'done')) {
+      return stop('checkpoint-mismatch', 2)
+    }
     latest.set(event.task, event)
   }
   // A lost/truncated journal must not cause second dispatch of a closed task.
@@ -144,6 +158,7 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
     if (row.id !== final?.id || !terminal(final.to) || row.queue.proof !== final.proof ||
         row.status !== (final.to === 'done' ? 'resolved' : 'blocked')) return stop('checkpoint-mismatch', 2)
   }
+  if (!currentApprovals()) return stop('stale-work', 2)
   events.forEach(recordOutcome)
 
   function move(task, to, evidence = {}) {
@@ -183,6 +198,7 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
     const metrics = { durationMs: Math.round(performance.now() - started), usage }
     if (review) metrics.review = 'reviewer'
     if (!unchanged()) return fail(task, 'inputs-changed', metrics)
+    if (!currentApprovals()) return fail(task, 'stale-work', metrics)
     if (reason) return fail(task, reason, metrics)
     let reply
     try { reply = JSON.parse(answer) } catch { return fail(task, 'invalid-response', metrics) }
@@ -216,6 +232,7 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
   }
 
   while (true) {
+    if (!currentApprovals()) return stop('stale-work', 2)
     const task = tasks.find(item => !terminal(latest.get(item.id)?.to) &&
       (item.after ?? []).every(id => latest.get(id)?.to === 'done'))
     if (!task) {
@@ -245,6 +262,7 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
     }
     if (last && last.to !== 'retry') return stop('invalid-checkpoint', 2)
     if (last && !input.retry) { fail(task, 'retry-denied'); continue }
+    if (!safeOutputs(task)) return stop('invalid-outputs', 2)
     const attempt = randomUUID()
     const details = { attempt, number: last ? 2 : 1 }
     if (last) {
@@ -260,6 +278,7 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
         if (!unchanged()) return stop('inputs-changed', 2)
       }
     }
+    if (details.preflight && (!safeOutputs(task) || !currentApprovals())) return stop('stale-work', 2)
     await turn(task, move(task, 'working', details), false)
   }
 }
