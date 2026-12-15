@@ -27,8 +27,10 @@ import { consumeUiActions, maxText, readRegistry, runOperatorChat, sanitizeUiSta
 // The Markdown module is inlined so the page stays a single script under the CSP.
 const markdown = (await readFile(new URL('./markdown.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
 const conversations = (await readFile(new URL('./conversations.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
+const operatorChat = (await readFile(new URL('./operator-chat.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
 const template = (await readFile(new URL('./index.html', import.meta.url), 'utf8'))
   .replace('/*__MARKDOWN__*/', () => markdown)
+  .replace('/*__OPERATOR_CHAT__*/', () => operatorChat)
   .replace('/*__CONVERSATIONS__*/', () => conversations)
 const row = /^(\S+) {2}(\S+) {2}(\S+) {2}(\S+) {2}(.*)$/
 const message = /^MODEL (\S+) MESSAGE (.*)$/
