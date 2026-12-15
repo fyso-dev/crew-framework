@@ -4,6 +4,8 @@ A queue can deliver the wrong answer with a valid receipt. In the [controlled ex
 
 Use this guide to decide what Crew can do by itself, what it can remember, and when a person needs to intervene. It describes the [tested engine revision](https://github.com/fyso-dev/crew-framework/commit/046c04f8dbeb821b2aaaa4fd459e563132311113). The examples use the real CLI with temporary projects and simulated providers. The final section proposes a separate evaluation for real work.
 
+**Authority boundary.** Here, operator means the person or trusted project owner who controls policy. The `operator` in test logs is the scripted coordinator. The [Claude project chat in PR 50](https://github.com/fyso-dev/crew-framework/blob/fe9c69e0f38257b5934026f998ffdf096300f992/docs/operator-chat.md#yolo-mode) is a separate execution path. It can access files and run commands with the local account's privileges. The queue's staging and review guarantees apply to queue deliveries. Keep authority files outside the reach of untrusted processes and isolate real workloads at the OS level.
+
 ## Choose the acceptance contract
 
 | Entry point | Owner of the success condition | What a successful exit means |
@@ -47,6 +49,12 @@ The [runner](../tools/evolution-queue.mjs) records `working` before launching a 
 The [proof](../tools/queue-evidence.mjs) hashes the plan fingerprint, task ID, attempt ID, file revision and check result, including its run ID. A reviewer must echo the attempt and proof. The host rechecks the candidate and its inputs. It records `approved` before [installing the file](../tools/queue-work.mjs) and records `done` after verifying the destination. Only then can a dependent start. The receipt ties the decision to the checked bytes. The test and reviewer determine whether those bytes meet the requirement.
 
 The project lock serializes evolution. A separate process for review still uses the configured model, which can share the writer's blind spots. File copies and a filtered environment limit exposure. Use an OS sandbox and controlled credentials for real workloads. Keep authority files outside writable work. An audit hash detects inconsistency under a trusted state root. It does not protect against a party that can rewrite the entire store.
+
+### Trace a handoff
+
+In the [two-criterion fixture](../tests/fixtures/compare-plans.mjs), inspect a `cold` row. Find the `line` transition from `checking` to `retry`. A new attempt replaces `backup` with `cleanup` under the substitution grant. Match the approved and delivered revision, proof and attempt against the first item in `evidence`. Only after `line` moves from `approved` to `done` may `counter` start `total`. Verify the latter has its own check run, attempt and approval. Inspect the order in `transitions` even when events share a timestamp.
+
+In `learned` rows, both the first author and the timing of the check can change. The comparison tests the combined behavior. To attribute an improvement to either factor, hold the other fixed and test on unseen inputs.
 
 ## Recovery and revision
 
@@ -113,6 +121,9 @@ Run this example from the initialized source root. Each cell uses a fresh tempor
 | Content | Content | 2/2 | 2, 1 | Yes |
 
 All eight runs reported `complete`. The result distinguishes protocol success from content correctness. The provider reacts to the presence of a diagnosis by construction. This experiment cannot tell whether a real model would understand it or how often reviewers miss errors.
+
+<details>
+<summary>Reproduce all eight checks and compare the delivered files against literal references</summary>
 
 ```sh
 node crew.mjs run learning-check node --input-type=module - <<'JS'
@@ -183,6 +194,8 @@ for (const check of ['format','content']) for (const review of ['format','conten
 }
 JS
 ```
+
+</details>
 
 ## When the diagnostic is unhelpful
 
