@@ -1357,13 +1357,17 @@ function renderReply(record) {
   }
   if (thread) {
     if (record.reply && !isSupervisor(record.agent)) copy.append(element('p',excerpt(record.reply),'thread-excerpt'));
-    const link = element('a','Abrir conversación','thread-link');
+    const link = element('a',undefined,'thread-link');
     link.href = '#' + new URLSearchParams({ticket:record.session,session:record.sessionId});
     link.dataset.thread = record.sessionId;
-    link.setAttribute('aria-label','Abrir conversación de ' + label + ', ejecución ' + record.run + ' · ' + formatTime(record.time));
+    link.dataset.threadLabel = label + ', ejecución ' + record.run + ' · ' + formatTime(record.time);
     link.onclick = event => {
       if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
+      if (chosenSession === record.sessionId) {
+        closeThread();
+        return;
+      }
       chosenSession = record.sessionId;
       saveSelection({push:true});
       showThread();
@@ -1468,7 +1472,11 @@ function renderNative(threads, force = false) {
   document.querySelector('#conversations').classList.toggle('with-thread',!!chosenSession);
   for (const link of timeline.querySelectorAll('[data-thread]')) {
     const current = link.dataset.thread === chosenSession;
+    const action = current ? 'Cerrar conversación' : 'Abrir conversación';
+    link.textContent = action;
+    link.setAttribute('aria-label',action + ' de ' + link.dataset.threadLabel);
     link.setAttribute('aria-current',String(current));
+    link.setAttribute('aria-expanded',String(current));
   }
   const pinned = force || renderedSession !== chosenSession || (live.checked &&
     nativeFeed.scrollHeight - nativeFeed.scrollTop - nativeFeed.clientHeight < 90);
