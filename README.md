@@ -324,6 +324,8 @@ Reproduce the two-task comparison offline from source with `node crew.mjs run te
 
 ### Measure follow-through
 
+Run `node crew.mjs run compare node tests/fixtures/compare-plans.mjs` in the source checkout for a controlled comparison of cold, learned, revoked and changed-context plans. It alternates input variants, checks held-out file contents, and reports preparation runs, recoverable failures, a pause and expected rejections as JSON Lines. The fixture programs the worker's response to a diagnostic. It measures the CLI, orchestration and review protocol. It cannot establish provider quality, token savings or a production autonomy rate.
+
 Compare one-shot and supervised runs on comparable goals with the same acceptance checks, model, and permissions. Count operator launches and interventions, time from the first launch to verified completion, repeated checks or blockers, and final acceptance results. Use the timestamps and stop reasons in the private session log and the durations, evidence, and available provider usage in `crew report`. Keep unavailable usage and cost marked unknown.
 
 The offline two-turn fixture uses two operator launches in one-shot mode and one in supervised mode. Both paths run two workers and record the same verification evidence. Run `node crew.mjs run tests node --test tests/supervisor.test.mjs` from the source checkout to reproduce that comparison.
