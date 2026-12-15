@@ -77,11 +77,22 @@ function replay(events, outcomes, input, model, scope) {
       if (!input.plan || event.name !== input.name || event.workspace !== input.workspace ||
           event.parent !== (state?.id ?? null) || event.version !== (state?.version ?? 0)+1 ||
           (state && event.maxTurns > state.maxTurns)) mismatch()
+      let resumed = false
       for (const [id,prior] of latest) {
-        if (!terminal(prior.to)) mismatch()
         const previous = state.steps.find(s => s.id === id)
-        if (!event.steps.some(s => s.key === previous.key) || event.invalidated.includes(id)) latest.delete(id)
+        const keep = event.steps.some(s => s.key === previous.key) && !event.invalidated.includes(id)
+        if (!terminal(prior.to)) {
+          const resume = event.resume
+          if (!keep || resumed || resume?.task !== id || resume.event !== prior.id || resume.from !== prior.to ||
+              !['checking','review','retry'].includes(prior.to) ||
+              resume.to !== (prior.to === 'retry' ? 'retry' : 'checking')) mismatch()
+          // The linked plan is the transition. It never carries approval proof
+          // into the new version. Recheck the same candidate before review.
+          latest.set(id,{...prior,to:resume.to,check:undefined,proof:undefined})
+          resumed = true
+        } else if (!keep) latest.delete(id)
       }
+      if (Boolean(event.resume) !== resumed) mismatch()
       state = event
       continue
     }

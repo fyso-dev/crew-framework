@@ -100,8 +100,9 @@ export function planReport(input,identity,{events}) {
     const reason = stale ? 'stale-work' : step.reason ?? last?.reason
     const state = stale || step.reason ? 'blocked' : waiting.length ? 'waiting' : last?.to ?? 'ready'
     const version = last?.version ?? plan.version
-    const rows = events.filter(e => e.version === version && e.task === step.id)
-    const owned = turns.filter(t => t.start.version === version && t.start.task === step.id)
+    const boundary = events.findLastIndex(e => e.kind === 'plan' && e.invalidated.includes(step.id))
+    const rows = events.slice(boundary+1).filter(e => e.task === step.id)
+    const owned = turns.filter(t => rows.includes(t.start))
     const approval = state === 'done' ? {attempt:last.attempt,proof:last.proof,revision:last.revision,
       reviewer:last.review,decision:last.decision,event:last.id} : null
     criteria.push({id:step.id,requirement:task.goal,version,state,reason,waiting,worker:last?.worker ?? step.worker,

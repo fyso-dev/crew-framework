@@ -97,11 +97,11 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
   }
 
   function recordOutcome(event) {
-    if (!terminal(event.to)) return
+    if (!terminal(event.to) || outcomes.some(row => row.id === event.id)) return
     if (event.plan) for (const entry of events) {
-      if (entry.plan === event.plan && entry.task === event.task && entry.to === 'working') discard(history,entry.attempt)
+      if (entry.id === event.id) break
+      if (entry.task === event.task && entry.to === 'working') discard(history,entry.attempt)
     }
-    if (outcomes.some(row => row.id === event.id)) return
     const resolved = event.to === 'done'
     const result = {
       id: event.id, task: name + ' / ' + event.task, status: resolved ? 'resolved' : 'blocked',

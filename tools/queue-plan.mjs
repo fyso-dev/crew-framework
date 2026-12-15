@@ -3,6 +3,7 @@ import { hash, queueEnvironment, revision, safeOutputs, validFile, validId } fro
 import { join } from 'node:path'
 import { journal, records } from './queue-journal.mjs'
 import { revokedLessons } from './project.mjs'
+import { digest as artifactDigest, replay, terminal } from './queue-evidence.mjs'
 import { planReport } from './queue-report.mjs'
 import { chooseTeam } from './queue-memory.mjs'
 
@@ -112,18 +113,30 @@ export function ensurePlan(input,identity,audit,reason) {
     if (current.fingerprint !== fingerprint) throw Error('revision-required')
     return current
   }
+  const outcomes = records(join(input.history,'tasks.jsonl'))
+  const previous = current ? replay(events,outcomes,{...input,plan:current},identity.model) : new Map()
+  const invalidated = []
+  let resume
+  for (const step of current?.steps ?? []) {
+    const last = previous.get(step.id)
+    const changed = !steps.some(s => s.key === step.key) || step.after.some(id => invalidated.includes(id)) ||
+      (last?.to === 'done' && artifactDigest(step) !== last.revision)
+    if (changed) invalidated.push(step.id)
+    if (!last || terminal(last.to)) continue
+    // In-flight writes or approvals need normal recovery under the prior plan.
+    // An untouched candidate can move to a new plan only via a fresh check.
+    if (changed || resume || !['checking','review','retry'].includes(last.to)) throw Error('invalid-revision')
+    resume = {task:step.id,event:last.id,from:last.to,to:last.to === 'retry' ? 'retry' : 'checking'}
+  }
   if (reason && (!current || !validId(reason) || !permissions.includes('revise') ||
-      maxTurns > current.maxTurns || current.fingerprint === fingerprint)) throw Error('invalid-revision')
-  if (current && events.at(-1).kind !== 'plan' && !['done','blocked'].includes(events.at(-1).to)) {
+      maxTurns > current.maxTurns || (current.fingerprint === fingerprint && !invalidated.length))) {
     throw Error('invalid-revision')
   }
-  const outcomes = records(join(input.history,'tasks.jsonl'))
   chooseTeam(input,outcomes,revokedLessons(input.root,outcomes),events)
-  const invalidated = current?.steps.filter(old => !steps.some(step => step.key === old.key)).map(s => s.id) ?? []
   const plan = {kind:'plan',name,id:randomUUID(),at:new Date().toISOString(),session:identity.session,
     author:identity.agent,model:identity.model,workspace,fingerprint,version:(current?.version ?? 0)+1,
     substitute:permissions.includes('substitute'),
-    parent:current?.id ?? null,reason:reason ?? 'initial',maxTurns,steps,invalidated,
+    parent:current?.id ?? null,reason:reason ?? 'initial',maxTurns,steps,invalidated,resume,
     status:steps.some(step => !step.worker) ? 'blocked' : 'planned'}
   if (!input.unchanged()) throw Error('inputs-changed')
   audit.save(plan)
