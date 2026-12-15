@@ -16,7 +16,7 @@ nav button, nav a { border:0; text-align:left; padding:9px 10px; border-radius:8
 nav button[aria-current=true],nav button:hover,nav a[aria-current=page],nav a:hover { background:#2e463a; color:white; }
 main { min-width:0; height:100dvh; display:grid; grid-template-rows:auto minmax(0,1fr); }
 header { padding:16px 25px; border-bottom:1px solid var(--line); display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px 16px; }
-html:not([data-ui="etendo"]) :is(.brand small, #improve-nav, #optimization-nav, #role-summary),
+html:not([data-ui="etendo"]) :is(.brand small, .etendo-only),
 html[data-ui="project"] :is(.native, #live, label:has(#live), #total) { display:none; }
 html[data-ui="project"] .split { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr); }
 .split { min-height:0; min-width:0; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
@@ -137,16 +137,18 @@ nav a { display:block; text-decoration:none; }
 <div id="catalog-controls"></div>
 <input id="catalog-search" type="search" placeholder="Buscar por nombre o contenido" aria-label="Buscar en Mi Crew">
 <section id="role-summary" hidden>
-<p>Los roles activos se ofrecen al iniciar. Para buscar en toda la biblioteca, usá <code>bin/crew agents Cypress</code> o escribí en el buscador el nombre de una capacidad.</p>
+<p class="etendo-only">Los roles activos se ofrecen al iniciar. Para buscar en toda la biblioteca, usá <code>bin/crew agents Cypress</code> o escribí en el buscador el nombre de una capacidad.</p>
 <label>Estado <select id="role-filter"><option value="">Todos</option></select></label>
 <details><summary>Cómo se clasifica el equipo</summary>
-<p>Activo con 5 sesiones históricas o 5 inicios de Crew y actividad en los últimos 90 días. Especialista con uso previo o una función protegida. Dormido sin actividad identificada. Se propone revisar roles sin uso con al menos 80 % de coincidencia de vocabulario en su descripción.</p>
-<p>Historial local de Etendo AI y Schema Forge. Sesiones e inicios pueden coincidir. Los resultados de comandos no acreditan la aceptación de una tarea. Las referencias indican rutas mencionadas por herramientas.</p></details>
+<p class="etendo-only">Activo con 5 sesiones históricas o 5 inicios de Crew y actividad en los últimos 90 días. Especialista con uso previo o una función protegida. Dormido sin actividad identificada. Se propone revisar roles sin uso con al menos 80 % de coincidencia de vocabulario en su descripción.</p>
+<p class="etendo-only">Historial local de Etendo AI y Schema Forge. Sesiones e inicios pueden coincidir. Los resultados de comandos no acreditan la aceptación de una tarea. Las referencias indican rutas mencionadas por herramientas.</p>
+<p id="project-role-method" hidden>Actividad del registro reciente del proyecto. Activo con al menos cinco sesiones o inicios y actividad en los últimos 90 días. Especialista con uso observado. Dormido sin actividad observada.</p></details>
 </section><div id="catalog-list"></div>
 </section></main>
 <script>
 /*__MARKDOWN__*/
 const etendo = document.documentElement.dataset.ui === 'etendo';
+document.querySelector('#project-role-method').hidden = etendo;
 const sessions = document.querySelector('#sessions');
 const feed = document.querySelector('#feed');
 const timeline = document.querySelector('#timeline');
@@ -172,7 +174,7 @@ let shown = '', knownSessions = null;
 live.checked = new URLSearchParams(location.hash.slice(1)).get('live') !== '0';
 let progressData = [];
 function improvementView() {
-  return etendo && new URLSearchParams(location.hash.slice(1)).get('view') === 'improve';
+  return new URLSearchParams(location.hash.slice(1)).get('view') === 'improve';
 }
 function progressView() {
   return new URLSearchParams(location.hash.slice(1)).get('view') === 'progress';
@@ -181,7 +183,7 @@ function catalogView() {
   return new URLSearchParams(location.hash.slice(1)).get('view') === 'crew';
 }
 function optimizationView() {
-  return etendo && new URLSearchParams(location.hash.slice(1)).get('view') === 'token-saver';
+  return new URLSearchParams(location.hash.slice(1)).get('view') === 'token-saver';
 }
 function saveSelection() {
   const url = new URL(location.href);
@@ -260,7 +262,8 @@ function render(force = false) {
   if (showProgress) { renderProgress(); return; }
   if (showCatalog) { renderCatalog(); return; }
   if (showOptimization) {
-    renderOptimization();
+    if (etendo) renderOptimization();
+    else renderProjectOptimization();
     return;
   }
   const scoped = all.filter(e => !selected || e.session === selected);
@@ -282,13 +285,41 @@ function duration(ms) {
   return Math.floor(seconds/60) + ' min ' + seconds%60 + ' s';
 }
 let improvementSignature = '';
+function renderProjectImprovements(box, plans, proposals) {
+  box.replaceChildren(element('p', optimization.observedAt
+    ? 'Última actividad observada · ' + clock.format(new Date(optimization.observedAt))
+    : 'Sin actividad registrada.'));
+  if (!plans.length) box.append(element('p','Aún no hay evidencia de patrones repetidos en el registro reciente.'));
+  for (const plan of plans) {
+    const card = element('article');
+    const sample = plan.before;
+    card.append(element('h2',plan.title),element('small',plan.key.split('/').join(' · ')),
+      element('p',sample.hits + ' de ' + sample.runs + ' con esta señal · ' + sample.failures + ' fallos · ' + duration(sample.seconds*1000) + ' de media'),
+      element('p',plan.action),element('small','Propuesta pendiente de verificar en una ejecución comparable.'));
+    for (const session of plan.tickets) {
+      const link = element('a',session,'session-link');
+      link.href = '#' + new URLSearchParams({view:'progress',ticket:session});
+      card.append(' ',link);
+    }
+    box.append(card);
+  }
+  if (proposals.length) box.append(element('h2','Propuestas del equipo'));
+  for (const event of proposals.reverse()) {
+    const card = element('article');
+    const link = element('a',event.session,'session-link');
+    link.href = '#' + new URLSearchParams({ticket:event.session});
+    card.append(element('strong',event.agent), ' · ', link, element('p',event.text.slice(8)));
+    box.append(card);
+  }
+}
 function renderImprovements() {
   const plans = optimization.improvements ?? [];
   const proposals = all.filter(event=>event.type === 'message' && event.text.startsWith('IMPROVE '));
-  const signature = JSON.stringify([plans,proposals,optimization.checkedAt]);
+  const signature = JSON.stringify([plans,proposals,optimization.checkedAt,optimization.observedAt]);
   if (signature === improvementSignature) return;
   improvementSignature = signature;
   const box = document.querySelector('#improve');
+  if (!etendo) return renderProjectImprovements(box,plans,proposals);
   box.replaceChildren(element('small',optimization.checkedAt ? 'Última evaluación · ' + clock.format(new Date(optimization.checkedAt)) : 'Esperando la primera evaluación'));
   const labels = {trial:'Prueba activa',review:'Requiere validar calidad',withdrawn:'Retirada',expired:'Sin muestra suficiente',
     unverified:'Medición anterior sin repositorio verificado'};
@@ -467,7 +498,7 @@ function renderCatalog() {
     if (group !== 'knowledge') summary.append(element('small', ' · ' + refs.length + ' referencias recientes'));
     details.append(summary, element('small', '.crew/' + item.path + (item.modified ? ' · ' + clock.format(new Date(item.modified)) : '')));
     if (role) {
-      details.append(element('p', 'Sesiones con rol · Etendo AI ' + (role.sessions-role.schema) + ' · Schema Forge ' + role.schema));
+      details.append(element('p', etendo ? 'Sesiones con rol · Etendo AI ' + (role.sessions-role.schema) + ' · Schema Forge ' + role.schema : 'Sesiones recientes con actividad · ' + role.sessions));
       details.append(element('p', 'Crew · ' + role.starts + ' inicios · ' + role.passed + ' comandos correctos · ' + role.failed + ' fallidos'));
       details.append(element('p', role.measured ? 'Promedio de tokens registrados por sesión · ' + Math.round(role.tokens/role.measured).toLocaleString('es-AR') + ' (' + role.measured + ' sesiones medidas)' : 'Consumo por sesión sin datos suficientes'));
       if (role.protected) details.append(element('p','Función protegida. Mantener disponible.'));
@@ -500,6 +531,53 @@ function renderCatalog() {
 }
 
 let optimizationSignature = '';
+function renderProjectOptimization() {
+  const turns = optimization.turns ?? [];
+  const metrics = optimization.context;
+  const markers = all.filter(event => event.marker && usage[event.sessionId]?.known);
+  const signature = JSON.stringify([turns,metrics,markers]);
+  if (signature === optimizationSignature) return;
+  optimizationSignature = signature;
+  document.querySelector('#optimization-label').textContent = 'Mediciones del proyecto';
+  const box = document.querySelector('#optimization-reports');
+  box.replaceChildren();
+  const format = value => value.toLocaleString('es-AR');
+  if (turns.length) {
+    box.append(element('h3','Tokens registrados por Crew'));
+    for (const {session, turns:count, input, output} of turns) {
+      const row = element('p');
+      const link = element('a',session,'session-link');
+      link.href = '#' + new URLSearchParams({ticket:session});
+      row.append(link, ' · ' + count + (count === 1 ? ' turno' : ' turnos') + ' · ' + format(input) +
+        ' tokens de entrada · ' + format(output) + ' de salida');
+      box.append(row);
+    }
+    box.append(element('small','Turnos completados informados por Codex en el registro reciente de Crew.'));
+  } else {
+    box.append(element('p','Sin tokens registrados en el registro reciente de Crew.'));
+  }
+  if (metrics?.runs) {
+    const bytes = value => format(value) + ' B';
+    const saved = metrics.raw - metrics.sent - metrics.recovered;
+    box.append(element('h3','Context Optimizer · ' + metrics.runs + ' ejecuciones'),
+      element('p','Original · ' + bytes(metrics.raw) + ' · Entregado · ' + bytes(metrics.sent) +
+        ' · Recuperado · ' + bytes(metrics.recovered)),
+      element('p',(saved >= 0 ? 'Reducción neta · ' : 'Volumen adicional · ') + bytes(Math.abs(saved))));
+  } else {
+    box.append(element('p','Sin mediciones del Context Optimizer.'));
+  }
+  if (markers.length) {
+    box.append(element('h3','Conversaciones con uso medido'));
+    for (const {session,sessionId,agent} of markers) {
+      const link = element('a',session + ' · ' + agent + ' · ' + sessionId.slice(0,8),'session-link');
+      link.href = '#' + new URLSearchParams({ticket:session,session:sessionId});
+      box.append(link);
+    }
+  }
+  const link = element('a','Ver mejoras basadas en la actividad registrada','session-link');
+  link.href = '#view=improve';
+  box.append(link);
+}
 function renderOptimization() {
   const reports = optimization.reports;
   const available = new Set(all.filter(event => event.sessionId).map(event => event.session + '/' + event.sessionId));
@@ -606,7 +684,7 @@ function renderNative(scoped, force) {
     const prior = options.get(event.sessionId);
     options.set(event.sessionId, {
       id:event.sessionId, ticket:event.session, time:event.time, started:prior?.started ?? event.time,
-      agent:event.agent === 'Usuario' ? prior?.agent ?? 'Agente' : event.agent
+      agent:!etendo && prior ? prior.agent : event.agent === 'Usuario' ? prior?.agent ?? 'Agente' : event.agent
     });
   }
   const ordered = [...options.values()].sort((a,b) => String(b.time).localeCompare(String(a.time)));
@@ -733,7 +811,7 @@ function renderInstructions(active) {
     info?.recorded?.text ?? null);
   block('Actual · definición del rol' + (roleFile ? ' (.crew/agents/' + role + '.md)' : ''),
     roleFile ? 'Archivo en disco, modificado el ' + when(roleFile.modified) + '.' + changed(roleFile)
-        + ' El vínculo sesión–rol está reconstruido a partir del inicio registrado en live.log.'
+        + (etendo ? ' El vínculo sesión–rol proviene del inicio registrado.' : ' El vínculo sesión–rol proviene del hilo registrado por Crew.')
       : role ? 'No disponible: no existe .crew/agents/' + role + '.md.' : 'No disponible: ningún rol de Crew quedó vinculado a esta sesión.',
     roleFile?.text ?? null);
   block('Actual · propósito del proyecto (.crew/purpose.md)',

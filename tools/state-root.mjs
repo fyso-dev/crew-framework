@@ -89,3 +89,16 @@ export function appendSessionLog(root, session, line) {
     closeSync(sessionLog)
   }
 }
+
+export const codexThreadId = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i
+
+export function recordCodexThread(root, binding) {
+  const crew = stateDirectory(join(root, '.crew'))
+  const sessions = stateDirectory(join(crew, 'sessions'), { create: true })
+  const fd = openStateLog(join(sessions, 'codex-links.jsonl'))
+  try {
+    writeSync(fd, JSON.stringify(binding) + '\n')
+  } finally {
+    closeSync(fd)
+  }
+}

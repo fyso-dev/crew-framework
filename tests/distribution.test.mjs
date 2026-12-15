@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { createHash } from 'node:crypto'
-import { cpSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync, symlinkSync, linkSync, readlinkSync, realpathSync, unlinkSync } from 'node:fs'
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync, symlinkSync, linkSync, readlinkSync, realpathSync, unlinkSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter as pathDelimiter, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -104,12 +104,35 @@ test('offline npm install serves Crew logs and only explicitly selected project 
   mkdirSync(other)
   run(workspace,'init','Fixture purpose')
   run(other,'init','Other purpose')
-  const actor = { ...process.env, CREW_SESSION:'example-session', CREW_AGENT:'builder', CREW_MODEL:'fixture' }
+  const actor = { ...process.env, CREW_SESSION:'BOARD-003', CREW_AGENT:'builder', CREW_MODEL:'fixture' }
   const crew = (cwd,...args) => execFileSync(cli,args,{cwd,env:actor,encoding:'utf8'})
+  const threadId = suffix => '00000000-0000-4000-8000-00000000000' + suffix
+  const listen = (cwd, suffix, state, extra = []) => execFileSync(cli,['listen','--state-root',state],{
+    cwd,env:actor,encoding:'utf8',input:[{type:'thread.started',thread_id:threadId(suffix)}, ...extra]
+      .map(event => JSON.stringify(event)).join('\n') + '\n',
+  })
   crew(workspace,'say','visible Crew message')
+  crew(workspace,'say','IMPROVE Fixture proposal')
   crew(workspace,'run','fixture-check',process.execPath,'-e','')
+  for (let i = 0; i < 2; i++) {
+    assert.equal(spawnSync(cli,['run','fixture-check',process.execPath,'-e','process.exit(1)'],{cwd:workspace,env:actor}).status,1)
+  }
   crew(other,'say','other Crew message')
   writeFileSync(join(workspace,'.crew/agents/builder.md'),'Fixture role')
+  writeFileSync(join(other,'.crew/agents/builder.md'),'Other role')
+
+  listen(workspace,'1',workspace,[{type:'turn.completed',usage:{input_tokens:120,output_tokens:14}},
+    {type:'turn.completed',usage:{input_tokens:4,output_tokens:2}},
+    {type:'turn.completed',usage:{input_tokens:-5,output_tokens:1}}])
+  listen(other,'2',other)
+  listen(other,'3',workspace)
+  const alias = join(workspace,'escape')
+  symlinkSync(other,alias,'dir')
+  listen(workspace,'5',workspace)
+  const binding = join(workspace,'.crew/sessions/codex-links.jsonl')
+  assert.equal(statSync(binding).mode & 0o777,0o600)
+  assert.deepEqual(Object.keys(JSON.parse(read(binding).split('\n')[0])).sort(),['agent','id','session','started'])
+  assert.doesNotMatch(read(join(workspace,'.crew/live.log')),new RegExp(threadId('1')))
 
   const codex = join(root,'codex')
   const claude = join(root,'claude')
@@ -117,12 +140,14 @@ test('offline npm install serves Crew logs and only explicitly selected project 
   mkdirSync(day,{recursive:true})
   const time = new Date().toISOString()
   const rows = records => records.map(item => JSON.stringify({timestamp:time,...item})).join('\n') + '\n'
-  for (const [cwd, title, suffix] of [[workspace,'local','1'],[other,'foreign','2']]) {
-    const id = '00000000-0000-4000-8000-00000000000' + suffix
-    writeFileSync(join(day,'rollout-' + suffix + '.jsonl'),rows([
+  for (const [cwd, title, suffix] of [[workspace,'local','1'],[other,'foreign','2'],[other,'shared','3'],
+    [workspace,'unbound','4'],[alias,'alias','5']]) {
+    const id = threadId(suffix)
+    writeFileSync(join(day,'rollout-fixture-' + id + '.jsonl'),rows([
       {type:'session_meta',payload:{id,cwd}},
       {type:'event_msg',payload:{type:'agent_message',message:title + ' Codex transcript'}},
     ]))
+    if (!['1','2'].includes(suffix)) continue
     const folder = join(claude,'projects',cwd.replace(/[^a-zA-Z0-9]/g,'-'))
     mkdirSync(folder,{recursive:true})
     writeFileSync(join(folder,id + '.jsonl'),rows([
@@ -142,24 +167,54 @@ test('offline npm install serves Crew logs and only explicitly selected project 
     assert.equal(response.status,200)
     assert.equal(response.headers.get('cache-control'),'no-store')
     const events = await response.json()
-    assert.ok(events.events.some(event => event.session === 'example-session' && event.text === 'visible Crew message'))
-    assert.ok(events.progress.find(item => item.session === 'example-session').steps
+    assert.ok(events.events.some(event => event.session === 'BOARD-003' && event.text === 'visible Crew message'))
+    assert.ok(events.progress.find(item => item.session === 'BOARD-003').steps
       .some(step => step.action === 'fixture-check' && step.exit === '0'))
     assert.doesNotMatch(JSON.stringify(events),/other Crew message|transcript/i)
+    assert.deepEqual(events.optimization.turns,[{session:'BOARD-003',turns:2,input:124,output:16}])
+    assert.ok(events.optimization.improvements.some(plan => plan.status === 'candidate' && plan.before.failures === 2 &&
+      plan.tickets.includes('BOARD-003')))
     assert.equal((await request('events',{headers:{'If-None-Match':response.headers.get('etag')}})).status,304)
     assert.equal((await request('events',{headers:{'Sec-Fetch-Site':'cross-site'}})).status,403)
     const catalog = await (await request('catalog')).json()
-    assert.ok(catalog.some(item => item.name === 'builder' && item.text === 'Fixture role'))
+    const role = catalog.find(item => item.name === 'builder')
+    assert.equal(role.text,'Fixture role')
+    assert.equal(role.lifecycle.sessions,1)
+    assert.equal(role.lifecycle.starts,3)
+    assert.equal(role.lifecycle.passed,1)
+    assert.equal(role.lifecycle.failed,2)
   })
   for (const [flag, provider, otherProvider] of [['--codex','Codex','Claude'],['--claude','Claude','Codex']]) {
     await openUi(cli,['ui',flag,'--state-root',workspace],options,async request => {
       const response = await request('events')
       assert.equal(response.status,200)
-      const {events} = await response.json()
+      const {events,progress} = await response.json()
       assert.ok(events.some(event => event.text === 'local ' + provider + ' transcript'))
-      assert.ok(events.every(event => !event.text.includes('foreign ') && !event.text.includes(otherProvider + ' transcript')))
+      assert.ok(events.every(event => !/^(foreign|shared|unbound|alias) /u.test(event.text) && !event.text.includes(otherProvider + ' transcript')))
+      if (flag === '--codex') {
+        assert.ok(events.some(event => event.marker && event.session === 'BOARD-003' &&
+          event.sessionId === threadId('1') && event.agent === 'builder'))
+        assert.ok(progress.find(item => item.session === 'BOARD-003').steps.some(step =>
+          step.action === 'listen' && step.exact && step.conversationId === threadId('1')))
+      }
     })
   }
+  await openUi(cli,[...args,'--codex','--transcript-root',other],options,async request => {
+    const {events} = await (await request('events')).json()
+    assert.ok(events.some(event => event.text === 'shared Codex transcript' && event.session === 'BOARD-003'))
+    assert.ok(!events.some(event => event.sessionId === threadId('2') || event.sessionId === threadId('4')))
+  })
+  await openUi(cli,['ui','--state-root',other,'--codex'],options,async request => {
+    const {events,optimization} = await (await request('events')).json()
+    assert.ok(events.some(event => event.text === 'foreign Codex transcript' && event.session === 'BOARD-003'))
+    assert.ok(events.filter(event => event.sessionId).every(event => event.sessionId === threadId('2')))
+    assert.deepEqual(optimization.turns,[])
+    assert.deepEqual(optimization.improvements,[])
+    assert.equal(optimization.context,undefined)
+  })
+  assert.throws(() => execFileSync(cli,[...args,'--transcript-root',other],{...options,encoding:'utf8',stdio:'pipe'}), {
+    stderr:/--transcript-root requires --codex/,
+  })
   assert.throws(() => execFileSync(cli,[...args,'--codex','--claude'],{...options,encoding:'utf8',stdio:'pipe'}), {
     stderr:/Choose one of/,
   })
