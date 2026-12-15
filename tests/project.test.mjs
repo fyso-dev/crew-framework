@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -61,6 +61,34 @@ test('initializes portable local structure and is idempotent around custom files
   assert.equal(readFileSync('.crew/config.json', 'utf8'), configBytes)
   assert.equal(readFileSync('.crew/purpose.md', 'utf8'), 'custom purpose\n')
   assert.equal(readFileSync('.crew/agents/custom.md', 'utf8'), 'custom agent\n')
+}))
+
+test('installs the tool maker by default, backfills updates and preserves project customizations', () => inProject(() => {
+  const role = '.crew/agents/tool-maker.md'
+  initialize(version)
+  const initial = readFileSync(role, 'utf8')
+  assert.match(initial, /^description: .*repetitive.*tokens/m)
+  assert.equal(statSync(role).mode & 0o777, 0o600)
+  rmSync(role)
+  update(version)
+  assert.equal(readFileSync(role, 'utf8'), initial)
+  writeFileSync(role, 'Local tool maker policy\n')
+  initialize(version)
+  update('0.2.1')
+  assert.equal(readFileSync(role, 'utf8'), 'Local tool maker policy\n')
+}))
+
+test('an upgrade installs the default role only after compatibility checks and rejects aliases', () => inProject(() => {
+  mkdirSync('.crew')
+  writeFileSync('.crew/config.json', JSON.stringify({name:'existing', framework:version}))
+  assert.throws(() => update('1.0.0'), /major/)
+  assert.throws(() => statSync('.crew/agents'), {code:'ENOENT'})
+  update('0.2.1')
+  const role = '.crew/agents/tool-maker.md'
+  assert.ok(statSync(role).isFile())
+  rmSync(role)
+  symlinkSync('../config.json', role)
+  assert.throws(() => update('0.2.1'), /Unsafe/)
 }))
 
 test('migrates legacy config and private history without losing original fields', () => inProject(root => {

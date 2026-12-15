@@ -789,6 +789,7 @@ test('a packed release isolates project histories and carries a reviewed core ch
   for (const cwd of [first, second]) {
     mkdirSync(cwd)
     run(cwd, 'init', 'Verify Crew releases')
+    assert.match(read(join(cwd, '.crew/agents/tool-maker.md')), /^description: .*repetitive.*tokens/m)
     assert.ok(JSON.parse(run(cwd, 'status')).compatible)
     for (const folder of ['agents','skills','history','knowledge']) assert.ok(existsSync(join(cwd, '.crew', folder)))
   }

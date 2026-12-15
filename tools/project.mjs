@@ -191,6 +191,16 @@ function ensureHistory(paths, isLegacyCheckout) {
   if (!destination) writeNewFile(paths.history, '', 0o600)
 }
 
+function ensureToolMaker(crew) {
+  const agents = join(crew, 'agents')
+  ensureDirectory(agents)
+  const path = join(agents, 'tool-maker.md')
+  const profile = readFileSync(new URL('../core/roles/tool-maker.md', import.meta.url), 'utf8')
+  if (writeNewFile(path, profile, 0o600)) return
+  const stat = lstatSync(path)
+  if (!stat.isFile() || stat.nlink !== 1) throw Error('Unsafe tool-maker profile')
+}
+
 function initialize(version, purpose = '', root = process.cwd()) {
   parseVersion(version)
   if (typeof purpose !== 'string') throw new Error('Purpose must be text')
@@ -212,7 +222,7 @@ function initialize(version, purpose = '', root = process.cwd()) {
 
   const isLegacyCheckout = legacy?.framework === '0.1.0'
   writeNewFile(paths.purpose, config.purpose ?? purpose ? `${config.purpose ?? purpose}\n` : '')
-  ensureDirectory(join(paths.crew, 'agents'))
+  ensureToolMaker(paths.crew)
   ensureDirectory(join(paths.crew, 'skills'))
   ensureDirectory(join(paths.crew, 'knowledge'))
   ensureDirectory(paths.historyDirectory)
@@ -249,6 +259,7 @@ function update(version, root = process.cwd()) {
   const current = parseVersion(config.framework)
   if (installed.major !== current.major) throw new Error('Update cannot change the major version')
   if (compareVersions(installed, current) < 0) throw new Error('Update cannot downgrade the framework version')
+  if (path === paths.config) ensureToolMaker(paths.crew)
   if (config.framework === version && path === paths.config) return status(version, root)
 
   if (path === paths.legacyConfig) {
