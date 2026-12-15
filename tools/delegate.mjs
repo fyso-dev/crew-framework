@@ -72,12 +72,33 @@ function humanText(text, field) {
 }
 
 const PROFILE_EXCERPT_LENGTH = 700
+const CATALOG_BUDGET_BYTES = 40_000
 
-function profileExcerpt(text) {
-  let end = Math.min(text.length, PROFILE_EXCERPT_LENGTH)
+function profileExcerpt(text, length = PROFILE_EXCERPT_LENGTH) {
+  let end = Math.min(text.length, length)
   const last = text.charCodeAt(end - 1)
-  if (end < text.length && last >= 0xd800 && last <= 0xdbff) end -= 1
+  if (end > 0 && end < text.length && last >= 0xd800 && last <= 0xdbff) end -= 1
   return text.slice(0, end)
+}
+
+// Serialized reviewer catalog bounded by CATALOG_BUDGET_BYTES: shrink excerpts evenly, then drop names.
+function profileCatalog(profiles) {
+  const entries = [...profiles]
+  const render = (list, length) => JSON.stringify(Object.fromEntries(
+    list.map(([name, text]) => [name, profileExcerpt(text, length)])))
+  const fits = (list, length) => Buffer.byteLength(render(list, length)) <= CATALOG_BUDGET_BYTES
+  if (fits(entries, PROFILE_EXCERPT_LENGTH)) return {json: render(entries, PROFILE_EXCERPT_LENGTH), truncated: false}
+  if (fits(entries, 0)) {
+    let low = 0, high = PROFILE_EXCERPT_LENGTH
+    while (high - low > 1) {
+      const mid = (low + high) >> 1
+      if (fits(entries, mid)) low = mid; else high = mid
+    }
+    return {json: render(entries, low), truncated: true}
+  }
+  let count = 0
+  while (count < entries.length && fits(entries.slice(0, count + 1), 0)) count++
+  return {json: render(entries.slice(0, count), 0), truncated: true}
 }
 
 async function delegate() {
@@ -152,14 +173,15 @@ async function delegate() {
   profiles.delete(supervisor)
   let phase = 'selection'
   try {
+    const catalog = profileCatalog(profiles)
     const selection = await turn(supervisor, phase, supervisorScope + '\n' +
       'Select one independent reviewer for the goal. Reuse a suitable role from the profiles below. ' +
       'Only if none fits, name a specialist and supply a short English profile describing its read-only scope and the gap it fills. ' +
       'Role names use lowercase letters, digits and single hyphens, start with a letter and are at most 48 characters. ' +
       'Assign concrete evidence and checks, including the exact local commit or range when relevant. ' +
       'Return exactly one JSON object with role (name), assignment (text), and profile (null for reuse, English text for a new role).\n' +
-      'Existing reviewer profile excerpts: ' + JSON.stringify(Object.fromEntries(
-        [...profiles].map(([name, text]) => [name, profileExcerpt(text)]))))
+      (catalog.truncated ? 'The catalog was truncated to fit; excerpts are shortened or omitted. ' : '') +
+      'Existing reviewer profile excerpts: ' + catalog.json)
     const {role, assignment, profile} = structured(selection, ['role', 'assignment', 'profile'], phase)
     if (!validRole(role) || role === supervisor || role === autopilot || !validText(assignment, 4_000) ||
         (profiles.has(role) ? profile !== null : !validText(profile, 2_000))) {

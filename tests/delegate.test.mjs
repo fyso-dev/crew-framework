@@ -142,7 +142,7 @@ test('reuses an existing role and preserves its profile', t => {
 test('passes only bounded profile excerpts during selection and the full profile to the worker', t => {
   const f = fixture(t)
   const tail = 'TAIL_MARKER_BEYOND_EXCERPT'
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 150; i++) {
     const body = `# role ${i}\n` + 'x'.repeat(20_000 - 100) + (i === 42 ? tail : '')
     writeFileSync(join(f.agents, `role-${String(i).padStart(3, '0')}.md`), body, {mode: 0o600})
   }
@@ -152,7 +152,9 @@ test('passes only bounded profile excerpts during selection and the full profile
   assert.equal(selection.step, 'selection')
   assert.ok(!selection.args.at(-1).includes(tail))
   assert.ok(selection.args.at(-1).length < 60_000, String(selection.args.at(-1).length))
+  assert.ok(Buffer.byteLength(selection.args.at(-1)) < 50_000)
   assert.ok(selection.args.at(-1).includes('role-042'))
+  assert.ok(selection.args.at(-1).includes('catalog was truncated'))
   assert.equal(worker.role, 'role-042')
   assert.ok(worker.args.at(-1).includes(tail))
 })
