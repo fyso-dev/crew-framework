@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { reference } from './fixtures/approved-reference.mjs'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { createHash } from 'node:crypto'
@@ -11,6 +12,7 @@ import { runInNewContext } from 'node:vm'
 import { setTimeout as delay } from 'node:timers/promises'
 import { heartbeatInterval, heartbeatLifetime } from '../tools/run-liveness.mjs'
 import { fixture as queueFixture, compare } from './fixtures/evolution-queue.mjs'
+import { planned, worker } from './fixtures/queue-plan.mjs'
 
 const source = fileURLToPath(new URL('../', import.meta.url))
 const read = file => readFileSync(file, 'utf8')
@@ -847,6 +849,28 @@ test('the installed crew executable verifies two local tasks and reuses only a r
   t.diagnostic(JSON.stringify({ cold, warm }))
 })
 
+test('the installed CLI builds and resumes a plan with a verified per-criterion report', t => {
+  const {cli} = installedCrew(t)
+  const fx = planned(t,cli)
+  worker(fx,'repair')
+  const plan = fx.plan()
+  assert.equal(plan.status,0,plan.stdout + plan.stderr)
+  const version = JSON.parse(plan.stdout)
+  assert.equal(version.steps[0].id,'line')
+  assert.equal(fx.invoke('batch','ok',2).status,2)
+  assert.ok(!existsSync(join(fx.work,'clean.txt')))
+  assert.equal(fx.invoke('batch','ok',3).status,0)
+  const result = fx.plan('batch','report')
+  assert.equal(result.status,0,result.stdout + result.stderr)
+  const report = JSON.parse(result.stdout)
+  assert.equal(report.plan.id,version.id)
+  assert.equal(report.accepted,2)
+  assert.equal(report.turns,5)
+  assert.equal(report.retries,1)
+  assert.equal(fx.calls().length,5)
+  assert.equal(fx.get('total.txt'),'10\n')
+})
+
 test('installed evolve recovers an opted-in candidate without launching a second turn', t => {
   const { root, cli, run } = installedCrew(t)
   const bin = join(root, 'stub')
@@ -868,6 +892,8 @@ console.log(JSON.stringify({type: 'turn.completed'}))
     run(cwd, 'init', '--state-root', state, 'Verify proposal recovery')
     const privateState = join(state, '.crew')
     writeFileSync(join(privateState, 'goal.md'), 'Verify proposal recovery')
+    reference(state, cwd)
+    const expected = status === 'complete' ? 0 : 2
     const tasks = join(privateState, 'history/tasks.jsonl')
     const calls = join(root, status + '-calls')
     const prompt = join(root, status + '-prompt')
@@ -896,7 +922,7 @@ console.log(JSON.stringify({type: 'turn.completed'}))
     assert.doesNotMatch(read(prompt), /UNSAFE_SUMMARY|RAW_EVIDENCE|RAW_LESSON/)
     const originalHistory = read(tasks)
     const record = JSON.parse(originalHistory)
-    assert.equal(record.status, 'resolved')
+    assert.equal(record.status, status === 'verified' ? 'checkpoint' : 'resolved')
     assert.equal(record.evolution.contribute, true)
     const proposals = join(privateState, 'proposals')
     assert.equal(existsSync(proposals), false)
@@ -906,13 +932,13 @@ console.log(JSON.stringify({type: 'turn.completed'}))
     }
     writeFileSync(destination, 'Prepared summary for independent review.')
     const recovery = evolve(option)
-    assert.equal(recovery.status, 0, recovery.stderr)
+    assert.equal(recovery.status, expected, recovery.stderr)
     const draft = join(proposals, record.id + '.md')
     const draftContent = read(draft)
     assert.match(draftContent, /Prepared summary for independent review/)
     assert.match(draftContent, /Required before sharing/)
     assert.doesNotMatch(draftContent + read(join(privateState, 'live.log')), /RAW_|UNSAFE_SUMMARY/)
-    assert.equal(evolve(option).status, 0)
+    assert.equal(evolve(option).status, expected)
     const outsideLink = join(cwd, 'draft-alias')
     linkSync(draft, outsideLink)
     assert.equal(evolve(option).status, 1, 'An unrelated hard link cannot be reused')
@@ -921,7 +947,7 @@ console.log(JSON.stringify({type: 'turn.completed'}))
     const interruptedStage = join(proposals, '.draft-' + record.id + '-interrupted')
     mkdirSync(interruptedStage, { mode: 0o700 })
     linkSync(draft, join(interruptedStage, 'proposal.md'))
-    assert.equal(evolve(option).status, 0, 'An interrupted private install can be recovered')
+    assert.equal(evolve(option).status, expected, 'An interrupted private install can be recovered')
     assert.equal(existsSync(interruptedStage), false)
     assert.throws(() => run(cwd, 'contribute', '--state-root', state, record.id, destination), /already exists/)
     writeFileSync(destination, 'A different summary')
@@ -931,7 +957,7 @@ console.log(JSON.stringify({type: 'turn.completed'}))
     assert.equal(read(calls), 'called\n')
     assert.equal(read(tasks), originalHistory)
     if (status === 'verified') {
-      const next = { ...candidate, status: 'complete', lesson: null }
+      const next = { ...candidate, status: 'complete', evidence: 'Fresh check', lesson: null }
       assert.equal(evolve([], { OUTCOME: JSON.stringify(next) }).status, 0)
       assert.equal(read(calls), 'called\ncalled\n')
       assert.deepEqual(readdirSync(proposals), [record.id + '.md'])
@@ -941,24 +967,25 @@ console.log(JSON.stringify({type: 'turn.completed'}))
     assert.equal(existsSync(freshDestination), false)
     const fresh = evolve(['--contribute', freshName], { CREW_SESSION: 'other-session',
       SUMMARY_FILE: freshDestination, SUMMARY_TEXT: 'A safe summary prepared during the turn.' })
-    assert.equal(fresh.status, 0, fresh.stderr)
+    assert.equal(fresh.status, expected, fresh.stderr)
     assert.ok(read(prompt).includes(JSON.stringify(freshName)))
     assert.equal(read(freshDestination), 'A safe summary prepared during the turn.')
     const freshRecord = JSON.parse(read(tasks).trimEnd().split('\n').at(-1))
     assert.match(read(join(proposals, freshRecord.id + '.md')), /A safe summary prepared during the turn/)
     assert.equal(readdirSync(proposals).length, 2)
-    assert.equal(evolve([], { CREW_SESSION: 'ordinary' }).status, 0)
+    assert.equal(evolve([], { CREW_SESSION: 'ordinary' }).status, expected)
     assert.equal(readdirSync(proposals).length, 2)
     for (const [session, result] of [
       ['local-only', { ...candidate, lesson: { scope: 'local', text: 'Local lesson' } }],
       ['blocked', { ...candidate, status: 'blocked', blocker: 'test-blocker', lesson: null }],
     ]) {
       assert.equal(evolve(option, { CREW_SESSION: session, OUTCOME: JSON.stringify(result) }).status,
-        session === 'blocked' ? 2 : 0)
+        session === 'blocked' ? 2 : expected)
       assert.equal(readdirSync(proposals).length, 2)
     }
     writeFileSync(join(privateState, 'goal.md'), 'Verify a different goal')
-    assert.equal(evolve(option).status, 0)
+    reference(state, cwd)
+    assert.equal(evolve(option).status, expected)
     assert.equal(readdirSync(proposals).length, 3)
     const hardlink = join(cwd, 'history-alias')
     linkSync(tasks, hardlink)
@@ -980,6 +1007,11 @@ test('the installed tool maker keeps tested recipes local and reuses them withou
   }
   const made = JSON.parse(tool(['make','failures','--spec'],JSON.stringify(recipe)))
   assert.equal(made.tests,2)
+  assert.equal(made.active,false)
+  const tested = JSON.parse(tool(['test','failures'],JSON.stringify([
+    {input:['FAIL Q','ok','FAIL Q'],output:['FAIL Q']},{input:['none'],output:[]},
+  ])))
+  assert.equal(JSON.parse(tool(['approve','failures',tested.receipt])).active,true)
   for (const id of ['X','Y']) {
     const text = ('ok\nFAIL ' + id + '\n').repeat(100)
     assert.equal(tool(['run','failures'],text),'FAIL ' + id + '\n')

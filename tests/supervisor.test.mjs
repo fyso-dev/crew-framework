@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
+import { reference } from './fixtures/approved-reference.mjs'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, delimiter } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -47,8 +48,14 @@ if (!step || step.fail) process.exit(7)
 if (step.goal) fs.writeFileSync(process.env.STUB_GOAL, step.goal)
 if (step.summary) fs.writeFileSync('summary.md', step.summary)
 function finish() {
-  console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(step) } }))
-  console.log(JSON.stringify({ type: 'turn.completed', usage: { output_tokens: 4 } }))
+  const stream = process.env.STUB_STREAM
+  const reply = () => console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify(step) } }))
+  const end = () => console.log(JSON.stringify({ type: 'turn.completed', usage: { output_tokens: 4 } }))
+  if (stream !== 'too-early') reply()
+  end()
+  if (stream === 'duplicate-end') end()
+  if (stream === 'later-message' || stream === 'too-early') reply()
+  if (stream === 'new-turn') console.log(JSON.stringify({ type: 'turn.started' }))
 }
 if (step.hold) {
   fs.writeFileSync(path.join(dir, 'worker'), JSON.stringify({ pid: process.pid, runner: process.ppid }))
@@ -63,10 +70,12 @@ if (step.hold) {
   const init = spawnSync(process.execPath, args('init', []), { cwd: work, env, encoding: 'utf8' })
   assert.equal(init.status, 0, init.stderr)
   writeFileSync(goal, 'Agreed fixture goal\n')
+  const file = reference(state, work)
+  reference(state, other)
   const options = (steps, cwd = work, overrides = {}) =>
     ({ cwd, env: { ...env, STUB_OUTCOMES: JSON.stringify(steps), ...overrides }, timeout: 3000 })
   return {
-    root, other, cleanup,
+    root, other, work, state, file, cleanup,
     run: (steps, flags = ['--supervise', '4'], cwd, overrides) =>
       spawnSync(process.execPath, args('evolve', flags), { ...options(steps, cwd, overrides), encoding: 'utf8' }),
     start: steps => spawn(process.execPath, args('evolve', ['--supervise', '4']),
@@ -82,7 +91,7 @@ if (step.hold) {
 test('supervisor continues from verified evidence in the same goal and session', t => {
   const fx = fixture(t)
   const first = fx.run([{ ...verified, lesson: { scope: 'local', text: 'Run check A before check B' } }], [])
-  assert.equal(first.status, 0, first.stderr)
+  assert.equal(first.status, 2, first.stderr)
   const [previous] = fx.records()
   const run = fx.run([null, { ...complete, reuses: [previous.id] }])
   assert.equal(run.status, 0, run.stderr)
@@ -96,11 +105,44 @@ test('supervisor continues from verified evidence in the same goal and session',
   assert.equal(fx.count(), 2)
 })
 
+test('supervisor never accepts a response from outside the completed turn', t => {
+  for (const stream of ['too-early','duplicate-end','later-message','new-turn']) {
+    const fx = fixture(t)
+    const run = fx.run([complete],['--supervise','1'],fx.work,{STUB_STREAM:stream})
+    assert.equal(run.status,1,stream + ' ' + run.stdout)
+    const [record] = fx.records()
+    assert.equal(record.status,'blocked')
+    assert.equal(record.evolution.blocker,'model-turn-failed')
+    assert.equal(record.evolution.acceptance,undefined)
+    assert.equal(fx.count(),1)
+  }
+})
+
+test('only accepted evolution lessons leave the original goal and session', t => {
+  for (const item of [blocked,verified,complete]) {
+    const fx = fixture(t)
+    const lesson = {scope:'local',text:'Check exact bytes before shipping the sample.'}
+    const accepted = item.status==='complete'
+    const code = accepted ? 0 : 2
+    assert.equal(fx.run([{...item,lesson}],['--supervise','1']).status,code)
+    const [source] = fx.records()
+    const lookup = spawnSync(process.execPath,[cli,'recall','--state-root',fx.state,'shipping'],
+      {cwd:fx.work,encoding:'utf8'})
+    assert.equal(lookup.status,0,lookup.stderr)
+    assert.deepEqual(JSON.parse(lookup.stdout).map(row=>row.id),accepted ? [source.id] : [],item.status)
+    const next = fx.run([null,{...complete,reuses:[source.id]}],['--supervise','1'],fx.work,{CREW_SESSION:'OTHER'})
+    assert.equal(next.status,accepted ? 0 : 1,next.stdout)
+    const [,result] = fx.records()
+    assert.equal(result.status,accepted ? 'resolved' : 'blocked')
+    if (!accepted) assert.equal(result.evolution.blocker,'invalid-outcome')
+  }
+})
+
 test('one supervised invocation reaches the same two checkpoints as two one-shot invocations', t => {
   const baseline = fixture(t)
   const supervised = fixture(t)
   const steps = [verified, complete]
-  assert.equal(baseline.run(steps, []).status, 0)
+  assert.equal(baseline.run(steps, []).status, 2)
   assert.equal(baseline.count(), 1)
   assert.equal(baseline.run(steps, []).status, 0)
   const run = supervised.run(steps)
@@ -128,7 +170,7 @@ for (const [reason, steps, count, code, flags] of [
   ['blocked', [{ ...blocked, retryable: false }, complete], 1, 2],
   ['error', [{ fail: true }, complete], 1, 1],
   ['goal-changed', [{ ...verified, goal: 'Updated fixture goal' }, complete], 1, 2],
-  ['budget', [verified, complete], 1, 0, ['--supervise', '1']],
+  ['budget', [verified, complete], 1, 2, ['--supervise', '1']],
 ]) {
   test('supervisor stops on ' + reason, t => {
     const fx = fixture(t)
@@ -170,11 +212,58 @@ test('supervisor rejects completion that repeats earlier verification evidence',
 
 test('supervisor rejects completion that repeats evidence from an earlier invocation', t => {
   const fx = fixture(t)
-  assert.equal(fx.run([verified], ['--supervise', '1']).status, 0)
+  assert.equal(fx.run([verified], ['--supervise', '1']).status, 2)
   const run = fx.run([null, repeatedComplete], ['--supervise', '1'])
   assert.equal(run.status, 2, run.stderr)
   assert.match(run.stdout, /stopped: no-progress/)
   assert.deepEqual(fx.records().map(record => record.evolution.status), ['verified', 'blocked'])
+})
+
+test('completion needs a current operator reference even when the worker claims success', t => {
+  for (const mode of ['no-reference', 'no-output', 'wrong-bytes', 'different-goal', 'alias']) {
+    const fx = fixture(t)
+    const cfg = join(fx.state, '.crew/config.json')
+    if (mode === 'no-reference') writeFileSync(cfg, JSON.stringify({ ...JSON.parse(readFileSync(cfg)), evolution: {} }))
+    if (mode === 'no-output') rmSync(fx.file)
+    if (mode === 'wrong-bytes') writeFileSync(fx.file, 'different result')
+    if (mode === 'different-goal') writeFileSync(join(fx.state, '.crew/goal.md'), 'Another objective')
+    if (mode === 'alias') linkSync(fx.file, join(fx.work, 'other.txt'))
+    const run = fx.run([{ ...complete, proof: 'worker provided', acceptance: { approved: true } }])
+    assert.equal(run.status, 2, mode + run.stdout)
+    assert.doesNotMatch(run.stdout, /stopped: complete/)
+    assert.equal(fx.records().at(-1)?.status, 'blocked')
+    assert.match(fx.records().at(-1).evolution.blocker, /acceptance/)
+  }
+})
+
+test('replay rechecks current files, goal proof and workspace without another worker', t => {
+  const fx = fixture(t)
+  assert.equal(fx.run([complete]).status, 0)
+  const [row] = fx.records()
+  assert.match(row.evolution.acceptance.proof, /^[a-f0-9]{64}$/)
+  assert.equal(row.evolution.acceptance.attempt, row.id)
+  assert.equal(fx.run([]).status, 0)
+  reference(fx.state, fx.other)
+  assert.equal(fx.run([], [], fx.other).status, 2)
+  writeFileSync(fx.file, 'changed')
+  assert.equal(fx.run([]).status, 2)
+  writeFileSync(fx.file, 'expected result\n')
+  delete row.evolution.acceptance
+  writeFileSync(join(fx.state, '.crew/history/tasks.jsonl'), JSON.stringify(row))
+  assert.equal(fx.run([]).status, 2, 'legacy declaration alone is insufficient')
+  assert.equal(fx.count(), 1)
+})
+
+test('one-shot checkpoints stay pending and cannot close on duplicate evidence', t => {
+  const fx = fixture(t)
+  const run = fx.run([verified], [])
+  assert.equal(run.status, 2)
+  assert.equal(fx.records()[0].status, 'checkpoint')
+  assert.equal(fx.run([null, repeatedComplete], []).status, 2)
+  assert.equal(fx.records().at(-1).evolution.blocker, 'no-progress')
+  const report = spawnSync(process.execPath, [cli, 'report', '--state-root', fx.state], { cwd:fx.work, encoding:'utf8' })
+  assert.equal(report.status, 0)
+  assert.match(report.stdout, /resolved 0 · blocked 1 · checkpoints 1/)
 })
 
 test('invalid supervisor budgets fail before starting a worker', t => {

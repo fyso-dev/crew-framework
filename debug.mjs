@@ -1,6 +1,8 @@
 import { constants as fsConstants, fchmodSync, openSync, readFileSync, closeSync, writeSync, existsSync } from 'node:fs'
 import { cleanTerminalText, codexTurn } from './tools/codex-turn.mjs'
 import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { goalAcceptance } from './tools/queue-check.mjs'
 import { appendSessionLog, openStateLog, readStateFile, resolveStateRoot, stateDirectory } from './tools/state-root.mjs'
 import { evolutionHistory, evolutionPrompt, parseEvolutionOutcome, recordEvolutionOutcome, runLockedEvolution } from './tools/evolution.mjs'
 import { contribute, evolutionSummaryPath } from './tools/contribute.mjs'
@@ -46,7 +48,7 @@ function evolutionTask(goal, history, { session, agent, model }, summaryPath) {
     'Inspect the working tree and prior evidence. Continue scoped work from this session when ownership is clear. Preserve unrelated work and other workers’ files. Resolve routine decisions and recoverable failures yourself. If blocked, identify the specific intervention and what you tried.',
     'Deliver the agreed outcome and make the next comparable task easier, cheaper, or more reliable when the evidence supports a reusable improvement. Keep review, testing, permissions, and approval gates. Use observed delays, retries, human interventions, and verified results to choose the smallest useful improvement. Check it on the next comparable task and keep, revise, or retire it. Do not manufacture another task.',
     'Keep project state and evidence private. For public progress use crew say with a sanitized message. Leave changes for independent review. Do not commit, push, delegate, start another model, change permissions, or use external services.',
-    'Return exactly one JSON object as your final message. Use status "verified" for a finished outcome, "complete" when the goal is verified complete, or "blocked" when progress needs a specific intervention. Include string fields outcome, evidence (the check and its observed result), and next (the next action or reviewer). Include blocker (a stable identifier for the obstacle when blocked, otherwise null). The host writes the record to Crew history.',
+    'Return exactly one JSON object as your final message. Use status "verified" for a finished checkpoint, "complete" only when all operator-approved reference outputs match, or "blocked" when progress needs a specific intervention. Include string fields outcome, evidence (the check and its observed result), and next (the next action or reviewer). Include blocker (a stable identifier for the obstacle when blocked, otherwise null). The host writes the record to Crew history.',
     ...(budget === null ? [] : [
       'Report newly observed evidence from the work you actually checked. If repeating prior evidence is the only result or the next action requires human intervention or independent review, report blocked. For a blocked outcome, include retryable: true only if the evidence supports a materially different next action within the existing goal and permissions.',
     ]),
@@ -135,8 +137,8 @@ async function runTurn(task, { session, agent, model }, history, checkOutcome) {
       process.stderr.write(error.message + '\n')
       throw error
     }
-    const { outcome, contribute } = checkOutcome(result)
-    const record = recordEvolutionOutcome(history, outcome, { ...evidence(), contribute })
+    const { outcome, contribute, acceptance } = checkOutcome(result)
+    const record = recordEvolutionOutcome(history, outcome, { ...evidence(), contribute, acceptance })
     const message = `Evolution turn ${outcome.status}. See private Crew history for the evidence.`
     appendSessionLog(stateRoot, session, [new Date().toISOString(), session, agent, 'listen',
       'MODEL ' + model + ' MESSAGE ' + message].join('  ') + '\n')
@@ -157,6 +159,7 @@ async function evolve(identity) {
   const supervised = budget !== null
   let turns = 0
   const stop = (reason, code) => {
+    if (!supervised && code === 2) process.stdout.write('Evolution goal pending: ' + reason + '.\n')
     if (supervised) {
       const message = `Evolution supervisor stopped: ${reason} (${turns} turn${turns === 1 ? '' : 's'}).`
       appendSessionLog(stateRoot, session, [new Date().toISOString(), session, 'autopilot', 'evolve', message].join('  ') + '\n')
@@ -173,12 +176,23 @@ async function evolve(identity) {
     const goalChanged = () => readStateFile(goalPath, { optional: true }) !== snapshot
     let history = evolutionHistory(stateRoot, session, goal)
     let summaryPath
-    if (supervised && goalChanged()) return stop('goal-changed', 2)
+    if (goalChanged()) return stop('goal-changed', 2)
+    const check = goalAcceptance(stateRoot, history.key)
+    const previous = history.recent.at(-1)
+    const complete = previous?.evolution.status === 'complete'
+    if (complete) {
+      const saved = previous.evolution.acceptance
+      const current = check(previous.id)
+      if (previous.status !== 'resolved' || current.reason || saved?.attempt !== previous.id ||
+          saved.kind !== current.kind || saved.revision !== current.revision || saved.proof !== current.proof) {
+        return stop('stale-acceptance', 2)
+      }
+    }
     if (summaryFile !== undefined && history.contribution) {
       if (!materializeProposal(history.contribution)) return stop('error', 1)
-      if (!supervised) return 0
+      if (!supervised && !complete) return stop('checkpoint', 2)
     }
-    if (history.recent.at(-1)?.evolution.status === 'complete') {
+    if (complete) {
       process.stdout.write('This session already recorded the goal as complete. Check Crew history for evidence and review.\n')
       return stop('complete', 0)
     }
@@ -193,21 +207,28 @@ async function evolve(identity) {
     const lastBlocker = history.recent.at(-1)?.evolution.blocker
     const seenBlockers = new Set(lastBlocker ? [lastBlocker] : [])
     while (turns < (budget ?? 1)) {
-      if (supervised && goalChanged()) return stop('goal-changed', 2)
+      if (goalChanged()) return stop('goal-changed', 2)
       turns++
       let result
       let interrupted
       const record = await runTurn(evolutionTask(goal, history, identity, summaryPath), identity, history, outcome => {
         result = outcome
-        if (supervised && goalChanged()) {
+        if (goalChanged()) {
           interrupted = 'goal-changed'
           result = { status: 'blocked', outcome: 'Goal changed during evolution',
             evidence: 'The goal file no longer matched the starting snapshot after the worker finished.',
             next: 'Review the workspace and confirm the active goal before resuming.', blocker: interrupted }
-        } else if (supervised && outcome.status !== 'blocked' && seenEvidence.has(normalizeEvidence(outcome.evidence))) {
+        } else if (outcome.status !== 'blocked' && seenEvidence.has(normalizeEvidence(outcome.evidence))) {
           interrupted = 'no-progress'
           result = { status: 'blocked', outcome: 'Evolution repeated earlier verification evidence',
             evidence: outcome.evidence, next: 'Review the checkpoint and identify a new in-scope check.', blocker: interrupted }
+        }
+        if (result.status === 'complete') {
+          const acceptance = check(randomUUID())
+          if (!acceptance.reason) return { outcome: result, acceptance, contribute: summaryPath !== undefined }
+          interrupted = acceptance.reason
+          result = { status: 'blocked', outcome: 'Goal acceptance was not established',
+            evidence: interrupted, next: 'Check the reviewed output hashes or run an approved queue.', blocker: interrupted }
         }
         return { outcome: result, contribute: summaryPath !== undefined }
       })
@@ -226,7 +247,7 @@ async function evolve(identity) {
       }
       if (turns < (budget ?? 1)) history = evolutionHistory(stateRoot, session, goal)
     }
-    return stop('budget', 0)
+    return stop(supervised ? 'budget' : 'checkpoint', 2)
   } catch (error) {
     stop('error', 1)
     throw error
@@ -245,6 +266,11 @@ async function main() {
     if (process.env.CREW_LOCK_OWNER !== String(process.pid)) throw new Error('Missing evolution lock')
     if (budget !== null && (!Number.isInteger(budget) || budget < 1 || budget > 100)) throw new Error('Invalid turn budget')
     const queue = process.argv[6]
+    if (process.argv[7]) {
+      const { planCommand } = await import('./tools/queue-plan.mjs')
+      process.exitCode = planCommand(stateRoot,process.argv[7],identity,process.argv[8] || undefined,process.argv[9])
+      return
+    }
     if (queue) {
       const { runQueue } = await import('./tools/evolution-queue.mjs')
       process.exitCode = await runQueue({ root: stateRoot, name: queue, budget, identity, invokeCodex })
