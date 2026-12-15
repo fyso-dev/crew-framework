@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 
 import { claudeEvents } from './claude.mjs'
+import { conversationView, isAutopilot } from './conversations.mjs'
 import { crewFiles, crewPaths } from './crew.mjs'
 import { parseMarkdown } from './markdown.mjs'
 import { bounded, describeInput, redact } from './redact.mjs'
@@ -181,4 +182,37 @@ test('Crew files are read only from the project, masked, and missing roles stay 
   assert.equal(files.purpose.text, 'propósito')
   assert.ok(!files.roles.alex.text.includes('abcdef123456'))
   assert.ok(files.roles.alex.modified)
+})
+
+const msg = (agent,time,text) => ({type:'message',session:'s1',agent,time,text,action:'say'})
+
+test('conversationView shows autopilot records as system events', () => {
+  assert.equal(isAutopilot('autopilot'),true)
+  assert.equal(isAutopilot('supervisor'),false)
+  const view = conversationView([
+    msg('autopilot','2026-01-01T00:00:01Z','delegating'),
+    msg('supervisor','2026-01-01T00:00:02Z','update'),
+    msg('worker','2026-01-01T00:00:03Z','report'),
+  ],[])
+  assert.equal(view.groups.length,2)
+  assert.equal(view.groups[0].system,true)
+  assert.equal(view.groups[0].anchor.agent,'autopilot')
+  assert.deepEqual(view.groups[0].replies,[])
+  assert.equal(view.supervised,true)
+  assert.equal(view.groups[1].replies[0].agent,'worker')
+  assert.equal('system' in view.groups[1],false)
+})
+
+test('conversationView: autopilot blocker alone is not supervised', () => {
+  const view = conversationView([msg('autopilot','2026-01-01T00:00:01Z','BLOCKED x')],[])
+  assert.equal(view.groups.length,1)
+  assert.equal(view.groups[0].system,true)
+  assert.equal(view.supervised,false)
+})
+
+test('conversationView: legacy supervisor notice has no system key', () => {
+  const view = conversationView([msg('supervisor','2026-01-01T00:00:01Z','notice'),msg('worker','2026-01-01T00:00:02Z','r')],[])
+  assert.equal(view.supervised,true)
+  assert.equal('system' in view.groups[0],false)
+  assert.equal(view.groups[0].replies.length,1)
 })
