@@ -29,3 +29,48 @@ export function chatOptions() {
     errorMessages: {displayServiceErrorMessages:true, overrides:{default:'No se pudo enviar el mensaje.'}},
   }
 }
+
+// Width of the chat pane. The pane sits in the third grid column; `fixed` is everything else in the row that is not the main
+// column or the chat (sidebar 220 + two 24px gaps + 2 x 24px page padding), and `mainMin` is what the main content keeps.
+export const chatWidthRange = {min:260, def:300, max:640, mainMin:360, fixed:316, step:24, bigStep:96}
+export const chatWidthKey = project => 'crew.operator.width.' + project
+
+/** Smallest and largest width the chat may take at this viewport width: the main column never drops under `mainMin`
+ * (but the chat never drops under `min`, even on a narrow desktop window). */
+export function chatWidthLimits(viewport) {
+  const {min, max, mainMin, fixed} = chatWidthRange
+  const room = Number.isFinite(viewport) ? viewport - fixed - mainMin : max
+  return {min, max:Math.max(min, Math.min(max, Math.floor(room)))}
+}
+
+/** Stored or dragged value -> a usable width. Anything that is not a finite number falls back to the default. */
+export function clampChatWidth(value, viewport) {
+  const {min, max} = chatWidthLimits(viewport)
+  const number = typeof value === 'number' || (typeof value === 'string' && value.trim() !== '') ? Number(value) : NaN
+  return Math.round(Math.min(max, Math.max(min, Number.isFinite(number) ? number : chatWidthRange.def)))
+}
+
+/** Next width for a key on the separator. The chat is on the right, so ArrowLeft makes it wider. null: not a resize key. */
+export function chatWidthForKey(key, current, viewport, big = false) {
+  const {min, max} = chatWidthLimits(viewport), {step, bigStep, def} = chatWidthRange
+  const delta = big ? bigStep : step
+  if (key === 'ArrowLeft' || key === 'ArrowUp') return clampChatWidth(current + delta, viewport)
+  if (key === 'ArrowRight' || key === 'ArrowDown') return clampChatWidth(current - delta, viewport)
+  if (key === 'Home') return min
+  if (key === 'End') return max
+  if (key === 'Enter' || key === 'Escape') return clampChatWidth(def, viewport)
+  return null
+}
+
+/** Rows of the collapsed "Detalles" panel. Only values the page or the server really has; a missing one is shown as unknown. */
+export function chatDetails({project = '', cwd = '', ticket = '', session = '', sessions = null, messages = []}) {
+  const known = value => value || 'sin dato'
+  return [
+    ['Proyecto', known(project)],
+    ['Directorio', known(cwd)],
+    ['Contexto', ticket ? 'Ticket ' + ticket : 'Proyecto (sin ticket seleccionado)'],
+    ['Sesión actual', session ? session : 'Aún no hay sesión'],
+    ['Sesiones de Claude', Number.isInteger(sessions) ? String(sessions) : 'sin dato'],
+    ['Mensajes guardados', messages.filter(item => item.me).length + ' tuyos · ' + messages.filter(item => !item.me).length + ' del operador'],
+  ]
+}

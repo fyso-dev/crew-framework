@@ -224,7 +224,7 @@ test('GET /operator-chat serves the stored thread with the same guards and never
     const good = {'Content-Type':'text/plain', Origin:origin, 'X-Crew-Request':'operator'}
     const post = text => fetch(origin + '/operator-chat', {method:'POST', headers:good, body:text})
     const get = (headers = {'X-Crew-Request':'operator'}, path = '/operator-chat') => fetch(origin + path, {headers})
-    assert.deepEqual(await (await get()).json(), {session:'', messages:[], rev:0, pending:null})
+    { const {details, ...empty} = await (await get()).json(); assert.deepEqual(empty, {session:'', messages:[], rev:0, pending:null}); assert.equal(details.sessions, 0) }
     assert.deepEqual(await lines(logs), [], 'reading never runs Claude')
     const turn = await (await post('hola')).json()
     for (let tab = 0; tab < 2; tab++) {
