@@ -670,6 +670,7 @@ function renderReviewQueue() {
       : item.verdict === 'changes-requested' ? 'Cambios solicitados' : 'Sin veredicto';
     const entry = element('span', undefined, 'queue-entry');
     entry.append(element('strong',item.ticket), element('small',label + ' · ' + verdict));
+    if (item.note && item.status === 'waiting') entry.append(element('small',item.note,'muted'));
     link.append(entry);
     return link;
   }));
