@@ -8,7 +8,7 @@ import { mkdir, open, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import {
-  acquireLock, agentRoles, claudeBinary, harnessEnv, knownSession, maxText, modelPattern, readLaunchRecord, readUiState, readonlyMcpConfig, recordSession,
+  acquireLock, developmentRoles, claudeBinary, harnessEnv, knownSession, maxText, modelPattern, readLaunchRecord, readUiState, readonlyMcpConfig, recordSession,
   uiThreads, uuidPattern, writeLaunchRecord,
 } from './operator.mjs'
 import { contained, etendoAdapter, genericAdapter } from './launch-adapters.mjs'
@@ -22,7 +22,7 @@ export async function launch({workspace, state, project, ticket, adapter = etend
   const scope = ticket
   ;(adapter.validateScope ?? genericAdapter.validateScope)(scope)
   if (typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > maxText) throw Error('Invalid prompt')
-  if (!(await agentRoles(workspace)).includes(agent)) throw Error('Unknown agent role')
+  if (!(await developmentRoles(workspace)).includes(agent)) throw Error('Expected a configured development role')
   if (typeof model !== 'string' || !modelPattern.test(model)) throw Error('Invalid model')
   if (newSessionId !== undefined && (resume || !uuidPattern.test(newSessionId))) throw Error('Invalid new session id')
   if (resume && (!uuidPattern.test(sessionId ?? '') || chatIds.includes(sessionId))) throw Error(`Unknown Claude session for this ${adapter.id === 'etendo' ? 'ticket' : 'session name'}`)

@@ -61,10 +61,15 @@ export async function readyTickets(workspace, check = ticketCodeDir) {
   return ready
 }
 
-/** Roles of the workspace (.crew/agents/<role>.md): the only agent names a launch may use. */
+/** Inventory of workspace profiles, including specialists with dedicated entry points. */
 export async function agentRoles(workspace) {
   const names = await readdir(join(workspace, '.crew', 'agents')).catch(() => [])
   return names.filter(name => /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}\.md$/.test(name)).map(name => name.slice(0, -3)).sort()
+}
+
+// Development launches run with acceptEdits. Tool design has its own read-only path.
+export async function developmentRoles(workspace) {
+  return (await agentRoles(workspace)).filter(role => role !== 'tool-maker')
 }
 
 export const area = state => join(state, 'operator-chat')

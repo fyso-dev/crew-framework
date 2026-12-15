@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 
 import { createAdapterRegistry, etendoAdapter, genericAdapter, loadAdapters } from './launch-adapters.mjs'
 import { createHandler } from './mcp-crew.mjs'
-import { readLaunchRecord, readRegistry, workspaceId, writeUiState } from './operator.mjs'
+import { agentRoles, readLaunchRecord, readRegistry, workspaceId, writeUiState } from './operator.mjs'
 
 const repo = fileURLToPath(new URL('..', import.meta.url))
 const mcpScript = join(repo, 'crew-ui', 'mcp-crew.mjs')
@@ -89,6 +89,30 @@ process.stdin.on('data', chunk => input += chunk).on('end', async () => {
 
 const start = (p, args) => p.call('crew_start_project_session', {session:'crew-optimization', agent:'token-saver', model:'sonnet', prompt:'optimize the tokens', ...args})
 const lockPath = (p, name) => join(p.state, 'operator-chat', name + '.lock')
+
+test('the tool maker stays discoverable without an editing session on either launch route', async () => {
+  const p = await project({etendo:true})
+  try {
+    const profile = join(p.state, 'agents', 'tool-maker.md')
+    if (!existsSync(profile)) await writeFile(profile, '# Tool maker\n')
+    assert.ok((await agentRoles(p.workspace)).includes('tool-maker'))
+    const tools = (await p.rpc('tools/list')).result.tools
+    for (const [suffix, target] of [['project_session', {session:'crew-optimization'}], ['session', {ticket:'ETP-1'}]]) {
+      for (const action of ['start', 'continue']) {
+        const name = 'crew_' + action + '_' + suffix
+        const roles = tools.find(tool => tool.name === name).inputSchema.properties.agent.enum
+        assert.deepEqual(roles, ['reviewer', 'token-saver'])
+        const args = {...target, agent:'tool-maker', model:'sonnet', prompt:'design a local filter'}
+        if (action === 'continue') args.session_id = '11111111-2222-4333-8444-555555555555'
+        const result = await p.call(name, args)
+        assert.ok(result.error)
+        assert.match(result.body, /development role/)
+      }
+    }
+    assert.deepEqual(await p.claude(), [])
+    assert.equal(existsSync(p.logs.adapter), false)
+  } finally { await p.close() }
+})
 
 test('a non-Etendo project starts and continues a named session from the project root through the core crew run', async () => {
   const p = await project()

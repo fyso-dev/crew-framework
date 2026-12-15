@@ -16,7 +16,7 @@ import { chmod, copyFile, lstat, mkdir, readFile, readdir, realpath, rename, rm,
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 import {
-  acquireLock, agentRoles, area, knownSession, linkRelocation, modelPattern, readLaunchRecord, ticketPattern, uuidPattern, withMutex, writeJson,
+  acquireLock, developmentRoles, area, knownSession, linkRelocation, modelPattern, readLaunchRecord, ticketPattern, uuidPattern, withMutex, writeJson,
 } from './operator.mjs'
 import { launch } from './launch.mjs'
 import { git, launchTarget, nativeClaudeCwd, nativeTranscript, readRunCwds, sessionPlacement, within, claudeProjectsRoot } from './placement.mjs'
@@ -399,7 +399,7 @@ export async function relocateSession({workspace, state, project, ticket, sessio
   // The continuation's inputs are checked now, before the lock, the stop or any write: a bad agent or model must never cost a stopped session.
   agent ??= prior?.agent; model ??= prior?.model
   if (typeof agent !== 'string' || typeof model !== 'string') throw fail('agent and model are required to start the continuation session', 'missing_agent_model', 400)
-  if (!(await agentRoles(workspace)).includes(agent)) throw fail('Unknown agent role', 'invalid_agent', 400)
+  if (!(await developmentRoles(workspace)).includes(agent)) throw fail('Expected a configured development role', 'invalid_agent', 400)
   if (!modelPattern.test(model)) throw fail('Invalid model', 'invalid_model', 400)
   const lock = await acquireLock(state, ticket, process.pid, 'relocate-' + ticket, {sessionId, agent, model, cwd:plan.source?.cwd})
   if (!lock) throw fail('A relocation is already running for this ticket', 'in_progress')

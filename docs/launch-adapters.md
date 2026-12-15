@@ -13,7 +13,7 @@ Example: role `token-saver` on session `crew-optimization` (or `CREW-IMPROVE`).
 ## What the core guarantees
 
 - `session` is an explicit name (`[A-Za-z0-9][A-Za-z0-9_.-]{0,79}`); it is never taken from the page selection.
-- `agent` must be a real role: a file `.crew/agents/<role>.md` of the project. `model` and `prompt` keep the existing limits.
+- `agent` must name a development role in `.crew/agents/<role>.md`. The `tool-maker` profile remains available through `crew tool make` for read-only design. Session start, continuation and relocation exclude it because development sessions allow edits. `model` and `prompt` keep the existing limits.
 - The generic adapter runs the core `crew run --state-root <project> --cwd <project root>` of this checkout, with `CREW_SESSION=<name>`, `CREW_AGENT`, `CREW_MODEL` and `CREW_REQUIRE_CWD_WITHIN=<project root>`. Core `crew run` logs START/END and records the real directory in `.crew/sessions/run-cwd.jsonl`.
 - The Claude CLI runs on the user's own login (API keys are stripped from the environment), with the prompt on stdin and the same read-only `crew_status` MCP as ticket sessions.
 - One running task per name: the lock is `session-<name>.lock` (never shared with `ETP-n` ticket locks) with the identity and stale-lock rules of `task-locks.mjs`. A launch record (`operator-chat/launches/<name>-<id>.json`) and the registry entry (`sessions.json`) bind the session id to the name.

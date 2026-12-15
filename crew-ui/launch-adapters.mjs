@@ -135,4 +135,3 @@ export function createAdapterRegistry({etendo = false, adapters = []} = {}) {
     },
   }
 }
-

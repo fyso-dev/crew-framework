@@ -8,7 +8,7 @@ import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import {
-  agentRoles, chatSessions, harnessEnv, identityPattern, maxText, queueUiAction, readRegistry, readUiState,
+  chatSessions, developmentRoles, harnessEnv, identityPattern, maxText, queueUiAction, readRegistry, readUiState,
   ticketPattern, uiThreads, workspaceId,
 } from './operator.mjs'
 import { classifyLock, clearStaleTask, staleRecords, taskLocks } from './task-locks.mjs'
@@ -96,7 +96,12 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
     const reply = result => ({jsonrpc:'2.0', id, result})
     if (method === 'initialize') return reply({protocolVersion:params?.protocolVersion ?? '2024-11-05', capabilities:{tools:{}}, serverInfo:{name:'crew', version:'3'}})
     if (method === 'ping') return reply({})
-    if (method === 'tools/list') return reply({tools:readonly ? readonlyTools : [...projectTools, ...(etendo ? [...taskTools(await agentRoles(workspace)), ...worktreeTools, readSessionTool, clearStaleTool] : []), ...projectSessionTools(await agentRoles(workspace))]})
+    if (method === 'tools/list') {
+      if (readonly) return reply({tools:readonlyTools})
+      const roles = await developmentRoles(workspace)
+      const tickets = etendo ? [...taskTools(roles), ...worktreeTools, readSessionTool, clearStaleTool] : []
+      return reply({tools:[...projectTools, ...tickets, ...projectSessionTools(roles)]})
+    }
     if (method === 'tools/call') {
       const text = value => reply({content:[{type:'text', text:typeof value === 'string' ? value : JSON.stringify(value)}]})
       const fail = message => reply({isError:true, content:[{type:'text', text:message}]})
