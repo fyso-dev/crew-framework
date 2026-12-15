@@ -44,7 +44,7 @@ const worktreeTools = [
   {name:'crew_relocate_session', description:'Etendo only. A session that ran outside its ticket worktree (see crew_status sessions[].placement) is stopped (only the exact process Crew launched), its changes and context are preserved in a recovery artifact, provable changes are carried into the worktree without overwriting anything, and a new session continues there from a handoff (the provider cannot resume across directories). apply=false (default) only returns the plan; apply=true needs agent and model. Safe to repeat: it resumes or returns the finished result.',
     inputSchema:object({ticket:ticketProperty, session_id:{type:'string'}, apply:{type:'boolean'}, agent:{type:'string'}, model:{type:'string'}, start_without_changes:{type:'boolean', description:'Continue from the handoff even when the changes cannot be carried; they stay in the original checkout and the artifact.'}}, ['ticket', 'session_id'])},
 ]
-const clearStaleTool = {name:'crew_clear_stale_task', description:'Etendo only. Release the task locks of an explicit ticket whose process is proven gone (crew_status locks[].state "stale": pid_not_found, pid_reused or invalid_lock). A lock whose task is alive or whose liveness cannot be proven is never released, and no process is ever signalled. dry_run=true only reports what would be released and changes nothing. Every release is audited and acknowledges the stale record.',
+const clearStaleTool = {name:'crew_clear_stale_task', description:'Etendo only. Release the task locks of an explicit ticket whose process is proven gone (crew_status locks[].state "stale": pid_not_found or pid_reused). A lock whose task is alive or whose liveness cannot be proven is never released, and no process is ever signalled. dry_run=true only reports what would be released and changes nothing. Every release is audited and acknowledges the stale record.',
   inputSchema:object({ticket:ticketProperty, dry_run:{type:'boolean'}}, ['ticket'])}
 const readonlyTools = [{name:'crew_status', description:'Bounded Crew status of the ticket this session belongs to.', inputSchema:object({})}]
 
@@ -107,8 +107,11 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
             for (const item of sessions) Object.assign(item, {lastState:diagnosis[item.sessionId]?.lastState ?? 'unknown', lastError:diagnosis[item.sessionId]?.lastError ?? null})
             // Task liveness comes from the lock's own evidence (process start time, session), never from a bare pid.
             const locks = await taskLocks(state, {ticket:at})
-            const task = locks.find(item => item.kind === 'session') ?? null
-            const base = {ticket:at, running:Boolean(task && task.state !== 'stale'), task, locks, resumable:ids, sessions,
+            // The active task is chosen across every lock kind: a verified live one first, then one that cannot be verified, then a stale one.
+            const rank = {alive:0, unknown:1, stale:2}
+            const task = [...locks].sort((one, two) => rank[one.state] - rank[two.state])[0] ?? null
+            const liveness = task?.state ?? 'none'
+            const base = {ticket:at, liveness, running:liveness === 'alive', blocked:liveness !== 'none' && liveness !== 'stale', task, locks, resumable:ids, sessions,
               outsideWorktree:sessions.filter(item => item.placement.state === 'outside').map(item => ({sessionId:item.sessionId, path:item.placement.path})),
               worktree:target.error ? {ready:false, error:target.error, code:target.code, create:'crew_create_worktree'} : {ready:true, path:target.worktree, cwd:target.cwd}}
             if (target.error) return text({...base, adapter:'No adapter status: the ticket has no usable worktree', creation:await readWorktreeJournal(state, at)})
