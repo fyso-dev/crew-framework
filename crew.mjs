@@ -162,7 +162,7 @@ async function execute(config, started, output) {
   }
   if (command === 'tool') {
     const { localTool } = await import('./tools/local-tool.mjs')
-    await localTool(stateRoot, args, {session,agent})
+    await localTool(stateRoot, args, {session,agent,model:process.env.CREW_MODEL ?? config.evolution?.model ?? 'gpt-6-luna'})
     return 0
   }
   if (command === 'evolve' && !args.length) {

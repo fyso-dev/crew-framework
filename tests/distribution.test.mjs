@@ -971,7 +971,8 @@ test('the installed tool maker keeps tested recipes local and reuses them withou
   const cwd = join(root,'operator')
   mkdirSync(cwd)
   run(cwd,'init')
-  const tool = (args, input) => execFileSync(cli,['tool',...args],{cwd,input,encoding:'utf8'})
+  // A parent crew run exports its own CREW_STATE_ROOT. Pin the test project.
+  const tool = (args, input) => execFileSync(cli,['tool','--state-root','.',...args],{cwd,input,encoding:'utf8'})
   const recipe = {
     steps:[{op:'include',any:['FAIL ']},{op:'unique'},{op:'sort'}],
     examples:[{input:['ok','FAIL B','FAIL A','FAIL A'],output:['FAIL A','FAIL B']},
@@ -983,10 +984,11 @@ test('the installed tool maker keeps tested recipes local and reuses them withou
     const text = ('ok\nFAIL ' + id + '\n').repeat(100)
     assert.equal(tool(['run','failures'],text),'FAIL ' + id + '\n')
   }
-  const report = JSON.parse(run(cwd,'tool','show','failures'))
+  assert.ok(existsSync(join(cwd,'.crew/history/tools/failures.json')))
+  const report = JSON.parse(tool(['show','failures']))
   assert.equal(report.runs,2)
   assert.ok(report.outputBytes < report.inputBytes / 100)
-  assert.equal(JSON.parse(run(cwd,'tool','disable','failures')).active,false)
+  assert.equal(JSON.parse(tool(['disable','failures'])).active,false)
 })
 
 test('a fresh source checkout can initialize and run with its tracked framework pin', t => {

@@ -134,3 +134,82 @@ test('a tool with changed steps or an aliased definition cannot run', t => {
   const tools = JSON.parse(fx.tool(['list']).stdout)
   assert.deepEqual(tools.map(tool => [tool.name,tool.active]),[['alias',false],['intact',true],['sample',false]])
 })
+
+function assistant(t) {
+  const fx = fixture(t)
+  const bin = join(fx.state,'bin')
+  const trace = join(fx.state,'trace')
+  mkdirSync(bin)
+  const executable = '#!' + process.execPath + '\n' + [
+    "const fs = require('node:fs')",
+    "const env = process.env",
+    "const prompt = fs.readFileSync(0,'utf8')",
+    "const emit = data => console.log(JSON.stringify(data))",
+    "const args = process.argv.slice(2)",
+    "fs.appendFileSync(env.TRACE, JSON.stringify({role:env.CREW_AGENT, user:env.CREW_SESSION, args, prompt, cwd:process.cwd(), entries:fs.readdirSync('.')})+'\\n')",
+    "emit({type:'item.completed',item:{type:'agent_message',text:env.RECIPE}})",
+    "if (env.FAILURE) emit({type:'error',message:'private-error'})",
+    "emit({type:'turn.completed',usage:{input_tokens:45,output_tokens:30}})",
+  ].join('\n')
+  writeFileSync(join(bin,'codex'),executable,{mode:0o700})
+  const goal = 'Keep failures once, including ERROR lines. $(touch unexpected)'
+  const env = {PATH:bin + ':' + process.env.PATH, TRACE:trace, RECIPE:JSON.stringify(recipe)}
+  const design = (name,extra={}) => fx.tool(['make',name,goal],'',{...env,...extra})
+  const calls = () => existsSync(trace) ? readFileSync(trace,'utf8').trim().split('\n').map(JSON.parse) : []
+  return {...fx,design,calls,goal,env}
+}
+
+test('a plain-language request uses the selected specialist once, then the tested tool runs offline', t => {
+  const fx = assistant(t)
+  writeFileSync(join(fx.crew,'agents/tool-maker.md'),'Project-specific compact diagnostics')
+  writeFileSync(join(fx.work,'unrelated'),'private-project-text')
+  const made = fx.design('brief')
+  assert.equal(made.status,0,made.stderr)
+  assert.equal(JSON.parse(made.stdout).tests,2)
+  const [call] = fx.calls()
+  assert.equal(call.role,'tool-maker')
+  assert.equal(call.user,'agent-1')
+  assert.equal(call.args[call.args.indexOf('--sandbox')+1],'read-only')
+  assert.equal(call.args[call.args.indexOf('-m')+1],'fixture')
+  assert.ok(call.args.includes('--ephemeral') && call.args.includes('--ignore-user-config'))
+  assert.ok(call.args.includes('--skip-git-repo-check'))
+  assert.ok(!call.args.some(arg => arg.includes(fx.goal)))
+  assert.ok(call.prompt.includes(fx.goal) && call.prompt.includes('Project-specific compact diagnostics'))
+  assert.doesNotMatch(call.prompt,/private-project-text/)
+  assert.deepEqual(call.entries,[])
+  assert.ok(!existsSync(call.cwd))
+  assert.ok(!existsSync(join(fx.work,'unexpected')))
+  for (const line of ['FAIL first','ERROR second']) {
+    const result = fx.tool(['run','brief'],['ok',line,line].join('\n'),fx.env)
+    assert.equal(result.status,0,result.stderr)
+    assert.equal(result.stdout,line + '\n')
+  }
+  const report = JSON.parse(fx.tool(['show','brief']).stdout)
+  assert.equal(report.runs,2)
+  assert.equal(report.generation.agent,'tool-maker')
+  assert.equal(report.generation.usage.input_tokens,45)
+  assert.equal(report.generation.usage.output_tokens,30)
+  assert.notEqual(fx.design('brief').status,0)
+  assert.equal(fx.calls().length,1)
+  for (const path of [join(fx.tools,'brief.json'),join(fx.crew,'live.log')]) {
+    assert.doesNotMatch(readFileSync(path,'utf8'),/private-sample|unexpected|compact diagnostics/)
+  }
+})
+
+test('invalid or failed model output cannot install a tool, even after a completion event', t => {
+  const fx = assistant(t)
+  for (const extra of [
+    {FAILURE:'yes'}, {RECIPE:'{"command":"touch unexpected"}'}, {RECIPE:'private-bad-output'},
+    {RECIPE:JSON.stringify({...recipe,examples:[recipe.examples[0],{input:['FAIL X'],output:[]}]})},
+  ]) {
+    const result = fx.design('rejected',extra)
+    assert.notEqual(result.status,0)
+    assert.doesNotMatch(result.stderr,/private-error|private-bad-output|unexpected/)
+    assert.equal(result.stdout,'')
+  }
+  assert.equal(fx.calls().length,4)
+  assert.notEqual(fx.design('denied',{CREW_EVOLVING:'1'}).status,0)
+  assert.notEqual(fx.design('denied',{CREW_DELEGATING:'1'}).status,0)
+  assert.equal(fx.calls().length,4)
+  assert.deepEqual(JSON.parse(fx.tool(['list']).stdout),[])
+})

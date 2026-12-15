@@ -33,9 +33,9 @@ export async function localTool(root, args, identity) {
   const [action, name, request] = args
   const size = {make:3,run:2,list:1,show:2,disable:2}
   if (!Object.hasOwn(size,action) || size[action] !== args.length || (action !== 'list' && !validName(name))) {
-    throw Error('Use crew tool make NAME --spec, run NAME, list, show NAME or disable NAME')
+    throw Error('Use crew tool make NAME <request|--spec>, run NAME, list, show NAME or disable NAME')
   }
-  if (['make','disable'].includes(action) && (process.env.CREW_DELEGATING || process.env.CREW_EVOLVING)) {
+  if (['make','disable'].includes(action) && (process.env.CREW_DELEGATING || process.env.CREW_EVOLVING || process.env.CREW_MAKING_TOOL)) {
     throw Error('Tool changes need an explicit request outside supervised work')
   }
   const history = stateDirectory(join(root,'.crew','history'))
@@ -67,12 +67,18 @@ export async function localTool(root, args, identity) {
   }
   if (action === 'make') {
     if (exists(definition(name)) || exists(disabled(name))) throw Error('Tool name already in use')
-    if (request !== '--spec') throw Error('Supply a tested recipe with --spec')
-    let spec
-    try { spec = JSON.parse(await input(65536)) } catch { throw Error('Invalid tool specification') }
+    let spec, generation
+    if (request === '--spec') {
+      try { spec = JSON.parse(await input(65536)) } catch { throw Error('Invalid tool specification') }
+    } else {
+      const { designTool } = await import('./tool-maker.mjs')
+      const result = await designTool(root,request,identity)
+      spec = result.spec
+      generation = result.generation
+    }
     const verified = verifyRecipe(spec)
     const data = {version:1,name,...verified,examplesHash:digest(spec.examples),createdBy:identity.agent,
-      createdAt:new Date().toISOString(),session:identity.session}
+      createdAt:new Date().toISOString(),session:identity.session,generation}
     const proof = digest(data)
     publish(directory,definition(name),{...data,proof})
     print({name,active:true,tests:verified.tests,proof})
