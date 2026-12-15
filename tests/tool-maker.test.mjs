@@ -15,6 +15,24 @@ const recipe = {
     {input:['ERROR synthetic','ok'], output:['ERROR synthetic']},
   ],
 }
+const reserved = [
+  {input:['FAIL fresh','FAIL fresh','ok'], output:['FAIL fresh']},
+  {input:['nothing to report'], output:[]},
+]
+function testCandidate(fx, name, examples = reserved) {
+  const checked = fx.tool(['test',name], JSON.stringify(examples))
+  assert.equal(checked.status,0,checked.stderr)
+  const result = JSON.parse(checked.stdout)
+  assert.equal(result.stage,'tested')
+  assert.match(result.receipt,/^[a-f0-9]{64}$/)
+  return result.receipt
+}
+function approve(fx, name, examples) {
+  const result = fx.tool(['approve',name,testCandidate(fx,name,examples)],'',{CREW_AGENT:'operator'})
+  assert.equal(result.status,0,result.stderr)
+  assert.equal(JSON.parse(result.stdout).active,true)
+}
+
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(),'crew-make-tool-'))
   t.after(() => rmSync(root,{recursive:true,force:true}))
@@ -45,7 +63,10 @@ test('the default role creates a private tool and reuses it on fresh input from 
   const info = JSON.parse(made.stdout)
   assert.equal(info.tests,2)
   assert.equal(info.name,'failures')
-  assert.equal(info.active,true)
+  assert.equal(info.active,false)
+  assert.equal(info.stage,'candidate')
+  assert.notEqual(fx.tool(['run','failures'],'FAIL blocked').status,0)
+  approve(fx,'failures')
   const input = 'ok\nFAIL held-out\nFAIL held-out\nERROR second\n'
   const result = fx.run(['tool','run','failures'],input,{CREW_SESSION:'agent-2',CREW_STATE_ROOT:fx.state})
   assert.equal(result.status,0,result.stderr)
@@ -83,6 +104,10 @@ test('compose strict JSON field selection, grouping and counts without evaluatin
     ],
   }
   assert.equal(fx.make('by-id',spec).status,0)
+  approve(fx,'by-id',[
+    {input:[json('D'),json('D')],output:['2\t{"id":"D"}']},
+    {input:[json('E','ok')],output:[]},
+  ])
   const data = [json('X'),json('Y','ok'),json('X'),json('$(touch unexpected)')].join('\n')
   const result = fx.tool(['run','by-id'],data)
   assert.equal(result.status,0,result.stderr)
@@ -114,6 +139,7 @@ test('reject unverified recipes, unexpected execution fields and excessive input
   assert.notEqual(fx.make('../named').status,0)
   assert.ok(!existsSync(join(fx.work,'unexpected')))
   assert.equal(fx.make('good').status,0)
+  approve(fx,'good')
   const result = fx.tool(['run','good'],'FAIL\n' + 'x'.repeat(2*1024*1024))
   assert.notEqual(result.status,0)
   assert.equal(result.stdout,'')
@@ -123,6 +149,7 @@ test('reject unverified recipes, unexpected execution fields and excessive input
 test('a tool with changed steps or an aliased definition cannot run', t => {
   const fx = fixture(t)
   assert.equal(fx.make('sample').status,0)
+  approve(fx,'sample')
   const file = join(fx.tools,'sample.json')
   const spec = JSON.parse(readFileSync(file,'utf8'))
   spec.steps = [{op:'unique'}]
@@ -131,8 +158,92 @@ test('a tool with changed steps or an aliased definition cannot run', t => {
   symlinkSync(file,join(fx.tools,'alias.json'))
   assert.notEqual(fx.tool(['run','alias'],'other').status,0)
   assert.equal(fx.make('intact').status,0)
+  approve(fx,'intact')
   const tools = JSON.parse(fx.tool(['list']).stdout)
   assert.deepEqual(tools.map(tool => [tool.name,tool.active]),[['alias',false],['intact',true],['sample',false]])
+})
+
+test('approval uses a fresh suite and an exact receipt, with only approved metadata in the live catalog', async t => {
+  const fx = fixture(t)
+  const { startUi } = await import('../crew-ui/server.mjs')
+  const port = process.env.CREW_UI_PORT
+  process.env.CREW_UI_PORT = '0'
+  t.after(() => { if (port === undefined) delete process.env.CREW_UI_PORT; else process.env.CREW_UI_PORT = port })
+  const server = await startUi(join(fx.crew,'live.log'), {etendo:false})
+  t.after(() => server.close())
+  if (!server.listening) await new Promise(resolve => server.once('listening', resolve))
+  const catalog = async () => {
+    const response = await fetch('http://127.0.0.1:' + server.address().port + '/catalog')
+    assert.equal(response.status,200)
+    return (await response.json()).filter(item => item.group === 'tools')
+  }
+  assert.equal(fx.make('brief').status,0)
+  assert.deepEqual(await catalog(), [])
+  for (const examples of [recipe.examples, [recipe.examples[0],reserved[0]], reserved.slice(0,1)]) {
+    assert.notEqual(fx.tool(['test','brief'], JSON.stringify(examples)).status,0)
+  }
+  const receipt = testCandidate(fx,'brief')
+  assert.deepEqual(await catalog(), [])
+  for (const action of ['test','approve','disable','rollback','revise']) {
+    const args = [action,'brief',...({test:[],disable:[],approve:[receipt],rollback:['1'],revise:['--spec']}[action])]
+    assert.notEqual(fx.tool(args,JSON.stringify(recipe),{CREW_EVOLVING:'1'}).status,0)
+  }
+  assert.notEqual(fx.tool(['approve','brief','0'.repeat(64)]).status,0)
+  assert.notEqual(fx.tool(['run','brief'],'FAIL pending').status,0)
+  assert.equal(fx.tool(['approve','brief',receipt]).status,0)
+  assert.notEqual(fx.tool(['approve','brief',receipt]).status,0)
+  const listing = await catalog()
+  assert.deepEqual(listing.map(x => [x.name,x.revision]), [['brief',1]])
+  assert.doesNotMatch(JSON.stringify(listing), /private-sample|FAIL|ERROR|agent-1|builder|input|session|examplesHash|steps|proof/)
+  assert.equal(fx.tool(['disable','brief']).status,0)
+  assert.deepEqual(await catalog(), [])
+  assert.notEqual(fx.tool(['rollback','brief','1']).status,0)
+})
+
+test('a failed revision stays quarantined while a tested replacement can be approved and reverted', t => {
+  const fx = fixture(t)
+  assert.equal(fx.make('brief').status,0)
+  approve(fx,'brief')
+  const counts = {
+    steps:[{op:'count'}],
+    examples:[{input:['a','a'],output:['2\ta']},{input:['b'],output:['1\tb']}],
+  }
+  const revise = () => fx.tool(['revise','brief','--spec'],JSON.stringify(counts))
+  assert.equal(revise().status,0)
+  assert.notEqual(fx.tool(['test','brief'], JSON.stringify(reserved)).status,0)
+  const inspect = () => JSON.parse(fx.tool(['show','brief']).stdout)
+  assert.equal(inspect().stage,'quarantined')
+  assert.equal(inspect().activeRevision,1)
+  assert.equal(fx.tool(['run','brief'],'ok\nFAIL old').stdout,'FAIL old\n')
+  assert.equal(revise().status,0)
+  approve(fx,'brief',[{input:['x','x','x'],output:['3\tx']},{input:['y'],output:['1\ty']}])
+  assert.equal(fx.tool(['run','brief'],'a\na').stdout,'2\ta\n')
+  assert.notEqual(fx.tool(['rollback','brief','2']).status,0)
+  assert.equal(fx.tool(['rollback','brief','1']).status,0)
+  assert.equal(fx.tool(['run','brief'],'ok\nFAIL old').stdout,'FAIL old\n')
+  assert.equal(inspect().activeRevision,1)
+  assert.deepEqual(inspect().history.map(h=>h.action), ['make','test','approve','revise','quarantine','revise','test','approve','rollback'])
+  assert.equal(inspect().history[2].agent,'operator')
+  assert.equal(fx.tool(['disable','brief']).status,0)
+  assert.notEqual(fx.tool(['run','brief'],'FAIL old').status,0)
+})
+
+test('a receipt only promotes the reviewed revision and an invalid audit cannot re-enable a tool', t => {
+  const fx = fixture(t)
+  assert.equal(fx.make('filter').status,0)
+  const first = testCandidate(fx,'filter')
+  assert.equal(fx.tool(['revise','filter','--spec'],JSON.stringify(recipe)).status,0)
+  const second = testCandidate(fx,'filter')
+  assert.notEqual(first,second)
+  assert.notEqual(fx.tool(['approve','filter',first]).status,0)
+  for (const env of [{CREW_AGENT:'tool-maker'}, {CREW_DELEGATING:'1'}, {CREW_MAKING_TOOL:'1'}]) {
+    assert.notEqual(fx.tool(['approve','filter',second],'',env).status,0)
+  }
+  assert.equal(fx.tool(['approve','filter',second]).status,0)
+  const record = join(fx.tools,'filter.3.event')
+  writeFileSync(record,readFileSync(record,'utf8') + 'broken')
+  assert.notEqual(fx.tool(['run','filter'],'FAIL').status,0)
+  assert.equal(JSON.parse(fx.tool(['list']).stdout)[0].active,false)
 })
 
 function assistant(t) {
@@ -179,6 +290,7 @@ test('a plain-language request uses the selected specialist once, then the teste
   assert.deepEqual(call.entries,[])
   assert.ok(!existsSync(call.cwd))
   assert.ok(!existsSync(join(fx.work,'unexpected')))
+  approve(fx,'brief')
   for (const line of ['FAIL first','ERROR second']) {
     const result = fx.tool(['run','brief'],['ok',line,line].join('\n'),fx.env)
     assert.equal(result.status,0,result.stderr)

@@ -984,6 +984,11 @@ test('the installed tool maker keeps tested recipes local and reuses them withou
   }
   const made = JSON.parse(tool(['make','failures','--spec'],JSON.stringify(recipe)))
   assert.equal(made.tests,2)
+  assert.equal(made.active,false)
+  const tested = JSON.parse(tool(['test','failures'],JSON.stringify([
+    {input:['FAIL Q','ok','FAIL Q'],output:['FAIL Q']},{input:['none'],output:[]},
+  ])))
+  assert.equal(JSON.parse(tool(['approve','failures',tested.receipt])).active,true)
   for (const id of ['X','Y']) {
     const text = ('ok\nFAIL ' + id + '\n').repeat(100)
     assert.equal(tool(['run','failures'],text),'FAIL ' + id + '\n')

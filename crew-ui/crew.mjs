@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 import { bounded, redact } from './redact.mjs'
+import { toolIndex } from '../tools/tool-registry.mjs'
 
 export function inWorkspace(workspace, cwd) {
   if (!isAbsolute(cwd)) return false
@@ -122,5 +123,14 @@ export async function crewCatalog(workspace) {
       items.push({group,name:entry.name.replace(/\.md$/, ''),path:group + '/' + (doc ? path : entry.name), ...doc})
     }
   }
+  // Never send private recipe steps, literal parameters, examples or run logs to the browser.
+  try {
+    for (const tool of toolIndex(workspace)) {
+      if (!tool.active) continue
+      const {name,revision,operations,holdouts} = tool
+      items.push({group:'tools',name,revision,path:'recipes/' + name,
+        text:'Receta aprobada · v' + revision + ' · ' + holdouts + ' pruebas independientes\n\n' + operations.join(' → ')})
+    }
+  } catch { /* Keep unrelated project docs available when private history is unavailable. */ }
   return items.sort((a,b) => a.name.localeCompare(b.name))
 }

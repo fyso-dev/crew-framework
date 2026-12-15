@@ -4,6 +4,7 @@
 
 - Require reviewed reference files for simple evolution completion. Pending checkpoints and exhausted turn budgets exit 2. Queue users retain independent behavioral checks and review.
 - Add opt-in local task queues with bounded corrections, durable handoff, fresh acceptance checks, read-only review and revocable preflight lessons.
+- Keep new tools inactive until an operator reviews fresh tests. Versioned revisions support quarantine and rollback. Mi Crew lists approved recipes without exposing their inputs.
 - Include a default tool-maker role and `crew tool` for tested, reusable text and JSON transformations. Local use records input and output byte counts.
 - Reject stale supervised completion and failed model streams. Correct relative CI watcher roots, initial heartbeat timing and a first-turn chat reload race.
 

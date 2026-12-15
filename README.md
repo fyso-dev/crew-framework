@@ -79,10 +79,15 @@ Keep credentials, environment dumps, private records, and other sensitive output
 ```sh
 crew tool make failures "Keep lines containing FAIL or ERROR. Remove exact duplicates in first-seen order."
 crew tool show failures
+# Review the candidate, then check independent cases and inspect the receipt.
+crew tool test failures <<'JSON'
+[{"input":["FAIL q","ok","FAIL q"],"output":["FAIL q"]},{"input":["ok q"],"output":[]}]
+JSON
+crew tool approve failures "$RECEIPT"  # Set RECEIPT to the value from the previous step.
 printf 'ok\nFAIL one\nFAIL one\nERROR two\n' | crew tool run failures
 ```
 
-A natural-language request uses one ephemeral, read-only Codex turn in an empty temporary directory. Crew uses the assigned or configured development model and the selected project's tool-maker profile. The host validates a declarative recipe and checks 2–10 distinct synthetic examples before saving it. These examples come from the designer. Inspect the steps and check a fresh case before relying on a summary. The result of the example above should be `FAIL one` and `ERROR two`, each on its own line.
+A natural-language request uses one ephemeral, read-only Codex turn in an empty temporary directory. Crew uses the assigned or configured development model and the selected project's tool-maker profile. The host validates a declarative recipe and checks 2–10 distinct synthetic examples before saving an inactive candidate. These examples come from the designer. Inspect the steps and check a fresh case before relying on a summary. The result of the example above should be `FAIL one` and `ERROR two`, each on its own line.
 
 You can also create a tool entirely offline with a recipe and your own examples. The following alternative uses a different name.
 
@@ -100,6 +105,10 @@ crew tool make failed-ids --spec <<'JSON'
   ]
 }
 JSON
+crew tool test failed-ids <<'JSON'
+[{"input":["{\"id\":5,\"status\":\"failed\"}"],"output":["{\"id\":5}"]},{"input":["{\"id\":6,\"status\":\"ok\"}"],"output":[]}]
+JSON
+crew tool approve failed-ids "$RECEIPT"  # Use the new receipt for this candidate.
 printf '%s\n' '{"id":3,"status":"failed"}' '{"id":4,"status":"ok"}' | crew tool run failed-ids
 crew tool show failed-ids
 crew tool disable failed-ids
@@ -109,7 +118,11 @@ Use a name of up to 48 lowercase letters, digits and single hyphens, starting wi
 
 Reusing a tool makes no model calls. A successful run emits only the transformed text. Check the original command's exit status separately when filtering logs. Summaries can omit important details. `show` reports setup usage when available, the tested steps, runs and original and returned byte counts. Bytes alone cannot establish token or cost savings.
 
-Definitions, including literal parameters, and usage metadata stay in `.crew/history/tools/`. Crew records hashes and byte counts without storing the example bodies or run data. `disable` preserves the history and prevents reuse. Names are immutable. Choose another name for a revision. Use `crew tool --state-root ../team-state list` to select another project. Inside `crew run`, the tool command inherits `CREW_STATE_ROOT`. Creation and deactivation require an explicit request outside supervised evolution or read-only delegation.
+The designer's examples only produce a candidate. Inspect the steps with `show`. Test 2–10 new cases from stdin using `test` and inspect the results before calling `approve` with the exact test receipt. Use cases whose inputs the designer never saw. A wrong result quarantines that candidate. The operator authorizes these actions outside a supervised turn. `run` and Mi Crew's catalog use only the approved revision. The catalog exposes its name, revision, operation names and test count. Literal parameters and session records remain private.
+
+Use `crew tool revise NAME --spec` or `crew tool revise NAME "request"` to create a replacement. The active tool keeps working until an approval. `show NAME` describes the newest candidate and names the active revision. `show NAME 1` inspects a specific revision. `rollback NAME 1` selects another previously approved revision. `disable NAME` retires the entire name, including rollback. Legacy definitions without input hashes remain inspectable. Revise and independently check them before reuse.
+
+Definitions, decisions and measurements stay in `.crew/history/tools/`. The append-only decision chain links each approval to the tested version, session and actor. Crew stores hashes of the cases and byte counts without retaining example bodies or run data. Use `crew tool --state-root ../team-state list` to select another project. Inside `crew run`, the tool command inherits `CREW_STATE_ROOT`. Keep this trusted state outside writable agent worktrees.
 
 ## View live Crew sessions
 
