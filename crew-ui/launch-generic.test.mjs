@@ -1,6 +1,7 @@
 // Generic project sessions through the real MCP stdio server, the real core `crew run` and a fake Claude binary.
 // Etendo (bin/crew adapter + ticket worktree) is exercised in the same server to prove its routes and safeguards are unchanged.
 import assert from 'node:assert/strict'
+import { waitForLaunchCleanup } from '../tests/fixtures/launch-drain.mjs'
 import { execFileSync, spawn } from 'node:child_process'
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
@@ -64,7 +65,7 @@ let input = ''
 process.stdin.on('data', chunk => input += chunk).on('end', async () => {
   fs.appendFileSync(log, JSON.stringify({argv:process.argv.slice(2), cwd:fs.realpathSync(process.cwd()), stdin:input, session:process.env.CREW_SESSION, agent:process.env.CREW_AGENT, model:process.env.CREW_MODEL,
     within:process.env.CREW_REQUIRE_CWD_WITHIN ?? null, key:process.env.ANTHROPIC_API_KEY ?? null}) + '\\n')
-  while (process.env.FAKE_GATE && !fs.existsSync(process.env.FAKE_GATE + '.' + process.env.CREW_SESSION + '.' + (process.argv.includes('--resume') ? 'resume' : 'start'))) await new Promise(done => setTimeout(done, 25))
+  while (process.env.FAKE_GATE && !fs.existsSync(process.env.FAKE_GATE + '.shutdown') && !fs.existsSync(process.env.FAKE_GATE + '.' + process.env.CREW_SESSION + '.' + (process.argv.includes('--resume') ? 'resume' : 'start'))) await new Promise(done => setTimeout(done, 25))
 })
 `, {mode:0o755})
   await chmod(fake, 0o755)
@@ -84,7 +85,19 @@ process.stdin.on('data', chunk => input += chunk).on('end', async () => {
   await rpc('initialize', {protocolVersion:'2024-11-05'})
   const call = async (name, args = {}) => { const {result} = await rpc('tools/call', {name, arguments:args}); const body = result.content[0].text; return {error:result.isError === true, body, data:result.isError ? null : JSON.parse(body)} }
   const release = (which, session = 'crew-optimization') => writeFile(logs.gate + '.' + session + '.' + which, '')
-  return {root, workspace, state:join(workspace, '.crew'), logs, rpc, call, release, claude:() => lines(logs.claude), close: async () => { child.kill(); await rm(root, {recursive:true, force:true, maxRetries:10, retryDelay:100}) }}
+  const stopped = new Promise(resolve => child.once('close', resolve))
+  const close = async () => {
+    try {
+      // Release every fake worker even when an assertion interrupts the test.
+      await writeFile(logs.gate + '.shutdown', '')
+      await waitForLaunchCleanup(join(workspace, '.crew'))
+    } finally {
+      child.kill()
+      await stopped
+      await rm(root, {recursive:true, force:true})
+    }
+  }
+  return {root, workspace, state:join(workspace, '.crew'), logs, rpc, call, release, claude:() => lines(logs.claude), close}
 }
 
 const start = (p, args) => p.call('crew_start_project_session', {session:'crew-optimization', agent:'token-saver', model:'sonnet', prompt:'optimize the tokens', ...args})
