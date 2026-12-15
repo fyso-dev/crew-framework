@@ -1,4 +1,4 @@
-import { bindRuns } from './links.mjs'
+import { bindRuns, linkListeners } from './links.mjs'
 import { progress } from './progress.mjs'
 import { recentMetrics, metricsSummary } from './context.mjs'
 import { optimize } from './improvement.mjs'
@@ -53,6 +53,7 @@ async function recentEvents(log, {etendo}) {
     const requested = identity.startsWith('requested_by=')
     return [{time, session, agent:identity.replace(/^requested_by=/, ''), action,
       ...(!etendo && requested ? {requested} : {}),
+      ...(!etendo && action === 'listen' && !requested ? {provider:'Codex'} : {}),
       type:chat ? 'message' : 'activity', model:chat?.[1] ?? null, text:bounded(chat?.[2] ?? detail, 16000)}]
   })
 }
@@ -82,22 +83,6 @@ async function projectBindings(state) {
   }
   for (const [id, binding] of bindings) if (!binding) bindings.delete(id)
   return bindings
-}
-
-function linkListeners(events, bindings, available) {
-  const starts = new Map()
-  for (const {id,session,agent,starts:times} of bindings.values()) {
-    if (!available.has(session + '/' + id)) continue
-    for (const time of times) {
-      const key = [session,agent,time].join('/')
-      starts.set(key,starts.has(key) ? null : id)
-    }
-  }
-  return events.map(event => {
-    if (event.action !== 'listen' || event.text !== 'START') return event
-    const id = starts.get([event.session,event.agent,event.time].join('/'))
-    return id ? {...event,boundId:id,conversationId:id} : event
-  })
 }
 
 async function projectOptimization(state, events) {
@@ -257,7 +242,8 @@ export async function startUi(logPath, {etendo = false, mode, transcriptRoots = 
       const linked = project ? linkListeners(launches,project.bindings,available) : launches
       const events = [...linked, ...native.filter(e => e.marker || recent.has(e))].sort(byTime)
       const instructions = {...codex.instructions, ...claude.instructions}
-      const body = JSON.stringify({events, progress:progress(linked,{etendo}), usage:{...codex.usage, ...claude.usage}, instructions,
+      const progressEvents = project ? [...linked, ...native.filter(event => event.marker)] : linked
+      const body = JSON.stringify({events, progress:progress(progressEvents,{etendo}), usage:{...codex.usage, ...claude.usage}, instructions,
         limits:codex.limits ?? [], optimization:etendo ? await optimizationReports(log) : await projectOptimization(state,crew), changes:await scanChanges(),
         files:await crewFiles(workspace, Object.values(instructions).map(item => item.role))})
       headers.ETag = '"' + createHash('sha256').update(body).digest('base64url') + '"'

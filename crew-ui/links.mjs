@@ -39,6 +39,63 @@ export async function bindRuns(events, state) {
   return events
 }
 
+export function linkListeners(events, bindings, available) {
+  const actor = event => event.session + '/' + event.agent
+  const exactStarts = new Map()
+  for (const binding of bindings.values()) {
+    for (const time of binding.starts) {
+      const key = actor(binding) + '/' + time
+      exactStarts.set(key, exactStarts.has(key) ? null : binding.id)
+    }
+  }
+  const actors = new Map(), active = new Map()
+  const links = new Map()
+  for (const event of [...events].sort((a,b) => Date.parse(a.time) - Date.parse(b.time))) {
+    if (event.type !== 'activity') continue
+    const listener = event.action === 'listen' && !event.requested
+    if (!listener && !event.requested) continue
+    const phase = /^(START|END|FAIL)\b/.exec(event.text)?.[1]
+    const time = Date.parse(event.time)
+    if (!phase || !Number.isFinite(time)) continue
+    const owner = actor(event)
+    const key = JSON.stringify([owner, listener, event.action])
+    const running = active.get(key) ?? {count:0, intervals:[]}
+    if (phase === 'START') {
+      const interval = {event, start:time, end:Infinity}
+      running.count++
+      running.intervals.push(interval)
+      active.set(key,running)
+      const group = actors.get(owner) ?? {runs:[], listeners:[]}
+      group[listener ? 'listeners' : 'runs'].push(interval)
+      actors.set(owner,group)
+      if (listener) {
+        const id = exactStarts.get(owner + '/' + event.time)
+        if (id && available.has(event.session + '/' + id)) links.set(event,id)
+      }
+    } else if (running.count && --running.count === 0) {
+      // Overlapping instances of the same action have no recorded instance ID.
+      // Keep every possible interval open until all instances have closed.
+      for (const interval of running.intervals) interval.end = time
+      active.delete(key)
+    }
+  }
+  const overlaps = (a,b) => a.start <= b.end && b.start <= a.end
+  for (const {runs,listeners} of actors.values()) {
+    for (const listener of listeners) {
+      const id = links.get(listener.event)
+      if (!id) continue
+      const matches = runs.filter(run => overlaps(run,listener))
+      if (matches.length !== 1) continue
+      const [run] = matches
+      if (listeners.filter(other => overlaps(run,other)).length === 1) links.set(run.event,id)
+    }
+  }
+  return events.map(event => {
+    const id = links.get(event)
+    return id ? {...event,boundId:id,conversationId:id,provider:'Codex'} : event
+  })
+}
+
 export function resolveClaude(starts, direct, prompt, timestamp, id) {
   const explicit = starts.find(event => event.boundId === id && (!direct || event.session === direct))
   if (explicit) return explicit

@@ -200,6 +200,8 @@ function element(tag, text, css) {
   if (css) node.className = css;
   return node;
 }
+const projectRoles = new Map([['developer','Desarrollador'],['reviewer','Revisor'],['supervisor','Supervisor'],['qa','QA']]);
+const roleLabel = agent => etendo ? agent : projectRoles.get(agent.toLowerCase()) ?? agent;
 // Keeps existing nodes across live updates so open details, focus and selection survive.
 const cache = {timeline:new Map(), native:new Map()};
 function sync(container, events, nodes, emptyText) {
@@ -267,10 +269,11 @@ function render(force = false) {
     return;
   }
   const scoped = all.filter(e => !selected || e.session === selected);
-  const visible = scoped.filter(e => !e.sessionId && (activity.checked || e.type === 'message'));
+  const visible = scoped.filter(e => !e.sessionId && (e.type === 'message' ||
+    (activity.checked && (etendo || e.action !== 'listen' || e.requested))));
   const sessionLinks = new Map();
   for (const event of scoped) {
-    if (!event.sessionId || sessionLinks.has(event.sessionId)) continue;
+    if (!event.sessionId || (!etendo && !event.marker) || sessionLinks.has(event.sessionId)) continue;
     sessionLinks.set(event.sessionId, {...event, type:'session-link'});
   }
   const items = [...visible, ...sessionLinks.values()].sort((a,b) => String(a.time).localeCompare(String(b.time)));
@@ -391,23 +394,41 @@ function renderProgress() {
       const status = step.end ? step.failed ? step.exit === '143' ? 'Interrumpido' : 'Falló' : 'Terminó'
         : wait ? 'Esperando CI' : 'Sin cierre registrado';
       const row = element('div',undefined,'step' + (alerts.length || step.failed ? ' warn' : step.end ? '' : ' busy'));
-      row.append(element('strong', step.action), ' · ' + status + ' · ');
+      row.append(element('strong', etendo ? step.action : roleLabel(step.agent)), ' · ' + status + ' · ');
       const elapsedText = element('span',duration(elapsed));
       if (!step.end) elapsedText.dataset.started = step.start;
       row.append(elapsedText);
       if (step.conversationId) {
         const link = element('a', step.exact ? 'Conversación' : 'Conversación probable','session-link');
         link.href = '#' + new URLSearchParams({ticket:ticket.session,session:step.conversationId});
+        if (!etendo) link.setAttribute('aria-label', 'Abrir conversación de ' + roleLabel(step.agent));
         row.append(link);
       }
       const source = step.local ? 'Proceso local' : step.conversationId ? '' : 'Sin sesión vinculada';
-      row.append(element('small',[step.agent,clock.format(new Date(step.start)),source,step.exit && 'exit=' + step.exit].filter(Boolean).join(' · ')));
+      row.append(element('small',[etendo ? step.agent : step.action, !etendo && step.provider,
+        !etendo && step.model !== 'unknown' && step.model, !etendo && step.conversationId,
+        clock.format(new Date(step.start)),source,
+        step.exit && 'exit=' + step.exit].filter(Boolean).join(' · ')));
       if (alerts.length) row.append(element('div',alerts.join(' · ')));
       if (step.end) history.append(row);
       else card.append(row);
     }
-    for (const block of ticket.blocked) history.append(element('p',block.action + ' · Duplicado evitado · ' + clock.format(new Date(block.time))));
-    if (!active.length && ended.length) card.append(element('p','Último cierre registrado · ' + ended.sort((a,b)=>b.end-a.end)[0].action));
+    for (const block of ticket.blocked) history.append(element('p',
+      (etendo ? [block.action, 'Duplicado evitado'] : [roleLabel(block.agent), 'Duplicado evitado', block.action])
+        .concat(clock.format(new Date(block.time))).join(' · ')));
+    if (!active.length && ended.length) {
+      const last = ended.sort((a,b)=>b.end-a.end)[0];
+      card.append(element('p','Último cierre registrado · ' + (etendo ? last.action : roleLabel(last.agent))));
+    }
+    for (const conversation of ticket.conversations ?? []) {
+      const row = element('div',undefined,'step');
+      const link = element('a','Conversación','session-link');
+      link.href = '#' + new URLSearchParams({ticket:ticket.session,session:conversation.id});
+      link.setAttribute('aria-label', 'Abrir conversación de ' + roleLabel(conversation.agent));
+      row.append(element('strong',roleLabel(conversation.agent)), ' · ', link,
+        element('small',[conversation.provider,conversation.id].filter(Boolean).join(' · ')));
+      card.append(row);
+    }
     card.append(history);
     box.append(card);
   }
@@ -667,7 +688,7 @@ let crewSignature = '';
 function renderProjectActivity(scoped) {
   const accesses = scoped.filter(e => e.crew?.some(path => /(?:^|\/)\.crew\/(?:skills|agents|knowledge|tools)(?:\/|$)/.test(path)));
   const recent = [
-    ...accesses.slice(-10).map(e => ({time:Date.parse(e.time), label:e.agent + ' · ' + e.action + ' · ' + e.crew.join(', ') + ' · ' + (statusLabels[e.status] ?? 'referenciado')})),
+    ...accesses.slice(-10).map(e => ({time:Date.parse(e.time), label:roleLabel(e.agent) + ' · ' + e.action + ' · ' + e.crew.join(', ') + ' · ' + (statusLabels[e.status] ?? 'referenciado')})),
     ...changes.map(e => ({time:e.time, label:e.kind + ' · ' + e.path + ' · sin atribución'})),
   ].sort((a,b) => b.time-a.time).slice(0,10);
   const signature = JSON.stringify(recent);
@@ -684,7 +705,7 @@ function renderNative(scoped, force) {
     const prior = options.get(event.sessionId);
     options.set(event.sessionId, {
       id:event.sessionId, ticket:event.session, time:event.time, started:prior?.started ?? event.time,
-      agent:!etendo && prior ? prior.agent : event.agent === 'Usuario' ? prior?.agent ?? 'Agente' : event.agent
+      agent:!etendo && prior && !event.marker ? prior.agent : event.agent === 'Usuario' ? prior?.agent ?? 'Agente' : event.agent
     });
   }
   const ordered = [...options.values()].sort((a,b) => String(b.time).localeCompare(String(a.time)));
@@ -696,7 +717,10 @@ function renderNative(scoped, force) {
   const placeholder = element('option', 'Sin sesiones');
   placeholder.value = '';
   nativeSession.replaceChildren(...(ordered.length ? ordered.map(session => {
-    const option = element('option', [selected ? null : session.ticket, usage[session.id]?.provider, session.agent, session.id.slice(0,8)].filter((part,index,list) => part && list.indexOf(part) === index).join(' · '));
+    const identity = etendo
+      ? [selected ? null : session.ticket, usage[session.id]?.provider, session.agent]
+      : [roleLabel(session.agent), usage[session.id]?.provider, selected ? null : session.ticket];
+    const option = element('option', [...identity, etendo ? session.id.slice(0,8) : session.id].filter((part,index,list) => part && list.indexOf(part) === index).join(' · '));
     option.value = session.id;
     return option;
   }) : [placeholder]));
@@ -794,7 +818,7 @@ function renderInstructions(active) {
   if (!active) return;
   const details = element('details');
   details.open = open;
-  details.append(element('summary', 'Instrucciones de Crew · ' + (role ? 'rol ' + role : 'sin rol identificado')));
+  details.append(element('summary', 'Instrucciones de Crew · ' + (role ? 'rol ' + roleLabel(role) : 'sin rol identificado')));
   const block = (title, note, text) => {
     details.append(element('h3', title), element('p', note));
     if (text === null) return;
@@ -841,9 +865,10 @@ function renderTool(e, when) {
   const elapsed = Number.isFinite(e.durationMs)
     ? ' · ' + (e.durationMs < 1000 ? e.durationMs + ' ms' : (e.durationMs / 1000).toLocaleString('es', {maximumFractionDigits:2}) + ' s')
     : '';
-  summary.append(element('strong', e.agent), document.createTextNode(' · ' + e.action + ' '),
+  summary.append(element('strong', roleLabel(e.agent)), document.createTextNode(' · ' + e.action + ' '),
     element('span', statusLabels[e.status] ?? statusLabels.unknown, 'badge'),
-    document.createTextNode(e.title ? ' ' + e.title + ' ' : ' '), element('small', when + elapsed));
+    document.createTextNode(e.title ? ' ' + e.title + ' ' : ' '),
+    element('small', [e.provider, when + elapsed].filter(Boolean).join(' · ')));
   if (e.crew) summary.append(document.createTextNode(' '), element('span', '.crew', 'crew-badge'));
   entry.append(summary, element('small', 'ID de llamada: ' + e.callId));
   if (e.crew) {
@@ -859,10 +884,12 @@ function renderTool(e, when) {
 function renderEvent(e) {
     if (e.type === 'session-link') {
       const row = element('div',undefined,'activity');
-      const link = element('a',e.sessionId,'session-link');
+      const link = element('a',etendo ? e.sessionId : 'Conversación','session-link');
       link.href = '#' + new URLSearchParams({ticket:e.session,session:e.sessionId});
       link.title = 'Abrir conversación de solo lectura';
-      row.append(element('strong',e.agent), document.createTextNode(' · Sesión · '), link);
+      if (!etendo) link.setAttribute('aria-label', 'Abrir conversación de ' + roleLabel(e.agent));
+      row.append(element('strong',roleLabel(e.agent)), etendo ? ' · Sesión · ' : ' · ', link);
+      if (!etendo) row.append(element('small',[e.provider,e.sessionId].filter(Boolean).join(' · ')));
       return row;
     }
     const time = new Date(e.time);
@@ -871,21 +898,23 @@ function renderEvent(e) {
     if (e.type !== 'message') {
       const entry = element('div', undefined, /^FAIL\b/.test(e.text) ? 'activity failed' : 'activity');
       const status = e.text.replace(/^START\b/, 'Inició').replace(/^END\b/, 'Terminó').replace(/^FAIL\b/, 'Falló');
-      entry.append(element('strong', e.agent), document.createTextNode(' · ' + e.action + ' · ' + status + ' · '),
-        element('small', [selected ? null : e.session, e.sessionId, when].filter(Boolean).join(' · ')));
+      entry.append(element('strong', roleLabel(e.agent)), document.createTextNode(' · ' + e.action + ' · ' + status + ' · '),
+        element('small', [e.provider, selected ? null : e.session, e.sessionId, when].filter(Boolean).join(' · ')));
       if (e.conversationId) {
         const link = element('a', e.boundId ? 'Abrir conversación' : 'Conversación probable', 'session-link');
         link.href = '#' + new URLSearchParams({ticket:e.session, session:e.conversationId});
+        if (!etendo) link.setAttribute('aria-label', 'Abrir conversación de ' + roleLabel(e.agent));
         entry.append(' · ', link);
       }
       return entry;
     }
     const entry = element('article', undefined, 'message');
-    const avatar = element('span', e.agent.slice(0,2).toUpperCase(), 'avatar');
+    const label = roleLabel(e.agent);
+    const avatar = element('span', label.slice(0,2).toUpperCase(), 'avatar');
     avatar.setAttribute('aria-hidden','true');
     const bubble = element('div', undefined, 'bubble');
     const meta = element('div', undefined, 'meta');
-    meta.append(element('strong',e.agent), element('small', [selected ? null : e.session, e.sessionId, e.model === 'unknown' ? null : e.model, when].filter(Boolean).join(' · ')));
+    meta.append(element('strong',label), element('small', [e.provider, selected ? null : e.session, e.sessionId, e.model === 'unknown' ? null : e.model, when].filter(Boolean).join(' · ')));
     const body = element('div', undefined, 'markdown');
     body.append(...parseMarkdown(e.text).map(buildMarkdown));
     bubble.append(meta, body);

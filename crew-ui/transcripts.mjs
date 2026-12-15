@@ -144,9 +144,13 @@ export async function codexConversations(worktrees, sessionsRoot = join(homedir(
         }
         // Only the typed user message counts; developer and system context is never read.
         instructions[id] = {recorded:partial ? null : state.first, role:bound?.session === session ? bound.agent : null}
+        if (project) common.provider = 'Codex'
         events.push({time:meta.timestamp, ...common, type:'activity', agent:project ? bound.agent : 'Codex', action:'Sesión', marker:true,
           text:messages.length || state.tools.length ? 'Conversación local' : 'Aún no hay mensajes disponibles'})
-        for (const event of [...messages, ...state.tools]) events.push({...event, ...common})
+        for (const event of [...messages, ...state.tools]) {
+          const agent = project && event.agent !== 'Usuario' ? bound.agent : event.agent
+          events.push({...event, ...common, agent})
+        }
       } catch { /* The session may disappear while Codex rotates local files. */ }
       finally { await file?.close() }
     }

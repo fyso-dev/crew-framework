@@ -7,7 +7,7 @@ import { spawnSync, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { runInNewContext } from 'node:vm'
 import { progress } from './progress.mjs'
-import { resolveClaude, bindRuns } from './links.mjs'
+import { resolveClaude, bindRuns, linkListeners } from './links.mjs'
 
 const start = {time:'2026-12-14T10:00:00Z',action:'schema-push',type:'activity',text:'START',session:'ETP-1',agent:'workflow'}
 test('legacy matching rejects ambiguous launches and exact binding wins', () => {
@@ -26,6 +26,34 @@ test('overlapping publication, interruption and retry are distinct from independ
   assert.equal(ticket.steps[1].overlap.length,0)
   assert.deepEqual(ticket.steps[2].overlap,['schema-push'])
   assert.equal(ticket.steps[3].retry,true)
+})
+test('simultaneous threads keep their exact conversation links without guessing a run', () => {
+  const session = 'fyso-business-661', agent = 'developer'
+  const event = (action, seconds, text, requested) => ({
+    type:'activity', session, agent, action, time:'2026-12-14T10:00:' + seconds + 'Z', text, requested,
+  })
+  const inputs = [
+    event('listen','00','START'), event('developer-661','01','START executor=process',true),
+    event('listen','02','START'), event('developer-661-other','03','START executor=process',true),
+    event('developer-661-other','04','END exit=0 1000ms',true), event('listen','05','END exit=0 3000ms'),
+    event('developer-661','06','END exit=0 5000ms',true), event('listen','07','END exit=0 7000ms'),
+  ]
+  const bindings = new Map([['first',0],['second',2]].map(([id,index]) =>
+    [id,{id,session,agent,starts:new Set([inputs[index].time])}]))
+  const linked = linkListeners(inputs,bindings,new Set([session + '/first',session + '/second']))
+  assert.deepEqual(linked.filter(event => event.conversationId).map(event => [event.action,event.conversationId]),
+    [['listen','first'],['listen','second']])
+  const markers = [...bindings.values()].map(({id,starts}) => ({
+    ...event('Sesión','00','Conversación local'), marker:true, time:[...starts][0], sessionId:id, provider:'Codex',
+  }))
+  const [ticket] = progress([...linked,...markers],{etendo:false})
+  assert.deepEqual(ticket.steps.map(({action,conversationId}) => [action,conversationId]),
+    [['developer-661',undefined],['developer-661-other',undefined]])
+  assert.deepEqual(ticket.conversations.map(({id}) => id),['first','second'])
+  const partial = linkListeners(inputs.slice(0,3),bindings,new Set([session + '/first']))
+  assert.equal(partial[1].conversationId,undefined)
+  const parallel = [inputs[1], {...inputs[1]}, inputs[6]]
+  assert.ok(progress(parallel,{etendo:false})[0].steps.every(step => !step.end))
 })
 test('actual adapter binds Claude and Codex IDs and blocks a concurrent publisher', async t => {
   const root = await mkdtemp(join(tmpdir(),'crew-adapter-'))
