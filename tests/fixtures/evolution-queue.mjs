@@ -22,7 +22,7 @@ if (sandbox !== (proof ? 'read-only' : 'workspace-write') ||
    !process.argv.includes('--ephemeral') || !process.argv.includes('--ignore-user-config') ||
    env.CREW_AGENT !== (proof ? 'reviewer' : 'operator')) process.exit(9)
 const log = {task:task.id, attempt, proof, role, diagnosis, sandbox}
-if (mode === 'hold' && first) {
+if (['hold','hold-check','hold-review'].includes(mode) && first) {
   log.pid = process.pid
   log.runner = Number(env.CREW_LOCK_OWNER)
 }
@@ -35,7 +35,11 @@ const finish = value => {
   if (mode === 'exit') process.exitCode = 7
   if (mode === 'exit124') process.exitCode = 124
 }
-if (proof && (mode === 'stalled-review' || (mode === 'timeout-review' && first))) {
+if (proof && mode === 'hold-review' && first) {
+  const timer = setInterval(() => {
+    if (fs.existsSync(env.RELEASE)) { clearInterval(timer); process.exit(0) }
+  }, 25)
+} else if (proof && (mode === 'stalled-review' || (mode === 'timeout-review' && first))) {
   setInterval(() => {}, 1000)
 } else if (proof) {
   // Independent inspection, including a rule the newline check does not cover.

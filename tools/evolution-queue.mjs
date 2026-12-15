@@ -1,18 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { closeSync, fsyncSync, writeFileSync } from 'node:fs'
+import { append, journal, records } from './queue-journal.mjs'
 import { join } from 'node:path'
-import { appendSessionLog, openStateLog, readStateFile } from './state-root.mjs'
+import { appendSessionLog } from './state-root.mjs'
 import { hash, queueInputs, revision, runCheck, safeOutputs, validId } from './queue-check.mjs'
 import { revokedLessons } from './project.mjs'
-
-const records = file => (readStateFile(file, { optional: true }) ?? '').split('\n').filter(s => s.trim()).map(JSON.parse)
-function append(file, record) {
-  const fd = openStateLog(file)
-  try {
-    writeFileSync(fd, '\n' + JSON.stringify(record) + '\n')
-    fsyncSync(fd)
-  } finally { closeSync(fd) }
-}
 
 const terminal = phase => phase === 'done' || phase === 'blocked'
 const strategy = 'preflight-check'
@@ -90,16 +81,13 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
     return stop(error.message === 'Queue permissions required' ? 'permission-denied' : 'invalid-queue', 2)
   }
   const { tasks, checks, goal, history, timeoutMs, fingerprint, unchanged } = input
-  const audit = join(history, name + '.events.jsonl')
   const file = join(history, 'tasks.jsonl')
-  let events, outcomes
+  let audit, outcomes
   try {
-    events = records(audit)
+    audit = journal(history, name)
     outcomes = records(file)
-    if ([...events, ...outcomes].some(row => !row || typeof row !== 'object' || Array.isArray(row))) {
-      return stop('checkpoint-mismatch', 2)
-    }
   } catch { return stop('checkpoint-mismatch', 2) }
+  const { events } = audit
   const latest = new Map()
   const currentApprovals = () => tasks.every(task => {
     const last = latest.get(task.id)
@@ -115,11 +103,11 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
     // History is a lookup index. Require the matching failed run, new bytes,
     // fresh passing run, and independent approval in the original journal.
     try {
-      const journal = source.name === name ? events : records(join(history, source.name + '.events.jsonl'))
-      const done = journal.find(e => e.id === row.id && e.task === source.task && e.attempt === source.attempt)
+      const sourceEvents = source.name === name ? events : journal(history, source.name).events
+      const done = sourceEvents.find(e => e.id === row.id && e.task === source.task && e.attempt === source.attempt)
       return done?.from === 'reviewing' && done.to === 'done' && done.scope === source.scope &&
         done.review === 'reviewer' && done.decision === 'approve' && done.proof === source.proof &&
-        passed(done, checks.get(task.context).digest) && improved(journal, done)
+        passed(done, checks.get(task.context).digest) && improved(sourceEvents, done)
     } catch { return false }
   }
 
@@ -167,8 +155,7 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
       task: task.id, context: task.context, scope: scope(task), from: prior?.to ?? 'ready', to,
       attempt: prior?.attempt, number: prior?.number, reuse: prior?.reuse, ...evidence }
     if (!validTransition(event, prior, input)) throw Error('Invalid queue transition')
-    append(audit, event)
-    events.push(event)
+    audit.save(event)
     latest.set(task.id, event)
     recordOutcome(event)
     return event
