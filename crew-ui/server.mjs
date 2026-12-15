@@ -246,7 +246,7 @@ async function reviewQueue(state) {
       return db.prepare(`SELECT ticket, status, priority, note, ${verdict}, ${stopRequested} FROM tasks
         ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'checkpoint' THEN 1 WHEN 'done' THEN 3 ELSE 2 END,
         priority, id`).all().filter(row => /^ETP-[0-9]+$/.test(row.ticket))
-        .map(({ticket,status,priority,note,verdict,stop_requested}) => ({ticket,status,priority,note:bounded(note,240),verdict,stopRequested:Boolean(stop_requested)}));
+        .map(({ticket,status,priority,note,verdict,stop_requested}) => ({ticket,status,priority,note:bounded(note,4000),verdict,stopRequested:Boolean(stop_requested)}));
     } finally { db.close(); }
   } catch { return []; }
 }
