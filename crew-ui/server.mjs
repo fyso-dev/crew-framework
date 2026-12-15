@@ -243,10 +243,16 @@ async function reviewQueue(state) {
       const verdictColumn = columns.has('verdict');
       const stopRequested = columns.has('stop_requested') ? 'stop_requested' : '0 AS stop_requested';
       const verdict = verdictColumn ? 'verdict' : "'unreviewed' AS verdict";
-      return db.prepare(`SELECT ticket, status, priority, note, ${verdict}, ${stopRequested} FROM tasks
+      const pullRequests = columns.has('pull_requests') ? 'pull_requests' : "'[]' AS pull_requests";
+      return db.prepare(`SELECT ticket, status, priority, note, ${verdict}, ${stopRequested}, ${pullRequests} FROM tasks
         ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'checkpoint' THEN 1 WHEN 'done' THEN 3 ELSE 2 END,
         priority, id`).all().filter(row => /^ETP-[0-9]+$/.test(row.ticket))
-        .map(({ticket,status,priority,note,verdict,stop_requested}) => ({ticket,status,priority,note:bounded(note,4000),verdict,stopRequested:Boolean(stop_requested)}));
+        .map(({ticket,status,priority,note,verdict,stop_requested,pull_requests}) => {
+          let links = [];
+          try { links = JSON.parse(pull_requests); } catch { /* Ignore invalid local metadata. */ }
+          return {ticket,status,priority,note:bounded(note,4000),verdict,stopRequested:Boolean(stop_requested),
+            pullRequests:Array.isArray(links) ? links.filter(link => typeof link === 'string').slice(0,30) : []};
+        });
     } finally { db.close(); }
   } catch { return []; }
 }
@@ -419,6 +425,21 @@ export async function startUi(logPath, {etendo = false, mode, transcriptRoots = 
           await file.writeFile(JSON.stringify({url, mode:mode ?? 'solo log de crew'}))
         } finally { await file.close() }
       } catch (error) { console.error(`No se pudo guardar ${stateFile}: ${error.message}`) }
+    }
+    if (etendo) {
+      let syncing = false;
+      const sync = async () => {
+        if (syncing || !await reviewQueueControl(state)) return;
+        syncing = true;
+        try {
+          await runFile('python3', [resolve(state,'tools','review-queue.py'),'sync-links'],
+            {cwd:workspace,timeout:55000,maxBuffer:4096});
+        } catch { /* Retain the previous snapshot on GitHub or tool failure. */ }
+        finally { syncing = false; }
+      };
+      void sync();
+      const timer = setInterval(sync, 5 * 60 * 1000).unref();
+      server.once('close', () => clearInterval(timer));
     }
     console.log(`Crew en vivo · ${url}`)
   })
