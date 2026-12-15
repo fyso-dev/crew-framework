@@ -1,0 +1,47 @@
+# Launch adapters and generic project sessions
+
+Any project Crew manages can start and continue a **named development session** through the Crew MCP server, with no Etendo ticket and no worktree.
+
+```
+crew_start_project_session    {session, agent, model, prompt}
+crew_continue_project_session {session, agent, model, session_id, prompt}
+crew_status                   {session}      # running task, resumable sessions, where each ran
+```
+
+Example: role `token-saver` on session `crew-optimization` (or `CREW-IMPROVE`).
+
+## What the core guarantees
+
+- `session` is an explicit name (`[A-Za-z0-9][A-Za-z0-9_.-]{0,79}`); it is never taken from the page selection.
+- `agent` must be a real role: a file `.crew/agents/<role>.md` of the project. `model` and `prompt` keep the existing limits.
+- The generic adapter runs the core `crew run --state-root <project> --cwd <project root>` of this checkout, with `CREW_SESSION=<name>`, `CREW_AGENT`, `CREW_MODEL` and `CREW_REQUIRE_CWD_WITHIN=<project root>`. Core `crew run` logs START/END and records the real directory in `.crew/sessions/run-cwd.jsonl`.
+- The Claude CLI runs on the user's own login (API keys are stripped from the environment), with the prompt on stdin and the same read-only `crew_status` MCP as ticket sessions.
+- One running task per name: the lock is `session-<name>.lock` (never shared with `ETP-n` ticket locks) with the identity and stale-lock rules of `task-locks.mjs`. A launch record (`operator-chat/launches/<name>-<id>.json`) and the registry entry (`sessions.json`) bind the session id to the name.
+- Continue works only for a session id Crew itself started under **that name**, from the same root; a session of another name, of a ticket, an operator chat or an unknown UUID is refused, and one that ran outside the root is refused.
+- Whatever an adapter returns is re-checked: root and directory must be real directories inside the project workspace (symlinks resolved), otherwise nothing is launched.
+
+## Etendo
+
+Etendo is one adapter (`etendo`, `ETP-n`). Its tools are unchanged: `crew_start_session`, `crew_continue_session`, `crew_create_worktree`, `crew_relocate_session`, `crew_read_session`, `crew_clear_stale_task`. They require an explicit ticket, a validated ticket worktree, the workspace `bin/crew` and the shared ticket settings. The generic tools also accept an `ETP-n` name in an Etendo project, but then the Etendo adapter owns it and all its safeguards apply. In a project that is not Etendo, `ETP-1` is just a session name.
+
+## Writing an adapter (trusted, local)
+
+An adapter is an ES module that exports `adapter` (or a default) with this shape; see `tests/fixtures/launch-adapter-sites.mjs`.
+
+| member | purpose |
+|---|---|
+| `id` | unique, not `generic` or `etendo` |
+| `claims(scope)` | `true` for the names this adapter owns; exactly one adapter may claim a name (several is an error, a throwing claim only fails that name). Names nobody claims are generic. |
+| `validateScope(scope)` (optional) | throws for malformed names |
+| `target({workspace, scope})` | returns `{root, cwd}`: the containment root and the launch directory |
+| `resume({workspace, state, scope, sessionId, target, claudeRoot})` | returns `{cwd}` to continue from (may throw) |
+| `preflight(...)` (optional), `prepare({workspace, scope, target, exception})` | checks before the lock; returns `{flags}` extra Claude flags |
+| `invocation({workspace, scope, label, claude, target, env})` | returns `{program, args, env}`; use `coreRunInvocation()` for the core `crew run` |
+
+Trust model: adapters are code installed by the person running Crew. They are loaded only from absolute paths listed in `CREW_LAUNCH_ADAPTERS` (path-delimiter separated) in the environment of the Crew UI/MCP process, or passed as `createHandler({adapters})`. A browser, a prompt or a tool argument can choose only a session name, role, model and prompt text, never an executable, a module or a directory. Adapter ids `generic` and `etendo` are reserved, and an adapter cannot claim an Etendo ticket in an Etendo project.
+
+```
+CREW_LAUNCH_ADAPTERS=/abs/path/launch-adapter-sites.mjs crew ui --global --claude
+```
+
+Programmatic entry: `createHandler({workspace, state, adapters})` from `crew-ui/mcp-crew.mjs`, or `launch({..., adapter})` from `crew-ui/launch.mjs`; `createAdapterRegistry` and `loadAdapters` live in `crew-ui/launch-adapters.mjs`.

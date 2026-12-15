@@ -1,0 +1,257 @@
+// Generic project sessions through the real MCP stdio server, the real core `crew run` and a fake Claude binary.
+// Etendo (bin/crew adapter + ticket worktree) is exercised in the same server to prove its routes and safeguards are unchanged.
+import assert from 'node:assert/strict'
+import { execFileSync, spawn } from 'node:child_process'
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+import { createAdapterRegistry, etendoAdapter, genericAdapter, loadAdapters } from './launch-adapters.mjs'
+import { readLaunchRecord, readRegistry } from './operator.mjs'
+
+const repo = fileURLToPath(new URL('..', import.meta.url))
+const mcpScript = join(repo, 'crew-ui', 'mcp-crew.mjs')
+const sitesAdapter = join(repo, 'tests', 'fixtures', 'launch-adapter-sites.mjs')
+const escapeAdapter = join(repo, 'tests', 'fixtures', 'launch-adapter-escape.mjs')
+const wait = ms => new Promise(done => setTimeout(done, ms))
+const lines = async path => (await readFile(path, 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line))
+const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {cwd, stdio:'pipe'})
+async function until(read, ms = 10000) {
+  for (let waited = 0; waited < ms; waited += 50) { const value = await read(); if (value?.length ?? value) return value; await wait(50) }
+  throw Error('timed out')
+}
+
+// bin/crew of an Etendo project: logs, then execs the REAL crew.mjs inside the ticket worktree.
+const etendoAdapterScript = `#!/usr/bin/env bash
+set -euo pipefail
+ticket="$1"; shift
+workspace="$(cd "$(dirname "$0")/.." && pwd -P)"
+printf '%s %s\\n' "$ticket" "$*" >> "$FAKE_ADAPTER_LOG"
+action="\${1:-help}"; (($#)) && shift
+task="$workspace/worktrees/$ticket"
+[[ -d "$task" ]] || { echo 'crew: missing ticket worktree' >&2; exit 2; }
+export CREW_SESSION="$ticket" CREW_AGENT="\${CREW_AGENT:-EtendoAgent}" CREW_MODEL="\${CREW_MODEL:-unknown}"
+case "$action" in
+  status) echo "adapter $ticket status" ;;
+  run) cd "$task"; exec node "$CREW_REPO/crew.mjs" run --state-root "$workspace" --cwd "$task" "$@" ;;
+  *) echo "unsupported $action" >&2; exit 2 ;;
+esac
+`
+
+async function project({etendo = false, adapters = ''} = {}) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'launch-generic-')))
+  const workspace = join(root, 'ws')
+  await mkdir(join(workspace, '.crew', 'agents'), {recursive:true})
+  execFileSync(process.execPath, [join(repo, 'crew.mjs'), 'init'], {cwd:workspace, stdio:'pipe'})
+  for (const role of ['token-saver', 'reviewer']) await writeFile(join(workspace, '.crew', 'agents', role + '.md'), '# role\n')
+  await mkdir(join(workspace, 'sites', '2'), {recursive:true})
+  if (etendo) {
+    await mkdir(join(workspace, 'bin'))
+    await writeFile(join(workspace, 'bin', 'crew'), etendoAdapterScript, {mode:0o755})
+    await mkdir(join(workspace, 'worktrees', 'ETP-1', 'schema-forge'), {recursive:true})
+    git(join(workspace, 'worktrees', 'ETP-1'), 'init', '-q')
+  }
+  const fake = join(root, 'claude-bin')
+  await writeFile(fake, `#!${process.execPath}
+const fs = require('fs')
+const log = process.env.FAKE_CLAUDE_LOG
+let input = ''
+process.stdin.on('data', chunk => input += chunk).on('end', async () => {
+  fs.appendFileSync(log, JSON.stringify({argv:process.argv.slice(2), cwd:fs.realpathSync(process.cwd()), stdin:input, session:process.env.CREW_SESSION, agent:process.env.CREW_AGENT, model:process.env.CREW_MODEL,
+    within:process.env.CREW_REQUIRE_CWD_WITHIN ?? null, key:process.env.ANTHROPIC_API_KEY ?? null}) + '\\n')
+  while (process.env.FAKE_GATE && !fs.existsSync(process.env.FAKE_GATE + '.' + process.env.CREW_SESSION + '.' + (process.argv.includes('--resume') ? 'resume' : 'start'))) await new Promise(done => setTimeout(done, 25))
+})
+`, {mode:0o755})
+  await chmod(fake, 0o755)
+  const logs = {claude:join(root, 'claude.log'), adapter:join(root, 'adapter.log'), gate:join(root, 'gate')}
+  const env = {...process.env, CREW_MCP_WORKSPACE:workspace, CREW_MCP_STATE:join(workspace, '.crew'), ...(etendo ? {CREW_MCP_ETENDO:'1'} : {}),
+    ...(adapters ? {CREW_LAUNCH_ADAPTERS:adapters} : {}), CREW_CLAUDE_BIN:fake, CREW_REPO:repo, FAKE_CLAUDE_LOG:logs.claude, FAKE_ADAPTER_LOG:logs.adapter, FAKE_GATE:logs.gate,
+    CLAUDE_CONFIG_DIR:join(root, 'claude-config'), ANTHROPIC_API_KEY:'secret'}
+  delete env.CREW_MCP_MODE
+  const child = spawn(process.execPath, [mcpScript], {env, stdio:['pipe', 'pipe', 'inherit']})
+  const pending = new Map()
+  let buffer = '', next = 1
+  child.stdout.on('data', chunk => {
+    buffer += chunk
+    for (let end; (end = buffer.indexOf('\n')) >= 0;) { const line = buffer.slice(0, end); buffer = buffer.slice(end + 1); if (line) { const message = JSON.parse(line); pending.get(message.id)?.(message) } }
+  })
+  const rpc = (method, params = {}) => new Promise(resolveCall => { const id = next++; pending.set(id, resolveCall); child.stdin.write(JSON.stringify({jsonrpc:'2.0', id, method, params}) + '\n') })
+  await rpc('initialize', {protocolVersion:'2024-11-05'})
+  const call = async (name, args = {}) => { const {result} = await rpc('tools/call', {name, arguments:args}); const body = result.content[0].text; return {error:result.isError === true, body, data:result.isError ? null : JSON.parse(body)} }
+  const release = (which, session = 'crew-optimization') => writeFile(logs.gate + '.' + session + '.' + which, '')
+  return {root, workspace, state:join(workspace, '.crew'), logs, rpc, call, release, claude:() => lines(logs.claude), close: async () => { child.kill(); await rm(root, {recursive:true, force:true, maxRetries:10, retryDelay:100}) }}
+}
+
+const start = (p, args) => p.call('crew_start_project_session', {session:'crew-optimization', agent:'token-saver', model:'sonnet', prompt:'optimize the tokens', ...args})
+const lockPath = (p, name) => join(p.state, 'operator-chat', name + '.lock')
+
+test('a non-Etendo project starts and continues a named session from the project root through the core crew run', async () => {
+  const p = await project()
+  try {
+    const tools = (await p.rpc('tools/list')).result.tools
+    assert.deepEqual(tools.map(tool => tool.name).slice(-2), ['crew_start_project_session', 'crew_continue_project_session'])
+    assert.deepEqual(tools.find(tool => tool.name === 'crew_start_project_session').inputSchema.properties.agent.enum, ['reviewer', 'token-saver'])
+    assert.equal(tools.some(tool => tool.name === 'crew_start_session'), false, 'ticket tools stay Etendo only')
+
+    const started = await start(p)
+    assert.equal(started.error, false, started.body)
+    const {sessionId, pid} = started.data
+    assert.deepEqual([started.data.cwd, started.data.adapter, started.data.session, started.data.agent], [p.workspace, 'generic', 'crew-optimization', 'token-saver'])
+    const [call] = await until(p.claude)
+    assert.equal(call.cwd, p.workspace, 'the session runs in the project root, no worktree')
+    assert.deepEqual([call.session, call.agent, call.model, call.stdin, call.key], ['crew-optimization', 'token-saver', 'sonnet', 'optimize the tokens', null], 'subscription harness: no API key, prompt on stdin')
+    assert.deepEqual(call.argv.slice(0, 5), ['-p', '--model', 'sonnet', '--permission-mode', 'acceptEdits'])
+    assert.equal(call.argv[call.argv.indexOf('--session-id') + 1], sessionId)
+    assert.equal(call.argv[call.argv.indexOf('--allowedTools') + 1], 'mcp__crew__crew_status')
+
+    // Process tracking: core crew run evidence, a lock owned by this launch, the launch record and the registry.
+    const evidence = await until(async () => (await lines(join(p.state, 'sessions', 'run-cwd.jsonl'))).filter(row => row.session === 'crew-optimization'))
+    assert.deepEqual([evidence[0].cwd, evidence[0].requiredRoot, evidence[0].label, evidence[0].agent], [p.workspace, p.workspace, 'claude-' + sessionId.slice(0, 8), 'token-saver'])
+    assert.match(await readFile(join(p.state, 'live.log'), 'utf8'), /START/)
+    assert.ok(existsSync(lockPath(p, 'session-crew-optimization')), 'the generic lock has its own namespace')
+    assert.equal(existsSync(lockPath(p, 'crew-optimization')), false)
+    const record = await readLaunchRecord(p.state, 'crew-optimization', sessionId)
+    assert.deepEqual([record.cwd, record.root, record.adapter, record.pid], [p.workspace, p.workspace, 'generic', pid])
+    assert.deepEqual((await readRegistry(p.state))['crew-optimization'].dev, [sessionId])
+    const status = (await p.call('crew_status', {session:'crew-optimization'})).data
+    assert.deepEqual([status.running, status.task.sessionId, status.task.agent, status.resumable, status.sessions[0].placement.state], [true, sessionId, 'token-saver', [sessionId], 'inside'])
+
+    // Ownership: a second start while it runs is refused; other names are independent.
+    assert.match((await start(p)).body, /already running for this session/)
+    await p.release('start')
+    await until(async () => !existsSync(lockPath(p, 'session-crew-optimization')))
+    assert.equal((await p.call('crew_status', {session:'crew-optimization'})).data.running, false)
+
+    // Continue: only a session Crew started under this very name, resumed from the same root.
+    const cont = (args = {}) => p.call('crew_continue_project_session', {session:'crew-optimization', agent:'token-saver', model:'sonnet', session_id:sessionId, prompt:'keep going', ...args})
+    for (const bad of [{session_id:'11111111-2222-4333-8444-555555555555'}, {session_id:'not-a-uuid'}, {session:'CREW-IMPROVE'}])
+      assert.equal((await cont(bad)).error, true, JSON.stringify(bad))
+    assert.equal((await p.claude()).length, 1, 'refused continuations launched nothing')
+    const resumed = await cont()
+    assert.equal(resumed.error, false, resumed.body)
+    assert.equal(resumed.data.sessionId, sessionId)
+    const second = (await until(async () => { const all = await p.claude(); return all.length > 1 && all })).at(-1)
+    assert.deepEqual([second.cwd, second.stdin, second.argv[second.argv.indexOf('--resume') + 1], second.argv.includes('--session-id')], [p.workspace, 'keep going', sessionId, false])
+    await p.release('resume')
+  } finally { await p.close() }
+})
+
+test('inputs are validated before anything starts: roles, names, models, and nothing from the caller changes the directory or executable', async () => {
+  const p = await project()
+  try {
+    for (const bad of [{agent:'root'}, {agent:'../token-saver'}, {session:'../escape'}, {session:'a/b'}, {session:''}, {session:'x'.repeat(81)}, {model:'sonnet; rm -rf /'}, {prompt:''}, {prompt:'x'.repeat(4001)}])
+      assert.equal((await start(p, bad)).error, true, JSON.stringify(bad))
+    // Unknown arguments (a cwd, an executable, an adapter module) are never read.
+    const ok = await start(p, {session:'CREW-IMPROVE', cwd:'/', program:'/bin/echo', adapter:escapeAdapter, root:'/', CREW_LAUNCH_ADAPTERS:escapeAdapter})
+    assert.equal(ok.error, false, ok.body)
+    const [call] = await until(p.claude)
+    assert.deepEqual([call.cwd, call.session], [p.workspace, 'CREW-IMPROVE'])
+    await p.release('start', 'CREW-IMPROVE')
+    assert.equal((await start(p, {session:'ESC-1'})).error, false, 'without the trusted adapter installed the name is just a generic session')
+    assert.equal((await p.claude()).length >= 1, true)
+  } finally { await p.close() }
+})
+
+test('Etendo keeps its ticket routes and safeguards while the same server also starts a generic session from the root', async () => {
+  const p = await project({etendo:true})
+  try {
+    const names = (await p.rpc('tools/list')).result.tools.map(tool => tool.name)
+    for (const name of ['crew_start_session', 'crew_continue_session', 'crew_create_worktree', 'crew_start_project_session']) assert.ok(names.includes(name), name)
+    assert.deepEqual((await p.call('crew_status')).data.launchAdapters, ['etendo', 'generic'])
+
+    // Generic name in an Etendo project: project root through the core crew, never bin/crew and never a worktree.
+    const generic = await start(p, {session:'CREW-IMPROVE'})
+    assert.equal(generic.error, false, generic.body)
+    const [first] = await until(p.claude)
+    assert.deepEqual([first.cwd, first.session], [p.workspace, 'CREW-IMPROVE'])
+    assert.deepEqual(await lines(p.logs.adapter), [], 'bin/crew was not used for a generic session')
+    await p.release('start', 'CREW-IMPROVE')
+
+    // Explicit ticket: bin/crew, ticket worktree root, ticket lock name, same safeguards.
+    const ticket = await p.call('crew_start_session', {ticket:'ETP-1', agent:'token-saver', model:'sonnet', prompt:'ticket work'})
+    assert.equal(ticket.error, false, ticket.body)
+    const second = (await until(async () => { const all = await p.claude(); return all.length > 1 && all })).at(-1)
+    assert.deepEqual([second.cwd, second.session, second.stdin], [join(p.workspace, 'worktrees', 'ETP-1'), 'ETP-1', 'ticket work'])
+    assert.match((await lines(p.logs.adapter).catch(() => []))[0] ?? (await readFile(p.logs.adapter, 'utf8')), /ETP-1 run -- claude-/)
+    assert.ok(existsSync(lockPath(p, 'ETP-1')))
+    assert.match((await p.call('crew_start_session', {ticket:'ETP-1', agent:'token-saver', model:'sonnet', prompt:'again'})).body, /already running for this ticket/)
+    const noWorktree = await p.call('crew_start_session', {ticket:'ETP-9', agent:'token-saver', model:'sonnet', prompt:'x'})
+    assert.match(noWorktree.body, /ETP-9 has no worktree.*nothing was launched/s)
+    // The ticket name through the generic tool goes through the Etendo adapter, so the worktree safeguard still applies.
+    assert.match((await start(p, {session:'ETP-9'})).body, /no worktree|ETP-9/)
+    assert.equal(existsSync(join(p.workspace, 'worktrees', 'ETP-9')), false)
+    await p.release('start', 'ETP-1')
+    await until(async () => !existsSync(lockPath(p, 'ETP-1')))
+
+    // Continued-session validation is per scope: a ticket session is not resumable under a generic name, nor the reverse.
+    const ticketSession = ticket.data.sessionId, genericSession = generic.data.sessionId
+    const bad = [
+      await p.call('crew_continue_session', {ticket:'ETP-1', agent:'token-saver', model:'sonnet', session_id:genericSession, prompt:'x'}),
+      await p.call('crew_continue_project_session', {session:'CREW-IMPROVE', agent:'token-saver', model:'sonnet', session_id:ticketSession, prompt:'x'}),
+      await p.call('crew_continue_project_session', {session:'ETP-1', agent:'token-saver', model:'sonnet', session_id:genericSession, prompt:'x'}),
+    ]
+    assert.deepEqual(bad.map(item => item.error), [true, true, true])
+    assert.match(bad[0].body, /Unknown Claude session for this ticket/)
+    const ok = await p.call('crew_continue_session', {ticket:'ETP-1', agent:'token-saver', model:'sonnet', session_id:ticketSession, prompt:'resume ticket'})
+    assert.equal(ok.error, false, ok.body)
+    const resumed = (await until(async () => { const all = await p.claude(); return all.length > 2 && all })).at(-1)
+    assert.deepEqual([resumed.cwd, resumed.argv.includes('--resume')], [join(p.workspace, 'worktrees', 'ETP-1'), true])
+    await p.release('resume', 'ETP-1')
+  } finally { await p.close() }
+})
+
+test('a second trusted adapter plugs in through CREW_LAUNCH_ADAPTERS; adapters stay isolated and cannot leave the project', async () => {
+  const p = await project({adapters:[sitesAdapter, escapeAdapter].join(':')})
+  try {
+    assert.deepEqual((await p.call('crew_status')).data.launchAdapters, ['sites', 'escape', 'generic'])
+    const site = await start(p, {session:'SITE-2'})
+    assert.equal(site.error, false, site.body)
+    assert.equal(site.data.adapter, 'sites')
+    const [call] = await until(p.claude)
+    assert.deepEqual([call.cwd, call.session], [join(p.workspace, 'sites', '2'), 'SITE-2'])
+    const siteRun = await until(async () => (await lines(join(p.state, 'sessions', 'run-cwd.jsonl'))).filter(row => row.session === 'SITE-2'))
+    assert.equal(siteRun[0].requiredRoot, join(p.workspace, 'sites', '2'), 'the core guard is set to the adapter root')
+    assert.ok(existsSync(lockPath(p, 'session-SITE-2')))
+    assert.equal((await readLaunchRecord(p.state, 'SITE-2', site.data.sessionId)).adapter, 'sites')
+    // The site adapter's validation applies to its names only; a missing site directory is refused before any process.
+    const missing = await start(p, {session:'SITE-7'})
+    assert.equal(missing.error, true)
+    assert.equal(existsSync(lockPath(p, 'session-SITE-7')), false)
+    // Other names are untouched by the extension and keep running from the root.
+    const other = await start(p, {session:'crew-optimization'})
+    assert.equal(other.error, false, other.body)
+    const rows = await until(async () => { const all = await p.claude(); return all.length > 1 && all })
+    assert.equal(rows.find(row => row.session === 'crew-optimization').cwd, p.workspace)
+    // An adapter that points outside the project is refused by the core, whatever it claims.
+    const escaped = await start(p, {session:'ESC-1'})
+    assert.equal(escaped.error, true)
+    assert.match(escaped.body, /outside the project workspace/)
+    assert.equal(existsSync(lockPath(p, 'session-ESC-1')), false)
+    assert.equal((await p.claude()).length, 2)
+    await p.release('start', 'SITE-2'); await p.release('start')
+  } finally { await p.close() }
+})
+
+test('adapter registry: reserved ids, malformed adapters, ambiguous claims, failing claims and untrusted paths are rejected', async () => {
+  const good = {id:'one', claims: scope => scope === 'X-1', target: async () => ({}), resume: async () => ({}), prepare: async () => ({}), invocation: () => ({})}
+  assert.equal(createAdapterRegistry({adapters:[good]}).resolve('X-1').id, 'one')
+  assert.equal(createAdapterRegistry({adapters:[good]}).resolve('other').id, 'generic')
+  assert.equal(createAdapterRegistry({etendo:true, adapters:[good]}).resolve('ETP-3').id, 'etendo')
+  assert.equal(createAdapterRegistry({etendo:false}).resolve('ETP-3'), genericAdapter, 'without Etendo an ETP-n name is just a session name')
+  assert.throws(() => createAdapterRegistry({adapters:[{...good, id:'etendo'}]}), /reserved/)
+  assert.throws(() => createAdapterRegistry({adapters:[{...good, id:'generic'}]}), /reserved/)
+  assert.throws(() => createAdapterRegistry({adapters:[{...good, invocation:undefined}]}), /missing invocation/)
+  assert.throws(() => createAdapterRegistry({adapters:[good, good]}), /Duplicate/)
+  assert.throws(() => createAdapterRegistry({adapters:[good, {...good, id:'two'}]}).resolve('X-1'), /claimed by several/)
+  assert.throws(() => createAdapterRegistry({etendo:true, adapters:[{...good, id:'greedy', claims: () => true}]}).resolve('ETP-1'), /claimed by several/, 'an extension cannot silently take over Etendo tickets')
+  const broken = createAdapterRegistry({adapters:[{...good, id:'broken', claims: scope => { if (scope === 'BAD') throw Error('boom'); return false }}, good]})
+  assert.throws(() => broken.resolve('BAD'), /failed while checking BAD/)
+  assert.equal(broken.resolve('X-1').id, 'one', 'a failing claim only affects its own scope')
+  await assert.rejects(loadAdapters('relative/adapter.mjs'), /must be absolute/)
+  await assert.rejects(loadAdapters('/definitely/not/here.mjs'))
+  assert.deepEqual((await loadAdapters(sitesAdapter)).map(adapter => adapter.id), ['sites'])
+  assert.equal(etendoAdapter.id, 'etendo')
+})

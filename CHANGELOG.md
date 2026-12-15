@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Generic project sessions: `crew_start_project_session`, `crew_continue_project_session` and `crew_status {session}` start, continue and inspect a named session (for example `token-saver` on `crew-optimization`) from the project root through the core `crew run` in any project, with role/workspace validation, per-name ownership (`session-<name>.lock`) and continuation checks. Launches go through trusted local launch adapters (`CREW_LAUNCH_ADAPTERS`, `createHandler({adapters})`); Etendo is one adapter and its ticket tools and safeguards are unchanged. See `docs/launch-adapters.md`.
 - Operator chat reads the Claude CLI's `stream-json` output and stores, per response, the Crew MCP tools it reported (name and outcome) and its reported input/output/cache tokens. A collapsed "Detalles por respuesta" panel beside the chat shows them; earlier messages and missing usage are stated as missing. Tools of a running turn follow the existing 3 s thread poll (not real time). No quota, cost or totals are computed.
 - Etendo launches validate the ticket worktree (real git checkout, no symlinks, no fallback) before `bin/crew run`; `crew run` refuses a real directory outside `CREW_REQUIRE_CWD_WITHIN` and records the real directory in `.crew/sessions/run-cwd.jsonl`.
 - `crew_status` and the UI show each session's placement (inside, outside with its real path, or unknown for sessions without evidence).
