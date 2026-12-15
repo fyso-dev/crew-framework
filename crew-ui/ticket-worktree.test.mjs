@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url'
 
 import { createHandler } from './mcp-crew.mjs'
 import { claudeEvents } from './claude.mjs'
+import { acquireLock } from './task-locks.mjs'
 import { linkRelocation, readLaunchRecord, readRegistry, recordSession, workspaceId, writeLaunchRecord } from './operator.mjs'
 import { launchTarget, readRunCwds, sessionPlacement } from './placement.mjs'
 import { processIdentity } from './processes.mjs'
@@ -823,12 +824,23 @@ test('stale locks: crew_status shows task liveness, clear is explicit and dry-ru
     assert.deepEqual([cleared.status, cleared.locks[0].action], ['released', 'released'])
     assert.equal(existsSync(lock), false)
     assert.equal((await lines(join(f.state, 'operator-chat', 'task-lock-audit.jsonl'))).at(-1).action, 'released')
-    // A live holder (this test process) is denied and untouched.
+    // A legacy pid-only lock on a live pid is unknown: it blocks and is denied, but is not reported as running.
     await writeFile(lock, String(process.pid))
     const denied = payload(await call(f.handle, 'crew_clear_stale_task', {ticket:'ETP-1'}))
     assert.deepEqual([denied.status, denied.locks[0].action], ['denied', 'denied'])
-    assert.equal(payload(await call(f.handle, 'crew_status', {ticket:'ETP-1'})).running, true)
+    const unknown = payload(await call(f.handle, 'crew_status', {ticket:'ETP-1'}))
+    assert.deepEqual([unknown.liveness, unknown.running, unknown.blocked, unknown.task.cause], ['unknown', false, true, 'identity_unverified'])
     assert.equal(await readFile(lock, 'utf8'), String(process.pid))
+    // The active task is chosen across every kind: a verified live worktree creation outranks the unknown session lock and a stale relocation.
+    await writeFile(join(f.state, 'operator-chat', 'relocate-ETP-1.lock'), String(gone))
+    const held = await acquireLock(f.state, 'ETP-1', process.pid, 'worktree-ETP-1', {})
+    const mixed = payload(await call(f.handle, 'crew_status', {ticket:'ETP-1'}))
+    assert.deepEqual([mixed.liveness, mixed.running, mixed.blocked, mixed.task.kind, mixed.locks.map(item => item.state).sort()], ['alive', true, true, 'create_worktree', ['alive', 'stale', 'unknown']])
+    assert.ok(!JSON.stringify(mixed.locks).includes('"command":'))
+    await held.release()
+    await rm(join(f.state, 'operator-chat', 'ETP-1.lock')); await writeFile(lock, String(gone))
+    const onlyStale = payload(await call(f.handle, 'crew_status', {ticket:'ETP-1'}))
+    assert.deepEqual([onlyStale.liveness, onlyStale.running, onlyStale.blocked], ['stale', false, false])
   } finally { await rm(f.root, {recursive:true, force:true, maxRetries:10, retryDelay:150}) }
 })
 
@@ -841,7 +853,7 @@ test('stale locks: startup reconcile, the feed, the same-origin clear action and
     const area = join(f.state, 'operator-chat')
     await mkdir(area, {recursive:true})
     await writeFile(join(area, 'ETP-1.lock'), String(gone)); await writeFile(join(area, 'worktree-ETP-6.lock'), String(gone))
-    await writeFile(join(area, 'ETP-2.lock'), String(process.pid))        // a healthy task of a previous run: must be left alone
+    const healthy = await acquireLock(f.state, 'ETP-2', process.pid, 'ETP-2', {})   // a verified task of a previous run: must be left alone
     await writeFile(join(area, 'chat-project.lock'), String(gone))       // task-agnostic: never reconciled
     Object.assign(process.env, {...f.env, CREW_UI_PORT:'0'})
     const {startUi} = await import('./server.mjs')
