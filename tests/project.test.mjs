@@ -69,6 +69,8 @@ test('installs the tool maker by default, backfills updates and preserves projec
   const initial = readFileSync(role, 'utf8')
   assert.match(initial, /^description: .*repetitive.*tokens/m)
   assert.equal(statSync(role).mode & 0o777, 0o600)
+  const ignores = () => readFileSync('.crew/.gitignore','utf8').split('\n').filter(rule => rule === '/agents/tool-maker.md')
+  assert.equal(ignores().length, 1)
   rmSync(role)
   update(version)
   assert.equal(readFileSync(role, 'utf8'), initial)
@@ -76,6 +78,15 @@ test('installs the tool maker by default, backfills updates and preserves projec
   initialize(version)
   update('0.2.1')
   assert.equal(readFileSync(role, 'utf8'), 'Local tool maker policy\n')
+  assert.equal(ignores().length, 1)
+}))
+
+test('a pre-existing custom tool maker keeps its own tracking policy', () => inProject(() => {
+  mkdirSync('.crew/agents', {recursive:true})
+  writeFileSync('.crew/agents/tool-maker.md', 'Project-maintained role\n')
+  initialize(version)
+  assert.equal(readFileSync('.crew/agents/tool-maker.md','utf8'), 'Project-maintained role\n')
+  assert.ok(!readFileSync('.crew/.gitignore','utf8').includes('/agents/tool-maker.md'))
 }))
 
 test('an upgrade installs the default role only after compatibility checks and rejects aliases', () => inProject(() => {
@@ -86,6 +97,7 @@ test('an upgrade installs the default role only after compatibility checks and r
   update('0.2.1')
   const role = '.crew/agents/tool-maker.md'
   assert.ok(statSync(role).isFile())
+  assert.ok(readFileSync('.crew/.gitignore','utf8').includes('/agents/tool-maker.md'))
   rmSync(role)
   symlinkSync('../config.json', role)
   assert.throws(() => update('0.2.1'), /Unsafe/)

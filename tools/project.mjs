@@ -133,7 +133,7 @@ function writeNewFile(path, contents, mode = 0o600) {
   }
 }
 
-function ensureLocalIgnore(path) {
+function ensureLocalIgnore(path, rules = privateIgnoreRules) {
   let content = ''
   try {
     const stat = lstatSync(path)
@@ -141,13 +141,13 @@ function ensureLocalIgnore(path) {
     content = readFileSync(path, 'utf8')
   } catch (error) {
     if (error.code === 'ENOENT') {
-      writeNewFile(path, privateIgnoreRules.join('\n') + '\n', 0o600)
+      writeNewFile(path, rules.join('\n') + '\n', 0o600)
       return
     }
     throw error
   }
   const existing = new Set(content.split(/\r?\n/u).map(line => line.trim()))
-  const missing = privateIgnoreRules.filter(rule => !existing.has(rule))
+  const missing = rules.filter(rule => !existing.has(rule))
   if (missing.length) {
     const separator = content && !content.endsWith('\n') ? '\n' : ''
     writeFileSync(path, content + separator + missing.join('\n') + '\n')
@@ -196,7 +196,12 @@ function ensureToolMaker(crew) {
   ensureDirectory(agents)
   const path = join(agents, 'tool-maker.md')
   const profile = readFileSync(new URL('../core/roles/tool-maker.md', import.meta.url), 'utf8')
-  if (writeNewFile(path, profile, 0o600)) return
+  if (writeNewFile(path, profile, 0o600)) {
+    // Keep only the generated copy local. A pre-existing custom profile
+    // retains its original tracking policy.
+    ensureLocalIgnore(join(crew,'.gitignore'), [...privateIgnoreRules, '/agents/tool-maker.md'])
+    return
+  }
   const stat = lstatSync(path)
   if (!stat.isFile() || stat.nlink !== 1) throw Error('Unsafe tool-maker profile')
 }
