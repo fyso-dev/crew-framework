@@ -35,7 +35,7 @@ small { color:var(--fy-mute); font-size:12px; }
 .brand { display:flex; align-items:center; gap:10px; font-weight:700; font-size:15px; }
 .brand small { height:26px; padding:0 10px; display:inline-flex; align-items:center; border-radius:var(--fy-pill); background:var(--fy-bg); color:var(--fy-text); font-size:12px; font-weight:700; }
 html:not([data-ui="etendo"]) :is(.brand small, .etendo-only),
-html[data-ui="project"] :is(.native, #live, label:has(#live), #total) { display:none; }
+html[data-ui="project"] #total { display:none; }
 .controls { margin-left:auto; display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; font-size:13px; }
 .seg { display:inline-flex; padding:2px; border-radius:var(--fy-pill); background:var(--fy-bg); }
 .seg:not(:has(label:not([hidden]))) { display:none; }
@@ -94,12 +94,44 @@ h1 { font:700 28px/1.2 var(--fy-display); letter-spacing:-.015em; overflow-wrap:
 .who strong,.who small { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .who small { font-size:13px; }
 .split { min-height:0; min-width:0; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:20px; }
-html[data-ui="project"] .split { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr); }
+.split:not(.with-thread) { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr); }
 .pane { min-width:0; min-height:0; display:grid; grid-template-rows:auto minmax(0,1fr); background:var(--fy-surface); border-radius:var(--fy-r4); box-shadow:var(--fy-shadow); overflow:hidden; }
 .pane.native { grid-template-rows:auto auto minmax(0,1fr); }
 .pane-bar { min-height:56px; padding:10px 18px; display:flex; align-items:center; gap:12px; border-bottom:1px solid var(--fy-line); }
 .pane-bar h2 { font-size:15px; }
 .pane-bar select { margin-left:auto; max-width:52%; height:32px; padding:0 12px; border:1px solid var(--fy-line-2); border-radius:var(--fy-pill); background:var(--fy-surface); font-size:13px; font-weight:700; }
+.who.lead-agent { box-shadow:inset 0 0 0 1px var(--fy-accent-soft), var(--fy-shadow); }
+.pane-bar > div { min-width:0; }
+.thread-back,.thread-link { display:inline-flex; align-items:center; justify-content:center; padding:6px 11px;
+  border:1px solid var(--fy-accent-soft); border-radius:var(--fy-pill); background:var(--fy-surface);
+  color:var(--fy-accent-hover); font:700 12px var(--fy-font); text-decoration:none; cursor:pointer; }
+.thread-back { margin-left:auto; flex:none; }
+.thread-back:hover,.thread-link:hover,.thread-link[aria-current=true] { background:var(--fy-accent-soft); }
+.thread-link { justify-self:start; }
+.thread-link:focus-visible,.thread-back:focus-visible { outline:2px solid var(--fy-accent); outline-offset:2px; }
+.thread-link[aria-current=true] { box-shadow:inset 0 0 0 1px var(--fy-accent); }
+.narrative-group { margin:0 0 14px; }
+.narrative-group > .message { margin-bottom:0; }
+.narrative-group .message.lead-message .bubble { background:#f6f1ff; border:1px solid var(--fy-accent-soft); }
+.narrative-group .replies { margin:8px 0 0 16px; border-left:2px solid var(--fy-accent-soft); padding-left:14px; }
+.replies > .reply:last-child { margin-bottom:0; }
+.reply { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:start; gap:9px;
+  border:1px solid var(--fy-line); border-radius:var(--fy-r3); padding:10px 12px; margin:0 0 8px; }
+.reply:has(.thread-link[aria-current=true]) { border-color:var(--fy-accent-soft); background:#fbf9ff; }
+.reply-copy { display:grid; gap:6px; }
+.reply-copy .meta { margin:0; }
+.reply-copy p { margin:0; overflow-wrap:anywhere; color:var(--fy-body); font-size:13px; }
+.reply:has(.thread-link[aria-current=true]) .thread-excerpt,.reply:has(details[open]) .message-excerpt { display:none; }
+.message-preview { margin:4px 0; overflow-wrap:anywhere; }
+.bubble:has(details[open]) > .message-preview { display:none; }
+.reply-copy > details,.message details { color:var(--fy-mute); font-size:13px; }
+.reply-copy details .markdown,.message details .markdown { margin-top:8px; color:var(--fy-text); }
+.reply-copy details pre { margin:6px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; }
+.context-heading { margin:0 0 4px; color:var(--fy-mute); font-size:13px; }
+#log-evidence { margin-top:14px; color:var(--fy-mute); font-size:13px; }
+#log-evidence > summary,.tool-batch > summary { margin-bottom:8px; }
+.tool-batch { margin:0 0 14px 42px; color:var(--fy-mute); font-size:12px; }
+.tool-batch .activity { margin-left:0; }
 .feed { overflow:auto; min-height:0; background:var(--fy-surface); padding:16px 18px; }
 .timeline { max-width:880px; margin:0 auto; }
 #info { min-width:0; max-height:44dvh; overflow:auto; }
@@ -289,6 +321,9 @@ details[open] > summary .more::before { content:"Ocultar"; }
   aside { overflow:visible; padding-bottom:12px; }
   nav { flex-direction:row; overflow-x:auto; gap:4px; scrollbar-width:none; }
   nav::-webkit-scrollbar { display:none; }
+  #crew-strip { grid-auto-flow:column; grid-template-columns:none; grid-auto-columns:minmax(142px,max-content); overflow-x:auto; }
+  .who { padding:8px 10px; }
+  .who .mascot { width:30px; height:30px; }
   #catalog-controls { border-radius:var(--fy-r4); }
   .navitem { width:auto; flex:none; white-space:nowrap; }
   #sessions .navitem { max-width:220px; }
@@ -312,7 +347,7 @@ details[open] > summary .more::before { content:"Ocultar"; }
 <div class="controls">
 <div class="seg" role="group" aria-label="Qué mostrar">
 <label><input type="checkbox" id="activity" checked> Actividad de herramientas</label>
-<label title="Abre en el panel derecho cada sesión nueva que aparezca"><input type="checkbox" id="live" checked> En vivo</label>
+<label title="Sigue los mensajes nuevos al final de la conversación"><input type="checkbox" id="live" checked> En vivo</label>
 </div>
 <span id="total">Tokens · sin datos</span><span id="connection" role="status">Conectando…</span></div>
 </header>
@@ -330,12 +365,16 @@ details[open] > summary .more::before { content:"Ocultar"; }
 <div class="page-head"><h1 id="heading">Tu equipo está en marcha</h1><p class="lead" id="lead"></p></div>
 <section id="crew-strip" aria-label="Quién está trabajando" hidden></section>
 <div id="conversations" class="split">
-<section class="pane"><div><div class="pane-bar"><h2>Chat de Crew</h2></div>
-<details class="live-crew" open><summary id="crew-label">Qué usó el equipo de .crew</summary><ul id="crew-events"></ul></details>
+<section class="pane" aria-labelledby="narrative-heading"><div><div class="pane-bar"><h2 id="narrative-heading" tabindex="-1">Conversación de Crew</h2>
+<select id="conversation-role" aria-label="Filtrar conversación por rol" hidden></select></div>
+<details class="live-crew"><summary id="crew-label">Qué usó el equipo de .crew</summary><ul id="crew-events"></ul></details>
 </div>
-<div class="feed" id="feed"><div class="timeline" id="timeline"></div></div></section>
-<section class="pane native"><div class="pane-bar"><span id="native-mascot"></span><div><h2>Conversación del agente</h2><small>Solo lectura</small></div>
-<select id="native-session" aria-label="Sesión del agente"></select></div>
+<div class="feed" id="feed"><div class="timeline" id="timeline"></div>
+<details class="timeline" id="log-evidence" hidden><summary>Registro de ejecuciones</summary><div id="log-events"></div></details>
+</div></section>
+<section class="pane native" id="thread-pane" aria-labelledby="native-heading" hidden><div class="pane-bar"><span id="native-mascot"></span>
+<div><h2 id="native-heading">Conversación del agente</h2><small id="native-subtitle">Solo lectura</small></div>
+<button class="thread-back" id="thread-back" type="button">Volver</button></div>
 <div id="info"><div id="instructions"></div><div id="usage"></div></div>
 <div class="feed" id="native-feed"><div class="timeline" id="native-timeline"></div></div></section>
 </div><section id="progress" hidden></section><section id="improve" hidden></section><section id="optimization" hidden><div id="optimization-hero" class="card hero" hidden></div><h2 id="optimization-label" class="sec-title"></h2><div id="optimization-reports"></div></section><section id="catalog" hidden>
@@ -354,13 +393,16 @@ details[open] > summary .more::before { content:"Ocultar"; }
 </div>
 <script>
 /*__MARKDOWN__*/
+/*__CONVERSATIONS__*/
 const etendo = document.documentElement.dataset.ui === 'etendo';
 document.querySelector('#project-role-method').hidden = etendo;
 const sessions = document.querySelector('#sessions');
 const feed = document.querySelector('#feed');
 const timeline = document.querySelector('#timeline');
 const activity = document.querySelector('#activity');
-const nativeSession = document.querySelector('#native-session');
+const conversationRole = document.querySelector('#conversation-role');
+const threadPane = document.querySelector('#thread-pane');
+const threadBack = document.querySelector('#thread-back');
 const nativeFeed = document.querySelector('#native-feed');
 const nativeTimeline = document.querySelector('#native-timeline');
 const connection = document.querySelector('#connection');
@@ -376,8 +418,7 @@ function sessionFromUrl() {
 }
 let optimization = {reports:[]};
 let all = [], usage = {}, limits = [], changes = [], instructions = {}, files = {purpose:null, roles:{}}, selected = ticketFromUrl(), chosenSession = sessionFromUrl();
-// shown keeps the pane on one session; knownSessions tells a new arrival from a session with new activity.
-let shown = '', knownSessions = null;
+let roleChoice = '', roleOptions = '', hasLoaded = false;
 live.checked = new URLSearchParams(location.hash.slice(1)).get('live') !== '0';
 let progressData = [];
 function improvementView() {
@@ -392,14 +433,14 @@ function catalogView() {
 function optimizationView() {
   return new URLSearchParams(location.hash.slice(1)).get('view') === 'token-saver';
 }
-function saveSelection() {
+function saveSelection({push = false} = {}) {
   const url = new URL(location.href);
   const hash = new URLSearchParams();
   if (selected) hash.set('ticket',selected);
   if (chosenSession) hash.set('session',chosenSession);
   if (!live.checked) hash.set('live','0');
   url.hash = hash.toString();
-  history.replaceState(null,'',url);
+  history[push ? 'pushState' : 'replaceState'](null,'',url);
 }
 function element(tag, text, css) {
   const node = document.createElement(tag);
@@ -408,7 +449,7 @@ function element(tag, text, css) {
   return node;
 }
 const projectRoles = new Map([['developer','Desarrollador'],['reviewer','Revisor'],['supervisor','Supervisor'],['qa','QA']]);
-const roleLabel = agent => etendo ? agent : projectRoles.get(agent?.toLowerCase()) ?? agent;
+const roleLabel = agent => projectRoles.get(agent?.toLowerCase()) ?? agent;
 // Mascot body paths adapted from OpenMausBot (Apache-2.0), see crew-ui/OPENMAUSBOT-LICENSE
 // Each body is [path, fit transform, face x, face y].
 const MASCOT_BODIES = {
@@ -421,7 +462,7 @@ const MASCOT_BODIES = {
 };
 const MASCOT_COLORS = {green:'#009957', blue:'#377FE6', red:'#D94B52', orange:'#E78531', purple:'#8057C8', cyan:'#0EA5C6', pink:'#D84F8B', yellow:'#D8A729', teal:'#01A492', coral:'#E5634E'};
 const MASCOT_SILVER = '#A8ADB4';
-const MASCOT_AGENTS = {alex:['squircle','purple'], developer:['circle','blue'], workflow:['hexagon','teal'], 'schema-forge-developer':['capsule','orange'],
+const MASCOT_AGENTS = {alex:['squircle','purple'], developer:['circle','blue'], supervisor:['squircle','purple'], reviewer:['shield','teal'], workflow:['hexagon','teal'], 'schema-forge-developer':['capsule','orange'],
   qa:['circle','pink'], 'token-saver':['capsule','yellow'], coordinator:['drop','orange'], documentarian:['drop','cyan'], 'tenant-fixer':['shield','coral'], EtendoAgent:['shield','green']};
 const SVG_NS = 'http://www.w3.org/2000/svg';
 let mascotCount = 0;
@@ -472,17 +513,17 @@ function icon(paths, size = 16) {
     paths.map(d => svgNode('path', {d})));
 }
 // Keeps existing nodes across live updates so open details, focus and selection survive.
-const cache = {timeline:new Map(), native:new Map()};
-function sync(container, events, nodes, emptyText) {
+const cache = {timeline:new Map(), native:new Map(), evidence:new Map()};
+function sync(container, events, nodes, emptyText, draw = renderEvent, identify = recordKey) {
   const used = new Set(), seen = new Map();
   const wanted = events.map(e => {
-    const base = [e.type, e.sessionId, e.session, e.callId ?? e.time, e.agent, e.type === 'message' ? e.text : e.action].join('|');
+    const base = identify(e);
     const n = seen.get(base) ?? 0;
     seen.set(base, n + 1);
     const key = base + '#' + n, signature = JSON.stringify(e) + selected;
     let entry = nodes.get(key);
     if (entry?.signature !== signature) {
-      const node = renderEvent(e);
+      const node = draw(e, entry?.node);
       if (entry?.node.open) node.open = true;
       entry = {signature, node};
       nodes.set(key, entry);
@@ -491,20 +532,24 @@ function sync(container, events, nodes, emptyText) {
     return entry.node;
   });
   for (const key of nodes.keys()) if (!used.has(key)) nodes.delete(key);
-  if (!wanted.length) wanted.push(element('p', emptyText, 'empty'));
+  if (!wanted.length && emptyText) wanted.push(element('p', emptyText, 'empty'));
   wanted.forEach((node, index) => {
     if (container.children[index] !== node) container.insertBefore(node, container.children[index] ?? null);
   });
   while (container.children.length > wanted.length) container.lastElementChild.remove();
 }
+function recordKey(e) {
+  return JSON.stringify([e.type,e.session,e.sessionId,e.callId ?? (e.type === 'thread' ? null : e.time),e.agent,e.action]);
+}
 function render(force = false) {
-  const pinned = force || feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90;
-  const keys = [...new Set([...all].reverse().map(e => e.session).concat(optimization.reports.map(report => report.ticket)))];
+  const pinned = force || (live.checked && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90);
+  const sessionEvents = all.filter(event => event.type !== 'activity' || isConversationActivity(event.action));
+  const keys = [...new Set([...sessionEvents].reverse().map(e => e.session).concat(optimization.reports.map(report => report.ticket)))];
   if (selected && !keys.includes(selected)) keys.unshift(selected);
   const counts = new Map();
-  for (const event of all) counts.set(event.session, (counts.get(event.session) ?? 0) + 1);
+  for (const event of sessionEvents) counts.set(event.session, (counts.get(event.session) ?? 0) + 1);
   const sessionState = key => {
-    const steps = progressData.find(ticket => ticket.session === key)?.steps ?? [];
+    const steps = progressData.find(ticket => ticket.session === key)?.steps.filter(step => isConversationActivity(step.action)) ?? [];
     return !steps.length ? 'idle' : steps.some(step => !step.end) ? 'run' : steps.at(-1).failed ? 'bad' : 'ok';
   };
   sessions.replaceChildren(...['', ...keys].map(key => {
@@ -512,12 +557,12 @@ function render(force = false) {
     button.type = 'button';
     button.title = key || 'Todas las sesiones';
     button.append(element('span', undefined, 'dot ' + (key ? sessionState(key) : 'idle')), element('span', key || 'Todas las sesiones', key ? 'label' : 'label all'),
-      element('span', String(key ? counts.get(key) ?? 0 : all.length), 'count'));
+      element('span', String(key ? counts.get(key) ?? 0 : sessionEvents.length), 'count'));
     button.setAttribute('aria-current', String(!improvementView() && !progressView() && !optimizationView() && !catalogView() && key === selected));
     button.onclick = () => {
       selected = key;
       chosenSession = '';
-      shown = '';
+      roleChoice = '';
       saveSelection();
       render(true);
     };
@@ -559,19 +604,12 @@ function render(force = false) {
     return;
   }
   const scoped = all.filter(e => !selected || e.session === selected);
-  const visible = scoped.filter(e => !e.sessionId && (e.type === 'message' ||
-    (activity.checked && (etendo || e.action !== 'listen' || e.requested))));
-  const sessionLinks = new Map();
-  for (const event of scoped) {
-    if (!event.sessionId || (!etendo && !event.marker) || sessionLinks.has(event.sessionId)) continue;
-    sessionLinks.set(event.sessionId, {...event, type:'session-link'});
-  }
-  const items = [...visible, ...sessionLinks.values()].sort((a,b) => String(a.time).localeCompare(String(b.time)));
-  sync(timeline, items, cache.timeline, 'Todavía no hay mensajes ni actividad de Crew por acá. Cuando el equipo arranque, lo vas a ver en esta vista.');
-  if (pinned) feed.scrollTop = feed.scrollHeight;
-  renderCrewStrip(scoped);
+  const view = conversationView(scoped, progressData.filter(ticket => !selected || ticket.session === selected), instructions);
+  renderNarrative(view);
+  renderCrewStrip(scoped, view.threads);
   renderProjectActivity(scoped);
-  renderNative(scoped, force);
+  renderNative(view.threads, force);
+  if (pinned) feed.scrollTop = feed.scrollHeight;
 }
 
 function duration(ms) {
@@ -757,7 +795,8 @@ function renderProgress() {
     if (involved.length > 4) stack.append(element('span', '+' + (involved.length - 4), 'more'));
     if (involved.length) head.append(stack);
     head.append(heading,
-      active.length ? element('span','En curso','pill warn') : failures > 0 ? element('span','Con fallas','pill down') : element('span','Terminado','pill ok'));
+      active.length ? element('span','Sin cierre registrado','pill warn') : failures > 0 ? element('span','Con fallas','pill down')
+        : ended.length ? element('span','Con cierre registrado','pill ok') : element('span','Conversaciones registradas','pill'));
     const counters = element('span', undefined, 'ticket-meta');
     const incidents = [['Sin cierre',active.length,'down'],['Interrupciones',interruptions,'down'],['Otros fallos',failures,'down'],
       ['Solapamientos',overlaps],['Reintentos',retries],['Duplicados evitados',ticket.blocked.length]].filter(([, count]) => count > 0);
@@ -802,7 +841,7 @@ function renderProgress() {
       }
       const source = step.local ? 'Proceso local' : step.conversationId ? '' : 'Sin sesión vinculada';
       row.append(element('small',[!etendo && step.provider, !etendo && step.model !== 'unknown' && step.model,
-        !etendo && step.conversationId, clock.format(new Date(step.start)), source,
+        clock.format(new Date(step.start)), source,
         step.exit && 'exit=' + step.exit].filter(Boolean).join(' · ')));
       if (alerts.length) row.append(element('div',alerts.join(' · '),'step-alert'));
       if (step.end) finished.append(row);
@@ -828,7 +867,7 @@ function renderProgress() {
       const link = element('a','Conversación','session-link');
       link.href = '#' + new URLSearchParams({ticket:ticket.session,session:conversation.id});
       link.setAttribute('aria-label', 'Abrir conversación de ' + label);
-      row.append(top, link, element('small', conversation.id));
+      row.append(top, link, element('small', formatTime(conversation.start)));
       conversations.append(row);
     }
     if (conversations.childElementCount) card.append(conversations);
@@ -1239,28 +1278,166 @@ function renderOptimization() {
   }
 }
 
+function formatTime(value) {
+  const time = new Date(value);
+  return Number.isNaN(+time) ? '' : clock.format(time);
+}
+
+const narrativeParts = new WeakMap();
+function renderNarrative(view) {
+  const focusedThread = document.activeElement?.dataset.thread;
+  const heading = document.querySelector('#narrative-heading');
+  heading.textContent = view.supervised ? 'Conversación del supervisor' : 'Conversación de Crew';
+  const roles = [...new Set(view.groups.flatMap(group =>
+    [group.anchor, ...group.replies].filter(Boolean).map(record => record.agent)).filter(agent => agent && agent !== 'Usuario'))];
+  roles.sort((a,b) => Number(isSupervisor(b)) - Number(isSupervisor(a)) || roleLabel(a).localeCompare(roleLabel(b),'es'));
+  const options = JSON.stringify(roles);
+  if (options !== roleOptions) {
+    roleOptions = options;
+    if (!roles.includes(roleChoice)) roleChoice = '';
+    conversationRole.replaceChildren(...['',...roles].map(agent => {
+      const option = element('option',roleLabel(agent) || 'Todo el equipo');
+      option.value = agent;
+      return option;
+    }));
+  }
+  conversationRole.hidden = roles.length < 2;
+  conversationRole.value = roleChoice;
+  const shown = record => (!roleChoice || record.agent === roleChoice) && (activity.checked || record.type !== 'execution');
+  const groups = view.groups.flatMap(group => {
+    const replies = group.replies.filter(shown);
+    const anchor = group.anchor && (shown(group.anchor) ||
+      (replies.length && isSupervisor(group.anchor.agent) && (activity.checked || group.anchor.type !== 'execution')))
+      ? group.anchor : null;
+    return anchor || replies.length ? [{...group, anchor, replies, key:group.anchor ? recordKey(group.anchor) : group.session}] : [];
+  });
+  sync(timeline, groups, cache.timeline, 'Todavía no hay mensajes ni actividad para mostrar.', renderNarrativeGroup, group => group.key);
+  const evidence = activity.checked ? view.evidence.filter(shown) : [];
+  document.querySelector('#log-evidence').hidden = !evidence.length;
+  sync(document.querySelector('#log-events'), evidence, cache.evidence, '', renderLogEvidence);
+  if (focusedThread && !timeline.contains(document.activeElement)) focusNarrative(focusedThread);
+}
+
+function renderNarrativeGroup(group, existing) {
+  const section = existing ?? element('section',undefined,'narrative-group');
+  if (!existing) {
+    const anchor = element('div');
+    const replies = element('div',undefined,'replies');
+    section.append(anchor,replies);
+    narrativeParts.set(section,{anchor,replies,main:new Map(),nested:new Map()});
+  }
+  const {anchor,replies,main,nested} = narrativeParts.get(section);
+  const records = group.anchor ? [group.anchor] : [];
+  sync(anchor, records, main, '', renderNarrativeRecord);
+  if (!records.length) anchor.replaceChildren(element('p',
+    selected || !group.session ? 'Actividad del equipo' : 'Actividad del equipo · ' + group.session, 'context-heading'));
+  replies.hidden = !group.replies.length;
+  sync(replies, group.replies, nested, '', renderReply);
+  return section;
+}
+
+function renderNarrativeRecord(record) {
+  return record.type === 'message' ? renderEvent(record) : renderReply(record);
+}
+
+function renderReply(record) {
+  const row = element('article',undefined,'reply');
+  const copy = element('div',undefined,'reply-copy');
+  const meta = element('div',undefined,'meta');
+  const label = roleLabel(record.agent);
+  const thread = record.type === 'thread';
+  const stamp = [!selected && record.session, thread && 'Ejecución ' + record.run, formatTime(record.time)].filter(Boolean).join(' · ');
+  const state = thread ? executionState(record.step) : record.type === 'execution' ? executionState(record)
+    : [record.type === 'message' ? 'Mensaje registrado' : milestoneLabel(record), ''];
+  meta.append(element('strong',label), element('small',stamp), element('span',state[0],'pill sm ' + state[1]));
+  copy.append(meta);
+  if (record.type === 'execution') {
+    const title = executionTitle(record.action);
+    if (title) copy.append(element('p',title));
+  }
+  if (thread) {
+    if (record.reply && !isSupervisor(record.agent)) copy.append(element('p',excerpt(record.reply),'thread-excerpt'));
+    const link = element('a','Abrir conversación','thread-link');
+    link.href = '#' + new URLSearchParams({ticket:record.session,session:record.sessionId});
+    link.dataset.thread = record.sessionId;
+    link.setAttribute('aria-label','Abrir conversación de ' + label + ', ejecución ' + record.run + ' · ' + formatTime(record.time));
+    link.onclick = event => {
+      if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      chosenSession = record.sessionId;
+      saveSelection({push:true});
+      showThread();
+      threadBack.focus();
+    };
+    copy.append(link);
+  } else {
+    const details = element('details');
+    if (record.type === 'message') {
+      copy.append(element('p',excerpt(record.text),'message-excerpt'));
+      details.append(element('summary','Leer mensaje completo'), messageBody(record.text));
+    } else {
+      details.append(element('summary','Ver evidencia'), element('pre', record.type === 'execution'
+        ? [record.action, record.end && formatTime(record.end), record.exit && 'Código de salida ' + record.exit].filter(Boolean).join(' · ')
+        : record.text));
+    }
+    copy.append(details);
+  }
+  row.append(mascot(record.agent,28),copy);
+  return row;
+}
+
+function executionTitle(action) {
+  if (/(?:^|-)ci-watch(?:-|$)/.test(action)) return 'Seguimiento de CI';
+  if (/(?:^|-)tests?(?:-|$)/.test(action)) return 'Pruebas';
+  if (/(?:^|-)build(?:-|$)/.test(action)) return 'Compilación';
+  if (/(?:^|-)review(?:-|$)/.test(action)) return 'Revisión';
+  if (/^verify(?:-|$)/.test(action)) return 'Verificación';
+  return '';
+}
+
+function milestoneLabel(record) {
+  if (record.text.startsWith('COMMIT ')) return 'Commit registrado';
+  if (record.text.startsWith('PUBLISHED ')) return 'Publicación registrada';
+  return 'Ejecución bloqueada';
+}
+
 let stripSignature = '';
-// Who worked most recently in the visible sessions, with what they did last.
-function renderCrewStrip(scoped) {
+function renderCrewStrip(scoped, threads) {
   const strip = document.querySelector('#crew-strip');
   const latest = new Map();
+  const observe = (agent,time,label) => {
+    if (!agent || agent === 'Usuario') return;
+    if (!latest.has(agent) || String(time) >= String(latest.get(agent).time)) latest.set(agent,{agent,time,label});
+  };
   for (const event of scoped) {
-    if (!event.agent || event.agent === 'Usuario') continue;
-    const prior = latest.get(event.agent);
-    if (!prior || String(event.time) >= String(prior.time)) latest.set(event.agent, event);
+    if (event.sessionId) continue;
+    if (event.type === 'message') observe(event.agent,event.time,'Mensaje registrado');
+    else if (/^(COMMIT|PUBLISHED|BLOCKED)\b/.test(event.text)) observe(event.agent,event.time,milestoneLabel(event));
+    else if (event.type === 'activity' && isConversationActivity(event.action)) {
+      if (event.text.startsWith('START')) observe(event.agent,event.time,'Ejecución iniciada');
+      if (event.text.startsWith('END')) observe(event.agent,event.time,'Ejecución finalizada');
+      if (event.text.startsWith('FAIL')) observe(event.agent,event.time,/\bexit=143\b/.test(event.text) ? 'Interrumpido' : 'Ejecución fallida');
+    }
   }
-  const recent = [...latest.values()].sort((a,b) => String(b.time).localeCompare(String(a.time))).slice(0,4);
+  for (const thread of threads) {
+    const last = thread.events.at(-1);
+    const end = thread.step?.end && new Date(thread.step.end).toISOString();
+    const time = end && end >= (last?.time ?? thread.time) ? end : last?.time ?? thread.time;
+    const [label] = end && time === end ? executionState(thread.step)
+      : last?.type === 'message' && last.agent !== 'Usuario' ? ['Mensaje registrado'] : ['Conversación registrada'];
+    observe(thread.agent,time,label);
+  }
+  const recent = [...latest.values()].sort((a,b) =>
+    Number(isSupervisor(b.agent)) - Number(isSupervisor(a.agent)) || String(b.time).localeCompare(String(a.time))).slice(0,4);
   strip.hidden = !recent.length;
-  const signature = JSON.stringify(recent.map(event => [event.agent, event.type, event.action, event.time]));
+  const signature = JSON.stringify(recent);
   if (signature === stripSignature) return;
   stripSignature = signature;
-  strip.replaceChildren(...recent.map(event => {
-    const card = element('div', undefined, 'who');
+  strip.replaceChildren(...recent.map(({agent,label}) => {
+    const card = element('div',undefined,'who' + (isSupervisor(agent) ? ' lead-agent' : ''));
     const text = element('div');
-    const verb = event.type === 'message' ? 'Escribió un mensaje' : event.type === 'tool' ? 'Usó ' + event.action
-      : (/^FAIL\b/.test(event.text) ? 'Falló en ' : /^END\b/.test(event.text) ? 'Terminó ' : /^START\b/.test(event.text) ? 'Empezó ' : '') + (event.action ?? '');
-    text.append(element('strong', event.agent), element('small', verb.trim()));
-    card.append(mascot(event.agent, 40), text);
+    text.append(element('strong',roleLabel(agent)),element('small',label));
+    card.append(mascot(agent,36),text);
     return card;
   }));
 }
@@ -1279,45 +1456,53 @@ function renderProjectActivity(scoped) {
 }
 let renderedSession = '';
 let nativeMascotName;
-function renderNative(scoped, force) {
-  const options = new Map();
-  for (const event of scoped) {
-    if (!event.sessionId) continue;
-    const prior = options.get(event.sessionId);
-    options.set(event.sessionId, {
-      id:event.sessionId, ticket:event.session, time:event.time, started:prior?.started ?? event.time,
-      agent:!etendo && prior && !event.marker ? prior.agent : event.agent === 'Usuario' ? prior?.agent ?? 'Agente' : event.agent
-    });
+let visibleThreads = [];
+function showThread() {
+  renderNative(visibleThreads);
+}
+
+function renderNative(threads, force = false) {
+  visibleThreads = threads;
+  const active = chosenSession ? threads.find(thread => thread.sessionId === chosenSession) : undefined;
+  threadPane.hidden = !chosenSession;
+  document.querySelector('#conversations').classList.toggle('with-thread',!!chosenSession);
+  for (const link of timeline.querySelectorAll('[data-thread]')) {
+    const current = link.dataset.thread === chosenSession;
+    link.setAttribute('aria-current',String(current));
   }
-  const ordered = [...options.values()].sort((a,b) => String(b.time).localeCompare(String(a.time)));
-  const active = options.get(chosenSession) ?? options.get(shown) ?? ordered[0];
-  if (!options.has(shown)) shown = active?.id ?? '';
-  if (options.has(chosenSession)) shown = chosenSession;
-  const pinned = force || renderedSession !== active?.id ||
-    nativeFeed.scrollHeight - nativeFeed.scrollTop - nativeFeed.clientHeight < 90;
-  const placeholder = element('option', 'Sin sesiones');
-  placeholder.value = '';
-  nativeSession.replaceChildren(...(ordered.length ? ordered.map(session => {
-    const identity = etendo
-      ? [selected ? null : session.ticket, usage[session.id]?.provider, session.agent]
-      : [roleLabel(session.agent), usage[session.id]?.provider, selected ? null : session.ticket];
-    const option = element('option', [...identity, etendo ? session.id.slice(0,8) : session.id].filter((part,index,list) => part && list.indexOf(part) === index).join(' · '));
-    option.value = session.id;
-    return option;
-  }) : [placeholder]));
-  nativeSession.disabled = !active;
-  nativeSession.value = active?.id ?? '';
-  if ((active?.agent ?? null) !== nativeMascotName) {
-    nativeMascotName = active?.agent ?? null;
-    document.querySelector('#native-mascot').replaceChildren(mascot(nativeMascotName ?? 'Agente', 40, !nativeMascotName));
+  const pinned = force || renderedSession !== chosenSession || (live.checked &&
+    nativeFeed.scrollHeight - nativeFeed.scrollTop - nativeFeed.clientHeight < 90);
+  const agent = active?.agent ?? null;
+  if (agent !== nativeMascotName) {
+    nativeMascotName = agent;
+    document.querySelector('#native-mascot').replaceChildren(...(agent ? [mascot(agent,36)] : []));
   }
-  const events = active ? scoped.filter(e => e.sessionId === active.id && !e.marker && (activity.checked || e.type === 'message')) : [];
-  sync(nativeTimeline, events, cache.native,
-    active ? 'Esta sesión todavía no tiene mensajes para mostrar.' : 'Todavía no hay conversaciones de agentes vinculadas a esta selección.');
-  renderUsage(active?.id, ordered);
-  renderInstructions(active);
-  renderedSession = active?.id ?? '';
+  document.querySelector('#native-heading').textContent = agent ? roleLabel(agent) : 'Conversación del agente';
+  document.querySelector('#native-subtitle').textContent = [active && 'Ejecución ' + active.run, active && formatTime(active.time),
+    active && (active.provider ?? usage[active.sessionId]?.provider), 'Solo lectura'].filter(Boolean).join(' · ');
+  threadBack.textContent = document.querySelector('#narrative-heading').textContent === 'Conversación del supervisor'
+    ? 'Volver al supervisor' : 'Volver';
+  const events = active?.events.filter(event => activity.checked || event.type === 'message').map(event =>
+    event.agent === 'Usuario' ? event : {...event,agent:active.agent}) ?? [];
+  sync(nativeTimeline, bundleTools(events), cache.native, active ? 'Esta ejecución todavía no tiene mensajes para mostrar.'
+    : hasLoaded ? 'Esta conversación no está disponible en el registro reciente.' : 'Buscando la conversación…', renderNativeRecord);
+  renderUsage(active?.sessionId, threads.map(thread => ({id:thread.sessionId})));
+  renderInstructions(active && {id:active.sessionId});
+  renderedSession = chosenSession;
   if (pinned) nativeFeed.scrollTop = nativeFeed.scrollHeight;
+}
+
+function closeThread() {
+  const id = chosenSession;
+  chosenSession = '';
+  saveSelection();
+  showThread();
+  focusNarrative(id);
+}
+
+function focusNarrative(id) {
+  const trigger = [...timeline.querySelectorAll('[data-thread]')].find(link => link.dataset.thread === id);
+  (trigger ?? document.querySelector('#narrative-heading')).focus();
 }
 
 const number = new Intl.NumberFormat('es');
@@ -1450,12 +1635,13 @@ function renderTool(e, when) {
   const elapsed = Number.isFinite(e.durationMs)
     ? ' · ' + (e.durationMs < 1000 ? e.durationMs + ' ms' : (e.durationMs / 1000).toLocaleString('es', {maximumFractionDigits:2}) + ' s')
     : '';
-  summary.append(element('strong', roleLabel(e.agent)), document.createTextNode(' · ' + e.action + ' '),
+  summary.append(element('strong', roleLabel(e.agent)), document.createTextNode(' · Herramienta '),
     element('span', statusLabels[e.status] ?? statusLabels.unknown, 'badge'),
-    document.createTextNode(e.title ? ' ' + e.title + ' ' : ' '),
-    element('small', [e.provider, when + elapsed].filter(Boolean).join(' · ')));
+    document.createTextNode(' '),
+    element('small', when + elapsed));
   if (e.crew) summary.append(document.createTextNode(' '), element('span', '.crew', 'crew-badge'));
-  entry.append(summary, element('small', 'ID de llamada: ' + e.callId));
+  entry.append(summary, element('small', [e.action, e.provider, e.callId && 'ID de llamada ' + e.callId].filter(Boolean).join(' · ')));
+  if (e.title) entry.append(element('p',e.title));
   if (e.crew) {
     const list = element('ul');
     list.append(...e.crew.map(path => element('li', path)));
@@ -1466,67 +1652,94 @@ function renderTool(e, when) {
   return entry;
 }
 
-function renderEvent(e) {
-    if (e.type === 'session-link') {
-      const row = element('div',undefined,'activity');
-      const link = element('a',etendo ? e.sessionId : 'Conversación','session-link');
-      link.href = '#' + new URLSearchParams({ticket:e.session,session:e.sessionId});
-      link.title = 'Abrir conversación de solo lectura';
-      if (!etendo) link.setAttribute('aria-label', 'Abrir conversación de ' + roleLabel(e.agent));
-      row.append(element('strong',roleLabel(e.agent)), etendo ? ' · Sesión · ' : ' · ', link);
-      if (!etendo) row.append(element('small',[e.provider,e.sessionId].filter(Boolean).join(' · ')));
-      return row;
+function bundleTools(events) {
+  const records = [];
+  for (const event of events) {
+    if (event.type !== 'tool') {
+      records.push(event);
+    } else if (records.at(-1)?.type === 'tool-batch') {
+      records.at(-1).calls.push(event);
+    } else {
+      records.push({type:'tool-batch', session:event.session, sessionId:event.sessionId, callId:event.callId, calls:[event]});
     }
-    const time = new Date(e.time);
-    const when = Number.isNaN(+time) ? e.time : clock.format(time);
-    if (e.type === 'tool') return renderTool(e, when);
-    if (e.type !== 'message') {
-      const entry = element('div', undefined, /^FAIL\b/.test(e.text) ? 'activity failed' : 'activity');
-      const status = e.text.replace(/^START\b/, 'Inició').replace(/^END\b/, 'Terminó').replace(/^FAIL\b/, 'Falló');
-      entry.append(element('strong', roleLabel(e.agent)), document.createTextNode(' · ' + e.action + ' · ' + status + ' · '),
-        element('small', [e.provider, selected ? null : e.session, e.sessionId, when].filter(Boolean).join(' · ')));
-      if (e.conversationId) {
-        const link = element('a', e.boundId ? 'Abrir conversación' : 'Conversación probable', 'session-link');
-        link.href = '#' + new URLSearchParams({ticket:e.session, session:e.conversationId});
-        if (!etendo) link.setAttribute('aria-label', 'Abrir conversación de ' + roleLabel(e.agent));
-        entry.append(' · ', link);
-      }
-      return entry;
-    }
-    const entry = element('article', undefined, e.agent === 'Usuario' ? 'message user' : 'message');
-    const label = roleLabel(e.agent);
-    const avatar = e.agent === 'Usuario' ? null : mascot(e.agent, 32);
-    const bubble = element('div', undefined, 'bubble');
-    const meta = element('div', undefined, 'meta');
-    meta.append(element('strong',label), element('small', [e.provider, selected ? null : e.session, e.sessionId, e.model === 'unknown' ? null : e.model, when].filter(Boolean).join(' · ')));
-    const body = element('div', undefined, 'markdown');
-    body.append(...parseMarkdown(e.text).map(buildMarkdown));
-    bubble.append(meta, body);
-    entry.append(...(avatar ? [avatar,bubble] : [bubble]));
-    return entry;
+  }
+  return records;
 }
-nativeSession.onchange = () => {
-  chosenSession = nativeSession.value;
-  saveSelection();
-  renderNative(all.filter(e => !selected || e.session === selected), true);
+
+const toolBatches = new WeakMap();
+function renderNativeRecord(record, existing) {
+  if (record.type !== 'tool-batch') return renderEvent(record);
+  const node = existing ?? element('details',undefined,'tool-batch');
+  if (!existing) {
+    node.append(element('summary'),element('div'));
+    toolBatches.set(node,new Map());
+  }
+  const [summary,body] = node.children;
+  const count = record.calls.length;
+  const failures = record.calls.filter(call => call.status === 'error').length;
+  summary.textContent = (count === 1 ? '1 llamada a una herramienta' : count + ' llamadas a herramientas') +
+    (failures ? ' · ' + failures + (failures === 1 ? ' con error' : ' con errores') : '');
+  sync(body, record.calls, toolBatches.get(node),'');
+  return node;
+}
+
+function renderLogEvidence(event) {
+  const entry = element('details',undefined,'activity');
+  const label = event.text.startsWith('FAIL') ? 'Ejecución fallida' : event.text.startsWith('END')
+    ? 'Ejecución finalizada' : 'Ejecución registrada';
+  entry.append(element('summary',[roleLabel(event.agent),label,formatTime(event.time)].join(' · ')),
+    element('pre',event.action + '\n' + event.text));
+  return entry;
+}
+
+function messageBody(text) {
+  const body = element('div', undefined, 'markdown');
+  body.append(...parseMarkdown(text).map(buildMarkdown));
+  return body;
+}
+
+function renderEvent(event) {
+  const when = formatTime(event.time);
+  if (event.type === 'tool') return renderTool(event,when);
+  if (event.type !== 'message') return renderLogEvidence(event);
+  const user = event.agent === 'Usuario';
+  const entry = element('article',undefined,'message' + (user ? ' user' : isSupervisor(event.agent) ? ' lead-message' : ''));
+  const bubble = element('div',undefined,'bubble');
+  const meta = element('div',undefined,'meta');
+  meta.append(element('strong',roleLabel(event.agent)),
+    element('small',[!selected && !event.sessionId && event.session,when].filter(Boolean).join(' · ')));
+  bubble.append(meta);
+  if (event.text.length > 360 || event.text.split('\n').length > 5) {
+    const details = element('details');
+    details.append(element('summary','Leer mensaje completo'),messageBody(event.text));
+    bubble.append(element('p',excerpt(event.text,300),'message-preview'),details);
+  } else {
+    bubble.append(messageBody(event.text));
+  }
+  entry.append(...(user ? [bubble] : [mascot(event.agent,32),bubble]));
+  return entry;
+}
+
+threadBack.onclick = closeThread;
+threadPane.onkeydown = event => {
+  if (event.key === 'Escape') closeThread();
 };
-activity.onchange = () => render(true);
+activity.onchange = () => render();
+conversationRole.onchange = () => { roleChoice = conversationRole.value; render(); };
 live.onchange = () => saveSelection();
-// Only sessions that appear for the first time move the pane, never new activity in known ones.
-function followArrivals() {
-  if (improvementView() || progressView() || optimizationView() || catalogView()) return;
-  const latest = new Map();
-  for (const event of all) if (event.sessionId && (!selected || event.session === selected)) latest.set(event.sessionId, event.time);
-  const ids = all.flatMap(event => event.sessionId ? [event.sessionId] : []);
-  if (!knownSessions) { knownSessions = new Set(ids); return; }
-  const fresh = [...latest].filter(([id]) => !knownSessions.has(id)).sort((a,b) => String(b[1]).localeCompare(String(a[1])));
-  for (const id of ids) knownSessions.add(id);
-  if (!live.checked || !fresh.length) return;
-  chosenSession = '';
-  shown = fresh[0][0];
-  saveSelection();
-}
-window.addEventListener('hashchange', () => { selected = ticketFromUrl(); chosenSession = sessionFromUrl(); render(true); });
+window.addEventListener('hashchange', () => {
+  const priorThread = chosenSession;
+  const ticket = ticketFromUrl();
+  const changedTicket = ticket !== selected;
+  if (changedTicket) roleChoice = '';
+  selected = ticket;
+  chosenSession = sessionFromUrl();
+  const liveParam = new URLSearchParams(location.hash.slice(1)).get('live');
+  if (liveParam !== null) live.checked = liveParam !== '0';
+  render(changedTicket);
+  if (chosenSession && !threadPane.hidden) threadBack.focus();
+  else if (priorThread && !changedTicket && !document.querySelector('#conversations').hidden) focusNarrative(priorThread);
+});
 render();
 let etag = '';
 async function refresh() {
@@ -1536,7 +1749,7 @@ async function refresh() {
       if (!res.ok) throw new Error();
       ({events:all, progress:progressData = [], usage, optimization = {reports:[]}, limits = [], changes = [], instructions = {}, files = {purpose:null, roles:{}}} = await res.json());
       etag = res.headers.get('ETag') ?? '';
-      followArrivals();
+      hasLoaded = true;
       render();
     }
     connection.textContent = 'Conectado';
