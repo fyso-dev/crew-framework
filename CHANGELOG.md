@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Allow planned queues to check operator-pinned output hashes before review and to control worker preference and diagnostics separately. Skip obsolete or independently rejected corrections.
+- Add `crew plan NAME pilot` for independent product grades, assisted work, corrections, handoffs and cost per correct result. See the [engineering guide](docs/self-management.md).
+
 - The project operator chat now runs in YOLO mode: Claude's native shell and file tools, no approval prompts, no command sandbox. It is not confined to the project directory. Ticket and session workers are unchanged.
 - The project page has **Iniciar** (in Claude operator mode: explicit session name, configured role, model and prompt, with the same launch rules as `crew_start_project_session`) and **Archivar** / **Restaurar** for sessions that are not Etendo tickets. Archiving only hides a name from that project's page (`.crew/operator-chat/archive.json`); running sessions are refused and no record or native log is changed.
 - Require reviewed reference files for simple evolution completion. Pending checkpoints and exhausted turn budgets exit 2. Queue users retain independent behavioral checks and review.
