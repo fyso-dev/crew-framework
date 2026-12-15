@@ -19,6 +19,7 @@
     "crew-ui/*.py",
     "crew-ui/index.html",
     "crew-ui/OPENMAUSBOT-LICENSE",
+    "crew-ui/vendor/",
     "skills/",
     "tools/",
     "templates/",
