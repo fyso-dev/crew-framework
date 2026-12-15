@@ -7,6 +7,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { readsSecrets, redact } from './redact.mjs'
 import { acquireLock, runningTask } from './task-locks.mjs'
 
 export const ticketPattern = /^ETP-[0-9]+$/
@@ -155,22 +156,81 @@ export function boundMessages(messages) {
 }
 
 // Per-turn details come only from what the Claude CLI itself reported (stream-json): the tools it called with their outcome, and the usage
-// block of its result. Names and numbers only, rebuilt field by field; tool inputs/outputs and quota are never stored or estimated.
+// block of its result, plus what Crew itself observed: durations and a short allowlisted summary of each call. Rebuilt field by field; raw
+// commands, patterns, prompts, file contents, results and quota are never stored or estimated.
 export const maxTurnTools = 40
 const toolName = /^[A-Za-z0-9_.:-]{1,80}$/
 const toolStatuses = ['pending', 'ok', 'error', 'unknown']
 const usageFields = {input:'input_tokens', output:'output_tokens', cacheCreation:'cache_creation_input_tokens', cacheRead:'cache_read_input_tokens'}
 const count = value => Number.isSafeInteger(value) && value >= 0 && value <= 1e12 ? value : undefined
 
+const instant = value => Number.isSafeInteger(value) && value >= 0 ? value : undefined
+const label = value => typeof value === 'string' && value ? redact(value.slice(0, 400)).replace(/[\u0000-\u001f\u007f]+/g, ' ').slice(0, 160) : undefined
+
+const identifier = /^[A-Za-z0-9_.:-]{1,80}$/
+const fileTools = ['Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit']
+const crewArguments = ['ticket', 'session', 'agent', 'model', 'session_id', 'apply', 'dry_run', 'enabled']
+const hiddenText = (kind, value) => typeof value === 'string' && value ? `${kind}: ${value.length} caracteres (no se muestra)` : ''
+
+/** What a file path says without its content: relative to the project, only the file name outside it, nothing for credential files. */
+function describePath(root, path) {
+  if (typeof path !== 'string' || !path) return {}
+  if (readsSecrets(path)) return {meta:'Archivo: ruta sensible (oculta)'}
+  const rel = root && isAbsolute(path) ? relative(root, path) : path
+  const outside = isAbsolute(rel) || rel.split(sep).includes('..')
+  const shown = outside ? basename(rel) : rel
+  if (!/^[\p{L}\p{N}_ .@+\/-]{1,120}$/u.test(shown)) return {}
+  if (outside) return {meta:'Archivo fuera del proyecto: ' + shown}
+  const [top, kind, name] = shown.split('/')
+  const crew = top !== '.crew' || !kind ? undefined
+    : kind === 'agents' && name ? 'Agente de Crew: ' + name.replace(/\.md$/, '')
+    : kind === 'skills' && name ? 'Skill de Crew: ' + name.replace(/\.md$/, '')
+    : kind === 'knowledge' && name ? 'Conocimiento de Crew: ' + name
+    : 'Archivo de Crew'
+  return {meta:'Archivo: ' + shown, crew}
+}
+
+/** Allowlisted summary of one invocation. Anything not named here (commands, prompts, patterns, contents) is at most measured. */
+function describeCall(name, input, root) {
+  const value = input && typeof input === 'object' ? input : {}
+  const named = (title, item) => typeof item === 'string' && identifier.test(item) ? `${title}: ${item}` : ''
+  let meta = [], crew
+  if (fileTools.includes(name)) {
+    const file = describePath(root, value.file_path ?? value.notebook_path)
+    meta = [file.meta]; crew = file.crew
+  } else if (name === 'Bash') meta = [hiddenText('Comando', value.command)]
+  else if (name === 'Grep' || name === 'Glob') meta = [hiddenText('Patrón', value.pattern)]
+  else if (name === 'Skill') meta = [named('Skill', value.skill)]
+  else if (name === 'Agent' || name === 'Task') meta = [named('Agente', value.subagent_type), named('Modelo', value.model)]
+  else if (name.startsWith('mcp__crew__')) meta = crewArguments.map(key => typeof value[key] === 'boolean' ? `${key}: ${value[key]}`
+    : named(key, key === 'session_id' && typeof value[key] === 'string' ? value[key].slice(0, 8) : value[key]))
+  return {meta:meta.filter(Boolean).slice(0, 3), crew}
+}
+
+/** Size of a reported result, never its text. */
+function describeResult(content) {
+  const text = typeof content === 'string' ? content
+    : Array.isArray(content) ? content.map(part => part?.type === 'text' && typeof part.text === 'string' ? part.text : '').join('') : ''
+  if (!text) return ''
+  const lines = text.replace(/\n$/, '').split('\n').length
+  return `Resultado: ${lines} ${lines === 1 ? 'línea' : 'líneas'} · ${text.length} caracteres`
+}
+
 /** Bounded, validated turn details; undefined for anything without usable data (older messages, odd records). */
 export function cleanTurn(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const tools = (Array.isArray(value.tools) ? value.tools : []).filter(tool => tool && toolName.test(tool.name ?? '')).slice(0, maxTurnTools)
-    .map(tool => ({name:tool.name, status:toolStatuses.includes(tool.status) ? tool.status : 'unknown'}))
+    .map(tool => {
+      const status = toolStatuses.includes(tool.status) ? tool.status : 'unknown'
+      const meta = (Array.isArray(tool.meta) ? tool.meta : []).map(label).filter(Boolean).slice(0, 4)
+      const ms = count(tool.ms), at = status === 'pending' ? instant(tool.at) : undefined, crew = label(tool.crew)
+      return {name:tool.name, status, ...(ms !== undefined ? {ms} : {}), ...(at !== undefined ? {at} : {}), ...(crew ? {crew} : {}), ...(meta.length ? {meta} : {})}
+    })
   const more = count(value.more) ?? 0
   const usage = {}
   for (const key of Object.keys(usageFields)) { const number = count(value.usage?.[key]); if (number !== undefined) usage[key] = number }
-  const turn = {tools, ...(more ? {more} : {}), ...(Object.keys(usage).length ? {usage} : {})}
+  const ms = count(value.ms)
+  const turn = {tools, ...(ms !== undefined ? {ms} : {}), ...(more ? {more} : {}), ...(Object.keys(usage).length ? {usage} : {})}
   return tools.length || more || turn.usage ? turn : undefined
 }
 
@@ -279,12 +339,12 @@ export const alive = pid => { try { process.kill(pid, 0); return true } catch (e
 // One running task per ticket, with a real identity per lock and proven-stale reclaim: see task-locks.mjs.
 export { acquireLock, runningTask } from './task-locks.mjs'
 
-/** Reads the CLI's `--output-format stream-json` lines as they arrive. Keeps only what the details need: tool names with their outcome,
+/** Reads the CLI's `--output-format stream-json` lines as they arrive. Keeps only what the details need: tool names with their outcome, timing and safe summary,
  * the result text, the reported session id and the result's own usage block. A single-JSON or plain-text reply (older CLI, fake harness) still works. */
-export function createTurnReader(onTools = () => {}) {
+export function createTurnReader(onTools = () => {}, {root = '', now = Date.now} = {}) {
   const calls = new Map(), tools = []
   let buffer = '', skipping = false, more = 0, result = null, plain = '', structured = false
-  const snapshot = () => ({tools:tools.map(tool => ({...tool})), ...(more ? {more} : {})})
+  const snapshot = () => ({tools:tools.map(tool => cleanTurn({tools:[tool]}).tools[0]), ...(more ? {more} : {})})
   const handle = row => {
     if (!row || typeof row !== 'object' || Array.isArray(row) || row.type === undefined && typeof row.result !== 'string') return false
     if (row.type === 'result' || (row.type === undefined && typeof row.result === 'string')) { structured = true; result = row; return }
@@ -295,13 +355,19 @@ export function createTurnReader(onTools = () => {}) {
       for (const part of content) {
         if (part?.type !== 'tool_use' || typeof part.id !== 'string' || calls.has(part.id)) continue
         if (tools.length >= maxTurnTools || !toolName.test(part.name ?? '')) { more++; calls.set(part.id, null); onTools(snapshot()); continue }
-        const tool = {name:part.name, status:'pending'}
+        const {meta, crew} = describeCall(part.name, part.input, root)
+        const tool = {name:part.name, status:'pending', at:now(), meta, crew}
         calls.set(part.id, tool); tools.push(tool); onTools(snapshot())
       }
     } else if (row.type === 'user') {
       for (const part of content) {
         const tool = part?.type === 'tool_result' ? calls.get(part.tool_use_id) : null
-        if (tool && tool.status === 'pending') { tool.status = part.is_error ? 'error' : 'ok'; onTools(snapshot()) }
+        if (tool && tool.status === 'pending') {
+          tool.status = part.is_error ? 'error' : 'ok'
+          tool.ms = Math.max(0, now() - tool.at)
+          tool.meta = [...tool.meta, describeResult(part.content)].filter(Boolean)
+          onTools(snapshot())
+        }
       }
     } else if (row.type === 'system') structured = true
   }
@@ -327,7 +393,7 @@ export function createTurnReader(onTools = () => {}) {
       if (buffer && !skipping) line(buffer)
       buffer = ''
       // A call that never reported a result is not claimed to have succeeded.
-      const finished = tools.map(tool => ({name:tool.name, status:tool.status === 'pending' ? 'unknown' : tool.status}))
+      const finished = tools.map(tool => ({...tool, status:tool.status === 'pending' ? 'unknown' : tool.status}))
       const usage = Object.fromEntries(Object.entries(usageFields).map(([key, field]) => [key, result?.usage?.[field]]))
       const turn = cleanTurn({tools:finished, more, usage})
       return {reply:typeof result?.result === 'string' ? result.result : (structured ? '' : plain.trim()), reported:uuidPattern.test(result?.session_id ?? '') ? result.session_id : '', turn}
@@ -480,7 +546,8 @@ export async function runOperatorChat({workspace, state, ticket = '', text, sess
       latest = observed
       writing = writing.then(() => latest && updateProjectChat(state, workspace, stored => stored.pending ? {...stored, pending:{...stored.pending, ...(cleanTurn(latest) ?? {})}} : stored)).catch(() => {})
     }
-    const reader = createTurnReader(publish)
+    const reader = createTurnReader(publish, {root:cwd})
+    const spawned = Date.now()
     await new Promise((resolveRun, reject) => {
       const child = spawn(claudeBinary(env), args, {cwd, env:harnessEnv(env), stdio:['pipe', 'pipe', 'pipe']})
       lock.set(child.pid).catch(() => {})
@@ -493,8 +560,10 @@ export async function runOperatorChat({workspace, state, ticket = '', text, sess
       child.on('close', code => { clearTimeout(timer); code === 0 ? resolveRun() : reject(fail('Claude failed', 502)) })
       child.stdin.end(text)
     })
+    const elapsed = Date.now() - spawned
     latest = null; await writing
     const {reply: raw, reported, turn} = reader.end()
+    if (turn) turn.ms = elapsed
     let reply = raw
     reply = reply.slice(0, 20000)
     if (legacy) await recordSession(state, ticket, 'chat', id)

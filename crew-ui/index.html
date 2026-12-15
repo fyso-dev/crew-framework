@@ -449,11 +449,12 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
 #operator-turns { font-size:12px; color:var(--fy-mute,#666); }
 #operator-turns > summary { cursor:pointer; font-weight:700; }
 #operator-turns p { margin:6px 0 0; }
-#operator-turn-list { list-style:none; margin:6px 0 0; padding:0; max-height:220px; overflow:auto; display:grid; gap:4px; }
+#operator-turn-list { list-style:none; margin:6px 0 0; padding:0; max-height:min(360px,40dvh); overflow:auto; display:grid; gap:4px; }
 #operator-turn-list summary { cursor:pointer; overflow-wrap:anywhere; }
-#operator-turn-list dl { margin:4px 0 4px 12px; display:grid; grid-template-columns:max-content minmax(0,1fr); gap:2px 10px; }
+#operator-turn-list dl { margin:4px 0 4px 12px; display:grid; grid-template-columns:minmax(0,1fr); gap:1px; }
 #operator-turn-list dt { font-weight:700; }
-#operator-turn-list dd { margin:0; font-family:var(--fy-mono,monospace); overflow-wrap:anywhere; }
+#operator-turn-list .crew-hit { display:block; color:var(--fy-accent,#6e1fff); }
+#operator-turn-list dd { margin:0 0 4px 8px; font-family:var(--fy-mono,monospace); overflow-wrap:anywhere; }
 #operator-turn-list h3 { margin:4px 0 0 12px; font-size:12px; }
 #operator-chat[hidden] { display:none; }
 .operator-head { display:flex; align-items:baseline; justify-content:space-between; gap:8px; }
@@ -545,7 +546,7 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
 <p>Solo datos que Crew ya registra. Las herramientas y los tokens de cada respuesta están en «Detalles por respuesta».</p></details>
 <div id="operator-widget"></div>
 <details id="operator-turns"><summary>Detalles por respuesta</summary>
-<p id="operator-turns-note">Herramientas y tokens tal como los informa Claude para cada respuesta. No incluye cuota de suscripción ni coste, y no se suman ni se estiman.</p>
+<p id="operator-turns-note">Herramientas y tokens que informa Claude y tiempos observados por Crew. Los comandos y resultados no se muestran. El total suma los contadores de esa respuesta; no incluye cuota de suscripción ni coste.</p>
 <ol id="operator-turn-list" aria-label="Respuestas del operador"></ol></details>
 <p id="operator-hint" role="status" hidden></p>
 <p id="operator-error" role="alert" hidden></p>
@@ -2303,11 +2304,11 @@ if (document.documentElement.dataset.operator) {
       const server = await response.json();
       if (started !== epoch) return;
       // While this tab is sending, only the observed tools of the running turn are refreshed: the messages stay as they are.
-      if (busy) { thread.live = server.pending && typeof server.pending.text === 'string' ? {tools:server.pending.tools, more:server.pending.more} : null; paintTurns(); return; }
+      if (busy) { thread.live = server.pending && typeof server.pending.text === 'string' ? {tools:server.pending.tools, more:server.pending.more, at:server.pending.at} : null; paintTurns(); return; }
       const messages = (Array.isArray(server.messages) ? server.messages : []).filter(item => item && typeof item.text === 'string')
         .map(item => ({me:item.role === 'user', text:item.text.slice(0, 20000), id:typeof item.id === 'string' ? item.id.slice(0, 40) : '', at:typeof item.at === 'string' ? item.at.slice(0, 40) : '',
           ...(item.role !== 'user' && item.turn && typeof item.turn === 'object' ? {turn:item.turn} : {})}));
-      const pending = server.pending && typeof server.pending.text === 'string' ? {text:server.pending.text.slice(0, 20000), tools:server.pending.tools, more:server.pending.more} : null;
+      const pending = server.pending && typeof server.pending.text === 'string' ? {text:server.pending.text.slice(0, 20000), tools:server.pending.tools, more:server.pending.more, at:server.pending.at} : null;
       if (uuid.test(server.session ?? '')) { thread.session = server.session; operatorIds.add(server.session); }
       const changed = signature(messages, pending) !== signature(thread.messages, thread.pending);
       thread.messages = messages; thread.pending = pending; thread.live = pending;
@@ -2332,12 +2333,25 @@ if (document.documentElement.dataset.operator) {
     const next = JSON.stringify(entries);
     if (next === turnsSignature) return;
     turnsSignature = next;
-    const list = (title, rows, note) => {
+    // Running times are their own nodes, so the one-second timer can update them without repainting the list.
+    const running = (since, prefix) => {
+      const span = document.createElement('span');
+      span.dataset.since = String(since); span.dataset.prefix = prefix;
+      span.textContent = prefix + chatDuration(Math.max(0, Date.now() - since));
+      return span;
+    };
+    const list = (title, rows, note, since = []) => {
       const nodes = [], head = document.createElement('h3');
       head.textContent = title; nodes.push(head);
       if (rows.length) {
         const dl = document.createElement('dl');
-        for (const [name, value] of rows) { const term = document.createElement('dt'), definition = document.createElement('dd'); term.textContent = name; definition.textContent = value; dl.append(term, definition); }
+        rows.forEach(([name, value, crew], index) => {
+          const term = document.createElement('dt'), definition = document.createElement('dd');
+          term.textContent = name; definition.textContent = value;
+          if (since[index]) definition.append(running(since[index], ' · '));
+          if (crew) { const mark = document.createElement('strong'); mark.className = 'crew-hit'; mark.textContent = crew; definition.append(mark); }
+          dl.append(term, definition);
+        });
         nodes.push(dl);
       }
       if (note) { const p = document.createElement('p'); p.textContent = note; nodes.push(p); }
@@ -2346,10 +2360,13 @@ if (document.documentElement.dataset.operator) {
     turnList.replaceChildren(...entries.map(entry => {
       const li = document.createElement('li'), box = document.createElement('details'), summary = document.createElement('summary');
       const rows = turnRows(entry.turn, {pending:entry.pending});
-      summary.textContent = entry.label;
+      summary.textContent = entry.label + (rows.stats ? ' · ' + rows.stats : '');
       box.open = openTurns.has(entry.key);
       box.addEventListener('toggle', () => { box.open ? openTurns.add(entry.key) : openTurns.delete(entry.key); });
-      box.append(summary, ...list('Herramientas de Crew', rows.tools, rows.toolsNote), ...list('Tokens informados por Claude', rows.usage, rows.usageNote));
+      const time = document.createElement('p');
+      if (entry.pending && Number.isSafeInteger(entry.turn.at)) time.append(running(entry.turn.at, 'Transcurrido: '));
+      else time.textContent = rows.elapsed ? 'Duración: ' + rows.elapsed : 'Duración: sin dato';
+      box.append(summary, time, ...list('Herramientas observadas', rows.tools, rows.toolsNote, entry.pending ? rows.since : []), ...list('Tokens informados por Claude', rows.usage, rows.usageNote));
       li.append(box);
       return li;
     }));
@@ -2501,6 +2518,9 @@ if (document.documentElement.dataset.operator) {
       acks.splice(0, Math.max(0, acks.length - 10));
     } catch {} finally { pulling = false; }
   }
+  setInterval(() => {
+    for (const node of turnList.querySelectorAll('[data-since]')) node.textContent = node.dataset.prefix + chatDuration(Math.max(0, Date.now() - Number(node.dataset.since)));
+  }, 1000);
   setInterval(() => { paint(); paintDetails(); void pull().then(publish); }, 1000);
   void sync(); setInterval(() => { if (!document.hidden) void sync(); }, 3000);
   // Deep Chat shows the user's bubble and the pending bubble itself; this handler only talks to the operator endpoints.
@@ -2509,7 +2529,7 @@ if (document.documentElement.dataset.operator) {
     if (!text || busy || thread.pending) { signals.onResponse({error:thread.pending ? 'Claude sigue respondiendo en otra pestaña.' : 'No se pudo enviar el mensaje.'}); return; }
     const ticket = ticketNow(), mine = {me:true, text};
     thread.messages.push(mine);
-    busy = true; epoch++; thread.live = {tools:[]}; paintTurns(); widget.setAttribute('aria-busy', 'true');
+    busy = true; epoch++; thread.live = {tools:[], at:Date.now()}; paintTurns(); widget.setAttribute('aria-busy', 'true');
     error.hidden = true; feedback.textContent = 'Claude está respondiendo…';
     await publish();
     try {

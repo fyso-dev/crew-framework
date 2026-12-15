@@ -80,16 +80,39 @@ export const toolStatusLabels = {ok:'correcta', error:'con error', pending:'en c
 export const maxTurnRows = 20
 const tokenFormat = new Intl.NumberFormat('es')
 
+export function chatDuration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return ''
+  if (ms < 1000) return Math.round(ms) + ' ms'
+  if (ms < 60000) return new Intl.NumberFormat('es', {maximumFractionDigits:1}).format(Math.floor(ms / 100) / 10) + ' s'
+  return Math.floor(ms / 60000) + ' min ' + Math.floor(ms / 1000) % 60 + ' s'
+}
+
 /** Rows for one response. `turn` is the server's bounded record, or undefined for a message stored before details existed.
- * A missing piece is stated as missing; no total, quota or cost is ever computed. */
-export function turnRows(turn, {pending = false} = {}) {
-  if (!turn) return {tools:[], toolsNote:'Sin detalles registrados para esta respuesta (anterior a esta función).', usage:[], usageNote:'Sin uso de tokens informado.'}
-  const tools = (Array.isArray(turn.tools) ? turn.tools : []).filter(tool => tool && typeof tool.name === 'string').map(tool => [tool.name.slice(0, 80), toolStatusLabels[tool.status] ?? toolStatusLabels.unknown])
+ * A missing piece is stated as missing. The only total is the sum of the turn's own reported counters, which do not overlap,
+ * and only when input and output were both reported; no quota or cost is ever computed. `now` adds the running time of pending calls. */
+export function turnRows(turn, {pending = false, now} = {}) {
+  if (!turn) return {tools:[], since:[], toolsNote:'Sin detalles registrados para esta respuesta (anterior a esta función).', usage:[], usageNote:'Sin uso de tokens informado.', elapsed:'', stats:''}
+  const listed = (Array.isArray(turn.tools) ? turn.tools : []).filter(tool => tool && typeof tool.name === 'string')
+  const since = listed.map(tool => tool.status === 'pending' && Number.isSafeInteger(tool.at) ? tool.at : null)
+  const tools = listed.map((tool, index) => {
+    const ms = Number.isInteger(tool.ms) ? tool.ms : since[index] !== null && now !== undefined ? now - since[index] : NaN
+    const value = [toolStatusLabels[tool.status] ?? toolStatusLabels.unknown, chatDuration(ms),
+      ...(Array.isArray(tool.meta) ? tool.meta.filter(item => typeof item === 'string').slice(0, 4) : [])].filter(Boolean).join(' · ')
+    return [tool.name.slice(0, 80), value, ...(typeof tool.crew === 'string' ? [tool.crew] : [])]
+  })
   const more = Number.isInteger(turn.more) && turn.more > 0 ? turn.more : 0
   const toolsNote = tools.length || more ? (more ? '+' + more + ' llamadas más no listadas.' : '') : pending ? 'Aún no se observan herramientas.' : 'Sin herramientas observadas.'
   const labels = [['input', 'Entrada'], ['output', 'Salida'], ['cacheCreation', 'Caché creada'], ['cacheRead', 'Caché leída']]
-  const usage = labels.filter(([key]) => Number.isSafeInteger(turn.usage?.[key])).map(([key, label]) => [label, tokenFormat.format(turn.usage[key])])
-  return {tools, toolsNote, usage, usageNote:usage.length ? '' : pending ? 'Claude informa los tokens al terminar la respuesta.' : 'Sin uso de tokens informado.'}
+  const reported = labels.filter(([key]) => Number.isSafeInteger(turn.usage?.[key]))
+  const usage = reported.map(([key, label]) => [label, tokenFormat.format(turn.usage[key])])
+  let total = ''
+  if (['input', 'output'].every(key => Number.isSafeInteger(turn.usage?.[key]))) {
+    total = tokenFormat.format(reported.reduce((sum, [key]) => sum + turn.usage[key], 0))
+    usage.push([reported.length > 2 ? 'Total (entrada + salida + caché)' : 'Total (entrada + salida)', total])
+  }
+  const elapsed = chatDuration(turn.ms), calls = tools.length + more
+  const stats = [calls ? calls + (calls === 1 ? ' herramienta' : ' herramientas') : '', elapsed, total ? total + ' tokens' : ''].filter(Boolean).join(' · ')
+  return {tools, since, toolsNote, usage, usageNote:usage.length ? '' : pending ? 'Claude informa los tokens al terminar la respuesta.' : 'Sin uso de tokens informado.', elapsed, stats}
 }
 
 /** Short label tying a disclosure to its response: time and the start of the answer. */
