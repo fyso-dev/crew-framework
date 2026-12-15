@@ -25,6 +25,7 @@ const readFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLO
 const logTail = 4 * 1024 * 1024
 const transcriptTail = 6 * 1024 * 1024
 const transcriptHead = 256 * 1024
+const statusTail = 512 * 1024
 const rowPattern = /^(\S+) {2}(\S+) {2}(\S+) {2}(\S+) {2}(.*)$/
 const signals = {129:'SIGHUP', 130:'SIGINT', 143:'SIGTERM'}
 const refuse = (message, code) => Object.assign(Error(message), {code})
@@ -139,7 +140,7 @@ async function outputTail(state, ticket, id, size) {
 }
 
 /** lastState / lastError for a ticket's sessions in one pass over the log (no transcripts, no process scans). */
-export async function diagnoseSessions({state, ticket, ids}) {
+export async function diagnoseSessions({state, ticket, ids, workspace, claudeRoot, trusted = []}) {
   const {runs} = await ticketRuns(state, ticket)
   const bound = await bindRuns(state, ticket, runs, ids)
   const result = {}
@@ -152,6 +153,14 @@ export async function diagnoseSessions({state, ticket, ids}) {
     if (outcome.state === 'failed' || outcome.state === 'interrupted') {
       const tail = (await outputTail(state, ticket, id, 600))?.split('\n').map(line => line.trim()).filter(Boolean).at(-1)
       lastError = bounded(`${outcome.state} at ${final.end ?? final.start} (run ${final.executionId.slice(0, 8)}): ${outcome.cause}${tail ? ' | ' + tail : ''}`.replace(/\s+/g, ' '), 300)
+    }
+    // A finished run may still have hit a permission/tool error. Only sessions the registry vouches for are read, through the
+    // same authorization as crew_read_session, and only the recent bounded tail of their transcript; ids that came from page state are not.
+    if (!lastError && workspace && trusted.includes(id)) {
+      const auth = await authorizeSession({workspace, state, ticket, sessionId:id, claudeRoot}).catch(() => null)
+      const parsed = auth?.transcript ? await readTranscript({path:auth.transcript.path, sessionId:id, workspace, tail:statusTail}) : null
+      const known = parsed?.errors.at(-1)
+      if (known) lastError = bounded(`${known.source} at ${known.time}: ${known.message}`.replace(/\s+/g, ' '), 300)
     }
     result[id] = {lastState:outcome.state, lastError}
   }
@@ -245,8 +254,8 @@ function userText(row) {
   return content.map(part => part.text).filter(text => typeof text === 'string' && !text.startsWith('<')).join('\n')
 }
 
-async function readTranscript({path, sessionId, workspace}) {
-  const file = await readBounded(path, {tail:transcriptTail, head:transcriptHead})
+async function readTranscript({path, sessionId, workspace, tail = transcriptTail}) {
+  const file = await readBounded(path, {tail, head:transcriptHead})
   if (!file) return null
   const result = {messages:[], tools:[], errors:[], first:null, last:null, cwd:firstCwd(file.head || file.text), lastCwd:null, model:null, rows:0, partial:file.cut}
   const calls = new Map(), seen = new Set()
@@ -294,11 +303,12 @@ export function fitResult(result, max = maxResultChars) {
   const size = () => JSON.stringify(result).length
   let shrink = messageChars
   while (size() > max) {
+    if (!result.messages) break
     if (result.tools?.length) { result.tools.shift(); omitted.tools++ }
     else if (result.messages.length > 1) { result.messages.shift(); omitted.messages++ }
     else if (shrink > 200) {
       shrink = Math.floor(shrink / 2)
-      for (const item of [...result.messages, ...(result.lastError ? [result.lastError] : [])]) {
+      for (const item of [...(result.messages ?? []), ...(result.lastError ? [result.lastError] : [])]) {
         for (const field of ['text', 'message', 'stderr']) if (typeof item[field] === 'string' && item[field].length > shrink) item[field] = item[field].slice(0, shrink) + '…'
       }
     } else break
@@ -366,6 +376,12 @@ export async function readSession({workspace, state, ticket, sessionId, tail, in
     ...(includeTools ? {tools:(parsed?.tools ?? []).filter(call => call.time >= since).slice(-wanted).map(({time, action, status, title, input, output, durationMs}) => ({time, tool:action, status, title, input, output, ...(durationMs !== undefined ? {durationMs} : {})}))} : {}),
     limits:{tail:wanted, includeTools, maxChars:maxResultChars, truncated:Boolean(parsed?.partial || logPartial),
       ...(logFound ? {} : {note:'The ticket run log is missing; lifecycle is unknown'})},
+  }
+  if (!parsed) {
+    const missing = !auth.transcript
+    delete result.messages
+    delete result.tools
+    result.error = {code:missing ? 'transcript_missing' : 'transcript_unreadable', reason:result.transcript.reason}
   }
   return fitResult(result)
 }

@@ -100,7 +100,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
             const sessions = await Promise.all(ids.map(async sessionId => ({sessionId, placement:await sessionPlacement({workspace, state, ticket:at, sessionId, runs, claudeRoot:claudeProjectsRoot(env),
               worktree:target.worktree}).then(({state:placementState, path, source, conflict}) => ({state:placementState, path, source, ...(conflict ? {conflict} : {})})),
               ...(registry.moved?.[sessionId] ? {relocatedTo:registry.moved[sessionId].to, recoveryId:registry.moved[sessionId].recoveryId} : {})})))
-            const diagnosis = await diagnoseSessions({state, ticket:at, ids}).catch(() => ({}))
+            const diagnosis = await diagnoseSessions({state, ticket:at, ids, workspace, claudeRoot:claudeProjectsRoot(env), trusted:registry.dev}).catch(() => ({}))
             for (const item of sessions) Object.assign(item, {lastState:diagnosis[item.sessionId]?.lastState ?? 'unknown', lastError:diagnosis[item.sessionId]?.lastError ?? null})
             const base = {ticket:at, running:Boolean(await runningTask(state, at)), resumable:ids, sessions,
               outsideWorktree:sessions.filter(item => item.placement.state === 'outside').map(item => ({sessionId:item.sessionId, path:item.placement.path})),
@@ -116,7 +116,9 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
         if (name === 'crew_read_session') {
           if (!etendo) throw Error('Ticket tools are only available in Etendo projects')
           // Authority comes only from Crew's own records for this ticket; the page state and the worktree are not consulted.
-          return text(await readSession({workspace, state, ticket:args.ticket, sessionId:args.session_id, tail:args.tail, includeTools:args.include_tools === true, claudeRoot:claudeProjectsRoot(env)}))
+          const session = await readSession({workspace, state, ticket:args.ticket, sessionId:args.session_id, tail:args.tail, includeTools:args.include_tools === true, claudeRoot:claudeProjectsRoot(env)})
+          // A missing transcript is an explicit error that still carries the bounded status/lifecycle metadata.
+          return session.error ? reply({isError:true, content:[{type:'text', text:JSON.stringify(session)}]}) : text(session)
         }
         if (name === 'crew_start_session' || name === 'crew_continue_session') {
           if (!etendo) throw Error('Ticket tools are only available in Etendo projects')

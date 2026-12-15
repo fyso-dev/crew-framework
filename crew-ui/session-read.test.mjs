@@ -44,7 +44,7 @@ async function fixture({worktree = true} = {}) {
   const call = async (name, args = {}) => {
     const response = (await rpc('tools/call', {name, arguments:args})).result
     const body = response.content[0].text
-    return {error:response.isError === true, raw:body, data:response.isError ? null : JSON.parse(body)}
+    return {error:response.isError === true, raw:body, data:(() => { try { return JSON.parse(body) } catch { return null } })()}
   }
   const folder = join(claude, 'projects', workspace.replace(/[^a-zA-Z0-9]/g, '-') + '-worktrees-ETP-1-schema-forge')
   return {root, workspace, state, claude, folder, call, rpc, child, code:join(workspace, 'worktrees', 'ETP-1', 'schema-forge'),
@@ -135,6 +135,8 @@ test('refuses foreign, ambiguous, unregistered, operator, abbreviated and outsid
     assert.match(await denied(foreign, 'etp-1'), /explicit ticket/)
     assert.match(await denied(foreign, '../x'), /explicit ticket/)
     const viaLink = await f.call('crew_read_session', {ticket:'ETP-1', session_id:linked})
+    assert.equal(viaLink.error, true)
+    assert.equal(viaLink.data.error.code, 'transcript_missing')
     assert.equal(viaLink.data.transcript.found, false, 'a symlinked transcript is never followed')
     assert.ok(!viaLink.raw.includes('LEAKED-PRIVATE'))
     // The page state is not authority: a thread the page claims to show does not make a session readable.
@@ -152,11 +154,15 @@ test('a ticket whose worktree is gone and a session without transcript still ans
     const s = id(1)
     await register(f, 'ETP-1', s)
     await writeLog(f, 'ETP-1', [{n:1, sessionId:s, start:0, end:5, exit:2}])
-    const r = (await f.call('crew_read_session', {ticket:'ETP-1', session_id:s})).data
+    const call = await f.call('crew_read_session', {ticket:'ETP-1', session_id:s})
+    assert.equal(call.error, true, 'a missing transcript is an explicit error, not an empty list')
+    const r = call.data
+    assert.equal(r.error.code, 'transcript_missing')
     assert.equal(r.transcript.found, false)
     assert.match(r.transcript.reason, /No native Claude transcript/)
     assert.deepEqual([r.lifecycle.state, r.lifecycle.exitCode, r.runCount, r.cwd.ticketWorktree], ['failed', 2, 1, 'missing'])
-    assert.deepEqual(r.messages, [])
+    assert.ok(!('messages' in r) && !('tools' in r), 'no empty message/tool lists in the error case')
+    assert.ok(call.raw.length < 6000)
     assert.equal(r.agent, 'qa')
     assert.equal(r.lastError.source, 'run_failed')
     assert.equal(r.lastError.run, exec(1))
@@ -246,5 +252,30 @@ test('crew_read_session is an operator, Etendo-only tool', async () => {
     const schema = (await f.rpc('tools/list')).result.tools.find(tool => tool.name === 'crew_read_session').inputSchema
     assert.deepEqual(schema.required, ['ticket', 'session_id'])
     assert.equal(schema.additionalProperties, false)
+  } finally { await f.close() }
+})
+
+test('crew_status surfaces a known tool/permission error of a completed run in one line; unvouched or evidence-less sessions stay null', async () => {
+  const f = await fixture()
+  try {
+    const [done, bare, fed] = [id(1), id(2), id(3)]
+    for (const s of [done, bare]) await register(f, 'ETP-1', s)
+    await writeLog(f, 'ETP-1', [{n:1, sessionId:done, start:0, end:1, exit:0}, {n:2, sessionId:bare, start:2, end:3, exit:0}, {n:3, sessionId:fed, start:4, end:5, exit:0}])
+    await transcript(f, done, [row('user', done, 0, f.code, {role:'user', content:'go'}),
+      row('assistant', done, 1, f.code, {id:'a', model:'m', role:'assistant', content:[{type:'tool_use', id:'u1', name:'Bash', input:{command:'git stash list'}}]}),
+      row('user', done, 2, f.code, {role:'user', content:[{type:'tool_result', tool_use_id:'u1', is_error:true, content:'Permission denied: requires approval\nline two token=abc123456789secret'}]}, {toolUseResult:{}})])
+    // `fed` appears only in page state and has a transcript: it is not vouched for by the registry.
+    await transcript(f, fed, [row('user', fed, 0, f.code, {role:'user', content:'x'}),
+      row('user', fed, 1, f.code, {role:'user', content:[{type:'tool_result', tool_use_id:'z', is_error:true, content:'PRIVATE-ERROR'}]}, {toolUseResult:{}})])
+    await mkdir(join(f.state, 'operator-chat'), {recursive:true})
+    await writeFile(join(f.state, 'operator-chat', 'ui.json'), JSON.stringify({ticket:'ETP-1', session:fed, at:Date.now(), threads:[{sessionId:fed}]}))
+    const status = (await f.call('crew_status', {ticket:'ETP-1'})).data
+    const by = Object.fromEntries(status.sessions.map(item => [item.sessionId, item]))
+    assert.equal(by[done].lastState, 'completed')
+    assert.match(by[done].lastError, /^tool_error at 2026-03-01T10:02:00.000Z: Permission denied/)
+    assert.ok(!by[done].lastError.includes('\n') && !by[done].lastError.includes('abc123456789secret') && by[done].lastError.length <= 300)
+    assert.equal(by[bare].lastError, null, 'no transcript evidence: null')
+    assert.equal(by[fed]?.lastError ?? null, null)
+    assert.ok(!JSON.stringify(status).includes('PRIVATE-ERROR'))
   } finally { await f.close() }
 })
