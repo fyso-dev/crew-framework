@@ -55,6 +55,12 @@ test('simultaneous threads keep their exact conversation links without guessing 
   const parallel = [inputs[1], {...inputs[1]}, inputs[6]]
   assert.ok(progress(parallel,{etendo:false})[0].steps.every(step => !step.end))
 })
+test('listener lifecycle does not count as execution progress in either UI mode', () => {
+  const listener = {...start,action:'listen'}
+  const end = {...listener,text:'END exit=0 1000ms',time:'2026-12-14T10:00:01Z'}
+  assert.deepEqual(progress([listener,end]),[])
+  assert.deepEqual(progress([listener,end],{etendo:false}),[])
+})
 test('actual adapter binds Claude and Codex IDs and blocks a concurrent publisher', async t => {
   const root = await mkdtemp(join(tmpdir(),'crew-adapter-'))
   t.after(()=>rm(root,{recursive:true,force:true}))

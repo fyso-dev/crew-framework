@@ -12,7 +12,7 @@ export function progress(events, {etendo = true} = {}) {
   for (const event of events) {
     const {session,agent,action,text,time} = event
     if (event.type !== 'activity' || (etendo && !/^ETP-\d+$/.test(session))) continue
-    if (!etendo && action === 'listen' && !event.requested) continue
+    if (action === 'listen') continue
     const conversation = !etendo && event.marker
     const kind = text.split(' ')[0]
     if (!conversation && !['START','END','FAIL','COMMIT','PUBLISHED','BLOCKED'].includes(kind)) continue

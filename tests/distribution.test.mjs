@@ -97,10 +97,12 @@ async function openUi(program, args, options, check) {
   }
 }
 
-function checkRoleView(html, data, task, developerId, reviewerId) {
+async function checkRoleView(html, data, task, threadId) {
   class Node {
     children = []
     dataset = {}
+    attributes = {}
+    classList = { toggle() {} }
     constructor(tag) { this.tag = tag }
     append(...children) { this.children.push(...children) }
     replaceChildren(...children) { this.children = children }
@@ -113,45 +115,101 @@ function checkRoleView(html, data, task, developerId, reviewerId) {
     get lastElementChild() { return this.children.at(-1) }
     closest() { return this }
     querySelector() { return null }
-    querySelectorAll() { return [] }
-    setAttribute() {}
+    querySelectorAll(query) { return query === '[data-thread]' ? descendants(this, child => !!child.dataset.thread) : [] }
+    contains(node) { return node === this || descendants(this, child => child === node).length > 0 }
+    setAttribute(key,value) { this.attributes[key] = value }
+    focus() { document.activeElement = this }
   }
   const nodes = new Map()
   const select = id => {
     if (!nodes.has(id)) nodes.set(id,new Node(id))
     return nodes.get(id)
   }
-  const descendants = (node, tag) => node.children.flatMap(child =>
-    typeof child === 'string' ? [] : [...(child.tag === tag ? [child] : []), ...descendants(child,tag)])
+  const descendants = (node, match) => node.children.flatMap(child =>
+    typeof child === 'string' ? [] : [...(match(child) ? [child] : []), ...descendants(child,match)])
+  const body = node => [node.textContent,...node.children.map(child => typeof child === 'string' ? child : body(child))].filter(Boolean).join(' ')
   const document = {documentElement:{dataset:{ui:'project-transcripts'}}, querySelector:select,
-    createElementNS:(_namespace, tag) => new Node(tag),
+    createElementNS:(_namespace,tag) => new Node(tag),
     createElement:tag => new Node(tag), createTextNode:text => text}
   select('#activity').checked = true
-  const location = {hash:'#view=progress&ticket=' + task}
-  const labels = []
+  const location = new URL('http://fixture/#view=progress&ticket=' + task)
+  const buttons = () => select('#timeline').querySelectorAll('[data-thread]')
+  const labels = id => descendants(select(id),node => node.tag === 'strong').map(node => node.textContent)
+  const click = button => button.onclick({preventDefault() {}})
   let hashchange
+  let snapshot = data
   const script = html.split('<script>')[1].split('</script>')[0].replace(/\brefresh\(\);\s*$/, '')
-  runInNewContext(script + `
-    ({events:all, progress:progressData, usage, instructions, files} = data);
-    testLabels.push(...['developer', 'reviewer', 'supervisor', 'qa', 'Luna', 'Usuario'].map(roleLabel));
-    render(true);
-  `,{document, location, URLSearchParams, setInterval:() => {},
-    window:{addEventListener:(_, listener) => { hashchange = listener }}, data, testLabels: labels})
-  assert.deepEqual(labels,['Desarrollador','Revisor','Supervisor','QA','Luna','Usuario'])
-  const labelsIn = id => descendants(select(id),'strong').map(node => node.textContent)
-  assert.deepEqual(labelsIn('#progress'),['Revisor','Desarrollador'])
-  const reviewLink = descendants(select('#progress'),'a').find(node => node.href.includes(reviewerId))
+  const ui = runInNewContext(script + '\n({refresh, roleLabel})', {
+    document, location, URL, URLSearchParams, setInterval() {}, setTimeout() {},
+    history:{replaceState:(_state,_title,url) => { location.hash = url.hash }, pushState:(_state,_title,url) => { location.hash = url.hash }},
+    window:{addEventListener:(_, listener) => { hashchange = listener }},
+    fetch:async () => ({ok:true, json:async () => snapshot, headers:{get:() => null}}),
+  })
+  await ui.refresh()
+  assert.deepEqual(['developer','reviewer','supervisor','qa','Luna','Usuario'].map(ui.roleLabel),
+    ['Desarrollador','Revisor','Supervisor','QA','Luna','Usuario'])
+  assert.deepEqual(labels('#progress'),['Revisor','Desarrollador','Revisor','Desarrollador'])
+  const reviewLink = descendants(select('#progress'),node => node.tag === 'a').find(node => node.href.includes(threadId('7')))
   assert.ok(reviewLink)
   location.hash = reviewLink.href
   hashchange()
-  assert.equal(select('#native-session').value,reviewerId)
-  assert.deepEqual(labelsIn('#native-timeline'),['Usuario','Revisor','Revisor'])
-  const options = select('#native-session').children
-  assert.ok(options.find(node => node.value === developerId).textContent.startsWith('Desarrollador · Codex'))
-  assert.ok(options.find(node => node.value === reviewerId).textContent.startsWith('Revisor · Codex'))
-  assert.equal(descendants(select('#timeline'),'a').filter(node => node.textContent === 'Conversación').length,2)
-  assert.ok(labelsIn('#timeline').every(label => ['Desarrollador','Revisor'].includes(label)))
-  assert.doesNotMatch(JSON.stringify(select('#timeline')),/ · listen · /)
+  assert.equal(select('#thread-pane').hidden,false)
+  assert.equal(select('#native-heading').textContent,'Revisor')
+  assert.deepEqual(labels('#native-timeline'),['Usuario','Revisor','Revisor'])
+  assert.match(select('#native-subtitle').textContent,/Ejecución 1.*Codex.*Solo lectura/)
+  assert.doesNotMatch(select('#native-subtitle').textContent,/00000000/)
+  click(select('#thread-back'))
+  assert.equal(select('#thread-pane').hidden,true)
+  assert.equal(document.activeElement.dataset.thread,threadId('7'))
+  assert.equal(select('#narrative-heading').textContent,'Conversación del supervisor')
+  assert.deepEqual(labels('#crew-strip'),['Supervisor','Revisor','Desarrollador'])
+  assert.deepEqual(buttons().map(node => node.dataset.thread),['6','7','8','9'].map(threadId))
+  const rounds = select('#timeline').children
+  assert.equal(rounds.length,2)
+  assert.deepEqual(rounds.map(group => group.querySelectorAll('[data-thread]').map(node => node.dataset.thread)),
+    [['6','7'],['8','9']].map(ids => ids.map(threadId)))
+  assert.match(body(rounds[0]),/Primera actualización del supervisor.*developer 6 reply/)
+  assert.match(body(rounds[1]),/Segunda actualización del supervisor.*developer 8 reply/)
+  assert.match(body(rounds[1]),/Falló/)
+  assert.doesNotMatch(body(select('#timeline')),/Original request|detalle extenso|Terminó listen|00000000/)
+  assert.equal((body(select('#timeline')).match(/reviewer 7 reply/g) ?? []).length,1)
+
+  click(buttons()[2])
+  assert.equal(select('#native-heading').textContent,'Desarrollador')
+  assert.match(select('#native-subtitle').textContent,/Ejecución 2/)
+  assert.match(body(select('#native-timeline')),/developer 8 reply/)
+  assert.doesNotMatch(body(select('#native-timeline')),/reviewer 7 reply|developer 6 reply/)
+  const newer = structuredClone(data.events.find(event => event.marker && event.sessionId === threadId('9')))
+  newer.sessionId = '99999999-9999-4999-8999-999999999999'
+  newer.time = '2099-01-01T00:00:00Z'
+  snapshot = {...data,events:[...data.events,newer,{...newer,session:'NEW-TASK', sessionId:'88888888-8888-4888-8888-888888888888'}]}
+  await ui.refresh()
+  assert.equal(select('#native-heading').textContent,'Desarrollador')
+  assert.match(body(select('#native-timeline')),/developer 8 reply/)
+  assert.match(location.hash,new RegExp('ticket=' + task))
+  assert.equal(buttons().length,5)
+  snapshot = {...snapshot,events:snapshot.events.filter(event => event.sessionId !== threadId('8'))}
+  await ui.refresh()
+  assert.match(body(select('#native-timeline')),/Esta conversación no está disponible/)
+  assert.match(location.hash,new RegExp(threadId('8')))
+  click(select('#thread-back'))
+  assert.equal(document.activeElement,select('#narrative-heading'))
+  const afterClose = {...newer,agent:'reviewer',sessionId:'77777777-7777-4777-8777-777777777777'}
+  snapshot = {...snapshot,events:[...snapshot.events,afterClose]}
+  await ui.refresh()
+  assert.equal(select('#thread-pane').hidden,true)
+
+  select('#conversation-role').value = 'reviewer'
+  select('#conversation-role').onchange()
+  assert.deepEqual(buttons().map(node => node.dataset.thread),[threadId('7'),threadId('9'),newer.sessionId,afterClose.sessionId])
+  assert.match(body(select('#timeline')),/Primera actualización del supervisor/)
+  location.hash = 'ticket=BOARD-003'
+  hashchange()
+  assert.equal(select('#narrative-heading').textContent,'Conversación de Crew')
+  assert.deepEqual(labels('#crew-strip'),['builder'])
+  assert.match(body(select('#timeline')),/visible Crew message/)
+  assert.equal(buttons()[0].dataset.thread,threadId('1'))
+  assert.equal(select('#thread-pane').hidden,true)
 }
 
 test('offline npm install serves Crew logs and only explicitly selected project transcripts', async t => {
@@ -246,26 +304,37 @@ test('offline npm install serves Crew logs and only explicitly selected project 
   const at = milliseconds => new Date(Date.parse(time) + milliseconds).toISOString()
   const runStart = 'START executor=process model=gpt-6.2-sol'
   const runEnd = 'END exit=0 550ms executor=process model=gpt-6.2-sol'
+  const transcriptReply = (agent,suffix) => agent + ' ' + suffix + ' reply ' + 'resultado parcial '.repeat(12) + 'detalle extenso '.repeat(10).trimEnd()
   appendFileSync(join(workspace,'.crew/live.log'), [
     [10,'BOARD','requested_by=developer','board-check',runStart],
+    [15,task,'supervisor','say','MODEL fixture MESSAGE Primera actualización del supervisor'],
     [20,task,'developer','listen','START'],
     [30,task,'requested_by=developer','developer-661',runStart],
     [45,task,'requested_by=reviewer','reviewer-661',runStart],
     [55,task,'reviewer','listen','START'],
-    [80,task,'reviewer','listen','MODEL gpt-6.2-sol MESSAGE Crew review'],
+    [80,task,'reviewer','listen','MODEL gpt-6.2-sol MESSAGE ' + transcriptReply('reviewer','7')],
     [580,task,'requested_by=developer','developer-661',runEnd],
     [590,task,'developer','listen','END exit=0 570ms'],
     [595,task,'requested_by=reviewer','reviewer-661',runEnd],
     [600,task,'reviewer','listen','END exit=0 545ms'],
     [700,'BOARD','requested_by=developer','board-check','END exit=0 690ms executor=process model=gpt-6.2-sol'],
+    [710,task,'supervisor','say','MODEL fixture MESSAGE Segunda actualización del supervisor'],
+    [720,task,'developer','listen','START'],
+    [730,task,'requested_by=developer','developer-661',runStart],
+    [740,task,'reviewer','listen','START'],
+    [750,task,'requested_by=reviewer','reviewer-661',runStart],
+    [1280,task,'requested_by=developer','developer-661',runEnd],
+    [1290,task,'developer','listen','END exit=0 570ms'],
+    [1300,task,'requested_by=reviewer','reviewer-661','FAIL exit=7 550ms executor=process model=gpt-6.2-sol'],
+    [1310,task,'reviewer','listen','END exit=0 570ms'],
   ].map(([offset,...columns]) => [at(offset),...columns].join('  ')).join('\n') + '\n')
-  for (const [suffix, agent, start] of [['6','developer',20],['7','reviewer',55]]) {
+  for (const [suffix, agent, start] of [['6','developer',20],['7','reviewer',55],['8','developer',720],['9','reviewer',740]]) {
     const id = threadId(suffix)
     appendFileSync(binding, JSON.stringify({id, session:task, agent, started:at(start)}) + '\n')
     writeFileSync(join(day,'rollout-fixture-' + id + '.jsonl'),rows([
       {type:'session_meta',timestamp:at(start),payload:{id,cwd:workspace}},
       {type:'event_msg',timestamp:at(start+1),payload:{type:'user_message',message:'Original request'}},
-      {type:'event_msg',timestamp:at(start+2),payload:{type:'agent_message',message:agent + ' reply'}},
+      {type:'event_msg',timestamp:at(start+2),payload:{type:'agent_message',message:transcriptReply(agent,suffix)}},
       {type:'response_item',timestamp:at(start+3),payload:{type:'function_call',call_id:'call-' + suffix,name:'fixture-tool',arguments:'{}'}},
     ]))
   }
@@ -289,10 +358,12 @@ test('offline npm install serves Crew logs and only explicitly selected project 
         assert.deepEqual(ticket.steps.map(step => [step.agent,step.action,step.conversationId,step.exact]),[
           ['developer','developer-661',threadId('6'),true],
           ['reviewer','reviewer-661',threadId('7'),true],
+          ['developer','developer-661',threadId('8'),true],
+          ['reviewer','reviewer-661',threadId('9'),true],
         ])
         assert.deepEqual(ticket.conversations,[])
         assert.equal(progress.find(item => item.session === 'BOARD').steps[0].conversationId,undefined)
-        for (const [suffix, agent] of [['6','developer'],['7','reviewer']]) {
+        for (const [suffix, agent] of [['6','developer'],['7','reviewer'],['8','developer'],['9','reviewer']]) {
           const native = events.filter(event => event.sessionId === threadId(suffix))
           assert.ok(native.some(event => event.marker))
           assert.ok(native.some(event => event.type === 'tool'))
@@ -301,8 +372,8 @@ test('offline npm install serves Crew logs and only explicitly selected project 
             event.agent === (event.text === 'Original request' ? 'Usuario' : agent)))
         }
         assert.ok(events.some(event => event.session === task && event.action === 'listen' && event.text === 'START'))
-        assert.ok(events.some(event => event.session === task && event.agent === 'reviewer' && event.text === 'Crew review'))
-        checkRoleView(await (await request()).text(),data,task,threadId('6'),threadId('7'))
+        assert.ok(events.some(event => event.session === task && event.agent === 'reviewer' && event.text === transcriptReply('reviewer','7')))
+        await checkRoleView(await (await request()).text(),data,task,threadId)
       } else {
         const marker = events.find(event => event.marker)
         assert.equal(marker.agent,'Agente')
