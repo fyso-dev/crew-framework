@@ -477,7 +477,7 @@ html[data-operator] .shell:has(#operator-chat:not([hidden])) { grid-template-col
 <p id="project-role-method" hidden>Actividad del registro reciente del proyecto. Activo con al menos cinco sesiones o inicios y actividad en los últimos 90 días. Especialista con uso observado. Dormido sin actividad observada.</p></details>
 </section><div id="catalog-list"></div>
 </section></main>
-<aside id="operator-chat" aria-label="Chat del operador" hidden><div class="operator-head"><h2 class="side-title">Operador (Claude)</h2><span id="operator-ticket"></span></div>
+<aside id="operator-chat" aria-label="Chat del operador" hidden><div class="operator-head"><h2 class="side-title">Operador (Claude)</h2><span id="operator-ticket">Proyecto</span></div>
 <div id="operator-widget"></div>
 <p id="operator-hint" role="status" hidden></p>
 <p id="operator-error" role="alert" hidden></p>
@@ -1990,79 +1990,75 @@ function focusNarrative(id) {
 
 const operatorPane = document.querySelector('#operator-chat');
 if (document.documentElement.dataset.operator) {
+  // The operator belongs to the project: one thread, always available, whatever ticket (or none) the page shows.
   const feedback = document.querySelector('#operator-feedback'), error = document.querySelector('#operator-error');
   const ticketLabel = document.querySelector('#operator-ticket'), hint = document.querySelector('#operator-hint');
-  const cooldown = new Map();      // ticket -> time before which a 404 from the server keeps it paused (worktree vanished mid-use)
-  // Ready only when the feed lists a usable worktree for the ticket. Unknown (feed not loaded yet) counts as not ready.
-  const ready = ticket => !!ticket && !!operatorReady?.includes(ticket) && (cooldown.get(ticket) ?? 0) <= Date.now();
-  const unavailable = status => status === 404 || status === 403;
-  const threads = new Map();
+  const project = document.documentElement.dataset.project;   // workspace id stamped by the server; actions for another one are refused
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  const ticketOk = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/;
+  const ticketNow = () => ticketOk.test(selected ?? '') ? selected : '';
+  // The tickets the sidebar lists: the ones with events or progress in this project.
+  const knownTickets = () => [...new Set([...all.map(event => event.session), ...progressData.map(item => item.session)].filter(name => typeof name === 'string' && ticketOk.test(name)))];
   const operatorIds = new Set();   // the operator's own conversations: never shown to it as sessions to continue
   const acks = [];                 // outcome of the latest UI actions, reported with the next state
-  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-  const ticketNow = () => selected && /^ETP-[0-9]+$/.test(selected) ? selected : '';
-  const threadFor = ticket => threads.get(ticket) ?? threads.set(ticket, {messages:[], session:'', draft:''}).get(ticket);
+  const storeKey = 'crew.operator.' + projectPath;
+  const thread = {messages:[], session:''};
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(storeKey) ?? 'null');
+    if (Array.isArray(saved?.messages)) thread.messages = saved.messages.slice(-40).filter(item => item && typeof item.text === 'string')
+      .map(item => ({me:item.me === true, note:item.note === true, text:item.text.slice(0, 20000)}));
+    if (uuid.test(saved?.session ?? '')) thread.session = saved.session;
+  } catch {}
+  const persist = () => { try { sessionStorage.setItem(storeKey, JSON.stringify({messages:thread.messages.slice(-40), session:thread.session})); } catch {} };
   // The chat itself is the vendored Deep Chat component. It is configured before it enters the page.
   const widget = document.createElement('deep-chat');
-  Object.assign(widget, chatOptions());
-  let busy = false, shownTicket = '';
+  Object.assign(widget, chatOptions(), {history:thread.messages.map(chatMessage)});
+  let busy = false;
   const inputBox = () => widget.shadowRoot?.querySelector('#text-input') ?? null;
-  const setInput = text => { const box = inputBox(); if (box) { box.textContent = text; box.dispatchEvent(new Event('input', {bubbles:true})); } };
-  const redraw = ticket => {
+  const redraw = () => {
     widget.clearMessages(true);
-    for (const item of threads.get(ticket)?.messages ?? []) widget.addMessage(chatMessage(item));
-    shownTicket = ticket;
+    for (const item of thread.messages) widget.addMessage(chatMessage(item));
     widget.scrollToBottom();
   };
-  let paintedReady = null;
-  const paintReady = ticket => {   // the composer stays in the page (draft and history kept) but cannot be used
-    const ok = ready(ticket);
-    if (ok === paintedReady) return;
-    paintedReady = ok;
-    widget.parentElement.toggleAttribute('inert', !ok);
-    widget.parentElement.setAttribute('aria-disabled', String(!ok));
-    hint.hidden = ok || !ticket || operatorReady === null;
-    hint.textContent = 'Este ticket todavía no tiene worktree, así que el operador no está disponible. Créalo con bin/worktree ' + ticket + '; el chat se activa solo cuando aparezca.';
-  };
+  let painted = null;
   const paint = () => {
     const ticket = ticketNow();
-    operatorPane.hidden = !ticket;
-    paintedReady = null; paintReady(ticket);
-    if (ticket !== shownTicket) {   // each ticket keeps its own unsent text and history
-      if (shownTicket) threadFor(shownTicket).draft = inputBox()?.innerText ?? '';
-      error.hidden = true; ticketLabel.textContent = ticket;
-      redraw(ticket);
-      setInput(ticket ? threadFor(ticket).draft : '');
-    }
+    // A ticket with no worktree does not block the chat; it only limits the development actions on that ticket.
+    const missing = etendo && !!ticket && Array.isArray(operatorReady) && !operatorReady.includes(ticket);
+    const state = ticket + '|' + missing;
+    if (state === painted) return;
+    painted = state;
+    ticketLabel.textContent = ticket || 'Proyecto';
+    hint.hidden = !missing;
+    hint.textContent = 'El ticket ' + ticket + ' todavía no tiene worktree: el operador sigue disponible para el proyecto, pero no puede iniciar ni continuar sesiones del ticket hasta que exista (bin/worktree ' + ticket + ').';
   };
   const note = text => {
-    const ticket = ticketNow();
-    if (!ticket) return;
     const message = {note:true, text};
-    threadFor(ticket).messages.push(message);
-    if (shownTicket === ticket) widget.addMessage(chatMessage(message));
+    thread.messages.push(message); persist();
+    widget.addMessage(chatMessage(message));
   };
+  operatorPane.hidden = false;
   document.querySelector('#operator-widget').append(widget);
   // Markdown images would be remote fetches (the CSP blocks them anyway): drop them as soon as they appear.
   new MutationObserver(() => widget.shadowRoot.querySelectorAll('img[src^="http"]').forEach(image => image.remove()))
     .observe(widget.shadowRoot, {childList:true, subtree:true});
   // Claude conversations of the selected ticket that the page is showing, without the operator's own.
-  const claudeThreads = () => visibleThreads.filter(thread => uuid.test(thread.sessionId) && !operatorIds.has(thread.sessionId) &&
-    (!thread.session || thread.session === selected) && String(thread.provider ?? usage[thread.sessionId]?.provider ?? 'Claude').toLowerCase() === 'claude');
-  const call = (path, ticket, body) => fetch('operator-ui/' + path + '?' + new URLSearchParams({ticket}), {method:'POST', cache:'no-store',
+  const claudeThreads = () => !ticketNow() ? [] : visibleThreads.filter(item => uuid.test(item.sessionId) && !operatorIds.has(item.sessionId) &&
+    (!item.session || item.session === selected) && String(item.provider ?? usage[item.sessionId]?.provider ?? 'Claude').toLowerCase() === 'claude');
+  const call = (path, ticket, body) => fetch('operator-ui/' + path + '?' + new URLSearchParams(ticket ? {ticket} : {}), {method:'POST', cache:'no-store',
     signal:AbortSignal.timeout(5000), headers:{'Content-Type':'text/plain', 'X-Crew-Request':'operator'}, body});
   let lastSignature = '', lastSent = 0, publishing = false;
   async function publish() {
+    if (publishing) return;
     const ticket = ticketNow();
-    if (!ready(ticket) || publishing) return;
-    const body = JSON.stringify({session:uuid.test(chosenSession) && !operatorIds.has(chosenSession) ? chosenSession : '', live:live.checked, acks:acks.slice(-10),
-      threads:claudeThreads().slice(-40).map(thread => ({sessionId:thread.sessionId, agent:String(thread.agent ?? ''), run:String(thread.run ?? ''), time:String(thread.time ?? ''),
-        provider:String(thread.provider ?? usage[thread.sessionId]?.provider ?? 'Claude')}))});
+    const body = JSON.stringify({ticket, tickets:knownTickets().slice(-60),
+      session:uuid.test(chosenSession) && !operatorIds.has(chosenSession) ? chosenSession : '', live:live.checked, acks:acks.slice(-10),
+      threads:claudeThreads().slice(-40).map(item => ({sessionId:item.sessionId, agent:String(item.agent ?? ''), run:String(item.run ?? ''), time:String(item.time ?? ''),
+        provider:String(item.provider ?? usage[item.sessionId]?.provider ?? 'Claude')}))});
     if (body === lastSignature && Date.now() - lastSent < 5000) return;
     publishing = true;
     try {
-      const response = await call('state', ticket, body);
-      if (unavailable(response.status)) cooldown.set(ticket, Date.now() + 15000);
+      const response = await call('state', '', body);
       if (response.ok) {
         for (const id of (await response.json()).chat ?? []) if (uuid.test(id)) operatorIds.add(id);
         lastSignature = body; lastSent = Date.now();
@@ -2073,75 +2069,76 @@ if (document.documentElement.dataset.operator) {
   function apply(action) {
     const id = String(action?.id ?? '');
     const result = (ok, reason = '') => ({id, ok, reason});
+    if (action?.project !== project) return result(false, 'wrong-project');
     if (action?.type === 'set_live' && typeof action.enabled === 'boolean') {
       live.checked = action.enabled;
       saveSelection();
       note('Vista en vivo ' + (action.enabled ? 'activada' : 'desactivada') + ' por el operador.');
       return result(true);
     }
+    if (action?.type === 'select_ticket' && typeof action.ticket === 'string') {
+      const known = knownTickets().includes(action.ticket) || (etendo && !!operatorReady?.includes(action.ticket));
+      if (action.ticket !== '' && (!ticketOk.test(action.ticket) || !known)) return result(false, 'unknown-ticket');
+      if (action.ticket !== selected) { selectTicket(action.ticket); saveSelection({push:true}); render(true); }
+      note(action.ticket ? 'Ticket abierto por el operador: ' + action.ticket + '.' : 'Vista general del proyecto abierta por el operador.');
+      return result(true);
+    }
     if (action?.type === 'select_session' && typeof action.sessionId === 'string') {
+      if (action.ticket !== ticketNow()) return result(false, 'ticket-changed');
       if (action.sessionId === '') {
         chosenSession = ''; followThread = false;
         saveSelection(); showThread();
         note('Conversación cerrada por el operador.');
         return result(true);
       }
-      const thread = claudeThreads().find(item => item.sessionId === action.sessionId);
-      if (!thread) return result(false, 'not-visible');
-      chosenSession = thread.sessionId;
+      const found = claudeThreads().find(item => item.sessionId === action.sessionId);
+      if (!found) return result(false, 'not-visible');
+      chosenSession = found.sessionId;
       saveSelection({push:true}); showThread();
-      note('Conversación abierta por el operador: ' + roleLabel(thread.agent) + ', ejecución ' + thread.run + '.');
+      note('Conversación abierta por el operador: ' + roleLabel(found.agent) + ', ejecución ' + found.run + '.');
       return result(true);
     }
     return result(false, 'unsupported');
   }
   let pulling = false;
   async function pull() {
-    const ticket = ticketNow();
-    if (!ready(ticket) || pulling) return;
+    if (pulling) return;
     pulling = true;
     try {
-      const response = await call('actions', ticket, '');
-      if (unavailable(response.status)) cooldown.set(ticket, Date.now() + 15000);
+      const response = await call('actions', '', '');
       if (!response.ok) return;
       const {actions = []} = await response.json();
-      // A late answer for a ticket that is no longer selected must not act on the page now showing another one.
-      for (const action of actions.slice(0, 8)) acks.push(ticketNow() === ticket ? apply(action) : {id:String(action?.id ?? ''), ok:false, reason:'ticket-changed'});
+      for (const action of actions.slice(0, 8)) acks.push(apply(action));
       acks.splice(0, Math.max(0, acks.length - 10));
     } catch {} finally { pulling = false; }
   }
-  setInterval(() => {
-    if (shownTicket !== ticketNow() || operatorPane.hidden !== !ticketNow()) paint();
-    else paintReady(ticketNow());
-    void pull().then(publish);
-  }, 1000);
+  setInterval(() => { paint(); void pull().then(publish); }, 1000);
   // Deep Chat shows the user's bubble and the pending bubble itself; this handler only talks to the operator endpoints.
   widget.connect = {stream:false, handler: async (body, signals) => {
-    const ticket = ticketNow(), text = String(body?.messages?.at(-1)?.text ?? '').trim();
-    if (!ticket || !text || busy || !ready(ticket)) { signals.onResponse({error:'No se pudo enviar el mensaje.'}); return; }
-    const thread = threadFor(ticket), mine = {me:true, text};
-    thread.messages.push(mine);
+    const text = String(body?.messages?.at(-1)?.text ?? '').trim();
+    if (!text || busy) { signals.onResponse({error:'No se pudo enviar el mensaje.'}); return; }
+    const ticket = ticketNow(), mine = {me:true, text};
+    thread.messages.push(mine); persist();
     busy = true; widget.setAttribute('aria-busy', 'true');
     error.hidden = true; feedback.textContent = 'Claude está respondiendo…';
     await publish();
     try {
-      const query = new URLSearchParams({ticket, ...(thread.session ? {session:thread.session} : {})});
+      const query = new URLSearchParams({...(ticket ? {ticket} : {}), ...(thread.session ? {session:thread.session} : {})});
       const response = await fetch('operator-chat?' + query, {method:'POST', cache:'no-store', signal:AbortSignal.timeout(130000),
         headers:{'Content-Type':'text/plain', 'X-Crew-Request':'operator'}, body:text});
       const answer = await response.json();
-      if (unavailable(response.status)) cooldown.set(ticket, Date.now() + 15000);
+      if (response.status === 404) { thread.session = ''; persist(); }   // that conversation is gone: the next message starts a new one
       if (!response.ok) throw new Error(answer.error || 'Error');
       thread.session = answer.sessionId; operatorIds.add(answer.sessionId);
       const reply = {me:false, text:answer.reply};
-      thread.messages.push(reply);
+      thread.messages.push(reply); persist();
       await signals.onResponse(chatMessage(reply));   // always ends the widget's pending state
-      if (shownTicket !== ticket) redraw(shownTicket);   // the reply belongs to another ticket: it shows when the user returns
     } catch (failure) {   // give the text back so it can be edited and sent again
-      thread.messages.splice(thread.messages.indexOf(mine), 1);
+      thread.messages.splice(thread.messages.indexOf(mine), 1); persist();
       await signals.onResponse({error:'No se pudo enviar el mensaje.'});
-      redraw(shownTicket);
-      if (shownTicket === ticket) { if (!inputBox()?.innerText.trim()) setInput(text); else thread.draft = text; }
-      else if (!thread.draft) thread.draft = text;
+      redraw();
+      const box = inputBox();
+      if (box && !box.innerText.trim()) { box.textContent = text; box.dispatchEvent(new Event('input', {bubbles:true})); }
       error.textContent = 'No se pudo enviar: ' + failure.message + '. Tu mensaje sigue en el cuadro para reintentar.'; error.hidden = false;
     }
     feedback.textContent = ''; widget.removeAttribute('aria-busy'); busy = false;
