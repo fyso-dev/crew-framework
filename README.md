@@ -220,6 +220,16 @@ For optional human activity and actual charges, supply `../state/.crew/history/b
 
 Use `approval` for a mandatory decision, `assistance` for an extra human intervention and `consultation` for a status inquiry. Exclude the initial request. Use `complete` only if every relevant human channel was observed across the run. `knownCostUSD` counts supplied charges. `actualCostUSD` needs a charge for every turn in the subtotal. Invalid, duplicate or out-of-date measurements cannot contribute to totals or change acceptance.
 
+### Optional controls for planned queues
+
+Use the [engineering guide](docs/self-management.md) for a complete example, the recovery rules and a reproducible comparison of learning policies.
+
+- For deterministic results, set `evolution.queue.references` to a map of queue names to output paths and expected lowercase SHA-256 digests. Every output of the selected queue must be covered. A mismatch prevents review and delivery. A match still requires the normal checks and a separate approval.
+- Set `evolution.queue.reuse.mode` to `off`, `worker`, `diagnostic` or `both` (default). Add check names to `reuse.draftOnly` to skip those lessons when the destination is absent. Inspect `criteria[].learning` and `criteria[].reference` in the plan report. An invalidated or independently rejected correction cannot guide a new attempt.
+- Both settings belong in the operator's external project. Either setting requires a planned queue. Use `revise` with a reason for changes affecting an existing plan.
+
+For a [measured pilot](docs/self-management.md#measure-a-pilot), include `through` from the current report in the measurements file alongside `plan` and complete intervention coverage. Supply proof-bound `assessments` for products without pinned references. Run `crew plan --state-root ../state batch pilot` to measure correct deliveries, autonomous handoffs, interventions and verified corrections. The command exits 0 only for a verified pilot. Inspect its counts before drawing conclusions about autonomy.
+
 ## Evolve a project
 
 Set the agreed goal in `.crew/goal.md`. Run `crew evolve` with an assigned `CREW_SESSION` and reuse that session for the same goal. A turn pursues one verifiable outcome and leaves its changes for independent review. The next turn reads the prior checkpoint. If two turns report the same blocker, the supervisor is prompted to change approach or identify the specific intervention required.

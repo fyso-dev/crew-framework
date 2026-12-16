@@ -857,6 +857,8 @@ test('the installed crew executable verifies two local tasks and reuses only a r
 test('the installed CLI builds and resumes a plan with a verified per-criterion report', t => {
   const {cli} = installedCrew(t)
   const fx = planned(t,cli)
+  const pin = bytes => createHash('sha256').update(bytes).digest('hex')
+  fx.setup({references:{batch:{'clean.txt':pin('mixed case\n'),'total.txt':pin('10\n')}},reuse:{mode:'both'}})
   worker(fx,'repair')
   const plan = fx.plan()
   assert.equal(plan.status,0,plan.stdout + plan.stderr)
@@ -870,6 +872,16 @@ test('the installed CLI builds and resumes a plan with a verified per-criterion 
   const report = JSON.parse(result.stdout)
   assert.equal(report.plan.id,version.id)
   assert.equal(report.accepted,2)
+  assert.equal(fx.plan('batch','pilot').status,2)
+  writeFileSync(join(fx.history,'batch.measurements.json'),JSON.stringify({
+    plan:report.plan.id,through:report.through,coverage:'complete',interventions:[],
+  }))
+  const pilot = fx.plan('batch','pilot')
+  assert.equal(pilot.status,0,pilot.stdout+pilot.stderr)
+  const verified = JSON.parse(pilot.stdout)
+  assert.equal(verified.correct,2)
+  assert.equal(verified.handoffs.automatic,1)
+  assert.equal(verified.corrections.verified,1)
   assert.equal(report.turns,5)
   assert.equal(report.retries,1)
   assert.equal(fx.calls().length,5)

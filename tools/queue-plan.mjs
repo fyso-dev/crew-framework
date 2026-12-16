@@ -45,6 +45,32 @@ function workers({policy,timeoutMs}) {
   })
 }
 
+// Exact expected bytes are an operator decision. A configured project must
+// cover this entire plan, including any output added by a later revision.
+function references({policy,name},producers) {
+  const registry = policy.references
+  if (registry === undefined) return
+  const files = object(registry) && Object.hasOwn(registry,name) && registry[name]
+  if (!object(files) || Object.keys(files).length !== producers.size ||
+      [...producers.keys()].some(path => !Object.hasOwn(files,path) ||
+        typeof files[path] !== 'string' || !/^[a-f0-9]{64}$/.test(files[path]))) {
+    throw Error('Invalid queue references')
+  }
+  return files
+}
+
+// These controls affect selection on a subsequent plan, never the final
+// acceptance process. Omitted settings preserve older plan keys.
+function reusePolicy({reuse,checks}) {
+  if (reuse === undefined) return
+  if (!fields(reuse,['mode','draftOnly'])) throw Error('Invalid reuse policy')
+  const {mode = 'both',draftOnly = []} = reuse
+  if (!['off','diagnostic','worker','both'].includes(mode) ||
+      !Array.isArray(draftOnly) || new Set(draftOnly).size !== draftOnly.length ||
+      !draftOnly.every(id => checks.includes(id))) throw Error('Invalid reuse policy')
+  return {mode,draftOnly}
+}
+
 // The request names verifiable results. The operator alone supplies roles,
 // grants and executable checks. No user-specified order or worker is accepted.
 export function compile(environment,identity) {
@@ -80,6 +106,8 @@ export function compile(environment,identity) {
       if (paths.has(segments.join('/'))) throw Error('Overlapping paths')
     }
   }
+  const expected = references(environment,producers)
+  const learning = reusePolicy(environment.policy)
   const external = [...paths].filter(path => !producers.has(path)).sort()
   const snapshots = new Map(external.map(file => [file,revision({files:[file]})]))
   const tasks = [], steps = [], keys = new Map(), pinned = new Map()
@@ -108,11 +136,16 @@ export function compile(environment,identity) {
         timeoutMs:environment.timeoutMs,requires:'operator-approval'} : undefined
     const task = {id,goal:requirement,context,inputs,files:[output],after}
     const checkHash = check(context)
-    const scope = digest([cwd,goal,context,checkHash,identity.model])
+    const reference = expected?.[output]
+    // Keep a comparable scope across samples while binding the actual
+    // reference to this step. Preserve existing unpinned plan fingerprints.
+    const scope = digest([cwd,goal,context,checkHash,identity.model,...(reference ? ['reference',requirement] : [])])
     const sources = inputs.map(file => snapshots.get(file) ?? keys.get(producers.get(file)))
-    const key = digest([name,scope,task,sources,grants])
+    const reuse = learning && {mode:learning.mode,draftOnly:learning.draftOnly.includes(context)}
+    const key = digest([name,scope,task,sources,grants,...(reference ? [reference] : []),...(reuse ? [reuse] : [])])
     keys.set(id,key)
-    steps.push({id,context,inputs,files:task.files,after,key,scope,check:checkHash,eligible,grants,proposal,
+    steps.push({id,context,inputs,files:task.files,after,key,scope,check:checkHash,reference,eligible,grants,proposal,
+      requirementHash:hash(requirement),reuse,
       worker:eligible[0] ?? null,selection:reason ? 'unavailable' : 'capability',reason,reviewer:'reviewer'})
     tasks.push(task)
     pending.delete(id)
@@ -181,10 +214,10 @@ export function planCommand(root,name,identity,reason,action) {
   try {
     const input = compile(queueEnvironment(root,name,identity.agent),identity)
     const audit = journal(input.history,name)
-    if (action === 'report') {
-      const result = planReport(input,identity,audit)
+    if (action === 'report' || action === 'pilot') {
+      const result = planReport(input,identity,audit,action)
       process.stdout.write(JSON.stringify(result) + '\n')
-      return result.status === 'complete' ? 0 : 2
+      return result.status === (action === 'pilot' ? 'verified' : 'complete') ? 0 : 2
     }
     const plan = ensurePlan(input,identity,audit,reason)
     process.stdout.write(JSON.stringify(plan) + '\n')
