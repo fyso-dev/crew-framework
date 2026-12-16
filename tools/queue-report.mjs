@@ -1,38 +1,13 @@
 import { join } from 'node:path'
-import { readStateFile } from './state-root.mjs'
+import { kinds, measurements } from './queue-measurements.mjs'
 import { records } from './queue-journal.mjs'
 import { digest, replay } from './queue-evidence.mjs'
 import { stagedRevision } from './queue-work.mjs'
+import { pilotReport } from './queue-pilot.mjs'
 
 const launch = e => e.to === 'working' || e.to === 'reviewing'
 const role = e => e.to === 'working' ? e.worker : 'reviewer'
 const count = (rows,to) => rows.filter(e => e.to === to).length
-const kinds = ['approval','assistance','consultation']
-
-// Charges and human activity are external observations. Neither the model
-// nor the absence of a channel can establish zero cost or zero assistance.
-function measurements(input,events) {
-  const unknown = source => ({source,charges:new Map(),coverage:'unknown',interventions:[]})
-  try {
-    const raw = readStateFile(join(input.history,input.name+'.measurements.json'),{optional:true})
-    if (raw === null) return unknown('unmeasured')
-    if (Buffer.byteLength(raw) > 262144) return unknown('invalid')
-    const {plan,charges=[],coverage,interventions=[]} = JSON.parse(raw)
-    const costs = new Map()
-    if (plan !== input.plan.id || !Array.isArray(charges) || !Array.isArray(interventions) ||
-        !['complete','partial',undefined].includes(coverage)) return unknown('invalid')
-    const ids = new Set(events.filter(launch).map(e => e.id))
-    for (const {event,usd} of charges) {
-      if (!ids.has(event) || costs.has(event) || !Number.isFinite(usd) || usd < 0 || usd > 1e9) return unknown('invalid')
-      costs.set(event,usd)
-    }
-    if (interventions.some(row => !input.tasks.some(task => task.id === row.task) ||
-        !kinds.includes(row.kind) || !Number.isSafeInteger(row.seconds) || row.seconds < 0 || row.seconds > 86400)) {
-      return unknown('invalid')
-    }
-    return {source:'operator-reported',charges:costs,coverage:coverage ?? 'unknown',interventions}
-  } catch { return unknown('invalid') }
-}
 
 function summarize(events,observations,task) {
   const selected = task ? events.filter(e => e.task === task) : events
@@ -77,7 +52,7 @@ function matches(history,task,event) {
   } catch { return false }
 }
 
-export function planReport(input,identity,{events}) {
+export function planReport(input,identity,{events},action) {
   const plan = events.findLast(e => e.kind === 'plan')
   if (!plan) return {status:'blocked',reason:'unplanned'}
   if (plan.fingerprint !== input.fingerprint) return {status:'blocked',reason:'revision-required'}
@@ -109,6 +84,8 @@ export function planReport(input,identity,{events}) {
       reviewer:last.review,decision:last.decision,event:last.id} : null
     criteria.push({id:step.id,requirement:task.goal,version,state,reason,waiting,worker:last?.worker ?? step.worker,
       inputs:task.inputs,files:task.files,after:task.after,context:task.context,
+      learning:rows.find(e => e.to === 'working')?.learning ?? null,
+      reference:step.reference ? (approval ? 'matched' : reason === 'reference-mismatch' ? 'mismatch' : 'pending') : null,
       check:last?.check ?? null,approval,tool:last?.tool ?? null,lesson:last?.reuse ?? null,
       ...totals(owned,observed),...summarize(rows,observed,step.id)})
   }
@@ -117,9 +94,10 @@ export function planReport(input,identity,{events}) {
   const status = accepted === criteria.length ? 'complete' : criteria.some(task => task.state === 'blocked')
     ? 'blocked' : !turns.length ? 'planned' : 'paused'
   if (!input.unchanged()) return {status:'blocked',reason:'inputs-changed'}
-  return {name:input.name,status,accepted,remaining,criteria,roles,
+  const report = {name:input.name,status,accepted,remaining,criteria,roles,through:events.at(-1).id,
     plan:{id:plan.id,version:plan.version,author:plan.author,parent:plan.parent,reason:plan.reason,
       invalidated:plan.invalidated,maxTurns:plan.maxTurns,model:plan.model},
     ...totals(turns,observed),...summarize(events,observed),
     measurements:observed.source,coverage:observed.coverage}
+  return action === 'pilot' ? pilotReport(report,events,observed) : report
 }

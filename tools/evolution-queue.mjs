@@ -7,7 +7,7 @@ import { appendSessionLog } from './state-root.mjs'
 import { hash, queueEnvironment, queueInputs, runCheck, safeOutputs, validId } from './queue-check.mjs'
 import { proposeTool, toolDirectory } from './tool-registry.mjs'
 import { revokedLessons } from './project.mjs'
-import { evidence, ineligible } from './queue-memory.mjs'
+import { evidence, ineligible, reuseDecision } from './queue-memory.mjs'
 import { terminal, strategy, retryable, digest, proofFor, improved,
   validTransition, replay, replacement } from './queue-evidence.mjs'
 
@@ -46,6 +46,7 @@ function prompt(goal, task, attempt, diagnosis, proof, proposals, worker) {
 // into Crew history. A crash between the two appends never relaunches a task.
 export async function runQueue({ root, name, budget, identity, invokeCodex }) {
   const { agent, session, model } = identity
+  const invocation = randomUUID()
   let turns = 0
   const stop = (reason, code) => {
     const message = 'Evolution queue stopped: ' + reason + ' (' + turns + ' turns).'
@@ -63,7 +64,8 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
   const { tasks, checks, goal, history, timeoutMs, fingerprint } = input
   const unchanged = () => { try { return input.unchanged() } catch { return false } }
   const file = join(history,'tasks.jsonl')
-  const scope = task => hash(JSON.stringify([process.cwd(),goal,task.context,checks.get(task.context).digest,model]))
+  const scope = task => plan ? stepFor(task).scope :
+    hash(JSON.stringify([process.cwd(),goal,task.context,checks.get(task.context).digest,model]))
   let audit, outcomes, latest, plan
   try {
     audit = journal(history,name)
@@ -92,8 +94,8 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
 
   function canReuse(row,task) {
     const load = id => id === name ? events : journal(history,id).events
-    const {done} = evidence(row,scope(task),checks.get(task.context).digest,retired,load)
-    return Boolean(done && (!plan || !ineligible(stepFor(task),done)))
+    const found = evidence(row,scope(task),checks.get(task.context).digest,retired,load,history)
+    return Boolean(found.done && (!plan || !ineligible(stepFor(task),found)))
   }
 
   function recordOutcome(event) {
@@ -127,7 +129,7 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
     const prior = latest.get(task.id)
     const event = { id: randomUUID(), at: new Date().toISOString(), fingerprint, session, agent, model,
       task: task.id, context: task.context, scope: scope(task), from: prior?.to ?? 'ready', to,
-      ...(plan ? {plan:plan.id,version:plan.version,worker:prior?.worker,tool:prior?.tool,original:prior?.original} : {}),
+      ...(plan ? {invocation,plan:plan.id,version:plan.version,worker:prior?.worker,tool:prior?.tool,original:prior?.original} : {}),
       attempt: prior?.attempt, number: prior?.number, reuse: prior?.reuse, ...evidence }
     if (!validTransition(event, prior, stepFor(task) ?? task, plan ?? input)) throw Error('Invalid queue transition')
     audit.save(event)
@@ -244,7 +246,11 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
       try {
         if (plan) area = workspace(history,task,last)
         result = runCheck(task,last.attempt,check,timeoutMs,area?.cwd)
-        area?.inspect()
+        const actual = area?.inspect()
+        if (!result.reason && step?.reference) {
+          result.reference = actual
+          if (actual !== step.reference) result.reason = 'reference-mismatch'
+        }
       } catch { fail(task,'stale-work'); continue } finally { area?.clean() }
       const evidence = { revision: last.revision, check: result }
       if (!unchanged()) return stop('inputs-changed', 2)
@@ -282,22 +288,24 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
       details.diagnosis = { reason: last.reason, code: last.diagnosis }
     } else {
       const selected = step?.memory?.selected
-      const lesson = selected
+      const lesson = step?.reuse?.mode === 'off' ? null : selected
         ? outcomes.find(row => row.id === selected && canReuse(row,task))
         : outcomes.findLast(row => canReuse(row,task))
-      if (selected && !lesson) {
-        details.declined = selected
-        details.worker = step.eligible[0]
+      if (step) {
+        details.learning = reuseDecision(step,lesson,details.original)
+        if (selected && details.learning.reason) {
+          details.declined = selected
+          details.worker = step.eligible[0]
+        }
       }
-      if (lesson) {
-        // Never inject history text. A lesson only schedules a fresh diagnostic
-        // on this task. It cannot serve as acceptance evidence.
+      if (lesson && !details.learning?.reason) details.reuse = lesson.id
+      if (details.reuse && (!step || details.learning.diagnostic)) {
+        // Never inject history text or treat a diagnostic as acceptance.
         let area
         try {
           if (plan) area = workspace(history,task,details)
           details.preflight = runCheck(task,attempt,check,timeoutMs,area?.cwd)
         } finally { area?.clean() }
-        details.reuse = lesson.id
         details.diagnosis = { reason: details.preflight.reason ?? 'preflight-passed', code: details.preflight.diagnosis }
         if (!unchanged()) return stop('inputs-changed', 2)
       }

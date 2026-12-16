@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { maxBytes } from './tool-recipe.mjs'
 import { dirname, join } from 'node:path'
-import { revision, safeOutputs } from './queue-check.mjs'
+import { checkedOutput, revision, safeOutputs } from './queue-check.mjs'
 import { stateDirectory } from './state-root.mjs'
 import { assertCwdWithin } from './run-cwd.mjs'
 
@@ -73,7 +73,7 @@ export function workspace(history,task,event,prior) {
     return {cwd,env:environment(event.worker),clean,
       inspect() {
         verify()
-        if (revision(task,cwd) !== event.revision) throw Error('Changed candidate')
+        return checkedOutput(task,cwd,event.revision)
       },
       save() {
         verify()
