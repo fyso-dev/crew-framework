@@ -29,6 +29,11 @@ function ledger(history) {
       if (!incident && feedback.verdicts.get(done.task) !== false) continue
       const reason = incident ? 'pilot-incident' : done.learn ? 'rejected-product' : 'rejected-reuse'
       if (seen.has(JSON.stringify([done.id,source,reason]))) continue
+      // Recall and contribution read the same veto without mutating state.
+      if (!identity) {
+        reasons.set(source,reason)
+        continue
+      }
       const row = {id:randomUUID(),at:new Date().toISOString(),agent:identity.agent,session:identity.session,
         queue:name,task:done.task,plan,through,delivery:done.id,proof:done.proof,source,reason,incident}
       log.save(row)
@@ -50,13 +55,13 @@ export function assessLessons(history,identity,report,events,feedback) {
 // even if the next team was frozen before that observation arrived.
 export function lessonQuarantine(history,outcomes,identity) {
   const log = ledger(history)
-  if (!identity) return log.reasons
   const names = new Set(outcomes.filter(row => row?.queue?.plan && validId(row.queue.name) &&
     (row.queue.strategy || row.reuses?.length)).map(row => row.queue.name))
   for (const name of names) {
     let data
     try { data = readMeasurements(history,name) } catch { continue }
-    if (!data || (!data.incidents?.length && !data.assessments?.length)) continue
+    const rejected = Array.isArray(data?.assessments) && data.assessments.some(row => row?.correct === false)
+    if (!rejected && !data?.incidents?.length) continue
     const {events} = journal(history,name)
     const plan = events.findLast(e => e.kind === 'plan')
     if (!plan || plan.id !== data.plan || events.at(-1).id !== data.through) continue

@@ -66,7 +66,7 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
   const file = join(history,'tasks.jsonl')
   const scope = task => plan ? stepFor(task).scope :
     hash(JSON.stringify([process.cwd(),goal,task.context,checks.get(task.context).digest,model]))
-  let audit, outcomes, latest, plan, retired
+  let audit, outcomes, latest, plan
   try {
     audit = journal(history,name)
     outcomes = records(file)
@@ -77,7 +77,6 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
       budget = Math.min(budget,plan.maxTurns - spent)
     }
     latest = replay(audit.events,outcomes,input,model,scope)
-    retired = lessonRestrictions(root,outcomes,identity)
   } catch (error) {
     return stop(error.message === 'revision-required' ? error.message : 'checkpoint-mismatch',2)
   }
@@ -92,7 +91,7 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
     try { return stagedRevision(history,task,event) } catch { return null }
   }
 
-  function canReuse(row,task) {
+  function canReuse(row,task,retired) {
     const load = id => id === name ? events : journal(history,id).events
     const found = evidence(row,scope(task),checks.get(task.context).digest,retired,load,history)
     return Boolean(found.done && (!plan || !ineligible(stepFor(task),found)))
@@ -119,7 +118,6 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
     }
     append(file, result)
     outcomes.push(result)
-    if (result.queue.retired) retired.set(result.queue.retired,'revoked')
   }
 
   if (!currentApprovals()) return stop('stale-work', 2)
@@ -287,10 +285,14 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
     if (last) {
       details.diagnosis = { reason: last.reason, code: last.diagnosis }
     } else {
+      // An independent product rejection can arrive while another step runs.
+      let retired
+      try { retired = lessonRestrictions(root,outcomes,identity) }
+      catch { return stop('checkpoint-mismatch',2) }
       const selected = step?.memory?.selected
       const lesson = step?.reuse?.mode === 'off' ? null : selected
-        ? outcomes.find(row => row.id === selected && canReuse(row,task))
-        : outcomes.findLast(row => canReuse(row,task))
+        ? outcomes.find(row => row.id === selected && canReuse(row,task,retired))
+        : outcomes.findLast(row => canReuse(row,task,retired))
       if (step) {
         details.learning = reuseDecision(step,lesson,details.original)
         if (selected && details.learning.reason) {

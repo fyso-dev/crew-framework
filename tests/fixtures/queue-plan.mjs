@@ -70,9 +70,13 @@ const expected = mode === 'paired' ? raw.trim().toLowerCase().split(/\s+/).join(
 if (review) {
   const actual = fs.readFileSync(dest,'utf8')
   if (mode === 'review-edit') fs.appendFileSync(dest,'modified')
-  if (mode === 'hold-review') {
+  if (mode === 'hold-review' || (mode === 'pause-review' && task.id === 'first')) {
+    fs.writeFileSync(path.join(root,'review-started'),'')
     const timer = setInterval(() => {
-      if (fs.existsSync(path.join(root,'release'))) { clearInterval(timer); process.exit(0) }
+      if (!fs.existsSync(path.join(root,'release'))) return
+      clearInterval(timer)
+      if (mode === 'hold-review') process.exit(0)
+      finish({attempt,proof,decision:actual === expected ? 'approve' : 'changes'})
     },20)
   } else if (mode === 'blocked-review') finish({attempt,proof,decision:'blocked',reason:'manual-required'})
   else if (mode === 'stale-review') finish({attempt,proof:'old',decision:'approve'})

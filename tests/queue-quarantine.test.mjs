@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { once } from 'node:events'
+import { setTimeout as delay } from 'node:timers/promises'
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { planned, request, worker } from './fixtures/queue-plan.mjs'
@@ -46,6 +48,8 @@ test('a rejected reuse quarantines its actual source after restart without editi
   const outcomes = fx.outcomes(), audit = fx.audit('consumer')
   assert.deepEqual(recall(),[source.id])
   reject()
+  assert.deepEqual(recall(),[])
+  assert.deepEqual(entries(),[])
   const decision = pilot()
   assert.equal(decision.reason,'incorrect-delivery')
   assert.deepEqual(decision.quarantine,[{delivery:event,source:source.id,reason:'rejected-reuse'}])
@@ -90,6 +94,32 @@ test('dispatch and planning discover feedback even when nobody requested a pilot
     unlinkSync(file)
     assert.equal(plan('later').memory.selected,null)
   }
+})
+
+test('the next step sees feedback submitted while its predecessor is under review', async t => {
+  const {fx,source,reject,entries} = scenario(t)
+  fx.save({...request,criteria:[{...request.criteria[0],id:'first'},...comparable.criteria]},'flow')
+  const plan = read(fx.plan('flow'))
+  assert.equal(plan.steps[1].memory.selected,source.id)
+  worker(fx,'pause-review')
+  const child = fx.start('flow','ok')
+  const exited = once(child,'exit')
+  const started = join(fx.root,'review-started')
+  const deadline = Date.now()+6000
+  try {
+    while (!existsSync(started) && child.exitCode === null && Date.now() < deadline) await delay(20)
+    assert.ok(existsSync(started))
+    reject()
+  } finally {
+    fx.release()
+    await exited
+  }
+  assert.equal(child.exitCode,0)
+  const start = fx.audit('flow').find(e => e.task === 'line' && e.to === 'working')
+  assert.equal(start.worker,'backup')
+  assert.equal(start.declined,source.id)
+  assert.equal(start.preflight,undefined)
+  assert.deepEqual(entries().map(row => row.source),[source.id])
 })
 
 test('wrong, old or contradictory evidence cannot choose a source for quarantine', t => {
