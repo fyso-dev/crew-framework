@@ -54,6 +54,7 @@ test('pilot separates checked corrections and automatic handoffs from coverage a
     const observed = report(fx)
     assert.deepEqual(observed.autonomy,{strict:1,withoutAssistance:kind === 'approval' ? 2 : 1})
     assert.equal(observed.interventions.activeSeconds,12)
+    assert.equal(observed.humanSecondsPerStart,6)
     assert.equal(observed.handoffs.automatic,0)
   }
   assert.deepEqual(fx.calls(),calls)
@@ -160,6 +161,7 @@ test('independent successors count once and missing permissions never count as a
   const pilot = report(denied,'pilot',2)
   assert.equal(pilot.starts,0)
   assert.equal(pilot.blockedBeforeStart,1)
+  assert.equal(pilot.humanSecondsPerStart,null)
   assert.equal(pilot.usdPerCorrect,null)
   assert.deepEqual(denied.calls(),[])
 })
@@ -210,4 +212,49 @@ test('a revised source cannot donate a superseded correction even without an ope
   worker(fx)
   assert.equal(fx.invoke('next').status,0)
   assert.equal(fx.audit('next')[1].reuse,undefined)
+})
+
+test('complete coverage requires an explicit intervention list pinned to the last event', t => {
+  const fx = planned(t)
+  fx.setup({references})
+  worker(fx)
+  assert.equal(fx.invoke('batch').status,0)
+  const calls = fx.calls()
+  const charges = fx.audit('batch').filter(e => ['working','reviewing'].includes(e.to))
+    .map(e => ({event:e.id,usd:0.25}))
+  for (const extra of [
+    {interventions:undefined},{through:undefined},{coverage:undefined},
+    {coverage:'partial'},{through:'stale'},{interventions:null},
+    {interventions:[{task:'line',kind:'assistance'}]},
+  ]) {
+    measure(fx,{charges,...extra})
+    const regular = report(fx,'report')
+    assert.equal(regular.interventionStatus,'unmeasured')
+    assert.equal(regular.interventions.activeSeconds,null)
+    for (const step of regular.criteria) {
+      assert.equal(step.interventions.assistance,null)
+      assert.equal(step.interventions.activeSeconds,null)
+    }
+    const pilot = report(fx,'pilot',2)
+    assert.equal(pilot.status,'incomplete')
+    assert.equal(pilot.interventionStatus,'unmeasured')
+    assert.equal(pilot.interventions,null)
+    assert.equal(pilot.humanSecondsPerStart,null)
+    assert.equal(pilot.autonomy.strict,null)
+    assert.equal(pilot.autonomy.withoutAssistance,null)
+    assert.equal(pilot.handoffs.automatic,null)
+  }
+  measure(fx,{interventions:undefined,charges})
+  const missing = report(fx,'pilot',2)
+  assert.equal(missing.reason,'unmeasured-interventions')
+  assert.equal(missing.actualCostUSD,1)
+  assert.equal(missing.correct,2)
+  measure(fx,{interventions:[]})
+  const explicit = report(fx)
+  assert.equal(explicit.interventionStatus,'measured')
+  assert.equal(explicit.humanSecondsPerStart,0)
+  assert.equal(explicit.interventions.activeSeconds,0)
+  assert.equal(explicit.autonomy.strict,2)
+  assert.equal(explicit.handoffs.automatic,1)
+  assert.deepEqual(fx.calls(),calls)
 })

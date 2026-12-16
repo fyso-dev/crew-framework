@@ -50,21 +50,24 @@ export function measurements(input,events) {
   try {
     const data = readMeasurements(input.history,input.name)
     if (!data) return unknown('unmeasured')
-    const {plan,through,charges=[],coverage,interventions=[],assessments=[],incidents=[]} = data
+    const {plan,through,charges=[],coverage,interventions,assessments=[],incidents=[]} = data
     const costs = new Map()
     if (plan !== input.plan.id || (through !== undefined && through !== events.at(-1).id) ||
-        !Array.isArray(charges) || !Array.isArray(interventions) ||
+        !Array.isArray(charges) || (interventions !== undefined && !Array.isArray(interventions)) ||
         !['complete','partial',undefined].includes(coverage)) return unknown('invalid')
     const ids = new Set(events.filter(e => e.to === 'working' || e.to === 'reviewing').map(e => e.id))
     for (const {event,usd} of charges) {
       if (!ids.has(event) || costs.has(event) || !Number.isFinite(usd) || usd < 0 || usd > 1e9) return unknown('invalid')
       costs.set(event,usd)
     }
-    if (interventions.some(row => !input.tasks.some(task => task.id === row.task) ||
+    if (interventions?.some(row => !input.tasks.some(task => task.id === row.task) ||
         !kinds.includes(row.kind) || !Number.isSafeInteger(row.seconds) || row.seconds < 0 || row.seconds > 86400)) {
       return unknown('invalid')
     }
-    return {source:'operator-reported',charges:costs,coverage:coverage ?? 'unknown',interventions,
-      through,assessments,incidents}
+    // Omitting this channel is different from observing an empty channel.
+    // Individual charges stay bound to their launch even without coverage.
+    const pinned = interventions !== undefined && through === events.at(-1).id
+    return {source:'operator-reported',charges:costs,coverage:pinned && coverage ? coverage : 'unknown',
+      interventions:interventions ?? [],through,assessments,incidents}
   } catch { return unknown('invalid') }
 }

@@ -70,7 +70,8 @@ export function pilotReport(report,events,observed,history,identity) {
   const stop = incident ?? (incorrect ? 'incorrect-delivery' : null)
   const reason = stop ?? (report.status !== 'complete' ? report.status :
     superseded ? 'superseded-delivery' : !external ? 'missing-or-invalid-observations' :
-    !covered ? 'partial-coverage' : unassessed ? 'unassessed-delivery' : !tracked ? 'unknown-handoff' : null)
+    !covered ? (observed.coverage === 'partial' ? 'partial-coverage' : 'unmeasured-interventions') :
+    unassessed ? 'unassessed-delivery' : !tracked ? 'unknown-handoff' : null)
   return {name:report.name,plan:report.plan.id,through:report.through,protocol:report.status,
     status:stop ? 'stop' : reason ? 'incomplete' : 'verified',reason,
     quarantine:quarantine.map(({delivery,source,reason}) => ({delivery,source,reason})),
@@ -80,7 +81,9 @@ export function pilotReport(report,events,observed,history,identity) {
       withoutAssistance:measurable ? correct.filter(c => unaided(c.id,true)).length : null},
     corrections:{recoverable:failures.length,verified:repairs.length},
     handoffs:{eligible:pairs.length,started,finished,automatic:measurable && tracked ? automatic : null},
+    interventionStatus:covered ? 'measured' : 'unmeasured',
     interventions:covered ? report.interventions : null,
+    humanSecondsPerStart:covered && starts.length ? report.interventions.activeSeconds / starts.length : null,
     attempts:report.attempts,retries:report.retries,reviews:report.reviews,checks:report.checks,
     preflights:report.preflights,turnMs:report.turnMs,checkMs:report.checkMs,
     tokens:report.tokens,actualCostUSD:report.actualCostUSD,

@@ -435,7 +435,7 @@ test('report accepts only pinned local measurements and keeps missing costs and 
   }
   const [plan,...events] = fx.audit('batch')
   const charges = events.filter(e => ['working','reviewing'].includes(e.to)).map(e => ({event:e.id,usd:0.125}))
-  const input = {plan:plan.id,charges,coverage:'complete',interventions:[
+  const input = {plan:plan.id,through:events.at(-1).id,charges,coverage:'complete',interventions:[
     {task:'line',kind:'approval',seconds:15},{task:'total',kind:'assistance',seconds:30},
     {task:'total',kind:'consultation',seconds:20},
   ]}
