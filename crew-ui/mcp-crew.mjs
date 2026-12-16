@@ -31,6 +31,7 @@ const validAfter = after => Array.isArray(after) && after.every(role => completi
 const supervisorTool = {name:'crew_set_flow_after',description:'Change only the completion roles of an existing flow template. Provide all roles to keep, or [] to disable both. Does not start work or change active runs.',
   inputSchema:object({flow:{type:'string'},after:afterSchema},['flow','after'])}
 const projectTools = taskStatusLabels => [
+  {name:'crew_status', description:'Status of this project (no arguments). In Etendo projects, pass ticket (ETP-n) for that ticket: its running task, resumable sessions and bin/crew status. Pass session for a project task or historical session. Inspect members for exact session names and resumable IDs.', inputSchema:object({ticket:ticketProperty, session:sessionProperty})},
   {name:'crew_start_flow', description:'Queue a project flow from ui_snapshot.flowTemplates for one explicit task. Crew delegates stages in order when the scheduler runs. Check ui_snapshot.flows for progress. Do not launch individual steps.',
     inputSchema:object({flow:{type:'string'}, task:{type:'string'}, prompt:{type:'string', maxLength:maxText}, model:{type:'string'}}, ['flow','task','prompt'])},
   {name:'crew_retry_flow', description:'Retry only on explicit user instruction for this task. Check ui_snapshot.flows for canRetry and the current attemptId. Never retry automatically.',
@@ -41,7 +42,6 @@ const projectTools = taskStatusLabels => [
         description:'Completion roles. Omit for both on creation or to preserve the selection on update. Use [] to disable both.'},
       steps:{type:'array',minItems:1,maxItems:12,items:object({status:{type:'string'},agent:{type:'string'},instruction:{type:'string',minLength:1,maxLength:500},
         retryable:{type:'boolean'},onRejected:{type:'string',description:'Status of an earlier step'},maxReturns:{type:'integer',minimum:1,maximum:3}},['status','agent'])}}, ['flow','mode','steps'])},
-  {name:'crew_status', description:'Status of this project (no arguments). In Etendo projects, pass ticket (ETP-n) for that ticket: its running task, resumable sessions and bin/crew status. Pass session for a project task or historical session. Inspect members for exact session names and resumable IDs.', inputSchema:object({ticket:ticketProperty, session:sessionProperty})},
   {name:'ui_snapshot', description:'What the open Crew page shows for this project: selected ticket (empty on the overview), selected conversation, live toggle, known tickets, and the Claude sessions of the selected ticket you may continue (the operator itself is excluded).', inputSchema:object({})},
   {name:'ui_select_ticket', description:'Ask the open Crew page to show a ticket of this project, or "none" for the project overview.',
     inputSchema:object({ticket:{type:'string', description:'A ticket from ui_snapshot.tickets, or "none"'}}, ['ticket'])},

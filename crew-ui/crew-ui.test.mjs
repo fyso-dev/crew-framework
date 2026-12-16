@@ -294,7 +294,7 @@ test('dashboard renders autopilot records as compact system rows, not chat bubbl
     roleLabel:agent => agent === 'autopilot' ? 'Piloto automático' : agent,
     formatTime:() => '10:00',
     messageBody:text => ({body:text}),
-    selected:'s1',
+    selected:'s1', sharedTask:() => false,
   }
   runInNewContext(row + '\nthis.renderSystemRow = renderSystemRow',scope)
   const node = scope.renderSystemRow({type:'message',agent:'autopilot',session:'s1',time:'t',text:'Delegado a worker'})

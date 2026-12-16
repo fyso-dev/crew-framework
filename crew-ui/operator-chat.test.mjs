@@ -80,8 +80,8 @@ test('the page has a keyboard separator and a collapsed details panel, hidden on
   assert.match(page, /<div id="operator-resizer" role="separator" aria-orientation="vertical"[^>]*tabindex="0"/)
   assert.match(page, /<details id="operator-details"><summary>Detalles<\/summary>/)
   assert.doesNotMatch(page, /<details id="operator-details" open/)
-  assert.match(page, /@media\(max-width:850px\) \{.*#operator-resizer \{ display:none; \}/)
-  assert.match(page, /grid-template-columns:220px minmax\(0,1fr\) var\(--operator-w,300px\)/)
+  assert.match(page, /@media\(max-width:850px\) \{.*:is\(#nav-resizer,#operator-resizer,#conversation-resizer\) \{ display:none; \}/)
+  assert.match(page, /grid-template-columns:var\(--nav-w,220px\) minmax\(0,1fr\) var\(--operator-w,300px\)/)
 })
 
 test('the per-response disclosure is collapsed, labelled, text-only and states what is and is not live', async () => {
