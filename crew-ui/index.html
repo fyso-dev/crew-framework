@@ -423,6 +423,8 @@ details[open] > summary .more::before { content:"Ocultar"; }
 #start-error { margin:0; color:var(--fy-down); font-size:13px; overflow-wrap:anywhere; }
 #start-error:empty { display:none; }
 #archived-sessions { margin:8px 6px; font-size:12px; color:var(--fy-mute); }
+#archive-uuid-sessions { margin:8px 6px 0; }
+#restore-uuid-sessions { margin-top:6px; }
 #archived-sessions ul { list-style:none; margin:6px 0 0; padding:0; display:grid; gap:4px; }
 #archived-sessions li { display:flex; align-items:center; justify-content:space-between; gap:6px; }
 #archived-sessions li span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:var(--fy-mono); }
@@ -501,7 +503,8 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
 <section id="review-queue" aria-label="Cola de revisión" hidden></section>
 <div class="side-title">Tus sesiones</div>
 <nav id="sessions" aria-label="Sesiones"></nav>
-<details id="archived-sessions" hidden><summary id="archived-summary"></summary><ul id="archived-list"></ul></details></aside>
+<button type="button" class="pill line" id="archive-uuid-sessions" hidden></button>
+<details id="archived-sessions" hidden><summary id="archived-summary"></summary><button type="button" class="pill line" id="restore-uuid-sessions" hidden>Restaurar sesiones UUID</button><ul id="archived-list"></ul></details></aside>
 <main>
 <div class="page-head task-header"><div class="task-header-copy"><h1 id="heading">Tu equipo está en marcha</h1><p class="lead" id="lead"></p><p id="task-pull-requests" hidden></p><div id="ticket-worktree" hidden aria-live="polite"></div></div><div id="task-queue-controls" hidden></div><div id="session-controls" hidden><small id="session-feedback" role="status"></small><button type="button" class="pill line" id="archive-session" hidden>Archivar</button><button type="button" class="pill soft" id="open-start-session" aria-haspopup="dialog" hidden>Iniciar</button></div></div>
 <section id="crew-strip" aria-label="Quién está trabajando" hidden></section>
@@ -1061,8 +1064,31 @@ async function setArchived(session, value) {
     await reload();
   } catch (error) { sessionFeedback.textContent = error.message; render(); }
 }
+// Sessions named by a bare UUID can be archived (and restored) in one step; named ones are never part of it.
+const uuidName = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+async function bulkUuid(action, count) {
+  if (action === 'archive' && !confirm('Se van a ocultar ' + count + ' sesiones con nombre UUID. Las sesiones con nombre propio no se tocan y podés restaurarlas desde «Archivadas». ¿Archivarlas?')) return;
+  sessionFeedback.textContent = '';
+  try {
+    const result = await sessionRequest('session-archive/' + action + '-uuid', {});
+    if (action === 'archive') {
+      const skipped = result.skipped?.length ? ' ' + result.skipped.length + ' no se archivaron (en curso o archivo lleno).' : '';
+      sessionFeedback.textContent = result.archived + ' sesiones UUID archivadas.' + skipped;
+      if (uuidName.test(selected)) { selectTicket(''); saveSelection(); }
+    } else sessionFeedback.textContent = result.restored + ' sesiones UUID restauradas.';
+    await reload();
+  } catch (error) { sessionFeedback.textContent = error.message; render(); }
+}
+let uuidCount = 0;
+document.querySelector('#archive-uuid-sessions').onclick = () => bulkUuid('archive', uuidCount);
+document.querySelector('#restore-uuid-sessions').onclick = () => bulkUuid('restore', 0);
 let archivedSignature = '';
-function renderSessionControls(showSessions) {
+function renderSessionControls(showSessions, keys = []) {
+  uuidCount = keys.filter(key => uuidName.test(key)).length;
+  const archiveUuid = document.querySelector('#archive-uuid-sessions');
+  archiveUuid.hidden = !showSessions || !uuidCount;
+  archiveUuid.textContent = 'Archivar sesiones UUID (' + uuidCount + ')';
+  document.querySelector('#restore-uuid-sessions').hidden = !archived.some(item => uuidName.test(item.session));
   const operator = Boolean(document.documentElement.dataset.operator);
   // Etendo tickets are archived from the review queue; every other session from here.
   const generic = showSessions && !!selected && !(etendo && /^ETP-\d+$/.test(selected));
@@ -1173,7 +1199,7 @@ function render(force = false) {
   document.querySelector('#optimization').hidden = !showOptimization;
   const showSessions = !showImprove && !showProgress && !showOptimization && !showCatalog;
   document.querySelector('#sessions-nav').setAttribute('aria-current', showSessions ? 'page' : 'false');
-  renderSessionControls(showSessions);
+  renderSessionControls(showSessions, keys);
   const improveCount = document.querySelector('#improve-count');
   improveCount.textContent = String((optimization.improvements ?? []).length);
   improveCount.hidden = !(optimization.improvements ?? []).length;

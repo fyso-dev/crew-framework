@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The project page can archive every session named by a bare UUID in one reversible step (**Archivar sesiones UUID**) and restore them (**Restaurar sesiones UUID**). Explicitly named sessions stay visible, live or task-locked sessions are skipped, and only the view preference `.crew/operator-chat/archive.json` changes (now up to 5000 names).
 - Replace the operator chat's fixed 120 s deadline with configurable inactivity, pending-tool and whole-turn limits. Stop a CLI that lingers after its result, and keep the page waiting for long turns.
 - Each operator chat turn shows a compact activity line between the message and its reply, updated while the turn runs.
 - The operator chat’s per-response details show elapsed time, per-tool timing, safe metadata about each call and result (never commands, patterns, prompts or contents), observed Crew files and skills, and a per-response token total.

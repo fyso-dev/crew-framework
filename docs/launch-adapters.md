@@ -26,6 +26,8 @@ Example: role `token-saver` on session `crew-optimization` (or `CREW-IMPROVE`).
 
 **Archivar** hides a session name from the sidebar and feed of one project. The list is kept in `.crew/operator-chat/archive.json`; logs, transcripts, registry and launch records are not touched. A session with a task lock or a live run is refused, and an archived name with a task in progress stays visible. **Restaurar** (or starting work under the name again) shows it again. Etendo tickets keep their review queue controls.
 
+**Archivar sesiones UUID (N)** archives, in one step, every session of the project whose name is a bare UUID (`POST /session-archive/archive-uuid`, body `{}`), after a confirmation; sessions with an explicit name stay visible. It only writes the same `.crew/operator-chat/archive.json`. Live sessions and sessions with a task lock are skipped and reported, and the file holds at most 5000 names (the rest are reported as skipped). **Restaurar sesiones UUID** in the «Archivadas» section restores only the archived UUID names (`POST /session-archive/restore-uuid`); explicitly named archived sessions are not touched.
+
 ## Etendo
 
 Etendo is one adapter (`etendo`, `ETP-n`). Its tools are unchanged: `crew_start_session`, `crew_continue_session`, `crew_create_worktree`, `crew_relocate_session`, `crew_read_session`, `crew_clear_stale_task`. They require an explicit ticket, a validated ticket worktree, the workspace `bin/crew` and the shared ticket settings. The generic tools also accept an `ETP-n` name in an Etendo project, but then the Etendo adapter owns it and all its safeguards apply. In a project that is not Etendo, `ETP-1` is just a session name.
