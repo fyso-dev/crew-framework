@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, open, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 
+import { capacity, wipConfig } from '../tools/wip.mjs'
 import { agentContext } from '../tools/agent-context.mjs'
 import { goalHeader, goalInput, projectGoal } from '../tools/project-goal.mjs'
 import {
@@ -33,7 +34,23 @@ export async function resolveProjectAdapter({adapters, state, session}) {
 export async function launchProjectSession({adapters, session, ...options}) {
   const adapter = await resolveProjectAdapter({adapters, state:options.state, session})
   if (adapter.id === 'etendo') await launchTarget(options.workspace, session)
-  return launch({...options, ticket:session, adapter, etendoProject:adapters.ids().includes('etendo')})
+  const start = () => launch({...options, ticket:session, adapter, etendoProject:adapters.ids().includes('etendo')})
+  if (adapter.id !== 'generic') return start()
+  let guard
+  try {
+    const config = wipConfig(options.state)
+    if (config && [...config.fixed, ...Object.values(config.stages)].includes(options.agent)) {
+      guard = await acquireLock(options.state, 'wip-admission')
+      if (!guard) throw Error('WIP admission busy')
+      const {verdict} = await capacity(options.state, config, session, options.agent)
+      if (!verdict.ok) throw Error(verdict.reasons.join('; '))
+    }
+  } catch (error) {
+    await guard?.release().catch(() => {})
+    throw Object.assign(error, {code:'busy'})
+  }
+  try { return await start() }
+  finally { await guard?.release().catch(() => {}) }
 }
 
 export async function launch({workspace, state, project, ticket, adapter = etendoAdapter, etendoProject = adapter.id === 'etendo', prompt, agent, model, sessionId, resume, env, chatIds, newSessionId, claudeRoot = claudeProjectsRoot(env)}) {

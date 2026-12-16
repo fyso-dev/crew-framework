@@ -190,3 +190,26 @@ test('Etendo projects keep ticket controls: tickets are not archived here and ne
   assert.match(start.json.error, /worktree/i)
   assert.equal(existsSync(launched), false)
 })
+
+test('task status is shared across numbered stages and isolated by project', async t => {
+  const {root} = await setup(t)
+  const a = await makeProject(root, 'one'), b = await makeProject(root, 'two')
+  const ui = await serve(t, a, {mode:'--claude'})
+  await ui.add(b)
+  const session = 'work-17-dev'
+  for (const name of [session, 'work-17-qa', 'work-18-dev', 'work-17-other']) say(a, name, 'hello')
+  say(b, session, 'hello')
+  const change = {session, status:'blocked'}
+  assert.equal((await ui.post(a, 'task-status', change, {Origin:'http://evil.example'})).status, 403)
+  assert.equal((await ui.post(a, 'task-status', {...change, status:'constructor'})).status, 400)
+  assert.equal((await ui.post(a, 'task-status', {...change, session:'unknown'})).status, 404)
+  assert.deepEqual((await ui.post(a, 'task-status', change)).json, {task:'work-17', status:'blocked'})
+  const {taskKeys, taskStatuses} = await ui.events(a)
+  assert.equal(taskKeys['work-17-qa'], 'work-17')
+  assert.equal(taskStatuses['work-17-qa'], 'blocked')
+  assert.equal(taskStatuses['work-18-dev'], 'unset')
+  assert.equal(taskStatuses['work-17-other'], 'unset')
+  assert.equal((await ui.events(b)).taskStatuses[session], 'unset')
+  await ui.post(a, 'task-status', {session:'work-17-qa', status:'unset'})
+  assert.equal((await ui.events(a)).taskStatuses[session], 'unset')
+})

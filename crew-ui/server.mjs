@@ -29,6 +29,7 @@ import { createTicketWorktree } from './worktree-action.mjs'
 import { clearStaleTask, reconcileLocks, taskLocks } from './task-locks.mjs'
 import { launchProjectSession } from './launch.mjs'
 import { createAdapterRegistry, loadAdapters } from './launch-adapters.mjs'
+import { setTaskStatus, taskView } from './task-status.mjs'
 import { archiveSession, archiveSessions, archiveView, restoreSession, restoreSessions } from './session-archive.mjs'
 import { createDispatcher, startScheduler } from './scheduler.mjs'
 
@@ -276,7 +277,7 @@ const escapeHtml = text => text.replace(/[&<>"']/g, character => ({
   '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;',
 })[character])
 
-async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots = [], navigation = '', operatorHeartbeatMs = 60000} = {}) {
+async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots = [], navigation = '', devVersion, operatorHeartbeatMs = 60000} = {}) {
   const log = resolve(logPath)
   const state = dirname(log)
   const workspace = await realpath(resolve(state,'..'))
@@ -311,7 +312,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       return '<title>Crew' + (projectName ? ' · ' + escapeHtml(projectName) : '') + '</title>'
     })
     .replace('<small>Etendo AI</small>', '<!-- crew-projects -->')
-    .replace('<html lang="es"', navigation ? '<html lang="es" data-global-ui' : '<html lang="es"')
+    .replace('<html lang="es"', navigation ? '<html lang="es" data-global-ui' + (devVersion ? ' data-dev-version="' + devVersion + '"' : '') : '<html lang="es"')
   // Placement of every observed Etendo session against its ticket worktree. "unknown" stays unknown (no recorded directory).
   const placementCache = new Map()
   async function placementReport() {
@@ -351,6 +352,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       'Referrer-Policy': 'no-referrer',
       'X-Content-Type-Options': 'nosniff',
       'X-Crew-UI': identity,
+      ...(devVersion && req.url === '/events' ? {'X-Crew-Dev':devVersion} : {}),
       'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
     }
     const send = (status, type, body) => {
@@ -502,7 +504,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       try { return json(200, {...await readThread(state, workspace), details:{name:basename(workspace), cwd:workspace, sessions:(await readProjectChat(state, workspace)).sessions.length}}) } catch { return json(500, {error:'Operator request failed'}) }
     }
     // "Iniciar" and "Archivar" of the page. Local, same origin and this project only; launching also needs the operator's mode.
-    if (req.url === '/project-sessions' || req.url === '/project-sessions/start' || req.url === '/session-archive/archive' || req.url === '/session-archive/restore' ||
+    if (req.url === '/task-status' || req.url === '/project-sessions' || req.url === '/project-sessions/start' || req.url === '/session-archive/archive' || req.url === '/session-archive/restore' ||
         req.url === '/session-archive/archive-uuid' || req.url === '/session-archive/restore-uuid') {
       const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
       const origin = 'http://' + host
@@ -536,10 +538,14 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
           const result = await archiveSessions(state, [...names].filter(name => uuidPattern.test(name)), {live})
           return json(200, {archived:result.archived.length, skipped:result.skipped, sessions:result.archived})
         }
-        const allowed = launching ? ['session', 'agent', 'model', 'prompt'] : ['session']
+        const allowed = req.url === '/task-status' ? ['session', 'status'] : launching ? ['session', 'agent', 'model', 'prompt'] : ['session']
         if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !allowed.includes(key)) ||
             typeof body.session !== 'string' || !identityPattern.test(body.session)) return json(400, {error:'Pedido inválido.'})
         const {session} = body
+        if (req.url === '/task-status') {
+          if (!(await knownSessions()).names.has(session)) return json(404, {error:'Sesión desconocida en este proyecto.'})
+          return json(200, await setTaskStatus(state, session, body.status))
+        }
         if (launching) {
           try {
             return json(200, await launchProjectSession({adapters:await launchAdapters(), workspace, state, project, session, prompt:body.prompt, agent:body.agent, model:body.model,
@@ -604,7 +610,8 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       recentMarkers = native.filter(event => event.marker && event.sessionId)
       const instructions = {...codex.instructions, ...claude.instructions}
       const progressEvents = project ? [...linked, ...native.filter(event => event.marker)] : linked
-      const body = JSON.stringify({events:events.map(({executionId,live,lastActivity,...event}) => event),
+      const body = JSON.stringify({...await taskView(state, events.map(event => event.session)),
+        events:events.map(({executionId,live,lastActivity,...event}) => event),
         progress:progress(progressEvents,{etendo}), queue:etendo ? await reviewQueue(state) : [], queueControl:etendo ? await reviewQueueControl(state) : null, ...(operator ? {operatorReady:await readyLaunchTickets(workspace)} : {}), ...(etendo ? {...await placementReport(), taskLocks:await lockReport()} : {}), usage:{...codex.usage, ...claude.usage}, instructions,
         limits:codex.limits ?? [], optimization:etendo ? await optimizationReports(log) : await projectOptimization(state,allCrew), archived, changes:await scanChanges(),
         files:await crewFiles(workspace, Object.values(instructions).map(item => item.role))})
@@ -687,7 +694,9 @@ async function readProjectRegistry(file) {
   } finally { await handle?.close() }
 }
 
-export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode} = {}) {
+export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode, dev = false} = {}) {
+  const devVersion = dev ? randomUUID() : undefined
+  const writes = new Set()
   const initial = await realpath(stateRoot)
   const etendo = etendoMode ? initial : undefined
   const registry = resolve(initial,'.crew','global-projects.json')
@@ -701,7 +710,7 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
   const schedulers = new Map()
   let listening = false
   async function schedule(path) {
-    if (!listening || schedulers.has(path)) return
+    if (dev || !listening || schedulers.has(path)) return
     const workspace = await projectPath(path).catch(() => null)
     if (!workspace || !listening || schedulers.has(path)) return
     const scheduler = projectScheduler({workspace, state:resolve(workspace,'.crew'), etendo:path === etendo, operator:true, mode})
@@ -793,7 +802,7 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
     const id = route[1]
     if (!active.has(id)) {
       active.set(id, projectPath(workspace).then(path => createProjectUi(resolve(path,'.crew','live.log'),
-        {etendo:path === etendo, mode, navigation:() => navigation(id)})).catch(error => {
+        {etendo:path === etendo, mode, devVersion, navigation:() => navigation(id)})).catch(error => {
         active.delete(id)
         throw error
       }))
@@ -806,7 +815,11 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
       return
     }
     req.url = route[2]
-    return project.handler(req,res,host)
+    const result = project.handler(req,res,host)
+    if (!dev || req.method !== 'POST') return result
+    // A disconnected browser can leave an operator turn running.
+    writes.add(result)
+    try { return await result } finally { writes.delete(result) }
   })
   await new Promise((ready, fail) => {
     server.once('error', fail)
@@ -815,6 +828,11 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
       ready()
     })
   })
+  if (dev) server.drain = async () => {
+    while (writes.size) await Promise.allSettled(writes)
+    await new Promise(done => server.close(done))
+    await Promise.allSettled([...writes, pendingSave])
+  }
   listening = true
   server.on('close', () => {
     listening = false

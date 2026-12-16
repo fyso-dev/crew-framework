@@ -171,7 +171,7 @@ test('development launches need an explicit validated ticket and go through bin/
   try {
     const handle = createHandler({workspace, state, env, etendo:true})
     const names = (await rpc(handle, 'tools/list')).result.tools.map(tool => tool.name)
-    assert.deepEqual(names, ['crew_status', 'ui_snapshot', 'ui_select_ticket', 'ui_select_session', 'ui_set_live', 'crew_start_session', 'crew_continue_session', 'crew_create_worktree', 'crew_relocate_session', 'crew_read_session', 'crew_clear_stale_task', 'crew_schedule_current', 'crew_schedule_new', 'crew_start_project_session', 'crew_continue_project_session'])
+    assert.deepEqual(names, ['crew_status', 'ui_snapshot', 'ui_select_ticket', 'ui_select_session', 'ui_set_live', 'ui_set_task_status', 'crew_start_session', 'crew_continue_session', 'crew_create_worktree', 'crew_relocate_session', 'crew_read_session', 'crew_clear_stale_task', 'crew_schedule_current', 'crew_schedule_new', 'crew_start_project_session', 'crew_continue_project_session'])
     const start = (await rpc(handle, 'tools/list')).result.tools.find(tool => tool.name === 'crew_start_session')
     assert.deepEqual(start.inputSchema.properties.agent.enum, ['qa', 'schema-forge-developer'])
     assert.ok(start.inputSchema.required.includes('ticket'))
@@ -224,7 +224,7 @@ test('a project without Etendo gets navigation and status only, and no ticket to
   const {root, workspace, state, env, logs} = await fixture()
   try {
     const handle = createHandler({workspace, state, env, etendo:false})
-    assert.deepEqual((await rpc(handle, 'tools/list')).result.tools.map(tool => tool.name), ['crew_status', 'ui_snapshot', 'ui_select_ticket', 'ui_select_session', 'ui_set_live', 'crew_schedule_current', 'crew_schedule_new', 'crew_start_project_session', 'crew_continue_project_session'])
+    assert.deepEqual((await rpc(handle, 'tools/list')).result.tools.map(tool => tool.name), ['crew_status', 'ui_snapshot', 'ui_select_ticket', 'ui_select_session', 'ui_set_live', 'ui_set_task_status', 'crew_schedule_current', 'crew_schedule_new', 'crew_start_project_session', 'crew_continue_project_session'])
     const status = payload(await call(handle, 'crew_status'))
     assert.equal(status.etendo, false)
     assert.equal(status.readyTickets, undefined)
@@ -316,7 +316,7 @@ test('MCP stdio protocol round trip', async () => {
     child.stdin.write(JSON.stringify({jsonrpc:'2.0', id:2, method:'tools/list'}) + '\n')
     await until(() => output.length >= 2 && output)
     child.kill()
-    assert.equal(JSON.parse(output[1]).result.tools.length, 15)
+    assert.equal(JSON.parse(output[1]).result.tools.length, 16)
   } finally { await rm(root, {recursive:true, force:true}) }
 })
 
@@ -436,5 +436,30 @@ test('readyTickets lists only safely resolvable ticket worktrees and creates not
     assert.deepEqual(await readyTickets(workspace), ['ETP-1', 'ETP-2'])
     assert.deepEqual(await readdir(join(workspace, 'worktrees')), ['ETP-1', 'ETP-2', 'ETP-3', 'not-a-ticket'])
     assert.deepEqual(await readyTickets(join(root, 'empty')), [])
+  } finally { await rm(root, {recursive:true, force:true}) }
+})
+
+test('only the operator can update a known task and inspect its shared status', async () => {
+  const {root, workspace, state, env} = await fixture()
+  try {
+    const project = await idOf(workspace)
+    const handle = createHandler({workspace, state, env})
+    const name = 'ui_set_task_status'
+    const args = {session:'app-42-dev', status:'blocked'}
+    await writeUiState(state, project, browserState([], {ticket:'', tickets:['app-42-dev', 'app-42-qa']}))
+    for (const mode of ['readonly', 'steward']) {
+      const restricted = createHandler({workspace, state, env, mode, ticket:args.session})
+      assert.equal((await call(restricted, name, args)).result.isError, true)
+    }
+    for (const bad of [{session:'unknown'}, {session:'../app'}, {session:undefined}, {status:'invalid'}])
+      assert.equal((await call(handle, name, {...args, ...bad})).result.isError, true)
+    payload(await call(handle, name, args))
+    const snapshot = payload(await call(handle, 'ui_snapshot'))
+    assert.equal(snapshot.taskKeys[args.session], 'app-42')
+    assert.equal(snapshot.taskStatuses['app-42-qa'], 'blocked')
+    await mkdir(join(state, 'sessions'), {recursive:true})
+    await writeFile(join(state, 'sessions', 'app-42-review.log'), '')
+    payload(await call(handle, name, {session:'app-42-review', status:'unset'}))
+    assert.equal(payload(await call(handle, 'ui_snapshot')).taskStatuses[args.session], 'unset')
   } finally { await rm(root, {recursive:true, force:true}) }
 })
