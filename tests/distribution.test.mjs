@@ -117,7 +117,11 @@ function roleUi(html, data, {hash = '',mode = 'project-transcripts',storage = ne
       node.remove = () => { this.children = this.children.filter(child => child !== node) }
     }
     get options() { return this.children }
+    addEventListener() {}
+    clientWidth = 1200
+    style = {setProperty() {}}
     get childElementCount() { return this.children.filter(child => child instanceof Node).length }
+    get firstElementChild() { return this.children[0] }
     get lastElementChild() { return this.children.at(-1) }
     closest() { return this }
     querySelector() { return null }
@@ -137,6 +141,7 @@ function roleUi(html, data, {hash = '',mode = 'project-transcripts',storage = ne
   const document = {documentElement:{dataset:{ui:mode}}, querySelector:select,
     createElementNS:(_namespace,tag) => new Node(tag),
     createElement:tag => new Node(tag), createTextNode:text => text}
+  select('#task-handoff').append(new Node('summary'), new Node('div'))
   select('#activity').checked = true
   const location = new URL('http://fixture/#' + hash)
   const buttons = () => select('#timeline').querySelectorAll('[data-thread]')
@@ -154,6 +159,9 @@ function roleUi(html, data, {hash = '',mode = 'project-transcripts',storage = ne
     Option:class extends Node {
       constructor(text, value) { super('option'); this.textContent = text; this.value = value }
     },
+    addEventListener() {}, ResizeObserver:class { observe() {} },
+    getComputedStyle:() => ({columnGap:'12px', paddingLeft:'0px', paddingRight:'0px'}),
+    matchMedia:() => ({matches:false}),
     document, location, URL, URLSearchParams, AbortSignal, setInterval() {}, setTimeout() {},
     Date:class extends Date { static now() { return super.now() + elapsed } },
     crypto:{randomUUID:() => '00000000-0000-4000-8000-' + String(++nextId).padStart(12,'0')},
@@ -204,7 +212,9 @@ async function checkRoleView(html, data, task, threadId) {
   assert.match(body(rounds[0]),/Primera actualización del supervisor.*developer 6 reply/)
   assert.match(body(rounds[1]),/Segunda actualización del supervisor.*developer 8 reply/)
   assert.match(body(rounds[1]),/Falló/)
-  assert.doesNotMatch(body(select('#timeline')),/Original request|detalle extenso|Terminó listen|00000000/)
+  assert.doesNotMatch(body(select('#timeline')),/Original request|Terminó listen|00000000/)
+  // The dashboard now shows complete replies inline, once for each execution.
+  for (const round of rounds) assert.equal((body(round).match(/detalle extenso/g) ?? []).length, 20)
   assert.equal((body(select('#timeline')).match(/reviewer 7 reply/g) ?? []).length,1)
 
   const roleSnapshot = (state) => {
@@ -312,6 +322,7 @@ async function checkRoleView(html, data, task, threadId) {
 function ticketChatFixture() {
   const uiFile = name => read(join(source,'crew-ui',name))
   const html = uiFile('index.html')
+    .replace('/*__OPERATOR_CHAT__*/',() => uiFile('operator-chat.mjs').replace(/^export /gm,''))
     .replace('/*__MARKDOWN__*/',() => uiFile('markdown.mjs').replace(/^export /gm,''))
     .replace('/*__CONVERSATIONS__*/',() => uiFile('conversations.mjs').replace(/^export /gm,''))
   const thread = number => '00000000-0000-4000-8000-' + String(number).padStart(12,'0')

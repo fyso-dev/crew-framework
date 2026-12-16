@@ -53,7 +53,7 @@ export async function launchProjectSession({adapters, session, ...options}) {
   finally { await guard?.release().catch(() => {}) }
 }
 
-export async function launch({workspace, state, project, ticket, adapter = etendoAdapter, etendoProject = adapter.id === 'etendo', prompt, agent, model, sessionId, resume, env, chatIds, newSessionId, claudeRoot = claudeProjectsRoot(env)}) {
+export async function launch({workspace, state, project, ticket, flow = false, adapter = etendoAdapter, etendoProject = adapter.id === 'etendo', prompt, agent, model, sessionId, resume, env, chatIds, newSessionId, claudeRoot = claudeProjectsRoot(env)}) {
   const scope = ticket
   ;(adapter.validateScope ?? genericAdapter.validateScope)(scope)
   if (typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > maxText) throw Error('Invalid prompt')
@@ -97,9 +97,10 @@ export async function launch({workspace, state, project, ticket, adapter = etend
     const supervisor = agent === 'supervisor'
     const goal = supervisor && adapter.id === 'generic' && cwd === workspaceReal ? projectGoal(state) : null
     // A Crew process session (crew-steward, crew-improve) manages Crew: wider tools and read-only commands, only through the generic adapter.
-    const steward = adapter.id === 'generic' && isStewardSession(await stewardSessionNames(state), scope)
-    const sessionTools = steward ? stewardToolList(etendoProject) : crewToolList(false).filter(name =>
+    const steward = !flow && adapter.id === 'generic' && isStewardSession(await stewardSessionNames(state), scope)
+    const sessionTools = flow ? ['mcp__crew__crew_status'] : steward ? stewardToolList(etendoProject) : crewToolList(false).filter(name =>
       ['mcp__crew__crew_status', 'mcp__crew__crew_schedule_current', 'mcp__crew__crew_schedule_new'].includes(name))
+    if (supervisor && !flow && !steward) sessionTools.push('mcp__crew__crew_set_flow_after')
     const instructions = [
       agentContext(supervisor ? 'session-supervisor' : 'session'),
       'Assigned project role (identifier only): ' + agent + '. Crew MCP: ' + sessionTools.join(', ') + '.',
@@ -107,10 +108,10 @@ export async function launch({workspace, state, project, ticket, adapter = etend
       supervisor && !goal && 'This scoped session has no attached project Goal. Obtain an approved criterion before steering.',
     ].filter(Boolean).join('\n')
     const prepared = {flags:['--append-system-prompt', instructions, ...(adapterOptions?.flags ?? [])]}
-    const config = steward ? await stewardMcpConfig({workspace, state, etendo:etendoProject, env}) : await readonlyMcpConfig({workspace, state, ticket:scope, etendo:adapter.id === 'etendo', env})
+    const config = steward ? await stewardMcpConfig({workspace, state, etendo:etendoProject, env}) : await readonlyMcpConfig({workspace, state, flow, supervisor, ticket:scope, etendo:adapter.id === 'etendo', env})
     const log = await open(join(state, 'operator-chat', `${scope}-${id}.log`), 'a', 0o600)
     const label = 'claude-' + id.slice(0, 8)
-    const allowed = steward ? sessionTools : ['mcp__crew__crew_status', 'mcp__crew__crew_schedule_current', 'mcp__crew__crew_schedule_new']
+    const allowed = sessionTools
     // Stewards also carry a fixed read-only command allow list; acceptEdits stays, nothing is bypassed.
     const claude = [claudeBinary(env), '-p', '--model', model, '--permission-mode', 'acceptEdits', '--mcp-config', config,
       '--allowedTools', ...allowed, ...(steward ? ['--settings', JSON.stringify(stewardSettings())] : []), ...(prepared?.flags ?? []), ...(resume ? ['--resume', id] : ['--session-id', id])]

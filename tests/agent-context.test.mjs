@@ -188,7 +188,7 @@ test('installed operator and development sessions receive the correct north, sys
     for (let i=0; i<200 && calls().length < 4 + index; i++) await delay(25)
     const child = calls()[3 + index]
     const worker = index ? checkContract(child,'session-supervisor','supervisor') : checkContract(child,'session')
-    assert.equal(child.config.env.CREW_MCP_MODE, 'readonly')
+    assert.equal(child.config.env.CREW_MCP_MODE, index ? 'supervisor' : 'readonly')
     assert.ok(child.args.includes('acceptEdits') && !child.args.includes('--dangerously-skip-permissions'))
     assert.ok(!worker.includes('crew_start_project_session'))
     if (index) assert.equal(JSON.parse(child.input).crewGoalV1.text, changed)
@@ -196,7 +196,7 @@ test('installed operator and development sessions receive the correct north, sys
   }
   // Exercise tools/list on the actual packaged stdio server referenced by
   // each capture, not a second hand-written copy of its tool list.
-  for (const [i,count] of [[0,8],[1,14],[3,1],[4,1]]) {
+  for (const [i,count] of [[0,11],[1,17],[3,1],[4,2]]) {
     const {config} = calls()[i]
     const message = JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})
     const {result} = JSON.parse(execFileSync(config.command, config.args,
@@ -205,6 +205,9 @@ test('installed operator and development sessions receive the correct north, sys
     const args = calls()[i].args, start = args.indexOf('--allowedTools') + 1
     const allowed = args.slice(start, args.indexOf('--append-system-prompt')).join(',').split(',')
     assert.equal(names.includes('mcp__crew__ui_set_task_status'), i < 2)
+    assert.equal(names.includes('mcp__crew__crew_set_flow_after'), i === 4)
+    for (const name of ['crew_save_flow','crew_start_flow','crew_retry_flow'])
+      assert.equal(names.includes('mcp__crew__' + name), i < 2)
     assert.equal(names.length, count + (scheduling ? 2 : 0))
     assert.deepEqual(names.filter(n => n.startsWith('mcp__crew__crew_schedule_')).sort(),
       scheduling ? ['mcp__crew__crew_schedule_current','mcp__crew__crew_schedule_new'] : [])

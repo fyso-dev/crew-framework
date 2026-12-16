@@ -12,14 +12,25 @@ if (process.argv[3] === '--serve') {
     process.once('disconnect', resolve)
   })
   const { startGlobalUi } = await import('./server.mjs')
-  const server = await startGlobalUi(workspace, {mode:'--claude', dev:true})
+  // Older supervisors pass no project IDs and ignore changes. Never wait for an IPC acknowledgement.
+  const server = await startGlobalUi(workspace, {mode:'--claude', dev:true,
+    devProjects:new Set(process.argv.slice(4)),
+    onDevScheduler:(id, enabled) => {
+      if (process.connected) process.send({type:'scheduler',id,enabled}, () => {})
+    }})
   await restart
   await server.drain()
   if (process.connected) process.disconnect()
 } else {
+  const enabledProjects = new Set()
   let child, timer, restarting = false
   function start() {
-    child = fork(fileURLToPath(import.meta.url), [workspace, '--serve'])
+    child = fork(fileURLToPath(import.meta.url), [workspace, '--serve', ...enabledProjects])
+    child.on('message', message => {
+      if (message?.type !== 'scheduler' || !/^[a-f0-9]{16}$/.test(message.id)) return
+      if (message.enabled === true) enabledProjects.add(message.id)
+      else enabledProjects.delete(message.id)
+    })
     child.once('exit', () => {
       child = null
       if (restarting) {
