@@ -19,14 +19,15 @@ export const identityPattern = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/
 export const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export const maxText = 4000
 const scheduleTools = ['mcp__crew__crew_schedule_current', 'mcp__crew__crew_schedule_new']
-const baseTools = ['mcp__crew__crew_status', 'mcp__crew__ui_snapshot', 'mcp__crew__ui_select_ticket', 'mcp__crew__ui_select_session', 'mcp__crew__ui_set_live', 'mcp__crew__ui_set_task_status']
+const flowTools = ['mcp__crew__crew_start_flow','mcp__crew__crew_save_flow','mcp__crew__crew_retry_flow']
+const baseTools = [...flowTools, 'mcp__crew__crew_status', 'mcp__crew__ui_snapshot', 'mcp__crew__ui_select_ticket', 'mcp__crew__ui_select_session', 'mcp__crew__ui_set_live', 'mcp__crew__ui_set_task_status']
 const taskTools = ['mcp__crew__crew_start_session', 'mcp__crew__crew_continue_session', 'mcp__crew__crew_create_worktree', 'mcp__crew__crew_relocate_session', 'mcp__crew__crew_read_session', 'mcp__crew__crew_clear_stale_task']
 /** Tools the operator may call: ticket development tools exist only in Etendo projects. */
 const projectSessionTools = ['mcp__crew__crew_start_project_session', 'mcp__crew__crew_continue_project_session']
 export const crewToolList = etendo => etendo ? [...baseTools, ...taskTools, ...scheduleTools, ...projectSessionTools] : [...baseTools, ...scheduleTools, ...projectSessionTools]
 export const crewTools = crewToolList(true)
 /** Management tools for Crew process sessions (crew-steward, crew-improve): no page control and no way to create worktrees or start ticket sessions. */
-const stewardExcluded = ['mcp__crew__crew_create_worktree', 'mcp__crew__crew_start_session']
+const stewardExcluded = [...flowTools, 'mcp__crew__crew_create_worktree', 'mcp__crew__crew_start_session']
 export const stewardToolList = etendo => crewToolList(etendo).filter(name => !name.startsWith('mcp__crew__ui_') && !stewardExcluded.includes(name))
 export const modelPattern = /^(?:opus|sonnet|haiku|fable|claude-[a-z0-9][a-z0-9.-]{0,60})$/
 export const uiFreshMs = 20000
@@ -78,6 +79,42 @@ export async function agentRoles(workspace) {
 // Development launches run with acceptEdits. Tool design has its own read-only path.
 export async function developmentRoles(workspace) {
   return (await agentRoles(workspace)).filter(role => role !== 'tool-maker')
+}
+
+// Group only observed names. A synthetic task key can receive status changes but is
+// never a substitute for a real session name when resuming a Claude thread.
+export async function groupedTaskView(state, names) {
+  const {taskView} = await import('./task-status.mjs')
+  const view = await taskView(state, names)
+  const groups = new Map()
+  for (const [session,task] of Object.entries(view.taskKeys)) {
+    if (!groups.has(task)) groups.set(task, [])
+    groups.get(task).push(session)
+    if (!Object.hasOwn(view.taskKeys,task)) {
+      view.taskKeys[task] = task
+      view.taskStatuses[task] = view.taskStatuses[session]
+    }
+  }
+  return {...view,sessionGroups:Object.fromEntries(groups)}
+}
+
+export async function projectSessionNames(state) {
+  const files = await readdir(join(state,'sessions'), {withFileTypes:true}).catch(() => [])
+  const logged = files.filter(file => file.isFile() && file.name.endsWith('.log')).map(file => file.name.slice(0,-4))
+  return [...new Set([...logged,...Object.keys(await readRegistry(state))].filter(name => identityPattern.test(name)))]
+}
+
+export const completionAgents = Object.freeze(['mejora-continua','token-saver'])
+
+export async function flowCatalog(state, workspace) {
+  const api = await import('./flows.mjs')
+  const [flowTemplates, after, roles] = await Promise.all([
+    api.flowTemplates(state), api.flowAfter?.(state), developmentRoles(workspace),
+  ])
+  const flowAfter = Object.fromEntries(Object.keys(flowTemplates).map(name => [name, after?.[name] ?? completionAgents]))
+  const flowVersions = Object.fromEntries(Object.entries(flowTemplates).map(([name,steps]) =>
+    [name, api.templateVersion(steps,flowAfter[name])]))
+  return {flowTemplates, flowAfter, flowVersions, completionRoles:roles.filter(role => completionAgents.includes(role))}
 }
 
 export const area = state => join(state, 'operator-chat')
@@ -193,7 +230,7 @@ const label = value => typeof value === 'string' && value ? redact(value.slice(0
 
 const identifier = /^[A-Za-z0-9_.:-]{1,80}$/
 const fileTools = ['Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit']
-const crewArguments = ['ticket', 'session', 'agent', 'model', 'session_id', 'apply', 'dry_run', 'enabled', 'status']
+const crewArguments = ['ticket', 'session', 'agent', 'model', 'session_id', 'apply', 'dry_run', 'enabled', 'status', 'task', 'attemptId', 'confirmed']
 const hiddenText = (kind, value) => typeof value === 'string' && value ? `${kind}: ${value.length} caracteres (no se muestra)` : ''
 
 /** What a file path says without its content: relative to the project, only the file name outside it, nothing for credential files. */
@@ -469,7 +506,8 @@ export function sanitizeUiState(body, ticket = '') {
   if (selected !== '' && !(typeof selected === 'string' && identityPattern.test(selected))) throw fail('Invalid ticket', 400)
   const tickets = [...new Set((Array.isArray(body.tickets) ? body.tickets : []).filter(item => typeof item === 'string' && identityPattern.test(item)))].slice(0, 60)
   const threads = (Array.isArray(body.threads) ? body.threads : []).slice(0, 40).filter(item => item && uuidPattern.test(item.sessionId ?? ''))
-    .map(item => ({sessionId:item.sessionId, agent:clip(item.agent, 60), run:clip(String(item.run ?? ''), 20), time:clip(item.time, 40), provider:clip(item.provider, 20)}))
+    .map(item => ({...(typeof item.session === 'string' && identityPattern.test(item.session) ? {session:item.session} : {}),
+      sessionId:item.sessionId, agent:clip(item.agent, 60), run:clip(String(item.run ?? ''), 20), time:clip(item.time, 40), provider:clip(item.provider, 20)}))
   const acks = (Array.isArray(body.acks) ? body.acks : []).slice(-10).filter(item => item && uuidPattern.test(item.id ?? ''))
     .map(item => ({id:item.id, ok:item.ok === true, reason:clip(item.reason, 60)}))
   return {ticket:selected, tickets, at:Date.now(), session:body.session, live:body.live, threads, acks}
@@ -491,7 +529,8 @@ export async function readUiState(state, project) {
 /** Claude threads of the ticket the page is showing, minus the operator's own conversations. Another ticket has none. */
 export async function uiThreads(state, ticket, ui, chatIds = []) {
   if (!ui || !ticket || ui.ticket !== ticket) return []
-  const chat = new Set([...((await readRegistry(state))[ticket]?.chat ?? []), ...chatIds].filter(Boolean))
+  const registry = await readRegistry(state)
+  const chat = new Set([...Object.values(registry).flatMap(entry => entry.chat ?? []), ...chatIds].filter(Boolean))
   return ui.threads.filter(item => item.provider.toLowerCase() === 'claude' && !chat.has(item.sessionId))
 }
 
@@ -533,15 +572,16 @@ export function mcpServerConfig({workspace, state, ticket = '', mode = 'operator
     ...(etendo ? {CREW_MCP_ETENDO: '1'} : {}),
     ...(chatSession ? {CREW_MCP_CHAT_SESSION: chatSession} : {}),
     ...(env.CREW_CLAUDE_BIN ? {CREW_CLAUDE_BIN: env.CREW_CLAUDE_BIN} : {}),
-    ...(mode !== 'readonly' && env.CREW_LAUNCH_ADAPTERS ? {CREW_LAUNCH_ADAPTERS: env.CREW_LAUNCH_ADAPTERS} : {}),
+    ...(mode !== 'readonly' && mode !== 'flow' && mode !== 'supervisor' && env.CREW_LAUNCH_ADAPTERS ? {CREW_LAUNCH_ADAPTERS: env.CREW_LAUNCH_ADAPTERS} : {}),
   }}}}
 }
 
 /** Read-only Crew status for development sessions: it cannot start or continue anything, so there is no recursion. */
-export async function readonlyMcpConfig({workspace, state, ticket, etendo = true, env = process.env}) {
-  const path = join(area(state), `mcp-readonly-${ticket}.json`)
+export async function readonlyMcpConfig({workspace, state, ticket, etendo = true, env = process.env, flow = false, supervisor = false}) {
+  const mode = flow ? 'flow' : supervisor ? 'supervisor' : 'readonly'
+  const path = join(area(state), `mcp-${mode}-${ticket}.json`)
   // An Etendo ticket keeps its ticket-aware status; any other named session gets the generic one.
-  await writeJson(path, mcpServerConfig({workspace, state, ticket, mode:'readonly', etendo, env}))
+  await writeJson(path, mcpServerConfig({workspace, state, ticket, mode, etendo, env}))
   return path
 }
 
@@ -556,11 +596,9 @@ export async function stewardMcpConfig({workspace, state, etendo = false, env = 
 const operatorModeArgs = ['--dangerously-skip-permissions', '--settings', JSON.stringify({sandbox:{enabled:false}})]
 
 const pageHelp =
-  'Schedule current or new conversations with a zoned ISO time. Only promise automatic resumption with a scheduled job. ' +
-  'Check ui_snapshot for selection, resumable sessions, live mode, task history, roles, transitions, retries and evidence rules. ' +
-  'Mirror verified project records with ui_set_task_status for an explicit session. Include summary, evidence, next action, blocker and role in handoff. Exclude secrets. ' +
-  'Never infer completion from CI, simulate transitions or authorize external changes from local status. Use waiting for pending checks and blocked for intervention. Report the returned state including escalation. ' +
-  'crew_status without a ticket reports the project. Use an explicit session for a named session.'
+  'Use crew_start_flow once per task with session=task. Never schedule stages separately. Resume exact historical names and UUIDs. Retry only on explicit user request with the current attemptId. ' +
+  'Schedule with zoned ISO times. Only promise scheduled resumption. Check ui_snapshot history, roles, transitions, retries and evidence before ui_set_task_status. ' +
+  'Mirror verified records for an explicit session. Include summary, evidence, next, blocker and role. Exclude secrets. Never infer a merge from CI, invent transitions or grant external authority. Use waiting for checks, blocked for intervention. Report actual status.'
 
 function operatorPrompt({goal, previous, legacy}) {
   return (project, ticket, etendo) => [

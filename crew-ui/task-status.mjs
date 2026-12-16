@@ -9,8 +9,13 @@ export const taskStatusLabels = Object.freeze({
   approval:'Por aprobar', done:'Finalizada',
 })
 
-// Only numbered tasks with a conventional stage suffix share a status.
-const taskKey = session => session.replace(/^(.+-\d+)-(dev|review|qa|doc)$/i, '$1')
+// Resolve only observed session names. Stage definitions never create sidebar
+// entries. Historical row keys still resolve even before a flow was recorded.
+async function taskResolver(state) {
+  const {flowTaskKeys} = await import('./flows.mjs')
+  const keys = await flowTaskKeys(state)
+  return session => keys.get(session) ?? session.replace(/^(.+-\d+)-(dev|review|qa|doc)$/i, '$1')
+}
 const pathFor = state => join(area(state), 'task-status.json')
 const valid = status => typeof status === 'string' && /^[a-z][a-z0-9_-]{0,39}$/.test(status) && !Object.hasOwn(Object.prototype, status)
 const record = value => value && typeof value === 'object' && !Array.isArray(value)
@@ -73,6 +78,7 @@ async function load(state) {
 
 export async function taskView(state, sessions) {
   const {tasks, history} = await load(state)
+  const taskKey = await taskResolver(state)
   const taskKeys = Object.fromEntries([...new Set(sessions)].map(session => [session, taskKey(session)]))
   const taskStatuses = Object.fromEntries(Object.entries(taskKeys).map(([session,key]) => [session, tasks.get(key) ?? 'unset']))
   const view = await readWorkflow(state)
@@ -101,8 +107,8 @@ export async function setTaskStatus(state, session, status, handoff) {
   const note = checkedHandoff(handoff)
   if (typeof session !== 'string' || !identityPattern.test(session) || !valid(status))
     throw Object.assign(Error('Sesión o estado inválido.'), {status:400})
-  const task = taskKey(session)
   return withMutex(state, 'task-status', async () => {
+    const task = (await taskResolver(state))(session)
     const {tasks, history} = await load(state)
     const {taskStatusLabels:labels, taskTransitions, taskWorkflowError, taskRoles, taskRequireEvidence, taskRetry:retry} = await readWorkflow(state)
     if (taskWorkflowError) throw Object.assign(Error(taskWorkflowError), {status:409})

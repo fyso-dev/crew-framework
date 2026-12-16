@@ -18,6 +18,7 @@ import { launchProjectSession } from './launch.mjs'
 import {
   callerDirectory, chatSessions, developmentRoles, identityPattern, maxText, modelPattern, runOperatorChat, uuidPattern, workspaceId, writeJson,
 } from './operator.mjs'
+import { advanceFlows, verifyFlowJob } from './flows.mjs'
 import { processIdentity } from './processes.mjs'
 
 export const maxPendingJobs = 50
@@ -54,14 +55,35 @@ const checkPrompt = prompt => {
   return prompt
 }
 
-async function create(state, {at, prompt, target, origin, now = Date.now()}) {
+async function create(state, {at, prompt, target, origin, beforeQueue, reserveCompletion, now = Date.now()}) {
   const dueMs = parseDueTime(at, now)
   checkPrompt(prompt)
   const waiting = [...await names(directory(state, 'pending')), ...await names(directory(state, 'claimed'))].filter(name => name.endsWith('.json'))
-  if (waiting.length >= maxPendingJobs) throw Error(`Too many pending scheduled tasks (${maxPendingJobs}); cancel one first`)
+  if (waiting.length >= maxPendingJobs) throw Object.assign(Error(`Too many pending scheduled tasks (${maxPendingJobs}); cancel one first`), {code:'queue-full'})
   const job = {v:1, id:randomUUID(), createdAt:new Date(now).toISOString(), at, dueMs, prompt, target, ...(origin ? {origin} : {}), attempts:0}
-  await writeJson(pendingPath(state, job.id), job)
+  if (beforeQueue) {
+    job.flow = true
+    // A single Crew session owns all stages. Each new job has its own
+    // provider identity, stable across capacity retries before launch.
+    job.nativeId = randomUUID()
+    await beforeQueue(job.id, job.nativeId)
+  }
+  if (reserveCompletion) {
+    // A prepared job is invisible to dispatch. Persist its ID in the completed
+    // run before moving the only copy into pending. Recovery uses the same rename.
+    job.completion = true
+    await writeJson(join(directory(state, 'prepared'), job.id + '.json'), job)
+    await reserveCompletion(job.id)
+    await publishCompletion(state, job.id)
+  } else await writeJson(pendingPath(state, job.id), job)
   return job
+}
+
+export async function publishCompletion(state, id) {
+  if (!uuidPattern.test(id)) throw Error('Invalid completion job id')
+  await mkdir(directory(state, 'pending'), {recursive:true, mode:0o700})
+  try { await rename(join(directory(state, 'prepared'), id + '.json'), pendingPath(state,id)) }
+  catch (error) { if (error.code !== 'ENOENT') throw error }
 }
 
 /** Resumes the caller's own conversation. `caller` comes only from resolveCaller or the server's operator configuration. */
@@ -76,14 +98,14 @@ export async function scheduleCurrent({state, caller, at, prompt, now = Date.now
 }
 
 /** Starts a new conversation with a configured role, through the project launcher. */
-export async function scheduleNew({workspace, state, caller, at, agent, prompt, session, model, adapter, origin, now = Date.now()}) {
+export async function scheduleNew({workspace, state, caller, at, agent, prompt, session, model, adapter, origin, beforeQueue, reserveCompletion, now = Date.now()}) {
   if (!(await developmentRoles(workspace)).includes(agent)) throw Error('Expected a configured development role for the new conversation (.crew/agents)')
   const chosen = model ?? caller?.model
   if (typeof chosen !== 'string' || !modelPattern.test(chosen)) throw Error('A Claude model is required: opus, sonnet, haiku, fable or a claude-* id')
   const name = session ?? 'scheduled-' + randomUUID().slice(0, 8)
   if (typeof name !== 'string' || !identityPattern.test(name)) throw Error('Invalid session name')
   const owner = adapter ?? (caller?.session === name ? caller.adapter : undefined)
-  return create(state, {at, now, prompt, target:{kind:'new-session', session:name, agent, model:chosen, ...(owner ? {adapter:owner} : {})},
+  return create(state, {at, now, prompt, beforeQueue, reserveCompletion, target:{kind:'new-session', session:name, agent, model:chosen, ...(owner ? {adapter:owner} : {})},
     origin:origin ?? (caller ? {session:caller.session ?? 'operator', ...(caller.agent ? {agent:caller.agent} : {})} : undefined)})
 }
 
@@ -159,6 +181,7 @@ async function dispatchOne(state, id, {dispatch, now, identity}) {
   job = {...job, dispatchStartedAt:new Date().toISOString()}
   await writeJson(claimed, job)
   try {
+    if (job.flow) await verifyFlowJob(state, job)
     const result = await dispatch(job)
     return await finish(state, claimed, job, 'dispatched', {result})
   } catch (error) {
@@ -175,6 +198,7 @@ async function dispatchOne(state, id, {dispatch, now, identity}) {
 /** One pass: recover dead claims, then dispatch every due job this process manages to claim. */
 export async function runDue({state, dispatch, now = Date.now, identity = processIdentity}) {
   await recover(state, identity)
+  await advanceFlows(state).catch(() => console.error('Crew: unable to inspect flows'))
   const ids = []
   for (const name of await names(directory(state, 'pending'))) {
     const match = jobFile.exec(name)
@@ -190,8 +214,8 @@ export function createDispatcher({workspace, state, env = process.env, etendo = 
     const {session, agent, model, sessionId, adapter} = job.target
     const registry = createAdapterRegistry({etendo:etendo || adapter === 'etendo', adapters:adapters ?? await loadAdapters(env.CREW_LAUNCH_ADAPTERS ?? '')})
     if (adapter && registry.resolve(session).id !== adapter) throw unavailable(`Launch adapter "${adapter}" is not loaded in this server`)
-    const result = await launchProjectSession({adapters:registry, workspace, state, project:workspaceId(await realpath(workspace)), session, prompt:job.prompt,
-      agent, model, sessionId:resume ? sessionId : undefined, resume, env, chatIds:await chatSessions(state, workspace, session)})
+    const result = await launchProjectSession({adapters:registry, workspace, state, flow:job.flow === true || job.completion === true, project:workspaceId(await realpath(workspace)), session, prompt:job.prompt,
+      agent, model, sessionId:resume ? sessionId : undefined, newSessionId:job.flow && !resume ? job.nativeId : undefined, resume, env, chatIds:await chatSessions(state, workspace, session)})
     return {session, sessionId:result.sessionId, pid:result.pid}
   }
   const handlers = {

@@ -22,7 +22,7 @@ export function excerpt(text, limit = 180) {
 const keyFor = (...parts) => JSON.stringify(parts)
 const byTime = (a,b) => String(a.time).localeCompare(String(b.time))
 
-export function conversationView(events, tickets, roles = {}) {
+export function conversationView(events, tickets, roles = {}, {chronological = false} = {}) {
   const threads = new Map()
   const stepsByThread = new Map()
   const records = []
@@ -105,6 +105,12 @@ export function conversationView(events, tickets, roles = {}) {
 
   const narrative = records.filter(record => !merged.has(record)).sort(byTime)
   const supervisors = new Set(narrative.filter(record => isSupervisor(record.agent)).map(record => record.session))
+  // A task can include former stage sessions and a single current session.
+  // Do not place a later event beneath an earlier supervisor from another part of the task.
+  if (chronological) return {
+    groups:narrative.map(anchor => ({anchor,replies:[],system:isAutopilot(anchor.agent)})),
+    threads:ordered,evidence,supervised:supervisors.size > 0,
+  }
   const contexts = new Map()
   const groups = []
   for (const record of narrative) {

@@ -22,10 +22,16 @@ export function wipConfig(state) {
 const TASK = /^(.+)-(\d+)-([a-zA-Z0-9_.-]+)$/
 export async function capacity(state, config, can, requestedAgent) {
   const {stage:MAX_STAGE, developer:MAX_DEV, stages:STAGES, fixed:FIXED} = config
+  const pinned = fs.existsSync(path.join(state,'flows')) ? await (await import('../crew-ui/flows.mjs')).flowTaskKeys(state) : new Map()
+  const taskOf = name => {
+    const parts = TASK.exec(name)
+    return pinned.get(name) ?? (parts && (Object.hasOwn(STAGES,parts[3]) || ['dev','review','qa','doc'].includes(parts[3]))
+      ? parts[1] + '-' + parts[2] : name)
+  }
   const task = TASK.exec(can ?? '')
   const key = task?.[3] ?? can
   const role = requestedAgent ?? (FIXED.includes(can) ? can : Object.hasOwn(STAGES,key) ? STAGES[key] : null)
-  if (can && !role) throw Error('Unknown stage or fixed role: ' + can)
+  if (can && !role) throw Error('Indicate --stage for a task or use a configured stage or fixed role: ' + can)
   let log = ''
   try { log = fs.readFileSync(path.join(state,'live.log'),'utf8') }
   catch (error) { if (error.code !== 'ENOENT' || !fs.existsSync(state)) throw error }
@@ -88,8 +94,8 @@ export async function capacity(state, config, can, requestedAgent) {
       const agent = role
       if (!free) reasons.push(`sin cupo de etapa (${stage.length}/${MAX_STAGE})`)
       if (agent === 'developer' && dev.length >= MAX_DEV) reasons.push(`sin cupo de developer (${dev.length}/${MAX_DEV})`)
-      if (task) {
-        const same = live.find(s => s.session.startsWith(`${task[1]}-${task[2]}-`))
+      if (requestedAgent || task) {
+        const same = live.find(s => taskOf(s.session) === taskOf(can))
         if (same) reasons.push(`la tarea ya tiene la sesión viva ${same.session}`)
       }
     }
@@ -103,6 +109,7 @@ export async function capacity(state, config, can, requestedAgent) {
 const HELP = `crew-wip [--can <sesión|etapa>] [--json] [--state-root <ruta>]
 
   Sin argumentos: sesiones vivas por etapa, cupo libre y jobs programados.
+  --can project-683 --stage review  Evalúa la sesión de tarea con la etapa indicada.
   --can project-683-review  ¿se puede lanzar o retomar esa sesión ahora?
   --can dev|review|qa|doc o un rol fijo configurado
 
@@ -111,11 +118,12 @@ Solo lee .crew/ del state root: no lanza, retoma, mueve ni borra nada.`
 
 async function main() {
   const args = process.argv.slice(2)
-  let root = path.resolve(process.env.CREW_STATE_ROOT || '.'), can, json = false
+  let root = path.resolve(process.env.CREW_STATE_ROOT || '.'), can, stageName, json = false
   while (args.length) {
     const arg = args.shift()
     if (arg === 'help' || arg === '--help' || arg === '-h') return console.log(HELP)
     else if (arg === '--json') json = true
+    else if (arg === '--stage' && args[0]) stageName = args.shift()
     else if (arg === '--can' && args[0]) can = args.shift()
     else if (arg === '--state-root' && args[0]) root = path.resolve(args.shift())
     else throw Error(`Argumento desconocido o incompleto: ${arg}\n${HELP}`)
@@ -124,7 +132,8 @@ async function main() {
   const state = path.join(root,'.crew')
   const config = wipConfig(state) ?? defaults
   const {stage:MAX_STAGE, developer:MAX_DEV, stages:STAGES} = config
-  const {stage,dev,live,free,freeDev,cut,verdict} = await capacity(state,config,can)
+  if (stageName && (!can || !Object.hasOwn(STAGES,stageName))) throw Error('--stage requiere --can y una etapa configurada')
+  const {stage,dev,live,free,freeDev,cut,verdict} = await capacity(state,config,can,stageName ? STAGES[stageName] : undefined)
   const jobs = []
   for (const folder of ['claimed', 'pending', 'deferred']) {
     const dir = path.join(state, 'scheduler', folder)
