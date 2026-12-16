@@ -122,3 +122,18 @@ test('the external project owns reuse settings and policy changes cannot silentl
   assert.equal(second.steps[0].reuse.mode,'off')
   assert.deepEqual(second.invalidated,['line','total'])
 })
+
+test('equally skilled workers need the same diagnosis after a role change', t => {
+  const {fx,source} = learned(t)
+  worker(fx,'equal')
+  fx.setup({reuse:{mode:'worker'}})
+  fx.put('other-clean.txt','unfinished')
+  assert.equal(fx.invoke('next').status,0)
+  const starts = fx.audit('next').filter(e => e.to === 'working')
+  assert.deepEqual(starts.map(e => e.worker),['cleanup','backup'])
+  assert.equal(starts[0].reuse,source.id)
+  assert.equal(starts[0].diagnosis,undefined)
+  assert.equal(starts[1].diagnosis.code,'newline-required')
+  assert.equal(fx.get('other-clean.txt'),'série b\n')
+  assert.equal(fx.outcomes().at(-1).queue.retired,source.id)
+})
