@@ -23,6 +23,21 @@ export const sample = (extra = {}) => [
     usage:{input_tokens:120, output_tokens:45, cache_creation_input_tokens:300, cache_read_input_tokens:4000, service_tier:'standard'}, total_cost_usd:0.5}},
 ]
 
+// Match the reported amount as a JSON value. Timestamps may contain "0.5".
+function assertNoReportedCost(stored) {
+  JSON.parse(stored, (key,value) => {
+    assert.ok(value !== 0.5 && value !== '0.5', 'reported cost stored in ' + key)
+    return value
+  })
+}
+
+test('cost redaction accepts fractional timestamps but catches numeric and string amounts', () => {
+  assertNoReportedCost('{"at":"2026-12-16T02:47:50.585Z"}')
+  for (const amount of [0.5,'0.5']) {
+    assert.throws(() => assertNoReportedCost(JSON.stringify({turn:{amount}})), /reported cost/)
+  }
+})
+
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'turn-'))
   const workspace = join(root, 'ws')
@@ -47,7 +62,8 @@ test('stream-json is requested and the turn keeps observed tools and reported to
     assert.equal(args[args.indexOf('--output-format') + 1], 'stream-json')
     assert.ok(args.includes('--verbose') && args.includes('--strict-mcp-config') && args.includes('--session-id'))
     const stored = await readFile(join(state, 'operator-chat', 'project-chat.json'), 'utf8')
-    assert.doesNotMatch(stored, /TOPSECRET|boom|total_cost|service_tier|0\.5/, 'no tool payloads, cost or extra fields are stored')
+    assert.doesNotMatch(stored, /TOPSECRET|boom|total_cost|service_tier/, 'no tool payloads, cost or extra fields are stored')
+    assertNoReportedCost(stored)
     const thread = await readThread(state, workspace, env)
     assert.deepEqual(thread.messages.map(item => item.role), ['user', 'operator'])
     assert.deepEqual(thread.messages[1].turn, result.turn)
