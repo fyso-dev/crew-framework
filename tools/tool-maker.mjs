@@ -32,7 +32,7 @@ export async function designTool(root, request, { session, model }) {
   const env = {...process.env, CREW_SESSION:session, CREW_AGENT:'tool-maker', CREW_MODEL:model, CREW_MAKING_TOOL:'1'}
   try {
     let answer
-    const usage = await codexTurn(prompt, text => { answer = text }, {env,cwd,timeoutMs:120000})
+    const usage = await codexTurn(prompt, text => { answer = text }, {mode:'tool-maker',env,cwd,timeoutMs:120000})
     if (Buffer.byteLength(answer) > 65536) throw Error('Oversized result')
     return {spec:JSON.parse(answer),generation:{agent:'tool-maker',model,usage}}
   } catch {

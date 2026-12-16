@@ -7,8 +7,10 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, open, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 
+import { agentContext } from '../tools/agent-context.mjs'
+import { goalHeader, goalInput, projectGoal } from '../tools/project-goal.mjs'
 import {
-  acquireLock, developmentRoles, claudeBinary, harnessEnv, knownSession, maxText, modelPattern, readLaunchRecord, readUiState, readonlyMcpConfig, recordSession,
+  crewToolList, acquireLock, developmentRoles, claudeBinary, harnessEnv, knownSession, maxText, modelPattern, readLaunchRecord, readUiState, readonlyMcpConfig, recordSession,
   uiThreads, uuidPattern, writeLaunchRecord,
 } from './operator.mjs'
 import { contained, etendoAdapter, genericAdapter } from './launch-adapters.mjs'
@@ -66,7 +68,19 @@ export async function launch({workspace, state, project, ticket, adapter = etend
   if (!lock) throw Error(`A task is already running for this ${adapter.id === 'etendo' ? 'ticket' : 'session'}`)
   try {
     await mkdir(join(state, 'operator-chat'), {recursive:true, mode:0o700})
-    const prepared = await adapter.prepare({workspace, scope, target, exception})
+    const adapterOptions = await adapter.prepare({workspace, scope, target, exception})
+    // A configured supervisor keeps the session's MCP scope and native editing mode.
+    const supervisor = agent === 'supervisor'
+    const goal = supervisor && adapter.id === 'generic' && cwd === workspaceReal ? projectGoal(state) : null
+    const sessionTools = crewToolList(false).filter(name =>
+      ['mcp__crew__crew_status', 'mcp__crew__crew_schedule_current', 'mcp__crew__crew_schedule_new'].includes(name))
+    const instructions = [
+      agentContext(supervisor ? 'session-supervisor' : 'session'),
+      'Assigned project role (identifier only): ' + agent + '. Crew MCP: ' + sessionTools.join(', ') + '.',
+      goal && goalHeader(goal),
+      supervisor && !goal && 'This scoped session has no attached project Goal. Obtain an approved criterion before steering.',
+    ].filter(Boolean).join('\n')
+    const prepared = {flags:['--append-system-prompt', instructions, ...(adapterOptions?.flags ?? [])]}
     const config = await readonlyMcpConfig({workspace, state, ticket:scope, etendo:adapter.id === 'etendo', env})
     const log = await open(join(state, 'operator-chat', `${scope}-${id}.log`), 'a', 0o600)
     const label = 'claude-' + id.slice(0, 8)
@@ -78,7 +92,7 @@ export async function launch({workspace, state, project, ticket, adapter = etend
     child.on('error', () => lock.release())
     child.on('close', () => lock.release())
     child.stdin.on('error', () => {})
-    child.stdin.end(prompt)
+    child.stdin.end(goal ? goalInput(goal, prompt) : prompt)
     child.unref()
     await lock.set(child.pid)
     await recordSession(state, scope, 'dev', id)

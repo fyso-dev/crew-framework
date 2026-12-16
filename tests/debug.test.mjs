@@ -6,6 +6,7 @@ import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { agentContext } from '../tools/agent-context.mjs'
 import { parseEvolutionOutcome } from '../tools/evolution.mjs'
 
 const cli = fileURLToPath(new URL('../crew.mjs', import.meta.url))
@@ -20,6 +21,7 @@ function fixture() {
   const bin = path.join(root, 'bin')
   mkdirSync(bin)
   mkdirSync(path.join(root, 'core'))
+  cpSync(new URL('../core/roles', import.meta.url), path.join(root, 'core/roles'), { recursive: true })
   mkdirSync(path.join(root, '.crew'))
   const contents = {
     'core/AGENTS.md': 'instruction secret\u001b[2Jone\nline two\n',
@@ -92,6 +94,7 @@ test('forwards the labeled instruction block and task and logs only sanitized pu
     const captured = JSON.parse(readFileSync(fx.capturePath, 'utf8'))
     assert.deepEqual(captured.args, ['exec', '--ephemeral', '--sandbox', 'read-only', '--json', '-m', 'gpt-6-luna', '-'])
     const expectedInstructions = [
+      agentContext('debug'),
       '--- core/AGENTS.md ---\n' + fx.contents['core/AGENTS.md'],
       '--- core/constitution.md ---\n' + fx.contents['core/constitution.md'],
       '--- AGENTS.md ---\n' + fx.contents['AGENTS.md'],

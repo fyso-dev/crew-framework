@@ -1,3 +1,4 @@
+import { visibleRequest } from '../tools/project-goal.mjs'
 import { resolveClaude } from './links.mjs'
 import { lstat, open, readdir } from 'node:fs/promises'
 import { constants } from 'node:fs'
@@ -20,9 +21,9 @@ const readFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLO
 function userText(row) {
   if (row.type !== 'user' || row.isMeta || row.isSidechain || row.isCompactSummary || row.toolUseResult) return ''
   const content = row.message?.content
-  if (typeof content === 'string') return content.startsWith('<') ? '' : content
+  if (typeof content === 'string') return content.startsWith('<') ? '' : visibleRequest(content)
   if (!Array.isArray(content) || content.some(part => part.type !== 'text')) return ''
-  return content.map(part => part.text).filter(text => typeof text === 'string' && !text.startsWith('<')).join('\n')
+  return visibleRequest(content.map(part => part.text).filter(text => typeof text === 'string' && !text.startsWith('<')).join('\n'))
 }
 
 const createState = () => ({events:[], calls:new Map(), seen:new Set(), messages:new Map()})
