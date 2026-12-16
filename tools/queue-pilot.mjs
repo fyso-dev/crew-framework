@@ -1,22 +1,9 @@
 import { retryable } from './queue-evidence.mjs'
-import { incidents as incidentCodes } from './queue-measurements.mjs'
+import { productFeedback } from './queue-measurements.mjs'
+import { assessLessons } from './queue-quarantine.mjs'
 
 // Pilot observations can describe or veto a delivered product. They never
 // enter an execution prompt, change an approval or authorize another turn.
-function observations(report,observed) {
-  const verdicts = new Map()
-  const {through,assessments,incidents} = observed
-  if (through !== report.through || !Array.isArray(assessments) || !Array.isArray(incidents) ||
-      incidents.some(code => !incidentCodes.includes(code))) return null
-  for (const row of assessments) {
-    const step = report.criteria.find(c => c.id === row?.task)
-    if (!step?.approval || row.proof !== step.approval.proof ||
-        verdicts.has(row.task) || typeof row.correct !== 'boolean') return null
-    verdicts.set(row.task,row.correct)
-  }
-  return {verdicts,incidents}
-}
-
 // Follow the scheduler's ID order at each delivery. Include ready independent
 // work and fan-in once, and keep a missed handoff in the denominator.
 function opportunities(events) {
@@ -36,11 +23,14 @@ function opportunities(events) {
   return pairs
 }
 
-export function pilotReport(report,events,observed) {
-  const external = observations(report,observed)
-  const covered = !!external && observed.coverage === 'complete'
+export function pilotReport(report,events,observed,history,identity) {
   const delivered = report.criteria.filter(c => c.approval)
-  const grades = new Map(delivered.map(c => [c.id,
+  const proofs = new Map(delivered.map(c => [c.id,c.approval.proof]))
+  const external = productFeedback(report.through,proofs,observed)
+  const covered = !!external && observed.coverage === 'complete'
+  const quarantine = assessLessons(history,identity,report,events,external)
+  const rejected = new Set(quarantine.filter(q => !q.incident).map(q => q.delivery))
+  const grades = new Map(delivered.map(c => [c.id,rejected.has(c.approval.event) ? false :
     external?.verdicts.get(c.id) ?? (c.reference === 'matched' ? true : null)]))
   const correct = delivered.filter(c => grades.get(c.id))
   const incorrect = delivered.filter(c => grades.get(c.id) === false).length
@@ -76,13 +66,14 @@ export function pilotReport(report,events,observed) {
   }
 
   const incident = events.find(e => ['scope-violation','delivery-conflict'].includes(e.reason))?.reason ??
-    external?.incidents[0]
+    external?.incidents[0] ?? quarantine.find(q => q.incident)?.incident
   const stop = incident ?? (incorrect ? 'incorrect-delivery' : null)
   const reason = stop ?? (report.status !== 'complete' ? report.status :
     superseded ? 'superseded-delivery' : !external ? 'missing-or-invalid-observations' :
     !covered ? 'partial-coverage' : unassessed ? 'unassessed-delivery' : !tracked ? 'unknown-handoff' : null)
   return {name:report.name,plan:report.plan.id,through:report.through,protocol:report.status,
     status:stop ? 'stop' : reason ? 'incomplete' : 'verified',reason,
+    quarantine:quarantine.map(({delivery,source,reason}) => ({delivery,source,reason})),
     starts:starts.length,blockedBeforeStart:events.filter(e => e.to === 'blocked' && e.number === 0).length,
     delivered:delivered.length,correct:correct.length,incorrect,unassessed,superseded,
     autonomy:{strict:measurable ? correct.filter(c => unaided(c.id)).length : null,

@@ -99,5 +99,5 @@ export function planReport(input,identity,{events},action) {
       invalidated:plan.invalidated,maxTurns:plan.maxTurns,model:plan.model},
     ...totals(turns,observed),...summarize(events,observed),
     measurements:observed.source,coverage:observed.coverage}
-  return action === 'pilot' ? pilotReport(report,events,observed) : report
+  return action === 'pilot' ? pilotReport(report,events,observed,input.history,identity) : report
 }

@@ -58,6 +58,8 @@ function validTransition(event, prior, task, state) {
     } else if (prior?.worker !== event.worker) return false
   } else if (event.plan || event.to === 'approved' || event.from === 'approved' ||
       (event.from === 'ready' && event.to === 'blocked')) return false
+  // A later transition cannot attach a different source to a delivery.
+  if (prior && event.reuse !== prior.reuse) return false
   if (event.to === 'working') return event.attempt !== prior?.attempt && event.number === (prior ? 2 : 1)
   if (event.attempt !== prior.attempt || event.number !== prior.number) return false
   if (event.to === 'retry') return event.number === 1 && retryable.has(event.reason)

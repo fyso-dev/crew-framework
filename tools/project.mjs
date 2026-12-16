@@ -13,6 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { randomUUID } from 'node:crypto'
+import { lessonQuarantine } from './queue-quarantine.mjs'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -115,13 +116,19 @@ export function acceptedEvolution(record) {
 // Revocation is a project decision. Keep historical outcomes intact while
 // excluding retired lessons from recall and new reuse claims.
 export function revokedLessons(root, records) {
-  const config = readJsonFile(projectPaths(root).config, { optional: true })
+  return new Set(lessonRestrictions(root,records).keys())
+}
+
+export function lessonRestrictions(root,records,identity) {
+  const paths = projectPaths(root)
+  const config = readJsonFile(paths.config, { optional: true })
   const ids = config?.evolution?.queue?.revokedLessons ?? []
   if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string' && id.trim())) throw Error('Invalid revoked lessons')
-  const inactive = new Set(ids)
+  const inactive = lessonQuarantine(paths.historyDirectory,records,identity)
+  for (const id of ids) inactive.set(id,'revoked')
   for (const row of records) {
     const retired = row?.queue?.retired
-    if (retired && Array.isArray(row.reuses) && row.reuses.includes(retired)) inactive.add(retired)
+    if (retired && Array.isArray(row.reuses) && row.reuses.includes(retired)) inactive.set(retired,'revoked')
   }
   return inactive
 }

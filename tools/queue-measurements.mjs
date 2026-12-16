@@ -2,15 +2,28 @@ import { join } from 'node:path'
 import { readStateFile } from './state-root.mjs'
 
 export const kinds = ['approval','assistance','consultation']
-export const incidents = ['duplicate-effect','scope-violation']
+export const incidentCodes = ['duplicate-effect','scope-violation']
 
-function readMeasurements(history,name) {
+export function readMeasurements(history,name) {
   const raw = readStateFile(join(history,name+'.measurements.json'),{optional:true})
   if (raw === null) return null
   if (Buffer.byteLength(raw) > 262144) throw Error('Invalid measurements')
   const data = JSON.parse(raw)
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('Invalid measurements')
   return data
+}
+
+export function productFeedback(through,proofs,observed) {
+  const verdicts = new Map()
+  const {assessments=[],incidents=[]} = observed
+  if (through !== observed.through || !Array.isArray(assessments) || !Array.isArray(incidents) ||
+      incidents.some(code => !incidentCodes.includes(code))) return null
+  for (const row of assessments) {
+    if (!proofs.has(row?.task) || row.proof !== proofs.get(row.task) ||
+        verdicts.has(row.task) || typeof row.correct !== 'boolean') return null
+    verdicts.set(row.task,row.correct)
+  }
+  return {verdicts,incidents}
 }
 
 // A veto can only narrow an existing selection. It remains relevant if
@@ -25,7 +38,7 @@ export function feedbackVeto(history,name,events,index) {
   if (through < index) return
   const snapshot = events[through]
   if ((snapshot.kind === 'plan' ? snapshot.id : snapshot.plan) !== data.plan) return
-  if (data.incidents?.some(code => incidents.includes(code))) return 'pilot-incident'
+  if (data.incidents?.some(code => incidentCodes.includes(code))) return 'pilot-incident'
   if (data.assessments?.some(row => row?.task === done.task && row.proof === done.proof &&
       row.correct === false)) return 'rejected-product'
 }

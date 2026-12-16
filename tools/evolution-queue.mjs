@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { appendSessionLog } from './state-root.mjs'
 import { hash, queueEnvironment, queueInputs, runCheck, safeOutputs, validId } from './queue-check.mjs'
 import { proposeTool, toolDirectory } from './tool-registry.mjs'
-import { revokedLessons } from './project.mjs'
+import { lessonRestrictions } from './project.mjs'
 import { evidence, ineligible, reuseDecision } from './queue-memory.mjs'
 import { terminal, strategy, retryable, digest, proofFor, improved,
   validTransition, replay, replacement } from './queue-evidence.mjs'
@@ -66,7 +66,7 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
   const file = join(history,'tasks.jsonl')
   const scope = task => plan ? stepFor(task).scope :
     hash(JSON.stringify([process.cwd(),goal,task.context,checks.get(task.context).digest,model]))
-  let audit, outcomes, latest, plan
+  let audit, outcomes, latest, plan, retired
   try {
     audit = journal(history,name)
     outcomes = records(file)
@@ -77,6 +77,7 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
       budget = Math.min(budget,plan.maxTurns - spent)
     }
     latest = replay(audit.events,outcomes,input,model,scope)
+    retired = lessonRestrictions(root,outcomes,identity)
   } catch (error) {
     return stop(error.message === 'revision-required' ? error.message : 'checkpoint-mismatch',2)
   }
@@ -86,7 +87,6 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
     const last = latest.get(task.id)
     return last?.to !== 'done' || digest(task) === last.revision
   })
-  const retired = revokedLessons(root,outcomes)
   const currentRevision = (task,event) => {
     if (!plan) return digest(task)
     try { return stagedRevision(history,task,event) } catch { return null }
@@ -119,7 +119,7 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
     }
     append(file, result)
     outcomes.push(result)
-    if (result.queue.retired) retired.add(result.queue.retired)
+    if (result.queue.retired) retired.set(result.queue.retired,'revoked')
   }
 
   if (!currentApprovals()) return stop('stale-work', 2)
