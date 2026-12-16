@@ -3,6 +3,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { hash } from '../tools/queue-check.mjs'
+import { evolutionHistory } from '../tools/evolution.mjs'
 import { planned, request, worker } from './fixtures/queue-plan.mjs'
 
 const references = {batch:{'clean.txt':hash('mixed case\n'),'total.txt':hash('10\n')}}
@@ -209,6 +210,8 @@ test('a revised source cannot donate a superseded correction even without an ope
   const step = JSON.parse(fx.plan('next').stdout).steps[0]
   assert.equal(step.memory.selected,null)
   assert.equal(step.memory.skipped.superseded,1)
+  assert.deepEqual(JSON.parse(fx.run('recall','--state-root','../state','normalize').stdout),[])
+  assert.equal(evolutionHistory(fx.state,'FRESH','another goal').lessonIds.size,0)
   worker(fx)
   assert.equal(fx.invoke('next').status,0)
   assert.equal(fx.audit('next')[1].reuse,undefined)
@@ -225,6 +228,7 @@ test('complete coverage requires an explicit intervention list pinned to the las
   for (const extra of [
     {interventions:undefined},{through:undefined},{coverage:undefined},
     {coverage:'partial'},{through:'stale'},{interventions:null},
+    {assessments:[{task:'line',proof:'foreign',correct:true}]},{incidents:['invalid']},
     {interventions:[{task:'line',kind:'assistance'}]},
   ]) {
     measure(fx,{charges,...extra})

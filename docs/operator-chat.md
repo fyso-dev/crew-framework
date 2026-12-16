@@ -6,6 +6,8 @@ The operator is a **project agent**. It starts in the project root, not in a tic
 
 Available for the Etendo project and for every project opened through the global picker in `--claude` mode. Auth is the CLI's own subscription login (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN` are stripped). `CREW_CLAUDE_BIN` overrides the binary (tests). The CLI gets a strict per-process MCP config with only the Crew MCP.
 
+The operator acts as the **project supervisor**. See [Goal, system prompt and SOUL](../core/roles/README.md) for the decision protocol, what is attached on each turn and which safeguards are instructions rather than enforcement.
+
 ## YOLO mode
 
 The project operator (the project thread and earlier per-ticket chats) always runs with `--dangerously-skip-permissions` and `--settings '{"sandbox":{"enabled":false}}'`, with Claude's native shell and file tools available. There is no toggle and no approval prompt. It starts in the project root, but **nothing confines it to that directory**: it can do whatever the user running `crew ui` can do, including reading that user's files and credentials. Staying inside the project is an instruction in its system prompt, not an enforced boundary. Managed (organization) settings, deny rules and hooks of the Claude installation are not overridden by Crew.
@@ -17,6 +19,7 @@ Ticket and session workers are unchanged: they keep `--permission-mode acceptEdi
 | Tool | Projects | Effect |
 |---|---|---|
 | `crew_status` | all | no args: project status (Etendo: ready tickets, page state). `ticket` (Etendo only): that ticket's task, resumable sessions, `bin/crew status`; every session carries `lastState` and a one-line `lastError` (for registry-vouched sessions it includes the latest tool/permission error found in the recent transcript tail, even when the run completed; otherwise null) |
+| `crew_start_project_session` / `crew_continue_project_session` | all | explicit session, configured role, model and prompt; continuation needs a known session ID. Inspect it with `crew_status` using `session`, not `ticket`. |
 | `ui_snapshot` | all | selected ticket (empty on overview), conversation, live toggle, known tickets, Claude threads of the selected ticket |
 | `ui_select_ticket` | all | ask the page to open a known ticket, or `none` for the overview |
 | `ui_select_session` | all | open a Claude thread of the ticket the page shows, or `none` |
@@ -25,8 +28,9 @@ Ticket and session workers are unchanged: they keep `--permission-mode acceptEdi
 | `crew_read_session` | Etendo only | read-only diagnosis of one session: `ticket` (ETP-n) and the full `session_id` UUID are required and never inferred from the page. Refused unless the registry, launch record, run binding or a native transcript recorded in that ticket's worktree folder tie the UUID to that ticket; foreign, ambiguous and operator-conversation ids are refused. Works when the worktree is gone and a missing transcript is an `isError` result with `error.code` `transcript_missing` and the bounded status/lifecycle (no empty message or tool lists). `tail` (default 20, max 50) final messages, `include_tools` (default false) bounded tool calls. Lifecycle: running / completed / failed / interrupted (signal exit codes 129/130/143, or no END/FAIL with no live process); causes are only what the logs record. Redacted, ~30k characters max |
 | `crew_clear_stale_task` | Etendo only | releases the task locks of an explicit `ticket` whose process is proven gone (`crew_status` `locks[].state` `stale`: `pid_not_found`, `pid_reused`). Alive or unprovable (`unknown`) locks are denied and no process is ever signalled. `dry_run=true` changes nothing. Releases are audited in `operator-chat/task-lock-audit.jsonl` and acknowledge the record in `operator-chat/stale-tasks/`. The page shows an "Obsoleta" badge and a "Liberar" button (same-origin `POST /ticket-actions/clear-stale`). A new launch never waits for this: a proven stale lock is reclaimed by the launch itself. |
 | `crew_start_session` / `crew_continue_session` | Etendo only | need an **explicit** `ticket` (ETP-n); its worktree is revalidated at call time in this workspace. No worktree: refused, never guessed. Resume only for known dev sessions or threads the page shows for that same ticket |
+| `crew_create_worktree` / `crew_relocate_session` | Etendo only | preview creation with `dry_run=true` and relocation with `apply=false`. Confirm the explicit ticket and proposed side effects before applying. |
 
-Development launches go through `bin/crew <ticket> run -- ...`; the developer child gets a read-only MCP bound to its ticket.
+Ticket sessions use `bin/crew <ticket> run -- ...`. Both named project and ticket sessions receive bound `crew_status` without operator controls. If the server also lists scheduling tools, using them requires explicit authorization.
 
 ## Browser bridge
 

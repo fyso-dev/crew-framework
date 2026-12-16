@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { codexInstructions } from '../tools/agent-context.mjs'
 import { enqueueQuestion, listQuestions } from '../tools/supervisor-inbox.mjs'
 
 const cli = fileURLToPath(new URL('../crew.mjs', import.meta.url))
@@ -45,12 +46,12 @@ function fixture(t) {
   writeFileSync(join(root, 'codex'), `#!${process.execPath}
 const fs = require('node:fs')
 const args = process.argv.slice(2)
-const prompt = args.at(-1)
+const input = fs.readFileSync(0, 'utf8')
 const {CREW_AGENT: role, CREW_SESSION: session, CREW_MODEL: model, CREW_STATE_ROOT: state,
   CREW_DELEGATING: nested, STUB_CAPTURE: capture} = process.env
-const step = role !== 'supervisor' ? 'worker' : prompt.includes('Worker result:') ? 'summary' : 'selection'
-const input = fs.readFileSync(0, 'utf8')
+const step = role !== 'supervisor' ? 'worker' : input.includes('Worker result:') ? 'summary' : 'selection'
 fs.appendFileSync(capture, JSON.stringify({args, role, session, model, state, nested, step, input, cwd:process.cwd()}) + '\\n')
+if (step === process.env.STUB_CHANGE_GOAL) fs.writeFileSync(state + '/.crew/goal.md', 'A new Goal')
 if (step === 'selection' && process.env.STUB_COLLISION) {
   fs.symlinkSync(process.env.STUB_COLLISION, state + '/.crew/agents/invoice-qa.md')
 }
@@ -66,6 +67,7 @@ if (step === process.env.STUB_FAIL) {
   message(step === 'selection' ? process.env.STUB_SELECTION :
     step === 'worker' ? ${JSON.stringify(JSON.stringify({report}))} : ${JSON.stringify(JSON.stringify({update}))})
   emit('turn.completed', {usage:{input_tokens:3, output_tokens:2}})
+  if (step === process.env.STUB_LATE) message('{"update":"Late unverified result"}')
 }
 `, {mode: 0o700})
   return {
@@ -93,23 +95,25 @@ test('creates a private specialist, shares Spanish updates, and preserves the su
     ['selection', 'supervisor'], ['worker', 'invoice-qa'], ['summary', 'supervisor'],
   ])
   const flags = ['exec', '--ignore-user-config', '--sandbox', 'read-only', '-m', model,
-    '-c', 'model_reasoning_effort="medium"', '--json']
+    '-c', 'model_reasoning_effort="medium"']
   for (const call of calls) {
     const expected = call === calls[0] ? ['exec', '--ephemeral', ...flags.slice(1)] : flags
-    assert.deepEqual(call.args.slice(0, -1), expected)
+    const mode = call.step === 'worker' ? 'specialist' : 'supervisor'
+    assert.deepEqual(call.args, [...expected, ...codexInstructions(mode), '--json', '-'])
+    assert.ok(!call.args.some(arg => [goal, assignment, report, question.text].some(secret => arg.includes(secret))))
     assert.equal(call.cwd, f.cwd)
     assert.equal(call.state, f.project)
     assert.equal(call.session, session)
     assert.equal(call.model, model)
     assert.equal(call.nested, '1')
   }
-  assert.ok(calls[0].args.at(-1).includes(JSON.stringify(goal)))
+  assert.ok(calls[0].input.includes(JSON.stringify(goal)))
   assert.ok(calls[0].input.includes(question.text))
   assert.equal(listQuestions(f.state, session)[0].status, 'delivered')
-  assert.equal(calls[1].input, '')
-  assert.equal(calls[2].input, '')
-  assert.ok(calls[1].args.at(-1).includes(assignment))
-  assert.ok(calls[2].args.at(-1).includes(report))
+  assert.ok(!calls[1].input.includes(question.text))
+  assert.ok(!calls[2].input.includes(question.text))
+  assert.ok(calls[1].input.includes(assignment))
+  assert.ok(calls[2].input.includes(report))
   assert.ok(!existsSync(join(f.cwd, 'unexpected')))
 
   const messages = f.log().split('\n').filter(line => line.includes(' MESSAGE '))
@@ -132,8 +136,8 @@ test('reuses an existing role and preserves its profile', t => {
   writeFileSync(existing, 'Existing QA profile', {mode: 0o600})
   const result = f.invoke({STUB_SELECTION: JSON.stringify({role: 'qa', assignment, profile: null})})
   assert.equal(result.status, 0, result.stderr)
-  assert.ok(f.calls()[0].args.at(-1).includes('Existing QA profile'))
-  assert.ok(f.calls()[1].args.at(-1).includes('Existing QA profile'))
+  assert.ok(f.calls()[0].input.includes('Existing QA profile'))
+  assert.ok(f.calls()[1].input.includes('Existing QA profile'))
   assert.equal(f.calls()[1].role, 'qa')
   assert.equal(readFileSync(existing, 'utf8'), 'Existing QA profile')
   assert.deepEqual(readdirSync(f.agents).sort(), ['qa.md', 'tool-maker.md'])
@@ -150,13 +154,13 @@ test('passes only bounded profile excerpts during selection and the full profile
   assert.equal(result.status, 0, result.stderr)
   const [selection, worker] = f.calls()
   assert.equal(selection.step, 'selection')
-  assert.ok(!selection.args.at(-1).includes(tail))
-  assert.ok(selection.args.at(-1).length < 60_000, String(selection.args.at(-1).length))
-  assert.ok(Buffer.byteLength(selection.args.at(-1)) < 50_000)
-  assert.ok(selection.args.at(-1).includes('role-042'))
-  assert.ok(selection.args.at(-1).includes('catalog was truncated'))
+  assert.ok(!selection.input.includes(tail))
+  assert.ok(selection.input.length < 60_000, String(selection.input.length))
+  assert.ok(Buffer.byteLength(selection.input) < 50_000)
+  assert.ok(selection.input.includes('role-042'))
+  assert.ok(selection.input.includes('catalog was truncated'))
   assert.equal(worker.role, 'role-042')
-  assert.ok(worker.args.at(-1).includes(tail))
+  assert.ok(worker.input.includes(tail))
 })
 
 test('rejects unsafe or conflicting selections and nested or unassigned invocations', t => {
@@ -222,4 +226,37 @@ test('stops after a failed worker, preserving a Spanish blocker without publishi
   assert.deepEqual(f.calls().map(call => call.step), ['selection', 'worker'])
   assert.match(f.log(), /La revisión se detuvo sin un resultado verificable/)
   assert.doesNotMatch(f.log(), /PRIVATE_|Verifiqué|confirmó/)
+})
+
+test('a conflicting Goal can stop selection without creating a specialist or leaking the project Goal', t => {
+  const f = fixture(t)
+  const north = 'Observe invoice accuracy only. Criterion: 100% correct tax on three invoices.'
+  writeFileSync(join(f.state, 'goal.md'), north)
+  const result = f.invoke({STUB_SELECTION: JSON.stringify({blocked:'goal-conflict'})})
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /Supervisor blocked the review: goal-conflict/)
+  assert.equal(f.calls().length, 1)
+  assert.ok(f.calls()[0].input.includes(north))
+  assert.ok(!f.calls()[0].args.join(' ').includes(north) && !f.log().includes(north))
+  assert.deepEqual(readdirSync(f.agents), ['tool-maker.md'])
+})
+
+test('a Goal changed by the time verification returns prevents the summary', t => {
+  const f = fixture(t)
+  const north = 'Project criterion: 100% tax accuracy for sample A.'
+  writeFileSync(join(f.state, 'goal.md'), north)
+  const result = f.invoke({STUB_CHANGE_GOAL:'worker'})
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /Project Goal changed/)
+  assert.deepEqual(f.calls().map(call => call.step), ['selection', 'worker'])
+  assert.ok(!f.calls()[1].input.includes(north))
+  assert.doesNotMatch(f.log(), /Verifiqué|confirmó/)
+})
+
+test('a late provider message cannot replace a completed supervisor answer', t => {
+  const f = fixture(t)
+  const result = f.invoke({STUB_LATE:'summary'})
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /Codex failed during summary/)
+  assert.doesNotMatch(f.log(), /Late unverified result|confirmó/)
 })

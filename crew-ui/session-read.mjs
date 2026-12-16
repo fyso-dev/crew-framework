@@ -6,6 +6,7 @@
 // history, or a native transcript whose recorded directory lies in that ticket's worktree folder. Browser/page state is
 // never consulted. A UUID that also belongs to another ticket (or to an operator conversation) is refused, and so is a
 // transcript recorded outside this workspace. Nothing here writes, signals or creates anything.
+import { visibleRequest } from '../tools/project-goal.mjs'
 import { constants } from 'node:fs'
 import { open, readdir, realpath } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
@@ -267,7 +268,7 @@ async function readTranscript({path, sessionId, workspace, tail = transcriptTail
     result.first ??= row.timestamp
     result.last = row.timestamp
     if (typeof row.cwd === 'string') result.lastCwd = row.cwd
-    const user = userText(row)
+    const user = visibleRequest(userText(row))
     if (user) result.messages.push({role:'user', time:row.timestamp, text:bounded(user, messageChars)})
     const content = Array.isArray(row.message?.content) ? row.message.content : []
     if (row.type === 'user') {

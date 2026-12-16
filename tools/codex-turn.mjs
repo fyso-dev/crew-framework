@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { codexInstructions } from './agent-context.mjs'
 import { providerUsage } from './evolution.mjs'
 
 export function cleanTerminalText(value) {
@@ -9,12 +10,12 @@ export function cleanTerminalText(value) {
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/gu, '')
 }
 
-export function codexTurn(prompt, onMessage, { evolving = false, review = false, timeoutMs, env = process.env, cwd } = {}) {
+export function codexTurn(prompt, onMessage, { mode, evolving = false, review = false, timeoutMs, env = process.env, cwd } = {}) {
   return new Promise((resolve, reject) => {
     let child
     try {
       const args = ['exec', '--ephemeral', '--sandbox', evolving && !review ? 'workspace-write' : 'read-only']
-      if (evolving || cwd) args.push('--ignore-user-config')
+      if (evolving || cwd) args.push('--ignore-user-config', ...codexInstructions(mode))
       if (cwd) args.push('--skip-git-repo-check')
       args.push('--json', '-m', env.CREW_MODEL, '-')
       if (timeoutMs) args.unshift(fileURLToPath(new URL('./deadline.mjs',import.meta.url)),

@@ -91,6 +91,10 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
     try { return stagedRevision(history,task,event) } catch { return null }
   }
 
+  // A manual queue has no plan grant. It observes pending vetoes without
+  // recording decisions on behalf of another queue.
+  const restrictions = () => lessonRestrictions(root,outcomes,plan ? identity : undefined)
+
   function canReuse(row,task,retired) {
     const load = id => id === name ? events : journal(history,id).events
     const found = evidence(row,scope(task),checks.get(task.context).digest,retired,load,history)
@@ -287,7 +291,7 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
     } else {
       // An independent product rejection can arrive while another step runs.
       let retired
-      try { retired = lessonRestrictions(root,outcomes,identity) }
+      try { retired = restrictions() }
       catch { return stop('checkpoint-mismatch',2) }
       const selected = step?.memory?.selected
       const lesson = step?.reuse?.mode === 'off' ? null : selected
@@ -309,10 +313,15 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
           details.preflight = runCheck(task,attempt,check,timeoutMs,area?.cwd)
         } finally { area?.clean() }
         details.diagnosis = { reason: details.preflight.reason ?? 'preflight-passed', code: details.preflight.diagnosis }
+        if (!safeOutputs(task) || !currentApprovals()) return stop('stale-work', 2)
         if (!unchanged()) return stop('inputs-changed', 2)
+        // External grades can arrive while a diagnostic runs. Recheck both
+        // the source and its consumers before committing a worker attempt.
+        try {
+          if (!canReuse(lesson,task,restrictions())) return stop('inputs-changed',2)
+        } catch { return stop('checkpoint-mismatch',2) }
       }
     }
-    if (details.preflight && (!safeOutputs(task) || !currentApprovals())) return stop('stale-work', 2)
     if (step) details.tool = step.grants.find(role => role.name === details.worker).tool
     await turn(task, move(task, 'working', details), false, last)
   }

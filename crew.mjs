@@ -180,8 +180,9 @@ async function execute(config, started, output) {
     const planning = command === 'plan'
     if (planning && (!valid(args[0]) || !process.env.CREW_SESSION || !process.env.CREW_AGENT ||
         process.env.CREW_DELEGATING || !(args.length === 1 || (args.length === 2 && ['report','pilot'].includes(args[1])) ||
-          (args.length === 3 && args[1] === 'revise' && valid(args[2]))))) {
-      process.stderr.write('Use crew plan NAME [revise REASON | report | pilot] with an assigned session and agent.\n')
+          (args.length === 3 && args[1] === 'revise' && valid(args[2])) ||
+          (args.length === 4 && args[1] === 'release' && valid(args[2]) && valid(args[3]))))) {
+      process.stderr.write('Use crew plan NAME [revise REASON | report | pilot | release HOLD_ID REASON] with an assigned session and agent.\n')
       return 2
     }
     const queue = options.get('--queue')
@@ -190,7 +191,7 @@ async function execute(config, started, output) {
       throw Error('--queue requires a queue ID, --supervise, CREW_SESSION and CREW_AGENT, without --contribute')
     }
     const runnerArgs = [runner, '--evolve', stateRoot, summaryFile ?? '', options.get('--supervise') ?? '', queue ?? '']
-    if (planning) runnerArgs.push(args[0],args[2] ?? '',args[1] ?? '')
+    if (planning) runnerArgs.push(args[0],args[2] ?? '',args[1] ?? '',args[3] ?? '')
     const result = spawnSync(process.execPath, runnerArgs, {
       stdio: 'inherit',
       env: { ...process.env, CREW_EVOLVING: '1', CREW_SESSION: session,

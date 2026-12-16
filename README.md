@@ -13,6 +13,8 @@ The package includes the CLI, versioned core, dashboard, skills, tools, template
 
 ## Start a project
 
+See [agent contracts and the supervisor's Goal](core/roles/README.md) for the system instructions, role identities, MCP limits and acceptance examples. A session starting or a PR merging is not project completion.
+
 Run `crew init` once at the project root. It creates `.crew/config.json`, `.crew/purpose.md`, project-local `agents/`, `skills/`, `knowledge/`, and `history/tasks.jsonl`. Existing project files are preserved. It migrates the previous `.crew/project.json` configuration and `.crew/tasks.jsonl` history; a root `tasks.jsonl` moves only when the checkout has the recognized Crew 0.1.0 project marker.
 
 Use `crew status` to see the project name, pinned framework version, installed version, exact-pin compatibility, and installed core instructions path. `crew update` advances to a compatible installed version without changing the project's purpose, history, or other config fields. It rejects downgrades and major-version changes.

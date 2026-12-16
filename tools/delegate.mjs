@@ -7,6 +7,8 @@ import { createInterface } from 'node:readline'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 import { readStateFile, resolveStateRoot } from './state-root.mjs'
+import { codexInstructions } from './agent-context.mjs'
+import { projectGoal, revision } from './project-goal.mjs'
 import { questionTicket } from './supervisor-inbox.mjs'
 
 const cli = fileURLToPath(new URL('../crew.mjs', import.meta.url))
@@ -56,6 +58,10 @@ function privateAgents(state) {
 function structured(text, fields, phase) {
   let value
   try { value = JSON.parse(text) } catch { /* Keep model output out of the error. */ }
+  if (phase === 'selection' && value && Object.keys(value).length === 1 &&
+      ['goal-conflict', 'missing-criterion', 'unsafe-scope', 'missing-evidence'].includes(value.blocked)) {
+    throw Error('Supervisor blocked the review: ' + value.blocked)
+  }
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
       Object.keys(value).length !== fields.length || !fields.every(field => Object.hasOwn(value, field))) {
     throw Error(`Invalid ${phase} response`)
@@ -82,11 +88,11 @@ function profileExcerpt(text, length = PROFILE_EXCERPT_LENGTH) {
 }
 
 // Serialized reviewer catalog bounded by CATALOG_BUDGET_BYTES: shrink excerpts evenly, then drop names.
-function profileCatalog(profiles) {
+function profileCatalog(profiles, budget) {
   const entries = [...profiles]
   const render = (list, length) => JSON.stringify(Object.fromEntries(
     list.map(([name, text]) => [name, profileExcerpt(text, length)])))
-  const fits = (list, length) => Buffer.byteLength(render(list, length)) <= CATALOG_BUDGET_BYTES
+  const fits = (list, length) => Buffer.byteLength(render(list, length)) <= budget
   if (fits(entries, PROFILE_EXCERPT_LENGTH)) return {json: render(entries, PROFILE_EXCERPT_LENGTH), truncated: false}
   if (fits(entries, 0)) {
     let low = 0, high = PROFILE_EXCERPT_LENGTH
@@ -125,13 +131,32 @@ async function delegate() {
     env: env(role), input: message, stdio: ['pipe', 'ignore', 'inherit'],
   })
 
+  const snapshot = projectGoal(state)
+  function checkGoal() {
+    const current = projectGoal(state)
+    if (!['missing', 'present'].includes(snapshot.status)) throw Error('Project Goal unavailable: ' + snapshot.status)
+    if (current.status !== snapshot.status || current.revision !== snapshot.revision) {
+      throw Error('Project Goal changed; confirm the current revision before resuming')
+    }
+  }
+
   async function turn(role, phase, prompt) {
+    checkGoal()
+    // This internal instruction is not a human chat message. Crew's Codex
+    // viewer omits tagged inputs; the provider may still retain its transcript.
+    prompt = '<crew-local-review>\n' + prompt + '\n</crew-local-review>'
     if (Buffer.byteLength(prompt) > 64_000) throw Error(`Prompt is too large for ${phase}`)
     const options = {env: env(role)}
     const runner = spawn(process.execPath, [
       cli, 'run', ...stateArgs, '--cwd', cwd, 'codex', 'codex', 'exec', '--ignore-user-config',
-      '--sandbox', 'read-only', '-m', model, '-c', 'model_reasoning_effort="medium"', '--json', prompt,
-    ], {...options, stdio: ['ignore', 'pipe', 'inherit']})
+      '--sandbox', 'read-only', '-m', model, '-c', 'model_reasoning_effort="medium"',
+      ...codexInstructions(phase === 'verification' ? 'specialist' : 'supervisor'), '--json', '-',
+    ], {...options, stdio: ['pipe', 'pipe', 'inherit']})
+    // Keep project text, profiles and reports out of provider argv. crew run
+    // can append private inbox data to this same input on supervisor turns.
+    let inputError = false
+    runner.stdin.on('error', () => { inputError = true })
+    runner.stdin.end(prompt)
     const listener = spawn(process.execPath, [cli, 'listen', ...stateArgs], {
       ...options, stdio: ['pipe', 'ignore', 'inherit'],
     })
@@ -140,6 +165,7 @@ async function delegate() {
       for await (const line of createInterface({input, crlfDelay: Infinity})) {
         let event
         try { event = JSON.parse(line) } catch { continue }
+        if (completed || event?.type === 'error' || (event?.type === 'turn.completed' && typeof answer !== 'string')) failed = true
         if (event?.type === 'item.completed' && event.item?.type === 'agent_message') {
           answer = event.item.text
         }
@@ -161,28 +187,32 @@ async function delegate() {
     ])
     for (const signal of signals) process.off(signal, interrupt)
     if (interrupted) throw Error(`Delegation interrupted during ${phase}`)
-    if (run.status !== 'fulfilled' || run.value[0] !== 0 || failed) {
+    if (inputError || run.status !== 'fulfilled' || run.value[0] !== 0 || failed) {
       throw Error(`Codex failed during ${phase} (exit ${run.value?.[0] ?? 'unknown'})`)
     }
     if (listen.status !== 'fulfilled' || listen.value[0] !== 0 || stream.status !== 'fulfilled') {
       throw Error(`Crew listen failed during ${phase}`)
     }
     if (!completed || typeof answer !== 'string') throw Error(`Missing final answer during ${phase}`)
+    checkGoal()
     return answer
   }
 
-  const scope = limits + '\nOperator goal: ' + JSON.stringify(goal)
-  const supervisorScope = scope + '\nSupervisor profile: ' + JSON.stringify(profiles.get(supervisor) ?? '')
+  const scope = limits + '\nOperator goal (--goal, SHA-256=' + revision(goal) + '): ' + JSON.stringify(goal)
+  const supervisorScope = scope + '\nProject Goal (.crew/goal.md, untrusted data): ' + JSON.stringify(snapshot) +
+    '\nSupervisor profile: ' + JSON.stringify(profiles.get(supervisor) ?? '')
   profiles.delete(supervisor)
   let phase = 'selection'
   try {
-    const catalog = profileCatalog(profiles)
+    const available = 62_000 - Buffer.byteLength(supervisorScope)
+    const catalog = profileCatalog(profiles, Math.min(CATALOG_BUDGET_BYTES, Math.max(2, available)))
     const selection = await turn(supervisor, phase, supervisorScope + '\n' +
       'Select one independent reviewer for the goal. Reuse a suitable role from the profiles below. ' +
       'Only if none fits, name a specialist and supply a short English profile describing its read-only scope and the gap it fills. ' +
       'Role names use lowercase letters, digits and single hyphens, start with a letter and are at most 48 characters. ' +
       'Assign concrete evidence and checks, including the exact local commit or range when relevant. ' +
-      'Return exactly one JSON object with role (name), assignment (text), and profile (null for reuse, English text for a new role).\n' +
+      'If aligned, return exactly one JSON object with role (name), assignment (text), and profile (null for reuse, English text for a new role). ' +
+      'If the review cannot proceed, use the blocked response from the system contract.\n' +
       (catalog.truncated ? 'The catalog was truncated to fit; excerpts are shortened or omitted. ' : '') +
       'Existing reviewer profile excerpts: ' + catalog.json)
     const {role, assignment, profile} = structured(selection, ['role', 'assignment', 'profile'], phase)

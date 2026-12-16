@@ -1,5 +1,4 @@
 import { retryable } from './queue-evidence.mjs'
-import { productFeedback } from './queue-measurements.mjs'
 import { assessLessons } from './queue-quarantine.mjs'
 
 // Pilot observations can describe or veto a delivered product. They never
@@ -23,10 +22,8 @@ function opportunities(events) {
   return pairs
 }
 
-export function pilotReport(report,events,observed,history,identity) {
+export function pilotReport(report,events,observed,history,identity,external) {
   const delivered = report.criteria.filter(c => c.approval)
-  const proofs = new Map(delivered.map(c => [c.id,c.approval.proof]))
-  const external = productFeedback(report.through,proofs,observed)
   const covered = !!external && observed.coverage === 'complete'
   const quarantine = assessLessons(history,identity,report,events,external)
   const rejected = new Set(quarantine.filter(q => !q.incident).map(q => q.delivery))

@@ -1,5 +1,7 @@
 // Operator chat: runs the native Claude CLI from the project root in YOLO mode, with the Crew MCP as its only MCP server.
 import { spawn } from 'node:child_process'
+import { agentContext } from '../tools/agent-context.mjs'
+import { goalHeader, goalInput, projectGoal, visibleRequest } from '../tools/project-goal.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
@@ -164,7 +166,7 @@ const projectChatPath = state => join(area(state), 'project-chat.json')
 export const maxThreadMessages = 100
 export const maxThreadChars = 400000
 const maxTranscriptBytes = 8 * 1024 * 1024
-const clean = chat => ({sessions:chat.sessions, current:chat.current, started:chat.started, messages:chat.messages, rev:chat.rev, pending:chat.pending})
+const clean = chat => ({sessions:chat.sessions, current:chat.current, started:chat.started, messages:chat.messages, rev:chat.rev, pending:chat.pending, goalRevision:chat.goalRevision})
 
 /** Keeps the newest messages within both the count and the size budget. */
 export function boundMessages(messages) {
@@ -270,7 +272,8 @@ export async function readProjectChat(state, workspace) {
     const current = sessions.includes(value.current) ? value.current : ''
     const observed = value.pending && cleanTurn({tools:value.pending.tools, more:value.pending.more})
     const pending = value.pending && typeof value.pending.text === 'string' ? {text:value.pending.text.slice(0, maxText), at:Number(value.pending.at) || 0, ...(observed ? {tools:observed.tools, ...(observed.more ? {more:observed.more} : {})} : {})} : null
-    return {sessions, current, started:value.started !== false, messages:cleanMessages(value.messages), rev:Number.isSafeInteger(value.rev) ? value.rev : 0, pending}
+    const goalRevision = typeof value.goalRevision === 'string' && /^[0-9a-f]{64}$/.test(value.goalRevision) ? value.goalRevision : undefined
+    return {sessions, current, ...(goalRevision ? {goalRevision} : {}), started:value.started !== false, messages:cleanMessages(value.messages), rev:Number.isSafeInteger(value.rev) ? value.rev : 0, pending}
   } catch { return {sessions:[], current:'', started:true, messages:undefined, rev:0, pending:null} }
 }
 
@@ -317,7 +320,7 @@ export async function transcriptMessages(real, id, env = process.env) {
     if (!row || row.isSidechain || row.isMeta || row.isCompactSummary || (row.sessionId && row.sessionId !== id)) continue
     const at = typeof row.timestamp === 'string' ? row.timestamp : ''
     if (row.type === 'user' && !row.toolUseResult) {
-      const text = rowText(row)
+      const text = visibleRequest(rowText(row))
       if (text.trim()) { flush(); user = {text, at} }
     } else if (row.type === 'assistant' && user) {
       const text = (Array.isArray(row.message?.content) ? row.message.content : []).filter(part => part?.type === 'text' && typeof part.text === 'string').map(part => part.text).join('\n')
@@ -542,18 +545,26 @@ export async function readonlyMcpConfig({workspace, state, ticket, etendo = true
 // YOLO, for the project operator only: no approval prompts and no command sandbox. Ticket and session workers (launch.mjs) keep acceptEdits.
 const operatorModeArgs = ['--dangerously-skip-permissions', '--settings', JSON.stringify({sandbox:{enabled:false}})]
 
-const instructions = (project, ticket, etendo) => `You are the Crew operator assistant for the project "${project}", started in the project directory. ` +
-  'Answer briefly in the user\'s language. Your shell and file tools run without approval prompts or a sandbox, so only do what the user asked, ' +
-  'stay inside this project, never print or move credentials, and report only what you actually ran. ' +
+const pageHelp =
   'Use the Crew tools for sessions, worktrees and the page. ' +
   'crew_schedule_current resumes this conversation at a later time and crew_schedule_new starts a new one; both need an ISO time with a timezone. ' +
   'ui_snapshot shows what the open Crew page shows: the selected ticket (if any), the live toggle and the Claude sessions of that ticket you may continue. ' +
   'ui_select_ticket, ui_select_session and ui_set_live ask the open page to change that view; a ticket change shows up in ui_snapshot a moment later. ' +
-  'crew_status without a ticket reports the project. ' +
-  (ticket ? `The page currently shows ticket ${ticket}; treat it as context, not as a default for actions. ` : 'No ticket is selected: this is the project overview. ') +
-  (etendo ? 'crew_status, crew_start_session and crew_continue_session act on a ticket only when you pass its explicit id (ETP-n); they fail if that ticket has no worktree, so say so instead of guessing another checkout. ' +
-    'crew_create_worktree creates the ticket worktree through the workspace bin/worktree (existing worktrees are kept). crew_relocate_session moves a session that ran outside its ticket worktree; call it with apply=false first to show the plan and only apply when the user confirms.'
-    : 'This project has no Etendo ticket tools. crew_start_project_session and crew_continue_project_session start or continue a named development session (for example crew-optimization) from the project root with a configured role.')
+  'crew_status without a ticket reports the project. Use an explicit session for a named session.'
+
+function operatorPrompt({goal, previous, legacy}) {
+  return (project, ticket, etendo) => [
+    agentContext('operator'),
+    goalHeader(goal, previous),
+    legacy ? 'Legacy thread in the ticket worktree. Do not substitute its local Goal.' : 'You start in the project root.',
+    identityPattern.test(project) && 'Workspace identifier only: ' + project + '.',
+    'Crew MCP tools in this turn: ' + crewToolList(etendo).map(name => name.slice('mcp__crew__'.length)).join(', ') + '.',
+    pageHelp,
+    ticket ? 'Page selection (context, never a default target): ' + ticket + '.' : 'No ticket is selected.',
+    etendo ? 'Ticket actions require an explicit ETP-n. Do not guess worktrees or session IDs. Check placement and errors with crew_status and crew_read_session. Preview worktree creation and proven stale-lock release with dry_run=true and relocation with apply=false. Only apply when confirmed.' :
+      'This project has no Etendo ticket tools.',
+  ].filter(Boolean).join('\n')
+}
 
 // Turn deadlines: silence without progress, silence while a tool or background task runs (Bash allows 10 minutes), and the whole turn.
 const turnLimits = {idleMs:['CREW_OPERATOR_IDLE_MS', 180000], toolMs:['CREW_OPERATOR_TOOL_MS', 660000], maxMs:['CREW_OPERATOR_MAX_MS', 1800000]}
@@ -630,9 +641,11 @@ export async function runOperatorChat({workspace, state, ticket = '', text, sess
   let reserved = false, latest = null, writing = Promise.resolve(), caller = null, registering = Promise.resolve()
   try {
     // The server's record is authoritative: under the lock, every project turn resumes the one known Claude session. A page-supplied id never forks it.
-    let id = sessionId, resume = Boolean(sessionId)
+    const goal = projectGoal(state)
+    let id = sessionId, resume = Boolean(sessionId), previous
     if (!legacy) {
       const chat = await recoverThread(state, workspace, env)
+      previous = chat.goalRevision
       id = chat.current || randomUUID()
       // A first turn reserves its id before Claude runs, so a failed or timed-out turn is retried on the same session, never on a new one.
       resume = Boolean(chat.current) && (chat.started || await sessionExists(real, id, env))
@@ -641,10 +654,14 @@ export async function runOperatorChat({workspace, state, ticket = '', text, sess
         messages:stored.messages ?? [], started:resume, pending:{text, at:Date.now()}}))
       reserved = true
     }
+    const instructions = operatorPrompt({goal, previous, legacy})
     await writeJson(config, mcpServerConfig({workspace:real, state:realState, chatSession:id, etendo, env}))
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--mcp-config', config, '--strict-mcp-config', ...operatorModeArgs,
       '--allowedTools', crewToolList(etendo).join(','), '--append-system-prompt', instructions(basename(real), ticket, etendo),
       ...(resume ? ['--resume', id] : ['--session-id', id])]
+    // Bind the Goal only to provider input. Keep the original request in the visible thread.
+    const request = text
+    text = goalInput(goal, request)
     // Tools the CLI has reported so far are stored with the pending turn (one write at a time, newest wins), so the thread poll that
     // already exists shows them. Nothing is polled or guessed beyond what the CLI printed.
     const publish = observed => {
@@ -672,7 +689,8 @@ export async function runOperatorChat({workspace, state, ticket = '', text, sess
       // If the CLI reports a different session for the turn it just ran, that one holds the conversation now: the next turn resumes it.
       const final = reported || id, at = new Date().toISOString()
       await updateProjectChat(state, workspace, stored => ({...stored, sessions:[...stored.sessions, final], current:final, started:true, pending:null,
-        messages:boundMessages([...(stored.messages ?? []), {id:randomUUID(), role:'user', text, at}, {id:randomUUID(), role:'operator', text:reply, at:new Date().toISOString(), ...(turn ? {turn} : {})}])}))
+        goalRevision:goal.revision ?? stored.goalRevision,
+        messages:boundMessages([...(stored.messages ?? []), {id:randomUUID(), role:'user', text:request, at}, {id:randomUUID(), role:'operator', text:reply, at:new Date().toISOString(), ...(turn ? {turn} : {})}])}))
       id = final
     }
     return {reply, sessionId: id, ...(turn ? {turn} : {})}

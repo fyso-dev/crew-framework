@@ -1,4 +1,5 @@
 import { constants as fsConstants, fchmodSync, openSync, readFileSync, closeSync, writeSync, existsSync } from 'node:fs'
+import { agentContext } from './tools/agent-context.mjs'
 import { cleanTerminalText, codexTurn } from './tools/codex-turn.mjs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -39,7 +40,7 @@ function evolutionTask(goal, history, { session, agent, model }, summaryPath) {
   return [
     identity,
     state,
-    goal,
+    'Operator Goal (.crew/goal.md, trimmed SHA-256=' + history.key + '): ' + goal,
     evolutionPrompt(history.recent),
     ...(summaryPath === undefined ? [] : [
       `The operator authorized this literal summary destination: ${JSON.stringify(summaryFile)}. If you earn a resolved candidate, you may author a sanitized summary there or use an existing prepared summary. Keep private history, raw evidence, and raw lesson text out of it. The host can use the file to create a local draft for independent review. Sharing still requires separate approval.`,
@@ -86,7 +87,8 @@ function logBlock(fd, title, body, session, agent, model) {
   writeSync(fd, header + body + (body.endsWith('\n') ? '' : '\n'))
 }
 
-const invokeCodex = (prompt, onMessage, options) => codexTurn(prompt, onMessage, { ...options, evolving })
+const invokeQueueCodex = (prompt, onMessage, options) =>
+  codexTurn(prompt, onMessage, { ...options, evolving:true, mode:options.review ? 'reviewer' : 'queue-worker' })
 
 function materializeProposal(record, expectedPath) {
   try {
@@ -102,7 +104,9 @@ function materializeProposal(record, expectedPath) {
 }
 
 async function runTurn(task, { session, agent, model }, history, checkOutcome) {
-  const instructions = instructionBlock(agent)
+  // Plain debug honors the user's Codex config. Add its contract in band
+  // rather than replacing any configured developer instructions.
+  const instructions = (evolving ? '' : agentContext('debug') + '\n') + instructionBlock(agent)
   const prompt = `=== CREW INSTRUCTIONS ===\n${instructions}\n=== TASK ===\n${task}`
   const fd = ensurePrivateLog(session)
   try {
@@ -116,11 +120,11 @@ async function runTurn(task, { session, agent, model }, history, checkOutcome) {
       recordEvolutionOutcome(history, { status: 'blocked', outcome, evidence: evidenceText, next, blocker }, evidence())
 
     try {
-      usage = await invokeCodex(prompt, text => {
+      usage = await codexTurn(prompt, text => {
         logBlock(fd, 'RESPONSE', text, session, agent, model)
         finalMessage = text
         if (!evolving) process.stdout.write(text.endsWith('\n') ? text : text + '\n')
-      })
+      }, { evolving, mode:evolving ? 'evolution' : 'debug' })
     } catch (error) {
       usage = error.usage ?? null
       if (evolving) failure('Evolution model turn failed',
@@ -268,12 +272,12 @@ async function main() {
     const queue = process.argv[6]
     if (process.argv[7]) {
       const { planCommand } = await import('./tools/queue-plan.mjs')
-      process.exitCode = planCommand(stateRoot,process.argv[7],identity,process.argv[8] || undefined,process.argv[9])
+      process.exitCode = planCommand(stateRoot,process.argv[7],identity,process.argv[8] || undefined,process.argv[9],process.argv[10])
       return
     }
     if (queue) {
       const { runQueue } = await import('./tools/evolution-queue.mjs')
-      process.exitCode = await runQueue({ root: stateRoot, name: queue, budget, identity, invokeCodex })
+      process.exitCode = await runQueue({ root: stateRoot, name: queue, budget, identity, invokeCodex:invokeQueueCodex })
     } else process.exitCode = await evolve(identity)
   } else {
     await runTurn(readTask(), identity)
