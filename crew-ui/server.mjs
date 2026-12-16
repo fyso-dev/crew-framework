@@ -29,7 +29,7 @@ import { createTicketWorktree } from './worktree-action.mjs'
 import { clearStaleTask, reconcileLocks, taskLocks } from './task-locks.mjs'
 import { launchProjectSession } from './launch.mjs'
 import { createAdapterRegistry, loadAdapters } from './launch-adapters.mjs'
-import { archiveSession, archiveView, restoreSession } from './session-archive.mjs'
+import { archiveSession, archiveSessions, archiveView, restoreSession, restoreSessions } from './session-archive.mjs'
 import { createDispatcher, startScheduler } from './scheduler.mjs'
 
 // The Markdown module is inlined so the page stays a single script under the CSP.
@@ -502,7 +502,8 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       try { return json(200, {...await readThread(state, workspace), details:{name:basename(workspace), cwd:workspace, sessions:(await readProjectChat(state, workspace)).sessions.length}}) } catch { return json(500, {error:'Operator request failed'}) }
     }
     // "Iniciar" and "Archivar" of the page. Local, same origin and this project only; launching also needs the operator's mode.
-    if (req.url === '/project-sessions' || req.url === '/project-sessions/start' || req.url === '/session-archive/archive' || req.url === '/session-archive/restore') {
+    if (req.url === '/project-sessions' || req.url === '/project-sessions/start' || req.url === '/session-archive/archive' || req.url === '/session-archive/restore' ||
+        req.url === '/session-archive/archive-uuid' || req.url === '/session-archive/restore-uuid') {
       const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
       const origin = 'http://' + host
       const site = req.headers['sec-fetch-site']
@@ -527,6 +528,14 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         if (size > 32768) return json(413, {error:'El pedido es demasiado largo.'})
         let body
         try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return json(400, {error:'Pedido inválido.'}) }
+        // Bulk archive of the sessions named by a bare UUID: the body is an empty object.
+        if (req.url.endsWith('-uuid')) {
+          if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length) return json(400, {error:'Pedido inválido.'})
+          if (req.url === '/session-archive/restore-uuid') return json(200, {restored:(await restoreSessions(state, name => uuidPattern.test(name))).length})
+          const {names, live} = await knownSessions()
+          const result = await archiveSessions(state, [...names].filter(name => uuidPattern.test(name)), {live})
+          return json(200, {archived:result.archived.length, skipped:result.skipped, sessions:result.archived})
+        }
         const allowed = launching ? ['session', 'agent', 'model', 'prompt'] : ['session']
         if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !allowed.includes(key)) ||
             typeof body.session !== 'string' || !identityPattern.test(body.session)) return json(400, {error:'Pedido inválido.'})
