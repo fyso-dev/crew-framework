@@ -556,12 +556,10 @@ export async function stewardMcpConfig({workspace, state, etendo = false, env = 
 const operatorModeArgs = ['--dangerously-skip-permissions', '--settings', JSON.stringify({sandbox:{enabled:false}})]
 
 const pageHelp =
-  'Use the Crew tools for sessions, worktrees and the page. ' +
-  'crew_schedule_current resumes this conversation at a later time and crew_schedule_new starts a new one; both need an ISO time with a timezone. ' +
-  'ui_snapshot shows what the open Crew page shows: the selected ticket (if any), the live toggle and the Claude sessions of that ticket you may continue. ' +
-  'ui_select_ticket, ui_select_session and ui_set_live ask the open page to change that view; a ticket change shows up in ui_snapshot a moment later. ' +
-  'Read taskHistory[taskKeys[session]], taskRoles, taskRetry, taskRequireEvidence and taskTransitions before a handoff. Record summary, evidence, next, blocker if any and the responsible role with ui_set_task_status.handoff. For evidence-required stages verify the source of truth and cite its record. Never infer a merge from CI or simulate intermediate transitions. Never include secrets. Use waiting for a known pending check with a follow-up and blocked for required intervention. Do not promise automatic resumption without a scheduled job. Report the actual returned status, including escalations. ' +
-  'Use ui_snapshot to inspect taskKeys and taskStatuses. The project-defined source of truth takes precedence. Mirror verified task changes with ui_set_task_status using an explicit session. A Crew status change never authorizes external updates. A successful command alone does not mean the task is done. ' +
+  'Schedule current or new conversations with a zoned ISO time. Only promise automatic resumption with a scheduled job. ' +
+  'Check ui_snapshot for selection, resumable sessions, live mode, task history, roles, transitions, retries and evidence rules. ' +
+  'Mirror verified project records with ui_set_task_status for an explicit session. Include summary, evidence, next action, blocker and role in handoff. Exclude secrets. ' +
+  'Never infer completion from CI, simulate transitions or authorize external changes from local status. Use waiting for pending checks and blocked for intervention. Report the returned state including escalation. ' +
   'crew_status without a ticket reports the project. Use an explicit session for a named session.'
 
 function operatorPrompt({goal, previous, legacy}) {

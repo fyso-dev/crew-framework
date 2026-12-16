@@ -1289,12 +1289,13 @@ function render(force = false) {
     button.type = 'button';
     button.dataset.ticket = key;
     button.title = key || 'Todas las sesiones';
-    button.append(element('span', undefined, 'dot ' + (key ? sessionState(key) : 'idle')), element('span', key || 'Todas las sesiones', key ? 'label' : 'label all'),
+    const label = element('span', key || 'Todas las sesiones', key ? 'label' : 'label all');
+    button.append(element('span', undefined, 'dot ' + (key ? sessionState(key) : 'idle')), label,
       element('span', String(key ? counts.get(key) ?? 0 : sessionEvents.length), 'count'));
     if (key && !taskFilter.hidden) {
       button.dataset.status = taskStatus(key);
       const status = taskStatusLabels[taskStatus(key)];
-      button.querySelector('.label').append(element('span', status, 'status-line'));
+      label.append(element('span', status, 'status-line'));
       button.title = key + ' · ' + status;
     }
     button.setAttribute('aria-current', String(!improvementView() && !progressView() && !optimizationView() && !catalogView() && key === selected));

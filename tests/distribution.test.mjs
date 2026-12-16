@@ -116,6 +116,7 @@ function roleUi(html, data, {hash = '',mode = 'project-transcripts',storage = ne
       this.children.splice(before ? this.children.indexOf(before) : this.children.length, 0, node)
       node.remove = () => { this.children = this.children.filter(child => child !== node) }
     }
+    get options() { return this.children }
     get childElementCount() { return this.children.filter(child => child instanceof Node).length }
     get lastElementChild() { return this.children.at(-1) }
     closest() { return this }
@@ -150,6 +151,9 @@ function roleUi(html, data, {hash = '',mode = 'project-transcripts',storage = ne
   let nextId = 0
   const script = html.split('<script>')[1].split('</script>')[0].replace(/\brefresh\(\);\s*$/, '')
   const ui = runInNewContext(script + '\n({refresh, roleLabel})', {
+    Option:class extends Node {
+      constructor(text, value) { super('option'); this.textContent = text; this.value = value }
+    },
     document, location, URL, URLSearchParams, AbortSignal, setInterval() {}, setTimeout() {},
     Date:class extends Date { static now() { return super.now() + elapsed } },
     crypto:{randomUUID:() => '00000000-0000-4000-8000-' + String(++nextId).padStart(12,'0')},

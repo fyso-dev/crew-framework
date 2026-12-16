@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // isolated-test: `node --test` sobre archivos de un worktree del crew, con un HOME temporal.
 const fs = require('node:fs')
 const os = require('node:os')
@@ -79,4 +78,3 @@ function main({root = process.cwd(), homeName = 'CREW_TEST_APP_HOME', caddyName 
   process.exit(result.status ?? 1)
 }
 module.exports = main
-if (require.main === module) main()

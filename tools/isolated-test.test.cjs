@@ -6,7 +6,7 @@ const os = require('node:os')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 
-const tool = path.join(__dirname, 'isolated-test.cjs')
+const tool = path.join(__dirname, 'isolated-runner.cjs')
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-worktrees-'))
 const worktrees = path.join(root,'worktrees')
 fs.mkdirSync(worktrees)
