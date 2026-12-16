@@ -6,12 +6,15 @@ import { spawnSync } from 'node:child_process'
 import { randomInt, randomUUID } from 'node:crypto'
 import { cpSync, readFileSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
+import { createInterface } from 'node:readline'
 import { hash } from '../../tools/queue-check.mjs'
 import { sourceCli } from './evolution-queue.mjs'
 import { planned, worker } from './queue-plan.mjs'
 
-const live = process.argv[2] === '--live'
-if (process.argv.length !== (live ? 3 : 2)) throw Error('Expected no arguments or --live')
+const flags = process.argv.slice(2)
+const live = flags.includes('--live')
+const observe = flags.includes('--observe')
+if (flags.length !== Number(live)+Number(observe)) throw Error('Expected [--live] [--observe]')
 const model = live ? process.env.CREW_MODEL : 'fixture'
 if (!model) throw Error('Set CREW_MODEL explicitly for a live comparison')
 if (live && spawnSync('codex',['login','status'],{stdio:'ignore',timeout:15000}).status !== 0) {
@@ -49,7 +52,27 @@ function command(state,...args) {
   return res
 }
 
-function run(stage,index,mode,[raw,expected]) {
+// Optional external observer. The treatment, number of retries and results
+// stay private until all observations are made. Only timing fields cross
+// this boundary. The observer cannot supply grades, plans or commands.
+const input = observe ? createInterface({input:process.stdin,terminal:false}) : null
+const lines = input?.[Symbol.asyncIterator]()
+const results = []
+function emit(row) {
+  if (observe) results.push(row)
+  else console.log(JSON.stringify(row))
+}
+async function measure(report,trial) {
+  if (!observe) return live ? null : {coverage:'complete',interventions:[]}
+  console.error(JSON.stringify({trial,phase:'end',through:report.through}))
+  const {value} = await lines.next()
+  if (!value) return null
+  const reply = JSON.parse(value)
+  if (reply?.through !== report.through) return null
+  return {coverage:reply.coverage,interventions:reply.interventions}
+}
+
+async function run(stage,index,mode,[raw,expected]) {
   const name = stage === 'training' ? 'batch' : 'evaluation'
   fx.put('raw.txt',raw)
   fx.put('clean.txt','unfinished draft\n')
@@ -62,6 +85,8 @@ function run(stage,index,mode,[raw,expected]) {
   // policy and model. No trial may donate a lesson to another trial.
   const state = name === 'batch' ? fx.state : join(fx.root,randomUUID())
   if (state !== fx.state) cpSync(fx.state,state,{recursive:true})
+  const trial = randomUUID()
+  if (observe) console.error(JSON.stringify({trial,phase:'start',task:'slug'}))
   const start = performance.now()
   const result = command(state,'evolve','--queue',name,'--supervise','3')
   const elapsedMs = Math.round(performance.now()-start)
@@ -70,22 +95,21 @@ function run(stage,index,mode,[raw,expected]) {
   if (!step) throw Error('Missing plan report at '+stage)
   const correct = result.status === 0 && step.reference === 'matched' && fx.get('clean.txt') === expected
   const directory = join(state,'.crew','history')
-  // Only the offline harness attests to complete scripted coverage. No live
-  // human observation channel is attached to this unattended experiment.
-  if (!live) writeFileSync(join(directory,name+'.measurements.json'),JSON.stringify({
-    plan:report.plan.id,through:report.through,coverage:'complete',interventions:[],
+  const measurement = await measure(report,trial)
+  if (measurement) writeFileSync(join(directory,name+'.measurements.json'),JSON.stringify({
+    plan:report.plan.id,through:report.through,...measurement,
   }))
   const pilot = JSON.parse(command(state,'plan',name,'pilot').stdout)
-  const row = {experiment,provider:live ? 'codex' : 'fixture',model,stage,index,mode,
+  const row = {experiment,trial,through:report.through,provider:live ? 'codex' : 'fixture',model,stage,index,mode,
     status:report.status,reason:step.reason ?? null,correct,turns:report.turns,retries:report.retries,
     preflights:report.preflights,reviews:report.reviews,checks:report.checks,elapsedMs,
     tokens:live ? report.tokens : null,actualCostUSD:pilot.actualCostUSD,
     interventionStatus:pilot.interventionStatus,humanSecondsPerStart:pilot.humanSecondsPerStart}
-  console.log(JSON.stringify(row))
+  emit(row)
   if (!correct || pilot.correct !== 1) throw Error('Stop on an unverified delivery at '+stage)
   assert.equal(step.worker,'author')
   assert.equal(step.approval.decision,'approve')
-  assert.equal(pilot.humanSecondsPerStart,live ? null : 0)
+  if (!observe) assert.equal(pilot.humanSecondsPerStart,live ? null : 0)
   assert.equal(report.preflights,Number(mode === 'diagnostic'))
   return {row,step}
 }
@@ -93,20 +117,24 @@ function run(stage,index,mode,[raw,expected]) {
 try {
   if (!live) worker(fx,'paired')
   writeFileSync(fx.checkPath,check)
-  const first = run('training',0,'off',seed)
+  const first = await run('training',0,'off',seed)
   const source = fx.outcomes().find(o => o.id === first.step.approval.event && o.lesson)
   if (!source) {
-    console.log(JSON.stringify({experiment,status:'unexposed',reason:'no-verified-training-correction'}))
+    emit({experiment,status:'unexposed',reason:'no-verified-training-correction'})
     process.exitCode = 2
   } else {
     const offset = randomInt(2)
     for (const [index,sample] of holdouts.entries()) {
       const order = (index+offset)%2 ? ['off','diagnostic'] : ['diagnostic','off']
       for (const mode of order) {
-        const {row,step} = run('evaluation',index,mode,sample)
+        const {row,step} = await run('evaluation',index,mode,sample)
         assert.equal(step.lesson,mode === 'off' ? null : source.id)
         if (!live) assert.equal(row.retries,Number(mode === 'off'))
       }
     }
   }
-} finally { fx.cleanup() }
+} finally {
+  input?.close()
+  fx.cleanup()
+  for (const row of results) console.log(JSON.stringify(row))
+}
