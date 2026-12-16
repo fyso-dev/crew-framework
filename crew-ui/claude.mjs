@@ -113,13 +113,18 @@ export async function claudeEvents(workspace, crew, projects = join(homedir(), '
         const direct = rel[0] === 'worktrees' && /^ETP-\d+$/.test(rel[1]) ? rel[1] : null
         if (generic ? !inWorkspace(workspace,root.cwd) : !direct && root.cwd !== workspace && !inWorkspace(workspace,root.cwd)) continue
         const prompt = userText(root)
+        // Etendo: a project session (poc-*, review-ETP-n, pm) runs from the workspace root with a prompt that names no ticket, so
+        // resolveClaude cannot place it. Crew's own registry already records which session started it, and its START line is
+        // labelled claude-<first 8 of the id>: that binding is exact, not inferred from the prompt.
+        const labelled = binding && !generic && !direct
+          ? crew.find(event => event.type === 'activity' && /^START\b/.test(event.text) && event.session === binding.session && event.action === 'claude-' + id.slice(0,8)) : null
         const match = generic ? starts.find(event => event.boundId === id)
-          : resolveClaude(starts,direct,prompt,root.timestamp,id)
-        if (!generic && !direct && !match) continue
-        const session = generic ? match?.session ?? binding.session : direct ?? match.session
+          : resolveClaude(starts,direct,prompt,root.timestamp,id) ?? labelled
+        if (!generic && !direct && !match && !binding) continue
+        const session = generic ? match?.session ?? binding.session : direct ?? match?.session ?? binding.session
         const main = await follow(path, file, stat, createState, consume(id, workspace))
         found.push({id, match, main, started:String(root.timestamp), session, cwd:root.cwd,
-          agent:match?.agent ?? (generic ? binding.agent ?? 'Agente' : 'Claude'), subagents:await subagentMessages(join(base, id)),
+          agent:match?.agent ?? (generic ? binding.agent ?? 'Agente' : binding?.agent ?? 'Claude'), subagents:await subagentMessages(join(base, id)),
           instructions:{recorded:{time:String(root.timestamp), text:bounded(prompt, 16000)}, role:match?.agent ?? binding?.agent ?? null}})
       } catch { /* A concurrent write or rotation must not stop the feed. */ }
       finally { await file?.close() }

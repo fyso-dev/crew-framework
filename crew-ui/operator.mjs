@@ -127,8 +127,8 @@ export async function recordSession(state, ticket, kind, id) {
 
 /** Claude sessions this project's own records bind to it, by id: launches and earlier ticket chats in the registry, plus the
  *  project operator conversation. A native transcript that is merely located under the project folder is not one of them. */
-export async function ownedSessions(state, workspace) {
-  const owned = new Map((await readProjectChat(state, workspace)).sessions.map(id => [id, {session:id, agent:null}]))
+export async function ownedSessions(state, workspace, {projectChat = true} = {}) {
+  const owned = new Map(projectChat ? (await readProjectChat(state, workspace)).sessions.map(id => [id, {session:id, agent:null}]) : [])
   for (const [session, entry] of Object.entries(await readRegistry(state))) {
     if (!identityPattern.test(session)) continue
     for (const kind of ['chat', 'dev']) for (const id of Array.isArray(entry?.[kind]) ? entry[kind] : []) {
