@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { hash, queueEnvironment, revision, safeOutputs, validFile, validId } from './queue-check.mjs'
 import { join } from 'node:path'
 import { journal, records } from './queue-journal.mjs'
-import { revokedLessons } from './project.mjs'
+import { lessonRestrictions } from './project.mjs'
 import { digest as artifactDigest, replay, terminal } from './queue-evidence.mjs'
 import { discard } from './queue-work.mjs'
 import { planReport } from './queue-report.mjs'
@@ -198,7 +198,7 @@ export function ensurePlan(input,identity,audit,reason) {
       maxTurns > current.maxTurns || (current.fingerprint === fingerprint && !invalidated.length))) {
     throw Error('invalid-revision')
   }
-  chooseTeam(input,outcomes,revokedLessons(input.root,outcomes),events)
+  chooseTeam(input,outcomes,lessonRestrictions(input.root,outcomes,identity),events)
   const plan = {kind:'plan',name,id:randomUUID(),at:new Date().toISOString(),session:identity.session,
     author:identity.agent,model:identity.model,workspace,fingerprint,version:(current?.version ?? 0)+1,
     substitute:permissions.includes('substitute'),

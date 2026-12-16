@@ -7,7 +7,7 @@ import { improved, passed, strategy } from './queue-evidence.mjs'
 // from the original verified attempt. Never copy text into an instruction.
 export function evidence(row,scope,check,retired,load,history) {
   const source = row.queue
-  if (retired.has(row.id)) return {reason:'revoked'}
+  if (retired.has(row.id)) return {reason:retired.get(row.id)}
   if (source?.scope !== scope) return {reason:'different-context'}
   if (row.status === 'resolved' && row.lesson?.scope === 'local' && source.strategy === strategy &&
       validId(row.id) && validId(source.name)) {

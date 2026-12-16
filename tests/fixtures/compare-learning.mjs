@@ -56,7 +56,8 @@ function run(fx,name,files) {
     diagnosis:first.diagnosis?.code ?? null,learning:first.learning}
 }
 
-for (const [sample,[input,line,count]] of samples.entries()) {
+function compare(profile,sample,[input,line,count]) {
+  const equal = profile === 'equal'
   for (const draft of [false,true]) {
     for (let i = 0; i < variants.length; i++) {
       const variant = variants[(i+sample+Number(draft))%variants.length]
@@ -68,7 +69,7 @@ for (const [sample,[input,line,count]] of samples.entries()) {
         const reuse = variant === 'draft-only' ? {mode:'diagnostic',draftOnly:['normalize']} : {mode:variant}
         fx.setup({references:{batch:pin(seed),next:pin(holdout)},reuse})
         writeFileSync(fx.checkPath,check)
-        worker(fx,'comparison')
+        worker(fx,equal ? 'equal' : 'comparison')
         const training = run(fx,'batch',seed)
         assert.equal(training.retries,1)
         fx.put('other.txt',input)
@@ -81,10 +82,19 @@ for (const [sample,[input,line,count]] of samples.entries()) {
         assert.equal(test.learning.preferred,preferred)
         assert.equal(test.learning.diagnostic,diagnostic)
         assert.equal(test.preflights,Number(diagnostic))
-        assert.equal(test.retries,Number(!preferred && !(draft && diagnostic)))
-        console.log(JSON.stringify({experiment,node:process.version,installed:!!cli,provider:'fixture',
+        const canWorkUnaided = !equal && preferred
+        assert.equal(test.retries,Number(!canWorkUnaided && !(draft && diagnostic)))
+        assert.equal(test.checks,2 + test.retries + test.preflights)
+        assert.equal(test.actor,preferred ? 'cleanup' : 'backup')
+        console.log(JSON.stringify({experiment,node:process.version,installed:!!cli,provider:'fixture',profile,
           sample,variant,draft,training,test}))
       } finally { fx.cleanup() }
     }
   }
+}
+
+// Alternate the starting condition. Each pair still trains from a fresh state.
+for (const [sample,inputs] of samples.entries()) {
+  const order = sample % 2 ? ['equal','specialist'] : ['specialist','equal']
+  for (const profile of order) compare(profile,sample,inputs)
 }

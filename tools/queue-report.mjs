@@ -19,6 +19,7 @@ function summarize(events,observations,task) {
   const checks = selected.flatMap(e => [e.preflight,e.from === 'checking' ? e.check : null]).filter(Boolean)
   return {attempts:count(selected,'working'),retries:count(selected,'retry'),reviews:count(selected,'reviewing'),
     checks:checks.length,preflights:selected.filter(e => e.preflight).length,interventions,
+    interventionStatus:complete ? 'measured' : 'unmeasured',
     checkMs:checks.every(c => Number.isFinite(c.durationMs)) ? checks.reduce((n,c) => n+c.durationMs,0) : null}
 }
 
@@ -99,5 +100,5 @@ export function planReport(input,identity,{events},action) {
       invalidated:plan.invalidated,maxTurns:plan.maxTurns,model:plan.model},
     ...totals(turns,observed),...summarize(events,observed),
     measurements:observed.source,coverage:observed.coverage}
-  return action === 'pilot' ? pilotReport(report,events,observed) : report
+  return action === 'pilot' ? pilotReport(report,events,observed,input.history,identity) : report
 }

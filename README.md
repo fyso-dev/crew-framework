@@ -212,13 +212,14 @@ For optional human activity and actual charges, supply `../state/.crew/history/b
 ```json
 {
   "plan":"PLAN_ID",
+  "through":"LAST_EVENT_ID",
   "coverage":"partial",
   "interventions":[{"task":"line","kind":"approval","seconds":30}],
   "charges":[{"event":"WORKER_LAUNCH_EVENT_ID","usd":0.02}]
 }
 ```
 
-Use `approval` for a mandatory decision, `assistance` for an extra human intervention and `consultation` for a status inquiry. Exclude the initial request. Use `complete` only if every relevant human channel was observed across the run. `knownCostUSD` counts supplied charges. `actualCostUSD` needs a charge for every turn in the subtotal. Invalid, duplicate or out-of-date measurements cannot contribute to totals or change acceptance.
+Use `approval` for a mandatory decision, `assistance` for an extra human intervention and `consultation` for a status inquiry. Exclude the initial request. Use `complete` only if every relevant human channel was observed across the run. Copy `through` from the latest report and include an explicit `interventions` list. An observed run with no activity uses `[]`. Missing or partial coverage leaves `interventionStatus` at `unmeasured` and active seconds at `null`. `knownCostUSD` counts supplied charges. `actualCostUSD` needs a charge for every turn in the subtotal. Invalid, duplicate or out-of-date measurements cannot contribute to totals or change acceptance.
 
 ### Optional controls for planned queues
 
@@ -228,7 +229,9 @@ Use the [engineering guide](docs/self-management.md) for a complete example, the
 - Set `evolution.queue.reuse.mode` to `off`, `worker`, `diagnostic` or `both` (default). Add check names to `reuse.draftOnly` to skip those lessons when the destination is absent. Inspect `criteria[].learning` and `criteria[].reference` in the plan report. An invalidated or independently rejected correction cannot guide a new attempt.
 - Both settings belong in the operator's external project. Either setting requires a planned queue. Use `revise` with a reason for changes affecting an existing plan.
 
-For a [measured pilot](docs/self-management.md#measure-a-pilot), include `through` from the current report in the measurements file alongside `plan` and complete intervention coverage. Supply proof-bound `assessments` for products without pinned references. Run `crew plan --state-root ../state batch pilot` to measure correct deliveries, autonomous handoffs, interventions and verified corrections. The command exits 0 only for a verified pilot. Inspect its counts before drawing conclusions about autonomy.
+For a [measured pilot](docs/self-management.md#measure-a-pilot), include `through` from the current report in the measurements file alongside `plan` and complete intervention coverage. Supply proof-bound `assessments` for products without pinned references. Run `crew plan --state-root ../state batch pilot` to measure correct deliveries, automatic handoffs, `humanSecondsPerStart` and verified corrections. The command exits 0 only for a verified pilot. Inspect its counts before drawing conclusions about autonomy.
+
+Run the pilot before rotating measurements. A valid rejection of a reused product quarantines the actual source across restarts. Inspect `quarantine` and preserve the private journal and cursor. See the [validation checklist](docs/learning-validation.md) for the controls and remaining live trial.
 
 ## Evolve a project
 

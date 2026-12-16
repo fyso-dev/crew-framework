@@ -25,8 +25,17 @@ export function append(file, record) {
 // publish. A shorter, still parseable prefix must never redispatch a worker.
 export function journal(history, name) {
   if (!validId(name)) throw Error('Invalid journal name')
-  const path = join(history,name + '.events.jsonl')
-  const cursorPath = join(history,name + '.events.head')
+  return linkedLog(history,name + '.events',name)
+}
+
+// Keep safety decisions outside task history and every queue's namespace.
+export function quarantineJournal(history) {
+  return linkedLog(history,'lessons.quarantine','lessons.quarantine')
+}
+
+function linkedLog(history,stem,name) {
+  const path = join(history,stem + '.jsonl')
+  const cursorPath = join(history,stem + '.head')
   const raw = readStateFile(cursorPath,{optional:true})
   const cursor = raw === null ? null : JSON.parse(raw)
   const events = records(path)

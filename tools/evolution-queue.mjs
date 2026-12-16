@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { appendSessionLog } from './state-root.mjs'
 import { hash, queueEnvironment, queueInputs, runCheck, safeOutputs, validId } from './queue-check.mjs'
 import { proposeTool, toolDirectory } from './tool-registry.mjs'
-import { revokedLessons } from './project.mjs'
+import { lessonRestrictions } from './project.mjs'
 import { evidence, ineligible, reuseDecision } from './queue-memory.mjs'
 import { terminal, strategy, retryable, digest, proofFor, improved,
   validTransition, replay, replacement } from './queue-evidence.mjs'
@@ -86,13 +86,12 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
     const last = latest.get(task.id)
     return last?.to !== 'done' || digest(task) === last.revision
   })
-  const retired = revokedLessons(root,outcomes)
   const currentRevision = (task,event) => {
     if (!plan) return digest(task)
     try { return stagedRevision(history,task,event) } catch { return null }
   }
 
-  function canReuse(row,task) {
+  function canReuse(row,task,retired) {
     const load = id => id === name ? events : journal(history,id).events
     const found = evidence(row,scope(task),checks.get(task.context).digest,retired,load,history)
     return Boolean(found.done && (!plan || !ineligible(stepFor(task),found)))
@@ -119,7 +118,6 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
     }
     append(file, result)
     outcomes.push(result)
-    if (result.queue.retired) retired.add(result.queue.retired)
   }
 
   if (!currentApprovals()) return stop('stale-work', 2)
@@ -287,10 +285,14 @@ export async function runQueue({ root, name, budget, identity, invokeCodex }) {
     if (last) {
       details.diagnosis = { reason: last.reason, code: last.diagnosis }
     } else {
+      // An independent product rejection can arrive while another step runs.
+      let retired
+      try { retired = lessonRestrictions(root,outcomes,identity) }
+      catch { return stop('checkpoint-mismatch',2) }
       const selected = step?.memory?.selected
       const lesson = step?.reuse?.mode === 'off' ? null : selected
-        ? outcomes.find(row => row.id === selected && canReuse(row,task))
-        : outcomes.findLast(row => canReuse(row,task))
+        ? outcomes.find(row => row.id === selected && canReuse(row,task,retired))
+        : outcomes.findLast(row => canReuse(row,task,retired))
       if (step) {
         details.learning = reuseDecision(step,lesson,details.original)
         if (selected && details.learning.reason) {

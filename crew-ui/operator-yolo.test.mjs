@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { waitForLaunchCleanup } from '../tests/fixtures/launch-drain.mjs'
 import { launch } from './launch.mjs'
 import { genericAdapter } from './launch-adapters.mjs'
 import { recordSession, runOperatorChat, workspaceId } from './operator.mjs'
@@ -77,5 +78,9 @@ test('a session worker keeps acceptEdits: no bypass, no sandbox override', async
     const {argv} = calls[0]
     assert.equal(value(argv, '--permission-mode'), 'acceptEdits')
     assert.ok(!argv.some(arg => /dangerously|bypass|sandbox/.test(arg)) && !argv.includes('--settings'))
-  } finally { await rm(root, {recursive:true, force:true}) }
+  } finally {
+    // The fake logs its arguments before the detached Crew runner writes its final status.
+    try { await waitForLaunchCleanup(state) }
+    finally { await rm(root, {recursive:true, force:true}) }
+  }
 })

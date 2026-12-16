@@ -41,8 +41,9 @@ test('correct-count', () => {
   return {...fx,actions,setup,save,plan,get,put}
 }
 
-export function worker(fx,mode='ok') {
-  const stub = '#!' + process.execPath + '\n' + 'const mode = ' + JSON.stringify(mode) + '\n' + String.raw`const fs = require('node:fs')
+export function worker(fx,mode='ok',pauseAt=null) {
+  const stub = '#!' + process.execPath + '\n' + 'const mode = ' + JSON.stringify(mode) +
+    '\nconst pauseAt = ' + JSON.stringify(pauseAt) + '\n' + String.raw`const fs = require('node:fs')
 const path = require('node:path')
 const root = path.dirname(__dirname)
 const file = path.join(root,'calls')
@@ -65,13 +66,18 @@ const finish = value => {
 }
 const raw = fs.readFileSync(task.inputs[0],'utf8')
 const dest = task.files[0]
-const expected = mode === 'tool-review' ? 'FAIL 9\n' : (task.context === 'normalize' ? raw.trim().toLowerCase() : String(raw.trim().length)) + '\n'
+const expected = mode === 'paired' ? raw.trim().toLowerCase().split(/\s+/).join('.')+'\n' :
+  mode === 'tool-review' ? 'FAIL 9\n' : (task.context === 'normalize' ? raw.trim().toLowerCase() : String(raw.trim().length)) + '\n'
 if (review) {
   const actual = fs.readFileSync(dest,'utf8')
   if (mode === 'review-edit') fs.appendFileSync(dest,'modified')
-  if (mode === 'hold-review') {
+  if (mode === 'hold-review' || task.id === pauseAt) {
+    fs.writeFileSync(path.join(root,'review-started'),'')
     const timer = setInterval(() => {
-      if (fs.existsSync(path.join(root,'release'))) { clearInterval(timer); process.exit(0) }
+      if (!fs.existsSync(path.join(root,'release'))) return
+      clearInterval(timer)
+      if (mode === 'hold-review') process.exit(0)
+      finish({attempt,proof,decision:actual === expected ? 'approve' : 'changes'})
     },20)
   } else if (mode === 'blocked-review') finish({attempt,proof,decision:'blocked',reason:'manual-required'})
   else if (mode === 'stale-review') finish({attempt,proof:'old',decision:'approve'})
@@ -82,13 +88,14 @@ if (review) {
 } else if (mode === 'block' && task.id === 'line') {
   finish({attempt,status:'blocked',reason:'permission-required',retryable:true})
 } else {
-  // In the comparison, the specialist knows the rule. The generalist
-  // needs the specific diagnostic. An absent file conveys no useful hint.
-  const needsHint = mode === 'comparison' && task.context === 'normalize' &&
-    actor === 'backup' && diagnosis?.code !== 'newline-required'
+  // In the equal-skill arm the decision ignores the author's identity.
+  // The specialist arm changes only the ability to work without a hint.
+  const needsHint = (mode === 'equal' || (mode === 'comparison' && actor === 'backup')) &&
+    task.context === 'normalize' && diagnosis?.code !== 'newline-required'
   const fail = mode === 'fail' || needsHint || (mode === 'repair' && task.context === 'normalize' && !diagnosis)
   const wrongCase = mode === 'format-only' || (mode === 'review-changes' && !diagnosis)
   const value = wrongCase && task.context === 'normalize' ? raw.trim()+'\n' :
+    mode === 'paired' && diagnosis?.code !== 'join-with-dots' ? expected.replaceAll('.','-') :
     fail ? expected.trimEnd() : expected
   if (mode !== 'empty') fs.writeFileSync(dest,value)
   if (mode === 'input-edit') fs.writeFileSync(task.inputs[0],'changed')
