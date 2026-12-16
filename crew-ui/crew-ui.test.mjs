@@ -107,6 +107,33 @@ test('Claude pairs tools and counts each response once', async t => {
   assert.equal(view.instructions[id].role, null)
 })
 
+test('Etendo: a project session from the workspace root keeps its conversation through the registry, ticket-less prompt included', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'crew-ui-'))
+  t.after(() => rm(root, {recursive:true, force:true}))
+  const workspace = join(root, 'etendo')
+  const projects = join(root, 'projects')
+  const folder = join(projects, workspace.replace(/[^a-zA-Z0-9]/g, '-'))
+  await mkdir(folder, {recursive:true})
+  const id = 'c890af36-bfe1-46f1-b20c-39faf8a6aa13', chat = '11111111-1111-4111-8111-111111111111'
+  const started = new Date(Date.now() - 60000).toISOString()
+  const write = (name, text) => writeFile(join(folder, name + '.jsonl'), jsonl([{type:'user', sessionId:name, cwd:workspace, timestamp:started, message:{content:text}}]))
+  await write(id, 'Quick feasibility check, not an Etendo ticket.')
+  await write(chat, 'The operator conversation of this project.')
+  const start = {type:'activity', session:'poc-wealthreader-pay', agent:'schema-forge-developer', action:'claude-' + id.slice(0, 8), time:started, text:'START executor=process model=sonnet'} // as in live.log: no provider, no claude model name
+  const owned = new Map([[id, {session:'poc-wealthreader-pay', agent:'schema-forge-developer'}]])
+
+  // Without the registry nothing places the session: the prompt names no ETP ticket (the previous, broken behavior).
+  assert.deepEqual((await claudeEvents(workspace, [start], projects, {})).events, [])
+
+  const view = await claudeEvents(workspace, [start], projects, {owned})
+  const markers = view.events.filter(event => event.marker)
+  assert.deepEqual(markers.map(event => [event.session, event.sessionId, event.agent]), [['poc-wealthreader-pay', id, 'schema-forge-developer']])
+  assert.equal(view.launches.get(start), id, 'the START line is linked to its conversation through the claude-<id> label')
+  assert.equal(view.instructions[id].role, 'schema-forge-developer')
+  // The operator's own conversation is not part of the ticket list and stays out.
+  assert.ok(!view.events.some(event => event.sessionId === chat))
+})
+
 test('Codex uses the latest snapshot, reads new messages and stays inside Etendo', async t => {
   const root = await mkdtemp(join(tmpdir(), 'crew-ui-'))
   t.after(() => rm(root, {recursive:true, force:true}))

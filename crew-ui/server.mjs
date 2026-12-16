@@ -613,7 +613,8 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       const empty = {events:[], usage:{}, instructions:{}}
       const codexRoot = process.env.CODEX_HOME && resolve(process.env.CODEX_HOME, 'sessions')
       const claudeRoot = process.env.CLAUDE_CONFIG_DIR && resolve(process.env.CLAUDE_CONFIG_DIR, 'projects')
-      const providerScope = etendo ? {} : {generic:true, owned:mode === '--claude' ? await ownedSessions(state,workspace) : undefined}
+      // Etendo also needs the registry, but not the operator's own conversations: those are not tickets or project sessions.
+      const providerScope = etendo ? {owned:mode === '--claude' ? await ownedSessions(state,workspace,{projectChat:false}) : undefined} : {generic:true, owned:mode === '--claude' ? await ownedSessions(state,workspace) : undefined}
       const project = !etendo && mode === '--codex' ? {roots, bindings:await projectBindings(state)} : undefined
       const codex = mode === '--codex' || (etendo && mode === '--claude')
         ? await codexConversations(resolve(workspace,'worktrees'),codexRoot || undefined,crew,{project}) : empty
