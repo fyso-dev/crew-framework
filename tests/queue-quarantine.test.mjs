@@ -96,12 +96,8 @@ test('dispatch and planning discover feedback even when nobody requested a pilot
   }
 })
 
-test('the next step sees feedback submitted while its predecessor is under review', async t => {
-  const {fx,source,reject,entries} = scenario(t)
-  fx.save({...request,criteria:[{...request.criteria[0],id:'first'},...comparable.criteria]},'flow')
-  const plan = read(fx.plan('flow'))
-  assert.equal(plan.steps[1].memory.selected,source.id)
-  worker(fx,'pause-review')
+async function duringReview(fx,mode,task,submit) {
+  worker(fx,mode,task)
   const child = fx.start('flow','ok')
   const exited = once(child,'exit')
   const started = join(fx.root,'review-started')
@@ -109,12 +105,20 @@ test('the next step sees feedback submitted while its predecessor is under revie
   try {
     while (!existsSync(started) && child.exitCode === null && Date.now() < deadline) await delay(20)
     assert.ok(existsSync(started))
-    reject()
+    submit()
   } finally {
     fx.release()
     await exited
   }
   assert.equal(child.exitCode,0)
+}
+
+test('the next step sees feedback submitted while its predecessor is under review', async t => {
+  const {fx,source,reject,entries} = scenario(t)
+  fx.save({...request,criteria:[{...request.criteria[0],id:'first'},...comparable.criteria]},'flow')
+  const plan = read(fx.plan('flow'))
+  assert.equal(plan.steps[1].memory.selected,source.id)
+  await duringReview(fx,'ok','first',() => reject())
   const start = fx.audit('flow').find(e => e.task === 'line' && e.to === 'working')
   assert.equal(start.worker,'backup')
   assert.equal(start.declined,source.id)
@@ -122,10 +126,41 @@ test('the next step sees feedback submitted while its predecessor is under revie
   assert.deepEqual(entries().map(row => row.source),[source.id])
 })
 
-test('wrong, old or contradictory evidence cannot choose a source for quarantine', t => {
+test('a veto submitted during the next review survives that queue advancing without extending coverage', async t => {
+  for (const first of ['plan','pilot']) {
+    const {fx,source,plan,entries,recall} = scenario(t)
+    const count = {...request.criteria[0],inputs:['other-clean.txt'],output:'other-total.txt'}
+    fx.save({...request,criteria:[...comparable.criteria,count]},'flow')
+    const file = join(fx.history,'flow.measurements.json')
+    let receipt, through
+    await duringReview(fx,'format-only','total',() => {
+      const events = fx.audit('flow')
+      receipt = events.find(e => e.to === 'done')
+      assert.equal(receipt.reuse,source.id)
+      assert.equal(fx.get('other-clean.txt'),'SÉRIE B\n')
+      assert.equal(events.at(-1).to,'reviewing')
+      through = events.at(-1).id
+      writeFileSync(file,JSON.stringify({plan:receipt.plan,through,coverage:'complete',interventions:[],
+        assessments:[{task:receipt.task,proof:receipt.proof,correct:false}]}))
+    })
+    assert.notEqual(fx.audit('flow').at(-1).id,through)
+    if (first === 'plan') assert.equal(plan('another').memory.selected,null)
+    const decision = read(fx.plan('flow','pilot'),2)
+    assert.equal(decision.reason,'incorrect-delivery')
+    assert.equal(decision.interventionStatus,'unmeasured')
+    assert.equal(decision.humanSecondsPerStart,null)
+    assert.equal(decision.autonomy.strict,null)
+    assert.deepEqual(entries().map(e => [e.source,e.delivery,e.through]),[[source.id,receipt.id,through]])
+    unlinkSync(file)
+    assert.deepEqual(recall(),[])
+    assert.equal(plan('later').memory.selected,null)
+  }
+})
+
+test('unknown snapshots, pre-delivery or contradictory evidence cannot choose a source for quarantine', t => {
   const {fx,source,plan,assessment,reject,entries,pilot} = scenario(t)
   const before = fx.audit('consumer').at(-2).id
-  for (const [i,invalid] of [{plan:'unrelated'},{through:before},{through:undefined},
+  for (const [i,invalid] of [{plan:'unrelated'},{through:before},{through:'unknown'},{through:undefined},
     {assessments:[{...assessment,proof:source.queue.proof}]},
     {assessments:[{...assessment,task:'total'}]},
     {assessments:[assessment,{...assessment,correct:true}]}].entries()) {

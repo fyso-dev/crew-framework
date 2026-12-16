@@ -41,8 +41,9 @@ test('correct-count', () => {
   return {...fx,actions,setup,save,plan,get,put}
 }
 
-export function worker(fx,mode='ok') {
-  const stub = '#!' + process.execPath + '\n' + 'const mode = ' + JSON.stringify(mode) + '\n' + String.raw`const fs = require('node:fs')
+export function worker(fx,mode='ok',pauseAt=null) {
+  const stub = '#!' + process.execPath + '\n' + 'const mode = ' + JSON.stringify(mode) +
+    '\nconst pauseAt = ' + JSON.stringify(pauseAt) + '\n' + String.raw`const fs = require('node:fs')
 const path = require('node:path')
 const root = path.dirname(__dirname)
 const file = path.join(root,'calls')
@@ -70,7 +71,7 @@ const expected = mode === 'paired' ? raw.trim().toLowerCase().split(/\s+/).join(
 if (review) {
   const actual = fs.readFileSync(dest,'utf8')
   if (mode === 'review-edit') fs.appendFileSync(dest,'modified')
-  if (mode === 'hold-review' || (mode === 'pause-review' && task.id === 'first')) {
+  if (mode === 'hold-review' || task.id === pauseAt) {
     fs.writeFileSync(path.join(root,'review-started'),'')
     const timer = setInterval(() => {
       if (!fs.existsSync(path.join(root,'release'))) return

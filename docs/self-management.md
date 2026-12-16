@@ -132,7 +132,7 @@ A later revision can invalidate a source. An independent rejection can also impl
 
 The [quarantine log](../tools/queue-quarantine.mjs) derives each source from the verified journal. It stores the queue, plan, current event, task, delivery, proof, source, reason and recording identity in `.crew/history/lessons.quarantine.jsonl`. Back up its `.head` cursor with it. Repeating the assessment adds no duplicate. Removing the observation or posting a favorable grade later does not reactivate that source. A new verified correction earns a new ID.
 
-Before choosing a new team or dispatching a new step, Crew checks for current proof-bound rejections even if no pilot report ran. This also applies between steps in one invocation and to a plan prepared before the rejection. A pending veto hides the lesson from read-only recall without saving the decision. A damaged quarantine journal blocks selection. Preserve the original evidence and restore a consistent backup before resuming.
+Before choosing a new team or dispatching a new step, Crew checks for proof-bound rejections even if no pilot report ran. When the journal advances, Crew replays the prefix ending at the observed `through` event. Only deliveries already approved and delivered in that snapshot can implicate a lesson. Later events cannot turn an earlier observation into current coverage or a positive grade. This also applies between steps in one invocation and to a plan prepared before the rejection. A pending veto hides the lesson from read-only recall without saving the decision. A damaged quarantine journal blocks selection. Preserve the original evidence and restore a consistent backup before resuming.
 
 ### Other feedback mechanisms
 

@@ -43,10 +43,31 @@ function ledger(history) {
   return {reasons,rows:log.events,record}
 }
 
+// Coverage describes the latest head, but a rejection describes a receipt.
+// Replay only the referenced prefix. A later task may have finished while
+// the operator's observation was waiting for the next locked command.
+function recordSnapshot(log,history,identity,name,knownEvents) {
+  let data
+  try { data = readMeasurements(history,name) } catch { return }
+  const rejected = Array.isArray(data?.assessments) && data.assessments.some(row => row?.correct === false)
+  if (!rejected && !data?.incidents?.length) return
+  const events = knownEvents ?? journal(history,name).events
+  const through = events.findIndex(e => e.id === data.through)
+  if (through < 0) return
+  const snapshot = events.slice(0,through+1)
+  const plan = snapshot.findLast(e => e.kind === 'plan')
+  if (!plan || plan.id !== data.plan) return
+  const current = replay(snapshot,[],{name,plan,workspace:plan.workspace},plan.model)
+  const deliveries = [...current.values()].filter(e => e.to === 'done')
+  const proofs = new Map(deliveries.map(e => [e.task,e.proof]))
+  log.record(identity,name,plan.id,data.through,deliveries,productFeedback(data.through,proofs,data))
+}
+
 export function assessLessons(history,identity,report,events,feedback) {
   const log = ledger(history)
   const receipts = new Set(report.criteria.flatMap(c => c.approval ? [c.approval.event] : []))
-  log.record(identity,report.name,report.plan.id,report.through,events.filter(e => receipts.has(e.id)),feedback)
+  if (feedback) log.record(identity,report.name,report.plan.id,report.through,events.filter(e => receipts.has(e.id)),feedback)
+  else recordSnapshot(log,history,identity,report.name,events)
   return log.rows.filter(row => row.queue === report.name && receipts.has(row.delivery))
 }
 
@@ -57,18 +78,6 @@ export function lessonQuarantine(history,outcomes,identity) {
   const log = ledger(history)
   const names = new Set(outcomes.filter(row => row?.queue?.plan && validId(row.queue.name) &&
     (row.queue.strategy || row.reuses?.length)).map(row => row.queue.name))
-  for (const name of names) {
-    let data
-    try { data = readMeasurements(history,name) } catch { continue }
-    const rejected = Array.isArray(data?.assessments) && data.assessments.some(row => row?.correct === false)
-    if (!rejected && !data?.incidents?.length) continue
-    const {events} = journal(history,name)
-    const plan = events.findLast(e => e.kind === 'plan')
-    if (!plan || plan.id !== data.plan || events.at(-1).id !== data.through) continue
-    const current = replay(events,[],{name,plan,workspace:plan.workspace},plan.model)
-    const deliveries = [...current.values()].filter(e => e.to === 'done')
-    const proofs = new Map(deliveries.map(e => [e.task,e.proof]))
-    log.record(identity,name,plan.id,data.through,deliveries,productFeedback(data.through,proofs,data))
-  }
+  for (const name of names) recordSnapshot(log,history,identity,name)
   return log.reasons
 }

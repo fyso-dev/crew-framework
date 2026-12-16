@@ -22,7 +22,7 @@ In a separate control with two correct products, the operator declared complete 
 
 | Check | Observed result |
 | --- | --- |
-| [Rejected reuse](../tests/queue-quarantine.test.mjs) | The installed command excluded the source before and after rotating measurements. A pending rejection hid it from recall and prevented a preselected worker from using it between steps. Only the linked lesson was excluded. |
+| [Rejected reuse](../tests/queue-quarantine.test.mjs) | The installed command excluded the source before and after rotating measurements. A pending rejection hid it from recall and prevented a preselected worker from using it between steps. Only the linked lesson was excluded. A rejection submitted during a subsequent review in the same queue also survived the later delivery without extending timing coverage. |
 | [Human time](../tests/queue-pilot.test.mjs) | With the array omitted, the installed pilot was incomplete and reported null for strict autonomy and human time. Explicit complete coverage with an empty array verified both deliveries at zero seconds. |
 | [Controlled comparison](../tests/fixtures/compare-learning.mjs) | Source and installed CLI each produced 120/120 exact files and 60/60 same-invocation handoffs. Each run recorded 33 retries, 30 diagnostics and 183 total checks, excluding training. |
 | [Paired observation](../tests/paired-pilot.test.mjs) | The observer supplied an explicit zero and an 11-second intervention. A stale reply, missing array and partial observation each yielded null. Both held-out inputs ran in opposite arm orders. |
