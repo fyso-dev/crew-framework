@@ -196,7 +196,7 @@ test('installed operator and development sessions receive the correct north, sys
   }
   // Exercise tools/list on the actual packaged stdio server referenced by
   // each capture, not a second hand-written copy of its tool list.
-  for (const [i,count] of [[0,7],[1,13],[3,1],[4,1]]) {
+  for (const [i,count] of [[0,8],[1,14],[3,1],[4,1]]) {
     const {config} = calls()[i]
     const message = JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})
     const {result} = JSON.parse(execFileSync(config.command, config.args,
@@ -204,6 +204,7 @@ test('installed operator and development sessions receive the correct north, sys
     const names = result.tools.map(tool => 'mcp__crew__' + tool.name)
     const args = calls()[i].args, start = args.indexOf('--allowedTools') + 1
     const allowed = args.slice(start, args.indexOf('--append-system-prompt')).join(',').split(',')
+    assert.equal(names.includes('mcp__crew__ui_set_task_status'), i < 2)
     assert.equal(names.length, count + (scheduling ? 2 : 0))
     assert.deepEqual(names.filter(n => n.startsWith('mcp__crew__crew_schedule_')).sort(),
       scheduling ? ['mcp__crew__crew_schedule_current','mcp__crew__crew_schedule_new'] : [])

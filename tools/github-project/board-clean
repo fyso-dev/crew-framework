@@ -1,0 +1,451 @@
+#!/usr/bin/env bash
+# board-clean - clean the GitHub Projects v2 board.
+# Deps: bash, gh (authed, 'project' scope), jq.  Mutations are DRY-RUN unless --apply.
+# Removal = archive only (reversible via `unarchive`). Issues/PRs are never touched.
+set -uo pipefail
+
+ROOT="${CREW_BOARD_ROOT:-$PWD}"
+TOOL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LOG_FILE="${CREW_BOARD_CLEAN_LOG:-$ROOT/.crew/tools/board-clean.log}"
+BATCH=20
+
+APPLY=0
+JSON=0
+
+die() { echo "board-clean: error: $*" >&2; exit 1; }
+warn() { echo "board-clean: warning: $*" >&2; }
+
+usage() {
+  cat <<'USAGE'
+board-clean - clean the configured GitHub project
+
+Usage:
+  board-clean list [--status S | --no-status] [--json]
+  board-clean plan [--json]
+  board-clean apply-plan [--apply]
+  board-clean set-status <repo>#<number> <Status> [--apply]
+  board-clean archive <repo>#<number> [--apply]
+  board-clean unarchive <repo>#<number> | <PVTI_item_id> [--apply]
+  board-clean help
+
+Safety:
+  * Mutating commands are DRY-RUN unless --apply is given.
+  * Removal is `item-archive` only (reversible with `unarchive`). Never deletes.
+  * Never touches issues/PRs (no close/comment/label); only board items.
+  * Every applied mutation is appended as one JSON line to:
+      <configured log directory>/board-clean.log   (ts, action, item, ref, from, to)
+  * Batches stop at the first failure and report what succeeded.
+
+Plan rules (deterministic; open items are never planned):
+  PR merged | issue closed COMPLETED          -> set-status <completed status>
+  PR closed unmerged | issue closed NOT_PLANNED/DUPLICATE -> archive
+
+<repo> may be "owner/x" or just "x".
+USAGE
+}
+
+need() { command -v "$1" >/dev/null 2>&1 || die "missing dependency: $1"; }
+
+# ---------- gh helpers ----------
+# gh_run <args...>: runs gh, prints stdout; on failure prints stderr and returns 1.
+gh_run() {
+  local out rc
+  out=$(gh "$@" 2>&1); rc=$?
+  if (( rc != 0 )); then
+    echo "board-clean: gh $* failed (exit $rc):" >&2
+    echo "$out" >&2
+    return 1
+  fi
+  printf '%s\n' "$out"
+}
+
+FIELDS_LOADED=0
+FIELD_ID=""
+OPTIONS_JSON="[]"
+load_fields() {
+  (( FIELDS_LOADED )) && return 0
+  local out
+  out=$(gh_run project field-list "$PROJECT_NUM" --owner "$OWNER" --format json) || exit 1
+  FIELD_ID=$(jq -r '.fields[] | select(.name=="Status") | .id' <<<"$out")
+  OPTIONS_JSON=$(jq -c '[.fields[] | select(.name=="Status") | .options[] | {id, name}]' <<<"$out")
+  [[ -n "$FIELD_ID" && "$OPTIONS_JSON" != "[]" ]] || die "could not resolve Status field/options"
+  FIELDS_LOADED=1
+}
+
+# resolve_status <name> -> sets OPT_NAME OPT_ID (case-insensitive)
+OPT_NAME=""; OPT_ID=""
+resolve_status() {
+  load_fields
+  local row
+  row=$(jq -c --arg n "$1" '[.[] | select((.name|ascii_downcase) == ($n|ascii_downcase))][0] // empty' <<<"$OPTIONS_JSON")
+  if [[ -z "$row" ]]; then
+    die "unknown status '$1'. Valid: $(jq -r '[.[].name]|join(", ")' <<<"$OPTIONS_JSON")"
+  fi
+  OPT_NAME=$(jq -r .name <<<"$row"); OPT_ID=$(jq -r .id <<<"$row")
+}
+
+# ---------- items ----------
+# fetch_items: normalized JSON array of all non-archived board items.
+fetch_items() {
+  local out
+  out=$(gh_run project item-list "$PROJECT_NUM" --owner "$OWNER" --limit 500 --format json) || exit 1
+  local total n
+  total=$(jq -r '.totalCount // 0' <<<"$out"); n=$(jq '.items|length' <<<"$out")
+  (( n >= total )) || warn "fetched $n of $total items (limit 500)"
+  jq -c '[.items[] | {
+      id,
+      status: (.status // null),
+      type: (.content.type // "Unknown"),
+      repo: (.content.repository // null),
+      number: (.content.number // null),
+      title: (.title // .content.title // ""),
+      url: (.content.url // null)
+    }]' <<<"$out"
+}
+
+# enrich <items_json>: add state, stateReason, isDraft, real (via batched GraphQL)
+enrich() {
+  local items="$1" chunks chunk q resp rc merged="{}" part
+  # Only Issue / PullRequest items with repo+number need lookup.
+  chunks=$(jq -c --argjson b "$BATCH" '
+      [.[] | select((.type=="Issue" or .type=="PullRequest") and .repo != null and .number != null)]
+      | [range(0; length; $b) as $i | .[$i:$i+$b]] | .[]' <<<"$items")
+  while IFS= read -r chunk; do
+    [[ -z "$chunk" ]] && continue
+    # Validate before interpolating into GraphQL.
+    jq -e 'all(.[]; (.repo|test("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")) and (.number|type=="number"))' <<<"$chunk" >/dev/null \
+      || die "refusing to build GraphQL: unexpected repo/number in board data"
+    q=$(jq -r '
+      "query {\n" + ([to_entries[] |
+        (.value.repo | split("/")) as $r |
+        "  a\(.key): repository(owner:\"\($r[0])\", name:\"\($r[1])\") { issueOrPullRequest(number:\(.value.number)) { __typename ... on Issue { state stateReason } ... on PullRequest { state isDraft merged } } }"
+      ] | join("\n")) + "\n}"' <<<"$chunk")
+    resp=$(gh api graphql -f query="$q" 2>/tmp/board-clean.gqlerr.$$); rc=$?
+    if ! jq -e '.data' <<<"$resp" >/dev/null 2>&1; then
+      echo "board-clean: GraphQL state lookup failed (exit $rc):" >&2
+      cat /tmp/board-clean.gqlerr.$$ >&2; echo "$resp" >&2
+      rm -f /tmp/board-clean.gqlerr.$$
+      exit 1
+    fi
+    if (( rc != 0 )); then warn "GraphQL returned partial errors: $(tr '\n' ' ' </tmp/board-clean.gqlerr.$$ | cut -c1-200)"; fi
+    rm -f /tmp/board-clean.gqlerr.$$
+    part=$(jq -c --argjson chunk "$chunk" '
+      . as $d | [ $chunk | to_entries[] | {key: .value.id, value: ($d.data["a\(.key)"].issueOrPullRequest // null)} ] | from_entries' <<<"$resp")
+    merged=$(jq -c --argjson p "$part" '. + $p' <<<"$merged")
+  done <<<"$chunks"
+
+  jq -c --argjson m "$merged" '
+    map(. as $it | ($m[$it.id] // null) as $n
+      | . + {
+          state: ($n.state // null),
+          stateReason: ($n.stateReason // null),
+          isDraft: ($n.isDraft // false),
+          real: (
+            if $it.type == "PullRequest" then
+              (if $n == null then "?" else ($n.state + (if $n.isDraft then " (draft)" else "" end)) end)
+            elif $it.type == "Issue" then
+              (if $n == null then "?" else ($n.state + (if $n.stateReason then "/" + $n.stateReason else "" end)) end)
+            else "-" end)
+        })' <<<"$items"
+}
+
+# ---------- logging ----------
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+log_mutation() { # action item ref from to
+  jq -nc --arg ts "$(now)" --arg action "$1" --arg item "$2" --arg ref "$3" --arg from "$4" --arg to "$5" \
+    '{ts:$ts, action:$action, item:$item, ref:$ref, from:$from, to:$to}' >>"$LOG_FILE" \
+    || die "could not write log $LOG_FILE (mutation already applied for item $2!)"
+}
+
+# ---------- mutations (return 1 on failure) ----------
+mut_set_status() { # item ref from optname optid
+  load_fields
+  if (( APPLY )); then
+    mkdir -p "$(dirname "$LOG_FILE")" || die "cannot create log directory"
+    gh_run project item-edit --id "$1" --project-id "$PROJECT_ID" --field-id "$FIELD_ID" \
+      --single-select-option-id "$5" >/dev/null || return 1
+    log_mutation set-status "$1" "$2" "$3" "$4"
+    echo "APPLIED  set-status  $2  [$3] -> $4  ($1)"
+  else
+    echo "DRY-RUN  set-status  $2  [$3] -> $4  ($1)"
+  fi
+}
+mut_archive() { # item ref from
+  if (( APPLY )); then
+    mkdir -p "$(dirname "$LOG_FILE")" || die "cannot create log directory"
+    gh_run project item-archive "$PROJECT_NUM" --owner "$OWNER" --id "$1" >/dev/null || return 1
+    log_mutation archive "$1" "$2" "$3" archived
+    echo "APPLIED  archive     $2  [$3] -> archived  ($1)"
+  else
+    echo "DRY-RUN  archive     $2  [$3] -> archived  ($1)"
+  fi
+}
+mut_unarchive() { # item ref to
+  if (( APPLY )); then
+    mkdir -p "$(dirname "$LOG_FILE")" || die "cannot create log directory"
+    # shellcheck disable=SC2016
+    gh_run api graphql -f query='mutation($p:ID!,$i:ID!){unarchiveProjectV2Item(input:{projectId:$p,itemId:$i}){item{id}}}' \
+      -f p="$PROJECT_ID" -f i="$1" >/dev/null || return 1
+    log_mutation unarchive "$1" "$2" archived "$3"
+    echo "APPLIED  unarchive   $2  archived -> ${3:-?}  ($1)"
+  else
+    echo "DRY-RUN  unarchive   $2  archived -> ${3:-?}  ($1)"
+  fi
+}
+
+# ---------- ref resolution ----------
+REF_REPO=""; REF_NUM=""
+parse_ref() {
+  [[ "$1" =~ ^(([A-Za-z0-9._-]+)/)?([A-Za-z0-9._-]+)#([0-9]+)$ ]] || die "invalid ref '$1' (expected <repo>#<number>)"
+  REF_REPO="${BASH_REMATCH[3]}"
+  [[ -n "${BASH_REMATCH[2]}" ]] && REF_REPO="${BASH_REMATCH[2]}/$REF_REPO"
+  REF_NUM="${BASH_REMATCH[4]}"
+}
+
+# find_item <items_json> -> prints single matching item JSON; errors if 0 or >1
+find_item() {
+  local matches cnt
+  matches=$(jq -c --arg r "$REF_REPO" --argjson n "$REF_NUM" '
+    [.[] | select(.number == $n and .repo != null and
+       (if ($r|contains("/")) then .repo == $r else (.repo|split("/")[1]) == $r end))]' <<<"$1")
+  cnt=$(jq 'length' <<<"$matches")
+  if (( cnt == 0 )); then die "$REF_REPO#$REF_NUM is not on the board (non-archived)"; fi
+  if (( cnt > 1 )); then
+    echo "board-clean: error: $REF_REPO#$REF_NUM is ambiguous ($cnt board items):" >&2
+    jq -r '.[] | "  \(.id)  [\(.status // "no status")]  \(.repo)#\(.number)"' <<<"$matches" >&2
+    exit 1
+  fi
+  jq -c '.[0]' <<<"$matches"
+}
+
+short_ref() { jq -r '(.repo|split("/")[1]) + "#" + (.number|tostring)' <<<"$1"; }
+
+# ---------- commands ----------
+cmd_list() {
+  local f_status="" f_none=0
+  while (($#)); do
+    case "$1" in
+      --status) [[ $# -ge 2 ]] || die "--status needs a value"; f_status="$2"; shift 2;;
+      --no-status) f_none=1; shift;;
+      --json) JSON=1; shift;;
+      *) die "list: unknown argument '$1'";;
+    esac
+  done
+  [[ -n "$f_status" && $f_none -eq 1 ]] && die "--status and --no-status are mutually exclusive"
+  local items
+  items=$(fetch_items) || exit 1
+  if [[ -n "$f_status" ]]; then resolve_status "$f_status"; fi
+  items=$(jq -c --arg completed "$COMPLETED" --arg s "$OPT_NAME" --argjson none "$f_none" --arg use "${f_status:+1}" '
+    map(select(.status != $completed))
+    | if $use == "1" then map(select(.status == $s)) elif $none == 1 then map(select(.status == null)) else . end' <<<"$items")
+  items=$(enrich "$items") || exit 1
+  if (( JSON )); then jq '.' <<<"$items"; return; fi
+  local n; n=$(jq length <<<"$items")
+  {
+    printf 'ITEM_ID\tSTATUS\tTYPE\tREPO\t#\tREAL_STATE\tTITLE\n'
+    jq -r '.[] | [.id, (.status // "(none)"),
+        (if .type=="PullRequest" then "PR" elif .type=="Issue" then "Issue" elif .type=="DraftIssue" then "Draft" else .type end),
+        ((.repo // "-") | split("/") | last), ((.number // "-")|tostring), .real,
+        (.title | gsub("[\\t\\n]";" ") | if length > 60 then .[0:57] + "..." else . end)] | @tsv' <<<"$items"
+  } | column -t -s $'\t'
+  echo "($n items)"
+}
+
+# build_plan <enriched_json> -> JSON array of actions
+build_plan() {
+  jq -c --arg completed "$COMPLETED" '
+    [ .[] | select(.status != $completed) | . as $it |
+      ( if .type == "PullRequest" then
+          if .state == "MERGED" then {action:"set-status", to:$completed, reason:"PR merged"}
+          elif .state == "CLOSED" then {action:"archive", to:"archived", reason:"PR closed unmerged"}
+          else null end
+        elif .type == "Issue" and .state == "CLOSED" then
+          if .stateReason == "COMPLETED" then {action:"set-status", to:$completed, reason:"issue closed as COMPLETED"}
+          elif .stateReason == "NOT_PLANNED" or .stateReason == "DUPLICATE" then {action:"archive", to:"archived", reason:("issue closed as " + .stateReason)}
+          else null end
+        else null end ) as $a
+      | select($a != null)
+      | {action:$a.action, to:$a.to, reason:$a.reason, id:$it.id, repo:$it.repo, number:$it.number,
+         ref:(($it.repo|split("/")[1]) + "#" + ($it.number|tostring)),
+         from:($it.status // "(none)"), type:$it.type, real:$it.real, title:$it.title} ]' <<<"$1"
+}
+
+get_plan() {
+  local items
+  items=$(fetch_items) || exit 1
+  items=$(jq -c --arg completed "$COMPLETED" 'map(select(.status != $completed))' <<<"$items")
+  items=$(enrich "$items") || exit 1
+  build_plan "$items"
+}
+
+print_plan() {
+  local plan="$1" n
+  n=$(jq length <<<"$plan")
+  if (( n == 0 )); then echo "(plan is empty)"; return; fi
+  {
+    printf 'ACTION\tTO\tREF\tFROM\tTYPE\tREAL_STATE\tREASON\n'
+    jq -r '.[] | [.action, .to, .ref, .from, (if .type=="PullRequest" then "PR" else "Issue" end), .real, .reason] | @tsv' <<<"$plan"
+  } | column -t -s $'\t'
+  echo "($n actions: $(jq '[.[]|select(.action=="set-status")]|length' <<<"$plan") set-status, $(jq '[.[]|select(.action=="archive")]|length' <<<"$plan") archive)"
+}
+
+cmd_plan() {
+  while (($#)); do
+    case "$1" in
+      --json) JSON=1; shift;;
+      *) die "plan: unknown argument '$1'";;
+    esac
+  done
+  local plan; plan=$(get_plan) || exit 1
+  if (( JSON )); then jq '.' <<<"$plan"; else print_plan "$plan"; fi
+}
+
+cmd_apply_plan() {
+  while (($#)); do
+    case "$1" in
+      --apply) APPLY=1; shift;;
+      *) die "apply-plan: unknown argument '$1'";;
+    esac
+  done
+  local plan n; plan=$(get_plan) || exit 1
+  n=$(jq length <<<"$plan")
+  if (( n == 0 )); then echo "(plan is empty, nothing to do)"; return; fi
+  (( APPLY )) || echo "# DRY-RUN: pass --apply to execute ($n actions)"
+  resolve_status "$COMPLETED"
+  local done_list=() row id ref from action
+  while IFS= read -r row; do
+    id=$(jq -r .id <<<"$row"); ref=$(jq -r .ref <<<"$row"); from=$(jq -r .from <<<"$row"); action=$(jq -r .action <<<"$row")
+    if [[ "$action" == "set-status" ]]; then
+      mut_set_status "$id" "$ref" "$from" "$OPT_NAME" "$OPT_ID" || fail_batch "$ref" "${done_list[@]+"${done_list[@]}"}"
+    else
+      mut_archive "$id" "$ref" "$from" || fail_batch "$ref" "${done_list[@]+"${done_list[@]}"}"
+    fi
+    done_list+=("$action $ref")
+  done < <(jq -c '.[]' <<<"$plan")
+  (( APPLY )) && echo "done: $n actions applied (log: $LOG_FILE)"
+  return 0
+}
+
+fail_batch() { # failed_ref succeeded...
+  local failed="$1"; shift
+  echo "board-clean: batch stopped at first failure: $failed" >&2
+  if (( $# )); then
+    echo "succeeded before failure ($#):" >&2
+    printf '  %s\n' "$@" >&2
+  else
+    echo "succeeded before failure: none" >&2
+  fi
+  exit 1
+}
+
+cmd_set_status() {
+  local pos=()
+  while (($#)); do
+    case "$1" in
+      --apply) APPLY=1; shift;;
+      *) pos+=("$1"); shift;;
+    esac
+  done
+  (( ${#pos[@]} == 2 )) || die "usage: set-status <repo>#<number> <Status> [--apply]"
+  parse_ref "${pos[0]}"
+  resolve_status "${pos[1]}"
+  local items item
+  items=$(fetch_items) || exit 1
+  item=$(find_item "$items") || exit 1
+  local from; from=$(jq -r '.status // "(none)"' <<<"$item")
+  if [[ "$from" == "$OPT_NAME" ]]; then echo "no-op: $(short_ref "$item") already has status $OPT_NAME"; return; fi
+  (( APPLY )) || echo "# DRY-RUN: pass --apply to execute"
+  mut_set_status "$(jq -r .id <<<"$item")" "$(short_ref "$item")" "$from" "$OPT_NAME" "$OPT_ID" || exit 1
+}
+
+cmd_archive() {
+  local pos=()
+  while (($#)); do
+    case "$1" in
+      --apply) APPLY=1; shift;;
+      *) pos+=("$1"); shift;;
+    esac
+  done
+  (( ${#pos[@]} == 1 )) || die "usage: archive <repo>#<number> [--apply]"
+  parse_ref "${pos[0]}"
+  local items item
+  items=$(fetch_items) || exit 1
+  item=$(find_item "$items") || exit 1
+  (( APPLY )) || echo "# DRY-RUN: pass --apply to execute"
+  mut_archive "$(jq -r .id <<<"$item")" "$(short_ref "$item")" "$(jq -r '.status // "(none)"' <<<"$item")" || exit 1
+}
+
+# archived_items: JSON array of archived board items (GraphQL, paginated)
+archived_items() {
+  local out
+  # shellcheck disable=SC2016
+  out=$(gh_run api graphql --paginate -f p="$PROJECT_ID" -f query='
+    query($p:ID!, $endCursor:String){ node(id:$p){ ... on ProjectV2 {
+      items(first:100, after:$endCursor){ pageInfo{hasNextPage endCursor}
+        nodes{ id isArchived
+          content{ __typename ... on Issue{number repository{nameWithOwner}} ... on PullRequest{number repository{nameWithOwner}} }
+          fieldValueByName(name:"Status"){ ... on ProjectV2ItemFieldSingleSelectValue{name} } } } } } }') || exit 1
+  jq -cs '[.[].data.node.items.nodes[] | select(.isArchived == true) | {
+      id, status: (.fieldValueByName.name // null),
+      repo: (.content.repository.nameWithOwner // null), number: (.content.number // null)}]' <<<"$out"
+}
+
+cmd_unarchive() {
+  local pos=()
+  while (($#)); do
+    case "$1" in
+      --apply) APPLY=1; shift;;
+      *) pos+=("$1"); shift;;
+    esac
+  done
+  (( ${#pos[@]} == 1 )) || die "usage: unarchive <repo>#<number>|<PVTI_item_id> [--apply]"
+  local id ref="?" to=""
+  if [[ "${pos[0]}" == PVTI_* ]]; then
+    [[ "${pos[0]}" =~ ^PVTI_[A-Za-z0-9_-]+$ ]] || die "invalid item id '${pos[0]}'"
+    id="${pos[0]}"
+    if [[ -f "$LOG_FILE" ]]; then
+      ref=$(jq -r --arg i "$id" 'select(.item==$i) | .ref' "$LOG_FILE" 2>/dev/null | tail -n1)
+      to=$(jq -r --arg i "$id" 'select(.item==$i and .action=="archive") | .from' "$LOG_FILE" 2>/dev/null | tail -n1)
+      [[ -n "$ref" ]] || ref="?"
+    fi
+  else
+    parse_ref "${pos[0]}"
+    local arch matches cnt
+    arch=$(archived_items) || exit 1
+    matches=$(jq -c --arg r "$REF_REPO" --argjson n "$REF_NUM" '
+      [.[] | select(.number == $n and .repo != null and
+        (if ($r|contains("/")) then .repo == $r else (.repo|split("/")[1]) == $r end))]' <<<"$arch")
+    cnt=$(jq length <<<"$matches")
+    (( cnt == 0 )) && die "$REF_REPO#$REF_NUM not found among archived board items"
+    if (( cnt > 1 )); then
+      echo "board-clean: error: $REF_REPO#$REF_NUM matches $cnt archived items; use an item id:" >&2
+      jq -r '.[] | "  \(.id)  [\(.status // "no status")]" ' <<<"$matches" >&2
+      exit 1
+    fi
+    id=$(jq -r '.[0].id' <<<"$matches")
+    to=$(jq -r '.[0].status // ""' <<<"$matches")
+    ref=$(jq -r '(.[0].repo|split("/")[1]) + "#" + (.[0].number|tostring)' <<<"$matches")
+  fi
+  (( APPLY )) || echo "# DRY-RUN: pass --apply to execute"
+  mut_unarchive "$id" "$ref" "$to" || exit 1
+}
+
+main() {
+  case "${1:-help}" in help|-h|--help) usage; return;; esac
+  need gh; need jq; need node
+  local settings
+  settings=$(node "$TOOL_DIR/config.cjs" "$ROOT") || exit 1
+  { IFS= read -r OWNER; IFS= read -r PROJECT_NUM; IFS= read -r PROJECT_ID; IFS= read -r COMPLETED; } <<<"$settings"
+  local cmd="${1:-help}"; shift || true
+  case "$cmd" in
+    list) cmd_list "$@";;
+    plan) cmd_plan "$@";;
+    apply-plan) cmd_apply_plan "$@";;
+    set-status) cmd_set_status "$@";;
+    archive) cmd_archive "$@";;
+    unarchive) cmd_unarchive "$@";;
+    help|-h|--help) usage;;
+    *) usage >&2; die "unknown command '$cmd'";;
+  esac
+}
+main "$@"

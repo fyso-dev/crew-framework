@@ -4,7 +4,7 @@
 import { spawn } from 'node:child_process'
 import { realpathSync } from 'node:fs'
 import { createInterface } from 'node:readline'
-import { realpath } from 'node:fs/promises'
+import { lstat, realpath } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -13,6 +13,7 @@ import {
   ticketPattern, uiThreads, workspaceId,
   readProjectChat,
 } from './operator.mjs'
+import { handoffLimits, readWorkflow, taskView, setTaskStatus } from './task-status.mjs'
 import { classifyLock, clearStaleTask, staleRecords, taskLocks } from './task-locks.mjs'
 import { launch, launchProjectSession, resolveProjectAdapter, scopeLock } from './launch.mjs'
 import { createAdapterRegistry, loadAdapters } from './launch-adapters.mjs'
@@ -25,7 +26,7 @@ import { createTicketWorktree, readWorktreeJournal } from './worktree-action.mjs
 const object = (properties, required = []) => ({type:'object', properties, required, additionalProperties:false})
 const ticketProperty = {type:'string', description:'Explicit Etendo ticket id, ETP-n. Never defaulted from the page selection.'}
 const sessionProperty = {type:'string', description:'Explicit project session name (letters, digits, "_", "." and "-"), for example crew-optimization. Never defaulted from the page selection.'}
-const projectTools = [
+const projectTools = taskStatusLabels => [
   {name:'crew_status', description:'Status of this project (no arguments). In Etendo projects, pass ticket (ETP-n) for that ticket: its running task, resumable sessions and bin/crew status. In any project, pass session for a named project session: its running task and resumable sessions.', inputSchema:object({ticket:ticketProperty, session:sessionProperty})},
   {name:'ui_snapshot', description:'What the open Crew page shows for this project: selected ticket (empty on the overview), selected conversation, live toggle, known tickets, and the Claude sessions of the selected ticket you may continue (the operator itself is excluded).', inputSchema:object({})},
   {name:'ui_select_ticket', description:'Ask the open Crew page to show a ticket of this project, or "none" for the project overview.',
@@ -33,6 +34,9 @@ const projectTools = [
   {name:'ui_select_session', description:'Ask the open Crew page to show a Claude session of the ticket it has selected (or "none" to close the conversation pane).',
     inputSchema:object({session_id:{type:'string'}}, ['session_id'])},
   {name:'ui_set_live', description:'Ask the open Crew page to turn its live follow toggle on or off.', inputSchema:object({enabled:{type:'boolean'}}, ['enabled'])},
+  {name:'ui_set_task_status', description:'Persist the Crew task status shared by sessions with the same task key. Does not start or stop work or change external issues. Check ui_snapshot.taskTransitions[currentStatus] first. Use unset to clear when allowed. Add a handoff with verified summary, evidence, next action, blocker and responsible role. Check the returned status for retry escalation.',
+    inputSchema:object({session:sessionProperty, status:{type:'string', enum:Object.keys(taskStatusLabels)},
+      handoff:object(Object.fromEntries(Object.entries(handoffLimits).map(([key,maxLength]) => [key,{type:'string',maxLength}])))}, ['session', 'status'])},
 ]
 const taskTools = roles => [
   {name:'crew_start_session', description:'Etendo only. Start a new Claude development session for an explicit ticket through bin/crew run. Roles: ' + (roles.join(', ') || 'none') + '.',
@@ -121,7 +125,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
       const roles = await developmentRoles(workspace)
       if (readonly) return reply({tools:[...readonlyTools, ...scheduleTools(roles)]})
       const tickets = etendo ? [...taskTools(roles), ...worktreeTools, readSessionTool, clearStaleTool] : []
-      const all = [...projectTools, ...tickets, ...scheduleTools(roles), ...projectSessionTools(roles)]
+      const all = [...projectTools((await readWorkflow(state)).taskStatusLabels), ...tickets, ...scheduleTools(roles), ...projectSessionTools(roles)]
       return reply({tools:steward ? all.filter(tool => stewardAllowed.has(tool.name)) : all})
     }
     if (method === 'tools/call') {
@@ -219,11 +223,19 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           return text(await relocateSession({workspace, state, project, ticket:at, sessionId:args.session_id, apply:args.apply === true,
             agent:args.agent, model:args.model, startWithoutChanges:args.start_without_changes === true, env, chatIds:await chatIds(at), feedIds}))
         }
+        if (name === 'ui_set_task_status') {
+          const {session, status} = args
+          if (mode !== 'operator' || typeof session !== 'string' || !identityPattern.test(session)) return fail('Explicit project session required')
+          const ui = await readUiState(state, project)
+          if (!ui?.tickets?.includes(session) && !await lstat(join(state, 'sessions', session + '.log')).then(file => file.isFile(), () => false))
+            return fail('Unknown project session')
+          return text(await setTaskStatus(state, session, status, args.handoff))
+        }
         if (name === 'ui_snapshot') {
           const ui = await readUiState(state, project)
           const at = ui?.ticket ?? ''
           const threads = await uiThreads(state, at, ui, await chatIds(at))
-          return text({project:basename(workspace), connected:Boolean(ui?.fresh), ageMs:ui ? Date.now() - ui.at : null, selectedTicket:ui?.ticket ?? '', tickets:ui?.tickets ?? [],
+          return text({...await taskView(state, ui?.tickets ?? []), project:basename(workspace), connected:Boolean(ui?.fresh), ageMs:ui ? Date.now() - ui.at : null, selectedTicket:ui?.ticket ?? '', tickets:ui?.tickets ?? [],
             selectedSession:threads.some(item => item.sessionId === ui?.session) ? ui.session : '', live:ui?.live ?? null,
             threads, recentActions:ui?.acks ?? [], ...(ui?.fresh ? {} : {hint:'The Crew page is not open on this project'})})
         }

@@ -19,7 +19,7 @@ export const identityPattern = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/
 export const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export const maxText = 4000
 const scheduleTools = ['mcp__crew__crew_schedule_current', 'mcp__crew__crew_schedule_new']
-const baseTools = ['mcp__crew__crew_status', 'mcp__crew__ui_snapshot', 'mcp__crew__ui_select_ticket', 'mcp__crew__ui_select_session', 'mcp__crew__ui_set_live']
+const baseTools = ['mcp__crew__crew_status', 'mcp__crew__ui_snapshot', 'mcp__crew__ui_select_ticket', 'mcp__crew__ui_select_session', 'mcp__crew__ui_set_live', 'mcp__crew__ui_set_task_status']
 const taskTools = ['mcp__crew__crew_start_session', 'mcp__crew__crew_continue_session', 'mcp__crew__crew_create_worktree', 'mcp__crew__crew_relocate_session', 'mcp__crew__crew_read_session', 'mcp__crew__crew_clear_stale_task']
 /** Tools the operator may call: ticket development tools exist only in Etendo projects. */
 const projectSessionTools = ['mcp__crew__crew_start_project_session', 'mcp__crew__crew_continue_project_session']
@@ -193,7 +193,7 @@ const label = value => typeof value === 'string' && value ? redact(value.slice(0
 
 const identifier = /^[A-Za-z0-9_.:-]{1,80}$/
 const fileTools = ['Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit']
-const crewArguments = ['ticket', 'session', 'agent', 'model', 'session_id', 'apply', 'dry_run', 'enabled']
+const crewArguments = ['ticket', 'session', 'agent', 'model', 'session_id', 'apply', 'dry_run', 'enabled', 'status']
 const hiddenText = (kind, value) => typeof value === 'string' && value ? `${kind}: ${value.length} caracteres (no se muestra)` : ''
 
 /** What a file path says without its content: relative to the project, only the file name outside it, nothing for credential files. */
@@ -556,10 +556,10 @@ export async function stewardMcpConfig({workspace, state, etendo = false, env = 
 const operatorModeArgs = ['--dangerously-skip-permissions', '--settings', JSON.stringify({sandbox:{enabled:false}})]
 
 const pageHelp =
-  'Use the Crew tools for sessions, worktrees and the page. ' +
-  'crew_schedule_current resumes this conversation at a later time and crew_schedule_new starts a new one; both need an ISO time with a timezone. ' +
-  'ui_snapshot shows what the open Crew page shows: the selected ticket (if any), the live toggle and the Claude sessions of that ticket you may continue. ' +
-  'ui_select_ticket, ui_select_session and ui_set_live ask the open page to change that view; a ticket change shows up in ui_snapshot a moment later. ' +
+  'Schedule current or new conversations with a zoned ISO time. Only promise automatic resumption with a scheduled job. ' +
+  'Check ui_snapshot for selection, resumable sessions, live mode, task history, roles, transitions, retries and evidence rules. ' +
+  'Mirror verified project records with ui_set_task_status for an explicit session. Include summary, evidence, next action, blocker and role in handoff. Exclude secrets. ' +
+  'Never infer completion from CI, simulate transitions or authorize external changes from local status. Use waiting for pending checks and blocked for intervention. Report the returned state including escalation. ' +
   'crew_status without a ticket reports the project. Use an explicit session for a named session.'
 
 function operatorPrompt({goal, previous, legacy}) {

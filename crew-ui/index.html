@@ -82,6 +82,19 @@ nav { display:flex; flex-direction:column; gap:2px; }
 .navitem .count.warn { height:20px; padding:0 7px; display:inline-flex; align-items:center; border-radius:var(--fy-pill); background:var(--fy-warn-bg); color:var(--fy-warn); font-weight:700; font-size:11px; }
 .side-title { margin:14px 6px 6px; padding-top:12px; border-top:1px solid var(--fy-line); font-size:12px; font-weight:700; color:var(--fy-mute); }
 #sessions .navitem { height:34px; gap:10px; }
+#sessions .navitem[data-status] { height:50px; }
+#sessions .status-line { display:block; width:fit-content; max-width:100%; overflow:hidden; text-overflow:ellipsis; margin-top:3px; padding:1px 7px; border-radius:var(--fy-pill); font:600 11px/16px var(--fy-font); color:var(--fy-accent); background:rgba(110,31,255,.09); }
+#sessions [data-status=unset] .status-line { color:var(--fy-body); background:var(--fy-track); }
+#sessions [data-status=done] .status-line { color:var(--fy-ok); background:var(--fy-ok-bg); }
+#sessions [data-status=blocked] .status-line { color:var(--fy-down); background:var(--fy-down-bg); }
+#sessions [data-status=waiting] .status-line { color:var(--fy-warn); background:var(--fy-warn-bg); }
+#task-filter, #task-status { padding:7px; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); background:var(--fy-surface); color:var(--fy-text); font:inherit; font-size:13px; }
+#task-filter { margin:3px 5px 6px; flex:none; }
+#task-handoff[hidden] { display:none; }
+#task-handoff { font-size:13px; overflow-wrap:anywhere; max-height:25vh; overflow:auto; }
+#task-handoff p { margin:4px 0; white-space:pre-wrap; }
+#task-handoff summary { cursor:pointer; color:var(--fy-accent); }
+#task-editor { font-size:13px; overflow-wrap:anywhere; }
 #sessions .label.all { font-family:var(--fy-font); font-size:14px; }
 #sessions .label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:var(--fy-mono); font-size:12px; }
 .dot { flex:none; width:8px; height:8px; border-radius:var(--fy-pill); background:#8e8d98; }
@@ -502,11 +515,14 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
 </nav>
 <section id="review-queue" aria-label="Cola de revisión" hidden></section>
 <div class="side-title">Tus sesiones</div>
+<select id="task-filter" aria-label="Filtrar sesiones por estado de tarea" hidden></select>
+<small id="task-workflow-error" role="alert" hidden></small>
 <nav id="sessions" aria-label="Sesiones"></nav>
 <button type="button" class="pill line" id="archive-uuid-sessions" hidden></button>
 <details id="archived-sessions" hidden><summary id="archived-summary"></summary><button type="button" class="pill line" id="restore-uuid-sessions" hidden>Restaurar sesiones UUID</button><ul id="archived-list"></ul></details></aside>
 <main>
-<div class="page-head task-header"><div class="task-header-copy"><h1 id="heading">Tu equipo está en marcha</h1><p class="lead" id="lead"></p><p id="task-pull-requests" hidden></p><div id="ticket-worktree" hidden aria-live="polite"></div></div><div id="task-queue-controls" hidden></div><div id="session-controls" hidden><small id="session-feedback" role="status"></small><button type="button" class="pill line" id="archive-session" hidden>Archivar</button><button type="button" class="pill soft" id="open-start-session" aria-haspopup="dialog" hidden>Iniciar</button></div></div>
+<div class="page-head task-header"><div class="task-header-copy"><h1 id="heading">Tu equipo está en marcha</h1><p class="lead" id="lead"></p><p id="task-pull-requests" hidden></p><div id="ticket-worktree" hidden aria-live="polite"></div></div><div id="task-queue-controls" hidden></div><div id="session-controls" hidden><label id="task-editor" hidden><span id="task-key"></span> <select id="task-status"></select></label><small id="session-feedback" role="status"></small><button type="button" class="pill line" id="archive-session" hidden>Archivar</button><button type="button" class="pill soft" id="open-start-session" aria-haspopup="dialog" hidden>Iniciar</button></div></div>
+<section id="task-handoff" class="panel" aria-label="Última entrega de la tarea" hidden></section>
 <section id="crew-strip" aria-label="Quién está trabajando" hidden></section>
 <div id="conversations" class="split">
 <section class="pane" aria-labelledby="narrative-heading"><div><div class="pane-bar"><h2 id="narrative-heading" tabindex="-1">Conversación de Crew</h2>
@@ -1083,7 +1099,109 @@ let uuidCount = 0;
 document.querySelector('#archive-uuid-sessions').onclick = () => bulkUuid('archive', uuidCount);
 document.querySelector('#restore-uuid-sessions').onclick = () => bulkUuid('restore', 0);
 let archivedSignature = '';
+let taskRequireEvidence = [], taskRoles = {}, taskHistory = {};
+let taskTransitions = {}, taskWorkflowError = null, savingStatus = false;
+let taskStatuses = {}, taskKeys = {}, taskStatusLabels = {};
+const devVersion = document.documentElement.dataset.devVersion;
+let operatorEditing = () => false;
+const devBadge = devVersion && element('span','DEV','pill soft');
+if (devBadge) connection.before(devBadge);
+const taskFilter = document.querySelector('#task-filter');
+const taskEditor = document.querySelector('#task-status');
+const taskKey = key => Object.hasOwn(taskKeys,key) ? taskKeys[key] : key;
+const taskStatus = key => Object.hasOwn(taskStatuses,key) ? taskStatuses[key] : 'unset';
+taskFilter.onchange = () => render();
+function updateTaskEditor() {
+  taskEditor.disabled = savingStatus || !!taskWorkflowError;
+  if (savingStatus) return;
+  const current = taskStatus(selected);
+  taskEditor.value = current;
+  const allowed = taskTransitions?.[current];
+  for (const option of taskEditor.options) {
+    const evidence = taskRequireEvidence.includes(option.value) && option.value !== current;
+    option.disabled = evidence || (Array.isArray(allowed) && option.value !== current && !allowed.includes(option.value));
+    option.textContent = taskStatusLabels[option.value] + (evidence ? ' · requiere evidencia del operador' : '');
+  }
+}
+taskEditor.onchange = async () => {
+  const session = selected;
+  savingStatus = true;
+  taskEditor.disabled = true;
+  sessionFeedback.textContent = '';
+  try {
+    await sessionRequest('task-status', {session,status:taskEditor.value});
+    await reload();
+  } catch (error) {
+    sessionFeedback.textContent = error.message;
+  } finally {
+    savingStatus = false;
+    updateTaskEditor();
+  }
+};
+function filterSessions(keys) {
+  const labels = Object.entries(taskStatusLabels);
+  const warning = document.querySelector('#task-workflow-error');
+  warning.hidden = !taskWorkflowError;
+  warning.textContent = taskWorkflowError ?? '';
+  taskFilter.hidden = !labels.length;
+  if (!labels.length) return keys;
+  const tasks = new Map(keys.map(key => [taskKey(key), taskStatus(key)]));
+  const totals = new Map();
+  for (const status of tasks.values()) totals.set(status, (totals.get(status) ?? 0) + 1);
+  const unfinished = tasks.size - (totals.get('done') ?? 0);
+  const options = [[':open','Sin finalizar (' + unfinished + ')'], [':all','Todas las tareas (' + tasks.size + ')'],
+    ...labels.map(([code,label]) => [code,label + ' (' + (totals.get(code) ?? 0) + ')'])];
+  const signature = JSON.stringify(options);
+  if (taskFilter.dataset.options !== signature) {
+    const previous = taskFilter.dataset.options ? taskFilter.value : devVersion ? history.state?.taskFilter : undefined;
+    taskFilter.replaceChildren(...options.map(([code,label]) => new Option(label,code)));
+    taskFilter.value = options.some(([code]) => code === previous) ? previous : ':open';
+    taskFilter.dataset.options = signature;
+    taskEditor.replaceChildren(...labels.map(([code,label]) => new Option(label,code)));
+  }
+  document.querySelector('#task-key').textContent = 'Estado local de ' + taskKey(selected);
+  updateTaskEditor();
+  if (taskFilter.value === ':open') return keys.filter(key => taskStatus(key) !== 'done');
+  return keys.filter(key => taskFilter.value === ':all' || taskStatus(key) === taskFilter.value);
+}
+function renderHandoff() {
+  const panel = document.querySelector('#task-handoff');
+  const key = taskKey(selected);
+  const entries = Object.hasOwn(taskHistory,key) ? taskHistory[key] : [];
+  const status = taskStatus(selected);
+  const role = taskRoles[status];
+  panel.hidden = improvementView() || optimizationView() || catalogView() || !selected || (!role && !entries.length);
+  if (panel.hidden) return;
+  const signature = JSON.stringify([key,entries,role,taskStatusLabels]);
+  if (panel.dataset.signature === signature) return;
+  panel.dataset.signature = signature;
+  panel.replaceChildren();
+  function show(entry, target) {
+    const heading = [taskStatusLabels[entry.status] ?? entry.status,entry.role,
+      new Date(entry.at).toLocaleString('es-AR'),entry.session].filter(Boolean);
+    target.append(element('strong',heading.join(' · ')));
+    for (const [field,label] of [['summary','Resumen'],['evidence','Evidencia'],['blocker','Bloqueo'],['next','Siguiente paso'],['attempt','Devolución']]) {
+      if (!entry[field]) continue;
+      const line = element('p');
+      line.append(element('strong',label + ' · '),String(entry[field]));
+      target.append(line);
+    }
+  }
+  if (!entries.length) panel.append(element('strong','Responsable · ' + role));
+  else show(entries.at(-1),panel);
+  if (entries.length > 1) {
+    const details = element('details');
+    details.append(element('summary','Cambios anteriores (' + (entries.length - 1) + ')'));
+    for (const entry of entries.slice(0,-1).reverse()) {
+      const block = element('div');
+      show(entry,block);
+      details.append(block);
+    }
+    panel.append(details);
+  }
+}
 function renderSessionControls(showSessions, keys = []) {
+  renderHandoff();
   uuidCount = keys.filter(key => uuidName.test(key)).length;
   const archiveUuid = document.querySelector('#archive-uuid-sessions');
   archiveUuid.hidden = !showSessions || !uuidCount;
@@ -1092,6 +1210,7 @@ function renderSessionControls(showSessions, keys = []) {
   const operator = Boolean(document.documentElement.dataset.operator);
   // Etendo tickets are archived from the review queue; every other session from here.
   const generic = showSessions && !!selected && !(etendo && /^ETP-\d+$/.test(selected));
+  document.querySelector('#task-editor').hidden = !showSessions || !selected || taskFilter.hidden;
   const stored = generic && archived.some(item => item.session === selected);
   const archive = document.querySelector('#archive-session');
   archive.hidden = !generic;
@@ -1165,13 +1284,20 @@ function render(force = false) {
     return steps.some(step => step.live) ? 'live' : !steps.length || steps.some(step => !step.end) ? 'idle' : steps.at(-1).failed ? 'bad' : 'ok';
   };
   const focusedTicket = document.activeElement?.dataset.ticket;
-  sessions.replaceChildren(...['', ...keys].map(key => {
+  sessions.replaceChildren(...['', ...filterSessions(keys)].map(key => {
     const button = element('button', undefined, 'navitem');
     button.type = 'button';
     button.dataset.ticket = key;
     button.title = key || 'Todas las sesiones';
-    button.append(element('span', undefined, 'dot ' + (key ? sessionState(key) : 'idle')), element('span', key || 'Todas las sesiones', key ? 'label' : 'label all'),
+    const label = element('span', key || 'Todas las sesiones', key ? 'label' : 'label all');
+    button.append(element('span', undefined, 'dot ' + (key ? sessionState(key) : 'idle')), label,
       element('span', String(key ? counts.get(key) ?? 0 : sessionEvents.length), 'count'));
+    if (key && !taskFilter.hidden) {
+      button.dataset.status = taskStatus(key);
+      const status = taskStatusLabels[taskStatus(key)];
+      label.append(element('span', status, 'status-line'));
+      button.title = key + ' · ' + status;
+    }
     button.setAttribute('aria-current', String(!improvementView() && !progressView() && !optimizationView() && !catalogView() && key === selected));
     button.onclick = () => {
       if (key !== selected || etendo) selectTicket(key);
@@ -2315,6 +2441,7 @@ if (document.documentElement.dataset.operator) {
   Object.assign(widget, chatOptions());
   let busy = false;
   const inputBox = () => widget.shadowRoot?.querySelector('#text-input') ?? null;
+  operatorEditing = () => busy || !!inputBox()?.textContent.trim();
   const signature = (messages, pending) => JSON.stringify([messages.map(item => [item.me === true, item.text]), pending?.text ?? null]);
   // The activity line of the running turn is rewritten in place, and only when it says something new: no redraw, no scroll jump.
   let running = -1;
@@ -2964,9 +3091,20 @@ render();
 let etag = '';
 async function load() {
     const res = await fetch('events', {cache:'no-store', headers: etag ? {'If-None-Match':etag} : {}});
+    const version = devVersion && res.headers.get('X-Crew-Dev');
+    if (version && version !== devVersion && (res.ok || res.status === 304)) {
+      const editing = document.querySelector('dialog[open]') || savingStatus || operatorEditing() ||
+        [...questionsByTicket.values()].some(state => state.sending || state.draft.trim());
+      if (!editing) {
+        history.replaceState({...history.state,taskFilter:taskFilter.value},'');
+        location.reload();
+        return;
+      }
+      devBadge.textContent = 'DEV · recarga pendiente';
+    }
     if (res.status !== 304) {
       if (!res.ok) throw new Error();
-      ({events:all, progress:progressData = [], queue:reviewQueue = [], queueControl = null, usage, optimization = {reports:[]}, limits = [], changes = [], instructions = {}, files = {purpose:null, roles:{}}, operatorReady = null, worktreeReady = null, placements = {}, taskLocks = [], archived = []} = await res.json());
+      ({events:all, taskRequireEvidence = [], taskRoles = {}, taskHistory = {}, taskTransitions = {}, taskWorkflowError = null, taskStatuses = {}, taskStatusLabels = {}, taskKeys = {}, progress:progressData = [], queue:reviewQueue = [], queueControl = null, usage, optimization = {reports:[]}, limits = [], changes = [], instructions = {}, files = {purpose:null, roles:{}}, operatorReady = null, worktreeReady = null, placements = {}, taskLocks = [], archived = []} = await res.json());
       const closed = new Set(reviewQueue.filter(task => task.status === 'archived').map(task => task.ticket));
       reviewQueue = reviewQueue.filter(task => !closed.has(task.ticket));
       all = all.filter(event => !closed.has(event.session));
