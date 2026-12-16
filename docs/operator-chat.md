@@ -21,6 +21,7 @@ Ticket and session workers are unchanged: they keep `--permission-mode acceptEdi
 | `ui_select_ticket` | all | ask the page to open a known ticket, or `none` for the overview |
 | `ui_select_session` | all | open a Claude thread of the ticket the page shows, or `none` |
 | `ui_set_live` | all | toggle live follow |
+| `crew_schedule_current` / `crew_schedule_new` | all | resume this thread, or start a new conversation, once at a later time: see [scheduled tasks](scheduled-tasks.md) |
 | `crew_read_session` | Etendo only | read-only diagnosis of one session: `ticket` (ETP-n) and the full `session_id` UUID are required and never inferred from the page. Refused unless the registry, launch record, run binding or a native transcript recorded in that ticket's worktree folder tie the UUID to that ticket; foreign, ambiguous and operator-conversation ids are refused. Works when the worktree is gone and a missing transcript is an `isError` result with `error.code` `transcript_missing` and the bounded status/lifecycle (no empty message or tool lists). `tail` (default 20, max 50) final messages, `include_tools` (default false) bounded tool calls. Lifecycle: running / completed / failed / interrupted (signal exit codes 129/130/143, or no END/FAIL with no live process); causes are only what the logs record. Redacted, ~30k characters max |
 | `crew_clear_stale_task` | Etendo only | releases the task locks of an explicit `ticket` whose process is proven gone (`crew_status` `locks[].state` `stale`: `pid_not_found`, `pid_reused`). Alive or unprovable (`unknown`) locks are denied and no process is ever signalled. `dry_run=true` changes nothing. Releases are audited in `operator-chat/task-lock-audit.jsonl` and acknowledge the record in `operator-chat/stale-tasks/`. The page shows an "Obsoleta" badge and a "Liberar" button (same-origin `POST /ticket-actions/clear-stale`). A new launch never waits for this: a proven stale lock is reclaimed by the launch itself. |
 | `crew_start_session` / `crew_continue_session` | Etendo only | need an **explicit** `ticket` (ETP-n); its worktree is revalidated at call time in this workspace. No worktree: refused, never guessed. Resume only for known dev sessions or threads the page shows for that same ticket |
@@ -33,7 +34,12 @@ State and actions are per project files (`ui.json`, `ui-actions.json`) stamped w
 
 ## Limits
 
-- A turn is stopped after 120 s by killing the Claude process. Commands it started may keep running.
+- A turn is stopped by killing the Claude process when it stops progressing. Commands it started may keep running. The limits, in milliseconds (1 s to 1 h), are read from the environment of `crew ui`:
+  - `CREW_OPERATOR_IDLE_MS` (default 180000): silence with nothing pending. Progress means streamed model output, a tool call or result (subagents' too), or a background task starting or ending. Heartbeats, status rows and stray output do not count.
+  - `CREW_OPERATOR_TOOL_MS` (default 660000): silence while a tool or background task is pending.
+  - `CREW_OPERATOR_MAX_MS` (default 1800000): the whole turn.
+- A CLI still running 10 s after its final result, with nothing pending, is stopped and the reply is delivered. A reply already produced is also delivered when a later limit is reached.
+- The message is never sent to Claude twice. A turn longer than 60 s answers HTTP 200 early so the browser keeps waiting; a later failure arrives as `error` in the body.
 - `ui_*` tools need the page open and fresh (< 20 s).
 - To open a thread of another ticket: `ui_select_ticket`, wait for `ui_snapshot`, then `ui_select_session`.
 - Earlier per-ticket chat sessions still resume from their worktree; new chats use the project thread.

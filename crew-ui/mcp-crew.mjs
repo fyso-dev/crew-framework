@@ -10,12 +10,14 @@ import { pathToFileURL } from 'node:url'
 import {
   chatSessions, developmentRoles, harnessEnv, identityPattern, maxText, queueUiAction, readRegistry, readUiState,
   ticketPattern, uiThreads, workspaceId,
+  readProjectChat,
 } from './operator.mjs'
 import { classifyLock, clearStaleTask, staleRecords, taskLocks } from './task-locks.mjs'
 import { launch, launchProjectSession, scopeLock } from './launch.mjs'
 import { createAdapterRegistry, loadAdapters } from './launch-adapters.mjs'
 import { claudeProjectsRoot, launchTarget, readRunCwds, readyLaunchTickets, sessionPlacement } from './placement.mjs'
 import { relocateSession } from './recovery.mjs'
+import { resolveCaller, scheduleCurrent, scheduleNew } from './scheduler.mjs'
 import { diagnoseSessions, readSession } from './session-read.mjs'
 import { createTicketWorktree, readWorktreeJournal } from './worktree-action.mjs'
 
@@ -42,6 +44,13 @@ const projectSessionTools = roles => [
     inputSchema:object({session:sessionProperty, agent:{type:'string', enum:roles}, model:{type:'string', description:'opus, sonnet, haiku or a claude-* model id'}, prompt:{type:'string', maxLength:maxText}}, ['session', 'agent', 'model', 'prompt'])},
   {name:'crew_continue_project_session', description:'Continue a Claude session that Crew started under an explicit project session name (see crew_status with session). A session that ran elsewhere or belongs to another name is refused.',
     inputSchema:object({session:sessionProperty, agent:{type:'string', enum:roles}, model:{type:'string'}, session_id:{type:'string'}, prompt:{type:'string', maxLength:maxText}}, ['session', 'agent', 'model', 'session_id', 'prompt'])},
+]
+const atProperty = {type:'string', description:'ISO 8601 time with an explicit timezone, in the future, for example 2030-01-02T10:00:00-03:00. Runs once.'}
+const scheduleTools = roles => [
+  {name:'crew_schedule_current', description:'Resume THIS conversation once at a later time. The conversation is identified by Crew, not by you. prompt is optional (default: continue the pending work). Runs only while a "crew ui --claude" server is up, or when one next starts.',
+    inputSchema:object({at:atProperty, prompt:{type:'string', maxLength:maxText}}, ['at'])},
+  {name:'crew_schedule_new', description:'Start a NEW Claude conversation once at a later time, with a configured role and a self-contained prompt. Runs only while a "crew ui --claude" server is up, or when one next starts. Roles: ' + (roles.join(', ') || 'none') + '.',
+    inputSchema:object({at:atProperty, agent:{type:'string', enum:roles}, prompt:{type:'string', maxLength:maxText}, model:{type:'string', description:'opus, sonnet, haiku or a claude-* model id; defaults to this conversation\'s model'}, session:sessionProperty}, ['at', 'agent', 'prompt'])},
 ]
 const readSessionTool = {name:'crew_read_session', description:'Etendo only, read-only. Diagnose one Claude development session of an explicit ticket: agent, model, real directory, start/end, run count, final lifecycle (running/completed/failed/interrupted with exit code or cause), the latest recorded error with its run, and the last messages. Needs ticket (ETP-n) and the full session_id UUID (see crew_status sessions[]); a session that is not registered for that ticket is refused. Works for tickets whose worktree no longer exists. Output is redacted and capped (~30k characters).',
   inputSchema:object({ticket:ticketProperty, session_id:{type:'string', description:'Full session UUID. Never taken from the page selection.'}, tail:{type:'integer', minimum:1, maximum:50, description:'Final messages to return (default 20, max 50).'},
@@ -91,16 +100,25 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
   if (ticket && !identityPattern.test(ticket)) throw Error('Invalid ticket')
   const adapters = createAdapterRegistry({etendo, adapters:extensions})
   const project = workspaceId(realpathSync(workspace))
+  // The operator's identity is the session id its server put in this MCP's configuration; everyone else is proven by ancestry.
+  const currentCaller = async () => {
+    if (!readonly && chatSession) {
+      if ((await readProjectChat(state, workspace)).sessions.includes(chatSession)) return {kind:'claude-operator', sessionId:chatSession, ticket:''}
+      const legacy = Object.entries(await readRegistry(state)).find(([, entry]) => entry.chat?.includes(chatSession))
+      if (legacy) return {kind:'claude-operator', sessionId:chatSession, ticket:legacy[0]}
+    }
+    return resolveCaller({state})
+  }
   return async function handle(request) {
     const {id, method, params} = request
     const reply = result => ({jsonrpc:'2.0', id, result})
     if (method === 'initialize') return reply({protocolVersion:params?.protocolVersion ?? '2024-11-05', capabilities:{tools:{}}, serverInfo:{name:'crew', version:'3'}})
     if (method === 'ping') return reply({})
     if (method === 'tools/list') {
-      if (readonly) return reply({tools:readonlyTools})
       const roles = await developmentRoles(workspace)
+      if (readonly) return reply({tools:[...readonlyTools, ...scheduleTools(roles)]})
       const tickets = etendo ? [...taskTools(roles), ...worktreeTools, readSessionTool, clearStaleTool] : []
-      return reply({tools:[...projectTools, ...tickets, ...projectSessionTools(roles)]})
+      return reply({tools:[...projectTools, ...tickets, ...scheduleTools(roles), ...projectSessionTools(roles)]})
     }
     if (method === 'tools/call') {
       const text = value => reply({content:[{type:'text', text:typeof value === 'string' ? value : JSON.stringify(value)}]})
@@ -154,6 +172,12 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           return text({project:basename(workspace), workspace, etendo, launchAdapters:adapters.ids(), ...(etendo ? {readyTickets:await readyLaunchTickets(workspace), staleTasks:(await taskLocks(state)).filter(item => item.state === 'stale').map(({ticket:at, kind, cause, pid, sessionId}) => ({ticket:at, kind, cause, pid, sessionId})),
               unacknowledgedStale:(await staleRecords(state)).map(({ticket:at, kind, cause, detectedAt}) => ({ticket:at, kind, cause, detectedAt}))} : {}),
             page:{connected:Boolean(ui?.fresh), selectedTicket:ui?.fresh ? ui.ticket : null, tickets:ui?.fresh ? ui.tickets : []}})
+        }
+        if (name === 'crew_schedule_current' || name === 'crew_schedule_new') {
+          const caller = await currentCaller()
+          if (name === 'crew_schedule_current') return text(await scheduleCurrent({state, caller, at:args.at, prompt:args.prompt}))
+          const owner = etendo && ticketPattern.test(args.session ?? '') ? 'etendo' : undefined
+          return text(await scheduleNew({workspace, state, caller, at:args.at, agent:args.agent, prompt:args.prompt, model:args.model, session:args.session, adapter:owner}))
         }
         if (readonly) return fail('Not available in read-only mode')
         if (name === 'crew_read_session') {

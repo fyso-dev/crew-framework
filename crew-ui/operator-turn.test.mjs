@@ -6,7 +6,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { cleanTurn, createTurnReader, readProjectChat, readThread, runOperatorChat } from './operator.mjs'
-import { turnLabel, turnRows } from './operator-chat.mjs'
+import { activityText, chatStream, turnLabel, turnRows } from './operator-chat.mjs'
 
 const fakeSource = fileURLToPath(new URL('../tests/fixtures/fake-claude-stream.mjs', import.meta.url))
 const lines = async path => (await readFile(path, 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line))
@@ -40,7 +40,7 @@ test('stream-json is requested and the turn keeps observed tools and reported to
     await play(sample())
     const result = await runOperatorChat({workspace, state, text:'hola', env})
     assert.equal(result.reply, 'listo: hola')
-    assert.deepEqual(result.turn, {tools:[{name:'mcp__crew__crew_status', status:'ok'}, {name:'mcp__crew__ui_snapshot', status:'error'}, {name:'mcp__crew__ui_set_live', status:'unknown'}],
+    assert.deepEqual({tools:result.turn.tools.map(({name, status}) => ({name, status})), usage:result.turn.usage}, {tools:[{name:'mcp__crew__crew_status', status:'ok'}, {name:'mcp__crew__ui_snapshot', status:'error'}, {name:'mcp__crew__ui_set_live', status:'unknown'}],
       usage:{input:120, output:45, cacheCreation:300, cacheRead:4000}})
     const [call] = await lines(env.FAKE_LOG)
     const args = call.argv
@@ -85,7 +85,7 @@ test('observed tools are written to the pending turn while Claude is still runni
       const pending = (await readThread(state, workspace, env)).pending
       if (pending?.tools?.length) seen = pending
     }
-    assert.deepEqual(seen?.tools, [{name:'mcp__crew__crew_status', status:'pending'}], 'a tool in flight is shown as pending, with its name only')
+    assert.deepEqual(seen?.tools.map(({name, status}) => ({name, status})), [{name:'mcp__crew__crew_status', status:'pending'}], 'a tool in flight is shown as pending, with its name only')
     assert.equal(seen.text, 'espera')
     await running
     const after = await readThread(state, workspace, env)
@@ -105,7 +105,7 @@ test('failure, timeout and retry behave as before and leave no half turn or stal
     const reserved = (await readProjectChat(state, workspace)).current
     await rm(env.FAKE_FAIL)
     await play([{after:3000, out:{type:'result', result:'tarde', session_id:sid}}])
-    await assert.rejects(runOperatorChat({workspace, state, text:'lento', env, timeoutMs:300}), {status:504})
+    await assert.rejects(runOperatorChat({workspace, state, text:'lento', env, limits:{idleMs:300}}), {status:504})
     thread = await readThread(state, workspace, env)
     assert.deepEqual([thread.messages, thread.pending, thread.session], [[], null, reserved])
     await play(sample())
@@ -131,7 +131,7 @@ test('the reader is bounded and tolerant: caps tools, ignores subagent and malfo
   const {reply, reported, turn} = reader.end()
   assert.equal(reply, 'xxxxxxxxxx'); assert.equal(reported, '')
   assert.equal(turn.tools.length, 40); assert.equal(turn.more, 6)
-  assert.deepEqual(turn.tools[0], {name:'mcp__crew__crew_status', status:'ok'})
+  assert.deepEqual([turn.tools[0].name, turn.tools[0].status], ['mcp__crew__crew_status', 'ok'])
   assert.ok(turn.tools.slice(1).every(tool => tool.status === 'unknown'))
   assert.equal(turn.usage, undefined, 'negative, fractional or string counts are dropped, not coerced')
   assert.ok(seen.every(snapshot => snapshot.tools.length <= 40))
@@ -149,7 +149,93 @@ test('page helpers state missing data instead of inventing it and label the resp
   assert.equal(turnRows(undefined).usage.length, 0)
   const rows = turnRows({tools:[{name:'mcp__crew__crew_status', status:'ok'}], usage:{input:1200, output:3}})
   assert.deepEqual(rows.tools, [['mcp__crew__crew_status', 'correcta']])
-  assert.deepEqual(rows.usage.map(row => row[0]), ['Entrada', 'Salida'], 'cache rows absent when not reported')
+  assert.deepEqual(rows.usage.map(row => row[0]), ['Entrada', 'Salida', 'Total (entrada + salida)'], 'cache rows absent when not reported')
   assert.match(turnRows({tools:[]}, {pending:true}).usageNote, /al terminar/)
   assert.equal(turnLabel({text:'  hola\n mundo '}, '2026-12-15T14:03:00Z'), 'Respuesta · 14:03 — hola mundo')
+})
+
+test('each observed tool carries its duration and a safe metadata summary, never raw input or output', () => {
+  let clock = 1000
+  const seen = []
+  const reader = createTurnReader(snapshot => seen.push(snapshot), {root:'/p/demo', now:() => clock})
+  const call = (id, name, input) => reader.push(JSON.stringify({type:'assistant', message:{content:[{type:'tool_use', id, name, input}]}}) + '\n')
+  const answer = (id, content, extra = {}) => reader.push(JSON.stringify({type:'user', message:{content:[{type:'tool_result', tool_use_id:id, content, ...extra}]}}) + '\n')
+  call('a', 'Read', {file_path:'/p/demo/.crew/skills/deploy/SKILL.md'})
+  assert.equal(seen.at(-1).tools[0].at, 1000, 'a running tool says when it was first observed')
+  clock = 2500; answer('a', 'line one\nline two SECRETRESULT')
+  call('b', 'Bash', {command:'curl -H "Authorization: Bearer SECRETCOMMAND" x', description:'SECRETDESCRIPTION'}); answer('b', [{type:'text', text:'SECRETRESULT'}], {is_error:true})
+  call('c', 'Read', {file_path:'/p/demo/.env'}); answer('c', 'SECRETRESULT')
+  call('d', 'Edit', {file_path:'/etc/private/hosts', old_string:'SECRETOLD', new_string:'x'})
+  call('e', 'Skill', {skill:'superpowers:test-driven-development', args:'SECRETARGS'})
+  call('f', 'mcp__crew__crew_start_project_session', {session:'crew-opt', agent:'developer', prompt:'SECRETPROMPT'})
+  call('g', 'Grep', {pattern:'SECRETPATTERN'})
+  call('h', 'Read', {file_path:'/p/demo/.crew/agents/qa.md'})
+  const {turn} = reader.end()
+  assert.doesNotMatch(JSON.stringify([turn, seen]), /SECRET/)
+  const [read, bash, env, edit, skill, crew, grep, agent] = turn.tools
+  assert.deepEqual(read, {name:'Read', status:'ok', ms:1500, crew:'Skill de Crew: deploy', meta:['Archivo: .crew/skills/deploy/SKILL.md', 'Resultado: 2 líneas · 30 caracteres']})
+  assert.deepEqual(bash, {name:'Bash', status:'error', ms:0, meta:['Comando: 47 caracteres (no se muestra)', 'Resultado: 1 línea · 12 caracteres']})
+  assert.equal(env.meta[0], 'Archivo: ruta sensible (oculta)')
+  assert.deepEqual([edit.status, edit.meta, edit.ms], ['unknown', ['Archivo fuera del proyecto: hosts'], undefined])
+  assert.deepEqual([skill.meta, skill.crew], [['Skill: superpowers:test-driven-development'], undefined])
+  assert.deepEqual(crew.meta, ['session: crew-opt', 'agent: developer'])
+  assert.deepEqual(grep.meta, ['Patrón: 13 caracteres (no se muestra)'])
+  assert.equal(agent.crew, 'Agente de Crew: qa')
+  assert.deepEqual(cleanTurn(turn), turn, 'the stored record keeps these fields')
+})
+
+test('a finished turn records its elapsed time and the pending turn when it started', async () => {
+  const {root, workspace, state, env, play} = await fixture()
+  try {
+    await play(sample({gap:300}))
+    const result = await runOperatorChat({workspace, state, text:'hola', env})
+    assert.ok(result.turn.ms >= 300 && result.turn.ms < 60000)
+    assert.ok(result.turn.tools[0].ms >= 250)
+    assert.equal((await readThread(state, workspace, env)).messages[1].turn.ms, result.turn.ms)
+  } finally { await rm(root, {recursive:true, force:true}) }
+})
+
+test('stored metadata is bounded and redacted again when read', () => {
+  const turn = cleanTurn({ms:-1, tools:[{name:'a', status:'ok', ms:'5', at:1.5, crew:{}, meta:['token=abcdef123456', 'x'.repeat(500), 7, 'c', 'd', 'e', 'f']}]})
+  assert.equal(turn.ms, undefined)
+  const [tool] = turn.tools
+  assert.deepEqual([tool.ms, tool.at, tool.crew], [undefined, undefined, undefined])
+  assert.equal(tool.meta.length, 4); assert.doesNotMatch(tool.meta[0], /abcdef123456/); assert.ok(tool.meta[1].length <= 160)
+})
+
+test('page rows show durations, metadata, Crew highlights and a total only when input and output were reported', () => {
+  const rows = turnRows({ms:65000, tools:[{name:'Read', status:'ok', ms:1500, crew:'Skill de Crew: deploy', meta:['Archivo: a']}, {name:'Bash', status:'pending', at:1000}],
+    usage:{input:1000, output:20, cacheCreation:3, cacheRead:4}}, {now:4000})
+  assert.deepEqual(rows.tools, [['Read', 'correcta · 1,5 s · Archivo: a', 'Skill de Crew: deploy'], ['Bash', 'en curso · 3 s']])
+  assert.equal(rows.elapsed, '1 min 5 s')
+  assert.deepEqual(rows.usage.at(-1), ['Total (entrada + salida + caché)', '1027'])
+  assert.equal(rows.stats, '2 herramientas · 1 min 5 s · 1027 tokens')
+  assert.equal(turnRows({tools:[], usage:{input:5, output:1}}).usage.at(-1)[0], 'Total (entrada + salida)')
+  assert.ok(!turnRows({tools:[], usage:{output:3}}).usage.some(row => row[0].startsWith('Total')))
+  assert.equal(turnRows(undefined).elapsed, '')
+})
+
+test('the chat stream carries one activity line per turn, between the message and its reply', () => {
+  const turn = {ms:12300, tools:[{name:'Read', status:'ok'}, {name:'mcp__crew__crew_status', status:'error'}]}
+  const stream = chatStream([{me:true, text:'uno'}, {me:false, text:'a', turn}, {me:true, text:'dos'}, {me:false, text:'b'}], {text:'tres', tools:[{name:'Bash', status:'pending'}]})
+  assert.deepEqual(stream.map(item => item.role), ['user', 'activity', 'ai', 'user', 'activity', 'ai', 'user', 'activity'])
+  assert.equal(stream[1].text, 'Actividad · 2 herramientas: `Read`, `mcp__crew__crew_status` · 1 con error · 12,3 s')
+  assert.equal(stream[4].text, 'Actividad · sin registro para esta respuesta')
+  assert.equal(stream[7].text, 'Actividad en curso · ejecutando `Bash` · 1 herramienta observada')
+})
+
+test('activity text stays compact and states only what was observed', () => {
+  assert.equal(activityText(undefined, {pending:true}), 'Actividad en curso · todavía sin herramientas observadas')
+  assert.equal(activityText({tools:[], ms:900}), 'Actividad · sin herramientas observadas · 900 ms')
+  const many = activityText({tools:['A', 'B', 'C', 'D', 'E', 'A'].map(name => ({name, status:'ok'})), more:2})
+  assert.equal(many, 'Actividad · 8 herramientas: `A`, `B`, `C` y más')
+  assert.equal(activityText({tools:[{name:'<img src=x>`**', status:'ok'}]}), 'Actividad · 1 herramienta')
+  assert.equal(activityText({tools:[{name:'Read', status:'ok'}]}, {pending:true}), 'Actividad en curso · 1 herramienta observada')
+})
+
+test('the page keeps the activity line in the chat stream, labelled and updated in place', async () => {
+  const page = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+  assert.match(page, /for \(const message of chatStream\(thread\.messages, thread\.pending\)\) widget\.addMessage\(message\)/)
+  assert.match(page, /current\.text !== message\.text\) \{? ?widget\.updateMessage\(message, running\)/, 'unchanged activity is never rewritten')
+  assert.match(page, /setAttribute\('aria-label', 'Actividad de la respuesta'\)/)
 })

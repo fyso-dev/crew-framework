@@ -7,6 +7,8 @@ import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { processIdentity } from './processes.mjs'
+import { readsSecrets, redact } from './redact.mjs'
 import { acquireLock, runningTask } from './task-locks.mjs'
 
 export const ticketPattern = /^ETP-[0-9]+$/
@@ -14,11 +16,12 @@ export const ticketPattern = /^ETP-[0-9]+$/
 export const identityPattern = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/
 export const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export const maxText = 4000
+const scheduleTools = ['mcp__crew__crew_schedule_current', 'mcp__crew__crew_schedule_new']
 const baseTools = ['mcp__crew__crew_status', 'mcp__crew__ui_snapshot', 'mcp__crew__ui_select_ticket', 'mcp__crew__ui_select_session', 'mcp__crew__ui_set_live']
 const taskTools = ['mcp__crew__crew_start_session', 'mcp__crew__crew_continue_session', 'mcp__crew__crew_create_worktree', 'mcp__crew__crew_relocate_session', 'mcp__crew__crew_read_session', 'mcp__crew__crew_clear_stale_task']
 /** Tools the operator may call: ticket development tools exist only in Etendo projects. */
 const projectSessionTools = ['mcp__crew__crew_start_project_session', 'mcp__crew__crew_continue_project_session']
-export const crewToolList = etendo => etendo ? [...baseTools, ...taskTools, ...projectSessionTools] : [...baseTools, ...projectSessionTools]
+export const crewToolList = etendo => etendo ? [...baseTools, ...taskTools, ...scheduleTools, ...projectSessionTools] : [...baseTools, ...scheduleTools, ...projectSessionTools]
 export const crewTools = crewToolList(true)
 export const modelPattern = /^(?:opus|sonnet|haiku|fable|claude-[a-z0-9][a-z0-9.-]{0,60})$/
 export const uiFreshMs = 20000
@@ -73,6 +76,8 @@ export async function developmentRoles(workspace) {
 }
 
 export const area = state => join(state, 'operator-chat')
+/** Running operator turns by pid, so `crew schedule current` run from the operator's shell can be verified. */
+export const callerDirectory = state => join(state, 'scheduler', 'callers')
 const registryPath = state => join(area(state), 'sessions.json')
 
 /** Cross-process mutex (server and MCP both write shared files). A crashed holder expires after 5 seconds. */
@@ -115,6 +120,21 @@ export async function recordSession(state, ticket, kind, id) {
   })
 }
 
+/** Claude sessions this project's own records bind to it, by id: launches and earlier ticket chats in the registry, plus the
+ *  project operator conversation. A native transcript that is merely located under the project folder is not one of them. */
+export async function ownedSessions(state, workspace) {
+  const owned = new Map((await readProjectChat(state, workspace)).sessions.map(id => [id, {session:id, agent:null}]))
+  for (const [session, entry] of Object.entries(await readRegistry(state))) {
+    if (!identityPattern.test(session)) continue
+    for (const kind of ['chat', 'dev']) for (const id of Array.isArray(entry?.[kind]) ? entry[kind] : []) {
+      if (!uuidPattern.test(id)) continue
+      const agent = (await readLaunchRecord(state, session, id))?.agent
+      owned.set(id, {session, agent:typeof agent === 'string' && identityPattern.test(agent) ? agent : null})
+    }
+  }
+  return owned
+}
+
 /** Durable link from a mislocated session to the session that continued it in the right worktree. */
 export async function linkRelocation(state, ticket, from, to, recoveryId) {
   await withMutex(state, 'registry', async () => {
@@ -155,22 +175,81 @@ export function boundMessages(messages) {
 }
 
 // Per-turn details come only from what the Claude CLI itself reported (stream-json): the tools it called with their outcome, and the usage
-// block of its result. Names and numbers only, rebuilt field by field; tool inputs/outputs and quota are never stored or estimated.
+// block of its result, plus what Crew itself observed: durations and a short allowlisted summary of each call. Rebuilt field by field; raw
+// commands, patterns, prompts, file contents, results and quota are never stored or estimated.
 export const maxTurnTools = 40
 const toolName = /^[A-Za-z0-9_.:-]{1,80}$/
 const toolStatuses = ['pending', 'ok', 'error', 'unknown']
 const usageFields = {input:'input_tokens', output:'output_tokens', cacheCreation:'cache_creation_input_tokens', cacheRead:'cache_read_input_tokens'}
 const count = value => Number.isSafeInteger(value) && value >= 0 && value <= 1e12 ? value : undefined
 
+const instant = value => Number.isSafeInteger(value) && value >= 0 ? value : undefined
+const label = value => typeof value === 'string' && value ? redact(value.slice(0, 400)).replace(/[\u0000-\u001f\u007f]+/g, ' ').slice(0, 160) : undefined
+
+const identifier = /^[A-Za-z0-9_.:-]{1,80}$/
+const fileTools = ['Read', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit']
+const crewArguments = ['ticket', 'session', 'agent', 'model', 'session_id', 'apply', 'dry_run', 'enabled']
+const hiddenText = (kind, value) => typeof value === 'string' && value ? `${kind}: ${value.length} caracteres (no se muestra)` : ''
+
+/** What a file path says without its content: relative to the project, only the file name outside it, nothing for credential files. */
+function describePath(root, path) {
+  if (typeof path !== 'string' || !path) return {}
+  if (readsSecrets(path)) return {meta:'Archivo: ruta sensible (oculta)'}
+  const rel = root && isAbsolute(path) ? relative(root, path) : path
+  const outside = isAbsolute(rel) || rel.split(sep).includes('..')
+  const shown = outside ? basename(rel) : rel
+  if (!/^[\p{L}\p{N}_ .@+\/-]{1,120}$/u.test(shown)) return {}
+  if (outside) return {meta:'Archivo fuera del proyecto: ' + shown}
+  const [top, kind, name] = shown.split('/')
+  const crew = top !== '.crew' || !kind ? undefined
+    : kind === 'agents' && name ? 'Agente de Crew: ' + name.replace(/\.md$/, '')
+    : kind === 'skills' && name ? 'Skill de Crew: ' + name.replace(/\.md$/, '')
+    : kind === 'knowledge' && name ? 'Conocimiento de Crew: ' + name
+    : 'Archivo de Crew'
+  return {meta:'Archivo: ' + shown, crew}
+}
+
+/** Allowlisted summary of one invocation. Anything not named here (commands, prompts, patterns, contents) is at most measured. */
+function describeCall(name, input, root) {
+  const value = input && typeof input === 'object' ? input : {}
+  const named = (title, item) => typeof item === 'string' && identifier.test(item) ? `${title}: ${item}` : ''
+  let meta = [], crew
+  if (fileTools.includes(name)) {
+    const file = describePath(root, value.file_path ?? value.notebook_path)
+    meta = [file.meta]; crew = file.crew
+  } else if (name === 'Bash') meta = [hiddenText('Comando', value.command)]
+  else if (name === 'Grep' || name === 'Glob') meta = [hiddenText('Patrón', value.pattern)]
+  else if (name === 'Skill') meta = [named('Skill', value.skill)]
+  else if (name === 'Agent' || name === 'Task') meta = [named('Agente', value.subagent_type), named('Modelo', value.model)]
+  else if (name.startsWith('mcp__crew__')) meta = crewArguments.map(key => typeof value[key] === 'boolean' ? `${key}: ${value[key]}`
+    : named(key, key === 'session_id' && typeof value[key] === 'string' ? value[key].slice(0, 8) : value[key]))
+  return {meta:meta.filter(Boolean).slice(0, 3), crew}
+}
+
+/** Size of a reported result, never its text. */
+function describeResult(content) {
+  const text = typeof content === 'string' ? content
+    : Array.isArray(content) ? content.map(part => part?.type === 'text' && typeof part.text === 'string' ? part.text : '').join('') : ''
+  if (!text) return ''
+  const lines = text.replace(/\n$/, '').split('\n').length
+  return `Resultado: ${lines} ${lines === 1 ? 'línea' : 'líneas'} · ${text.length} caracteres`
+}
+
 /** Bounded, validated turn details; undefined for anything without usable data (older messages, odd records). */
 export function cleanTurn(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const tools = (Array.isArray(value.tools) ? value.tools : []).filter(tool => tool && toolName.test(tool.name ?? '')).slice(0, maxTurnTools)
-    .map(tool => ({name:tool.name, status:toolStatuses.includes(tool.status) ? tool.status : 'unknown'}))
+    .map(tool => {
+      const status = toolStatuses.includes(tool.status) ? tool.status : 'unknown'
+      const meta = (Array.isArray(tool.meta) ? tool.meta : []).map(label).filter(Boolean).slice(0, 4)
+      const ms = count(tool.ms), at = status === 'pending' ? instant(tool.at) : undefined, crew = label(tool.crew)
+      return {name:tool.name, status, ...(ms !== undefined ? {ms} : {}), ...(at !== undefined ? {at} : {}), ...(crew ? {crew} : {}), ...(meta.length ? {meta} : {})}
+    })
   const more = count(value.more) ?? 0
   const usage = {}
   for (const key of Object.keys(usageFields)) { const number = count(value.usage?.[key]); if (number !== undefined) usage[key] = number }
-  const turn = {tools, ...(more ? {more} : {}), ...(Object.keys(usage).length ? {usage} : {})}
+  const ms = count(value.ms)
+  const turn = {tools, ...(ms !== undefined ? {ms} : {}), ...(more ? {more} : {}), ...(Object.keys(usage).length ? {usage} : {})}
   return tools.length || more || turn.usage ? turn : undefined
 }
 
@@ -279,14 +358,41 @@ export const alive = pid => { try { process.kill(pid, 0); return true } catch (e
 // One running task per ticket, with a real identity per lock and proven-stale reclaim: see task-locks.mjs.
 export { acquireLock, runningTask } from './task-locks.mjs'
 
-/** Reads the CLI's `--output-format stream-json` lines as they arrive. Keeps only what the details need: tool names with their outcome,
+/** Reads the CLI's `--output-format stream-json` lines as they arrive. Keeps only what the details need: tool names with their outcome, timing and safe summary,
  * the result text, the reported session id and the result's own usage block. A single-JSON or plain-text reply (older CLI, fake harness) still works. */
-export function createTurnReader(onTools = () => {}) {
+export function createTurnReader(onTools = () => {}, {root = '', now = Date.now, onProgress = () => {}} = {}) {
   const calls = new Map(), tools = []
+  // What the turn is waiting on, for its deadlines: tools without a result (subagents' too) and background tasks.
+  const open = new Map(), tasks = new Set()
+  let finished = false, outcome = ''
   let buffer = '', skipping = false, more = 0, result = null, plain = '', structured = false
-  const snapshot = () => ({tools:tools.map(tool => ({...tool})), ...(more ? {more} : {})})
+  const snapshot = () => ({tools:tools.map(tool => cleanTurn({tools:[tool]}).tools[0]), ...(more ? {more} : {})})
+  // Only protocol events that show the turn advancing count. Heartbeats (tool_progress, ping, status) and stray output do not.
+  const progress = row => {
+    const parts = Array.isArray(row.message?.content) ? row.message.content : []
+    if (row.type === 'result' || (row.type === undefined && typeof row.result === 'string')) {
+      finished = true; outcome = row.is_error ? 'error' : 'ok'; open.clear()
+      return onProgress()
+    }
+    if (row.type === 'system') {
+      if (row.subtype === 'task_started') tasks.add(row.task_id)
+      else if (row.subtype === 'task_notification') tasks.delete(row.task_id)
+      else if (row.subtype === 'task_updated' && ['completed', 'failed', 'killed', 'stopped'].includes(row.patch?.status)) return void tasks.delete(row.task_id)
+      else if (row.subtype !== 'init' && row.subtype !== 'task_progress') return
+    } else if (row.type === 'assistant') {
+      if (!parts.length) return
+      for (const part of parts) if (part?.type === 'tool_use') open.set(part.id, toolName.test(part.name ?? '') ? part.name : 'a tool')
+    } else if (row.type === 'user') {
+      const results = parts.filter(part => part?.type === 'tool_result')
+      if (!results.length) return
+      for (const part of results) open.delete(part.tool_use_id)
+    } else if (row.type !== 'stream_event' || row.event?.type === 'ping') return
+    finished = false
+    onProgress()
+  }
   const handle = row => {
     if (!row || typeof row !== 'object' || Array.isArray(row) || row.type === undefined && typeof row.result !== 'string') return false
+    progress(row)
     if (row.type === 'result' || (row.type === undefined && typeof row.result === 'string')) { structured = true; result = row; return }
     if (row.parent_tool_use_id) return
     const content = Array.isArray(row.message?.content) ? row.message.content : []
@@ -295,13 +401,19 @@ export function createTurnReader(onTools = () => {}) {
       for (const part of content) {
         if (part?.type !== 'tool_use' || typeof part.id !== 'string' || calls.has(part.id)) continue
         if (tools.length >= maxTurnTools || !toolName.test(part.name ?? '')) { more++; calls.set(part.id, null); onTools(snapshot()); continue }
-        const tool = {name:part.name, status:'pending'}
+        const {meta, crew} = describeCall(part.name, part.input, root)
+        const tool = {name:part.name, status:'pending', at:now(), meta, crew}
         calls.set(part.id, tool); tools.push(tool); onTools(snapshot())
       }
     } else if (row.type === 'user') {
       for (const part of content) {
         const tool = part?.type === 'tool_result' ? calls.get(part.tool_use_id) : null
-        if (tool && tool.status === 'pending') { tool.status = part.is_error ? 'error' : 'ok'; onTools(snapshot()) }
+        if (tool && tool.status === 'pending') {
+          tool.status = part.is_error ? 'error' : 'ok'
+          tool.ms = Math.max(0, now() - tool.at)
+          tool.meta = [...tool.meta, describeResult(part.content)].filter(Boolean)
+          onTools(snapshot())
+        }
       }
     } else if (row.type === 'system') structured = true
   }
@@ -312,6 +424,7 @@ export function createTurnReader(onTools = () => {}) {
     if (handle(row) === false) plain += text + '\n'
   }
   return {
+    waiting: () => ({tools:[...new Set(open.values())], tasks:tasks.size, finished, outcome}),
     push(chunk) {
       buffer += chunk
       let index
@@ -327,7 +440,7 @@ export function createTurnReader(onTools = () => {}) {
       if (buffer && !skipping) line(buffer)
       buffer = ''
       // A call that never reported a result is not claimed to have succeeded.
-      const finished = tools.map(tool => ({name:tool.name, status:tool.status === 'pending' ? 'unknown' : tool.status}))
+      const finished = tools.map(tool => ({...tool, status:tool.status === 'pending' ? 'unknown' : tool.status}))
       const usage = Object.fromEntries(Object.entries(usageFields).map(([key, field]) => [key, result?.usage?.[field]]))
       const turn = cleanTurn({tools:finished, more, usage})
       return {reply:typeof result?.result === 'string' ? result.result : (structured ? '' : plain.trim()), reported:uuidPattern.test(result?.session_id ?? '') ? result.session_id : '', turn}
@@ -433,6 +546,7 @@ const instructions = (project, ticket, etendo) => `You are the Crew operator ass
   'Answer briefly in the user\'s language. Your shell and file tools run without approval prompts or a sandbox, so only do what the user asked, ' +
   'stay inside this project, never print or move credentials, and report only what you actually ran. ' +
   'Use the Crew tools for sessions, worktrees and the page. ' +
+  'crew_schedule_current resumes this conversation at a later time and crew_schedule_new starts a new one; both need an ISO time with a timezone. ' +
   'ui_snapshot shows what the open Crew page shows: the selected ticket (if any), the live toggle and the Claude sessions of that ticket you may continue. ' +
   'ui_select_ticket, ui_select_session and ui_set_live ask the open page to change that view; a ticket change shows up in ui_snapshot a moment later. ' +
   'crew_status without a ticket reports the project. ' +
@@ -441,8 +555,66 @@ const instructions = (project, ticket, etendo) => `You are the Crew operator ass
     'crew_create_worktree creates the ticket worktree through the workspace bin/worktree (existing worktrees are kept). crew_relocate_session moves a session that ran outside its ticket worktree; call it with apply=false first to show the plan and only apply when the user confirms.'
     : 'This project has no Etendo ticket tools. crew_start_project_session and crew_continue_project_session start or continue a named development session (for example crew-optimization) from the project root with a configured role.')
 
+// Turn deadlines: silence without progress, silence while a tool or background task runs (Bash allows 10 minutes), and the whole turn.
+const turnLimits = {idleMs:['CREW_OPERATOR_IDLE_MS', 180000], toolMs:['CREW_OPERATOR_TOOL_MS', 660000], maxMs:['CREW_OPERATOR_MAX_MS', 1800000]}
+const minLimitMs = 1000, maxLimitMs = 3600000
+// Time a CLI gets to exit by itself after its final result, or to drain its pipes after exiting.
+const exitGraceMs = 10000
+
+export function operatorLimits(env = process.env) {
+  const limits = Object.fromEntries(Object.entries(turnLimits).map(([key, [name, fallback]]) => {
+    const value = Number(env[name])
+    return [key, Number.isInteger(value) && value > 0 ? Math.min(maxLimitMs, Math.max(minLimitMs, value)) : fallback]
+  }))
+  return {...limits, graceMs:exitGraceMs}
+}
+
+/** Runs one CLI turn under its deadlines. A turn that already has a successful result is delivered even if the CLI never exits. */
+function runTurn({args, cwd, env, text, limits, publish, onSpawn}) {
+  return new Promise((resolveRun, reject) => {
+    let failure = '', quiet, drain, settled = false
+    const reader = createTurnReader(publish, {root:cwd, onProgress:() => arm()})
+    const child = spawn(claudeBinary(env), args, {cwd, env:harnessEnv(env), stdio:['pipe', 'pipe', 'pipe']})
+    const settle = error => {
+      if (settled) return
+      settled = true
+      clearTimeout(quiet); clearTimeout(cap); clearTimeout(drain)
+      child.stdout.destroy(); child.stderr.destroy()
+      error ? reject(error) : resolveRun(reader)
+    }
+    const stop = reason => {
+      child.kill('SIGKILL')
+      const {outcome, finished} = reader.waiting()
+      if (finished && outcome === 'error') return settle(fail('Claude failed', 502))
+      if (outcome === 'ok') return settle()
+      console.error(`Crew operator turn stopped: ${reason}`)
+      settle(fail(`Claude timed out: ${reason}`, 504))
+    }
+    const arm = () => {
+      if (settled) return
+      clearTimeout(quiet)
+      const {tools, tasks, finished} = reader.waiting()
+      const budget = tools.length || tasks ? limits.toolMs : finished ? limits.graceMs : limits.idleMs
+      const what = tools.length ? ' while waiting on ' + tools.join(', ') : tasks ? ' while waiting on a background task' : ''
+      quiet = setTimeout(() => stop(`no progress for ${budget / 1000} s${what}`), budget)
+    }
+    const cap = setTimeout(() => stop(`reached the ${limits.maxMs / 1000} s turn limit`), limits.maxMs)
+    onSpawn(child)
+    arm()
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', chunk => reader.push(chunk))
+    child.stderr.on('data', chunk => { if (failure.length < 2000) failure += chunk })
+    child.on('error', error => settle(fail('Claude CLI unavailable: ' + error.code, 503)))
+    const closed = code => settle(code === 0 ? undefined : fail('Claude failed', 502))
+    // 'close' also waits for every process holding the pipes, such as a command the turn left in the background.
+    child.on('exit', code => { clearTimeout(quiet); clearTimeout(cap); drain = setTimeout(() => closed(code), limits.graceMs) })
+    child.on('close', closed)
+    child.stdin.end(text)
+  })
+}
+
 /** Operator turn. Runs the native Claude CLI from the project root (never a ticket checkout) with only the Crew MCP, and keeps one thread per project. */
-export async function runOperatorChat({workspace, state, ticket = '', text, sessionId, etendo = false, env = process.env, timeoutMs = 120000}) {
+export async function runOperatorChat({workspace, state, ticket = '', text, sessionId, etendo = false, env = process.env, limits}) {
   if (typeof text !== 'string' || !text.trim() || Buffer.byteLength(text) > maxText) throw fail('Invalid message', 400)
   if (ticket && !identityPattern.test(ticket)) throw fail('Invalid ticket', 400)
   if (sessionId && !uuidPattern.test(sessionId)) throw fail('Invalid conversation', 400)
@@ -453,9 +625,9 @@ export async function runOperatorChat({workspace, state, ticket = '', text, sess
   if (sessionId && !legacy && !(await readProjectChat(state, workspace)).sessions.includes(sessionId)) throw fail('Unknown conversation for this project', 404)
   const cwd = legacy ? await ticketWorktree(workspace, ticket) : real
   const lock = await acquireLock(state, 'project', process.pid, legacy ? 'chat-' + ticket : 'chat-project')
-  if (!lock) throw fail('A chat is already running for this ' + (legacy ? 'ticket' : 'project'), 409)
+  if (!lock) throw Object.assign(fail('A chat is already running for this ' + (legacy ? 'ticket' : 'project'), 409), {code:'busy'})
   const config = join(area(state), `mcp-${process.pid}-${randomUUID()}.json`)
-  let reserved = false, latest = null, writing = Promise.resolve()
+  let reserved = false, latest = null, writing = Promise.resolve(), caller = null, registering = Promise.resolve()
   try {
     // The server's record is authoritative: under the lock, every project turn resumes the one known Claude session. A page-supplied id never forks it.
     let id = sessionId, resume = Boolean(sessionId)
@@ -470,7 +642,7 @@ export async function runOperatorChat({workspace, state, ticket = '', text, sess
       reserved = true
     }
     await writeJson(config, mcpServerConfig({workspace:real, state:realState, chatSession:id, etendo, env}))
-    const args = ['-p', '--output-format', 'stream-json', '--verbose', '--mcp-config', config, '--strict-mcp-config', ...operatorModeArgs,
+    const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--mcp-config', config, '--strict-mcp-config', ...operatorModeArgs,
       '--allowedTools', crewToolList(etendo).join(','), '--append-system-prompt', instructions(basename(real), ticket, etendo),
       ...(resume ? ['--resume', id] : ['--session-id', id])]
     // Tools the CLI has reported so far are stored with the pending turn (one write at a time, newest wins), so the thread poll that
@@ -480,21 +652,19 @@ export async function runOperatorChat({workspace, state, ticket = '', text, sess
       latest = observed
       writing = writing.then(() => latest && updateProjectChat(state, workspace, stored => stored.pending ? {...stored, pending:{...stored.pending, ...(cleanTurn(latest) ?? {})}} : stored)).catch(() => {})
     }
-    const reader = createTurnReader(publish)
-    await new Promise((resolveRun, reject) => {
-      const child = spawn(claudeBinary(env), args, {cwd, env:harnessEnv(env), stdio:['pipe', 'pipe', 'pipe']})
+    const spawned = Date.now()
+    const reader = await runTurn({args, cwd, env, text, limits:{...operatorLimits(env), ...limits}, publish, onSpawn:child => {
       lock.set(child.pid).catch(() => {})
-      let failure = ''
-      const timer = setTimeout(() => { child.kill('SIGKILL'); reject(fail('Claude timed out', 504)) }, timeoutMs)
-      child.stdout.setEncoding('utf8')
-      child.stdout.on('data', chunk => reader.push(chunk))
-      child.stderr.on('data', chunk => { if (failure.length < 2000) failure += chunk })
-      child.on('error', error => { clearTimeout(timer); reject(fail('Claude CLI unavailable: ' + error.code, 503)) })
-      child.on('close', code => { clearTimeout(timer); code === 0 ? resolveRun() : reject(fail('Claude failed', 502)) })
-      child.stdin.end(text)
-    })
+      registering = processIdentity(child.pid).then(identity => {
+        if (!identity) return
+        caller = join(callerDirectory(state), child.pid + '.json')
+        return writeJson(caller, {kind:'operator', pid:child.pid, started:identity.started, sessionId:id, ticket:legacy ? ticket : ''})
+      }).catch(() => {})
+    }})
+    const elapsed = Date.now() - spawned
     latest = null; await writing
     const {reply: raw, reported, turn} = reader.end()
+    if (turn) turn.ms = elapsed
     let reply = raw
     reply = reply.slice(0, 20000)
     if (legacy) await recordSession(state, ticket, 'chat', id)
@@ -512,6 +682,8 @@ export async function runOperatorChat({workspace, state, ticket = '', text, sess
     if (reserved) await updateProjectChat(state, workspace, stored => ({...stored, pending:null})).catch(() => {})
     throw error
   } finally {
+    await registering
+    if (caller) await rm(caller, {force:true})
     await rm(config, {force:true}); await lock.release()
   }
 }
