@@ -388,3 +388,125 @@ test('an extension cannot override the core guard, role, model or credential var
     await p.release('start', 'ENV-1')
   } finally { await p.close() }
 })
+
+// Crew process sessions (steward-sessions.mjs): the allow list, its wider MCP and its read-only command permissions.
+const stewardTools = {
+  etendo:['crew_status', 'crew_continue_session', 'crew_relocate_session', 'crew_read_session', 'crew_clear_stale_task', 'crew_schedule_current', 'crew_schedule_new', 'crew_start_project_session', 'crew_continue_project_session'],
+  plain:['crew_status', 'crew_schedule_current', 'crew_schedule_new', 'crew_start_project_session', 'crew_continue_project_session'],
+}
+const argAfter = (argv, flag) => argv.slice(argv.indexOf(flag) + 1)
+const allowedTools = argv => argAfter(argv, '--allowedTools').slice(0, argAfter(argv, '--allowedTools').findIndex(item => item.startsWith('--')))
+const setStewardNames = async (p, names) => {
+  const file = join(p.state, 'config.json')
+  await writeFile(file, JSON.stringify({...JSON.parse(await readFile(file, 'utf8')), stewardSessions:names}))
+}
+
+test('an allow-listed session in an Etendo project runs from the root with management tools and read-only commands, whatever the case', async () => {
+  const p = await project({etendo:true})
+  try {
+    for (const session of ['crew-steward', 'CREW-IMPROVE']) {
+      const started = await start(p, {session})
+      assert.equal(started.error, false, started.body)
+      assert.deepEqual([started.data.cwd, started.data.adapter, started.data.session], [p.workspace, 'generic', session])
+      assert.equal(existsSync(join(p.workspace, 'worktrees', session)), false, 'no worktree')
+      assert.ok(existsSync(lockPath(p, 'session-' + session)) && !existsSync(lockPath(p, session)))
+    }
+    const calls = await until(async () => { const all = await p.claude(); return all.length > 1 && all })
+    assert.deepEqual(await lines(p.logs.adapter), [], 'bin/crew was not used')
+    for (const call of calls) {
+      assert.equal(call.cwd, p.workspace)
+      assert.deepEqual(argAfter(call.argv, '--permission-mode')[0], 'acceptEdits')
+      assert.equal(call.argv.includes('--dangerously-skip-permissions'), false)
+      assert.deepEqual(allowedTools(call.argv).map(name => name.slice('mcp__crew__'.length)).sort(), [...stewardTools.etendo].sort())
+      for (const forbidden of ['crew_create_worktree', 'crew_start_session', 'ui_snapshot', 'ui_select_ticket', 'ui_select_session', 'ui_set_live'])
+        assert.equal(allowedTools(call.argv).includes('mcp__crew__' + forbidden), false, forbidden)
+      const settings = JSON.parse(argAfter(call.argv, '--settings')[0])
+      const allow = settings.permissions.allow
+      for (const rule of ['git status', 'git log', 'git diff', 'git show', 'git fetch', 'git rev-list', 'git stash list', 'git ls-remote', 'git worktree list', 'gh pr view', 'gh pr diff', 'gh pr checks',
+        'gh pr list', 'gh issue view', 'jira issue view', 'rtk recall', 'ls', 'cat', 'head', 'tail', 'grep', 'find']) assert.ok(allow.includes(`Bash(${rule}:*)`), rule)
+      assert.equal(allow.length, 22)
+      assert.equal(allow.some(rule => /git push|git reset|git -C|gh pr merge|git commit|git checkout/.test(rule)), false, 'nothing that mutates')
+      assert.ok(allow.every(rule => /^Bash\([a-z -]+:\*\)$/.test(rule)))
+    }
+    // The MCP of the session: steward mode, ticket-aware in an Etendo project, no ticket default.
+    const env = JSON.parse(await readFile(join(p.state, 'operator-chat', 'mcp-steward.json'), 'utf8')).mcpServers.crew.env
+    assert.deepEqual([env.CREW_MCP_MODE, env.CREW_MCP_ETENDO, env.CREW_MCP_TICKET], ['steward', '1', undefined])
+    const steward = createHandler({workspace:p.workspace, state:p.state, mode:'steward', etendo:true, env:process.env})
+    const listed = (await steward({jsonrpc:'2.0', id:1, method:'tools/list'})).result.tools.map(tool => tool.name)
+    assert.deepEqual([...listed].sort(), [...stewardTools.etendo].sort())
+    for (const name of ['crew_create_worktree', 'crew_start_session', 'ui_set_live']) {
+      const refused = await steward({jsonrpc:'2.0', id:2, method:'tools/call', params:{name, arguments:{ticket:'ETP-1', enabled:true}}})
+      assert.deepEqual([refused.result.isError, refused.result.content[0].text], [true, 'Not available in steward mode'], name)
+    }
+    const ticketStatus = await steward({jsonrpc:'2.0', id:3, method:'tools/call', params:{name:'crew_status', arguments:{ticket:'ETP-1'}}})
+    assert.equal(ticketStatus.result.isError, undefined)
+    assert.match(ticketStatus.result.content[0].text, /worktree/)
+    await p.release('start', 'crew-steward'); await p.release('start', 'CREW-IMPROVE')
+  } finally { await p.close() }
+})
+
+test('outside Etendo a steward gets the project session tools only and its MCP does not offer ticket tools', async () => {
+  const p = await project()
+  try {
+    const started = await start(p, {session:'crew-steward'})
+    assert.equal(started.error, false, started.body)
+    const [call] = await until(p.claude)
+    assert.deepEqual(allowedTools(call.argv).map(name => name.slice('mcp__crew__'.length)).sort(), [...stewardTools.plain].sort())
+    assert.equal(JSON.parse(await readFile(join(p.state, 'operator-chat', 'mcp-steward.json'), 'utf8')).mcpServers.crew.env.CREW_MCP_ETENDO, undefined)
+    const steward = createHandler({workspace:p.workspace, state:p.state, mode:'steward', etendo:false, env:process.env})
+    assert.deepEqual((await steward({jsonrpc:'2.0', id:1, method:'tools/list'})).result.tools.map(tool => tool.name).sort(), [...stewardTools.plain].sort())
+    await p.release('start', 'crew-steward')
+  } finally { await p.close() }
+})
+
+test('a session that is not allow-listed keeps the three status and schedule tools, the read-only MCP and no extra settings', async () => {
+  const p = await project({etendo:true})
+  try {
+    const generic = await start(p, {session:'crew-optimization'})
+    assert.equal(generic.error, false, generic.body)
+    const ticket = await p.call('crew_start_session', {ticket:'ETP-1', agent:'token-saver', model:'sonnet', prompt:'ticket work'})
+    assert.equal(ticket.error, false, ticket.body)
+    const calls = await until(async () => { const all = await p.claude(); return all.length > 1 && all })
+    for (const call of calls) {
+      assert.deepEqual(allowedTools(call.argv), ['mcp__crew__crew_status', 'mcp__crew__crew_schedule_current', 'mcp__crew__crew_schedule_new'])
+      assert.equal(call.argv.includes('--settings'), false)
+    }
+    assert.equal(JSON.parse(await readFile(join(p.state, 'operator-chat', 'mcp-readonly-crew-optimization.json'), 'utf8')).mcpServers.crew.env.CREW_MCP_MODE, 'readonly')
+    assert.equal(existsSync(join(p.state, 'operator-chat', 'mcp-steward.json')), false)
+    // Etendo ticket launches still go through bin/crew and the worktree.
+    assert.deepEqual(calls.find(call => call.session === 'ETP-1').cwd, join(p.workspace, 'worktrees', 'ETP-1'))
+    await p.release('start', 'crew-optimization'); await p.release('start', 'ETP-1')
+  } finally { await p.close() }
+})
+
+test('stewardSessions in .crew/config.json replaces the default list, wins over an adapter that claims the name, and ignores unusable entries', async () => {
+  const p = await project({adapters:sitesAdapter})
+  try {
+    // SITE-2 is claimed by the sites adapter (runs from sites/2) until it is allow-listed.
+    const before = await start(p, {session:'SITE-2'})
+    assert.equal(before.data.adapter, 'sites')
+    await p.release('start', 'SITE-2')
+    await until(async () => !existsSync(lockPath(p, 'session-SITE-2')))
+    await setStewardNames(p, ['site-2', 'ops-steward', 'bad name', 'ETP-5', 7, null])
+    const named = await start(p, {session:'SITE-2'})
+    assert.equal(named.error, false, named.body)
+    assert.equal(named.data.adapter, 'generic')
+    assert.equal(named.data.cwd, p.workspace, 'the allow list wins over a claiming adapter, case-insensitively')
+    const extra = await start(p, {session:'ops-steward'})
+    assert.equal(extra.error, false, extra.body)
+    // The default names are gone once the list is replaced.
+    const dropped = await start(p, {session:'crew-steward'})
+    assert.equal(dropped.error, false, dropped.body)
+    const calls = await until(async () => { const all = await p.claude(); return all.length > 3 && all })
+    const settingsOf = session => calls.filter(call => call.session === session).map(call => call.argv.includes('--settings'))
+    assert.deepEqual([settingsOf('SITE-2'), settingsOf('ops-steward'), settingsOf('crew-steward')], [[false, true], [true], [false]])
+    for (const session of ['SITE-2', 'ops-steward', 'crew-steward']) await p.release('start', session)
+    // An empty list switches the exception off.
+    await until(async () => !existsSync(lockPath(p, 'session-ops-steward')))
+    await setStewardNames(p, [])
+    assert.equal((await start(p, {session:'ops-steward'})).error, false)
+    const last = (await until(async () => { const all = await p.claude(); return all.length > 4 && all })).at(-1)
+    assert.equal(last.argv.includes('--settings'), false)
+    await p.release('start', 'ops-steward')
+  } finally { await p.close() }
+})

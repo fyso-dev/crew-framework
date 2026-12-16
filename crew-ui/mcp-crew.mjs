@@ -1,5 +1,6 @@
 // Stdio MCP server for the operator chat. Bounded Crew status, Claude development sessions and the Crew UI sidebar.
 // Mode "readonly" (given to development sessions) exposes crew_status only, so a launched session cannot launch more.
+// Mode "steward" (given to the Crew process sessions of steward-sessions.mjs) exposes the management tools, never the page or worktree creation.
 import { spawn } from 'node:child_process'
 import { realpathSync } from 'node:fs'
 import { createInterface } from 'node:readline'
@@ -8,12 +9,12 @@ import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import {
-  chatSessions, developmentRoles, harnessEnv, identityPattern, maxText, queueUiAction, readRegistry, readUiState,
+  chatSessions, developmentRoles, harnessEnv, identityPattern, maxText, queueUiAction, readRegistry, readUiState, stewardToolList,
   ticketPattern, uiThreads, workspaceId,
   readProjectChat,
 } from './operator.mjs'
 import { classifyLock, clearStaleTask, staleRecords, taskLocks } from './task-locks.mjs'
-import { launch, launchProjectSession, scopeLock } from './launch.mjs'
+import { launch, launchProjectSession, resolveProjectAdapter, scopeLock } from './launch.mjs'
 import { createAdapterRegistry, loadAdapters } from './launch-adapters.mjs'
 import { claudeProjectsRoot, launchTarget, readRunCwds, readyLaunchTickets, sessionPlacement } from './placement.mjs'
 import { relocateSession } from './recovery.mjs'
@@ -82,7 +83,7 @@ function adapterStatus(workspace, ticket, cwd, env) {
 
 /** Status of a named project session: lock evidence, resumable ids and where each ran. Needs no adapter, so a launched session can read its own. */
 async function sessionStatus({workspace, state, scope, env, adapters}) {
-  const adapter = adapters.resolve(scope)
+  const adapter = await resolveProjectAdapter({adapters, state, session:scope})
   const registry = (await readRegistry(state))[scope] ?? {chat:[], dev:[]}
   const lock = await classifyLock(state, scopeLock(adapter, scope))
   const root = await realpath(workspace)
@@ -96,6 +97,8 @@ async function sessionStatus({workspace, state, scope, env, adapters}) {
 
 export function createHandler({workspace, state, ticket = '', env = process.env, mode = 'operator', chatSession = '', etendo = false, adapters: extensions = []}) {
   const readonly = mode === 'readonly'
+  const steward = mode === 'steward'
+  const stewardAllowed = steward ? new Set(stewardToolList(etendo).map(name => name.slice('mcp__crew__'.length))) : null
   if (readonly && !identityPattern.test(ticket)) throw Error('Invalid ticket')
   if (ticket && !identityPattern.test(ticket)) throw Error('Invalid ticket')
   const adapters = createAdapterRegistry({etendo, adapters:extensions})
@@ -118,7 +121,8 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
       const roles = await developmentRoles(workspace)
       if (readonly) return reply({tools:[...readonlyTools, ...scheduleTools(roles)]})
       const tickets = etendo ? [...taskTools(roles), ...worktreeTools, readSessionTool, clearStaleTool] : []
-      return reply({tools:[...projectTools, ...tickets, ...scheduleTools(roles), ...projectSessionTools(roles)]})
+      const all = [...projectTools, ...tickets, ...scheduleTools(roles), ...projectSessionTools(roles)]
+      return reply({tools:steward ? all.filter(tool => stewardAllowed.has(tool.name)) : all})
     }
     if (method === 'tools/call') {
       const text = value => reply({content:[{type:'text', text:typeof value === 'string' ? value : JSON.stringify(value)}]})
@@ -180,6 +184,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           return text(await scheduleNew({workspace, state, caller, at:args.at, agent:args.agent, prompt:args.prompt, model:args.model, session:args.session, adapter:owner}))
         }
         if (readonly) return fail('Not available in read-only mode')
+        if (steward && !stewardAllowed.has(name)) return fail('Not available in steward mode')
         if (name === 'crew_read_session') {
           if (!etendo) throw Error('Ticket tools are only available in Etendo projects')
           // Authority comes only from Crew's own records for this ticket; the page state and the worktree are not consulted.
@@ -251,7 +256,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const workspace = await realpath(process.env.CREW_MCP_WORKSPACE)
   const handle = createHandler({workspace, state:process.env.CREW_MCP_STATE, ticket:process.env.CREW_MCP_TICKET ?? '',
-    mode:process.env.CREW_MCP_MODE === 'readonly' ? 'readonly' : 'operator', etendo:process.env.CREW_MCP_ETENDO === '1', chatSession:process.env.CREW_MCP_CHAT_SESSION ?? '',
+    mode:['readonly', 'steward'].includes(process.env.CREW_MCP_MODE) ? process.env.CREW_MCP_MODE : 'operator', etendo:process.env.CREW_MCP_ETENDO === '1', chatSession:process.env.CREW_MCP_CHAT_SESSION ?? '',
     // Trusted adapters come only from the environment of whoever started Crew, never from a tool argument.
     adapters:process.env.CREW_MCP_MODE === 'readonly' ? [] : await loadAdapters(process.env.CREW_LAUNCH_ADAPTERS ?? '')})
   for await (const line of createInterface({input:process.stdin})) {

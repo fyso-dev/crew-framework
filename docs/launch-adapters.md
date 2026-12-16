@@ -28,6 +28,16 @@ Example: role `token-saver` on session `crew-optimization` (or `CREW-IMPROVE`).
 
 **Archivar sesiones UUID (N)** archives, in one step, every session of the project whose name is a bare UUID (`POST /session-archive/archive-uuid`, body `{}`), after a confirmation; sessions with an explicit name stay visible. It only writes the same `.crew/operator-chat/archive.json`. Live sessions and sessions with a task lock are skipped and reported, and the file holds at most 5000 names (the rest are reported as skipped). **Restaurar sesiones UUID** in the «Archivadas» section restores only the archived UUID names (`POST /session-archive/restore-uuid`); explicitly named archived sessions are not touched.
 
+## Crew process sessions (steward allow list)
+
+Some session names run Crew itself (triage of sessions and locks, improving Crew documents) rather than ticket work. By default these are `crew-steward` and `crew-improve`; a project replaces the list with `"stewardSessions": ["crew-steward", "crew-improve", ...]` in `.crew/config.json` (an empty array turns the exception off). Names use the session name pattern above and may not be `ETP-n`; other entries are ignored. Matching is case-insensitive (`CREW-IMPROVE`) and the session keeps the name as given. For these names:
+
+- They always use the generic adapter from the project root, never need a ticket worktree, and win over an adapter that would claim the name.
+- Their Crew MCP runs in `steward` mode: `crew_status`, `crew_schedule_current`, `crew_schedule_new`, `crew_start_project_session` and `crew_continue_project_session`, plus, in Etendo projects, the ticket-aware `crew_status {ticket}`, `crew_read_session`, `crew_continue_session`, `crew_relocate_session` and `crew_clear_stale_task`. The page tools (`ui_*`), `crew_create_worktree` and `crew_start_session` are never offered, and the same tools are added to `--allowedTools`.
+- They run non-interactively, so a launch passes `--settings` with `permissions.allow` for read-only commands (`git status|log|diff|show|fetch|rev-list|stash list|ls-remote|worktree list`, `gh pr view|diff|checks|list`, `gh issue view`, `jira issue view`, `rtk recall`, `ls`, `cat`, `head`, `tail`, `grep`, `find`) and a `deny` for the `find` actions that write or execute. Pushes, resets, merges and `git -C` stay unlisted, so they still fail instead of asking. The permission mode stays `acceptEdits`; nothing is bypassed.
+
+Every other name keeps the three-tool read-only MCP and no extra settings.
+
 ## Etendo
 
 Etendo is one adapter (`etendo`, `ETP-n`). Its tools are unchanged: `crew_start_session`, `crew_continue_session`, `crew_create_worktree`, `crew_relocate_session`, `crew_read_session`, `crew_clear_stale_task`. They require an explicit ticket, a validated ticket worktree, the workspace `bin/crew` and the shared ticket settings. The generic tools also accept an `ETP-n` name in an Etendo project, but then the Etendo adapter owns it and all its safeguards apply. In a project that is not Etendo, `ETP-1` is just a session name.

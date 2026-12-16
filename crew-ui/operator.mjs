@@ -25,6 +25,9 @@ const taskTools = ['mcp__crew__crew_start_session', 'mcp__crew__crew_continue_se
 const projectSessionTools = ['mcp__crew__crew_start_project_session', 'mcp__crew__crew_continue_project_session']
 export const crewToolList = etendo => etendo ? [...baseTools, ...taskTools, ...scheduleTools, ...projectSessionTools] : [...baseTools, ...scheduleTools, ...projectSessionTools]
 export const crewTools = crewToolList(true)
+/** Management tools for Crew process sessions (crew-steward, crew-improve): no page control and no way to create worktrees or start ticket sessions. */
+const stewardExcluded = ['mcp__crew__crew_create_worktree', 'mcp__crew__crew_start_session']
+export const stewardToolList = etendo => crewToolList(etendo).filter(name => !name.startsWith('mcp__crew__ui_') && !stewardExcluded.includes(name))
 export const modelPattern = /^(?:opus|sonnet|haiku|fable|claude-[a-z0-9][a-z0-9.-]{0,60})$/
 export const uiFreshMs = 20000
 export const maxUiActions = 8
@@ -539,6 +542,13 @@ export async function readonlyMcpConfig({workspace, state, ticket, etendo = true
   const path = join(area(state), `mcp-readonly-${ticket}.json`)
   // An Etendo ticket keeps its ticket-aware status; any other named session gets the generic one.
   await writeJson(path, mcpServerConfig({workspace, state, ticket, mode:'readonly', etendo, env}))
+  return path
+}
+
+/** Crew MCP for a process session (see steward-sessions.mjs): "steward" mode, ticket-aware tools only in Etendo projects. One file per project, identical for every steward name. */
+export async function stewardMcpConfig({workspace, state, etendo = false, env = process.env}) {
+  const path = join(area(state), 'mcp-steward.json')
+  await writeJson(path, mcpServerConfig({workspace, state, mode:'steward', etendo, env}))
   return path
 }
 
