@@ -1,5 +1,6 @@
 import { join } from 'node:path'
-import { kinds, measurements } from './queue-measurements.mjs'
+import { kinds, measurements, productFeedback } from './queue-measurements.mjs'
+import { activeHolds } from './queue-quarantine.mjs'
 import { records } from './queue-journal.mjs'
 import { digest, replay } from './queue-evidence.mjs'
 import { stagedRevision } from './queue-work.mjs'
@@ -69,7 +70,7 @@ export function planReport(input,identity,{events},action) {
     approvals:events.filter(e => e.to === 'approved' && e.review === actor).length,
     corrections:events.filter(e => e.to === 'working' && e.worker === actor && e.number === 2).length,
   }]))
-  const criteria = []
+  const criteria = [], rowsByTask = new Map()
   for (const step of plan.steps) {
     const task = input.tasks.find(t => t.id === step.id)
     const last = current.get(step.id)
@@ -81,6 +82,7 @@ export function planReport(input,identity,{events},action) {
     const boundary = events.findLastIndex(e => e.kind === 'plan' && e.invalidated.includes(step.id))
     const rows = events.slice(boundary+1).filter(e => e.task === step.id)
     const owned = turns.filter(t => rows.includes(t.start))
+    rowsByTask.set(step.id,rows)
     const approval = state === 'done' ? {attempt:last.attempt,proof:last.proof,revision:last.revision,
       reviewer:last.review,decision:last.decision,event:last.id} : null
     criteria.push({id:step.id,requirement:task.goal,version,state,reason,waiting,worker:last?.worker ?? step.worker,
@@ -88,17 +90,24 @@ export function planReport(input,identity,{events},action) {
       learning:rows.find(e => e.to === 'working')?.learning ?? null,
       reference:step.reference ? (approval ? 'matched' : reason === 'reference-mismatch' ? 'mismatch' : 'pending') : null,
       check:last?.check ?? null,approval,tool:last?.tool ?? null,lesson:last?.reuse ?? null,
-      ...totals(owned,observed),...summarize(rows,observed,step.id)})
+      ...totals(owned,observed)})
   }
   const accepted = criteria.filter(task => task.state === 'done').length
   const remaining = Math.max(0,plan.maxTurns - turns.length)
   const status = accepted === criteria.length ? 'complete' : criteria.some(task => task.state === 'blocked')
     ? 'blocked' : !turns.length ? 'planned' : 'paused'
   if (!input.unchanged()) return {status:'blocked',reason:'inputs-changed'}
-  const report = {name:input.name,status,accepted,remaining,criteria,roles,through:events.at(-1).id,
+  const through = events.at(-1).id
+  const proofs = new Map(criteria.filter(c=>c.approval).map(c=>[c.id,c.approval.proof]))
+  const feedback = productFeedback(through,proofs,observed)
+  // Both consumers require a valid observation before certifying zero.
+  if (!feedback && observed.coverage==='complete') observed.coverage = 'unknown'
+  for (const c of criteria) Object.assign(c,summarize(rowsByTask.get(c.id),observed,c.id))
+  const report = {name:input.name,status,accepted,remaining,criteria,roles,through,
     plan:{id:plan.id,version:plan.version,author:plan.author,parent:plan.parent,reason:plan.reason,
       invalidated:plan.invalidated,maxTurns:plan.maxTurns,model:plan.model},
     ...totals(turns,observed),...summarize(events,observed),
     measurements:observed.source,coverage:observed.coverage}
-  return action === 'pilot' ? pilotReport(report,events,observed,input.history,identity) : report
+  if (action==='pilot') return pilotReport(report,events,observed,input.history,identity,feedback)
+  return {...report,activeQuarantines:activeHolds(input)}
 }

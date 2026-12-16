@@ -16,7 +16,7 @@ const live = flags.includes('--live')
 const observe = flags.includes('--observe')
 if (flags.length !== Number(live)+Number(observe)) throw Error('Expected [--live] [--observe]')
 const model = live ? process.env.CREW_MODEL : 'fixture'
-if (!model) throw Error('Set CREW_MODEL explicitly for a live comparison')
+if (live && (!model || /^(fixture|unknown)$/i.test(model))) throw Error('Set CREW_MODEL explicitly for a live comparison')
 if (live && spawnSync('codex',['login','status'],{stdio:'ignore',timeout:15000}).status !== 0) {
   throw Error('No active Codex session. No trial started.')
 }
@@ -101,7 +101,9 @@ async function run(stage,index,mode,[raw,expected]) {
   }))
   const pilot = JSON.parse(command(state,'plan',name,'pilot').stdout)
   const row = {experiment,trial,through:report.through,provider:live ? 'codex' : 'fixture',model,stage,index,mode,
-    status:report.status,reason:step.reason ?? null,correct,turns:report.turns,retries:report.retries,
+    task:step.id,status:report.status,reason:step.reason ?? null,correct,turns:report.turns,retries:report.retries,
+    pilotStatus:pilot.status,pilotReason:pilot.reason,interventions:pilot.interventions,
+    measurementSource:observe ? 'observer' : live ? 'unobserved' : 'scripted',
     preflights:report.preflights,reviews:report.reviews,checks:report.checks,elapsedMs,
     tokens:live ? report.tokens : null,actualCostUSD:pilot.actualCostUSD,
     interventionStatus:pilot.interventionStatus,humanSecondsPerStart:pilot.humanSecondsPerStart}
@@ -120,7 +122,7 @@ try {
   const first = await run('training',0,'off',seed)
   const source = fx.outcomes().find(o => o.id === first.step.approval.event && o.lesson)
   if (!source) {
-    emit({experiment,status:'unexposed',reason:'no-verified-training-correction'})
+    emit({experiment,provider:live ? 'codex' : 'fixture',model,status:'unexposed',reason:'no-verified-training-correction'})
     process.exitCode = 2
   } else {
     const offset = randomInt(2)

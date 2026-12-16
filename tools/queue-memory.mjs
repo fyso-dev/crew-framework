@@ -15,6 +15,8 @@ export function evidence(row,scope,check,retired,load,history) {
       const events = load(source.name)
       const index = events.findIndex(e => e.id === row.id && e.task === source.task && e.attempt === source.attempt)
       const done = events[index]
+      if (!done) return {reason:'unverified'}
+      check ??= done.check?.check // There is no target check during text recall.
       const approval = done.plan ? events[index-1] : done
       const step = done.plan && events.find(e => e.kind === 'plan' && e.id === done.plan)
         ?.steps.find(s => s.id === done.task)

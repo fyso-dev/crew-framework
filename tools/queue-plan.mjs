@@ -3,6 +3,7 @@ import { hash, queueEnvironment, revision, safeOutputs, validFile, validId } fro
 import { join } from 'node:path'
 import { journal, records } from './queue-journal.mjs'
 import { lessonRestrictions } from './project.mjs'
+import { releaseQuarantine } from './queue-quarantine.mjs'
 import { digest as artifactDigest, replay, terminal } from './queue-evidence.mjs'
 import { discard } from './queue-work.mjs'
 import { planReport } from './queue-report.mjs'
@@ -210,9 +211,14 @@ export function ensurePlan(input,identity,audit,reason) {
   return plan
 }
 
-export function planCommand(root,name,identity,reason,action) {
+export function planCommand(root,name,identity,reason,action,review) {
   try {
     const input = compile(queueEnvironment(root,name,identity.agent),identity)
+    if (action === 'release') {
+      const result = releaseQuarantine(input,identity,reason,review)
+      process.stdout.write(JSON.stringify(result) + '\n')
+      return 0
+    }
     const audit = journal(input.history,name)
     if (action === 'report' || action === 'pilot') {
       const result = planReport(input,identity,audit,action)
@@ -223,7 +229,7 @@ export function planCommand(root,name,identity,reason,action) {
     process.stdout.write(JSON.stringify(plan) + '\n')
     return plan.status === 'blocked' ? 2 : 0
   } catch (error) {
-    const message = ['revision-required','checkpoint-mismatch','invalid-revision','inputs-changed'].includes(error.message)
+    const message = ['revision-required','checkpoint-mismatch','invalid-revision','inputs-changed','invalid-release'].includes(error.message)
       ? error.message : error.message === 'Queue permissions required' ? 'permission-denied' : 'invalid-plan'
     process.stdout.write(JSON.stringify({status:'blocked',reason:message}) + '\n')
     return 2

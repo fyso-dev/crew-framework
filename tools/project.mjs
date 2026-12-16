@@ -14,6 +14,8 @@ import {
 } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { lessonQuarantine } from './queue-quarantine.mjs'
+import { journal } from './queue-journal.mjs'
+import { evidence } from './queue-memory.mjs'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -116,7 +118,21 @@ export function acceptedEvolution(record) {
 // Revocation is a project decision. Keep historical outcomes intact while
 // excluding retired lessons from recall and new reuse claims.
 export function revokedLessons(root, records) {
-  return new Set(lessonRestrictions(root,records).keys())
+  const restrictions = lessonRestrictions(root,records)
+  const history = projectPaths(root).historyDirectory
+  const cache = new Map()
+  const load = name => {
+    if (!cache.has(name)) cache.set(name,journal(history,name).events)
+    return cache.get(name)
+  }
+  // Recall and simple evolution have no proposed task. Verify the original
+  // queue receipt and its current vetoes without exposing unverified text.
+  for (const row of records) {
+    if (!row?.lesson || !row.queue || restrictions.has(row.id)) continue
+    const {reason} = evidence(row,row.queue.scope,undefined,restrictions,load,history)
+    if (reason) restrictions.set(row.id,reason)
+  }
+  return new Set(restrictions.keys())
 }
 
 export function lessonRestrictions(root,records,identity) {

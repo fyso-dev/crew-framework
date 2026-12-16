@@ -8,11 +8,13 @@ import { fileURLToPath } from 'node:url'
 const pilot = fileURLToPath(new URL('./fixtures/paired-pilot.mjs',import.meta.url))
 
 test('live trials require an explicit model before starting a provider', () => {
-  const env = {...process.env,CREW_MODEL:''}
-  const result = spawnSync(process.execPath,[pilot,'--live'],{env,encoding:'utf8'})
-  assert.equal(result.status,1)
-  assert.equal(result.stdout,'')
-  assert.match(result.stderr,/Set CREW_MODEL explicitly/)
+  for (const CREW_MODEL of ['','fixture','unknown']) {
+    const env = {PATH:'',CREW_MODEL}
+    const result = spawnSync(process.execPath,[pilot,'--live'],{env,encoding:'utf8'})
+    assert.equal(result.status,1)
+    assert.equal(result.stdout,'')
+    assert.match(result.stderr,/Set CREW_MODEL explicitly/)
+  }
 })
 
 test('an external timer sees no treatment and can measure only the current trial', async t => {
@@ -48,6 +50,9 @@ test('an external timer sees no treatment and can measure only the current trial
   assert.equal(new Set(rows.map(r => r.through)).size,5)
   assert.deepEqual(rows.map(r => r.humanSecondsPerStart),[0,11,null,null,null])
   assert.ok(rows.every(r => r.correct && r.provider === 'fixture'))
+  assert.ok(rows.every(r=>r.status==='complete' && r.measurementSource==='observer' && r.task==='slug'))
+  assert.deepEqual(rows.map(r=>r.pilotStatus),['verified','verified','incomplete','incomplete','incomplete'])
+  assert.deepEqual(rows.map(r=>r.interventions?.activeSeconds ?? null),[0,11,null,null,null])
   assert.equal(rows[0].stage,'training')
   assert.deepEqual(rows.slice(1).map(r => r.index),[0,0,1,1])
   const modes = rows.slice(1).map(r => r.mode)
