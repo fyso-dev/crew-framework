@@ -128,7 +128,11 @@ Set `evolution.queue.reuse.mode` in the external project. Every mode retains nor
 
 List checks in `reuse.draftOnly` if their feedback is useful only with an existing draft. The host checks the actual destination at dispatch. When missing, it skips the whole lesson, restores the default worker and reports `missing-draft`. Creating or deleting the draft after planning can therefore change the decision. Inspect `criteria[].learning` for the source, mode, presence of a draft, actual author preference, diagnostic and any skip reason. The plan records which sources it considered.
 
-A later revision that invalidates the source, an exact negative assessment or a reported incident can exclude a lesson even after selection. The [feedback reader](../tools/queue-measurements.mjs) considers the supplied file again immediately before using a source. A stale file cannot establish current coverage. A prior veto bound to the exact product still matters while that observation remains in the file. Add the source ID to `revokedLessons` for persistent revocation before replacing or removing the observation.
+A later revision can invalidate a source. An independent rejection can also implicate a lesson that an otherwise successful delivery **reused**. Run `crew plan --state-root ../state batch pilot` while the observation is current, before replacing the measurements file. Inspect `quarantine` for the affected delivery, source and reason. A `rejected-product` concerns the original correction. A `rejected-reuse` concerns the earlier lesson used by the rejected product. A `pilot-incident` covers the lessons associated with the affected run.
+
+The [quarantine log](../tools/queue-quarantine.mjs) derives each source from the verified journal. It stores the queue, plan, current event, task, delivery, proof, source, reason and recording identity in `.crew/history/lessons.quarantine.jsonl`. Back up its `.head` cursor with it. Repeating the assessment adds no duplicate. Removing the observation or posting a favorable grade later does not reactivate that source. A new verified correction earns a new ID.
+
+Before choosing a new team or dispatching a new step, Crew checks for current proof-bound rejections even if no pilot report ran. This also applies between steps in one invocation and to a plan prepared before the rejection. A pending veto hides the lesson from read-only recall without saving the decision. A damaged quarantine journal blocks selection. Preserve the original evidence and restore a consistent backup before resuming.
 
 ### Other feedback mechanisms
 
@@ -173,7 +177,9 @@ Write `../state/.crew/history/batch.measurements.json` in the trusted state root
 
 Declare `complete` only if every relevant human channel was observed from the first launch through the supplied event. Exclude the initial request and retrospective grading. Classify later activity by task as `approval`, `assistance` or `consultation`. Report known duplicate effects and scope violations as `duplicate-effect` or `scope-violation`. Refresh observations after resuming. Both the plan and its most recent event must match. Ambiguous or stale assessments cannot supply a positive grade.
 
-Run `crew plan --state-root ../state batch pilot`. The [pilot report](../tools/queue-pilot.mjs) reads the verified plan, private journal and observations without dispatching workers or editing decisions. It returns exit 0 for `verified`. This means the run is complete, every current delivery has independent evidence, observations are complete and there is no stop signal. A verified pilot may include human help, a restart or zero handoff opportunities. It never expands authority.
+Include `"interventions": []` only for an observed run with no human activity. An absent list, missing `through`, partial coverage or stale snapshot leaves the duration unknown. `report` and `pilot` expose `interventionStatus` as `measured` or `unmeasured`. In the latter case, `report` leaves intervention counts and seconds null. `pilot` returns null for interventions, strict autonomy and automatic handoffs. Valid launch charges can still be reported independently.
+
+Run `crew plan --state-root ../state batch pilot`. The [pilot report](../tools/queue-pilot.mjs) reads the verified plan, private journal and observations without dispatching workers. It can append a quarantine decision while preserving the original approvals and outcomes. It returns exit 0 for `verified`. This means the run is complete, every current delivery has independent evidence, observations are complete and there is no stop signal. A verified pilot may include human help, a restart or zero handoff opportunities. It never expands authority.
 
 Exit 2 requires investigation. `incomplete` covers unfinished runs, superseded deliveries, missing evidence or insufficient observation. `stop` identifies an incorrect delivery, a detected scope violation, a delivery conflict or a reported incident. A plan that cannot be compiled or replayed returns `blocked`. Preserve the evidence, fix the contract and revoke affected sources before repeating a held-out case.
 
@@ -182,6 +188,7 @@ Exit 2 requires investigation. `incomplete` covers unfinished runs, superseded d
 | `starts` | First worker launches across plan versions. Includes timeouts and failed starts. `blockedBeforeStart` counts steps denied before a worker ran. `attempts` includes corrective edits. |
 | `delivered`, `correct`, `incorrect`, `unassessed` | Current receipts and their independent grades. Superseded or stale receipts cannot contribute to correct deliveries. Unknown grades remain separate. |
 | `autonomy.strict / starts` | Share of starts producing a correct delivery with no recorded human activity. `withoutAssistance` allows mandatory approvals. A zero denominator gives no rate. Unknown numerators stay `null`. |
+| `humanSecondsPerStart` | Total recorded intervention seconds divided by first launches, including failed starts. Retries do not add to the denominator. Missing coverage or zero starts yields `null`. |
 | `corrections.verified / recoverable` | First failures in a recoverable category followed by a distinct second attempt, changed revision, fresh check, review and correct product. A timeout with no failed revision cannot prove a corrective change. |
 | `handoffs.automatic / eligible` | At each delivery, count one next ready authorized criterion if available. Require distinct evidence, two correct products and no human activity on either task. The previous delivery, next start and next delivery must share an invocation. A restart can count toward `finished` only. |
 | `usdPerCorrect` | All reported launch charges, including retries and review, divided by correct products. Supply `charges` with an `event` ID and `usd` for every worker, tool and review launch. Missing charges, unknown grades, displaced receipts or no correct products leave the ratio unknown. |
@@ -197,18 +204,39 @@ node crew.mjs run tests node --test
 node crew.mjs run compare-learning node tests/fixtures/compare-learning.mjs
 node crew.mjs run compare node tests/fixtures/compare-plans.mjs
 node crew.mjs run compare-tools node tests/fixtures/compare-tools.mjs
+node crew.mjs run paired-fixture node tests/fixtures/paired-pilot.mjs
 ```
 
-The [learning comparison](../tests/fixtures/compare-learning.mjs) also accepts an absolute path to an installed `crew` executable. Each of 30 isolated projects runs a training pair and a different two-step evaluation. The script rotates five policies over three held-out samples, each with and without a draft. It verifies the literal output bytes, checks each handoff and emits one JSON line per project. The following results cover only the evaluation pairs.
+The [learning comparison](../tests/fixtures/compare-learning.mjs) also accepts an absolute path to an installed `crew` executable. Each of 60 isolated projects runs a training pair and a different two-step evaluation. Five policies rotate over three held-out samples, each with and without a draft, for two provider profiles. Each table cell covers six evaluation pairs. Every profile and policy produced 12/12 exact files and 6/6 automatic handoffs.
 
-| Policy | Correct files | Corrective edits | Preflights | All checks | Automatic handoffs |
+| Policy | Specialist retries | Equal-skill retries | Preflights per profile | Specialist checks | Equal-skill checks |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `off` | 12/12 | 6 | 0 | 18 | 6/6 |
-| `worker` | 12/12 | 0 | 0 | 12 | 6/6 |
-| `diagnostic` | 12/12 | 3 | 6 | 21 | 6/6 |
-| `both` | 12/12 | 0 | 6 | 18 | 6/6 |
-| `diagnostic` with `draftOnly` | 12/12 | 3 | 3 | 18 | 6/6 |
+| `off` | 6 | 6 | 0 | 18 | 18 |
+| `worker` | 0 | 6 | 0 | 12 | 18 |
+| `diagnostic` | 3 | 3 | 6 | 21 | 21 |
+| `both` | 0 | 3 | 6 | 18 | 21 |
+| `diagnostic` with `draftOnly` | 3 | 3 | 3 | 18 | 18 |
 
-The simulated generalist needs the exact `newline-required` diagnosis. A missing destination yields only `missing-output`. The specialist already knows the rule. Restricting the diagnostic to drafts removes three unhelpful checks without reducing quality in this fixture. These are controlled mechanisms. There were no human interventions in the scripted runs. Live model performance, provider tokens and actual cost remain unmeasured.
+The simulated specialist knows the newline convention. In the equal-skill control both workers need the same `newline-required` diagnosis. Selecting the earlier author alone helps only in the specialist profile. A missing destination yields `missing-output`, so restricting diagnostics to drafts saves three checks in each profile. These results describe the fixture. Scripted human time was zero. Live model performance, provider tokens and actual cost remain unmeasured.
 
 The [earlier comparison](../tests/fixtures/compare-plans.mjs) also exercises revocation, a changed objective, pauses and blockers. Its caller reissues the paused command. The [pilot tests](../tests/queue-pilot.test.mjs) cover external rejections, stale coverage, independent successors and restarting between tasks. Before expanding use, repeat with real held-out tasks, independent grading and complete intervention and cost records. Keep a change only when the quality threshold holds and a measured benefit survives the comparison.
+
+### Paired provider trial
+
+The [paired harness](../tests/fixtures/paired-pilot.mjs) defaults to an offline provider. One verified training correction supplies the diagnostic. Each held-out input starts from the same training snapshot, draft, goal, model and single author. The order of `off` and `diagnostic` is randomized for the first pair and reversed for the second. Predetermined output hashes and a separate read-only reviewer grade the work without an arm label. No held-out outcome trains another arm.
+
+An operator with an authenticated, writable Codex setup can explicitly opt in to up to 15 ephemeral launches. Set `CREW_MODEL` to an available model. This command can incur provider charges.
+
+```sh
+node crew.mjs run paired-live node tests/fixtures/paired-pilot.mjs --live --observe
+```
+
+With `--observe`, stderr announces a trial start and an end containing `through`. At each end reply on stdin with one JSON line. For example, replace `END_EVENT_ID` with that exact value.
+
+```json
+{"through":"END_EVENT_ID","coverage":"complete","interventions":[{"task":"slug","kind":"assistance","seconds":11}]}
+```
+
+Use a blank line when the channel was unavailable. Record only active human time during the trial. The observer sees no assignment until the experiment ends, though timings may suggest a difference. Standard output then provides one result per trial. Live runs without an observer leave human time unknown. Omit `--live` to rehearse the observation protocol offline.
+
+An unverified delivery stops the experiment. A first-pass training success leaves no correction to test and exits 2 as `unexposed`. Exclude training from comparisons. Use the [validation checklist](learning-validation.md) before changing a default.
