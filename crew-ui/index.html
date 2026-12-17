@@ -83,6 +83,12 @@ nav { display:flex; flex-direction:column; gap:2px; }
 .side-title { margin:14px 6px 6px; padding-top:12px; border-top:1px solid var(--fy-line); font-size:12px; font-weight:700; color:var(--fy-mute); }
 #sessions .navitem { height:34px; gap:10px; }
 #sessions .navitem[data-status] { height:50px; }
+#sessions .navitem[data-flow] { height:auto; min-height:60px; padding:6px 10px; display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:3px 7px; }
+#sessions .flow-line { grid-column:1/-1; display:flex; align-items:baseline; gap:5px; color:var(--fy-body); font:500 11px/15px var(--fy-font); font-variant-numeric:tabular-nums; white-space:nowrap; }
+#sessions .flow-line .stage { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+#sessions [data-flow=blocked] .flow-line strong { color:var(--fy-down); }
+#sessions [data-flow=completed] .flow-line strong { color:var(--fy-ok); }
+#sessions [data-flow=running] .flow-line strong { color:var(--fy-accent); }
 #sessions .status-line { display:block; width:fit-content; max-width:100%; overflow:hidden; text-overflow:ellipsis; margin-top:3px; padding:1px 7px; border-radius:var(--fy-pill); font:600 11px/16px var(--fy-font); color:var(--fy-accent); background:rgba(110,31,255,.09); }
 #sessions [data-status=unset] .status-line { color:var(--fy-body); background:var(--fy-track); }
 #sessions [data-status=done] .status-line { color:var(--fy-ok); background:var(--fy-ok-bg); }
@@ -395,6 +401,7 @@ details[open] > summary .more::before { content:"Ocultar"; }
   #catalog-controls { border-radius:var(--fy-r4); }
   .navitem { width:auto; flex:none; white-space:nowrap; }
   #sessions .navitem { max-width:220px; }
+  #sessions .navitem[data-flow] { width:206px; }
   .side-title { margin:10px 6px 4px; padding-top:8px; }
   main { display:block; }
   main > * { margin-bottom:16px; }
@@ -438,6 +445,11 @@ details[open] > summary .more::before { content:"Ocultar"; }
 #flows summary { cursor:pointer; font-size:13px; color:var(--fy-accent); margin-top:5px; }
 #flows details p { white-space:pre-wrap; line-height:1.5; margin-top:6px; }
 #flows .flow-reason { color:var(--fy-down); }
+.board-sync { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 9px; font-size:12px; overflow-wrap:anywhere; }
+.board-sync[data-sync=blocked] strong,.board-sync .board-reason { color:var(--fy-down); }
+.board-sync[data-sync=synced] strong { color:var(--fy-ok); }
+.board-sync .board-reason { flex-basis:100%; }
+#task-gantt .board-sync { border-top:1px solid var(--fy-line); padding-top:6px; margin-top:5px; }
 #flows .flow-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px; justify-content:space-between; }
 #task-gantt { background:var(--fy-surface); border-radius:var(--fy-r3); padding:8px 12px; box-shadow:var(--fy-shadow); }
 #task-gantt > strong { font-size:13px; }
@@ -599,7 +611,7 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
 <details id="archived-sessions" hidden><summary id="archived-summary"></summary><button type="button" class="pill line" id="restore-uuid-sessions" hidden>Restaurar sesiones UUID</button><ul id="archived-list"></ul></details></aside>
 <div id="nav-resizer" role="separator" aria-orientation="vertical" aria-controls="project-nav" aria-label="Ancho de navegación" tabindex="0" title="Arrastrá para ajustar el ancho. Doble clic o Enter para restablecer"></div>
 <main>
-<div class="page-head task-header"><div class="task-header-copy"><h1 id="heading">Tu equipo está en marcha</h1><p class="lead" id="lead"></p><p id="task-pull-requests" hidden></p><div id="ticket-worktree" hidden aria-live="polite"></div></div><div id="task-queue-controls" hidden></div><div id="session-controls" hidden><label id="task-editor" hidden><span id="task-key"></span> <select id="task-status"></select></label><small id="session-feedback" role="status"></small><button type="button" class="pill line" id="archive-session" hidden>Archivar</button><button type="button" class="pill soft" id="open-start-session" aria-haspopup="dialog" hidden>Iniciar</button></div></div>
+<div class="page-head task-header"><div class="task-header-copy"><h1 id="heading">Tu equipo está en marcha</h1><p class="lead" id="lead"></p><p id="task-pull-requests" hidden></p><div id="ticket-worktree" hidden aria-live="polite"></div></div><div id="task-queue-controls" hidden></div><div id="session-controls" hidden><label id="task-editor" hidden><span id="task-key"></span> <select id="task-status"></select></label><small id="flow-lock" hidden></small><button id="verify-merge" type="button" class="pill soft" hidden>Verificar merge y cerrar</button><small id="session-feedback" role="status"></small><button type="button" class="pill line" id="archive-session" hidden>Archivar</button><button type="button" class="pill soft" id="open-start-session" aria-haspopup="dialog" hidden>Iniciar</button></div></div>
 <details id="task-handoff" class="panel" hidden><summary>Última entrega</summary><div></div></details>
 <section id="task-gantt" hidden></section>
 <section id="crew-strip" aria-label="Quién está trabajando" hidden></section>
@@ -627,6 +639,7 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
 <small id="supervisor-feedback" role="status"></small>
 </form></section>
 </div><section id="flows" aria-label="Flujos del proyecto" hidden>
+<p id="flow-policy" class="card" hidden></p>
 <section id="flows-dev" class="card" hidden>
 <div class="flow-head"><strong id="scheduler-state"></strong><button id="scheduler-toggle" class="pill soft" type="button" hidden></button></div>
 <small>Iniciar despacha todos los trabajos vencidos de este proyecto. Los diferidos siguen en espera. Pausar no interrumpe los trabajos ya iniciados.</small>
@@ -1277,6 +1290,10 @@ function flowDiagram(steps, name, currentStep, after) {
     stage.append(element('span',index + 1,'flow-step'),element('strong',flowStageName(step.status)),
       element('small',step.agent),element('span',step.retryable === false ? 'Sin relanzamiento' : '↻ Relanzable manualmente',
         step.retryable === false ? 'muted' : 'flow-retry-tag'));
+    if (currentStep === undefined && flowPolicy?.strict) {
+      const fields = flowPolicy.requiredEvidence?.[step.status] ?? [];
+      stage.append(element('small','Evidencia · ' + ['summary',...fields,'head (PR)'].join(', ')));
+    }
     if (step.instruction) {
       const detail = element('details');
       detail.dataset.step = JSON.stringify([name,step.status]);
@@ -1493,6 +1510,28 @@ setInterval(() => {
     if (chart.getClientRects().length) ganttUpdates.get(chart)?.();
   }
 },1000);
+function boardSync(board) {
+  const states = {linked:'Vinculado',pending:'Sincronización pendiente',syncing:'Sincronizando',
+    synced:'Sincronizado',blocked:'Sincronización bloqueada',unknown:'Sin confirmar'};
+  const panel = element('div',undefined,'board-sync');
+  panel.dataset.sync = board.status;
+  panel.append(element('span','GitHub Projects'));
+  if (board.projectId) panel.title = 'Proyecto · ' + board.projectId;
+  const target = board.ref || board.itemId;
+  if (target && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+\/?$/.test(board.url)) {
+    const link = element('a',target,'session-link');
+    link.href = board.url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    panel.append(link);
+  } else if (target) panel.append(element('span',target));
+  panel.append(element('strong',states[board.status] ?? states.unknown));
+  if (board.current) panel.append(element('span','Actual · ' + board.current));
+  if (board.target) panel.append(element('span','Destino · ' + board.target));
+  if (board.checkedAt) panel.append(element('small',flowDate(board.checkedAt)));
+  if (board.reason) panel.append(element('span',board.reason,'board-reason'));
+  return panel;
+}
 let taskGanttSignature;
 function renderTaskGantt(visible) {
   const panel = document.querySelector('#task-gantt');
@@ -1505,6 +1544,7 @@ function renderTaskGantt(visible) {
   const scroll = panel.querySelector('.gantt')?.scrollTop ?? 0;
   const chart = flowGantt(item,known,true);
   panel.replaceChildren(element('strong',item.flow + ' · Paso ' + item.step + ' de ' + item.steps.length),chart);
+  if (item.board) panel.append(boardSync(item.board));
   chart.scrollTop = scroll;
   taskGanttSignature = signature;
 }
@@ -1516,7 +1556,7 @@ function flowAudit(item, reasons) {
   if (!events.length) details.append(element('p','Sin eventos registrados.'));
   const list = element('ol',undefined,'flow-audit');
   const labels = {queued:'En cola',running:'En curso',succeeded:'Paso completado',rejected:'Rechazado',blocked:'Bloqueado',
-    retry:'Relanzamiento',returned:'Retorno a un paso previo',completed:'Flujo completado'};
+    'retry-authorized':'Reintento autorizado por el supervisor',retry:'Relanzamiento',returned:'Retorno a un paso previo',completed:'Flujo completado'};
   for (const event of events) {
     const row = element('li');
     const after = event.event.startsWith('completion-');
@@ -1524,6 +1564,8 @@ function flowAudit(item, reasons) {
     row.append(element('small',[flowDate(event.at),event.session,event.source].filter(Boolean).join(' · ')),
       element('strong',label ?? event.event),after ? ' · Acción posterior · ' + (completionNames[event.agent] ?? event.agent)
         : ' · Paso ' + event.step + ' · ' + event.agent);
+    if (event.attemptId) row.append(element('small','Intento · ' + event.attemptId));
+    if (event.supervisor) row.append(element('small','Supervisor · ' + event.supervisor));
     if (event.reason) row.append(element('p',reasons[event.reason] ?? event.reason));
     list.append(row);
   }
@@ -1535,13 +1577,20 @@ function flowsView() {
 }
 function renderProjectFlows() {
   renderScheduler();
+  const policy = document.querySelector('#flow-policy');
+  policy.hidden = !flowPolicy?.strict;
+  if (!policy.hidden) {
+    const limits = ['Modo estricto',flowPolicy.requireBoard && 'GitHub Projects obligatorio',
+      flowPolicy.allowStandalone ? 'Se admiten tareas independientes' : 'Solo se admiten flujos'];
+    policy.textContent = limits.filter(Boolean).join(' · ');
+  }
   const templates = document.querySelector('#flow-templates');
   const runs = document.querySelector('#flow-runs');
   const expanded = box => new Set([...box.querySelectorAll('details[open]')].map(node => node.dataset.step));
   const restore = (box,open) => {
     for (const detail of box.querySelectorAll('details')) detail.open = open.has(detail.dataset.step);
   };
-  const signature = JSON.stringify([completionRoles,flowAfter,flowTemplates,flowVersions,flows?.map(({flow,status,createdAt,updatedAt,version}) => [flow,status,createdAt,updatedAt,version]),taskStatusLabels,hasLoaded]);
+  const signature = JSON.stringify([flowPolicy,completionRoles,flowAfter,flowTemplates,flowVersions,flows?.map(({flow,status,createdAt,updatedAt,version}) => [flow,status,createdAt,updatedAt,version]),taskStatusLabels,hasLoaded]);
   if (signature !== templateSignature) {
     const open = expanded(templates);
     templates.replaceChildren();
@@ -1549,6 +1598,8 @@ function renderProjectFlows() {
       const card = element('article',undefined,'card');
       const head = element('div',undefined,'flow-head');
       head.append(element('h3',name),element('small',steps.length + (steps.length === 1 ? ' paso' : ' pasos')));
+      if (flowPolicy?.allowedPaths && !flowPolicy.allowedPaths.some(path => path.length === steps.length && path.every((status,index) => status === steps[index].status)))
+        card.append(element('p','Esta secuencia de etapas no está permitida para nuevos flujos.','flow-reason'));
       card.append(head,element('small','Versión actual · ' + flowVersionLabel(flowVersions[name])),flowUsage(name),
         flowDiagram(steps,name),element('small','El relanzamiento manual requiere un bloqueo o rechazo explícito y que la etapa siga vigente. Un fallo sin resultado verificable requiere intervención.'));
       templates.append(card);
@@ -1563,6 +1614,9 @@ function renderProjectFlows() {
   if (current === runSignature) return;
   const labels = {queued:'En cola', running:'En curso', blocked:'Bloqueado', completed:'Completado'};
   const reasons = {
+    'Missing or invalid structured evidence':'Falta la evidencia obligatoria o su formato es inválido.',
+    'Could not verify remote stage evidence':'No se pudo confirmar la evidencia de la etapa en GitHub.',
+    'Supervisor authorization required for the exhausted return limit':'Se necesita una autorización excepcional del supervisor.',
     'Return limit reached':'Se alcanzó el límite de retornos.',
     'Missing rejection evidence':'Falta evidencia del rechazo.',
     'Invalid return target':'El paso de retorno no es válido.',
@@ -1587,6 +1641,7 @@ function renderProjectFlows() {
     card.append(head,element('p',item.flow + ' · Paso ' + item.step + ' de ' + item.steps.length),flowGantt(item,known));
     if (stage) card.append(element('p',flowStageName(stage.status) + ' · ' + stage.agent));
     if (item.reason) card.append(element('p',reasons[item.reason] ?? item.reason,'flow-reason'));
+    if (item.board) card.append(boardSync(item.board));
     if (known.has(item.session)) {
       const link = element('a','Ver sesión · ' + item.session,'session-link');
       link.href = '#' + new URLSearchParams({ticket:item.session});
@@ -1605,6 +1660,15 @@ function renderProjectFlows() {
     }
     if (item.status === 'completed' || item.completionJobs?.length)
       card.append(completionSummary(item.completionJobs,known,item.after));
+    if (item.canAuthorizeRetry) {
+      card.append(element('p','Límite de retornos alcanzado. Se requiere autorización excepcional de un supervisor iniciado desde la interfaz.', 'flow-reason'));
+      card.append(element('small','Intento · ' + item.attemptId));
+    }
+    const authorization = item.retryAuthorization;
+    if (authorization) {
+      card.append(element('p','Autorización de ' + authorization.supervisor + ' · ' + flowDate(authorization.at) + ' · ' + authorization.reason),
+        element('small','Intento autorizado · ' + authorization.attemptId));
+    }
     card.append(flowAudit(item,reasons));
     if (item.canRetry && item.attemptId) {
       const button = element('button','Relanzar paso ' + item.step,'pill soft');
@@ -1623,6 +1687,9 @@ function renderProjectFlows() {
   restore(runs,openRuns);
   runSignature = current;
 }
+let flowPolicy = {}, flowOwned = {};
+const isFlowOwned = key => !!key && Object.hasOwn(flowOwned,taskKey(key)) && flowOwned[taskKey(key)] === true;
+const standaloneDenied = () => flowPolicy?.strict && !flowPolicy.allowStandalone;
 let taskRequireEvidence = [], taskRoles = {}, taskHistory = {};
 let taskTransitions = {}, taskWorkflowError = null, savingStatus = false;
 let sessionGroups = {}, taskStatuses = {}, taskKeys = {}, taskStatusLabels = {};
@@ -1649,32 +1716,51 @@ function normalizeSelection() {
 }
 taskFilter.onchange = () => render();
 function updateTaskEditor() {
-  taskEditor.disabled = savingStatus || !!taskWorkflowError;
+  taskEditor.disabled = savingStatus || !!taskWorkflowError || isFlowOwned(selected) || standaloneDenied();
   if (savingStatus) return;
   const current = taskStatus(selected);
   taskEditor.value = current;
   const allowed = taskTransitions?.[current];
   for (const option of taskEditor.options) {
     const evidence = taskRequireEvidence.includes(option.value) && option.value !== current;
-    option.disabled = evidence || (Array.isArray(allowed) && option.value !== current && !allowed.includes(option.value));
+    const terminal = flowPolicy?.strict && option.value === 'done' && option.value !== current;
+    option.hidden = !!terminal;
+    option.disabled = terminal || evidence || (Array.isArray(allowed) && option.value !== current && !allowed.includes(option.value));
     option.textContent = taskStatusLabels[option.value] + (evidence ? ' · requiere evidencia del operador' : '');
   }
 }
-taskEditor.onchange = async () => {
+const verifyMerge = document.querySelector('#verify-merge');
+function eligibleMerge() {
+  if (!flowPolicy?.strict || !isFlowOwned(selected) || taskStatus(selected) === 'done' ||
+      !taskTransitions[taskStatus(selected)]?.includes('done') || taskWorkflowError) return null;
+  return flows?.find(item => item.task === selected && item.status === 'completed' && item.step === item.steps.length &&
+    item.board?.type === 'PullRequest' && item.board.status === 'synced' && item.attemptId &&
+    item.timeline?.some(event => event.event === 'completed' && event.step === item.step && event.jobId === item.attemptId));
+}
+verifyMerge.onclick = () => {
+  const item = eligibleMerge();
+  if (item && !savingStatus && window.confirm('¿Verificar el merge de ' + item.board.ref + ' y cerrar la tarea local si coincide? No se modifica GitHub.')) {
+    void saveStatus('done');
+  }
+};
+taskEditor.onchange = () => saveStatus(taskEditor.value);
+async function saveStatus(status) {
   const session = selected;
+  verifyMerge.disabled = true;
   savingStatus = true;
   taskEditor.disabled = true;
   sessionFeedback.textContent = '';
   try {
-    await sessionRequest('task-status', {session,status:taskEditor.value});
+    await sessionRequest('task-status', {session,status});
     await reload();
   } catch (error) {
     sessionFeedback.textContent = error.message;
   } finally {
     savingStatus = false;
+    verifyMerge.disabled = false;
     updateTaskEditor();
   }
-};
+}
 function filterSessions(keys) {
   const labels = Object.entries(taskStatusLabels);
   const warning = document.querySelector('#task-workflow-error');
@@ -1757,7 +1843,7 @@ function renderHandoff() {
 }
 function renderSessionControls(showSessions, keys = []) {
   renderHandoff();
-  uuidCount = keys.filter(key => uuidName.test(key)).length;
+  uuidCount = keys.filter(key => uuidName.test(key) && !isFlowOwned(key)).length;
   const archiveUuid = document.querySelector('#archive-uuid-sessions');
   archiveUuid.hidden = !showSessions || !uuidCount;
   archiveUuid.textContent = 'Archivar sesiones UUID (' + uuidCount + ')';
@@ -1768,10 +1854,17 @@ function renderSessionControls(showSessions, keys = []) {
   document.querySelector('#task-editor').hidden = !showSessions || !selected || taskFilter.hidden;
   const stored = generic && archived.some(item => item.session === selected);
   const archive = document.querySelector('#archive-session');
-  archive.hidden = !generic || sharedTask(selected);
+  const managed = isFlowOwned(selected);
+  const lock = document.querySelector('#flow-lock');
+  verifyMerge.hidden = !showSessions || !eligibleMerge();
+  lock.hidden = !managed && !standaloneDenied();
+  lock.textContent = managed ? 'El flujo controla esta tarea. No se permiten cambios manuales de etapa.' : 'El proyecto requiere un flujo para iniciar tareas.';
+  archive.hidden = !generic || sharedTask(selected) || managed;
   archive.textContent = stored ? 'Restaurar' : 'Archivar';
-  archive.onclick = sharedTask(selected) ? null : () => setArchived(selected, !stored);
-  document.querySelector('#open-start-session').hidden = !operator || !showSessions;
+  archive.onclick = managed || sharedTask(selected) ? null : () => setArchived(selected, !stored);
+  const start = document.querySelector('#open-start-session');
+  start.hidden = !operator || !showSessions || managed || !!taskWorkflowError;
+  start.textContent = standaloneDenied() ? 'Iniciar supervisor' : 'Iniciar';
   document.querySelector('#session-controls').hidden = !showSessions;
   const box = document.querySelector('#archived-sessions');
   const signature = JSON.stringify(archived);
@@ -1799,11 +1892,12 @@ const startDialog = document.querySelector('#start-session');
     error.textContent = '';
     startDialog.showModal();
     try {
-      const {roles} = await sessionRequest('project-sessions');
+      const response = await sessionRequest('project-sessions');
+      const roles = response.roles.filter(role => !standaloneDenied() || role === 'supervisor');
       const choice = form.elements.agent.value;
       form.elements.agent.replaceChildren(new Option('Elegí un rol', ''), ...roles.map(role => new Option(role, role)));
-      form.elements.agent.value = roles.includes(choice) ? choice : '';
-      if (!roles.length) error.textContent = 'Este proyecto no tiene roles en .crew/agents.';
+      form.elements.agent.value = standaloneDenied() && roles.length ? 'supervisor' : roles.includes(choice) ? choice : '';
+      if (!roles.length) error.textContent = standaloneDenied() ? 'El proyecto no tiene un supervisor configurado.' : 'Este proyecto no tiene roles en .crew/agents.';
     } catch (failure) { error.textContent = failure.message; }
   };
   document.querySelector('#cancel-start').onclick = () => startDialog.close();
@@ -1813,6 +1907,7 @@ const startDialog = document.querySelector('#start-session');
     submit.disabled = true;
     const body = Object.fromEntries(['session', 'agent', 'model', 'prompt'].map(name => [name, form.elements[name].value]));
     try {
+      if ((standaloneDenied() && body.agent !== 'supervisor') || isFlowOwned(body.session)) throw Error('El flujo debe iniciar esta sesión.');
       await sessionRequest('project-sessions/start', body);
       startDialog.close();
       form.reset();
@@ -1844,6 +1939,8 @@ function render(force = false) {
       .filter(step => isConversationActivity(step.action)).sort((a,b) => a.start-b.start);
     return steps.some(step => step.live) ? 'live' : !steps.length || steps.some(step => !step.end) ? 'idle' : steps.at(-1).failed ? 'bad' : 'ok';
   };
+  const flowByTask = new Map((flows ?? []).map(run => [run.task,run]));
+  const flowStates = {queued:'En cola',running:'En curso',blocked:'Bloqueado',completed:'Completado'};
   const focusedTicket = document.activeElement?.dataset.ticket;
   sessions.replaceChildren(...['', ...filterSessions(keys)].map(key => {
     const button = element('button', undefined, 'navitem');
@@ -1858,6 +1955,19 @@ function render(force = false) {
       const status = taskStatusLabels[taskStatus(key)];
       label.append(element('span', status, 'status-line'));
       button.title = key + ' · ' + status;
+    }
+    const run = flowByTask.get(key);
+    const step = run?.steps?.[run.step - 1];
+    if (step) {
+      const stage = flowStageName(step.status);
+      const position = run.step + '/' + run.steps.length;
+      const state = flowStates[run.status] ?? run.status;
+      const line = element('span',undefined,'flow-line');
+      line.append(element('span',position),element('span',stage,'stage'),element('strong',state));
+      button.dataset.flow = run.status;
+      button.title += '\nFlujo ' + run.flow + ' · ' + position + ' · ' + stage + ' · ' + state;
+      if (run.status === 'blocked' && run.reason) button.title += ' · ' + run.reason;
+      button.append(line);
     }
     button.setAttribute('aria-current', String(!flowsView() && !improvementView() && !progressView() && !optimizationView() && !catalogView() && key === selected));
     button.onclick = () => {
@@ -3742,7 +3852,7 @@ async function load() {
     }
     if (res.status !== 304) {
       if (!res.ok) throw new Error();
-      ({events:all, sessionGroups = {}, completionRoles = null, flowAfter = {}, flows = [], flowTemplates = {}, flowVersions = {}, schedulerControl = null, taskRequireEvidence = [], taskRoles = {}, taskHistory = {}, taskTransitions = {}, taskWorkflowError = null, taskStatuses = {}, taskStatusLabels = {}, taskKeys = {}, progress:progressData = [], queue:reviewQueue = [], queueControl = null, usage, optimization = {reports:[]}, limits = [], changes = [], instructions = {}, files = {purpose:null, roles:{}}, operatorReady = null, worktreeReady = null, placements = {}, taskLocks = [], archived = []} = await res.json());
+      ({events:all, flowPolicy = {}, flowOwned = {}, sessionGroups = {}, completionRoles = null, flowAfter = {}, flows = [], flowTemplates = {}, flowVersions = {}, schedulerControl = null, taskRequireEvidence = [], taskRoles = {}, taskHistory = {}, taskTransitions = {}, taskWorkflowError = null, taskStatuses = {}, taskStatusLabels = {}, taskKeys = {}, progress:progressData = [], queue:reviewQueue = [], queueControl = null, usage, optimization = {reports:[]}, limits = [], changes = [], instructions = {}, files = {purpose:null, roles:{}}, operatorReady = null, worktreeReady = null, placements = {}, taskLocks = [], archived = []} = await res.json());
       const closed = new Set(reviewQueue.filter(task => task.status === 'archived').map(task => task.ticket));
       reviewQueue = reviewQueue.filter(task => !closed.has(task.ticket));
       all = all.filter(event => !closed.has(event.session));

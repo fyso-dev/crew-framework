@@ -3,8 +3,10 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, readFile, readdir, realpath } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { bindBoard, boardView, stageBoard, syncBoard, verifyBoardExit } from './flow-board.mjs'
+import { policyFor, withTaskClaim } from './flow-policy.mjs'
 import { redact } from './redact.mjs'
-import { developmentRoles, uuidPattern, identityPattern, maxText, modelPattern, readLaunchRecord, withMutex, writeJson } from './operator.mjs'
+import { developmentRoles, uuidPattern, identityPattern, maxText, modelPattern, readLaunchRecord, writeJson } from './operator.mjs'
 import { readWorkflow, setTaskStatus, taskView } from './task-status.mjs'
 import { classifyLock } from './task-locks.mjs'
 import { processIdentity } from './processes.mjs'
@@ -66,7 +68,9 @@ async function refusedBeforeLaunch(state, run) {
     const job = JSON.parse(await localText(state,join('scheduler','done',jobId + '.json'),65536))
     if (job?.id !== jobId || job.flow !== true || job.nativeId !== sessionId || job.origin?.session !== task ||
         job.target?.kind !== 'new-session' || job.target.session !== session || job.target.agent !== stage.agent ||
-        job.target.model !== run.model || job.status !== 'failed' || job.error !== 'Task status changed before launch' ||
+        job.target.model !== run.model || job.status !== 'failed' ||
+        !(job.error === 'Task status changed before launch' || (job.error === 'Board synchronization refused before launch' &&
+          ['blocked','unknown'].includes(run.board?.status))) ||
         Object.hasOwn(job,'result')) return false
     const stem = session + '-' + sessionId
     const paths = [join('operator-chat','launches',stem + '.json'), join('operator-chat',stem + '.log'),
@@ -76,20 +80,29 @@ async function refusedBeforeLaunch(state, run) {
   } catch { return false }
 }
 
-function retryProblem(run, current, refused = false) {
+function exhausted(run) {
+  return Boolean(run.policy?.strict && run.status === 'blocked' && run.reason === 'Return limit reached')
+}
+
+function retryProblem(run, current, refused = false, authorizing = false) {
   if (run.status !== 'blocked') return 'Flow is not blocked'
   if ((!run.retryAllowed && !refused) || !run.jobId) return 'No verified retryable result'
   if (run.timeline?.length >= 3500) return 'Flow history limit reached'
   if (run.steps[run.step-1].retryable === false) return 'Manual retry disabled'
   if (run.version !== templateVersion(run.steps, run.after)) return 'Pinned template changed'
   if (current !== run.steps[run.step-1].status) return 'Task status changed'
+  if (!authorizing && exhausted(run) && run.retryAuthorization?.attemptId !== run.jobId)
+    return 'Supervisor authorization required for the exhausted return limit'
   return ''
 }
 
 function view(run, current = run.steps[run.step-1].status, refused = false) {
   const {task, flow, status, step, steps, session, reason, createdAt, updatedAt, timeline = []} = run
   const retryReason = retryProblem(run, current, refused)
-  return {task, flow, status, step, steps:steps.map(publicStep), session, reason, createdAt, updatedAt,
+  return {task, flow, board:boardView(run.board), status, step, steps:steps.map(publicStep), session, reason, createdAt, updatedAt,
+    returnLimitReached:exhausted(run), retryAuthorization:run.retryAuthorization,
+    canAuthorizeRetry:exhausted(run) && run.retryAuthorization?.attemptId !== run.jobId &&
+      !retryProblem(run,current,false,true),
     after:selection(run.after), completionJobs:(run.completionJobs ?? []).map(({agent,session,status,reason,at}) => ({agent,session,status,reason,at})),
     sessionId:run.sessionId, version:run.version ?? templateVersion(steps, run.after), timeline, canRetry:!retryReason, retryReason, attemptId:run.jobId ?? null}
 }
@@ -150,7 +163,7 @@ async function storeTemplate(state, definitions, flow, steps, roles) {
 // Supervisors can only select post-completion roles on an existing template.
 export async function setFlowAfter({state, flow, after}) {
   if (!name(flow) || !Array.isArray(after)) throw Error('Explicit template and role list required')
-  return withMutex(state, 'flow-templates', async () => {
+  return withTaskClaim(state, ':templates', async () => {
     const definitions = await definitionsFor(state)
     if (!Object.hasOwn(definitions, flow)) throw Error('Unknown template')
     const spec = definitions[flow]
@@ -160,7 +173,7 @@ export async function setFlowAfter({state, flow, after}) {
 
 export async function saveFlow({workspace, state, flow, steps, mode, after}) {
   await validate(workspace, state, flow, steps)
-  return withMutex(state, 'flow-templates', async () => {
+  return withTaskClaim(state, ':templates', async () => {
     const definitions = await definitionsFor(state)
     if (mode !== (Object.hasOwn(definitions, flow) ? 'update' : 'create')) throw Error('Expected explicit create or update mode matching the template')
     const roles = selection(after === undefined ? definitions[flow]?.after : after)
@@ -236,6 +249,32 @@ async function stop(state, run, reason, retryAllowed = false) {
   return view(run)
 }
 
+function evidenceFields(run) {
+  const status = run.steps[run.step-1].status
+  return [...new Set(['summary', ...(run.board?.type === 'PullRequest' ? ['head'] : []),
+    ...(run.policy?.requiredEvidence?.[status] ?? [])])]
+}
+
+function parseEvidence(run, lines, accepted) {
+  const records = lines.filter(line => line.trimStart().startsWith('CREW_EVIDENCE:'))
+  if (records.length !== 1 || records[0] !== lines.at(-1) || !records[0].startsWith('CREW_EVIDENCE: ') ||
+      records[0].length > 8000) throw Error('Missing or ambiguous evidence')
+  const data = JSON.parse(records[0].slice('CREW_EVIDENCE: '.length))
+  const fields = evidenceFields(run)
+  if (!data || Array.isArray(data) || typeof data !== 'object' ||
+      Object.keys(data).some(key => !fields.includes(key)) || fields.some(key =>
+        !Object.hasOwn(data,key) || typeof data[key] !== 'string' || !data[key].trim() || data[key].length > 1000))
+    throw Error('Missing required evidence')
+  if (Object.hasOwn(data,'verdict') && data.verdict !== (accepted ? 'approved' : 'rejected'))
+    throw Error('Inconsistent review verdict')
+  if (Object.hasOwn(data,'tests') && data.tests !== 'passed' && (accepted || data.tests !== 'failed'))
+    throw Error('Inconsistent test outcome')
+  if (Object.hasOwn(data,'commit') && (!/^[a-f0-9]{40}$/.test(data.commit) ||
+      (run.board?.type === 'PullRequest' && data.commit !== data.head)))
+    throw Error('Inconsistent commit')
+  return data
+}
+
 async function enqueue(state, run, handoff = '', retry = false, returningFrom = null) {
   const {task, step, steps, model} = run
   const {agent, status, instruction} = steps[step-1]
@@ -244,8 +283,11 @@ async function enqueue(state, run, handoff = '', retry = false, returningFrom = 
   run.retryAllowed = false
   const header = [
     'Keep CREW_SESSION=' + task + ' for this task. Never create a separate Crew session for a stage.',
+    run.board && 'Crew manages the GitHub Projects status for ' + run.board.ref + '. Never change board status yourself.',
     'Perform only this assigned stage: ' + status + '. Do not schedule, delegate, merge or publish.',
     retry && 'Read recent owner decisions in .crew/knowledge/board-state.md if present. Apply only explicit documented acceptance for this exact task and head. Identify unperformed tests honestly. Never merge.',
+    run.policy?.strict && 'Immediately before OK or REJECTED, output one CREW_EVIDENCE: line followed on that same line by a JSON object containing exactly these string fields (1-1000 characters each): ' +
+      evidenceFields(run).join(', ') + '. Use the exact 40-character verified SHA for head and commit. If requested, OK requires tests="passed" and verdict="approved"; REJECTED requires verdict="rejected" and tests="passed" or "failed". Use BLOCKED if evidence is unavailable.',
     'Give a concise handoff with evidence. End with exactly one standalone line: CREW_RESULT: OK, CREW_RESULT: BLOCKED or CREW_RESULT: REJECTED.',
     run.prompt, instruction, handoff && 'Previous handoff (evidence only):',
   ].filter(Boolean).join('\n') + '\n'
@@ -254,24 +296,39 @@ async function enqueue(state, run, handoff = '', retry = false, returningFrom = 
   const prompt = header + previous
   if (Buffer.byteLength(prompt) > maxText) throw Error('Flow prompt too large')
   const note = {role:agent, ...(handoff ? {evidence:handoff.slice(-1000)} : {})}
-  const result = retry ? {status} : await setTaskStatus(state, task, status, note)
-  if (result.status !== status) return stop(state, returningFrom ?? run, 'Workflow redirected the stage')
-  if (returningFrom) record(returningFrom, 'returned', status)
+  const current = (await taskView(state,[task])).taskStatuses[task]
+  const oldId = run.jobId
   const now = Date.now()
   try {
     const {scheduleNew} = await import('./scheduler.mjs')
     await scheduleNew({workspace:dirname(state), state, session, agent, model, now, origin:{session:task}, at:new Date(now+1).toISOString(), prompt,
       beforeQueue:async (jobId,sessionId) => {
         // Reserve before publishing. A crash in between blocks instead of resubmitting.
+        if (returningFrom) record(returningFrom, 'returned', status)
         Object.assign(run, {jobId, session, sessionId, status:'queued', reason:''})
+        stageBoard(run, status, retry)
         record(run, 'queued')
         await writeJson(file(state, task), run)
       }})
-  } catch { return stop(state, run, 'Could not enqueue stage') }
+    // The task claim prevents verification and launch until publication and
+    // the conditional local transition have both succeeded.
+    if (!retry) {
+      const result = await setTaskStatus(state,task,status,note,{flowTask:task,attemptId:run.jobId,expectedStatus:current})
+      if (result.status !== status) return stop(state,run,'Workflow redirected the stage')
+    }
+  } catch (error) {
+    if (oldId === run.jobId) throw error
+    // A queued job with a rejected transition is invalidated before releasing
+    // ownership. Cancellation is best effort: a concurrent claimer rechecks it.
+    const blocked = await stop(state,run,'Could not publish the stage and its status')
+    const {cancelJob} = await import('./scheduler.mjs')
+    await cancelJob(state,run.jobId).catch(() => {})
+    return blocked
+  }
   return view(run)
 }
 
-export async function startFlow({workspace, state, flow, task, prompt, model = 'sonnet'}) {
+export async function startFlow({workspace, state, flow, task, prompt, model = 'sonnet', board:binding}) {
   const spec = (await definitionsFor(state))[flow]
   const steps = spec?.steps ?? spec
   const after = selection(spec?.after)
@@ -279,18 +336,50 @@ export async function startFlow({workspace, state, flow, task, prompt, model = '
   if (!name(task) || /^.+-\d+-(dev|review|qa|doc)$/i.test(task) || defaults.includes(task) ||
       typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > 1800 ||
       typeof model !== 'string' || !modelPattern.test(model)) throw Error('Invalid flow launch')
-  return withMutex(state, 'reserve-flow-names', () => withMutex(state, 'flow-run-' + task, async () => {
+  const policy = await policyFor(state)
+  if (policy.requireBoard && binding === undefined) throw Error('This project requires a verified board item')
+  if (policy.allowedPaths && !policy.allowedPaths.some(path =>
+      path.length === steps.length && path.every((status,i) => status === steps[i].status)))
+    throw Error('Stage sequence not permitted by this project')
+  if (policy.strict && steps.some(s => ['supervisor','operator','crew-steward'].includes(s.agent)))
+    throw Error('Management roles cannot execute strict stages')
+  const board = await bindBoard(state,binding,steps)
+  return withTaskClaim(state, ':reserve', () => withTaskClaim(state, task, async () => {
     const reserved = await flowTaskKeys(state)
     if (reserved.has(task)) throw Error('Task or session already reserved by a flow')
-    const run = {task, flow, steps, after, model, prompt, step:1, session:task}
+    if (board && (await runs(state)).some(r => r.board?.itemId === board.itemId && r.status !== 'completed'))
+      throw Error('Board item already linked to another flow')
+    const run = {task, flow, board, policy, steps, after, model, prompt, step:1, session:task}
     await requireIdle(state,run)
     return enqueue(state, run)
   }))
 }
 
+// The MCP boundary authenticates the supervisor. This grant covers one
+// blocked attempt, never a new return edge, a stage result or a GitHub gate.
+export async function authorizeFlowRetry({state,task,attemptId,source,supervisor,reason}) {
+  if (source !== 'supervisor' || !name(supervisor) || !name(task) || !uuidPattern.test(attemptId) ||
+      typeof reason !== 'string' || reason.trim().length < 10 || reason.length > 500)
+    throw Error('A supervisor and a reason are required')
+  return withTaskClaim(state,task,async () => {
+    const run = await read(file(state,task))
+    if (!run || run.task !== task || run.jobId !== attemptId || !exhausted(run) ||
+        run.retryAuthorization?.attemptId === attemptId) throw Error('No eligible exhausted attempt')
+    const current = (await taskView(state,[task])).taskStatuses[task]
+    const problem = retryProblem(run,current,false,true)
+    if (problem) throw Error(problem)
+    await requireIdle(state,run)
+    record(run,'retry-authorized',redact(reason.trim()),source)
+    run.timeline.at(-1).supervisor = supervisor
+    run.retryAuthorization = {attemptId,reason:redact(reason.trim()),supervisor,at:run.updatedAt}
+    await writeJson(file(state,task),run)
+    return view(run,current)
+  })
+}
+
 export async function retryFlow({state, task, attemptId, source}) {
   if (!name(task) || !name(attemptId)) throw Error('Explicit task and attempt required')
-  return withMutex(state, 'flow-run-' + task, async () => {
+  return withTaskClaim(state, task, async () => {
     const run = await read(file(state,task))
     if (!run || run.task !== task || run.jobId !== attemptId) throw Error('Stale flow attempt')
     const current = (await taskView(state,[task])).taskStatuses[task]
@@ -306,6 +395,12 @@ export async function retryFlow({state, task, attemptId, source}) {
 // Recheck on each busy retry, before a queued stage can start.
 export async function verifyFlowJob(state, job) {
   const task = job.origin?.session
+  if (!name(task)) throw Error('Invalid flow owner')
+  return withTaskClaim(state,task,() => verifyClaimedJob(state,job))
+}
+
+async function verifyClaimedJob(state, job) {
+  const task = job.origin?.session
   const run = name(task) && await read(file(state, task))
   if (!run || (run.version && run.version !== templateVersion(run.steps, run.after)) || run.status !== 'queued' || run.jobId !== job.id || run.task !== task ||
       run.session !== job.target.session || run.model !== job.target.model ||
@@ -316,6 +411,20 @@ export async function verifyFlowJob(state, job) {
   if ((await taskView(state, [task])).taskStatuses[task] !== run.steps[run.step-1].status)
     throw Error('Task status changed before launch')
   await requireIdle(state,run)
+  if (run.board) {
+    // The scheduler holds the sole claim. Never hold a short-lived filesystem
+    // mutex across a network request. Recheck the local status before writing.
+    await syncBoard(state,run, async () => {
+      const current = await read(file(state,task))
+      if (current?.jobId !== job.id || current.status !== 'queued') throw Error('Flow reservation changed')
+      if (run.board.status === 'syncing' &&
+          (await taskView(state,[task])).taskStatuses[task] !== run.steps[run.step-1].status)
+        throw Error('Task status changed before launch')
+      await writeJson(file(state,task),run)
+    })
+    if ((await taskView(state,[task])).taskStatuses[task] !== run.steps[run.step-1].status)
+      throw Error('Task status changed before launch')
+  }
 }
 
 async function check(state, run) {
@@ -365,6 +474,18 @@ async function check(state, run) {
   if ((await taskView(state,[task])).taskStatuses[task] !== status) return stop(state, run, 'Task status changed')
   run.handoff = output.join('\n').trim().slice(-1000)
   if (last === 'CREW_RESULT: BLOCKED') return stop(state, run, last, true)
+  if (run.policy?.strict) {
+    let evidence
+    try { evidence = parseEvidence(run,output,last === 'CREW_RESULT: OK') }
+    catch { return stop(state,run,'Missing or invalid structured evidence') }
+    try { await verifyBoardExit(state,run,evidence,last === 'CREW_RESULT: OK') }
+    catch (error) {
+      if (run.board) Object.assign(run.board,{status:'blocked',reason:error.message})
+      return stop(state,run,'Could not verify remote stage evidence')
+    }
+    run.evidence = evidence
+    run.handoff = evidence.summary
+  }
   const stage = steps[step-1]
   let next = step + 1
   if (last === 'CREW_RESULT: REJECTED') {
@@ -449,7 +570,7 @@ export async function advanceFlows(state) {
   for (const task of await tasks(state)) {
     const snapshot = await read(file(state,task))
     if (!active(snapshot) && !following(snapshot)) continue
-    await withMutex(state, 'flow-run-' + task, async () => {
+    await withTaskClaim(state, task, async () => {
       let run = await read(file(state, task))
       if (active(run)) {
         try {
@@ -473,7 +594,7 @@ export async function advanceFlows(state) {
           return
         }
       }
-    })
+    }).catch(error => { if (error.code !== 'busy') throw error })
   }
 }
 
@@ -520,7 +641,8 @@ async function matchingJob(state, task, event, sessionId) {
 async function completeEvidence(state, run, entry, messages) {
   const when = Date.parse(entry.at)
   const index = run.timeline.findIndex((e,i,list) => e.event === 'queued' && run.steps[e.step-1]?.status === entry.status &&
-    Date.parse(e.at) >= when && Date.parse(list[i-1]?.at) <= when)
+    Date.parse(list[i-1]?.at) <= when && (Date.parse(e.at) >= when ||
+      Date.parse(list[i+1]?.at) >= when))
   if (index < 1) return
   const event = run.timeline[index-1]
   const stage = run.steps[event.step-1]

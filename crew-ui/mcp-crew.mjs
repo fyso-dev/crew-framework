@@ -30,10 +30,15 @@ const afterSchema = {type:'array',uniqueItems:true,maxItems:2,items:{type:'strin
 const validAfter = after => Array.isArray(after) && after.every(role => completionAgents.includes(role)) && new Set(after).size === after.length
 const supervisorTool = {name:'crew_set_flow_after',description:'Change only the completion roles of an existing flow template. Provide all roles to keep, or [] to disable both. Does not start work or change active runs.',
   inputSchema:object({flow:{type:'string'},after:afterSchema},['flow','after'])}
-const projectTools = taskStatusLabels => [
+const authorizeRetryTool = {name:'crew_authorize_flow_retry',
+  description:'Authorize one manual retry of the rejected stage after its return limit. Requires the current blocked attempt, an explicit reason and a supervisor started from the project UI. Does not enqueue work, reset returns or bypass checks.',
+  inputSchema:object({task:{type:'string'},attemptId:{type:'string'},reason:{type:'string',minLength:10,maxLength:500}},['task','attemptId','reason'])}
+const projectTools = (taskStatusLabels,policy) => [
   {name:'crew_status', description:'Status of this project (no arguments). In Etendo projects, pass ticket (ETP-n) for that ticket: its running task, resumable sessions and bin/crew status. Pass session for a project task or historical session. Inspect members for exact session names and resumable IDs.', inputSchema:object({ticket:ticketProperty, session:sessionProperty})},
-  {name:'crew_start_flow', description:'Queue a project flow from ui_snapshot.flowTemplates for one explicit task. Crew delegates stages in order when the scheduler runs. Check ui_snapshot.flows for progress. Do not launch individual steps.',
-    inputSchema:object({flow:{type:'string'}, task:{type:'string'}, prompt:{type:'string', maxLength:maxText}, model:{type:'string'}}, ['flow','task','prompt'])},
+  {name:'crew_start_flow', description:'Queue a project flow from ui_snapshot.flowTemplates for one explicit task. Crew delegates stages in order when the scheduler runs. Check ui_snapshot.flows for progress. Do not launch individual steps. Attach board only when authorized, enabled in ui_snapshot.flowBoard and verified by full item identity.',
+    inputSchema:object({flow:{type:'string'}, task:{type:'string'},
+      board:object({ref:{type:'string',description:'owner/repository#number'},itemId:{type:'string',description:'GitHub Projects item ID (PVTI_...)'},type:{type:'string',enum:['Issue','PullRequest']}},['ref','itemId','type']),
+      prompt:{type:'string', maxLength:1800}, model:{type:'string'}}, ['flow','task','prompt',...(policy?.requireBoard ? ['board'] : [])])},
   {name:'crew_retry_flow', description:'Retry only on explicit user instruction for this task. Check ui_snapshot.flows for canRetry and the current attemptId. Never retry automatically.',
     inputSchema:object({task:{type:'string'},attemptId:{type:'string'},confirmed:{type:'boolean',enum:[true],description:'True only when the user explicitly requested this retry.'}},['task','attemptId','confirmed'])},
   {name:'crew_save_flow', description:'Create or replace a project flow template using configured agents and distinct workflow stages. Inspect ui_snapshot.flowTemplates before updating. Saving does not start work or alter runs already launched.',
@@ -155,9 +160,10 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
     if (method === 'tools/list') {
       const roles = await developmentRoles(workspace)
       if (mode === 'flow') return reply({tools:readonlyTools})
-      if (readonly) return reply({tools:[...readonlyTools, ...scheduleTools(roles), ...(supervisor ? [supervisorTool] : [])]})
+      if (readonly) return reply({tools:[...readonlyTools, ...scheduleTools(roles), ...(supervisor ? [supervisorTool,authorizeRetryTool] : [])]})
       const tickets = etendo ? [...taskTools(roles), ...worktreeTools, readSessionTool, clearStaleTool] : []
-      const all = [...projectTools((await readWorkflow(state)).taskStatusLabels), ...tickets, ...scheduleTools(roles), ...projectSessionTools(roles)]
+      const {taskStatusLabels,flowPolicy} = await readWorkflow(state)
+      const all = [...projectTools(taskStatusLabels,flowPolicy), ...tickets, ...scheduleTools(roles), ...projectSessionTools(roles)]
       return reply({tools:steward ? all.filter(tool => stewardAllowed.has(tool.name)) : all})
     }
     if (method === 'tools/call') {
@@ -220,6 +226,19 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           const owner = etendo && ticketPattern.test(args.session ?? '') ? 'etendo' : undefined
           return text(await scheduleNew({workspace, state, caller, at:args.at, agent:args.agent, prompt:args.prompt, model:args.model, session:args.session, adapter:owner}))
         }
+        if (name === 'crew_authorize_flow_retry') {
+          if (!supervisor) return fail('Supervisor required')
+          const caller = await currentCaller()
+          if (caller?.kind !== 'claude-session' || caller.agent !== 'supervisor' || caller.session !== ticket || caller.trustedSupervisor !== true)
+            return fail('A verified supervisor started manually from the project UI is required')
+          const {task,attemptId,reason} = args
+          if (Object.keys(args).some(key => !['task','attemptId','reason'].includes(key)) ||
+              typeof task !== 'string' || !identityPattern.test(task) || typeof attemptId !== 'string' ||
+              !attemptId.trim() || typeof reason !== 'string' || reason.trim().length < 10 || reason.length > 500)
+            return fail('Expected task, attemptId and a reason of 10–500 characters')
+          const {authorizeFlowRetry} = await import('./flows.mjs')
+          return text(await authorizeFlowRetry({state,task,attemptId,reason:reason.trim(),source:'supervisor',supervisor:ticket}))
+        }
         if (name === 'crew_set_flow_after') {
           if (!supervisor) return fail('Supervisor required')
           if (typeof args.flow !== 'string' || !validAfter(args.after) || Object.keys(args).some(key => !['flow','after'].includes(key)))
@@ -280,7 +299,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
             return text(await saveFlow({workspace,state,flow:args.flow,steps:args.steps,mode:args.mode,
               ...(after !== undefined ? {after} : {})}))
           }
-          return text(await startFlow({workspace,state,flow:args.flow,task:args.task,prompt:args.prompt,model:args.model}))
+          return text(await startFlow({workspace,state,flow:args.flow,task:args.task,prompt:args.prompt,model:args.model,board:args.board}))
         }
         if (name === 'ui_set_task_status') {
           const {session, status} = args

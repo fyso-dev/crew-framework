@@ -1,6 +1,7 @@
 import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { join } from 'node:path'
+import { parseFlowPolicy, mergedProof, taskOwners, assertStatusOwner, withTaskClaim } from './flow-policy.mjs'
 import { area, identityPattern, withMutex, writeJson } from './operator.mjs'
 
 export const taskStatusLabels = Object.freeze({
@@ -9,20 +10,13 @@ export const taskStatusLabels = Object.freeze({
   approval:'Por aprobar', done:'Finalizada',
 })
 
-// Resolve only observed session names. Stage definitions never create sidebar
-// entries. Historical row keys still resolve even before a flow was recorded.
-async function taskResolver(state) {
-  const {flowTaskKeys} = await import('./flows.mjs')
-  const keys = await flowTaskKeys(state)
-  return session => keys.get(session) ?? session.replace(/^(.+-\d+)-(dev|review|qa|doc)$/i, '$1')
-}
 const pathFor = state => join(area(state), 'task-status.json')
 const valid = status => typeof status === 'string' && /^[a-z][a-z0-9_-]{0,39}$/.test(status) && !Object.hasOwn(Object.prototype, status)
 const record = value => value && typeof value === 'object' && !Array.isArray(value)
 
 function workflow(config, error = null) {
   const labels = config.labels ?? taskStatusLabels
-  if (!record(config) || Object.keys(config).some(key => !['labels','transitions','roles','retry','requireEvidence'].includes(key)) ||
+  if (!record(config) || Object.keys(config).some(key => !['labels','transitions','roles','retry','requireEvidence','flowPolicy'].includes(key)) ||
       !record(labels) || config.labels === null || !Object.keys(labels).some(code => code !== 'unset') ||
       Object.entries(labels).some(([code,label]) => !valid(code) || typeof label !== 'string' || !label.trim() || label.length > 80))
     throw Error('Invalid workflow labels')
@@ -45,7 +39,7 @@ function workflow(config, error = null) {
       !codes.includes(code) || code === retry.to || code === retry.escalate ||
       !transitions[code].includes(retry.to) || !transitions[code].includes(retry.escalate))))
     throw Error('Invalid workflow retry policy')
-  return {taskRequireEvidence:requireEvidence, taskRoles:roles, taskRetry:retry ?? null, taskStatusLabels:names, taskTransitions:transitions, taskWorkflowError:error}
+  return {flowPolicy:parseFlowPolicy(config.flowPolicy,codes), taskRequireEvidence:requireEvidence, taskRoles:roles, taskRetry:retry ?? null, taskStatusLabels:names, taskTransitions:transitions, taskWorkflowError:error}
 }
 
 export async function readWorkflow(state) {
@@ -78,7 +72,7 @@ async function load(state) {
 
 export async function taskView(state, sessions) {
   const {tasks, history} = await load(state)
-  const taskKey = await taskResolver(state)
+  const {key:taskKey,tasks:owned} = await taskOwners(state)
   const taskKeys = Object.fromEntries([...new Set(sessions)].map(session => [session, taskKey(session)]))
   const taskStatuses = Object.fromEntries(Object.entries(taskKeys).map(([session,key]) => [session, tasks.get(key) ?? 'unset']))
   const view = await readWorkflow(state)
@@ -89,7 +83,8 @@ export async function taskView(state, sessions) {
   }
   const taskHistory = Object.fromEntries([...new Set(Object.values(taskKeys))]
     .filter(key => history.has(key)).map(key => [key, history.get(key).slice(-10)]))
-  return {...view, taskKeys, taskStatuses, taskHistory}
+  const flowOwned = Object.fromEntries(view.flowPolicy.strict ? [...owned].map(task => [task,true]) : [])
+  return {...view, flowOwned, taskKeys, taskStatuses, taskHistory}
 }
 
 export const handoffLimits = {summary:500, evidence:1000, next:500, blocker:500, role:80}
@@ -103,17 +98,22 @@ function checkedHandoff(data) {
   return data
 }
 
-export async function setTaskStatus(state, session, status, handoff) {
+export async function setTaskStatus(state, session, status, handoff, attempt) {
   const note = checkedHandoff(handoff)
   if (typeof session !== 'string' || !identityPattern.test(session) || !valid(status))
     throw Object.assign(Error('Sesión o estado inválido.'), {status:400})
-  return withMutex(state, 'task-status', async () => {
-    const task = (await taskResolver(state))(session)
+  const change = merge => withMutex(state, 'task-status', async () => {
+    const owners = await taskOwners(state)
+    const task = owners.key(session)
     const {tasks, history} = await load(state)
-    const {taskStatusLabels:labels, taskTransitions, taskWorkflowError, taskRoles, taskRequireEvidence, taskRetry:retry} = await readWorkflow(state)
+    const {flowPolicy,taskStatusLabels:labels, taskTransitions, taskWorkflowError, taskRoles, taskRequireEvidence, taskRetry:retry} = await readWorkflow(state)
     if (taskWorkflowError) throw Object.assign(Error(taskWorkflowError), {status:409})
     if (!Object.hasOwn(labels, status)) throw Object.assign(Error('Estado inválido.'), {status:400})
     const current = tasks.get(task) ?? 'unset'
+    await assertStatusOwner(state,flowPolicy,owners,task,status,attempt,merge,current)
+    if (merge && !flowPolicy.strict) throw Object.assign(Error('Flow policy changed'), {status:409})
+    if (attempt?.expectedStatus !== undefined && attempt.expectedStatus !== current)
+      throw Object.assign(Error('Task status changed before launch'), {status:409})
     if (current !== status && !(taskTransitions[current] ?? ['unset']).includes(status))
       throw Object.assign(Error('Transición no permitida por el proyecto.'), {status:409})
     if (current === status && !handoff) return {task,status}
@@ -130,7 +130,13 @@ export async function setTaskStatus(state, session, status, handoff) {
         delete entry.role
       }
     }
-    if (current !== status && taskRequireEvidence.includes(status) && !note.evidence)
+    if (merge) {
+      const {head,mergeCommit,url,verifiedAt} = merge.proof
+      entry.evidence = [url, 'head ' + head, 'merge ' + mergeCommit, verifiedAt].join(' · ')
+      entry.merge = merge.proof
+    }
+    if (!merge && flowPolicy.strict && status === 'done') throw Object.assign(Error('La finalización requiere verificación remota.'), {status:409})
+    if (current !== status && taskRequireEvidence.includes(status) && !entry.evidence)
       throw Object.assign(Error('Esta etapa requiere evidencia mediante el operador.'), {status:409})
     entry.role ??= taskRoles[status]
     entries.push(entry)
@@ -139,5 +145,15 @@ export async function setTaskStatus(state, session, status, handoff) {
     else tasks.set(task, status)
     await writeJson(pathFor(state), {version:1, tasks:Object.fromEntries(tasks), history:Object.fromEntries(history)})
     return {task, status}
+  })
+  if (attempt) return change()
+  const owners = await taskOwners(state)
+  const task = owners.key(session)
+  return withTaskClaim(state,task,async () => {
+    if (status === 'done' && owners.owned(task) && (await readWorkflow(state)).flowPolicy.strict) {
+      const current = (await load(state)).tasks.get(task) ?? 'unset'
+      return change(await mergedProof(state,task,current))
+    }
+    return change()
   })
 }

@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 
 import { createAdapterRegistry, loadAdapters } from './launch-adapters.mjs'
+import { assertStandalone, policyFor, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
 import { launchProjectSession } from './launch.mjs'
 import {
   callerDirectory, chatSessions, developmentRoles, identityPattern, maxText, modelPattern, runOperatorChat, uuidPattern, workspaceId, writeJson,
@@ -56,6 +57,16 @@ const checkPrompt = prompt => {
 }
 
 async function create(state, {at, prompt, target, origin, beforeQueue, reserveCompletion, now = Date.now()}) {
+  const enqueue = () => publishJob(state,{at,prompt,target,origin,beforeQueue,reserveCompletion,now})
+  if (beforeQueue || reserveCompletion || target.kind === 'claude-operator' || !(await policyFor(state)).strict)
+    return enqueue()
+  return withTaskClaim(state,target.session,async () => {
+    await assertStandalone(state,target.session,target.agent)
+    return enqueue()
+  })
+}
+
+async function publishJob(state, {at, prompt, target, origin, beforeQueue, reserveCompletion, now}) {
   const dueMs = parseDueTime(at, now)
   checkPrompt(prompt)
   const waiting = [...await names(directory(state, 'pending')), ...await names(directory(state, 'claimed'))].filter(name => name.endsWith('.json'))
@@ -181,7 +192,13 @@ async function dispatchOne(state, id, {dispatch, now, identity}) {
   job = {...job, dispatchStartedAt:new Date().toISOString()}
   await writeJson(claimed, job)
   try {
-    if (job.flow) await verifyFlowJob(state, job)
+    if (job.id !== id) throw Error('Scheduled job identity changed')
+    if (job.flow || job.completion) {
+      await verifyReservedJob(state,job)
+      if (job.flow) await verifyFlowJob(state, job)
+    } else if (job.target.kind === 'new-session' || job.target.kind === 'claude-session') {
+      await assertStandalone(state,job.target.session,job.target.agent)
+    }
     const result = await dispatch(job)
     return await finish(state, claimed, job, 'dispatched', {result})
   } catch (error) {
@@ -214,7 +231,7 @@ export function createDispatcher({workspace, state, env = process.env, etendo = 
     const {session, agent, model, sessionId, adapter} = job.target
     const registry = createAdapterRegistry({etendo:etendo || adapter === 'etendo', adapters:adapters ?? await loadAdapters(env.CREW_LAUNCH_ADAPTERS ?? '')})
     if (adapter && registry.resolve(session).id !== adapter) throw unavailable(`Launch adapter "${adapter}" is not loaded in this server`)
-    const result = await launchProjectSession({adapters:registry, workspace, state, flow:job.flow === true || job.completion === true, project:workspaceId(await realpath(workspace)), session, prompt:job.prompt,
+    const result = await launchProjectSession({adapters:registry, workspace, state, flowJob:job, flow:job.flow === true || job.completion === true, project:workspaceId(await realpath(workspace)), session, prompt:job.prompt,
       agent, model, sessionId:resume ? sessionId : undefined, newSessionId:job.flow && !resume ? job.nativeId : undefined, resume, env, chatIds:await chatSessions(state, workspace, session)})
     return {session, sessionId:result.sessionId, pid:result.pid}
   }
@@ -285,7 +302,7 @@ export async function resolveCaller({state, pid = process.pid, table, identity =
       const live = await identity(at)
       const record = candidates.find(item => item.started === live?.started)
       if (record?.kind === 'operator') return {kind:'claude-operator', sessionId:record.sessionId, ticket:record.ticket ?? ''}
-      if (record) return {kind:'claude-session', session:record.ticket, sessionId:record.sessionId, adapter:record.adapter, agent:record.agent, model:record.model}
+      if (record) return {kind:'claude-session', ...(record.trustedSupervisor === true ? {trustedSupervisor:true} : {}), session:record.ticket, sessionId:record.sessionId, adapter:record.adapter, agent:record.agent, model:record.model}
     }
     // A Codex process between the caller and a launched Claude session is its own conversation, not the Claude one.
     if (isCodex(table.get(at)?.command ?? '')) return null

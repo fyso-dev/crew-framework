@@ -114,7 +114,8 @@ export async function flowCatalog(state, workspace) {
   const flowAfter = Object.fromEntries(Object.keys(flowTemplates).map(name => [name, after?.[name] ?? completionAgents]))
   const flowVersions = Object.fromEntries(Object.entries(flowTemplates).map(([name,steps]) =>
     [name, api.templateVersion(steps,flowAfter[name])]))
-  return {flowTemplates, flowAfter, flowVersions, completionRoles:roles.filter(role => completionAgents.includes(role))}
+  const {boardCatalog} = await import('./flow-board.mjs')
+  return {flowBoard:await boardCatalog(state), flowTemplates, flowAfter, flowVersions, completionRoles:roles.filter(role => completionAgents.includes(role))}
 }
 
 export const area = state => join(state, 'operator-chat')
@@ -596,9 +597,9 @@ export async function stewardMcpConfig({workspace, state, etendo = false, env = 
 const operatorModeArgs = ['--dangerously-skip-permissions', '--settings', JSON.stringify({sandbox:{enabled:false}})]
 
 const pageHelp =
-  'Use crew_start_flow once per task with session=task. Never schedule stages separately. Resume exact historical names and UUIDs. Retry only on explicit user request with the current attemptId. ' +
-  'Schedule with zoned ISO times. Only promise scheduled resumption. Check ui_snapshot history, roles, transitions, retries and evidence before ui_set_task_status. ' +
-  'Mirror verified records for an explicit session. Include summary, evidence, next, blocker and role. Exclude secrets. Never infer a merge from CI, invent transitions or grant external authority. Use waiting for checks, blocked for intervention. Report actual status.'
+  'Use crew_start_flow once per task, session=task. Respect flowPolicy paths and gates. Never replace stages with standalone jobs. Attach only verified, authorized board ref, type and itemId. Let Crew sync. Report conflicts. ' +
+  'Resume exact names and UUIDs. Retry current attemptId only on user request. Authorization is not success. Schedule zoned ISO times. Promise only scheduled resumes. ' +
+  'Check ui_snapshot history, roles, transitions and evidence. Mirror verified facts for explicit sessions. Give summary, evidence, next, blocker and role. No secrets, invented transitions or implied authority. CI cannot prove merge. Use waiting for checks, blocked for intervention.'
 
 function operatorPrompt({goal, previous, legacy}) {
   return (project, ticket, etendo) => [
