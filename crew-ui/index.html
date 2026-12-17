@@ -31,6 +31,9 @@ small { color:var(--fy-mute); font-size:12px; }
 .mascot { flex:none; display:block; }
 
 /* Top bar */
+#runner-version { flex-basis:100%; padding:5px 9px; border-radius:6px; background:#fff3d6; color:#734709; font-size:12px; overflow-wrap:anywhere; }
+#runner-version summary { cursor:pointer; font-weight:700; }
+#runner-version p { margin:6px 0 0; }
 .topbar { position:sticky; top:0; z-index:5; flex:none; display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; min-height:56px; padding:8px 16px; background:var(--fy-surface); border-bottom:1px solid var(--fy-line); }
 .brand { display:flex; align-items:center; gap:10px; font-weight:700; font-size:15px; }
 .brand small { height:26px; padding:0 10px; display:inline-flex; align-items:center; border-radius:var(--fy-pill); background:var(--fy-bg); color:var(--fy-text); font-size:12px; font-weight:700; }
@@ -86,6 +89,15 @@ nav { display:flex; flex-direction:column; gap:2px; }
 #sessions .navitem[data-flow] { height:auto; min-height:60px; padding:6px 10px; display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:3px 7px; }
 #sessions .flow-line { grid-column:1/-1; display:flex; align-items:baseline; gap:5px; color:var(--fy-body); font:500 11px/15px var(--fy-font); font-variant-numeric:tabular-nums; white-space:nowrap; }
 #sessions .flow-line .stage { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+#sessions [data-flow=approval] .flow-line strong { color:var(--fy-warn); }
+.flow-approval { margin:10px 0; padding:12px; background:var(--fy-warn-bg); border-radius:var(--fy-r3); overflow-wrap:anywhere; }
+.flow-approval h4 { margin:0; color:var(--fy-warn); }
+.flow-approval dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:4px 12px; margin:8px 0; font-size:13px; }
+.flow-approval dt { font-weight:700; }
+.flow-approval dd { margin:0; white-space:pre-wrap; unicode-bidi:plaintext; }
+.flow-approval textarea { width:100%; display:block; resize:vertical; padding:6px; background:var(--fy-surface); border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); }
+.flow-approval button { margin:8px 8px 0 0; }
+.flow-approval [role=status] { display:block; margin-top:4px; font-size:13px; }
 #sessions [data-flow=blocked] .flow-line strong { color:var(--fy-down); }
 #sessions [data-flow=completed] .flow-line strong { color:var(--fy-ok); }
 #sessions [data-flow=running] .flow-line strong { color:var(--fy-accent); }
@@ -523,6 +535,13 @@ details[open] > summary .more::before { content:"Ocultar"; }
 #archived-sessions li span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:var(--fy-mono); }
 .task-header { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; flex-wrap:wrap; }
 .task-header-copy { flex:1 1 240px; min-width:0; }
+#personal-note { margin-top:6px; font-size:13px; }
+#personal-note summary { cursor:pointer; width:fit-content; font-weight:700; color:var(--fy-accent); }
+#personal-note textarea { display:block; width:100%; margin:6px 0; padding:8px; resize:vertical; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); background:var(--fy-surface); }
+#personal-note .note-meta { display:flex; align-items:center; flex-wrap:wrap; gap:6px; color:var(--fy-mute); }
+#personal-note button { font-size:12px; padding:4px 8px; min-height:28px; height:auto; }
+main:has(#personal-note[open]:not([hidden])) { overflow-y:auto; }
+main:has(#personal-note[open]:not([hidden])) > #conversations { min-height:340px; }
 @keyframes queue-motion { to { transform:rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { #review-queue .queue-motion { animation:none; } }
 html[data-operator] .shell:has(#operator-chat:not([hidden])) { grid-template-columns:var(--nav-w,220px) minmax(0,1fr) var(--operator-w,300px); }
@@ -592,6 +611,7 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
 <label title="Sigue los mensajes nuevos al final de la conversación"><input type="checkbox" id="live" checked> En vivo</label>
 </div>
 <span id="total">Tokens · sin datos</span><span id="connection" role="status">Conectando…</span></div>
+<details id="runner-version" hidden><summary></summary><p></p></details>
 </header>
 <div class="shell">
 <aside id="project-nav"><nav aria-label="Crew" id="primary-nav">
@@ -611,7 +631,13 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
 <details id="archived-sessions" hidden><summary id="archived-summary"></summary><button type="button" class="pill line" id="restore-uuid-sessions" hidden>Restaurar sesiones UUID</button><ul id="archived-list"></ul></details></aside>
 <div id="nav-resizer" role="separator" aria-orientation="vertical" aria-controls="project-nav" aria-label="Ancho de navegación" tabindex="0" title="Arrastrá para ajustar el ancho. Doble clic o Enter para restablecer"></div>
 <main>
-<div class="page-head task-header"><div class="task-header-copy"><h1 id="heading">Tu equipo está en marcha</h1><p class="lead" id="lead"></p><p id="task-pull-requests" hidden></p><div id="ticket-worktree" hidden aria-live="polite"></div></div><div id="task-queue-controls" hidden></div><div id="session-controls" hidden><label id="task-editor" hidden><span id="task-key"></span> <select id="task-status"></select></label><small id="flow-lock" hidden></small><button id="verify-merge" type="button" class="pill soft" hidden>Verificar merge y cerrar</button><small id="session-feedback" role="status"></small><button type="button" class="pill line" id="archive-session" hidden>Archivar</button><button type="button" class="pill soft" id="open-start-session" aria-haspopup="dialog" hidden>Iniciar</button></div></div>
+<div class="page-head task-header"><div class="task-header-copy"><h1 id="heading">Tu equipo está en marcha</h1><p class="lead" id="lead"></p><details id="personal-note" hidden>
+<summary>Nota personal</summary>
+<textarea rows="4" aria-label="Nota personal de la tarea" aria-describedby="note-scope" autocomplete="off" spellcheck="false"></textarea>
+<div class="note-meta"><span id="note-scope">Solo en este navegador</span><span role="status"></span>
+<button class="pill line" type="button" id="note-retry" hidden>Reintentar</button>
+<button class="pill line" type="button" id="note-delete">Borrar nota</button></div>
+</details><p id="task-pull-requests" hidden></p><div id="ticket-worktree" hidden aria-live="polite"></div></div><div id="task-queue-controls" hidden></div><div id="session-controls" hidden><label id="task-editor" hidden><span id="task-key"></span> <select id="task-status"></select></label><small id="flow-lock" hidden></small><button id="verify-merge" type="button" class="pill soft" hidden>Verificar merge y cerrar</button><small id="session-feedback" role="status"></small><button type="button" class="pill line" id="archive-session" hidden>Archivar</button><button type="button" class="pill soft" id="open-start-session" aria-haspopup="dialog" hidden>Iniciar</button></div></div>
 <details id="task-handoff" class="panel" hidden><summary>Última entrega</summary><div></div></details>
 <section id="task-gantt" hidden></section>
 <section id="crew-strip" aria-label="Quién está trabajando" hidden></section>
@@ -946,7 +972,7 @@ function renderTicketPlacement() {
   const panel = document.querySelector('#ticket-worktree');
   const outside = Object.entries(placements).filter(([, place]) => place.ticket === selected && place.state === 'outside');
   const unknown = Object.values(placements).filter(place => place.ticket === selected && place.state === 'unknown').length;
-  const missing = etendo && !!selected && Array.isArray(worktreeReady) && !worktreeReady.includes(selected);
+  const missing = etendo && /^ETP-\d+$/.test(selected) && Array.isArray(worktreeReady) && !worktreeReady.includes(selected);
   const locks = etendo && selected ? taskLocks.filter(lock => lock.ticket === selected && lock.state !== 'alive') : [];
   const signature = JSON.stringify([etendo, selected, missing, outside, unknown, locks, ticketFeedback[selected]]);
   if (signature === ticketPanelSignature) return;
@@ -1165,7 +1191,7 @@ const hiddenSession = key => archived.some(item => item.session === key && !item
 const sessionFeedback = document.querySelector('#session-feedback');
 async function sessionRequest(path, body) {
   const response = await fetch(path, {cache:'no-store', method:body ? 'POST' : 'GET',
-    headers:{'X-Crew-Request':'project-session', ...(body ? {'Content-Type':'application/json'} : {})}, ...(body ? {body:JSON.stringify(body)} : {})});
+    headers:{'X-Crew-Request':path === 'flow-approval' ? 'approval' : 'project-session', ...(body ? {'Content-Type':'application/json'} : {})}, ...(body ? {body:JSON.stringify(body)} : {})});
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw Error(result.error || 'No se pudo completar la acción.');
   return result;
@@ -1337,23 +1363,25 @@ function flowUsage(name) {
   const unknown = jobs.length - current - historical;
   const latest = field => jobs.map(item => item[field]).filter(Boolean).sort((a,b) => new Date(b)-new Date(a))[0];
   info.append(element('strong','Total ' + jobs.length + ' · Completadas ' + count('completed') + ' · Bloqueadas ' + count('blocked')),
-    element('p','En curso ' + count('running') + ' · En cola ' + count('queued')),
+    element('p','En curso ' + count('running') + ' · En cola ' + count('queued') + ' · Por aprobar ' + count('approval')),
     element('p','Versión actual ' + current + ' · Históricas ' + historical + (unknown ? ' · Sin comparar ' + unknown : '')),
     element('small','Última creación · ' + flowDate(latest('createdAt')) + ' · Última actividad · ' + flowDate(latest('updatedAt'))));
   return info;
 }
 async function retryFlowStep(item) {
   if (!item.canRetry || !item.attemptId || retryingFlows.has(item.task)) return;
-  const message = '¿Relanzar el paso ' + item.step + ' de ' + item.task + ' con ' + item.steps[item.step - 1].agent +
+  const message = item.recoverExit
+    ? '¿Revalidar la salida original del paso ' + item.step + ' de ' + item.task + '? No se repetirá este intento. Si se valida, el flujo podrá avanzar.'
+    : '¿Relanzar el paso ' + item.step + ' de ' + item.task + ' con ' + item.steps[item.step - 1].agent +
     '? Se encolará otro intento de la misma versión.' + (devVersion && !schedulerControl?.running ? ' El programador de DEV no figura activo.' : '');
   if (!window.confirm(message)) return;
   retryingFlows.add(item.task);
-  flowFeedback.set(item.task,'Encolando…');
+  flowFeedback.set(item.task,item.recoverExit ? 'Revalidando…' : 'Encolando…');
   renderProjectFlows();
   try {
     await sessionRequest('flow-retry',{task:item.task,attemptId:item.attemptId});
-    flowFeedback.set(item.task,'Se solicitó un nuevo intento.');
-    await reload().catch(() => flowFeedback.set(item.task,'Intento encolado. Falta actualizar la vista.'));
+    flowFeedback.set(item.task,item.recoverExit ? 'Se revisó la salida original.' : 'Se solicitó un nuevo intento.');
+    await reload().catch(() => flowFeedback.set(item.task,'Solicitud procesada. Falta actualizar la vista.'));
   } catch (error) {
     flowFeedback.set(item.task,error.message);
   } finally {
@@ -1362,13 +1390,13 @@ async function retryFlowStep(item) {
   }
 }
 const ganttClock = new Intl.DateTimeFormat('es-AR',{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
-const ganttLabels = {queued:'En cola',running:'En curso',succeeded:'Completado',rejected:'Rechazado',blocked:'Bloqueado',pending:'Pendiente'};
+const ganttLabels = {approval:'Por aprobar',queued:'En cola',running:'En curso',succeeded:'Completado',rejected:'Rechazado',blocked:'Bloqueado',pending:'Pendiente'};
 const ganttUpdates = new WeakMap();
 function ganttIntervals(item) {
   const rows = item.steps.map(() => ({spans:[],status:'pending'}));
   for (const event of item.timeline ?? []) {
     const row = rows[event.step-1];
-    if (!row || !['queued','running','succeeded','rejected','blocked','completed'].includes(event.event)) continue;
+    if (!row || !['queued','running','succeeded','rejected','blocked','approval','approval-requested','completed'].includes(event.event)) continue;
     const at = Date.parse(event.at);
     const previous = row.spans.at(-1);
     const status = event.event === 'completed' ? 'succeeded' : event.event;
@@ -1532,6 +1560,72 @@ function boardSync(board) {
   if (board.reason) panel.append(element('span',board.reason,'board-reason'));
   return panel;
 }
+const approvalDrafts = new Map(), deciding = new Set(), approvalFeedback = new Map();
+function approvalCard(item) {
+  const {task,approval} = item;
+  const {requestId,attemptId,action,target,commit,summary,risk} = approval;
+  const box = element('section',undefined,'flow-approval');
+  const fields = element('dl');
+  const destination = element('a',flowsView() ? 'Ver tarea · ' + task : 'Ver flujos','session-link');
+  destination.href = flowsView() ? '#' + new URLSearchParams({ticket:task}) : '#view=flows';
+  box.append(element('h4','Por aprobar · ' + action),destination,fields);
+  for (const [label,value] of [['Acción',action],['Destino',target],['Commit',commit],['Resumen',summary],['Riesgo',risk]]) {
+    const field = element('dd');
+    if (label === 'Destino' && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:pull|issues)\/\d+\/?$/.test(value)) {
+      const link = element('a',value);
+      link.href = value;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      field.append(link);
+    } else field.textContent = value;
+    fields.append(element('dt',label),field);
+  }
+  const label = element('label','Comentario opcional · queda en el historial');
+  const input = element('textarea');
+  input.rows = 2;
+  input.maxLength = 500;
+  input.dataset.approval = requestId;
+  input.value = approvalDrafts.get(requestId) ?? '';
+  input.oninput = () => {
+    if (input.value) approvalDrafts.set(requestId,input.value);
+    else approvalDrafts.delete(requestId);
+    // Both views can be mounted while only one is visible.
+    for (const other of document.querySelectorAll('textarea[data-approval]'))
+      if (other !== input && other.dataset.approval === requestId) other.value = input.value;
+  };
+  label.append(input);
+  const feedback = element('span',approvalFeedback.get(requestId) ?? '');
+  feedback.setAttribute('role','status');
+  const yes = element('button','Autorizar','pill soft'), no = element('button','Rechazar','pill line');
+  const disable = pending => { input.disabled = yes.disabled = no.disabled = pending; };
+  disable(deciding.has(requestId));
+  for (const [button,decision] of [[yes,'authorize'],[no,'reject']]) {
+    button.type = 'button';
+    button.onclick = async event => {
+      if (!event.isTrusted || deciding.has(requestId) || !box.isConnected) return;
+      if (!window.confirm([button.textContent + ' para ' + task + ' · paso ' + item.step + '?',
+        action,target,commit,decision === 'authorize' ? 'Solo para este destino y commit. Se podrá encolar la ejecución.' : 'La acción no quedará autorizada.'].join('\n'))) return;
+      deciding.add(requestId);
+      disable(true);
+      feedback.textContent = 'Registrando decisión…';
+      try {
+        await sessionRequest('flow-approval',{task,requestId,attemptId,decision,comment:input.value});
+        approvalDrafts.delete(requestId);
+        approvalFeedback.delete(requestId);
+        feedback.textContent = 'Solicitud procesada. Consultá el estado actualizado.';
+      } catch (error) {
+        feedback.textContent = error.message;
+        approvalFeedback.set(requestId,error.message);
+      } finally {
+        deciding.delete(requestId);
+        disable(false);
+        await reload().catch(() => { feedback.textContent = 'No se pudo actualizar. Verificá el estado antes de repetir.'; });
+      }
+    };
+  }
+  box.append(label,yes,no,feedback);
+  return box;
+}
 let taskGanttSignature;
 function renderTaskGantt(visible) {
   const panel = document.querySelector('#task-gantt');
@@ -1544,6 +1638,12 @@ function renderTaskGantt(visible) {
   const scroll = panel.querySelector('.gantt')?.scrollTop ?? 0;
   const chart = flowGantt(item,known,true);
   panel.replaceChildren(element('strong',item.flow + ' · Paso ' + item.step + ' de ' + item.steps.length),chart);
+  if (item.status === 'approval' && item.approval) panel.append(approvalCard(item));
+  if (item.reason === 'Approval HEAD changed or target ambiguous') panel.append(element('p',
+    'El commit cambió o el destino es ambiguo. No se autorizó la acción.', 'flow-reason'));
+  else if (item.status === 'blocked') panel.append(element('p',item.returnLimitReached
+    ? 'Flujo bloqueado por límite de devoluciones. Revisá la autorización del supervisor en Flujos.'
+    : 'Flujo bloqueado. Revisá el motivo en Flujos.', 'flow-reason'));
   if (item.board) panel.append(boardSync(item.board));
   chart.scrollTop = scroll;
   taskGanttSignature = signature;
@@ -1555,8 +1655,8 @@ function flowAudit(item, reasons) {
   details.append(element('summary','Historial · ' + events.length));
   if (!events.length) details.append(element('p','Sin eventos registrados.'));
   const list = element('ol',undefined,'flow-audit');
-  const labels = {queued:'En cola',running:'En curso',succeeded:'Paso completado',rejected:'Rechazado',blocked:'Bloqueado',
-    'retry-authorized':'Reintento autorizado por el supervisor',retry:'Relanzamiento',returned:'Retorno a un paso previo',completed:'Flujo completado'};
+  const labels = {'approval-requested':'Autorización solicitada','approval-authorized':'Autorizado','approval-rejected':'Autorización rechazada',queued:'En cola',running:'En curso',succeeded:'Paso completado',rejected:'Rechazado',blocked:'Bloqueado',
+    'exit-recovered':'Salida original revalidada','retry-authorized':'Reintento autorizado por el supervisor',retry:'Relanzamiento',returned:'Retorno a un paso previo',completed:'Flujo completado'};
   for (const event of events) {
     const row = element('li');
     const after = event.event.startsWith('completion-');
@@ -1581,7 +1681,9 @@ function renderProjectFlows() {
   policy.hidden = !flowPolicy?.strict;
   if (!policy.hidden) {
     const limits = ['Modo estricto',flowPolicy.requireBoard && 'GitHub Projects obligatorio',
-      flowPolicy.allowStandalone ? 'Se admiten tareas independientes' : 'Solo se admiten flujos'];
+      flowPolicy.allowStandalone ? 'Se admiten tareas independientes' : 'Solo se admiten flujos',
+      taskRetry?.globalFlowLimit && 'Bloqueo al acumular ' + taskRetry.limit + ' rechazos entre ' +
+        taskRetry.from.map(flowStageName).join(', ')];
     policy.textContent = limits.filter(Boolean).join(' · ');
   }
   const templates = document.querySelector('#flow-templates');
@@ -1612,8 +1714,11 @@ function renderProjectFlows() {
   const known = new Set(all.map(event => event.session));
   const current = JSON.stringify([flows,flowAfter,flowVersions,[...retryingFlows],[...flowFeedback],taskStatusLabels,hasLoaded,flows?.map(item => [relatedExecutions(item),known.has(item.session),item.timeline?.map(event => [known.has(event.session),!!event.sessionId && all.some(e => e.sessionId === event.sessionId)]),item.completionJobs?.map(job => known.has(job.session))])]);
   if (current === runSignature) return;
-  const labels = {queued:'En cola', running:'En curso', blocked:'Bloqueado', completed:'Completado'};
+  const labels = {approval:'Por aprobar',queued:'En cola', running:'En curso', blocked:'Bloqueado', completed:'Completado'};
   const reasons = {
+    'Approval rejected':'Solicitud rechazada por el usuario.',
+    'Invalid approval request':'Solicitud de autorización inválida.',
+    'Approval HEAD changed or target ambiguous':'El commit cambió o el destino es ambiguo. Revisá el destino y solicitá una nueva aprobación.',
     'Missing or invalid structured evidence':'Falta la evidencia obligatoria o su formato es inválido.',
     'Could not verify remote stage evidence':'No se pudo confirmar la evidencia de la etapa en GitHub.',
     'Supervisor authorization required for the exhausted return limit':'Se necesita una autorización excepcional del supervisor.',
@@ -1640,6 +1745,7 @@ function renderProjectFlows() {
     const stage = item.steps[item.step - 1];
     card.append(head,element('p',item.flow + ' · Paso ' + item.step + ' de ' + item.steps.length),flowGantt(item,known));
     if (stage) card.append(element('p',flowStageName(stage.status) + ' · ' + stage.agent));
+    if (item.status === 'approval' && item.approval) card.append(approvalCard(item));
     if (item.reason) card.append(element('p',reasons[item.reason] ?? item.reason,'flow-reason'));
     if (item.board) card.append(boardSync(item.board));
     if (known.has(item.session)) {
@@ -1670,8 +1776,8 @@ function renderProjectFlows() {
         element('small','Intento autorizado · ' + authorization.attemptId));
     }
     card.append(flowAudit(item,reasons));
-    if (item.canRetry && item.attemptId) {
-      const button = element('button','Relanzar paso ' + item.step,'pill soft');
+    if (item.status !== 'approval' && item.canRetry && item.attemptId) {
+      const button = element('button',item.recoverExit ? 'Revalidar salida' : 'Relanzar paso ' + item.step,'pill soft');
       button.type = 'button';
       button.disabled = retryingFlows.has(item.task);
       button.onclick = () => retryFlowStep(item);
@@ -1692,7 +1798,7 @@ const isFlowOwned = key => !!key && Object.hasOwn(flowOwned,taskKey(key)) && flo
 const standaloneDenied = () => flowPolicy?.strict && !flowPolicy.allowStandalone;
 let taskRequireEvidence = [], taskRoles = {}, taskHistory = {};
 let taskTransitions = {}, taskWorkflowError = null, savingStatus = false;
-let sessionGroups = {}, taskStatuses = {}, taskKeys = {}, taskStatusLabels = {};
+let taskRetry = null, sessionGroups = {}, taskStatuses = {}, taskKeys = {}, taskStatusLabels = {};
 const devVersion = document.documentElement.dataset.devVersion;
 let operatorEditing = () => false;
 const devBadge = devVersion && element('span','DEV','pill soft');
@@ -1704,6 +1810,71 @@ const taskStatus = key => Object.hasOwn(taskStatuses,key) ? taskStatuses[key] : 
 const taskMembers = key => Object.hasOwn(sessionGroups,key) ? sessionGroups[key] : [key];
 const sessionMatches = key => !selected || taskKey(key) === selected;
 const sharedTask = key => taskMembers(key).some(session => session !== key);
+// Keep note text outside all shared UI state, including the operator snapshot.
+const personalNote = document.querySelector('#personal-note');
+const noteInput = personalNote.querySelector('textarea');
+const noteFeedback = personalNote.querySelector('[role=status]');
+const noteDelete = document.querySelector('#note-delete');
+const noteRetry = document.querySelector('#note-retry');
+const noteDrafts = new Map();
+let noteKey;
+function noteState(message, failed = false) {
+  noteFeedback.textContent = message;
+  noteRetry.hidden = !failed;
+  noteDelete.disabled = !noteInput.value;
+  personalNote.querySelector('summary').textContent = 'Nota personal' +
+    (failed ? ' · Sin guardar' : noteInput.value ? ' · Ver nota' : '');
+}
+function saveNote() {
+  if (!noteKey) return;
+  try {
+    localStorage.setItem(noteKey,noteInput.value);
+    noteDrafts.delete(noteKey);
+    noteState('Guardada');
+  } catch {
+    noteDrafts.set(noteKey,noteInput.value);
+    noteState('No se pudo guardar. Copiá el texto antes de salir.',true);
+  }
+}
+function readNote() {
+  try {
+    noteInput.value = localStorage.getItem(noteKey) ?? '';
+    noteInput.disabled = false;
+    noteState(noteInput.value ? 'Guardada' : '');
+  } catch {
+    noteInput.value = '';
+    noteInput.disabled = true;
+    noteState('No se pudo acceder a las notas de este navegador.',true);
+  }
+}
+noteInput.oninput = saveNote;
+noteRetry.onclick = () => noteInput.disabled ? readNote() : saveNote();
+noteDelete.onclick = () => {
+  if (!noteKey || !confirm('¿Borrar la nota personal de ' + taskKey(selected) + ' en este navegador?')) return;
+  try {
+    localStorage.removeItem(noteKey);
+    noteDrafts.delete(noteKey);
+    noteInput.value = '';
+    noteState('Nota borrada');
+    noteInput.focus();
+  } catch { noteFeedback.textContent = 'No se pudo borrar. Volvé a intentarlo.'; }
+};
+window.addEventListener('beforeunload',event => {
+  if (noteDrafts.size) { event.preventDefault(); event.returnValue = true; }
+});
+function renderNote(visible) {
+  personalNote.hidden = !visible || !selected || !hasLoaded;
+  if (personalNote.hidden) return;
+  const project = document.documentElement.dataset.project || location.pathname;
+  const key = 'crew.personal-note.' + JSON.stringify([project,taskKey(selected)]);
+  if (noteKey === key) return;
+  noteKey = key;
+  personalNote.open = noteDrafts.has(key);
+  if (!noteDrafts.has(key)) return readNote();
+  noteInput.disabled = false;
+  noteInput.value = noteDrafts.get(key);
+  noteState('No se pudo guardar. Copiá el texto antes de salir.',true);
+}
 function normalizeSelection() {
   const task = taskKey(selected);
   if (task === selected) return;
@@ -1763,17 +1934,20 @@ async function saveStatus(status) {
 }
 function filterSessions(keys) {
   const labels = Object.entries(taskStatusLabels);
+  const approvals = new Set((flows ?? []).filter(item => item.status === 'approval').map(item => item.task));
+  const filterStatus = key => approvals.has(taskKey(key)) ? 'approval' : taskStatus(key);
+  const filterLabels = approvals.size && !Object.hasOwn(taskStatusLabels,'approval') ? [...labels,['approval','Por aprobar']] : labels;
   const warning = document.querySelector('#task-workflow-error');
   warning.hidden = !taskWorkflowError;
   warning.textContent = taskWorkflowError ?? '';
   taskFilter.hidden = !labels.length;
   if (!labels.length) return keys;
-  const tasks = new Map(keys.map(key => [taskKey(key), taskStatus(key)]));
+  const tasks = new Map(keys.map(key => [taskKey(key), filterStatus(key)]));
   const totals = new Map();
   for (const status of tasks.values()) totals.set(status, (totals.get(status) ?? 0) + 1);
   const unfinished = tasks.size - (totals.get('done') ?? 0);
   const options = [[':open','Sin finalizar (' + unfinished + ')'], [':all','Todas las tareas (' + tasks.size + ')'],
-    ...labels.map(([code,label]) => [code,label + ' (' + (totals.get(code) ?? 0) + ')'])];
+    ...filterLabels.map(([code,label]) => [code,label + ' (' + (totals.get(code) ?? 0) + ')'])];
   const signature = JSON.stringify(options);
   if (taskFilter.dataset.options !== signature) {
     const previous = taskFilter.dataset.options ? taskFilter.value : devVersion ? history.state?.taskFilter : undefined;
@@ -1784,8 +1958,8 @@ function filterSessions(keys) {
   }
   document.querySelector('#task-key').textContent = 'Estado local de ' + taskKey(selected);
   updateTaskEditor();
-  if (taskFilter.value === ':open') return keys.filter(key => taskStatus(key) !== 'done');
-  return keys.filter(key => taskFilter.value === ':all' || taskStatus(key) === taskFilter.value);
+  if (taskFilter.value === ':open') return keys.filter(key => filterStatus(key) !== 'done');
+  return keys.filter(key => taskFilter.value === ':all' || filterStatus(key) === taskFilter.value);
 }
 function renderHandoff() {
   const panel = document.querySelector('#task-handoff');
@@ -1927,7 +2101,8 @@ function render(force = false) {
   const pinned = force || (live.checked && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90);
   const sessionEvents = all.filter(event => event.type !== 'activity' || isConversationActivity(event.action));
   const keys = [...new Set([...sessionEvents].reverse().map(e => taskKey(e.session))
-    .concat(optimization.reports.map(report => taskKey(report.ticket))))];
+    .concat(optimization.reports.map(report => taskKey(report.ticket)),
+      (flows ?? []).filter(run => etendo || run.status === 'approval').map(run => run.task)))];
   if (selected && !keys.includes(selected) && !hiddenSession(selected)) keys.unshift(selected);
   const counts = new Map();
   for (const event of sessionEvents) {
@@ -1940,7 +2115,7 @@ function render(force = false) {
     return steps.some(step => step.live) ? 'live' : !steps.length || steps.some(step => !step.end) ? 'idle' : steps.at(-1).failed ? 'bad' : 'ok';
   };
   const flowByTask = new Map((flows ?? []).map(run => [run.task,run]));
-  const flowStates = {queued:'En cola',running:'En curso',blocked:'Bloqueado',completed:'Completado'};
+  const flowStates = {approval:'Por aprobar',queued:'En cola',running:'En curso',blocked:'Bloqueado',completed:'Completado'};
   const focusedTicket = document.activeElement?.dataset.ticket;
   sessions.replaceChildren(...['', ...filterSessions(keys)].map(key => {
     const button = element('button', undefined, 'navitem');
@@ -1951,8 +2126,9 @@ function render(force = false) {
     button.append(element('span', undefined, 'dot ' + (key ? sessionState(key) : 'idle')), label,
       element('span', String(key ? counts.get(key) ?? 0 : sessionEvents.length), 'count'));
     if (key && !taskFilter.hidden) {
-      button.dataset.status = taskStatus(key);
-      const status = taskStatusLabels[taskStatus(key)];
+      const waiting = flowByTask.get(key)?.status === 'approval';
+      button.dataset.status = waiting ? 'approval' : taskStatus(key);
+      const status = waiting ? 'Por aprobar' : taskStatusLabels[taskStatus(key)];
       label.append(element('span', status, 'status-line'));
       button.title = key + ' · ' + status;
     }
@@ -2000,6 +2176,7 @@ function render(force = false) {
   const showSessions = !showFlows && !showImprove && !showProgress && !showOptimization && !showCatalog;
   document.querySelector('#sessions-nav').setAttribute('aria-current', showSessions ? 'page' : 'false');
   renderSessionControls(showSessions, keys);
+  renderNote(showSessions);
   renderTaskGantt(showSessions || showProgress);
   const improveCount = document.querySelector('#improve-count');
   improveCount.textContent = String((optimization.improvements ?? []).length);
@@ -3333,7 +3510,7 @@ if (document.documentElement.dataset.operator) {
   const paint = () => {
     const ticket = ticketNow();
     // A ticket with no worktree does not block the chat; it only limits the development actions on that ticket.
-    const missing = etendo && !!ticket && Array.isArray(operatorReady) && !operatorReady.includes(ticket);
+    const missing = etendo && /^ETP-\d+$/.test(ticket) && Array.isArray(operatorReady) && !operatorReady.includes(ticket);
     const state = ticket + '|' + missing;
     if (state === painted) return;
     painted = state;
@@ -3836,12 +4013,28 @@ window.addEventListener('hashchange', () => {
   else if (priorThread && !changedTicket && !document.querySelector('#conversations').hidden) focusNarrative(priorThread);
 });
 render();
+function renderRunnerVersion(info) {
+  const box = document.querySelector('#runner-version');
+  box.hidden = !info || !(info.different.length || info.unknown.length);
+  if (box.hidden) return;
+  const label = item => [item.version,item.revision?.slice(0,10)].filter(Boolean).join(' · ') || 'sin identificar';
+  const summary = box.querySelector('summary');
+  const title = (info.different.length ? 'Versiones de Crew distintas' : 'Versión de Crew sin verificar') +
+    ' · Servidor ' + info.server.kind + ' ' + label(info.server) + ' · Runner ' + label(info.runner);
+  if (summary.textContent !== title) summary.textContent = title;
+  box.querySelector('p').textContent = [
+    info.different.length && 'Diferencias en ' + info.different.join(', ') + '.',
+    info.unknown.length && 'Sin verificar ' + info.unknown.join(', ') + '.',
+    info.entry === 'entry.mjs' && 'El adaptador entry.mjs usa launch.py y delega en crew.mjs.',
+    'Alineá la instalación de Etendo con el servidor antes de iniciar tickets. Una diferencia puede impedir que Crew valide el resultado.'
+  ].filter(Boolean).join(' ');
+}
 let etag = '';
 async function load() {
     const res = await fetch('events', {cache:'no-store', headers: etag ? {'If-None-Match':etag} : {}});
     const version = devVersion && res.headers.get('X-Crew-Dev');
     if (version && version !== devVersion && (res.ok || res.status === 304)) {
-      const editing = document.querySelector('dialog[open]') || savingStatus || changingScheduler || retryingFlows.size || operatorEditing() ||
+      const editing = approvalDrafts.size || deciding.size || noteDrafts.size || document.activeElement === noteInput || document.querySelector('dialog[open]') || savingStatus || changingScheduler || retryingFlows.size || operatorEditing() ||
         [...questionsByTicket.values()].some(state => state.sending || state.draft.trim());
       if (!editing) {
         history.replaceState({...history.state,taskFilter:taskFilter.value},'');
@@ -3852,7 +4045,11 @@ async function load() {
     }
     if (res.status !== 304) {
       if (!res.ok) throw new Error();
-      ({events:all, flowPolicy = {}, flowOwned = {}, sessionGroups = {}, completionRoles = null, flowAfter = {}, flows = [], flowTemplates = {}, flowVersions = {}, schedulerControl = null, taskRequireEvidence = [], taskRoles = {}, taskHistory = {}, taskTransitions = {}, taskWorkflowError = null, taskStatuses = {}, taskStatusLabels = {}, taskKeys = {}, progress:progressData = [], queue:reviewQueue = [], queueControl = null, usage, optimization = {reports:[]}, limits = [], changes = [], instructions = {}, files = {purpose:null, roles:{}}, operatorReady = null, worktreeReady = null, placements = {}, taskLocks = [], archived = []} = await res.json());
+      const payload = await res.json();
+      renderRunnerVersion(payload.runnerVersion);
+      ({events:all, taskRetry = null, flowPolicy = {}, flowOwned = {}, sessionGroups = {}, completionRoles = null, flowAfter = {}, flows = [], flowTemplates = {}, flowVersions = {}, schedulerControl = null, taskRequireEvidence = [], taskRoles = {}, taskHistory = {}, taskTransitions = {}, taskWorkflowError = null, taskStatuses = {}, taskStatusLabels = {}, taskKeys = {}, progress:progressData = [], queue:reviewQueue = [], queueControl = null, usage, optimization = {reports:[]}, limits = [], changes = [], instructions = {}, files = {purpose:null, roles:{}}, operatorReady = null, worktreeReady = null, placements = {}, taskLocks = [], archived = []} = payload);
+      const activeApprovals = new Set((flows ?? []).filter(run => run.status === 'approval').map(run => run.approval?.requestId));
+      for (const map of [approvalDrafts,approvalFeedback]) for (const key of map.keys()) if (flows && !activeApprovals.has(key)) map.delete(key);
       const closed = new Set(reviewQueue.filter(task => task.status === 'archived').map(task => task.ticket));
       reviewQueue = reviewQueue.filter(task => !closed.has(task.ticket));
       all = all.filter(event => !closed.has(event.session));
@@ -3861,7 +4058,14 @@ async function load() {
       if (closed.has(selected)) selectTicket('');
       etag = res.headers.get('ETag') ?? '';
       hasLoaded = true;
+      const editing = document.activeElement;
       render();
+      if (editing?.dataset.approval && !editing.isConnected) {
+        const next = [...document.querySelectorAll('textarea[data-approval]')].find(input =>
+          input.dataset.approval === editing.dataset.approval && input.getClientRects().length);
+        next?.focus({preventScroll:true});
+        next?.setSelectionRange(editing.selectionStart,editing.selectionEnd);
+      }
     }
 }
 async function refresh() {

@@ -10,6 +10,7 @@
 // - Provider cross-directory resume is not available (Claude resumes only from the directory a session was created in), so
 //   the continuation is a NEW session in the worktree that starts from a verified context handoff (HANDOFF.md + manifest).
 // - Every step is journaled; re-running resumes after an interruption and a finished relocation is returned as is.
+import { matchesRunLabel } from './run-label.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { chmod, copyFile, lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
@@ -375,7 +376,7 @@ async function waitForNoOwner(sessionId, timeoutMs, pollMs = 150) {
 async function waitForObservedCwd(state, ticket, label, sessionId, claudeRoot, since, timeoutMs) {
   const deadline = Date.now() + timeoutMs
   do {
-    const run = (await readRunCwds(state)).findLast(row => row.session === ticket && row.label === label && Date.parse(row.time) >= since - 2000)
+    const run = (await readRunCwds(state)).findLast(row => row.session === ticket && matchesRunLabel(label,row.label) && Date.parse(row.time) >= since - 2000)
     if (run) return {source:'crew-run', cwd:run.cwd, time:run.time}
     const native = await nativeClaudeCwd(claudeRoot, sessionId)
     if (native) return {source:'claude-transcript', cwd:native.cwd, time:new Date().toISOString()}

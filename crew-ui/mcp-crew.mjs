@@ -13,6 +13,7 @@ import {
   ticketPattern, uiThreads, workspaceId,
   readProjectChat,
 } from './operator.mjs'
+import { currentGrant } from './flow-policy.mjs'
 import { handoffLimits, readWorkflow, setTaskStatus } from './task-status.mjs'
 import { classifyLock, clearStaleTask, staleRecords, taskLocks } from './task-locks.mjs'
 import { launch, launchProjectSession, resolveProjectAdapter, scopeLock } from './launch.mjs'
@@ -33,10 +34,10 @@ const supervisorTool = {name:'crew_set_flow_after',description:'Change only the 
 const authorizeRetryTool = {name:'crew_authorize_flow_retry',
   description:'Authorize one manual retry of the rejected stage after its return limit. Requires the current blocked attempt, an explicit reason and a supervisor started from the project UI. Does not enqueue work, reset returns or bypass checks.',
   inputSchema:object({task:{type:'string'},attemptId:{type:'string'},reason:{type:'string',minLength:10,maxLength:500}},['task','attemptId','reason'])}
-const projectTools = (taskStatusLabels,policy) => [
+const projectTools = (taskStatusLabels,policy,etendo) => [
   {name:'crew_status', description:'Status of this project (no arguments). In Etendo projects, pass ticket (ETP-n) for that ticket: its running task, resumable sessions and bin/crew status. Pass session for a project task or historical session. Inspect members for exact session names and resumable IDs.', inputSchema:object({ticket:ticketProperty, session:sessionProperty})},
   {name:'crew_start_flow', description:'Queue a project flow from ui_snapshot.flowTemplates for one explicit task. Crew delegates stages in order when the scheduler runs. Check ui_snapshot.flows for progress. Do not launch individual steps. Attach board only when authorized, enabled in ui_snapshot.flowBoard and verified by full item identity.',
-    inputSchema:object({flow:{type:'string'}, task:{type:'string'},
+    inputSchema:object({flow:{type:'string'}, task:etendo ? {...ticketProperty,pattern:'^ETP-[0-9]+$'} : {type:'string'},
       board:object({ref:{type:'string',description:'owner/repository#number'},itemId:{type:'string',description:'GitHub Projects item ID (PVTI_...)'},type:{type:'string',enum:['Issue','PullRequest']}},['ref','itemId','type']),
       prompt:{type:'string', maxLength:1800}, model:{type:'string'}}, ['flow','task','prompt',...(policy?.requireBoard ? ['board'] : [])])},
   {name:'crew_retry_flow', description:'Retry only on explicit user instruction for this task. Check ui_snapshot.flows for canRetry and the current attemptId. Never retry automatically.',
@@ -47,7 +48,7 @@ const projectTools = (taskStatusLabels,policy) => [
         description:'Completion roles. Omit for both on creation or to preserve the selection on update. Use [] to disable both.'},
       steps:{type:'array',minItems:1,maxItems:12,items:object({status:{type:'string'},agent:{type:'string'},instruction:{type:'string',minLength:1,maxLength:500},
         retryable:{type:'boolean'},onRejected:{type:'string',description:'Status of an earlier step'},maxReturns:{type:'integer',minimum:1,maximum:3}},['status','agent'])}}, ['flow','mode','steps'])},
-  {name:'ui_snapshot', description:'What the open Crew page shows for this project: selected ticket (empty on the overview), selected conversation, live toggle, known tickets, and the Claude sessions of the selected ticket you may continue (the operator itself is excluded).', inputSchema:object({})},
+  {name:'ui_snapshot', description:'Pending approvals require the user to decide in the UI. Only point to its button. Page state: selected ticket (empty on the overview), selected conversation, live toggle, known tickets, and the Claude sessions of the selected ticket you may continue (the operator itself is excluded).', inputSchema:object({})},
   {name:'ui_select_ticket', description:'Ask the open Crew page to show a ticket of this project, or "none" for the project overview.',
     inputSchema:object({ticket:{type:'string', description:'A ticket from ui_snapshot.tickets, or "none"'}}, ['ticket'])},
   {name:'ui_select_session', description:'Ask the open Crew page to show a Claude session of the ticket it has selected (or "none" to close the conversation pane).',
@@ -168,7 +169,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
       }
       const tickets = etendo ? [...taskTools(roles), ...worktreeTools, readSessionTool, clearStaleTool] : []
       const {taskStatusLabels,flowPolicy} = await readWorkflow(state)
-      const all = [...projectTools(taskStatusLabels,flowPolicy), ...tickets, ...scheduleTools(roles), ...projectSessionTools(roles)]
+      const all = [...projectTools(taskStatusLabels,flowPolicy,etendo), ...tickets, ...scheduleTools(roles), ...projectSessionTools(roles)]
       return reply({tools:steward ? all.filter(tool => stewardAllowed.has(tool.name)) : all})
     }
     if (method === 'tools/call') {
@@ -187,11 +188,12 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           return value
         }
         if (name === 'crew_status') {
+          const permissions = mode === 'flow' ? {grant:await currentGrant(state,ticket,currentCaller)} : {}
           if (args.session !== undefined && args.ticket !== undefined) throw Error('Pass either ticket or session, not both')
           // A generic session (not an Etendo ticket) reports from Crew's own records only.
           // Read-only sessions are classified by how Crew configured them (Etendo flag), never by what the name looks like.
           if (readonly ? !etendo : args.session !== undefined)
-            return text(await (readonly ? sessionStatus : taskSessionStatus)({workspace, state, scope:readonly ? ticket : args.session, env, adapters}))
+            return text({...await (readonly ? sessionStatus : taskSessionStatus)({workspace, state, scope:readonly ? ticket : args.session, env, adapters}), ...permissions})
           if (readonly || args.ticket) {
             const at = readonly ? ticket : args.ticket
             if (!etendo && !readonly) throw Error('Ticket tools are only available in Etendo projects')
@@ -213,7 +215,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
             const rank = {alive:0, unknown:1, stale:2}
             const task = [...locks].sort((one, two) => rank[one.state] - rank[two.state])[0] ?? null
             const liveness = task?.state ?? 'none'
-            const base = {ticket:at, liveness, running:liveness === 'alive', blocked:liveness !== 'none' && liveness !== 'stale', task, locks, resumable:ids, sessions,
+            const base = {...permissions,ticket:at, liveness, running:liveness === 'alive', blocked:liveness !== 'none' && liveness !== 'stale', task, locks, resumable:ids, sessions,
               outsideWorktree:sessions.filter(item => item.placement.state === 'outside').map(item => ({sessionId:item.sessionId, path:item.placement.path})),
               worktree:target.error ? {ready:false, error:target.error, code:target.code, create:'crew_create_worktree'} : {ready:true, path:target.worktree, cwd:target.cwd}}
             if (target.error) return text({...base, adapter:'No adapter status: the ticket has no usable worktree', creation:await readWorktreeJournal(state, at)})
@@ -304,7 +306,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
             return text(await saveFlow({workspace,state,flow:args.flow,steps:args.steps,mode:args.mode,
               ...(after !== undefined ? {after} : {})}))
           }
-          return text(await startFlow({workspace,state,flow:args.flow,task:args.task,prompt:args.prompt,model:args.model,board:args.board}))
+          return text(await startFlow({workspace,state,etendo,flow:args.flow,task:args.task,prompt:args.prompt,model:args.model,board:args.board}))
         }
         if (name === 'ui_set_task_status') {
           const {session, status} = args
@@ -321,11 +323,15 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           const threads = await uiThreads(state, at, ui, await chatIds(at))
           const {flowViews} = await import('./flows.mjs')
           const templates = await flowCatalog(state,workspace).catch(() => ({flowVersions:{},flowAfter:{},completionRoles:[],flowError:'Check .crew/flows.json'}))
+          const flows = await flowViews(state)
+          const pendingApprovals = flows.filter(run => run.status === 'approval' && run.approval)
+            .map(run => ({...run.approval, task:run.task, step:run.step}))
           const names = await projectSessionNames(state)
+          if (etendo) names.push(...flows.map(run => run.task))
           const observed = await groupedTaskView(state,names)
           const extra = (ui?.tickets ?? []).filter(name => !Object.hasOwn(observed.sessionGroups,name))
           const view = extra.length ? await groupedTaskView(state,[...names,...extra]) : observed
-          return text({...templates, flows:await flowViews(state), ...view, project:basename(workspace), connected:Boolean(ui?.fresh), ageMs:ui ? Date.now() - ui.at : null, selectedTicket:ui?.ticket ?? '', tickets:ui?.tickets ?? [],
+          return text({...templates, flows, pendingApprovals, ...view, project:basename(workspace), connected:Boolean(ui?.fresh), ageMs:ui ? Date.now() - ui.at : null, selectedTicket:ui?.ticket ?? '', tickets:ui?.tickets ?? [],
             selectedSession:threads.some(item => item.sessionId === ui?.session) ? ui.session : '', live:ui?.live ?? null,
             threads, recentActions:ui?.acks ?? [], ...(ui?.fresh ? {} : {hint:'The Crew page is not open on this project'})})
         }

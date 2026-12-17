@@ -91,7 +91,7 @@ with (state / 'live.log').open() as log:
         key = '|'.join([stamp,ticket,owner.removeprefix('requested_by='),label])
         starts.append((ticket,key,run))
         if key not in links:
-            pending[ticket,owner.removeprefix('requested_by='),label.split('.run-')[0]].append((dt.datetime.fromisoformat(stamp),key))
+            pending[ticket,owner.removeprefix('requested_by='),label[:run.start()] if run else label].append((dt.datetime.fromisoformat(stamp),key))
 
 # Retry incomplete receipts without repeatedly scanning unchanged historical sessions.
 days = {time.date() for rows in pending.values() for time,key in rows if now-time < dt.timedelta(days=3)}

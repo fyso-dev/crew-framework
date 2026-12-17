@@ -33,14 +33,18 @@ export function startHeartbeat(state, execution) {
   }
 }
 
-export async function readHeartbeats(state, events) {
+// Match the launch identity before adapters normalize a label for display.
+export const executionKey = ({session,agent,action,executionId}) => JSON.stringify([session,agent,action,executionId])
+export const closedExecutions = events => new Set(events.filter(event =>
+  event.executionId && /^(END|FAIL) /.test(event.text)).map(executionKey))
+
+export async function readHeartbeats(state, events, closed = closedExecutions(events)) {
   const sessions = join(state, 'sessions')
   const directory = join(sessions, 'runs')
   if (!(await lstat(sessions).catch(() => null))?.isDirectory()) return
   const folder = await lstat(directory).catch(() => null)
   if (!folder?.isDirectory() || (folder.mode & 0o077)) return
-  const closed = new Set(events.filter(event => /^(END|FAIL) /.test(event.text)).map(event => event.executionId))
-  const starts = events.filter(event => event.executionId && !closed.has(event.executionId) && event.text.startsWith('START '))
+  const starts = events.filter(event => event.executionId && !closed.has(executionKey(event)) && event.text.startsWith('START '))
   await Promise.all(starts.map(async event => {
     const file = await lstat(join(directory, fingerprint(event))).catch(() => null)
     if (!file?.isFile() || file.nlink !== 1 || (file.mode & 0o077) || file.size !== 0) return

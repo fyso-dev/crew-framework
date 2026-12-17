@@ -34,6 +34,7 @@ function workflow(config, error = null) {
   if (!record(roles) || Object.entries(roles).some(([code, role]) => !codes.includes(code) ||
     typeof role !== 'string' || !identityPattern.test(role))) throw Error('Invalid workflow roles')
   if (retry !== undefined && (!record(retry) || !Array.isArray(retry.from) || !retry.from.length ||
+    (retry.globalFlowLimit !== undefined && typeof retry.globalFlowLimit !== 'boolean') ||
     !Number.isSafeInteger(retry.limit) || retry.limit < 1 || !codes.includes(retry.to) ||
     !codes.includes(retry.escalate) || retry.to === retry.escalate || retry.from.some(code =>
       !codes.includes(code) || code === retry.to || code === retry.escalate ||
@@ -83,7 +84,7 @@ export async function taskView(state, sessions) {
   }
   const taskHistory = Object.fromEntries([...new Set(Object.values(taskKeys))]
     .filter(key => history.has(key)).map(key => [key, history.get(key).slice(-10)]))
-  const flowOwned = Object.fromEntries(view.flowPolicy.strict ? [...owned].map(task => [task,true]) : [])
+  const flowOwned = Object.fromEntries(view.flowPolicy.strict || view.flowPolicy.approvalActions.length ? [...owned].map(task => [task,true]) : [])
   return {...view, flowOwned, taskKeys, taskStatuses, taskHistory}
 }
 

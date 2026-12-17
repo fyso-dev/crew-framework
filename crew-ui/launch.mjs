@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, open, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { assertStandalone, policyFor, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
+import { assertStandalone, guardsSession, policyFor, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
 import { capacity, wipConfig } from '../tools/wip.mjs'
 import { agentContext } from '../tools/agent-context.mjs'
 import { goalHeader, goalInput, projectGoal } from '../tools/project-goal.mjs'
@@ -15,7 +15,7 @@ import {
   crewToolList, acquireLock, identityPattern, developmentRoles, claudeBinary, harnessEnv, knownSession, maxText, modelPattern, readLaunchRecord, readUiState, readonlyMcpConfig, recordSession,
   stewardMcpConfig, stewardToolList, uiThreads, uuidPattern, writeLaunchRecord,
 } from './operator.mjs'
-import { contained, etendoAdapter, genericAdapter } from './launch-adapters.mjs'
+import { contained, createAdapterRegistry, etendoAdapter, genericAdapter, loadAdapters } from './launch-adapters.mjs'
 import { claudeProjectsRoot, launchTarget } from './placement.mjs'
 import { processIdentity } from './processes.mjs'
 import { restoreSession } from './session-archive.mjs'
@@ -30,10 +30,17 @@ export async function resolveProjectAdapter({adapters, state, session}) {
   return resolved.id !== 'generic' && isStewardSession(await stewardSessionNames(state), session) ? genericAdapter : resolved
 }
 
+export async function reservedAdapters({adapter, etendo = false, adapters, env = process.env}) {
+  return createAdapterRegistry({etendo:etendo || adapter === etendoAdapter.id,
+    adapters:adapters ?? await loadAdapters(env.CREW_LAUNCH_ADAPTERS ?? '')})
+}
+
 /** A named project session, as the MCP tools and the page request it: the adapter that owns the name decides directory and invocation.
  *  An Etendo ticket name goes through the Etendo adapter, which also requires its validated worktree. */
 export async function launchProjectSession({adapters, session, ...options}) {
   const adapter = await resolveProjectAdapter({adapters, state:options.state, session})
+  if (options.flowJob?.target.adapter && options.flowJob.target.adapter !== adapter.id)
+    throw Error('Reserved flow adapter changed')
   if (adapter.id === 'etendo') await launchTarget(options.workspace, session)
   const start = () => launch({...options, ticket:session, adapter, etendoProject:adapters.ids().includes('etendo')})
   if (adapter.id !== 'generic') return start()
@@ -59,7 +66,7 @@ export async function launch(options) {
   const policy = await policyFor(state)
   const trustedSupervisor = options.trustedSupervisor === true && agent === 'supervisor' && !flow && !resume && options.adapter?.id === 'generic'
   const start = () => launchSession({...options,trustedSupervisor})
-  if (!policy.strict) return start()
+  if (!flow && !await guardsSession(state,ticket,policy)) return start()
   if (typeof ticket !== 'string' || !identityPattern.test(ticket)) throw Error('Invalid session')
   return withTaskClaim(state, ticket, async () => {
     if (flow) {

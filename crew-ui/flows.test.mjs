@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
-import {appendFile, mkdir, mkdtemp, realpath, rm, writeFile} from 'node:fs/promises'
+import {appendFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
@@ -139,7 +139,7 @@ test('only the verified pre-launch status refusal is recoverable after restorati
   assert.equal(p.dispatched.length,1)
 })
 
-for (const [result,exit,allowed] of [['OK',1,false],['UNKNOWN',0,false],['BLOCKED\nCREW_RESULT: OK',0,false],['BLOCKED',0,true]]) {
+for (const [result,exit,allowed] of [['OK',1,false],['UNKNOWN',0,true],['BLOCKED\nCREW_RESULT: OK',0,true],['REJECTED\nCREW_RESULT: OK',0,false],['BLOCKED',0,true]]) {
   test('completion gate for '+JSON.stringify(result)+' with exit '+exit, async t => {
     const p = await project(t,[dev,review])
     await startFlow(p.options)
@@ -153,3 +153,222 @@ for (const [result,exit,allowed] of [['OK',1,false],['UNKNOWN',0,false],['BLOCKE
     else await assert.rejects(p.retry(run.attemptId))
   })
 }
+
+async function invocation(t, result = 'OK') {
+  const p = await project(t,[dev,review])
+  const {attemptId} = await startFlow(p.options)
+  await p.tick(result)
+  const id = p.dispatched[0].nativeId
+  const label = 'claude-' + id.slice(0,8)
+  const token = randomUUID().replaceAll('-','')
+  const full = label+'.run-'+token
+  const execution = randomUUID()
+  const log = join(p.state,'live.log')
+  const line = (action,key=full,exec=execution) =>
+    [new Date().toISOString(),task,'requested_by=developer',key,action+' executor=process execution='+exec].join('  ')+'\n'
+  const bind = async conversationId => {
+    const dir = join(p.state,'optimization','launches')
+    await mkdir(dir,{recursive:true})
+    await writeFile(join(dir,token+'.json'),JSON.stringify({session:task,action:label,provider:'claude',conversationId}))
+  }
+  return {...p,attemptId,id,label,full,log,line,bind}
+}
+
+test('latest complete invocation wins over an earlier failure and unrelated suffixes',async t => {
+  const p = await invocation(t)
+  const old = p.label+'.run-'+'0'.repeat(32)
+  await appendFile(p.log,p.line('START',old)+p.line('FAIL exit=143',old)+
+    p.line('START')+p.line('END exit=0')+p.line('START',p.full+'0'))
+  await p.bind(p.id)
+  await advanceFlows(p.state)
+  assert.equal((await p.view()).step,2)
+})
+
+for (const mode of ['label','execution','binding','prefix','failed','duplicate']) {
+  test('reject mismatched invocation: '+mode,async t => {
+    const p = await invocation(t)
+    if (mode === 'binding') await p.bind(randomUUID())
+    const key = mode === 'prefix' ? p.full+'0' : p.full
+    const end = p.line(mode === 'failed' ? 'END exit=2' : 'END exit=0',
+      mode === 'label' ? p.label : key,mode === 'execution' ? randomUUID() : undefined)
+    await writeFile(p.log,p.line('START',key)+end+(mode === 'duplicate' ? end : ''))
+    await advanceFlows(p.state)
+    assert.equal((await p.view()).status,'blocked')
+    assert.equal((await p.view()).canRetry,false)
+    await assert.rejects(p.retry(p.attemptId))
+  })
+}
+
+for (const result of ['OK','UNKNOWN']) {
+  test('historical exit recovery rechecks receipt and processes original '+result+' without redispatch',async t => {
+    const p = await invocation(t,result)
+    // Simulate the former exact-label reader seeing no invocation.
+    const original = p.line('START')+p.line('END exit=0')
+    await writeFile(p.log,'')
+    await advanceFlows(p.state)
+    assert.equal((await p.view()).canRetry,false)
+    await writeFile(p.log,original)
+    assert.equal((await p.view()).recoverExit,true)
+    await p.bind(randomUUID())
+    await assert.rejects(p.retry(p.attemptId))
+    await p.bind(p.id)
+    const run = await p.retry(p.attemptId)
+    assert.equal(run.timeline.filter(e => e.event === 'exit-recovered').length,1)
+    assert.equal(run.status,result === 'OK' ? 'queued' : 'blocked')
+    assert.equal(run.step,result === 'OK' ? 2 : 1)
+    assert.equal((await listJobs(p.state)).filter(j => j.target.agent === 'developer').length,1)
+    if (result === 'UNKNOWN') {
+      const next = await p.retry(p.attemptId)
+      assert.equal(next.step,1)
+      assert.equal(next.status,'queued')
+      assert.notEqual(next.attemptId,p.attemptId)
+      assert.equal((await listJobs(p.state)).filter(j => j.target.agent === 'developer').length,2)
+    }
+    await assert.rejects(p.retry(p.attemptId))
+  })
+}
+
+test('an older exit cannot close the latest live invocation',async () => {
+  const {latestRun} = await import('./run-label.mjs')
+  const label = 'claude-12345678.run-'+'a'.repeat(32)
+  const old = randomUUID(), current = randomUUID()
+  const start = execution => ({label,message:'START execution='+execution})
+  const end = execution => ({label,message:'END exit=0 execution='+execution})
+  const events = [start(old),start(current),end(old)]
+  assert.equal(latestRun(events).status,'running')
+  assert.equal(latestRun([...events,end(current)]).status,'success')
+})
+
+async function strictOutput(t, steps = [dev,review]) {
+  const p = await project(t,steps)
+  await writeFile(join(p.state,'workflow.json'),JSON.stringify({flowPolicy:{strict:true,
+    requiredEvidence:{dev:['commit','tests'],review:['verdict','reviewNote']}}}))
+  const {attemptId} = await startFlow(p.options)
+  const submit = async (text,exit = 0) => {
+    await p.tick('OK',exit)
+    const job = p.dispatched.at(-1)
+    const log = join(p.state,'operator-chat',task+'-'+job.nativeId+'.log')
+    if (text === null) await rm(log)
+    else await writeFile(log,typeof text === 'function' ? text(job.prompt) : text)
+    await advanceFlows(p.state)
+    return p.view()
+  }
+  return {...p,attemptId,submit}
+}
+
+const devRecord = 'CREW_EVIDENCE: '+JSON.stringify({summary:'Checked locally',commit:'a'.repeat(40),tests:'passed'})
+const devOK = devRecord+'\nCREW_RESULT: OK'
+
+test('blank lines between standalone records are harmless and the prompt shows the exact stage fields',async t => {
+  const p = await strictOutput(t)
+  const next = await p.submit('Progress\r\n'+devRecord+'\r\n \t\r\n\r\nCREW_RESULT: OK\r\n')
+  assert.equal(next.step,2)
+  const complete = await p.submit('CREW_EVIDENCE: {"summary":"Reviewed","verdict":"approved","reviewNote":"Checked diff"}\nCREW_RESULT: OK')
+  assert.equal(complete.status,'completed')
+  for (const [i,fields] of [['summary','commit','tests'],['summary','verdict','reviewNote']].entries()) {
+    const prompt = p.dispatched[i].prompt
+    const example = /^CREW_EVIDENCE: (\{.*\})\nCREW_RESULT: OK$/m.exec(prompt)
+    assert.ok(example,'missing two-line example for '+p.dispatched[i].target.agent)
+    assert.deepEqual(Object.keys(JSON.parse(example[1])).sort(),fields.sort())
+    assert.ok(Buffer.byteLength(prompt)<=4000)
+  }
+})
+
+for (const [kind,text] of [
+  ['missing result',devRecord],
+  ['stray OK',devRecord+'\nOK\n\nCREW_RESULT: OK'],
+  ['duplicate result',devOK+'\nCREW_RESULT: OK'],
+  ['missing evidence','CREW_RESULT: OK'],
+  ['invalid JSON','CREW_EVIDENCE: {\nCREW_RESULT: OK'],
+  ['duplicate evidence',devRecord+'\n'+devOK],
+]) test('strict format failure requeues the same stage once with a fresh attempt: '+kind,async t => {
+  const p = await strictOutput(t)
+  const blocked = await p.submit(text)
+  assert.equal(blocked.status,'blocked')
+  assert.equal(blocked.canRetry,true)
+  await advanceFlows(p.state)
+  assert.equal((await listJobs(p.state)).length,1)
+  const next = await p.retry(blocked.attemptId)
+  assert.equal(next.status,'queued')
+  assert.equal(next.step,1)
+  assert.notEqual(next.attemptId,blocked.attemptId)
+  assert.notEqual(next.sessionId,blocked.sessionId)
+  assert.equal(next.timeline.some(e => e.event==='succeeded'),false)
+  await assert.rejects(p.retry(blocked.attemptId))
+  await advanceFlows(p.state)
+  assert.equal((await p.view()).step,1)
+  assert.equal((await p.submit(devOK)).step,2)
+  assert.deepEqual(p.dispatched.map(job=>job.target.agent),['developer','developer'])
+})
+
+for (const [name,text,exit] of [
+  ['explicit rejection','CREW_EVIDENCE: {\nCREW_RESULT: REJECTED',0],
+  ['ambiguous rejection',devOK+'\nCREW_RESULT: REJECTED',0],
+  ['failed process','CREW_RESULT: OK',1],
+  ['missing output file',null,0],
+]) test('format recovery cannot bypass '+name,async t => {
+  const p = await strictOutput(t)
+  const blocked = await p.submit(text,exit)
+  assert.equal(blocked.status,'blocked')
+  assert.equal(blocked.canRetry,false)
+  await assert.rejects(p.retry(blocked.attemptId))
+  assert.equal((await listJobs(p.state)).length,1)
+})
+
+test('historical formatting block requires its own successful receipt and retries review, never an old OK',async t => {
+  const p = await strictOutput(t)
+  assert.equal((await p.submit(devOK)).step,2)
+  const blocked = await p.submit('CREW_EVIDENCE: {"summary":"Reviewed","verdict":"approved"}\nCREW_RESULT: OK')
+  assert.equal(blocked.status,'blocked')
+  const file = join(p.state,'flows',task+'.json')
+  const old = JSON.parse(await readFile(file,'utf8'))
+  old.retryAllowed = false
+  old.handoff = 'Stale unverified summary from an old parser'
+  await writeFile(file,JSON.stringify(old))
+  const log = join(p.state,'live.log')
+  const saved = await readFile(log,'utf8')
+  await writeFile(log,saved.split('\n').slice(0,2).join('\n')+'\n')
+  assert.equal((await p.view()).canRetry,false)
+  await assert.rejects(p.retry(old.jobId))
+  await writeFile(log,saved)
+  assert.equal((await p.view()).canRetry,true)
+  const next = await p.retry(old.jobId)
+  assert.equal(next.step,2)
+  assert.equal(next.status,'queued')
+  assert.notEqual(next.attemptId,old.jobId)
+  await advanceFlows(p.state)
+  assert.equal((await p.view()).status,'queued')
+  assert.equal(next.timeline.filter(e=>e.event==='succeeded').length,1)
+  assert.equal((await listJobs(p.state)).filter(job=>job.target.agent==='reviewer').length,2)
+  await p.tick('BLOCKED')
+  const retry = p.dispatched.at(-1)
+  assert.equal(retry.target.agent,'reviewer')
+  assert.match(retry.prompt,/Checked locally/)
+  assert.doesNotMatch(retry.prompt,/Stale unverified summary/)
+})
+
+for (const [name,output] of [
+  ['verbatim prompt example',prompt => {
+    const example = /^CREW_EVIDENCE: \{.*\}\nCREW_RESULT: OK$/m.exec(prompt)
+    assert.ok(example)
+    return example[0]
+  }],
+  ['literal summary placeholder','CREW_EVIDENCE: {"summary":"<summary>","reviewNote":"Read diff","verdict":"approved"}\nCREW_RESULT: OK'],
+  ['empty verdict','CREW_EVIDENCE: {"summary":"Read","reviewNote":"Read diff","verdict":""}\nCREW_RESULT: OK'],
+  ['non-string verdict','CREW_EVIDENCE: {"summary":"Read","reviewNote":"Read diff","verdict":true}\nCREW_RESULT: OK'],
+]) test('a review cannot complete from '+name,async t => {
+  const p = await strictOutput(t,[review])
+  const stopped = await p.submit(output)
+  assert.equal(stopped.status,'blocked')
+  assert.equal(stopped.canRetry,true)
+  assert.equal(stopped.timeline.some(e=>e.event==='succeeded'),false)
+  assert.equal((await p.retry(stopped.attemptId)).step,1)
+})
+
+for (const tests of [' ',false]) test('malformed tests field permits retry only: '+JSON.stringify(tests),async t => {
+  const p = await strictOutput(t)
+  const stopped = await p.submit(devOK.replace('"passed"',JSON.stringify(tests)))
+  assert.equal(stopped.status,'blocked')
+  assert.equal(stopped.canRetry,true)
+  assert.equal((await p.retry(stopped.attemptId)).step,1)
+})

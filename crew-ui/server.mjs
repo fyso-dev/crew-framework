@@ -29,6 +29,7 @@ import { createTicketWorktree } from './worktree-action.mjs'
 import { clearStaleTask, reconcileLocks, taskLocks } from './task-locks.mjs'
 import { launchProjectSession } from './launch.mjs'
 import { createAdapterRegistry, loadAdapters } from './launch-adapters.mjs'
+import { runnerMonitor } from './runner-version.mjs'
 import * as flowApi from './flows.mjs'
 import { setTaskStatus } from './task-status.mjs'
 import { archiveSession, archiveSessions, archiveView, restoreSession, restoreSessions } from './session-archive.mjs'
@@ -288,6 +289,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     if (!(await stat(root)).isDirectory()) throw Error('Expected a transcript root directory')
     roots.push(root)
   }
+  const runnerVersion = runnerMonitor(workspace,{etendo,dev:Boolean(devVersion)})
   const scanChanges = trackCrewChanges(state)
   const identity = createHash('sha256').update(JSON.stringify([workspace,etendo,mode,[...new Set(roots)].sort()])).digest('base64url')
   // The operator is a project agent: Etendo projects and every project opened through the global picker in Claude mode.
@@ -505,15 +507,24 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       try { return json(200, {...await readThread(state, workspace), details:{name:basename(workspace), cwd:workspace, sessions:(await readProjectChat(state, workspace)).sessions.length}}) } catch { return json(500, {error:'Operator request failed'}) }
     }
     // "Iniciar" and "Archivar" of the page. Local, same origin and this project only; launching also needs the operator's mode.
-    if (req.url === '/scheduler-control' || req.url === '/flow-retry' || req.url === '/task-status' || req.url === '/project-sessions' || req.url === '/project-sessions/start' || req.url === '/session-archive/archive' || req.url === '/session-archive/restore' ||
+    const approval = req.url === '/flow-approval'
+    if (approval || req.url === '/scheduler-control' || req.url === '/flow-retry' || req.url === '/task-status' || req.url === '/project-sessions' || req.url === '/project-sessions/start' || req.url === '/session-archive/archive' || req.url === '/session-archive/restore' ||
         req.url === '/session-archive/archive-uuid' || req.url === '/session-archive/restore-uuid') {
       const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
       const origin = 'http://' + host
       const site = req.headers['sec-fetch-site']
       const post = req.url !== '/project-sessions'
+      // Separate human decisions from the operator and all agent routes.
+      // This is a browser-origin boundary, not authentication against a local shell.
+      if (approval && (req.method !== 'POST' || req.headersDistinct.origin?.length !== 1 ||
+          req.headersDistinct['content-type']?.length !== 1 || req.headersDistinct['x-crew-request']?.length !== 1 ||
+          Object.keys(req.headers).some(key => key !== 'x-crew-request' && /^(?:x-|mcp-|authorization$|forwarded$)/.test(key)) ||
+          /(?:mcp|codex|claude|crew-agent|openai)/i.test(req.headers['user-agent'] ?? ''))) {
+        req.resume(); return json(403, {error:'Forbidden'})
+      }
       if (req.socket.remoteAddress !== '127.0.0.1' && req.socket.remoteAddress !== '::ffff:127.0.0.1' ||
           req.headersDistinct.host?.length !== 1 || (site && site !== 'same-origin') ||
-          (req.headers.origin !== undefined && req.headers.origin !== origin) || req.headers['x-crew-request'] !== 'project-session' ||
+          (req.headers.origin !== undefined && req.headers.origin !== origin) || req.headers['x-crew-request'] !== (approval ? 'approval' : 'project-session') ||
           (post && (req.headers.origin !== origin || String(req.headers['content-type'] ?? '').split(';')[0].trim() !== 'application/json'))) {
         req.resume(); return json(403, {error:'Forbidden'})
       }
@@ -536,6 +547,23 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
           if (!body || typeof body.enabled !== 'boolean' || Object.keys(body).length !== 1)
             return json(400, {error:'Indicá si el scheduler debe estar activo.'})
           return json(200, schedulerControl(body.enabled))
+        }
+        if (approval) {
+          if (!body || typeof body !== 'object' || Array.isArray(body) ||
+              Object.keys(body).some(key => !['task','requestId','attemptId','decision','comment'].includes(key)))
+            return json(403, {error:'Forbidden'})
+          const {task,requestId,attemptId,decision,comment = ''} = body
+          if (typeof task !== 'string' || !identityPattern.test(task) ||
+              typeof requestId !== 'string' || !uuidPattern.test(requestId) ||
+              typeof attemptId !== 'string' || !uuidPattern.test(attemptId) ||
+              !['authorize','reject'].includes(decision) || typeof comment !== 'string' || comment.length > 500)
+            return json(400,{error:'Solicitud, intento, comentario o decisión inválidos.'})
+          try {
+            const result = await flowApi.decideApproval({state,task,requestId,attemptId,decision,comment:comment.trim()})
+            return json(200,{task,status:result.status})
+          } catch {
+            return json(409,{error:'No se pudo registrar la decisión. Revisá si cambió la solicitud, la etapa, la política o el commit.'})
+          }
         }
         if (req.url === '/flow-retry') {
           if (!body || typeof body !== 'object' || Array.isArray(body) ||
@@ -639,9 +667,10 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         flowApi.flowViews(state).catch(() => null),
       ])
       const flowData = {schedulerControl:schedulerControl?.(), ...catalog, flows:runs, flowNames:Object.keys(catalog.flowTemplates ?? {})}
-      const taskData = await groupedTaskView(state, events.map(event => event.session))
+      const taskData = await groupedTaskView(state, events.map(event => event.session)
+        .concat(etendo ? (runs ?? []).map(run => run.task) : []))
       await flowApi.enrichFlowHistory(state, taskData.taskHistory, runs, claude.events.filter(visible))
-      const body = JSON.stringify({...flowData, ...taskData,
+      const body = JSON.stringify({...flowData, ...taskData, runnerVersion:await runnerVersion(),
         events:events.map(({executionId,live,lastActivity,...event}) => event),
         progress:progress(progressEvents,{etendo}), queue:etendo ? await reviewQueue(state) : [], queueControl:etendo ? await reviewQueueControl(state) : null, ...(operator ? {operatorReady:await readyLaunchTickets(workspace)} : {}), ...(etendo ? {...await placementReport(), taskLocks:await lockReport()} : {}), usage:{...codex.usage, ...claude.usage}, instructions,
         limits:codex.limits ?? [], optimization:etendo ? await optimizationReports(log) : await projectOptimization(state,allCrew), archived, changes:await scanChanges(),

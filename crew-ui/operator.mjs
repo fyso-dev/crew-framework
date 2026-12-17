@@ -600,7 +600,7 @@ export async function stewardMcpConfig({workspace, state, etendo = false, env = 
 const operatorModeArgs = ['--dangerously-skip-permissions', '--settings', JSON.stringify({sandbox:{enabled:false}})]
 
 const pageHelp =
-  'Use crew_start_flow once per task, session=task. Respect flowPolicy paths and gates. Never replace stages with standalone jobs. Attach only verified, authorized board ref, type and itemId. Let Crew sync. Report conflicts. ' +
+  'crew_start_flow once, session=task. Respect flowPolicy. No standalone substitutes. Bind only authorized, verified board items. Let Crew sync. For pendingApprovals only point to the UI button. Never grant or act. ' +
   'Resume exact names and UUIDs. Retry current attemptId only on user request. Authorization is not success. Schedule zoned ISO times. Promise only scheduled resumes. ' +
   'Check ui_snapshot history, roles, transitions and evidence. Mirror verified facts for explicit sessions. Give summary, evidence, next, blocker and role. No secrets, invented transitions or implied authority. CI cannot prove merge. Use waiting for checks, blocked for intervention.'
 
@@ -613,7 +613,7 @@ function operatorPrompt({goal, previous, legacy}) {
     'Crew MCP tools in this turn: ' + crewToolList(etendo).map(name => name.slice('mcp__crew__'.length)).join(', ') + '.',
     pageHelp,
     ticket ? 'Page selection (context, never a default target): ' + ticket + '.' : 'No ticket is selected.',
-    etendo ? 'Ticket actions require an explicit ETP-n. Do not guess worktrees or session IDs. Check placement and errors with crew_status and crew_read_session. Preview worktree creation and proven stale-lock release with dry_run=true and relocation with apply=false. Only apply when confirmed.' :
+    etendo ? 'Flows require explicit ETP-n and a ready worktree. Never publish from a flow. Do not guess IDs. Check placement and errors with crew_status and crew_read_session. Preview worktree creation and proven stale-lock release with dry_run=true and relocation with apply=false. Only apply when confirmed.' :
       'This project has no Etendo ticket tools.',
   ].filter(Boolean).join('\n')
 }

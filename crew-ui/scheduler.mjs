@@ -13,9 +13,8 @@ import { mkdir, readFile, readdir, realpath, rename, rm } from 'node:fs/promises
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
-import { createAdapterRegistry, loadAdapters } from './launch-adapters.mjs'
-import { assertStandalone, policyFor, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
-import { launchProjectSession } from './launch.mjs'
+import { assertStandalone, guardsSession, policyFor, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
+import { launchProjectSession, reservedAdapters } from './launch.mjs'
 import {
   callerDirectory, chatSessions, developmentRoles, identityPattern, maxText, modelPattern, runOperatorChat, uuidPattern, workspaceId, writeJson,
 } from './operator.mjs'
@@ -58,7 +57,7 @@ const checkPrompt = prompt => {
 
 async function create(state, {at, prompt, target, origin, beforeQueue, reserveCompletion, now = Date.now()}) {
   const enqueue = () => publishJob(state,{at,prompt,target,origin,beforeQueue,reserveCompletion,now})
-  if (beforeQueue || reserveCompletion || target.kind === 'claude-operator' || !(await policyFor(state)).strict)
+  if (beforeQueue || reserveCompletion || target.kind === 'claude-operator' || !await guardsSession(state,target.session,await policyFor(state)))
     return enqueue()
   return withTaskClaim(state,target.session,async () => {
     await assertStandalone(state,target.session,target.agent)
@@ -229,7 +228,7 @@ export function createDispatcher({workspace, state, env = process.env, etendo = 
   const unavailable = message => Object.assign(Error(message), {code:'unavailable'})
   const launch = async (job, resume) => {
     const {session, agent, model, sessionId, adapter} = job.target
-    const registry = createAdapterRegistry({etendo:etendo || adapter === 'etendo', adapters:adapters ?? await loadAdapters(env.CREW_LAUNCH_ADAPTERS ?? '')})
+    const registry = await reservedAdapters({adapter,etendo,adapters,env})
     if (adapter && registry.resolve(session).id !== adapter) throw unavailable(`Launch adapter "${adapter}" is not loaded in this server`)
     const result = await launchProjectSession({adapters:registry, workspace, state, flowJob:job, flow:job.flow === true || job.completion === true, project:workspaceId(await realpath(workspace)), session, prompt:job.prompt,
       agent, model, sessionId:resume ? sessionId : undefined, newSessionId:job.flow && !resume ? job.nativeId : undefined, resume, env, chatIds:await chatSessions(state, workspace, session)})

@@ -136,3 +136,24 @@ Use `CREW_RESULT: BLOCKED` when checks or evidence are missing. Never invent an 
 When the configured rejection return limit is exhausted, inspect the blocked attempt in Flows. If `canAuthorizeRetry` is true and the owner explicitly requests an exception, launch the configured `supervisor` role manually through the project's session dialog, using its own session name. Supply the exact task, current `attemptId`, owner decision and reason. The supervisor must verify the project goal and evidence before calling `crew_authorize_flow_retry` with `task`, `attemptId` and a 10–500 character `reason`. Crew verifies the caller against the launched supervisor process. The operator and stage workers cannot grant this authorization.
 
 The exception permits one retry of the same stage. It preserves the return count, CI requirements and evidence rules. It does not enqueue a job. Check the `retry-authorized` timeline event and the current attempt before separately confirming the retry in Flows or through `crew_retry_flow`. The owner may decline to proceed.
+
+## Human approval for one action
+
+Set `flowPolicy.approvalActions` in the project's `.crew/workflow.json` to opt in. The default is an empty array. This option also works when `strict` is false. Each identifier must be unique, start with a lowercase letter and contain only lowercase letters, digits, underscores and hyphens (64 characters maximum). Use exact identifiers, for example `["publish","force-push","jira-transition"]`. There are no wildcards or aliases. A grant to publish does not authorize a merge. Merge requires the explicit `merge` action in the list, a separate human decision and permission under the project's own rules.
+
+Before acting, the stage ends its output with these two standalone lines. Replace the example values with the actual operation, verified local commit, impact and risks.
+
+```text
+CREW_APPROVAL_REQUEST: {"action":"publish","target":"team/tool:feature/ABC-17","commit":"1234567890abcdef1234567890abcdef12345678","summary":"Push the reviewed branch","risk":"Makes this revision visible to collaborators"}
+CREW_RESULT: BLOCKED
+```
+
+The project adapter chooses the checkout root. Crew considers its Git repository and subrepositories up to two levels below it, excluding symlink directories, hidden folders and node_modules. Branches must be checked out locally. Exactly one repository must match before the SHA is checked.
+
+- `owner/repo:branch` matches the owner and repository in the Git origin URL and the full branch name.
+- `repo/branch` matches the repository name from origin, or the checkout directory name when origin is absent. Branch names may contain slashes.
+- An exact ticket ID matching the flow task works with a single repository. In a multi-repository workspace qualify it as `ABC-17@team/tool:feature/ABC-17` or `ABC-17@tool/feature/ABC-17`.
+
+The flow pauses in `approval`. The operator reads `ui_snapshot.pendingApprovals` and directs the user to the decision button in the local UI. Only the human decides there. MCP has no approval-writing tool. Approval permits one new attempt of the same stage, scoped to the task, action, target and commit. Crew checks local HEAD at authorization, dispatch and grant lookup. If HEAD changes, stop and request approval again.
+
+The authenticated stage must read `crew_status().grant` immediately before acting and match all four fields. An absent or stale grant gives no permission. Use the authorized full SHA in the operation itself, never a movable HEAD, and verify the intended destination and any additional project safeguards. The grant records consent. It does not execute the operation, change external permissions or replace a required review.
