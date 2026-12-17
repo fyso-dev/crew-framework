@@ -578,11 +578,14 @@ export function mcpServerConfig({workspace, state, ticket = '', mode = 'operator
 }
 
 /** Read-only Crew status for development sessions: it cannot start or continue anything, so there is no recursion. */
-export async function readonlyMcpConfig({workspace, state, ticket, etendo = true, env = process.env, flow = false, supervisor = false}) {
+export async function readonlyMcpConfig({workspace, state, ticket, etendo = true, env = process.env, flow = false, supervisor = false, canAuthorizeRetry = false}) {
   const mode = flow ? 'flow' : supervisor ? 'supervisor' : 'readonly'
   const path = join(area(state), `mcp-${mode}-${ticket}.json`)
   // An Etendo ticket keeps its ticket-aware status; any other named session gets the generic one.
-  await writeJson(path, mcpServerConfig({workspace, state, ticket, mode, etendo, env}))
+  const config = mcpServerConfig({workspace, state, ticket, mode, etendo, env})
+  // Advertise the same tools as --allowedTools. Invocation still requires verified ancestry.
+  if (mode === 'supervisor') config.mcpServers.crew.env.CREW_MCP_SHOW_RETRY = canAuthorizeRetry ? '1' : '0'
+  await writeJson(path, config)
   return path
 }
 

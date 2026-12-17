@@ -192,7 +192,8 @@ export async function syncBoard(state,run,save) {
     let remote = await inspect(config,b,checkCI)
     b.current = remote.current
     const previous = run.timeline.findLast(e => ['succeeded','returned'].includes(e.event))
-    requireThat((previous?.status === 'dev' && b.from !== b.target) || stage === 'dev' ||
+    // Strict Dev already pinned the validated head on exit.
+    requireThat((!run.policy?.strict && previous?.status === 'dev' && b.from !== b.target) || stage === 'dev' ||
       !b.head || b.head === remote.head, 'Cambió el head del PR revisado.')
     if (b.from !== b.target) requireThat(previous && config.mapping[previous.status] === b.from &&
       (previous.event === 'succeeded' ? previous.step + 1 === run.step :

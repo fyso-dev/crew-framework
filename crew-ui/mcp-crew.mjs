@@ -160,7 +160,12 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
     if (method === 'tools/list') {
       const roles = await developmentRoles(workspace)
       if (mode === 'flow') return reply({tools:readonlyTools})
-      if (readonly) return reply({tools:[...readonlyTools, ...scheduleTools(roles), ...(supervisor ? [supervisorTool,authorizeRetryTool] : [])]})
+      if (readonly) {
+        const tools = [...readonlyTools, ...scheduleTools(roles)]
+        if (supervisor) tools.push(supervisorTool)
+        if (supervisor && env.CREW_MCP_SHOW_RETRY === '1') tools.push(authorizeRetryTool)
+        return reply({tools})
+      }
       const tickets = etendo ? [...taskTools(roles), ...worktreeTools, readSessionTool, clearStaleTool] : []
       const {taskStatusLabels,flowPolicy} = await readWorkflow(state)
       const all = [...projectTools(taskStatusLabels,flowPolicy), ...tickets, ...scheduleTools(roles), ...projectSessionTools(roles)]

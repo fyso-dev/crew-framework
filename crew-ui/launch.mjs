@@ -133,7 +133,7 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
       supervisor && !goal && 'This scoped session has no attached project Goal. Obtain an approved criterion before steering.',
     ].filter(Boolean).join('\n')
     const prepared = {flags:['--append-system-prompt', instructions, ...(adapterOptions?.flags ?? [])]}
-    const config = steward ? await stewardMcpConfig({workspace, state, etendo:etendoProject, env}) : await readonlyMcpConfig({workspace, state, flow, supervisor, ticket:scope, etendo:adapter.id === 'etendo', env})
+    const config = steward ? await stewardMcpConfig({workspace, state, etendo:etendoProject, env}) : await readonlyMcpConfig({workspace, state, flow, supervisor, canAuthorizeRetry, ticket:scope, etendo:adapter.id === 'etendo', env})
     const log = await open(join(state, 'operator-chat', `${scope}-${id}.log`), 'a', 0o600)
     const label = 'claude-' + id.slice(0, 8)
     const allowed = sessionTools
