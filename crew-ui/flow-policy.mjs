@@ -18,15 +18,17 @@ const record = value => value && typeof value === 'object' && !Array.isArray(val
 const deny = message => { throw Object.assign(Error(message), {status:409}) }
 
 export function parseFlowPolicy(value = {}, codes) {
-  const {strict = false, requireBoard = false, allowStandalone = true, requiredEvidence = {}, allowedPaths} = value
-  if (!record(value) || Object.keys(value).some(key => !['strict','requireBoard','allowStandalone','requiredEvidence','allowedPaths'].includes(key)) ||
+  const {strict = false, requireBoard = false, allowStandalone = true, requiredEvidence = {}, approvalActions = [], allowedPaths} = value
+  if (!record(value) || Object.keys(value).some(key => !['strict','requireBoard','allowStandalone','requiredEvidence','approvalActions','allowedPaths'].includes(key)) ||
       [strict,requireBoard,allowStandalone].some(flag => typeof flag !== 'boolean') ||
+      !Array.isArray(approvalActions) || new Set(approvalActions).size !== approvalActions.length ||
+      approvalActions.some(id => typeof id !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(id)) ||
       !record(requiredEvidence) || Object.entries(requiredEvidence).some(([key,fields]) =>
         !codes.includes(key) || !Array.isArray(fields) || fields.some(field => typeof field !== 'string' || !/^[\w-]{1,80}$/.test(field))) ||
       (allowedPaths !== undefined && (!Array.isArray(allowedPaths) || !allowedPaths.length || allowedPaths.some(path =>
         !Array.isArray(path) || !path.length || path.some(code => !codes.includes(code))))))
     throw Error('Invalid flow policy')
-  return {strict,requireBoard,allowStandalone,requiredEvidence,allowedPaths}
+  return {strict,requireBoard,allowStandalone,requiredEvidence,approvalActions,allowedPaths}
 }
 
 export async function policyFor(state) {
@@ -38,14 +40,27 @@ export async function policyFor(state) {
 
 async function reservation(state, task) {
   if (typeof task !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/.test(task)) deny('Invalid flow task')
-  const file = await open(join(state,'flows',task + '.json'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  const run = await privateJson(join(state,'flows',task + '.json'))
+  if (run.task !== task) deny('Flow task changed')
+  return run
+}
+
+async function privateJson(path) {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const info = await file.stat()
     if (!info.isFile() || info.size > 2097152) deny('Invalid flow reservation')
-    const run = JSON.parse(await file.readFile('utf8'))
-    if (run.task !== task) deny('Flow task changed')
-    return run
+    return JSON.parse(await file.readFile('utf8'))
   } finally { await file.close() }
+}
+
+// Removing an action from configuration revokes it, but must not release an existing reservation.
+const gated = run => Boolean(run?.policy?.approvalActions?.length || run?.approval || run?.grant)
+export async function guardsSession(state, session, policy) {
+  if (policy.strict || policy.approvalActions.length) return true
+  if (!session) return false
+  try { return gated(await reservation(state,canonicalTask(session))) }
+  catch (error) { if (error.code !== 'ENOENT') throw error; return false }
 }
 
 export async function taskOwners(state) {
@@ -67,7 +82,10 @@ export async function mergedProof(state, task, current) {
 }
 
 export async function assertStatusOwner(state, policy, owners, task, status, attempt, merge, current) {
-  if (!policy.strict) return
+  if (!policy.strict) {
+    if (!owners.owned(task) || !await guardsSession(state,task,policy)) return
+    if (!attempt) deny('El estado de esta tarea lo administra el flujo.')
+  }
   if (status === 'done') {
     if (attempt || !merge || merge.task !== task || merge.current !== current || !owners.owned(task))
       deny('La finalización requiere verificación remota.')
@@ -89,8 +107,8 @@ export async function assertStatusOwner(state, policy, owners, task, status, att
 
 export async function assertStandalone(state, session, agent, trustedSupervisor = false) {
   const policy = await policyFor(state)
-  if (!policy.strict) return
-  if (agent === 'supervisor' && !trustedSupervisor) deny('Solo se admite un supervisor iniciado explícitamente desde la interfaz.')
+  if (!await guardsSession(state,session,policy)) return
+  if (policy.strict && agent === 'supervisor' && !trustedSupervisor) deny('Solo se admite un supervisor iniciado explícitamente desde la interfaz.')
   const owners = await taskOwners(state)
   if (owners.owned(owners.key(session)) || (!policy.allowStandalone && !trustedSupervisor))
     deny('La tarea requiere una ejecución de flujo.')
@@ -98,14 +116,44 @@ export async function assertStandalone(state, session, agent, trustedSupervisor 
 
 export async function verifyReservedJob(state, job) {
   const policy = await policyFor(state)
-  if (!policy.strict) return
   const run = await reservation(state,job.origin?.session)
+  if (!policy.strict && !policy.approvalActions.length && !gated(run) && !job.prompt?.includes('CREW_APPROVAL_GRANT:')) return
   const {kind,agent,session,model} = job.target
   if (!job.id || kind !== 'new-session' || (policy.requireBoard && !run.board)) deny('Invalid flow job')
   if (job.completion === true && !job.flow && run.status === 'completed' && model === 'sonnet' &&
       run.completionJobs?.some(item => item.jobId === job.id && item.agent === agent && item.session === session &&
         ['pending','queued'].includes(item.status))) return
-  if (job.flow !== true || job.completion || run.status !== 'queued' || run.jobId !== job.id || run.session !== session ||
+  if (job.flow !== true || job.completion || run.adapter !== job.target.adapter || run.status !== 'queued' || run.jobId !== job.id || run.session !== session ||
       !job.nativeId || run.sessionId !== job.nativeId || run.model !== model || run.steps[run.step-1]?.agent !== agent)
     deny('Flow reservation changed')
+  if (run.grant || job.prompt?.includes('CREW_APPROVAL_GRANT:')) {
+    const {verifyApprovalGrant} = await import('./approvals.mjs')
+    await verifyApprovalGrant(state,run,job)
+  }
+}
+
+// Only the authenticated worker for the dispatched native session may see its grant.
+// A scheduler receipt proves dispatch, not continuing authority after the flow moved on.
+export async function currentGrant(state, ticket, currentCaller) {
+  try {
+    const run = await reservation(state,ticket)
+    if (!run.grant || !['queued','running'].includes(run.status) || run.session !== ticket ||
+        !/^[0-9a-f-]{36}$/.test(run.jobId)) return null
+    const caller = await currentCaller()
+    if (caller?.kind !== 'claude-session' || caller.session !== ticket || caller.sessionId !== run.sessionId ||
+        caller.agent !== run.steps[run.step-1].agent || caller.adapter !== (run.adapter ?? 'generic')) return null
+    const job = await privateJson(join(state,'scheduler','done',run.jobId+'.json'))
+    const {readLaunchRecord} = await import('./operator.mjs')
+    const launch = await readLaunchRecord(state,ticket,run.sessionId)
+    if (!job.flow || job.status !== 'dispatched' || job.origin?.session !== ticket || job.target?.session !== ticket ||
+        job.target.agent !== caller.agent || job.target.adapter !== run.adapter || job.result?.session !== ticket ||
+        job.result.sessionId !== caller.sessionId || !launch || launch.resume || launch.pid !== job.result.pid) return null
+    const {verifyApprovalGrant} = await import('./approvals.mjs')
+    await verifyApprovalGrant(state,run,job)
+    const latest = await reservation(state,ticket)
+    if (latest.grant?.requestId !== run.grant.requestId || latest.jobId !== job.id ||
+        !['queued','running'].includes(latest.status)) return null
+    const {requestId,task,action,target,commit,jobId} = run.grant
+    return {requestId,task,action,target,commit,jobId}
+  } catch { return null }
 }

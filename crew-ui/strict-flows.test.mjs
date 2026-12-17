@@ -138,11 +138,11 @@ test('only verified stages advance; closing requires the exact merged head and n
   assert.deepEqual((await p.remote()).edits,['Review','QA','Doc'])
 })
 
-for (const [stage,mutate] of [
+for (const [stage,mutate,formatError = false] of [
   ['dev',d => { d.commit = changed }],
   ['review',d => { d.verdict = 'rejected' }],
   ['qa',d => { d.tests = 'failed' }],
-  ['docs',d => { delete d.documentation }],
+  ['docs',d => { delete d.documentation },true],
 ]) test('OK cannot bypass structured evidence at '+stage, async t => {
   const p = await fixture(t)
   await startFlow(p.options)
@@ -153,7 +153,8 @@ for (const [stage,mutate] of [
   const run = await p.tick(mutate)
   assert.equal(run.status,'blocked')
   assert.match(run.reason,/evidence/)
-  assert.equal(run.canRetry,false)
+  assert.equal(run.canRetry,formatError)
+  if (!formatError) await assert.rejects(retryFlow({state:p.state,task,attemptId:run.attemptId,source:'ui'}))
   assert.equal((await listJobs(p.state)).filter(j => j.status === 'pending').length,0)
 })
 

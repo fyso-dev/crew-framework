@@ -1,3 +1,4 @@
+import { matchesRunLabel } from './run-label.mjs'
 import { visibleRequest } from '../tools/project-goal.mjs'
 import { resolveClaude } from './links.mjs'
 import { lstat, open, readdir } from 'node:fs/promises'
@@ -117,7 +118,8 @@ export async function claudeEvents(workspace, crew, projects = join(homedir(), '
         // resolveClaude cannot place it. Crew's own registry already records which session started it, and its START line is
         // labelled claude-<first 8 of the id>: that binding is exact, not inferred from the prompt.
         const labelled = binding && !generic && !direct
-          ? crew.find(event => event.type === 'activity' && /^START\b/.test(event.text) && event.session === binding.session && event.action === 'claude-' + id.slice(0,8)) : null
+          ? crew.find(event => event.type === 'activity' && /^START\b/.test(event.text) && event.session === binding.session &&
+            (!event.boundId || event.boundId === id) && matchesRunLabel('claude-' + id.slice(0,8),event.action)) : null
         const match = generic ? starts.find(event => event.boundId === id)
           : resolveClaude(starts,direct,prompt,root.timestamp,id) ?? labelled
         if (!generic && !direct && !match && !binding) continue
