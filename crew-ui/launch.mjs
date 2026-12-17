@@ -7,11 +7,12 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, open, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 
+import { assertStandalone, policyFor, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
 import { capacity, wipConfig } from '../tools/wip.mjs'
 import { agentContext } from '../tools/agent-context.mjs'
 import { goalHeader, goalInput, projectGoal } from '../tools/project-goal.mjs'
 import {
-  crewToolList, acquireLock, developmentRoles, claudeBinary, harnessEnv, knownSession, maxText, modelPattern, readLaunchRecord, readUiState, readonlyMcpConfig, recordSession,
+  crewToolList, acquireLock, identityPattern, developmentRoles, claudeBinary, harnessEnv, knownSession, maxText, modelPattern, readLaunchRecord, readUiState, readonlyMcpConfig, recordSession,
   stewardMcpConfig, stewardToolList, uiThreads, uuidPattern, writeLaunchRecord,
 } from './operator.mjs'
 import { contained, etendoAdapter, genericAdapter } from './launch-adapters.mjs'
@@ -53,7 +54,29 @@ export async function launchProjectSession({adapters, session, ...options}) {
   finally { await guard?.release().catch(() => {}) }
 }
 
-export async function launch({workspace, state, project, ticket, flow = false, adapter = etendoAdapter, etendoProject = adapter.id === 'etendo', prompt, agent, model, sessionId, resume, env, chatIds, newSessionId, claudeRoot = claudeProjectsRoot(env)}) {
+export async function launch(options) {
+  const {state, ticket, flow, flowJob, agent, model, resume, newSessionId} = options
+  const policy = await policyFor(state)
+  const trustedSupervisor = options.trustedSupervisor === true && agent === 'supervisor' && !flow && !resume && options.adapter?.id === 'generic'
+  const start = () => launchSession({...options,trustedSupervisor})
+  if (!policy.strict) return start()
+  if (typeof ticket !== 'string' || !identityPattern.test(ticket)) throw Error('Invalid session')
+  return withTaskClaim(state, ticket, async () => {
+    if (flow) {
+      if (!flowJob || resume || flowJob.target.session !== ticket || flowJob.target.agent !== agent ||
+          flowJob.target.model !== model || flowJob.prompt !== options.prompt || flowJob.nativeId !== newSessionId)
+        throw Error('Expected the exact reserved flow attempt')
+      await verifyReservedJob(state,flowJob)
+    } else {
+      await assertStandalone(state,ticket,agent,trustedSupervisor)
+      if (resume && uuidPattern.test(options.sessionId ?? '') && (await readLaunchRecord(state,ticket,options.sessionId))?.trustedSupervisor)
+        throw Error('Supervisor sessions cannot be resumed independently')
+    }
+    return start()
+  })
+}
+
+async function launchSession({workspace, state, project, ticket, trustedSupervisor, flow = false, adapter = etendoAdapter, etendoProject = adapter.id === 'etendo', prompt, agent, model, sessionId, resume, env, chatIds, newSessionId, claudeRoot = claudeProjectsRoot(env)}) {
   const scope = ticket
   ;(adapter.validateScope ?? genericAdapter.validateScope)(scope)
   if (typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > maxText) throw Error('Invalid prompt')
@@ -101,6 +124,8 @@ export async function launch({workspace, state, project, ticket, flow = false, a
     const sessionTools = flow ? ['mcp__crew__crew_status'] : steward ? stewardToolList(etendoProject) : crewToolList(false).filter(name =>
       ['mcp__crew__crew_status', 'mcp__crew__crew_schedule_current', 'mcp__crew__crew_schedule_new'].includes(name))
     if (supervisor && !flow && !steward) sessionTools.push('mcp__crew__crew_set_flow_after')
+    const canAuthorizeRetry = trustedSupervisor && !steward
+    if (canAuthorizeRetry) sessionTools.push('mcp__crew__crew_authorize_flow_retry')
     const instructions = [
       agentContext(supervisor ? 'session-supervisor' : 'session'),
       'Assigned project role (identifier only): ' + agent + '. Crew MCP: ' + sessionTools.join(', ') + '.',
@@ -108,7 +133,7 @@ export async function launch({workspace, state, project, ticket, flow = false, a
       supervisor && !goal && 'This scoped session has no attached project Goal. Obtain an approved criterion before steering.',
     ].filter(Boolean).join('\n')
     const prepared = {flags:['--append-system-prompt', instructions, ...(adapterOptions?.flags ?? [])]}
-    const config = steward ? await stewardMcpConfig({workspace, state, etendo:etendoProject, env}) : await readonlyMcpConfig({workspace, state, flow, supervisor, ticket:scope, etendo:adapter.id === 'etendo', env})
+    const config = steward ? await stewardMcpConfig({workspace, state, etendo:etendoProject, env}) : await readonlyMcpConfig({workspace, state, flow, supervisor, canAuthorizeRetry, ticket:scope, etendo:adapter.id === 'etendo', env})
     const log = await open(join(state, 'operator-chat', `${scope}-${id}.log`), 'a', 0o600)
     const label = 'claude-' + id.slice(0, 8)
     const allowed = sessionTools
@@ -128,7 +153,7 @@ export async function launch({workspace, state, project, ticket, flow = false, a
     // Starting work under an archived name brings it back to the page. The task is already running, so this never fails the launch.
     await restoreSession(state, scope).catch(() => {})
     const identity = await processIdentity(child.pid)
-    await writeLaunchRecord(state, {ticket:scope, sessionId:id, pid:child.pid, started:identity?.started ?? null, cwd, worktree:target.worktree ?? root, root, adapter:adapter.id, agent, model, label, resume:Boolean(resume), ...(exception ? {exception} : {}), at:new Date().toISOString()})
+    await writeLaunchRecord(state, {...(canAuthorizeRetry ? {trustedSupervisor:true} : {}), ticket:scope, sessionId:id, pid:child.pid, started:identity?.started ?? null, cwd, worktree:target.worktree ?? root, root, adapter:adapter.id, agent, model, label, resume:Boolean(resume), ...(exception ? {exception} : {}), at:new Date().toISOString()})
     return {sessionId:id, pid:child.pid, started:true, agent, model, label, cwd, ...(adapter.id === 'etendo' ? {} : {session:scope, adapter:adapter.id}), ...(exception ? {exception} : {})}
   } catch (error) { await lock.release(); throw error }
 }

@@ -61,3 +61,78 @@ Use `after: []` to disable both. A supervisor can use `crew_set_flow_after` with
 Crew saves the successful outcome and the follow-up requests together. It records each prepared job ID before exposing that job to the scheduler. A full queue leaves the request pending. Recovery moves the same prepared file into the queue once. Uncertain dispatch is never replayed.
 
 Inspect `completionJobs` and the timeline for pending, queued, dispatched, skipped, failed or unknown outcomes. Dispatched means Crew launched the conversation. It says nothing about the analysis result. Follow-up failures do not reverse flow completion.
+
+## Optional GitHub Projects synchronization
+
+This requires both project opt-in and an explicit item when starting a flow. Unlinked runs, including existing ones, make no GitHub requests. The operator can inspect `ui_snapshot.flowBoard` before starting. Use a GitHub CLI identity authorized to read the repository and edit the intended GitHub.com project.
+
+For example, a Fyso project using Dev, Review, QA and Doc could add the following property to its existing `.crew/github-project.json`. Keep the adapter's `owner`, `number`, `projectId`, `statuses` and `completedStatus` fields. Enable this only when the project authorizes Crew to move these stages and workers have instructions to leave board updates to Crew.
+
+```json
+{
+  "flowSync": {
+    "enabled": true,
+    "requireGreenReview": true,
+    "mapping": {"dev": "Dev", "review": "Review", "qa": "QA", "docs": "Doc"}
+  }
+}
+```
+
+Include the following optional argument in `crew_start_flow`, replacing the placeholder with the exact project item ID. Verify the full repository and number, item type and project independently. A task key alone is insufficient. A linked issue and pull request are distinct items.
+
+```json
+{
+  "board": {
+    "ref": "fyso-dev/fyso-business#539",
+    "type": "PullRequest",
+    "itemId": "PVTI_REPLACE_WITH_VERIFIED_ITEM_ID"
+  }
+}
+```
+
+With `requireGreenReview: true`, entering `review` requires a non-draft pull request and a successful GitHub status check rollup for its exact current head. Missing or pending CI and issue-only links cannot establish that condition. The guard also applies when starting at review. Other projects may omit this option.
+
+Every stage must map to a distinct configured Status option. The item must already be in the first stage. The scheduler rereads the linked item before launching each stage, checks the pinned project and mapping, and requires verified output with a handoff for transitions. The local stage may already be queued while the remote update is pending. An already matching destination is accepted without a write. Otherwise only the expected source can move. An explicit rejection route can return to an earlier stage. Completion never implies a merge or a move to `completedStatus`.
+
+Inspect `flows[].board` for the link, last observed status, target, reason and check time. A conflicting status, changed configuration, archived item, closed project or failed verification prevents launch. Crew records the write intent before editing and reads GitHub again after the request. A concurrent external edit between reads is possible. If the result is uncertain, reconcile the actual item first. A confirmed manual retry of a refused pre-launch attempt rechecks the current stage and destination. It never repeats an uncertain write or reruns the preceding worker.
+
+## Strict project policy
+
+Merge the following property into the existing project `.crew/workflow.json`. Keep the project's stage labels, role assignments and transition rules. Before enabling this example, configure the board, review outstanding work and verify that both templates match the allowed paths.
+
+```json
+{
+  "flowPolicy": {
+    "strict": true,
+    "requireBoard": true,
+    "allowStandalone": true,
+    "allowedPaths": [
+      ["dev", "review", "qa", "docs"],
+      ["review", "qa", "docs"]
+    ],
+    "requiredEvidence": {
+      "dev": ["commit", "tests"],
+      "review": ["verdict"],
+      "qa": ["tests"],
+      "docs": ["documentation"]
+    }
+  }
+}
+```
+
+In strict mode the flow owns the task and recorded aliases. Manual status changes, launches and resumes cannot replace a reserved step. `allowStandalone` permits independent work under separate names. The regular status selector cannot set `done`. For a completed managed flow bound to a pull request, **Verificar merge y cerrar** requests local completion. Crew verifies the remote merge against the recorded PR head before recording closure. This action does not merge a PR or edit a board item. With `requireBoard`, supply an explicit verified board item for every flow. Review `ui_snapshot.flowPolicy`, `flowOwned`, `flowBoard` and `flows` before launching. Never infer a board item from a task name.
+
+For a strict success or rejection, provide exactly one single-line JSON evidence object immediately before the final result line. Include exactly the required fields, with a concise `summary`, the actual 40-character `head` for a PR, and all fields required by the stage. Use nonempty strings of at most 1000 characters each. When configured, `tests` must be `passed` and `verdict` must be `approved` for success. For rejection use `tests` of `failed` or `passed` and `verdict` of `rejected`. For a PR, `commit` must be the same SHA as `head`. Replace the placeholders below with verified review facts.
+
+```text
+CREW_EVIDENCE: {"summary":"<review findings>","head":"<verified 40-character PR SHA>","verdict":"approved"}
+CREW_RESULT: OK
+```
+
+Use `CREW_RESULT: BLOCKED` when checks or evidence are missing. Never invent an outcome. A completed flow by itself does not close a GitHub issue or merge a PR.
+
+### Exceptional retry
+
+When the configured rejection return limit is exhausted, inspect the blocked attempt in Flows. If `canAuthorizeRetry` is true and the owner explicitly requests an exception, launch the configured `supervisor` role manually through the project's session dialog, using its own session name. Supply the exact task, current `attemptId`, owner decision and reason. The supervisor must verify the project goal and evidence before calling `crew_authorize_flow_retry` with `task`, `attemptId` and a 10–500 character `reason`. Crew verifies the caller against the launched supervisor process. The operator and stage workers cannot grant this authorization.
+
+The exception permits one retry of the same stage. It preserves the return count, CI requirements and evidence rules. It does not enqueue a job. Check the `retry-authorized` timeline event and the current attempt before separately confirming the retry in Flows or through `crew_retry_flow`. The owner may decline to proceed.

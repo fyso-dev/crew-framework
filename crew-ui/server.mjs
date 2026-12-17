@@ -551,7 +551,8 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
           if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length) return json(400, {error:'Pedido inválido.'})
           if (req.url === '/session-archive/restore-uuid') return json(200, {restored:(await restoreSessions(state, name => uuidPattern.test(name))).length})
           const {names, live} = await knownSessions()
-          const result = await archiveSessions(state, [...names].filter(name => uuidPattern.test(name)), {live})
+          const {flowOwned,taskKeys} = await groupedTaskView(state,names)
+          const result = await archiveSessions(state, [...names].filter(name => uuidPattern.test(name) && !flowOwned?.[taskKeys[name]]), {live})
           return json(200, {archived:result.archived.length, skipped:result.skipped, sessions:result.archived})
         }
         const allowed = req.url === '/task-status' ? ['session', 'status'] : launching ? ['session', 'agent', 'model', 'prompt'] : ['session']
@@ -566,6 +567,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         if (launching) {
           try {
             return json(200, await launchProjectSession({adapters:await launchAdapters(), workspace, state, project, session, prompt:body.prompt, agent:body.agent, model:body.model,
+              trustedSupervisor:body.agent === 'supervisor',
               resume:false, env:process.env, chatIds:await chatSessions(state, workspace, session)}))
           } catch (error) { return json(400, {error:bounded(error.message, 600)}) }
         }
@@ -576,7 +578,8 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         if (etendo && ticketPattern.test(session)) return json(400, {error:'Los tickets de Etendo se archivan desde la cola de revisión.'})
         const {names, live} = await knownSessions()
         if (!names.has(session)) return json(404, {error:'Sesión desconocida en este proyecto.'})
-        const {sessionGroups,taskKeys} = await groupedTaskView(state,names)
+        const {sessionGroups,taskKeys,flowOwned} = await groupedTaskView(state,names)
+        if (Object.hasOwn(flowOwned ?? {},taskKeys[session])) return json(409, {error:'La tarea está gestionada por un flujo.'})
         if (taskKeys[session] !== session || sessionGroups[session]?.length > 1)
           return json(409, {error:'No se puede archivar solo una parte de una tarea agrupada.'})
         await archiveSession(state, session, {running:live.has(session)})
