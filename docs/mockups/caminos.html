@@ -1,0 +1,678 @@
+<!doctype html>
+<html lang="es">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Crew · Cuatro caminos</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    :root {
+      --ink: #17191b;
+      --mut: #60636b;
+      --bg: #f2f2ef;
+      --line: #17191b24;
+    }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: var(--bg);
+      font:
+        15px/1.5 -apple-system,
+        BlinkMacSystemFont,
+        'Segoe UI',
+        Arial,
+        sans-serif;
+    }
+    body.opened {
+      overflow: hidden;
+    }
+    button,
+    a {
+      font: inherit;
+      color: inherit;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      cursor: pointer;
+      padding: 7px 11px;
+      border: 1px solid transparent;
+      background: none;
+      border-radius: 8px;
+    }
+    button:hover,
+    a:hover {
+      background: #17191b09;
+    }
+    button:focus-visible,
+    a:focus-visible {
+      outline: 3px solid #6152db;
+      outline-offset: 3px;
+    }
+    h1,
+    h2,
+    h3,
+    p {
+      margin: 0;
+    }
+    h1 {
+      font-size: clamp(30px, 3.5vw, 52px);
+      line-height: 1.1;
+      font-weight: 565;
+      letter-spacing: -0.055em;
+    }
+    h2 {
+      font-size: 26px;
+      font-weight: 600;
+      letter-spacing: -0.04em;
+      line-height: 1.25;
+    }
+    p {
+      color: var(--mut);
+    }
+    svg {
+      flex: none;
+      width: 17px;
+      height: 17px;
+    }
+    header,
+    nav,
+    .row,
+    .brand,
+    .actions,
+    .switcher {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+    header,
+    .row {
+      justify-content: space-between;
+    }
+    header {
+      background: #fcfcfa;
+      height: 55px;
+      border-bottom: 1px solid var(--line);
+      padding: 0 2.3%;
+      font-size: 13px;
+      position: sticky;
+      top: 0;
+      z-index: 6;
+    }
+    .brand {
+      font-size: 18px;
+      letter-spacing: -0.7px;
+      font-weight: 675;
+      padding: 5px 8px;
+    }
+    .brand i {
+      width: 20px;
+      height: 17px;
+      background: currentColor;
+      transform: skew(-18deg);
+      clip-path: polygon(
+        0 30%,
+        24% 30%,
+        24% 100%,
+        38% 100%,
+        38% 0,
+        62% 0,
+        62% 100%,
+        76% 100%,
+        76% 16%,
+        100% 16%,
+        100% 100%,
+        0 100%
+      );
+    }
+    nav {
+      gap: 2px;
+    }
+    nav button {
+      font-size: 13px;
+      padding: 6px 12px;
+      white-space: nowrap;
+    }
+    nav button[aria-pressed='true'],
+    .primary,
+    .primary:hover {
+      background: var(--ink);
+      color: white;
+    }
+    .outline {
+      border-color: var(--line);
+      background: #fff;
+    }
+    main {
+      margin: auto;
+      max-width: 1400px;
+      padding: 0 4% 36px;
+    }
+    #intro {
+      padding: 30px 0 24px;
+      display: flex;
+      justify-content: space-between;
+      gap: 22px;
+      align-items: end;
+    }
+    #intro p {
+      max-width: 465px;
+      line-height: 1.6;
+      font-size: 14px;
+    }
+    #gallery {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 28px;
+    }
+    article {
+      position: relative;
+      min-width: 0;
+    }
+    .screen {
+      position: relative;
+      overflow: hidden;
+      border-radius: 10px;
+      background: white;
+      border: 1px solid var(--line);
+      aspect-ratio: 1.55;
+      box-shadow: 0 2px 4px #05060208;
+      transition: box-shadow 0.25s;
+    }
+    article:hover .screen {
+      box-shadow: 0 6px 22px #15171318;
+    }
+    article:nth-child(2) .screen {
+      background: #11141b;
+    }
+    article:nth-child(3) .screen {
+      background: #d6e9ec;
+    }
+    article:nth-child(4) .screen {
+      background: #f8f8f3;
+    }
+    iframe {
+      display: block;
+      border: 0;
+      width: 1360px;
+      height: 878px;
+      position: absolute;
+      inset: 0;
+      transform-origin: top left;
+      pointer-events: none;
+    }
+    .cover {
+      position: absolute;
+      inset: 0;
+      z-index: 2;
+      width: 100%;
+      height: 100%;
+    }
+    .cover:hover {
+      background: none;
+    }
+    .caption {
+      padding: 12px 0 0;
+      display: flex;
+      align-items: start;
+      gap: 13px;
+    }
+    .num {
+      font:
+        12px/1.5 ui-monospace,
+        Menlo,
+        monospace;
+      padding: 3px 7px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      color: var(--mut);
+    }
+    .caption h2 {
+      font-size: 19px;
+      letter-spacing: -0.03em;
+    }
+    .caption p {
+      font-size: 14px;
+      line-height: 1.45;
+      margin-top: 3px;
+      max-width: 52ch;
+    }
+    .caption svg {
+      margin: 4px 0 0 auto;
+    }
+    #bottom {
+      font-size: 12px;
+      color: var(--mut);
+      margin-top: 28px;
+      padding-top: 14px;
+      border-top: 1px solid var(--line);
+    }
+    .opened #intro,
+    .opened #bottom,
+    .opened .caption,
+    .opened .cover,
+    .opened article:not(.active) {
+      display: none;
+    }
+    .opened main {
+      padding: 0;
+    }
+    .opened .screen {
+      position: fixed;
+      inset: 55px 0 0;
+      aspect-ratio: auto;
+      z-index: 4;
+      border: 0;
+      border-radius: 0;
+      box-shadow: none;
+    }
+    .opened .active iframe {
+      transform: none !important;
+      width: 100%;
+      height: 100%;
+      pointer-events: auto;
+    }
+    #external {
+      display: none;
+    }
+    .opened #external {
+      display: inline-flex;
+    }
+    dialog {
+      position: fixed;
+      border: none;
+      border-radius: 18px;
+      max-width: min(92vw, 790px);
+      width: 100%;
+      background: #fcfcfa;
+      padding: 25px;
+      box-shadow: 0 18px 80px #19191733;
+      max-height: 92dvh;
+    }
+    dialog::backdrop {
+      background: #15203461;
+      backdrop-filter: blur(4px);
+    }
+    dialog p {
+      margin: 10px 0;
+    }
+    dialog .row {
+      margin-bottom: 12px;
+    }
+    dialog h3 {
+      font-size: 15px;
+      letter-spacing: -0.015em;
+    }
+    dialog section {
+      border-top: 1px solid var(--line);
+      padding: 16px 0;
+    }
+    dialog section p {
+      font-size: 14px;
+    }
+    dialog section .actions {
+      flex-wrap: wrap;
+    }
+    dialog section button {
+      font-size: 13px;
+      border: 1px solid var(--line);
+    }
+    .dialognav {
+      margin: 16px 0;
+      padding: 3px;
+      background: #ebece6;
+      display: flex;
+      border-radius: 10px;
+    }
+    .dialognav button {
+      flex: 1;
+      font-size: 14px;
+    }
+    .dialognav [aria-pressed='true'] {
+      background: white;
+      box-shadow: 0 1px 3px #17191b15;
+    }
+    .answers [aria-pressed='true'] {
+      background: #1e4237;
+      color: #fff;
+    }
+    .recommend {
+      padding: 15px 18px;
+      border-radius: 12px;
+      background: #e6ece5;
+      margin: 12px 0 20px;
+    }
+    .recommend p {
+      color: #274236;
+      font-size: 14px;
+    }
+    #tip {
+      border-left: 3px solid #83897e;
+      padding: 6px 12px;
+    }
+    @media (min-width: 1000px) {
+      main {
+        max-width: clamp(985px, calc(153vh - 305px), 1400px);
+      }
+      #intro {
+        padding: 23px 0 19px;
+        align-items: center;
+      }
+      #intro h1 {
+        font-size: clamp(27px, 3.35vh, 43px);
+      }
+      #intro p {
+        max-width: 48%;
+        font-size: 14px;
+      }
+      #gallery {
+        gap: 19px 26px;
+      }
+      .caption p {
+        font-size: 13px;
+      }
+      .caption h2 {
+        font-size: 17px;
+      }
+      .caption {
+        padding-top: 9px;
+        gap: 8px;
+      }
+      .num {
+        padding: 2px 5px;
+        font-size: 11px;
+      }
+    }
+    @media (min-width: 1000px) and (max-height: 840px) {
+      #intro {
+        padding: 13px 0 14px;
+      }
+      .caption p {
+        font-size: 12px;
+      }
+      #gallery {
+        row-gap: 14px;
+      }
+    }
+    @media (max-width: 960px) {
+      #intro {
+        flex-direction: column;
+        gap: 12px;
+        align-items: start;
+      }
+      #intro p {
+        max-width: none;
+      }
+      #gallery {
+        gap: 20px;
+      }
+      .brand {
+        font-size: 0;
+        gap: 0;
+      }
+      header {
+        padding: 0 1.4%;
+      }
+      nav button {
+        padding: 6px 8px;
+      }
+      .actions {
+        gap: 5px;
+      }
+      .caption p {
+        font-size: 13px;
+      }
+    }
+    @media (max-width: 700px) {
+      main {
+        padding: 0 4% 20px;
+      }
+      #intro {
+        padding: 22px 0;
+      }
+      #gallery {
+        grid-template-columns: 1fr;
+        gap: 25px;
+      }
+      header {
+        height: auto;
+        min-height: 51px;
+        padding: 6px 3%;
+      }
+      .brand {
+        font-size: 18px;
+        gap: 7px;
+      }
+      nav {
+        display: none;
+      }
+      .opened nav {
+        display: flex;
+        gap: 2px;
+        max-width: 100%;
+        overflow: auto;
+      }
+      .opened .brand {
+        font-size: 0;
+        gap: 0;
+        padding: 4px;
+      }
+      .opened nav button {
+        font-size: 11px;
+        padding: 5px;
+      }
+      .opened #external {
+        display: none;
+      }
+      .opened #evaluate {
+        font-size: 0;
+        gap: 0;
+        padding: 6px;
+      }
+      .opened .screen {
+        top: 51px;
+      }
+      .opened nav button:first-child {
+        display: none;
+      }
+      dialog {
+        padding: 17px;
+      }
+      dialog h2 {
+        font-size: 21px;
+      }
+      .caption h2 {
+        font-size: 18px;
+      }
+      .caption {
+        gap: 10px;
+      }
+    }
+    @media (max-width: 370px) {
+      .opened nav button {
+        font-size: 10px;
+        padding: 4px;
+      }
+      .opened .brand {
+        padding: 1px;
+      }
+      .opened #evaluate {
+        padding: 4px;
+      }
+    }
+  </style>
+  <header>
+    <button class="brand" onclick="show(-1)" aria-label="Volver a las cuatro propuestas"><i></i>Crew</button>
+    <nav aria-label="Comparar propuestas"></nav>
+    <div class="actions">
+      <a
+        id="external"
+        title="Abrir demo independiente desde el inicio"
+        target="_blank"
+        rel="noopener"
+        aria-label="Abrir propuesta en otra pestaña"></a
+      ><button class="outline" id="evaluate" aria-label="Evaluar caminos" onclick="evaluatePaths()"></button>
+    </div>
+  </header>
+  <main>
+    <div id="intro">
+      <h1>Cuatro formas de dirigir Crew</h1>
+      <p>
+        Probá la misma orden en cada propuesta. Escribí <strong>«Todo salvo pagos»</strong>. ¿Podés distinguir
+        qué cambiaría antes de confirmar?
+      </p>
+    </div>
+    <div id="gallery"></div>
+    <div id="bottom">
+      Prototipos locales · 12 tareas simuladas por propuesta · Cada vista conserva su propio estado mientras
+      esta página está abierta.
+    </div>
+  </main>
+  <dialog aria-labelledby="heading"></dialog>
+  <script>
+    const paths = [
+      ['ide', 'IDE', 'Escribir la decisión', 'Editá una regla y comprobá qué palabras afectan a cada tarea.'],
+      [
+        'sala',
+        'Sala',
+        'Sintonizar al equipo',
+        'Sintonizá una señal y aislá a un agente para entender qué encontró.',
+      ],
+      [
+        'lienzo',
+        'Lienzo',
+        'Explorar el territorio',
+        'Acercate para pasar del conjunto a una tarea. Rodeá las que querés dirigir.',
+      ],
+      [
+        'frontera',
+        'Frontera',
+        'Ensayar la autonomía',
+        'Adelantá una hora y compará qué haría Crew con tu regla o sin ella.',
+      ],
+    ]
+    const $ = s => document.querySelector(s)
+    const icon = d =>
+      `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`
+    const arrow = icon('M5 19 19 5 M5 5h14v14')
+    $('#evaluate').innerHTML = icon('M4 4h16v16H4z M8 12l3 3 6-7') + 'Evaluar'
+    $('#external').innerHTML = arrow
+    $('nav').innerHTML = ['Comparar', ...paths.map(p => p[1])]
+      .map((s, i) => `<button onclick="show(${i - 1})">${s}</button>`)
+      .join('')
+    $('#gallery').innerHTML = paths
+      .map(
+        ([file, short, title, desc], i) =>
+          `<article><div class="screen"><iframe inert tabindex="-1" title="${short}" src="${file}.html"></iframe></div><button class="cover" aria-label="Probar ${short}" onclick="show(${i})"></button><div class="caption"><span class="num">0${i + 1}</span><div><h2>${short} · ${title}</h2><p>${desc}</p></div>${arrow}</div></article>`,
+      )
+      .join('')
+    const articles = [...document.querySelectorAll('article')]
+    let current = -1,
+      scrollYBefore = 0
+    function fit() {
+      articles.forEach((el, i) => {
+        if (i === current) return
+        const frame = el.querySelector('iframe'),
+          w = el.querySelector('.screen').clientWidth
+        if (w > 0) frame.style.transform = 'scale(' + w / 1360 + ')'
+      })
+    }
+    function show(i, push = true) {
+      if (current === -1 && i !== -1) scrollYBefore = window.scrollY
+      current = i
+      document.body.classList.toggle('opened', i !== -1)
+      articles.forEach((el, k) => {
+        el.classList.toggle('active', k === i)
+        const frame = el.querySelector('iframe')
+        frame.inert = k !== i
+        frame.tabIndex = k === i ? 0 : -1
+      })
+      document.querySelectorAll('nav button').forEach((el, k) => el.setAttribute('aria-pressed', k === i + 1))
+      if (i !== -1) $('#external').href = paths[i][0] + '.html'
+      document.title = i < 0 ? 'Crew · Cuatro caminos' : 'Crew · ' + paths[i][1]
+      if (push && location.hash !== (i < 0 ? '#comparar' : '#' + paths[i][0]))
+        location.hash = i < 0 ? 'comparar' : paths[i][0]
+      fit()
+      if (i < 0) window.scrollTo(0, scrollYBefore)
+    }
+    function fromHash() {
+      const i = paths.findIndex(p => p[0] === location.hash.slice(1))
+      if (i !== current) show(i, false)
+    }
+    show(-1, false)
+    fromHash()
+    window.addEventListener('hashchange', fromHash)
+    window.addEventListener('resize', fit)
+    new ResizeObserver(fit).observe($('#gallery'))
+    const questions = [
+      '¿Dónde entendiste antes qué necesitaba tu intervención?',
+      '¿Dónde fue más claro escribir una orden y corregirla?',
+      '¿Dónde encontraste la evidencia con menos esfuerzo?',
+      '¿En cuál dejarías trabajar al equipo durante una hora sin vos?',
+    ]
+    let votes = questions.map(() => -1)
+    function vote(q, i) {
+      votes[q] = votes[q] === i ? -1 : i
+      evaluatePaths()
+    }
+    function evaluatePaths(tab = 0) {
+      const chosen = votes.filter(i => i >= 0),
+        score = paths.map((_, i) => chosen.filter(x => x === i).length)
+      const top = paths.filter((_, i) => score[i] === Math.max(...score)).map(p => p[1])
+      const feedback =
+        chosen.length === 4
+          ? top.length > 1
+            ? 'Empate entre ' + top.join(' y ')
+            : 'Elegiste ' + top[0] + ' en ' + Math.max(...score) + ' de 4 situaciones.'
+          : 'Respondiste ' + chosen.length + ' de 4 preguntas.'
+      const d = $('dialog')
+      const y = d.open && d.dataset.tab === String(tab) ? d.scrollTop : 0
+      d.dataset.tab = String(tab)
+      d.innerHTML = `<div class="row"><h2 id="heading">Evaluar los cuatro caminos</h2><button class="outline" onclick="this.closest('dialog').close()" aria-label="Cerrar">×</button></div>
+ <div class="dialognav"><button aria-pressed="${tab === 0}" onclick="evaluatePaths(0)">Tu experiencia</button><button aria-pressed="${tab === 1}" onclick="evaluatePaths(1)">Nuestra evaluación</button></div>
+ ${
+   tab === 0
+     ? `<p id="tip">Probá las cuatro demos y elegí una por pregunta. Tus elecciones solo duran hasta que recargues la página.</p>
+ ${questions.map((q, k) => `<section class="answers"><h3>${q}</h3><div class="actions" style="margin-top:10px">${paths.map((p, i) => `<button aria-pressed="${votes[k] === i}" onclick="vote(${k},${i})">${p[1]}</button>`).join('')}</div></section>`).join('')}
+ <div class="row"><strong>${feedback}</strong><button onclick="votes.fill(-1);evaluatePaths()">Borrar</button></div>`
+     : evaluation()
+ }
+ `
+      if (!d.open) d.showModal()
+      d.scrollTop = y
+    }
+    function evaluation() {
+      const reviews = [
+        [
+          'IDE',
+          'Precisar una orden',
+          'Elegí Reintegros. El documento te muestra por qué una cláusula la deja afuera. Desde la confirmación podés volver a la prueba.',
+          'Hay que aprender la sintaxis disponible. Es el camino que elegiría para redactar y corregir instrucciones frecuentes.',
+        ],
+        [
+          'Sala',
+          'Detectar una excepción',
+          'Activá Barrido o aislá a QA. Cada pico corresponde a una tarea y permite abrir su evidencia.',
+          'El ritmo visual ayuda a localizar señales. En pantallas chicas hay menos espacio para leer varias tareas juntas.',
+        ],
+        [
+          'Lienzo',
+          'Seleccionar por contexto',
+          'Acercate a la isla central y rodeá unas tareas con el lazo. Compará esa selección con la que produce una orden escrita.',
+          'El espacio ayuda a recordar ubicaciones. Para revisar códigos concretos, la lista es más directa.',
+        ],
+        [
+          'Frontera',
+          'Decidir cuánta autonomía dar',
+          'Elegí «Todo salvo pagos» y ensayá una hora. En el minuto 60 compará las tres opciones. Quedan 9 tareas pendientes sin regla, 5 con un solo lote y 4 al aplicarla también a las futuras.',
+          'La diferencia entre una excepción y una regla necesita atención. El ensayo sirve para verla sin comprometer el lote.',
+        ],
+      ]
+      return `<div class="recommend"><h3>Probaría Frontera primero.</h3><p>Es la única que deja ensayar qué decisiones volverían a requerirte. Incorporaría del IDE la posibilidad de tocar una tarea y ver la frase que la afecta.</p></div>
+ ${reviews.map(([name, best, tryIt, tradeoff], i) => `<section><div class="row"><h3>${name} · ${best}</h3><button onclick="this.closest('dialog').close();show(${i})" class="outline">Probar ↗</button></div><p>${tryIt}</p><p>${tradeoff}</p></section>`).join('')}
+ <small>Evaluación de diseño y pruebas funcionales en Chromium con datos ficticios. Las cuatro demos interpretan ejemplos acotados y no se conectan a servicios externos. No se midió el desempeño de usuarios reales.</small>`
+    }
+  </script>
+</html>

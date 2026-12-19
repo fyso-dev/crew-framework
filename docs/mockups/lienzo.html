@@ -1,0 +1,1934 @@
+<!doctype html>
+<html lang="es">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Crew · Atlas</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    :root {
+      --ink: #132f39;
+      --sea: #d8ebed;
+      --paper: #fffefb;
+      --mute: #506974;
+      --edge: #1d405925;
+      --orange: #b34e1b;
+      --blue: #1760a2;
+      --green: #14745d;
+    }
+    body {
+      margin: 0;
+      overflow: hidden;
+      background: var(--sea);
+      font:
+        14px/1.45 -apple-system,
+        BlinkMacSystemFont,
+        'Segoe UI',
+        Arial,
+        sans-serif;
+      color: var(--ink);
+    }
+    button,
+    input {
+      color: inherit;
+      font: inherit;
+    }
+    button {
+      cursor: pointer;
+      border: 0;
+      background: none;
+      border-radius: 9px;
+      display: inline-flex;
+      gap: 7px;
+      align-items: center;
+      justify-content: center;
+      font-weight: 550;
+      padding: 9px 12px;
+    }
+    button:hover {
+      background: #16313c0c;
+    }
+    button:disabled {
+      opacity: 0.42;
+      cursor: default;
+    }
+    button:focus-visible,
+    input:focus-visible {
+      outline: 3px solid #1975bc;
+      outline-offset: 3px;
+    }
+    button svg:not(.mascot),
+    .icon {
+      width: 17px;
+      height: 17px;
+      flex: none;
+    }
+    h1,
+    h2,
+    p {
+      margin: 0;
+    }
+    small {
+      font-size: 12px;
+    }
+    small,
+    p {
+      color: var(--mute);
+    }
+    .mono,
+    code {
+      font:
+        11px/1.5 ui-monospace,
+        'SFMono-Regular',
+        Menlo,
+        monospace;
+      letter-spacing: 0.03em;
+    }
+    .header,
+    .flex,
+    .between,
+    .tools,
+    .stats {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .between,
+    .header {
+      justify-content: space-between;
+    }
+    .header {
+      height: 67px;
+      padding: 0 26px;
+      background: var(--paper);
+      border-bottom: 1px solid var(--edge);
+      position: relative;
+      z-index: 3;
+    }
+    h1 {
+      font-size: 20px;
+      letter-spacing: -0.045em;
+    }
+    .brand {
+      gap: 8px;
+    }
+    .brand svg {
+      width: 26px;
+      height: 24px;
+    }
+    .slash {
+      color: #b5c2c5;
+      margin: 0 6px;
+      font-size: 20px;
+      font-weight: 300;
+    }
+    .brand strong {
+      font-size: 15px;
+      font-weight: 550;
+    }
+    .header button {
+      font-size: 13px;
+    }
+    .stats {
+      gap: 12px;
+    }
+    .stats button {
+      font-size: 13px;
+      gap: 8px;
+      padding: 8px;
+    }
+    .stats i {
+      height: 8px;
+      width: 8px;
+      border-radius: 50%;
+      background: var(--tone);
+    }
+    .stats b {
+      font-size: 16px;
+      font-weight: 650;
+    }
+    .stats span {
+      font-weight: 450;
+    }
+    .outline {
+      border: 1px solid var(--edge);
+    }
+    .map {
+      position: absolute;
+      inset: 67px 0 0;
+      overflow: hidden;
+      isolation: isolate;
+      touch-action: none;
+      cursor: grab;
+      user-select: none;
+      background: radial-gradient(ellipse at 65% 50%, #e4f1ec80, transparent 70%), var(--sea);
+    }
+    .map[data-grab] {
+      cursor: grabbing;
+    }
+    .map[data-draw],
+    .map[data-draw] * {
+      cursor: crosshair;
+    }
+    .grid,
+    .land,
+    .markers,
+    #trail {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+    }
+    .grid {
+      background-image:
+        linear-gradient(#5a98a321 1px, transparent 1px),
+        linear-gradient(90deg, #5a98a321 1px, transparent 1px);
+    }
+    .land {
+      transform-origin: top left;
+      overflow: visible;
+    }
+    .marker,
+    .title {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      text-align: center;
+      pointer-events: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+      padding: 0;
+      white-space: nowrap;
+    }
+    .title {
+      color: var(--tone);
+      font-size: clamp(15px, 1.4vw, 22px);
+      letter-spacing: -0.04em;
+      font-weight: 670;
+      flex-direction: row;
+      gap: 7px;
+      text-shadow:
+        0 1px 0 #fff,
+        0 0 8px #fff;
+      z-index: 1;
+    }
+    .title .qty {
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.05em;
+    }
+    .title:hover,
+    .marker:hover {
+      background: none;
+      z-index: 4;
+    }
+    .title:hover {
+      text-decoration: underline;
+    }
+    .marker {
+      font-size: 13px;
+      z-index: 2;
+    }
+    .marker .pin {
+      width: var(--pin);
+      height: var(--pin);
+      display: grid;
+      place-items: center;
+      position: relative;
+      border-radius: 50%;
+      background: white;
+      box-shadow:
+        0 2px 5px #20383540,
+        0 5px 15px #20383512;
+      transition: scale 0.22s;
+    }
+    .marker:hover .pin,
+    .marker:focus-visible .pin {
+      scale: 1.16;
+    }
+    .marker .mascot {
+      width: 90%;
+      height: 90%;
+      display: block;
+    }
+    .marker .label {
+      border-radius: 6px;
+      padding: 2px 7px;
+      background: #fffffff2;
+      box-shadow: 0 1px 4px #20383520;
+      margin-top: 4px;
+      font-size: var(--label);
+      letter-spacing: -0.015em;
+      font-weight: 580;
+    }
+    .marker .id {
+      font-size: 10px;
+      font-family: ui-monospace, monospace;
+      display: block;
+      font-weight: 500;
+      color: #51656a;
+      padding-top: 1px;
+    }
+    .marker .info {
+      display: none;
+      font-size: 12px;
+      color: #284958;
+      font-weight: 450;
+    }
+    .marker .badge {
+      position: absolute;
+      right: -3px;
+      bottom: 0;
+      width: 16px;
+      height: 16px;
+      display: grid;
+      place-items: center;
+      border-radius: 50%;
+      color: white;
+      background: var(--tone);
+      border: 1.5px solid #fff;
+      font:
+        650 11px/1 -apple-system,
+        BlinkMacSystemFont,
+        Arial,
+        sans-serif;
+    }
+    .marker .pin:before {
+      content: '';
+      position: absolute;
+      inset: -4px;
+      border: 1.5px solid transparent;
+      border-radius: 50%;
+    }
+    .marker.hot .pin:before {
+      border-color: var(--tone);
+      border-style: dashed;
+    }
+    .marker.active .pin:before {
+      border-color: var(--ink);
+      border-width: 2px;
+    }
+    .marker.active .label {
+      background: var(--ink);
+      color: white;
+    }
+    .marker.active .id,
+    .marker.active .info {
+      color: #dbeaec;
+    }
+    .marker.picked .pin:before {
+      border-color: #096449;
+      background: #0074460b;
+      border-width: 3px;
+      border-style: solid;
+    }
+    .marker.picked .label {
+      background: #075b49;
+      color: white;
+    }
+    .marker.picked .id,
+    .marker.picked .info {
+      color: #effff9;
+    }
+    .marker.picked .badge {
+      background: #075b49;
+    }
+    .marker.low {
+      opacity: 0.59;
+    }
+    .marker:not(.hot) .badge.wait {
+      background: #256ea8;
+    }
+    .map[data-detail='high'] .info {
+      display: block;
+    }
+    .map[data-detail='high'] .label {
+      padding: 6px 10px;
+    }
+    .map[data-detail='low'] .id,
+    .map[data-detail='low'] .label,
+    .map[data-detail='low'] .badge {
+      display: none;
+    }
+    .map[data-detail='low'] .marker .pin:before {
+      border: 0;
+    }
+    .map[data-detail='low'] .marker:hover .label {
+      display: block;
+    }
+    .map[data-draw] .marker,
+    .map[data-draw] .title {
+      pointer-events: none;
+    }
+    .map .rose {
+      position: absolute;
+      right: 28px;
+      top: 24px;
+      color: #385962;
+      text-align: center;
+      font:
+        600 12px ui-monospace,
+        monospace;
+      pointer-events: none;
+    }
+    .rose svg {
+      display: block;
+      width: 26px;
+      height: 44px;
+    }
+    .legend {
+      position: absolute;
+      left: 26px;
+      top: 24px;
+      color: #455e65;
+      pointer-events: none;
+    }
+    .legend b {
+      font-size: 11px;
+      letter-spacing: 0.1em;
+    }
+    .legend p {
+      font-size: 12px;
+      margin-top: 4px;
+    }
+    .footer {
+      pointer-events: none;
+      position: absolute;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      z-index: 8;
+      padding: 0 24px max(20px, env(safe-area-inset-bottom));
+      display: grid;
+      grid-template-columns: 1fr minmax(430px, 650px) 1fr;
+      gap: 12px;
+      align-items: end;
+    }
+    .footer > * {
+      pointer-events: auto;
+    }
+    .paper {
+      background: var(--paper);
+      border: 1px solid #fff;
+      box-shadow:
+        0 2px 4px #294d5c15,
+        0 8px 32px #24495920;
+      border-radius: 16px;
+    }
+    .tools {
+      gap: 0;
+      padding: 4px;
+      border-radius: 12px;
+      width: max-content;
+    }
+    .tools button {
+      padding: 8px;
+    }
+    .tools button + button {
+      margin-left: 1px;
+    }
+    .tools button[aria-pressed='true'] {
+      background: var(--ink);
+      color: white;
+    }
+    .percent {
+      font:
+        12px ui-monospace,
+        monospace;
+      padding: 0 4px;
+      color: var(--mute);
+      width: 49px;
+      text-align: center;
+    }
+    .legendBottom {
+      justify-self: end;
+      align-self: end;
+      text-align: right;
+    }
+    .legendBottom .mono {
+      color: #385962;
+    }
+    .legendBottom .scale {
+      display: block;
+      width: 74px;
+      height: 6px;
+      border: 1px solid #385962;
+      border-top: 0;
+      margin: 5px 0 3px auto;
+    }
+    .dock {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      width: 100%;
+      min-width: 0;
+    }
+    .entry {
+      padding: 9px 11px 8px;
+    }
+    .entry .flex {
+      gap: 8px;
+    }
+    .entry input {
+      border: 0;
+      min-width: 0;
+      flex: 1;
+      background: transparent;
+      padding: 8px 4px;
+      font-size: 15px;
+      outline-offset: 0;
+    }
+    .entry input::placeholder {
+      color: #5b717a;
+    }
+    .entry span:first-child {
+      margin-left: 4px;
+    }
+    .entry .mascot {
+      display: block;
+    }
+    .primary {
+      background: var(--ink);
+      color: white;
+      padding: 10px 14px;
+      font-size: 13px;
+    }
+    .primary:hover {
+      background: #265563;
+    }
+    .examples {
+      border-top: 1px solid var(--edge);
+      display: flex;
+      gap: 4px;
+      padding-top: 4px;
+      margin-top: 7px;
+    }
+    .examples button {
+      font-size: 12px;
+      font-weight: 500;
+      padding: 5px 9px;
+      color: #365567;
+    }
+    .exampleBtn {
+      display: none;
+    }
+    .details {
+      padding: 15px 18px;
+      max-height: 40dvh;
+      overflow: auto;
+    }
+    .details h2 {
+      font-size: 17px;
+      letter-spacing: -0.03em;
+      font-weight: 650;
+    }
+    .details p {
+      font-size: 13px;
+      margin-top: 5px;
+    }
+    .details small {
+      display: block;
+      margin: 2px 0;
+    }
+    .details .between {
+      gap: 8px;
+    }
+    .details .sub {
+      margin-top: 11px;
+      gap: 7px;
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .details .sub button {
+      font-size: 12px;
+      padding: 7px;
+    }
+    .details .action {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 12px;
+      align-items: center;
+    }
+    .action .primary {
+      margin-left: auto;
+    }
+    .details .code {
+      padding: 10px;
+      background: #f0f5f5;
+      border-radius: 8px;
+      margin-top: 10px;
+    }
+    .details .code div + div {
+      margin-top: 3px;
+    }
+    .close {
+      padding: 5px;
+      flex: none;
+    }
+    .legendBottom button {
+      font-size: 12px;
+      padding: 5px 0;
+      color: #385962;
+    }
+    dialog {
+      padding: 18px 20px;
+      width: min(540px, 96vw);
+      max-height: 85dvh;
+      border: 1px solid var(--edge);
+      border-radius: 18px;
+      color: var(--ink);
+    }
+    dialog::backdrop {
+      background: #17323d60;
+      backdrop-filter: blur(3px);
+    }
+    dialog h2 {
+      font-size: 19px;
+    }
+    dialog h3 {
+      font-size: 14px;
+      margin: 14px 0 5px;
+    }
+    dialog button.item {
+      display: flex;
+      width: 100%;
+      text-align: left;
+      justify-content: flex-start;
+      border-top: 1px solid var(--edge);
+      border-radius: 0;
+      gap: 9px;
+      padding: 9px 2px;
+    }
+    dialog .item span {
+      flex: 1;
+    }
+    dialog .item .mascot {
+      flex: none;
+    }
+    dialog p {
+      font-size: 13px;
+      margin: 10px 0;
+    }
+    #trail {
+      width: 100%;
+      height: 100%;
+      z-index: 4;
+    }
+    #trail path {
+      stroke: #0a6b57;
+      stroke-width: 2;
+      stroke-dasharray: 6 4;
+      fill: #008e651c;
+    }
+    @media (max-width: 1030px) {
+      .header {
+        padding: 0 15px;
+      }
+      .stats {
+        gap: 0;
+      }
+      .stats button {
+        font-size: 12px;
+      }
+      .footer {
+        grid-template-columns: auto minmax(400px, 1fr) auto;
+        padding: 0 12px 12px;
+      }
+      .tools button {
+        padding: 7px;
+      }
+      .percent {
+        display: none;
+      }
+      .legendBottom .mono {
+        font-size: 10px;
+      }
+    }
+    @media (max-width: 820px), (max-height: 600px) {
+      .header {
+        height: 86px;
+        padding: 0 13px;
+        flex-wrap: wrap;
+        align-content: center;
+        row-gap: 3px;
+      }
+      .brand h1 {
+        font-size: 18px;
+      }
+      .brand svg {
+        width: 22px;
+      }
+      .header button {
+        padding: 6px;
+      }
+      .stats {
+        order: 3;
+        width: 100%;
+        justify-content: space-between;
+      }
+      .stats button {
+        gap: 5px;
+        font-size: 12px;
+        padding: 5px 2px;
+      }
+      .stats b {
+        font-size: 13px;
+      }
+      .stats i {
+        width: 6px;
+        height: 6px;
+      }
+      .map {
+        top: 86px;
+      }
+      .legend,
+      .legendBottom,
+      .rose {
+        display: none;
+      }
+      .footer {
+        display: block;
+        padding: 0 9px max(10px, env(safe-area-inset-bottom));
+      }
+      .tools {
+        position: absolute;
+        bottom: calc(100% + 8px);
+        right: 10px;
+        padding: 3px;
+        gap: 1px;
+      }
+      .tools button {
+        padding: 8px;
+      }
+      .dock {
+        gap: 6px;
+      }
+      .examples {
+        display: none;
+      }
+      .entry {
+        padding: 6px;
+      }
+      .entry input {
+        font-size: 16px;
+        width: 0;
+      }
+      .entry .primary {
+        padding: 10px;
+      }
+      .entry .flex {
+        gap: 3px;
+      }
+      .entry .primary span {
+        display: none;
+      }
+      .exampleBtn {
+        display: flex;
+        padding: 8px;
+      }
+      .details {
+        padding: 12px 14px;
+        max-height: 36dvh;
+      }
+      .marker .label {
+        margin-top: 3px;
+        padding: 2px 4px;
+      }
+      .marker .badge {
+        width: 13px;
+        height: 13px;
+        font-size: 9px;
+        right: -3px;
+      }
+      .title {
+        font-size: 15px;
+      }
+      .marker .id {
+        display: none;
+      }
+      .map[data-detail='high'] .id {
+        display: block;
+      }
+      .map[data-detail='high'] .info {
+        font-size: 11px;
+      }
+      .map[data-detail='high'] .label {
+        padding: 5px;
+      }
+    }
+    @media (max-width: 365px) {
+      .stats button {
+        font-size: 11px;
+      }
+      .header {
+        padding: 0 8px;
+      }
+    }
+    @media (max-height: 520px) {
+      .header {
+        height: 45px;
+        flex-wrap: nowrap;
+      }
+      .map {
+        top: 45px;
+      }
+      .stats {
+        order: 0;
+        width: auto;
+        gap: 10px;
+      }
+      .brand strong,
+      .slash {
+        display: none;
+      }
+      .footer {
+        display: flex;
+        align-items: end;
+      }
+      .tools {
+        position: static;
+      }
+      .details {
+        max-height: 49dvh;
+      }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .map.ease .land {
+        transition: transform 0.45s cubic-bezier(0.22, 0.61, 0.36, 1);
+      }
+      .map.ease .marker,
+      .map.ease .title {
+        transition:
+          left 0.45s cubic-bezier(0.22, 0.61, 0.36, 1),
+          top 0.45s cubic-bezier(0.22, 0.61, 0.36, 1);
+      }
+      .map.ease .pin {
+        transition:
+          width 0.25s,
+          height 0.25s;
+      }
+    }
+
+    body:has(#result:not([hidden])) .legend,
+    .map:not(.atHome) .legend {
+      display: none;
+    }
+    .marker.dense .pin {
+      width: calc(var(--pin) * 0.78);
+      height: calc(var(--pin) * 0.78);
+    }
+    .map:not([data-detail='high']) .marker.dense .id {
+      display: none;
+    }
+    .map:not([data-detail='high']) .marker.dense .label {
+      font-size: 11px;
+    }
+    .toast {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 7px;
+    }
+    .toast button {
+      font-size: 12px;
+      padding: 7px;
+    }
+    .toast strong {
+      font-size: 13px;
+    }
+    button[hidden] {
+      display: none;
+    }
+    .header button.undo {
+      font-size: 12px;
+      padding: 4px 5px;
+    }
+    @media (max-width: 820px) {
+      .map:not([data-detail='high']) .marker.dense .label {
+        display: none;
+      }
+      .marker.dense .pin {
+        width: calc(var(--pin) * 0.72);
+        height: calc(var(--pin) * 0.72);
+      }
+      .header:has(.undo:not([hidden])) .flex {
+        gap: 2px;
+      }
+    }
+    @media (max-width: 360px) {
+      .header:has(.undo:not([hidden])) .brand strong,
+      .header:has(.undo:not([hidden])) .slash {
+        display: none;
+      }
+    }
+  </style>
+  <header class="header">
+    <div class="brand flex">
+      <svg viewBox="0 0 26 24" fill="currentColor">
+        <path d="M0 22 6 7h5L5 22ZM8 22 16 2h5l-8 20ZM16 22l5-12h5l-5 12Z" />
+      </svg>
+      <h1>Crew</h1>
+      <span class="slash">/</span><strong>Atlas</strong>
+    </div>
+    <nav class="stats" aria-label="Ir a una zona"></nav>
+    <div class="flex">
+      <button class="undo" onclick="undo()" hidden>Deshacer</button
+      ><button onclick="listAll()" class="outline" id="all">12 tareas</button
+      ><button
+        onclick="reset()"
+        aria-label="Reiniciar demo"
+        title="Reiniciar demo"
+        data-icon="reset"></button>
+    </div>
+  </header>
+  <main id="map" class="map" aria-label="Mapa de tareas. Arrastrá para moverte, usá la rueda para acercarte.">
+    <div class="grid"></div>
+    <svg class="land" aria-hidden="true"></svg>
+    <section class="markers" aria-label="Zonas y tareas"></section>
+    <svg id="trail" aria-hidden="true"><path></path></svg>
+    <div class="legend">
+      <b class="mono">PROYECTO &nbsp; / &nbsp; PLATAFORMA</b>
+      <p>Arrastrá para recorrer · Acercate para ver evidencia</p>
+    </div>
+    <div class="rose">
+      N<svg viewBox="0 0 32 50">
+        <path d="M16 5 6 40 16 30 26 40Z" fill="#f9f8e9" stroke="currentColor" />
+        <path d="M16 5 6 40 16 30Z" fill="currentColor" />
+      </svg>
+    </div>
+  </main>
+  <div class="footer">
+    <div class="tools paper">
+      <button data-icon="minus" onclick="plus(.76)" aria-label="Alejar" title="Alejar"></button>
+      <span class="percent"></span>
+      <button data-icon="plus" onclick="plus(1.35)" aria-label="Ampliar" title="Ampliar"></button>
+      <button data-icon="home" onclick="home()" aria-label="Ver todo" title="Ver todo"></button>
+      <button
+        data-icon="lasso"
+        id="lasso"
+        onclick="toggleDraw()"
+        aria-label="Rodear tareas para seleccionar"
+        title="Rodear tareas"></button>
+    </div>
+    <div class="dock">
+      <section id="result" aria-live="polite" hidden class="details paper"></section>
+      <form class="entry paper" onsubmit="submitCommand(event)">
+        <div class="flex">
+          <span id="supervisor"></span
+          ><input
+            autocomplete="off"
+            aria-label="Instrucción al supervisor"
+            id="command"
+            placeholder="Probá «Todo salvo pagos»" />
+          <button
+            class="exampleBtn"
+            type="button"
+            data-icon="help"
+            onclick="help()"
+            aria-label="Ver instrucciones"></button>
+          <button type="submit" class="primary" aria-label="Ver propuesta">
+            <span>Ver propuesta</span
+            ><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M4 12h16m-7-7 7 7-7 7" />
+            </svg>
+          </button>
+        </div>
+        <div class="examples">
+          <button type="button" onclick="suggest('Todo salvo pagos')">Todo salvo pagos</button>
+          <button type="button" onclick="suggest('Solo documentación')">Solo documentación</button>
+          <button type="button" onclick="suggest('¿Qué falta?')">¿Qué falta?</button>
+          <button type="button" onclick="help()">Más…</button>
+        </div>
+      </form>
+    </div>
+    <div class="legendBottom">
+      <div class="mono">DEMO LOCAL</div>
+      <span class="scale"></span><button onclick="help()">Cómo usar Atlas</button>
+    </div>
+  </div>
+  <dialog aria-labelledby="dialogTitle"></dialog>
+  <script>
+    // Adapted from Crew for this standalone mock. License embedded below.
+    // Mascot body paths adapted from OpenMausBot (Apache-2.0), see crew-ui/OPENMAUSBOT-LICENSE
+    // Each body is [path, fit transform, face x, face y].
+    const MASCOT_BODIES = {
+      circle: [
+        'M200 100C200 155.22847 155.22847 200 100 200C44.77153 200 0 155.22847 0 100C0 44.77153 44.77153 0 100 0C155.22847 0 200 44.77153 200 100Z',
+        'translate(0 0) scale(1.142705)',
+        113.82,
+        110.27,
+      ],
+      squircle: [
+        'M50 0C83.33333 0 116.66667 0 150 0C177.61424 0 200 22.38576 200 50C200 83.33333 200 116.66667 200 150C200 177.61424 177.61424 200 150 200C116.66667 200 83.33333 200 50 200C22.38576 200 0 177.61424 0 150C0 116.66667 0 83.33333 0 50C0 22.38576 22.38576 0 50 0Z',
+        'translate(0 0) scale(1.142705)',
+        111.78,
+        111.79,
+      ],
+      capsule: [
+        'M100 0C141.42136 0 175 33.57864 175 75C175 91.66667 175 108.33333 175 125C175 166.42136 141.42136 200 100 200C58.57864 200 25 166.42136 25 125C25 108.33333 25 91.66667 25 75C25 33.57864 58.57864 0 100 0Z',
+        'translate(0 0) scale(1.142705)',
+        113.82,
+        131.68,
+      ],
+      hexagon: [
+        'M94.90777 4.94C98.30259 2.98 101.69741 2.98 105.09223 4.94C129.98757 19.31333 154.88292 33.68667 179.77826 48.06C183.17308 50.02 184.87049 52.96 184.87049 56.88C184.87049 85.62667 184.87049 114.37333 184.87049 143.12C184.87049 147.04 183.17308 149.98 179.77826 151.94C154.88292 166.31333 129.98757 180.68667 105.09223 195.06C101.69741 197.02 98.30259 197.02 94.90777 195.06C70.01243 180.68667 45.11708 166.31333 20.22174 151.94C16.82692 149.98 15.12951 147.04 15.12951 143.12C15.12951 114.37333 15.12951 85.62667 15.12951 56.88C15.12951 52.96 16.82692 50.02 20.22174 48.06C45.11708 33.68667 70.01243 19.31333 94.90777 4.94Z',
+        'translate(-4.1077 -4.1077) scale(1.183782)',
+        112.26,
+        110.7,
+      ],
+      drop: [
+        'M100 3C160.84 78.2235 178 103.298 178 119C178 162.07821 143.07821 197 100 197C56.92179 197 22 162.07821 22 119C22 103.298 39.16 78.2235 100 3Z',
+        'translate(-3.5341 -3.5341) scale(1.178046)',
+        112.47,
+        138.8,
+      ],
+      shield: [
+        'M57.25 38.475C85.75 12.825 114.25 12.825 142.75 38.475C153.89667 76.64167 165.04333 114.80833 176.19 152.975C188.73 184.325 179.325 200 147.975 200C115.99167 200 84.00833 200 52.025 200C20.675 200 11.27 184.325 23.81 152.975C34.95667 114.80833 46.10333 76.64167 57.25 38.475Z',
+        'translate(-12.1611 -24.3222) scale(1.264316)',
+        112.38,
+        170.61,
+      ],
+    }
+    const MASCOT_COLORS = {
+      green: '#009957',
+      blue: '#377FE6',
+      red: '#D94B52',
+      orange: '#E78531',
+      purple: '#8057C8',
+      cyan: '#0EA5C6',
+      pink: '#D84F8B',
+      yellow: '#D8A729',
+      teal: '#01A492',
+      coral: '#E5634E',
+    }
+    const MASCOT_SILVER = '#A8ADB4'
+    const MASCOT_AGENTS = {
+      alex: ['squircle', 'purple'],
+      developer: ['circle', 'blue'],
+      supervisor: ['squircle', 'purple'],
+      reviewer: ['shield', 'teal'],
+      workflow: ['hexagon', 'teal'],
+      'schema-forge-developer': ['capsule', 'orange'],
+      qa: ['circle', 'pink'],
+      'token-saver': ['capsule', 'yellow'],
+      coordinator: ['drop', 'orange'],
+      documentarian: ['drop', 'cyan'],
+      'tenant-fixer': ['shield', 'coral'],
+      EtendoAgent: ['shield', 'green'],
+    }
+    const SVG_NS = 'http://www.w3.org/2000/svg'
+    let mascotCount = 0
+    function mascotMix(hex, to, amount) {
+      const value = parseInt(hex.slice(1), 16)
+      return (
+        '#' +
+        [value >> 16, (value >> 8) & 255, value & 255]
+          .map(channel =>
+            Math.round(channel + (to - channel) * amount)
+              .toString(16)
+              .padStart(2, '0'),
+          )
+          .join('')
+      )
+    }
+    function mascotLook(name) {
+      if (Object.hasOwn(MASCOT_AGENTS, name)) return MASCOT_AGENTS[name]
+      let hash = 2166136261
+      for (const char of name) hash = Math.imul(hash ^ char.codePointAt(0), 16777619) >>> 0
+      const bodies = Object.keys(MASCOT_BODIES),
+        colors = Object.keys(MASCOT_COLORS)
+      return [bodies[hash % bodies.length], colors[(hash >>> 8) % colors.length]]
+    }
+    function svgNode(tag, attributes, children = []) {
+      const node = document.createElementNS(SVG_NS, tag)
+      for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value)
+      node.append(...children)
+      return node
+    }
+    function mascot(name, size = 32, dormant = false) {
+      const label = String(name || 'Agente')
+
+      const [body, color] = mascotLook(label)
+      const [path, fit, faceX, faceY] = MASCOT_BODIES[body]
+      const tint = dormant ? MASCOT_SILVER : MASCOT_COLORS[color]
+      const id = 'mascot-' + ++mascotCount
+      const gradient = svgNode('linearGradient', { id, x1: '1', y1: '0', x2: '0', y2: '1' }, [
+        svgNode('stop', { offset: '0%', 'stop-color': mascotMix(tint, 255, 0.55) }),
+        svgNode('stop', { offset: '55%', 'stop-color': tint }),
+        svgNode('stop', { offset: '100%', 'stop-color': mascotMix(tint, 0, 0.42) }),
+      ])
+      const face = svgNode(
+        'g',
+        { transform: 'translate(' + faceX + ' ' + faceY + ') scale(0.791)', fill: '#ffffff' },
+        [
+          svgNode('rect', { x: '-37', y: '-28', width: '20', height: '47', rx: '10' }),
+          svgNode('rect', { x: '17', y: '-28', width: '20', height: '47', rx: '10' }),
+          svgNode('path', {
+            d: 'M-13 30 Q0 42 13 30',
+            fill: 'none',
+            stroke: '#ffffff',
+            'stroke-width': '7',
+            'stroke-linecap': 'round',
+          }),
+        ],
+      )
+      const svg = svgNode(
+        'svg',
+        {
+          width: String(size),
+          height: String(size),
+          viewBox: '-15 -15 258.541 258.541',
+          role: 'img',
+          'aria-label': label,
+          class: 'mascot',
+        },
+        [
+          svgNode('defs', {}, [gradient]),
+          svgNode('path', { transform: fit, d: path, fill: 'url(#' + id + ')' }),
+          face,
+        ],
+      )
+      return svg
+    }
+
+    const roles = ['developer', 'reviewer', 'qa', 'documentarian', 'supervisor'],
+      names = ['Developer', 'Reviewer', 'QA', 'Docs', 'Supervisor']
+    const face = (i, n = 29) => mascot(roles[i], n).outerHTML
+    const buckets = ['En curso', 'Tu decisión', 'Versión interna']
+    const areas = ['Pedidos', 'Pagos', 'Acceso', 'Documentación']
+    function seed() {
+      return [
+        [
+          'APP-81',
+          'Historial',
+          'Historial de pedidos',
+          0,
+          0,
+          0,
+          0,
+          'Developer está ajustando la paginación.',
+        ],
+        [
+          'PAY-26',
+          'Reintentos',
+          'Evitar el doble cobro al reintentar',
+          1,
+          2,
+          0,
+          0,
+          'QA reproduce un reintento en Safari. Falta una prueba.',
+        ],
+        [
+          'API-45',
+          'Sesiones',
+          'Renovar sesiones vencidas',
+          2,
+          1,
+          0,
+          0,
+          'Reviewer todavía no aprobó los cambios.',
+        ],
+        ['APP-64', 'Filtros', 'Filtrar pedidos por fecha', 0, 1, 1, 18],
+        ['PAY-18', 'Reintegros', 'Calcular reintegros parciales', 1, 2, 1, 24],
+        ['DOC-37', 'Guía de API', 'Actualizar la guía de API', 3, 3, 1, 7],
+        ['ACC-52', 'Ingreso', 'Simplificar el inicio de sesión', 2, 2, 1, 15],
+        ['PAY-21', 'Cobros', 'Conciliar cobros pendientes', 1, 1, 1, 32],
+        ['APP-78', 'Exportar CSV', 'Exportar pedidos en CSV', 0, 0, 1, 12],
+        ['DOC-21', 'Ejemplos', 'Actualizar ejemplos de integración', 3, 3, 2, 5],
+        ['APP-51', 'Etiquetas', 'Etiquetas para pedidos', 0, 0, 2, 13],
+        ['ACC-19', 'Permisos', 'Verificar permisos de consulta', 2, 2, 2, 22],
+      ].map(([id, short, name, area, agent, state, tests, note], i) => ({
+        id,
+        short,
+        name,
+        area,
+        agent,
+        state,
+        tests,
+        note,
+        i,
+      }))
+    }
+    const $ = s => document.querySelector(s),
+      map = $('#map'),
+      dialog = $('dialog')
+    const icons = {
+      reset: 'M3 4v6h6M3 10a9 9 0 1 1 2 8',
+      home: 'M3 9V4h6M15 4h6v5M3 15v5h6M15 20h6v-5M10 12h4',
+      plus: 'M4 12h16M12 4v16',
+      minus: 'M4 12h16',
+      lasso: 'M6 17C-4 10 6 2 13 3s13 9 5 13-13 1-10-2c4-3 8 6 1 7',
+      help: 'M9 9a3 3 0 1 1 4 3q-1 1-1 3m0 2v.1M12 2a10 10 0 1 1-.1 0Z',
+      close: 'M5 5l14 14M19 5 5 19',
+    }
+    const icon = k =>
+      `<svg viewBox="0 0 24 24" class="icon" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${icons[k]}"/></svg>`
+    document.querySelectorAll('[data-icon]').forEach(el => (el.innerHTML = icon(el.dataset.icon)))
+    $('#supervisor').innerHTML = face(4, 32)
+    const tones = ['#1b537f', '#98461f', '#105e52']
+    const palette = [
+      ['#e0eef6', '#c9dff0', '#aecfe8', '#90bcde', '#79acd7', '#477fa8'],
+      ['#fff1d3', '#ffe2b2', '#ffd199', '#ffbe87', '#faac73', '#ce8153'],
+      ['#e1f3e4', '#c5eacf', '#abe0bf', '#8ccfae', '#73c39f', '#398a70'],
+    ]
+    let jobs = seed(),
+      undoStack = [],
+      plan = null,
+      focus = null,
+      drawing = false,
+      layout = [],
+      pos = [],
+      bounds,
+      base = 1,
+      cam = { x: 0, y: 0, z: 1 },
+      portrait = false,
+      compact = false
+    const by = n => jobs.filter(j => j.state === n)
+    const tone = s => '--tone:' + tones[s]
+    const worldW = 1200,
+      worldH = 535
+    const ctr = () => ({
+      x: map.clientWidth / 2,
+      y: (map.clientHeight - $('.footer').offsetHeight - (compact ? 45 : 0)) / 2 + (compact ? 0 : 15),
+    })
+    const rnd = x => Math.abs(Math.sin(x * 1071.1) * 7654.98) % 1
+    function ring(cx, cy, rx, ry, k, r, alt = 0) {
+      const points = []
+      for (let i = 0; i < 145; i++) {
+        const a = (i * Math.PI) / 72
+        const d =
+          r *
+          (1 +
+            0.065 * Math.sin(a * 3 + k * 2 + r) +
+            0.059 * Math.cos(a * 5 + k - 0.6 * r) +
+            0.029 * Math.sin(a * 8 + k * 4 + r) +
+            0.016 * Math.sin(a * 13 + k * 2) +
+            0.009 * Math.cos(a * 22 + k))
+        const x = cx + rx * (d * Math.cos(a) + 0.17 * (1 - r)),
+          y = cy + ry * (d * Math.sin(a) + 0.2 * (1 - r))
+        points.push(x.toFixed(1) + ' ' + y.toFixed(1))
+      }
+      return 'M' + points.join('L') + 'Z'
+    }
+    function island({ x, y, rx, ry }, k) {
+      const colors = palette[k]
+      let svg = ''
+      for (const r of [1.15, 1.09, 1.04])
+        svg += `<path d="${ring(x, y, rx, ry, k, r)}" fill="none" stroke="#77adb1" stroke-width=".85" opacity=".5"/>`
+      for (let i = 0; i < 17; i++) {
+        const r = 1 - 0.056 * i
+        svg += `<path d="${ring(x, y, rx, ry, k, r)}" fill="${i % 3 === 0 ? colors[Math.min(4, i / 3)] : 'none'}" stroke="${i ? colors[5] : '#fffef4'}" stroke-opacity="${i ? 0.38 : 0.95}" stroke-width="${i ? 0.7 : 5}"/>`
+      }
+      for (let i = 0; i < 115; i++) {
+        const theta = rnd(i + k * 13) * 6.28,
+          d = 0.3 + rnd(300 + i) * 0.65
+        const px = x + rx * d * Math.cos(theta),
+          py = y + ry * d * Math.sin(theta)
+        svg += `<circle cx="${px}" cy="${py}" r="${i % 7 === 0 ? 1.65 : 0.72}" fill="${colors[5]}" opacity=".4"/>`
+      }
+      return svg
+    }
+    function initWorld() {
+      const w = map.clientWidth,
+        h = map.clientHeight
+      compact = matchMedia('(max-width:820px),(max-height:600px)').matches
+      portrait = w / h < 0.94
+      const availH = h - $('.entry').offsetHeight - (compact ? 66 : 40)
+      bounds = portrait ? { w: 370, h: 584 } : { w: worldW, h: worldH }
+      base = Math.max(0.26, Math.min(w / bounds.w, availH / bounds.h))
+      layout = portrait
+        ? [
+            { x: 184, y: 87, rx: 157, ry: 65, title: 31 },
+            { x: 181, y: 282, rx: 164, ry: 104, title: 185 },
+            { x: 186, y: 489, rx: 158, ry: 69, title: 411 },
+          ]
+        : [
+            { x: 190, y: 274, rx: 158, ry: 153, title: 98 },
+            { x: 589, y: 277, rx: 213, ry: 205, title: 49 },
+            { x: 1001, y: 252, rx: 166, ry: 154, title: 75 },
+          ]
+      $('.land').setAttribute('width', bounds.w)
+      $('.land').setAttribute('height', bounds.h)
+      $('.land').innerHTML = layout.map(island).join('')
+    }
+    function arrange() {
+      pos = []
+      layout.forEach((region, s) => {
+        const items = by(s),
+          n = items.length
+        const cols = portrait ? Math.min(3, n) : n === 3 ? 2 : Math.min(3, Math.ceil(Math.sqrt(n * 0.7)))
+        const rows = Math.ceil(n / cols)
+        items.forEach((j, i) => {
+          const row = Math.floor(i / cols),
+            rowLen = Math.min(cols, n - row * cols)
+          const dx = (i % cols) - (rowLen - 1) * 0.5
+          const dy = row - (rows - 1) * 0.5
+          const x = region.x + dx * (portrait ? 108 : cols === 3 ? 103 : region.rx * 0.8)
+          const y =
+            region.y +
+            dy * (portrait ? (n > 6 ? 49 : 78) : rows === 3 ? region.ry * 0.55 : region.ry * 0.73) +
+            (portrait ? 6 : 0)
+          pos[j.i] = { x, y }
+        })
+      })
+    }
+    function markers() {
+      $('.undo').hidden = !undoStack.length || !result.hidden
+      arrange()
+      $('.stats').innerHTML = buckets
+        .map(
+          (name, s) =>
+            `<button style="${tone(s)}" onclick="zone(${s})"><i></i><span>${name}</span> <b>${by(s).length}</b></button>`,
+        )
+        .join('')
+      $('.markers').innerHTML =
+        layout
+          .map(
+            (r, s) =>
+              `<button class="title" style="${tone(s)}" onclick="zone(${s})">${buckets[s]} · ${by(s).length}</button>`,
+          )
+          .join('') +
+        jobs
+          .map(j => {
+            const pick = plan?.includes(j.i)
+            return `<button class="marker ${by(j.state).length > 6 ? 'dense' : ''} ${focus === j.i ? 'active' : ''} ${j.state === 1 ? 'hot' : ''} ${pick ? 'picked' : plan && j.state !== 1 ? 'low' : ''}" data-id="${j.i}" style="${tone(j.state)}" aria-label="${j.id} · ${j.name} · ${buckets[j.state]}" onclick="detail(${j.i})"><span class="pin">${face(j.agent, 48)}<span class="badge ${!j.state ? 'wait' : ''}">${pick ? '✓' : j.state === 1 ? '!' : j.state === 2 ? '✓' : '…'}</span></span>
+ <span class="label">${j.short}<span class="id">${j.id}</span><span class="info">${names[j.agent]} · ${j.tests ? j.tests + ' pruebas ✓' : 'En curso'}</span></span></button>`
+          })
+          .join('')
+      paint()
+    }
+    function paint(animate = false) {
+      map.classList.toggle('ease', animate)
+      const sc = base * cam.z
+      const tr = p => ({ left: cam.x + p.x * sc + 'px', top: cam.y + p.y * sc + 'px' })
+      $('.land').style.transform = `translate(${cam.x}px,${cam.y}px) scale(${sc})`
+      $('.grid').style.backgroundSize = sc * 66 + 'px ' + sc * 66 + 'px'
+      $('.grid').style.backgroundPosition = cam.x + 'px ' + cam.y + 'px'
+      const level = cam.z < 0.8 ? 'low' : cam.z > 1.6 ? 'high' : 'mid'
+      map.dataset.detail = level
+      map.classList.toggle(
+        'atHome',
+        Math.abs(cam.z - 1) < 0.01 && Math.abs(cam.x + (bounds.w * sc) / 2 - ctr().x) < 0.01,
+      )
+      map.style.setProperty('--pin', Math.min(76, Math.max(16, (portrait ? 36 : 47) * sc)) + 'px')
+      map.style.setProperty('--label', Math.min(15, Math.max(10.5, (portrait ? 12 : 13) * sc)) + 'px')
+      $('.percent').textContent = Math.round(cam.z * 100) + '%'
+      document
+        .querySelectorAll('.title')
+        .forEach((el, s) => Object.assign(el.style, tr({ x: layout[s].x, y: layout[s].title })))
+      document.querySelectorAll('.marker').forEach(el => Object.assign(el.style, tr(pos[+el.dataset.id])))
+    }
+    function center(p, z, animate = true) {
+      const c = ctr()
+      cam = { x: c.x - p.x * z * base, y: c.y - p.y * z * base, z }
+      paint(animate)
+    }
+    function home(animate = true) {
+      let z = 1
+      if (!result.hidden && !portrait) z = Math.max(0.82, Math.min(1, (ctr().y * 2 - 28) / (bounds.h * base)))
+      if (!result.hidden && portrait && undoStack.length && !plan) z = 0.86
+      center({ x: bounds.w / 2, y: bounds.h / 2 }, z, animate)
+      const gap = cam.y + layout[1].title * z * base
+      if (!portrait && gap < 31) {
+        cam.y += 31 - gap
+        paint(animate)
+      }
+    }
+    function zone(s) {
+      if (!by(s).length) {
+        closePanel()
+        feedback('Zona vacía', 'No hay tareas en esta zona.')
+        return
+      }
+      if (!plan) closePanel()
+      center(layout[s], portrait ? 1.42 : 1.8)
+    }
+    function zoom(z, p, animate = false) {
+      z = Math.max(0.6, Math.min(4.5, z))
+      cam.x = p.x - ((p.x - cam.x) * z) / cam.z
+      cam.y = p.y - ((p.y - cam.y) * z) / cam.z
+      cam.z = z
+      paint(animate)
+    }
+    function plus(amount) {
+      zoom(cam.z * amount, ctr(), true)
+    }
+    const result = $('#result'),
+      input = $('#command')
+    const btn = (label, fn, style = 'outline') => `<button class="${style}" onclick="${fn}">${label}</button>`
+    const closeBtn = () => btn(icon('close'), 'closePanel();home()', 'close')
+    function panel(content) {
+      $('.undo').hidden = true
+      result.innerHTML = content
+      result.hidden = false
+      result.scrollTop = 0
+      result.querySelectorAll('.close').forEach(el => el.setAttribute('aria-label', 'Cerrar'))
+    }
+    function feedback(title, msg, extra = '') {
+      panel(`<div class="between"><h2>${title}</h2>${closeBtn()}</div><p>${msg}</p>${extra}`)
+    }
+    function closePanel() {
+      input.value = ''
+      plan = null
+      focus = null
+      drawing = false
+      map.removeAttribute('data-draw')
+      $('#lasso').setAttribute('aria-pressed', 'false')
+      result.hidden = true
+      result.innerHTML = ''
+      markers()
+    }
+    function detail(i) {
+      if (!plan) input.value = ''
+      focus = i
+      const j = jobs[i],
+        chosen = plan?.includes(i)
+      const message =
+        j.state === 0
+          ? j.note
+          : j.state === 2
+            ? 'Ya forma parte de la versión interna.'
+            : plan
+              ? chosen
+                ? 'Esta tarea avanzaría al confirmar.'
+                : 'Esta tarea quedaría en espera.'
+              : 'Revisada y lista para la versión interna. Espera tu decisión.'
+      const actions = plan
+        ? `${j.state === 1 ? btn(chosen ? 'Quitar de la propuesta' : 'Incluir en la propuesta', 'togglePick(' + i + ')') : ''}${btn('Volver a la propuesta', 'preview(plan)', 'primary')}`
+        : j.state === 1
+          ? btn('Proponer solo esta tarea', 'preview([' + i + '])', 'primary')
+          : btn('Volver al mapa', 'closePanel();home()')
+      panel(`<div class="between"><div class="flex">${face(j.agent, 38)}<div><small>${j.id} · ${areas[j.area]} · ${names[j.agent]}</small><h2>${j.name}</h2></div></div>${closeBtn()}</div>
+ <p>${message}</p><div class="code mono">${j.tests ? '✓ ' + j.tests + ' de ' + j.tests + ' pruebas · Revisión aprobada' : 'En curso · Sin verificación final'}</div><div class="action">${actions}</div>`)
+      markers()
+      center(pos[i], portrait ? 2.25 : 2.2)
+    }
+    function togglePick(i) {
+      input.value = ''
+      const next = plan.includes(i) ? plan.filter(x => x !== i) : [...plan, i]
+      if (!next.length) {
+        closePanel()
+        home()
+        return
+      }
+      preview(next)
+    }
+    function preview(ids) {
+      if (drawing) {
+        drawing = false
+        map.removeAttribute('data-draw')
+        $('#lasso').setAttribute('aria-pressed', 'false')
+      }
+      focus = null
+      plan = by(1)
+        .filter(j => ids.includes(j.i) && j.tests > 0)
+        .map(j => j.i)
+      const remain = by(1).filter(j => !plan.includes(j.i))
+      if (!plan.length) {
+        plan = null
+        feedback('Sin tareas para mover', 'Elegí verificadas de la zona «Tu decisión».')
+        markers()
+        home()
+        return
+      }
+      panel(`<div class="between"><h2>${plan.length} ${plan.length === 1 ? 'avanzaría' : 'avanzarían'} · ${remain.length} en espera</h2>${closeBtn()}</div>
+ <p>Solo esta versión interna. ${remain.length ? 'Quedan fuera ' + remain.map(j => j.id).join(' y ') + '.' : 'Todas las verificadas entrarían.'} Sin cambios en producción.</p>
+ <div class="sub">${plan.map(i => btn(jobs[i].id + ' ↗', 'detail(' + i + ')')).join('')}</div>
+ <div class="action">${btn('Cancelar', 'closePanel();home()')}${btn('Confirmar ' + plan.length, 'confirmPlan()', 'primary')}</div>`)
+      markers()
+      home()
+    }
+    function confirmPlan() {
+      if (!plan?.length) return
+      input.value = ''
+      undoStack.push([...plan])
+      plan.forEach(i => (jobs[i].state = 2))
+      const n = plan.length
+      closePanel()
+      panel(
+        `<div class="toast"><strong>${n === 1 ? '1 tarea incluida' : n + ' tareas incluidas'} · Versión interna</strong>${btn('Deshacer', 'undo()', 'primary')}${closeBtn()}</div>`,
+      )
+      home()
+    }
+    function undo() {
+      if (!undoStack.length) return
+      input.value = ''
+      undoStack.pop().forEach(i => (jobs[i].state = 1))
+      closePanel()
+      panel(`<div class="toast"><strong>Cambio deshecho · Lote restaurado</strong>${closeBtn()}</div>`)
+      home()
+    }
+    function reset() {
+      jobs = seed()
+      undoStack = []
+      input.value = ''
+      closePanel()
+      home()
+    }
+    function suggest(text) {
+      if (dialog.open) dialog.close()
+      input.value = text
+      submitCommand()
+    }
+    function submitCommand(ev) {
+      ev?.preventDefault()
+      const q = input.value
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[¿?¡!.]/g, '')
+        .trim()
+        .replace(/\s+/g, ' ')
+      if (!q) {
+        help()
+        return
+      }
+      const instruction = input.value
+      input.blur()
+      closePanel()
+      input.value = instruction
+      const ready = by(1)
+      const unit = jobs.find(j => j.id.toLowerCase() === q)
+      if (unit) {
+        detail(unit.i)
+        return
+      }
+      const single = jobs.find(j => q === 'integrar ' + j.id.toLowerCase())
+      if (single) {
+        preview([single.i])
+        return
+      }
+      if (q === 'deshacer' && undoStack.length) {
+        undo()
+        return
+      }
+      if (/^(que falta|pendientes|que esta en curso|en curso)$/.test(q)) {
+        listAll(0)
+        return
+      }
+      if (/^(pagos|ver pagos|mostrar pagos|mostrame pagos)$/.test(q)) {
+        listAll(3)
+        return
+      }
+      if (/^(todo|todas|avanza con todo|todas las verificadas)$/.test(q)) {
+        preview(ready.map(j => j.i))
+        return
+      }
+      if (
+        /^(avanza con |inclui |aproba )?(todo|todas|las verificadas|todo lo verificado|todas las verificadas) (salvo|menos|excepto|sin) (los )?pagos$/.test(
+          q,
+        )
+      ) {
+        preview(ready.filter(j => j.area !== 1).map(j => j.i))
+        return
+      }
+      const area = areas.findIndex(
+        a =>
+          q ===
+          'solo ' +
+            a
+              .toLowerCase()
+              .normalize('NFD')
+              .replace(/[\u0300-\u036f]/g, ''),
+      )
+      if (area !== -1) {
+        preview(ready.filter(j => j.area === area).map(j => j.i))
+        return
+      }
+      feedback(
+        'No cambié el lote',
+        'En esta demo podés escribir «Todo salvo pagos», «Solo documentación» o el ID de una tarea.',
+        `<div class="sub">${btn('Ver instrucciones', 'help()')}</div>`,
+      )
+    }
+    input.addEventListener('input', () => {
+      if (result.hidden) return
+      const instruction = input.value
+      closePanel()
+      input.value = instruction
+      home()
+    })
+    function modal(title, body) {
+      dialog.innerHTML = `<div class="between"><h2 id="dialogTitle">${title}</h2><button aria-label="Cerrar" onclick="dialog.close()">${icon('close')}</button></div>${body}`
+      if (!dialog.open) dialog.showModal()
+    }
+    function help() {
+      modal(
+        'Cómo usar Atlas',
+        `<p>Arrastrá el mapa para recorrerlo. Usá la rueda o dos dedos para acercarte y descubrir más datos. Tocá una cara para ver la evidencia.</p><p>Con el lazo, rodeá un grupo de tareas verificadas. Podés revisar una propuesta antes de confirmarla.</p><h3>Probá una instrucción</h3>${['Todo salvo pagos', 'Solo documentación', 'Solo pagos', 'Todas las verificadas', '¿Qué falta?', 'Ver pagos', 'APP-64', ...(undoStack.length ? ['Deshacer'] : [])].map(s => btn(s, "suggest('" + s + "')", 'item')).join('')}<p>Simulación local. Todas las decisiones se limitan a esta sesión.</p>`,
+      )
+    }
+    function listAll(filter = -1) {
+      const list = jobs.filter(j => filter === -1 || (filter === 3 ? j.area === 1 : j.state === filter))
+      modal(
+        filter === 3 ? 'Pagos' : filter === 0 ? 'Qué falta' : '12 tareas',
+        [1, 0, 2]
+          .map(s => {
+            const group = list.filter(j => j.state === s)
+            return group.length
+              ? `<h3>${buckets[s]} · ${group.length}</h3>` +
+                  group
+                    .map(
+                      j =>
+                        `<button class="item" onclick="dialog.close();detail(${j.i})">${face(j.agent, 30)}<span>${j.name}<small style="display:block">${j.note || names[j.agent] + ' · ' + j.tests + ' pruebas aprobadas'}</small></span><code>${j.id}</code></button>`,
+                    )
+                    .join('')
+              : ''
+          })
+          .join(''),
+      )
+    }
+    const pointers = new Map()
+    let start = null,
+      moved = false,
+      lastDist = null,
+      path = []
+    function toggleDraw() {
+      input.value = ''
+      if (drawing) {
+        closePanel()
+        return
+      }
+      closePanel()
+      drawing = true
+      map.setAttribute('data-draw', '')
+      $('#lasso').setAttribute('aria-pressed', 'true')
+      feedback('Rodeá las tareas verificadas', 'Dibujá un contorno sobre el mapa para preparar tu propuesta.')
+      home()
+    }
+    function inside(point, pts) {
+      let inPoly = false
+      for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const a = pts[i],
+          b = pts[j]
+        if (a.y > point.y !== b.y > point.y && point.x < ((b.x - a.x) * (point.y - a.y)) / (b.y - a.y) + a.x)
+          inPoly = !inPoly
+      }
+      return inPoly
+    }
+    const point = e => ({
+      x: e.clientX - map.getBoundingClientRect().left,
+      y: e.clientY - map.getBoundingClientRect().top,
+    })
+    const dst = (a, b) => Math.hypot(a.x - b.x, a.y - b.y)
+    map.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return
+      const p = point(e)
+      pointers.set(e.pointerId, p)
+      if (pointers.size === 1) {
+        start = p
+        moved = false
+        if (drawing) {
+          path = [p]
+          map.setPointerCapture(e.pointerId)
+        }
+      } else if (pointers.size === 2) {
+        moved = true
+        lastDist = dst(...pointers.values())
+      }
+    })
+    map.addEventListener('pointermove', e => {
+      if (!pointers.has(e.pointerId)) return
+      const prev = pointers.get(e.pointerId),
+        p = point(e)
+      pointers.set(e.pointerId, p)
+      if (!moved && dst(p, start) < 5) return
+      moved = true
+      map.setPointerCapture(e.pointerId)
+      if (drawing) {
+        path.push(p)
+        $('#trail path').setAttribute('d', 'M' + path.map(pt => pt.x + ' ' + pt.y).join('L') + 'Z')
+        return
+      }
+      map.setAttribute('data-grab', '')
+      if (pointers.size === 2) {
+        const [a, b] = pointers.values(),
+          d = dst(a, b)
+        if (lastDist > 0) zoom((cam.z * d) / lastDist, { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 })
+        lastDist = d
+      }
+      const n = pointers.size
+      cam.x += (p.x - prev.x) / n
+      cam.y += (p.y - prev.y) / n
+      paint()
+    })
+    function endPointer(e) {
+      if (!pointers.delete(e.pointerId)) return
+      if (!pointers.size) {
+        map.removeAttribute('data-grab')
+        if (drawing) {
+          $('#trail path').setAttribute('d', '')
+          if (e.type === 'pointercancel') {
+            closePanel()
+            return
+          }
+          const ids = by(1)
+            .filter(j =>
+              inside({ x: pos[j.i].x * base * cam.z + cam.x, y: pos[j.i].y * base * cam.z + cam.y }, path),
+            )
+            .map(j => j.i)
+          preview(ids)
+        }
+      }
+    }
+    window.addEventListener('pointerup', endPointer)
+    window.addEventListener('pointercancel', endPointer)
+    map.addEventListener(
+      'click',
+      e => {
+        if (moved && e.detail) {
+          e.preventDefault()
+          e.stopPropagation()
+        }
+      },
+      true,
+    )
+    map.addEventListener(
+      'wheel',
+      e => {
+        e.preventDefault()
+        zoom(cam.z * Math.exp(-e.deltaY * 0.0018), point(e))
+      },
+      { passive: false },
+    )
+    map.addEventListener('dblclick', e => {
+      if (!e.target.closest('button')) zoom(cam.z * 1.6, point(e), true)
+    })
+    document.addEventListener('keydown', e => {
+      if (dialog.open) return
+      if (e.key === 'Escape') {
+        input.blur()
+        closePanel()
+        home()
+        return
+      }
+      if (e.target === input) return
+      if (e.key === '/') {
+        e.preventDefault()
+        input.focus()
+        return
+      }
+      if (e.key === '+' || e.key === '=') plus(1.35)
+      if (e.key === '-') plus(0.76)
+      if (e.key === '0') home()
+      if (e.key.toLowerCase() === 'l') toggleDraw()
+      if ((e.ctrlKey || e.metaKey) && e.key === 'z') {
+        e.preventDefault()
+        undo()
+      }
+    })
+    function resize() {
+      initWorld()
+      markers()
+      home(false)
+      if (focus !== null) center(pos[focus], 2.2, false)
+    }
+    window.addEventListener('resize', resize)
+    resize()
+  </script>
+  <!-- OpenMausBot license
+
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
+
+   APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+   Copyright [yyyy] [name of copyright owner]
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+
+--></html>

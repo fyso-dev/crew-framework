@@ -1,0 +1,2182 @@
+<!doctype html>
+<html lang="es">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Frontera · Crew</title>
+  <style>
+    :root {
+      --ink: #202622;
+      --green: #006952;
+      --gold: #a34513;
+      --rust: #da5825;
+      --mut: #646a67;
+      --line: #272e241f;
+      --bg: #f8f8f3;
+      --mono: ui-monospace, 'SFMono-Regular', Menlo, monospace;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font:
+        15px/1.45 -apple-system,
+        BlinkMacSystemFont,
+        'Segoe UI',
+        Arial,
+        sans-serif;
+    }
+    button,
+    input,
+    select {
+      color: inherit;
+      font: inherit;
+    }
+    button {
+      border: 1px solid transparent;
+      background: transparent;
+      display: inline-flex;
+      justify-content: center;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+      font-weight: 520;
+      padding: 8px 12px;
+      border-radius: 9px;
+      transition:
+        background 0.16s,
+        border-color 0.16s;
+    }
+    button:hover {
+      background: #1d39240a;
+      border-color: var(--line);
+    }
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible {
+      outline: 2px solid var(--green);
+      outline-offset: 3px;
+    }
+    button:disabled {
+      opacity: 0.4;
+      cursor: default;
+    }
+    h1,
+    h2,
+    h3,
+    p {
+      margin: 0;
+    }
+    p {
+      line-height: 1.55;
+      color: var(--mut);
+    }
+    h1 {
+      font-size: clamp(30px, 3.55vw, 56px);
+      line-height: 1.06;
+      font-weight: 535;
+      letter-spacing: -0.058em;
+      text-wrap: balance;
+    }
+    h2 {
+      font-size: 26px;
+      line-height: 1.16;
+      letter-spacing: -0.045em;
+      font-weight: 590;
+    }
+    h3 {
+      font-size: 16px;
+      font-weight: 590;
+      letter-spacing: -0.02em;
+    }
+    small,
+    .mono,
+    .tag,
+    .zone,
+    time,
+    kbd {
+      font: 12px/1.5 var(--mono);
+      color: var(--mut);
+    }
+    header,
+    .pair,
+    .row,
+    .control,
+    .title,
+    .summary,
+    .choices,
+    .prompt,
+    .bar,
+    .switch,
+    .team,
+    .legend {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    header,
+    .row,
+    .bar,
+    .title,
+    .summary {
+      justify-content: space-between;
+    }
+    header {
+      height: 66px;
+      padding: 0 4%;
+      font-size: 13px;
+      border-bottom: 1px solid var(--line);
+    }
+    .logo {
+      display: flex;
+      align-items: center;
+      font-weight: 720;
+      letter-spacing: -1px;
+      font-size: 21px;
+      gap: 8px;
+    }
+    .logo i {
+      width: 21px;
+      height: 18px;
+      background: currentColor;
+      transform: skew(-18deg);
+      clip-path: polygon(
+        0 30%,
+        24% 30%,
+        24% 100%,
+        38% 100%,
+        38% 0,
+        62% 0,
+        62% 100%,
+        76% 100%,
+        76% 16%,
+        100% 16%,
+        100% 100%,
+        0 100%
+      );
+    }
+    .crumb {
+      color: var(--mut);
+      border-left: 1px solid var(--line);
+      padding-left: 16px;
+      margin-left: 6px;
+    }
+    .icon {
+      width: 17px;
+      height: 17px;
+      flex: none;
+    }
+    .control {
+      gap: 4px;
+    }
+    .outline {
+      background: #ffffff7c;
+      border: 1px solid var(--line);
+      font-size: 13px;
+    }
+    .solid {
+      background: var(--ink);
+      color: white;
+      padding: 10px 17px;
+    }
+    .solid:hover {
+      background: #38443e;
+    }
+    .green,
+    .yes {
+      color: var(--green);
+    }
+    .amber {
+      color: var(--gold);
+    }
+    .clean {
+      font-size: 13px;
+      color: var(--mut);
+    }
+    .tag {
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      font-size: 10.5px;
+      font-weight: 580;
+    }
+    main {
+      max-width: 1610px;
+      margin: auto;
+      padding: 0 4%;
+    }
+    .title {
+      padding: clamp(23px, 4vh, 48px) 0 26px;
+      align-items: end;
+    }
+    .title p {
+      margin-top: 11px;
+      font-size: 16px;
+    }
+    .team {
+      gap: 1px;
+    }
+    .team button {
+      border-radius: 50%;
+      padding: 1px;
+    }
+    .team button:hover {
+      transform: translateY(-4px);
+    }
+    .mascot {
+      display: block;
+      flex: none;
+    }
+    .field {
+      position: relative;
+      border-top: 1px solid var(--line);
+      border-bottom: 1px solid var(--line);
+      background: radial-gradient(#21372f14 0.75px, transparent 0.95px) 0 0/16px 16px;
+      isolation: isolate;
+    }
+    .field:before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      z-index: -3;
+      background: linear-gradient(90deg, #fafaf505 0%, #fbf3e620 58%, #e5f3eb66 58%, #e6f3ed66 100%);
+    }
+    #zones {
+      display: grid;
+      grid-template-columns: 27% 31% 42%;
+      align-items: center;
+      padding-top: 10px;
+    }
+    .zone {
+      justify-self: start;
+      text-align: left;
+      letter-spacing: 0.025em;
+      font-size: 11px;
+      font-weight: 580;
+      text-transform: uppercase;
+      padding: 6px 10px;
+      border-radius: 5px;
+      gap: 7px;
+    }
+    .zone span {
+      border-radius: 6px;
+      background: #172a2010;
+      padding: 0 6px;
+      font-size: 12px;
+    }
+    .zone:last-child {
+      margin-left: 17%;
+    }
+    #weave {
+      position: relative;
+      height: clamp(345px, 43vh, 485px);
+      overflow: hidden;
+      touch-action: pan-y;
+    }
+    .art {
+      position: absolute;
+      inset: 0;
+      height: 100%;
+      width: 100%;
+      z-index: -1;
+    }
+    .edge {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 58%;
+      border-left: 1px solid #263a30ad;
+      pointer-events: none;
+    }
+    .edge:after,
+    .edge:before {
+      content: '';
+      position: absolute;
+      left: -4px;
+      width: 7px;
+      height: 7px;
+      background: #263a30;
+      transform: rotate(45deg);
+    }
+    .edge:after {
+      bottom: 0;
+    }
+    #frame {
+      position: absolute;
+      inset: 0;
+    }
+    .ticket {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      height: 36px;
+      gap: 7px;
+      border: 1px solid #242b211c;
+      border-radius: 24px;
+      box-shadow: 0 2px 5px #28250b0a;
+      background: #fffefaed;
+      backdrop-filter: blur(5px);
+      font-size: 13px;
+      white-space: nowrap;
+      padding: 4px 12px 4px 6px;
+      transition:
+        left 0.68s cubic-bezier(0.23, 0.77, 0.25, 1),
+        top 0.64s ease,
+        background 0.32s,
+        border-color 0.32s;
+      z-index: 1;
+      max-width: 30%;
+    }
+    .ticket:hover {
+      border-color: var(--ink);
+      background: #fff;
+      z-index: 5;
+    }
+    .ticket b {
+      font-weight: 550;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .ticket .id {
+      font-size: 10.5px;
+      color: var(--mut);
+      font-family: var(--mono);
+    }
+    .ticket.wait {
+      background: #fffcf6;
+      border-color: #cc815e70;
+    }
+    .ticket.hold {
+      border-color: var(--rust);
+      background: #fff3e7;
+    }
+    .ticket.future {
+      border: 1.5px dashed #00735c;
+      background: #f9fffa;
+      color: #00614c;
+    }
+    .ticket.done {
+      color: var(--green);
+      background: #eef8f0;
+      border-color: #8db19e6b;
+    }
+    .ticket .mark {
+      font-size: 14px;
+      line-height: 1;
+    }
+    .ticket.run {
+      padding: 4px 12px 4px 5px;
+    }
+    .ticket.run .mascot {
+      height: 29px;
+      width: 29px;
+    }
+    .ticket[data-move='yes'] {
+      cursor: grab;
+      touch-action: none;
+    }
+    .ticket.dragging {
+      transition: none !important;
+      cursor: grabbing;
+      box-shadow: 0 12px 30px #27382235;
+      z-index: 9;
+    }
+    .ticket.new {
+      outline: 2px solid #216c59;
+      outline-offset: 3px;
+    }
+    .point {
+      border-radius: 50%;
+      width: 7px;
+      height: 7px;
+      background: currentColor;
+      display: inline-block;
+      flex: none;
+    }
+    .foot {
+      padding: 8px 10px 10px;
+      min-height: 45px;
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      align-items: center;
+      gap: 10px;
+    }
+    .foot small {
+      font-size: 11px;
+    }
+    .foot .tag {
+      text-align: center;
+      color: var(--ink);
+    }
+    .foot button {
+      justify-self: end;
+      padding: 5px 7px;
+      color: var(--green);
+      font-size: 12px;
+    }
+    #inputArea {
+      max-width: 962px;
+      margin: 23px auto 0;
+    }
+    .prompt {
+      background: white;
+      border-radius: 17px;
+      box-shadow:
+        0 6px 24px #2731220c,
+        0 2px 4px #27312205;
+      padding: 11px 14px;
+      border: 1px solid #d2d5ce;
+    }
+    .prompt:focus-within {
+      border-color: #4f897b;
+      box-shadow: 0 0 0 4px #0069520b;
+    }
+    .prompt svg {
+      flex: none;
+    }
+    #phrase {
+      flex: 1;
+      min-width: 0;
+      background: none;
+      outline: none;
+      font-size: 17px;
+      padding: 9px 0;
+      border: 0;
+    }
+    #phrase::placeholder {
+      color: #717873;
+    }
+    .prompt button {
+      width: 39px;
+      height: 39px;
+      flex: none;
+      padding: 0;
+      border-radius: 12px;
+    }
+    .choices {
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 12px;
+      justify-content: center;
+    }
+    .choices button {
+      font-size: 13px;
+      padding: 6px 11px;
+      border: 1px solid var(--line);
+      border-radius: 30px;
+      color: #444e48;
+    }
+    .choices button:hover {
+      background: white;
+      border-color: #7d968b;
+    }
+    .summary {
+      margin-top: 13px;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .switch {
+      background: #e8eae4;
+      border-radius: 10px;
+      padding: 3px;
+      gap: 2px;
+    }
+    .switch button {
+      font-size: 13px;
+      padding: 6px 10px;
+      color: var(--mut);
+    }
+    .switch [aria-pressed='true'] {
+      background: white;
+      color: var(--ink);
+      box-shadow: 0 1px 4px #242b2115;
+      border-radius: 8px;
+    }
+    .explain {
+      font-size: 13px;
+      margin-top: 10px;
+      line-height: 1.5;
+    }
+    #result .explain {
+      text-align: center;
+    }
+    #result .actions {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+      justify-content: center;
+      margin-top: 11px;
+    }
+    #result .actions button {
+      font-size: 13px;
+    }
+    #result .actions .solid {
+      background: var(--green);
+    }
+    #result .actions .solid:hover {
+      background: #004937;
+    }
+    #result .actions .solid:disabled {
+      opacity: 0.5;
+    }
+    footer {
+      padding: 18px 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      color: var(--mut);
+      font-size: 12px;
+    }
+    footer button {
+      padding: 3px 5px;
+      font-size: 12px;
+      color: var(--mut);
+    }
+    #principle {
+      max-width: 962px;
+      margin: 14px auto 0;
+    }
+    .policy {
+      display: flex;
+      gap: 9px;
+      align-items: center;
+      border-left: 2px solid var(--green);
+      padding: 6px 10px;
+      background: #eaf1e9;
+      font-size: 13px;
+    }
+    .policy button {
+      margin-left: auto;
+      white-space: nowrap;
+      padding: 4px 6px;
+    }
+    dialog {
+      padding: 0;
+      width: min(485px, 100%);
+      margin: 0 0 0 auto;
+      height: 100dvh;
+      max-height: 100dvh;
+      max-width: 100vw;
+      border: none;
+      box-shadow: -12px 0 50px #13261f1f;
+      background: #fdfdfa;
+      color: inherit;
+    }
+    dialog::backdrop {
+      background: #0f1e1940;
+      backdrop-filter: blur(2px);
+    }
+    .dialog {
+      padding: 24px;
+    }
+    .dialog h2 {
+      margin: 24px 0 12px;
+    }
+    .dialog p {
+      margin: 7px 0 16px;
+    }
+    .dialog .bar {
+      margin-top: 12px;
+      flex-wrap: wrap;
+    }
+    .dialog section {
+      border-top: 1px solid var(--line);
+      padding: 17px 0;
+      margin-top: 15px;
+    }
+    .dialog .item {
+      width: 100%;
+      justify-content: start;
+      text-align: left;
+      gap: 12px;
+      border-bottom: 1px solid var(--line);
+      border-radius: 0;
+      padding: 13px 3px;
+    }
+    .item strong {
+      display: block;
+      font-weight: 570;
+      font-size: 14px;
+    }
+    .item span {
+      color: var(--mut);
+      font-size: 13px;
+    }
+    .item .icon {
+      margin-left: auto;
+    }
+    pre {
+      font: 13px/1.8 var(--mono);
+      white-space: pre-wrap;
+      background: #eff1ed;
+      padding: 15px;
+      border-radius: 10px;
+    }
+    .dialog .choices {
+      justify-content: start;
+    }
+    .dialog .choices button[aria-pressed='true'] {
+      background: #203b32;
+      color: white;
+    }
+    .dialog .solid {
+      margin-top: 12px;
+    }
+    .dialog form {
+      margin-top: 24px;
+    }
+    .dialog input,
+    .dialog select {
+      font: inherit;
+      color: inherit;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      padding: 10px;
+      width: 100%;
+      margin: 6px 0 16px;
+      background: white;
+    }
+    .event {
+      padding: 16px 0;
+      border-top: 1px solid var(--line);
+    }
+    .event p {
+      margin: 4px 0;
+    }
+    .incoming {
+      padding: 14px 0;
+    }
+    .incoming .pair {
+      margin-bottom: 14px;
+    }
+    .incoming strong {
+      display: block;
+    }
+    .incoming .pair > div {
+      flex: 1;
+    }
+    .notice {
+      justify-content: center;
+      font-size: 14px;
+      text-align: center;
+      padding: 8px 0;
+      color: var(--green);
+    }
+    @media (max-width: 1160px) {
+      .ticket .id {
+        display: none;
+      }
+      .ticket {
+        font-size: 12px;
+        gap: 5px;
+      }
+      .team svg {
+        width: 34px;
+        height: 34px;
+      }
+      .zone {
+        font-size: 10px;
+      }
+      .foot small {
+        font-size: 10px;
+      }
+    }
+    @media (max-width: 840px) {
+      header {
+        padding: 0 2%;
+        height: 56px;
+      }
+      header button {
+        padding: 6px;
+      }
+      .crumb {
+        padding-left: 8px;
+        margin-left: 0;
+      }
+      .team {
+        display: none;
+      }
+      main {
+        padding: 0 2.2%;
+      }
+      .ticket {
+        font-size: 11.5px;
+        padding-right: 7px;
+        max-width: 29%;
+        height: 33px;
+      }
+      .ticket svg,
+      .ticket.run .mascot {
+        width: 23px;
+        height: 23px;
+      }
+      .title p {
+        font-size: 14px;
+      }
+      .title {
+        padding: 22px 0;
+      }
+      #phrase {
+        font-size: 16px;
+      }
+      .foot {
+        grid-template-columns: 1fr auto;
+      }
+      .foot .tag {
+        display: none;
+      }
+    }
+    @media (max-width: 670px) {
+      main {
+        padding: 0 4%;
+      }
+      .control {
+        gap: 1px;
+      }
+      .control button {
+        font-size: 0;
+        gap: 0;
+      }
+      .control .outline {
+        font-size: 12px;
+        gap: 4px;
+      }
+      header {
+        padding: 0 4%;
+      }
+      header .pair {
+        gap: 8px;
+      }
+      .crumb {
+        font-size: 12px;
+      }
+      .logo {
+        font-size: 18px;
+      }
+      #zones {
+        grid-template-columns: 29% 29% 42%;
+      }
+      .zone {
+        padding: 4px 1px;
+        gap: 4px;
+        white-space: nowrap;
+        font-size: 9px;
+        letter-spacing: 0;
+      }
+      .zone span {
+        font-size: 10px;
+        padding: 0 3px;
+      }
+      .zone:last-child {
+        margin-left: 10%;
+      }
+      #weave {
+        height: 375px;
+      }
+      .ticket {
+        height: 32px;
+        gap: 3px;
+        max-width: 31%;
+        padding: 3px 5px;
+        border-radius: 9px;
+        justify-content: start;
+      }
+      .ticket.run {
+        padding: 3px 4px;
+      }
+      .ticket b {
+        font: 600 10px var(--mono);
+      }
+      .ticket .mark {
+        font-size: 11px;
+      }
+      .ticket .mascot,
+      .ticket.run .mascot {
+        width: 19px;
+        height: 19px;
+      }
+      .ticket .id {
+        display: none;
+      }
+      .title {
+        padding: 19px 0 15px;
+      }
+      .title h1 {
+        font-size: 29px;
+      }
+      .title p {
+        font-size: 13px;
+        margin-top: 7px;
+      }
+      .foot {
+        padding: 4px 0;
+        gap: 4px;
+      }
+      .foot small {
+        font-size: 10px;
+      }
+      .foot button {
+        font-size: 11px;
+        gap: 4px;
+      }
+      #inputArea {
+        margin-top: 15px;
+      }
+      .prompt {
+        gap: 6px;
+        padding: 7px 8px;
+      }
+      .prompt .mascot {
+        width: 29px;
+        height: 29px;
+      }
+      .prompt button {
+        height: 34px;
+        width: 34px;
+      }
+      .choices {
+        justify-content: start;
+      }
+      .choices button {
+        font-size: 12px;
+      }
+      .summary {
+        justify-content: center;
+        gap: 7px;
+      }
+      .switch button {
+        font-size: 12px;
+      }
+      .summary .actions {
+        margin-top: 0 !important;
+      }
+      .policy {
+        flex-wrap: wrap;
+      }
+      .policy button {
+        margin: 0;
+      }
+      .dialog {
+        padding: 18px;
+      }
+      footer {
+        font-size: 11px;
+        gap: 4px;
+        flex-wrap: wrap;
+      }
+    }
+    @media (max-width: 370px) {
+      .crumb {
+        display: none;
+      }
+      .ticket .mark {
+        display: none;
+      }
+      .ticket b {
+        font-size: 9px;
+      }
+      .ticket .mascot,
+      .ticket.run .mascot {
+        width: 16px;
+        height: 16px;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      * {
+        animation: none !important;
+        transition: none !important;
+      }
+    }
+
+    .rehearsal {
+      background: #f0f6f3;
+    }
+    .rehearsal .field {
+      border-color: #549f8880;
+    }
+    .rehearsal .ticket[data-move='yes'] {
+      cursor: pointer;
+      touch-action: auto;
+    }
+    .rehearsal .ticket.new {
+      box-shadow: 0 0 0 7px #00887018;
+    }
+    .rehearsal .prompt,
+    .rehearsal #principle {
+      display: none;
+    }
+    .rehearsal .title {
+      padding-block: 20px;
+    }
+    .rehearsal #inputArea {
+      margin-top: 14px;
+    }
+    .player {
+      display: grid;
+      grid-template-columns: auto minmax(110px, 1fr) auto;
+      align-items: center;
+      gap: 15px;
+      padding: 8px 0;
+    }
+    .player input {
+      accent-color: var(--green);
+      width: 100%;
+      cursor: ew-resize;
+    }
+    .player .mono {
+      font-size: 14px;
+      color: var(--green);
+    }
+    .player button {
+      min-width: 91px;
+    }
+    .playline {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-height: 50px;
+      padding: 6px 0;
+    }
+    .playline p {
+      font-size: 14px;
+      color: var(--ink);
+    }
+    .playline .mascot {
+      height: 35px;
+      width: 35px;
+    }
+    .playline b {
+      font-weight: 590;
+    }
+    #compare {
+      background: #e2ebe5;
+    }
+    #compare [aria-pressed='true'] {
+      color: var(--green);
+    }
+    #compare button:disabled {
+      opacity: 0.44;
+    }
+    #playback .summary {
+      margin: 0;
+    }
+    @media (max-width: 670px) {
+      .player {
+        gap: 8px;
+      }
+      .player .mono {
+        font-size: 12px;
+      }
+      .playline p {
+        font-size: 13px;
+      }
+      .rehearsal .title {
+        padding: 12px 0;
+      }
+      .rehearsal #inputArea {
+        margin-top: 4px;
+      }
+      .rehearsal #weave {
+        height: 320px;
+      }
+      .rehearsal #control button:first-child {
+        display: none;
+      }
+      .rehearsal #control button:last-child {
+        font-size: 12px;
+      }
+      .rehearsal .title h1 {
+        font-size: 24px;
+      }
+      .rehearsal .title p {
+        font-size: 12px;
+      }
+      .rehearsal .tag {
+        font-size: 10px;
+      }
+      .rehearsal #compare button {
+        font-size: 11px;
+      }
+      .rehearsal #playback .solid {
+        padding: 7px 9px;
+        font-size: 12px;
+      }
+    }
+  </style>
+  <header>
+    <div class="pair">
+      <div class="logo"><i></i>Crew</div>
+      <span class="crumb">Plataforma · 2.8</span>
+    </div>
+    <div class="control" id="control"></div>
+  </header>
+  <main>
+    <div class="title">
+      <div id="intro" aria-live="polite"></div>
+      <div class="team" id="team"></div>
+    </div>
+    <div class="field">
+      <div id="zones"></div>
+      <div id="weave">
+        <svg class="art" viewBox="0 0 1200 400" preserveAspectRatio="none" aria-hidden="true"></svg>
+        <div class="edge"></div>
+        <div id="frame"></div>
+      </div>
+      <div class="foot"></div>
+    </div>
+    <div id="inputArea">
+      <form class="prompt" autocomplete="off">
+        <div id="writer"></div>
+        <input id="phrase" aria-label="Instrucción para Crew" placeholder="¿Qué puede decidir Crew?" /><button
+          class="solid"
+          aria-label="Previsualizar"></button>
+      </form>
+      <div id="result"></div>
+    </div>
+    <div id="principle"></div>
+    <footer>
+      Simulación local · Nunca publica en producción <button onclick="resetDemo()">↺ Reiniciar</button>
+    </footer>
+  </main>
+  <dialog aria-labelledby="heading"></dialog>
+  <script>
+    // Adapted from Crew for this standalone mock. License embedded below.
+    // Mascot body paths adapted from OpenMausBot (Apache-2.0), see crew-ui/OPENMAUSBOT-LICENSE
+    // Each body is [path, fit transform, face x, face y].
+    const MASCOT_BODIES = {
+      circle: [
+        'M200 100C200 155.22847 155.22847 200 100 200C44.77153 200 0 155.22847 0 100C0 44.77153 44.77153 0 100 0C155.22847 0 200 44.77153 200 100Z',
+        'translate(0 0) scale(1.142705)',
+        113.82,
+        110.27,
+      ],
+      squircle: [
+        'M50 0C83.33333 0 116.66667 0 150 0C177.61424 0 200 22.38576 200 50C200 83.33333 200 116.66667 200 150C200 177.61424 177.61424 200 150 200C116.66667 200 83.33333 200 50 200C22.38576 200 0 177.61424 0 150C0 116.66667 0 83.33333 0 50C0 22.38576 22.38576 0 50 0Z',
+        'translate(0 0) scale(1.142705)',
+        111.78,
+        111.79,
+      ],
+      capsule: [
+        'M100 0C141.42136 0 175 33.57864 175 75C175 91.66667 175 108.33333 175 125C175 166.42136 141.42136 200 100 200C58.57864 200 25 166.42136 25 125C25 108.33333 25 91.66667 25 75C25 33.57864 58.57864 0 100 0Z',
+        'translate(0 0) scale(1.142705)',
+        113.82,
+        131.68,
+      ],
+      hexagon: [
+        'M94.90777 4.94C98.30259 2.98 101.69741 2.98 105.09223 4.94C129.98757 19.31333 154.88292 33.68667 179.77826 48.06C183.17308 50.02 184.87049 52.96 184.87049 56.88C184.87049 85.62667 184.87049 114.37333 184.87049 143.12C184.87049 147.04 183.17308 149.98 179.77826 151.94C154.88292 166.31333 129.98757 180.68667 105.09223 195.06C101.69741 197.02 98.30259 197.02 94.90777 195.06C70.01243 180.68667 45.11708 166.31333 20.22174 151.94C16.82692 149.98 15.12951 147.04 15.12951 143.12C15.12951 114.37333 15.12951 85.62667 15.12951 56.88C15.12951 52.96 16.82692 50.02 20.22174 48.06C45.11708 33.68667 70.01243 19.31333 94.90777 4.94Z',
+        'translate(-4.1077 -4.1077) scale(1.183782)',
+        112.26,
+        110.7,
+      ],
+      drop: [
+        'M100 3C160.84 78.2235 178 103.298 178 119C178 162.07821 143.07821 197 100 197C56.92179 197 22 162.07821 22 119C22 103.298 39.16 78.2235 100 3Z',
+        'translate(-3.5341 -3.5341) scale(1.178046)',
+        112.47,
+        138.8,
+      ],
+      shield: [
+        'M57.25 38.475C85.75 12.825 114.25 12.825 142.75 38.475C153.89667 76.64167 165.04333 114.80833 176.19 152.975C188.73 184.325 179.325 200 147.975 200C115.99167 200 84.00833 200 52.025 200C20.675 200 11.27 184.325 23.81 152.975C34.95667 114.80833 46.10333 76.64167 57.25 38.475Z',
+        'translate(-12.1611 -24.3222) scale(1.264316)',
+        112.38,
+        170.61,
+      ],
+    }
+    const MASCOT_COLORS = {
+      green: '#009957',
+      blue: '#377FE6',
+      red: '#D94B52',
+      orange: '#E78531',
+      purple: '#8057C8',
+      cyan: '#0EA5C6',
+      pink: '#D84F8B',
+      yellow: '#D8A729',
+      teal: '#01A492',
+      coral: '#E5634E',
+    }
+    const MASCOT_SILVER = '#A8ADB4'
+    const MASCOT_AGENTS = {
+      alex: ['squircle', 'purple'],
+      developer: ['circle', 'blue'],
+      supervisor: ['squircle', 'purple'],
+      reviewer: ['shield', 'teal'],
+      workflow: ['hexagon', 'teal'],
+      'schema-forge-developer': ['capsule', 'orange'],
+      qa: ['circle', 'pink'],
+      'token-saver': ['capsule', 'yellow'],
+      coordinator: ['drop', 'orange'],
+      documentarian: ['drop', 'cyan'],
+      'tenant-fixer': ['shield', 'coral'],
+      EtendoAgent: ['shield', 'green'],
+    }
+    const SVG_NS = 'http://www.w3.org/2000/svg'
+    let mascotCount = 0
+    function mascotMix(hex, to, amount) {
+      const value = parseInt(hex.slice(1), 16)
+      return (
+        '#' +
+        [value >> 16, (value >> 8) & 255, value & 255]
+          .map(channel =>
+            Math.round(channel + (to - channel) * amount)
+              .toString(16)
+              .padStart(2, '0'),
+          )
+          .join('')
+      )
+    }
+    function mascotLook(name) {
+      if (Object.hasOwn(MASCOT_AGENTS, name)) return MASCOT_AGENTS[name]
+      let hash = 2166136261
+      for (const char of name) hash = Math.imul(hash ^ char.codePointAt(0), 16777619) >>> 0
+      const bodies = Object.keys(MASCOT_BODIES),
+        colors = Object.keys(MASCOT_COLORS)
+      return [bodies[hash % bodies.length], colors[(hash >>> 8) % colors.length]]
+    }
+    function svgNode(tag, attributes, children = []) {
+      const node = document.createElementNS(SVG_NS, tag)
+      for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value)
+      node.append(...children)
+      return node
+    }
+    function mascot(name, size = 32, dormant = false) {
+      const label = String(name || 'Agente')
+
+      const [body, color] = mascotLook(label)
+      const [path, fit, faceX, faceY] = MASCOT_BODIES[body]
+      const tint = dormant ? MASCOT_SILVER : MASCOT_COLORS[color]
+      const id = 'mascot-' + ++mascotCount
+      const gradient = svgNode('linearGradient', { id, x1: '1', y1: '0', x2: '0', y2: '1' }, [
+        svgNode('stop', { offset: '0%', 'stop-color': mascotMix(tint, 255, 0.55) }),
+        svgNode('stop', { offset: '55%', 'stop-color': tint }),
+        svgNode('stop', { offset: '100%', 'stop-color': mascotMix(tint, 0, 0.42) }),
+      ])
+      const face = svgNode(
+        'g',
+        { transform: 'translate(' + faceX + ' ' + faceY + ') scale(0.791)', fill: '#ffffff' },
+        [
+          svgNode('rect', { x: '-37', y: '-28', width: '20', height: '47', rx: '10' }),
+          svgNode('rect', { x: '17', y: '-28', width: '20', height: '47', rx: '10' }),
+          svgNode('path', {
+            d: 'M-13 30 Q0 42 13 30',
+            fill: 'none',
+            stroke: '#ffffff',
+            'stroke-width': '7',
+            'stroke-linecap': 'round',
+          }),
+        ],
+      )
+      const svg = svgNode(
+        'svg',
+        {
+          width: String(size),
+          height: String(size),
+          viewBox: '-15 -15 258.541 258.541',
+          role: 'img',
+          'aria-label': label,
+          class: 'mascot',
+        },
+        [
+          svgNode('defs', {}, [gradient]),
+          svgNode('path', { transform: fit, d: path, fill: 'url(#' + id + ')' }),
+          face,
+        ],
+      )
+      return svg
+    }
+
+    const $ = s => document.querySelector(s),
+      phrase = $('#phrase'),
+      modal = $('dialog')
+    const icons = {
+      list: 'M3 5h2m4 0h12M3 12h2m4 0h12M3 19h2m4 0h12',
+      history: 'M3 5v5h5M3 10a9 9 0 1 1 2 8M12 7v5l3 2',
+      arrow: 'M4 12h16m-6-6 6 6-6 6',
+      plus: 'M4 12h16M12 4v16',
+      eye: 'M2 12Q12-4 22 12 12 28 2 12ZM9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0',
+      close: 'M5 5l14 14M5 19 19 5',
+      rule: 'M4 12h16m-6-6 6 6-6 6M4 4v16',
+    }
+    const icon = k =>
+      `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${icons[k]}"/></svg>`
+    const btn = (title, code, cls = '', label = '') =>
+      `<button type="button" class="${cls}" onclick="${esc(code)}" ${label ? 'aria-label="' + label + '"' : ''}>${title}</button>`
+    const esc = x =>
+      String(x)
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;')
+    const roles = ['developer', 'reviewer', 'qa', 'documentarian', 'supervisor'],
+      names = ['Developer', 'Reviewer', 'QA', 'Docs', 'Supervisor']
+    const face = (i, n = 29) => mascot(roles[i], n).outerHTML
+    const mobile = matchMedia('(max-width:670px)')
+    const buckets = ['En curso', 'Tu decisión', 'Versión interna']
+    const areas = ['Pedidos', 'Pagos', 'Acceso', 'Documentación']
+    const policies = {
+      safe: { text: 'Avanzá con todo salvo pagos', ex: [1] },
+      docs: { text: 'Avanzá solo con documentación', ex: [0, 1, 2] },
+      identity: { text: 'Pedime permiso para pagos y acceso', ex: [1, 2] },
+      all: { text: 'Avanzá con todas las verificadas', ex: [] },
+    }
+    function seed() {
+      return [
+        [
+          'APP-81',
+          'Historial',
+          'Historial de pedidos',
+          0,
+          0,
+          0,
+          0,
+          'Developer está ajustando la paginación.',
+        ],
+        [
+          'PAY-26',
+          'Reintentos',
+          'Evitar el doble cobro al reintentar',
+          1,
+          2,
+          0,
+          0,
+          'QA reproduce un reintento en Safari. Falta una prueba.',
+        ],
+        [
+          'API-45',
+          'Sesiones',
+          'Renovar sesiones vencidas',
+          2,
+          1,
+          0,
+          0,
+          'Reviewer todavía no aprobó los cambios.',
+        ],
+        ['APP-64', 'Filtros', 'Filtrar pedidos por fecha', 0, 1, 1, 18],
+        ['PAY-18', 'Reintegros', 'Calcular reintegros parciales', 1, 2, 1, 24],
+        ['DOC-37', 'Guía de API', 'Actualizar la guía de API', 3, 3, 1, 7],
+        ['ACC-52', 'Ingreso', 'Simplificar el inicio de sesión', 2, 2, 1, 15],
+        ['PAY-21', 'Cobros', 'Conciliar cobros pendientes', 1, 1, 1, 32],
+        ['APP-78', 'Exportar CSV', 'Exportar pedidos en CSV', 0, 0, 1, 12],
+        ['DOC-21', 'Ejemplos', 'Actualizar ejemplos de integración', 3, 3, 2, 5],
+        ['APP-51', 'Etiquetas', 'Etiquetas para pedidos', 0, 0, 2, 13],
+        ['ACC-19', 'Permisos', 'Verificar permisos de consulta', 2, 2, 2, 22],
+      ].map(([id, short, name, area, agent, state, tests, note], i) => ({
+        id,
+        short,
+        name,
+        area,
+        agent,
+        state,
+        tests,
+        note,
+        i,
+      }))
+    }
+    let rehearsal = null,
+      timer = null
+    let jobs = seed(),
+      plan = null,
+      policy = null,
+      remember = false,
+      log = [],
+      message = '',
+      added = null,
+      undoState = null,
+      invalid = false
+    const by = s => jobs.filter(j => j.state === s)
+    const eligible = (j, key) => outcome(key, j.area, j.tests, j.mixed) === 'Avanza'
+    const selected = () => by(1).filter(j => plan?.ids.includes(j.i))
+    const waiting = () => by(1).filter(j => !plan?.ids.includes(j.i))
+    const count = (n, one, many) => n + ' ' + (n === 1 ? one : many)
+    const color = j => ['#4969b5', '#cd6937', '#9756bc', '#00877e'][j.area]
+    const textFor = j =>
+      j.state === 2
+        ? 'Ya se incluyó en la versión interna.'
+        : !j.tests
+          ? j.note
+          : plan?.ids.includes(j.i)
+            ? 'Avanzaría al confirmar.'
+            : j.mixed
+              ? 'Es documentación, pero también trata pagos. Crew pide una decisión explícita.'
+              : plan
+                ? 'Quedaría a la espera de tu decisión.'
+                : policy && policies[policy].ex.includes(j.area)
+                  ? 'La regla vigente pide tu aprobación para ' + areas[j.area].toLowerCase() + '.'
+                  : 'Esperando tu aprobación para la versión interna.'
+    function intro() {
+      const w = by(1).length,
+        m = selected().length,
+        k = w - m
+      let h = w
+        ? w === 1
+          ? 'Una tarea espera tu decisión.'
+          : 'Una decisión para <span class="green">' + w + ' tareas.</span>'
+        : 'No hay decisiones pendientes.'
+      let sub = w
+        ? 'Todas pasaron revisión y QA. ¿Cuáles pueden entrar en la versión interna?'
+        : 'Las tareas en curso siguen con sus controles habituales.'
+      if (plan) {
+        h = `<span class="green">${m} ${m === 1 ? 'avanzaría' : 'avanzarían'}.</span> ${k ? '<span class="amber">' + k + (k === 1 ? ' esperaría.' : ' esperarían.') + '</span>' : 'Ninguna espera.'}`
+        sub =
+          plan.key === 'safe'
+            ? 'Los dos cambios de pagos quedan bajo tu control.'
+            : plan.key === 'manual'
+              ? 'Elegiste las tareas una por una. Esta selección solo vale para este lote.'
+              : 'Vista previa de la versión interna. Todavía no se movió ninguna tarea.'
+        if (plan.key === 'safe' && k !== 2) sub = 'Los cambios de pagos quedan bajo tu control.'
+        if (waiting().some(j => j.mixed))
+          sub = 'Crew detectó una guía sobre pagos. El caso dudoso queda en espera.'
+      } else if (policy) {
+        h = w
+          ? `<span class="amber">${count(w, 'tarea necesita', 'tareas necesitan')} tu decisión.</span>`
+          : 'Crew sigue tu regla.'
+        sub = 'Los casos que cumplen la regla avanzan después de la revisión y las pruebas.'
+      }
+      $('#intro').innerHTML = '<h1>' + h + '</h1><p>' + sub + '</p>'
+      $('#team').innerHTML = roles
+        .map((r, i) => btn(face(i, 40), 'listJobs("agent",' + i + ')', '', names[i]))
+        .join('')
+      $('#control').innerHTML =
+        btn(icon('history') + 'Historial', 'historyView()', '', 'Historial') +
+        btn(icon('list') + 'Tareas · ' + jobs.length, 'listJobs()', 'outline') +
+        btn(icon('plus') + 'Simular llegada', 'arrivals()', '', 'Simular llegada')
+      $('#zones').innerHTML = buckets
+        .map((b, s) =>
+          btn(
+            (mobile.matches ? ['En curso', 'En pausa', 'Interna'][s] : s === 1 && plan ? 'Esperarían' : b) +
+              ' <span>' +
+              (s === 1 && plan ? k : by(s).length) +
+              (s === 2 && m ? ' + ' + m : '') +
+              '</span>',
+            'listJobs("state",' + s + ')',
+            'zone ' + (s === 1 ? 'amber' : s === 2 ? 'green' : ''),
+          ),
+        )
+        .join('')
+      if (rehearsal) {
+        $('#intro').innerHTML =
+          '<h1>Una hora sin vos.</h1><p>Ensayo · ' +
+          (rehearsal.use
+            ? policies[rehearsal.key].text +
+              (rehearsal.use === 1 ? ' solo en el lote. Las nuevas esperan' : ' también en tareas nuevas')
+            : 'Sin delegación') +
+          '.</p>'
+        $('#control').innerHTML =
+          btn(icon('list') + 'Tareas · ' + jobs.length, 'listJobs()', 'outline') +
+          btn('Salir del ensayo', 'leaveRehearsal()', 'outline')
+        $('.foot').innerHTML =
+          '<small>Escenario simulado · +' +
+          rehearsal.minute +
+          ' min</small><span class="tag">◆ Límite de autonomía</span><small style="text-align:right">' +
+          by(1).length +
+          ' en espera</small>'
+        return
+      }
+      $('.foot').innerHTML =
+        '<small>' +
+        (plan
+          ? '┄ Vista previa · Sin aplicar'
+          : mobile.matches
+            ? 'Tocá una tarea para abrirla'
+            : 'Abrí una tarea o arrastrala al otro lado del límite') +
+        '</small><span class="tag">◆ Límite de autonomía</span>' +
+        btn(icon('eye') + 'Ver criterio', 'explain()')
+    }
+    function position(j) {
+      const band = by(j.state),
+        idx = band.indexOf(j)
+      const future = plan?.ids.includes(j.i),
+        compact = mobile.matches
+      let x =
+        j.state === 0
+          ? 14
+          : j.state === 1
+            ? future
+              ? compact
+                ? 73
+                : 70
+              : compact
+                ? 42
+                : 45
+            : plan
+              ? compact
+                ? 85
+                : 90
+              : 80
+      let y = ((idx + 0.5) * 100) / band.length
+      if (plan && compact && (future || j.state === 2)) {
+        const right = [...selected(), ...by(2)]
+        x = 79
+        y = ((right.indexOf(j) + 0.5) * 100) / right.length
+      }
+      return { x, y }
+    }
+    function ribbon(j, x, y) {
+      const tx = x * 12,
+        ty = y * 4,
+        base = 26 + ((j.i * 5) % 12) * 31
+      const future = plan?.ids.includes(j.i),
+        held = j.state === 1 && !future
+      const tint = j.state === 2 ? '#46937d' : future ? '#008870' : plan && held ? '#ce6328' : color(j)
+      let lines = ''
+      const end = held ? 696 : j.state === 2 ? 1220 : tx
+      const lead = j.state === 2 ? (plan && !mobile.matches ? 990 : 715) : -12
+      const start = j.state === 2 ? ty + (j.i % 2 ? 20 : -20) : base
+      for (let n = 0; n < 21; n++) {
+        const f = (n - 10) / 10
+        const dy = f * (j.state === 0 ? 22 : 47)
+        const p = held || future ? 540 : tx
+        const d =
+          j.state === 2
+            ? `M${lead} ${start + f * 9} C${lead + 30} ${ty + dy * 0.5} ${tx - 30} ${ty} ${tx} ${ty} S${tx + 80} ${ty + dy} 1220 ${ty + dy * 0.9}`
+            : `M${lead} ${start + dy} C${p * 0.45} ${start + dy * 1.85} ${p * 0.51} ${ty - dy} ${p} ${ty} ` +
+              (p === end ? '' : `Q${(end + p) * 0.5} ${ty + f * 3} ${held ? end - 10 : 696} ${ty}`)
+        lines += `<path d="${d}" opacity="${0.19 + 0.1 * (1 - Math.abs(f))}"/>`
+      }
+      if (held) lines += `<circle cx="686" cy="${ty}" r="4" fill="${tint}"/>`
+      if (future)
+        lines += `<path d="M696 ${ty} H${tx}" stroke-width="2" stroke-dasharray="5 6"/><path d="M703 ${ty - 4}l6 4-6 4" stroke-width="2"/>`
+      return `<g fill="none" stroke="${tint}" stroke-width=".82">${lines}</g>`
+    }
+    function draw() {
+      const frame = $('#frame')
+      const maxRows = Math.max(
+        by(0).length,
+        by(1).length,
+        by(2).length + (mobile.matches ? selected().length : 0),
+      )
+      $('#weave').style.minHeight = maxRows * (mobile.matches ? 40 : 47) + 'px'
+      let art = ''
+      for (const j of jobs) {
+        const future = plan?.ids.includes(j.i)
+        let el = $('#job' + j.i)
+        if (!el) {
+          el = document.createElement('button')
+          el.id = 'job' + j.i
+          frame.append(el)
+          el.onclick = () => {
+            if (!suppress) inspect(j.i)
+          }
+          el.onpointerdown = e => dragStart(e, jobs[j.i])
+        }
+        const { x, y } = position(j)
+        el.className =
+          'ticket ' +
+          (j.state === 0 ? 'run' : j.state === 2 ? 'done' : future ? 'future' : plan ? 'hold' : 'wait') +
+          (added === j.i ? ' new' : '')
+        el.style.maxWidth = plan && j.state === 2 && !mobile.matches ? '18%' : ''
+        el.dataset.move = j.state === 1 ? 'yes' : 'no'
+        el.title = j.name + ' · ' + textFor(j)
+        el.setAttribute('aria-label', j.id + ' ' + j.name)
+        el.style.left = x + '%'
+        el.style.top = y + '%'
+        el.innerHTML =
+          face(j.agent, 25) +
+          '<span class="id">' +
+          j.id +
+          '</span><b>' +
+          esc(mobile.matches ? j.id : j.short) +
+          '</b><span class="mark">' +
+          (j.state === 2 ? '✓' : future ? '→' : j.state === 1 ? 'Ⅱ' : '') +
+          '</span>'
+        art += ribbon(j, x, y)
+      }
+      $('.art').innerHTML = art
+    }
+    function output() {
+      const result = $('#result'),
+        m = selected().length
+      $('#principle').innerHTML = policy
+        ? `<div class="policy"><span class="point green"></span>Regla activa · ${policies[policy].text}${btn('Revisar', 'ruleView()')}</div>`
+        : ''
+      if (plan) {
+        const scopeNote = remember
+          ? (policy && policy !== plan.key ? 'Reemplazará la regla vigente. ' : '') +
+            'Solo tareas verificadas de Plataforma. Los casos dudosos esperan tu decisión.'
+          : policy
+            ? 'El lote cambia una vez. Para nuevas tareas sigue vigente «' + policies[policy].text + '».'
+            : 'Los cambios ya integrados y las tareas en curso no se modifican.'
+        const scope =
+          plan.key === 'manual'
+            ? ''
+            : `<div class="switch"><button aria-pressed="${!remember}" onclick="scope(false)">Solo este lote</button><button aria-pressed="${remember}" onclick="scope(true)">También futuras</button></div>`
+        result.innerHTML = `<div class="summary">${scope}<div class="actions">${btn('Cancelar', 'cancelPlan()', 'clean')}${scope ? btn('Ensayar 1 h sin mí', 'rehearse()', 'outline') : ''}<button class="solid" onclick="commitPlan()" ${m === 0 && !remember ? 'disabled' : ''}>${remember ? 'Aplicar y recordar' : m ? 'Aplicar a ' + m : 'Sin cambios'} →</button></div></div><p class="explain">${scopeNote}</p>`
+      } else {
+        result.innerHTML =
+          (message ? '<div class="notice">' + esc(message) + '</div>' : '') +
+          (invalid
+            ? '<p class="explain">No puedo interpretar esa instrucción en esta demo. Elegí una opción o abrí una tarea.</p>'
+            : '') +
+          `<div class="choices">${by(1).length ? btn('Todo salvo pagos', "choose('safe')") + btn('Solo documentación', "choose('docs')") + btn('Pagos y acceso requieren mi OK', "choose('identity')") : ''}${btn('¿Y si me voy una hora?', 'rehearse()')}${undoState ? btn('Deshacer', 'undo()') : ''}</div>`
+      }
+    }
+    function render() {
+      intro()
+      draw()
+      output()
+    }
+    function choose(key, typed = false) {
+      if (!typed) phrase.value = policies[key].text
+      if (plan?.key !== key) remember = false
+      plan = {
+        key,
+        ids: by(1)
+          .filter(j => eligible(j, key))
+          .map(j => j.i),
+      }
+      message = ''
+      invalid = false
+      added = null
+      render()
+    }
+    function manual(i) {
+      const set = new Set(plan?.ids || [])
+      if (set.has(i)) set.delete(i)
+      else set.add(i)
+      plan = { key: 'manual', ids: [...set] }
+      phrase.value = 'Selección manual · ' + set.size + ' tareas'
+      remember = false
+      invalid = false
+      message = ''
+      added = null
+      if (modal.open) modal.close()
+      render()
+    }
+    function scope(on) {
+      remember = on
+      output()
+    }
+    function cancelPlan() {
+      plan = null
+      message = ''
+      invalid = false
+      remember = false
+      phrase.value = ''
+      render()
+    }
+    function record(title, details) {
+      log.unshift({
+        title,
+        details,
+        time: new Date().toLocaleTimeString('es-AR', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        }),
+      })
+    }
+    function save() {
+      undoState = structuredClone({ jobs, policy })
+    }
+    function commitPlan() {
+      if (!plan) return
+      save()
+      const set = selected()
+      set.forEach(j => (j.state = 2))
+      if (remember) policy = plan.key
+      const msg =
+        count(set.length, 'tarea integrada', 'tareas integradas') + (remember ? ' · Regla guardada' : '')
+      record(
+        msg,
+        (plan.key === 'manual' ? 'Selección manual' : policies[plan.key].text) +
+          ' · ' +
+          set.map(j => j.id).join(', '),
+      )
+      cancelPlan()
+      message = msg
+      render()
+    }
+    function undo() {
+      if (!undoState) return
+      jobs = undoState.jobs
+      policy = undoState.policy
+      undoState = null
+      added = null
+      $('#frame').replaceChildren()
+      record('Último cambio deshecho', 'Se restauró el estado anterior de la simulación.')
+      cancelPlan()
+      message = 'Cambio deshecho. El historial se conserva.'
+      render()
+    }
+    let suppress = false
+    function dragStart(e, j) {
+      if (rehearsal || j.state !== 1 || e.button !== 0) return
+      const el = e.currentTarget,
+        box = $('#weave').getBoundingClientRect(),
+        x = e.clientX
+      el.setPointerCapture(e.pointerId)
+      let moved = false
+      el.onpointermove = ev => {
+        if (Math.abs(ev.clientX - x) < 6 && !moved) return
+        moved = true
+        el.classList.add('dragging')
+        el.style.left = Math.max(10, Math.min(90, ((ev.clientX - box.left) * 100) / box.width)) + '%'
+      }
+      const finish = ev => {
+        el.onpointermove = el.onpointerup = el.onpointercancel = null
+        if (!moved) return
+        suppress = true
+        setTimeout(() => (suppress = false), 100)
+        el.classList.remove('dragging')
+        const go = (ev.clientX - box.left) / box.width > 0.58
+        if (ev.type === 'pointerup' && go !== Boolean(plan?.ids.includes(j.i))) manual(j.i)
+        else draw()
+      }
+      el.onpointerup = el.onpointercancel = finish
+    }
+    function panel(title, body) {
+      if (rehearsal) stopPlay()
+      modal.innerHTML = `<div class="dialog"><div class="row"><span class="tag">Crew / Plataforma</span>${btn(icon('close'), 'modal.close()', '', 'Cerrar')}</div><h2 id="heading">${esc(title)}</h2>${body}</div>`
+      if (!modal.open) modal.showModal()
+      modal.scrollTop = 0
+    }
+    function listJobs(kind = 'all', value = -1) {
+      const list = jobs.filter(j => kind === 'all' || j[kind] === value)
+      if (kind === 'state' && plan && value === 1) list.splice(0, list.length, ...waiting())
+      if (kind === 'state' && plan && value === 2) list.push(...selected())
+      const label =
+        kind === 'agent'
+          ? names[value]
+          : kind === 'area'
+            ? areas[value]
+            : kind === 'state'
+              ? buckets[value]
+              : 'Tareas'
+      panel(
+        label + ' · ' + list.length,
+        `<div class="choices">${['Todas', ...buckets].map((s, i) => btn(s, i === 0 ? 'listJobs()' : 'listJobs("state",' + (i - 1) + ')').replace('onclick=', `aria-pressed="${(kind === 'state' && value === i - 1) || (i === 0 && kind === 'all')}" onclick=`)).join('')}</div>
+ <section>${list.map(j => btn(face(j.agent, 37) + '<div><small>' + j.id + ' · ' + buckets[j.state] + '</small><strong>' + esc(j.name) + '</strong><span>' + esc(textFor(j)) + '</span></div>' + icon('arrow'), 'inspect(' + j.i + ')', 'item')).join('') || '<p>Sin tareas en este grupo.</p>'}</section>`,
+      )
+    }
+    function inspect(i) {
+      const j = jobs[i]
+      panel(
+        j.name,
+        `<div class="pair">${face(j.agent, 46)}<div><h3>${names[j.agent]}</h3><small>${j.id} · ${areas[j.area]}</small></div></div>
+ <section><h3>${buckets[j.state]}</h3><p>${esc(textFor(j))}</p>
+ ${j.state === 1 && !rehearsal ? btn(plan?.ids.includes(i) ? 'Dejar en espera' : 'Incluir en la vista previa', 'manual(' + i + ')', 'solid') : ''}
+ </section><section><h3>Evidencia de la simulación</h3><pre>${j.tests ? '✓ Revisión independiente aprobada\n✓ ' + j.tests + ' de ' + j.tests + ' pruebas superadas' : 'Pendiente de verificación'}\nProducción · sin cambios</pre></section>
+ ${btn('Ver todas las tareas', 'listJobs()', 'outline')}`,
+      )
+    }
+    function explain() {
+      panel(
+        'El límite de autonomía',
+        `<p>La línea marca hasta dónde puede avanzar Crew por su cuenta. Cada hilo representa una tarea. Tocala para ver su evidencia.</p>
+ <section><h3>Antes de la línea</h3><p>Developer, Reviewer y QA trabajan en paralelo. Si falta una verificación, la tarea no puede cruzar.</p>
+ <h3>En el límite</h3><p>Las tareas verificadas esperan tu decisión. Escribí una condición o mové una tarea. Las líneas punteadas son una previsión.</p>
+ <h3>Después de la línea</h3><p>Los cambios forman parte de una versión interna simulada. La publicación en producción siempre queda fuera.</p></section>
+ ${btn('Ver todas las tareas', 'listJobs()', 'outline')}`,
+      )
+    }
+    function historyView() {
+      panel(
+        'Historial de decisiones',
+        log
+          .map(
+            e =>
+              `<div class="event"><small>${e.time}</small><h3>${esc(e.title)}</h3><p>${esc(e.details)}</p></div>`,
+          )
+          .join('') +
+          '<div class="event"><small>Inicio de la demo</small><h3>12 tareas en Plataforma</h3><p>3 en curso, 6 verificadas y 3 ya integradas.</p></div>',
+      )
+    }
+    function ruleView() {
+      panel(
+        'Regla vigente',
+        '<p>' +
+          policies[policy].text +
+          '</p><section><h3>Solo Plataforma · versión interna</h3><p>Se evalúa al terminar la revisión y las pruebas. Retirar la regla conserva las tareas que ya entraron y las decisiones registradas.</p></section>' +
+          btn('Retirar regla', 'removeRule()', 'outline'),
+      )
+    }
+    function removeRule() {
+      save()
+      record('Regla retirada', policies[policy].text)
+      policy = null
+      modal.close()
+      message = 'Las próximas tareas esperarán tu decisión.'
+      render()
+    }
+    const examples = [
+      ['Ajustar el buscador', 'Buscador', 0, 1, 16],
+      ['Reintentar un pago', 'Nuevo pago', 1, 2, 22],
+      ['Guía de reintegros', 'Nueva guía', 3, 3, 5],
+      ['Sesión sin verificar', 'Sin verificar', 2, 0, 0],
+    ]
+    function outcome(key, a, verified, mixed = false) {
+      if (!verified) return 'Sigue en QA'
+      if (mixed && key) return 'Pide criterio'
+      if (!key || policies[key].ex.includes(a)) return 'Espera tu OK'
+      return 'Avanza'
+    }
+    // A separate, disposable projection. The same arrivals exercise both alternatives.
+    const minutes = [8, 21, 38, 54]
+    function rehearse() {
+      if (rehearsal) return
+      const key = plan?.key || policy || 'safe'
+      rehearsal = {
+        original: jobs,
+        oldPlan: plan,
+        oldPolicy: policy,
+        oldAdded: added,
+        key,
+        use: plan ? (remember ? 2 : 1) : policy ? 2 : 0,
+        minute: 0,
+      }
+      plan = null
+      document.body.classList.add('rehearsal')
+      $('#result').innerHTML =
+        `<div id="playback"><div class="summary"><div class="switch" id="compare"><button onclick="compare(0)">Sin regla</button><button onclick="compare(1)">Solo lote</button><button onclick="compare(2)">También futuras</button></div>
+ ${btn('Volver al presente', 'leaveRehearsal()', 'solid')}</div>
+ <div class="player"><button class="outline" id="play" onclick="togglePlay()">▶ Iniciar</button><input aria-label="Minuto del ensayo" type="range" min="0" max="60" value="0" oninput="stopPlay();project(+this.value)"><span id="minute" class="mono"></span></div>
+ <div class="playline" id="line" aria-live="polite"></div></div>`
+      project(0)
+      togglePlay()
+    }
+    function project(minute) {
+      const r = rehearsal
+      r.minute = minute
+      if (!timer) $('#play').textContent = minute === 60 ? '↺ Repetir' : '▶ Seguir'
+      jobs = structuredClone(r.original)
+      // Compare isolated scenarios, even when a saved rule is already active.
+      policy = r.use === 2 ? r.key : null
+      added = null
+      const cohort = by(1)
+      const moved = cohort.filter(j => r.use && eligible(j, r.key))
+      moved.forEach(j => (j.state = 2))
+      let last = -1
+      for (let i = 0; i < examples.length; i++) {
+        if (minute < minutes[i]) break
+        last = i
+        const [name, short, area, agent, tests] = examples[i]
+        const state = !tests ? 0 : outcome(policy, area, tests, i === 2) === 'Avanza' ? 2 : 1
+        added = jobs.length
+        jobs.push({
+          i: added,
+          id: 'SIM-' + (added + 1),
+          name,
+          short,
+          area,
+          agent,
+          tests,
+          state,
+          mixed: i === 2,
+          note: 'Faltan pruebas. Ninguna regla puede omitirlas.',
+        })
+      }
+      for (const el of document.querySelectorAll('.ticket')) if (+el.id.slice(3) >= jobs.length) el.remove()
+      const text =
+        last === -1
+          ? r.use
+            ? moved.length +
+              ' tareas del lote podrían entrar. Probamos qué hará Crew con cuatro llegadas nuevas.'
+            : 'Las tareas esperan tu decisión. Probá cambiar la regla sin mover el reloj.'
+          : last === 3
+            ? 'La sesión sigue en QA. Sin evidencia, nunca avanza.'
+            : last === 2 && policy
+              ? 'La guía trata sobre reintegros. Cruza dos áreas y Crew pide tu criterio.'
+              : jobs[added].name +
+                ' · ' +
+                (jobs[added].state === 2
+                  ? 'Pasó los controles y avanzó sin pedir permiso.'
+                  : 'Queda en espera de tu aprobación.')
+      const simulated = by(2).length - r.original.filter(j => j.state === 2).length
+      $('#line').innerHTML =
+        face(last < 0 ? 4 : examples[last][3], 38) +
+        '<p><b>' +
+        simulated +
+        ' nuevas integraciones · ' +
+        by(1).length +
+        ' en espera.</b> ' +
+        text +
+        '</p>'
+      $('.player input').value = minute
+      $('#minute').textContent = '+' + String(minute).padStart(2, '0') + ' min'
+      document
+        .querySelectorAll('#compare button')
+        .forEach((el, k) => el.setAttribute('aria-pressed', k === Number(r.use)))
+      intro()
+      draw()
+    }
+    function stopPlay() {
+      clearInterval(timer)
+      timer = null
+      if ($('#play')) $('#play').textContent = rehearsal?.minute === 60 ? '↺ Repetir' : '▶ Seguir'
+    }
+    function compare(enabled) {
+      stopPlay()
+      rehearsal.use = enabled
+      project(rehearsal.minute)
+    }
+    function togglePlay() {
+      if (timer) {
+        stopPlay()
+        return
+      }
+      if (rehearsal.minute === 60) project(0)
+      $('#play').textContent = 'Ⅱ Pausar'
+      timer = setInterval(() => {
+        const t = Math.min(rehearsal.minute + 2, 60)
+        if (minutes.some(m => m > rehearsal.minute && m <= t)) project(t)
+        else {
+          rehearsal.minute = t
+          $('.player input').value = t
+          $('#minute').textContent = '+' + String(t).padStart(2, '0') + ' min'
+          $('.foot small').textContent = 'Escenario simulado · +' + t + ' min'
+        }
+        if (t === 60) stopPlay()
+      }, 325)
+    }
+    function leaveRehearsal() {
+      if (!rehearsal) return
+      stopPlay()
+      jobs = rehearsal.original
+      policy = rehearsal.oldPolicy
+      plan = rehearsal.oldPlan
+      added = rehearsal.oldAdded
+      rehearsal = null
+      document.body.classList.remove('rehearsal')
+      $('#frame').replaceChildren()
+      render()
+    }
+    function arrivals() {
+      if (plan && plan.key !== 'manual') {
+        rehearse()
+        return
+      }
+      if (plan) {
+        panel(
+          'Hay una selección pendiente',
+          '<p>Confirmá o cancelá la selección antes de simular otra llegada.</p>',
+        )
+        return
+      }
+      panel(
+        'Simular una llegada',
+        `<p>${policy ? 'Regla activa · ' + policies[policy].text : 'Sin regla activa. Cada tarea verificada va a esperar tu decisión.'}</p>
+ ${examples.map(([name, short, a, agent, n], i) => btn(face(agent, 38) + '<div><small>' + areas[a] + ' · ' + (n ? 'Verificada' : 'Falta QA') + '</small><strong>' + name + '</strong></div>' + icon('plus'), 'arrive(' + i + ')', 'item')).join('')}`,
+      )
+    }
+    function arrive(i) {
+      save()
+      const [name, short, area, agent, tests] = examples[i]
+      const state = !tests ? 0 : outcome(policy, area, tests, i === 2) === 'Avanza' ? 2 : 1
+      added = jobs.length
+      const j = {
+        i: added,
+        mixed: i === 2,
+        id: 'SIM-' + (added + 1),
+        name,
+        short,
+        area,
+        agent,
+        tests,
+        state,
+        note: 'Todavía no pasó QA.',
+      }
+      jobs.push(j)
+      modal.close()
+      message = j.id + ' · ' + name + ' → ' + outcome(policy, area, tests, i === 2)
+      record(message, tests ? (policy ? policies[policy].text : 'Sin regla vigente') : 'QA pendiente')
+      render()
+    }
+    function parse() {
+      const t = phrase.value
+        .trim()
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+      if (!t) {
+        cancelPlan()
+        return
+      }
+      const plain = t.replace(/[.,!]/g, '').replace(/\s+/g, ' ')
+      // The mock only previews explicit supported policies. Never infer an omitted condition.
+      const patterns = {
+        safe: /^(?:(?:deja (?:avanzar|pasar)|avanza(?: con)?|integra|pasa) )?(?:(?:todo|todas|las verificadas|todas las verificadas|las que pasaron qa|las que estan en verde) )?(?:salvo|excepto|menos) (?:los )?pagos$/,
+        identity:
+          /^(?:pagos y acceso requieren mi ok|pedime permiso para pagos y acceso|(?:todo |avanza con todo )?salvo pagos y acceso)$/,
+        docs: /^(?:avanza (?:con )?)?solo (?:la )?(?:documentacion|docs)$/,
+        all: /^(avanza con todas las verificadas|todas las verificadas|avanza con todas|todo|todas)$/,
+      }
+      const key = Object.keys(patterns).find(k => patterns[k].test(plain))
+      if (key) choose(key, true)
+      else {
+        plan = null
+        remember = false
+        invalid = false
+        message = ''
+        render()
+      }
+    }
+    function submit(e) {
+      e.preventDefault()
+      const t = phrase.value.trim().toLowerCase()
+      if (plan) {
+        output()
+        $('#result button.solid')?.focus()
+        return
+      }
+      if (!t) {
+        phrase.focus()
+        return
+      }
+      if (/me voy|sin mi|sin mí|una hora/.test(t)) {
+        rehearse()
+        return
+      }
+      if (/regla|criterio/.test(t) && /^(¿|qué|que|ver|mostr)/.test(t)) {
+        policy ? ruleView() : explain()
+        return
+      }
+      if (/(pagos|reintegros|cobros)/.test(t) && /^(¿|qué|que|ver|mostr)/.test(t)) {
+        listJobs('area', 1)
+        return
+      }
+      if (/^(¿?qu[eé]|mostrar|ver) .*(bloque|tareas|necesita|espera)/.test(t)) {
+        listJobs('state', 1)
+        return
+      }
+      if (/^(¿?qu[eé]|mostrar|ver) .*qa/.test(t)) {
+        listJobs('agent', 2)
+        return
+      }
+      invalid = true
+      output()
+    }
+    function resetDemo() {
+      leaveRehearsal()
+      jobs = seed()
+      policy = null
+      log = []
+      added = null
+      undoState = null
+      $('#frame').replaceChildren()
+      cancelPlan()
+    }
+    $('#writer').innerHTML = face(4, 37)
+    $('.prompt .solid').innerHTML = icon('arrow')
+    phrase.oninput = parse
+    $('.prompt').onsubmit = submit
+    document.addEventListener('keydown', e => {
+      if (modal.open) return
+      if (rehearsal) {
+        if (e.key === 'Escape') leaveRehearsal()
+        return
+      }
+      if (e.key === 'Escape') cancelPlan()
+      if (e.key === '/' && e.target !== phrase) {
+        e.preventDefault()
+        phrase.focus()
+      }
+    })
+    mobile.onchange = () => (rehearsal ? project(rehearsal.minute) : render())
+    render()
+  </script>
+  <!-- OpenMausBot license
+
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
+
+   APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+   Copyright [yyyy] [name of copyright owner]
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+
+--></html>
