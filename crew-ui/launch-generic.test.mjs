@@ -13,6 +13,8 @@ import { fileURLToPath } from 'node:url'
 import { createAdapterRegistry, etendoAdapter, genericAdapter, loadAdapters } from './launch-adapters.mjs'
 import { createHandler } from './mcp-crew.mjs'
 import { agentRoles, readLaunchRecord, readRegistry, workspaceId, writeUiState } from './operator.mjs'
+import { boardScheduleGate, refreshBoardReport } from './board-operations.mjs'
+import { createDispatcher, listJobs, runDue, scheduleNew } from './scheduler.mjs'
 
 const repo = fileURLToPath(new URL('..', import.meta.url))
 const mcpScript = join(repo, 'crew-ui', 'mcp-crew.mjs')
@@ -97,7 +99,7 @@ process.stdin.on('data', chunk => input += chunk).on('end', async () => {
       await rm(root, {recursive:true, force:true})
     }
   }
-  return {root, workspace, state:join(workspace, '.crew'), logs, rpc, call, release, claude:() => lines(logs.claude), close}
+  return {root, workspace, state:join(workspace, '.crew'), env, logs, rpc, call, release, claude:() => lines(logs.claude), close}
 }
 
 const start = (p, args) => p.call('crew_start_project_session', {session:'crew-optimization', agent:'token-saver', model:'sonnet', prompt:'optimize the tokens', ...args})
@@ -508,5 +510,70 @@ test('stewardSessions in .crew/config.json replaces the default list, wins over 
     const last = (await until(async () => { const all = await p.claude(); return all.length > 4 && all })).at(-1)
     assert.equal(last.argv.includes('--settings'), false)
     await p.release('start', 'ops-steward')
+  } finally { await p.close() }
+})
+
+test('a board-gated review gets the previous dispatched revision across intervening manual refreshes', async () => {
+  const p = await project()
+  try {
+    const {workspace,state,env} = p
+    const start = Date.parse('2030-03-12T08:00:00Z')
+    const day = 24 * 60 * 60 * 1000
+    const session = 'board-review'
+    const prompt = 'Report the board progress.'
+    const config = {owner:'example', number:3, assignee:'owner'}
+    await writeFile(join(state,'board-monitor.json'),JSON.stringify(config))
+    await p.release('start',session)
+    const dispatch = createDispatcher({workspace,state,env})
+    const job = await scheduleNew({workspace,state,session,agent:'reviewer',model:'sonnet',prompt,
+      at:new Date(start).toISOString(),now:start-60_000,
+      recurrence:{frequency:'daily',until:new Date(start+3*day).toISOString().slice(0,10)},onlyIfBoardChanged:true})
+    const row = (id,title) => ({id,title,type:'Issue',state:'OPEN',status:'Open',repo:'example/repo',assignees:['owner']})
+    let items = [row('PVTI_first','First issue')]
+    let now = start
+    const fetchItems = async () => items
+    const gate = args => boardScheduleGate({...args,fetchItems,now})
+    const run = () => runDue({workspace,state,dispatch,boardGate:gate,now:() => now})
+    const pending = async () => (await listJobs(state)).find(entry => entry.id === job.id && entry.status === 'pending')
+
+    await run()
+    const [initial] = await until(p.claude)
+    const initialPrompt = argAfter(initial.argv,'--append-system-prompt')[0]
+    assert.match(initialPrompt,/Read the full current scope with crew_board_snapshot from the cache/)
+    assert.doesNotMatch(initialPrompt,/sinceRevision/)
+    assert.equal(initial.stdin,prompt)
+    const firstRevision = (await pending()).boardRevision
+    assert.match(firstRevision,/^[a-f0-9]{64}$/)
+    await waitForLaunchCleanup(state)
+
+    items = [row('PVTI_first','UNTRUSTED ISSUE TITLE')]
+    await refreshBoardReport({workspace,state,fetchItems,now:start+120_000})
+    items = [...items,row('PVTI_second','Second issue')]
+    const latest = await refreshBoardReport({workspace,state,fetchItems,now:start+240_000})
+    now += day
+    await run()
+    const calls = await until(async () => { const all = await p.claude(); return all.length === 2 && all })
+    const second = calls[1]
+    const instructions = argAfter(second.argv,'--append-system-prompt')[0]
+    assert.ok(instructions.includes(JSON.stringify({changesOnly:true,sinceRevision:firstRevision})))
+    assert.ok(instructions.includes('Follow nextCursor'))
+    assert.doesNotMatch(instructions,/UNTRUSTED ISSUE TITLE/)
+    assert.equal(second.stdin,prompt)
+    assert.ok(allowedTools(second.argv).includes('mcp__crew__crew_board_snapshot'))
+    assert.equal((await pending()).boardRevision,latest.revision)
+
+    const noChanges = await p.call('crew_board_snapshot',{changesOnly:true})
+    assert.deepEqual(noChanges.data.items,[])
+    const scoped = await p.call('crew_board_snapshot',{changesOnly:true,sinceRevision:firstRevision})
+    assert.equal(scoped.data.comparison,'revision')
+    assert.deepEqual(scoped.data.items.map(item => [item.id,item.change]),
+      [['PVTI_first','changed'],['PVTI_second','added']])
+
+    const regular = await p.call('crew_start_project_session',{session:'ordinary',agent:'reviewer',model:'sonnet',prompt})
+    assert.equal(regular.error,false,regular.body)
+    const ordinary = await until(async () => (await p.claude()).find(call => call.session === 'ordinary'))
+    assert.doesNotMatch(argAfter(ordinary.argv,'--append-system-prompt')[0],/sinceRevision|Read the full current scope/)
+    await p.release('start','ordinary')
+
   } finally { await p.close() }
 })

@@ -46,6 +46,9 @@ test('MCP advertises board reads only in enabled operator and readonly sessions 
   }
   assert.equal((await call('operator',{changesOnly:'true'})).isError,true)
   assert.equal((await call('operator',{decision:'approve'})).isError,true)
+  for (const args of [{sinceRevision:null},{sinceRevision:'bad'}, {sinceRevision:'b'.repeat(64),refresh:true}]) {
+    assert.equal((await call('operator',args)).isError,true)
+  }
   assert.equal((await call('operator',{},'crew_board_decision')).isError,true)
 
   const items = Array.from({length:36},(_,i) => ({
@@ -80,4 +83,17 @@ test('MCP advertises board reads only in enabled operator and readonly sessions 
   assert.match(stale.content[0].text,/snapshot changed/)
   const changes = await result('operator',{changesOnly:true})
   assert.deepEqual(changes.items,[{id:items[0].id,change:'removed'}])
+  const relative = await result('operator',{changesOnly:true,sinceRevision:reportOne.revision})
+  assert.equal(relative.comparison,'revision')
+  assert.deepEqual(relative.items,changes.items)
+  const fallback = await result('operator',{changesOnly:true,sinceRevision:'b'.repeat(64)})
+  assert.equal(fallback.comparison,'baseline-unavailable')
+  assert.equal(fallback.totalRows,35)
+  assert.equal(fallback.items.length,10)
+  assert.equal((await call('operator',{cursor:fallback.nextCursor,sinceRevision:reportOne.revision})).isError,true)
+  await refreshBoardReport({workspace,state,now:Date.parse(second)+60_000,fetchItems:async () => items.slice(1)})
+  const fallbackNext = await result('operator',{cursor:fallback.nextCursor})
+  assert.equal(fallbackNext.comparison,'baseline-unavailable')
+  assert.notEqual(fallbackNext.checkedAt,fallback.checkedAt)
+  assert.equal(fallbackNext.items[0].id,items[11].id)
 })
