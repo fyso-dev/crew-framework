@@ -127,7 +127,7 @@ nav { display:flex; flex-direction:column; gap:2px; }
 .dot.ok { background:var(--fy-ok); } .dot.run { background:#c26a00; } .dot.bad { background:var(--fy-down); }
 main { min-width:0; min-height:0; display:flex; flex-direction:column; gap:16px; }
 main > * { flex:none; }
-main > .split, main > #flows, main > #board, main > #progress, main > #improve, main > #optimization, main > #catalog { flex:1 1 0; min-height:0; }
+main > .split, main > #flows, main > #board, main > #actions, main > #progress, main > #improve, main > #optimization, main > #catalog { flex:1 1 0; min-height:0; }
 .page-head { padding:0 4px; }
 h1 { font:700 28px/1.2 var(--fy-display); letter-spacing:-.015em; overflow-wrap:anywhere; }
 .lead { margin:4px 0 0; color:var(--fy-mute); }
@@ -267,7 +267,7 @@ th,td { border:1px solid var(--fy-line); padding:3px 8px; text-align:left; verti
 .optimization-context { color:var(--fy-mute); font-size:12px; }
 
 /* Scrolling views */
-#flows,#board,#progress,#improve,#optimization,#catalog { overflow:auto; display:flex; flex-direction:column; gap:16px; padding:2px 2px 8px; }
+#flows,#board,#actions,#progress,#improve,#optimization,#catalog { overflow:auto; display:flex; flex-direction:column; gap:16px; padding:2px 2px 8px; }
 #flows > *,#progress > *,#improve > *,#optimization > *,#catalog > * { flex:none; }
 .sec-title { font-size:15px; margin:4px 4px 0; }
 .big { font:700 26px/1.15 var(--fy-display); }
@@ -417,12 +417,12 @@ details[open] > summary .more::before { content:"Ocultar"; }
   .side-title { margin:10px 6px 4px; padding-top:8px; }
   main { display:block; }
   main > * { margin-bottom:16px; }
-  main > .split,main > #flows, main > #board, main > #progress,main > #improve,main > #optimization,main > #catalog { min-height:auto; }
+  main > .split,main > #flows, main > #board, main > #actions, main > #progress,main > #improve,main > #optimization,main > #catalog { min-height:auto; }
   .split { display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:auto; }
   html:not([data-ui="etendo"]) .split.with-thread { grid-template-rows:auto auto; }
   .feed { max-height:60dvh; min-height:200px; }
   #info { max-height:30dvh; }
-  #flows,#board,#progress,#improve,#optimization,#catalog { overflow:visible; }
+  #flows,#board,#actions,#progress,#improve,#optimization,#catalog { overflow:visible; }
   .activity { margin-left:8px; }
   .controls { margin-left:0; width:100%; }
   h1 { font-size:24px; }
@@ -494,6 +494,42 @@ details[open] > summary .more::before { content:"Ocultar"; }
   width:min(560px, calc(100vw - 32px)); max-height:85dvh; padding:20px; }
 #board-confirm::backdrop { background:#18152570; }
 #board-confirm-list { max-height:35dvh; overflow:auto; padding-inline-start:24px; overflow-wrap:anywhere; }
+#actions { overflow-wrap:anywhere; align-content:start; }
+#actions > p { margin:0; }
+#actions .card { border:1px solid var(--fy-line); box-shadow:none; }
+.action-title, .action-buttons { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; }
+.action-title { justify-content:space-between; }
+#actions-feedback:empty, #actions-pending:empty { display:none; }
+#actions-feedback:not(:empty) { padding:10px 12px; border-radius:var(--fy-r2); background:var(--fy-warn-bg); color:var(--fy-warn); }
+#actions-feedback code { font:12px var(--fy-mono); user-select:all; }
+#actions-pending, #actions-history-list { display:grid; gap:16px; }
+#actions-history-list { margin-top:12px; }
+.action-why { white-space:pre-wrap; }
+.action-group, .action-card { display:grid; gap:10px; min-width:0; }
+.action-card + .action-card { padding-top:12px; border-top:1px solid var(--fy-line); }
+.action-group > h3 { font-size:15px; }
+.action-card h4, .action-card p { margin:0; }
+.action-meta { color:var(--fy-mute); font-size:12px; }
+.action-id { font:11px var(--fy-mono); color:var(--fy-mute); user-select:all; }
+.action-fields { display:grid; gap:2px; margin:0; font-size:13px; min-width:0; }
+.action-fields dt { margin-top:6px; color:var(--fy-mute); font-size:12px; }
+.action-fields dd { margin:0; min-width:0; }
+.action-fields .action-fields { padding-inline-start:10px; border-inline-start:2px solid var(--fy-line); }
+/* Compact label/value columns only where the card itself is wide; narrow panels beside the chat and phones stay stacked. */
+.action-card { container-type:inline-size; }
+@container (min-width:600px) {
+  .action-fields { grid-template-columns:fit-content(13em) minmax(0,1fr); gap:4px 12px; }
+  .action-fields dt { margin-top:0; }
+}
+.action-fields code, .action-text { font:12px/1.5 var(--fy-mono); white-space:pre-wrap; overflow-wrap:anywhere; }
+.action-text { margin:0; padding:8px 10px; background:var(--fy-bg); border-radius:var(--fy-r2); max-height:30dvh; overflow:auto; }
+.action-note { margin:0; font-size:12px; color:var(--fy-mute); }
+.action-warning { padding:8px 10px; border-radius:var(--fy-r2); background:var(--fy-warn-bg); color:var(--fy-warn); font-size:12px; }
+#actions-history summary { cursor:pointer; color:var(--fy-accent); }
+@media(max-width:850px) {
+  #actions .card { padding:12px; }
+  .action-buttons .pill { flex:1 1 100%; justify-content:center; height:36px; font-size:13px; white-space:normal; text-align:center; }
+}
 #scheduled-work { display:grid; gap:8px; }
 #schedule-jobs, #schedule-jobs ul { margin:0; padding:0; list-style:none; }
 #schedule-jobs li { padding:8px 0; border-top:1px solid var(--fy-line); }
@@ -1119,6 +1155,7 @@ main:has(> #conversations:not([hidden])) :is(#task-chat,#task-handoff) > summary
 <a class="navitem" id="progress-nav" href="#view=progress"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/><path d="M7 12h3M14 12h3"/></svg>Seguimiento</a>
 <a class="navitem" id="flows-nav" href="#view=flows"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="6" rx="2"/><rect x="14" y="15" width="7" height="6" rx="2"/><path d="M6 9v6a3 3 0 0 0 3 3h5"/></svg>Flujos</a>
 <a class="navitem" id="board-nav" href="#view=board" hidden><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16"/></svg>Tablero<span class="count warn" id="board-nav-count" hidden></span></a>
+<a class="navitem" id="actions-nav" href="#view=actions" hidden><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4-4 4"/><path d="M11 18h9"/></svg>Acciones<span class="count warn" id="actions-nav-count" hidden></span></a>
 <a class="navitem" id="catalog-nav" href="#view=crew"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7"/><path d="M18 14a6 6 0 0 1 3.5 6"/></svg>Mi Crew</a>
 <a class="navitem" id="improve-nav" href="#view=improve"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 17l6-6 4 4 6-6"/><path d="M14 9h6v6"/></svg>Mejora continua<span class="count warn" id="improve-count" hidden></span></a>
 <a class="navitem" id="optimization-nav" href="#view=token-saver"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M13 3 5 14h6l-1 7 8-11h-6z"/></svg>Token Saver</a>
@@ -1221,6 +1258,14 @@ main:has(> #conversations:not([hidden])) :is(#task-chat,#task-handoff) > summary
 <section id="board-items" aria-label="Ítems del tablero"></section>
 <button class="pill line" id="board-more" type="button" hidden>Ver más ítems</button>
 <details id="board-annex" class="card" hidden><summary>Anexo Markdown</summary><pre></pre></details>
+</section><section id="actions" aria-label="Acciones propuestas" hidden>
+<div class="card">
+  <div><h2>Acciones propuestas</h2><small id="actions-summary"></small></div>
+  <p class="action-note">Una propuesta no otorga permisos ni reemplaza una prueba. Ejecutar o rechazar se confirma siempre en una terminal local, después de revisar la acción completa.</p>
+</div>
+<p id="actions-feedback" role="status"></p>
+<div id="actions-pending"></div>
+<details id="actions-history" class="card" hidden><summary id="actions-history-summary"></summary><div id="actions-history-list"></div></details>
 </section><section id="progress" hidden></section><section id="improve" hidden></section><section id="optimization" hidden><div id="optimization-hero" class="card hero" hidden></div><h2 id="optimization-label" class="sec-title"></h2><div id="optimization-reports"></div></section><section id="catalog" hidden>
 <div id="catalog-purpose"></div>
 <div class="catalog-bar"><div id="catalog-controls" role="group" aria-label="Qué mirar"></div>
@@ -1646,7 +1691,7 @@ let queueSignature;
 let pausedQueueOpen = false;
 function renderReviewQueue() {
   const panel = document.querySelector('#review-queue');
-  const taskView = !boardView() && !flowsView() && !improvementView() && !progressView() && !optimizationView() && !catalogView();
+  const taskView = !boardView() && !humanActionView() && !flowsView() && !improvementView() && !progressView() && !optimizationView() && !catalogView();
   const signature = JSON.stringify([selected,taskView,reviewQueue,queueControl,queueFeedback,taskFeedback]);
   if (signature === queueSignature) return;
   queueSignature = signature;
@@ -2287,6 +2332,201 @@ boardNode('board-confirm-submit').onclick = async event => {
     renderBoardControls();
   }
 };
+
+// human-actions:start
+// The owner reads each proposal here. A deliberate click opens a local terminal, where the decision is confirmed;
+// nothing on this page runs, approves or rejects an action.
+let humanActions = null, humanActionList = null, humanActionAttempt, humanActionLoading = false, humanActionBusy = false, humanActionSignature;
+// A handed-off action keeps its buttons off for as long as the server refuses a second terminal for it.
+const humanActionOpened = new Map(), humanActionPause = 15000;
+const humanActionStatus = {proposed:['Pendiente','warn'],approved:['Aprobada','warn'],running:['En ejecución','warn'],done:['Hecha','ok'],
+  failed:['Falló','down'],rejected:['Rechazada',''],expired:['Vencida','']};
+const humanActionKinds = {command:'Comando','crew-session':'Sesión de Crew','crew-flow':'Flujo de Crew',manual:'Tarea manual'};
+// Spanish names for the stored fields. The exact stored name stays in parentheses where the CLI shows it.
+const humanActionLabels = {argv:'Comando (argv)',cwd:'Directorio (cwd)',prompt:'Pedido (prompt)',instructions:'Instrucciones',session:'Sesión',agent:'Agente',
+  model:'Modelo',flow:'Flujo',task:'Tarea',board:'Tablero',kind:'Tipo',sha:'Commit (sha)',expectedStdout:'Salida esperada (expectedStdout)'};
+const humanActionCheckKinds = {'git-head':'Commit actual del repositorio (git-head)',command:'Comando de verificación (command)'};
+const humanActionName = (table, key) => Object.hasOwn(table,key) ? table[key] : undefined;
+const humanActionNode = id => document.querySelector('#' + id);
+const hexEscape = character => '\\u' + character.charCodeAt(0).toString(16).padStart(4,'0');
+// Control, direction and invisible characters are shown as \uXXXX so the text on screen is the text that would run.
+const hiddenCharacters = /[\u007f-\u009f\u061c\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2069\ufeff]/g;
+const quoteExact = value => JSON.stringify(String(value)).replace(hiddenCharacters,hexEscape);
+const showExact = value => String(value).replace(/[\u0000-\u0008\u000b-\u001f]/g,hexEscape).replace(hiddenCharacters,hexEscape);
+const humanActionPending = (action, now = Date.now()) => action.status === 'proposed' && Date.parse(action.expiresAt) > now;
+const humanActionView = () => humanActions !== null && new URLSearchParams(location.hash.slice(1)).get('view') === 'actions';
+// Stored values keep their exact form (strings quoted, argv as one inline array); only our own labels are plain text.
+function actionValue(value) {
+  if (Array.isArray(value) && value.every(item => typeof item === 'string')) return element('code','[' + value.map(quoteExact).join(', ') + ']');
+  if (typeof value === 'string' && (value.length > 80 || value.includes('\n'))) return element('pre',showExact(value),'action-text');
+  if (value && typeof value === 'object') return element('pre',showExact(JSON.stringify(value,null,2)),'action-text');
+  return element('code',typeof value === 'string' ? quoteExact(value) : showExact(JSON.stringify(value) ?? 'null'));
+}
+function actionFields(entries) {
+  const list = element('dl',undefined,'action-fields');
+  for (const [key,value] of entries) {
+    const detail = element('dd');
+    detail.append(value instanceof Node ? value : actionValue(value));
+    list.append(element('dt',humanActionName(humanActionLabels,key) ?? showExact(key)),detail);
+  }
+  return list;
+}
+const plainField = text => element('span',text);
+// The store records who decided as {user, uid}; both are shown as they are.
+const humanActionActor = actor => actor?.user ? showExact(actor.user) + (actor.uid === null ? '' : ' · uid ' + actor.uid) : 'sin registrar';
+function humanActionResult(result) {
+  const fields = [['Quién',plainField(humanActionActor(result.actor))],['Cuándo',plainField(flowDate(result.at))],
+    ['Código de salida',plainField(result.exitCode === null ? 'sin código' : String(result.exitCode))]];
+  if (result.reason) fields.push(['Motivo',element('p',showExact(result.reason),'action-why')]);
+  if (result.note) fields.push(['Nota',element('p',showExact(result.note),'action-why')]);
+  if (result.sessionId) fields.push(['Sesión iniciada',element('code',showExact(result.sessionId),'action-id')]);
+  const box = element('div');
+  box.append(actionFields(fields));
+  if (result.stdoutTail) {
+    const tail = element('details');
+    tail.append(element('summary','Últimas líneas de salida'),element('pre',showExact(result.stdoutTail),'action-text'));
+    box.append(tail);
+  }
+  return box;
+}
+// Where a crew-session or crew-flow would act: the session (or the flow's task) is named by the agent in the payload, while the
+// adapter and directory come from the record's own pinned sessionTarget, never from the payload. Other kinds have no destination here.
+// The proposal's task and a new session name may legitimately differ, so a difference is only flagged for the owner to confirm.
+function humanActionDestination(action) {
+  const session = action.kind === 'crew-session', flow = action.kind === 'crew-flow';
+  const name = session ? action.payload?.session : flow ? action.payload?.task : undefined;
+  if (typeof name !== 'string') return null;
+  const rows = [[session ? 'Sesión de destino' : 'Tarea de destino',name]];
+  if (session) rows.push(...(action.sessionTarget ? [['Adaptador',action.sessionTarget.adapter],['Directorio canónico',action.sessionTarget.cwd]]
+    : [['Adaptador y directorio',plainField('No quedaron registrados en esta propuesta')]]));
+  const warning = name === action.task ? null : element('p','Atención: la propuesta es de la tarea ' + quoteExact(action.task) + ' pero ' +
+    (session ? 'la sesión de destino es ' : 'el flujo actúa sobre la tarea ') + quoteExact(name) + '. Un nombre nuevo puede ser legítimo; ' +
+    'confirmá en la terminal que es el destino que querés.','action-warning');
+  return {fields:actionFields(rows),warning};
+}
+function humanActionCard(action, pending, now) {
+  const card = element('article',undefined,'action-card');
+  const state = pending ? 'proposed' : action.status === 'proposed' ? 'expired' : action.status;
+  const [label,tone] = humanActionName(humanActionStatus,state) ?? [showExact(state),''];
+  const title = element('div',undefined,'action-title');
+  title.append(element('h4',showExact(action.title)),element('span',label,'pill ' + tone));
+  const by = action.createdBy ?? {};
+  const identity = element('small','ID ','action-meta');
+  identity.append(element('span',action.id,'action-id'));
+  card.append(title,element('small',['Propuesta por ' + showExact(by.role || 'un rol sin registrar'),'sesión ' + showExact(by.session || 'sin registrar'),
+    flowDate(action.createdAt),'vence ' + flowDate(action.expiresAt)].join(' · '),'action-meta'),identity);
+  const checks = (action.preconditions ?? []).map(item => actionFields(Object.entries(item ?? {}).map(([key,value]) =>
+    [key,key === 'kind' && typeof value === 'string' && humanActionName(humanActionCheckKinds,value) ? plainField(humanActionCheckKinds[value]) : value])));
+  const destination = humanActionDestination(action);
+  if (destination?.warning) card.append(destination.warning);
+  card.append(actionFields([['Por qué',element('p',showExact(action.why),'action-why')],
+    ['Tipo',plainField(humanActionName(humanActionKinds,action.kind) ?? showExact(action.kind))],
+    ...(destination ? [['Destino',destination.fields]] : []),
+    ['Orden exacta',actionFields(Object.entries(action.payload ?? {}))],
+    ['Condiciones previas',checks.length ? checks.reduce((box,item) => (box.append(item),box),element('div')) : plainField('Ninguna')],
+    ['Prueba esperada',element('p',showExact(action.expectedProof),'action-why')]]));
+  if (action.result) card.append(actionFields([['Resultado',humanActionResult(action.result)]]));
+  if (pending) {
+    const buttons = element('div',undefined,'action-buttons');
+    for (const [decision,text,css] of [['run',action.kind === 'manual' ? 'Abrir terminal para registrar como hecha' : 'Abrir terminal para ejecutar','pill soft'],
+      ['reject','Abrir terminal para rechazar','pill line']]) {
+      const button = element('button',text,css);
+      button.type = 'button';
+      button.disabled = humanActionBusy || humanActionOpened.has(action.id);
+      button.onclick = event => requestHumanTerminal(event,action,decision);
+      buttons.append(button);
+    }
+    card.append(buttons);
+  }
+  return card;
+}
+function renderHumanActions() {
+  const actions = humanActionList?.actions ?? [], now = Date.now();
+  const signature = JSON.stringify([humanActionList?.revision,actions.map(action => humanActionPending(action,now))]);
+  if (signature === humanActionSignature) return;
+  humanActionSignature = signature;
+  const pending = actions.filter(action => humanActionPending(action,now));
+  const active = actions.filter(action => action.status === 'approved' || action.status === 'running');
+  const rest = actions.filter(action => !pending.includes(action) && !active.includes(action));
+  humanActionNode('actions-summary').textContent = pending.length + (pending.length === 1 ? ' pendiente' : ' pendientes') +
+    (active.length ? ' · ' + active.length + ' en curso' : '') + ' · ' + rest.length + ' en el historial';
+  const groups = new Map();
+  for (const action of pending) groups.set(action.task,[...(groups.get(action.task) ?? []),action]);
+  const sections = [...groups].map(([task,items]) => {
+    const group = element('section',undefined,'card action-group');
+    group.append(element('h3',task ? 'Tarea ' + showExact(task) : 'Sin tarea'),...items.map(action => humanActionCard(action,true,now)));
+    return group;
+  });
+  if (active.length) {
+    const group = element('section',undefined,'card action-group');
+    group.append(element('h3','En curso'),...active.map(action => humanActionCard(action,false,now)));
+    sections.push(group);
+  }
+  humanActionNode('actions-pending').replaceChildren(...sections);
+  const history = humanActionNode('actions-history');
+  history.hidden = !rest.length;
+  humanActionNode('actions-history-summary').textContent = 'Historial (' + rest.length + ')';
+  const omitted = humanActionList?.omitted > 0 ? [element('p','Se muestran las ' + rest.length + ' más recientes; hay ' + humanActionList.omitted + ' anteriores en el almacén.','action-note')] : [];
+  humanActionNode('actions-history-list').replaceChildren(...omitted,...rest.map(action => humanActionCard(action,false,now)));
+}
+async function loadHumanActions() {
+  if (humanActionLoading || !humanActions || humanActionAttempt === humanActions.revision) return;
+  humanActionLoading = true;
+  humanActionAttempt = humanActions.revision;
+  try {
+    const response = await fetch('human-actions',{cache:'no-store',headers:{'X-Crew-Request':'human-actions'}});
+    const body = await response.json().catch(() => null);
+    if (!response.ok || body?.enabled !== true || !Array.isArray(body.actions)) throw Error();
+    humanActionList = {revision:body.revision,actions:body.actions,omitted:Number.isInteger(body.omitted) ? body.omitted : 0};
+    humanActionNode('actions-feedback').textContent = '';
+  } catch {
+    humanActionNode('actions-feedback').textContent = 'No se pudo leer la cola de acciones. Se reintentará.';
+    setTimeout(() => { humanActionAttempt = undefined; if (humanActionView()) void loadHumanActions(); },5000);
+  } finally {
+    humanActionLoading = false;
+    renderHumanActions();
+  }
+}
+function showHumanActions() {
+  void loadHumanActions();
+  renderHumanActions();
+}
+function renderHumanActionsNav(show) {
+  const link = humanActionNode('actions-nav'), count = humanActionNode('actions-nav-count');
+  link.hidden = !(humanActions?.total > 0);
+  link.setAttribute('aria-current',show ? 'page' : 'false');
+  count.hidden = !humanActions?.pending;
+  count.textContent = String(humanActions?.pending ?? 0);
+  humanActionNode('actions').hidden = !show;
+}
+async function requestHumanTerminal(event, action, decision) {
+  if (!event.isTrusted || humanActionBusy || humanActionOpened.has(action.id) || !humanActionPending(action) || !['run','reject'].includes(decision)) return;
+  humanActionBusy = true;
+  humanActionSignature = undefined;
+  const feedback = humanActionNode('actions-feedback');
+  feedback.replaceChildren();
+  renderHumanActions();
+  try {
+    const response = await fetch('human-actions/terminal',{method:'POST',cache:'no-store',
+      headers:{'Content-Type':'application/json','X-Crew-Request':'human-actions'},body:JSON.stringify({id:action.id,decision})});
+    const body = await response.json().catch(() => null);
+    if (!response.ok) throw Object.assign(Error(),{shown:typeof body?.error === 'string' ? body.error : 'No se pudo abrir la terminal.',manual:body?.manual});
+    humanActionOpened.set(action.id,Date.now());
+    setTimeout(() => { humanActionOpened.delete(action.id); humanActionSignature = undefined; renderHumanActions(); },humanActionPause);
+    feedback.textContent = 'Se abrió una terminal local. Revisá allí la acción completa y confirmá o cancelá; esta página no decide nada.';
+  } catch (error) {
+    // Whatever went wrong, nothing was run, approved or rejected from this page.
+    feedback.textContent = (error.shown ?? 'No se pudo pedir la terminal.') + ' No se ejecutó nada.';
+    if (/^crew actions (?:run|reject) [0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(error.manual ?? '')) {
+      feedback.append(' Desde la carpeta del proyecto, ejecutá ',element('code',error.manual),'.');
+    }
+  } finally {
+    humanActionBusy = false;
+    humanActionSignature = undefined;
+    renderHumanActions();
+  }
+}
+// human-actions:end
 
 const retryingFlows = new Set();
 const flowFeedback = new Map();
@@ -3004,7 +3244,7 @@ function renderHandoff() {
     delete panel.dataset.signature;
     panel.lastElementChild.replaceChildren();
   }
-  panel.hidden = boardView() || flowsView() || improvementView() || optimizationView() || catalogView() || !selected || (!role && !entries.length);
+  panel.hidden = boardView() || humanActionView() || flowsView() || improvementView() || optimizationView() || catalogView() || !selected || (!role && !entries.length);
   if (panel.hidden) return;
   const signature = JSON.stringify([key,entries,status,role,taskStatusLabels]);
   if (panel.dataset.signature === signature) return;
@@ -3180,7 +3420,7 @@ function render(force = false) {
       if (run.status === 'blocked' && run.reason) button.title += ' · ' + run.reason;
       button.append(line);
     }
-    button.setAttribute('aria-current', String(!boardView() && !flowsView() && !improvementView() && !progressView() && !optimizationView() && !catalogView() && key === selected));
+    button.setAttribute('aria-current', String(!boardView() && !humanActionView() && !flowsView() && !improvementView() && !progressView() && !optimizationView() && !catalogView() && key === selected));
     button.onclick = () => {
       if (key !== selected || etendo) selectTicket(key);
       roleChoice = '';
@@ -3200,6 +3440,8 @@ function render(force = false) {
   boardNav.hidden = boardMonitor?.enabled !== true;
   boardNav.setAttribute('aria-current', showBoard ? 'page' : 'false');
   document.querySelector('#board').hidden = !showBoard;
+  const showActions = humanActionView();
+  renderHumanActionsNav(showActions);
   const showFlows = flowsView();
   document.querySelector('#flows-nav').setAttribute('aria-current', showFlows ? 'page' : 'false');
   document.querySelector('#flows').hidden = !showFlows;
@@ -3211,9 +3453,9 @@ function render(force = false) {
   const showCatalog = catalogView();
   document.querySelector('#catalog-nav').setAttribute('aria-current', showCatalog ? 'page' : 'false');
   document.querySelector('#catalog').hidden = !showCatalog;
-  document.querySelector('#conversations').hidden = showBoard || showFlows || showImprove || showProgress || showOptimization || showCatalog;
+  document.querySelector('#conversations').hidden = showBoard || showActions || showFlows || showImprove || showProgress || showOptimization || showCatalog;
   document.querySelector('#optimization').hidden = !showOptimization;
-  const showSessions = !showBoard && !showFlows && !showImprove && !showProgress && !showOptimization && !showCatalog;
+  const showSessions = !showBoard && !showActions && !showFlows && !showImprove && !showProgress && !showOptimization && !showCatalog;
   document.querySelector('#sessions-nav').setAttribute('aria-current', showSessions ? 'page' : 'false');
   renderSessionControls(showSessions, keys);
   renderNote(showSessions);
@@ -3221,9 +3463,9 @@ function render(force = false) {
   const improveCount = document.querySelector('#improve-count');
   improveCount.textContent = String((optimization.improvements ?? []).length);
   improveCount.hidden = !(optimization.improvements ?? []).length;
-  renderTaskPullRequests(showBoard || showFlows || showImprove || showProgress || showOptimization || showCatalog ? '' : selected);
-  document.querySelector('#heading').textContent = showBoard ? 'Tablero' : showFlows ? 'Flujos' : showImprove ? 'Mejora continua' : showProgress ? 'Seguimiento' : showCatalog ? 'Mi Crew' : showOptimization ? 'Token Saver' : selected || 'Tu equipo está en marcha';
-  document.querySelector('#lead').textContent = showBoard ? '' : showFlows ? 'Cada plantilla define los pasos y los roles. El operador puede crearla, editarla o iniciar una ejecución.' : showImprove ? 'Crew aprende de cada ticket: detecta lo que costó de más, propone un cambio chico y comprueba si ayudó.'
+  renderTaskPullRequests(showBoard || showActions || showFlows || showImprove || showProgress || showOptimization || showCatalog ? '' : selected);
+  document.querySelector('#heading').textContent = showBoard ? 'Tablero' : showActions ? 'Acciones' : showFlows ? 'Flujos' : showImprove ? 'Mejora continua' : showProgress ? 'Seguimiento' : showCatalog ? 'Mi Crew' : showOptimization ? 'Token Saver' : selected || 'Tu equipo está en marcha';
+  document.querySelector('#lead').textContent = showBoard || showActions ? '' : showFlows ? 'Cada plantilla define los pasos y los roles. El operador puede crearla, editarla o iniciar una ejecución.' : showImprove ? 'Crew aprende de cada ticket: detecta lo que costó de más, propone un cambio chico y comprueba si ayudó.'
     : showProgress ? 'Cómo avanza cada ticket, paso a paso, y quién del equipo se encargó.'
     : showCatalog ? 'Tu equipo: agentes, skills, herramientas y conocimiento, con lo que hizo cada uno.'
     : showOptimization ? 'Reviso cuánto contexto lee tu equipo y te propongo un ahorro concreto, sin aflojar ningún control de entrega.'
@@ -3232,9 +3474,10 @@ function render(force = false) {
     document.querySelector('#crew-strip').hidden = true;
     renderQuestions('');
   }
-  for (const control of [activity, live]) control.closest('label').hidden = showBoard || showFlows || showImprove || showProgress || showOptimization || showCatalog;
-  document.querySelector('#total').hidden = showBoard || showFlows || showImprove || showProgress || showOptimization || showCatalog;
+  for (const control of [activity, live]) control.closest('label').hidden = showBoard || showActions || showFlows || showImprove || showProgress || showOptimization || showCatalog;
+  document.querySelector('#total').hidden = showBoard || showActions || showFlows || showImprove || showProgress || showOptimization || showCatalog;
   if (showBoard) { showBoardReport(); return; }
+  if (showActions) { showHumanActions(); return; }
   if (showFlows) { renderProjectFlows(); return; }
   if (showImprove) { renderImprovements(); return; }
   if (showProgress) { renderProgress(); return; }
@@ -4691,7 +4934,7 @@ if (document.documentElement.dataset.operator) {
       groups.get(key).push(job);
     }
     const rows = [];
-    const inTasks = !flowsView() && !improvementView() && !progressView() && !optimizationView() && !catalogView();
+    const inTasks = !humanActionView() && !flowsView() && !improvementView() && !progressView() && !optimizationView() && !catalogView();
     const task = inTasks && selected ? taskKey(selected) : '';
     for (const [key,panel] of panels) {
       if (key === 'global' || key.startsWith('task:')) continue;
@@ -5808,7 +6051,7 @@ async function load() {
       if (!res.ok) throw new Error();
       const payload = await res.json();
       renderRunnerVersion(payload.runnerVersion);
-      ({events:all, taskRetry = null, flowPolicy = {}, flowOwned = {}, sessionGroups = {}, completionRoles = null, flowAfter = {}, flows = [], flowTemplates = {}, flowVersions = {}, schedulerControl = null, schedulePreview = [], boardMonitor = null, taskRequireEvidence = [], taskRoles = {}, taskHistory = {}, taskTransitions = {}, taskWorkflowError = null, taskStatuses = {}, taskStatusLabels = {}, taskKeys = {}, progress:progressData = [], queue:reviewQueue = [], queueControl = null, usage, optimization = {reports:[]}, limits = [], changes = [], instructions = {}, files = {purpose:null, roles:{}}, operatorReady = null, worktreeReady = null, placements = {}, taskLocks = [], archived = []} = payload);
+      ({events:all, taskRetry = null, flowPolicy = {}, flowOwned = {}, sessionGroups = {}, completionRoles = null, flowAfter = {}, flows = [], flowTemplates = {}, flowVersions = {}, schedulerControl = null, schedulePreview = [], boardMonitor = null, humanActions = null, taskRequireEvidence = [], taskRoles = {}, taskHistory = {}, taskTransitions = {}, taskWorkflowError = null, taskStatuses = {}, taskStatusLabels = {}, taskKeys = {}, progress:progressData = [], queue:reviewQueue = [], queueControl = null, usage, optimization = {reports:[]}, limits = [], changes = [], instructions = {}, files = {purpose:null, roles:{}}, operatorReady = null, worktreeReady = null, placements = {}, taskLocks = [], archived = []} = payload);
       const activeApprovals = new Set((flows ?? []).filter(run => run.status === 'approval').map(run => run.approval?.requestId));
       for (const map of [approvalDrafts,approvalFeedback]) for (const key of map.keys()) if (flows && !activeApprovals.has(key)) map.delete(key);
       const closed = new Set(reviewQueue.filter(task => task.status === 'archived').map(task => task.ticket));

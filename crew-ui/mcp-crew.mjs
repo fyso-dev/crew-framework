@@ -9,8 +9,11 @@ import { realpath } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
+import { handleProposal, humanActionDefinition, humanActionSummary, sessionTargetFor } from './human-action-mcp.mjs'
+import { isStewardSession, stewardSessionNames } from './steward-sessions.mjs'
+
 import {
-  boardToolEnabled, chatSessions, groupedTaskView, projectSessionNames, completionAgents, flowCatalog, developmentRoles, harnessEnv, identityPattern, maxText, queueUiAction, readRegistry, readUiState, stewardToolList,
+  boardToolEnabled, chatSessions, groupedTaskView, projectSessionNames, completionAgents, flowCatalog, developmentRoles, harnessEnv, identityPattern, maxText, queueUiAction, readLaunchRecord, readRegistry, readUiState, stewardToolList,
   ticketPattern, uiThreads, uuidPattern, workspaceId,
   readProjectChat,
 } from './operator.mjs'
@@ -149,7 +152,8 @@ async function taskSessionStatus(options) {
     blocked:exact.blocked || statuses.some(item => item.blocked)}
 }
 
-export function createHandler({workspace, state, ticket = '', env = process.env, mode = 'operator', chatSession = '', reviewSession = '', etendo = false, adapters: extensions = []}) {
+// `customAdapters` tells a restricted session (which never loads adapter modules) that this project has some installed.
+export function createHandler({workspace, state, ticket = '', env = process.env, mode = 'operator', chatSession = '', reviewSession = '', etendo = false, adapters: extensions = [], customAdapters = false}) {
   const boardReview = mode === 'board-review'
   const supervisor = mode === 'supervisor'
   const readonly = mode === 'readonly' || mode === 'flow' || supervisor
@@ -197,25 +201,67 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
     }
     return false
   }
+  // Who is proposing comes only from Crew's own records of the verified calling process, checked against how this server was
+  // configured. Never from a tool argument and never from an environment value alone. Null means unverified: refuse.
+  const proposer = async () => {
+    if (boardReview) {
+      const context = await reviewCaller(false)
+      return context ? {session:ticket, role:context.agent, sessionId:context.sessionId} : null
+    }
+    const caller = await resolveCaller({state})
+    if (mode === 'operator') {
+      if (caller?.kind !== 'claude-operator' || !chatSession || caller.sessionId !== chatSession) return null
+      // Same rule as currentCaller: a queued or global operator job session must be proven as one, and a project chat must not claim to be one.
+      const {operatorJobSession} = await import('./operator-jobs.mjs')
+      return Boolean(caller.jobThread) === await operatorJobSession(state, workspace, chatSession) ? {session:chatSession, role:'operator'} : null
+    }
+    if (caller?.kind !== 'claude-session' || !identityPattern.test(caller.agent ?? '')) return null
+    if (steward) return isStewardSession(await stewardSessionNames(state), caller.session) ? {session:caller.session, role:caller.agent} : null
+    return caller.session === ticket ? {session:caller.session, role:caller.agent, sessionId:caller.sessionId} : null
+  }
+  // Every session that is bound to one task (ordinary, flow, supervisor, board review) proposes only for that task or its group.
+  // The operator and the Crew process sessions (steward) propose project-wide.
+  const ownTasks = async () => {
+    const view = await groupedTaskView(state, [ticket])
+    return new Set([ticket, view.taskKeys[ticket]].filter(Boolean))
+  }
+  const propose = async args => {
+    const who = await proposer()
+    if (!who) throw Error('A verified Crew session is required to propose a human action')
+    const root = join(workspaceReal, '.crew')
+    if (await realpath(state) !== root) throw Error('Human actions need the project state of this workspace')
+    const {sessionId, ...createdBy} = who
+    // Restricted sessions never load adapter modules: when the project has custom adapters they can only vouch for their own name.
+    const restricted = mode !== 'operator' && !steward
+    const resolveTarget = async session => sessionTargetFor({adapters, workspace:workspaceReal, state:root, session, unverifiedAdapters:restricted && customAdapters,
+      ownRecord:restricted && sessionId ? await readLaunchRecord(state, createdBy.session, sessionId) : null})
+    return handleProposal({workspace:workspaceReal, state:root, createdBy, args, resolveTarget, tasks:mode === 'operator' || steward ? null : await ownTasks()})
+  }
+  // The queue summary is for the operator only, scoped to the tasks being read. Absent when there is nothing to show.
+  const queueField = async tasks => {
+    if (mode !== 'operator') return {}
+    const humanActions = await humanActionSummary({workspace:workspaceReal, state:join(workspaceReal, '.crew'), tasks})
+    return humanActions ? {humanActions} : {}
+  }
   return async function handle(request) {
     const {id, method, params} = request
     const reply = result => ({jsonrpc:'2.0', id, result})
     if (method === 'initialize') return reply({protocolVersion:params?.protocolVersion ?? '2024-11-05', capabilities:{tools:{}}, serverInfo:{name:'crew', version:'3'}})
     if (method === 'ping') return reply({})
     if (method === 'tools/list') {
-      if (boardReview) return reply({tools:await reviewCaller(false) ? [boardReviewSnapshotDefinition,boardSubmitReviewDefinition] : []})
+      if (boardReview) return reply({tools:await reviewCaller(false) ? [boardReviewSnapshotDefinition,boardSubmitReviewDefinition,humanActionDefinition] : []})
       const roles = await developmentRoles(workspace)
-      if (mode === 'flow') return reply({tools:readonlyTools})
+      if (mode === 'flow') return reply({tools:[...readonlyTools, humanActionDefinition]})
       const boardTools = boardAllowed && await boardToolEnabled(workspace,state) ? [boardSnapshotDefinition] : []
       if (readonly) {
-        const tools = [...readonlyTools, ...scheduleTools(roles), ...boardTools]
+        const tools = [...readonlyTools, humanActionDefinition, ...scheduleTools(roles), ...boardTools]
         if (supervisor) tools.push(supervisorTool)
         if (supervisor && env.CREW_MCP_SHOW_RETRY === '1') tools.push(authorizeRetryTool)
         return reply({tools})
       }
       const tickets = etendo ? [...taskTools(roles), ...worktreeTools, readSessionTool, clearStaleTool] : []
       const {taskStatusLabels,flowPolicy} = await readWorkflow(state)
-      const all = [...projectTools(taskStatusLabels,flowPolicy,etendo), ...tickets, ...scheduleTools(roles), ...projectSessionTools(roles), ...boardTools]
+      const all = [...projectTools(taskStatusLabels,flowPolicy,etendo), humanActionDefinition, ...tickets, ...scheduleTools(roles), ...projectSessionTools(roles), ...boardTools]
       if (await globalOperator(true).catch(()=>false)) all.push(...threadTools)
       return reply({tools:steward ? all.filter(tool => stewardAllowed.has(tool.name)) : all})
     }
@@ -225,6 +271,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
       const args = params?.arguments ?? {}
       const name = params?.name
       try {
+        if (name === humanActionDefinition.name) return text(await propose(args))
         if (boardReview) {
           if (name !== boardSnapshotDefinition.name && name !== boardSubmitReviewDefinition.name)
             return fail('This scheduled review only has the board tools')
@@ -280,8 +327,11 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           if (args.session !== undefined && args.ticket !== undefined) throw Error('Pass either ticket or session, not both')
           // A generic session (not an Etendo ticket) reports from Crew's own records only.
           // Read-only sessions are classified by how Crew configured them (Etendo flag), never by what the name looks like.
-          if (readonly ? !etendo : args.session !== undefined)
-            return text({...await (readonly ? sessionStatus : taskSessionStatus)({workspace, state, scope:readonly ? ticket : args.session, env, adapters}), ...permissions})
+          if (readonly ? !etendo : args.session !== undefined) {
+            const scope = readonly ? ticket : args.session
+            const status = await (readonly ? sessionStatus : taskSessionStatus)({workspace, state, scope, env, adapters})
+            return text({...status, ...permissions, ...await queueField(new Set([scope, status.taskKey, ...(status.members ?? []).map(member => member.session)].filter(Boolean)))})
+          }
           if (readonly || args.ticket) {
             const at = readonly ? ticket : args.ticket
             if (!etendo && !readonly) throw Error('Ticket tools are only available in Etendo projects')
@@ -303,7 +353,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
             const rank = {alive:0, unknown:1, stale:2}
             const task = [...locks].sort((one, two) => rank[one.state] - rank[two.state])[0] ?? null
             const liveness = task?.state ?? 'none'
-            const base = {...permissions,ticket:at, liveness, running:liveness === 'alive', blocked:liveness !== 'none' && liveness !== 'stale', task, locks, resumable:ids, sessions,
+            const base = {...permissions, ...await queueField(new Set([at])), ticket:at, liveness, running:liveness === 'alive', blocked:liveness !== 'none' && liveness !== 'stale', task, locks, resumable:ids, sessions,
               outsideWorktree:sessions.filter(item => item.placement.state === 'outside').map(item => ({sessionId:item.sessionId, path:item.placement.path})),
               worktree:target.error ? {ready:false, error:target.error, code:target.code, create:'crew_create_worktree'} : {ready:true, path:target.worktree, cwd:target.cwd}}
             if (target.error) return text({...base, adapter:'No adapter status: the ticket has no usable worktree', creation:await readWorktreeJournal(state, at)})
@@ -312,7 +362,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           const ui = await readUiState(state, project)
           return text({project:basename(workspace), workspace, etendo, launchAdapters:adapters.ids(), ...(etendo ? {readyTickets:await readyLaunchTickets(workspace), staleTasks:(await taskLocks(state)).filter(item => item.state === 'stale').map(({ticket:at, kind, cause, pid, sessionId}) => ({ticket:at, kind, cause, pid, sessionId})),
               unacknowledgedStale:(await staleRecords(state)).map(({ticket:at, kind, cause, detectedAt}) => ({ticket:at, kind, cause, detectedAt}))} : {}),
-            page:{connected:Boolean(ui?.fresh), selectedTicket:ui?.fresh ? ui.ticket : null, tickets:ui?.fresh ? ui.tickets : []}})
+            page:{connected:Boolean(ui?.fresh), selectedTicket:ui?.fresh ? ui.ticket : null, tickets:ui?.fresh ? ui.tickets : []}, ...await queueField(null)})
         }
         if (name === boardSnapshotDefinition.name) {
           if (!boardAllowed) return fail('This session cannot inspect the board report')
@@ -432,7 +482,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           const now = Date.now()
           const scheduler = {running:ui?.fresh ? ui.schedulerRunning ?? null : null,
             pending:pending?.length ?? null, overdue:pending?.filter(job => Date.parse(job.dueAt) <= now).length ?? null}
-          return text({...templates, flows, pendingApprovals, ...view, scheduler, project:basename(workspace), connected:Boolean(ui?.fresh), ageMs:ui ? Date.now() - ui.at : null, selectedTicket:ui?.ticket ?? '', tickets:ui?.tickets ?? [],
+          return text({...templates, flows, pendingApprovals, ...await queueField(null), ...view, scheduler, project:basename(workspace), connected:Boolean(ui?.fresh), ageMs:ui ? Date.now() - ui.at : null, selectedTicket:ui?.ticket ?? '', tickets:ui?.tickets ?? [],
             selectedSession:threads.some(item => item.sessionId === ui?.session) ? ui.session : '', live:ui?.live ?? null,
             threads, recentActions:ui?.acks ?? [], ...(ui?.fresh ? {} : {hint:'The Crew page is not open on this project'})})
         }
@@ -468,6 +518,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     mode:['readonly', 'flow', 'supervisor', 'steward', 'board-review'].includes(process.env.CREW_MCP_MODE) ? process.env.CREW_MCP_MODE : 'operator', etendo:process.env.CREW_MCP_ETENDO === '1', chatSession:process.env.CREW_MCP_CHAT_SESSION ?? '',
     reviewSession:process.env.CREW_MCP_REVIEW_SESSION ?? '',
     // Trusted adapters come only from the environment of whoever started Crew, never from a tool argument.
+    customAdapters:process.env.CREW_MCP_CUSTOM_ADAPTERS === '1',
     adapters:['flow','readonly','supervisor','board-review'].includes(process.env.CREW_MCP_MODE) ? [] : await loadAdapters(process.env.CREW_LAUNCH_ADAPTERS ?? '')})
   for await (const line of createInterface({input:process.stdin})) {
     let request

@@ -46,7 +46,8 @@ Ticket and session workers are unchanged: they keep `--permission-mode acceptEdi
 |---|---|---|
 | `crew_status` | all | no args: project status (Etendo: ready tickets, page state). `ticket` (Etendo only): that ticket's task, resumable sessions, `bin/crew status`; every session carries `lastState` and a one-line `lastError` (for registry-vouched sessions it includes the latest tool/permission error found in the recent transcript tail, even when the run completed; otherwise null) |
 | `crew_start_project_session` / `crew_continue_project_session` | all | explicit session, configured role, model and prompt; continuation needs a known session ID. Inspect it with `crew_status` using `session`, not `ticket`. |
-| `ui_snapshot` | all | selected ticket (empty on overview), conversation, live toggle, known tickets, Claude threads of the selected ticket |
+| `ui_snapshot` | all | selected ticket (empty on overview), conversation, live toggle, known tickets, Claude threads of the selected ticket, pending human actions |
+| `human_action_propose` | all | prepare an item in the [human actions queue](human-actions.md) for the owner to review |
 | `ui_select_ticket` | all | ask the page to open a known ticket, or `none` for the overview |
 | `ui_select_session` | all | open a Claude thread of the ticket the page shows, or `none` |
 | `ui_set_live` | all | toggle live follow |
@@ -58,7 +59,11 @@ Ticket and session workers are unchanged: they keep `--permission-mode acceptEdi
 
 Ticket sessions use `bin/crew <ticket> run -- ...`. Both named project and ticket sessions receive bound `crew_status` without operator controls. If the server also lists scheduling tools, using them requires explicit authorization.
 
+When reporting status, list pending human actions for the relevant task and point the owner to **Acciones**. Read `humanActions` from `crew_status` or `ui_snapshot`. Count proposals awaiting a decision separately from approved or running actions. Verify the recorded result and the requested evidence before reporting completion. Opening a terminal only starts a review. A successful launch tells you that Crew started or queued the requested work.
+
 ## Browser bridge
+
+The operator cannot queue a click on a human action. The owner opens one decision from **Acciones** and confirms it in a local terminal. The navigation controls below cannot approve or run a proposal.
 
 Use the project URL on loopback, same origin, and send `X-Crew-Request: operator`. The browser keeps one long poll open for the visible project.
 

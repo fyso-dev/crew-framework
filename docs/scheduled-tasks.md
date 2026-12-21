@@ -27,7 +27,7 @@ crew schedule new --at 2030-12-22T09:00:00-03:00 --repeat daily --until 2030-12-
 
 The first check starts from the current inventory. Subsequent checks compare with the last revision that started a session. A manual refresh between two runs leaves this comparison intact. If another refresh replaces the triggering revision before the PM reads it, the PM reports the mismatch. A subsequent check still compares against the revision that triggered the earlier dispatch.
 
-When a new board-gated session uses the configured `reviewAgent` (default `board-pm`), its Crew tools are limited to the cached snapshot and the advisory review. The operator can inspect the accepted JSON in **Tablero**. A dispatched session can finish without submitting a report. Human decisions remain separate.
+When a new board-gated session uses the configured `reviewAgent` (default `board-pm`), its Crew tools are limited to the cached snapshot, the advisory review and proposing a [human action](human-actions.md). The operator can inspect the accepted JSON in **Tablero**. A dispatched session can finish without submitting a report. Human actions cannot be scheduled for execution.
 
 ## Which conversations can be resumed
 
