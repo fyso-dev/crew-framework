@@ -10,9 +10,10 @@
 // Delivery is at most once: a claimer that died after starting a dispatch leaves "unknown", which is never retried.
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, realpath, rename, rm, stat } from 'node:fs/promises'
+import { mkdir, readFile, readdir, realpath, rename, rm, rmdir, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
+import { setTimeout as delay } from 'node:timers/promises'
 
 import { assertStandalone, guardsSession, policyFor, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
 import { launchProjectSession, reservedAdapters } from './launch.mjs'
@@ -39,14 +40,80 @@ const readJob = path => readFile(path, 'utf8').then(JSON.parse).catch(() => null
 const names = path => readdir(path).catch(error => { if (error.code === 'ENOENT') return []; throw error })
 const startHash = started => createHash('sha256').update(started ?? '').digest('hex').slice(0, 8)
 const missingStartHash = startHash()
+const queueOwnerPattern = /^(\d+)\.([a-f0-9]{8})\.[a-f0-9-]{36}$/
+let schedulerStart
+
+function pidMayBeAlive(pid) {
+  try { process.kill(pid, 0); return true }
+  catch (error) { return error.code !== 'ESRCH' }
+}
 
 async function claimOwnerMayBeAlive(pid, hash, identity) {
   const owner = await identity(pid)
   if (owner?.started && hash !== missingStartHash) return startHash(owner.started) === hash
   // A failed ps lookup cannot prove the owner exited. Signal 0 checks only
   // whether the PID still exists, without interrupting a running job.
-  try { process.kill(pid, 0); return true }
-  catch (error) { return error.code !== 'ESRCH' }
+  return pidMayBeAlive(pid)
+}
+
+// Publish a fully formed, nonempty lock directory atomically. Only the
+// uniquely named owner entry is removed on release or proven owner death.
+// If a newer holder replaced the now-empty directory, its entry differs.
+async function withQueueLock(state, operation) {
+  const area = directory(state, 'admission')
+  const lock = join(area, 'held')
+  const started = await (schedulerStart ??= processIdentity(process.pid))
+  if (!started) schedulerStart = undefined
+  const hash = startHash(started?.started)
+  const owner = `${process.pid}.${hash}.${randomUUID()}`
+  const prepared = join(area, owner)
+  await mkdir(prepared, {recursive:true, mode:0o700})
+  let held = false
+  try {
+    await mkdir(join(prepared, owner), {mode:0o700})
+    for (;;) {
+      try {
+        await rename(prepared, lock)
+        held = true
+        break
+      } catch (error) {
+        if (!['EEXIST', 'ENOTEMPTY'].includes(error.code)) throw error
+      }
+      const [entry] = await names(lock)
+      const match = queueOwnerPattern.exec(entry ?? '')
+      if (match) {
+        const pid = Number(match[1])
+        const live = pid === process.pid ? match[2] === hash || hash === missingStartHash || match[2] === missingStartHash :
+          pidMayBeAlive(pid) && await claimOwnerMayBeAlive(pid, match[2], processIdentity)
+        if (!live) await removeOwner(join(lock, entry))
+      }
+      await delay(10)
+    }
+    for (const entry of await names(area)) {
+      const match = queueOwnerPattern.exec(entry)
+      if (match && !pidMayBeAlive(Number(match[1]))) await rm(join(area,entry), {recursive:true, force:true})
+    }
+    return await operation()
+  } finally {
+    if (held) await removeOwner(join(lock, owner))
+    else await rm(prepared, {recursive:true, force:true})
+  }
+}
+
+async function removeOwner(path) {
+  try { await rmdir(path) }
+  catch (error) { if (error.code !== 'ENOENT') throw error }
+}
+
+async function assertQueueSpace(state) {
+  // Pending-to-claimed moves can occur during this ordered scan, so count a
+  // job ID once. Requeues and recovery claims use the admission lock.
+  const pending = (await names(directory(state,'pending'))).filter(name => name.endsWith('.json'))
+    .map(name => jobFile.exec(name)?.[1] ?? 'pending/' + name)
+  const claimed = (await names(directory(state,'claimed'))).filter(name => name.endsWith('.json'))
+    .map(name => claimFile.exec(name)?.[1] ?? 'claimed/' + name)
+  if (new Set([...pending,...claimed]).size >= maxPendingJobs)
+    throw Object.assign(Error(`Too many pending scheduled tasks (${maxPendingJobs}); cancel one first`), {code:'queue-full'})
 }
 
 // --- Creating, listing and cancelling ---------------------------------------------------------------------------
@@ -86,32 +153,44 @@ async function publishJob(state, {at, prompt, target, origin, beforeQueue, reser
   if ((recurrence !== undefined || onlyIfBoardChanged) && (beforeQueue || reserveCompletion))
     throw Error('Reserved flow jobs cannot recur or use a board-change condition')
   if (recurrence !== undefined) recurrence = normalizeRecurrence(at, recurrence)
-  const waiting = [...await names(directory(state, 'pending')), ...await names(directory(state, 'claimed'))].filter(name => name.endsWith('.json'))
-  if (waiting.length >= maxPendingJobs) throw Object.assign(Error(`Too many pending scheduled tasks (${maxPendingJobs}); cancel one first`), {code:'queue-full'})
-  const job = {v:1, id:randomUUID(), createdAt:new Date(now).toISOString(), at, dueMs, prompt, target, ...(origin ? {origin} : {}), ...(recurrence ? {recurrence} : {}),
-    ...(onlyIfBoardChanged ? {onlyIfBoardChanged:true} : {}), attempts:0}
-  if (beforeQueue) {
-    job.flow = true
-    // A single Crew session owns all stages. Each new job has its own
-    // provider identity, stable across capacity retries before launch.
-    job.nativeId = randomUUID()
-    await beforeQueue(job.id, job.nativeId)
-  }
-  if (reserveCompletion) {
-    // A prepared job is invisible to dispatch. Persist its ID in the completed
-    // run before moving the only copy into pending. Recovery uses the same rename.
-    job.completion = true
-    await writeJson(join(directory(state, 'prepared'), job.id + '.json'), job)
-    await reserveCompletion(job.id)
-    await publishCompletion(state, job.id)
-  } else await writeJson(pendingPath(state, job.id), job)
-  return job
+  return withQueueLock(state, async () => {
+    await assertQueueSpace(state)
+    const job = {v:1, id:randomUUID(), createdAt:new Date(now).toISOString(), at, dueMs, prompt, target, ...(origin ? {origin} : {}), ...(recurrence ? {recurrence} : {}),
+      ...(onlyIfBoardChanged ? {onlyIfBoardChanged:true} : {}), attempts:0}
+    if (beforeQueue) {
+      job.flow = true
+      // A single Crew session owns all stages. Each new job has its own
+      // provider identity, stable across capacity retries before launch.
+      job.nativeId = randomUUID()
+      await beforeQueue(job.id, job.nativeId)
+    }
+    if (reserveCompletion) {
+      // A prepared job is invisible to dispatch. Persist its ID in the completed
+      // run before moving the only copy into pending. Recovery uses the same rename.
+      job.completion = true
+      await writeJson(preparedCompletion(state,job.id), job)
+      await reserveCompletion(job.id)
+      await movePreparedCompletion(state, job.id)
+    } else await writeJson(pendingPath(state, job.id), job)
+    return job
+  })
 }
+
+const preparedCompletion = (state,id) => join(directory(state,'prepared'), id + '.json')
 
 export async function publishCompletion(state, id) {
   if (!uuidPattern.test(id)) throw Error('Invalid completion job id')
+  return withQueueLock(state, async () => {
+    const prepared = await stat(preparedCompletion(state,id)).catch(error => { if (error.code === 'ENOENT') return null; throw error })
+    if (!prepared) return
+    await assertQueueSpace(state)
+    await movePreparedCompletion(state,id)
+  })
+}
+
+async function movePreparedCompletion(state,id) {
   await mkdir(directory(state, 'pending'), {recursive:true, mode:0o700})
-  try { await rename(join(directory(state, 'prepared'), id + '.json'), pendingPath(state,id)) }
+  try { await rename(preparedCompletion(state,id), pendingPath(state,id)) }
   catch (error) { if (error.code !== 'ENOENT') throw error }
 }
 
@@ -193,7 +272,7 @@ async function finish(state, claimed, job, status, extra = {}) {
 async function requeue(state, claimed, job) {
   await writeJson(claimed, job)
   await mkdir(directory(state, 'pending'), {recursive:true, mode:0o700})
-  await rename(claimed, pendingPath(state, job.id))
+  await withQueueLock(state, () => rename(claimed, pendingPath(state, job.id)))
 }
 
 export async function cancelJob(state, id) {
@@ -252,7 +331,7 @@ async function recover(state, identity) {
     const [, id, pid, hash] = match
     if (await claimOwnerMayBeAlive(Number(pid), hash, identity)) continue
     const mine = await claimPath(state, id, identity)
-    if (!await claim(state, join(directory(state, 'claimed'), name), mine)) continue
+    if (!await withQueueLock(state, () => claim(state, join(directory(state, 'claimed'), name), mine))) continue
     const job = await readJob(mine)
     if (await readJob(donePath(state, id)) || !job) await rm(mine, {force:true})
     else {
@@ -271,7 +350,7 @@ async function dispatchOne(state, id, {dispatch, now, identity, workspace, board
   const claimed = await claimPath(state, id, identity)
   if (!await claim(state, pendingPath(state, id), claimed)) return
   let job = await readJob(claimed)
-  if (!job) return void await rename(claimed, pendingPath(state, id))
+  if (!job) return void await withQueueLock(state, () => rename(claimed, pendingPath(state, id)))
   const time = now()
   if (!await ready(state, job, time)) return requeue(state, claimed, job)
   if (job.recurrence) {
@@ -293,7 +372,7 @@ async function dispatchOne(state, id, {dispatch, now, identity, workspace, board
   // Flow verification can synchronize the remote board before the launcher
   // starts. Keep legacy one-shot and flow recovery semantics.
   if (!job.recurrence && !job.onlyIfBoardChanged) await markStarted()
-  let boardRevision
+  let boardCheckedRevision
   let result
   try {
     if (job.id !== id) throw Error('Scheduled job identity changed')
@@ -309,14 +388,15 @@ async function dispatchOne(state, id, {dispatch, now, identity, workspace, board
         throw Error('Board-change check returned an invalid result')
       if (!gate.changed || (gate.revision && gate.revision === job.boardRevision))
         return completeOccurrence(state, claimed, job, 'skipped')
-      boardRevision = gate.revision
+      boardCheckedRevision = gate.revision
     }
     if (job.recurrence) {
       if (await cancelled(state, id)) return finish(state, claimed, job, 'cancelled')
       if (now() >= recurrenceWindow(job).endMs) return finish(state, claimed, job, 'completed')
     }
     if (!job.dispatchStartedAt) await markStarted()
-    result = await dispatch(job.recurrence ? {...job, id:outcomeId(job), seriesId:id} : job)
+    const occurrence = job.recurrence ? {...job, id:outcomeId(job), seriesId:id} : job
+    result = await dispatch(boardCheckedRevision ? {...occurrence, boardCheckedRevision} : occurrence)
   } catch (error) {
     const message = String(error.message).slice(0, 600)
     if (!retryable.includes(error.code)) return completeOccurrence(state, claimed, job, 'failed', {error:message})
@@ -327,7 +407,7 @@ async function dispatchOne(state, id, {dispatch, now, identity, workspace, board
       return completeOccurrence(state, claimed, {...waiting, attempts}, 'expired', {error:message})
     return requeue(state, claimed, {...waiting, attempts, firstAttemptMs, error:message, nextAttemptMs:time + Math.min(retryStepMs * attempts, retryMaxMs)})
   }
-  return completeOccurrence(state, claimed, job, 'dispatched', {result, ...(boardRevision ? {boardRevision} : {})})
+  return completeOccurrence(state, claimed, job, 'dispatched', {result, ...(boardCheckedRevision ? {boardRevision:boardCheckedRevision} : {})})
 }
 
 /** One pass: recover dead claims, then dispatch every due job this process manages to claim. */

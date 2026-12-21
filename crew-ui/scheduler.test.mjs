@@ -1,6 +1,8 @@
 // Scheduled tasks: durable one-shot jobs, verified callers, atomic dispatch and the real launch path with a fake Claude.
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { promisify } from 'node:util'
 import { existsSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -15,7 +17,7 @@ import { createHandler } from './mcp-crew.mjs'
 import { acquireLock, writeLaunchRecord } from './operator.mjs'
 import { processIdentity } from './processes.mjs'
 import {
-  cancelJob, createDispatcher, listJobs, maxPendingJobs, parseDueTime, resolveCaller, runDue, scheduleCurrent, scheduleNew, schedulePreview, startScheduler,
+  cancelJob, createDispatcher, listJobs, maxPendingJobs, parseDueTime, publishCompletion, resolveCaller, runDue, scheduleCurrent, scheduleNew, schedulePreview, startScheduler,
 } from './scheduler.mjs'
 
 const repo = fileURLToPath(new URL('..', import.meta.url))
@@ -496,13 +498,16 @@ test('board revisions are committed only after a launch and survive scheduler re
     }
     const dispatch = async job => {
       calls.push(job)
+      assert.equal(job.boardCheckedRevision,revision)
+      assert.equal(job.boardRevision,previous.at(-1))
       if (day === 22) throw Error('launcher failed')
       return {ok:true}
     }
     await runDue({state:p.state, dispatch, boardGate, now:clock(`2030-12-${day}T12:00:00Z`)})
+    assert.ok((await listJobs(p.state)).every(job => !Object.hasOwn(job,'boardCheckedRevision')))
   }
   assert.deepEqual(previous,[undefined,undefined,'a','a','a','b'])
-  assert.equal(calls.length,3)
+  assert.deepEqual(calls.map(job => [job.boardCheckedRevision,job.boardRevision]),[['a',undefined],['a',undefined],['b','a']])
   assert.deepEqual((await listJobs(p.state)).filter(job => job.seriesId === series.id).map(job => job.status),
     ['failed','dispatched','skipped','failed','dispatched','skipped'])
 })
@@ -550,4 +555,69 @@ test('an orphaned flow job cannot launch after archival and replacement', async 
   await runDue({state:p.state,now:later(),dispatch:recorder(calls)})
   assert.deepEqual(calls,[replacement.id])
   assert.deepEqual(Object.fromEntries((await listJobs(p.state)).map(job => [job.id,job.status])),{[old.id]:'failed',[replacement.id]:'dispatched'})
+})
+
+const schedulerModule = new URL('./scheduler.mjs', import.meta.url).href
+const childScript = `
+  import {scheduleNew} from ${JSON.stringify(schedulerModule)}
+  const [workspace,state] = process.argv.slice(1)
+  const now = Date.parse('2030-01-01T00:00Z')
+  const make = options => scheduleNew({
+    workspace,state,now,at:'2030-01-02T12:00Z',model:'sonnet',agent:'developer',prompt:'admission fixture',...options,
+  })
+`
+
+test('concurrent processes share the cap for one-shots, series, and recovered completion jobs', async t => {
+  const p = await project()
+  t.after(p.close)
+  const workload = childScript + `
+    const results = await Promise.allSettled(Array.from({length:15},(_,i) =>
+      make(i % 2 ? {recurrence:{frequency:'daily',until:'2030-01-05'}} : {})))
+    console.log(JSON.stringify(results.map(result => result.status === 'fulfilled' ? 'created' : result.reason.code)))
+  `
+  const execute = promisify(execFile)
+  const processes = await Promise.all(Array.from({length:4}, () => execute(process.execPath,
+    ['--input-type=module','-e',workload,p.workspace,p.state],{env:cleanEnv()})))
+  const outcomes = processes.flatMap(({stdout}) => JSON.parse(stdout))
+  assert.equal(outcomes.filter(value => value === 'created').length,maxPendingJobs)
+  assert.equal(outcomes.filter(value => value === 'queue-full').length,60-maxPendingJobs)
+  const jobs = await listJobs(p.state)
+  assert.equal(jobs.filter(job => job.status === 'pending').length,maxPendingJobs)
+  const series = jobs.find(job => job.recurrence)
+  assert.ok(series && jobs.some(job => !job.recurrence))
+
+  const prepared = join(p.state,'scheduler','prepared')
+  await mkdir(prepared)
+  await writeFile(join(prepared,uuid + '.json'),JSON.stringify({...jobs[0],id:uuid,completion:true}))
+  await assert.rejects(publishCompletion(p.state,uuid),{code:'queue-full'})
+  assert.equal((await cancelJob(p.state,series.id)).status,'cancelled')
+  await publishCompletion(p.state,uuid)
+  assert.equal((await listJobs(p.state)).filter(job => job.status === 'pending').length,maxPendingJobs)
+  await assert.rejects(newJob(p),{code:'queue-full'})
+})
+
+test('the queue recovers a process that exits after taking the admission lock', async t => {
+  const p = await project()
+  t.after(p.close)
+  const workload = childScript + `
+    await make({beforeQueue:async () => {
+      process.stdout.write('held')
+      await new Promise(resolve => setTimeout(resolve,60000))
+    }})
+  `
+  const child = spawn(process.execPath,['--input-type=module','-e',workload,p.workspace,p.state],{stdio:['ignore','pipe','pipe'],env:cleanEnv()})
+  const closed = once(child,'close')
+  let diagnostics = ''
+  child.stderr.setEncoding('utf8').on('data', chunk => { diagnostics += chunk })
+  try {
+    const visible = await Promise.race([once(child.stdout,'data').then(([chunk]) => String(chunk)),closed.then(() => diagnostics)])
+    assert.equal(visible,'held')
+  } finally {
+    if (child.exitCode === null) child.kill('SIGKILL')
+    await closed
+  }
+  assert.deepEqual(await listJobs(p.state),[])
+  assert.equal((await newJob(p)).target.kind,'new-session')
+  assert.deepEqual(await readdir(join(p.state,'scheduler','admission')),['held'])
+  assert.deepEqual(await readdir(join(p.state,'scheduler','admission','held')),[])
 })
