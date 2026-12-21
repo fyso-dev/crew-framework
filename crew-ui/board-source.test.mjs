@@ -37,7 +37,7 @@ function page(nodes, cursor = null, totalCount = nodes.length) {
 
 function pr(number, overrides = {}) {
   return {number, url:url(number), repository:{nameWithOwner:repo}, state:'OPEN', headRefOid:head,
-    baseRefName:'develop', baseRefOid:base, mergeable:'MERGEABLE', reviewDecision:'APPROVED',
+    baseRefName:'develop', baseRefOid:base, baseRef:{target:{oid:base}}, mergeable:'MERGEABLE', reviewDecision:'APPROVED',
     updatedAt:at, mergedAt:null, isDraft:false, mergeCommit:null,
     commits:{nodes:[{commit:{oid:head, committedDate:at, statusCheckRollup:{state:'SUCCESS'}}}]}, ...overrides}
 }
@@ -179,4 +179,27 @@ test('explicit ticket and PR field definitions must exist with supported types e
   const implicit = page([])
   implicit.data.repositoryOwner.projectV2.prDefinition = null
   assert.deepEqual(await read([implicit]).items,[])
+})
+
+test('a moving base branch changes evidence without a new PR head and a deleted base keeps merge evidence', async () => {
+  const issue = row('base-change', {}, {linked:linkedValue(url(20))})
+  const before = await read([page([issue])]).items
+  const nextBase = 'c'.repeat(40)
+  const after = await read([page([issue])], {findPr:number => pr(number, {baseRef:{target:{oid:nextBase}}})}).items
+  assert.equal(after[0].prs[0].head,before[0].prs[0].head)
+  assert.equal(after[0].prs[0].baseOid,nextBase)
+  assert.equal(after[0].prs[0].baseVerified,true)
+  assert.deepEqual(diffBoardItems(before,after).changed,['base-change'])
+
+  const [merged] = await read([page([issue])], {findPr:number => pr(number, {
+    state:'MERGED', mergedAt:later, mergeCommit:{oid:nextBase}, baseRef:null
+  })}).items
+  assert.equal(merged.prs[0].baseOid,null)
+  assert.equal(merged.prs[0].baseVerified,false)
+  assert.equal(merged.prs[0].state,'MERGED')
+  assert.equal(merged.prs[0].mergeCommit,nextBase)
+  const mergedWithBase = await read([page([issue])], {findPr:number => pr(number, {
+    state:'MERGED', mergedAt:later, mergeCommit:{oid:nextBase}, baseRef:{target:{oid:base}}
+  })}).items
+  assert.deepEqual(diffBoardItems([merged],mergedWithBase).unchanged,['base-change'])
 })

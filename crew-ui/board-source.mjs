@@ -84,7 +84,7 @@ query CrewBoardOlderComments($id:ID!, $before:String!) {
 
 const pullRequestFields = `
   number url repository { nameWithOwner }
-  state headRefOid baseRefName baseRefOid mergeable reviewDecision
+  state headRefOid baseRefName baseRef { target { oid } } mergeable reviewDecision
   updatedAt mergedAt isDraft mergeCommit { oid }
   commits(last:1) { nodes { commit { oid committedDate statusCheckRollup { state } } } }
 `
@@ -290,7 +290,6 @@ function normalizePullRequest(pr, expected) {
   requireThat(['OPEN', 'CLOSED', 'MERGED'].includes(pr.state) &&
     typeof pr.headRefOid === 'string' && oidPattern.test(pr.headRefOid) &&
     typeof pr.baseRefName === 'string' && pr.baseRefName &&
-    typeof pr.baseRefOid === 'string' && oidPattern.test(pr.baseRefOid) &&
     ['MERGEABLE', 'CONFLICTING', 'UNKNOWN'].includes(pr.mergeable) && typeof pr.isDraft === 'boolean' &&
     [null, 'APPROVED', 'CHANGES_REQUESTED', 'REVIEW_REQUIRED'].includes(pr.reviewDecision) &&
     (pr.mergeCommit === null || typeof pr.mergeCommit?.oid === 'string' && oidPattern.test(pr.mergeCommit.oid)),
@@ -299,8 +298,10 @@ function normalizePullRequest(pr, expected) {
   requireThat(head?.oid === pr.headRefOid && (head.statusCheckRollup === null ||
     ['SUCCESS', 'FAILURE', 'PENDING', 'EXPECTED', 'ERROR'].includes(head.statusCheckRollup?.state)),
     'missing check evidence for the current pull request head')
+  const targetOid = pr.baseRef?.target?.oid
+  const baseVerified = typeof targetOid === 'string' && oidPattern.test(targetOid)
   return {repo, number:pr.number, url:`https://github.com/${repo}/pull/${pr.number}`,
-    state:pr.state, head:pr.headRefOid, base:pr.baseRefName, baseOid:pr.baseRefOid,
+    state:pr.state, head:pr.headRefOid, base:pr.baseRefName, baseOid:baseVerified ? targetOid : null, baseVerified,
     checks:head.statusCheckRollup?.state ?? null, mergeable:pr.mergeable, reviewDecision:pr.reviewDecision,
     updatedAt:date(pr.updatedAt), mergedAt:pr.mergedAt === null ? null : date(pr.mergedAt),
     mergeCommit:pr.mergeCommit?.oid ?? null, headCommittedAt:date(head.committedDate), draft:pr.isDraft}
@@ -396,7 +397,7 @@ export async function fetchBoardItems({workspace, config, runGraphql = ghGraphql
 
 function comparable(item) {
   const prs = (item.prs ?? []).map(pr => [pr.repo, pr.number, pr.url, pr.state, pr.head, pr.base,
-    pr.baseOid, pr.checks, pr.mergeable, pr.reviewDecision, pr.mergedAt, pr.mergeCommit, pr.headCommittedAt, pr.draft, pr.linkVerified])
+    pr.state === 'OPEN' ? pr.baseOid : null, pr.state === 'OPEN' ? pr.baseVerified : null, pr.checks, pr.mergeable, pr.reviewDecision, pr.mergedAt, pr.mergeCommit, pr.headCommittedAt, pr.draft, pr.linkVerified])
   return JSON.stringify([item.type, item.state, item.number, item.repo, item.url, item.title, item.status,
     [...(item.assignees ?? [])].sort(), item.lastActivityAt, item.ticket, item.evidenceDigest, prs.sort()])
 }

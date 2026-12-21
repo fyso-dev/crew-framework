@@ -21,7 +21,8 @@ import { createAdapterRegistry, loadAdapters } from './launch-adapters.mjs'
 import { claudeProjectsRoot, launchTarget, readRunCwds, readyLaunchTickets, sessionPlacement } from './placement.mjs'
 import { relocateSession } from './recovery.mjs'
 import { resolveCaller, scheduleCurrent, scheduleNew, schedulePreview } from './scheduler.mjs'
-import { boardSnapshotDefinition, mcpBoardSnapshot } from './board-mcp.mjs'
+import { boardReviewContext, boardReviewSnapshotDefinition, boardSnapshotDefinition, boardSubmitReviewDefinition,
+  mcpBoardSnapshot, mcpSubmitBoardReview } from './board-mcp.mjs'
 import { diagnoseSessions, readSession } from './session-read.mjs'
 import { createTicketWorktree, readWorktreeJournal } from './worktree-action.mjs'
 
@@ -138,7 +139,8 @@ async function taskSessionStatus(options) {
     blocked:exact.blocked || statuses.some(item => item.blocked)}
 }
 
-export function createHandler({workspace, state, ticket = '', env = process.env, mode = 'operator', chatSession = '', etendo = false, adapters: extensions = []}) {
+export function createHandler({workspace, state, ticket = '', env = process.env, mode = 'operator', chatSession = '', reviewSession = '', etendo = false, adapters: extensions = []}) {
+  const boardReview = mode === 'board-review'
   const supervisor = mode === 'supervisor'
   const readonly = mode === 'readonly' || mode === 'flow' || supervisor
   const steward = mode === 'steward'
@@ -147,7 +149,9 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
   if (readonly && !identityPattern.test(ticket)) throw Error('Invalid ticket')
   if (ticket && !identityPattern.test(ticket)) throw Error('Invalid ticket')
   const adapters = createAdapterRegistry({etendo, adapters:extensions})
-  const project = workspaceId(realpathSync(workspace))
+  const workspaceReal = realpathSync(workspace)
+  const project = workspaceId(workspaceReal)
+  const reviewCaller = requireReceipt => boardReviewContext({workspace:workspaceReal,state,ticket,sessionId:reviewSession,requireReceipt})
   // The operator's identity is the session id its server put in this MCP's configuration; everyone else is proven by ancestry.
   const currentCaller = async () => {
     if (!readonly && chatSession) {
@@ -163,6 +167,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
     if (method === 'initialize') return reply({protocolVersion:params?.protocolVersion ?? '2024-11-05', capabilities:{tools:{}}, serverInfo:{name:'crew', version:'3'}})
     if (method === 'ping') return reply({})
     if (method === 'tools/list') {
+      if (boardReview) return reply({tools:await reviewCaller(false) ? [boardReviewSnapshotDefinition,boardSubmitReviewDefinition] : []})
       const roles = await developmentRoles(workspace)
       if (mode === 'flow') return reply({tools:readonlyTools})
       const boardTools = boardAllowed && await boardToolEnabled(workspace,state) ? [boardSnapshotDefinition] : []
@@ -183,6 +188,23 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
       const args = params?.arguments ?? {}
       const name = params?.name
       try {
+        if (boardReview) {
+          if (name !== boardSnapshotDefinition.name && name !== boardSubmitReviewDefinition.name)
+            return fail('This scheduled review only has the board tools')
+          const context = await reviewCaller()
+          if (!context) return fail('A verified scheduled board review is required')
+          if (name === boardSubmitReviewDefinition.name)
+            return text(await mcpSubmitBoardReview({workspace:workspaceReal,state,context,args}))
+          if (args.refresh !== undefined || (args.reviewOnly !== undefined && args.reviewOnly !== true))
+            return fail('Scheduled reviews use the cached review scope')
+          const changesOnly = Boolean(context.sinceRevision)
+          if ((args.sinceRevision !== undefined && args.sinceRevision !== context.sinceRevision) ||
+              (args.changesOnly !== undefined && args.changesOnly !== changesOnly))
+            return fail('Use the comparison assigned to this scheduled review')
+          const reviewArgs = {...args,reviewOnly:true,changesOnly,...(changesOnly ? {sinceRevision:context.sinceRevision} : {})}
+          return text(await mcpBoardSnapshot({workspace:workspaceReal,state,args:reviewArgs,reviewBaseline:context.sinceRevision}))
+        }
+        if (name === boardSubmitReviewDefinition.name) return fail('A verified scheduled board review is required')
         // The operator's own conversations (this one and the project's earlier ones) are never offered back as sessions to continue.
         const chatIds = async at => [...new Set([...(await chatSessions(state, workspace, at)), chatSession].filter(Boolean))]
         // Etendo ticket actions: the ticket is always explicit and its worktree is re-checked now, in this workspace.
@@ -382,9 +404,10 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const workspace = await realpath(process.env.CREW_MCP_WORKSPACE)
   const handle = createHandler({workspace, state:process.env.CREW_MCP_STATE, ticket:process.env.CREW_MCP_TICKET ?? '',
-    mode:['readonly', 'flow', 'supervisor', 'steward'].includes(process.env.CREW_MCP_MODE) ? process.env.CREW_MCP_MODE : 'operator', etendo:process.env.CREW_MCP_ETENDO === '1', chatSession:process.env.CREW_MCP_CHAT_SESSION ?? '',
+    mode:['readonly', 'flow', 'supervisor', 'steward', 'board-review'].includes(process.env.CREW_MCP_MODE) ? process.env.CREW_MCP_MODE : 'operator', etendo:process.env.CREW_MCP_ETENDO === '1', chatSession:process.env.CREW_MCP_CHAT_SESSION ?? '',
+    reviewSession:process.env.CREW_MCP_REVIEW_SESSION ?? '',
     // Trusted adapters come only from the environment of whoever started Crew, never from a tool argument.
-    adapters:['flow','readonly','supervisor'].includes(process.env.CREW_MCP_MODE) ? [] : await loadAdapters(process.env.CREW_LAUNCH_ADAPTERS ?? '')})
+    adapters:['flow','readonly','supervisor','board-review'].includes(process.env.CREW_MCP_MODE) ? [] : await loadAdapters(process.env.CREW_LAUNCH_ADAPTERS ?? '')})
   for await (const line of createInterface({input:process.stdin})) {
     let request
     try { request = JSON.parse(line) } catch { continue }

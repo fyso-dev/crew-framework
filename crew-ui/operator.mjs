@@ -25,6 +25,7 @@ const taskTools = ['mcp__crew__crew_start_session', 'mcp__crew__crew_continue_se
 /** Tools the operator may call: ticket development tools exist only in Etendo projects. */
 const projectSessionTools = ['mcp__crew__crew_start_project_session', 'mcp__crew__crew_continue_project_session']
 export const boardSnapshotTool = 'mcp__crew__crew_board_snapshot'
+export const boardSubmitReviewTool = 'mcp__crew__crew_board_submit_review'
 export const boardToolEnabled = async (workspace, state) => import('./board-operations.mjs')
   .then(({readBoardMetadata}) => readBoardMetadata({workspace,state})).then(report => report.enabled).catch(() => false)
 export const crewToolList = (etendo, board = false) => [
@@ -571,14 +572,15 @@ export function harnessEnv(env = process.env, extra = {}) {
 export const claudeBinary = (env = process.env) => env.CREW_CLAUDE_BIN || 'claude'
 
 /** Static MCP config for the project operator (or, in "readonly" mode, for one ticket's development session). Identifiers only, never credentials. */
-export function mcpServerConfig({workspace, state, ticket = '', mode = 'operator', chatSession, etendo = false, env = process.env}) {
+export function mcpServerConfig({workspace, state, ticket = '', mode = 'operator', chatSession, reviewSession, etendo = false, env = process.env}) {
   return {mcpServers:{crew:{command:process.execPath, args:[mcpScript], env:{
     CREW_MCP_WORKSPACE: workspace, CREW_MCP_STATE: state, CREW_MCP_MODE: mode,
     ...(ticket ? {CREW_MCP_TICKET: ticket} : {}),
     ...(etendo ? {CREW_MCP_ETENDO: '1'} : {}),
     ...(chatSession ? {CREW_MCP_CHAT_SESSION: chatSession} : {}),
+    ...(mode === 'board-review' && reviewSession ? {CREW_MCP_REVIEW_SESSION:reviewSession} : {}),
     ...(env.CREW_CLAUDE_BIN ? {CREW_CLAUDE_BIN: env.CREW_CLAUDE_BIN} : {}),
-    ...(mode !== 'readonly' && mode !== 'flow' && mode !== 'supervisor' && env.CREW_LAUNCH_ADAPTERS ? {CREW_LAUNCH_ADAPTERS: env.CREW_LAUNCH_ADAPTERS} : {}),
+    ...(['operator','steward'].includes(mode) && env.CREW_LAUNCH_ADAPTERS ? {CREW_LAUNCH_ADAPTERS: env.CREW_LAUNCH_ADAPTERS} : {}),
   }}}}
 }
 
@@ -591,6 +593,13 @@ export async function readonlyMcpConfig({workspace, state, ticket, etendo = true
   // Advertise the same tools as --allowedTools. Invocation still requires verified ancestry.
   if (mode === 'supervisor') config.mcpServers.crew.env.CREW_MCP_SHOW_RETRY = canAuthorizeRetry ? '1' : '0'
   await writeJson(path, config)
+  return path
+}
+
+/** The isolated MCP configuration of one scheduled advisory review. */
+export async function boardReviewMcpConfig({workspace, state, ticket, sessionId, env}) {
+  const path = join(area(state), `mcp-board-review-${sessionId}.json`)
+  await writeJson(path, mcpServerConfig({workspace,state,ticket,reviewSession:sessionId,mode:'board-review',env}))
   return path
 }
 

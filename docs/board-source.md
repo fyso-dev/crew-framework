@@ -34,8 +34,11 @@ applicable source among the ticket field, title and substantive issue body.
 Each normalized row contains the project-item ID, resource type, state, number,
 repository, canonical URL, title, status, assignees, GitHub modification date,
 latest substantive discussion date, ticket key and linked PRs. Each PR includes
-its GitHub state, head SHA, target branch and SHA, review decision, mergeability,
-current head's status check rollup, draft flag and merge evidence. A null check
+its GitHub state, head SHA, target branch, review decision, mergeability,
+current head's status check rollup, draft flag and merge evidence. When GitHub
+exposes the target branch, the report includes its live SHA and
+`baseVerified:true`. A missing branch leaves the SHA unverified. Live base
+advances affect evidence for open PRs. A null check
 rollup represents a head with no reported rollup. Raw body and comment contents
 stay out of the snapshot.
 
@@ -77,3 +80,16 @@ as untrusted data. Decisions remain a local operator UI action.
 
 The operator's `ui_snapshot` tool reports pending and overdue scheduled jobs.
 Its running state comes from the last fresh check-in by the dashboard.
+
+## Scheduled PM advisories
+
+Configure `reviewAgent` with the name of a project role. Crew uses `board-pm` by
+default when that role is configured in the project. A new scheduled
+conversation for that role with the board-change condition gets a dedicated
+MCP session. It reads its cached review scope and can call
+`crew_board_submit_review` with the dispatched `revision`, a `summary`,
+`changes` and `decisions` as lists of `{id, reason}`, and `unverified` as a list
+of strings. Crew verifies the live native session, the project launch record
+and the dispatch receipt. Each launch can submit one advisory for its verified
+revision. Suggested decisions still require the operator's confirmation in the
+dashboard.
