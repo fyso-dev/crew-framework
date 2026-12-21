@@ -372,7 +372,7 @@ async function dispatchOne(state, id, {dispatch, now, identity, workspace, board
   // Flow verification can synchronize the remote board before the launcher
   // starts. Keep legacy one-shot and flow recovery semantics.
   if (!job.recurrence && !job.onlyIfBoardChanged) await markStarted()
-  let boardCheckedRevision
+  let boardCheck
   let result
   try {
     if (job.id !== id) throw Error('Scheduled job identity changed')
@@ -388,7 +388,12 @@ async function dispatchOne(state, id, {dispatch, now, identity, workspace, board
         throw Error('Board-change check returned an invalid result')
       if (!gate.changed || (gate.revision && gate.revision === job.boardRevision))
         return completeOccurrence(state, claimed, job, 'skipped')
-      boardCheckedRevision = gate.revision
+      boardCheck = {boardCheckedRevision:gate.revision}
+      if (Object.hasOwn(gate,'reviewAgent')) {
+        if (gate.reviewAgent !== null && (typeof gate.reviewAgent !== 'string' || !identityPattern.test(gate.reviewAgent)))
+          throw Error('Board-change check returned an invalid review role')
+        boardCheck.boardCheckedReviewAgent = gate.reviewAgent
+      }
     }
     if (job.recurrence) {
       if (await cancelled(state, id)) return finish(state, claimed, job, 'cancelled')
@@ -396,7 +401,7 @@ async function dispatchOne(state, id, {dispatch, now, identity, workspace, board
     }
     if (!job.dispatchStartedAt) await markStarted()
     const occurrence = job.recurrence ? {...job, id:outcomeId(job), seriesId:id} : job
-    result = await dispatch(boardCheckedRevision ? {...occurrence, boardCheckedRevision} : occurrence)
+    result = await dispatch(boardCheck ? {...occurrence, ...boardCheck} : occurrence)
   } catch (error) {
     const message = String(error.message).slice(0, 600)
     if (!retryable.includes(error.code)) return completeOccurrence(state, claimed, job, 'failed', {error:message})
@@ -407,7 +412,7 @@ async function dispatchOne(state, id, {dispatch, now, identity, workspace, board
       return completeOccurrence(state, claimed, {...waiting, attempts}, 'expired', {error:message})
     return requeue(state, claimed, {...waiting, attempts, firstAttemptMs, error:message, nextAttemptMs:time + Math.min(retryStepMs * attempts, retryMaxMs)})
   }
-  return completeOccurrence(state, claimed, job, 'dispatched', {result, ...(boardCheckedRevision ? {boardRevision:boardCheckedRevision} : {})})
+  return completeOccurrence(state, claimed, job, 'dispatched', {result, ...(boardCheck ? {boardRevision:boardCheck.boardCheckedRevision} : {})})
 }
 
 /** One pass: recover dead claims, then dispatch every due job this process manages to claim. */

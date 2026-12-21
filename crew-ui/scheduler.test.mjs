@@ -483,18 +483,20 @@ test('a failed process identity probe cannot steal a live board-gated claim', as
   assert.equal((await listJobs(p.state)).find(job => job.seriesId === series.id).status,'dispatched')
 })
 
-test('board revisions are committed only after a launch and survive scheduler restart', async t => {
+test('board revision and optional review role reach the launcher, persisting only a successful revision', async t => {
   const p = await project()
   t.after(p.close)
   const series = await newJob(p, {...daily, onlyIfBoardChanged:true, recurrence:{frequency:'daily',until:'2030-12-27'}})
   const previous = [], calls = []
+  const reviewRoles = new Map([[22,'board-pm'],[23,null]])
   for (const [day, revision] of [[22,'a'],[23,'a'],[24,'a'],[25,null],[26,'b'],[27,'b']]) {
     const boardGate = async input => {
       assert.equal(input.workspace,p.workspace)
       assert.equal(input.seriesId,series.id)
       previous.push(input.previousRevision)
       if (revision === null) throw Error('board offline')
-      return {changed:input.previousRevision !== revision,revision}
+      return {changed:input.previousRevision !== revision,revision,
+        ...(reviewRoles.has(day) ? {reviewAgent:reviewRoles.get(day)} : {})}
     }
     const dispatch = async job => {
       calls.push(job)
@@ -504,10 +506,13 @@ test('board revisions are committed only after a launch and survive scheduler re
       return {ok:true}
     }
     await runDue({state:p.state, dispatch, boardGate, now:clock(`2030-12-${day}T12:00:00Z`)})
-    assert.ok((await listJobs(p.state)).every(job => !Object.hasOwn(job,'boardCheckedRevision')))
+    assert.ok((await listJobs(p.state)).every(job =>
+      !Object.hasOwn(job,'boardCheckedRevision') && !Object.hasOwn(job,'boardCheckedReviewAgent')))
   }
   assert.deepEqual(previous,[undefined,undefined,'a','a','a','b'])
   assert.deepEqual(calls.map(job => [job.boardCheckedRevision,job.boardRevision]),[['a',undefined],['a',undefined],['b','a']])
+  assert.deepEqual(calls.map(job => Object.hasOwn(job,'boardCheckedReviewAgent')), [true,true,false])
+  assert.deepEqual(calls.map(job => job.boardCheckedReviewAgent), ['board-pm',null,undefined])
   assert.deepEqual((await listJobs(p.state)).filter(job => job.seriesId === series.id).map(job => job.status),
     ['failed','dispatched','skipped','failed','dispatched','skipped'])
 })
