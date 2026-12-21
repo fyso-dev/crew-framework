@@ -98,10 +98,10 @@ test('uses body keys only after field and title, and leaves ambiguous keys unass
 })
 
 test('falls back to prior substantive discussion behind mirror comments', async () => {
-  const mirror = {body:'<!-- board-sync:jira -->Updated Jira status<!-- /board-sync:jira -->', createdAt:later}
+  const mirror = {body:'<!-- jira-mirror -->\n### Seguimiento en Jira: ETP-123', createdAt:at, lastEditedAt:later}
   const issue = row('PVTI_discussion', {comments:previous([mirror], 'older')})
   const {items, calls} = read([page([issue])], {
-    comments:{data:{node:{id:issue.content.id, comments:previous([{body:'Test plan verified', createdAt:at}])}}}
+    comments:{data:{node:{id:issue.content.id, comments:previous([{body:'Test plan verified. Marker example: <!-- jira-mirror -->', createdAt:at}])}}}
   })
   const [result] = await items
   assert.equal(calls[1].variables.before, 'older')

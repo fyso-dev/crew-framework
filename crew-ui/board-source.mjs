@@ -172,6 +172,7 @@ const jiraMirror = /<!--\s*jira-mirror(?:[:\s][^>]*?)?\s*-->[\s\S]*?<!--\s*\/jir
 const pullBlock = /<!--\s*board-sync:pr\s*-->([\s\S]*?)<!--\s*\/board-sync:pr\s*-->/gi
 const urlToken = /https?:\/\/[^\s<>()\[\]"']+/gi
 const substantive = body => body.replace(mirrorBlock, '').replace(jiraMirror, '').replace(/\r\n/g, '\n').trim()
+const jiraMirrorComment = /^\s*<!--\s*jira-mirror\s*-->/
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 
 function ticketFrom(pattern, ...sources) {
@@ -196,7 +197,8 @@ async function latestDiscussion(content, request) {
       'incomplete discussion connection')
     const discussion = comments.nodes.map(comment => {
       requireThat(typeof comment?.body === 'string', 'inaccessible discussion comment')
-      return {body:substantive(comment.body), at:date(comment.lastEditedAt ?? comment.createdAt)}
+      const body = substantive(comment.body)
+      return {body:jiraMirrorComment.test(body) ? '' : body, at:date(comment.lastEditedAt ?? comment.createdAt)}
     }).filter(comment => comment.body)
     if (discussion.length) return discussion.at(-1)
     if (!comments.pageInfo.hasPreviousPage) return null
