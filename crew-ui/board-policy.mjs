@@ -61,12 +61,13 @@ export function validateBoardConfig(input) {
     && instant(dueDate + 'T00:00:00Z')?.slice(0, 10) === dueDate, 'goal.dueDate')
   required(rules.owner === undefined || typeof rules.owner === 'string' && loginPattern.test(rules.owner), 'rules.owner')
   required(rules.boardStateFormat === undefined || ['etendo', 'markdown'].includes(rules.boardStateFormat), 'rules.boardStateFormat')
+  required(rules.staleAfterDays === undefined || issueNumber(rules.staleAfterDays), 'rules.staleAfterDays')
   return {
     owner, number, assignee, statusField, ticketField, ticketPrefix, prField, ticketBaseUrl:validUrl(ticketBaseUrl),
     goal:{baseline, target, dueDate, openStatuses:names(goal.openStatuses, 'goal.openStatuses')},
     rules:{owner:rules.owner ?? assignee, deliveryBranches:names(rules.deliveryBranches, 'rules.deliveryBranches'),
       runStatuses:names(rules.runStatuses, 'rules.runStatuses'), decisionStatuses:names(rules.decisionStatuses, 'rules.decisionStatuses'),
-      boardStateFormat:rules.boardStateFormat ?? 'markdown'},
+      boardStateFormat:rules.boardStateFormat ?? 'markdown', staleAfterDays:rules.staleAfterDays ?? null},
   }
 }
 
@@ -78,6 +79,7 @@ function normalizePull(pr) {
     mergeCommit:cleaned(pr?.mergeCommit, 120) || null, checks:cleaned(pr?.checks, 40).toUpperCase() || null,
     mergeable:cleaned(pr?.mergeable, 40).toUpperCase() || null, reviewDecision:cleaned(pr?.reviewDecision, 40).toUpperCase() || null,
     updatedAt:instant(pr?.updatedAt), mergedAt:instant(pr?.mergedAt), headCommittedAt:instant(pr?.headCommittedAt), draft:pr?.draft === true,
+    linkVerified:pr?.linkVerified === true,
   }
 }
 
@@ -124,7 +126,7 @@ export function boardObservations(input) {
 }
 
 const evidenceRow = (kind, label, at, url, fields = {}) => ({kind, label, at, url, ...fields})
-const delivery = (pr, branches) => pr.state === 'MERGED' && pr.mergedAt && pr.head &&
+const delivery = (pr, branches) => pr.linkVerified && pr.state === 'MERGED' && pr.mergedAt && pr.head &&
   branches.includes(pr.base) && pr.checks === 'SUCCESS' && pr.mergeable !== 'CONFLICTING' &&
   pr.reviewDecision !== 'CHANGES_REQUESTED' && !pr.draft
 const stuck = pr => pr.state !== 'MERGED' || pr.mergeable === 'CONFLICTING' ||
@@ -132,7 +134,8 @@ const stuck = pr => pr.state !== 'MERGED' || pr.mergeable === 'CONFLICTING' ||
 
 export function assessBoardItem(item, config, observations, now, ticketObservedAt = now) {
   const {goal, rules} = config
-  const {prs, lastActivityAt, ticket} = item
+  const {prs, lastActivityAt, detectedActivityAt, ticket} = item
+  const activity = detectedActivityAt && (!lastActivityAt || detectedActivityAt > lastActivityAt) ? detectedActivityAt : lastActivityAt
   const boardOpen = item.state !== 'CLOSED' && item.state !== 'MERGED'
   const open = boardOpen && (!goal.openStatuses.length || goal.openStatuses.includes(item.status))
   const decisionEligible = boardOpen && (!rules.decisionStatuses.length || rules.decisionStatuses.includes(item.status))
@@ -141,15 +144,22 @@ export function assessBoardItem(item, config, observations, now, ticketObservedA
   const datadog = matched.filter(row => row.kind === 'datadog').sort((a, b) => b.at.localeCompare(a.at) || b.occurrences - a.occurrences)
   const latest = datadog[0]
   const ambiguous = latest && datadog.some(row => row.at === latest.at && JSON.stringify(row) !== JSON.stringify(latest))
-  const provenQuiet = !prs.length && latest && !ambiguous && latest.expiresAt > now && latest.occurrences === 0 &&
+  const earlierRecurrenceInWindow = latest && datadog.some(row => row.scope === latest.scope && row.occurrences > 0 &&
+    row.windowStart >= latest.windowStart && row.windowEnd <= latest.windowEnd)
+  const provenQuiet = !prs.length && latest && !ambiguous && !earlierRecurrenceInWindow && latest.expiresAt > now && latest.occurrences === 0 &&
     Date.parse(latest.windowEnd) - Date.parse(latest.windowStart) >= 14 * day &&
-    (!lastActivityAt || lastActivityAt <= latest.windowEnd)
+    (!activity || activity <= latest.windowEnd)
+  const contradictsQuiet = latest && (ambiguous || latest.occurrences === null || datadog.some(row => row.occurrences > 0))
+  const inactive = !prs.length && !contradictsQuiet && rules.staleAfterDays && activity &&
+    Date.parse(now) - Date.parse(activity) > rules.staleAfterDays * day
   const evidence = [
     ...(lastActivityAt ? [evidenceRow('activity', 'Board activity', lastActivityAt, item.url)] : []),
+    ...(detectedActivityAt ? [evidenceRow('activity', 'Substantive board edit observed', detectedActivityAt, item.url)] : []),
     ...(ticket ? [evidenceRow('ticket', ticket, ticketObservedAt,
       config.ticketBaseUrl ? new URL(ticket, config.ticketBaseUrl.replace(/\/?$/, '/')).href : null)] : []),
-    ...prs.map(pr => evidenceRow('pr', [pr.repo && pr.number ? `${pr.repo}#${pr.number}` : 'Pull request', pr.state, pr.checks].filter(Boolean).join(' · '),
-      pr.mergedAt ?? pr.headCommittedAt ?? pr.updatedAt, pr.url, {head:pr.head, base:pr.base, checks:pr.checks})),
+    ...prs.map(pr => evidenceRow('pr', [pr.repo && pr.number ? `${pr.repo}#${pr.number}` : 'Pull request', pr.state, pr.checks,
+      !pr.linkVerified && 'relationship unverified'].filter(Boolean).join(' · '),
+      pr.mergedAt ?? pr.headCommittedAt ?? pr.updatedAt, pr.url, {head:pr.head, base:pr.base, checks:pr.checks, linkVerified:pr.linkVerified})),
     ...active.map(row => row.kind === 'datadog'
       ? evidenceRow('datadog', `Datadog · ${row.occurrences === null ? 'query failed' : `${row.occurrences} recurrences`} · ${row.scope}`, row.at, row.url,
         {expiresAt:row.expiresAt, occurrences:row.occurrences, scope:row.scope, windowStart:row.windowStart, windowEnd:row.windowEnd})
@@ -163,7 +173,8 @@ export function assessBoardItem(item, config, observations, now, ticketObservedA
   if (prs.some(stuck)) recommendation = next('PIPELINE', 'Check the linked pull requests, current checks and review state.')
   else if (delivered)
     recommendation = next('DONE', 'Review the merged delivery evidence for this board item.', rules.owner)
-  else if (!prs.length && provenQuiet) recommendation = next('STALE', 'Review the scoped zero-recurrence evidence and decide this item’s disposition.', rules.owner)
+  else if (provenQuiet) recommendation = {...next('STALE', 'Review the scoped zero-recurrence evidence and decide this item’s disposition.', rules.owner), reason:'datadog'}
+  else if (inactive) recommendation = {...next('STALE', 'Review the period of inactivity and decide this item’s disposition.', rules.owner), reason:'inactivity'}
   else if (rules.runStatuses.includes(item.status) || active.some(row => row.kind === 'dagu'))
     recommendation = next('OWNER', 'Verify delivery for the recorded workflow run.', rules.owner)
   else recommendation = next('OWNER', 'Review the available evidence and identify the item’s next step.', rules.owner)

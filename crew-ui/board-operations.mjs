@@ -95,7 +95,7 @@ function currentReport(config, snapshot = null, decisions = new Map(), sinceRevi
   }
   const report = {
     enabled:Boolean(config), checkedAt:snapshot?.checkedAt ?? null, revision:snapshot?.revision ?? null,
-    counts, changes:snapshot?.changes ?? emptyChanges(), pending, items,
+    assignee:config?.assignee ?? null, counts, changes:snapshot?.changes ?? emptyChanges(), pending, items,
     goal:{...(config?.goal ?? {baseline:null, target:null, dueDate:null, openStatuses:[]}),
       openCount:counts.open, unresolvedCount:counts.unresolved, unevidencedCount:counts.unevidenced},
     ...(sinceRevision === undefined ? {} : compareRevision(snapshot, sinceRevision)),
@@ -106,17 +106,24 @@ function currentReport(config, snapshot = null, decisions = new Map(), sinceRevi
 async function refreshSnapshot({paths, config, fetchItems, workspace, now, preserveChanges = false}) {
   const previous = await readSnapshot(paths)
   const configKey = digest(config)
+  const {goal, rules, ...source} = config
+  const sourceKey = digest(source)
+  const decisionKey = digest([sourceKey, rules, goal.openStatuses])
   const comparable = previous?.configKey === configKey ? previous : null
   const input = await fetchItems({workspace, config})
   if (digest(await configuration(paths)) !== configKey)
     throw statusError('Board monitor configuration changed during refresh. Review the new settings and retry.', 409)
   const observations = boardObservations(await readBoardJson(paths.evidence))
   const checkedAt = timestamp(now)
-  const oldItems = new Map((comparable?.items ?? []).map(item => [item.id, item]))
+  const oldItems = new Map((previous?.sourceKey === sourceKey ? previous.items : []).map(item => [item.id, item]))
   const assessed = normalizeBoardItems(input).map(item => {
     const old = oldItems.get(item.id)
     const observedAt = old?.ticket === item.ticket ? old.evidence.find(row => row.kind === 'ticket')?.at : undefined
-    return assessBoardItem(item, config, observations, checkedAt, observedAt)
+    const edited = old && (old.title !== item.title || old.evidenceDigest !== item.evidenceDigest)
+    let detectedActivityAt = old?.detectedActivityAt ?? null
+    // The remote activity date may describe a different event from the edit.
+    if (edited && (!detectedActivityAt || checkedAt > detectedActivityAt)) detectedActivityAt = checkedAt
+    return assessBoardItem({...item, detectedActivityAt}, config, observations, checkedAt, observedAt)
   })
   const meanings = assessed.map(itemMeaning)
   const fingerprint = digest([configKey, meanings])
@@ -128,7 +135,7 @@ async function refreshSnapshot({paths, config, fetchItems, workspace, now, prese
     const changed = new Set(changes.changed)
     const unchanged = new Set(changes.unchanged)
     for (const meaning of meanings) {
-      const old = oldItems.get(meaning.id)
+      const old = comparable && oldItems.get(meaning.id)
       if (old && digest(itemMeaning(old)) !== digest(meaning)) {
         changed.add(meaning.id)
         unchanged.delete(meaning.id)
@@ -137,17 +144,18 @@ async function refreshSnapshot({paths, config, fetchItems, workspace, now, prese
     changes.changed = [...changed].sort()
     changes.unchanged = [...unchanged].sort()
   }
-  const changed = new Set([...changes.added, ...changes.changed])
-  const items = assessed.map(item => {
+  const items = assessed.map((item, index) => {
     const old = oldItems.get(item.id)
-    const basis = old && (same || !changed.has(item.id)) ? old.basis : digest([item.id, revision])
+    const stableDecision = old && previous.decisionKey === decisionKey &&
+      digest(itemMeaning(old)) === digest(meanings[index])
+    const basis = stableDecision ? old.basis : digest([item.id, revision])
     return {...item, basis}
   })
   const history = comparable?.history ?? []
   const retained = !same && comparable
     ? [...history.slice(1 - priorRevisionLimit), {revision:comparable.revision, items:comparable.items.map(({id, basis}) => [id, basis])}]
     : history
-  const snapshot = {version:1, configKey, fingerprint, checkedAt, revision, changes, items, history:retained}
+  const snapshot = {version:1, configKey, sourceKey, decisionKey, fingerprint, checkedAt, revision, changes, items, history:retained}
   await replaceBoardFile(paths.snapshot, JSON.stringify(snapshot) + '\n')
   return snapshot
 }

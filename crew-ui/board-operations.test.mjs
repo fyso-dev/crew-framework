@@ -23,7 +23,7 @@ const item = (number, patch = {}) => ({
 const pull = (patch = {}) => ({
   repo, number:31, url:`https://github.com/${repo}/pull/31`, state:'MERGED',
   head:'a'.repeat(40), base:'develop', checks:'SUCCESS', mergeable:'UNKNOWN', reviewDecision:'APPROVED',
-  mergedAt:'2026-12-20T09:00:00Z', updatedAt:'2026-12-20T10:00:00Z', draft:false, ...patch,
+  mergedAt:'2026-12-20T09:00:00Z', updatedAt:'2026-12-20T10:00:00Z', draft:false, linkVerified:true, ...patch,
 })
 const query = (number, patch = {}) => ({
   kind:'datadog', repo, itemId:'PVTI_' + number, at:'2026-12-21T12:00:00Z',
@@ -71,6 +71,7 @@ test('goal counts, traceability and delivery evidence follow distinct policies',
   ]
   const fetchItems = async () => cards
   const report = await refreshBoardReport({...paths, fetchItems, now:clock})
+  assert.equal(report.assignee, config.assignee)
   assert.deepEqual(report.counts, {total:9, open:8, unresolved:7, unevidenced:5, traceable:1, delivered:1, pending:9})
   assert.equal(report.goal.openCount, 8)
   assert.equal(report.goal.unresolvedCount, 7)
@@ -87,6 +88,77 @@ test('goal counts, traceability and delivery evidence follow distinct policies',
   assert.equal(fresh.revision, report.revision)
   assert.equal(fresh.items[1].evidence.find(row => row.kind === 'ticket').at, clock)
   assert.deepEqual(fresh.changes.changed, [])
+})
+
+test('a merged PR verifies delivery only when its board item relationship is verified', async t => {
+  const {paths} = await setup(t)
+  const cards = [
+    item(1, {prs:[pull({linkVerified:false})]}),
+    item(2, {prs:[pull({linkVerified:undefined})]}),
+    item(3, {prs:[pull({linkVerified:false, state:'OPEN', checks:'FAILURE', mergedAt:null})]}),
+  ]
+  const opts = {...paths, fetchItems:async () => cards, now:clock}
+  const first = await refreshBoardReport(opts)
+  assert.equal(first.counts.delivered, 0)
+  assert.equal(first.counts.unevidenced, 3)
+  assert.deepEqual(first.items.map(row => row.recommendation.category), ['OWNER', 'OWNER', 'PIPELINE'])
+  assert.ok(first.items.every(row => row.evidence.find(evidence => evidence.kind === 'pr').linkVerified === false))
+  cards[0].prs[0].linkVerified = true
+  const second = await refreshBoardReport(opts)
+  assert.notEqual(second.revision, first.revision)
+  assert.deepEqual(second.changes.changed, ['PVTI_1'])
+  assert.equal(second.counts.delivered, 1)
+})
+
+test('configured inactivity is only a stale recommendation and defers to contradictory Datadog', async t => {
+  const {paths, settings, evidence, writeJson} = await setup(t, {...config, rules:{...config.rules, staleAfterDays:7}})
+  await writeJson(evidence, {version:1, observations:[
+    query(2, {occurrences:1, at:'2026-12-21T11:59:00Z', windowEnd:'2026-12-21T11:59:00Z', expiresAt:'2026-12-22T11:59:00Z'}),
+    query(2, {windowStart:'2026-12-20T12:00:00Z'}),
+    query(3), query(4, {outcome:'failed', occurrences:undefined}),
+    query(8), query(8, {occurrences:1, at:'2026-12-21T11:59:00Z', windowEnd:'2026-12-21T11:59:00Z', expiresAt:'2026-12-22T11:59:00Z'}),
+  ]})
+  const cards = [
+    item(1), item(2), item(3), item(4), item(5, {lastActivityAt:null}),
+    item(6, {lastActivityAt:'2026-12-14T12:00:00Z'}),
+    item(7, {prs:[pull({linkVerified:false})]}), item(8),
+  ]
+  const opts = {...paths, fetchItems:async () => cards, now:clock}
+  const report = await refreshBoardReport(opts)
+  assert.deepEqual(report.items.map(row => row.recommendation.category), ['STALE', 'OWNER', 'STALE', 'OWNER', 'OWNER', 'OWNER', 'OWNER', 'OWNER'])
+  assert.equal(report.items[0].recommendation.reason, 'inactivity')
+  assert.equal(report.items[0].unevidenced, true)
+  assert.equal(report.items[0].delivered, false)
+  assert.equal(report.items[2].recommendation.reason, 'datadog')
+  assert.equal(report.items[2].unevidenced, false)
+  await writeJson(settings, {...config, rules:{...config.rules, staleAfterDays:0}})
+  await assert.rejects(refreshBoardReport(opts), /rules.staleAfterDays/)
+})
+
+test('a detected substantive edit invalidates earlier Datadog proof until a new window covers the edit', async t => {
+  const {paths, evidence, writeJson} = await setup(t)
+  await writeJson(evidence, {version:1, observations:[query(1), query(2)]})
+  const cards = [item(1, {evidenceDigest:'old'}), item(2, {evidenceDigest:'old'})]
+  const opts = {...paths, fetchItems:async () => cards, now:clock}
+  const first = await refreshBoardReport(opts)
+  assert.ok(first.items.every(row => row.recommendation.category === 'STALE'))
+  cards[0].updatedAt = later
+  const mirror = await refreshBoardReport({...opts, now:later})
+  assert.equal(mirror.revision, first.revision)
+  assert.equal(mirror.items[0].detectedActivityAt, null)
+  cards[0].evidenceDigest = 'substantive'
+  cards[1].title = 'A substantive title edit'
+  const edited = await refreshBoardReport({...opts, now:later})
+  assert.deepEqual(edited.changes.changed, ['PVTI_1', 'PVTI_2'])
+  assert.ok(edited.items.every(row => row.recommendation.category === 'OWNER' && row.detectedActivityAt === later))
+  assert.ok(edited.items.every(row => row.evidence.some(evidence =>
+    evidence.label === 'Substantive board edit observed' && evidence.at === later)))
+  const unchanged = await refreshBoardReport({...opts, now:'2026-12-21T14:00:00Z'})
+  assert.equal(unchanged.revision, edited.revision)
+  assert.ok(unchanged.items.every(row => row.detectedActivityAt === later))
+  await writeJson(evidence, {version:1, observations:[query(1, {at:later, windowEnd:later})]})
+  const fresh = await refreshBoardReport({...opts, now:'2026-12-21T14:00:00Z'})
+  assert.deepEqual(fresh.items.map(row => row.recommendation.category), ['STALE', 'OWNER'])
 })
 
 test('the schedule observes content changes, evidence expiry and removals, and preserves last good evidence on fetch failure', async t => {
@@ -254,6 +326,24 @@ test('concurrent refresh and confirmation serialize without duplicate decisions 
   assert.deepEqual((await readBoardReport(paths)).pending, [])
   assert.equal((await readFile(target, 'utf8')).match(/<!-- crew-board-decision /g).length, 2)
   assert.equal(calls, 4)
+})
+
+test('goal metadata updates preserve unchanged decisions within the same board source and scope', async t => {
+  const {paths, settings, writeJson} = await setup(t)
+  const opts = {...paths, fetchItems:async () => [item(1)], now:clock}
+  const first = await refreshBoardReport(opts)
+  const approved = await decideBoardItems({...opts, revision:first.revision, human:true, ids:['PVTI_1'], decision:'approve'})
+  assert.deepEqual(approved.pending, [])
+  await writeJson(settings, {...config, goal:{...config.goal, baseline:21, target:7, dueDate:'2027-02-01'}})
+  const metadata = await refreshBoardReport(opts)
+  assert.equal(metadata.goal.target, 7)
+  assert.notEqual(metadata.revision, first.revision)
+  assert.deepEqual(metadata.pending, [])
+  assert.deepEqual(metadata.items[0].decision, approved.items[0].decision)
+  await writeJson(settings, {...config, number:79})
+  const otherBoard = await refreshBoardReport(opts)
+  assert.equal(otherBoard.items[0].decision, null)
+  assert.deepEqual(otherBoard.pending, ['PVTI_1'])
 })
 
 test('a board refresh lock timeout is a retryable scheduler busy error', async t => {
