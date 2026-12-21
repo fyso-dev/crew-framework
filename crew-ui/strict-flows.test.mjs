@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
 
+import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {advanceFlows, authorizeFlowRetry, flowViews, retryFlow, saveFlow, startFlow} from './flows.mjs'
 import {writeLaunchRecord} from './operator.mjs'
 import {listJobs, runDue} from './scheduler.mjs'
@@ -48,7 +49,7 @@ if (args[0] === 'api' && args[1] === 'graphql' && args.includes('item=PVTI_sampl
 } else process.exit(2)
 `
 
-async function fixture(t, stages = steps) {
+async function fixture(t, stages = steps, after = []) {
   const workspace = await realpath(await mkdtemp(join(tmpdir(),'strict-flows-')))
   const state = join(workspace,'.crew')
   const path = process.env.PATH
@@ -73,7 +74,9 @@ async function fixture(t, stages = steps) {
     fieldValueByName:{name:mapping[stages[0].status],field:{id:'field',options:statuses.map(name => ({id:'id-'+name,name}))}},
   }})
   await mkdir(join(state,'agents'),{recursive:true})
-  for (const {agent} of steps) await writeFile(join(state,'agents',agent+'.md'),'# Fixture')
+  const dagu = await mockDagu(t,state)
+  for (const agent of [...steps.map(step => step.agent),...after])
+    await writeFile(join(state,'agents',agent+'.md'),'# Fixture')
   await save('.crew/github-project.json',{owner:'example',number:2,projectId:'PVT_test',completedStatus:'Merged',statuses,
     flowSync:{enabled:true,requireGreenReview:true,mapping}})
   await save('.crew/workflow.json',{roles:Object.fromEntries(steps.map(s => [s.status,s.agent])),
@@ -81,7 +84,7 @@ async function fixture(t, stages = steps) {
       allowedPaths:[['dev','review','qa','docs'],['review','qa','docs']],
       requiredEvidence:Object.fromEntries(Object.entries(evidence).map(([key,value]) => [key,Object.keys(value)]))}})
   const options = {workspace,state,flow:'delivery',task,prompt:'Inspect fixture',board}
-  await saveFlow({...options,steps:stages,mode:'create',after:[]})
+  await saveFlow({...options,steps:stages,mode:'create',after})
   const calls = []
   const view = async () => (await flowViews(state))[0]
   const status = async () => (await taskView(state,[task])).taskStatuses[task]
@@ -105,7 +108,7 @@ async function fixture(t, stages = steps) {
     await advanceFlows(state)
     return view()
   }
-  return {workspace,state,options,view,status,tick,calls,remote,update,save}
+  return {workspace,state,options,view,status,tick,calls,remote,update,save,dagu}
 }
 
 test('strict launch requires an allowed full path and exact linked GitHub Projects identity', async t => {
@@ -136,6 +139,45 @@ test('only verified stages advance; closing requires the exact merged head and n
   assert.equal(history.at(-1).merge.mergeCommit,merged)
   assert.equal(await p.status(),'done')
   assert.deepEqual((await p.remote()).edits,['Review','QA','Doc'])
+})
+
+for (const [condition, change] of [
+  ['changed HEAD',content => { content.headRefOid = content.commits.nodes[0].commit.oid = changed }],
+  ['failed CI',content => { content.commits.nodes[0].commit.statusCheckRollup.state = 'FAILURE' }],
+  ['current evidence',null],
+]) test('terminal Dagu response recovery with '+condition,async t => {
+  const p = await fixture(t,steps,['token-saver'])
+  await startFlow(p.options)
+  for (const _ of steps.slice(1)) await p.tick()
+  p.dagu.loseMutationResponse = true
+  const pending = await p.tick()
+  assert.equal(pending.status,'advancing')
+  assert.equal(pending.dagu.pending,'complete')
+  assert.deepEqual(pending.completionJobs,[])
+  if (change) await p.update(({node}) => change(node.content))
+  await advanceFlows(p.state)
+  const result = await p.view()
+  const jobs = await listJobs(p.state)
+  assert.deepEqual(p.calls,steps.map(step => step.status))
+  assert.deepEqual(p.dagu.mutations.filter(item => item.nodeId === 'stage_4'),[
+    {verb:'complete',nodeId:'stage_4',receipt:pending.attemptId,iteration:0},
+  ])
+  assert.equal(result.dagu.status,'succeeded')
+  assert.equal(result.dagu.pending,undefined)
+  assert.equal(result.attemptId,pending.attemptId)
+  if (change) {
+    assert.equal(result.status,'blocked')
+    assert.equal(result.reason,'Could not verify remote stage evidence')
+    assert.equal(result.board.status,'blocked')
+    assert.equal(result.canRetry,false)
+    await assert.rejects(retryFlow({state:p.state,task,attemptId:result.attemptId}))
+    assert.deepEqual(result.completionJobs,[])
+    assert.equal(jobs.length,steps.length)
+  } else {
+    assert.equal(result.status,'completed')
+    assert.deepEqual(result.completionJobs.map(item => item.agent),['token-saver'])
+    assert.equal(jobs.filter(job => job.completion).length,1)
+  }
 })
 
 for (const [stage,mutate,formatError = false] of [

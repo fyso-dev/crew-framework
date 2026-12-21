@@ -16,6 +16,7 @@ import { promisify } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 
 import { assertStandalone, guardsSession, policyFor, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
+import { daguUnavailable } from './dagu.mjs'
 import { launchProjectSession, reservedAdapters } from './launch.mjs'
 import {
   callerDirectory, chatSessions, developmentRoles, identityPattern, maxText, modelPattern, runOperatorChat, uuidPattern, workspaceId, writeJson,
@@ -384,8 +385,8 @@ async function dispatchOne(state, id, {dispatch, now, identity, workspace, board
   try {
     if (job.id !== id) throw Error('Scheduled job identity changed')
     if (job.flow || job.completion) {
-      await verifyReservedJob(state,job)
-      if (job.flow) await verifyFlowJob(state, job)
+      await verifyReservedJob(state,job,{checkpoint:false})
+      if (job.flow) await verifyFlowJob(state,job)
     } else if (job.target.kind === 'new-session' || job.target.kind === 'claude-session') {
       await assertStandalone(state,job.target.session,job.target.agent)
     }
@@ -411,9 +412,13 @@ async function dispatchOne(state, id, {dispatch, now, identity, workspace, board
     result = await dispatch(boardCheck ? {...occurrence, ...boardCheck} : occurrence)
   } catch (error) {
     const message = String(error.message).slice(0, 600)
-    if (!retryable.includes(error.code)) return completeOccurrence(state, claimed, job, 'failed', {error:message})
+    if (!retryable.includes(error.code)) return completeOccurrence(state, claimed, job, 'failed', {
+      error:message, ...(job.flow && error.code === 'dagu_conflict' ? {errorCode:error.code} : {}),
+    })
     // Refused before anything started, so trying again cannot run it twice.
     const {dispatchStartedAt, ...waiting} = job
+    if (job.flow && error.daguCheckpoint === true)
+      return requeue(state,claimed,{...waiting,error:daguUnavailable,nextAttemptMs:time+5000})
     const attempts = job.attempts + 1, firstAttemptMs = job.firstAttemptMs ?? time
     if (time - firstAttemptMs >= busyLimitMs)
       return completeOccurrence(state, claimed, {...waiting, attempts}, 'expired', {error:message})
@@ -423,9 +428,9 @@ async function dispatchOne(state, id, {dispatch, now, identity, workspace, board
 }
 
 /** One pass: recover dead claims, then dispatch every due job this process manages to claim. */
-export async function runDue({state, workspace = dirname(state), dispatch, now = Date.now, identity = processIdentity, boardGate = checkBoard}) {
+export async function runDue({state, workspace = dirname(state), dispatch, now = Date.now, identity = processIdentity, boardGate = checkBoard, ensureDagu}) {
   await recover(state, identity)
-  await advanceFlows(state).catch(() => console.error('Crew: unable to inspect flows'))
+  await advanceFlows(state,ensureDagu).catch(() => console.error('Crew: unable to inspect flows'))
   const ids = []
   for (const name of await names(directory(state, 'pending'))) {
     const match = jobFile.exec(name)
@@ -470,11 +475,11 @@ export function createDispatcher({workspace, state, env = process.env, etendo = 
   }
 }
 
-export function startScheduler({state, workspace, dispatch, intervalMs = 5000, now = Date.now, boardGate}) {
+export function startScheduler({state, workspace, dispatch, intervalMs = 5000, now = Date.now, boardGate, dagu}) {
   const running = new Set()
   let reported = false
   const tick = () => {
-    const pass = runDue({state, workspace, dispatch, now, boardGate}).catch(error => {
+    const pass = runDue({state, workspace, dispatch, now, boardGate, ensureDagu:dagu?.ensure}).catch(error => {
       if (!reported) console.error(`Crew scheduler: ${error.message}`)
       reported = true
     }).finally(() => running.delete(pass))
@@ -485,7 +490,11 @@ export function startScheduler({state, workspace, dispatch, intervalMs = 5000, n
   // Passes may overlap (an operator turn takes minutes); atomic claims keep them from sharing a job.
   const timer = setInterval(tick, intervalMs)
   timer.unref()
-  return {tick, stop:async () => { clearInterval(timer); await Promise.all(running) }}
+  return {tick, stop:async () => {
+    clearInterval(timer)
+    await Promise.all(running)
+    await dagu?.stop()
+  }}
 }
 
 // --- Who is calling ---------------------------------------------------------------------------------------------

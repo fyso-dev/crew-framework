@@ -5,6 +5,7 @@ import {appendFile,mkdir,mkdtemp,readFile,realpath,rm,writeFile} from 'node:fs/p
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
+import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {advanceFlows,decideApproval,flowViews,retryFlow,saveFlow,startFlow} from './flows.mjs'
 import {currentGrant} from './flow-policy.mjs'
 import {writeLaunchRecord} from './operator.mjs'
@@ -28,6 +29,7 @@ async function fixture(t,steps=[dev],strict=true,prompt='Unit fixture') {
   }
   const commit = move()
   await mkdir(join(state,'agents'),{recursive:true})
+  const dagu = await mockDagu(t,state)
   for (const role of ['developer','reviewer']) await writeFile(join(state,'agents',role+'.md'),'# Fixture')
   await writeFile(join(state,'workflow.json'),JSON.stringify({flowPolicy:{strict,approvalActions:['publish']}}))
   const options = {workspace,state,flow:'sample',task,prompt}
@@ -58,13 +60,14 @@ async function fixture(t,steps=[dev],strict=true,prompt='Unit fixture') {
   }
   const decide = (run,decision='authorize',comment='') => decideApproval({state,task,
     requestId:run.approval.requestId,attemptId:run.attemptId,decision,comment})
-  return {state,move,tick,view,jobs,request,decide,history,commit}
+  return {state,move,tick,view,jobs,request,decide,history,commit,dagu}
 }
 
 for (const strict of [true,false]) test('approval has one owner decision and one fresh scoped attempt, strict='+strict,async t=>{
   const p = await fixture(t,[dev,review],strict)
   const wait = await p.tick()
   assert.equal(wait.status,'approval')
+  assert.deepEqual(p.dagu.mutations,[])
   await assert.rejects(p.history(),{code:'ENOENT'})
   await assert.rejects(retryFlow({state:p.state,task,attemptId:wait.attemptId}))
   await assert.rejects(p.decide(wait,'authorize','x'.repeat(501)))
@@ -73,9 +76,13 @@ for (const strict of [true,false]) test('approval has one owner decision and one
   const next = await p.view()
   assert.equal(next.step,1)
   assert.notEqual(next.attemptId,wait.attemptId)
+  assert.deepEqual(p.dagu.mutations,[],'owner authorization does not complete an engine checkpoint')
   await assert.rejects(p.decide(wait,'reject'))
   assert.equal((await p.history()).length,1)
   assert.equal((await p.tick(ok)).step,2)
+  assert.deepEqual(p.dagu.mutations.map(({verb,nodeId,receipt}) => [verb,nodeId,receipt]),[
+    ['complete','stage_1',p.jobs[1].id],
+  ])
   assert.match(p.jobs[1].prompt,new RegExp('CREW_APPROVAL_GRANT: .*'+wait.approval.requestId+'.*'+p.commit))
   assert.equal((await p.tick(ok)).status,'completed')
   assert.doesNotMatch(p.jobs[2].prompt,/CREW_APPROVAL_GRANT:/)
@@ -85,6 +92,7 @@ test('owner rejection follows bounded rejection route and retains comments',asyn
   const p = await fixture(t,[dev,review])
   await p.tick(ok)
   assert.equal((await p.decide(await p.tick(),'reject','Fix the fixtures')).step,1)
+  assert.deepEqual(p.dagu.mutations.map(item => item.verb),['complete','push-back'])
   await p.tick(ok)
   assert.match(p.jobs[2].prompt,/Fix the fixtures/)
   const blocked = await p.decide(await p.tick(),'reject','Still missing')

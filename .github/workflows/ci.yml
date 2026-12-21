@@ -16,4 +16,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Install Dagu for the native workflow test
+        run: |
+          mkdir -p "$RUNNER_TEMP/dagu-bin"
+          archive="$RUNNER_TEMP/dagu.tar.gz"
+          curl --fail --location --retry 3 --output "$archive" https://github.com/dagucloud/dagu/releases/download/v2.25.2/dagu_2.25.2_linux_amd64.tar.gz
+          echo "1708a12b0d88bdc2a895b2c1e59667498faace887fe45ba8fe91d5178f16f4e9  $archive" | sha256sum --check -
+          tar -xzf "$archive" -C "$RUNNER_TEMP/dagu-bin" dagu
+          echo "$RUNNER_TEMP/dagu-bin" >> "$GITHUB_PATH"
       - run: npm test
+        env:
+          CREW_TEST_DAGU: "1"

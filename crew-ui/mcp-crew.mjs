@@ -51,7 +51,11 @@ const authorizeRetryTool = {name:'crew_authorize_flow_retry',
   inputSchema:object({task:{type:'string'},attemptId:{type:'string'},reason:{type:'string',minLength:10,maxLength:500}},['task','attemptId','reason'])}
 const projectTools = (taskStatusLabels,policy,etendo) => [
   {name:'crew_status', description:'Status of this project (no arguments). In Etendo projects, pass ticket (ETP-n) for that ticket: its running task, resumable sessions and bin/crew status. Pass session for a project task or historical session. Inspect members for exact session names and resumable IDs.', inputSchema:object({ticket:ticketProperty, session:sessionProperty})},
-  {name:'crew_start_flow', description:'Queue a project flow from ui_snapshot.flowTemplates for one explicit task. Crew delegates stages in order when the scheduler runs. Check ui_snapshot.flows for progress. Do not launch individual steps. Attach board only when authorized, enabled in ui_snapshot.flowBoard and verified by full item identity.',
+  {name:'crew_start_flow', description:'Start one durable Dagu run for an explicit task and a project template from ui_snapshot.flowTemplates. ' +
+    'Crew saves the run identity before contacting Dagu. A starting or advancing flow is pending reconciliation. The running scheduler reconciles that same run when Dagu becomes available. ' +
+    'Crew submits verified stage results to Dagu, queues work only at a confirmed checkpoint and completes the flow only after Dagu succeeds. Check ui_snapshot.flows for status, Dagu run ID and checkpoint. ' +
+    'The enabled project scheduler starts Dagu on demand. If a run remains pending, check scheduler state and the Dagu installation. Never launch a replacement stage manually. ' +
+    'Attach board only when authorized, enabled in ui_snapshot.flowBoard and verified by full item identity.',
     inputSchema:object({flow:{type:'string'}, task:etendo ? {...ticketProperty,pattern:'^ETP-[0-9]+$'} : {type:'string'},
       board:object({ref:{type:'string',description:'owner/repository#number'},itemId:{type:'string',description:'GitHub Projects item ID (PVTI_...)'},type:{type:'string',enum:['Issue','PullRequest']}},['ref','itemId','type']),
       prompt:{type:'string', maxLength:1800}, model:{type:'string'}}, ['flow','task','prompt',...(policy?.requireBoard ? ['board'] : [])])},

@@ -3,8 +3,9 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, readFile, readdir, realpath } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { daguUnavailable, newDaguRun, syncDagu, validDaguIdentity } from './dagu.mjs'
 import { bindBoard, boardView, stageBoard, syncBoard, verifyBoardExit } from './flow-board.mjs'
-import { policyFor, withTaskClaim } from './flow-policy.mjs'
+import { daguComplete, policyFor, usesDagu, verifyFlowCheckpoint, verifyReservedJob, waitingDagu, withTaskClaim } from './flow-policy.mjs'
 import { redact } from './redact.mjs'
 import { developmentRoles, uuidPattern, identityPattern, maxText, modelPattern, readLaunchRecord, writeJson } from './operator.mjs'
 import { readWorkflow, setTaskStatus, taskView } from './task-status.mjs'
@@ -89,6 +90,8 @@ function exhausted(run) {
 
 function retryProblem(run, current, eligible = run.retryAllowed, authorizing = false) {
   if (run.status !== 'blocked') return 'Flow is not blocked'
+  if (usesDagu(run) && !waitingDagu(run))
+    return 'Dagu workflow state conflicts with Crew.'
   if (!eligible || !run.jobId) return 'No verified retryable result'
   if (run.timeline?.length >= 3500) return 'Flow history limit reached'
   if (run.steps[run.step-1].retryable === false) return 'Manual retry disabled'
@@ -99,6 +102,18 @@ function retryProblem(run, current, eligible = run.retryAllowed, authorizing = f
   return ''
 }
 
+const daguKinds = ['start','complete','push-back']
+function daguView(dagu) {
+  const {name, runId, status, stepId, iteration, pending} = dagu ?? {}
+  return {
+    ...(validDaguIdentity(dagu) ? {name,runId} : {}),
+    status:['starting','waiting','succeeded','conflict'].includes(status) ? status : 'conflict',
+    stepId:typeof stepId === 'string' && /^stage_([1-9]|1[0-2])$/.test(stepId) ? stepId : null,
+    iteration:Number.isSafeInteger(iteration) && iteration >= 0 ? iteration : null,
+    ...(daguKinds.includes(pending?.kind) ? {pending:pending.kind} : {}),
+  }
+}
+
 function view(run, current = run.steps[run.step-1].status, eligible = run.retryAllowed) {
   const {task, flow, status, step, steps, session, reason, createdAt, updatedAt, timeline = []} = run
   const retryReason = retryProblem(run, current, eligible)
@@ -107,7 +122,8 @@ function view(run, current = run.steps[run.step-1].status, eligible = run.retryA
     canAuthorizeRetry:exhausted(run) && run.retryAuthorization?.attemptId !== run.jobId &&
       !retryProblem(run,current,run.retryAllowed,true),
     after:selection(run.after), completionJobs:(run.completionJobs ?? []).map(({agent,session,status,reason,at}) => ({agent,session,status,reason,at})),
-    sessionId:run.sessionId, version:run.version ?? templateVersion(steps, run.after), timeline, canRetry:!retryReason, retryReason, attemptId:run.jobId ?? null}
+    sessionId:run.sessionId, version:run.version ?? templateVersion(steps, run.after), timeline, canRetry:!retryReason, retryReason, attemptId:run.jobId ?? null,
+    ...(usesDagu(run) ? {dagu:daguView(run.engine === 'dagu' ? run.dagu : null)} : {})}
 }
 
 function shape(flow, steps) {
@@ -215,6 +231,10 @@ export async function flowViews(state) {
   return Promise.all(all.map(async run => {
     const {recovery,eligible} = await retryProof(state,run)
     const result = view(run,current[run.task],eligible)
+    if (run.status === 'queued' && waitingDagu(run) && uuidPattern.test(run.jobId)) {
+      const job = await read(join(state,'scheduler','pending',run.jobId+'.json')).catch(() => null)
+      if (job?.id === run.jobId && job.flow && job.error === daguUnavailable) result.reason = daguUnavailable
+    }
     if (recovery && result.canRetry) result.recoverExit = true
     return result
   }))
@@ -328,7 +348,7 @@ function stagePrompt(run,handoff = '',retry = false,grant = null) {
   return prompt
 }
 
-async function enqueue(state,run,handoff = '',retry = false,returningFrom = null,grant = null) {
+async function enqueue(state,run,handoff = '',retry = false,returningFrom = null,grant = null,expectedStatus) {
   const {task,step,steps,model} = run
   const {agent,status} = steps[step-1]
   const session = task
@@ -337,6 +357,8 @@ async function enqueue(state,run,handoff = '',retry = false,returningFrom = null
   const prompt = stagePrompt(run,handoff,retry,grant)
   const note = {role:agent, ...(handoff ? {evidence:handoff.slice(-1000)} : {})}
   const current = (await taskView(state,[task])).taskStatuses[task]
+  if (expectedStatus !== undefined && current !== expectedStatus)
+    throw Object.assign(Error('Task status changed'), {code:'status_changed'})
   const oldId = run.jobId
   const now = Date.now()
   try {
@@ -388,18 +410,31 @@ export async function startFlow({workspace, state, flow, task, prompt, model = '
   if (policy.strict && steps.some(s => ['supervisor','operator','crew-steward'].includes(s.agent)))
     throw Error('Management roles cannot execute strict stages')
   const board = await bindBoard(state,binding,steps)
-  return withTaskClaim(state, ':reserve', () => withTaskClaim(state, task, async () => {
-    const reserved = await flowTaskKeys(state)
-    if (reserved.has(task)) throw Error('Task or session already reserved by a flow')
-    if (board && (await runs(state)).some(r => r.board?.itemId === board.itemId && r.status !== 'completed'))
-      throw Error('Board item already linked to another flow')
-    const {taskRetry} = await readWorkflow(state)
-    const run = {task, flow, board, policy, steps, after, model, prompt, step:1, session:task,
-      ...(etendo ? {adapter:'etendo'} : {}),
-      ...(taskRetry?.globalFlowLimit ? {returnRule:taskRetry} : {})}
-    await requireIdle(state,run)
-    return enqueue(state, run)
-  }))
+  return withTaskClaim(state, task, async () => {
+    const run = await withTaskClaim(state, ':reserve', async () => {
+      const reserved = await flowTaskKeys(state)
+      if (reserved.has(task)) throw Error('Task or session already reserved by a flow')
+      if (board && (await runs(state)).some(r => r.board?.itemId === board.itemId && r.status !== 'completed'))
+        throw Error('Board item already linked to another flow')
+      const {taskRetry,taskStatuses,taskTransitions,taskRequireEvidence} = await taskView(state,[task])
+      const current = taskStatuses[task]
+      const first = steps[0].status
+      if (current !== first && !taskTransitions[current]?.includes(first))
+        throw Error('Transición no permitida por el proyecto.')
+      if (current !== first && taskRequireEvidence.includes(first))
+        throw Error('Esta etapa requiere evidencia mediante el operador.')
+      const run = {task, flow, board, policy, steps, after, model, prompt, step:1, session:task, status:'starting',engine:'dagu',
+        ...(etendo ? {adapter:'etendo'} : {}),
+        ...(taskRetry?.globalFlowLimit ? {returnRule:taskRetry} : {})}
+      await requireIdle(state,run)
+      stagePrompt(run)
+      run.dagu = {...newDaguRun(),pending:{kind:'start',expectedStatus:current}}
+      record(run,'starting')
+      await writeJson(file(state,task),run)
+      return run
+    })
+    return reconcileDagu(state, run)
+  })
 }
 
 // The MCP boundary authenticates the supervisor. This grant covers one
@@ -416,6 +451,7 @@ export async function authorizeFlowRetry({state,task,attemptId,source,supervisor
     const problem = retryProblem(run,current,run.retryAllowed,true)
     if (problem) throw Error(problem)
     await requireIdle(state,run)
+    await verifyFlowCheckpoint(state,run)
     record(run,'retry-authorized',redact(reason.trim()),source)
     run.timeline.at(-1).supervisor = supervisor
     run.retryAuthorization = {attemptId,reason:redact(reason.trim()),supervisor,at:run.updatedAt}
@@ -435,6 +471,7 @@ export async function retryFlow({state, task, attemptId, source}) {
     if (problem) throw Error(problem)
     await validate(dirname(state), state, run.flow, run.steps)
     await requireIdle(state,run)
+    await verifyFlowCheckpoint(state,run)
     const actor = ['ui','operator','mcp'].includes(source) ? source : 'manual'
     if (recovery) {
       record(run,'exit-recovered',recovery.label + ' execution=' + recovery.execution,actor)
@@ -469,6 +506,7 @@ export async function decideApproval({state,task,requestId,attemptId,decision,co
         (await taskView(state,[task])).taskStatuses[task] !== run.steps[run.step-1].status) conflict()
     await validate(dirname(state),state,run.flow,run.steps)
     await requireIdle(state,run)
+    await verifyFlowCheckpoint(state,run)
     if (decision === 'authorize') {
       try { await verifyRequest(state,run,request) }
       catch (error) {
@@ -521,7 +559,7 @@ async function verifyClaimedJob(state, job) {
   if ((await taskView(state, [task])).taskStatuses[task] !== run.steps[run.step-1].status)
     throw Error('Task status changed before launch')
   await requireIdle(state,run)
-  await verifyApprovalGrant(state,run,job)
+  await verifyReservedJob(state,job)
   if (run.board) {
     // The scheduler holds the sole claim. Never hold a short-lived filesystem
     // mutex across a network request. Recheck the local status before writing.
@@ -535,18 +573,22 @@ async function verifyClaimedJob(state, job) {
     })
     if ((await taskView(state,[task])).taskStatuses[task] !== run.steps[run.step-1].status)
       throw Error('Task status changed before launch')
+    await verifyFlowCheckpoint(state,run)
   }
 }
 
 async function check(state, run) {
   const {task, jobId, steps} = run
   if (run.version && run.version !== templateVersion(steps, run.after)) return stop(state,run,'Pinned template changed')
+  if (usesDagu(run) && !waitingDagu(run)) return daguConflict(state,run)
   const scheduler = join(state, 'scheduler')
   if (await lstat(join(scheduler, 'pending', jobId + '.json')).catch(missing)) return
   if ((await readdir(join(scheduler,'claimed')).catch(missing))?.some(f => f.startsWith(jobId + '.'))) return
   const job = await read(join(scheduler, 'done', jobId + '.json'))
   // The claim can move back to pending between the two directory reads.
   if (!job && await lstat(join(scheduler, 'pending', jobId + '.json')).catch(missing)) return
+  if (usesDagu(run) && job?.id === jobId && job.status === 'failed' && job.errorCode === 'dagu_conflict')
+    return daguConflict(state,run)
   if (run.grant?.jobId === jobId && job?.id === jobId && job.status === 'failed' &&
       job.error === staleHead && !Object.hasOwn(job,'result') && job.nativeId === run.sessionId &&
       job.target?.session === run.session && job.target.agent === run.steps[run.step-1].agent &&
@@ -649,6 +691,14 @@ async function verifiedRetry(state,run) {
   } catch { return }
 }
 
+async function blockOnInvalidBoardEvidence(state,run,evidence,accepted) {
+  try { await verifyBoardExit(state,run,evidence,accepted) }
+  catch (error) {
+    if (run.board) Object.assign(run.board,{status:'blocked',reason:error.message})
+    return stop(state,run,'Could not verify remote stage evidence')
+  }
+}
+
 async function acceptOutput(state,run) {
   const {session,task,sessionId:id,steps,step} = run
   const {status} = steps[step-1]
@@ -695,11 +745,8 @@ async function acceptOutput(state,run) {
     let evidence
     try { evidence = parseEvidence(run,output,last === 'CREW_RESULT: OK') }
     catch { return stop(state,run,badEvidence,last !== 'CREW_RESULT: REJECTED' && formatRetryable(run,output)) }
-    try { await verifyBoardExit(state,run,evidence,last === 'CREW_RESULT: OK') }
-    catch (error) {
-      if (run.board) Object.assign(run.board,{status:'blocked',reason:error.message})
-      return stop(state,run,'Could not verify remote stage evidence')
-    }
+    const blocked = await blockOnInvalidBoardEvidence(state,run,evidence,last === 'CREW_RESULT: OK')
+    if (blocked) return blocked
     run.evidence = evidence
     run.handoff = evidence.summary
   }
@@ -730,18 +777,108 @@ async function finishStage(state,run,last,ownerRejected = false) {
     if (!next || next >= step) return stop(state, run, 'Invalid return target')
   } else {
     record(run, 'succeeded')
-    if (step === steps.length) {
-      record(run, 'completed')
-      // Terminal outcome and follow-up intents are a single atomic write.
-      // Already completed historical records have no intents and stay untouched.
-      run.after = selection(run.after)
-      run.completionJobs = run.after.map(agent => ({agent,session:agent}))
-      for (const item of run.completionJobs) noteCompletion(run,item,'pending')
-      return writeJson(file(state,task), {...run, status:'completed'})
-    }
   }
+  if (usesDagu(run)) {
+    await validate(dirname(state),state,run.flow,steps)
+    // Crew checks the permitted edge before submitting its receipt. The
+    // waiting checkpoint reported by Dagu will select the scheduled stage.
+    if (next <= steps.length) {
+      const {taskRequireEvidence} = await readWorkflow(state)
+      if (taskRequireEvidence.includes(steps[next-1].status) && !run.handoff?.trim())
+        return stop(state,run,'Missing stage handoff evidence')
+      try { stagePrompt({...run,step:next},run.handoff) }
+      catch (error) {
+        if (error.code !== 'prompt_size' || ownerRejected) throw error
+        return stop(state,run,'Flow prompt too large')
+      }
+    }
+    run.status = 'advancing'
+    run.reason = ''
+    run.dagu.pending = {kind:last === 'CREW_RESULT: REJECTED' ? 'push-back' : 'complete',
+      jobId:run.jobId,expectedStatus:stage.status}
+    // Persist the verified receipt and its intent together. Reconciliation
+    // can resume without re-reading the worker output or repeating approval.
+    await writeJson(file(state,task),run)
+    return reconcileDagu(state,run,{freshEvidence:last === 'CREW_RESULT: OK'})
+  }
+  if (next > steps.length) return completeRun(state,run)
   await validate(dirname(state), state, run.flow, steps)
   await enqueue(state, {...run, step:next}, run.handoff, false, next < step ? run : null)
+}
+
+async function completeRun(state,run) {
+  record(run,'completed')
+  // Terminal outcome and follow-up intents are a single atomic write.
+  // Already completed historical records have no intents and stay untouched.
+  run.after = selection(run.after)
+  run.completionJobs = run.after.map(agent => ({agent,session:agent}))
+  for (const item of run.completionJobs) noteCompletion(run,item,'pending')
+  Object.assign(run,{status:'completed',reason:''})
+  await writeJson(file(state,run.task),run)
+  return view(run)
+}
+
+async function deferDagu(state,run,reason) {
+  if (run.reason !== reason) {
+    Object.assign(run,{reason,updatedAt:new Date().toISOString()})
+    await writeJson(file(state,run.task),run)
+  }
+  return view(run)
+}
+
+async function daguConflict(state,run) {
+  run.dagu = {...run.dagu,status:'conflict'}
+  return stop(state,run,'Dagu workflow state conflicts with Crew.')
+}
+
+async function reconcileDagu(state,run,{freshEvidence = false} = {}) {
+  const {task,steps,step,dagu} = run
+  const {kind,jobId,expectedStatus} = dagu?.pending ?? {}
+  const start = kind === 'start'
+  if (run.engine !== 'dagu' || !daguKinds.includes(kind) || typeof expectedStatus !== 'string' ||
+      (start ? run.status !== 'starting' || dagu.status !== 'starting' || step !== 1 || run.jobId || jobId :
+        run.status !== 'advancing' || dagu.status !== 'waiting' || !uuidPattern.test(jobId) || jobId !== run.jobId ||
+        expectedStatus !== steps[step-1].status))
+    return daguConflict(state,run)
+  if (run.version !== templateVersion(steps,run.after)) return stop(state,run,'Pinned template changed')
+  await validate(dirname(state),state,run.flow,steps)
+  const current = async () => (await taskView(state,[task])).taskStatuses[task]
+  if (await current() !== expectedStatus) return stop(state,run,'Task status changed')
+  let remote
+  try { remote = await syncDagu(state,run) }
+  catch (error) {
+    if (error.code === 'unavailable') return deferDagu(state,run,error.pending ?
+      'Dagu is reaching the next checkpoint.' : daguUnavailable)
+    return daguConflict(state,run)
+  }
+  const {status,step:next,stepId,iteration} = remote ?? {}
+  if (!Number.isSafeInteger(iteration) || iteration < 0) return daguConflict(state,run)
+  const verified = {...dagu,status,stepId,iteration}
+  delete verified.pending
+  if (status === 'succeeded' && kind === 'complete' && step === steps.length && next === null && stepId === null) {
+    if (await current() !== expectedStatus) return stop(state,run,'Task status changed')
+    run.dagu = verified
+    // A recovered receipt may have outlived its board proof. Keep the
+    // confirmed Dagu outcome even if local closure is now blocked.
+    if (!freshEvidence && run.policy?.strict && run.board?.type === 'PullRequest') {
+      const blocked = await blockOnInvalidBoardEvidence(state,run,run.evidence,true)
+      if (blocked) return blocked
+    }
+    return completeRun(state,run)
+  }
+  if (status !== 'waiting' || !Number.isInteger(next) || !steps[next-1] || stepId !== 'stage_' + next ||
+      (start ? next !== 1 : kind === 'complete' ? next !== step+1 :
+        next >= step || steps[next-1].status !== steps[step-1].onRejected))
+    return daguConflict(state,run)
+  try {
+    return await enqueue(state,{...run,step:next,dagu:verified},run.handoff,false,
+      kind === 'push-back' ? run : null,null,expectedStatus)
+  } catch (error) {
+    if (error.code === 'queue-full') return deferDagu(state,run,'Scheduler queue is full. Workflow reconciliation will retry.')
+    if (error.code === 'status_changed') return stop(state,run,'Task status changed')
+    if (error.code === 'prompt_size') return stop(state,run,'Flow prompt too large')
+    throw error
+  }
 }
 
 function noteCompletion(run, item, status, reason) {
@@ -796,20 +933,35 @@ async function reconcile(state, run, item) {
   return noteCompletion(run,item,'failed','Dispatch did not succeed')
 }
 
-export async function advanceFlows(state) {
+export async function advanceFlows(state, ensureDagu) {
   const active = run => ['queued','running'].includes(run?.status)
-  const following = run => run?.status === 'completed' && run.completionJobs?.some(waiting)
+  const transitioning = run => ['starting','advancing'].includes(run?.status)
+  const following = run => run?.status === 'completed' && daguComplete(run) && run.completionJobs?.some(waiting)
   for (const task of await tasks(state)) {
     const snapshot = await read(file(state,task))
-    if (!active(snapshot) && !following(snapshot)) continue
+    // After a restart even an approval or a manual retry needs the original
+    // Dagu run. Templates, historical runs and independent timers do not.
+    if (ensureDagu && snapshot?.engine === 'dagu' && validDaguIdentity(snapshot.dagu) &&
+        (active(snapshot) || transitioning(snapshot) || snapshot.status === 'approval' ||
+          (snapshot.status === 'blocked' && waitingDagu(snapshot)))) {
+      await ensureDagu()
+      ensureDagu = undefined
+    }
+    if (!active(snapshot) && !transitioning(snapshot) && !following(snapshot)) continue
     await withTaskClaim(state, task, async () => {
       let run = await read(file(state, task))
-      if (active(run)) {
+      if (active(run) || transitioning(run)) {
         try {
-          await legacyMetadata(state,run)
-          await check(state, run)
+          if (transitioning(run)) await reconcileDagu(state,run)
+          else {
+            await legacyMetadata(state,run)
+            await check(state, run)
+          }
         } catch {
-          await stop(state, run, 'Could not verify stage or transition')
+          // A partially published reservation takes precedence over the
+          // outgoing attempt. Never restore an old receipt for processing.
+          run = await read(file(state,task))
+          await stop(state,run,'Could not verify stage or transition')
           return
         }
         run = await read(file(state,task))

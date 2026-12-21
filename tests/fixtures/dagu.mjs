@@ -1,0 +1,181 @@
+import assert from 'node:assert/strict'
+
+import {randomBytes} from 'node:crypto'
+import {mkdir,readFile,writeFile} from 'node:fs/promises'
+import {join} from 'node:path'
+
+const fixturePort = 59999
+const failure = (status, message) => Response.json({message},{status})
+const receiptForm = {type:'object',properties:{receipt:{type:'string'}},required:['receipt']}
+
+function readSteps(spec) {
+  const graph = JSON.parse(spec)
+  assert.deepEqual(Object.keys(graph).sort(),['steps','type'])
+  assert.equal(graph.type,'graph')
+  assert.ok(Array.isArray(graph.steps) && graph.steps.length)
+  return graph.steps.map((step,index) => {
+    const id = 'stage_'+(index+1)
+    const pushBack = step.with?.push_back
+    assert.deepEqual(step,{
+      id, action:'human.task', depends:index ? ['stage_'+index] : [],
+      with:{prompt:'Crew stage '+(index+1),form:receiptForm,...(pushBack ? {
+        push_back:{rewind_to:pushBack.rewind_to,form:receiptForm},
+      } : {})},
+    })
+    if (pushBack) assert.ok(graph.steps.slice(0,index).some(step => step.id === pushBack.rewind_to))
+    return {
+      step:{id,name:id,depends:step.depends,humanTask:{
+        prompt:step.with.prompt,form:receiptForm,...(pushBack ? {
+          pushBack:{rewindTo:pushBack.rewind_to,form:receiptForm},
+        } : {}),
+      }},
+      statusLabel:index ? 'not_started' : 'waiting',
+      approvalIteration:0,
+    }
+  })
+}
+
+function simulator({port,password}) {
+  const api = new URL('http://127.0.0.1:'+port+'/api/v1')
+  const authorization = 'Basic '+Buffer.from('crew:'+password).toString('base64')
+  const starts = []
+  const mutations = []
+  const runs = new Map()
+  const errors = []
+  const control = {
+    starts, mutations, errors,
+    offline:false,
+    loseStartResponse:false,
+    loseMutationResponse:false,
+    inspect:details => details,
+  }
+  const fetch = async (input,init) => {
+    if (control.offline) throw TypeError('Dagu fixture is offline')
+    try {
+      const request = new Request(input,init)
+      const url = new URL(request.url)
+      assert.equal(url.origin,api.origin)
+      assert.equal(request.headers.get('authorization'),authorization)
+      assert.ok(url.pathname.startsWith(api.pathname + '/'))
+      const [resource,name,id,subresource,nodeId,verb,...rest] = url.pathname.slice(api.pathname.length+1).split('/').map(decodeURIComponent)
+      assert.equal(resource,'dag-runs')
+      assert.deepEqual(rest,[])
+      if (request.method === 'POST' && !name) {
+        assert.equal(url.search,'')
+        const body = await request.json()
+        const {spec,name,dagRunId} = body
+        assert.deepEqual(Object.keys(body).sort(),['dagRunId','name','spec'])
+        assert.match(name,/^[a-zA-Z0-9_-]{1,39}$/,'Dagu requires names shorter than 40 characters')
+        assert.match(dagRunId,/^[a-zA-Z0-9_-]+$/)
+        const key = name+'/'+dagRunId
+        if (runs.has(key)) return failure(409,'Existing run')
+        const nodes = readSteps(spec)
+        starts.push(body)
+        runs.set(key,{name,dagRunId,statusLabel:'waiting',nodes})
+        if (control.loseStartResponse) {
+          control.loseStartResponse = false
+          return failure(503,'The initial response was lost')
+        }
+        return Response.json({dagRunId})
+      }
+      const run = runs.get(name+'/'+id)
+      if (!run) return failure(404,'DAG run not found')
+      if (!subresource) {
+        assert.equal(request.method,'GET')
+        assert.equal(url.search,'')
+        return Response.json({dagRunDetails:control.inspect(structuredClone(run))})
+      }
+      assert.equal(subresource,'human-tasks')
+      assert.equal(request.method,'POST')
+      assert.ok(['complete','push-back'].includes(verb))
+      const node = run.nodes.find(node => node.step.id === nodeId)
+      assert.ok(node,'Human task must exist in this run')
+      const body = await request.json()
+      assert.deepEqual(Object.keys(body),['receipt'])
+      assert.match(body.receipt,/^[a-zA-Z0-9_-]+$/)
+      const iteration = node.approvalIteration
+      const expectedIteration = url.searchParams.get('expectedIteration')
+      const response = {dagName:name,dagRunId:id,stepId:nodeId}
+      if (verb === 'complete') assert.equal(url.search,'')
+      else {
+        assert.ok(node.step.humanTask.pushBack)
+        assert.match(expectedIteration,/^\d+$/)
+        assert.deepEqual([...url.searchParams.keys()],['expectedIteration'])
+      }
+      if (verb === 'complete' && node.statusLabel === 'succeeded' && node.approvalInputs?.receipt === body.receipt)
+        return Response.json(response)
+      if (verb === 'push-back' && node.statusLabel !== 'waiting') {
+        const previous = node.pushBackHistory?.find(record => record.iteration === Number(expectedIteration)+1)
+        if (previous?.inputs.receipt === body.receipt)
+          return Response.json({...response,rewindTo:previous.rewindTo,iteration:previous.iteration})
+      }
+      if (node.statusLabel !== 'waiting' || run.statusLabel !== 'waiting')
+        return failure(409,'Human task is not waiting')
+      if (verb === 'complete') {
+        node.statusLabel = 'succeeded'
+        node.approvalInputs = body
+        const next = run.nodes[run.nodes.indexOf(node)+1]
+        if (next) next.statusLabel = 'waiting'
+        else run.statusLabel = 'succeeded'
+      } else {
+        if (Number(expectedIteration) !== iteration) return failure(409,'Iteration changed')
+        const rewindTo = node.step.humanTask.pushBack.rewindTo
+        const target = run.nodes.findIndex(node => node.step.id === rewindTo)
+        const rewound = run.nodes.slice(target)
+        const nextIteration = Math.max(...rewound.map(reset => reset.approvalIteration)) + 1
+        for (const reset of rewound) {
+          reset.statusLabel = 'not_started'
+          reset.approvalIteration = nextIteration
+          delete reset.approvalInputs
+        }
+        run.nodes[target].statusLabel = 'waiting'
+        const history = {iteration:node.approvalIteration,inputs:body,rewindTo}
+        node.pushBackHistory = [...(node.pushBackHistory ?? []),history]
+        Object.assign(response,{rewindTo,iteration:node.approvalIteration})
+      }
+      mutations.push({verb,nodeId,receipt:body.receipt,iteration})
+      if (!control.loseMutationResponse) return Response.json(response)
+    } catch (error) {
+      errors.push(error)
+      throw error
+    }
+    control.loseMutationResponse = false
+    throw TypeError('Dagu fixture committed the transition but lost the response')
+  }
+  return {control,fetch}
+}
+
+const connectionFile = state => join(state,'scheduler','dagu','connection.json')
+
+export async function mockDagu(t,state) {
+  const home = join(state,'scheduler','dagu')
+  await mkdir(home,{recursive:true,mode:0o700})
+  const connection = {port:fixturePort,password:randomBytes(32).toString('hex')}
+  await writeFile(connectionFile(state),JSON.stringify(connection),{mode:0o600,flag:'wx'})
+  return mockDaguConnection(t,connection)
+}
+
+function mockDaguConnection(t,connection) {
+  const {control,fetch} = simulator(connection)
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = fetch
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    assert.deepEqual(control.errors,[])
+  })
+  return control
+}
+
+export async function preloadDagu(state) {
+  const connection = JSON.parse(await readFile(connectionFile(state),'utf8'))
+  mockDaguConnection({after:verify => process.once('beforeExit',verify)},connection)
+}
+
+// The owner-terminal and direct MCP entrypoints run in different processes
+// but resolve the same connection file inside the disposable local project.
+export function daguChildEnv(previous) {
+  const script = 'import {preloadDagu} from '+JSON.stringify(import.meta.url)+
+    '; await preloadDagu(process.cwd()+"/.crew")'
+  const preload = '--import=data:text/javascript,'+encodeURIComponent(script)
+  return {...previous,NODE_OPTIONS:[previous.NODE_OPTIONS,preload].filter(Boolean).join(' ')}
+}

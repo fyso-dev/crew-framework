@@ -19,6 +19,12 @@ Run `crew init` once at the project root. It creates `.crew/config.json`, `.crew
 
 Use `crew status` to see the project name, pinned framework version, installed version, exact-pin compatibility, and installed core instructions path. `crew update` advances to a compatible installed version without changing the project's purpose, history, or other config fields. It rejects downgrades and major-version changes.
 
+## Run task flows with Dagu
+
+New [task flows](docs/flows.md) require the [Dagu 2.25.2 binary](https://github.com/dagucloud/dagu/releases/tag/v2.25.2) on the Crew server's `PATH`. Start `crew ui --claude` in the project. From a source checkout, run `npm run dev -- /absolute/path/to/project` and select **Flujos → Reanudar** for the project when ready to dispatch work.
+
+The enabled scheduler starts a private Dagu service when a workflow needs it. Dagu holds the graph and releases each stage. Crew verifies evidence and project permissions, runs agents and records decisions. Inspect **Flujos** for the run ID, active stage and any pending transition. See [Dagu setup and recovery](docs/dagu.md) for manual startup, authentication and restarts.
+
 ## Review human actions
 
 Agents use `human_action_propose` to prepare a command, a new Crew session, a flow or a manual task. Inspect the [human actions queue](docs/human-actions.md) in the project dashboard or run `crew actions list`. Review the complete proposal with `crew actions show <id>`. From your own terminal, use `crew actions run <id>` or `crew actions reject <id>` and confirm one decision. Check the recorded result against the expected proof.

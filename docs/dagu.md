@@ -1,0 +1,63 @@
+# Dagu workflow engine
+
+Each new [task flow](flows.md) has one Dagu run from its first stage through completion. Dagu persists the dependency graph, selects the waiting step and processes returns. Crew owns project policy, agent execution, approvals, evidence and the local job queue. Independent [scheduled tasks](scheduled-tasks.md) keep their own timers.
+
+## Start a project
+
+Install [Dagu 2.25.2](https://github.com/dagucloud/dagu/releases/tag/v2.25.2) on the server's `PATH`. Crew uses the v1 API and [processless human tasks](https://docs.dagu.sh/writing-workflows/human-tasks) from this release. The npm package contains the Crew integration. Install the Dagu executable separately.
+
+```sh
+dagu version
+crew ui --claude
+```
+
+In this source checkout use `npm run dev -- /absolute/path/to/project` on an initialized project. Open the displayed address, choose **Flujos** and **Reanudar**. DEV starts paused. Resuming also checks other due jobs in that project. A read-only UI, a paused scheduler or `CREW_SCHEDULER=0` will leave new work pending.
+
+1. Save a template with `crew_save_flow` or configure `.crew/flows.json`. Saving alone starts nothing.
+2. Use `crew_start_flow` with the template, task key and prompt. An owner-confirmed `crew-flow` action uses the same entry point. A response in `starting` means the task is reserved. Keep that task key.
+3. The enabled scheduler starts a project-local Dagu process on an available loopback port when a run needs it. The first launch can take another scheduler pass. A running manual service for this project is reused.
+4. Open the run in **Flujos** or inspect `ui_snapshot.flows[].dagu` for its name, run ID, step, iteration and pending transition. A successful run shows `completed` in Crew and `succeeded` in Dagu.
+
+## Manual service and inspection
+
+For a stable port or a service lifetime independent of the UI, start this command **before** enabling the scheduler. Use the same state root as Crew. The default port is 55127.
+
+```sh
+crew dagu --state-root /absolute/path/to/project --port 55127
+```
+
+From this source checkout substitute `node crew.mjs dagu` for `crew dagu`. Wait for `Dagu ready`. Keep the terminal open and stop it with Ctrl+C. The service alone runs no Crew workers. Multiple projects need distinct manual ports. To inspect history from a project root, use the name from the run view.
+
+```sh
+DAGU_HOME="$PWD/.crew/scheduler/dagu" dagu history "$DAG_NAME"
+```
+
+Each project has its own `.crew/scheduler/dagu/` directory (mode 0700). Crew starts `dagu start-all` on `127.0.0.1` with fresh Basic credentials, checks anonymous refusal and authenticated access, then publishes a private `connection.json` (mode 0600). The service removes the connection on shutdown and retains the run data. Keep this directory, `.crew/flows/` and `.crew/approvals/` private. Run `crew init` or a compatible `crew update` to add local Git exclusions to an existing project. Check for previously tracked files separately.
+
+## Lifecycle and recovery
+
+Every stage is a `human.task` checkpoint for an external result. Crew automatically sends the verified job ID as its receipt. Only a project approval rule needs a person's decision. The graph contains generated stage IDs, dependencies, receipt schemas and permitted rewind targets. Worker prompts, role instructions, handoffs, board links and approval grants stay in Crew.
+
+| Observed state | Behavior |
+| --- | --- |
+| `starting` | The run ID and template are stored before the first API call. Crew locates that same run or creates it with the reserved ID. |
+| `queued` or `running` | Crew checks the exact graph, waiting stage and iteration before dispatch. Each attempt retains its job ID while waiting for capacity. |
+| `approval` | Dagu keeps the current checkpoint open. Only the owner's decision in Crew can grant the requested action for a new attempt. |
+| `advancing` | Crew has saved the verified result. A scheduler pass completes the current node or requests a native push-back and checks the next waiting step. A full queue defers publication. |
+| `blocked` | Check the recorded reason. A permitted manual retry uses the same checkpoint and a fresh worker. A conflicting run, changed graph or uncertain launch needs investigation. |
+| `completed` | Crew has confirmed all nodes succeeded. Independent completion jobs may now run. Project closure and publishing retain their own checks. |
+
+A rejected result follows only the configured `onRejected` route, within the project's return budget. Dagu advances the iteration of the affected steps together. A late result for a previous iteration cannot authorize a new attempt.
+
+After a service outage, restore Dagu and resume the scheduler against the same project. Crew retries the saved intent with the original run ID and receipt. Check `dagu version`, the service owner's directory permissions and loopback access if the run stays pending. The automatic launcher backs off for one minute after failure. Avoid manually completing nodes, deleting private state or submitting the task again. A missing established run or an inconsistent checkpoint blocks progress. Crew never recreates a dispatched worker to infer its result.
+
+Existing records without engine metadata continue under the original execution rules. No migration is required. A workflow cannot change engines during a run.
+
+## Verify from source
+
+```sh
+node crew.mjs run tests node --test crew-ui/dagu-local.test.mjs crew-ui/flows.test.mjs crew-ui/strict-flows.test.mjs crew-ui/approval-flows.test.mjs
+CREW_TEST_DAGU=1 node crew.mjs run tests node --test crew-ui/dagu-spec.test.mjs crew-ui/flows.test.mjs
+```
+
+The first command uses isolated API fixtures. The second also validates the generated name and graph with the Dagu CLI and runs an isolated native service through a rejection and return. It needs loopback and local socket access. Both exercise Crew without contacting an agent provider.

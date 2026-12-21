@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+import {daguChildEnv, mockDagu} from '../tests/fixtures/dagu.mjs'
 import { waitForLaunchCleanup } from '../tests/fixtures/launch-drain.mjs'
 import { saveFlow } from './flows.mjs'
 import * as launcher from './human-action-launch.mjs'
@@ -226,6 +227,8 @@ test('a ticket-like name outside an Etendo installation keeps the generic route 
 test('a confirmed crew-flow queues exactly what the MCP tool queues and launches nothing itself', async t => {
   const p = await project()
   t.after(p.close)
+  await mockDagu(t,p.state)
+  p.env = daguChildEnv(p.env)
   await saveFlow({workspace:p.workspace, state:p.state, flow:'delivery', mode:'create', steps:[{status:'dev', agent:'developer'}, {status:'review', agent:'reviewer', instruction:'Inspect it'}], after:[]})
   const flowPrompt = 'Ship it "now"\n— ünïcode $HOME'
   const payload = {flow:'delivery', task:'wf-1', prompt:flowPrompt, model:'opus'}
@@ -322,6 +325,8 @@ test('the owner running a crew-session proposed through the MCP tool starts exac
 test('rejecting launches nothing, and a stored crew-flow queues for the scheduler instead of starting a provider', async t => {
   const p = await project()
   t.after(p.close)
+  await mockDagu(t,p.state)
+  p.env = daguChildEnv(p.env)
   const operator = await asOperator(p)
   const session = await operator.propose('crew-session', {session:'hx-no', agent:'developer', model:'sonnet', prompt:'never started'})
   const rejected = await ownerTerminal(p, [process.execPath, cli, 'actions', 'reject', session.id], [...types(session.id, 'reject'), {expect:'Reason', send:'not needed\n'}])

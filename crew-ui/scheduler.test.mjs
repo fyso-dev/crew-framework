@@ -11,6 +11,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { waitForLaunchCleanup } from '../tests/fixtures/launch-drain.mjs'
+import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import { launchProjectSession } from './launch.mjs'
 import { createAdapterRegistry } from './launch-adapters.mjs'
 import { createHandler } from './mcp-crew.mjs'
@@ -542,6 +543,7 @@ test('MCP and CLI accept finite recurrence and refuse invalid options', async t 
 test('an orphaned flow job cannot launch after archival and replacement', async t => {
   const p = await project()
   t.after(p.close)
+  await mockDagu(t,p.state)
   const {saveFlow,startFlow} = await import('./flows.mjs')
   const {verifyReservedJob} = await import('./flow-policy.mjs')
   const options = {workspace:p.workspace,state:p.state,flow:'test-flow',task:'ETP-6769',prompt:'fixture'}

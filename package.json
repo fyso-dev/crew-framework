@@ -28,6 +28,8 @@
     "docs/board-source.md",
     "docs/scheduled-tasks.md",
     "docs/human-actions.md",
+    "docs/flows.md",
+    "docs/dagu.md",
     "CHANGELOG.md"
   ],
   "scripts": {

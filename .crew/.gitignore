@@ -7,6 +7,9 @@
 /recovery/
 /optimization/
 /scheduler/
+/flows/
+/flows-archive/
+/approvals/
 /human-actions/
 /board-monitor.json
 /board-evidence.json
