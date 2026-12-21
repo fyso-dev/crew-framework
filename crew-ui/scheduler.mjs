@@ -38,6 +38,16 @@ const cancelled = (state, id) => stat(cancellationPath(state, id)).then(() => tr
 const readJob = path => readFile(path, 'utf8').then(JSON.parse).catch(() => null)
 const names = path => readdir(path).catch(error => { if (error.code === 'ENOENT') return []; throw error })
 const startHash = started => createHash('sha256').update(started ?? '').digest('hex').slice(0, 8)
+const missingStartHash = startHash()
+
+async function claimOwnerMayBeAlive(pid, hash, identity) {
+  const owner = await identity(pid)
+  if (owner?.started && hash !== missingStartHash) return startHash(owner.started) === hash
+  // A failed ps lookup cannot prove the owner exited. Signal 0 checks only
+  // whether the PID still exists, without interrupting a running job.
+  try { process.kill(pid, 0); return true }
+  catch (error) { return error.code !== 'ESRCH' }
+}
 
 // --- Creating, listing and cancelling ---------------------------------------------------------------------------
 
@@ -240,8 +250,7 @@ async function recover(state, identity) {
     const match = claimFile.exec(name)
     if (!match) continue
     const [, id, pid, hash] = match
-    const owner = await identity(Number(pid))
-    if (owner && startHash(owner.started) === hash) continue
+    if (await claimOwnerMayBeAlive(Number(pid), hash, identity)) continue
     const mine = await claimPath(state, id, identity)
     if (!await claim(state, join(directory(state, 'claimed'), name), mine)) continue
     const job = await readJob(mine)

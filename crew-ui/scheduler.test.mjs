@@ -454,6 +454,33 @@ test('uncertain dispatch recovery never retries the occurrence, and cancellation
   assert.equal((await listJobs(p.state)).find(job => job.id === gated.id).status,'cancelled')
 })
 
+test('a failed process identity probe cannot steal a live board-gated claim', async t => {
+  const p = await project()
+  t.after(p.close)
+  const series = await newJob(p, {...daily,onlyIfBoardChanged:true})
+  const {promise:entered,resolve:enter} = Promise.withResolvers()
+  const {promise:released,resolve:release} = Promise.withResolvers()
+  const now = clock('2030-12-22T12:00:00Z')
+  const calls = []
+  const dispatch = recorder(calls)
+  const initial = runDue({state:p.state,now,dispatch,identity:async () => ({started:'test-owner'}),boardGate:async () => {
+    enter()
+    await released
+    return {changed:true,revision:'test-revision'}
+  }})
+  await entered
+  try {
+    await runDue({state:p.state,now,dispatch,identity:async () => null,
+      boardGate:async () => ({changed:true,revision:'test-revision'})})
+    assert.deepEqual(calls,[])
+  } finally {
+    release()
+    await initial
+  }
+  assert.equal(calls.length,1)
+  assert.equal((await listJobs(p.state)).find(job => job.seriesId === series.id).status,'dispatched')
+})
+
 test('board revisions are committed only after a launch and survive scheduler restart', async t => {
   const p = await project()
   t.after(p.close)
