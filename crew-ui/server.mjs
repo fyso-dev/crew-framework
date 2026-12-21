@@ -36,6 +36,9 @@ import { setTaskStatus } from './task-status.mjs'
 import { archiveSession, archiveSessions, archiveView, restoreSession, restoreSessions } from './session-archive.mjs'
 import { createDispatcher, schedulePreview, startScheduler } from './scheduler.mjs'
 import { validId as validBoardItem } from './board-policy.mjs'
+import * as humanActionStore from './human-actions.mjs'
+import { actionable, idPattern as humanActionId, publicAction, publicQueue, summarize as summarizeHumanActions } from './human-action-view.mjs'
+import { manualCommand, openHumanActionTerminal, TerminalUnavailable } from './human-action-terminal.mjs'
 
 // The Markdown module is inlined so the page stays a single script under the CSP.
 const markdown = (await readFile(new URL('./markdown.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
@@ -281,7 +284,8 @@ const escapeHtml = text => text.replace(/[&<>"']/g, character => ({
   '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;',
 })[character])
 
-async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots = [], navigation = '', devVersion, schedulerControl, operatorHeartbeatMs = 60000} = {}) {
+// `humanActionServices` lets an in-process caller replace the queue reader and the terminal opener (tests only; no HTTP route reaches it).
+async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots = [], navigation = '', devVersion, schedulerControl, operatorHeartbeatMs = 60000, humanActionServices} = {}) {
   const log = resolve(logPath)
   const state = dirname(log)
   const workspace = await realpath(resolve(state,'..'))
@@ -350,6 +354,68 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
   async function lockReport() {
     if (Date.now() - locksCache.at > 2000) locksCache = {at:Date.now(), value:(await taskLocks(state).catch(() => [])).map(({name, kind, ticket, state:lock, cause, pid, sessionId, agent, cwd, lockedAt}) => ({name, kind, ticket, state:lock, cause, pid, sessionId, agent, cwd, lockedAt}))}
     return locksCache.value
+  }
+  // Human action queue: the page reads it and asks for a terminal, but never runs, approves or rejects anything itself.
+  // The store module is part of core and imported statically: a broken install fails loudly instead of hiding the panel.
+  const humanActions = humanActionServices?.actions ?? humanActionStore
+  const openTerminal = humanActionServices?.openTerminal ?? openHumanActionTerminal
+  let humanQueueCache = {at:0, value:null}
+  async function humanActionQueue({fresh = false} = {}) {
+    if (!fresh && Date.now() - humanQueueCache.at < 1000) return humanQueueCache.value
+    let value = null
+    try { value = publicQueue(await humanActions.listHumanActions({workspace, state})) } catch { /* An unreadable store reports no queue. */ }
+    humanQueueCache = {at:Date.now(), value}
+    return value
+  }
+  const handoffs = new Map()
+  let handingOff = false
+  async function humanActionRoute(req, send, host) {
+    const origin = 'http://' + host
+    const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
+    const post = req.url === '/human-actions/terminal'
+    const single = name => req.headersDistinct[name]?.length === 1
+    // A browser-origin boundary, not authentication: the decision itself is always taken in the owner's terminal.
+    if (!['127.0.0.1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress) || !single('host') || !single('x-crew-request') ||
+        req.headers['x-crew-request'] !== 'human-actions' || req.headers['sec-fetch-site'] !== 'same-origin' ||
+        (req.headers.origin !== undefined ? !single('origin') || req.headers.origin !== origin : post) ||
+        (post && (!single('content-type') || String(req.headers['content-type']).split(';')[0].trim() !== 'application/json'))) {
+      req.resume(); return json(403, {error:'Forbidden'})
+    }
+    if (req.method !== (post ? 'POST' : 'GET')) { req.resume(); return json(405, {error:'Method not allowed'}) }
+    const queue = post ? null : await humanActionQueue({fresh:true})
+    if (!post) return queue ? json(200, {enabled:true, ...summarizeHumanActions(queue), omitted:queue.omitted, actions:queue.actions})
+      : json(503, {error:'No se pudo leer la cola de acciones.'})
+    const chunks = []; let size = 0
+    for await (const chunk of req) {
+      size += chunk.length
+      if (size <= 1024) chunks.push(chunk)
+      else if (size > 64 * 1024) { req.destroy(); return }
+    }
+    if (size > 1024) return json(413, {error:'El pedido es demasiado largo.'})
+    let body
+    try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return json(400, {error:'Pedido inválido.'}) }
+    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).sort().join() !== 'decision,id' ||
+        typeof body.id !== 'string' || !humanActionId.test(body.id) || !['run', 'reject'].includes(body.decision))
+      return json(400, {error:'Pedido inválido.'})
+    const {id, decision} = body
+    // The record is read fresh from this project's store by ID, so an action of another project or a stale list cannot match.
+    let action
+    try { action = publicAction(await humanActions.getHumanAction({workspace, state, id})) } catch { /* Unknown or unreadable. */ }
+    if (action?.id !== id) return json(404, {error:'La acción no existe en este proyecto.'})
+    if (!actionable(action)) return json(409, {error:'La acción ya no está pendiente.'})
+    if (handingOff || Date.now() - (handoffs.get(id) ?? 0) < 15000)
+      return json(429, {error:'Ya se pidió una terminal para esta acción. Revisá las ventanas abiertas.'})
+    handingOff = true
+    handoffs.set(id, Date.now())
+    if (handoffs.size > 100) handoffs.delete(handoffs.keys().next().value)
+    try {
+      await openTerminal({workspace, id, decision})
+      return json(200, {opened:true})
+    } catch (error) {
+      handoffs.delete(id)
+      return json(503, {error:'No se pudo abrir una terminal local.', code:error instanceof TerminalUnavailable ? error.code : 'failed',
+        manual:manualCommand(id, decision)})
+    } finally { handingOff = false }
   }
   // Startup: proven stale locks of a previous run get an audit line and a stale record; healthy and detached-alive tasks are untouched.
   if (etendo) reconcileLocks(state).catch(() => {})
@@ -647,6 +713,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         return json(200, {session, archived:true})
       } catch (error) { return json(error.status ?? 500, {error:error.status ? error.message : 'No se pudo completar la acción.'}) }
     }
+    if (req.url === '/human-actions' || req.url === '/human-actions/terminal') return humanActionRoute(req, send, host)
     if (req.method !== 'GET') return send(403, 'text/plain', 'Forbidden')
     if (req.url === '/') return send(200, 'text/html; charset=utf-8',
       page.replace('<!-- crew-projects -->', () => typeof navigation === 'function' ? navigation() :
@@ -721,8 +788,10 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         import('./board-operations.mjs').then(({readBoardMetadata}) => readBoardMetadata({workspace,state})).catch(() => ({enabled:false})),
         schedulePreview(state).catch(() => []),
       ])
+      // Counts only: the proposals themselves are loaded by the page on demand.
+      const humanQueue = await humanActionQueue()
       const body = JSON.stringify({...flowData, ...taskData, runnerVersion:await runnerVersion(),
-        boardMonitor, schedulePreview:scheduled,
+        boardMonitor, schedulePreview:scheduled, ...(humanQueue ? {humanActions:summarizeHumanActions(humanQueue)} : {}),
         events:events.map(({executionId,live,lastActivity,...event}) => event),
         progress:progress(progressEvents,{etendo}), queue:etendo ? await reviewQueue(state) : [], queueControl:etendo ? await reviewQueueControl(state) : null, ...(operator ? {operatorReady:await readyLaunchTickets(workspace)} : {}), ...(etendo ? {...await placementReport(), taskLocks:await lockReport()} : {}), usage:{...codex.usage, ...claude.usage}, instructions, ...(agentSummaries ? {threadSummaries:agentSummaries.snapshot()} : {}),
         limits:codex.limits ?? [], optimization:etendo ? await optimizationReports(log) : await projectOptimization(state,allCrew), archived, changes:await scanChanges(),
@@ -806,7 +875,7 @@ async function readProjectRegistry(file) {
   } finally { await handle?.close() }
 }
 
-export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode, dev = false, devProjects = new Set(), onDevScheduler} = {}) {
+export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode, dev = false, devProjects = new Set(), onDevScheduler, humanActionServices} = {}) {
   const devVersion = dev ? randomUUID() : undefined
   const writes = new Set()
   const initial = await realpath(stateRoot)
@@ -935,7 +1004,7 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
     if (!active.has(id)) {
       active.set(id, projectPath(workspace).then(path => createProjectUi(resolve(path,'.crew','live.log'),
         {etendo:path === etendo, mode, devVersion, schedulerControl:dev ? enabled => control(path,id,enabled) : undefined,
-          navigation:() => navigation(id)})).catch(error => {
+          navigation:() => navigation(id), humanActionServices})).catch(error => {
         active.delete(id)
         throw error
       }))

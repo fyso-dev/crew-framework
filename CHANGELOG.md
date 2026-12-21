@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add a project queue for human actions. Agents can propose a command, Crew session, flow or manual task. The owner can inspect one item in the dashboard or CLI and confirm it in a terminal. Crew rechecks the requirements and records the actor, time and result. The operator reports pending actions separately from verified outcomes.
+
 - Add an allow list of Crew process sessions (default `crew-steward` and `crew-improve`, configurable with `stewardSessions` in `.crew/config.json`, case-insensitive). They always launch from the project root through the generic adapter, even in Etendo projects, with a `steward` Crew MCP mode (read/continue/relocate/clear-stale and ticket-aware status in Etendo, project session start/continue, scheduling; never `ui_*`, `crew_create_worktree` or `crew_start_session`) and a read-only command allow list passed with `--settings`. Other sessions are unchanged. See `docs/launch-adapters.md`.
 - The project page can archive every session named by a bare UUID in one reversible step (**Archivar sesiones UUID**) and restore them (**Restaurar sesiones UUID**). Explicitly named sessions stay visible, live or task-locked sessions are skipped, and only the view preference `.crew/operator-chat/archive.json` changes (now up to 5000 names).
 - Replace the operator chat's fixed 120 s deadline with configurable inactivity, pending-tool and whole-turn limits. Stop a CLI that lingers after its result, and keep the page waiting for long turns.

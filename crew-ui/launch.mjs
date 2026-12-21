@@ -12,7 +12,7 @@ import { capacity, wipConfig } from '../tools/wip.mjs'
 import { agentContext } from '../tools/agent-context.mjs'
 import { goalHeader, goalInput, projectGoal } from '../tools/project-goal.mjs'
 import {
-  boardReviewMcpConfig, boardSnapshotTool, boardSubmitReviewTool, boardToolEnabled, crewToolList, acquireLock, identityPattern, developmentRoles, claudeBinary, harnessEnv, knownSession, maxText, modelPattern, readLaunchRecord, readUiState, readonlyMcpConfig, recordSession,
+  boardReviewMcpConfig, boardSnapshotTool, boardSubmitReviewTool, boardToolEnabled, crewToolList, acquireLock, humanActionTool, identityPattern, developmentRoles, claudeBinary, harnessEnv, knownSession, maxText, modelPattern, readLaunchRecord, readUiState, readonlyMcpConfig, recordSession,
   stewardMcpConfig, stewardToolList, uiThreads, uuidPattern, writeLaunchRecord,
 } from './operator.mjs'
 import { contained, createAdapterRegistry, etendoAdapter, genericAdapter, loadAdapters } from './launch-adapters.mjs'
@@ -35,12 +35,16 @@ export async function reservedAdapters({adapter, etendo = false, adapters, env =
     adapters:adapters ?? await loadAdapters(env.CREW_LAUNCH_ADAPTERS ?? '')})
 }
 
+const launchTargetChanged = 'The launch target changed since this action was reviewed; nothing was started. Check that this terminal has the same CREW_LAUNCH_ADAPTERS setting as the project server and that the destination directory is the reviewed one, then ask for a new proposal'
+
 /** A named project session, as the MCP tools and the page request it: the adapter that owns the name decides directory and invocation.
  *  An Etendo ticket name goes through the Etendo adapter, which also requires its validated worktree. */
 export async function launchProjectSession({adapters, session, ...options}) {
   const adapter = await resolveProjectAdapter({adapters, state:options.state, session})
   if (options.flowJob?.target.adapter && options.flowJob.target.adapter !== adapter.id)
     throw Error('Reserved flow adapter changed')
+  // A reviewed destination (human actions): refuse before any lookup or lock when another adapter owns this name now.
+  if (options.expectedTarget && options.expectedTarget.adapter !== adapter.id) throw Error(launchTargetChanged)
   if (adapter.id === 'etendo') await launchTarget(options.workspace, session)
   const start = () => launch({...options, ticket:session, adapter, etendoProject:adapters.ids().includes('etendo')})
   if (adapter.id !== 'generic') return start()
@@ -83,7 +87,7 @@ export async function launch(options) {
   })
 }
 
-async function launchSession({workspace, state, project, ticket, trustedSupervisor, flow = false, flowJob, adapter = etendoAdapter, etendoProject = adapter.id === 'etendo', prompt, agent, model, sessionId, resume, env, chatIds, newSessionId, claudeRoot = claudeProjectsRoot(env)}) {
+async function launchSession({workspace, state, project, ticket, trustedSupervisor, flow = false, flowJob, adapter = etendoAdapter, etendoProject = adapter.id === 'etendo', prompt, agent, model, sessionId, resume, env, chatIds, newSessionId, expectedTarget, claudeRoot = claudeProjectsRoot(env)}) {
   const scope = ticket
   ;(adapter.validateScope ?? genericAdapter.validateScope)(scope)
   if (typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > maxText) throw Error('Invalid prompt')
@@ -105,6 +109,8 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
   const root = await contained(workspaceReal, target.root, 'Launch root')
   const base = await contained(root, target.cwd, 'Launch directory')
   target = {...target, root, cwd:base}
+  // The same adapter and the very directory this launch will use, compared with the reviewed one before any lock, file or process.
+  if (expectedTarget && (resume || expectedTarget.adapter !== adapter.id || expectedTarget.cwd !== base)) throw Error(launchTargetChanged)
   let cwd = base, exception = null
   const previousLaunch = resume ? await readLaunchRecord(state,scope,sessionId) : null
   if (previousLaunch?.boardReview) throw Error('Schedule a new conversation for the next board review')
@@ -151,8 +157,8 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
         throw Error('Board review role changed before the scheduled launch')
       reviewAgent = role
     }
-    let sessionTools = flow ? ['mcp__crew__crew_status'] : steward ? stewardToolList(etendoProject) : crewToolList(false).filter(name =>
-      ['mcp__crew__crew_status', 'mcp__crew__crew_schedule_current', 'mcp__crew__crew_schedule_new'].includes(name))
+    let sessionTools = flow ? ['mcp__crew__crew_status', humanActionTool] : steward ? stewardToolList(etendoProject) : crewToolList(false).filter(name =>
+      ['mcp__crew__crew_status', humanActionTool, 'mcp__crew__crew_schedule_current', 'mcp__crew__crew_schedule_new'].includes(name))
     if (!supervisor && !flow && !steward && (gated || await boardToolEnabled(workspace,state))) sessionTools.push(boardSnapshotTool)
     if (supervisor && !flow && !steward) sessionTools.push('mcp__crew__crew_set_flow_after')
     const canAuthorizeRetry = trustedSupervisor && !steward
@@ -160,7 +166,8 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
     const scheduledBoardReview = gated && sessionTools.includes(boardSnapshotTool)
     if (reviewAgent === agent && !scheduledBoardReview) throw Error('Board PM requires the isolated review launcher')
     const boardReview = reviewAgent === agent ? {workspace:workspaceReal, jobId:flowJob.id, revision:checked, sinceRevision:prior} : null
-    if (boardReview) sessionTools = [boardSnapshotTool,boardSubmitReviewTool]
+    // The isolated board reviewer keeps its two board tools; the proposal is its only addition.
+    if (boardReview) sessionTools = [boardSnapshotTool,boardSubmitReviewTool,humanActionTool]
     const boardInstruction = prior
       ? 'Read the cached board with crew_board_snapshot using ' +
         JSON.stringify({changesOnly:true,sinceRevision:prior,reviewOnly:true}) +
@@ -169,6 +176,7 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
     const instructions = [
       agentContext(supervisor ? 'session-supervisor' : 'session'),
       'Assigned project role (identifier only): ' + agent + '. Crew MCP: ' + sessionTools.join(', ') + '.',
+      'human_action_propose only queues a request for the project owner. It grants nothing, runs nothing and never counts as done; only the owner decides, outside this session.',
       goal && goalHeader(goal),
       supervisor && !goal && 'This scoped session has no attached project Goal. Obtain an approved criterion before steering.',
       scheduledBoardReview && boardInstruction,

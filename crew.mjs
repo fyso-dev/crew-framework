@@ -4,7 +4,7 @@ import { appendSessionLog, codexThreadId, recordCodexThread, resolveStateRoot, s
 import { startHeartbeat } from './tools/run-liveness.mjs'
 import { assertCwdWithin, realRunCwd, recordRunCwd } from './tools/run-cwd.mjs'
 import { supervisorContext } from './tools/supervisor-inbox.mjs'
-import { readFileSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
 import { constants as osConstants } from 'node:os'
@@ -45,6 +45,15 @@ while ((command === 'ui' && ['--claude', '--codex', '--global'].includes(args[0]
   options.set(name, value)
 }
 if (args[0] === '--') args.shift()
+if (command === 'actions' && ['run', 'reject'].includes(args[0])) {
+  // A human decision from a marked agent environment is refused first: before identity and role checks, with nothing read or written.
+  const { markersPresent } = await import('./crew-ui/human-action-guard.mjs')
+  const markers = markersPresent()
+  if (markers.length) {
+    process.stderr.write(`Refused: This is the project owner's decision and this process looks like an agent session (${markers.map(name => 'environment marker ' + name).join(', ')})\n`)
+    process.exit(2)
+  }
+}
 const invocationCwd = process.cwd()
 const isContext = command === 'context'
 const usesContext = isContext || command === 'show'
@@ -253,7 +262,7 @@ async function execute(config, started, output) {
     }
     return 0
   }
-  else throw Error('Expected init, ui [--state-root <path>] [--claude|--codex], evolve [--supervise <turns>] [--queue <id> | --contribute <summary-file>], plan NAME [revise REASON | report | pilot], status, update, contribute <id> <summary-file>, report, recall <keywords>, schedule <current|new|list|cancel>, tool <make|revise|test|approve|evaluate|rollback|run|list|show|disable>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
+  else throw Error('Expected init, ui [--state-root <path>] [--claude|--codex], evolve [--supervise <turns>] [--queue <id> | --contribute <summary-file>], plan NAME [revise REASON | report | pilot], status, update, contribute <id> <summary-file>, report, recall <keywords>, schedule <current|new|list|cancel>, actions <list|show|run|reject>, tool <make|revise|test|approve|evaluate|rollback|run|list|show|disable>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
   const [program, ...parameters] = invocation
   const isGitCommit = isRun && basename(program) === 'git' && parameters[0] === 'commit'
   const previousHead = isGitCommit ? headSha(codeCwd) : null
@@ -306,6 +315,11 @@ if (command === 'ui') {
 } else if (command === 'show') {
   const { showContext } = await import('./crew-ui/context.mjs')
   await showContext(stateRoot, session, args)
+} else if (command === 'actions') {
+  // The owner's queue of proposed human actions keeps its own audit, so no session or live-log entry is made here.
+  // Decisions need an interactive terminal; refusals exit with 2.
+  const { humanActionCli } = await import('./crew-ui/human-actions.mjs')
+  process.exitCode = await humanActionCli(realpathSync(stateRoot), args)
 } else {
   // Effective-directory guard: a launcher that requires a root (CREW_REQUIRE_CWD_WITHIN) never gets a run outside it,
   // and nothing is logged for a refused run. Every run records the real directory it executes in.

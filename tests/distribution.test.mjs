@@ -74,6 +74,9 @@ function installedCrew(t) {
       'docs/board-operations.md',
       'docs/board-source.md',
       'docs/scheduled-tasks.md',
+      'docs/human-actions.md',
+      ...['', '-cli', '-guard', '-launch', '-mcp', '-paths', '-preview', '-schema', '-store', '-terminal', '-view']
+        .map(part => `crew-ui/human-action${part || 's'}.mjs`),
       'crew-ui/board-operations.mjs',
       'crew-ui/board-source.mjs',
       'crew-ui/board-policy.mjs',
@@ -1068,6 +1071,21 @@ console.log(JSON.stringify({type: 'turn.completed'}))
     linkSync(tasks, hardlink)
     assert.equal(evolve(['--contribute', 'history-alias']).status, 1)
   }
+})
+
+test('the installed crew ships the human action queue and its owner CLI refuses a decision without a terminal', t => {
+  const { root, cli } = installedCrew(t)
+  const cwd = join(root,'owner')
+  mkdirSync(cwd)
+  execFileSync(cli,['init'],{cwd,encoding:'utf8',stdio:'pipe'})
+  // The option follows the command, exactly as the dashboard's terminal handoff writes it. Nothing is proposed or run.
+  const owner = (...args) => spawnSync(cli,['actions','--state-root','.',...args],{cwd,encoding:'utf8',input:''})
+  const listed = owner('list','--json')
+  assert.equal(listed.status,0,listed.stderr)
+  assert.deepEqual(JSON.parse(listed.stdout),[])
+  const refused = owner('run','00000000-0000-4000-8000-000000000001')
+  assert.equal(refused.status,2,refused.stderr)
+  assert.match(refused.stderr,/Refused/)
 })
 
 test('the installed tool maker keeps tested recipes local and reuses them without a model', t => {

@@ -573,7 +573,7 @@ test('#33 an interruption after the changes were carried resumes without applyin
     assert.equal(done.recoveryId, error.recovery.recoveryId)
     assert.equal(await readFile(join(r.code, 'a.txt'), 'utf8'), 'one\nsession change\n', 'not applied twice')
     assert.equal((await readdir(join(r.state, 'recovery', 'ETP-1'))).length, 1)
-    assert.equal((await rawLines(r.logs.adapter)).filter(line => /run/.test(line)).length ?? 1, 1, 'exactly one continuation session')
+    assert.equal((await rawLines(r.logs.adapter)).filter(line => /^ETP-1 run -- /.test(line)).length, 1, 'exactly one continuation session (command records only, not prompt text)')
   } finally { await r.cleanup() }
 })
 

@@ -44,16 +44,23 @@ Example: “H1, Goal revision A: one handoff required zero prompts. The second s
 
 The operator is the Claude project assistant, **not** the Codex local review supervisor. Plain UI and Codex observation modes do not launch the operator. `autopilot` signs host notices; it is not a model. The scheduler, planner, deadline, CI waiter and queue coordinator are code, not additional personas. Etendo protects local names such as `alex`, `qa`, `workflow`, `token-saver` and `vigia-ui` for lifecycle purposes. They are not installed default profiles. Model names are not roles.
 
+## Work that requires the owner
+
+Every Crew MCP role can propose one [human action](../../docs/human-actions.md) with `human_action_propose`. Include the task, purpose, exact arguments or manual instructions, checks to repeat, expiry and expected proof. Use a separate proposal for each decision. Never submit a secret, a shell command string or a claim that the owner already approved the work.
+
+Only the owner can run or reject a proposal. Do not launch the decision command, imitate a terminal, click its controls, delegate it to another role or schedule it for later. The operator reports pending items by task and tells the owner what to inspect. Keep the criterion open until you read the actual result and verify the expected proof. A successful session or flow launch still needs the resulting work checked.
+
 ## What the Crew MCP actually exposes
 
 Use the live `tools/list` and the current human grant together. No listed Crew method merges a PR or writes an issue tracker or project board.
 
-- **Operator, all projects (7)** — `crew_status`, `ui_snapshot`, `ui_select_ticket`, `ui_select_session`, `ui_set_live`, `crew_start_project_session`, `crew_continue_project_session`. Page controls request a view change, not a workflow transition. Read the page back.
+- **All roles** can use `human_action_propose`. No MCP tool accepts a decision on a human action.
+- **Operator, all projects** — `crew_status`, `ui_snapshot`, `ui_select_ticket`, `ui_select_session`, `ui_set_live`, `crew_start_project_session`, `crew_continue_project_session`. Page controls request a view change, not a workflow transition. Read the page back.
 - **Operator, Etendo only (+6)** — `crew_start_session`, `crew_continue_session`, `crew_create_worktree`, `crew_relocate_session`, `crew_read_session`, `crew_clear_stale_task`. Use explicit ticket and session identifiers as required. Preview sensitive actions and obtain confirmation before applying them.
 - **Development** — bound `crew_status` without arguments. There is no direct launch or page control. This server mode says nothing about Claude's native editing tools.
 - **With scheduling enabled (+2 in each mode)** — `crew_schedule_current` and `crew_schedule_new` can start work later. Require explicit authorization, recheck scope and use an ISO time with zone. Only use tools actually listed by the server.
 
-**These prompts are not a security boundary.** The existing Claude operator still runs without interactive approvals or a command sandbox. Workers keep their existing mode. A model might ignore a rule. No new MCP method, grant, approval store or board integration is added. Use protected state and independent authorization controls for consequential changes.
+**Prompts alone cannot enforce authorization.** The existing Claude operator still runs without interactive approvals or a command sandbox. Workers keep their existing mode. A model might ignore a rule. The queue adds a proposal tool and a separate owner confirmation in a terminal. Use protected state and independent authorization controls for consequential changes.
 
 ## Precedence, updates and privacy
 

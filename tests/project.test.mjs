@@ -7,7 +7,7 @@ import test from 'node:test'
 import { initialize, status, update } from '../tools/project.mjs'
 
 const version = '0.2.0'
-const ignoreRules = ['/history/', '/debug/', '/live.log', '/sessions/', '/proposals/']
+const ignoreRules = ['/history/', '/debug/', '/live.log', '/sessions/', '/proposals/', '/human-actions/']
 
 function inProject(work) {
   const previous = process.cwd()
@@ -181,7 +181,8 @@ test('private chat, recovery, measurements and board records are ignored after i
   const file = '.crew/.gitignore'
   const privateFiles = ['operator-chat/thread.json','recovery/task/work.patch',
     'optimization/roles.json','optimization/launches/model.json','history/pending/file','history/batch.events.head',
-    'board-monitor.json','board-evidence.json','board-state.md','.board-state.md.sample.tmp','scheduler/board-monitor/snapshot.json']
+    'board-monitor.json','board-evidence.json','board-state.md','.board-state.md.sample.tmp','scheduler/board-monitor/snapshot.json',
+    'human-actions/00000000-0000-4000-8000-000000000000/proposal.json']
     .map(s => '.crew/'+s)
   const check = () => {
     const output = execFileSync('git',['check-ignore','--no-index','--stdin'],{

@@ -437,8 +437,8 @@ test('an extension cannot override the core guard, role, model or credential var
 
 // Crew process sessions (steward-sessions.mjs): the allow list, its wider MCP and its read-only command permissions.
 const stewardTools = {
-  etendo:['crew_status', 'crew_continue_session', 'crew_relocate_session', 'crew_read_session', 'crew_clear_stale_task', 'crew_schedule_current', 'crew_schedule_new', 'crew_start_project_session', 'crew_continue_project_session'],
-  plain:['crew_status', 'crew_schedule_current', 'crew_schedule_new', 'crew_start_project_session', 'crew_continue_project_session'],
+  etendo:['crew_status', 'human_action_propose', 'crew_continue_session', 'crew_relocate_session', 'crew_read_session', 'crew_clear_stale_task', 'crew_schedule_current', 'crew_schedule_new', 'crew_start_project_session', 'crew_continue_project_session'],
+  plain:['crew_status', 'human_action_propose', 'crew_schedule_current', 'crew_schedule_new', 'crew_start_project_session', 'crew_continue_project_session'],
 }
 const argAfter = (argv, flag) => argv.slice(argv.indexOf(flag) + 1)
 const allowedTools = argv => argAfter(argv, '--allowedTools').slice(0, argAfter(argv, '--allowedTools').findIndex(item => item.startsWith('--')))
@@ -505,7 +505,7 @@ test('outside Etendo a steward gets the project session tools only and its MCP d
   } finally { await p.close() }
 })
 
-test('a session that is not allow-listed keeps the three status and schedule tools, the read-only MCP and no extra settings', async () => {
+test('a session that is not allow-listed keeps only the status, proposal (human_action_propose) and schedule tools, the read-only MCP and no extra settings', async () => {
   const p = await project({etendo:true})
   try {
     const generic = await start(p, {session:'crew-optimization'})
@@ -514,8 +514,9 @@ test('a session that is not allow-listed keeps the three status and schedule too
     assert.equal(ticket.error, false, ticket.body)
     const calls = await until(async () => { const all = await p.claude(); return all.length > 1 && all })
     for (const call of calls) {
-      assert.deepEqual(allowedTools(call.argv), ['mcp__crew__crew_status', 'mcp__crew__crew_schedule_current', 'mcp__crew__crew_schedule_new'])
+      assert.deepEqual(allowedTools(call.argv), ['mcp__crew__crew_status', 'mcp__crew__human_action_propose', 'mcp__crew__crew_schedule_current', 'mcp__crew__crew_schedule_new'])
       assert.equal(call.argv.includes('--settings'), false)
+      assert.match(argAfter(call.argv, '--append-system-prompt')[0], /human_action_propose only queues a request for the project owner\. It grants nothing, runs nothing and never counts as done/)
     }
     assert.equal(JSON.parse(await readFile(join(p.state, 'operator-chat', 'mcp-readonly-crew-optimization.json'), 'utf8')).mcpServers.crew.env.CREW_MCP_MODE, 'readonly')
     assert.equal(existsSync(join(p.state, 'operator-chat', 'mcp-steward.json')), false)
@@ -661,7 +662,7 @@ test('verified scheduled board PM submits one advisory via its own MCP even when
       }})
     const evidence = JSON.parse(await until(() => readFile(p.logs.review,'utf8').catch(() => '')))
     assert.equal(evidence.error,undefined,evidence.error)
-    assert.deepEqual(evidence.tools,['crew_board_snapshot','crew_board_submit_review'])
+    assert.deepEqual(evidence.tools,['crew_board_snapshot','crew_board_submit_review','human_action_propose'])
     assert.deepEqual(evidence.denied,[true,true,true,true,true,true,true])
     assert.equal(evidence.saved.isError,undefined,evidence.saved.content[0].text)
     const review = JSON.parse(evidence.saved.content[0].text)
@@ -673,7 +674,7 @@ test('verified scheduled board PM submits one advisory via its own MCP even when
     const [claude] = await p.claude()
     assert.equal(argAfter(claude.argv,'--tools')[0],'')
     assert.equal(claude.argv.includes('--strict-mcp-config'),true)
-    assert.deepEqual(allowedTools(claude.argv),['mcp__crew__crew_board_snapshot','mcp__crew__crew_board_submit_review'])
+    assert.deepEqual(allowedTools(claude.argv),['mcp__crew__crew_board_snapshot','mcp__crew__crew_board_submit_review','mcp__crew__human_action_propose'])
     assert.match(argAfter(claude.argv,'--append-system-prompt')[0],/Submit the advisory with crew_board_submit_review once/)
     assert.equal(claude.stdin,'Review the board.')
 
