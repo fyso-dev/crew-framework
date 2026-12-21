@@ -97,3 +97,58 @@ test('MCP advertises board reads only in enabled operator and readonly sessions 
   assert.notEqual(fallbackNext.checkedAt,fallback.checkedAt)
   assert.equal(fallbackNext.items[0].id,items[11].id)
 })
+
+test('reviewOnly preserves aggregate counts and scopes each page to ambiguous and removed rows', async t => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(),'crew-board-mcp-review-')))
+  const state = join(workspace,'.crew')
+  t.after(() => rm(workspace,{recursive:true,force:true}))
+  await mkdir(state)
+  const now = Date.parse('2026-12-20T12:00:00Z')
+  await writeFile(join(state,'board-monitor.json'),JSON.stringify({...config,goal:{openStatuses:['Assess','Waiting']},rules:{
+    staleAfterDays:14,deliveryBranches:['develop'],decisionStatuses:['Assess']
+  }}))
+  const handle = createHandler({workspace,state})
+  const call = async args => (await handle({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}})).result
+  const read = async args => {
+    const result = await call(args)
+    assert.equal(result.isError,undefined,result.content[0].text)
+    return JSON.parse(result.content[0].text)
+  }
+
+  const row = (id,overrides = {}) => ({
+    id,title:id,type:'Issue',state:'OPEN',status:'Assess',repo:'example/repo',assignees:['owner'],
+    lastActivityAt:'2026-12-19T12:00:00Z',prs:[],...overrides,
+  })
+  const merged = {repo:'example/repo',number:1,url:'https://github.com/example/repo/pull/1',
+    state:'MERGED',mergedAt:second,head:'a'.repeat(40),base:'develop',checks:'SUCCESS',linkVerified:true}
+  const rows = [
+    row('a_done',{prs:[merged]}),row('b_stale',{lastActivityAt:first}),
+    row('c_pipeline',{status:'Waiting',prs:[{...merged,state:'OPEN',mergedAt:null,linkVerified:false}]}),
+    ...Array.from({length:11},(_,i) => row('owner_'+i)),
+  ]
+  const firstReport = await refreshBoardReport({workspace,state,now,fetchItems:async () => [...rows,row('removed')]})
+  await refreshBoardReport({workspace,state,now,fetchItems:async () => rows})
+  const custom = await read({reviewOnly:true})
+  assert.deepEqual(custom.deterministic,{done:1,stale:1})
+  assert.equal(custom.counts.pending,13)
+  assert.equal(custom.assignee,'owner')
+  assert.deepEqual(custom.goal.openStatuses,['Assess','Waiting'])
+  assert.equal(custom.totalRows,13)
+  assert.deepEqual(custom.items.map(item => item.recommendation.category),['PIPELINE',...Array(9).fill('OWNER')])
+  const pipeline = custom.items[0]
+  assert.equal(pipeline.open,true)
+  assert.equal(pipeline.decisionEligible,false)
+  assert.equal(pipeline.prs[0].linkVerified,false)
+  assert.equal((await call({cursor:custom.nextCursor,reviewOnly:false})).isError,true)
+  const next = await read({cursor:custom.nextCursor})
+  assert.deepEqual(next.items.at(-1),{id:'removed',change:'removed'})
+  assert.ok(next.items.slice(0,-1).every(item => item.recommendation.category === 'OWNER' && item.decisionEligible))
+
+  const full = await read({})
+  assert.equal(full.totalRows,15)
+  assert.deepEqual(full.items.slice(0,2).map(item => item.recommendation.category), ['DONE','STALE'])
+  assert.equal(full.items[0].prs[0].linkVerified,true)
+  const changes = await read({reviewOnly:true,changesOnly:true,sinceRevision:firstReport.revision})
+  assert.deepEqual(changes.items,[{id:'removed',change:'removed'}])
+  assert.deepEqual(changes.deterministic,{done:1,stale:1})
+})

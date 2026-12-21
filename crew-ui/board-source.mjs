@@ -7,7 +7,7 @@ const execute = promisify(execFile)
 const loginPattern = /^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?$/i
 const repoPattern = /^[a-z\d_.-]{1,100}$/i
 const oidPattern = /^[a-f\d]{40}$/i
-const nodeIdPattern = /^[a-z\d_+=/-]{1,256}$/i
+const nodeIdPattern = /^[a-z\d_:=+/-]{1,200}$/i
 const maxRequests = 100
 const deadlineMs = 120_000
 const batchSize = 25
@@ -21,7 +21,7 @@ const resourceFields = `
 
 const projectQuery = `
 query CrewBoardPage($owner:String!, $number:Int!, $filter:String!, $after:String,
-    $statusField:String!, $ticketField:String!, $readTicket:Boolean!, $prField:String!) {
+    $statusField:String!, $ticketField:String!, $readTicket:Boolean!, $prField:String!, $verifyPrField:Boolean!) {
   repositoryOwner(login:$owner) {
     login
     ... on Organization { projectV2(number:$number) { ...CrewBoardProject } }
@@ -31,6 +31,14 @@ query CrewBoardPage($owner:String!, $number:Int!, $filter:String!, $after:String
 fragment CrewBoardProject on ProjectV2 {
   id number closed
   statusDefinition: field(name:$statusField) { __typename }
+  ticketDefinition: field(name:$ticketField) @include(if:$readTicket) {
+    __typename
+    ... on ProjectV2Field { dataType }
+  }
+  prDefinition: field(name:$prField) @include(if:$verifyPrField) {
+    __typename
+    ... on ProjectV2Field { dataType }
+  }
   items(first:30, after:$after, archivedStates:[NOT_ARCHIVED], query:$filter) {
     totalCount
     ${pageInfo}
@@ -224,18 +232,19 @@ function referencesFor(row) {
   } else {
     urls.push(content.url)
   }
-  const refs = urls.map(url => {
+  const refs = new Map()
+  for (const url of urls) {
     const ref = pullReference(url)
     requireThat(ref, 'invalid or inaccessible GitHub pull request reference')
-    return ref
-  })
+    refs.set(ref.key, {...ref, linkVerified:true})
+  }
   for (const [, body] of content.body.matchAll(pullBlock)) {
     for (const [url] of body.matchAll(urlToken)) {
       const ref = pullReference(url)
-      if (ref) refs.push(ref)
+      if (ref && !refs.has(ref.key)) refs.set(ref.key, {...ref, linkVerified:false})
     }
   }
-  return [...new Map(refs.map(ref => [ref.key, ref])).values()]
+  return [...refs.values()]
 }
 
 async function normalizeRow(row, config, request) {
@@ -324,6 +333,8 @@ export async function fetchBoardItems({workspace, config, runGraphql = ghGraphql
     'absolute workspace and GraphQL reader required')
   const settings = cleanConfig(config)
   const {owner, number, assignee, statusField, ticketField, prField} = settings
+  const readTicket = ticketField !== undefined
+  const verifyPrField = config.prField !== undefined
   const request = requestReader(workspace, runGraphql)
   const items = []
   const seen = new Set()
@@ -333,7 +344,7 @@ export async function fetchBoardItems({workspace, config, runGraphql = ghGraphql
   let totalCount
   for (;;) {
     const data = await request(projectQuery, {owner, number, filter:`is:open assignee:${assignee}`, after,
-      statusField, ticketField:ticketField ?? 'Title', readTicket:ticketField !== undefined, prField})
+      statusField, ticketField:ticketField ?? 'Title', readTicket, prField, verifyPrField})
     const subject = data.repositoryOwner
     const project = subject?.projectV2
     requireThat(subject?.login?.toLowerCase() === owner.toLowerCase() &&
@@ -341,6 +352,16 @@ export async function fetchBoardItems({workspace, config, runGraphql = ghGraphql
       project.number === number && project.closed === false && (!projectId || projectId === project.id),
       'project unavailable or identity changed')
     requireThat(project.statusDefinition?.__typename === 'ProjectV2SingleSelectField', 'status field unavailable')
+    if (readTicket) {
+      const field = project.ticketDefinition
+      requireThat(field?.__typename === 'ProjectV2SingleSelectField' ||
+        field?.__typename === 'ProjectV2Field' && field.dataType === 'TEXT', 'configured ticket field unavailable or unsupported')
+    }
+    if (verifyPrField) {
+      const field = project.prDefinition
+      requireThat(field?.__typename === 'ProjectV2Field' && field.dataType === 'LINKED_PULL_REQUESTS',
+        'configured pull request field unavailable or unsupported')
+    }
     projectId = project.id
     const rows = listNodes(project.items, 'incomplete project page')
     const count = project.items.totalCount
@@ -365,7 +386,8 @@ export async function fetchBoardItems({workspace, config, runGraphql = ghGraphql
   const refs = [...new Map(items.flatMap(item => item.refs.map(ref => [ref.key, ref]))).values()]
   const prs = await pullRequests(refs, request)
   return items.map(({refs, ...item}) => {
-    const linked = refs.map(ref => prs.get(ref.key)).sort((a, b) => a.url.localeCompare(b.url))
+    const linked = refs.map(({key,linkVerified}) => ({...prs.get(key), linkVerified}))
+      .sort((a, b) => a.url.localeCompare(b.url))
     const lastActivityAt = [item.lastActivityAt, ...linked.flatMap(pr => [pr.headCommittedAt, pr.mergedAt])]
       .filter(Boolean).sort().at(-1)
     return {...item, lastActivityAt, prs:linked}
@@ -374,7 +396,7 @@ export async function fetchBoardItems({workspace, config, runGraphql = ghGraphql
 
 function comparable(item) {
   const prs = (item.prs ?? []).map(pr => [pr.repo, pr.number, pr.url, pr.state, pr.head, pr.base,
-    pr.baseOid, pr.checks, pr.mergeable, pr.reviewDecision, pr.mergedAt, pr.mergeCommit, pr.headCommittedAt, pr.draft])
+    pr.baseOid, pr.checks, pr.mergeable, pr.reviewDecision, pr.mergedAt, pr.mergeCommit, pr.headCommittedAt, pr.draft, pr.linkVerified])
   return JSON.stringify([item.type, item.state, item.number, item.repo, item.url, item.title, item.status,
     [...(item.assignees ?? [])].sort(), item.lastActivityAt, item.ticket, item.evidenceDigest, prs.sort()])
 }

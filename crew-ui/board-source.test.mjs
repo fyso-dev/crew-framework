@@ -29,6 +29,8 @@ function row(id, overrides = {}, fields = {}) {
 function page(nodes, cursor = null, totalCount = nodes.length) {
   return {data:{repositoryOwner:{login:'example', projectV2:{
     id:'PVT_project', number:3, closed:false, statusDefinition:{__typename:'ProjectV2SingleSelectField'},
+    ticketDefinition:{__typename:'ProjectV2Field', dataType:'TEXT'},
+    prDefinition:{__typename:'ProjectV2Field', dataType:'LINKED_PULL_REQUESTS'},
     items:{...next(nodes, cursor), totalCount}
   }}}}
 }
@@ -70,10 +72,11 @@ test('reads filtered pages and batches closing, project and mirror PR references
   const archived = row('PVTI_archived', {}, {isArchived:true})
   const closed = row('PVTI_closed', {state:'CLOSED'})
   const draft = row('PVTI_draft', {type:'DraftIssue'})
-  const {items, calls} = read([page([issue, wrongUser, archived], 'next', 6), page([pull, closed, draft], null, 6)], {
+  const onlyMirror = row('PVTI_zmirror', {body:`<!-- board-sync:pr --> ${url(11)} <!-- /board-sync:pr -->`})
+  const {items, calls} = read([page([issue, wrongUser, archived], 'next', 7), page([pull, closed, draft, onlyMirror], null, 7)], {
     findPr:number => number === 11 ? pr(11, {state:'MERGED', mergedAt:later, mergeCommit:{oid:base}}) : pr(number)
   })
-  const [result, pullItem] = await items
+  const [result, pullItem, mirrorItem] = await items
   assert.equal(calls.length, 3)
   assert.deepEqual(calls.map(call => call.variables.after), [null, 'next', undefined])
   assert.equal(calls[0].variables.filter, 'is:open assignee:owner')
@@ -81,11 +84,14 @@ test('reads filtered pages and batches closing, project and mirror PR references
   assert.ok(calls.every(call => call.workspace === workspace && call.query.trim().startsWith('query ')))
   assert.deepEqual([result.id, result.ticket, result.status, result.type, result.state],
     ['PVTI_issue', 'ETP-567', 'Completado', 'Issue', 'OPEN'])
-  assert.deepEqual(result.prs.map(pull => pull.number).sort((a, b) => a - b), [9, 10, 11])
+  assert.deepEqual(result.prs.map(pull => [pull.number,pull.linkVerified]).sort((a, b) => a[0] - b[0]),
+    [[9,false],[10,true],[11,true]])
   assert.equal(result.lastActivityAt, '2026-12-02T12:00:00.000Z')
   assert.equal(result.prs.find(pull => pull.number === 11).mergeCommit, base)
   assert.equal(pullItem.ticket, 'ETP-123')
   assert.equal(pullItem.prs[0].checks, 'SUCCESS')
+  assert.equal(pullItem.prs[0].linkVerified, true)
+  assert.deepEqual(mirrorItem.prs.map(pr => [pr.number,pr.linkVerified]),[[11,false]])
   assert.ok(!Object.hasOwn(result, 'body'))
 })
 
@@ -121,6 +127,7 @@ test('ignores mirror writes but detects PR head, status, assignees and substanti
   for (const edits of [
     item => { item.prs[0].head = base },
     item => { item.prs[0].checks = 'FAILURE' },
+    item => { item.prs[0].linkVerified = false },
     item => { item.status = 'Review' },
     item => { item.assignees.push('other') },
     item => { item.evidenceDigest = 'different' },
@@ -153,4 +160,23 @@ test('rejects malformed settings before invoking GitHub and accepts an empty acc
   await assert.rejects(invalid.items, /invalid project settings/)
   assert.equal(invalid.calls.length, 0)
   assert.deepEqual(await read([page([])]).items, [])
+})
+
+test('explicit ticket and PR field definitions must exist with supported types even on an empty board', async () => {
+  for (const [key, value, message] of [
+    ['ticketDefinition',null,/ticket field unavailable/],
+    ['ticketDefinition',{__typename:'ProjectV2Field',dataType:'NUMBER'},/ticket field unavailable/],
+    ['prDefinition',null,/pull request field unavailable/],
+    ['prDefinition',{__typename:'ProjectV2Field',dataType:'TEXT'},/pull request field unavailable/],
+  ]) {
+    const response = page([])
+    response.data.repositoryOwner.projectV2[key] = value
+    await assert.rejects(read([response],{config:{prField:'Linked pull requests'}}).items,message)
+  }
+  const valid = read([page([])],{config:{prField:'Linked pull requests'}})
+  assert.deepEqual(await valid.items,[])
+  assert.equal(valid.calls[0].variables.verifyPrField,true)
+  const implicit = page([])
+  implicit.data.repositoryOwner.projectV2.prDefinition = null
+  assert.deepEqual(await read([implicit]).items,[])
 })

@@ -539,11 +539,13 @@ test('a board-gated review gets the previous dispatched revision across interven
     await run()
     const [initial] = await until(p.claude)
     const initialPrompt = argAfter(initial.argv,'--append-system-prompt')[0]
-    assert.match(initialPrompt,/Read the full current scope with crew_board_snapshot from the cache/)
+    assert.match(initialPrompt,/Read the current scope from cache with crew_board_snapshot/)
+    assert.ok(initialPrompt.includes(JSON.stringify({reviewOnly:true})))
     assert.doesNotMatch(initialPrompt,/sinceRevision/)
     assert.equal(initial.stdin,prompt)
     const firstRevision = (await pending()).boardRevision
     assert.match(firstRevision,/^[a-f0-9]{64}$/)
+    assert.ok(initialPrompt.includes('equals ' + firstRevision))
     await waitForLaunchCleanup(state)
 
     items = [row('PVTI_first','UNTRUSTED ISSUE TITLE')]
@@ -555,8 +557,10 @@ test('a board-gated review gets the previous dispatched revision across interven
     const calls = await until(async () => { const all = await p.claude(); return all.length === 2 && all })
     const second = calls[1]
     const instructions = argAfter(second.argv,'--append-system-prompt')[0]
-    assert.ok(instructions.includes(JSON.stringify({changesOnly:true,sinceRevision:firstRevision})))
+    assert.ok(instructions.includes(JSON.stringify({changesOnly:true,sinceRevision:firstRevision,reviewOnly:true})))
     assert.ok(instructions.includes('Follow nextCursor'))
+    assert.ok(instructions.includes('equals ' + latest.revision))
+    assert.ok(instructions.includes('On a mismatch, report both revisions and stop the review.'))
     assert.doesNotMatch(instructions,/UNTRUSTED ISSUE TITLE/)
     assert.equal(second.stdin,prompt)
     assert.ok(allowedTools(second.argv).includes('mcp__crew__crew_board_snapshot'))
@@ -569,10 +573,18 @@ test('a board-gated review gets the previous dispatched revision across interven
     assert.deepEqual(scoped.data.items.map(item => [item.id,item.change]),
       [['PVTI_first','changed'],['PVTI_second','added']])
 
+    items = [...items,row('PVTI_after','Refreshed after dispatch')]
+    const moved = await refreshBoardReport({workspace,state,fetchItems,now:now+120_000})
+    const afterDispatch = await p.call('crew_board_snapshot',{changesOnly:true,sinceRevision:firstRevision,reviewOnly:true})
+    assert.equal(afterDispatch.data.revision,moved.revision)
+    assert.notEqual(moved.revision,latest.revision)
+    assert.equal(instructions.includes(moved.revision),false)
+    assert.equal((await pending()).boardRevision,latest.revision)
+
     const regular = await p.call('crew_start_project_session',{session:'ordinary',agent:'reviewer',model:'sonnet',prompt})
     assert.equal(regular.error,false,regular.body)
     const ordinary = await until(async () => (await p.claude()).find(call => call.session === 'ordinary'))
-    assert.doesNotMatch(argAfter(ordinary.argv,'--append-system-prompt')[0],/sinceRevision|Read the full current scope/)
+    assert.doesNotMatch(argAfter(ordinary.argv,'--append-system-prompt')[0],/sinceRevision|Read the current scope from cache/)
     await p.release('start','ordinary')
 
   } finally { await p.close() }

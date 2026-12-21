@@ -138,17 +138,21 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
       flowJob.target?.kind === 'new-session' && flowJob.target.session === scope && flowJob.target.agent === agent &&
       flowJob.target.model === model && flowJob.prompt === prompt
     const previousRevision = flowJob?.boardRevision
+    const checkedRevision = flowJob?.boardCheckedRevision
     const boardInstruction = typeof previousRevision === 'string' && /^[a-f0-9]{64}$/.test(previousRevision)
       ? 'Read the cached board with crew_board_snapshot using ' +
-        JSON.stringify({changesOnly:true,sinceRevision:previousRevision}) +
+        JSON.stringify({changesOnly:true,sinceRevision:previousRevision,reviewOnly:true}) +
         '. If comparison is baseline-unavailable, review the full current scope. Follow nextCursor until exhausted.'
-      : 'Read the full current scope with crew_board_snapshot from the cache. Follow nextCursor until exhausted.'
+      : 'Read the current scope from cache with crew_board_snapshot using {"reviewOnly":true}. Follow nextCursor until exhausted.'
     const instructions = [
       agentContext(supervisor ? 'session-supervisor' : 'session'),
       'Assigned project role (identifier only): ' + agent + '. Crew MCP: ' + sessionTools.join(', ') + '.',
       goal && goalHeader(goal),
       supervisor && !goal && 'This scoped session has no attached project Goal. Obtain an approved criterion before steering.',
       scheduledBoardReview && boardInstruction,
+      scheduledBoardReview && typeof checkedRevision === 'string' && /^[a-f0-9]{64}$/.test(checkedRevision) &&
+        'Verify the board revision returned by the tool equals ' + checkedRevision +
+        ' before summarizing. On a mismatch, report both revisions and stop the review.',
     ].filter(Boolean).join('\n')
     const prepared = {flags:['--append-system-prompt', instructions, ...(adapterOptions?.flags ?? [])]}
     const config = steward ? await stewardMcpConfig({workspace, state, etendo:etendoProject, env}) : await readonlyMcpConfig({workspace, state, flow, supervisor, canAuthorizeRetry, ticket:scope, etendo:adapter.id === 'etendo', env})
