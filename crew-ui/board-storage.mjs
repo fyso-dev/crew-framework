@@ -30,7 +30,7 @@ export async function boardPaths(workspace, state) {
   await safeDirectory(project)
   const scheduler = join(project, 'scheduler')
   const area = join(scheduler, 'board-monitor')
-  return {project, scheduler, area, snapshot:join(area, 'snapshot.json'), lock:join(area, 'lock.sqlite'),
+  return {project, scheduler, area, snapshot:join(area, 'snapshot.json'), review:join(area, 'review.json'), lock:join(area, 'lock.sqlite'),
     decisions:join(project, 'board-state.md'), config:join(project, 'board-monitor.json'), evidence:join(project, 'board-evidence.json')}
 }
 

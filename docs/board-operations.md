@@ -10,6 +10,7 @@ Crew can inspect a single GitHub Projects board for a project with `.crew/board-
   "statusField": "Status",
   "ticketField": "Tarea",
   "ticketPrefix": "EX",
+  "reviewAgent": "board-pm",
   "goal": {
     "openStatuses": ["Pendiente", "Completado"],
     "baseline": 20,
@@ -73,3 +74,9 @@ The report records added, changed, removed and unchanged IDs, open items, items 
 Confirm individual items or batches in the operator UI. Crew verifies the current board evidence before recording a decision and returns the latest report if the selected view has gone stale. Every decision names concrete items and is bound to the observed evidence. Updating the baseline, target or due date preserves decisions for unchanged items. Crew appends decisions to local `.crew/board-state.md`, preserving previous entries and manual sections. `rules.boardStateFormat: "etendo"` uses the seven-column table under a distinct heading outside the dispatcher's executable batch format. A rejection uses a separate decision list. An approval records acceptance of the recommendation for owner review and leaves external decisions to the operator.
 
 Recurring checks compare the current evidence revision against the series cursor. Crew retains item IDs and evidence identifiers for the last 16 previous revisions in the same configuration. A report compared with the last dispatched revision includes changes across intervening manual checks. If that revision is unavailable, the report identifies the missing baseline and includes the current inventory. Evidence collection and human decisions use the project's local state. Only the schedule's own settings determine whether a changed revision should start a conversation.
+
+## Advisory PM review
+
+A scheduled board check can ask a project role to explain ambiguous changes. Configure `reviewAgent` if the project uses a role other than `board-pm`, and define that role in `.crew/agents/`. The role submits a summary, reasons tied to item IDs and any unverified facts through `crew_board_submit_review`. Crew checks the role, the verified launch and revision, and the scope of each item. A first review describes an initial inventory. Removals retain their IDs, and deterministic delivery and zero-recurrence classifications come from the board report.
+
+The validated result is available as `review` in the board report. Crew builds its counts, action, owner, links and dates from the cached evidence and keeps the latest submission in the private board monitor area. A different revision or expired referenced evidence hides the previous review. When the operator records a decision, its proposal leaves the live advisory list. The board report and its Markdown annex remain available independently of the PM, and the operator UI records all actual decisions.

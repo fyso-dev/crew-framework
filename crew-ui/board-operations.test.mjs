@@ -48,7 +48,7 @@ test('board monitoring is opt-in and cannot read another project state', async t
   const {paths} = await setup(t, null)
   const fetchItems = async () => assert.fail('disabled board should not read GitHub')
   assert.equal((await readBoardReport(paths)).enabled, false)
-  assert.deepEqual(await readBoardMetadata(paths), {enabled:false, revision:null, checkedAt:null})
+  assert.deepEqual(await readBoardMetadata(paths), {enabled:false, revision:null, checkedAt:null, reviewAt:null})
   assert.deepEqual(await boardScheduleGate({...paths, fetchItems}), {changed:false, revision:null})
   assert.equal(existsSync(join(paths.state, 'scheduler')), false)
   await assert.rejects(readBoardReport({...paths, state:tmpdir()}), {statusCode:400})
@@ -108,6 +108,21 @@ test('a merged PR verifies delivery only when its board item relationship is ver
   assert.notEqual(second.revision, first.revision)
   assert.deepEqual(second.changes.changed, ['PVTI_1'])
   assert.equal(second.counts.delivered, 1)
+})
+
+test('moving a shared base tip changes pending PR evidence without reopening merged delivery decisions', async t => {
+  const {paths} = await setup(t)
+  const cards = [item(1, {prs:[pull({baseOid:'b'.repeat(40), baseVerified:true})]}),
+    item(2, {prs:[pull({baseOid:'b'.repeat(40), baseVerified:true, state:'OPEN', mergedAt:null})]})]
+  const opts = {...paths, fetchItems:async () => cards, now:clock}
+  const first = await refreshBoardReport(opts)
+  assert.equal(first.items[0].delivered, true)
+  await decideBoardItems({...opts, revision:first.revision, ids:['PVTI_1'], decision:'approve', human:true})
+  cards.forEach(card => { card.prs[0].baseOid = 'c'.repeat(40) })
+  const advanced = await refreshBoardReport(opts)
+  assert.deepEqual(advanced.changes.changed, ['PVTI_2'])
+  assert.equal(advanced.items[0].prs[0].baseOid, 'c'.repeat(40))
+  assert.equal(advanced.items[0].decision.decision, 'approve')
 })
 
 test('configured inactivity is only a stale recommendation and defers to contradictory Datadog', async t => {

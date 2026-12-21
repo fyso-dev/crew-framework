@@ -1,3 +1,5 @@
+import {identityPattern} from './operator.mjs'
+
 const day = 24 * 60 * 60 * 1000
 const repoPattern = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
 const loginPattern = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,98}[A-Za-z0-9])?$/
@@ -42,11 +44,12 @@ export function validateBoardConfig(input) {
   if (input === undefined || input?.enabled === false) return null
   required(asObject(input), 'configuration object')
   const {owner, number, assignee, statusField = 'Status', ticketField, ticketPrefix, prField, ticketBaseUrl,
-    goal = {}, rules = {}} = input
+    goal = {}, rules = {}, reviewAgent = 'board-pm'} = input
   required(input.enabled === undefined || input.enabled === true, 'enabled')
   required(typeof owner === 'string' && loginPattern.test(owner), 'owner')
   required(issueNumber(number) && number <= 2147483647, 'number')
   required(typeof assignee === 'string' && loginPattern.test(assignee), 'assignee')
+  required(typeof reviewAgent === 'string' && identityPattern.test(reviewAgent), 'reviewAgent')
   for (const [field, value] of Object.entries({statusField, ticketField, prField})) {
     required(value === undefined || named(value, 100) && value === value.trim(), field)
   }
@@ -63,7 +66,7 @@ export function validateBoardConfig(input) {
   required(rules.boardStateFormat === undefined || ['etendo', 'markdown'].includes(rules.boardStateFormat), 'rules.boardStateFormat')
   required(rules.staleAfterDays === undefined || issueNumber(rules.staleAfterDays), 'rules.staleAfterDays')
   return {
-    owner, number, assignee, statusField, ticketField, ticketPrefix, prField, ticketBaseUrl:validUrl(ticketBaseUrl),
+    owner, number, assignee, statusField, ticketField, ticketPrefix, prField, ticketBaseUrl:validUrl(ticketBaseUrl), reviewAgent,
     goal:{baseline, target, dueDate, openStatuses:names(goal.openStatuses, 'goal.openStatuses')},
     rules:{owner:rules.owner ?? assignee, deliveryBranches:names(rules.deliveryBranches, 'rules.deliveryBranches'),
       runStatuses:names(rules.runStatuses, 'rules.runStatuses'), decisionStatuses:names(rules.decisionStatuses, 'rules.decisionStatuses'),
@@ -72,10 +75,11 @@ export function validateBoardConfig(input) {
 }
 
 function normalizePull(pr) {
+  const baseOid = cleaned(pr?.baseOid, 120) || null
   return {
     repo:repoPattern.test(pr?.repo ?? '') ? pr.repo : null, number:issueNumber(pr?.number), url:validUrl(pr?.url),
     state:cleaned(pr?.state, 40).toUpperCase() || null, head:cleaned(pr?.head, 120) || null,
-    base:cleaned(pr?.base, 200) || null, baseOid:cleaned(pr?.baseOid, 120) || null,
+    base:cleaned(pr?.base, 200) || null, baseOid, baseVerified:pr?.baseVerified === true && /^[a-f0-9]{40}$/i.test(baseOid ?? ''),
     mergeCommit:cleaned(pr?.mergeCommit, 120) || null, checks:cleaned(pr?.checks, 40).toUpperCase() || null,
     mergeable:cleaned(pr?.mergeable, 40).toUpperCase() || null, reviewDecision:cleaned(pr?.reviewDecision, 40).toUpperCase() || null,
     updatedAt:instant(pr?.updatedAt), mergedAt:instant(pr?.mergedAt), headCommittedAt:instant(pr?.headCommittedAt), draft:pr?.draft === true,
@@ -159,7 +163,8 @@ export function assessBoardItem(item, config, observations, now, ticketObservedA
       config.ticketBaseUrl ? new URL(ticket, config.ticketBaseUrl.replace(/\/?$/, '/')).href : null)] : []),
     ...prs.map(pr => evidenceRow('pr', [pr.repo && pr.number ? `${pr.repo}#${pr.number}` : 'Pull request', pr.state, pr.checks,
       !pr.linkVerified && 'relationship unverified'].filter(Boolean).join(' · '),
-      pr.mergedAt ?? pr.headCommittedAt ?? pr.updatedAt, pr.url, {head:pr.head, base:pr.base, checks:pr.checks, linkVerified:pr.linkVerified})),
+      pr.mergedAt ?? pr.headCommittedAt ?? pr.updatedAt, pr.url, {head:pr.head, base:pr.base, baseOid:pr.baseOid,
+        baseVerified:pr.baseVerified, checks:pr.checks, linkVerified:pr.linkVerified})),
     ...active.map(row => row.kind === 'datadog'
       ? evidenceRow('datadog', `Datadog · ${row.occurrences === null ? 'query failed' : `${row.occurrences} recurrences`} · ${row.scope}`, row.at, row.url,
         {expiresAt:row.expiresAt, occurrences:row.occurrences, scope:row.scope, windowStart:row.windowStart, windowEnd:row.windowEnd})
@@ -184,7 +189,8 @@ export function assessBoardItem(item, config, observations, now, ticketObservedA
 export function itemMeaning(item) {
   const {updatedAt, basis, evidence, prs, ...fields} = item
   return {...fields,
-    prs:prs.map(({updatedAt, ...pr}) => pr),
-    evidence:evidence.map(({at, ...row}) => ['pr', 'ticket'].includes(row.kind) ? row : {...row, at}),
+    prs:prs.map(({updatedAt, baseOid, baseVerified, ...pr}) =>
+      pr.state === 'OPEN' ? {...pr, baseOid, baseVerified} : pr),
+    evidence:evidence.map(({at, baseOid, baseVerified, ...row}) => ['pr', 'ticket'].includes(row.kind) ? row : {...row, at}),
   }
 }

@@ -1,7 +1,9 @@
 import {createHash} from 'node:crypto'
 import {fetchBoardItems, diffBoardItems} from './board-source.mjs'
 import {assessBoardItem, boardObservations, itemMeaning, normalizeBoardItems, statusError, validId, validateBoardConfig} from './board-policy.mjs'
+import {assembleBoardReview, validateBoardReview} from './board-review.mjs'
 import {boardPaths, readBoardFile, readBoardJson, readSnapshot, replaceBoardFile, withBoardLock} from './board-storage.mjs'
+import {developmentRoles} from './operator.mjs'
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const timestamp = now => new Date(typeof now === 'function' ? now() : now ?? Date.now()).toISOString()
@@ -9,6 +11,7 @@ const emptyChanges = () => ({added:[], changed:[], removed:[], unchanged:[]})
 const revisionPattern = /^[a-f0-9]{64}$/
 const priorRevisionLimit = 16
 const configuration = async paths => validateBoardConfig(await readBoardJson(paths.config))
+const boardConfigKey = ({reviewAgent, ...config}) => digest(config)
 const itemRef = item => item.repo && item.number ? `${item.repo}#${item.number}` : item.id
 const escaped = value => String(value ?? '').replace(/[\r\n\u2028\u2029]/g, ' ')
   .replace(/[&<>"'|`*_[\]\\~]/g, char => `&#${char.charCodeAt(0)};`)
@@ -80,7 +83,7 @@ function compareRevision(snapshot, sinceRevision) {
   return {comparison:'revision', sinceRevision, changes}
 }
 
-function currentReport(config, snapshot = null, decisions = new Map(), sinceRevision) {
+function currentReport(config, snapshot = null, decisions = new Map(), sinceRevision, review = null) {
   const items = (snapshot?.items ?? []).map(({basis, ...item}) => ({
     ...item, decision:decisions.get(`${item.id} ${basis}`) ?? null,
   }))
@@ -96,6 +99,7 @@ function currentReport(config, snapshot = null, decisions = new Map(), sinceRevi
   const report = {
     enabled:Boolean(config), checkedAt:snapshot?.checkedAt ?? null, revision:snapshot?.revision ?? null,
     assignee:config?.assignee ?? null, counts, changes:snapshot?.changes ?? emptyChanges(), pending, items,
+    review:unresolvedReview(review, pending),
     goal:{...(config?.goal ?? {baseline:null, target:null, dueDate:null, openStatuses:[]}),
       openCount:counts.open, unresolvedCount:counts.unresolved, unevidencedCount:counts.unevidenced},
     ...(sinceRevision === undefined ? {} : compareRevision(snapshot, sinceRevision)),
@@ -103,15 +107,48 @@ function currentReport(config, snapshot = null, decisions = new Map(), sinceRevi
   return {...report, markdown:renderAnnex(report)}
 }
 
+function unresolvedReview(review, pending) {
+  if (!review) return null
+  const waiting = new Set(pending)
+  return {...review, decisions:review.decisions.filter(entry => waiting.has(entry.id))}
+}
+
+async function readReviewRecord(paths) {
+  const record = await readBoardJson(paths.review, {privateMode:true})
+  if (record === undefined) return null
+  if (record?.version !== 1 || !record.review || !Array.isArray(record.receipts))
+    throw statusError('Invalid board review record', 500)
+  return record
+}
+
+function currentReview(review, config, snapshot, now) {
+  if (review?.revision !== snapshot.revision || review.agent !== config.reviewAgent ||
+      (review.expiresAt && review.expiresAt <= timestamp(now))) return null
+  return review
+}
+
+async function visibleReview(paths, config, snapshot, now) {
+  const record = await readReviewRecord(paths).catch(() => null)
+  return currentReview(record?.review, config, snapshot, now)
+}
+
+const reviewRole = async (config, workspace) =>
+  config && (await developmentRoles(workspace)).includes(config.reviewAgent) ? config.reviewAgent : null
+
+export async function readBoardReviewAgent({workspace, state}) {
+  return reviewRole(await configuration(await boardPaths(workspace, state)), workspace)
+}
+
 async function refreshSnapshot({paths, config, fetchItems, workspace, now, preserveChanges = false}) {
   const previous = await readSnapshot(paths)
-  const configKey = digest(config)
-  const {goal, rules, ...source} = config
+  const configKey = boardConfigKey(config)
+  const {goal, rules, reviewAgent, ...source} = config
   const sourceKey = digest(source)
   const decisionKey = digest([sourceKey, rules, goal.openStatuses])
   const comparable = previous?.configKey === configKey ? previous : null
   const input = await fetchItems({workspace, config})
-  if (digest(await configuration(paths)) !== configKey)
+  const updatedConfig = await configuration(paths)
+  if (!updatedConfig || boardConfigKey(updatedConfig) !== configKey)
     throw statusError('Board monitor configuration changed during refresh. Review the new settings and retry.', 409)
   const observations = boardObservations(await readBoardJson(paths.evidence))
   const checkedAt = timestamp(now)
@@ -160,7 +197,7 @@ async function refreshSnapshot({paths, config, fetchItems, workspace, now, prese
   return snapshot
 }
 
-export async function readBoardReport({workspace, state, sinceRevision}) {
+export async function readBoardReport({workspace, state, sinceRevision, now}) {
   if (sinceRevision !== undefined && sinceRevision !== null &&
       (typeof sinceRevision !== 'string' || !revisionPattern.test(sinceRevision)))
     throw statusError('Expected a board revision for comparison', 400)
@@ -168,16 +205,19 @@ export async function readBoardReport({workspace, state, sinceRevision}) {
   const config = await configuration(paths)
   if (!config) return currentReport(null, null, undefined, sinceRevision)
   const snapshot = await readSnapshot(paths)
-  if (snapshot?.configKey !== digest(config)) return currentReport(config, null, undefined, sinceRevision)
-  return currentReport(config, snapshot, recordedDecisions(await readBoardFile(paths.decisions)), sinceRevision)
+  if (snapshot?.configKey !== boardConfigKey(config)) return currentReport(config, null, undefined, sinceRevision)
+  const decisions = recordedDecisions(await readBoardFile(paths.decisions))
+  return currentReport(config, snapshot, decisions, sinceRevision, await visibleReview(paths, config, snapshot, now))
 }
 
-export async function readBoardMetadata({workspace, state}) {
+export async function readBoardMetadata({workspace, state, now}) {
   const paths = await boardPaths(workspace, state)
   const config = await configuration(paths)
   const snapshot = config ? await readSnapshot(paths) : null
-  const usable = snapshot?.configKey === digest(config)
-  return {enabled:Boolean(config), revision:usable ? snapshot.revision : null, checkedAt:usable ? snapshot.checkedAt : null}
+  const usable = config && snapshot?.configKey === boardConfigKey(config)
+  const review = usable ? await visibleReview(paths, config, snapshot, now) : null
+  return {enabled:Boolean(config), revision:usable ? snapshot.revision : null, checkedAt:usable ? snapshot.checkedAt : null,
+    reviewAt:review?.submittedAt ?? null}
 }
 
 export async function refreshBoardReport({workspace, state, fetchItems = fetchBoardItems, now} = {}) {
@@ -188,13 +228,44 @@ export async function refreshBoardReport({workspace, state, fetchItems = fetchBo
     if (!config) return currentReport(null)
     const decisions = recordedDecisions(await readBoardFile(paths.decisions))
     const snapshot = await refreshSnapshot({paths, config, fetchItems, workspace, now})
-    return currentReport(config, snapshot, decisions)
+    return currentReport(config, snapshot, decisions, undefined, await visibleReview(paths, config, snapshot, now))
   })
 }
 
 export async function boardScheduleGate({workspace, state, previousRevision, fetchItems, now}) {
   const report = await refreshBoardReport({workspace, state, fetchItems, now})
   return {changed:Boolean(report.revision && report.revision !== previousRevision), revision:report.revision}
+}
+
+export async function submitBoardReview({workspace, state, context, args, now}) {
+  const payload = validateBoardReview(context, args)
+  const paths = await boardPaths(workspace, state)
+  if (await reviewRole(await configuration(paths), workspace) !== context.agent)
+    throw statusError('Board review requires the configured PM role', 403)
+  return withBoardLock(paths, async () => {
+    const config = await configuration(paths)
+    if (await reviewRole(config, workspace) !== context.agent)
+      throw statusError('Board review requires the configured PM role', 403)
+    const snapshot = await readSnapshot(paths)
+    if (snapshot?.configKey !== boardConfigKey(config) || snapshot.revision !== context.revision)
+      throw statusError('Board review evidence is no longer current', 409)
+    const stored = await readReviewRecord(paths)
+    const receipts = stored?.review.revision === snapshot.revision ? stored.receipts : []
+    const sinceRevision = context.sinceRevision ?? null
+    const checksum = digest([context.sessionId, context.jobId, context.agent, sinceRevision, payload])
+    const receipt = receipts.find(entry => entry.jobId === context.jobId)
+    const decisions = recordedDecisions(await readBoardFile(paths.decisions))
+    const report = currentReport(config, snapshot, decisions, sinceRevision)
+    if (receipt) {
+      if (receipt.checksum === checksum && stored.review.jobId === context.jobId && currentReview(stored.review, config, snapshot, now))
+        return unresolvedReview(stored.review, report.pending)
+      throw statusError('This PM launch already submitted a different, expired, or superseded review', 409)
+    }
+    const review = assembleBoardReview({report, context, payload, submittedAt:timestamp(now)})
+    const record = {version:1, review, receipts:[...receipts, {jobId:context.jobId, checksum}]}
+    await replaceBoardFile(paths.review, JSON.stringify(record) + '\n')
+    return review
+  })
 }
 
 const stateColumns = '| # | Item | Category | Approved action | Evidence | Owner | State |'
@@ -238,17 +309,19 @@ export async function decideBoardItems({workspace, state, revision, ids, decisio
   return withBoardLock(paths, async () => {
     const config = await configuration(paths)
     const previous = await readSnapshot(paths)
-    if (!config || previous?.configKey !== digest(config)) throw staleReport(currentReport(config))
+    if (!config || previous?.configKey !== boardConfigKey(config)) throw staleReport(currentReport(config))
     const file = await readBoardFile(paths.decisions)
     const recorded = recordedDecisions(file)
-    if (previous.revision !== revision) throw staleReport(currentReport(config, previous, recorded))
+    if (previous.revision !== revision)
+      throw staleReport(currentReport(config, previous, recorded, undefined, await visibleReview(paths, config, previous, now)))
     const snapshot = await refreshSnapshot({paths, config, fetchItems, workspace, now, preserveChanges:true})
     if (snapshot.revision !== revision) throw staleReport(currentReport(config, snapshot, recorded))
+    const review = await visibleReview(paths, config, snapshot, now)
     const known = new Map(snapshot.items.map(item => [item.id, item]))
     const items = ids.map(id => known.get(id))
     if (items.some(item => !item?.decisionEligible)) throw statusError('Each decision must name an eligible board item', 400)
     const prior = items.map(item => recorded.get(`${item.id} ${item.basis}`))
-    if (prior.every(row => row?.decision === decision)) return currentReport(config, snapshot, recorded)
+    if (prior.every(row => row?.decision === decision)) return currentReport(config, snapshot, recorded, undefined, review)
     if (prior.some(Boolean)) throw statusError('A decision already exists for one or more selected items', 409)
     const at = snapshot.checkedAt
     const entries = items.map(({id, basis}) => ({id, basis, revision, decision, at}))
@@ -256,6 +329,6 @@ export async function decideBoardItems({workspace, state, revision, ids, decisio
     const separator = before ? (before.endsWith('\n') ? '\n' : '\n\n') : '# Board state\n\n'
     const text = before + separator + decisionSection(config, items, entries, decision, at, revision)
     await replaceBoardFile(paths.decisions, text, file?.stat ?? null)
-    return currentReport(config, snapshot, recordedDecisions({text}))
+    return currentReport(config, snapshot, recordedDecisions({text}), undefined, review)
   })
 }
