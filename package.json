@@ -22,7 +22,11 @@
     "crew-ui/vendor/",
     "skills/",
     "tools/",
+    "!tools/*.test.cjs",
     "templates/",
+    "docs/board-operations.md",
+    "docs/board-source.md",
+    "docs/scheduled-tasks.md",
     "CHANGELOG.md"
   ],
   "scripts": {
