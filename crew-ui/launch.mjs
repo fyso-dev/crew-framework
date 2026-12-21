@@ -12,7 +12,7 @@ import { capacity, wipConfig } from '../tools/wip.mjs'
 import { agentContext } from '../tools/agent-context.mjs'
 import { goalHeader, goalInput, projectGoal } from '../tools/project-goal.mjs'
 import {
-  crewToolList, acquireLock, identityPattern, developmentRoles, claudeBinary, harnessEnv, knownSession, maxText, modelPattern, readLaunchRecord, readUiState, readonlyMcpConfig, recordSession,
+  boardSnapshotTool, boardToolEnabled, crewToolList, acquireLock, identityPattern, developmentRoles, claudeBinary, harnessEnv, knownSession, maxText, modelPattern, readLaunchRecord, readUiState, readonlyMcpConfig, recordSession,
   stewardMcpConfig, stewardToolList, uiThreads, uuidPattern, writeLaunchRecord,
 } from './operator.mjs'
 import { contained, createAdapterRegistry, etendoAdapter, genericAdapter, loadAdapters } from './launch-adapters.mjs'
@@ -130,6 +130,7 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
     const steward = !flow && adapter.id === 'generic' && isStewardSession(await stewardSessionNames(state), scope)
     const sessionTools = flow ? ['mcp__crew__crew_status'] : steward ? stewardToolList(etendoProject) : crewToolList(false).filter(name =>
       ['mcp__crew__crew_status', 'mcp__crew__crew_schedule_current', 'mcp__crew__crew_schedule_new'].includes(name))
+    if (!supervisor && !flow && !steward && await boardToolEnabled(workspace, state)) sessionTools.push(boardSnapshotTool)
     if (supervisor && !flow && !steward) sessionTools.push('mcp__crew__crew_set_flow_after')
     const canAuthorizeRetry = trustedSupervisor && !steward
     if (canAuthorizeRetry) sessionTools.push('mcp__crew__crew_authorize_flow_retry')

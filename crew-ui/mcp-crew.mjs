@@ -9,7 +9,7 @@ import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import {
-  chatSessions, groupedTaskView, projectSessionNames, completionAgents, flowCatalog, developmentRoles, harnessEnv, identityPattern, maxText, queueUiAction, readRegistry, readUiState, stewardToolList,
+  boardToolEnabled, chatSessions, groupedTaskView, projectSessionNames, completionAgents, flowCatalog, developmentRoles, harnessEnv, identityPattern, maxText, queueUiAction, readRegistry, readUiState, stewardToolList,
   ticketPattern, uiThreads, workspaceId,
   readProjectChat,
 } from './operator.mjs'
@@ -20,7 +20,8 @@ import { launch, launchProjectSession, resolveProjectAdapter, scopeLock } from '
 import { createAdapterRegistry, loadAdapters } from './launch-adapters.mjs'
 import { claudeProjectsRoot, launchTarget, readRunCwds, readyLaunchTickets, sessionPlacement } from './placement.mjs'
 import { relocateSession } from './recovery.mjs'
-import { resolveCaller, scheduleCurrent, scheduleNew } from './scheduler.mjs'
+import { resolveCaller, scheduleCurrent, scheduleNew, schedulePreview } from './scheduler.mjs'
+import { boardSnapshotDefinition, mcpBoardSnapshot } from './board-mcp.mjs'
 import { diagnoseSessions, readSession } from './session-read.mjs'
 import { createTicketWorktree, readWorktreeJournal } from './worktree-action.mjs'
 
@@ -141,6 +142,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
   const supervisor = mode === 'supervisor'
   const readonly = mode === 'readonly' || mode === 'flow' || supervisor
   const steward = mode === 'steward'
+  const boardAllowed = mode === 'operator' || mode === 'readonly'
   const stewardAllowed = steward ? new Set(stewardToolList(etendo).map(name => name.slice('mcp__crew__'.length))) : null
   if (readonly && !identityPattern.test(ticket)) throw Error('Invalid ticket')
   if (ticket && !identityPattern.test(ticket)) throw Error('Invalid ticket')
@@ -163,15 +165,16 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
     if (method === 'tools/list') {
       const roles = await developmentRoles(workspace)
       if (mode === 'flow') return reply({tools:readonlyTools})
+      const boardTools = boardAllowed && await boardToolEnabled(workspace,state) ? [boardSnapshotDefinition] : []
       if (readonly) {
-        const tools = [...readonlyTools, ...scheduleTools(roles)]
+        const tools = [...readonlyTools, ...scheduleTools(roles), ...boardTools]
         if (supervisor) tools.push(supervisorTool)
         if (supervisor && env.CREW_MCP_SHOW_RETRY === '1') tools.push(authorizeRetryTool)
         return reply({tools})
       }
       const tickets = etendo ? [...taskTools(roles), ...worktreeTools, readSessionTool, clearStaleTool] : []
       const {taskStatusLabels,flowPolicy} = await readWorkflow(state)
-      const all = [...projectTools(taskStatusLabels,flowPolicy,etendo), ...tickets, ...scheduleTools(roles), ...projectSessionTools(roles)]
+      const all = [...projectTools(taskStatusLabels,flowPolicy,etendo), ...tickets, ...scheduleTools(roles), ...projectSessionTools(roles), ...boardTools]
       return reply({tools:steward ? all.filter(tool => stewardAllowed.has(tool.name)) : all})
     }
     if (method === 'tools/call') {
@@ -227,6 +230,10 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           return text({project:basename(workspace), workspace, etendo, launchAdapters:adapters.ids(), ...(etendo ? {readyTickets:await readyLaunchTickets(workspace), staleTasks:(await taskLocks(state)).filter(item => item.state === 'stale').map(({ticket:at, kind, cause, pid, sessionId}) => ({ticket:at, kind, cause, pid, sessionId})),
               unacknowledgedStale:(await staleRecords(state)).map(({ticket:at, kind, cause, detectedAt}) => ({ticket:at, kind, cause, detectedAt}))} : {}),
             page:{connected:Boolean(ui?.fresh), selectedTicket:ui?.fresh ? ui.ticket : null, tickets:ui?.fresh ? ui.tickets : []}})
+        }
+        if (name === boardSnapshotDefinition.name) {
+          if (!boardAllowed) return fail('This session cannot inspect the board report')
+          return text(await mcpBoardSnapshot({workspace,state,args}))
         }
         if (mode === 'flow') return fail('Flow stages cannot schedule or manage work')
         if (name === 'crew_schedule_current' || name === 'crew_schedule_new') {
@@ -337,7 +344,12 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           const observed = await groupedTaskView(state,names)
           const extra = (ui?.tickets ?? []).filter(name => !Object.hasOwn(observed.sessionGroups,name))
           const view = extra.length ? await groupedTaskView(state,[...names,...extra]) : observed
-          return text({...templates, flows, pendingApprovals, ...view, project:basename(workspace), connected:Boolean(ui?.fresh), ageMs:ui ? Date.now() - ui.at : null, selectedTicket:ui?.ticket ?? '', tickets:ui?.tickets ?? [],
+          const scheduled = await schedulePreview(state).catch(() => null)
+          const pending = scheduled?.filter(job => job.status === 'pending')
+          const now = Date.now()
+          const scheduler = {running:ui?.fresh ? ui.schedulerRunning ?? null : null,
+            pending:pending?.length ?? null, overdue:pending?.filter(job => Date.parse(job.dueAt) <= now).length ?? null}
+          return text({...templates, flows, pendingApprovals, ...view, scheduler, project:basename(workspace), connected:Boolean(ui?.fresh), ageMs:ui ? Date.now() - ui.at : null, selectedTicket:ui?.ticket ?? '', tickets:ui?.tickets ?? [],
             selectedSession:threads.some(item => item.sessionId === ui?.session) ? ui.session : '', live:ui?.live ?? null,
             threads, recentActions:ui?.acks ?? [], ...(ui?.fresh ? {} : {hint:'The Crew page is not open on this project'})})
         }

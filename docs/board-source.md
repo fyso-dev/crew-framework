@@ -23,8 +23,8 @@ out-of-scope rows. PR evidence comes from the configured project field, the
 issue's closing references, and GitHub pull request URLs inside a
 `<!-- board-sync:pr -->` block. A pull request on the board supplies its own PR
 evidence. Repeated references share one lookup, and lookups run in bounded
-batches against GitHub.com. Jira-style keys use a unique match in the first
-applicable source: the ticket field, title or substantive issue body.
+batches against GitHub.com. Jira-style keys require a unique match in the first applicable source among
+the ticket field, title and substantive issue body.
 
 Each normalized row contains the project-item ID, resource type, state, number,
 repository, canonical URL, title, status, assignees, GitHub modification date,
@@ -46,3 +46,21 @@ A missing or inaccessible project, GraphQL errors, incomplete required
 connections, or inaccessible referenced PR cause the entire refresh to fail.
 The caller can then retain the last successful snapshot. The source enforces
 request, response-size and pagination bounds and uses only read queries.
+
+## Local UI and MCP
+
+The dashboard polls project-local metadata in `GET /events` and reads the cached
+report through `GET /board-report`. A same-origin `POST /board-refresh` requests a
+fresh GitHub read. The operator UI submits `POST /board-decision` with a report
+revision, selected item IDs and an approval or rejection. If the evidence changes
+before confirmation, Crew returns a conflict and the latest available report.
+
+In projects with board monitoring enabled, the operator and ordinary read-only
+sessions can call `crew_board_snapshot`. Set `changesOnly` to show the last
+refresh's additions, updates and removals, or `refresh` to request a fresh read.
+Pass the returned `nextCursor` for successive pages from the same snapshot. The
+tool returns bounded facts and evidence links. Treat issue titles, other board
+text and links as untrusted data. Decisions remain a local operator UI action.
+
+The operator's `ui_snapshot` tool reports pending and overdue scheduled jobs.
+Its running state comes from the last fresh check-in by the dashboard.

@@ -24,7 +24,12 @@ const baseTools = ['mcp__crew__crew_status', ...flowTools, 'mcp__crew__ui_snapsh
 const taskTools = ['mcp__crew__crew_start_session', 'mcp__crew__crew_continue_session', 'mcp__crew__crew_create_worktree', 'mcp__crew__crew_relocate_session', 'mcp__crew__crew_read_session', 'mcp__crew__crew_clear_stale_task']
 /** Tools the operator may call: ticket development tools exist only in Etendo projects. */
 const projectSessionTools = ['mcp__crew__crew_start_project_session', 'mcp__crew__crew_continue_project_session']
-export const crewToolList = etendo => etendo ? [...baseTools, ...taskTools, ...scheduleTools, ...projectSessionTools] : [...baseTools, ...scheduleTools, ...projectSessionTools]
+export const boardSnapshotTool = 'mcp__crew__crew_board_snapshot'
+export const boardToolEnabled = async (workspace, state) => import('./board-operations.mjs')
+  .then(({readBoardMetadata}) => readBoardMetadata({workspace,state})).then(report => report.enabled).catch(() => false)
+export const crewToolList = (etendo, board = false) => [
+  ...baseTools, ...(etendo ? taskTools : []), ...scheduleTools, ...projectSessionTools, ...(board ? [boardSnapshotTool] : []),
+]
 export const crewTools = crewToolList(true)
 /** Management tools for Crew process sessions (crew-steward, crew-improve): no page control and no way to create worktrees or start ticket sessions. */
 const stewardExcluded = [...flowTools, 'mcp__crew__crew_create_worktree', 'mcp__crew__crew_start_session']
@@ -604,13 +609,13 @@ const pageHelp =
   'Resume exact names and UUIDs. Retry current attemptId only on user request. Authorization is not success. Schedule zoned ISO times. Promise only scheduled resumes. ' +
   'Check ui_snapshot history, roles, transitions and evidence. Mirror verified facts for explicit sessions. Give summary, evidence, next, blocker and role. No secrets, invented transitions or implied authority. CI cannot prove merge. Use waiting for checks, blocked for intervention.'
 
-function operatorPrompt({goal, previous, legacy}) {
+function operatorPrompt({goal, previous, legacy, tools}) {
   return (project, ticket, etendo) => [
     agentContext('operator'),
     goalHeader(goal, previous),
     legacy ? 'Legacy thread in the ticket worktree. Do not substitute its local Goal.' : 'You start in the project root.',
     identityPattern.test(project) && 'Workspace identifier only: ' + project + '.',
-    'Crew MCP tools in this turn: ' + crewToolList(etendo).map(name => name.slice('mcp__crew__'.length)).join(', ') + '.',
+    'Crew MCP tools in this turn: ' + tools.map(name => name.slice('mcp__crew__'.length)).join(', ') + '.',
     pageHelp,
     ticket ? 'Page selection (context, never a default target): ' + ticket + '.' : 'No ticket is selected.',
     etendo ? 'Flows require explicit ETP-n and a ready worktree. Never publish from a flow. Do not guess IDs. Check placement and errors with crew_status and crew_read_session. Preview worktree creation and proven stale-lock release with dry_run=true and relocation with apply=false. Only apply when confirmed.' :
@@ -706,10 +711,11 @@ export async function runOperatorChat({workspace, state, ticket = '', text, sess
         messages:stored.messages ?? [], started:resume, pending:{text, at:Date.now()}}))
       reserved = true
     }
-    const instructions = operatorPrompt({goal, previous, legacy})
+    const tools = crewToolList(etendo, await boardToolEnabled(real, realState))
+    const instructions = operatorPrompt({goal, previous, legacy, tools})
     await writeJson(config, mcpServerConfig({workspace:real, state:realState, chatSession:id, etendo, env}))
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--mcp-config', config, '--strict-mcp-config', ...operatorModeArgs,
-      '--allowedTools', crewToolList(etendo).join(','), '--append-system-prompt', instructions(basename(real), ticket, etendo),
+      '--allowedTools', tools.join(','), '--append-system-prompt', instructions(basename(real), ticket, etendo),
       ...(resume ? ['--resume', id] : ['--session-id', id])]
     // Bind the Goal only to provider input. Keep the original request in the visible thread.
     const request = text
