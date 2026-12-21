@@ -1,4 +1,4 @@
-// The one cheap-model call behind the short descriptions of agent sessions: `claude -p --model haiku` with the
+// The one cheap-model call behind every short description (operator threads, agent sessions): `claude -p --model haiku` with the
 // CLI's own login, no tools, nothing persisted. A single shared queue (concurrency 1) and an hourly cap protect the spend.
 import {spawn} from 'node:child_process'
 import {mkdirSync} from 'node:fs'
@@ -24,7 +24,7 @@ const fit = (value,max) => {
 }
 export const clean = (value,max) => String(value ?? '').replace(/\s+/g,' ').trim().slice(0,max)
 
-const system = 'Describes conversaciones de un proyecto de software (sesiones de agentes). Responde SOLO con un objeto JSON de una línea, sin texto extra ni bloques de código: ' +
+const system = 'Describes conversaciones de un proyecto de software (hilos con un operador o sesiones de agentes). Responde SOLO con un objeto JSON de una línea, sin texto extra ni bloques de código: ' +
   '{"title":"...","summary":"..."}. "title": tema en español, máximo 60 caracteres, sin punto final (ej: "Protocolo de merge y aprendizaje"). ' +
   '"summary": estado actual o próximo paso en español, máximo 140 caracteres (ej: "Flujos 6769 y 6750 relanzados; esperan publicación. Falta tu OK para push."). ' +
   'Mensajes cortos del usuario ("si", "2") son solo contexto: describe el tema real.'

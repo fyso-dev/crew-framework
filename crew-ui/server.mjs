@@ -17,12 +17,15 @@ import { claudeEvents } from './claude.mjs'
 import { crewFiles, crewCatalog } from './crew.mjs'
 import { bounded } from './redact.mjs'
 import { codexConversations } from './transcripts.mjs'
-import { codexThreadId } from '../tools/state-root.mjs'
+import { maxBytes, operatorTask, projectBindings, recentLines, row } from './operator-task.mjs'
 import { readHeartbeats } from '../tools/run-liveness.mjs'
 import { enqueueQuestion, InboxRequestError, listQuestions, questionTicket, readQuestion } from '../tools/supervisor-inbox.mjs'
 
 import { trackCrewChanges } from './changes.mjs'
-import { chatSessions, groupedTaskView, flowCatalog, consumeUiActions, developmentRoles, identityPattern, maxText, ownedSessions, readProjectChat, readRegistry, readThread, readUiState, runOperatorChat, sanitizeUiState, ticketPattern, uiThreads, uuidPattern, workspaceId, writeUiState } from './operator.mjs'
+import { controlJob, drainOperatorJobs, listJobs as operatorJobs, submitJob, waitForOperatorJobs } from './operator-jobs.mjs'
+import { operatorUpdates, operatorThread } from './operator-updates.mjs'
+import { createSummarizer } from './operator-summary.mjs'
+import { chatSessions, groupedTaskView, flowCatalog, consumeUiActions, developmentRoles, identityPattern, maxText, ownedSessions, readRegistry, readUiState, runOperatorChat, sanitizeUiState, ticketPattern, uiThreads, uuidPattern, workspaceId, writeUiState } from './operator.mjs'
 import { claudeProjectsRoot, readRunCwds, readyLaunchTickets, sessionPlacement } from './placement.mjs'
 import { relocateSession } from './recovery.mjs'
 import { createAgentSummaries } from './agent-summary.mjs'
@@ -47,27 +50,7 @@ const template = (await readFile(new URL('./index.html', import.meta.url), 'utf8
   .replace('/*__MARKDOWN__*/', () => markdown)
   .replace('/*__OPERATOR_CHAT__*/', () => operatorChat)
   .replace('/*__CONVERSATIONS__*/', () => conversations)
-const row = /^(\S+) {2}(\S+) {2}(\S+) {2}(\S+) {2}(.*)$/
 const message = /^MODEL (\S+) MESSAGE (.*)$/
-const maxBytes = 512 * 1024
-
-async function recentLines(log, {privateFile = false} = {}) {
-  let file
-  try { file = await open(log, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK) }
-  catch (error) { if (error.code === 'ENOENT') return []; throw error }
-  try {
-    const stat = await file.stat()
-    if (!stat.isFile()) throw new Error('Expected a regular log file')
-    if (privateFile && (stat.nlink !== 1 || (stat.mode & 0o077))) return []
-    const start = Math.max(0, stat.size - maxBytes)
-    const buffer = Buffer.alloc(stat.size - start)
-    const { bytesRead } = await file.read(buffer, 0, buffer.length, start)
-    const lines = buffer.subarray(0, bytesRead).toString('utf8').split('\n')
-    if (start) lines.shift()
-    lines.pop()
-    return lines
-  } finally { await file.close() }
-}
 
 async function recentEvents(log, {etendo}) {
   return (await recentLines(log)).slice(-2000).flatMap(line => {
@@ -88,32 +71,6 @@ async function recentEvents(log, {etendo}) {
 }
 
 const identityPart = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/
-async function projectBindings(state) {
-  const bindings = new Map()
-  const directory = resolve(state,'sessions')
-  if (!(await lstat(directory).catch(() => null))?.isDirectory()) return bindings
-  const lines = await recentLines(resolve(directory,'codex-links.jsonl'), {privateFile:true}).catch(() => [])
-  for (const line of lines) {
-    let binding
-    try { binding = JSON.parse(line) } catch { continue }
-    if (typeof binding?.id !== 'string' || !codexThreadId.test(binding.id) ||
-        typeof binding.session !== 'string' || !identityPart.test(binding.session) ||
-        typeof binding.agent !== 'string' || !identityPart.test(binding.agent) ||
-        typeof binding.started !== 'string' || !Number.isFinite(Date.parse(binding.started))) continue
-    const id = binding.id.toLowerCase()
-    const prior = bindings.get(id)
-    if (prior === null) continue
-    if (prior && (prior.session !== binding.session || prior.agent !== binding.agent)) {
-      bindings.set(id,null)
-      continue
-    }
-    if (prior) prior.starts.add(binding.started)
-    else bindings.set(id,{id,session:binding.session,agent:binding.agent,starts:new Set([binding.started])})
-  }
-  for (const [id, binding] of bindings) if (!binding) bindings.delete(id)
-  return bindings
-}
-
 export async function projectOptimization(state, events) {
   const scope = {etendo:false}
   const tickets = progress(events.filter(event => event.requested),scope)
@@ -281,7 +238,19 @@ const escapeHtml = text => text.replace(/[&<>"']/g, character => ({
   '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;',
 })[character])
 
-async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots = [], navigation = '', devVersion, schedulerControl, operatorHeartbeatMs = 60000} = {}) {
+// A project queue is independent of its scheduled tasks. Polling chat history never starts work.
+function operatorQueue(options) {
+  let pending
+  const resume = () => {
+    pending ??= drainOperatorJobs(options)
+      .catch(() => {}).finally(() => { pending = undefined })
+  }
+  const timer = setInterval(resume, 30000).unref()
+  resume()
+  return () => { clearInterval(timer); return pending }
+}
+
+async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots = [], navigation = '', devVersion, drainSignal, schedulerControl, operatorHeartbeatMs = 60000} = {}) {
   const log = resolve(logPath)
   const state = dirname(log)
   const workspace = await realpath(resolve(state,'..'))
@@ -297,8 +266,16 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
   // The operator is a project agent: Etendo projects and every project opened through the global picker in Claude mode.
   const operator = mode === '--claude' && (etendo || Boolean(navigation))
   const project = workspaceId(workspace)
+  const poll = operator && operatorUpdates({workspace,state})
   // Short descriptions of agent sessions (a cheap model, rate-limited). CREW_THREAD_SUMMARIES=0 turns it off.
   const agentSummaries = mode === '--claude' && process.env.CREW_THREAD_SUMMARIES !== '0' ? createAgentSummaries({state}) : null
+  // Short thread descriptions for the operator list: a cheap model, one call at a time, only for threads whose latest job finished.
+  if (operator && process.env.CREW_THREAD_SUMMARIES !== '0') {
+    const summarize = createSummarizer({state})
+    const tick = () => operatorJobs({workspace,state}).then(summarize).catch(() => {})
+    setTimeout(tick,3000).unref()
+    setInterval(tick,15000).unref()
+  }
   // Loaded on the first launch: trusted adapters come only from the environment of whoever started Crew, as for the MCP.
   let registry
   const launchAdapters = () => registry ??= loadAdapters(process.env.CREW_LAUNCH_ADAPTERS ?? '')
@@ -452,23 +429,27 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
           model:url.searchParams.get('model') ?? undefined, startWithoutChanges:flag('start_without_changes'), env:process.env, chatIds, feedIds}))
       } catch (error) { return json(error.status ?? 500, {error:error.code ? error.message : 'Ticket action failed', code:error.code, ...(error.recovery ? {recovery:error.recovery} : {})}) }
     }
-    if (operator && req.method === 'POST' && /^\/operator-(?:chat|ui\/(?:state|actions))(?:\?|$)/.test(req.url ?? '')) {
+    if (operator && req.method === 'POST' && /^\/operator-(?:chat|job|ui\/(?:state|actions))(?:\?|$)/.test(req.url ?? '')) {
       const origin = 'http://' + host
       const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
       const site = req.headers['sec-fetch-site']
       const type = String(req.headers['content-type'] ?? '').split(';')[0].trim()
+      const jobRoute = /^\/operator-job(?:\?|$)/.test(req.url)
       if (req.socket.remoteAddress !== '127.0.0.1' && req.socket.remoteAddress !== '::ffff:127.0.0.1' ||
           req.headersDistinct.host?.length !== 1 || (site && site !== 'same-origin') ||
-          req.headers.origin !== origin || req.headers['x-crew-request'] !== 'operator' || type !== 'text/plain') {
+          req.headers.origin !== origin || req.headers['x-crew-request'] !== 'operator' ||
+          req.headersDistinct['content-type']?.length !== 1 || type !== (jobRoute ? 'application/json' : 'text/plain')) {
         req.resume(); return json(403, {error:'Forbidden'})
       }
       const url = new URL(req.url, origin)
+      if (jobRoute && req.url !== '/operator-job') { req.resume(); return json(400, {error:'Invalid request'}) }
       const chat = url.pathname === '/operator-chat'
       // The ticket is optional context (the page's selection), never a requirement: the operator belongs to the project.
       const ticket = url.searchParams.get('ticket') ?? '', session = url.searchParams.get('session') || undefined
       if ([...url.searchParams.keys()].some(key => !(chat ? ['ticket', 'session'] : ['ticket']).includes(key)) ||
           (ticket && !identityPattern.test(ticket)) || (session && !uuidPattern.test(session))) { req.resume(); return json(400, {error:'Invalid request'}) }
-      const limit = chat ? maxText : url.pathname.endsWith('/state') ? 16384 : 16
+      // JSON escapes can occupy six bytes each. Check decoded text separately.
+      const limit = jobRoute ? maxText * 6 + 640 : chat ? maxText : url.pathname.endsWith('/state') ? 16384 : 16
       const chunks = []; let size = 0
       for await (const chunk of req) {
         size += chunk.length
@@ -478,6 +459,27 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       if (size > limit) return json(413, {error:'Message too long'})
       const body = Buffer.concat(chunks).toString('utf8')
       try {
+        if (jobRoute) {
+          let request
+          try { request = JSON.parse(body) } catch { return json(400, {error:'Invalid JSON'}) }
+          if (!request || typeof request !== 'object' || Array.isArray(request))
+            return json(400, {error:'Invalid operator job'})
+          const {text,parentId,id,action,scope,task} = request
+          const uuid = value => typeof value === 'string' && uuidPattern.test(value)
+          const keys = Object.keys(request)
+          const rootJob = parentId === undefined && (scope === 'thread' || (task === undefined && (scope === undefined || scope === 'global')))
+          const followUp = uuid(parentId) && scope === undefined && task === undefined
+          if (keys.every(key => ['text','parentId','scope','task'].includes(key)) && typeof text === 'string' &&
+              text.trim() && (rootJob || followUp)) {
+            if (Buffer.byteLength(text) > maxText) return json(413, {error:'Message too long'})
+            const key = task === undefined ? undefined : await operatorTask(state,task,recentMarkers)
+            return json(200, {job:await submitJob({workspace,state,text,etendo,parentId,scope,task:key})})
+          }
+          if (keys.length === 2 && uuid(id) && ['cancel','prioritize'].includes(action)) {
+            return json(200, {job:await controlJob({workspace,state,id,action,etendo})})
+          }
+          return json(400, {error:'Invalid operator job'})
+        }
         if (chat) {
           // A browser gives up on a response with no headers after about 5 minutes, while the turn keeps running. A long turn
           // answers 200 early and pads with spaces; a failure then travels in the body as `error`.
@@ -502,14 +504,31 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       } catch (error) { return json(error.status ?? 500, {error:error.status ? error.message : 'Operator request failed'}) }
     }
     // The project thread for a (re)loaded or new page: read only, never starts Claude. Same guards as the POST routes, no body, no query.
-    if (operator && req.method === 'GET' && req.url === '/operator-chat') {
+    const updates = /^\/operator-updates(?:\?|$)/.test(req.url)
+    if (operator && req.method === 'GET' && (req.url === '/operator-chat' || updates)) {
       const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
       const site = req.headers['sec-fetch-site']
       if (req.headers['x-crew-request'] !== 'operator') return send(404, 'text/plain', 'Not found')
       if (req.socket.remoteAddress !== '127.0.0.1' && req.socket.remoteAddress !== '::ffff:127.0.0.1' ||
           req.headersDistinct.host?.length !== 1 || (site && site !== 'same-origin') || (req.headers.origin && req.headers.origin !== 'http://' + host)) return json(403, {error:'Forbidden'})
-      // Read-only facts for the chat's "Detalles": the directory the operator runs in and how many Claude sessions the project thread has used.
-      try { return json(200, {...await readThread(state, workspace), details:{name:basename(workspace), cwd:workspace, sessions:(await readProjectChat(state, workspace)).sessions.length}}) } catch { return json(500, {error:'Operator request failed'}) }
+      try {
+        if (updates) {
+          const args = new URL(req.url,'http://'+host).searchParams
+          if ([...args.keys()].some(key=>key!=='cursor') || args.getAll('cursor').length>1)
+            return json(400,{error:'Invalid request'})
+          const client = new AbortController()
+          const disconnect = () => client.abort()
+          res.once('close',disconnect)
+          try {
+            const signal = drainSignal ? AbortSignal.any([client.signal,drainSignal]) : client.signal
+            const delta = await poll(args.get('cursor'),signal)
+            if (res.destroyed) return
+            return delta ? json(200,delta) : send(204,'application/json','')
+          } finally { res.off('close',disconnect) }
+        }
+        const [thread,jobs] = await Promise.all([operatorThread({state,workspace}),operatorJobs({workspace,state})])
+        return json(200, {...thread,jobs})
+      } catch { return json(500, {error:'Operator request failed'}) }
     }
     // "Iniciar" and "Archivar" of the page. Local, same origin and this project only; launching also needs the operator's mode.
     const approval = req.url === '/flow-approval'
@@ -767,6 +786,7 @@ export async function startUi(logPath, options = {}) {
   let scheduler
   server.on('close', () => scheduler?.stop())
   server.listen(port, '127.0.0.1', async () => {
+    if (operator) server.once('close',operatorQueue({workspace,state,etendo}))
     scheduler = projectScheduler({workspace, state, etendo, operator, mode})
     const url = `http://127.0.0.1:${server.address().port}/`
     if (etendo) {
@@ -809,6 +829,7 @@ async function readProjectRegistry(file) {
 export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode, dev = false, devProjects = new Set(), onDevScheduler} = {}) {
   const devVersion = dev ? randomUUID() : undefined
   const writes = new Set()
+  const drain = dev ? new AbortController() : undefined
   const initial = await realpath(stateRoot)
   const etendo = etendoMode ? initial : undefined
   const registry = resolve(initial,'.crew','global-projects.json')
@@ -820,6 +841,7 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
   let pendingSave = Promise.resolve()
   // One scheduler per saved project, started with the server: a restart picks up due tasks without anybody opening the page.
   const schedulers = new Map()
+  const queues = new Map()
   let listening = false
   const stopping = new Map()
   function stopScheduler(path) {
@@ -841,9 +863,11 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
     return {available:available && !stopping.has(path), running:schedulers.has(path)}
   }
   async function schedule(path) {
-    if ((dev && !devProjects.has(idFor(path))) || !listening || schedulers.has(path)) return
+    if (!listening || mode !== '--claude' || schedulers.has(path)) return
     const workspace = await projectPath(path).catch(() => null)
     if (!workspace || !listening || schedulers.has(path)) return
+    if (!queues.has(path)) queues.set(path,operatorQueue({workspace,state:resolve(workspace,'.crew'),etendo:path === etendo}))
+    if (dev && !devProjects.has(idFor(path))) return
     if (dev) return control(workspace,idFor(path),true)
     const scheduler = projectScheduler({workspace, state:resolve(workspace,'.crew'), etendo:path === etendo, operator:true, mode})
     if (scheduler) schedulers.set(path, scheduler)
@@ -934,7 +958,7 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
     const id = route[1]
     if (!active.has(id)) {
       active.set(id, projectPath(workspace).then(path => createProjectUi(resolve(path,'.crew','live.log'),
-        {etendo:path === etendo, mode, devVersion, schedulerControl:dev ? enabled => control(path,id,enabled) : undefined,
+        {etendo:path === etendo, mode, devVersion, drainSignal:drain?.signal, schedulerControl:dev ? enabled => control(path,id,enabled) : undefined,
           navigation:() => navigation(id)})).catch(error => {
         active.delete(id)
         throw error
@@ -964,13 +988,18 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
   if (dev) server.drain = async () => {
     listening = false
     for (const path of schedulers.keys()) stopScheduler(path)
-    await Promise.allSettled(stopping.values())
+    await Promise.allSettled([...stopping.values(), ...[...queues.values()].map(stop => stop())])
+    queues.clear()
+    if (mode === '--claude') await waitForOperatorJobs()
     while (writes.size) await Promise.allSettled(writes)
+    drain.abort()
     await new Promise(done => server.close(done))
     await Promise.allSettled([...writes, pendingSave])
   }
   listening = true
   server.on('close', () => {
+    for (const stop of queues.values()) stop()
+    queues.clear()
     listening = false
     for (const path of schedulers.keys()) stopScheduler(path)
   })
