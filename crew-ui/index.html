@@ -721,6 +721,7 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
     <div class="board-actions">
       <button class="pill soft" id="board-refresh" type="button">Actualizar tablero</button>
       <button class="pill line" id="board-download" type="button" hidden>Descargar JSON</button>
+      <button class="pill line" id="board-markdown" type="button" hidden>Descargar Markdown</button>
     </div>
   </div>
   <dl id="board-counts" class="board-counts" hidden></dl>
@@ -732,7 +733,7 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
 <div id="board-controls" class="board-toolbar" hidden>
   <div class="board-filters">
     <label>Mostrar <select id="board-filter"><option value="focus">Novedades y pendientes</option><option value="goal">Del objetivo</option><option value="pending">Solo decisiones pendientes</option><option value="all">Todos los ítems</option><option value="unchanged">Sin cambios</option></select></label>
-    <label>Recomendación <select id="board-category"><option value="">Todas</option><option value="PIPELINE">Revisar PR</option><option value="OWNER">Revisión del responsable</option><option value="DONE">Entrega verificada</option><option value="STALE">Sin recurrencias</option></select></label>
+    <label>Recomendación <select id="board-category"><option value="">Todas</option><option value="PIPELINE">Revisar PR</option><option value="OWNER">Revisión del responsable</option><option value="DONE">Entrega verificada</option><option value="STALE">Revisar vigencia</option></select></label>
     <small id="board-visible-count"></small>
   </div>
   <div class="board-actions">
@@ -1395,8 +1396,18 @@ const boardActions = new Map([
   ['Verify delivery for the recorded workflow run.','Verificar la entrega de la ejecución registrada.'],
   ['Review the available evidence and identify the item’s next step.','Revisar la evidencia disponible y definir el próximo paso.'],
 ]);
-const boardCategoryLabels = new Map([['PIPELINE','Revisar PR'],['OWNER','Revisión del responsable'],['DONE','Entrega verificada'],['STALE','Sin recurrencias']]);
-const boardActionLabel = item => boardActions.get(item.recommendation?.action) ?? item.recommendation?.action;
+const boardCategoryLabels = new Map([['PIPELINE','Revisar PR'],['OWNER','Revisión del responsable'],['DONE','Entrega verificada'],['STALE','Revisar vigencia']]);
+function boardCategoryLabel({recommendation}) {
+  if (recommendation?.category === 'STALE') {
+    if (recommendation.reason === 'inactivity') return 'Inactividad';
+    if (recommendation.reason === 'datadog') return 'Cero recurrencias en la ventana de Datadog';
+  }
+  return boardCategoryLabels.get(recommendation?.category);
+}
+function boardActionLabel({recommendation}) {
+  if (recommendation?.reason === 'inactivity') return 'Revisar el período de inactividad con el responsable y decidir el próximo paso del ítem.';
+  return boardActions.get(recommendation?.action) ?? recommendation?.action;
+}
 const boardNode = id => document.querySelector('#' + id);
 const boardDialog = boardNode('board-confirm');
 const boardDate = value => typeof value === 'string' && value ? flowDate(value) : '';
@@ -1446,6 +1457,7 @@ function boardPrSummary(prs) {
     [pr => ['FAILURE','ERROR'].includes(pr.checks),'con checks fallidos'],
     [pr => ['PENDING','EXPECTED'].includes(pr.checks),'con checks pendientes'],
     [pr => pr.reviewDecision === 'CHANGES_REQUESTED','con cambios pedidos'],
+    [pr => pr.linkVerified === false,'sin vínculo confirmado'],
     [pr => pr.state === 'OPEN','abiertos'],
   ];
   for (const [match,label] of flags) {
@@ -1493,7 +1505,7 @@ function renderBoardItem(item, pending) {
   head.append(title);
   row.append(head);
   const added = boardChangeIds('added').has(item.id), changed = boardChangeIds('changed').has(item.id);
-  const state = [item.ticket,item.status,boardCategoryLabels.get(item.recommendation?.category),
+  const state = [item.ticket,item.status,boardCategoryLabel(item),
     added ? 'Nuevo' : changed ? 'Con cambios' : '',item.unevidenced ? 'Sin evidencia' : '',
     item.decision?.decision === 'approve' ? 'Aprobada' : item.decision?.decision === 'reject' ? 'Rechazada' : '']
     .filter(value => typeof value === 'string' && value).join(' · ');
@@ -1524,14 +1536,17 @@ function renderBoardItem(item, pending) {
   for (const pr of Array.isArray(item.prs) ? item.prs : []) {
     const line = element('li');
     line.append(boardLink(pr.url,pr.number ? 'PR #' + pr.number : 'Pull request'));
-    const notes = [pr.state,(pr.baseRefName ?? pr.base),boardDate(pr.mergedAt ?? pr.updatedAt)].filter(Boolean);
+    const notes = [pr.state,(pr.baseRefName ?? pr.base),boardDate(pr.mergedAt ?? pr.updatedAt),
+      pr.linkVerified === false ? 'Referencia del cuerpo sin vínculo confirmado' : ''].filter(Boolean);
     if (notes.length) line.append(' · ' + notes.join(' · '));
     records.append(line);
   }
   for (const evidence of Array.isArray(item.evidence) ? item.evidence : []) {
     const line = element('li');
-    line.append(boardLink(evidence.url,evidence.label ?? evidence.kind ?? 'Evidencia'),
-      evidence.at ? ' · ' + boardDate(evidence.at) : '');
+    const range = evidence.windowStart && evidence.windowEnd ?
+      'Ventana ' + boardDate(evidence.windowStart) + ' a ' + boardDate(evidence.windowEnd) : '';
+    const details = [boardDate(evidence.at),range].filter(Boolean).join(' · ');
+    line.append(boardLink(evidence.url,evidence.label ?? evidence.kind ?? 'Evidencia'),details ? ' · ' + details : '');
     records.append(line);
   }
   detail.append(records.childElementCount ? records : element('p','Sin evidencia registrada.','board-meta'));
@@ -1564,6 +1579,7 @@ function renderBoardReport() {
   boardNode('board-checked').textContent = !known ? 'Todavía no hay un informe guardado.' :
     'Última verificación ' + boardDate(boardReport.checkedAt);
   for (const id of ['board-download','board-counts','board-controls']) boardNode(id).hidden = !known;
+  boardNode('board-markdown').hidden = !known || !boardReport?.markdown;
   boardNode('board-annex').hidden = !boardReport?.markdown;
   boardNode('board-annex').querySelector('pre').textContent = boardReport?.markdown ?? '';
   const counts = boardNode('board-counts');
@@ -1664,17 +1680,22 @@ boardNode('board-select').onclick = () => {
   renderBoardItems();
 };
 boardNode('board-clear').onclick = () => { boardSelected.clear(); renderBoardItems(); showBoardReport(); };
-boardNode('board-download').onclick = () => {
-  if (!boardReport?.revision) return;
-  const file = new Blob([JSON.stringify(boardReport,null,2) + '\n'],{type:'application/json'});
+function downloadBoardFile(content, type, extension) {
+  const file = new Blob([content],{type});
   const url = URL.createObjectURL(file);
   const link = element('a');
   link.href = url;
-  link.download = 'crew-tablero-' + (boardReport.checkedAt?.slice(0,10) ?? 'informe') + '.json';
+  link.download = 'crew-tablero-' + (boardReport.checkedAt?.slice(0,10) ?? 'informe') + '.' + extension;
   document.body.append(link);
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url),1000);
+}
+boardNode('board-download').onclick = () => {
+  if (boardReport?.revision) downloadBoardFile(JSON.stringify(boardReport,null,2) + '\n','application/json','json');
+};
+boardNode('board-markdown').onclick = () => {
+  if (boardReport?.revision && boardReport.markdown) downloadBoardFile(boardReport.markdown,'text/markdown;charset=utf-8','md');
 };
 function confirmBoardDecision(decision, ids) {
   if (boardBusy || !boardReport?.revision || !ids.length || (boardMonitor?.revision && boardMonitor.revision !== boardReport.revision)) return;
@@ -4530,6 +4551,9 @@ async function load() {
         next?.focus({preventScroll:true});
         next?.setSelectionRange(editing.selectionStart,editing.selectionEnd);
       }
+    } else if (flowsView()) {
+      // A cached feed keeps the same jobs while their due times approach.
+      renderScheduledWork();
     }
 }
 async function refresh() {

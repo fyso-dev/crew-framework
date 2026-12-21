@@ -6,6 +6,8 @@ import {runInNewContext} from 'node:vm'
 const html = await readFile(new URL('./index.html',import.meta.url),'utf8')
 const source = html.slice(html.indexOf('let schedulePreview ='),html.indexOf('const retryingFlows ='))
 
+const feed = html.slice(html.indexOf("let etag = '';"),html.indexOf('async function refresh()'))
+
 function node(tag, text = '') {
   return {
     tag, textContent:text, children:[],
@@ -15,6 +17,8 @@ function node(tag, text = '') {
     querySelectorAll() { return [] },
     get childElementCount() { return this.children.length },
     setAttribute() {},
+    click() {},
+    remove() {},
     showModal() { this.open = true },
     close() { this.open = false; this.onclose?.() },
   }
@@ -26,16 +30,23 @@ function fixture(responses = []) {
     if (!nodes.has(id)) nodes.set(id,node(id))
     return nodes.get(id)
   }
-  const calls = []
-  const document = {getElementById:root,querySelector:selector => root(selector.slice(1))}
-  const ctx = {document,URL,Date,element:node,roleLabel:value => value,flowDate:value => value,
-    flows:[],schedulerControl:{available:true,running:false}, reload:async () => {},
+  const calls = [], downloads = [], contents = new Map()
+  const document = {querySelector:selector => root(selector.slice(1)),body:{append(link) { downloads.push(link) }}}
+  class BrowserURL extends URL {
+    static createObjectURL(blob) {
+      const url = 'blob:fixture-' + contents.size
+      contents.set(url,blob)
+      return url
+    }
+  }
+  const ctx = {document,URL:BrowserURL,Date,Blob,setTimeout:() => {},element:node,roleLabel:value => value,flowDate:value => value,
+    flows:[],devVersion:'',flowsView:() => true,schedulerControl:{available:true,running:false}, reload:async () => {},
     fetch:async (path,options) => {
       calls.push({path,options})
       const [status,result] = responses.shift() ?? [503,{}]
-      return {ok:status === 200,status,json:async () => result}
+      return {ok:status === 200,status,headers:{get:() => null},json:async () => result}
     }}
-  runInNewContext(source + `
+  runInNewContext(source + feed + `
     globalThis.useReport = (report, monitor = report) => { boardMonitor = monitor; applyBoardReport(report); };
     globalThis.visible = () => filteredBoardItems().map(item => item.id).join(',');
     globalThis.safeLink = boardLink;
@@ -43,8 +54,9 @@ function fixture(responses = []) {
     globalThis.usePreview = jobs => { schedulePreview = jobs; renderScheduledWork(); };
     globalThis.select = id => boardSelected.add(id);
     globalThis.selected = () => [...boardSelected].join(',');
+    globalThis.refreshFeed = load;
   `,ctx)
-  return {root,ctx,calls}
+  return {root,ctx,calls,downloads,contents}
 }
 
 const item = id => ({id,number:Number(id.slice(-1)),repo:'example/repo',title:'<img src=x>',status:'Review',evidence:[]})
@@ -125,4 +137,53 @@ test('Flujos highlights overdue jobs and stale attempts without exposing prompts
   assert.match(root('scheduler-warning').textContent,/1 trabajo vencido.*1 paso de flujo sin reserva activa/)
   assert.equal(root('schedule-jobs').children.length,2)
   assert.doesNotMatch(JSON.stringify(root('schedule-jobs')),/private prompt/)
+})
+
+test('unchanged events move a due job to Vencidas without disturbing focus or a decision draft', async () => {
+  const {root,ctx} = fixture([[304,{}]])
+  let now = Date.parse('2030-12-24T11:59:59Z')
+  ctx.Date = class extends Date { static now() { return now } }
+  ctx.document.activeElement = root('scheduler-toggle')
+  ctx.select('item1')
+  ctx.usePreview([{id:'job',session:'current',kind:'new-session',status:'pending',dueAt:'2030-12-24T12:00:00Z'}])
+  assert.equal(root('scheduler-warning').hidden,true)
+  assert.equal(root('schedule-jobs').children[0].children[0].textContent,'Próximas o en despacho')
+  now += 1000
+  await ctx.refreshFeed()
+  assert.equal(root('scheduler-warning').hidden,false)
+  assert.equal(root('schedule-jobs').children[0].children[0].textContent,'Vencidas')
+  assert.equal(ctx.document.activeElement,root('scheduler-toggle'))
+  assert.equal(ctx.selected(),'item1')
+})
+
+test('board shows unverified pull references and exports exact Markdown alongside the full JSON', async () => {
+  const {root,ctx,downloads,contents} = fixture()
+  const current = report()
+  current.checkedAt = '2030-12-24T12:00:00.000Z'
+  current.items[0].prs = [{number:43,state:'OPEN',linkVerified:false,url:'https://github.com/example/repo/pull/43'}]
+  root('board-filter').value = 'all'
+  ctx.useReport(current)
+  const markup = JSON.stringify(root('board-items'))
+  assert.match(markup,/1 sin vínculo confirmado/)
+  assert.match(markup,/Referencia del cuerpo sin vínculo confirmado/)
+  assert.equal(root('board-markdown').hidden,false)
+  root('board-download').onclick()
+  root('board-markdown').onclick()
+  assert.deepEqual(downloads.map(link => link.download),['crew-tablero-2030-12-24.json','crew-tablero-2030-12-24.md'])
+  assert.deepEqual(JSON.parse(await contents.get(downloads[0].href).text()),current)
+  assert.equal(await contents.get(downloads[1].href).text(),current.markdown)
+})
+
+test('inactive items request review while only Datadog items claim zero recurrences', () => {
+  const {root,ctx} = fixture()
+  const current = report()
+  current.items[0].recommendation = {category:'STALE',reason:'inactivity',action:'Review inactivity.'}
+  current.items[1].recommendation = {category:'STALE',reason:'datadog',action:'Review scoped Datadog results.'}
+  root('board-filter').value = 'all'
+  ctx.useReport(current)
+  const cards = root('board-items').children.map(row => JSON.stringify(row))
+  const inactive = cards.find(card => card.includes('Inactividad'))
+  assert.match(inactive,/Revisar el período de inactividad con el responsable/)
+  assert.doesNotMatch(inactive,/Cero recurrencias/)
+  assert.ok(cards.some(card => card.includes('Cero recurrencias en la ventana de Datadog')))
 })
