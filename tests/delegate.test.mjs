@@ -18,6 +18,7 @@ const profile = 'Review tax rounding against the posted invoice totals. The avai
 const assignment = 'Inspect the invoice diff in the selected commit.'
 const report = 'Verifiqué el cálculo en el commit abc123. Queda pendiente la prueba de integración.'
 const update = 'La revisión del commit abc123 confirmó el cálculo. Falta la prueba de integración.'
+const verdictUpdate = 'La revisión quedó pendiente en el commit abc123. QA debe ejecutar la prueba de integración.'
 const goal = 'Revisar HEAD $(touch unexpected) y la ruta "invoice"'
 
 function fixture(t) {
@@ -65,7 +66,7 @@ if (step === process.env.STUB_FAIL) {
   process.exitCode = 7
 } else {
   message(step === 'selection' ? process.env.STUB_SELECTION :
-    step === 'worker' ? ${JSON.stringify(JSON.stringify({report}))} : ${JSON.stringify(JSON.stringify({update}))})
+    step === 'worker' ? ${JSON.stringify(JSON.stringify({report}))} : process.env.CREW_REVIEW_VERDICT === '1' ? process.env.STUB_SUMMARY ?? ${JSON.stringify(JSON.stringify({update: verdictUpdate, verdict:'waiting'}))} : ${JSON.stringify(JSON.stringify({update}))})
   emit('turn.completed', {usage:{input_tokens:3, output_tokens:2}})
   if (step === process.env.STUB_LATE) message('{"update":"Late unverified result"}')
 }
@@ -259,4 +260,29 @@ test('a late provider message cannot replace a completed supervisor answer', t =
   assert.equal(result.status, 1)
   assert.match(result.stderr, /Codex failed during summary/)
   assert.doesNotMatch(f.log(), /Late unverified result|confirmó/)
+})
+
+test('returns a queue verdict with a Spanish conclusion, evidence and next action', t => {
+  const f = fixture(t)
+  const result = f.invoke({CREW_REVIEW_VERDICT:'1'})
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout), {verdict:'waiting', update:verdictUpdate})
+  assert.match(f.calls()[2].input, /exact reviewed SHA.*acceptance checks/i)
+})
+
+test('rejects a missing or invalid review verdict', t => {
+  for (const summary of ['{"update":"Conclusión confirmada. Evidencia abc123."}', '{"update":"Conclusión confirmada.","verdict":"maybe"}', '{"update":"x","verdict":"approved","extra":true}']) {
+    const f = fixture(t)
+    assert.equal(f.invoke({CREW_REVIEW_VERDICT:'1', STUB_SUMMARY:summary}).status, 1)
+  }
+})
+
+test('accepts each defined queue verdict', t => {
+  for (const verdict of ['waiting','changes-requested','approved']) {
+    const f = fixture(t)
+    const update = verdict === 'approved' ? 'Aprobado en abc123. Las pruebas pasaron.' : `La conclusión es ${verdict}. Revisamos abc123 y la persona responsable de QA debe actuar.`
+    const result = f.invoke({CREW_REVIEW_VERDICT:'1', STUB_SUMMARY:JSON.stringify({update, verdict})})
+    assert.equal(result.status, 0, result.stderr)
+    assert.deepEqual(JSON.parse(result.stdout), {verdict, update})
+  }
 })

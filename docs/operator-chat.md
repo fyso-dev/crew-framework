@@ -8,6 +8,8 @@ Available for the Etendo project and for every project opened through the global
 
 The operator acts as the **project supervisor**. See [Goal, system prompt and SOUL](../core/roles/README.md) for the decision protocol, what is attached on each turn and which safeguards are instructions rather than enforcement.
 
+The Etendo review panel shows queued ticket results and linked PRs and issues, including links without conversations. The trusted local adapter syncs links at startup and every five minutes. DEV and generic projects are excluded, and `CREW_ETENDO_LINK_SYNC=0` opts out. A `waiting` result requires human intervention.
+
 ## Concurrent threads
 
 Send `POST /operator-job` under the project URL with the same origin, `X-Crew-Request: operator` and `Content-Type: application/json`. The endpoint returns `{job}` immediately.
