@@ -1377,6 +1377,10 @@ function sessionFromUrl() {
 let optimization = {reports:[]};
 let all = [], usage = {}, limits = [], changes = [], instructions = {}, files = {purpose:null, roles:{}}, selected = ticketFromUrl(), chosenSession = sessionFromUrl();
 const lastThreads = new Map();
+// Static sidebar order: the earliest start ever seen per session. The event window slides (cap, polling), so a
+// start only ever moves earlier, never later, and is kept in localStorage across reloads.
+const sessionStarts = new Map();
+let sessionStartsKey = '', sessionStartsDirty = false;
 let followThread = false;
 let roleChoice = '', roleOptions = '', hasLoaded = false;
 live.checked = new URLSearchParams(location.hash.slice(1)).get('live') !== '0';
@@ -3375,9 +3379,42 @@ function render(force = false) {
   // While an agent conversation replaces the feed, it cannot be measured: use the state saved on opening.
   const pinned = force || (live.checked && (threadPane.hidden ? feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90 : feedWasPinned));
   const sessionEvents = all.filter(event => event.type !== 'activity' || isConversationActivity(event.action));
-  const keys = [...new Set([...sessionEvents].reverse().map(e => taskKey(e.session))
+  // Static order: newest start first. A session's start never moves later, so rows do not jump while it runs.
+  // Source, best first: flow run createdAt (persisted by the server), else its first handoff in the task history,
+  // else its earliest event. Only the minimum ever seen is kept (see sessionStarts), so a sliding window is harmless.
+  const startsKey = 'crew.session-starts.' + (document.documentElement.dataset.project || location.pathname);
+  if (sessionStartsKey !== startsKey) {
+    sessionStartsKey = startsKey;
+    sessionStarts.clear();
+    try {
+      for (const [key,at] of Object.entries(JSON.parse(localStorage.getItem(startsKey) ?? '{}'))) {
+        if (Number.isFinite(at)) sessionStarts.set(key,at);
+      }
+    } catch { /* A missing or corrupt copy only loses stability across reloads. */ }
+  }
+  const noteStart = (key, time) => {
+    const at = Date.parse(time);
+    if (Number.isFinite(at) && at < (sessionStarts.get(key) ?? Infinity)) { sessionStarts.set(key,at); sessionStartsDirty = true; }
+  };
+  const flowTasks = new Set();
+  for (const run of flows ?? []) {
+    if (Number.isFinite(Date.parse(run.createdAt))) { flowTasks.add(taskKey(run.task)); noteStart(taskKey(run.task), run.createdAt); }
+  }
+  for (const [task,entries] of Object.entries(taskHistory ?? {})) {
+    if (!flowTasks.has(taskKey(task))) for (const entry of entries ?? []) noteStart(taskKey(task), entry.at);
+  }
+  for (const event of sessionEvents) if (!flowTasks.has(taskKey(event.session))) noteStart(taskKey(event.session), event.time);
+  const started = sessionStarts;
+  const keys = [...new Set([...sessionEvents].map(e => taskKey(e.session))
     .concat(optimization.reports.map(report => taskKey(report.ticket)),
-      (flows ?? []).filter(run => etendo || run.status === 'approval').map(run => run.task)))];
+      (flows ?? []).filter(run => etendo || run.status === 'approval').map(run => run.task)))]
+    .sort((a,b) => (started.get(b) ?? -Infinity) - (started.get(a) ?? -Infinity) || String(a).localeCompare(String(b)));
+  if (sessionStartsDirty) {
+    sessionStartsDirty = false;
+    // Keep the newest 1000 so the stored copy stays small.
+    const kept = [...sessionStarts].sort((a,b) => b[1] - a[1]).slice(0,1000);
+    try { localStorage.setItem(startsKey, JSON.stringify(Object.fromEntries(kept))); } catch { /* Private mode or quota. */ }
+  }
   if (selected && !keys.includes(selected) && !hiddenSession(selected)) keys.unshift(selected);
   const counts = new Map();
   for (const event of sessionEvents) {
