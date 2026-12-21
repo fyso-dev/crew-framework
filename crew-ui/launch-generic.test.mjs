@@ -10,9 +10,13 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { createHash } from 'node:crypto'
+import { startGlobalUi } from './server.mjs'
 import { createAdapterRegistry, etendoAdapter, genericAdapter, loadAdapters } from './launch-adapters.mjs'
 import { createHandler } from './mcp-crew.mjs'
 import { agentRoles, readLaunchRecord, readRegistry, workspaceId, writeUiState } from './operator.mjs'
+import { boardScheduleGate, refreshBoardReport } from './board-operations.mjs'
+import { createDispatcher, listJobs, runDue, scheduleNew } from './scheduler.mjs'
 
 const repo = fileURLToPath(new URL('..', import.meta.url))
 const mcpScript = join(repo, 'crew-ui', 'mcp-crew.mjs')
@@ -44,7 +48,7 @@ case "$action" in
 esac
 `
 
-async function project({etendo = false, adapters = ''} = {}) {
+async function project({etendo = false, adapters = '', boardReview = false} = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'launch-generic-')))
   const workspace = join(root, 'ws')
   await mkdir(join(workspace, '.crew', 'agents'), {recursive:true})
@@ -61,18 +65,60 @@ async function project({etendo = false, adapters = ''} = {}) {
   await writeFile(fake, `#!${process.execPath}
 const fs = require('fs')
 const log = process.env.FAKE_CLAUDE_LOG
+
+async function review(configPath, file) {
+  const {spawn} = require('node:child_process')
+  const {createInterface} = require('node:readline')
+  const config = JSON.parse(fs.readFileSync(configPath, 'utf8')).mcpServers.crew
+  const mcp = spawn(config.command,config.args,{env:{...process.env,...config.env},stdio:['pipe','pipe','inherit']})
+  const responses = createInterface({input:mcp.stdout})[Symbol.asyncIterator]()
+  let id = 0
+  const rpc = async (method,params) => {
+    mcp.stdin.write(JSON.stringify({jsonrpc:'2.0',id:++id,method,params}) + '\\n')
+    return JSON.parse((await responses.next()).value).result
+  }
+  const call = (name,args) => rpc('tools/call',{name,arguments:args})
+  try {
+    const tools = (await rpc('tools/list')).tools.map(tool => tool.name)
+    fs.writeFileSync(file+'.listed','')
+    const preview = await call('crew_board_snapshot',{})
+    const snapshot = JSON.parse(preview.content[0].text)
+    const payload = {revision:snapshot.revision, summary:'Review of live board evidence',
+      changes:[{id:'PVTI_review',reason:'New open project item.'}],
+      decisions:[{id:'PVTI_review',reason:'Operator should verify delivery.'}], unverified:[]}
+    const denied = []
+    denied.push((await call('crew_schedule_new',{})).isError)
+    denied.push((await call('crew_authorize_flow_retry',{})).isError)
+    denied.push((await call('crew_board_snapshot',{refresh:true})).isError)
+    denied.push((await call('crew_board_snapshot',{reviewOnly:false})).isError)
+    denied.push((await call('crew_board_snapshot',{sinceRevision:'e'.repeat(64)})).isError)
+    denied.push((await call('crew_board_submit_review',{...payload,sessionId:config.env.CREW_MCP_REVIEW_SESSION})).isError)
+    denied.push((await call('crew_board_submit_review',{...payload,revision:'f'.repeat(64)})).isError)
+    const saved = await call('crew_board_submit_review',payload)
+    const repeated = await call('crew_board_submit_review',payload)
+    fs.writeFileSync(file, JSON.stringify({tools,snapshot,denied,saved,repeated}))
+  } catch (error) {
+    fs.writeFileSync(file,JSON.stringify({error:String(error)}))
+  } finally { mcp.stdin.end() }
+}
+
 let input = ''
 process.stdin.on('data', chunk => input += chunk).on('end', async () => {
   fs.appendFileSync(log, JSON.stringify({argv:process.argv.slice(2), cwd:fs.realpathSync(process.cwd()), stdin:input, session:process.env.CREW_SESSION, agent:process.env.CREW_AGENT, model:process.env.CREW_MODEL,
     within:process.env.CREW_REQUIRE_CWD_WITHIN ?? null, key:process.env.ANTHROPIC_API_KEY ?? null}) + '\\n')
+  const configPath = process.argv[process.argv.indexOf('--mcp-config') + 1]
+  if (process.env.FAKE_BOARD_REVIEW_LOG && configPath?.includes('mcp-board-review-'))
+    await review(configPath,process.env.FAKE_BOARD_REVIEW_LOG)
   while (process.env.FAKE_GATE && !fs.existsSync(process.env.FAKE_GATE + '.shutdown') && !fs.existsSync(process.env.FAKE_GATE + '.' + process.env.CREW_SESSION + '.' + (process.argv.includes('--resume') ? 'resume' : 'start'))) await new Promise(done => setTimeout(done, 25))
 })
 `, {mode:0o755})
   await chmod(fake, 0o755)
-  const logs = {claude:join(root, 'claude.log'), adapter:join(root, 'adapter.log'), gate:join(root, 'gate')}
+  const logs = {claude:join(root, 'claude.log'), adapter:join(root, 'adapter.log'), gate:join(root, 'gate'),
+    ...(boardReview ? {review:join(root,'board-review.json')} : {})}
   const env = {...process.env, CREW_MCP_WORKSPACE:workspace, CREW_MCP_STATE:join(workspace, '.crew'), ...(etendo ? {CREW_MCP_ETENDO:'1'} : {}),
     ...(adapters ? {CREW_LAUNCH_ADAPTERS:adapters} : {}), CREW_CLAUDE_BIN:fake, CREW_REPO:repo, FAKE_CLAUDE_LOG:logs.claude, FAKE_ADAPTER_LOG:logs.adapter, FAKE_GATE:logs.gate,
-    CLAUDE_CONFIG_DIR:join(root, 'claude-config'), ANTHROPIC_API_KEY:'secret'}
+    CLAUDE_CONFIG_DIR:join(root, 'claude-config'), ANTHROPIC_API_KEY:'secret',
+    ...(boardReview ? {FAKE_BOARD_REVIEW_LOG:logs.review} : {})}
   delete env.CREW_MCP_MODE
   const child = spawn(process.execPath, [mcpScript], {env, stdio:['pipe', 'pipe', 'inherit']})
   const pending = new Map()
@@ -97,7 +143,7 @@ process.stdin.on('data', chunk => input += chunk).on('end', async () => {
       await rm(root, {recursive:true, force:true})
     }
   }
-  return {root, workspace, state:join(workspace, '.crew'), logs, rpc, call, release, claude:() => lines(logs.claude), close}
+  return {root, workspace, state:join(workspace, '.crew'), env, logs, rpc, call, release, claude:() => lines(logs.claude), close}
 }
 
 const start = (p, args) => p.call('crew_start_project_session', {session:'crew-optimization', agent:'token-saver', model:'sonnet', prompt:'optimize the tokens', ...args})
@@ -509,4 +555,181 @@ test('stewardSessions in .crew/config.json replaces the default list, wins over 
     assert.equal(last.argv.includes('--settings'), false)
     await p.release('start', 'ops-steward')
   } finally { await p.close() }
+})
+
+test('a board-gated review gets the previous dispatched revision across intervening manual refreshes', async () => {
+  const p = await project()
+  try {
+    const {workspace,state,env} = p
+    const start = Date.parse('2030-03-12T08:00:00Z')
+    const day = 24 * 60 * 60 * 1000
+    const session = 'board-review'
+    const prompt = 'Report the board progress.'
+    const config = {owner:'example', number:3, assignee:'owner'}
+    await writeFile(join(state,'board-monitor.json'),JSON.stringify(config))
+    await p.release('start',session)
+    const dispatch = createDispatcher({workspace,state,env})
+    const job = await scheduleNew({workspace,state,session,agent:'reviewer',model:'sonnet',prompt,
+      at:new Date(start).toISOString(),now:start-60_000,
+      recurrence:{frequency:'daily',until:new Date(start+3*day).toISOString().slice(0,10)},onlyIfBoardChanged:true})
+    const row = (id,title) => ({id,title,type:'Issue',state:'OPEN',status:'Open',repo:'example/repo',assignees:['owner']})
+    let items = [row('PVTI_first','First issue')]
+    let now = start
+    const fetchItems = async () => items
+    const gate = args => boardScheduleGate({...args,fetchItems,now})
+    const run = () => runDue({workspace,state,dispatch,boardGate:gate,now:() => now})
+    const pending = async () => (await listJobs(state)).find(entry => entry.id === job.id && entry.status === 'pending')
+
+    await run()
+    const [initial] = await until(p.claude)
+    const initialPrompt = argAfter(initial.argv,'--append-system-prompt')[0]
+    assert.match(initialPrompt,/Read the current scope from cache with crew_board_snapshot/)
+    assert.ok(initialPrompt.includes(JSON.stringify({reviewOnly:true})))
+    assert.doesNotMatch(initialPrompt,/sinceRevision/)
+    assert.equal(initial.stdin,prompt)
+    const firstRevision = (await pending()).boardRevision
+    assert.match(firstRevision,/^[a-f0-9]{64}$/)
+    assert.ok(initialPrompt.includes('equals ' + firstRevision))
+    await waitForLaunchCleanup(state)
+
+    items = [row('PVTI_first','UNTRUSTED ISSUE TITLE')]
+    await refreshBoardReport({workspace,state,fetchItems,now:start+120_000})
+    items = [...items,row('PVTI_second','Second issue')]
+    const latest = await refreshBoardReport({workspace,state,fetchItems,now:start+240_000})
+    now += day
+    await run()
+    const calls = await until(async () => { const all = await p.claude(); return all.length === 2 && all })
+    const second = calls[1]
+    const instructions = argAfter(second.argv,'--append-system-prompt')[0]
+    assert.ok(instructions.includes(JSON.stringify({changesOnly:true,sinceRevision:firstRevision,reviewOnly:true})))
+    assert.ok(instructions.includes('Follow nextCursor'))
+    assert.ok(instructions.includes('equals ' + latest.revision))
+    assert.ok(instructions.includes('On a mismatch, report both revisions and stop the review.'))
+    assert.doesNotMatch(instructions,/UNTRUSTED ISSUE TITLE/)
+    assert.equal(second.stdin,prompt)
+    assert.ok(allowedTools(second.argv).includes('mcp__crew__crew_board_snapshot'))
+    assert.equal((await pending()).boardRevision,latest.revision)
+
+    const noChanges = await p.call('crew_board_snapshot',{changesOnly:true})
+    assert.deepEqual(noChanges.data.items,[])
+    const scoped = await p.call('crew_board_snapshot',{changesOnly:true,sinceRevision:firstRevision})
+    assert.equal(scoped.data.comparison,'revision')
+    assert.deepEqual(scoped.data.items.map(item => [item.id,item.change]),
+      [['PVTI_first','changed'],['PVTI_second','added']])
+
+    items = [...items,row('PVTI_after','Refreshed after dispatch')]
+    const moved = await refreshBoardReport({workspace,state,fetchItems,now:now+120_000})
+    const afterDispatch = await p.call('crew_board_snapshot',{changesOnly:true,sinceRevision:firstRevision,reviewOnly:true})
+    assert.equal(afterDispatch.data.revision,moved.revision)
+    assert.notEqual(moved.revision,latest.revision)
+    assert.equal(instructions.includes(moved.revision),false)
+    assert.equal((await pending()).boardRevision,latest.revision)
+
+    const regular = await p.call('crew_start_project_session',{session:'ordinary',agent:'reviewer',model:'sonnet',prompt})
+    assert.equal(regular.error,false,regular.body)
+    const ordinary = await until(async () => (await p.claude()).find(call => call.session === 'ordinary'))
+    assert.doesNotMatch(argAfter(ordinary.argv,'--append-system-prompt')[0],/sinceRevision|Read the current scope from cache/)
+    await p.release('start','ordinary')
+
+  } finally { await p.close() }
+})
+
+test('verified scheduled board PM submits one advisory via its own MCP even when receipt arrives after startup', async () => {
+  const p = await project({boardReview:true})
+  let server
+  const priorUiPort = process.env.CREW_UI_PORT
+  try {
+    const {workspace,state,env} = p
+    const startAt = Date.parse('2030-03-12T08:00:00Z')
+    const session = 'board-review'
+    await writeFile(join(state,'agents','board-pm.md'),'# Board PM\n')
+    await writeFile(join(state,'board-monitor.json'),JSON.stringify({owner:'example',number:3,assignee:'owner'}))
+    const job = await scheduleNew({workspace,state,session,agent:'board-pm',model:'sonnet',prompt:'Review the board.',
+      at:new Date(startAt).toISOString(),now:startAt-500,onlyIfBoardChanged:true})
+    const fetchItems = async () => [{
+      id:'PVTI_review',number:1,repo:'example/repo',title:'Review fixture',state:'OPEN',type:'Issue',status:'Open',
+      assignees:['owner'],url:'https://github.com/example/repo/issues/1',lastActivityAt:new Date(startAt).toISOString(),prs:[],
+    }]
+    const actual = createDispatcher({workspace,state,env})
+    await runDue({workspace,state,now:() => startAt,
+      boardGate:options => boardScheduleGate({...options,fetchItems,now:startAt}), dispatch:async occurrence => {
+        const launched = await actual(occurrence)
+        await until(() => existsSync(p.logs.review+'.listed'))
+        assert.equal(existsSync(join(state,'scheduler','done',job.id+'.json')),false)
+        await wait(120)
+        return launched
+      }})
+    const evidence = JSON.parse(await until(() => readFile(p.logs.review,'utf8').catch(() => '')))
+    assert.equal(evidence.error,undefined,evidence.error)
+    assert.deepEqual(evidence.tools,['crew_board_snapshot','crew_board_submit_review'])
+    assert.deepEqual(evidence.denied,[true,true,true,true,true,true,true])
+    assert.equal(evidence.saved.isError,undefined,evidence.saved.content[0].text)
+    const review = JSON.parse(evidence.saved.content[0].text)
+    assert.deepEqual(JSON.parse(evidence.repeated.content[0].text),review)
+    assert.equal(review.revision,evidence.snapshot.revision)
+    assert.equal(evidence.snapshot.comparison,'baseline-unavailable')
+    assert.equal(review.jobId,job.id)
+    assert.equal(review.agent,'board-pm')
+    const [claude] = await p.claude()
+    assert.equal(argAfter(claude.argv,'--tools')[0],'')
+    assert.equal(claude.argv.includes('--strict-mcp-config'),true)
+    assert.deepEqual(allowedTools(claude.argv),['mcp__crew__crew_board_snapshot','mcp__crew__crew_board_submit_review'])
+    assert.match(argAfter(claude.argv,'--append-system-prompt')[0],/Submit the advisory with crew_board_submit_review once/)
+    assert.equal(claude.stdin,'Review the board.')
+
+    const ordinary = await p.call('crew_board_submit_review',review)
+    assert.equal(ordinary.error,true)
+    const manual = await p.call('crew_start_project_session',{session:'manual-pm',agent:'board-pm',model:'sonnet',prompt:'Read board'})
+    assert.equal(manual.error,false,manual.body)
+    const manualClaude = await until(async () => (await p.claude()).find(call => call.session === 'manual-pm'))
+    assert.equal(allowedTools(manualClaude.argv).includes('mcp__crew__crew_board_submit_review'),false)
+    await p.release('start','manual-pm')
+    const path = argAfter(claude.argv,'--mcp-config')[0]
+    const config = JSON.parse(await readFile(path,'utf8')).mcpServers.crew
+    const outside = execFileSync(config.command,config.args,{encoding:'utf8',env:{...env,...config.env},
+      input:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})+'\n'+
+        JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'crew_board_submit_review',arguments:review}})+'\n'})
+    const [hidden,refused] = outside.trim().split('\n').map(line => JSON.parse(line).result)
+    assert.deepEqual(hidden.tools,[])
+    assert.equal(refused.isError,true)
+    assert.match(refused.content[0].text,/verified scheduled board review/)
+
+    process.env.CREW_UI_PORT = '0'
+    server = await startGlobalUi(workspace,{dev:true})
+    const projectId = createHash('sha256').update(workspace).digest('hex').slice(0,16)
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/projects/${projectId}/board-report`)
+    assert.equal(response.status,200)
+    const report = await response.json()
+    assert.deepEqual(report.review,review)
+    assert.equal(report.items[0].decision,null)
+    await p.release('start',session)
+    await waitForLaunchCleanup(state)
+    const resume = await p.call('crew_continue_project_session',{
+      session,session_id:review.sessionId,agent:'board-pm',model:'sonnet',prompt:'Resume'
+    })
+    assert.equal(resume.error,true)
+    assert.match(resume.body,/Schedule a new conversation/)
+
+    const at = startAt + 60_000
+    const roleChanged = await scheduleNew({workspace,state,session:'role-changed',agent:'board-pm',model:'sonnet',
+      prompt:'Review the board.',at:new Date(at).toISOString(),now:at-500,onlyIfBoardChanged:true})
+    await runDue({workspace,state,now:() => at,dispatch:actual, boardGate:async options => {
+      const gate = await boardScheduleGate({...options,fetchItems,now:at})
+      assert.equal(gate.reviewAgent,'board-pm')
+      await writeFile(join(state,'board-monitor.json'),JSON.stringify({
+        owner:'example',number:3,assignee:'owner',reviewAgent:'reviewer'
+      }))
+      return gate
+    }})
+    const failed = (await listJobs(state)).find(item => item.id === roleChanged.id)
+    assert.equal(failed.status,'failed')
+    assert.match(failed.error,/Board review role changed/)
+    assert.equal(failed.boardRevision,undefined)
+    assert.equal((await p.claude()).some(call => call.session === 'role-changed'),false)
+  } finally {
+    await server?.drain()
+    if (priorUiPort === undefined) delete process.env.CREW_UI_PORT
+    else process.env.CREW_UI_PORT = priorUiPort
+    await p.close()
+  }
 })

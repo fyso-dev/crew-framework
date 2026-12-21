@@ -64,7 +64,24 @@ function installedCrew(t) {
   function install(folder) {
     const [pack] = JSON.parse(npm(folder, 'pack', '--json', '--pack-destination', root))
     assert.equal(pack.version, read(join(folder, 'VERSION')).trim())
-    assert.ok(pack.files.every(f => !f.path.startsWith('.crew/') && !f.path.endsWith('.log')))
+    const packed = new Set(pack.files.map(file => file.path))
+    for (const path of packed) {
+      assert.doesNotMatch(path, /(^|\/)\.crew\/|\.log$|\.sqlite(?:-(?:shm|wal|journal))?$/, path)
+      assert.doesNotMatch(path, /(^|\/)tests\/|\.test\.[^/]+$/, path)
+    }
+    for (const artifact of [
+      'templates/board-pm.md',
+      'docs/board-operations.md',
+      'docs/board-source.md',
+      'docs/scheduled-tasks.md',
+      'crew-ui/board-operations.mjs',
+      'crew-ui/board-source.mjs',
+      'crew-ui/board-policy.mjs',
+      'crew-ui/board-storage.mjs',
+      'crew-ui/board-mcp.mjs',
+      'crew-ui/scheduler.mjs',
+      'crew-ui/schedule-recurrence.mjs',
+    ]) assert.ok(packed.has(artifact), `npm package is missing ${artifact}`)
     const tarball = join(root, pack.filename)
     npm(root, 'install', '--global', '--prefix', prefix, tarball)
     return tarball

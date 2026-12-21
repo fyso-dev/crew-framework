@@ -9,7 +9,7 @@ import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import {
-  chatSessions, groupedTaskView, projectSessionNames, completionAgents, flowCatalog, developmentRoles, harnessEnv, identityPattern, maxText, queueUiAction, readRegistry, readUiState, stewardToolList,
+  boardToolEnabled, chatSessions, groupedTaskView, projectSessionNames, completionAgents, flowCatalog, developmentRoles, harnessEnv, identityPattern, maxText, queueUiAction, readRegistry, readUiState, stewardToolList,
   ticketPattern, uiThreads, workspaceId,
   readProjectChat,
 } from './operator.mjs'
@@ -20,7 +20,9 @@ import { launch, launchProjectSession, resolveProjectAdapter, scopeLock } from '
 import { createAdapterRegistry, loadAdapters } from './launch-adapters.mjs'
 import { claudeProjectsRoot, launchTarget, readRunCwds, readyLaunchTickets, sessionPlacement } from './placement.mjs'
 import { relocateSession } from './recovery.mjs'
-import { resolveCaller, scheduleCurrent, scheduleNew } from './scheduler.mjs'
+import { resolveCaller, scheduleCurrent, scheduleNew, schedulePreview } from './scheduler.mjs'
+import { boardReviewContext, boardReviewSnapshotDefinition, boardSnapshotDefinition, boardSubmitReviewDefinition,
+  mcpBoardSnapshot, mcpSubmitBoardReview } from './board-mcp.mjs'
 import { diagnoseSessions, readSession } from './session-read.mjs'
 import { createTicketWorktree, readWorktreeJournal } from './worktree-action.mjs'
 
@@ -70,12 +72,14 @@ const projectSessionTools = roles => [
   {name:'crew_continue_project_session', description:'Continue a Claude session that Crew started under an explicit project session name (see crew_status with session). A session that ran elsewhere or belongs to another name is refused.',
     inputSchema:object({session:sessionProperty, agent:{type:'string', enum:roles}, model:{type:'string'}, session_id:{type:'string'}, prompt:{type:'string', maxLength:maxText}}, ['session', 'agent', 'model', 'session_id', 'prompt'])},
 ]
-const atProperty = {type:'string', description:'ISO 8601 time with an explicit timezone, in the future, for example 2030-01-02T10:00:00-03:00. Runs once.'}
+const atProperty = {type:'string', description:'ISO 8601 time with an explicit timezone, in the future, for example 2030-01-02T10:00:00-03:00.'}
 const scheduleTools = roles => [
   {name:'crew_schedule_current', description:'Resume THIS conversation once at a later time. The conversation is identified by Crew, not by you. prompt is optional (default: continue the pending work). Runs only while a "crew ui --claude" server is up, or when one next starts.',
     inputSchema:object({at:atProperty, prompt:{type:'string', maxLength:maxText}}, ['at'])},
-  {name:'crew_schedule_new', description:'Start a NEW Claude conversation once at a later time, with a configured role and a self-contained prompt. Runs only while a "crew ui --claude" server is up, or when one next starts. Roles: ' + (roles.join(', ') || 'none') + '.',
-    inputSchema:object({at:atProperty, agent:{type:'string', enum:roles}, prompt:{type:'string', maxLength:maxText}, model:{type:'string', description:'opus, sonnet, haiku or a claude-* model id; defaults to this conversation\'s model'}, session:sessionProperty}, ['at', 'agent', 'prompt'])},
+  {name:'crew_schedule_new', description:'Start a NEW Claude conversation at a later time, once or on a finite daily or weekly schedule, with a configured role and a self-contained prompt. Runs only while a "crew ui --claude" server is up, or when one next starts. Roles: ' + (roles.join(', ') || 'none') + '.',
+    inputSchema:object({at:atProperty, agent:{type:'string', enum:roles}, prompt:{type:'string', maxLength:maxText}, model:{type:'string', description:'opus, sonnet, haiku or a claude-* model id; defaults to this conversation\'s model'}, session:sessionProperty,
+      recurrence:object({frequency:{type:'string', enum:['daily','weekly']}, until:{type:'string', pattern:'^\\d{4}-\\d{2}-\\d{2}$', description:'Inclusive end date in the same fixed UTC offset as at.'}}, ['frequency','until']),
+      onlyIfBoardChanged:{type:'boolean', description:'Check the configured project board and skip when its revision has not changed.'}}, ['at', 'agent', 'prompt'])},
 ]
 const readSessionTool = {name:'crew_read_session', description:'Etendo only, read-only. Diagnose one Claude development session of an explicit ticket: agent, model, real directory, start/end, run count, final lifecycle (running/completed/failed/interrupted with exit code or cause), the latest recorded error with its run, and the last messages. Needs ticket (ETP-n) and the full session_id UUID (see crew_status sessions[]); a session that is not registered for that ticket is refused. Works for tickets whose worktree no longer exists. Output is redacted and capped (~30k characters).',
   inputSchema:object({ticket:ticketProperty, session_id:{type:'string', description:'Full session UUID. Never taken from the page selection.'}, tail:{type:'integer', minimum:1, maximum:50, description:'Final messages to return (default 20, max 50).'},
@@ -135,15 +139,19 @@ async function taskSessionStatus(options) {
     blocked:exact.blocked || statuses.some(item => item.blocked)}
 }
 
-export function createHandler({workspace, state, ticket = '', env = process.env, mode = 'operator', chatSession = '', etendo = false, adapters: extensions = []}) {
+export function createHandler({workspace, state, ticket = '', env = process.env, mode = 'operator', chatSession = '', reviewSession = '', etendo = false, adapters: extensions = []}) {
+  const boardReview = mode === 'board-review'
   const supervisor = mode === 'supervisor'
   const readonly = mode === 'readonly' || mode === 'flow' || supervisor
   const steward = mode === 'steward'
+  const boardAllowed = mode === 'operator' || mode === 'readonly'
   const stewardAllowed = steward ? new Set(stewardToolList(etendo).map(name => name.slice('mcp__crew__'.length))) : null
   if (readonly && !identityPattern.test(ticket)) throw Error('Invalid ticket')
   if (ticket && !identityPattern.test(ticket)) throw Error('Invalid ticket')
   const adapters = createAdapterRegistry({etendo, adapters:extensions})
-  const project = workspaceId(realpathSync(workspace))
+  const workspaceReal = realpathSync(workspace)
+  const project = workspaceId(workspaceReal)
+  const reviewCaller = requireReceipt => boardReviewContext({workspace:workspaceReal,state,ticket,sessionId:reviewSession,requireReceipt})
   // The operator's identity is the session id its server put in this MCP's configuration; everyone else is proven by ancestry.
   const currentCaller = async () => {
     if (!readonly && chatSession) {
@@ -159,17 +167,19 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
     if (method === 'initialize') return reply({protocolVersion:params?.protocolVersion ?? '2024-11-05', capabilities:{tools:{}}, serverInfo:{name:'crew', version:'3'}})
     if (method === 'ping') return reply({})
     if (method === 'tools/list') {
+      if (boardReview) return reply({tools:await reviewCaller(false) ? [boardReviewSnapshotDefinition,boardSubmitReviewDefinition] : []})
       const roles = await developmentRoles(workspace)
       if (mode === 'flow') return reply({tools:readonlyTools})
+      const boardTools = boardAllowed && await boardToolEnabled(workspace,state) ? [boardSnapshotDefinition] : []
       if (readonly) {
-        const tools = [...readonlyTools, ...scheduleTools(roles)]
+        const tools = [...readonlyTools, ...scheduleTools(roles), ...boardTools]
         if (supervisor) tools.push(supervisorTool)
         if (supervisor && env.CREW_MCP_SHOW_RETRY === '1') tools.push(authorizeRetryTool)
         return reply({tools})
       }
       const tickets = etendo ? [...taskTools(roles), ...worktreeTools, readSessionTool, clearStaleTool] : []
       const {taskStatusLabels,flowPolicy} = await readWorkflow(state)
-      const all = [...projectTools(taskStatusLabels,flowPolicy,etendo), ...tickets, ...scheduleTools(roles), ...projectSessionTools(roles)]
+      const all = [...projectTools(taskStatusLabels,flowPolicy,etendo), ...tickets, ...scheduleTools(roles), ...projectSessionTools(roles), ...boardTools]
       return reply({tools:steward ? all.filter(tool => stewardAllowed.has(tool.name)) : all})
     }
     if (method === 'tools/call') {
@@ -178,6 +188,23 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
       const args = params?.arguments ?? {}
       const name = params?.name
       try {
+        if (boardReview) {
+          if (name !== boardSnapshotDefinition.name && name !== boardSubmitReviewDefinition.name)
+            return fail('This scheduled review only has the board tools')
+          const context = await reviewCaller()
+          if (!context) return fail('A verified scheduled board review is required')
+          if (name === boardSubmitReviewDefinition.name)
+            return text(await mcpSubmitBoardReview({workspace:workspaceReal,state,context,args}))
+          if (args.refresh !== undefined || (args.reviewOnly !== undefined && args.reviewOnly !== true))
+            return fail('Scheduled reviews use the cached review scope')
+          const changesOnly = Boolean(context.sinceRevision)
+          if ((args.sinceRevision !== undefined && args.sinceRevision !== context.sinceRevision) ||
+              (args.changesOnly !== undefined && args.changesOnly !== changesOnly))
+            return fail('Use the comparison assigned to this scheduled review')
+          const reviewArgs = {...args,reviewOnly:true,changesOnly,...(changesOnly ? {sinceRevision:context.sinceRevision} : {})}
+          return text(await mcpBoardSnapshot({workspace:workspaceReal,state,args:reviewArgs,reviewBaseline:context.sinceRevision}))
+        }
+        if (name === boardSubmitReviewDefinition.name) return fail('A verified scheduled board review is required')
         // The operator's own conversations (this one and the project's earlier ones) are never offered back as sessions to continue.
         const chatIds = async at => [...new Set([...(await chatSessions(state, workspace, at)), chatSession].filter(Boolean))]
         // Etendo ticket actions: the ticket is always explicit and its worktree is re-checked now, in this workspace.
@@ -226,12 +253,20 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
               unacknowledgedStale:(await staleRecords(state)).map(({ticket:at, kind, cause, detectedAt}) => ({ticket:at, kind, cause, detectedAt}))} : {}),
             page:{connected:Boolean(ui?.fresh), selectedTicket:ui?.fresh ? ui.ticket : null, tickets:ui?.fresh ? ui.tickets : []}})
         }
+        if (name === boardSnapshotDefinition.name) {
+          if (!boardAllowed) return fail('This session cannot inspect the board report')
+          return text(await mcpBoardSnapshot({workspace,state,args}))
+        }
         if (mode === 'flow') return fail('Flow stages cannot schedule or manage work')
         if (name === 'crew_schedule_current' || name === 'crew_schedule_new') {
           const caller = await currentCaller()
-          if (name === 'crew_schedule_current') return text(await scheduleCurrent({state, caller, at:args.at, prompt:args.prompt}))
+          if (name === 'crew_schedule_current') {
+            if (args.recurrence !== undefined || args.onlyIfBoardChanged !== undefined) return fail('The current conversation can only be scheduled once')
+            return text(await scheduleCurrent({state, caller, at:args.at, prompt:args.prompt}))
+          }
           const owner = etendo && ticketPattern.test(args.session ?? '') ? 'etendo' : undefined
-          return text(await scheduleNew({workspace, state, caller, at:args.at, agent:args.agent, prompt:args.prompt, model:args.model, session:args.session, adapter:owner}))
+          return text(await scheduleNew({workspace, state, caller, at:args.at, agent:args.agent, prompt:args.prompt, model:args.model, session:args.session, adapter:owner,
+            recurrence:args.recurrence, onlyIfBoardChanged:args.onlyIfBoardChanged}))
         }
         if (name === 'crew_authorize_flow_retry') {
           if (!supervisor) return fail('Supervisor required')
@@ -331,7 +366,12 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           const observed = await groupedTaskView(state,names)
           const extra = (ui?.tickets ?? []).filter(name => !Object.hasOwn(observed.sessionGroups,name))
           const view = extra.length ? await groupedTaskView(state,[...names,...extra]) : observed
-          return text({...templates, flows, pendingApprovals, ...view, project:basename(workspace), connected:Boolean(ui?.fresh), ageMs:ui ? Date.now() - ui.at : null, selectedTicket:ui?.ticket ?? '', tickets:ui?.tickets ?? [],
+          const scheduled = await schedulePreview(state).catch(() => null)
+          const pending = scheduled?.filter(job => job.status === 'pending')
+          const now = Date.now()
+          const scheduler = {running:ui?.fresh ? ui.schedulerRunning ?? null : null,
+            pending:pending?.length ?? null, overdue:pending?.filter(job => Date.parse(job.dueAt) <= now).length ?? null}
+          return text({...templates, flows, pendingApprovals, ...view, scheduler, project:basename(workspace), connected:Boolean(ui?.fresh), ageMs:ui ? Date.now() - ui.at : null, selectedTicket:ui?.ticket ?? '', tickets:ui?.tickets ?? [],
             selectedSession:threads.some(item => item.sessionId === ui?.session) ? ui.session : '', live:ui?.live ?? null,
             threads, recentActions:ui?.acks ?? [], ...(ui?.fresh ? {} : {hint:'The Crew page is not open on this project'})})
         }
@@ -364,9 +404,10 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const workspace = await realpath(process.env.CREW_MCP_WORKSPACE)
   const handle = createHandler({workspace, state:process.env.CREW_MCP_STATE, ticket:process.env.CREW_MCP_TICKET ?? '',
-    mode:['readonly', 'flow', 'supervisor', 'steward'].includes(process.env.CREW_MCP_MODE) ? process.env.CREW_MCP_MODE : 'operator', etendo:process.env.CREW_MCP_ETENDO === '1', chatSession:process.env.CREW_MCP_CHAT_SESSION ?? '',
+    mode:['readonly', 'flow', 'supervisor', 'steward', 'board-review'].includes(process.env.CREW_MCP_MODE) ? process.env.CREW_MCP_MODE : 'operator', etendo:process.env.CREW_MCP_ETENDO === '1', chatSession:process.env.CREW_MCP_CHAT_SESSION ?? '',
+    reviewSession:process.env.CREW_MCP_REVIEW_SESSION ?? '',
     // Trusted adapters come only from the environment of whoever started Crew, never from a tool argument.
-    adapters:['flow','readonly','supervisor'].includes(process.env.CREW_MCP_MODE) ? [] : await loadAdapters(process.env.CREW_LAUNCH_ADAPTERS ?? '')})
+    adapters:['flow','readonly','supervisor','board-review'].includes(process.env.CREW_MCP_MODE) ? [] : await loadAdapters(process.env.CREW_LAUNCH_ADAPTERS ?? '')})
   for await (const line of createInterface({input:process.stdin})) {
     let request
     try { request = JSON.parse(line) } catch { continue }

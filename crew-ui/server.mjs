@@ -34,7 +34,8 @@ import { runnerMonitor } from './runner-version.mjs'
 import * as flowApi from './flows.mjs'
 import { setTaskStatus } from './task-status.mjs'
 import { archiveSession, archiveSessions, archiveView, restoreSession, restoreSessions } from './session-archive.mjs'
-import { createDispatcher, startScheduler } from './scheduler.mjs'
+import { createDispatcher, schedulePreview, startScheduler } from './scheduler.mjs'
+import { validId as validBoardItem } from './board-policy.mjs'
 
 // The Markdown module is inlined so the page stays a single script under the CSP.
 const markdown = (await readFile(new URL('./markdown.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
@@ -493,7 +494,8 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         if (url.pathname.endsWith('/state')) {
           let parsed
           try { parsed = JSON.parse(body) } catch { return json(400, {error:'Invalid state'}) }
-          await writeUiState(state, project, sanitizeUiState(parsed, ticket))
+          const scheduler = schedulerControl?.().running ?? (mode === '--claude' && process.env.CREW_SCHEDULER !== '0')
+          await writeUiState(state, project, {...sanitizeUiState(parsed, ticket), schedulerRunning:scheduler})
           return json(200, {chat:await chatSessions(state, workspace, ticket)})
         }
         return json(200, {actions:await consumeUiActions(state, project)})
@@ -511,7 +513,10 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     }
     // "Iniciar" and "Archivar" of the page. Local, same origin and this project only; launching also needs the operator's mode.
     const approval = req.url === '/flow-approval'
-    if (approval || req.url === '/scheduler-control' || req.url === '/flow-retry' || req.url === '/task-status' || req.url === '/project-sessions' || req.url === '/project-sessions/start' || req.url === '/session-archive/archive' || req.url === '/session-archive/restore' ||
+    const boardDecision = req.url === '/board-decision'
+    const boardRefresh = req.url === '/board-refresh'
+    const humanDecision = approval || boardDecision
+    if (humanDecision || boardRefresh || req.url === '/scheduler-control' || req.url === '/flow-retry' || req.url === '/task-status' || req.url === '/project-sessions' || req.url === '/project-sessions/start' || req.url === '/session-archive/archive' || req.url === '/session-archive/restore' ||
         req.url === '/session-archive/archive-uuid' || req.url === '/session-archive/restore-uuid') {
       const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
       const origin = 'http://' + host
@@ -519,7 +524,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       const post = req.url !== '/project-sessions'
       // Separate human decisions from the operator and all agent routes.
       // This is a browser-origin boundary, not authentication against a local shell.
-      if (approval && (req.method !== 'POST' || req.headersDistinct.origin?.length !== 1 ||
+      if (humanDecision && (req.method !== 'POST' || req.headersDistinct.origin?.length !== 1 ||
           req.headersDistinct['content-type']?.length !== 1 || req.headersDistinct['x-crew-request']?.length !== 1 ||
           Object.keys(req.headers).some(key => key !== 'x-crew-request' && /^(?:x-|mcp-|authorization$|forwarded$)/.test(key)) ||
           /(?:mcp|codex|claude|crew-agent|openai)/i.test(req.headers['user-agent'] ?? ''))) {
@@ -527,7 +532,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       }
       if (req.socket.remoteAddress !== '127.0.0.1' && req.socket.remoteAddress !== '::ffff:127.0.0.1' ||
           req.headersDistinct.host?.length !== 1 || (site && site !== 'same-origin') ||
-          (req.headers.origin !== undefined && req.headers.origin !== origin) || req.headers['x-crew-request'] !== (approval ? 'approval' : 'project-session') ||
+          (req.headers.origin !== undefined && req.headers.origin !== origin) || req.headers['x-crew-request'] !== (humanDecision ? 'approval' : 'project-session') ||
           (post && (req.headers.origin !== origin || String(req.headers['content-type'] ?? '').split(';')[0].trim() !== 'application/json'))) {
         req.resume(); return json(403, {error:'Forbidden'})
       }
@@ -545,6 +550,31 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         if (size > 32768) return json(413, {error:'El pedido es demasiado largo.'})
         let body
         try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return json(400, {error:'Pedido inválido.'}) }
+        if (boardRefresh || boardDecision) {
+          if (!body || typeof body !== 'object' || Array.isArray(body))
+            return json(400, {error:'Pedido inválido.'})
+          if (boardRefresh ? Object.keys(body).length !== 0 :
+              Object.keys(body).some(key => !['revision','ids','decision'].includes(key)))
+            return json(400, {error:'Pedido inválido.'})
+          const {revision,ids,decision} = body
+          if (boardDecision && (typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision) ||
+              !Array.isArray(ids) || !ids.length || ids.length > 500 || !ids.every(validBoardItem) ||
+              new Set(ids).size !== ids.length || !['approve','reject'].includes(decision)))
+            return json(400, {error:'La revisión, los ítems o la decisión son inválidos.'})
+          try {
+            const {decideBoardItems, refreshBoardReport} = await import('./board-operations.mjs')
+            return json(200, boardDecision
+              ? await decideBoardItems({workspace,state,revision,ids,decision,human:true})
+              : await refreshBoardReport({workspace,state}))
+          } catch (error) {
+            const status = error.statusCode ?? error.status
+            if (status === 409) return json(409, {error:'Revisá el informe vigente antes de volver a decidir.',
+              ...(error.report ? {report:error.report} : {})})
+            if (status === 404) return json(404, {error:'El seguimiento del board no está disponible.'})
+            if (status === 400) return json(400, {error:'Revisá la configuración y los datos del board.'})
+            return json(503, {error:'No se pudo completar la operación del board.'})
+          }
+        }
         if (req.url === '/scheduler-control') {
           if (!schedulerControl?.().available) return json(403, {error:'Scheduler no disponible en este modo.'})
           if (!body || typeof body.enabled !== 'boolean' || Object.keys(body).length !== 1)
@@ -621,10 +651,23 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     if (req.url === '/') return send(200, 'text/html; charset=utf-8',
       page.replace('<!-- crew-projects -->', () => typeof navigation === 'function' ? navigation() :
         '<small>' + escapeHtml(etendo ? 'Etendo AI' : basename(workspace)) + '</small>'))
-    if (req.url !== '/events' && req.url !== '/catalog') return send(404, 'text/plain', 'Not found')
+    if (req.url !== '/events' && req.url !== '/catalog' && req.url !== '/board-report') return send(404, 'text/plain', 'Not found')
     const fetchSite = req.headers['sec-fetch-site']
     if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
       return send(403, 'text/plain', 'Forbidden')
+    }
+    if (req.url === '/board-report') {
+      if (req.headersDistinct.host?.length !== 1 ||
+          (req.headers.origin !== undefined && req.headers.origin !== 'http://' + host)) {
+        return send(403, 'text/plain', 'Forbidden')
+      }
+      try {
+        const {readBoardReport} = await import('./board-operations.mjs')
+        const report = await readBoardReport({workspace,state})
+        return send(200, 'application/json; charset=utf-8', JSON.stringify(report?.enabled ? report : {enabled:false}))
+      } catch {
+        return send(503, 'application/json; charset=utf-8', JSON.stringify({error:'No se pudo leer el informe del board.'}))
+      }
     }
     try {
       if (req.url === '/catalog') {
@@ -674,7 +717,12 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       const taskData = await groupedTaskView(state, events.map(event => event.session)
         .concat(etendo ? (runs ?? []).map(run => run.task) : []))
       await flowApi.enrichFlowHistory(state, taskData.taskHistory, runs, claude.events.filter(visible))
+      const [boardMonitor, scheduled] = await Promise.all([
+        import('./board-operations.mjs').then(({readBoardMetadata}) => readBoardMetadata({workspace,state})).catch(() => ({enabled:false})),
+        schedulePreview(state).catch(() => []),
+      ])
       const body = JSON.stringify({...flowData, ...taskData, runnerVersion:await runnerVersion(),
+        boardMonitor, schedulePreview:scheduled,
         events:events.map(({executionId,live,lastActivity,...event}) => event),
         progress:progress(progressEvents,{etendo}), queue:etendo ? await reviewQueue(state) : [], queueControl:etendo ? await reviewQueueControl(state) : null, ...(operator ? {operatorReady:await readyLaunchTickets(workspace)} : {}), ...(etendo ? {...await placementReport(), taskLocks:await lockReport()} : {}), usage:{...codex.usage, ...claude.usage}, instructions, ...(agentSummaries ? {threadSummaries:agentSummaries.snapshot()} : {}),
         limits:codex.limits ?? [], optimization:etendo ? await optimizationReports(log) : await projectOptimization(state,allCrew), archived, changes:await scanChanges(),
