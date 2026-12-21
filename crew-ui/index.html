@@ -1458,11 +1458,11 @@ function boardPrSummary(prs) {
     [pr => ['PENDING','EXPECTED'].includes(pr.checks),'con checks pendientes'],
     [pr => pr.reviewDecision === 'CHANGES_REQUESTED','con cambios pedidos'],
     [pr => pr.linkVerified === false,'sin vínculo confirmado'],
-    [pr => pr.state === 'OPEN','abiertos'],
+    [pr => pr.state === 'OPEN','abierto','abiertos'],
   ];
-  for (const [match,label] of flags) {
+  for (const [match,label,plural = label] of flags) {
     const count = prs.filter(match).length;
-    if (count) notes.push(count + ' ' + label);
+    if (count) notes.push(count + ' ' + (count === 1 ? label : plural));
   }
   return notes.join(' · ');
 }

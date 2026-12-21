@@ -165,6 +165,8 @@ test('board shows unverified pull references and exports exact Markdown alongsid
   ctx.useReport(current)
   const markup = JSON.stringify(root('board-items'))
   assert.match(markup,/1 sin vínculo confirmado/)
+  assert.match(markup,/1 abierto\b/)
+  assert.doesNotMatch(markup,/1 abiertos/)
   assert.match(markup,/Referencia del cuerpo sin vínculo confirmado/)
   assert.equal(root('board-markdown').hidden,false)
   root('board-download').onclick()
