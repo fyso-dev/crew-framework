@@ -224,7 +224,9 @@ async function checkRoleView(html, data, task, threadId) {
   hashchange()
   assert.equal(select('#thread-pane').hidden,false)
   assert.equal(select('#native-heading').textContent,'Revisor')
-  assert.deepEqual(labels('#native-timeline'),['Usuario','Revisor','Revisor'])
+  // The tool call is a shared card: a group title, then the tool's own name (the role moved to the card's detail line).
+  assert.deepEqual(labels('#native-timeline'),['Usuario','Revisor','1 llamada a una herramienta','fixture-tool'])
+  assert.match(body(select('#native-timeline')),/Revisor/)
   assert.match(select('#native-subtitle').textContent,/Ejecución 1.*Codex.*Solo lectura/)
   assert.doesNotMatch(select('#native-subtitle').textContent,/00000000/)
   click(select('#thread-back'))

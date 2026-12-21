@@ -268,8 +268,7 @@ test('the page keeps the activity line in the chat stream, labelled and updated 
   assert.match(script,/row\.open = open\.has\(row\.dataset\.call\)/)
   assert.match(script,/entry\.dataset\.call = JSON\.stringify\(\[index,name\]\)/)
   assert.match(script,/const entry = toolCard\(\{name,status,crew/)
-  // The ticket timeline keeps its own tool rendering; only operator conversations use the shared card.
-  assert.match(page,/function renderTool\(e, when\) \{\s+const entry = element\('details', undefined, 'activity tool '/)
+  assert.match(page,/function renderTool\(e, when\) \{\s+const entry = toolCard\(/)
   assert.match(script,/setAttribute\('aria-label', 'Actividad de la respuesta'\)/)
   assert.doesNotMatch(script,/innerHTML|insertAdjacentHTML/)
 })
