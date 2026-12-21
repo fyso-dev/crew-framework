@@ -3,6 +3,8 @@
 // production code); bin/worktree, the Claude binary and the live processes are fakes. Git repositories are real temporary ones.
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -387,36 +389,57 @@ test('#32 concurrent creations of the same ticket start bin/worktree once', asyn
 
 // --- #33 ------------------------------------------------------------------------------------------------------------
 
+function childCleanup(child) {
+  const closed = new Promise(done => child.once('close', done))
+  return async () => {
+    child.ref()
+    if (child.pid && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    await closed
+  }
+}
+
 /** A source repository (where the session wrongly ran) and the ticket worktree as a git worktree of the same repository. */
 async function relocationFixture({sameRepo = true} = {}) {
   const f = await fixture({tickets:[]})
-  const source = join(f.workspace, 'stack', 'schema-forge-src')
-  await mkdir(source, {recursive:true})
-  git(source, 'init', '-q', '-b', 'main')
-  for (const [name, body] of [['a.txt', 'one\n'], ['b.txt', 'one\n']]) await writeFile(join(source, name), body)
-  git(source, 'add', '.'); git(source, 'commit', '-q', '-m', 'base')
-  const task = join(f.workspace, 'worktrees', 'ETP-1')
-  await mkdir(task, {recursive:true})
-  git(task, 'init', '-q')
-  const code = join(task, 'schema-forge')
-  if (sameRepo) git(source, 'worktree', 'add', '-q', '-b', 'feature/ETP-1', code)
-  else { await mkdir(code); git(code, 'init', '-q', '-b', 'main'); await writeFile(join(code, 'a.txt'), 'one\n'); git(code, 'add', '.'); git(code, 'commit', '-q', '-m', 'base') }
-  // The mislocated session edited a.txt and created new.txt (its own tool calls); b.txt was already dirty (not its change).
-  await writeFile(join(source, 'a.txt'), 'one\nsession change\n')
-  await writeFile(join(source, 'b.txt'), 'one\nsomeone else\n')
-  await writeFile(join(source, 'new.txt'), 'created by the session\n')
-  const id = sid(8)
-  await transcript(f, id, source, {edits:[join(source, 'a.txt'), join(source, 'new.txt')]})
-  await recordSession(f.state, 'ETP-1', 'dev', id)
-  // The live Claude process Crew launched: argv carries the session id, identity (pid + start time) is in the launch record.
-  const live = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)', '--', '--session-id', id], {stdio:'ignore', detached:true})
-  live.unref()
-  const identity = await until(() => processIdentity(live.pid))
-  await writeLaunchRecord(f.state, {ticket:'ETP-1', sessionId:id, pid:live.pid, started:identity.started, cwd:source, worktree:task, label:'claude-' + id.slice(0, 8), at:new Date().toISOString()})
-  const snapshot = () => ({status:git(source, 'status', '--porcelain'), a:execFileSync('cat', [join(source, 'a.txt')], {encoding:'utf8'}), b:execFileSync('cat', [join(source, 'b.txt')], {encoding:'utf8'}), newFile:existsSync(join(source, 'new.txt'))})
-  const run = (extra = {}) => relocateSession({workspace:f.workspace, state:f.state, project:f.project, ticket:'ETP-1', sessionId:id, env:f.env, claudeRoot:f.claudeRoot,
-    graceMs:3000, verifyMs:6000, ...extra})
-  return {...f, source, task, code, id, live, snapshot, run, cleanup:async () => { try { process.kill(live.pid, 'SIGKILL') } catch {} await rm(f.root, {recursive:true, force:true, maxRetries:10, retryDelay:150}) }}
+  let stopLive
+  const cleanup = async () => {
+    try { await stopLive?.() }
+    finally { await rm(f.root, {recursive:true, force:true, maxRetries:10, retryDelay:150}) }
+  }
+  try {
+    const source = join(f.workspace, 'stack', 'schema-forge-src')
+    await mkdir(source, {recursive:true})
+    git(source, 'init', '-q', '-b', 'main')
+    for (const [name, body] of [['a.txt', 'one\n'], ['b.txt', 'one\n']]) await writeFile(join(source, name), body)
+    git(source, 'add', '.'); git(source, 'commit', '-q', '-m', 'base')
+    const task = join(f.workspace, 'worktrees', 'ETP-1')
+    await mkdir(task, {recursive:true})
+    git(task, 'init', '-q')
+    const code = join(task, 'schema-forge')
+    if (sameRepo) git(source, 'worktree', 'add', '-q', '-b', 'feature/ETP-1', code)
+    else { await mkdir(code); git(code, 'init', '-q', '-b', 'main'); await writeFile(join(code, 'a.txt'), 'one\n'); git(code, 'add', '.'); git(code, 'commit', '-q', '-m', 'base') }
+    // The mislocated session edited a.txt and created new.txt (its own tool calls); b.txt was already dirty (not its change).
+    await writeFile(join(source, 'a.txt'), 'one\nsession change\n')
+    await writeFile(join(source, 'b.txt'), 'one\nsomeone else\n')
+    await writeFile(join(source, 'new.txt'), 'created by the session\n')
+    const id = randomUUID()
+    await transcript(f, id, source, {edits:[join(source, 'a.txt'), join(source, 'new.txt')]})
+    await recordSession(f.state, 'ETP-1', 'dev', id)
+    // The live Claude process Crew launched: argv carries the session id, identity (pid + start time) is in the launch record.
+    const live = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)', '--', '--session-id', id], {stdio:'ignore', detached:true})
+    stopLive = childCleanup(live)
+    await once(live, 'spawn')
+    live.unref()
+    const identity = await until(() => processIdentity(live.pid))
+    await writeLaunchRecord(f.state, {ticket:'ETP-1', sessionId:id, pid:live.pid, started:identity.started, cwd:source, worktree:task, label:'claude-' + id.slice(0, 8), at:new Date().toISOString()})
+    const snapshot = () => ({status:git(source, 'status', '--porcelain'), a:execFileSync('cat', [join(source, 'a.txt')], {encoding:'utf8'}), b:execFileSync('cat', [join(source, 'b.txt')], {encoding:'utf8'}), newFile:existsSync(join(source, 'new.txt'))})
+    const run = (extra = {}) => relocateSession({workspace:f.workspace, state:f.state, project:f.project, ticket:'ETP-1', sessionId:id, env:f.env, claudeRoot:f.claudeRoot,
+      graceMs:3000, verifyMs:6000, ...extra})
+    return {...f, source, task, code, id, live, snapshot, run, cleanup}
+  } catch (error) {
+    await cleanup()
+    throw error
+  }
 }
 
 test('#33 the plan is read-only: nothing is stopped, written or changed', async () => {
@@ -479,6 +502,17 @@ test('#33 apply stops only the owned process, preserves everything in a verified
   } finally { await r.cleanup() }
 })
 
+test('#33 concurrent relocation fixtures do not share a provider session identity', async t => {
+  const first = await relocationFixture()
+  t.after(first.cleanup)
+  const second = await relocationFixture()
+  t.after(second.cleanup)
+  assert.notEqual(first.id, second.id)
+  const done = await first.run({apply:true, agent:'qa', model:'sonnet'})
+  assert.equal(done.status, 'done', JSON.stringify(done))
+  assert.equal(alive(second.live.pid), true)
+})
+
 test('#33 repeating a finished relocation is idempotent: no second stop, artifact or session', async () => {
   const r = await relocationFixture()
   try {
@@ -495,18 +529,23 @@ test('#33 repeating a finished relocation is idempotent: no second stop, artifac
 
 test('#33 PID reuse protection: a process that is not the recorded one is never signalled; unowned live sessions block', async () => {
   const r = await relocationFixture()
+  let stopUnrelated
   try {
     // The recorded pid now belongs to an unrelated process (same pid, different start time and command).
     const unrelated = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {stdio:'ignore'})
+    stopUnrelated = childCleanup(unrelated)
+    await once(unrelated, 'spawn')
     await until(() => processIdentity(unrelated.pid))
-    process.kill(r.live.pid, 'SIGKILL')
+    r.live.kill('SIGKILL')
     const record = await readLaunchRecord(r.state, 'ETP-1', r.id)
     await writeLaunchRecord(r.state, {...record, pid:unrelated.pid})
     const done = await r.run({apply:true, agent:'qa', model:'sonnet'})
     assert.equal(done.status, 'done')
     assert.equal(alive(unrelated.pid), true, 'the unrelated process that reuses the pid survived')
-    unrelated.kill('SIGKILL')
-  } finally { await r.cleanup() }
+  } finally {
+    try { await stopUnrelated?.() }
+    finally { await r.cleanup() }
+  }
   const u = await relocationFixture()
   try {
     // A live session Crew did not launch (no launch record): refuse, do not kill.
