@@ -200,6 +200,13 @@ export async function scheduleCurrent({state, caller, at, prompt, now = Date.now
     throw Error('crew_schedule_current resumes only a Claude conversation that Crew launched (project session, ticket or operator chat), and this caller ' +
       'could not be verified as one. Codex and other providers have no supported resume. Use crew_schedule_new to start a new conversation instead.')
   }
+  if (caller.jobThread) {
+    const {operatorJobSession} = await import('./operator-jobs.mjs')
+    if (caller.kind !== 'claude-operator' || caller.ticket || !await operatorJobSession(state,dirname(state),caller.sessionId))
+      throw Error('Unknown operator job session')
+    // Re-resolve scope from project storage at dispatch. Never persist a live PID as an entitlement.
+    caller = {kind:'claude-operator',sessionId:caller.sessionId,ticket:'',jobThread:true}
+  }
   return create(state, {at, now, target:caller, origin:{session:caller.session ?? 'operator', ...(caller.agent ? {agent:caller.agent} : {})},
     prompt:prompt ?? `Scheduled resume (requested ${new Date(now).toISOString()}, for ${at}): continue the work of this conversation. ` +
       'Check the current state first, then take the next step that was pending; if nothing is pending, say so and stop.'})
@@ -444,6 +451,13 @@ export function createDispatcher({workspace, state, env = process.env, etendo = 
     'claude-operator': async job => {
       if (!operator) throw unavailable('This server does not run the operator chat')
       const {sessionId, ticket} = job.target
+      if (job.target.jobThread === true) {
+        const {operatorJobSession, submitJob} = await import('./operator-jobs.mjs')
+        if (ticket || !uuidPattern.test(sessionId) || !await operatorJobSession(state,workspace,sessionId))
+          throw Error('Unknown operator job session')
+        const child = await submitJob({workspace,state,sessionId,text:job.prompt,etendo,env})
+        return {sessionId,operatorJobId:child.id}
+      }
       const turn = await runOperatorChat({workspace, state, ticket, text:job.prompt, sessionId, etendo, env})
       return {sessionId:turn.sessionId, reply:turn.reply.slice(0, 2000)}
     },
@@ -504,7 +518,8 @@ export async function resolveCaller({state, pid = process.pid, table, identity =
     if (candidates.length) {
       const live = await identity(at)
       const record = candidates.find(item => item.started === live?.started)
-      if (record?.kind === 'operator') return {kind:'claude-operator', sessionId:record.sessionId, ticket:record.ticket ?? ''}
+      if (record?.kind === 'operator') return {kind:'claude-operator', sessionId:record.sessionId, ticket:record.ticket ?? '',
+        ...(record.jobThread === true ? {jobThread:true,pid:at,scope:record.scope} : {})}
       if (record) return {kind:'claude-session', ...(record.trustedSupervisor === true ? {trustedSupervisor:true} : {}), session:record.ticket, sessionId:record.sessionId, adapter:record.adapter, agent:record.agent, model:record.model}
     }
     // A Codex process between the caller and a launched Claude session is its own conversation, not the Claude one.

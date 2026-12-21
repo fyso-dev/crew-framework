@@ -640,23 +640,79 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
 #operator-details dd { margin:0; font-family:var(--fy-mono,monospace); overflow-wrap:anywhere; }
 #operator-details p { margin:6px 0 0; }
 #operator-chat > .operator-head { grid-row:1; } #operator-chat > #operator-details { grid-row:2; } #operator-chat > #operator-widget { grid-row:3; }
-#operator-chat > #operator-turns { grid-row:4; } #operator-chat > #operator-hint { grid-row:5; } #operator-chat > #operator-error { grid-row:6; } #operator-chat > #operator-feedback { grid-row:7; }
-#operator-turns { font-size:12px; color:var(--fy-mute,#666); }
-#operator-turns > summary { cursor:pointer; font-weight:700; }
-#operator-turns p { margin:6px 0 0; }
-#operator-turn-list { list-style:none; margin:6px 0 0; padding:0; max-height:min(360px,40dvh); overflow:auto; display:grid; gap:4px; }
-#operator-turn-list summary { cursor:pointer; overflow-wrap:anywhere; }
-#operator-turn-list dl { margin:4px 0 4px 12px; display:grid; grid-template-columns:minmax(0,1fr); gap:1px; }
-#operator-turn-list dt { font-weight:700; }
-#operator-turn-list .crew-hit { display:block; color:var(--fy-accent,#6e1fff); }
-#operator-turn-list dd { margin:0 0 4px 8px; font-family:var(--fy-mono,monospace); overflow-wrap:anywhere; }
-#operator-turn-list h3 { margin:4px 0 0 12px; font-size:12px; }
+#operator-chat > #operator-compose { grid-row:4; }
+#operator-chat > #operator-hint { grid-row:5; } #operator-chat > #operator-error { grid-row:6; } #operator-chat > #operator-feedback { grid-row:7; }
+#operator-widget { display:flex; flex-direction:column; gap:6px; }
+.operator-log { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; padding:0 6px; font-size:13px; overflow-wrap:anywhere; }
+#operator-history summary, .operator-activity summary { cursor:pointer; padding:6px 0; }
+#operator-history > div { margin-block:9px; }
+.operator-job { border-top:1px solid var(--fy-line); padding:14px 0; }
+.operator-job[data-root] { margin-top:12px; border-top:2px solid var(--fy-line-2); }
+.operator-job[data-root]:first-child { margin-top:0; border-top:0; }
+.operator-job[data-root] .operator-thread-label { display:inline-block; border-radius:6px; background:var(--fy-accent-soft); color:var(--fy-accent-hover); padding:4px 8px; margin-bottom:10px; }
+.operator-job[data-reply] { position:relative; margin-left:10px; padding:10px 0 8px 16px; border-top:0; border-left:2px solid var(--fy-line-2); }
+.operator-job[data-reply]::before { content:""; position:absolute; top:0; left:-2px; width:12px; height:22px; border:solid var(--fy-line-2); border-width:0 0 2px 2px; border-radius:0 0 0 8px; }
+.operator-job[data-reply][data-last] { border-left-color:transparent; }
+.operator-job .operator-quote { display:block; margin-bottom:6px; }
+.operator-inline { display:grid; gap:8px; padding:8px; margin-top:4px; border-radius:var(--fy-r3); background:var(--fy-accent-soft); }
+.operator-inline strong { font-size:12px; color:var(--fy-accent-hover); }
+:is(#operator-chat,#task-chat) .operator-inline button[type=submit] { padding:6px 12px; background:var(--fy-accent); color:white; }
+:is(#operator-chat,#task-chat) .operator-inline textarea { padding:8px; min-height:62px; border-radius:var(--fy-r2); border:1px solid var(--fy-line-2); width:100%; resize:vertical; }
+:is(#operator-chat,#task-chat) .operator-inline footer { display:flex; justify-content:flex-end; gap:10px; flex-wrap:wrap; }
+@media(hover:hover) and (pointer:fine) {
+ .operator-job:not(:hover):not(:focus-within) .operator-reply:not([data-draft]) { opacity:0; }
+}
+@media(any-pointer:coarse) {
+ :is(#operator-chat,#task-chat) .operator-job .operator-reply { opacity:1; min-height:40px; }
+ .operator-inline textarea { font-size:16px; }
+}
+.operator-job:focus-visible { outline:2px solid var(--fy-accent); outline-offset:-2px; }
+.operator-job-head,.operator-actions { display:flex; align-items:center; flex-wrap:wrap; gap:4px 8px; font-size:12px; }
+.operator-job-head { margin:8px 0; color:var(--fy-mute); }
+.operator-job[data-status=running] .operator-job-head strong { color:var(--fy-accent); }
+.operator-job[data-status=done] .operator-job-head strong { color:var(--fy-ok); }
+.operator-failure,.operator-job[data-status=failed] .operator-job-head strong { color:var(--fy-down); white-space:pre-wrap; }
+.operator-log .message { gap:6px; margin:0 0 8px; }
+.operator-log .bubble { padding:8px 10px; background:var(--fy-surface); border:1px solid var(--fy-line); }
+.operator-log .message.user .bubble { max-width:92%; background:var(--fy-accent-soft); border-color:transparent; }
+.operator-log .message.user .meta { justify-content:flex-end; color:var(--fy-accent-hover); }
+.operator-log .meta { font-size:12px; }
+.operator-log .operator-request { margin:0; white-space:pre-wrap; }
+.operator-actions { margin-top:6px; }
+:is(#operator-chat,#task-chat) :is(.operator-job,.operator-notice) button { padding:4px; border:0; background:transparent; font-size:12px; color:var(--fy-accent); cursor:pointer; text-align:left; overflow-wrap:anywhere; }
+#operator-chat button:hover { text-decoration:underline; }
+.operator-activity { margin:4px 0; background:var(--fy-bg); border-radius:var(--fy-r2); padding:0 8px; font-size:12px; }
+.operator-activity dl,.operator-activity p { margin:4px 0; }
+.operator-activity dd { margin-left:10px; font-family:var(--fy-mono); }
+.operator-activity dd strong { display:block; color:var(--fy-accent); }
+#operator-compose, #operator-compose form { min-width:0; display:grid; gap:5px; grid-template-columns:minmax(0,1fr); }
+#task-chat { padding:10px 14px; min-width:0; overflow-wrap:anywhere; }
+#task-chat > summary { color:var(--fy-accent); font-size:14px; font-weight:600; cursor:pointer; }
+#task-chat .operator-log { max-height:36dvh; margin:8px 0; }
+#task-chat form { display:grid; gap:5px; }
+@media(min-width:851px) {
+ main:has(#task-chat[open]:not([hidden])) { overflow-y:auto; }
+ main:has(#task-chat[open]:not([hidden])) > #conversations { min-height:430px; }
+}
+#operator-destination { display:flex; gap:5px; align-items:center; min-width:0; }
+#operator-destination select { flex:1; width:0; min-width:0; color:var(--fy-accent-hover); font-size:13px; font-weight:700; padding:7px; border:1px solid var(--fy-line-2); background:var(--fy-surface); border-radius:var(--fy-r2); text-overflow:ellipsis; }
+#operator-destination button { background:transparent; border:0; color:var(--fy-accent); font-size:12px; cursor:pointer; padding:6px 0; }
+.operator-thread-label { margin-bottom:6px; font-size:12px; font-weight:700; color:var(--fy-mute); }
+.operator-job[data-selected] { border-color:var(--fy-accent); }
+.operator-job[data-selected] .operator-thread-label { color:var(--fy-accent-hover); }
+:is(#operator-compose,#task-chat) textarea { width:100%; border:1px solid var(--fy-line-2); border-radius:var(--fy-r3); padding:8px 12px; font-size:13px; background:var(--fy-surface); resize:vertical; min-height:54px; max-height:18vh; }
+:is(#operator-compose,#task-chat) button[type=submit] { min-height:34px; padding:6px 14px; border:1px solid transparent; background:var(--fy-accent); color:white; cursor:pointer; }
+:is(#operator-compose,#task-chat) footer { display:flex; align-items:center; justify-content:space-between; gap:6px; }
+#operator-alerts { max-height:12vh; overflow:auto; }
+.operator-notice { background:var(--fy-bg); border-radius:var(--fy-r1); padding:4px 8px; font-size:12px; overflow-wrap:anywhere; }
+.operator-log pre { white-space:pre-wrap; }
+@media(max-width:850px) { :is(#operator-compose,#task-chat) textarea { font-size:16px; } #operator-chat .operator-actions button { min-height:36px; } }
 #operator-chat[hidden] { display:none; }
 .operator-head { display:flex; align-items:baseline; justify-content:space-between; gap:8px; }
 .operator-head .side-title { margin:0; }
 #operator-ticket { font-size:12px; color:var(--fy-mute,#666); font-weight:700; }
-#operator-widget { display:block; min-height:0; min-width:0; height:100%; }
-#operator-widget deep-chat { display:block; height:100%; }
+#operator-widget { min-height:0; min-width:0; height:100%; }
+
 #operator-chat small { color:var(--fy-mute,#666); min-height:1em; }
 #operator-error { margin:0; color:var(--fy-down,#b00020); font-size:13px; }
 #operator-error[hidden] { display:none; }
@@ -664,6 +720,29 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
 #operator-hint[hidden] { display:none; }
 #operator-widget[inert] { opacity:.55; }
 @media(max-width:850px) { #operator-chat { height:min(70dvh,560px); } :is(#nav-resizer,#operator-resizer,#conversation-resizer) { display:none; } }
+/* The same call disclosure is used in the timeline and every operator conversation. */
+.tool-group { min-width:0; overflow-wrap:anywhere; font-size:12px; border-radius:var(--fy-r3); padding:0 8px; background:var(--fy-bg); }
+.tool-group > summary { cursor:pointer; padding:7px 0; margin-bottom:0; color:var(--fy-accent-hover); }
+.tool-group[open] { padding-bottom:6px; }
+.tool-stats { margin-left:6px; color:var(--fy-mute); }
+.tool-errors { margin-left:6px; color:var(--fy-down); font-weight:600; }
+.activity.tool { min-width:0; margin-bottom:5px; padding:0 8px; border:1px solid var(--fy-line); border-radius:var(--fy-r2); color:var(--fy-body); background:var(--fy-surface); }
+.tool-group .activity.tool { margin-left:0; }
+.activity.tool.error { border-color:var(--fy-down); }
+.activity.tool.running { border-color:var(--fy-warn); }
+.activity.tool > summary { cursor:pointer; padding:7px 0; }
+.activity.tool > summary::marker { color:var(--fy-mute); }
+.activity.tool > summary > strong { font:600 12px/1.5 var(--fy-mono); }
+.activity.tool > summary > :is(.badge,.crew-badge,.tool-clock) { display:inline-block; margin-left:5px; }
+.activity.tool .tool-clock { color:var(--fy-mute); font-variant-numeric:tabular-nums; }
+.tool-preview { display:block; margin:2px 0 0 13px; color:var(--fy-mute); white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+.activity.tool[open] { padding-bottom:8px; }
+.activity.tool[open] .tool-preview { white-space:normal; }
+.activity.tool > code { display:block; margin-bottom:4px; }
+.activity.tool .tool-source { color:var(--fy-accent-hover); }
+.operator-activity dl { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:2px 4px; }
+.operator-activity dd { text-align:right; }
+@media(max-width:550px) { .tool-batch { margin-left:0; } }
 /* ===== UI polish layer (visual only; overrides above) ===== */
 :root { --fy-ease:140ms cubic-bezier(.2,0,0,1); }
 html { scrollbar-width:thin; scrollbar-color:var(--fy-line-2) transparent; }
@@ -759,7 +838,14 @@ summary:focus-visible { border-radius:var(--fy-r1); }
 .who { padding:12px 16px; }
 .step { padding:12px; gap:8px; }
 .empty { color:var(--fy-mute); text-align:center; margin:48px auto; font-size:13px; }
-#task-handoff { padding:8px 16px; }
+#task-chat, #task-handoff { padding:8px 16px; }
+/* Closed <details> as a flex column added an empty gap row below the summary. */
+#task-chat { display:block; }
+#task-chat[open] > summary { margin-bottom:8px; }
+#task-chat > * + * { margin-top:8px; }
+#task-chat .operator-log { margin:0; }
+#task-chat .operator-log:empty { display:none; }
+#task-chat > summary { line-height:1.4; }
 #task-handoff > summary { line-height:1.4; }
 
 /* Operator panel */
@@ -771,6 +857,32 @@ summary:focus-visible { border-radius:var(--fy-r1); }
 #operator-details summary { padding:4px 0; transition:color var(--fy-ease); }
 #operator-details dd { font-size:11px; }
 #operator-widget { background:var(--fy-surface); border:1px solid var(--fy-line); border-radius:var(--fy-r4); overflow:hidden; gap:0; }
+#operator-widget .operator-log { padding:4px 12px 12px; scroll-padding-block:8px; }
+.operator-log .message { gap:0; margin:0 0 8px; width:100%; }
+.operator-log .message:last-child { margin-bottom:0; }
+.operator-log .message .mascot { display:none; }
+.operator-log .message .bubble, .operator-log .message.user .bubble { flex:1 1 0; max-width:none; }
+.operator-log .message.user { flex-direction:row; }
+.operator-log .message.user .meta { justify-content:flex-start; }
+.operator-job[data-reply] { margin-left:0; padding-left:10px; }
+.operator-job:last-child { padding-bottom:0; }
+.operator-actions { margin-top:0; }
+.operator-job:last-child .operator-actions { margin-bottom:-12px; }
+:is(#operator-chat,#task-chat) :is(.operator-job,.operator-notice) button { padding:2px 4px; }
+.operator-job { padding:12px 0; }
+.operator-job[data-root] { margin-top:8px; }
+.operator-job-head { margin:4px 0 8px; }
+.operator-thread-label { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#operator-compose { padding-top:4px; }
+#operator-compose footer { gap:8px; }
+#operator-compose footer small { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+:is(#operator-chat,#task-chat) :is(.operator-job,.operator-notice) button { border-radius:var(--fy-r1); transition:background-color var(--fy-ease), color var(--fy-ease); }
+:is(#operator-chat,#task-chat) :is(.operator-job,.operator-notice) button:hover:not(:disabled) { background:var(--fy-accent-soft); text-decoration:none; }
+#operator-chat button:hover { text-decoration:none; }
+:is(#operator-compose,#task-chat) button[type=submit] { transition:background-color var(--fy-ease); }
+:is(#operator-compose,#task-chat) button[type=submit]:hover:not(:disabled) { background:var(--fy-accent-hover); }
+:is(#operator-compose,#task-chat) button[type=submit]:disabled { opacity:.5; cursor:not-allowed; }
+.operator-job { transition:background-color var(--fy-ease); }
 
 /* Start-session dialog */
 #start-session { padding:24px; box-shadow:0 24px 64px -16px rgba(10,10,15,.35); }
@@ -799,6 +911,15 @@ pre, table { max-width:100%; }
   *, *::before, *::after { transition:none !important; scroll-behavior:auto !important; }
   button.pill:active, .thread-link:active, .thread-back:active { transform:none; }
 }
+/* Operator notices: aligned footer row with link buttons */
+#operator-alerts { display:flex; flex-direction:column; gap:4px; padding:0; }
+#operator-alerts .operator-notice { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; padding:4px 0 4px 0; background:transparent; border-radius:0; color:var(--fy-mute); font-size:12px; line-height:1.4; }
+#operator-alerts .operator-notice > button { margin:0; padding:2px 8px; min-height:24px; border:1px solid var(--fy-line-2); background:var(--fy-surface); color:var(--fy-accent); font-weight:600; line-height:1.3; text-align:center; }
+#operator-alerts .operator-notice > button:first-of-type:not(:last-of-type) { margin-left:auto; }
+#operator-alerts .operator-notice > button:last-of-type:not(:first-of-type) { margin-left:0; }
+#operator-alerts .operator-notice > button:last-of-type:only-of-type { margin-left:auto; }
+:is(#operator-chat,#task-chat) :is(.operator-job,.operator-notice) button:focus-visible { outline:2px solid var(--fy-accent); outline-offset:1px; }
+#operator-alerts .operator-notice > button:hover:not(:disabled) { background:var(--fy-accent-tint); border-color:var(--fy-accent); }
 /* ===== Refinement pass 3: ticket detail view ===== */
 /* 1. Header + status row */
 .task-header { flex-direction:column; align-items:stretch; flex-wrap:nowrap; gap:12px; }
@@ -815,13 +936,13 @@ pre, table { max-width:100%; }
 #personal-note > summary:hover { color:var(--fy-text); }
 
 /* 2. Compact disclosure rows */
-#task-handoff { background:var(--fy-surface); border:1px solid var(--fy-line); border-radius:var(--fy-r3); box-shadow:none; padding:0 12px; font-size:13px; }
-#task-handoff[open] { padding-bottom:12px; }
-#task-handoff > summary { display:flex; align-items:center; gap:8px; padding:8px 0; list-style:none; font-size:13px; font-weight:400; line-height:1.4; color:var(--fy-text); }
-:is(#task-handoff,#personal-note) > summary::-webkit-details-marker { display:none; }
-:is(#task-handoff,#personal-note) > summary::before { content:""; flex:none; width:6px; height:6px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(-45deg); transition:transform var(--fy-ease); }
-:is(#task-handoff,#personal-note)[open] > summary::before { transform:translateY(-1px) rotate(45deg); }
-#task-handoff > summary:hover { color:var(--fy-accent-hover); }
+:is(#task-chat,#task-handoff) { background:var(--fy-surface); border:1px solid var(--fy-line); border-radius:var(--fy-r3); box-shadow:none; padding:0 12px; font-size:13px; }
+:is(#task-chat,#task-handoff)[open] { padding-bottom:12px; }
+:is(#task-chat,#task-handoff) > summary { display:flex; align-items:center; gap:8px; padding:8px 0; list-style:none; font-size:13px; font-weight:400; line-height:1.4; color:var(--fy-text); }
+:is(#task-chat,#task-handoff,#personal-note) > summary::-webkit-details-marker { display:none; }
+:is(#task-chat,#task-handoff,#personal-note) > summary::before { content:""; flex:none; width:6px; height:6px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(-45deg); transition:transform var(--fy-ease); }
+:is(#task-chat,#task-handoff,#personal-note)[open] > summary::before { transform:translateY(-1px) rotate(45deg); }
+:is(#task-chat,#task-handoff) > summary:hover { color:var(--fy-accent-hover); }
 .disclosure-title { font-weight:500; }
 .disclosure-meta { color:var(--fy-mute); font-size:12px; }
 
@@ -850,11 +971,19 @@ pre, table { max-width:100%; }
 .live-crew > ul { max-height:min(200px,28dvh); overflow:auto; margin:0; padding:4px 0 4px 20px; }
 #feed .activity:not(.failed):not(.error):not(.running) { border:0; border-bottom:1px solid var(--fy-line); border-radius:0; background:transparent; padding-inline:0; margin-bottom:0; }
 #feed .activity.tool.crew { background:var(--fy-accent-tint); border-radius:var(--fy-r2); padding-inline:8px; border-bottom-color:transparent; }
+#feed .tool-group { background:transparent; border-radius:0; padding:0; }
 #feed .tool-batch { margin-bottom:8px; }
-#feed .tool-batch .activity:last-child { border-bottom:0; }
 /* ===== Refinement pass 4: two-level threads (list, then thread) ===== */
-/* Level 1: thread rows of the ticket view */
-.thread-list { display:flex; flex-direction:column; }
+#operator-global[data-thread=open] > :not(.operator-thread-view) { display:none; }
+.operator-thread-view[hidden], .operator-replying[hidden] { display:none; }
+.operator-job[data-view=turn] { margin:0; padding:12px 0; border-left:0; border-top:1px solid var(--fy-line); }
+.operator-job[data-view=turn]::before { content:none; }
+.operator-job[data-view=turn]:first-child { border-top:0; }
+.operator-job[data-view=turn] .operator-job-head { margin:4px 0; }
+/* Level 1: thread rows (operator channel and ticket view) */
+#operator-jobs, .thread-list { display:flex; flex-direction:column; }
+#operator-widget #operator-jobs { margin:0 -12px; }
+#feed .tool-group .activity.tool:last-child { border-bottom:0; }
 .thread-row { display:grid; gap:2px; width:100%; min-width:0; box-sizing:border-box; padding:8px 12px; border:0; border-bottom:1px solid var(--fy-line); border-radius:0; background:transparent; color:var(--fy-body); font:inherit; font-size:12px; text-align:left; text-decoration:none; cursor:pointer; }
 .thread-row:hover { background:var(--fy-accent-tint); }
 .thread-row[data-static] { cursor:default; }
@@ -881,6 +1010,20 @@ pre, table { max-width:100%; }
 .thread-list { max-width:880px; margin:0 auto; }
 .timeline-all { max-width:880px; margin:16px auto 0; font-size:13px; }
 .timeline-all > summary { color:var(--fy-mute); }
+/* Level 2 */
+.operator-thread-bar { position:sticky; top:-4px; z-index:2; display:flex; align-items:center; gap:8px; margin:0 -12px; padding:8px 12px; background:var(--fy-surface); border-bottom:1px solid var(--fy-line); }
+.operator-thread-bar > div { min-width:0; display:grid; }
+.operator-thread-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; font-weight:600; color:var(--fy-text); }
+.operator-thread-meta { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11px; color:var(--fy-mute); font-variant-numeric:tabular-nums; }
+#operator-chat .operator-thread-back, #conversations .operator-thread-back { flex:none; min-height:28px; padding:2px 10px; border:1px solid var(--fy-line-2); border-radius:var(--fy-pill); background:var(--fy-surface); color:var(--fy-accent); font-size:12px; font-weight:600; cursor:pointer; }
+#operator-chat .operator-thread-back:hover { background:var(--fy-accent-tint); border-color:var(--fy-accent); }
+#operator-chat .operator-thread-back:focus-visible, #operator-chat .operator-replying button:focus-visible { outline:2px solid var(--fy-accent); outline-offset:1px; }
+/* Composer bar while a thread is open */
+.operator-replying { display:flex; align-items:center; gap:8px; margin:0 0 4px; padding:4px 4px 4px 12px; border:1px solid var(--fy-accent-soft); border-radius:var(--fy-r2); background:var(--fy-accent-tint); color:var(--fy-accent-hover); font-size:12px; }
+.operator-replying-text { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; }
+#operator-chat .operator-replying button { flex:none; width:24px; height:24px; padding:0; border:0; border-radius:var(--fy-r1); background:transparent; color:var(--fy-accent-hover); font-size:16px; line-height:1; cursor:pointer; }
+#operator-chat .operator-replying button:hover { background:var(--fy-accent-soft); }
+
 /* ===== Ticket view: agent conversation as a thread view replacing the feed ===== */
 html #conversations.with-thread { grid-template-columns:minmax(0,1fr); grid-template-rows:auto; }
 @media(min-width:851px) { html #conversations.with-thread { grid-template-rows:minmax(0,1fr); } }
@@ -913,14 +1056,14 @@ main:has(> #conversations:not([hidden])) #personal-note { order:1; flex:none; ma
 main:has(> #conversations:not([hidden])) #personal-note[open] { flex:1 1 100%; }
 main:has(> #conversations:not([hidden])) :is(#task-pull-requests,#ticket-worktree) { order:2; flex:1 1 100%; margin:0; }
 main:has(> #conversations:not([hidden])) #ticket-worktree .wt-row { padding:4px 12px; font-size:12px; line-height:1.4; }
-main:has(> #conversations:not([hidden])) :is(#session-controls,#task-queue-controls,#task-handoff) { order:3; flex:0 1 auto; margin:0; }
-main:has(> #conversations:not([hidden])) #task-handoff[open] { order:4; flex:1 1 100%; }
+main:has(> #conversations:not([hidden])) :is(#session-controls,#task-queue-controls,#task-chat,#task-handoff) { order:3; flex:0 1 auto; margin:0; }
+main:has(> #conversations:not([hidden])) :is(#task-chat,#task-handoff)[open] { order:4; flex:1 1 100%; }
 main:has(> #conversations:not([hidden])) #session-controls { gap:4px 12px; }
 main:has(> #conversations:not([hidden])) #session-controls:has(#task-editor:not([hidden])) { padding:2px 10px; }
 main:has(> #conversations:not([hidden])) #session-controls button { min-height:28px; padding:2px 12px; font-size:12px; }
 main:has(> #conversations:not([hidden])) #task-status { height:28px; padding:2px 8px; }
 main:has(> #conversations:not([hidden])) #flow-lock { flex:0 1 auto; max-width:200px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-main:has(> #conversations:not([hidden])) #task-handoff > summary { padding:4px 0; font-size:12px; }
+main:has(> #conversations:not([hidden])) :is(#task-chat,#task-handoff) > summary { padding:4px 0; font-size:12px; }
 main:has(> #conversations:not([hidden])) #task-queue-controls button { min-height:28px; padding:2px 12px; font-size:12px; }
 #crew-strip { display:none !important; }
 /* Gantt: compact rows */
@@ -949,10 +1092,10 @@ main:has(> #conversations:not([hidden])) #session-controls #task-editor { flex:n
 main:has(> #conversations:not([hidden])) #flow-lock:not([hidden]) { flex:none; display:inline-grid; place-items:center; max-width:none; width:18px; height:18px; font-size:0; cursor:help; }
 main:has(> #conversations:not([hidden])) #flow-lock:not([hidden])::before { content:"ⓘ"; font-size:15px; line-height:1; color:var(--fy-mute); }
 main:has(> #conversations:not([hidden])) #flow-lock:not([hidden]):hover::before { color:var(--fy-accent); }
-main:has(> #conversations:not([hidden])) #task-handoff:not([open]) { flex:1 1 0; min-width:0; }
-main:has(> #conversations:not([hidden])) #task-handoff > summary { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-main:has(> #conversations:not([hidden])) #task-handoff > summary::before { display:inline-block; vertical-align:middle; margin:-2px 8px 0 0; }
-main:has(> #conversations:not([hidden])) #task-handoff > summary > .disclosure-title { margin-right:8px; }
+main:has(> #conversations:not([hidden])) :is(#task-chat,#task-handoff):not([open]) { flex:1 1 0; min-width:0; }
+main:has(> #conversations:not([hidden])) :is(#task-chat,#task-handoff) > summary { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+main:has(> #conversations:not([hidden])) :is(#task-chat,#task-handoff) > summary::before { display:inline-block; vertical-align:middle; margin:-2px 8px 0 0; }
+main:has(> #conversations:not([hidden])) :is(#task-chat,#task-handoff) > summary > .disclosure-title { margin-right:8px; }
 #ticket-worktree { gap:4px; }
 #ticket-worktree .wt-row:not(:has(input,select,pre)) { flex-wrap:nowrap; min-width:0; padding:2px 10px; min-height:28px; gap:8px; font-size:12px; line-height:1.4; }
 #ticket-worktree .wt-row:not(:has(input,select,pre)) > :not(.placement-flag):not(button):not(code) { min-width:0; flex:1 1 0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -980,8 +1123,7 @@ main:has(> #conversations:not([hidden])) #task-handoff > summary > .disclosure-t
 .thread-history > #log-evidence { margin:8px 0 4px; max-width:none; }
 .thread-history > #log-evidence > summary { font-weight:600; }
 /* ===== Jump to last message ===== */
-/* ===== Jump to last message ===== */
-#thread-pane { position:relative; }
+#operator-widget, #thread-pane { position:relative; }
 .jump-latest { position:absolute; left:50%; bottom:12px; transform:translateX(-50%); z-index:4; padding:4px 12px; border:1px solid var(--fy-accent); border-radius:var(--fy-pill); background:var(--fy-surface); color:var(--fy-accent); font-size:12px; font-weight:600; box-shadow:0 4px 14px -4px rgba(10,10,15,.3); cursor:pointer; }
 .jump-latest:hover { background:var(--fy-accent-tint); }
 .jump-latest:focus-visible { outline:2px solid var(--fy-accent); outline-offset:2px; }
@@ -1034,6 +1176,9 @@ main:has(> #conversations:not([hidden])) #task-handoff > summary > .disclosure-t
 <button class="pill line" type="button" id="note-retry" hidden>Reintentar</button>
 <button class="pill line" type="button" id="note-delete">Borrar nota</button></div>
 </details><p id="task-pull-requests" hidden></p><div id="ticket-worktree" hidden aria-live="polite"></div></div><div id="task-queue-controls" hidden></div><div id="session-controls" hidden><label id="task-editor" hidden><span id="task-key"></span> <select id="task-status"></select></label><small id="flow-lock" hidden></small><button id="verify-merge" type="button" class="pill soft" hidden>Verificar merge y cerrar</button><small id="session-feedback" role="status"></small><button type="button" class="pill line" id="archive-session" hidden>Archivar</button><button type="button" class="pill soft" id="open-start-session" aria-haspopup="dialog" hidden>Iniciar</button></div>
+<details id="task-chat" class="panel" hidden><summary></summary>
+<div id="operator-destination"><select aria-label="Hilos sin tarea"></select></div>
+</details>
 <details id="task-handoff" class="panel" hidden><summary>Última entrega</summary><div></div></details></div>
 <section id="task-gantt" hidden></section>
 <section id="crew-strip" aria-label="Quién está trabajando" hidden></section>
@@ -1134,14 +1279,24 @@ main:has(> #conversations:not([hidden])) #task-handoff > summary > .disclosure-t
 <p id="project-role-method" hidden>Actividad del registro reciente del proyecto. Activo con al menos cinco sesiones o inicios y actividad en los últimos 90 días. Especialista con uso observado. Dormido sin actividad observada.</p></details>
 </section><div id="catalog-list"></div>
 </section></main>
-<aside id="operator-chat" aria-label="Chat del operador" hidden><div class="operator-head"><h2 class="side-title">Operador (Claude · YOLO)</h2><span id="operator-ticket">Proyecto</span></div>
+<aside id="operator-chat" aria-label="Chat del operador" hidden><div class="operator-head"><h2 class="side-title">Operador global (Claude · YOLO)</h2><span id="operator-ticket">Proyecto</span></div>
 <div id="operator-resizer" role="separator" aria-orientation="vertical" aria-controls="operator-chat" aria-label="Ancho del chat del operador" tabindex="0" title="Arrastra para cambiar el ancho; doble clic o Enter para restablecer"></div>
 <details id="operator-details"><summary>Detalles</summary><dl id="operator-detail-rows"></dl>
-<p>Solo datos que Crew ya registra. Las herramientas y los tokens de cada respuesta están en «Detalles por respuesta».</p></details>
-<div id="operator-widget"></div>
-<details id="operator-turns"><summary>Detalles por respuesta</summary>
-<p id="operator-turns-note">Herramientas y tokens que informa Claude y tiempos observados por Crew. Los comandos y resultados no se muestran. El total suma los contadores de esa respuesta; no incluye cuota de suscripción ni coste.</p>
-<ol id="operator-turn-list" aria-label="Respuestas del operador"></ol></details>
+<p>La actividad muestra herramientas y tokens informados por Claude, sin comandos ni resultados internos.</p></details>
+<div id="operator-widget">
+<div id="operator-global" class="operator-log" aria-label="Operador global" tabindex="0">
+<details id="operator-history" hidden></details>
+<p id="operator-empty" class="muted">Enviá un encargo al operador global o abrí una tarea para conversar ahí.</p>
+<div id="operator-jobs"></div></div>
+</div>
+<div id="operator-compose">
+<div id="operator-alerts" role="status"></div>
+
+<form>
+<textarea rows="2" aria-label="Mensaje para el operador global" placeholder="Nuevo hilo para el operador global…" required></textarea>
+<footer><small>Mayús + Enter para otra línea</small><button type="submit" class="pill soft">Enviar</button></footer>
+</form>
+</div>
 <p id="operator-hint" role="status" hidden></p>
 <p id="operator-error" role="alert" hidden></p>
 <small id="operator-feedback" role="status"></small></aside>
@@ -1258,6 +1413,7 @@ function saveSelection({push = false} = {}) {
   if (!live.checked) hash.set('live','0');
   url.hash = hash.toString();
   history[push ? 'pushState' : 'replaceState'](null,'',url);
+  operatorSelectionChanged();
 }
 function rememberThread() {
   if (etendo || !selected || !chosenSession || lastThreads.get(selected) === chosenSession) return;
@@ -2913,7 +3069,7 @@ let taskRequireEvidence = [], taskRoles = {}, taskHistory = {};
 let taskTransitions = {}, taskWorkflowError = null, savingStatus = false;
 let taskRetry = null, sessionGroups = {}, taskStatuses = {}, taskKeys = {}, taskStatusLabels = {};
 const devVersion = document.documentElement.dataset.devVersion;
-let operatorEditing = () => false;
+let operatorEditing = () => false, operatorSelectionChanged = () => {};
 const devBadge = devVersion && element('span','DEV','pill soft');
 if (devBadge) connection.before(devBadge);
 const taskFilter = document.querySelector('#task-filter');
@@ -3213,6 +3369,7 @@ const startDialog = document.querySelector('#start-session');
 
 function render(force = false) {
   normalizeSelection();
+  operatorSelectionChanged();
   renderReviewQueue();
   renderTicketPlacement();
   // While an agent conversation replaces the feed, it cannot be measured: use the state saved on opening.
@@ -4377,6 +4534,7 @@ function showThread() {
 
 function renderNative(threads, force = false) {
   visibleThreads = threads;
+  operatorSelectionChanged();
   const supervisor = chosenSession === 'supervisor';
   const open = !!(chosenSession || followThread);
   // The agent conversation replaces the feed. Remember where the feed was to restore it on return.
@@ -4692,7 +4850,7 @@ const operatorPane = document.querySelector('#operator-chat');
   new ResizeObserver(layoutConversations).observe(split);
 }
 if (document.documentElement.dataset.operator) {
-  // The operator belongs to the project: one thread, always available, whatever ticket (or none) the page shows.
+  // The operator belongs to the project: independent threads, always available, whatever ticket (or none) the page shows.
   const feedback = document.querySelector('#operator-feedback'), error = document.querySelector('#operator-error');
   const ticketLabel = document.querySelector('#operator-ticket'), hint = document.querySelector('#operator-hint');
   const project = document.documentElement.dataset.project;   // workspace id stamped by the server; actions for another one are refused
@@ -4704,113 +4862,651 @@ if (document.documentElement.dataset.operator) {
     .filter(name => typeof name === 'string' && ticketOk.test(name)).flatMap(name => [name,taskKey(name)]))];
   const operatorIds = new Set();   // the operator's own conversations: never shown to it as sessions to continue
   const acks = [];                 // outcome of the latest UI actions, reported with the next state
-  // The project thread (messages and Claude session) lives on the server: a reload, a new tab or a restarted UI all read the same one.
-  const thread = {messages:[], session:'', pending:null, live:null};
+  // Keep the pre-queue history readable, independent of the current jobs.
+  const thread = {messages:[], session:''};
   const operatorHeaders = {'X-Crew-Request':'operator'};
-  // The chat itself is the vendored Deep Chat component. It is configured before it enters the page.
-  const widget = document.createElement('deep-chat');
-  Object.assign(widget, chatOptions());
-  let busy = false;
-  const inputBox = () => widget.shadowRoot?.querySelector('#text-input') ?? null;
-  operatorEditing = () => busy || !!inputBox()?.textContent.trim();
-  const signature = (messages, pending) => JSON.stringify([messages.map(item => [item.me === true, item.text]), pending?.text ?? null]);
-  // The activity line of the running turn is rewritten in place, and only when it says something new: no redraw, no scroll jump.
-  let running = -1;
-  const labelActivity = () => {
-    for (const node of widget.shadowRoot?.querySelectorAll('.activity-message') ?? []) { node.setAttribute('role', 'note'); node.setAttribute('aria-label', 'Actividad de la respuesta'); }
+  const historyBox = document.querySelector('#operator-history');
+  const composer = document.querySelector('#operator-compose');
+  const replies = new Map();
+  const alerts = document.querySelector('#operator-alerts');
+  const destination = document.querySelector('#operator-destination select');
+  const taskChat = document.querySelector('#task-chat');
+  const taskTitle = taskChat.querySelector('summary');
+  const panels = new Map(), jobViews = new Map(), jobs = new Map(), changing = new Set();
+  let target = '', legacy = '', epoch = 0, writes = 0, historySignature, loaded = false;
+  // Discord-style threads: the global channel shows each root; one thread at a time opens in place of the channel.
+  const threadKeyName = 'crew.operator-thread.' + project;
+  let openThread = '', settleUntil = 0;
+  try { openThread = sessionStorage.getItem(threadKeyName) || ''; } catch {}
+  const saveThread = () => { try { openThread ? sessionStorage.setItem(threadKeyName,openThread) : sessionStorage.removeItem(threadKeyName); } catch {} };
+  const activePanel = () => panels.get('global');
+  operatorEditing = () => writes > 0 || [...replies.values()].some(reply => reply.draft.value) || [...panels.values()].some(panel => panel.draft.value) || !!alerts.querySelector('[data-unsent]');
+  const atBottom = () => {
+    const {log} = activePanel();
+    return log.scrollHeight - log.scrollTop - log.clientHeight < (openThread ? 120 : 45);
   };
-  const showActivity = message => {
-    const current = widget.getMessages()[running];
-    if (current?.role === 'activity' && current.text !== message.text) { widget.updateMessage(message, running); labelActivity(); }
+  const actionButton = (title,action) => {
+    const button = element('button',title);
+    button.type = 'button';
+    button.onclick = action;
+    return button;
   };
-  // Reads the server's thread. Nothing is replaced while this tab is sending, and the page only redraws when something differs.
-  // `epoch` changes whenever this tab starts or settles a send: a read that began before that is stale and is dropped, so it cannot overwrite newer state.
-  let syncing = false, epoch = 0;
-  async function sync() {
-    if (syncing) return;
-    syncing = true;
-    const started = epoch;
-    try {
-      const response = await fetch('operator-chat', {cache:'no-store', signal:AbortSignal.timeout(5000), headers:operatorHeaders});
-      if (!response.ok) return;
-      const server = await response.json();
-      if (started !== epoch) return;
-      // While this tab is sending, only the observed tools of the running turn are refreshed: the messages stay as they are.
-      if (busy) { thread.live = server.pending && typeof server.pending.text === 'string' ? {tools:server.pending.tools, more:server.pending.more, at:server.pending.at} : null; if (thread.live) showActivity(activityMessage(thread.live, {pending:true})); paintTurns(); return; }
-      const messages = (Array.isArray(server.messages) ? server.messages : []).filter(item => item && typeof item.text === 'string')
-        .map(item => ({me:item.role === 'user', text:item.text.slice(0, 20000), id:typeof item.id === 'string' ? item.id.slice(0, 40) : '', at:typeof item.at === 'string' ? item.at.slice(0, 40) : '',
-          ...(item.role !== 'user' && item.turn && typeof item.turn === 'object' ? {turn:item.turn} : {})}));
-      const pending = server.pending && typeof server.pending.text === 'string' ? {text:server.pending.text.slice(0, 20000), tools:server.pending.tools, more:server.pending.more, at:server.pending.at} : null;
-      if (uuid.test(server.session ?? '')) { thread.session = server.session; operatorIds.add(server.session); }
-      const changed = signature(messages, pending) !== signature(thread.messages, thread.pending);
-      thread.messages = messages; thread.pending = pending; thread.live = pending;
-      paintTurns();
-      const details = server.details ?? {};
-      serverDetails = {name:typeof details.name === 'string' ? details.name.slice(0, 200) : '', cwd:typeof details.cwd === 'string' ? details.cwd.slice(0, 1000) : '',
-        sessions:Number.isInteger(details.sessions) ? details.sessions : null};
-      paintDetails();
-      if (changed) redraw();
-      else if (pending) showActivity(activityMessage(pending, {pending:true}));
-      feedback.textContent = pending ? 'Claude está respondiendo…' : '';
-    } catch {} finally { syncing = false; }
-  }
-  // Per-response disclosure beside the chat (Deep Chat's own bubbles stay plain). Everything is set with textContent; open state survives a repaint.
-  const turnList = document.querySelector('#operator-turn-list');
-  const openTurns = new Set();
-  let turnsSignature = '';
-  function paintTurns() {
-    const answers = thread.messages.filter(item => !item.me).slice(-maxTurnRows).reverse();
-    const entries = [];
-    if (busy || thread.live) entries.push({key:'running', label:'Respuesta en curso', turn:thread.live ?? {tools:[]}, pending:true});
-    for (const [index, item] of answers.entries()) entries.push({key:item.id || 'n' + index, label:turnLabel(item, item.at), turn:item.turn, pending:false});
-    const next = JSON.stringify(entries);
-    if (next === turnsSignature) return;
-    turnsSignature = next;
-    // Running times are their own nodes, so the one-second timer can update them without repainting the list.
-    const running = (since, prefix) => {
-      const span = document.createElement('span');
-      span.dataset.since = String(since); span.dataset.prefix = prefix;
-      span.textContent = prefix + chatDuration(Math.max(0, Date.now() - since));
-      return span;
-    };
-    const list = (title, rows, note, since = []) => {
-      const nodes = [], head = document.createElement('h3');
-      head.textContent = title; nodes.push(head);
-      if (rows.length) {
-        const dl = document.createElement('dl');
-        rows.forEach(([name, value, crew], index) => {
-          const term = document.createElement('dt'), definition = document.createElement('dd');
-          term.textContent = name; definition.textContent = value;
-          if (since[index]) definition.append(running(since[index], ' · '));
-          if (crew) { const mark = document.createElement('strong'); mark.className = 'crew-hit'; mark.textContent = crew; definition.append(mark); }
-          dl.append(term, definition);
-        });
-        nodes.push(dl);
+  const note = (text,action) => {
+    const line = element('div',text,'operator-notice');
+    if (action) line.append(action);
+    line.append(actionButton('Cerrar',() => line.remove()));
+    alerts.append(line);
+    alerts.scrollTop = alerts.scrollHeight;
+  };
+  const threadKey = job => job.threadId || job.id;
+  // Separate DOM for each log and composer preserves drafts, scroll and disclosures.
+  function chatPanel(key) {
+    if (panels.has(key)) return panels.get(key);
+    const global = key === 'global';
+    const log = global ? document.querySelector('#operator-global') : element('div',undefined,'operator-log');
+    const list = global ? document.querySelector('#operator-jobs') : element('div');
+    const form = global ? composer.querySelector('form') : panels.get('global').form.cloneNode(true);
+    const draft = form.querySelector('textarea');
+    const panel = {key,log,list,form,draft};
+    panels.set(key,panel);
+    if (!global) {
+      log.tabIndex = 0;
+      log.append(list);
+      taskChat.append(log,form);
+      draft.value = '';
+    }
+    log.hidden = form.hidden = !global && key !== target;
+    draft.maxLength = chatMaxLength;
+    form.onsubmit = event => submitChat(event,panel);
+    draft.onkeydown = event => {
+      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        form.requestSubmit();
       }
-      if (note) { const p = document.createElement('p'); p.textContent = note; nodes.push(p); }
-      return nodes;
     };
-    turnList.replaceChildren(...entries.map(entry => {
-      const li = document.createElement('li'), box = document.createElement('details'), summary = document.createElement('summary');
-      const rows = turnRows(entry.turn, {pending:entry.pending});
-      summary.textContent = entry.label + (rows.stats ? ' · ' + rows.stats : '');
-      box.open = openTurns.has(entry.key);
-      box.addEventListener('toggle', () => { box.open ? openTurns.add(entry.key) : openTurns.delete(entry.key); });
-      const time = document.createElement('p');
-      if (entry.pending && Number.isSafeInteger(entry.turn.at)) time.append(running(entry.turn.at, 'Transcurrido: '));
-      else time.textContent = rows.elapsed ? 'Duración: ' + rows.elapsed : 'Duración: sin dato';
-      box.append(summary, time, ...list('Herramientas observadas', rows.tools, rows.toolsNote, entry.pending ? rows.since : []), ...list('Tokens informados por Claude', rows.usage, rows.usageNote));
-      li.append(box);
-      return li;
-    }));
+    return panel;
   }
-  const redraw = () => {
-    widget.clearMessages(true);
-    for (const message of chatStream(thread.messages, thread.pending)) widget.addMessage(message);
-    running = thread.pending ? widget.getMessages().length - 1 : -1;
-    labelActivity();
-    widget.scrollToBottom();
+  function paintDestination() {
+    const groups = new Map();
+    for (const job of jobs.values()) {
+      const key = chatPanelKey(job);
+      if (!groups.has(key)) groups.set(key,[]);
+      groups.get(key).push(job);
+    }
+    const rows = [];
+    const inTasks = !humanActionView() && !flowsView() && !improvementView() && !progressView() && !optimizationView() && !catalogView();
+    const task = inTasks && selected ? taskKey(selected) : '';
+    for (const [key,panel] of panels) {
+      if (key === 'global' || key.startsWith('task:')) continue;
+      const group = groups.get(key) ?? [];
+      const state = group.find(job => chatJobActions(job.status).length) ?? group.at(-1);
+      rows.push([key,'#' + key.slice(0,8) + ' · ' + (chatJobLabels[state?.status] || 'No disponible') + ' · ' + (group[0]?.text.slice(0,64) || '') + (panel.draft.value ? ' · borrador' : '')]);
+    }
+    const signature = JSON.stringify(rows);
+    if (signature !== destination.dataset.options) {
+      destination.replaceChildren(...rows.reverse().map(([key,title]) => new Option(title,key)));
+      destination.dataset.options = signature;
+    }
+    if (!panels.has(legacy)) legacy = destination.options[0]?.value || '';
+    destination.value = legacy;
+    destination.parentElement.hidden = !!task;
+    target = !inTasks ? '' : task ? 'task:' + task : legacy;
+    taskChat.hidden = !target;
+    if (target) chatPanel(target);
+    for (const [key,panel] of panels) {
+      const global = key === 'global';
+      const group = groups.get(key) ?? [];
+      const busy = group.find(job => job.status === 'running') ?? group.find(job => job.status === 'queued');
+      const state = busy ?? group.at(-1);
+      const title = global ? 'Operador global' : key.startsWith('task:') ? key.slice(5) : '#' + key.slice(0,8);
+      panel.log.hidden = panel.form.hidden = !global && key !== target;
+      panel.log.setAttribute('aria-label',title);
+      panel.draft.placeholder = global ? (openThread ? 'Responder en el hilo…' : 'Nuevo hilo para el operador global…') : 'Mensaje para ' + title + '…';
+      panel.draft.setAttribute('aria-label',panel.draft.placeholder);
+      if (!global && key === target) {
+        taskTitle.textContent = (task ? 'Chat de ' + task : 'Hilos sin tarea (' + rows.length + ')') +
+          (state ? ' · ' + (task ? '#' + threadKey(state).slice(0,8) + ' · ' : '') + chatJobLabels[state.status] : '') +
+          (panel.draft.value ? ' · borrador' : '');
+        panel.form.querySelector('small').textContent = busy ? 'En espera hasta que termine el encargo activo.' : 'Mayús + Enter para otra línea';
+      }
+    }
+  }
+  function compose(key) {
+    const panel = chatPanel(key);
+    if (key !== 'global') {
+      const task = key.startsWith('task:') ? key.slice(5) : '';
+      if (!task) legacy = key;
+      if (key !== target && (task || selected || !target)) {
+        selectTicket(task);
+        saveSelection();
+        render(true);
+      }
+      taskChat.open = true;
+    }
+    paintDestination();
+    panel.draft.focus();
+  }
+  destination.onchange = () => { if (destination.value) compose(destination.value); };
+  taskChat.ontoggle = () => {
+    const panel = panels.get(target);
+    if (taskChat.open && panel && !panel.visited) {
+      panel.log.scrollTop = panel.log.scrollHeight;
+      panel.visited = true;
+    }
   };
+  chatPanel('global');
+  paintDestination();
+  function activityDetails(turn,pending) {
+    const box = element('details',undefined,'operator-activity tool-group');
+    box.setAttribute('aria-label', 'Actividad de la respuesta');
+    const rows = turnRows(turn,{pending});
+    const calls = (turn.tools ?? []).filter(tool => typeof tool?.name === 'string');
+    const active = pending && calls.findLast(tool => tool.status === 'pending');
+    const summary = element('summary');
+    toolGroupTitle(summary,active ? active.name : 'Actividad',rows.stats,calls);
+    box.append(summary);
+    rows.tools.forEach(([name,,crew],index) => {
+      const call = calls[index];
+      const status = call.status === 'pending' ? pending ? 'running' : 'pending' : call.status;
+      // Calls recorded with their input and result render like the session's (renderTool); older ones keep the summary lines only.
+      const detailed = typeof call.input === 'string' || typeof call.output === 'string';
+      const meta = Array.isArray(call.meta) ? call.meta.filter(item => typeof item === 'string' && !(detailed && /\(no se muestra\)$/.test(item))).slice(0,4) : [];
+      const entry = toolCard({name,status,crew,preview:crew || call.title || meta[0],elapsed:chatDuration(call.ms),
+        since:pending && !Number.isInteger(call.ms) ? rows.since[index] : null});
+      // Completed calls drop their start time. Their position within the turn stays stable.
+      entry.dataset.call = JSON.stringify([index,name]);
+      if (Number.isSafeInteger(call.at)) entry.append(element('small',new Date(call.at).toLocaleString('es-AR')));
+      if (crew) entry.append(element('p',crew,'tool-source'));
+      for (const item of meta) entry.append(element('p',item));
+      if (call.title) entry.append(element('p',call.title));
+      if (detailed) {
+        const pending = call.status === 'pending';
+        entry.append(element('h4','Entrada'),element('pre',call.input || '(vacía)'),
+          element('h4','Resultado'),element('pre',typeof call.output !== 'string' ? (pending ? '(sin resultado registrado)' : '(sin resultado guardado)') : call.output || '(vacío)'));
+      } else if (!crew && !meta.length && !call.at) entry.append(element('p','Sin más detalles registrados.'));
+      box.append(entry);
+    });
+    if (rows.toolsNote) box.append(element('p',rows.toolsNote));
+    const list = element('dl');
+    box.append(element('strong','Tokens'),list);
+    for (const [name,value] of rows.usage) list.append(element('dt',name),element('dd',value));
+    if (rows.usageNote) box.append(element('p',rows.usageNote));
+    return box;
+  }
+  function keepToolState(before,after) {
+    if (!before) return;
+    after.open = before.open;
+    const open = new Set([...before.querySelectorAll('.tool[open]')].map(row => row.dataset.call));
+    for (const row of after.querySelectorAll('.tool')) row.open = open.has(row.dataset.call);
+  }
+  function operatorMessage(text,me = false,author = me ? chatRoles.me : chatRoles.operator) {
+    const row = element('div',undefined,me ? 'message user' : 'message');
+    const bubble = element('div',undefined,'bubble');
+    const meta = element('div',undefined,'meta');
+    meta.append(element('strong',author));
+    bubble.append(meta,me ? element('p',text,'operator-request') : messageBody(text));
+    if (!me) row.append(mascot('operator',26));
+    row.append(bubble);
+    return row;
+  }
+  const legacyPending = element('div');
+  function paintHistory(server) {
+    const messages = Array.isArray(server.messages) ? server.messages : [];
+    if (server.pending) {
+      const previous = legacyPending.querySelector('details');
+      const activity = activityDetails(server.pending,true);
+      keepToolState(previous,activity);
+      legacyPending.replaceChildren(operatorMessage(server.pending.text,true),activity);
+    } else legacyPending.replaceChildren();
+    const signature = JSON.stringify([messages,!!server.pending,server.session]);
+    if (historySignature === signature) return;
+    historySignature = signature;
+    thread.messages = messages.map(item => ({me:item.role === 'user',text:item.text,turn:item.turn}));
+    const previous = [...historyBox.children].slice(1);
+    const entries = thread.messages.map((item,index) => {
+      const row = element('div');
+      if (item.me) row.append(operatorMessage(item.text,true));
+      else {
+        if (item.turn) {
+          row.append(activityDetails(item.turn,false));
+          keepToolState(previous[index]?.querySelector('.operator-activity'),row.firstElementChild);
+        }
+        row.append(operatorMessage(item.text));
+      }
+      return row;
+    });
+    if (server.pending) entries.push(legacyPending);
+    if (uuid.test(server.session ?? '')) { thread.session = server.session; operatorIds.add(server.session); }
+    historyBox.hidden = !entries.length;
+    historyBox.replaceChildren(element('summary','Historial anterior · ' + messages.length),...entries);
+    if (server.pending || (!loaded && !server.jobs?.length)) historyBox.open = true;
+  }
+  function replyTo(job) {
+    const key = chatPanelKey(job);
+    let reply = replies.get(job.id);
+    if (!reply) {
+      const panel = chatPanel(key);
+      const form = panel.form.cloneNode(true);
+      form.hidden = false;
+      form.className = 'operator-inline';
+      const draft = form.querySelector('textarea');
+      const label = chatReplyLabel(job);
+      draft.value = '';
+      draft.placeholder = 'Escribí tu respuesta…';
+      draft.setAttribute('aria-label',label);
+      form.prepend(element('strong',label));
+      form.querySelector('small').remove();
+      form.querySelector('button').textContent = 'Responder';
+      const close = () => {
+        const focused = form.contains(document.activeElement);
+        form.hidden = true;
+        const button = jobViews.get(job.id)?.node.querySelector('.operator-reply');
+        if (!button) return;
+        button.hidden = false;
+        button.toggleAttribute('data-draft',!!draft.value);
+        button.textContent = draft.value ? 'Continuar borrador' : '↩ Responder';
+        if (focused) button.focus({preventScroll:true});
+      };
+      form.querySelector('footer').prepend(actionButton('Cancelar',close));
+      reply = {key,form,draft,log:panel.log,replying:job.id,close};
+      replies.set(job.id,reply);
+      form.onsubmit = event => submitChat(event,reply);
+      draft.onkeydown = event => {
+        if (event.isComposing) return;
+        if (event.key === 'Escape') { event.preventDefault(); close(); }
+        if (event.key === 'Enter' && !event.shiftKey) {
+          event.preventDefault();
+          form.requestSubmit();
+        }
+      };
+      jobViews.get(job.id).node.append(form);
+    }
+    reply.form.hidden = false;
+    jobViews.get(job.id).node.querySelector('.operator-reply').hidden = true;
+    reply.draft.focus();
+    reply.form.scrollIntoView({block:'nearest'});
+    return reply;
+  }
+  function paintJob(job,info = {}) {
+    const mode = info.mode ?? 'flat';
+    let view = jobViews.get(job.id);
+    if (!view) {
+      const node = element('article',undefined,'operator-job');
+      node.tabIndex = -1;
+      node.dataset.job = job.id;
+      const content = element('div');
+      node.append(content);
+      view = {node,content};
+      jobViews.set(job.id,view);
+    }
+    const {node,content} = view;
+    const parent = jobs.get(job.parentId);
+    const signature = JSON.stringify([job,changing.has(job.id),parent && chatReplyLabel(parent),mode,info.replies]);
+    if (signature === view.signature) return node;
+    view.signature = signature;
+    const previous = node.querySelector('.operator-activity');
+    const oldStatus = node.dataset.status;
+    node.dataset.status = job.status;
+    node.toggleAttribute('data-reply',!!job.parentId);
+    const head = element('div',undefined,'operator-job-head');
+    const time = Number.isFinite(job.at) ? new Date(job.at).toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'}) : '';
+    head.append(element('strong',chatJobLabels[job.status] ?? job.status),element('small',time));
+    const input = operatorMessage(job.text,!job.delegated && !job.scheduled,chatRequestAuthor(job));
+    const label = element('div',chatThreadLabel(job),'operator-thread-label');
+    label.title = threadKey(job);
+    content.replaceChildren();
+    node.dataset.view = mode;
+    // Threaded modes need neither label nor quote: the thread view already says where the turn belongs.
+    if (mode === 'flat') {
+      if (!parent) content.append(label);
+      else {
+        const quote = actionButton(chatReplyLabel(parent),() => jobViews.get(parent.id)?.node.focus());
+        quote.className = 'operator-quote';
+        content.append(quote);
+      }
+    }
+    content.append(input,head);
+    if (job.status === 'running' || job.tools?.length || job.usage || job.ms != null) {
+      const details = activityDetails(job,job.status === 'running');
+      keepToolState(previous,details);
+      content.append(details);
+    }
+    if (job.answer) content.append(operatorMessage(job.answer));
+    if (job.error) content.append(element('p',job.error,'operator-failure'));
+    const actions = element('div',undefined,'operator-actions');
+    const inline = replies.get(job.id);
+    if (mode === 'flat') {
+      const respond = actionButton(inline?.draft.value ? 'Continuar borrador' : '↩ Responder',() => replyTo(job));
+      respond.className = 'operator-reply';
+      respond.hidden = !!inline && !inline.form.hidden;
+      respond.toggleAttribute('data-draft',!!inline?.draft.value);
+      actions.append(respond);
+    }
+    for (const action of chatJobActions(job.status)) {
+      const button = actionButton(action === 'cancel' ? 'Cancelar' : 'Priorizar',() => changeJob(job,action));
+      button.disabled = changing.has(job.id);
+      actions.append(button);
+    }
+    content.append(actions);
+    if (oldStatus && oldStatus !== job.status && !chatJobActions(job.status).length) {
+      note(chatThreadLabel(job) + ' · ' + chatJobLabels[job.status],actionButton('Ver',() => reveal(job)));
+    }
+    return node;
+  }
+  const threadTurns = new Map(), threadOf = new Map(), rows = new Map();
+  const oneLine = (text,max) => { const flat = plainText(text); return flat.length > max ? flat.slice(0,max) + '…' : flat; };
+  const clockOf = job => Number.isFinite(job.at) ? relativeStamp(job.at) : '';
+  // Level 2: only the open thread's turns replace the channel list inside the same scroll container.
+  const threadView = element('div',undefined,'operator-thread-view');
+  threadView.hidden = true;
+  const back = actionButton('← Volver',() => closeThreadView());
+  back.className = 'operator-thread-back';
+  const threadTitle = element('strong',undefined,'operator-thread-title'), threadMeta = element('small',undefined,'operator-thread-meta');
+  const threadBody = element('div',undefined,'operator-thread-turns');
+  const threadBar = element('div',undefined,'operator-thread-bar');
+  const threadHead = element('div');
+  threadHead.append(threadTitle,threadMeta);
+  threadBar.append(back,threadHead);
+  threadView.append(threadBar,threadBody);
+  document.querySelector('#operator-jobs').after(threadView);
+  const replyBar = element('div',undefined,'operator-replying');
+  replyBar.hidden = true;
+  const replyText = element('span',undefined,'operator-replying-text');
+  const replyExit = actionButton('×',() => closeThreadView());
+  replyExit.setAttribute('aria-label','Salir del hilo');
+  replyExit.title = 'Salir del hilo';
+  replyBar.append(replyText,replyExit);
+  composer.insertBefore(replyBar,composer.querySelector('form'));
+  // Floating jump when the channel list or the open thread is scrolled away from its last message.
+  const jump = actionButton('↓ Último mensaje',() => scrollToEnd(activePanel().log));
+  jump.className = 'jump-latest';
+  jump.hidden = true;
+  document.querySelector('#operator-widget').append(jump);
+  const updateJump = () => {
+    const {log} = activePanel();
+    jump.hidden = log.hidden || log.scrollHeight - log.scrollTop - log.clientHeight < 120;
+  };
+  activePanel().log.addEventListener('scroll',updateJump,{passive:true});
+  function openThreadView(id) {
+    const {log,draft} = activePanel();
+    openThread = id;
+    saveThread();
+    paintJobs();
+    scrollToEnd(log);
+    draft.focus({preventScroll:true});
+  }
+  function closeThreadView() {
+    if (!openThread) return;
+    const {log,draft} = activePanel();
+    openThread = '';
+    saveThread();
+    paintJobs();
+    // Back to the channel: land on the newest thread, and keep following it while polling re-renders settle.
+    settleUntil = Date.now() + 1000;
+    scrollToEnd(log);
+    updateJump();
+    draft.focus({preventScroll:true});
+  }
+  // A notice's "Ver" opens the job's thread (global) or its ticket chat.
+  function reveal(job) {
+    const key = chatPanelKey(job);
+    if (key !== 'global') { compose(key); jobViews.get(job.id)?.node.focus(); return; }
+    const id = threadOf.get(job.id);
+    if (id) openThreadView(id);
+    jobViews.get(job.id)?.node.focus();
+  }
+  // Level 1: one row per thread, no message content beyond a one-line plain-text excerpt.
+  function paintRow(id,turns) {
+    const first = turns[0], latest = turns.at(-1);
+    const described = turns.findLast(turn => turn.summary?.title)?.summary;
+    const title = oneLine(described?.title || first.text,80);
+    const author = latest.answer ? 'Operador' : chatRequestAuthor(latest);
+    const excerpt = oneLine(described?.summary || latest.answer || latest.text,140);
+    const status = chatJobLabels[latest.status] ?? latest.status;
+    const count = turns.length + (turns.length === 1 ? ' turno' : ' turnos');
+    const time = clockOf(latest);
+    const signature = JSON.stringify([title,author,excerpt,status,count,time,latest.status,Boolean(described),first.text.slice(0,200)]);
+    let view = rows.get(id);
+    if (!view) {
+      const node = element('button',undefined,'thread-row');
+      node.type = 'button';
+      node.onclick = () => openThreadView(id);
+      view = {node};
+      rows.set(id,view);
+    }
+    if (view.signature === signature) return view.node;
+    view.signature = signature;
+    const {node} = view;
+    node.dataset.status = latest.status;
+    node.title = oneLine(first.text,300);
+    node.setAttribute('aria-label','Abrir hilo: ' + title + '. ' + status + '. ' + count + '. ' + (described ? excerpt : 'Última de ' + author + ': ' + excerpt));
+    const head = element('span',undefined,'thread-row-head');
+    head.append(element('i',undefined,'thread-row-dot'),element('strong',title,'thread-row-title'),element('span',time,'thread-row-time'));
+    const line = element('span',undefined,'thread-row-line');
+    line.append(element('span',status,'thread-row-status'),element('span','· ' + count),
+      element('span',described?.summary ? '· ' + excerpt : author + ': ' + excerpt,'thread-row-excerpt'));
+    node.replaceChildren(head,line);
+    return node;
+  }
+  function paintThreadView() {
+    const {log} = activePanel();
+    const turns = openThread ? threadTurns.get(openThread) : null;
+    if (openThread && !turns && (loaded || jobs.size)) { openThread = ''; saveThread(); }
+    if (!turns || !openThread) {
+      log.removeAttribute('data-thread');
+      threadView.hidden = replyBar.hidden = true;
+      updateJump();
+      return;
+    }
+    log.dataset.thread = 'open';
+    threadView.hidden = replyBar.hidden = false;
+    threadTitle.textContent = oneLine(turns[0].text,80);
+    threadTitle.title = openThread;
+    threadMeta.textContent = turns.length + (turns.length === 1 ? ' turno' : ' turnos') + ' · ' + chatThreadLabel(turns[0]);
+    replyText.textContent = 'Respondiendo en hilo · ' + oneLine(turns[0].text,48);
+    turns.forEach((job,index) => {
+      const node = jobViews.get(job.id).node;
+      const before = threadBody.children[index];
+      if (before !== node) threadBody.insertBefore(node,before ?? null);
+    });
+    while (threadBody.children.length > turns.length) threadBody.lastElementChild.remove();
+    updateJump();
+  }
+  function paintJobs() {
+    for (const [id,reply] of replies) {
+      if (jobs.has(id)) continue;
+      replies.delete(id);
+      if (!reply.draft.value) continue;
+      const recover = actionButton('Ver borrador',() => {
+        const copy = element('textarea');
+        copy.readOnly = true;
+        copy.value = reply.draft.value;
+        recover.replaceWith(copy);
+        copy.select();
+      });
+      recover.dataset.unsent = 'true';
+      note('El hilo ya no está disponible.',recover);
+    }
+    const when = job => Number.isFinite(job.at) ? job.at : 0;
+    const groups = chatJobThreads([...jobs.values()]).map(group => group.map((job,i) => [job,i])
+      .sort((a,b) => when(a[0]) - when(b[0]) || a[1] - b[1]).map(item => item[0]));
+    for (const panel of panels.values()) panel.count = 0;
+    const place = (panel,node) => {
+      const before = panel.list.children[panel.count ?? 0];
+      if (before !== node) panel.list.insertBefore(node,before ?? null);
+      panel.count = (panel.count ?? 0) + 1;
+    };
+    threadTurns.clear();
+    threadOf.clear();
+    // Ticket chats and unattached threads stay flat.
+    for (const turns of groups.filter(turns => chatPanelKey(turns[0]) !== 'global')) {
+      for (const job of turns) {
+        const node = paintJob(job);
+        node.toggleAttribute('data-root',job === turns[0]);
+        node.toggleAttribute('data-last',job === turns.at(-1));
+        place(chatPanel(chatPanelKey(job)),node);
+      }
+    }
+    // Global channel = list of threads ordered by last activity (newest last). Turns only render inside an open thread.
+    const channel = chatPanel('global');
+    const live = new Set();
+    const last = turns => Math.max(...turns.map(when));
+    for (const turns of groups.filter(turns => chatPanelKey(turns[0]) === 'global').sort((a,b) => last(a) - last(b))) {
+      const id = threadKey(turns[0]);
+      live.add(id);
+      threadTurns.set(id,turns);
+      for (const job of turns) { threadOf.set(job.id,id); paintJob(job,{mode:'turn'}); }
+      place(channel,paintRow(id,turns));
+    }
+    for (const id of [...rows.keys()]) if (!live.has(id)) rows.delete(id);
+    paintThreadView();
+    for (const [key,panel] of panels) {
+      while (panel.list.children.length > panel.count) panel.list.lastElementChild.remove();
+      if (!writes && !panel.count && !panel.draft.value && !['global',target].includes(key)) {
+        panel.form.remove();
+        panel.log.remove();
+        panels.delete(key);
+      }
+    }
+    paintDestination();
+    const active = [...jobs.values()].filter(job => job.scope === 'global' && job.status === 'running').length;
+    const waiting = [...jobs.values()].filter(job => job.scope === 'global' && job.status === 'queued').length;
+    feedback.textContent = [active && active + ' en curso',waiting && waiting + ' en cola',writes && 'Enviando…'].filter(Boolean).join(' · ');
+    document.querySelector('#operator-empty').hidden = !!panels.get('global').count || !historyBox.hidden;
+  }
+  // Exactly one outstanding read. A write invalidates the in-flight response,
+  // not the cursor: the next read still covers changes from other tabs.
+  let cursor = '', reading, readTimer, readFailures = 0;
+  function pauseUpdates() {
+    clearTimeout(readTimer);
+    reading?.abort();
+  }
+  function scheduleUpdates(delay = 0) {
+    clearTimeout(readTimer);
+    if (!document.hidden && !writes && !reading) readTimer = setTimeout(sync,delay);
+  }
+  async function sync() {
+    if (reading || writes || document.hidden) return;
+    const started = epoch;
+    const controller = reading = new AbortController();
+    const stale = () => started !== epoch || controller.signal.aborted || document.hidden;
+    let delay = 0;
+    try {
+      const url = 'operator-updates' + (cursor ? '?' + new URLSearchParams({cursor}) : '');
+      const response = await fetch(url,{cache:'no-store',headers:operatorHeaders,
+        signal:AbortSignal.any([controller.signal,AbortSignal.timeout(35000)])});
+      if (stale()) return;
+      if (!response.ok) throw Error();
+      if (response.status !== 204) {
+        const update = await response.json();
+        if (stale()) return;
+        if (!update.cursor || typeof update.cursor !== 'string') throw Error();
+        if (update.actionsPending) await pull();
+        if (stale()) return;
+        const editing = document.activeElement?.closest?.(".operator-inline");
+        const settling = Date.now() < settleUntil;
+        const follow = !editing && (!loaded || settling || atBottom());
+        const local = panels.get(target)?.log;
+        const followTask = !editing && local && local.scrollHeight - local.scrollTop - local.clientHeight < 45;
+        if (update.reset) jobs.clear();
+        for (const id of update.removed ?? []) jobs.delete(id);
+        for (const job of update.jobs ?? []) jobs.set(job.id,job);
+        if (update.reset || update.thread) {
+          const server = update.thread ?? {};
+          paintHistory(server);
+          serverDetails = server.details ?? {};
+        }
+        if (update.reset || update.jobs || update.removed || update.thread) {
+          for (const id of jobViews.keys()) if (!jobs.has(id)) jobViews.delete(id);
+          paintJobs();
+          if (followTask) local.scrollTop = local.scrollHeight;
+          if (follow) openThread || settling ? scrollToEnd(activePanel().log) : (activePanel().log.scrollTop = activePanel().log.scrollHeight);
+          updateJump();
+          paintDetails();
+        }
+        loaded = true;
+        cursor = update.cursor;
+      }
+      error.hidden = true;
+      readFailures = 0;
+    } catch {
+      if (stale()) return;
+      delay = Math.min(30000,1000 * 2 ** Math.min(5,readFailures++));
+      error.hidden = false;
+      error.textContent = 'No se pudo actualizar el operador. Reintentando…';
+    } finally {
+      reading = null;
+      scheduleUpdates(delay);
+    }
+  }
+  async function writeJob(body) {
+    writes++; epoch++;
+    pauseUpdates();
+    paintJobs();
+    try {
+      const response = await fetch('operator-job',{method:'POST',cache:'no-store',signal:AbortSignal.timeout(15000),
+        headers:{...operatorHeaders,'Content-Type':'application/json'},body:JSON.stringify(body)});
+      const result = await response.json();
+      if (!response.ok || !result.job?.id) throw Error(result.error || 'No se confirmó el encargo.');
+      jobs.set(result.job.id,result.job);
+      return result.job;
+    } finally {
+      writes--; epoch++;
+      paintJobs();
+      scheduleUpdates();
+    }
+  }
+  async function changeJob(job,action) {
+    if (changing.has(job.id)) return;
+    if (action === 'cancel' && !confirm('¿Cancelar este encargo? Las acciones ya realizadas no se deshacen.\n' + job.text.slice(0,120))) return;
+    changing.add(job.id);
+    try { await writeJob({id:job.id,action}); }
+    catch (failure) { note(failure.message); }
+    finally { changing.delete(job.id); paintJobs(); }
+  }
+  async function submitChat(event,panel) {
+    event.preventDefault();
+    if (panel.key !== 'global' && panel.key !== target) return;
+    const {draft,key} = panel;
+    const text = draft.value.trim();
+    if (!text || (panel.replying && !jobs.has(panel.replying))) return;
+    // In an open thread the composer replies to the thread's last turn; the server inherits scope and thread from the parent.
+    const parentId = panel.replying || (key === 'global' ? openThread && threadTurns.get(openThread)?.at(-1)?.id || '' : [...jobs.values()].findLast(job => chatPanelKey(job) === key)?.id);
+    if (key === 'global' && openThread && !parentId) return note('El hilo ya no está disponible.');
+    if (key !== 'global' && !key.startsWith('task:') && !parentId) return note('El hilo ya no está disponible.');
+    draft.value = '';
+    draft.focus();
+    try {
+      const job = await writeJob(chatJobRequest(text,key,parentId));
+      if (panel.replying) {
+        if (draft.value || panel.form.hidden) return;
+        const focused = panel.form.contains(document.activeElement);
+        panel.close();
+        if (focused && !panel.log.hidden) jobViews.get(job.id)?.node.scrollIntoView({block:'nearest'});
+        return;
+      }
+      paintDestination();
+      panel.log.scrollTop = panel.log.scrollHeight;
+      // A message from the channel starts a new thread: open it.
+      if (key === 'global' && !openThread) openThreadView(job.threadId || job.id);
+    } catch (failure) {
+      const restore = actionButton('Recuperar texto',() => {
+        if (panel.replying && !jobs.has(parentId)) {
+          const copy = element('textarea');
+          copy.value = text;
+          restore.replaceWith(copy);
+          copy.select();
+          return;
+        }
+        compose(key);
+        const restored = panel.replying ? replyTo(jobs.get(parentId)).draft : chatPanel(key).draft;
+        restored.value = [restored.value,text].filter(Boolean).join('\n');
+        restore.parentElement.remove();
+      });
+      restore.dataset.unsent = 'true';
+      note('Envío sin confirmar. Revisá el hilo antes de reenviar. ' + failure.message,restore);
+    }
+  }
   let painted = null;
   const paint = () => {
     const ticket = ticketNow();
@@ -4819,37 +5515,39 @@ if (document.documentElement.dataset.operator) {
     const state = ticket + '|' + missing;
     if (state === painted) return;
     painted = state;
-    ticketLabel.textContent = ticket || 'Proyecto';
+    ticketLabel.textContent = 'Proyecto';
     hint.hidden = !missing;
     hint.textContent = 'El ticket ' + ticket + ' todavía no tiene worktree: el operador sigue disponible para el proyecto, pero no puede iniciar ni continuar sesiones del ticket hasta que exista (bin/worktree ' + ticket + ').';
   };
-  const note = text => {
-    const message = {note:true, text};
-    widget.addMessage(chatMessage(message));
-  };
   operatorPane.hidden = false;
-  document.querySelector('#operator-widget').append(widget);
   // Collapsed details: only what the page or the server really has. Nothing here is estimated.
   const detailRows = document.querySelector('#operator-detail-rows');
   let serverDetails = {cwd:'', sessions:null}, detailsSignature = '';
   const paintDetails = () => {
     const rows = chatDetails({project:serverDetails.name, cwd:serverDetails.cwd, ticket:ticketNow(), session:thread.session, sessions:serverDetails.sessions, messages:thread.messages});
+    if (jobs.size) rows.push(['Encargos',String(jobs.size)],['Hilos',String(chatJobThreads([...jobs.values()]).length)]);
     const next = JSON.stringify(rows);
     if (next === detailsSignature) return;
     detailsSignature = next;
     detailRows.replaceChildren(...rows.flatMap(([name, value]) => { const term = document.createElement('dt'), definition = document.createElement('dd'); term.textContent = name; definition.textContent = value; return [term, definition]; }));
   };
-  // Markdown images would be remote fetches (the CSP blocks them anyway): drop them as soon as they appear.
-  new MutationObserver(() => widget.shadowRoot.querySelectorAll('img[src^="http"]').forEach(image => image.remove()))
-    .observe(widget.shadowRoot, {childList:true, subtree:true});
   // Claude conversations of the selected ticket that the page is showing, without the operator's own.
   const claudeThreads = () => !ticketNow() ? [] : visibleThreads.filter(item => uuid.test(item.sessionId) && !operatorIds.has(item.sessionId) &&
     (!item.session || sessionMatches(item.session)) && String(item.provider ?? usage[item.sessionId]?.provider ?? 'Claude').toLowerCase() === 'claude');
   const call = (path, ticket, body) => fetch('operator-ui/' + path + '?' + new URLSearchParams(ticket ? {ticket} : {}), {method:'POST', cache:'no-store',
     signal:AbortSignal.timeout(5000), headers:{'Content-Type':'text/plain', 'X-Crew-Request':'operator'}, body});
-  let lastSignature = '', lastSent = 0, publishing = false;
+  let lastSignature = '', lastSent = 0, publishing = false, publishAgain = false, stateTimer, stateFailures = 0;
+  function scheduleState(delay = 0) {
+    clearTimeout(stateTimer);
+    if (document.hidden) return;
+    if (publishing) { publishAgain = true; return; }
+    stateTimer = setTimeout(publish,delay);
+  }
+  operatorSelectionChanged = () => { paintDestination(); scheduleState(); };
   async function publish() {
-    if (publishing) return;
+    if (document.hidden) return;
+    paint();
+    paintDetails();
     const ticket = ticketNow();
     const available = knownTickets();
     const priority = ticket ? [ticket,...taskMembers(ticket)].filter(name => available.includes(name)) : [];
@@ -4857,15 +5555,23 @@ if (document.documentElement.dataset.operator) {
       session:uuid.test(chosenSession) && !operatorIds.has(chosenSession) ? chosenSession : '', live:live.checked, acks:acks.slice(-10),
       threads:claudeThreads().slice(-40).map(item => ({session:item.session, sessionId:item.sessionId, agent:String(item.agent ?? ''), run:String(item.run ?? ''), time:String(item.time ?? ''),
         provider:String(item.provider ?? usage[item.sessionId]?.provider ?? 'Claude')}))});
-    if (body === lastSignature && Date.now() - lastSent < 5000) return;
+    const remaining = 30000 - (Date.now() - lastSent);
+    if (body === lastSignature && remaining > 0) return scheduleState(remaining);
     publishing = true;
     try {
       const response = await call('state', '', body);
-      if (response.ok) {
-        for (const id of (await response.json()).chat ?? []) if (uuid.test(id)) operatorIds.add(id);
-        lastSignature = body; lastSent = Date.now();
-      }
-    } catch {} finally { publishing = false; }
+      if (!response.ok) throw Error();
+      for (const id of (await response.json()).chat ?? []) if (uuid.test(id)) operatorIds.add(id);
+      lastSignature = body;
+      lastSent = Date.now();
+      stateFailures = 0;
+    } catch { stateFailures++; }
+    finally {
+      publishing = false;
+      const retry = Math.min(30000,1000 * 2 ** Math.min(5,stateFailures-1));
+      scheduleState(stateFailures ? retry : publishAgain ? 0 : 30000);
+      publishAgain = false;
+    }
   }
   // Every action is checked again here, then applied with the page's own functions. Nothing else can be asked of the page.
   function apply(action) {
@@ -4902,56 +5608,32 @@ if (document.documentElement.dataset.operator) {
     }
     return result(false, 'unsupported');
   }
-  let pulling = false;
   async function pull() {
-    if (pulling) return;
-    pulling = true;
-    try {
-      const response = await call('actions', '', '');
-      if (!response.ok) return;
-      const {actions = []} = await response.json();
-      for (const action of actions.slice(0, 8)) acks.push(apply(action));
-      acks.splice(0, Math.max(0, acks.length - 10));
-    } catch {} finally { pulling = false; }
-  }
-  setInterval(() => {
-    for (const node of turnList.querySelectorAll('[data-since]')) node.textContent = node.dataset.prefix + chatDuration(Math.max(0, Date.now() - Number(node.dataset.since)));
-  }, 1000);
-  setInterval(() => { paint(); paintDetails(); void pull().then(publish); }, 1000);
-  void sync(); setInterval(() => { if (!document.hidden) void sync(); }, 3000);
-  // Deep Chat shows the user's bubble and the pending bubble itself; this handler only talks to the operator endpoints.
-  widget.connect = {stream:false, handler: async (body, signals) => {
-    const text = String(body?.messages?.at(-1)?.text ?? '').trim();
-    if (!text || busy || thread.pending) { signals.onResponse({error:thread.pending ? 'Claude sigue respondiendo en otra pestaña.' : 'No se pudo enviar el mensaje.'}); return; }
-    const ticket = ticketNow(), mine = {me:true, text};
-    thread.messages.push(mine);
-    busy = true; epoch++; thread.live = {tools:[], at:Date.now()}; paintTurns(); widget.setAttribute('aria-busy', 'true');
-    error.hidden = true; feedback.textContent = 'Claude está respondiendo…';
-    widget.addMessage(activityMessage(thread.live, {pending:true}));
-    running = widget.getMessages().findLastIndex(message => message.role === 'activity');
-    labelActivity();
-    await publish();
-    try {
-      // No session id is sent: the server resumes the project's one Claude conversation.
-      const response = await fetch('operator-chat?' + new URLSearchParams(ticket ? {ticket} : {}), {method:'POST', cache:'no-store', signal:AbortSignal.timeout(3700000),
-        headers:{'Content-Type':'text/plain', 'X-Crew-Request':'operator'}, body:text});
-      const answer = await response.json();
-      if (!response.ok || answer.error) throw new Error(answer.error || 'Error');
-      thread.session = answer.sessionId; operatorIds.add(answer.sessionId);
-      const reply = {me:false, text:answer.reply, ...(answer.turn && typeof answer.turn === 'object' ? {turn:answer.turn} : {})};
-      thread.messages.push(reply);
-      showActivity(activityMessage(reply.turn));
-      await signals.onResponse(chatMessage(reply));   // always ends the widget's pending state
-    } catch (failure) {   // give the text back so it can be edited and sent again
-      thread.messages.splice(thread.messages.indexOf(mine), 1);
-      await signals.onResponse({error:'No se pudo enviar el mensaje.'});
-      redraw();
-      const box = inputBox();
-      if (box && !box.innerText.trim()) { box.textContent = text; box.dispatchEvent(new Event('input', {bubbles:true})); }
-      error.textContent = 'No se pudo enviar: ' + failure.message + '. Tu mensaje sigue en el cuadro para reintentar.'; error.hidden = false;
+    const response = await call('actions', '', '');
+    if (!response.ok) throw Error();
+    const {actions = []} = await response.json();
+    for (const action of actions.slice(0,8)) {
+      if (!acks.some(ack => ack.id === action.id)) acks.push(apply(action));
     }
-    feedback.textContent = ''; widget.removeAttribute('aria-busy'); busy = false; epoch++; thread.live = null; paintTurns();
-  }};
+    acks.splice(0,Math.max(0,acks.length - 10));
+    scheduleState();
+  }
+  // Update local elapsed labels without making network requests.
+  setInterval(() => {
+    if (document.hidden) return;
+    for (const node of document.querySelectorAll('.operator-log:not([hidden]) [data-since]')) node.textContent = chatDuration(Math.max(0,Date.now()-Number(node.dataset.since)));
+  },1000);
+  document.addEventListener('visibilitychange',() => {
+    if (document.hidden) {
+      pauseUpdates();
+      clearTimeout(stateTimer);
+    } else {
+      scheduleUpdates();
+      scheduleState();
+    }
+  });
+  scheduleUpdates();
+  scheduleState();
 }
 
 const supervisorForm = document.querySelector('#supervisor-form');
@@ -5186,18 +5868,35 @@ function buildMarkdown(node) {
   return result;
 }
 const statusLabels = {ok:'Correcto', error:'Falló', pending:'Sin resultado todavía', running:'En ejecución', aborted:'Interrumpido', unknown:'Resultado sin estado'};
-function renderTool(e, when) {
-  const entry = element('details', undefined, 'activity tool ' + (statusLabels[e.status] ? e.status : 'unknown') + (e.crew ? ' crew' : ''));
+function toolGroupTitle(summary,title,stats,calls) {
+  const failures = calls.filter(call => call.status === 'error').length;
+  summary.replaceChildren(element('strong',title));
+  if (stats) summary.append(element('span',stats,'tool-stats'));
+  if (failures) summary.append(element('span',failures + (failures === 1 ? ' error' : ' errores'),'tool-errors'));
+}
+function toolCard({name,status,crew,preview,elapsed,since,when,agent}) {
+  if (!Object.hasOwn(statusLabels,status)) status = 'unknown';
+  const entry = element('details',undefined,'activity tool ' + status + (crew ? ' crew' : ''));
   const summary = element('summary');
-  const elapsed = Number.isFinite(e.durationMs)
-    ? ' · ' + (e.durationMs < 1000 ? e.durationMs + ' ms' : (e.durationMs / 1000).toLocaleString('es', {maximumFractionDigits:2}) + ' s')
-    : '';
-  summary.append(element('strong', roleLabel(e.agent)), document.createTextNode(' · Herramienta '),
-    element('span', statusLabels[e.status] ?? statusLabels.unknown, 'badge'),
-    document.createTextNode(' '),
-    element('small', when + elapsed));
-  if (e.crew) summary.append(document.createTextNode(' '), element('span', '.crew', 'crew-badge'));
-  entry.append(summary, element('small', [e.action, e.provider, e.callId && 'ID de llamada ' + e.callId].filter(Boolean).join(' · ')));
+  const title = name || 'Herramienta';
+  const short = title.replace(/^mcp__[^_]+__/,'');
+  summary.append(element('strong',short),element('span',statusLabels[status],'badge'));
+  if (crew) summary.append(element('span','.crew','crew-badge'));
+  if (elapsed || since) {
+    const clock = element('span',elapsed || chatDuration(Math.max(0,Date.now()-since)),'tool-clock');
+    if (since) clock.dataset.since = since;
+    summary.append(clock);
+  }
+  const detail = [agent,when,preview].filter(Boolean).join(' · ');
+  if (detail) summary.append(element('span',detail,'tool-preview'));
+  entry.append(summary);
+  if (short !== title) entry.append(element('code',title));
+  return entry;
+}
+function renderTool(e, when) {
+  const entry = toolCard({name:e.action,status:e.status,crew:e.crew,agent:roleLabel(e.agent),when,
+    elapsed:chatDuration(e.durationMs),preview:e.title});
+  entry.append(element('small', [e.provider, e.callId && 'ID de llamada ' + e.callId].filter(Boolean).join(' · ')));
   if (e.title) entry.append(element('p',e.title));
   if (e.crew) {
     const list = element('ul');
@@ -5226,16 +5925,16 @@ function bundleTools(events) {
 const toolBatches = new WeakMap();
 function renderNativeRecord(record, existing) {
   if (record.type !== 'tool-batch') return renderEvent(record);
-  const node = existing ?? element('details',undefined,'tool-batch');
+  const node = existing ?? element('details',undefined,'tool-batch tool-group');
   if (!existing) {
     node.append(element('summary'),element('div'));
     toolBatches.set(node,new Map());
   }
   const [summary,body] = node.children;
   const count = record.calls.length;
-  const failures = record.calls.filter(call => call.status === 'error').length;
-  summary.textContent = (count === 1 ? '1 llamada a una herramienta' : count + ' llamadas a herramientas') +
-    (failures ? ' · ' + failures + (failures === 1 ? ' con error' : ' con errores') : '');
+  const names = [...new Set(record.calls.map(call => call.action).filter(Boolean))];
+  toolGroupTitle(summary,count === 1 ? '1 llamada a una herramienta' : count + ' llamadas a herramientas',
+    names.slice(0,3).join(' · ') + (names.length > 3 ? ' · +' + (names.length - 3) : ''),record.calls);
   sync(body, record.calls, toolBatches.get(node),'');
   return node;
 }

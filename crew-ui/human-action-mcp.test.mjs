@@ -12,7 +12,7 @@ import { listHumanActions } from './human-actions.mjs'
 import { clean, humanActionDefinition, summarizeActions } from './human-action-mcp.mjs'
 import { kinds, maxPreconditions, proposalFields } from './human-action-schema.mjs'
 import { createHandler } from './mcp-crew.mjs'
-import { callerDirectory, crewToolList, humanActionTool, recordSession, stewardToolList, writeJson, writeLaunchRecord } from './operator.mjs'
+import { area, callerDirectory, crewToolList, humanActionTool, recordSession, stewardToolList, writeJson, writeLaunchRecord } from './operator.mjs'
 import { processIdentity } from './processes.mjs'
 
 const cli = join(fileURLToPath(new URL('..', import.meta.url)), 'crew.mjs')
@@ -39,9 +39,13 @@ async function project() {
       await this.reset()
       await writeLaunchRecord(state, {ticket, sessionId, pid:process.pid, started:await verified(), adapter, agent, model:'sonnet', ...extra})
     },
-    async operator(sessionId = uuid) {
+    async operator(sessionId = uuid, extra = {}) {
       await this.reset()
-      await writeJson(join(callerDirectory(state), process.pid + '.json'), {kind:'operator', pid:process.pid, started:await verified(), sessionId, ticket:''})
+      await writeJson(join(callerDirectory(state), process.pid + '.json'), {kind:'operator', pid:process.pid, started:await verified(), sessionId, ticket:'', ...extra})
+    },
+    async operatorJobs(sessionId) {
+      const job = {id:other, thread:other, scope:'thread', sessionId, status:'done', at:Date.now(), tools:[], text:'queued work'}
+      await writeJson(join(area(state), 'jobs.json'), {workspace, jobs:sessionId ? [job] : [], sessions:sessionId ? [sessionId] : []})
     },
     workspace, handler:(options = {}) => createHandler({workspace, state, ...options}),
     queue:() => listHumanActions({workspace, state}),
@@ -155,6 +159,30 @@ test('a caller that cannot be verified, or that does not match how the server wa
     assert.match(text, /verified Crew session/, label)
   }
   assert.deepEqual(await p.queue(), [])
+})
+
+test('a queued or global operator thread proposes only as a proven job session, and a plain chat cannot pose as one', async t => {
+  const p = await project()
+  t.after(p.close)
+  const jobCaller = {jobThread:true, scope:'global'}
+  const operator = p.handler({mode:'operator', chatSession:uuid, env:{CREW_MCP_OPERATOR_SCOPE:'global'}})
+  const attempt = async label => {
+    const result = await call(operator, 'human_action_propose', proposal({title:label}))
+    return result.isError ? result.content[0].text : data(result)
+  }
+  await p.operatorJobs(uuid)
+  await p.operator(uuid, jobCaller)
+  const proven = await attempt('proven job thread')
+  assert.equal(proven.queued, true)
+  assert.deepEqual((await p.queue())[0].createdBy, {session:uuid, role:'operator'})
+  await p.operator(uuid)
+  assert.match(await attempt('plain record claiming a job session'), /verified Crew session/)
+  await p.operatorJobs(null)
+  await p.operator(uuid, jobCaller)
+  assert.match(await attempt('job record without a registered job'), /verified Crew session/)
+  await p.operator(other, jobCaller)
+  assert.match(await attempt('job record of another conversation'), /verified Crew session/)
+  assert.equal((await p.queue()).length, 1)
 })
 
 test('the proposal accepts only the eight agreed fields, so identity, status, result and approver cannot be supplied', async t => {

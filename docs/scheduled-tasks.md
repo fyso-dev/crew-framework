@@ -31,7 +31,7 @@ When a new board-gated session uses the configured `reviewAgent` (default `board
 
 ## Which conversations can be resumed
 
-Identity is never taken from an argument or an environment variable. An operator MCP uses the session id its server configured. Any other caller must be a descendant of the exact process (pid and start time) that Crew recorded when it launched the conversation.
+Identity is never taken from an argument or an environment variable. A legacy operator MCP uses the session id its server configured. For concurrent operator threads, Crew additionally checks process ancestry, start time and project queue membership. Dispatch rechecks membership and queues a child turn in the same thread. A missing thread fails dispatch. Successful dispatch returns an `operatorJobId` for tracking the turn separately through `GET /operator-chat`. Any other caller must be a descendant of the exact process (pid and start time) that Crew recorded when it launched the conversation.
 
 | Caller | `current` | `new` |
 |---|---|---|

@@ -156,6 +156,15 @@ test('stored field names cannot reach object prototype properties', () => {
   assert.equal(text.includes('function'), false)
 })
 
+test('every list of non-task views in the page, including the operator thread destination, knows the Acciones view', () => {
+  const lists = html.split('\n').filter(line => /!flowsView\(\) && !improvementView\(\)|boardView\(\) \|\| (?:humanActionView\(\) \|\| )?flowsView\(\)/.test(line))
+  assert.ok(lists.length >= 4, 'expected the view lists of renderReviewQueue, the ticket panel, the session list and the operator destination')
+  for (const line of lists) assert.ok(line.includes('humanActionView()'), line.trim().slice(0, 120))
+  assert.match(html, /<a class="navitem" id="actions-nav" href="#view=actions" hidden>/)
+  assert.match(html, /<section id="actions" aria-label="Acciones propuestas" hidden>/)
+  assert.equal([...html.matchAll(/id="actions-nav"|id="actions"/g)].length, 2)
+})
+
 test('the stylesheet gives phones one wide column and no empty gaps', () => {
   const css = html.slice(html.indexOf('<style'), html.indexOf('</style>'))
   const fields = /\.action-fields \{([^}]*)\}/.exec(css)[1]
