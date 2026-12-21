@@ -220,21 +220,28 @@ export async function readBoardMetadata({workspace, state, now}) {
     reviewAt:review?.submittedAt ?? null}
 }
 
-export async function refreshBoardReport({workspace, state, fetchItems = fetchBoardItems, now} = {}) {
+async function refreshReport({workspace, state, fetchItems = fetchBoardItems, now, includeReviewAgent = false}) {
   const paths = await boardPaths(workspace, state)
-  if (!await configuration(paths)) return currentReport(null)
+  const disabled = () => ({report:currentReport(null), reviewAgent:null})
+  if (!await configuration(paths)) return disabled()
   return withBoardLock(paths, async () => {
     const config = await configuration(paths)
-    if (!config) return currentReport(null)
+    if (!config) return disabled()
+    const reviewAgent = includeReviewAgent ? await reviewRole(config, workspace) : null
     const decisions = recordedDecisions(await readBoardFile(paths.decisions))
     const snapshot = await refreshSnapshot({paths, config, fetchItems, workspace, now})
-    return currentReport(config, snapshot, decisions, undefined, await visibleReview(paths, config, snapshot, now))
+    const report = currentReport(config, snapshot, decisions, undefined, await visibleReview(paths, config, snapshot, now))
+    return {report, reviewAgent}
   })
 }
 
+export async function refreshBoardReport(options = {}) {
+  return (await refreshReport(options)).report
+}
+
 export async function boardScheduleGate({workspace, state, previousRevision, fetchItems, now}) {
-  const report = await refreshBoardReport({workspace, state, fetchItems, now})
-  return {changed:Boolean(report.revision && report.revision !== previousRevision), revision:report.revision}
+  const {report, reviewAgent} = await refreshReport({workspace, state, fetchItems, now, includeReviewAgent:true})
+  return {changed:Boolean(report.revision && report.revision !== previousRevision), revision:report.revision, reviewAgent}
 }
 
 export async function submitBoardReview({workspace, state, context, args, now}) {

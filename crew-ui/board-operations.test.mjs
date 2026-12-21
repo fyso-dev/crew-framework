@@ -49,7 +49,7 @@ test('board monitoring is opt-in and cannot read another project state', async t
   const fetchItems = async () => assert.fail('disabled board should not read GitHub')
   assert.equal((await readBoardReport(paths)).enabled, false)
   assert.deepEqual(await readBoardMetadata(paths), {enabled:false, revision:null, checkedAt:null, reviewAt:null})
-  assert.deepEqual(await boardScheduleGate({...paths, fetchItems}), {changed:false, revision:null})
+  assert.deepEqual(await boardScheduleGate({...paths, fetchItems}), {changed:false, revision:null, reviewAgent:null})
   assert.equal(existsSync(join(paths.state, 'scheduler')), false)
   await assert.rejects(readBoardReport({...paths, state:tmpdir()}), {statusCode:400})
 })
@@ -186,7 +186,7 @@ test('the schedule observes content changes, evidence expiry and removals, and p
   assert.equal(first.changed, true)
   cards[0].updatedAt = later
   cards[0].prs[0].updatedAt = later
-  assert.deepEqual(await gate(first.revision), {changed:false, revision:first.revision})
+  assert.deepEqual(await gate(first.revision), {changed:false, revision:first.revision, reviewAgent:null})
   cards[0].prs[0].head = 'b'.repeat(40)
   const head = await gate(first.revision)
   assert.equal(head.changed, true)
@@ -221,7 +221,7 @@ test('comparison spans manual refreshes and a failed dispatch retry from its las
   // Simulate two board gates with no successful launch between them.
   const first = await boardScheduleGate({...opts, previousRevision:a.revision})
   const retry = await boardScheduleGate({...opts, previousRevision:a.revision, now:later})
-  assert.deepEqual(first, {changed:true, revision:c.revision})
+  assert.deepEqual(first, {changed:true, revision:c.revision, reviewAgent:null})
   assert.deepEqual(retry, first)
   assert.deepEqual((await readBoardReport(paths)).changes,
     {added:[], changed:[], removed:[], unchanged:['PVTI_1', 'PVTI_3', 'PVTI_4', 'PVTI_5']})

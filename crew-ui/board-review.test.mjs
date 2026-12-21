@@ -4,7 +4,7 @@ import {mkdir, mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import test from 'node:test'
-import {decideBoardItems, readBoardMetadata, readBoardReport, readBoardReviewAgent, refreshBoardReport, submitBoardReview} from './board-operations.mjs'
+import {boardScheduleGate, decideBoardItems, readBoardMetadata, readBoardReport, readBoardReviewAgent, refreshBoardReport, submitBoardReview} from './board-operations.mjs'
 
 const at = '2026-12-21T12:00:00.000Z'
 const next = '2026-12-21T13:00:00.000Z'
@@ -166,4 +166,20 @@ test('later human confirmation removes a PM proposal from live reads and replays
   assert.deepEqual((await readBoardReport({...paths, now:next})).review.decisions, [])
   assert.deepEqual((await submitBoardReview(opts)).decisions, [])
   assert.equal(await readFile(recordPath, 'utf8'), saved)
+})
+
+test('the scheduler gate pins the PM role from the configuration used for that refresh', async t => {
+  const {paths, configPath, current, cards} = await setup(t)
+  const pin = await boardScheduleGate({...paths, now:next, fetchItems:async ({config:used}) => {
+    assert.equal(used.reviewAgent, 'board-pm')
+    await writeFile(configPath, JSON.stringify({...config, reviewAgent:'developer'}))
+    return cards
+  }})
+  assert.deepEqual(pin, {changed:true, revision:current.revision, reviewAgent:'board-pm'})
+  assert.equal(await readBoardReviewAgent(paths), 'developer')
+  const following = await boardScheduleGate({...paths, now:next, previousRevision:pin.revision, fetchItems:async () => cards})
+  assert.deepEqual(following, {changed:false, revision:pin.revision, reviewAgent:'developer'})
+  const report = await readBoardReport({...paths, now:next})
+  assert.equal(Object.hasOwn(report, 'reviewAgent'), false)
+  assert.equal(Object.hasOwn(await readBoardMetadata({...paths, now:next}), 'reviewAgent'), false)
 })
