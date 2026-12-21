@@ -239,12 +239,23 @@ async function delegate() {
     say(role, report)
 
     phase = 'summary'
-    const update = humanText(await turn(supervisor, phase, supervisorScope + '\n' +
-      'Write the final operator update in Spanish. Summarize the result and cite verified local evidence, ' +
-      'findings and any checks still pending. Treat the worker report as evidence, and do not claim verification it did not perform. ' +
-      'Return exactly {"update":"Spanish text"}.\n' +
-      'Worker result: ' + JSON.stringify({role, assignment, report})), 'update')
-    say(supervisor, update)
+    const queueVerdict = process.env.CREW_REVIEW_VERDICT === '1'
+    const format = queueVerdict
+      ? 'Return exactly {"update":"Spanish text","verdict":"approved, changes-requested, or waiting"}. State the conclusion in Spanish, cite verified evidence, and give the next action and responsible party when applicable. Use approved only when the exact reviewed SHA and applicable acceptance checks are verified. Use changes-requested for confirmed defects and waiting when evidence or a dependency is missing.'
+      : 'Return exactly {"update":"Spanish text"}.'
+    const summary = await turn(supervisor, phase, supervisorScope + '\n' +
+      'Write the final operator update in Spanish. Summarize the result and cite verified local evidence, findings and any checks still pending. Treat the worker report as evidence, and do not claim verification it did not perform. ' +
+      format + '\nWorker result: ' + JSON.stringify({role, assignment, report}))
+    if (queueVerdict) {
+      const {update, verdict} = structured(summary, ['update', 'verdict'], 'review verdict')
+      if (!['approved', 'changes-requested', 'waiting'].includes(verdict)) throw Error('Invalid review verdict')
+      const message = humanText(JSON.stringify({update}), 'update')
+      say(supervisor, message)
+      console.log(JSON.stringify({verdict, update: message}))
+    } else {
+      const update = humanText(summary, 'update')
+      say(supervisor, update)
+    }
   } catch (error) {
     const blocker = {
       selection: 'La delegación se detuvo antes de iniciar la revisión.',

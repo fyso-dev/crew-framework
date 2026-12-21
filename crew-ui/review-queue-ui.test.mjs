@@ -1,0 +1,114 @@
+import assert from 'node:assert/strict'
+import {readFile} from 'node:fs/promises'
+import {test} from 'node:test'
+import {runInNewContext} from 'node:vm'
+
+const html = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+const section = (start, end) => html.slice(html.indexOf(start), html.indexOf(end))
+const source = [
+  section('function renderTaskPullRequests', 'const ticketFeedback'),
+  section('let queueSignature;', 'const hiddenSession'),
+  section('function renderReply(', 'function executionTitle('),
+].join('\n')
+
+class FakeNode {
+  children = []
+  dataset = {}
+  style = {}
+  hidden = false
+  constructor(tag, text = '') { this.tag = tag; this.text = text }
+  get textContent() { return this.text + this.children.map(child => child.textContent).join('') }
+  append(...items) { this.children.push(...items.map(item => item instanceof FakeNode ? item : new FakeNode('#text', String(item)))) }
+  replaceChildren(...items) { this.children = []; this.text = ''; this.append(...items) }
+  insertBefore(node, reference) { this.children.splice(reference ? this.children.indexOf(reference) : this.children.length, 0, node) }
+  setAttribute(name, value) { this[name] = value }
+  all() { return [this, ...this.children.flatMap(child => child.all())] }
+  querySelector(tag) { return this.all().find(node => node.tag === tag) }
+}
+
+const ticket = 'ETP-123'
+function fixture() {
+  const nodes = new Map()
+  const node = id => {
+    if (!nodes.has(id)) nodes.set(id, new FakeNode('div'))
+    return nodes.get(id)
+  }
+  const ctx = {
+    document:{querySelector:selector => node(selector.slice(1))}, URLSearchParams,
+    element:(tag, text) => new FakeNode(tag, text), taskKey:key => key,
+    all:[], reviewQueue:[], selected:ticket, queueControl:{paused:false}, queueFeedback:'', taskFeedback:{},
+    roleLabel:name => name, sharedTask:() => true, formatTime:() => '10:00', executionState:() => [],
+    activityStamp:() => '', statusLabel:() => new FakeNode('span'), placements:{}, mascot:() => new FakeNode('svg'),
+  }
+  for (const name of ['board', 'humanAction', 'flows', 'improvement', 'progress', 'optimization', 'catalog']) {
+    ctx[name + 'View'] = () => false
+  }
+  runInNewContext(source, ctx)
+  return {ctx, node, render(row) {
+    ctx.reviewQueue = [row]
+    ctx.renderReviewQueue()
+    ctx.renderTaskPullRequests(ctx.humanActionView() ? '' : ctx.selected)
+  }}
+}
+
+test('a task without a conversation shows its verdict, short summary and full plain-text conclusion', () => {
+  const {ctx, node, render} = fixture()
+  const note = 'Hace falta actualizar la base.\n\n<em>Responsable</em>: el autor del PR.'
+  const row = {ticket, status:'done', verdict:'changes-requested', note}
+  render(row)
+  const result = node('task-review-result')
+  assert.equal(result.hidden, false)
+  assert.match(result.querySelector('strong').textContent, /Cambios solicitados/)
+  assert.equal(result.querySelector('p').textContent, 'Hace falta actualizar la base.')
+  const detail = result.querySelector('details')
+  assert.equal(detail.open, false)
+  assert.equal(detail.querySelector('p').textContent, note)
+  assert.equal(detail.querySelector('em'), undefined)
+  assert.equal(node('task-queue-controls').querySelector('button').textContent, 'Archivar')
+  assert.equal(node('review-queue').querySelector('button').textContent, 'Detener cola')
+
+  detail.open = true
+  render({...row, note:note + '\nVerificar CI después.'})
+  assert.equal(result.querySelector('details').open, true)
+  render({ticket, status:'waiting', verdict:'unreviewed'})
+  assert.match(node('review-queue').textContent, /Requiere intervención/)
+  assert.match(result.textContent, /Requiere intervención/)
+  assert.match(node('task-queue-controls').textContent, /Continuar/)
+
+  ctx.humanActionView = () => true
+  render(row)
+  assert.equal(result.hidden, true)
+  assert.equal(node('task-queue-controls').hidden, true)
+})
+
+test('queue links work without a conversation and accept only canonical GitHub PR and issue URLs', () => {
+  const page = fixture()
+  const pr = 'https://github.com/example/demo/pull/12'
+  const issue = 'https://github.com/example/demo/issues/12'
+  const row = {ticket, status:'done', verdict:'approved', pullRequests:[pr, pr, issue, 'javascript:alert(1)',
+    'https://github.com.evil.test/example/demo/pull/1', 'https://github.com/example/../pull/1'],
+  githubIssues:[issue, pr, 'https://github.com/example/demo/issues/1?next=evil', 'https://github.com/example/demo/issues/2\n']}
+  page.render(row)
+  const panel = page.node('task-pull-requests')
+  const links = () => panel.all().filter(node => node.tag === 'a')
+  assert.equal(panel.hidden, false)
+  assert.deepEqual(links().map(link => link.href), [pr, issue])
+  assert.ok(links().every(link => link.target === '_blank' && link.rel === 'noopener noreferrer'))
+  page.ctx.all = [{session:ticket, type:'message', text:'PR ' + pr}]
+  page.render(row)
+  assert.deepEqual(links().map(link => link.href), [pr, issue])
+  page.ctx.selected = 'ETP-456'
+  page.render(row)
+  assert.equal(panel.hidden, true)
+})
+
+test('a bound thread has an explicit link to open the exact execution in a new tab', () => {
+  const {ctx} = fixture()
+  const sessionId = '12345678-abcd-4321-abcd-123456789000'
+  const row = ctx.renderReply({type:'thread', agent:'supervisor', run:2, session:ticket, sessionId})
+  const links = row.all().filter(node => node.tag === 'a')
+  const newTab = links.find(link => link.target === '_blank')
+  assert.equal(newTab?.href, '#ticket=ETP-123&session=' + sessionId)
+  assert.equal(newTab.rel, 'noopener noreferrer')
+  assert.ok(links.some(link => link.target !== '_blank' && link.href === newTab.href))
+})

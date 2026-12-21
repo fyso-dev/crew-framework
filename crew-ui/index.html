@@ -592,6 +592,9 @@ details[open] > summary .more::before { content:"Ocultar"; }
 #task-queue-controls[hidden] { display:none; }
 #task-queue-controls button { display:inline-flex; align-items:center; gap:8px; min-height:42px; padding:8px 14px; font-size:14px; font-weight:700; cursor:pointer; white-space:nowrap; }
 #task-queue-controls .control-icon { font-size:17px; line-height:1; }
+#task-review-result { font-size:13px; color:var(--fy-mute); overflow-wrap:anywhere; }
+#task-review-result summary { cursor:pointer; }
+#task-review-result p { margin:4px 0; white-space:pre-wrap; }
 #session-controls { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:8px; margin-left:auto; }
 #session-controls[hidden], #session-controls button[hidden] { display:none; }
 #session-controls button { min-height:36px; height:auto; padding:6px 14px; font-size:13px; }
@@ -1149,7 +1152,7 @@ main:has(> #conversations:not([hidden])) h1 { order:1; font-size:20px; line-heig
 main:has(> #conversations:not([hidden])) #lead { order:1; flex:1 1 0; min-width:120px; margin:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; color:var(--fy-mute); }
 main:has(> #conversations:not([hidden])) #personal-note { order:1; flex:none; margin:0; }
 main:has(> #conversations:not([hidden])) #personal-note[open] { flex:1 1 100%; }
-main:has(> #conversations:not([hidden])) :is(#task-pull-requests,#ticket-worktree) { order:2; flex:1 1 100%; margin:0; }
+main:has(> #conversations:not([hidden])) :is(#task-pull-requests,#task-review-result,#ticket-worktree) { order:2; flex:1 1 100%; margin:0; }
 main:has(> #conversations:not([hidden])) #ticket-worktree .wt-row { padding:4px 12px; font-size:12px; line-height:1.4; }
 main:has(> #conversations:not([hidden])) :is(#session-controls,#task-queue-controls,#task-chat,#task-handoff) { order:3; flex:0 1 auto; margin:0; }
 main:has(> #conversations:not([hidden])) :is(#task-chat,#task-handoff)[open] { order:4; flex:1 1 100%; }
@@ -1270,7 +1273,7 @@ main:has(> #conversations:not([hidden])) :is(#task-chat,#task-handoff) > summary
 <div class="note-meta"><span id="note-scope">Solo en este navegador</span><span role="status"></span>
 <button class="pill line" type="button" id="note-retry" hidden>Reintentar</button>
 <button class="pill line" type="button" id="note-delete">Borrar nota</button></div>
-</details><p id="task-pull-requests" hidden></p><div id="ticket-worktree" hidden aria-live="polite"></div></div><div id="task-queue-controls" hidden></div><div id="session-controls" hidden><label id="task-editor" hidden><span id="task-key"></span> <select id="task-status"></select></label><small id="flow-lock" hidden></small><button id="verify-merge" type="button" class="pill soft" hidden>Verificar merge y cerrar</button><small id="session-feedback" role="status"></small><button type="button" class="pill line" id="archive-session" hidden>Archivar</button><button type="button" class="pill soft" id="open-start-session" aria-haspopup="dialog" hidden>Iniciar</button></div>
+</details><p id="task-pull-requests" hidden></p><div id="task-review-result" hidden></div><div id="ticket-worktree" hidden aria-live="polite"></div></div><div id="task-queue-controls" hidden></div><div id="session-controls" hidden><label id="task-editor" hidden><span id="task-key"></span> <select id="task-status"></select></label><small id="flow-lock" hidden></small><button id="verify-merge" type="button" class="pill soft" hidden>Verificar merge y cerrar</button><small id="session-feedback" role="status"></small><button type="button" class="pill line" id="archive-session" hidden>Archivar</button><button type="button" class="pill soft" id="open-start-session" aria-haspopup="dialog" hidden>Iniciar</button></div>
 <details id="task-chat" class="panel" hidden><summary></summary>
 <div id="operator-destination"><select aria-label="Hilos sin tarea"></select></div>
 </details>
@@ -1291,6 +1294,7 @@ main:has(> #conversations:not([hidden])) :is(#task-chat,#task-handoff) > summary
 <section class="pane native" id="thread-pane" aria-labelledby="native-heading" hidden><div class="pane-bar"><span id="native-mascot"></span>
 <div><h2 id="native-heading">Conversación del agente</h2><small id="native-subtitle">Solo lectura</small><div id="native-status" hidden></div></div>
 <div class="thread-actions"><button class="thread-link" id="switch-supervisor" type="button" hidden>Chat del supervisor</button>
+<a class="thread-link" id="thread-new-tab" target="_blank" rel="noopener noreferrer" aria-label="Abrir conversación en otra pestaña" title="Abrir en otra pestaña" hidden>↗</a>
 <button class="thread-back" id="thread-back" type="button">Volver</button></div></div>
 <div id="info"><div id="instructions"></div><div id="usage"></div></div>
 <div class="feed" id="native-feed"><div class="timeline" id="native-timeline"></div></div>
@@ -1551,7 +1555,7 @@ const MASCOT_BODIES = {
 };
 const MASCOT_COLORS = {green:'#009957', blue:'#377FE6', red:'#D94B52', orange:'#E78531', purple:'#8057C8', cyan:'#0EA5C6', pink:'#D84F8B', yellow:'#D8A729', teal:'#01A492', coral:'#E5634E'};
 const MASCOT_SILVER = '#A8ADB4';
-const MASCOT_AGENTS = {alex:['squircle','purple'], developer:['circle','blue'], supervisor:['squircle','purple'], reviewer:['shield','teal'], workflow:['hexagon','teal'], 'schema-forge-developer':['capsule','orange'],
+const MASCOT_AGENTS = {alex:['squircle','purple'], developer:['circle','blue'], supervisor:['hexagon','coral'], reviewer:['shield','teal'], workflow:['hexagon','teal'], 'schema-forge-developer':['capsule','orange'],
   qa:['circle','pink'], 'token-saver':['capsule','yellow'], coordinator:['drop','orange'], documentarian:['drop','cyan'], 'tenant-fixer':['shield','coral'], EtendoAgent:['shield','green']};
 const SVG_NS = 'http://www.w3.org/2000/svg';
 let mascotCount = 0;
@@ -1656,24 +1660,42 @@ function recordKey(e) {
 }
 function renderTaskPullRequests(ticket) {
   const panel = document.querySelector('#task-pull-requests');
-  const links = new Map();
+  const links = {pull:new Map(), issues:new Map()};
+  const add = (url, repository, type, number) => {
+    if (repository.split('/').some(part => part === '.' || part === '..')) return;
+    links[type].set(url.toLowerCase(), {url,label:repository + ' #' + number});
+  };
   if (ticket) for (const event of all) {
     if (taskKey(event.session) !== ticket || event.type !== 'message') continue;
     for (const match of event.text.matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\b/g)) {
-      const [, repository, number] = match;
-      if (repository.split('/').some(part => part === '.' || part === '..')) continue;
-      const url = 'https://github.com/' + repository + '/pull/' + number;
-      links.set(url.toLowerCase(), {url, label: repository + ' #' + number});
+      const [url, repository, number] = match;
+      add(url, repository, 'pull', number);
     }
   }
-  panel.hidden = links.size === 0;
-  panel.replaceChildren(...(links.size ? ['PR vinculados ', ...[...links.values()].flatMap(({url, label}) => {
-    const link = element('a', label, 'pill soft session-link');
-    link.href = url;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    return [link, ' '];
-  })] : []));
+  const task = ticket && reviewQueue.find(item => item.ticket === ticket);
+  for (const [type, urls] of [['pull', task?.pullRequests], ['issues', task?.githubIssues]]) {
+    if (!Array.isArray(urls)) continue;
+    for (const url of urls) {
+      if (typeof url !== 'string') continue;
+      const match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(pull|issues)\/([1-9]\d*)$/.exec(url);
+      if (match?.[0] === url && match[2] === type) add(url, match[1], type, match[3]);
+    }
+  }
+  const groups = [];
+  for (const [label, group] of [['PR vinculados', links.pull], ['Issues de GitHub', links.issues]]) {
+    if (!group.size) continue;
+    if (groups.length) groups.push(' · ');
+    groups.push(label + ' ');
+    for (const {url, label} of group.values()) {
+      const link = element('a', label, 'pill soft session-link');
+      link.href = url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      groups.push(link, ' ');
+    }
+  }
+  panel.hidden = !groups.length;
+  panel.replaceChildren(...groups);
 }
 
 const ticketFeedback = Object.create(null);
@@ -1789,6 +1811,32 @@ function renderTicketPlacement() {
 
 let queueSignature;
 let pausedQueueOpen = false;
+let reviewResultSignature;
+function reviewVerdict(item) {
+  return item.verdict === 'approved' ? 'Aprobada'
+    : item.verdict === 'changes-requested' ? 'Cambios solicitados' : 'Sin veredicto';
+}
+function renderReviewResult(task) {
+  const result = document.querySelector('#task-review-result');
+  const signature = JSON.stringify([task?.ticket, task?.status, task?.verdict, task?.note]);
+  if (signature === reviewResultSignature) return;
+  reviewResultSignature = signature;
+  const keepOpen = result.dataset.ticket === task?.ticket && result.querySelector('details')?.open;
+  result.dataset.ticket = task?.ticket ?? '';
+  result.hidden = !task;
+  if (!task) { result.replaceChildren(); return; }
+  const verdict = task.status === 'waiting' ? 'Requiere intervención' : reviewVerdict(task);
+  result.replaceChildren(element('strong','Revisión local · ' + verdict));
+  const note = task.note?.trim();
+  if (!note) return;
+  const plain = note.replace(/[`*]/g, '').replace(/\s+/g, ' ').trim() || note;
+  const firstSentence = plain.split(/(?<=[.!?])\s+/u, 1)[0];
+  const brief = firstSentence.length > 220 ? firstSentence.slice(0,219).trimEnd() + '…' : firstSentence;
+  const detail = element('details');
+  detail.open = Boolean(keepOpen);
+  detail.append(element('summary','Ver conclusión completa'), element('p',task.note));
+  result.append(element('p',brief), detail);
+}
 function renderReviewQueue() {
   const panel = document.querySelector('#review-queue');
   const taskView = !boardView() && !humanActionView() && !flowsView() && !improvementView() && !progressView() && !optimizationView() && !catalogView();
@@ -1797,7 +1845,7 @@ function renderReviewQueue() {
   queueSignature = signature;
   panel.hidden = !reviewQueue.length;
   const labels = {
-    running:'En curso', waiting:'En espera', checkpoint:'En punto de control', queued:'En pausa', paused:'Detenida', done:'Revisión cerrada',
+    running:'En curso', waiting:'Requiere intervención', checkpoint:'En punto de control', queued:'En pausa', paused:'Detenida', done:'Revisión cerrada',
   };
   const renderEntry = item => {
     const link = element('a', undefined, 'navitem');
@@ -1809,16 +1857,14 @@ function renderReviewQueue() {
       icon.setAttribute('aria-hidden', 'true');
       link.append(icon);
     }
-    const verdict = item.verdict === 'approved' ? 'Aprobada'
-      : item.verdict === 'changes-requested' ? 'Cambios solicitados' : 'Sin veredicto';
     const entry = element('span', undefined, 'queue-entry');
-    entry.append(element('strong',item.ticket), element('small',label + ' · ' + verdict));
+    entry.append(element('strong',item.ticket), element('small',label + ' · ' + reviewVerdict(item)));
     link.append(entry);
     const row = element('div');
     row.append(link);
     if (item.note && item.status === 'waiting') {
       const detail = element('details', undefined, 'queue-note');
-      detail.append(element('summary','Motivo de espera'), element('p',item.note));
+      detail.append(element('summary','Motivo del bloqueo'), element('p',item.note));
       row.append(detail);
     }
     return row;
@@ -1853,6 +1899,7 @@ function renderReviewQueue() {
   const taskControls = document.querySelector('#task-queue-controls');
   taskControls.replaceChildren();
   const task = taskView ? reviewQueue.find(row => row.ticket === selected) : undefined;
+  renderReviewResult(task);
   taskControls.hidden = !queueControl || !task;
   if (!taskControls.hidden && task.status !== 'done') {
     const continuing = task.stopRequested || task.status !== 'running';
@@ -4714,7 +4761,12 @@ function renderReply(record) {
       else showThread();
       threadBack.focus();
     };
-    copy.append(link);
+    const newTab = element('a','Abrir en otra pestaña ↗','session-link');
+    newTab.href = link.href;
+    newTab.target = '_blank';
+    newTab.rel = 'noopener noreferrer';
+    newTab.setAttribute('aria-label','Abrir conversación de ' + label + ' en otra pestaña');
+    copy.append(link, newTab);
   } else if (record.type === 'message') {
     copy.append(messageBody(record.text));
   } else {
@@ -4858,6 +4910,10 @@ function renderNative(threads, force = false) {
     feedWasPinned = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90;
   }
   const active = chosenSession ? threads.find(thread => thread.sessionId === chosenSession) : undefined;
+  const newTab = document.querySelector('#thread-new-tab');
+  const threadTicket = supervisor ? selected : active && taskKey(active.session);
+  newTab.hidden = !threadTicket;
+  if (threadTicket) newTab.href = '#' + new URLSearchParams({ticket:threadTicket,session:chosenSession});
   if (supervisor || active) rememberThread();
   threadPane.hidden = !open;
   openSupervisor.hidden = etendo || !selected || open;

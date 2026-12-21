@@ -193,6 +193,33 @@ function linkLaunches(events, launches, available) {
 }
 
 const runFile = promisify(execFile);
+const reviewLinkSyncs = new Set()
+const reviewLink = {
+  pull: /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9]\d*$/,
+  issue: /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/[1-9]\d*$/,
+}
+const reviewLinkLimit = 30
+const reviewLinkJsonLimit = 64 * 1024
+
+function reviewLinks(value, pattern) {
+  if (typeof value !== 'string' || value.length > reviewLinkJsonLimit) return []
+  let links
+  try { links = JSON.parse(value) } catch { return [] }
+  if (!Array.isArray(links)) return []
+  const exact = new Set()
+  for (const link of links) {
+    if (typeof link === 'string' && link.length <= 512 && pattern.exec(link)?.[0] === link &&
+        !link.split('/').some(part => part === '.' || part === '..')) exact.add(link)
+    if (exact.size === reviewLinkLimit) break
+  }
+  return [...exact]
+}
+
+function reviewNote(value) {
+  const note = bounded(value, 4000)
+  // bounded adds a truncation notice outside its content budget.
+  return note.length <= 4000 ? note : bounded(value, 3940)
+}
 
 async function reviewQueueControl(state) {
   const file = resolve(state, 'sessions', 'review-queue.sqlite');
@@ -221,13 +248,47 @@ async function reviewQueue(state) {
       const columns = new Set(db.prepare('PRAGMA table_info(tasks)').all().map(column => column.name));
       const verdict = columns.has('verdict') ? 'verdict' : "'unreviewed' AS verdict";
       const stopRequested = columns.has('stop_requested') ? 'stop_requested' : '0 AS stop_requested';
-      return db.prepare(`SELECT ticket, status, priority, note, ${verdict}, ${stopRequested} FROM tasks
+      const pullRequests = columns.has('pull_requests') ? 'pull_requests' : 'NULL AS pull_requests';
+      const githubIssues = columns.has('github_issues') ? 'github_issues' : 'NULL AS github_issues';
+      return db.prepare(`SELECT ticket, status, priority, note, ${verdict}, ${stopRequested}, ${pullRequests}, ${githubIssues} FROM tasks
         ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'checkpoint' THEN 1 WHEN 'done' THEN 3 ELSE 2 END,
         priority, id`).all().filter(row => /^ETP-[0-9]+$/.test(row.ticket))
-        .map(({ticket,status,priority,note,verdict,stop_requested}) =>
-          ({ticket,status,priority,note:bounded(note,240),verdict,stopRequested:Boolean(stop_requested)}));
+        .map(({ticket,status,priority,note,verdict,stop_requested,pull_requests,github_issues}) =>
+          ({ticket,status,priority,note:reviewNote(note),verdict,stopRequested:Boolean(stop_requested),
+            pullRequests:reviewLinks(pull_requests,reviewLink.pull), githubIssues:reviewLinks(github_issues,reviewLink.issue)}));
     } finally { db.close(); }
   } catch { return []; }
+}
+
+function startReviewLinkSync(server, {workspace, state, etendo, dev}) {
+  if (!etendo || dev || process.env.NODE_TEST_CONTEXT || process.env.CREW_ETENDO_LINK_SYNC === '0') return
+  const lifecycle = new AbortController()
+  const tools = resolve(state,'tools'), sessions = resolve(state,'sessions')
+  const script = resolve(tools,'review-queue.py'), file = resolve(sessions,'review-queue.sqlite')
+  const trusted = async (path, directory) => {
+    const info = await lstat(path)
+    return (directory ? info.isDirectory() : info.isFile() && info.nlink === 1) &&
+      info.uid === process.getuid?.() && !(info.mode & 0o022)
+  }
+  const sync = async () => {
+    if (lifecycle.signal.aborted || reviewLinkSyncs.has(workspace)) return
+    reviewLinkSyncs.add(workspace)
+    try {
+      if (await realpath(state) !== resolve(workspace,'.crew') ||
+          !(await Promise.all([trusted(state,true), trusted(tools,true), trusted(sessions,true),
+            trusted(script,false), trusted(file,false)])).every(Boolean) ||
+          !await reviewQueueControl(state) || lifecycle.signal.aborted) return
+      await runFile('python3',[script,'sync-links'],
+        {cwd:workspace,timeout:55000,maxBuffer:4096,signal:lifecycle.signal})
+    } catch { /* Keep previously synchronized links if the adapter is unavailable. */ }
+    finally { reviewLinkSyncs.delete(workspace) }
+  }
+  const timer = setInterval(sync,5 * 60 * 1000).unref()
+  server.once('close', () => {
+    clearInterval(timer)
+    lifecycle.abort()
+  })
+  void sync()
 }
 
 function uiPort() {
@@ -778,9 +839,35 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       const claudeRoot = process.env.CLAUDE_CONFIG_DIR && resolve(process.env.CLAUDE_CONFIG_DIR, 'projects')
       // Etendo also needs the registry, but not the operator's own conversations: those are not tickets or project sessions.
       const providerScope = etendo ? {owned:mode === '--claude' ? await ownedSessions(state,workspace,{projectChat:false}) : undefined} : {generic:true, owned:mode === '--claude' ? await ownedSessions(state,workspace) : undefined}
-      const project = !etendo && mode === '--codex' ? {roots, bindings:await projectBindings(state)} : undefined
-      const codex = mode === '--codex' || (etendo && mode === '--claude')
-        ? await codexConversations(resolve(workspace,'worktrees'),codexRoot || undefined,crew,{project}) : empty
+      const readsCodex = mode === '--codex' || (etendo && mode === '--claude')
+      const project = readsCodex ? {roots:etendo ? [workspace] : roots, bindings:await projectBindings(state)} : undefined
+      const worktrees = resolve(workspace,'worktrees')
+      const codex = readsCodex ? await codexConversations(worktrees,codexRoot || undefined,crew,{project}) : empty
+      if (readsCodex && etendo) {
+        // An existing ticket worktree association wins over a conflicting project binding.
+        const historical = await codexConversations(worktrees,codexRoot || undefined,crew)
+        const exactMarkers = new Map(codex.events.filter(event => event.marker).map(event => [event.sessionId,event.session]))
+        const conflicts = new Set()
+        for (const event of historical.events) {
+          const id = event.sessionId?.toLowerCase()
+          if (event.marker && exactMarkers.has(id) && exactMarkers.get(id) !== event.session) conflicts.add(id)
+        }
+        codex.events = codex.events.filter(event => !conflicts.has(event.sessionId))
+        for (const id of conflicts) {
+          exactMarkers.delete(id)
+          delete codex.usage[id]
+          delete codex.instructions[id]
+        }
+        codex.events.push(...historical.events.filter(event => !exactMarkers.has(event.sessionId?.toLowerCase())))
+        codex.usage = {...historical.usage,...codex.usage}
+        codex.instructions = {...historical.instructions,...codex.instructions}
+        for (const id of new Set([...Object.keys(codex.usage), ...Object.keys(codex.instructions)])) {
+          if (!hidden.has(exactMarkers.get(id.toLowerCase()))) continue
+          delete codex.usage[id]
+          delete codex.instructions[id]
+        }
+        codex.limits = historical.limits
+      }
       const claude = mode === '--claude'
         ? await claudeEvents(workspace,crew,claudeRoot || undefined,providerScope) : empty
       const byTime = (a,b) => String(a.time).localeCompare(String(b.time))
@@ -789,12 +876,13 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       const recent = new Set(native.slice(-2000))
       const available = new Set(native.filter(event => event.marker).map(event => event.session + '/' + event.sessionId))
       const launches = linkLaunches(crew, claude.launches ?? new Map(),available)
-      const linked = project ? linkListeners(launches,project.bindings,available) : launches
+      const linkable = etendo ? new Set(codex.events.filter(event => event.marker && event.provider === 'Codex' && visible(event)).map(event => event.session + '/' + event.sessionId)) : available
+      const linked = project ? linkListeners(launches,project.bindings,linkable) : launches
       const events = [...linked, ...native.filter(e => e.marker || recent.has(e))].sort(byTime)
       recentMarkers = native.filter(event => event.marker && event.sessionId)
       const instructions = {...codex.instructions, ...claude.instructions}
       agentSummaries?.observe(native,instructions)
-      const progressEvents = project ? [...linked, ...native.filter(event => event.marker)] : linked
+      const progressEvents = project && !etendo ? [...linked, ...native.filter(event => event.marker)] : linked
       const [catalog, runs] = await Promise.all([
         flowCatalog(state,workspace).catch(() => ({flowTemplates:null,flowAfter:{},flowVersions:{},completionRoles:[]})),
         flowApi.flowViews(state).catch(() => null),
@@ -857,6 +945,7 @@ export async function startUi(logPath, options = {}) {
   server.listen(port, '127.0.0.1', async () => {
     if (operator) server.once('close',operatorQueue({workspace,state,etendo}))
     scheduler = projectScheduler({workspace, state, etendo, operator, mode})
+    startReviewLinkSync(server,{workspace,state,etendo,dev:options.dev || options.devVersion})
     const url = `http://127.0.0.1:${server.address().port}/`
     if (etendo) {
       const stateFile = resolve(state,'crew-ui.json')
@@ -1072,6 +1161,7 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
     listening = false
     for (const path of schedulers.keys()) stopScheduler(path)
   })
+  if (etendo) startReviewLinkSync(server,{workspace:etendo,state:resolve(etendo,'.crew'),etendo:true,dev})
   for (const path of entries.values()) await schedule(path)
   console.log(`Crew · ${entries.size} proyectos guardados · http://127.0.0.1:${server.address().port}/`)
   return server
