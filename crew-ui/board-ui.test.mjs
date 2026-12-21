@@ -10,7 +10,7 @@ const feed = html.slice(html.indexOf("let etag = '';"),html.indexOf('async funct
 
 function node(tag, text = '') {
   return {
-    tag, textContent:text, children:[],
+    tag, textContent:text, children:[], dataset:{},
     append(...items) { this.children.push(...items) },
     replaceChildren(...items) { this.children = items },
     querySelector() { return this.pre ??= node('pre') },
@@ -40,7 +40,7 @@ function fixture(responses = []) {
     }
   }
   const ctx = {document,URL:BrowserURL,Date,Blob,setTimeout:() => {},element:node,roleLabel:value => value,flowDate:value => value,
-    flows:[],devVersion:'',flowsView:() => true,schedulerControl:{available:true,running:false}, reload:async () => {},
+    flows:[],devVersion:'',flowsView:() => true,boardView:() => false,schedulerControl:{available:true,running:false}, reload:async () => {},
     fetch:async (path,options) => {
       calls.push({path,options})
       const [status,result] = responses.shift() ?? [503,{}]
@@ -55,6 +55,8 @@ function fixture(responses = []) {
     globalThis.select = id => boardSelected.add(id);
     globalThis.selected = () => [...boardSelected].join(',');
     globalThis.refreshFeed = load;
+    globalThis.setMonitor = value => { boardMonitor = value; };
+    globalThis.showReport = showBoardReport;
   `,ctx)
   return {root,ctx,calls,downloads,contents}
 }
@@ -188,4 +190,59 @@ test('inactive items request review while only Datadog items claim zero recurren
   assert.match(inactive,/Revisar el período de inactividad con el responsable/)
   assert.doesNotMatch(inactive,/Cero recurrencias/)
   assert.ok(cards.some(card => card.includes('Cero recurrencias en la ventana de Datadog')))
+})
+
+test('PM reports render literal advisory text only for the current evidence revision', async () => {
+  const {root,ctx,downloads,contents} = fixture()
+  const current = report()
+  root('board-filter').value = 'all'
+  ctx.useReport(current)
+  assert.equal(root('board-pm').hidden,true)
+
+  const review = {
+    revision:'first',submittedAt:'2030-12-24T12:00:00.000Z',
+    summary:'<img src=x onerror=alert(1)>',
+    changes:[{id:'item1',change:'changed',reason:'<script>ignored</script>'}],
+    decisions:[{id:'item1',category:'OWNER',reason:'Revisar',next:'<a href=javascript:alert(1)>click</a>',owner:'Jane'}],
+    unverified:['<iframe src=https://example.org>'],
+  }
+  ctx.useReport({...current,review:{...review,revision:'older'}})
+  assert.equal(root('board-pm').hidden,true)
+  ctx.useReport({...current,review})
+  assert.equal(root('board-pm').hidden,false)
+  assert.match(root('board-pm-context').textContent,/Informe consultivo/)
+  assert.equal(root('board-pm-summary').textContent,review.summary)
+  const notes = JSON.stringify(root('board-pm-notes'))
+  assert.match(notes,/<script>ignored<\/script>/)
+  assert.match(notes,/javascript:alert\(1\)/)
+  assert.match(notes,/<iframe src=https/)
+
+  root('board-download').onclick()
+  root('board-markdown').onclick()
+  assert.deepEqual(JSON.parse(await contents.get(downloads[0].href).text()).review,review)
+  assert.equal(await contents.get(downloads[1].href).text(),current.markdown)
+})
+
+test('arrival of a PM report at the same revision keeps drafts, current items and focused controls', async () => {
+  const current = {...report(),checkedAt:'2030-12-24T12:00:00.000Z'}
+  const review = {revision:current.revision,submittedAt:'2030-12-24T12:04:00.000Z',summary:'PM summary'}
+  const {root,ctx,calls} = fixture([[200,{...current,review}]])
+  root('board-filter').value = 'focus'
+  ctx.useReport(current)
+  const items = root('board-items').children
+  ctx.document.activeElement = root('board-category')
+  ctx.select('item1')
+  ctx.setMonitor({enabled:true,revision:current.revision,checkedAt:current.checkedAt,reviewAt:review.submittedAt})
+  await ctx.showReport()
+  assert.equal(calls.length,1)
+  assert.equal(calls[0].path,'board-report')
+  assert.equal(root('board-pm').hidden,false)
+  assert.equal(root('board-pm-summary').textContent,'PM summary')
+  assert.equal(root('board-items').children,items)
+  assert.equal(ctx.selected(),'item1')
+  assert.equal(ctx.document.activeElement,root('board-category'))
+  ctx.setMonitor({enabled:true,revision:'new-evidence',checkedAt:review.submittedAt,reviewAt:null})
+  await ctx.showReport()
+  assert.equal(root('board-pm').hidden,true)
+  assert.equal(ctx.selected(),'item1')
 })

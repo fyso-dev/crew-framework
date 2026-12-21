@@ -485,6 +485,8 @@ details[open] > summary .more::before { content:"Ocultar"; }
 #board-goal { font-weight:700; }
 #board details summary { cursor:pointer; color:var(--fy-accent); }
 #board details ul { padding-inline-start:20px; }
+#board-pm-notes > details + details { margin-top:6px; }
+#board-pm-notes li + li { margin-top:6px; }
 #board-annex pre { white-space:pre-wrap; font:12px/1.5 var(--fy-mono); margin-bottom:0; }
 #board-feedback:not(:empty), #scheduler-warning { padding:10px 12px; border-radius:var(--fy-r2); background:var(--fy-warn-bg); color:var(--fy-warn); }
 #board-feedback:empty { display:none; }
@@ -730,6 +732,12 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
   <p id="board-changes" class="board-meta" hidden></p>
 </div>
 <p id="board-feedback" role="status"></p>
+<section id="board-pm" class="card" aria-labelledby="board-pm-title" hidden>
+  <h2 id="board-pm-title">Informe del PM</h2>
+  <small id="board-pm-context"></small>
+  <p id="board-pm-summary"></p>
+  <div id="board-pm-notes"></div>
+</section>
 <div id="board-controls" class="board-toolbar" hidden>
   <div class="board-filters">
     <label>Mostrar <select id="board-filter"><option value="focus">Novedades y pendientes</option><option value="goal">Del objetivo</option><option value="pending">Solo decisiones pendientes</option><option value="all">Todos los ítems</option><option value="unchanged">Sin cambios</option></select></label>
@@ -1387,7 +1395,7 @@ function renderScheduledWork() {
 }
 
 // Board evidence and decisions are bound to the last report shown by the project.
-let boardMonitor = null, boardReport = null, boardBusy = false, boardLoadKey, boardConfirmation, boardLimit = 12;
+let boardMonitor = null, boardReport = null, boardBusy = false, boardLoadKey, boardConfirmation, boardLimit = 12, boardReviewSignature, loadingBoardReview = false;
 const boardSelected = new Set(), boardExpanded = new Set();
 const boardActions = new Map([
   ['Check the linked pull requests, current checks and review state.','Revisar los pull requests vinculados, los checks y el estado de revisión.'],
@@ -1574,6 +1582,48 @@ function renderBoardItems() {
     list.append(element('p','No hay ítems para este filtro.','muted'));
   renderBoardControls();
 }
+function renderBoardReview() {
+  const panel = boardNode('board-pm');
+  const review = boardReport?.review;
+  panel.hidden = !review?.revision || review.revision !== boardReport?.revision ||
+    Boolean(boardMonitor?.revision && review.revision !== boardMonitor.revision);
+  if (panel.hidden) return;
+  const signature = JSON.stringify(review);
+  if (boardReviewSignature === signature) return;
+  boardReviewSignature = signature;
+  const at = boardDate(review.submittedAt);
+  boardNode('board-pm-context').textContent = (at ? at + ' · ' : '') +
+    'Informe consultivo. Las decisiones requieren confirmación del operador.';
+  boardNode('board-pm-summary').textContent = review.summary ?? '';
+  const itemsById = new Map(boardItems().map(item => [item.id,item]));
+  const ref = row => {
+    const item = itemsById.get(row?.id) ?? row;
+    return item ? boardItemRef(item) : '';
+  };
+  const changeLabels = {added:'Nuevo',changed:'Cambio',removed:'Retirado',unchanged:'Sin cambios'};
+  const sections = [
+    ['Motivos de cambios',review.changes,row => [ref(row),changeLabels[row?.change],row?.reason]],
+    ['Propuestas por ítem',review.decisions,row => [ref(row),boardCategoryLabels.get(row?.category),row?.reason,row?.next,row?.owner]],
+    ['Fuentes sin verificar',review.unverified,value => [value]],
+  ];
+  const notes = boardNode('board-pm-notes');
+  const expanded = new Set([...notes.children].filter(detail => detail.open).map(detail => detail.dataset?.section));
+  notes.replaceChildren();
+  for (const [title,rows,label] of sections) {
+    if (!Array.isArray(rows) || !rows.length) continue;
+    const list = element('ul');
+    for (const row of rows) {
+      const text = label(row).filter(value => typeof value === 'string' && value).join(' · ');
+      if (text) list.append(element('li',text));
+    }
+    if (!list.childElementCount) continue;
+    const detail = element('details');
+    detail.dataset.section = title;
+    detail.open = expanded.has(title);
+    detail.append(element('summary',title + ' (' + list.childElementCount + ')'),list);
+    notes.append(detail);
+  }
+}
 function renderBoardReport() {
   const known = Boolean(boardReport?.revision);
   boardNode('board-checked').textContent = !known ? 'Todavía no hay un informe guardado.' :
@@ -1614,6 +1664,7 @@ function renderBoardReport() {
   badge.hidden = !count;
   badge.textContent = String(count);
   renderBoardItems();
+  renderBoardReview();
 }
 async function boardRequest(path, body) {
   const headers = {'X-Crew-Request':path === 'board-decision' ? 'approval' : 'project-session'};
@@ -1631,27 +1682,42 @@ function applyBoardReport(report) {
   for (const id of boardSelected) if (!pending.has(id)) boardSelected.delete(id);
   renderBoardReport();
 }
-const boardMonitorKey = () => JSON.stringify([boardMonitor?.revision,boardMonitor?.checkedAt]);
+const boardMonitorKey = () => JSON.stringify([boardMonitor?.revision,boardMonitor?.checkedAt,boardMonitor?.reviewAt]);
 function showBoardReport() {
+  renderBoardReview();
   const key = boardMonitorKey();
-  if (boardBusy || key === boardLoadKey || boardDialog.open) return;
-  if (boardSelected.size) {
-    if (boardReport?.revision && boardMonitor?.revision !== boardReport.revision)
+  if (boardBusy || loadingBoardReview || key === boardLoadKey || boardDialog.open) return;
+  const sameRevision = Boolean(boardReport?.revision && boardMonitor?.revision === boardReport.revision);
+  const reviewChanged = sameRevision && (boardReport.review?.submittedAt ?? null) !== (boardMonitor?.reviewAt ?? null);
+  const reviewOnly = reviewChanged && (boardSelected.size || boardReport.checkedAt === boardMonitor?.checkedAt);
+  if (boardSelected.size && !reviewOnly) {
+    if (boardReport?.revision && !sameRevision)
       boardNode('board-feedback').textContent = 'Cambió la evidencia del tablero. Actualizá el informe antes de confirmar decisiones.';
     renderBoardControls();
     return;
   }
   boardLoadKey = key;
-  boardBusy = true;
-  renderBoardControls();
-  void boardRequest('board-report').then(report => {
-    applyBoardReport(report);
+  if (reviewOnly) loadingBoardReview = true;
+  else {
+    boardBusy = true;
+    renderBoardControls();
+  }
+  return boardRequest('board-report').then(report => {
+    if (reviewOnly) {
+      if (boardReport?.revision === report.revision) {
+        boardReport = {...boardReport,review:report.review};
+        renderBoardReview();
+      }
+    } else if (!boardSelected.size) applyBoardReport(report);
   }).catch(error => {
-    if (error.status === 404) renderBoardReport();
+    if (error.status === 404 && !reviewOnly) renderBoardReport();
     else boardNode('board-feedback').textContent = error.message;
   }).finally(() => {
-    boardBusy = false;
-    renderBoardControls();
+    if (reviewOnly) loadingBoardReview = false;
+    else {
+      boardBusy = false;
+      renderBoardControls();
+    }
   });
 }
 boardNode('board-refresh').onclick = async event => {
@@ -1711,12 +1777,15 @@ function confirmBoardDecision(decision, ids) {
 boardNode('board-approve').onclick = event => { if (event.isTrusted) confirmBoardDecision('approve',[...boardSelected]); };
 boardNode('board-reject').onclick = event => { if (event.isTrusted) confirmBoardDecision('reject',[...boardSelected]); };
 boardNode('board-confirm-cancel').onclick = () => boardDialog.close();
-boardDialog.onclose = () => { boardConfirmation = undefined; };
+boardDialog.onclose = () => {
+  boardConfirmation = undefined;
+  if (boardView()) void showBoardReport();
+};
 boardNode('board-confirm-submit').onclick = async event => {
   if (!event.isTrusted || boardBusy || !boardConfirmation || !boardDialog.open) return;
   const decision = boardConfirmation;
-  boardDialog.close();
   boardBusy = true;
+  boardDialog.close();
   renderBoardControls();
   try {
     const report = await boardRequest('board-decision',decision);
