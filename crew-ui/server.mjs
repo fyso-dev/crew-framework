@@ -25,6 +25,7 @@ import { trackCrewChanges } from './changes.mjs'
 import { chatSessions, groupedTaskView, flowCatalog, consumeUiActions, developmentRoles, identityPattern, maxText, ownedSessions, readProjectChat, readRegistry, readThread, readUiState, runOperatorChat, sanitizeUiState, ticketPattern, uiThreads, uuidPattern, workspaceId, writeUiState } from './operator.mjs'
 import { claudeProjectsRoot, readRunCwds, readyLaunchTickets, sessionPlacement } from './placement.mjs'
 import { relocateSession } from './recovery.mjs'
+import { createAgentSummaries } from './agent-summary.mjs'
 import { createTicketWorktree } from './worktree-action.mjs'
 import { clearStaleTask, reconcileLocks, taskLocks } from './task-locks.mjs'
 import { launchProjectSession } from './launch.mjs'
@@ -296,6 +297,8 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
   // The operator is a project agent: Etendo projects and every project opened through the global picker in Claude mode.
   const operator = mode === '--claude' && (etendo || Boolean(navigation))
   const project = workspaceId(workspace)
+  // Short descriptions of agent sessions (a cheap model, rate-limited). CREW_THREAD_SUMMARIES=0 turns it off.
+  const agentSummaries = mode === '--claude' && process.env.CREW_THREAD_SUMMARIES !== '0' ? createAgentSummaries({state}) : null
   // Loaded on the first launch: trusted adapters come only from the environment of whoever started Crew, as for the MCP.
   let registry
   const launchAdapters = () => registry ??= loadAdapters(process.env.CREW_LAUNCH_ADAPTERS ?? '')
@@ -704,6 +707,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       const events = [...linked, ...native.filter(e => e.marker || recent.has(e))].sort(byTime)
       recentMarkers = native.filter(event => event.marker && event.sessionId)
       const instructions = {...codex.instructions, ...claude.instructions}
+      agentSummaries?.observe(native,instructions)
       const progressEvents = project ? [...linked, ...native.filter(event => event.marker)] : linked
       const [catalog, runs] = await Promise.all([
         flowCatalog(state,workspace).catch(() => ({flowTemplates:null,flowAfter:{},flowVersions:{},completionRoles:[]})),
@@ -720,7 +724,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       const body = JSON.stringify({...flowData, ...taskData, runnerVersion:await runnerVersion(),
         boardMonitor, schedulePreview:scheduled,
         events:events.map(({executionId,live,lastActivity,...event}) => event),
-        progress:progress(progressEvents,{etendo}), queue:etendo ? await reviewQueue(state) : [], queueControl:etendo ? await reviewQueueControl(state) : null, ...(operator ? {operatorReady:await readyLaunchTickets(workspace)} : {}), ...(etendo ? {...await placementReport(), taskLocks:await lockReport()} : {}), usage:{...codex.usage, ...claude.usage}, instructions,
+        progress:progress(progressEvents,{etendo}), queue:etendo ? await reviewQueue(state) : [], queueControl:etendo ? await reviewQueueControl(state) : null, ...(operator ? {operatorReady:await readyLaunchTickets(workspace)} : {}), ...(etendo ? {...await placementReport(), taskLocks:await lockReport()} : {}), usage:{...codex.usage, ...claude.usage}, instructions, ...(agentSummaries ? {threadSummaries:agentSummaries.snapshot()} : {}),
         limits:codex.limits ?? [], optimization:etendo ? await optimizationReports(log) : await projectOptimization(state,allCrew), archived, changes:await scanChanges(),
         files:await crewFiles(workspace, Object.values(instructions).map(item => item.role))})
       headers.ETag = '"' + createHash('sha256').update(body).digest('base64url') + '"'

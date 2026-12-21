@@ -9,7 +9,7 @@
   --fy-bg:#f5f5f6; --fy-surface:#fff; --fy-text:#26252d; --fy-mute:#6b6a75; --fy-body:#4a4955;
   --fy-line:rgba(38,37,45,.12); --fy-line-2:rgba(38,37,45,.24); --fy-track:#ebeaf0;
   --fy-accent:#6e1fff; --fy-accent-hover:#5a14d6; --fy-accent-soft:#e0d0ff;
-  --fy-ok:#126b42; --fy-ok-bg:#e3f3ea; --fy-warn:#8a5100; --fy-warn-bg:#fcf0d9; --fy-down:#b42323; --fy-down-bg:#fbe6e6;
+  --fy-accent-tint:#f6f1ff; --fy-ok:#126b42; --fy-ok-bg:#e3f3ea; --fy-warn:#8a5100; --fy-warn-bg:#fcf0d9; --fy-down:#b42323; --fy-down-bg:#fbe6e6;
   --fy-r1:6px; --fy-r2:8px; --fy-r3:10px; --fy-r4:12px; --fy-r5:16px; --fy-pill:999px;
   --fy-shadow:0 1px 2px rgba(10,10,15,.06), 0 8px 24px -16px rgba(10,10,15,.18);
   --fy-font:Gilroy, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -31,7 +31,7 @@ small { color:var(--fy-mute); font-size:12px; }
 .mascot { flex:none; display:block; }
 
 /* Top bar */
-#runner-version { flex-basis:100%; padding:5px 9px; border-radius:6px; background:#fff3d6; color:#734709; font-size:12px; overflow-wrap:anywhere; }
+#runner-version { flex-basis:100%; padding:4px 8px; border-radius:var(--fy-r1); background:var(--fy-warn-bg); color:var(--fy-warn); font-size:12px; overflow-wrap:anywhere; }
 #runner-version summary { cursor:pointer; font-weight:700; }
 #runner-version p { margin:6px 0 0; }
 .topbar { position:sticky; top:0; z-index:5; flex:none; display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; min-height:56px; padding:8px 16px; background:var(--fy-surface); border-bottom:1px solid var(--fy-line); }
@@ -44,10 +44,10 @@ small { color:var(--fy-mute); font-size:12px; }
 .project-trigger span { max-width:min(190px,40vw); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .project-trigger::after { content:""; width:6px; height:6px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:translateY(-2px) rotate(45deg); }
 .project-picker[open] .project-trigger { background:var(--fy-surface); border-color:var(--fy-accent); }
-.project-popover { position:absolute; z-index:10; top:calc(100% + 9px); left:0; width:min(320px,calc(100vw - 118px)); padding:8px; border:1px solid var(--fy-line); border-radius:14px; background:var(--fy-surface); box-shadow:0 12px 34px rgba(27,19,49,.15); font-weight:400; }
+.project-popover { position:absolute; z-index:10; top:calc(100% + 9px); left:0; width:min(320px,calc(100vw - 118px)); padding:8px; border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-surface); box-shadow:0 12px 34px rgba(27,19,49,.15); font-weight:400; }
 .project-popover h2 { padding:6px 9px; color:var(--fy-mute); font-size:12px; }
 .project-options { display:grid; gap:2px; max-height:min(250px,40vh); overflow:auto; }
-.project-option { display:flex; justify-content:space-between; gap:8px; padding:8px 9px; border-radius:8px; color:var(--fy-text); font-size:13px; text-decoration:none; }
+.project-option { display:flex; justify-content:space-between; gap:8px; padding:8px; border-radius:var(--fy-r2); color:var(--fy-text); font-size:13px; text-decoration:none; }
 .project-option span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .project-option:hover, .project-option[aria-current=page] { background:var(--fy-bg); color:var(--fy-text); }
 .project-option[aria-current=page]::after { content:"✓"; color:var(--fy-accent); }
@@ -76,7 +76,7 @@ nav { display:flex; flex-direction:column; gap:2px; }
 .navitem:hover { background:rgba(38,37,45,.05); color:var(--fy-text); }
 .navitem[aria-current=page],.navitem[aria-current=true] { background:var(--fy-surface); box-shadow:var(--fy-shadow); font-weight:700; }
 #crew-add-project { display:grid; gap:7px; padding:4px 9px 8px; font-size:13px; }
-#crew-add-project input { width:100%; min-width:0; padding:7px; border:1px solid #7778; border-radius:var(--fy-r2); background:var(--fy-surface); color:var(--fy-text); font:inherit; }
+#crew-add-project input { width:100%; min-width:0; padding:7px; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); background:var(--fy-surface); color:var(--fy-text); font:inherit; }
 #crew-add-project button { justify-self:start; }
 #crew-add-project [role=status]:empty { display:none; }
 .navitem svg { flex:none; }
@@ -191,7 +191,7 @@ h1 { font:700 28px/1.2 var(--fy-display); letter-spacing:-.015em; overflow-wrap:
 #supervisor-feedback:empty { display:none; }
 .narrative-group { margin:0 0 14px; }
 .narrative-group > .message { margin-bottom:0; }
-.narrative-group .message.lead-message .bubble { background:#f6f1ff; border:1px solid var(--fy-accent-soft); }
+.narrative-group .message.lead-message .bubble { background:var(--fy-accent-tint); border:1px solid var(--fy-accent-soft); }
 .narrative-group .replies { margin:8px 0 0 16px; border-left:2px solid var(--fy-accent-soft); padding-left:14px; }
 .replies > .reply:last-child { margin-bottom:0; }
 .system-row { display:flex; align-items:flex-start; gap:8px; margin:0 0 10px; color:var(--fy-mute); font-size:12px; }
@@ -202,7 +202,7 @@ h1 { font:700 28px/1.2 var(--fy-display); letter-spacing:-.015em; overflow-wrap:
 .system-copy .markdown > * { margin:0 0 4px; }
 .reply { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:start; gap:9px;
   border:1px solid var(--fy-line); border-radius:var(--fy-r3); padding:10px 12px; margin:0 0 8px; }
-.reply:has(.thread-link[aria-current=true]) { border-color:var(--fy-accent-soft); background:#fbf9ff; }
+.reply:has(.thread-link[aria-current=true]) { border-color:var(--fy-accent-soft); background:var(--fy-accent-tint); }
 .reply-copy { display:grid; gap:6px; }
 .reply-copy .meta { margin:0; }
 .reply-copy p { margin:0; overflow-wrap:anywhere; color:var(--fy-body); font-size:13px; }
@@ -256,7 +256,7 @@ th,td { border:1px solid var(--fy-line); padding:3px 8px; text-align:left; verti
 .activity summary strong { color:var(--fy-text); }
 .activity.failed,.activity.error { border-color:var(--fy-down); color:var(--fy-down); background:var(--fy-down-bg); }
 .activity.failed small,.activity.error small { color:var(--fy-down); }
-.tool.crew { border-style:solid; border-color:var(--fy-accent-soft); background:#f6f1ff; }
+.tool.crew { border-style:solid; border-color:var(--fy-accent-soft); background:var(--fy-accent-tint); }
 .crew-badge { background:var(--fy-accent); color:#fff; border-radius:var(--fy-pill); padding:0 8px; font-size:11px; font-weight:700; white-space:nowrap; }
 .badge { background:rgba(38,37,45,.07); color:var(--fy-body); border-radius:var(--fy-pill); padding:0 8px; font-size:11px; font-weight:700; white-space:nowrap; }
 .ok .badge { background:var(--fy-ok-bg); color:var(--fy-ok); }
@@ -624,10 +624,331 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
 #operator-chat small { color:var(--fy-mute,#666); min-height:1em; }
 #operator-error { margin:0; color:var(--fy-down,#b00020); font-size:13px; }
 #operator-error[hidden] { display:none; }
-#operator-hint { margin:0; padding:8px 10px; border:1px dashed var(--fy-line,#ddd); border-radius:8px; color:var(--fy-mute,#666); font-size:13px; }
+#operator-hint { margin:0; padding:8px 10px; border:1px dashed var(--fy-line); border-radius:var(--fy-r2); color:var(--fy-mute,#666); font-size:13px; }
 #operator-hint[hidden] { display:none; }
 #operator-widget[inert] { opacity:.55; }
 @media(max-width:850px) { #operator-chat { height:min(70dvh,560px); } :is(#nav-resizer,#operator-resizer,#conversation-resizer) { display:none; } }
+/* ===== UI polish layer (visual only; overrides above) ===== */
+:root { --fy-ease:140ms cubic-bezier(.2,0,0,1); }
+html { scrollbar-width:thin; scrollbar-color:var(--fy-line-2) transparent; }
+* { scrollbar-width:thin; scrollbar-color:var(--fy-line-2) transparent; }
+::-webkit-scrollbar { width:8px; height:8px; }
+::-webkit-scrollbar-thumb { background:var(--fy-line-2); border-radius:var(--fy-pill); border:2px solid transparent; background-clip:content-box; }
+::-webkit-scrollbar-track { background:transparent; }
+h2 { line-height:1.3; }
+code,kbd,samp { font-family:var(--fy-mono); }
+:is(input,select,textarea):focus-visible { outline:2px solid var(--fy-accent); outline-offset:0; border-color:var(--fy-accent); }
+:is(input,select,textarea)::placeholder { color:var(--fy-mute); opacity:.8; }
+:is(input,select,textarea):disabled { opacity:.55; cursor:not-allowed; background:var(--fy-bg); }
+:is(input,select,textarea,button) { transition:border-color var(--fy-ease), background-color var(--fy-ease), color var(--fy-ease), box-shadow var(--fy-ease); }
+:is(input,select,textarea):hover:not(:disabled):not(:focus-visible) { border-color:var(--fy-mute); }
+
+/* Buttons */
+button.pill, button.thread-link, button.thread-back { transition:background-color var(--fy-ease), border-color var(--fy-ease), color var(--fy-ease), box-shadow var(--fy-ease), transform var(--fy-ease); }
+button.pill { appearance:none; -webkit-appearance:none; justify-content:center; height:auto; min-height:28px; padding:4px 12px; border:1px solid transparent; font-size:12px; line-height:1.3; cursor:pointer; }
+button.pill.line { border-color:var(--fy-line-2); background:var(--fy-surface); color:var(--fy-text); }
+button.pill.line:hover:not(:disabled) { background:var(--fy-bg); border-color:var(--fy-mute); }
+button.pill.soft { background:var(--fy-accent); border-color:var(--fy-accent); color:#fff; box-shadow:none; }
+button.pill.soft:hover:not(:disabled) { background:var(--fy-accent-hover); border-color:var(--fy-accent-hover); }
+button.pill:active:not(:disabled), button.thread-link:active:not(:disabled), button.thread-back:active { transform:translateY(1px); }
+button:disabled, button[aria-disabled="true"] { opacity:.5; cursor:not-allowed; }
+.thread-link, .thread-back { min-height:28px; }
+
+/* Top bar */
+#total { max-width:min(420px,32vw); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--fy-mute); font-size:12px; font-weight:400; font-variant-numeric:tabular-nums; }
+.seg label { transition:background-color var(--fy-ease), color var(--fy-ease), box-shadow var(--fy-ease); }
+.seg label:hover:not(:has(input:checked)) { color:var(--fy-text); }
+.project-trigger { transition:background-color var(--fy-ease), border-color var(--fy-ease); }
+.project-trigger:hover { border-color:var(--fy-line-2); background:var(--fy-surface); }
+.project-option { transition:background-color var(--fy-ease); }
+
+/* Sidebar */
+.navitem { transition:background-color var(--fy-ease), box-shadow var(--fy-ease), color var(--fy-ease); }
+.navitem:active { background:rgba(38,37,45,.09); }
+.navitem:focus-visible { outline-offset:-2px; }
+.navitem[aria-current=page]:hover,.navitem[aria-current=true]:hover { background:var(--fy-surface); }
+.side-title { margin:16px 4px 8px; padding-top:12px; letter-spacing:.01em; }
+#sessions .navitem { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; column-gap:8px; height:auto; min-height:36px; padding:4px 12px; }
+#sessions .navitem[data-status] { height:auto; min-height:48px; padding:6px 12px; }
+#sessions .navitem[data-flow] { padding:6px 12px; gap:2px 8px; min-height:56px; }
+#sessions .label, #sessions .label.all { font-family:var(--fy-font); font-size:13px; line-height:1.35; font-variant-numeric:tabular-nums; }
+#sessions .label:not(.all) { font-weight:600; }
+#sessions .navitem .count { margin-left:0; font-variant-numeric:tabular-nums; }
+#sessions .status-line { margin-top:2px; }
+#review-queue { padding:0 0 4px; }
+#review-queue .navitem { padding:6px 12px; gap:8px; }
+#review-queue .side-title { margin-inline:4px; }
+#review-queue .queue-entry strong { font-size:13px; font-weight:600; }
+#review-queue .queue-entry small { font-size:12px; }
+#review-queue > div[style] { flex-wrap:wrap; gap:8px !important; padding:4px 12px 8px !important; }
+#review-queue .pill { white-space:nowrap; }
+#review-queue > details { margin-top:4px; }
+#review-queue > details > summary { display:flex; align-items:center; gap:8px; list-style:none; margin:8px 4px 4px; padding:8px 8px 4px; border-top:1px solid var(--fy-line); font-size:12px; font-weight:700; color:var(--fy-mute); border-radius:var(--fy-r1); transition:color var(--fy-ease); }
+#review-queue > details > summary::-webkit-details-marker { display:none; }
+#review-queue > details > summary::before { content:""; flex:none; width:6px; height:6px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:translateY(-1px) rotate(-45deg); transition:transform var(--fy-ease); }
+#review-queue > details[open] > summary::before { transform:translateY(-2px) rotate(45deg); }
+#review-queue > details > summary:hover { color:var(--fy-text); }
+#archived-sessions > summary { font-weight:700; padding:4px 0; }
+#task-filter, #task-status, #role-filter, #conversation-role { transition:border-color var(--fy-ease); }
+
+/* Resizers: subtle until hovered/dragged/focused */
+:is(#nav-resizer,#operator-resizer,#conversation-resizer)::before { background:var(--fy-line); transition:background-color var(--fy-ease); }
+:is(#nav-resizer,#operator-resizer,#conversation-resizer)::after { opacity:0; transition:opacity var(--fy-ease), background-color var(--fy-ease); }
+:is(#nav-resizer,#operator-resizer,#conversation-resizer):is(:hover,:focus-visible,.dragging)::after { opacity:1; }
+
+/* Cards, panes, spacing scale 4/8/12/16/24 */
+.card { padding:16px; gap:16px; }
+.kpi { padding:16px; }
+.how > div { padding:16px; gap:4px; }
+#progress article { padding:16px; gap:16px; }
+#improve article { padding:16px 24px 24px; gap:16px; }
+.panel { padding:12px 16px; }
+.pane-bar { padding:8px 16px; }
+.pane-bar h2 { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.feed { padding:16px; scroll-padding-block:8px; }
+#usage,#instructions { padding:8px 16px; }
+.live-crew { padding:0 16px 8px; max-height:min(240px,32dvh); scroll-padding-top:36px; }
+.live-crew > summary { position:sticky; top:0; z-index:1; margin:0; padding:8px 0; background:var(--fy-surface); }
+.live-crew > ul { margin:0; padding:4px 0 4px 20px; }
+.live-crew > ul > li + li { margin-top:4px; }
+/* Scrollbars of the side columns appear only while hovering them. */
+#project-nav, main { scrollbar-color:transparent transparent; }
+#project-nav:is(:hover,:focus-within), main:is(:hover,:focus-within) { scrollbar-color:var(--fy-line-2) transparent; }
+.live-crew > summary, .tool-batch > summary, #log-evidence > summary { transition:color var(--fy-ease); }
+summary:hover { color:var(--fy-accent-hover); }
+summary:focus-visible { border-radius:var(--fy-r1); }
+.crew-card { padding:16px; transition:box-shadow var(--fy-ease); }
+.crew-card:hover { box-shadow:0 1px 2px rgba(10,10,15,.08), 0 12px 28px -16px rgba(10,10,15,.28); }
+.crew-card > summary { cursor:pointer; border-radius:var(--fy-r2); }
+.who { padding:12px 16px; }
+.step { padding:12px; gap:8px; }
+.empty { color:var(--fy-mute); text-align:center; margin:48px auto; font-size:13px; }
+#task-handoff { padding:8px 16px; }
+#task-handoff > summary { line-height:1.4; }
+
+/* Operator panel */
+#operator-chat { gap:8px; }
+#operator-chat > .operator-head { position:relative; z-index:1; align-items:center; padding:0 0 8px; background:var(--fy-bg); border-bottom:1px solid var(--fy-line); }
+#operator-chat .operator-head .side-title { margin:0; padding:0; border-top:0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; color:var(--fy-text); }
+#operator-ticket { flex:none; max-width:40%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:400; }
+#operator-details { position:relative; z-index:1; background:var(--fy-bg); max-height:30dvh; overflow:auto; }
+#operator-details summary { padding:4px 0; transition:color var(--fy-ease); }
+#operator-details dd { font-size:11px; }
+#operator-widget { background:var(--fy-surface); border:1px solid var(--fy-line); border-radius:var(--fy-r4); overflow:hidden; gap:0; }
+
+/* Start-session dialog */
+#start-session { padding:24px; box-shadow:0 24px 64px -16px rgba(10,10,15,.35); }
+#start-session form { gap:12px; }
+#start-session label { gap:4px; }
+#start-session .dialog-actions { gap:8px; padding-top:4px; }
+#start-session h2 { font-size:18px; }
+
+/* Misc */
+.thread-link:hover, .thread-back:hover { border-color:var(--fy-accent); }
+#catalog-controls button { transition:background-color var(--fy-ease), box-shadow var(--fy-ease), color var(--fy-ease); }
+#catalog-controls button:hover:not([aria-pressed=true]) { background:rgba(38,37,45,.06); }
+#catalog-controls button:focus-visible { outline-offset:-2px; }
+.chip > summary, .agent-chip { transition:background-color var(--fy-ease); }
+.chip > summary:hover { background:var(--fy-track); }
+.supervisor-form { padding:8px 16px; gap:8px; }
+.who.lead-agent { box-shadow:inset 0 0 0 1px var(--fy-accent-soft), var(--fy-shadow); }
+pre, table { max-width:100%; }
+@media(max-width:850px) {
+  body { overflow-x:clip; }
+  #operator-chat { margin-top:16px; }
+  .pane-bar, .feed { padding-inline:12px; }
+  #total { max-width:100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition:none !important; scroll-behavior:auto !important; }
+  button.pill:active, .thread-link:active, .thread-back:active { transform:none; }
+}
+/* ===== Refinement pass 3: ticket detail view ===== */
+/* 1. Header + status row */
+.task-header { flex-direction:column; align-items:stretch; flex-wrap:nowrap; gap:12px; }
+.task-header-copy { flex:0 0 auto; }
+#session-controls { margin-left:0; justify-content:flex-start; align-items:center; gap:8px 16px; }
+#session-controls:has(#task-editor:not([hidden])) { padding:8px 12px; background:var(--fy-surface); border:1px solid var(--fy-line); border-radius:var(--fy-r3); }
+#task-editor { display:inline-flex; align-items:center; gap:8px; color:var(--fy-mute); font-size:12px; }
+#task-editor[hidden], #flow-lock[hidden] { display:none; }
+#task-key { color:var(--fy-text); font-weight:600; }
+#task-status { min-width:140px; height:32px; padding:4px 8px; }
+#flow-lock { flex:1 1 240px; min-width:0; color:var(--fy-mute); font-size:12px; line-height:1.4; }
+#personal-note { margin-top:8px; }
+#personal-note > summary { display:flex; align-items:center; gap:8px; list-style:none; font-size:12px; font-weight:500; color:var(--fy-mute); transition:color var(--fy-ease); }
+#personal-note > summary:hover { color:var(--fy-text); }
+
+/* 2. Compact disclosure rows */
+#task-handoff { background:var(--fy-surface); border:1px solid var(--fy-line); border-radius:var(--fy-r3); box-shadow:none; padding:0 12px; font-size:13px; }
+#task-handoff[open] { padding-bottom:12px; }
+#task-handoff > summary { display:flex; align-items:center; gap:8px; padding:8px 0; list-style:none; font-size:13px; font-weight:400; line-height:1.4; color:var(--fy-text); }
+:is(#task-handoff,#personal-note) > summary::-webkit-details-marker { display:none; }
+:is(#task-handoff,#personal-note) > summary::before { content:""; flex:none; width:6px; height:6px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(-45deg); transition:transform var(--fy-ease); }
+:is(#task-handoff,#personal-note)[open] > summary::before { transform:translateY(-1px) rotate(45deg); }
+#task-handoff > summary:hover { color:var(--fy-accent-hover); }
+.disclosure-title { font-weight:500; }
+.disclosure-meta { color:var(--fy-mute); font-size:12px; }
+
+/* 3. Flow timeline */
+.gantt-row { grid-template-columns:minmax(0,24%) minmax(0,1fr) minmax(120px,24%); padding:6px 8px; gap:8px 12px; border-radius:var(--fy-r1); }
+#task-gantt .gantt-row { padding:4px 8px; }
+.gantt-times { flex-wrap:nowrap; gap:8px; padding:0; }
+.gantt-times > :first-child { text-align:left; }
+.gantt-times > :last-child { text-align:right; }
+.gantt-row > :last-child { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:2px 8px; font-variant-numeric:tabular-nums; }
+.gantt-axis > :last-child { display:block; }
+.gantt-row > :last-child strong { padding:1px 8px; border-radius:var(--fy-pill); background:var(--fy-track); color:var(--fy-body); font-size:11px; font-weight:700; line-height:1.5; white-space:nowrap; }
+#task-gantt .gantt-row > :last-child small { display:inline; margin:0; color:var(--fy-mute); }
+.gantt-row[aria-current=step] { color:var(--fy-text); background:var(--fy-accent-tint); box-shadow:inset 3px 0 0 var(--fy-accent); }
+.gantt-row[aria-current=step] > :last-child strong { background:var(--fy-accent-soft); color:var(--fy-accent-hover); }
+.gantt-row a.session-link { text-decoration:none; }
+.gantt-row a.session-link:hover, .gantt-row a.session-link:focus-visible { text-decoration:underline; }
+.gantt-row > :first-child > strong { font-weight:600; }
+.gantt-row[data-status=pending] { color:var(--fy-mute); }
+.gantt-row[data-status=pending] > :first-child > strong { font-weight:400; color:var(--fy-mute); }
+.gantt-row[data-status=pending] > :last-child strong { background:transparent; color:var(--fy-mute); font-weight:400; padding-inline:0; }
+
+/* 4. Feed: live-crew list scrolls under its own header; flat entries */
+.live-crew { max-height:none; overflow:visible; }
+.live-crew > summary { position:static; }
+.live-crew > ul { max-height:min(200px,28dvh); overflow:auto; margin:0; padding:4px 0 4px 20px; }
+#feed .activity:not(.failed):not(.error):not(.running) { border:0; border-bottom:1px solid var(--fy-line); border-radius:0; background:transparent; padding-inline:0; margin-bottom:0; }
+#feed .activity.tool.crew { background:var(--fy-accent-tint); border-radius:var(--fy-r2); padding-inline:8px; border-bottom-color:transparent; }
+#feed .tool-batch { margin-bottom:8px; }
+#feed .tool-batch .activity:last-child { border-bottom:0; }
+/* ===== Refinement pass 4: two-level threads (list, then thread) ===== */
+/* Level 1: thread rows of the ticket view */
+.thread-list { display:flex; flex-direction:column; }
+.thread-row { display:grid; gap:2px; width:100%; min-width:0; box-sizing:border-box; padding:8px 12px; border:0; border-bottom:1px solid var(--fy-line); border-radius:0; background:transparent; color:var(--fy-body); font:inherit; font-size:12px; text-align:left; text-decoration:none; cursor:pointer; }
+.thread-row:hover { background:var(--fy-accent-tint); }
+.thread-row[data-static] { cursor:default; }
+.thread-row[data-static]:hover { background:transparent; }
+.thread-row[data-static] .thread-row-title { color:var(--fy-body); font-weight:500; }
+.thread-row:focus-visible { outline:2px solid var(--fy-accent); outline-offset:-2px; }
+.thread-row-head { display:flex; align-items:center; gap:8px; min-width:0; }
+.thread-row-head .mascot { flex:none; }
+.thread-row-dot { flex:none; order:-1; width:8px; height:8px; border-radius:50%; background:var(--fy-line-2); }
+.thread-row .mascot ~ .thread-row-dot { order:3; }
+.thread-row-title { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; font-weight:600; color:var(--fy-text); }
+.thread-row-time { flex:none; color:var(--fy-mute); font-variant-numeric:tabular-nums; }
+.thread-row-line { display:flex; align-items:baseline; gap:4px 8px; min-width:0; color:var(--fy-mute); font-variant-numeric:tabular-nums; }
+.thread-row-line > * { flex:none; }
+.thread-row-line > .thread-row-excerpt { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.thread-row-status { font-weight:600; color:var(--fy-body); }
+.thread-row[data-status=running] .thread-row-dot { background:var(--fy-accent); }
+.thread-row[data-status=queued] .thread-row-dot { background:var(--fy-warn); }
+.thread-row[data-status=failed] .thread-row-dot { background:var(--fy-down); }
+.thread-row[data-status=done] .thread-row-dot { background:var(--fy-ok); }
+.thread-row[data-status=running] .thread-row-title, .thread-row[data-status=running] .thread-row-status { color:var(--fy-accent); }
+.thread-row[data-status=failed] .thread-row-status { color:var(--fy-down); }
+.thread-row[data-status=done] .thread-row-status { color:var(--fy-ok); }
+.thread-list { max-width:880px; margin:0 auto; }
+.timeline-all { max-width:880px; margin:16px auto 0; font-size:13px; }
+.timeline-all > summary { color:var(--fy-mute); }
+/* ===== Ticket view: agent conversation as a thread view replacing the feed ===== */
+html #conversations.with-thread { grid-template-columns:minmax(0,1fr); grid-template-rows:auto; }
+@media(min-width:851px) { html #conversations.with-thread { grid-template-rows:minmax(0,1fr); } }
+#conversations.with-thread > :is(#narrative-pane,#conversation-resizer) { display:none; }
+#thread-pane .pane-bar { display:flex; flex-wrap:nowrap; align-items:center; gap:8px 12px; min-height:48px; }
+#thread-pane .thread-actions { order:-1; margin-left:0; flex:none; flex-wrap:nowrap; }
+#thread-pane .pane-bar > div:not(.thread-actions) { flex:1 1 0; min-width:0; display:grid; grid-template-columns:auto minmax(0,1fr); grid-template-areas:"title status" "sub sub"; column-gap:8px; align-items:center; }
+#native-heading { grid-area:title; font-size:14px; line-height:1.3; margin:0; }
+#native-status { grid-area:status; display:flex; align-items:center; gap:4px; min-width:0; }
+#native-status[hidden] { display:none; }
+#native-subtitle { grid-area:sub; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--fy-mute); font-size:12px; line-height:1.4; }
+#native-mascot { flex:none; display:inline-flex; }
+#thread-pane #info { max-height:30dvh; }
+#thread-pane :is(#usage,#instructions) { padding:0 16px; }
+#thread-pane :is(#usage,#instructions) > details > summary { display:flex; align-items:center; gap:8px; padding:8px 0; list-style:none; font-size:13px; font-weight:400; line-height:1.4; color:var(--fy-text); }
+#thread-pane :is(#usage,#instructions) > details > summary::-webkit-details-marker { display:none; }
+#thread-pane :is(#usage,#instructions) > details > summary::before { content:""; flex:none; width:6px; height:6px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(-45deg); transition:transform var(--fy-ease); }
+#thread-pane :is(#usage,#instructions) > details[open] > summary::before { transform:translateY(-1px) rotate(45deg); }
+#thread-pane :is(#usage,#instructions) > details > summary:hover { color:var(--fy-accent-hover); }
+#thread-pane :is(#usage,#instructions) > details[open] { padding-bottom:8px; }
+/* ===== Ticket view: compact chrome so the conversation gets the height ===== */
+main:has(> #conversations:not([hidden])) { overflow-y:auto; gap:8px; }
+main:has(> #conversations:not([hidden])) > #conversations { flex:1 1 auto; min-height:max(55dvh,360px); }
+main:has(> #conversations:not([hidden])) > .task-header { flex-direction:row; flex-wrap:wrap; justify-content:flex-start; align-items:center; gap:6px 12px; padding:0 4px; }
+main:has(> #conversations:not([hidden])) > .task-header::after { content:""; order:2; flex:0 0 100%; height:0; margin-top:-6px; }
+main:has(> #conversations:not([hidden])) .task-header-copy { display:contents; }
+main:has(> #conversations:not([hidden])) h1 { order:1; font-size:20px; line-height:1.3; }
+main:has(> #conversations:not([hidden])) #lead { order:1; flex:1 1 0; min-width:120px; margin:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; color:var(--fy-mute); }
+main:has(> #conversations:not([hidden])) #personal-note { order:1; flex:none; margin:0; }
+main:has(> #conversations:not([hidden])) #personal-note[open] { flex:1 1 100%; }
+main:has(> #conversations:not([hidden])) :is(#task-pull-requests,#ticket-worktree) { order:2; flex:1 1 100%; margin:0; }
+main:has(> #conversations:not([hidden])) #ticket-worktree .wt-row { padding:4px 12px; font-size:12px; line-height:1.4; }
+main:has(> #conversations:not([hidden])) :is(#session-controls,#task-queue-controls,#task-handoff) { order:3; flex:0 1 auto; margin:0; }
+main:has(> #conversations:not([hidden])) #task-handoff[open] { order:4; flex:1 1 100%; }
+main:has(> #conversations:not([hidden])) #session-controls { gap:4px 12px; }
+main:has(> #conversations:not([hidden])) #session-controls:has(#task-editor:not([hidden])) { padding:2px 10px; }
+main:has(> #conversations:not([hidden])) #session-controls button { min-height:28px; padding:2px 12px; font-size:12px; }
+main:has(> #conversations:not([hidden])) #task-status { height:28px; padding:2px 8px; }
+main:has(> #conversations:not([hidden])) #flow-lock { flex:0 1 auto; max-width:200px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+main:has(> #conversations:not([hidden])) #task-handoff > summary { padding:4px 0; font-size:12px; }
+main:has(> #conversations:not([hidden])) #task-queue-controls button { min-height:28px; padding:2px 12px; font-size:12px; }
+#crew-strip { display:none !important; }
+/* Gantt: compact rows */
+#task-gantt { padding:4px 12px; }
+#task-gantt > strong { font-size:12px; }
+#task-gantt .gantt { max-height:22dvh; font-size:11px; }
+#task-gantt .gantt-row { padding:2px 8px; gap:8px 12px; min-height:28px; }
+#task-gantt .gantt-axis { min-height:20px; font-size:10px; }
+#task-gantt .gantt-track { height:12px; }
+#task-gantt .gantt-row > :last-child strong { padding:0 8px; font-size:10px; }
+/* Thread pane header: one line, info as a compact row */
+#thread-pane .pane-bar { min-height:40px; padding:4px 16px; }
+#thread-pane .pane-bar > div:not(.thread-actions) { grid-template-columns:auto auto minmax(0,1fr); grid-template-areas:"title status sub"; column-gap:12px; }
+#native-subtitle { text-align:left; }
+.pane.native { grid-template-rows:auto auto minmax(0,1fr) auto; }
+#thread-pane #info { display:flex; flex-wrap:wrap; align-items:flex-start; gap:0 16px; max-height:30dvh; padding:0 16px; border-bottom:1px solid var(--fy-line); }
+#thread-pane #info:not(:has(details)) { display:none; }
+#thread-pane #info > div { padding:0; border:0; min-width:0; flex:0 1 auto; }
+#thread-pane #info > div:has(details[open]) { flex:1 1 100%; }
+#thread-pane #info > div[hidden] { display:none; }
+#thread-pane :is(#usage,#instructions) > details > summary { padding:4px 0; font-size:12px; color:var(--fy-mute); }
+.pane-bar { min-height:44px; }
+/* ===== Ticket view pass 2: single-row toolbar, one-line alerts, 28px gantt rows ===== */
+main:has(> #conversations:not([hidden])) #session-controls { flex-wrap:nowrap; flex:0 0 auto; }
+main:has(> #conversations:not([hidden])) #session-controls #task-editor { flex:none; }
+main:has(> #conversations:not([hidden])) #flow-lock:not([hidden]) { flex:none; display:inline-grid; place-items:center; max-width:none; width:18px; height:18px; font-size:0; cursor:help; }
+main:has(> #conversations:not([hidden])) #flow-lock:not([hidden])::before { content:"ⓘ"; font-size:15px; line-height:1; color:var(--fy-mute); }
+main:has(> #conversations:not([hidden])) #flow-lock:not([hidden]):hover::before { color:var(--fy-accent); }
+main:has(> #conversations:not([hidden])) #task-handoff:not([open]) { flex:1 1 0; min-width:0; }
+main:has(> #conversations:not([hidden])) #task-handoff > summary { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+main:has(> #conversations:not([hidden])) #task-handoff > summary::before { display:inline-block; vertical-align:middle; margin:-2px 8px 0 0; }
+main:has(> #conversations:not([hidden])) #task-handoff > summary > .disclosure-title { margin-right:8px; }
+#ticket-worktree { gap:4px; }
+#ticket-worktree .wt-row:not(:has(input,select,pre)) { flex-wrap:nowrap; min-width:0; padding:2px 10px; min-height:28px; gap:8px; font-size:12px; line-height:1.4; }
+#ticket-worktree .wt-row:not(:has(input,select,pre)) > :not(.placement-flag):not(button):not(code) { min-width:0; flex:1 1 0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#ticket-worktree .wt-row:not(:has(input,select,pre)) > :is(.placement-flag,button) { flex:none; white-space:nowrap; }
+.gantt-row { grid-template-columns:minmax(0,24%) minmax(0,1fr) minmax(176px,28%); }
+#task-gantt .gantt-row { min-height:28px; padding:0 8px; }
+#task-gantt .gantt-row > :first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#task-gantt .gantt-row > :first-child > small { display:inline; margin-left:6px; }
+#task-gantt .gantt-row > :last-child { flex-wrap:nowrap; white-space:nowrap; gap:0 8px; }
+@container (max-width:420px) { .gantt-row { grid-template-columns:minmax(0,1fr) minmax(0,1fr); } #task-gantt .gantt-row { min-height:0; padding:3px 8px; } }
+/* ===== Single collapsed history ===== */
+.thread-history { padding:4px 12px; font-size:12px; color:var(--fy-mute); border-bottom:1px solid var(--fy-line); }
+.thread-history > summary { padding:6px 0; font-weight:600; }
+.thread-history > .thread-history-rows { display:flex; flex-direction:column; }
+.thread-row-compact { display:flex; align-items:center; gap:8px; min-height:28px; padding:2px 0; border-bottom:0; font-size:12px; }
+.thread-row-compact .thread-row-title { flex:0 1 auto; font-size:12px; font-weight:500; }
+.thread-row-compact .thread-row-time { margin-right:auto; }
+.thread-row-badge { flex:none; padding:0 8px; border-radius:var(--fy-pill); background:var(--fy-track); color:var(--fy-body); font-size:11px; font-weight:600; line-height:1.6; white-space:nowrap; }
+.thread-row[data-status=running] .thread-row-badge { background:var(--fy-accent-soft); color:var(--fy-accent-hover); }
+.thread-row[data-status=done] .thread-row-badge { background:var(--fy-ok-bg); color:var(--fy-ok); }
+.thread-row[data-status=failed] .thread-row-badge { background:var(--fy-down-bg); color:var(--fy-down); }
+.thread-row[data-status=queued] .thread-row-badge { background:var(--fy-warn-bg); color:var(--fy-warn); }
+.thread-row-count { flex:none; color:var(--fy-mute); font-variant-numeric:tabular-nums; }
+.thread-row-compact:is(a):hover { background:var(--fy-accent-tint); }
+.thread-history > #log-evidence { margin:8px 0 4px; max-width:none; }
+.thread-history > #log-evidence > summary { font-weight:600; }
+/* ===== Jump to last message ===== */
+/* ===== Jump to last message ===== */
+#thread-pane { position:relative; }
+.jump-latest { position:absolute; left:50%; bottom:12px; transform:translateX(-50%); z-index:4; padding:4px 12px; border:1px solid var(--fy-accent); border-radius:var(--fy-pill); background:var(--fy-surface); color:var(--fy-accent); font-size:12px; font-weight:600; box-shadow:0 4px 14px -4px rgba(10,10,15,.3); cursor:pointer; }
+.jump-latest:hover { background:var(--fy-accent-tint); }
+.jump-latest:focus-visible { outline:2px solid var(--fy-accent); outline-offset:2px; }
 </style>
 <dialog id="start-session" aria-labelledby="start-title"><form id="start-form">
 <h2 id="start-title">Iniciar sesión</h2>
@@ -675,18 +996,19 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
 <div class="note-meta"><span id="note-scope">Solo en este navegador</span><span role="status"></span>
 <button class="pill line" type="button" id="note-retry" hidden>Reintentar</button>
 <button class="pill line" type="button" id="note-delete">Borrar nota</button></div>
-</details><p id="task-pull-requests" hidden></p><div id="ticket-worktree" hidden aria-live="polite"></div></div><div id="task-queue-controls" hidden></div><div id="session-controls" hidden><label id="task-editor" hidden><span id="task-key"></span> <select id="task-status"></select></label><small id="flow-lock" hidden></small><button id="verify-merge" type="button" class="pill soft" hidden>Verificar merge y cerrar</button><small id="session-feedback" role="status"></small><button type="button" class="pill line" id="archive-session" hidden>Archivar</button><button type="button" class="pill soft" id="open-start-session" aria-haspopup="dialog" hidden>Iniciar</button></div></div>
-<details id="task-handoff" class="panel" hidden><summary>Última entrega</summary><div></div></details>
+</details><p id="task-pull-requests" hidden></p><div id="ticket-worktree" hidden aria-live="polite"></div></div><div id="task-queue-controls" hidden></div><div id="session-controls" hidden><label id="task-editor" hidden><span id="task-key"></span> <select id="task-status"></select></label><small id="flow-lock" hidden></small><button id="verify-merge" type="button" class="pill soft" hidden>Verificar merge y cerrar</button><small id="session-feedback" role="status"></small><button type="button" class="pill line" id="archive-session" hidden>Archivar</button><button type="button" class="pill soft" id="open-start-session" aria-haspopup="dialog" hidden>Iniciar</button></div>
+<details id="task-handoff" class="panel" hidden><summary>Última entrega</summary><div></div></details></div>
 <section id="task-gantt" hidden></section>
 <section id="crew-strip" aria-label="Quién está trabajando" hidden></section>
 <div id="conversations" class="split">
 <section class="pane" id="narrative-pane" aria-labelledby="narrative-heading"><div><div class="pane-bar"><h2 id="narrative-heading" tabindex="-1">Conversación de Crew</h2>
 <select id="conversation-role" aria-label="Filtrar conversación por rol" hidden></select>
 <button class="thread-link" id="open-supervisor" type="button" aria-controls="thread-pane" hidden>Abrir chat del supervisor</button></div>
-<details class="live-crew"><summary id="crew-label">Qué usó el equipo de .crew</summary><ul id="crew-events"></ul></details>
+<details class="live-crew"><summary id="crew-label">Recursos usados (.crew)</summary><ul id="crew-events"></ul></details>
 </div>
-<div class="feed" id="feed"><div class="timeline" id="timeline"></div>
-<details class="timeline" id="log-evidence" hidden><summary>Registro de ejecuciones</summary><div id="log-events"></div></details>
+<div class="feed" id="feed"><div class="thread-list" id="thread-list"></div>
+<details class="timeline-all" id="timeline-all" hidden><summary>Línea de tiempo del registro</summary><div class="timeline" id="timeline"></div></details>
+<details class="timeline" id="log-evidence" hidden><summary>Eventos técnicos</summary><div id="log-events"></div></details>
 </div></section>
 <div id="conversation-resizer" role="separator" aria-orientation="vertical" aria-controls="narrative-pane thread-pane" aria-label="Ancho de la conversación de Crew" tabindex="0" title="Arrastrá para ajustar el ancho. Doble clic o Enter para dividir en partes iguales"></div>
 <section class="pane native" id="thread-pane" aria-labelledby="native-heading" hidden><div class="pane-bar"><span id="native-mascot"></span>
@@ -1109,11 +1431,13 @@ function renderTicketPlacement() {
       } catch (error) { report(error.message, 'bad'); }
     };
     row.append(release);
+    row.title = row.textContent;
     panel.append(row);
   }
   for (const lock of locks.filter(lock => lock.state === 'unknown')) {
     const row = element('div', undefined, 'wt-row warn');
     row.append(element('span', 'Estado incierto', 'placement-flag'), element('span', 'No se puede comprobar si la tarea ' + (lock.sessionId ? lock.sessionId.slice(0, 8) + ' ' : '') + 'sigue en ejecución (' + lock.cause + '). No se libera sola.'));
+    row.title = row.textContent;
     panel.append(row);
   }
   for (const [sessionId, place] of outside) {
@@ -2008,6 +2332,7 @@ function flowGantt(item,known,compact = false) {
     const stage = row.stage ?? item.steps[index-related.length];
     const line = element('div',undefined,'gantt-row');
     if (index-related.length+1 === item.step && item.status !== 'completed') line.setAttribute('aria-current','step');
+    line.dataset.status = row.status;
     const name = element('div');
     const stageSession = row.session;
     const id = row.sessionId || (stageSession && stageSession !== item.task && progressData
@@ -2504,7 +2829,8 @@ function filterSessions(keys) {
     taskFilter.dataset.options = signature;
     taskEditor.replaceChildren(...labels.map(([code,label]) => new Option(label,code)));
   }
-  document.querySelector('#task-key').textContent = 'Estado local de ' + taskKey(selected);
+  document.querySelector('#task-key').textContent = 'Estado';
+  document.querySelector('#task-editor').title = 'Estado local de ' + taskKey(selected);
   updateTaskEditor();
   if (taskFilter.value === ':open') return keys.filter(key => filterStatus(key) !== 'done');
   return keys.filter(key => taskFilter.value === ':all' || filterStatus(key) === taskFilter.value);
@@ -2531,8 +2857,9 @@ function renderHandoff() {
   const summary = panel.firstElementChild;
   const body = panel.lastElementChild;
   const historyOpen = !changed && !!body.querySelector('details[open]');
-  summary.textContent = ['Entrega',taskStatusLabels[status] ?? status,latest?.role || role,
-    latest?.at && flowDate(latest.at)].filter(Boolean).join(' · ');
+  summary.replaceChildren(element('span','Entrega','disclosure-title'),
+    element('span',[taskStatusLabels[status] ?? status,latest?.role || role,
+      latest?.at && flowDate(latest.at)].filter(Boolean).join(' · '),'disclosure-meta'));
   body.replaceChildren();
   function show(entry, target) {
     for (const [field,label] of [['summary','Resumen'],['evidence','Evidencia'],['blocker','Bloqueo'],['next','Siguiente paso'],['attempt','Devolución']]) {
@@ -2581,6 +2908,8 @@ function renderSessionControls(showSessions, keys = []) {
   verifyMerge.hidden = !showSessions || !eligibleMerge();
   lock.hidden = !managed && !standaloneDenied();
   lock.textContent = managed ? 'El flujo controla esta tarea. No se permiten cambios manuales de etapa.' : 'El proyecto requiere un flujo para iniciar tareas.';
+  lock.title = lock.textContent;
+  lock.setAttribute('aria-label',lock.textContent);
   archive.hidden = !generic || sharedTask(selected) || managed;
   archive.textContent = stored ? 'Restaurar' : 'Archivar';
   archive.onclick = managed || sharedTask(selected) ? null : () => setArchived(selected, !stored);
@@ -2646,7 +2975,8 @@ function render(force = false) {
   normalizeSelection();
   renderReviewQueue();
   renderTicketPlacement();
-  const pinned = force || (live.checked && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90);
+  // While an agent conversation replaces the feed, it cannot be measured: use the state saved on opening.
+  const pinned = force || (live.checked && (threadPane.hidden ? feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90 : feedWasPinned));
   const sessionEvents = all.filter(event => event.type !== 'activity' || isConversationActivity(event.action));
   const keys = [...new Set([...sessionEvents].reverse().map(e => taskKey(e.session))
     .concat(optimization.reports.map(report => taskKey(report.ticket)),
@@ -3596,7 +3926,7 @@ function renderNarrative(view) {
   const evidence = activity.checked ? view.evidence.filter(shown) : [];
   document.querySelector('#log-evidence').hidden = !evidence.length;
   sync(document.querySelector('#log-events'), evidence, cache.evidence, '', renderLogEvidence);
-  if (focusedThread && !timeline.contains(document.activeElement)) focusNarrative(focusedThread);
+  if (focusedThread && !document.querySelector('#thread-list').contains(document.activeElement)) focusNarrative(focusedThread);
 }
 
 function renderNarrativeGroup(group, existing) {
@@ -3640,7 +3970,8 @@ function renderReply(record) {
   }
   if (thread) {
     if (record.reply && !isSupervisor(record.agent)) copy.append(messageBody(record.reply));
-    const link = element('a',undefined,'thread-link');
+    // The full timeline is a collapsed disclosure; the thread list (renderThreadList) is the primary entry point.
+    const link = element('a','Abrir conversación','thread-link');
     link.href = '#' + new URLSearchParams({ticket:taskKey(record.session),session:record.sessionId});
     link.dataset.thread = record.sessionId;
     link.dataset.threadLabel = label + ', ejecución ' + record.run + ' · ' + formatTime(record.time);
@@ -3768,8 +4099,34 @@ function renderProjectActivity(scoped) {
     [element('li','Todavía no se vio que el equipo use o cambie skills, roles, herramientas ni conocimiento.')]));
 }
 let renderedSession = '';
+// Land on the last message: now, after layout, and again once lazy content has settled.
+function scrollToEnd(node) {
+  const go = () => { node.scrollTop = node.scrollHeight; };
+  go();
+  requestAnimationFrame(() => { go(); requestAnimationFrame(go); });
+  setTimeout(go,300);
+}
+// Compact stamp for list rows: today HH:MM, yesterday "ayer HH:MM", older dd/mm HH:MM.
+function relativeStamp(value) {
+  const date = new Date(value);
+  if (!value || !Number.isFinite(date.getTime())) return '';
+  const time = date.toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+  const day = item => new Date(item.getFullYear(),item.getMonth(),item.getDate()).getTime();
+  const diff = Math.round((day(new Date()) - day(date)) / 86400000);
+  if (diff === 0) return time;
+  if (diff === 1) return 'ayer ' + time;
+  return date.toLocaleDateString('es-AR',{day:'2-digit',month:'2-digit'}) + ' ' + time;
+}
+// Plain one-line text for list rows: no markdown markers, links keep only their label.
+function plainText(text) {
+  return String(text ?? '').replace(/```[\s\S]*?```/g,' ').replace(/!?\[([^\]]*)\]\([^)]*\)/g,'$1').replace(/`+/g,'')
+    .replace(/^\s{0,3}(?:#{1,6}|>|[-*+]|\d+[.)])\s+/gm,'').replace(/(\*\*|__|~~)/g,'').replace(/(^|\s)[*_](\S[^*_]*)[*_](?=\s|$)/g,'$1$2')
+    .replace(/\s+/g,' ').trim();
+}
+let feedScroll = 0, feedWasPinned = true;
 let nativeMascotName;
 let visibleThreads = [];
+let threadSummaries = {};
 let supervisorMessages = [];
 function showThread() {
   renderNative(visibleThreads);
@@ -3779,26 +4136,30 @@ function renderNative(threads, force = false) {
   visibleThreads = threads;
   const supervisor = chosenSession === 'supervisor';
   const open = !!(chosenSession || followThread);
+  // The agent conversation replaces the feed. Remember where the feed was to restore it on return.
+  const wasOpen = !threadPane.hidden;
+  if (open && !wasOpen) {
+    feedScroll = feed.scrollTop;
+    feedWasPinned = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90;
+  }
   const active = chosenSession ? threads.find(thread => thread.sessionId === chosenSession) : undefined;
   if (supervisor || active) rememberThread();
   threadPane.hidden = !open;
   openSupervisor.hidden = etendo || !selected || open;
   switchSupervisor.hidden = etendo || !selected || !open || supervisor;
   document.querySelector('#conversations').classList.toggle('with-thread',open);
-  for (const link of timeline.querySelectorAll('[data-thread]')) {
-    const current = link.dataset.thread === chosenSession;
-    const action = current ? 'Cerrar conversación' : 'Abrir conversación';
-    link.textContent = action;
-    link.setAttribute('aria-label',action + ' de ' + link.dataset.threadLabel);
-    link.setAttribute('aria-current',String(current));
-    link.setAttribute('aria-expanded',String(current));
+  if (!open && wasOpen) {
+    feed.scrollTop = feedScroll;
+    requestAnimationFrame(() => { feed.scrollTop = feedScroll; });
   }
+  renderThreadList(threads);
+  const opened = open && renderedSession !== chosenSession;
   const pinned = force || renderedSession !== chosenSession || (live.checked &&
-    nativeFeed.scrollHeight - nativeFeed.scrollTop - nativeFeed.clientHeight < 90);
+    nativeFeed.scrollHeight - nativeFeed.scrollTop - nativeFeed.clientHeight < 120);
   const agent = supervisor ? 'supervisor' : active?.agent ?? null;
   if (agent !== nativeMascotName) {
     nativeMascotName = agent;
-    document.querySelector('#native-mascot').replaceChildren(...(agent ? [mascot(agent,36)] : []));
+    document.querySelector('#native-mascot').replaceChildren(...(agent ? [mascot(agent,24)] : []));
   }
   document.querySelector('#native-heading').textContent = supervisor ? 'Conversación del supervisor' : agent ? roleLabel(agent) : 'Conversación del agente';
   document.querySelector('#native-subtitle').textContent = supervisor ? '' : [active?.session, active && 'Ejecución ' + active.run, active && formatTime(active.time),
@@ -3808,8 +4169,7 @@ function renderNative(threads, force = false) {
   nativeStatus.replaceChildren(...(active?.step ? [statusLabel(...executionState(active.step))] : []));
   const stamp = activityStamp(active?.step);
   if (stamp) nativeStatus.append(element('small',' ' + stamp));
-  threadBack.textContent = !etendo && selected ? 'Cerrar' : document.querySelector('#narrative-heading').textContent === 'Conversación del supervisor'
-    ? 'Volver al supervisor' : 'Volver';
+  threadBack.textContent = '← Volver';
   const events = supervisor ? supervisorMessages : active?.events.filter(event => activity.checked || event.type === 'message').map(event =>
     event.agent === 'Usuario' ? event : {...event,agent:active.agent}) ?? [];
   sync(nativeTimeline, bundleTools(events), cache.native, supervisor ? 'Todavía no hay mensajes del supervisor en este ticket.'
@@ -3820,7 +4180,155 @@ function renderNative(threads, force = false) {
   renderQuestions(!etendo && open ? selected : '');
   void refreshQuestions();
   renderedSession = chosenSession;
-  if (pinned) nativeFeed.scrollTop = nativeFeed.scrollHeight;
+  if (pinned) { if (opened || force) scrollToEnd(nativeFeed); else nativeFeed.scrollTop = nativeFeed.scrollHeight; }
+  updateNativeJump();
+}
+
+// Floating jump to the last message when the agent thread is scrolled up.
+const nativeJump = element('button','↓ Último mensaje','jump-latest');
+nativeJump.type = 'button';
+nativeJump.hidden = true;
+nativeJump.onclick = () => scrollToEnd(nativeFeed);
+threadPane.append(nativeJump);
+function updateNativeJump() {
+  nativeJump.hidden = threadPane.hidden || nativeFeed.scrollHeight - nativeFeed.scrollTop - nativeFeed.clientHeight < 120;
+}
+nativeFeed.addEventListener('scroll',updateNativeJump,{passive:true});
+const threadRows = new Map(), historyView = {};
+// Level 1 of the ticket view: one row per agent run (plus the supervisor), newest last.
+function renderThreadList(threads) {
+  const list = document.querySelector('#thread-list');
+  const toneStatus = {live:'running',ok:'done',down:'failed',warn:'queued'};
+  const time = value => Date.parse(value) || 0;
+  let entries = threads.filter(thread => !roleChoice || thread.agent === roleChoice).map(thread => {
+    const messages = thread.events.filter(event => event.type === 'message');
+    const last = messages.at(-1);
+    const [status,tone] = executionState(thread.step);
+    const mine = last && last.agent !== 'Usuario';
+    return {id:thread.sessionId, session:thread.session, agent:thread.agent, title:roleLabel(thread.agent) + ' · Ejecución ' + thread.run,
+      status, state:thread.step ? toneStatus[tone] ?? 'none' : 'none', count:messages.length,
+      described:threadSummaries[thread.sessionId],
+      author:last ? (mine ? roleLabel(thread.agent) : 'Usuario') : '', excerpt:plainText(last?.text), stamp:last?.time ?? thread.time,
+      order:Math.max(time(last?.time),time(thread.time),Number(thread.step?.lastActivity) || 0,Number(thread.step?.end) || 0), label:roleLabel(thread.agent) + ', ejecución ' + thread.run};
+  });
+  // Main list: the newest run per role. Older runs with a transcript go to the history, still openable.
+  const newest = new Map();
+  for (const item of entries) if (!newest.has(item.agent) || item.order >= newest.get(item.agent).order) newest.set(item.agent,item);
+  const past = entries.filter(item => newest.get(item.agent) !== item);
+  entries = entries.filter(item => newest.get(item.agent) === item);
+  const openRow = (event,item) => {
+    if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (item.id === 'supervisor') {
+      if (etendo || !selected) return;
+      chosenSession = 'supervisor';
+      followThread = false;
+      saveSelection({push:true});
+      showThread();
+    } else {
+      const changedTicket = !etendo && taskKey(item.session) !== selected;
+      if (changedTicket) selectTicket(item.session,item.id);
+      else chosenSession = item.id;
+      saveSelection({push:true});
+      if (changedTicket) render(true); else showThread();
+    }
+    threadBack.focus();
+  };
+  // Steps with no readable transcript. The current run per role (the one the cards above show) is listed as a static row;
+  // everything older goes into one collapsed disclosure at the end.
+  const used = new Set(threads.map(thread => thread.step).filter(Boolean));
+  const linked = new Set(threads.map(thread => thread.sessionId));
+  const latestRun = new Map(), orphans = [];
+  for (const ticket of progressData) {
+    if (!sessionMatches(ticket.session)) continue;
+    for (const step of ticket.steps) {
+      if (!isConversationActivity(step.action) || isAutopilot(step.agent)) continue;
+      if (roleChoice && step.agent !== roleChoice) continue;
+      if (used.has(step) || (step.conversationId && linked.has(step.conversationId))) continue;
+      orphans.push(step);
+      const prior = latestRun.get(step.agent);
+      if (!prior || Number(!!step.live) > Number(!!prior.live) || (!!step.live === !!prior.live && step.start >= prior.start)) latestRun.set(step.agent,step);
+    }
+  }
+  const history = [];
+  for (const step of orphans) {
+    const [status,tone] = executionState(step);
+    const stamp = step.lastActivity ?? step.end ?? step.start;
+    if (latestRun.get(step.agent) === step && !step.end) {
+      entries.push({id:'step:' + step.agent + ':' + step.start, step:true, agent:step.agent, title:roleLabel(step.agent),
+        status, state:toneStatus[tone] ?? 'none', count:0, author:'', excerpt:'', stamp, order:Number(stamp) || 0, label:roleLabel(step.agent)});
+    } else history.push({agent:step.agent, stamp:Number(stamp) || 0, status, state:toneStatus[tone] ?? 'none', title:roleLabel(step.agent)});
+  }
+  for (const item of past) history.push({id:item.id, session:item.session, agent:item.agent, stamp:item.order, status:item.status, state:item.state, count:item.count, title:item.title});
+  history.sort((a,b) => b.stamp - a.stamp);
+  const supervisorLast = supervisorMessages.at(-1);
+  if (supervisorMessages.length && !etendo && (!roleChoice || isSupervisor(roleChoice))) entries.push({id:'supervisor', session:selected, agent:'supervisor',
+    title:'Supervisor', status:'Conversación', state:'none', count:supervisorMessages.length, author:supervisorLast.agent === 'Usuario' ? 'Usuario' : roleLabel(supervisorLast.agent),
+    excerpt:plainText(supervisorLast.text), stamp:supervisorLast.time, order:time(supervisorLast.time), label:'supervisor'});
+  entries.sort((a,b) => a.order - b.order);
+  const wanted = entries.map(item => {
+    const signature = JSON.stringify([item.title,item.status,item.state,item.count,item.author,item.excerpt,item.stamp,item.id === chosenSession,item.described?.title,item.described?.summary]);
+    let view = threadRows.get(item.id);
+    if (!view) {
+      const node = element(item.step ? 'div' : 'a',undefined,'thread-row');
+      if (item.step) node.dataset.static = 'true';
+      else node.dataset.thread = item.id;
+      node.onclick = item.step ? null : event => openRow(event,item);
+      view = {node};
+      threadRows.set(item.id,view);
+    }
+    if (view.signature !== signature) {
+      view.signature = signature;
+      const {node} = view;
+      if (!item.step) node.href = '#' + new URLSearchParams({ticket:item.id === 'supervisor' ? selected : taskKey(item.session),session:item.id});
+      node.dataset.status = item.state;
+      node.dataset.threadLabel = item.label;
+      node.setAttribute('aria-label',(item.step ? 'Sin conversación para abrir: ' : 'Abrir conversación de ') + item.label + '. ' + item.status + '. ' + item.count + (item.count === 1 ? ' mensaje' : ' mensajes') +
+        (item.excerpt ? '. Último de ' + item.author + ': ' + item.excerpt : ''));
+      const head = element('span',undefined,'thread-row-head');
+      head.append(mascot(item.agent,20),element('strong',item.described?.title ? item.title + ' — ' + item.described.title : item.title,'thread-row-title'),element('span',relativeStamp(item.stamp),'thread-row-time'),element('i',undefined,'thread-row-dot'));
+      const line = element('span',undefined,'thread-row-line');
+      line.append(element('span',item.status,'thread-row-status'),...(item.step ? [] : [element('span',item.count + (item.count === 1 ? ' mensaje' : ' mensajes'))]),
+        element('span',item.described?.summary ? '· ' + item.described.summary : item.excerpt ? item.author + ': ' + item.excerpt : item.step ? 'sin conversación' : 'Sin mensajes todavía','thread-row-excerpt'));
+      node.title = item.described?.title ? item.excerpt : '';
+      node.replaceChildren(head,line);
+    }
+    return view.node;
+  });
+  for (const id of [...threadRows.keys()]) if (!entries.some(item => item.id === id)) threadRows.delete(id);
+  // One collapsed history: past runs (openable when they have a transcript) and the raw technical events.
+  const evidence = document.querySelector('#log-evidence');
+  if (!historyView.node) {
+    historyView.node = element('details',undefined,'thread-history');
+    historyView.summary = element('summary');
+    historyView.rows = element('div',undefined,'thread-history-rows');
+    historyView.node.append(historyView.summary,historyView.rows,evidence);
+  }
+  const historySignature = JSON.stringify(history);
+  if (historyView.signature !== historySignature) {
+    historyView.signature = historySignature;
+    historyView.summary.textContent = history.length ? 'Historial · ' + history.length + (history.length === 1 ? ' ejecución' : ' ejecuciones') : 'Historial · eventos técnicos';
+    historyView.rows.replaceChildren(...history.map(item => {
+      const row = element(item.id ? 'a' : 'div',undefined,'thread-row thread-row-compact');
+      row.dataset.status = item.state;
+      if (item.id) {
+        row.dataset.thread = item.id;
+        row.href = '#' + new URLSearchParams({ticket:taskKey(item.session),session:item.id});
+        row.onclick = event => openRow(event,item);
+      } else row.dataset.static = 'true';
+      row.append(mascot(item.agent,16),element('strong',item.title,'thread-row-title'),element('span',relativeStamp(item.stamp),'thread-row-time'),
+        element('span',item.status,'thread-row-badge'));
+      if (item.id) row.append(element('span',item.count + (item.count === 1 ? ' mensaje' : ' mensajes'),'thread-row-count'));
+      return row;
+    }));
+  }
+  const showHistory = history.length > 0 || !evidence.hidden;
+  if (!wanted.length && !showHistory) wanted.push(element('p',!hasLoaded ? 'Buscando conversaciones…' : 'Todavía no hay conversaciones de agentes para mostrar.','empty'));
+  // The node always stays in the document (it hosts #log-evidence, which renderNarrative looks up); it is just hidden when empty.
+  historyView.node.hidden = !showHistory;
+  wanted.push(historyView.node);
+  wanted.forEach((node,index) => { if (list.children[index] !== node) list.insertBefore(node,list.children[index] ?? null); });
+  while (list.children.length > wanted.length) list.lastElementChild.remove();
 }
 
 function closeThread() {
@@ -3833,7 +4341,7 @@ function closeThread() {
 }
 
 function focusNarrative(id) {
-  const trigger = [...timeline.querySelectorAll('[data-thread]')].find(link => link.dataset.thread === id);
+  const trigger = [...document.querySelectorAll('#thread-list [data-thread]')].find(link => link.dataset.thread === id);
   (trigger ?? (id === 'supervisor' && !openSupervisor.hidden ? openSupervisor : document.querySelector('#narrative-heading'))).focus();
 }
 
@@ -4610,6 +5118,7 @@ async function load() {
       progressData = progressData.filter(ticket => !closed.has(ticket.session));
       optimization.reports = optimization.reports.filter(report => !closed.has(report.ticket));
       if (closed.has(selected)) selectTicket('');
+      threadSummaries = payload.threadSummaries ?? {};
       etag = res.headers.get('ETag') ?? '';
       hasLoaded = true;
       const editing = document.activeElement;

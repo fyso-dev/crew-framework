@@ -159,6 +159,7 @@ function roleUi(html, data, {hash = '',mode = 'project-transcripts',storage = ne
     typeof child === 'string' ? [] : [...(match(child) ? [child] : []), ...descendants(child,match)])
   const body = node => [node.textContent,...node.children.map(child => typeof child === 'string' ? child : body(child))].filter(Boolean).join(' ')
   const document = {documentElement:{dataset:{ui:mode}}, querySelector:select,
+    querySelectorAll:query => query === '#thread-list [data-thread]' ? select('#thread-list').querySelectorAll('[data-thread]') : [],
     createElementNS:(_namespace,tag) => new Node(tag),
     createElement:tag => new Node(tag), createTextNode:text => text}
   select('#task-handoff').append(new Node('summary'), new Node('div'))
@@ -188,7 +189,7 @@ function roleUi(html, data, {hash = '',mode = 'project-transcripts',storage = ne
     addEventListener() {}, ResizeObserver:class { observe() {} },
     getComputedStyle:() => ({columnGap:'12px', paddingLeft:'0px', paddingRight:'0px'}),
     matchMedia:() => ({matches:false}),
-    document, location, URL, URLSearchParams, AbortSignal, setInterval() {}, setTimeout() {},
+    document, location, URL, URLSearchParams, AbortSignal, setInterval() {}, setTimeout() {}, requestAnimationFrame() {},
     Date:class extends Date { static now() { return super.now() + elapsed } },
     crypto:{randomUUID:() => '00000000-0000-4000-8000-' + String(++nextId).padStart(12,'0')},
     sessionStorage:{getItem:key => storage.get(key),setItem:(key,value) => storage.set(key,value)},
@@ -282,28 +283,20 @@ async function checkRoleView(html, data, task, threadId) {
   hashchange()
 
   const trigger = buttons()[2]
-  const openLabel = trigger.attributes['aria-label']
   const directHref = trigger.href
+  const row = id => select('#thread-list').querySelectorAll('[data-thread]').find(node => node.dataset.thread === id)
   click(trigger)
   assert.equal(select('#thread-pane').hidden,false)
   assert.equal(document.activeElement,select('#thread-back'))
-  assert.equal(trigger.attributes['aria-expanded'],'true')
-  assert.equal(trigger.textContent,'Cerrar conversación')
-  assert.match(trigger.attributes['aria-label'],/^Cerrar conversación de Desarrollador, ejecución 2 · /)
-  assert.ok(buttons().filter(link => link !== trigger).every(link => link.textContent === 'Abrir conversación'))
   click(trigger)
   assert.equal(select('#thread-pane').hidden,true)
-  assert.equal(document.activeElement,trigger)
+  assert.equal(document.activeElement,row(trigger.dataset.thread))
   assert.equal(location.hash,'#ticket=' + task)
   assert.equal(trigger.href,directHref)
   assert.equal(trigger.textContent,'Abrir conversación')
-  assert.equal(trigger.attributes['aria-label'],openLabel)
-  assert.equal(trigger.attributes['aria-expanded'],'false')
 
   click(buttons()[1])
   click(trigger)
-  assert.equal(buttons()[1].textContent,'Abrir conversación')
-  assert.equal(buttons()[1].attributes['aria-expanded'],'false')
   assert.equal(select('#native-heading').textContent,'Desarrollador')
   assert.match(select('#native-subtitle').textContent,/Ejecución 2/)
   assert.match(body(select('#native-timeline')),/developer 8 reply/)
@@ -319,8 +312,7 @@ async function checkRoleView(html, data, task, threadId) {
   assert.match(location.hash,new RegExp('ticket=' + task))
   assert.equal(buttons().length,5)
   const refreshedTrigger = buttons().find(link => link.dataset.thread === threadId('8'))
-  assert.equal(refreshedTrigger.textContent,'Cerrar conversación')
-  assert.equal(refreshedTrigger.attributes['aria-expanded'],'true')
+  assert.ok(refreshedTrigger)
   snapshot = {...snapshot,events:snapshot.events.filter(event => event.sessionId !== threadId('8'))}
   fixture.snapshot = snapshot
   await ui.refresh()
