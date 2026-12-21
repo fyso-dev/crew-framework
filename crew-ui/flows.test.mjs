@@ -45,7 +45,8 @@ async function project(t, steps = [dev], after = [], native = false) {
       dispatched.push(job)
       const {session,agent} = job.target
       const sessionId = job.nativeId ?? randomUUID()
-      const pid = 10000 + dispatched.length
+      // Receipt recovery checks the real process table when an exit is missing.
+      const pid = 2147483647 - dispatched.length
       if (job.flow) {
         const label = 'claude-' + sessionId.slice(0,8)
         await writeLaunchRecord(state,{ticket:session,agent,sessionId,pid,label,resume:false})
