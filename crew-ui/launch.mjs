@@ -4,18 +4,18 @@
 // first and crew.mjs additionally refuses to run when the real directory resolves outside the adapter's root.
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdir, open, realpath } from 'node:fs/promises'
+import { mkdir, open, realpath, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { assertStandalone, policyFor, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
+import { assertStandalone, guardsSession, policyFor, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
 import { capacity, wipConfig } from '../tools/wip.mjs'
 import { agentContext } from '../tools/agent-context.mjs'
 import { goalHeader, goalInput, projectGoal } from '../tools/project-goal.mjs'
 import {
-  crewToolList, acquireLock, identityPattern, developmentRoles, claudeBinary, harnessEnv, knownSession, maxText, modelPattern, readLaunchRecord, readUiState, readonlyMcpConfig, recordSession,
+  boardReviewMcpConfig, boardSnapshotTool, boardSubmitReviewTool, boardToolEnabled, crewToolList, acquireLock, humanActionTool, identityPattern, developmentRoles, claudeBinary, harnessEnv, knownSession, maxText, modelPattern, readLaunchRecord, readUiState, readonlyMcpConfig, recordSession,
   stewardMcpConfig, stewardToolList, uiThreads, uuidPattern, writeLaunchRecord,
 } from './operator.mjs'
-import { contained, etendoAdapter, genericAdapter } from './launch-adapters.mjs'
+import { contained, createAdapterRegistry, etendoAdapter, genericAdapter, loadAdapters } from './launch-adapters.mjs'
 import { claudeProjectsRoot, launchTarget } from './placement.mjs'
 import { processIdentity } from './processes.mjs'
 import { restoreSession } from './session-archive.mjs'
@@ -30,10 +30,21 @@ export async function resolveProjectAdapter({adapters, state, session}) {
   return resolved.id !== 'generic' && isStewardSession(await stewardSessionNames(state), session) ? genericAdapter : resolved
 }
 
+export async function reservedAdapters({adapter, etendo = false, adapters, env = process.env}) {
+  return createAdapterRegistry({etendo:etendo || adapter === etendoAdapter.id,
+    adapters:adapters ?? await loadAdapters(env.CREW_LAUNCH_ADAPTERS ?? '')})
+}
+
+const launchTargetChanged = 'The launch target changed since this action was reviewed; nothing was started. Check that this terminal has the same CREW_LAUNCH_ADAPTERS setting as the project server and that the destination directory is the reviewed one, then ask for a new proposal'
+
 /** A named project session, as the MCP tools and the page request it: the adapter that owns the name decides directory and invocation.
  *  An Etendo ticket name goes through the Etendo adapter, which also requires its validated worktree. */
 export async function launchProjectSession({adapters, session, ...options}) {
   const adapter = await resolveProjectAdapter({adapters, state:options.state, session})
+  if (options.flowJob?.target.adapter && options.flowJob.target.adapter !== adapter.id)
+    throw Error('Reserved flow adapter changed')
+  // A reviewed destination (human actions): refuse before any lookup or lock when another adapter owns this name now.
+  if (options.expectedTarget && options.expectedTarget.adapter !== adapter.id) throw Error(launchTargetChanged)
   if (adapter.id === 'etendo') await launchTarget(options.workspace, session)
   const start = () => launch({...options, ticket:session, adapter, etendoProject:adapters.ids().includes('etendo')})
   if (adapter.id !== 'generic') return start()
@@ -59,7 +70,7 @@ export async function launch(options) {
   const policy = await policyFor(state)
   const trustedSupervisor = options.trustedSupervisor === true && agent === 'supervisor' && !flow && !resume && options.adapter?.id === 'generic'
   const start = () => launchSession({...options,trustedSupervisor})
-  if (!policy.strict) return start()
+  if (!flow && !await guardsSession(state,ticket,policy)) return start()
   if (typeof ticket !== 'string' || !identityPattern.test(ticket)) throw Error('Invalid session')
   return withTaskClaim(state, ticket, async () => {
     if (flow) {
@@ -76,7 +87,7 @@ export async function launch(options) {
   })
 }
 
-async function launchSession({workspace, state, project, ticket, trustedSupervisor, flow = false, adapter = etendoAdapter, etendoProject = adapter.id === 'etendo', prompt, agent, model, sessionId, resume, env, chatIds, newSessionId, claudeRoot = claudeProjectsRoot(env)}) {
+async function launchSession({workspace, state, project, ticket, trustedSupervisor, flow = false, flowJob, adapter = etendoAdapter, etendoProject = adapter.id === 'etendo', prompt, agent, model, sessionId, resume, env, chatIds, newSessionId, expectedTarget, claudeRoot = claudeProjectsRoot(env)}) {
   const scope = ticket
   ;(adapter.validateScope ?? genericAdapter.validateScope)(scope)
   if (typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > maxText) throw Error('Invalid prompt')
@@ -98,10 +109,14 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
   const root = await contained(workspaceReal, target.root, 'Launch root')
   const base = await contained(root, target.cwd, 'Launch directory')
   target = {...target, root, cwd:base}
+  // The same adapter and the very directory this launch will use, compared with the reviewed one before any lock, file or process.
+  if (expectedTarget && (resume || expectedTarget.adapter !== adapter.id || expectedTarget.cwd !== base)) throw Error(launchTargetChanged)
   let cwd = base, exception = null
+  const previousLaunch = resume ? await readLaunchRecord(state,scope,sessionId) : null
+  if (previousLaunch?.boardReview) throw Error('Schedule a new conversation for the next board review')
   if (resume && adapter.id !== 'etendo') {
-    const record = await readLaunchRecord(state, scope, sessionId)
-    if (!await knownSession(state, scope, 'dev', sessionId) || !record || record.ticket !== scope || record.sessionId !== sessionId || record.adapter !== adapter.id || record.root !== root)
+    if (!await knownSession(state, scope, 'dev', sessionId) || !previousLaunch || previousLaunch.ticket !== scope ||
+        previousLaunch.sessionId !== sessionId || previousLaunch.adapter !== adapter.id || previousLaunch.root !== root)
       throw Error('Unknown Claude session for this session name')
   }
   if (resume) {
@@ -113,6 +128,8 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
   const id = resume ? sessionId : newSessionId ?? randomUUID()
   const lock = await acquireLock(state, scope, process.pid, scopeLock(adapter, scope), {sessionId:id, agent, model, cwd})
   if (!lock) throw Object.assign(Error(`A task is already running for this ${adapter.id === 'etendo' ? 'ticket' : 'session'}`), {code:'busy'})
+  let reviewConfig, reviewInput
+  const removeReviewConfig = async () => { if (reviewConfig) await rm(reviewConfig,{force:true}).catch(() => {}) }
   try {
     await mkdir(join(state, 'operator-chat'), {recursive:true, mode:0o700})
     const adapterOptions = await adapter.prepare({workspace, scope, target, exception})
@@ -121,39 +138,84 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
     const goal = supervisor && adapter.id === 'generic' && cwd === workspaceReal ? projectGoal(state) : null
     // A Crew process session (crew-steward, crew-improve) manages Crew: wider tools and read-only commands, only through the generic adapter.
     const steward = !flow && adapter.id === 'generic' && isStewardSession(await stewardSessionNames(state), scope)
-    const sessionTools = flow ? ['mcp__crew__crew_status'] : steward ? stewardToolList(etendoProject) : crewToolList(false).filter(name =>
-      ['mcp__crew__crew_status', 'mcp__crew__crew_schedule_current', 'mcp__crew__crew_schedule_new'].includes(name))
+    const gated = flowJob?.onlyIfBoardChanged === true
+    const previousRevision = flowJob?.boardRevision
+    const checkedRevision = flowJob?.boardCheckedRevision
+    const prior = typeof previousRevision === 'string' && /^[a-f0-9]{64}$/.test(previousRevision) ? previousRevision : null
+    const checked = typeof checkedRevision === 'string' && /^[a-f0-9]{64}$/.test(checkedRevision) ? checkedRevision : null
+    let reviewAgent = null
+    if (gated) {
+      if (resume || typeof flowJob.id !== 'string' || !uuidPattern.test(flowJob.id) ||
+          flowJob.target?.kind !== 'new-session' || flowJob.target.session !== scope || flowJob.target.agent !== agent ||
+          flowJob.target.model !== model || flowJob.prompt !== prompt || !checked)
+        throw Error('Board check does not match this scheduled launch')
+      const {readBoardMetadata,readBoardReviewAgent} = await import('./board-operations.mjs')
+      const [monitor,role] = await Promise.all([readBoardMetadata({workspace,state}),readBoardReviewAgent({workspace,state})])
+      if (!monitor.enabled || monitor.revision !== checked)
+        throw Error('Board evidence changed before the scheduled launch')
+      if (Object.hasOwn(flowJob,'boardCheckedReviewAgent') && flowJob.boardCheckedReviewAgent !== role)
+        throw Error('Board review role changed before the scheduled launch')
+      reviewAgent = role
+    }
+    let sessionTools = flow ? ['mcp__crew__crew_status', humanActionTool] : steward ? stewardToolList(etendoProject) : crewToolList(false).filter(name =>
+      ['mcp__crew__crew_status', humanActionTool, 'mcp__crew__crew_schedule_current', 'mcp__crew__crew_schedule_new'].includes(name))
+    if (!supervisor && !flow && !steward && (gated || await boardToolEnabled(workspace,state))) sessionTools.push(boardSnapshotTool)
     if (supervisor && !flow && !steward) sessionTools.push('mcp__crew__crew_set_flow_after')
     const canAuthorizeRetry = trustedSupervisor && !steward
     if (canAuthorizeRetry) sessionTools.push('mcp__crew__crew_authorize_flow_retry')
+    const scheduledBoardReview = gated && sessionTools.includes(boardSnapshotTool)
+    if (reviewAgent === agent && !scheduledBoardReview) throw Error('Board PM requires the isolated review launcher')
+    const boardReview = reviewAgent === agent ? {workspace:workspaceReal, jobId:flowJob.id, revision:checked, sinceRevision:prior} : null
+    // The isolated board reviewer keeps its two board tools; the proposal is its only addition.
+    if (boardReview) sessionTools = [boardSnapshotTool,boardSubmitReviewTool,humanActionTool]
+    const boardInstruction = prior
+      ? 'Read the cached board with crew_board_snapshot using ' +
+        JSON.stringify({changesOnly:true,sinceRevision:prior,reviewOnly:true}) +
+        '. If comparison is baseline-unavailable, review the full current scope. Follow nextCursor until exhausted.'
+      : 'Read the current scope from cache with crew_board_snapshot using {"reviewOnly":true}. Follow nextCursor until exhausted.'
     const instructions = [
       agentContext(supervisor ? 'session-supervisor' : 'session'),
       'Assigned project role (identifier only): ' + agent + '. Crew MCP: ' + sessionTools.join(', ') + '.',
+      'human_action_propose only queues a request for the project owner. It grants nothing, runs nothing and never counts as done; only the owner decides, outside this session.',
       goal && goalHeader(goal),
       supervisor && !goal && 'This scoped session has no attached project Goal. Obtain an approved criterion before steering.',
+      scheduledBoardReview && boardInstruction,
+      scheduledBoardReview && checked && 'Verify the board revision returned by the tool equals ' + checked +
+        ' before summarizing. On a mismatch, report both revisions and stop the review.',
+      boardReview && 'Submit the advisory with crew_board_submit_review once for the verified revision before returning your final JSON.',
     ].filter(Boolean).join('\n')
     const prepared = {flags:['--append-system-prompt', instructions, ...(adapterOptions?.flags ?? [])]}
-    const config = steward ? await stewardMcpConfig({workspace, state, etendo:etendoProject, env}) : await readonlyMcpConfig({workspace, state, flow, supervisor, canAuthorizeRetry, ticket:scope, etendo:adapter.id === 'etendo', env})
+    if (boardReview) reviewConfig = await boardReviewMcpConfig({workspace:workspaceReal,state,ticket:scope,sessionId:id,env})
+    const config = reviewConfig ?? (steward ? await stewardMcpConfig({workspace, state, etendo:etendoProject, env}) :
+      await readonlyMcpConfig({workspace, state, flow, supervisor, canAuthorizeRetry, ticket:scope, etendo:adapter.id === 'etendo', env}))
     const log = await open(join(state, 'operator-chat', `${scope}-${id}.log`), 'a', 0o600)
     const label = 'claude-' + id.slice(0, 8)
     const allowed = sessionTools
     // Stewards also carry a fixed read-only command allow list; acceptEdits stays, nothing is bypassed.
     const claude = [claudeBinary(env), '-p', '--model', model, '--permission-mode', 'acceptEdits', '--mcp-config', config,
-      '--allowedTools', ...allowed, ...(steward ? ['--settings', JSON.stringify(stewardSettings())] : []), ...(prepared?.flags ?? []), ...(resume ? ['--resume', id] : ['--session-id', id])]
+      ...(boardReview ? ['--tools', '', '--strict-mcp-config'] : []), '--allowedTools', ...allowed, ...(steward ? ['--settings', JSON.stringify(stewardSettings())] : []), ...(prepared?.flags ?? []), ...(resume ? ['--resume', id] : ['--session-id', id])]
     const run = adapter.invocation({workspace, scope, label, claude, target:{...target, cwd}, env})
     const child = spawn(run.program, run.args, {cwd, env:harnessEnv(env, {...(run.env ?? {}), CREW_AGENT:agent, CREW_MODEL:model, CREW_REQUIRE_CWD_WITHIN:root}), detached:true, stdio:['pipe', log.fd, log.fd]})
     await log.close()
     child.on('error', () => lock.release())
-    child.on('close', () => lock.release())
+    child.on('close', () => { void lock.release(); void removeReviewConfig() })
     child.stdin.on('error', () => {})
-    child.stdin.end(goal ? goalInput(goal, prompt) : prompt)
+    if (boardReview) reviewInput = child.stdin
+    else child.stdin.end(goal ? goalInput(goal, prompt) : prompt)
     child.unref()
     await lock.set(child.pid)
     await recordSession(state, scope, 'dev', id)
     // Starting work under an archived name brings it back to the page. The task is already running, so this never fails the launch.
     await restoreSession(state, scope).catch(() => {})
     const identity = await processIdentity(child.pid)
-    await writeLaunchRecord(state, {...(canAuthorizeRetry ? {trustedSupervisor:true} : {}), ticket:scope, sessionId:id, pid:child.pid, started:identity?.started ?? null, cwd, worktree:target.worktree ?? root, root, adapter:adapter.id, agent, model, label, resume:Boolean(resume), ...(exception ? {exception} : {}), at:new Date().toISOString()})
+    await writeLaunchRecord(state, {...(canAuthorizeRetry ? {trustedSupervisor:true} : {}), ticket:scope, sessionId:id, pid:child.pid, started:identity?.started ?? null, cwd, worktree:target.worktree ?? root, root, adapter:adapter.id, agent, model, label, resume:Boolean(resume), ...(exception ? {exception} : {}),
+      ...(boardReview ? {boardReview} : {}), at:new Date().toISOString()})
+    if (boardReview) child.stdin.end(prompt)
     return {sessionId:id, pid:child.pid, started:true, agent, model, label, cwd, ...(adapter.id === 'etendo' ? {} : {session:scope, adapter:adapter.id}), ...(exception ? {exception} : {})}
-  } catch (error) { await lock.release(); throw error }
+  } catch (error) {
+    reviewInput?.destroy()
+    await removeReviewConfig()
+    await lock.release()
+    throw error
+  }
 }

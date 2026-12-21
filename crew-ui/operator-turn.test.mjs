@@ -62,7 +62,9 @@ test('stream-json is requested and the turn keeps observed tools and reported to
     assert.equal(args[args.indexOf('--output-format') + 1], 'stream-json')
     assert.ok(args.includes('--verbose') && args.includes('--strict-mcp-config') && args.includes('--session-id'))
     const stored = await readFile(join(state, 'operator-chat', 'project-chat.json'), 'utf8')
-    assert.doesNotMatch(stored, /TOPSECRET|boom|total_cost|service_tier/, 'no tool payloads, cost or extra fields are stored')
+    assert.doesNotMatch(stored, /TOPSECRET-INPUT|total_cost|service_tier/, 'sensitive input values, cost and extra fields are not stored')
+    assert.deepEqual(result.turn.tools.map(tool => tool.output), ['TOPSECRET-OUTPUT', 'boom', undefined], 'results are kept like the session view keeps them')
+    assert.match(result.turn.tools[0].input, /oculto/, 'values under credential-like keys are masked in the stored input')
     assertNoReportedCost(stored)
     const thread = await readThread(state, workspace, env)
     assert.deepEqual(thread.messages.map(item => item.role), ['user', 'operator'])
@@ -156,8 +158,8 @@ test('the reader is bounded and tolerant: caps tools, ignores subagent and malfo
 
 test('stored turn details are rebuilt field by field when read', () => {
   assert.equal(cleanTurn(null), undefined); assert.equal(cleanTurn({tools:'x'}), undefined); assert.equal(cleanTurn({tools:[], usage:{input:'1'}}), undefined)
-  assert.deepEqual(cleanTurn({tools:[{name:'a', status:'weird', input:'secret'}, {name:'<b>'}, null], usage:{input:5, extra:9}, more:2, secret:'x'}),
-    {tools:[{name:'a', status:'unknown'}], more:2, usage:{input:5}})
+  assert.deepEqual(cleanTurn({tools:[{name:'a', status:'weird', input:'in', output:'token=abcdef123456', title:7, extra:'x'}, {name:'<b>'}, null], usage:{input:5, extra:9}, more:2, secret:'x'}),
+    {tools:[{name:'a', status:'unknown', input:'in', output:'token=[oculto]'}], more:2, usage:{input:5}})
 })
 
 test('page helpers state missing data instead of inventing it and label the response', () => {
@@ -170,7 +172,7 @@ test('page helpers state missing data instead of inventing it and label the resp
   assert.equal(turnLabel({text:'  hola\n mundo '}, '2026-12-15T14:03:00Z'), 'Respuesta · 14:03 — hola mundo')
 })
 
-test('each observed tool carries its duration and a safe metadata summary, never raw input or output', () => {
+test('each observed tool carries its duration, a safe summary and the masked, bounded input and result like the session view', () => {
   let clock = 1000
   const seen = []
   const reader = createTurnReader(snapshot => seen.push(snapshot), {root:'/p/demo', now:() => clock})
@@ -187,10 +189,16 @@ test('each observed tool carries its duration and a safe metadata summary, never
   call('g', 'Grep', {pattern:'SECRETPATTERN'})
   call('h', 'Read', {file_path:'/p/demo/.crew/agents/qa.md'})
   const {turn} = reader.end()
-  assert.doesNotMatch(JSON.stringify([turn, seen]), /SECRET/)
+  // Only what redact.mjs masks may not appear: bearer credentials in commands and results of credential-reading calls.
+  assert.doesNotMatch(JSON.stringify([turn, seen]), /SECRETCOMMAND/)
+  assert.equal(turn.tools[0].output, 'line one\nline two SECRETRESULT')
+  assert.match(turn.tools[2].output, /Resultado oculto/)
+  assert.ok(turn.tools.every(tool => (tool.input ?? '').length <= 1000 && (tool.output ?? '').length <= 1700))
   const [read, bash, env, edit, skill, crew, grep, agent] = turn.tools
-  assert.deepEqual(read, {name:'Read', status:'ok', ms:1500, crew:'Skill de Crew: deploy', meta:['Archivo: .crew/skills/deploy/SKILL.md', 'Resultado: 2 líneas · 30 caracteres']})
-  assert.deepEqual(bash, {name:'Bash', status:'error', ms:0, meta:['Comando: 47 caracteres (no se muestra)', 'Resultado: 1 línea · 12 caracteres']})
+  const {title, input, output, ...summary} = read
+  assert.deepEqual(summary, {name:'Read', status:'ok', ms:1500, crew:'Skill de Crew: deploy', meta:['Archivo: .crew/skills/deploy/SKILL.md', 'Resultado: 2 líneas · 30 caracteres']})
+  assert.deepEqual([bash.name, bash.status, bash.ms, bash.meta], ['Bash', 'error', 0, ['Comando: 47 caracteres (no se muestra)', 'Resultado: 1 línea · 12 caracteres']])
+  assert.match(bash.input, /Authorization: \[oculto\]/)
   assert.equal(env.meta[0], 'Archivo: ruta sensible (oculta)')
   assert.deepEqual([edit.status, edit.meta, edit.ms], ['unknown', ['Archivo fuera del proyecto: hosts'], undefined])
   assert.deepEqual([skill.meta, skill.crew], [['Skill: superpowers:test-driven-development'], undefined])
@@ -251,7 +259,16 @@ test('activity text stays compact and states only what was observed', () => {
 
 test('the page keeps the activity line in the chat stream, labelled and updated in place', async () => {
   const page = await readFile(new URL('./index.html', import.meta.url), 'utf8')
-  assert.match(page, /for \(const message of chatStream\(thread\.messages, thread\.pending\)\) widget\.addMessage\(message\)/)
-  assert.match(page, /current\.text !== message\.text\) \{? ?widget\.updateMessage\(message, running\)/, 'unchanged activity is never rewritten')
-  assert.match(page, /setAttribute\('aria-label', 'Actividad de la respuesta'\)/)
+  const script = page.slice(page.indexOf('function activityDetails('),page.indexOf('async function writeJob('))
+  assert.match(script,/row.append\(activityDetails\(item.turn,false\)\)/)
+  assert.match(script,/activityDetails\(job,job.status === 'running'\)/)
+  assert.match(script,/if \(signature === view.signature\) return node;/)
+  assert.match(script,/keepToolState\(previous,details\)/)
+  assert.match(script,/after\.open = before\.open/)
+  assert.match(script,/row\.open = open\.has\(row\.dataset\.call\)/)
+  assert.match(script,/entry\.dataset\.call = JSON\.stringify\(\[index,name\]\)/)
+  assert.match(script,/const entry = toolCard\(\{name,status,crew/)
+  assert.match(page,/function renderTool\(e, when\) \{\s+const entry = toolCard\(/)
+  assert.match(script,/setAttribute\('aria-label', 'Actividad de la respuesta'\)/)
+  assert.doesNotMatch(script,/innerHTML|insertAdjacentHTML/)
 })

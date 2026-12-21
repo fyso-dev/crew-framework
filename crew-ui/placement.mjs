@@ -2,6 +2,7 @@
 // - launchTarget: the validated checkout a launch must use (no fallback to any other checkout).
 // - sessionPlacement: durable evidence of a session's effective directory, classified against the ticket worktree.
 //   "unknown" is kept for sessions without recorded evidence; it is never promoted to inside or outside.
+import { matchesRunLabel } from './run-label.mjs'
 import { execFile } from 'node:child_process'
 import { constants } from 'node:fs'
 import { lstat, open, readdir, realpath } from 'node:fs/promises'
@@ -130,7 +131,7 @@ export async function sessionPlacement({workspace, state, ticket, sessionId, cla
   const native = nativeCwd === undefined ? await nativeClaudeCwd(claudeRoot, sessionId) : nativeCwd && {cwd:nativeCwd}
   if (native) evidence.push({source:'claude-transcript', cwd:native.cwd})
   const label = 'claude-' + sessionId.slice(0, 8)
-  const run = (runs ?? await readRunCwds(state)).findLast(row => row.session === ticket && row.label === label)
+  const run = (runs ?? await readRunCwds(state)).findLast(row => row.session === ticket && matchesRunLabel(label,row.label))
   if (run) evidence.push({source:'crew-run', cwd:run.cwd, time:run.time})
   const launch = await readLaunchRecord(state, ticket, sessionId)
   if (launch?.cwd) evidence.push({source:'crew-launch', cwd:launch.cwd, time:launch.at})

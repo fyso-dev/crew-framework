@@ -196,7 +196,7 @@ test('installed operator and development sessions receive the correct north, sys
   }
   // Exercise tools/list on the actual packaged stdio server referenced by
   // each capture, not a second hand-written copy of its tool list.
-  for (const [i,count] of [[0,11],[1,17],[3,1],[4,2]]) {
+  for (const [i,count] of [[0,12],[1,18],[3,2],[4,3]]) {
     const {config} = calls()[i]
     const message = JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})
     const {result} = JSON.parse(execFileSync(config.command, config.args,

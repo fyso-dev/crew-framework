@@ -151,3 +151,60 @@ export function turnLabel(message, at = '') {
   const preview = String(message.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 60)
   return 'Respuesta' + (time ? ' · ' + time : '') + (preview ? ' — ' + preview : '')
 }
+
+// Keep a thread together even if its root is outside the server's history window.
+// Parent pointers never decide execution order. The server owns queue priority.
+export function chatJobThreads(jobs) {
+  const unique = new Map()
+  for (const job of jobs ?? []) if (job && typeof job.id === 'string' && job.id && typeof job.text === 'string') unique.set(job.id, job)
+  const groups = new Map()
+  for (const job of unique.values()) {
+    const seen = new Set([job.id])
+    let root = job
+    while (root.parentId && unique.has(root.parentId) && !seen.has(root.parentId)) {
+      root = unique.get(root.parentId)
+      seen.add(root.id)
+    }
+    const id = job.threadId || root.threadId || (root.parentId && !unique.has(root.parentId) ? root.parentId : root.id)
+    if (!groups.has(id)) groups.set(id,[])
+    groups.get(id).push(job)
+  }
+  return [...groups.values()]
+}
+
+export const chatJobLabels = {queued:'En cola',running:'En curso',done:'Listo',failed:'Falló',cancelled:'Cancelado'}
+
+export function chatJobActions(status) {
+  return status === 'queued' ? ['prioritize','cancel'] : status === 'running' ? ['cancel'] : []
+}
+
+// A global root starts an independent request. An explicit reply inherits the
+// parent's scope. Never silently send a missing thread's draft to Global.
+export function chatJobRequest(text,destination,parentId) {
+  if (!parentId && destination.startsWith('task:')) return {text,scope:'thread',task:destination.slice(5)}
+  if (!parentId && (destination === 'global' || destination === 'thread')) return {text,scope:destination}
+  if (!parentId) throw Error('El hilo ya no está disponible. Elegí otro destino.')
+  return {text,parentId}
+}
+
+export function chatThreadLabel(job) {
+  const id = job.threadId || job.id
+  return (job.scope === 'global' ? 'Global' : job.task || 'Independiente') + ' · #' + id.slice(0,8)
+}
+
+export function chatPanelKey(job) {
+  return job.scope === 'global' ? 'global' : job.task ? 'task:' + job.task : job.threadId || job.id
+}
+
+export function chatRequestAuthor(job) {
+  return job.delegated ? 'Operador global' : job.scheduled ? 'Programado' : chatRoles.me
+}
+
+
+// Quote the message, not only the thread ID: several replies can share a thread.
+export function chatReplyLabel(job) {
+  const text = (job.answer || job.text).trim().replace(/\s+/g,' ')
+  const author = job.answer ? 'Operador' : chatRequestAuthor(job)
+  return (author === chatRoles.me ? 'En respuesta a tu mensaje' : 'En respuesta a ' + author) +
+    ' · «' + text.slice(0,64) + (text.length > 64 ? '…' : '') + '»'
+}

@@ -69,7 +69,7 @@ test('actual adapter binds Claude and Codex IDs and blocks a concurrent publishe
   const framework = join(modules,'@fyso-dev/crew-framework')
   await mkdir(framework,{recursive:true})
   await mkdir(dir,{recursive:true})
-  for (const file of ['entry.mjs','progress.mjs','improvement.mjs','links.mjs','launch.py','guard.py',
+  for (const file of ['entry.mjs','progress.mjs','improvement.mjs','links.mjs','run-label.mjs','launch.py','guard.py',
     'token-background.mjs','advice.mjs']) {
     await cp(new URL(file,import.meta.url),join(dir,file))
   }

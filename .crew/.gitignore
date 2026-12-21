@@ -7,4 +7,9 @@
 /recovery/
 /optimization/
 /scheduler/
+/human-actions/
+/board-monitor.json
+/board-evidence.json
+/board-state.md
+/.board-state.md.*.tmp
 /agents/tool-maker.md

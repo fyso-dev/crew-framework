@@ -1,3 +1,4 @@
+import { baseRunLabel } from './run-label.mjs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { constants } from 'node:fs'
@@ -21,6 +22,8 @@ export async function bindRuns(events, state) {
     const run = event.action.match(/\.run-([a-f0-9]{32})$/)?.[1]
     if (!run) continue
     event.run = run
+    // Keep the invocation token even when its optional receipt has not landed.
+    event.action = baseRunLabel(event.action)
     const path = join(state,'optimization','launches',run + '.json')
     if (!bindings.has(path)) {
       try {
@@ -30,7 +33,8 @@ export async function bindRuns(events, state) {
       } catch { continue }
     }
     const record = bindings.get(path)
-    if (!record || record.session !== event.session || !/^[a-f0-9-]{36}$/i.test(record.conversationId)) continue
+    if (!record || record.session !== event.session || typeof record.action !== 'string' ||
+        record.action.slice(0,43) !== event.action || !/^[a-f0-9-]{36}$/i.test(record.conversationId)) continue
     event.action = record.action
     event.boundId = record.conversationId
     event.provider = record.provider

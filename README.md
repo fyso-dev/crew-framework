@@ -19,6 +19,16 @@ Run `crew init` once at the project root. It creates `.crew/config.json`, `.crew
 
 Use `crew status` to see the project name, pinned framework version, installed version, exact-pin compatibility, and installed core instructions path. `crew update` advances to a compatible installed version without changing the project's purpose, history, or other config fields. It rejects downgrades and major-version changes.
 
+## Review human actions
+
+Agents use `human_action_propose` to prepare a command, a new Crew session, a flow or a manual task. Inspect the [human actions queue](docs/human-actions.md) in the project dashboard or run `crew actions list`. Review the complete proposal with `crew actions show <id>`. From your own terminal, use `crew actions run <id>` or `crew actions reject <id>` and confirm one decision. Check the recorded result against the expected proof.
+
+## Review a project board
+
+The optional [board monitor](docs/board-operations.md) reads an assignee's open GitHub Projects items, compares evidence with the previous snapshot and shows pending decisions in the dashboard. [Configure the source](docs/board-source.md) and review the [board PM template](templates/board-pm.md) before assigning a role. [Scheduled tasks](docs/scheduled-tasks.md) can check for changes on a finite daily or weekly schedule. The scheduler must be running for that project.
+
+The monitor records human decisions locally. Closing an issue, moving a card, starting a delivery flow and publishing a change each remain separate actions.
+
 ## Share project state across worktrees
 
 Crew uses the invocation directory as its state root by default. To share one project's roles, knowledge, history, and logs, pass `--state-root <directory>` after the Crew command. Use an existing directory that contains, or will contain, the project's `.crew/` directory. Relative paths are resolved from the invocation directory.

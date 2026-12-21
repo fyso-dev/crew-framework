@@ -1,23 +1,37 @@
 # Scheduled tasks
 
-A Crew agent can ask to run something once, later. Jobs are stored in the project and survive restarts.
+A Crew agent can schedule one run or a finite series of new conversations. Jobs are stored in the project and survive restarts.
 
 | Tool | CLI | Effect |
 |---|---|---|
 | `crew_schedule_current {at, prompt?}` | `crew schedule current --at <time> [--prompt <text>]` | resumes the caller's own conversation |
-| `crew_schedule_new {at, agent, prompt, model?, session?}` | `crew schedule new --at <time> --agent <role> --prompt <text> [--model <model>] [--session <name>]` | starts a new Claude conversation with a configured role |
-| | `crew schedule list`, `crew schedule cancel <id>` | inspect outcomes, cancel a pending job |
+| `crew_schedule_new {at, agent, prompt, model?, session?, recurrence?, onlyIfBoardChanged?}` | `crew schedule new --at <time> --agent <role> --prompt <text> [--model <model>] [--session <name>] [--repeat daily\|weekly --until YYYY-MM-DD] [--only-if-board-changed]` | starts a new Claude conversation with a configured role |
+| | `crew schedule list`, `crew schedule cancel <id>` | inspect outcomes, cancel a pending job or future runs in a series |
 
-- `at` is ISO 8601 with an explicit timezone (`Z` or `±hh:mm`), in the future. There is no recurrence.
+- `at` is ISO 8601 with an explicit timezone (`Z` or `±hh:mm`), in the future. A series uses the fixed UTC offset in its first `at` for every occurrence.
 - `current` without `prompt` asks the conversation to check the current state and continue its pending work.
+- `recurrence` takes `{frequency: "daily" | "weekly", until: "YYYY-MM-DD"}`. The end date is inclusive in the same offset as `at`. A weekly series uses the weekday of `at`.
+- A series occupies one queue slot and has a stable ID. Use that ID with `crew schedule cancel` to cancel its future runs. A conversation that already started keeps running.
+- With `onlyIfBoardChanged` (CLI `--only-if-board-changed`), Crew refreshes the configured board before starting a conversation. A series compares the board revision against its own last successful dispatch. When no board integration is enabled or the revision is unchanged, Crew skips the occurrence. A board check failure leaves the prior revision in place.
 - `new` needs a role from `.crew/agents/`. `model` defaults to the caller's Claude model when known. `session` defaults to `scheduled-<8 hex>`.
 - Prompts are limited to 4000 bytes, and a project to 50 pending jobs.
-- The MCP tools are available to the project operator and to launched sessions (which otherwise only have `crew_status`). A launched session can therefore start further conversations later.
+- The project operator and ordinary launched sessions can use the scheduling tools. A project with monitoring enabled also offers `crew_board_snapshot` for read-only board queries. Flow stages keep their own restricted tool set.
 - `tool-maker` turns, delegated reviewers and supervised (`evolve`) turns cannot schedule from the CLI.
+
+For a daily review at 09:00 UTC−03:00 from December 22 through December 24, configure the [board monitor](board-operations.md) and save the [PM template](../templates/board-pm.md) as `.crew/agents/board-pm.md`. Choose future dates for the project.
+
+```sh
+crew schedule new --at 2030-12-22T09:00:00-03:00 --repeat daily --until 2030-12-24 \
+  --agent board-pm --model sonnet --prompt "$(cat .crew/agents/board-pm.md)" --only-if-board-changed
+```
+
+The first check starts from the current inventory. Subsequent checks compare with the last revision that started a session. A manual refresh between two runs leaves this comparison intact. If another refresh replaces the triggering revision before the PM reads it, the PM reports the mismatch. A subsequent check still compares against the revision that triggered the earlier dispatch.
+
+When a new board-gated session uses the configured `reviewAgent` (default `board-pm`), its Crew tools are limited to the cached snapshot, the advisory review and proposing a [human action](human-actions.md). The operator can inspect the accepted JSON in **Tablero**. A dispatched session can finish without submitting a report. Human actions cannot be scheduled for execution.
 
 ## Which conversations can be resumed
 
-Identity is never taken from an argument or an environment variable. An operator MCP uses the session id its server configured. Any other caller must be a descendant of the exact process (pid and start time) that Crew recorded when it launched the conversation.
+Identity is never taken from an argument or an environment variable. A legacy operator MCP uses the session id its server configured. For concurrent operator threads, Crew additionally checks process ancestry, start time and project queue membership. Dispatch rechecks membership and queues a child turn in the same thread. A missing thread fails dispatch. Successful dispatch returns an `operatorJobId` for tracking the turn separately through `GET /operator-chat`. Any other caller must be a descendant of the exact process (pid and start time) that Crew recorded when it launched the conversation.
 
 | Caller | `current` | `new` |
 |---|---|---|
@@ -31,9 +45,11 @@ A sandboxed caller can only use the CLI if it can write `.crew/` (and, for `curr
 
 ## Who runs the jobs
 
-`crew ui --claude` (single project or `--global`) and the Etendo `--claude` server run the scheduler: on start and every 5 seconds. The global server covers every saved project, opened or not. Other UI modes never dispatch. `CREW_SCHEDULER=0` turns it off.
+`crew ui --claude` (single project or `--global`) and the Etendo `--claude` server run the scheduler on start and every 5 seconds. The regular global server covers every saved project, including those without an open tab. Other UI modes never dispatch. `CREW_SCHEDULER=0` turns it off.
 
-**Without such a server nothing runs.** Jobs stay pending and all overdue ones are dispatched when a server next starts, however late.
+In DEV, enable the scheduler separately for each project. Inspect **Flujos** for overdue work and steps without an active reservation before choosing **Iniciar programador**. Use `crew schedule cancel <id>` to withdraw a specific pending job when authorized. A server reload under the same DEV supervisor keeps the project's setting. Restarting the supervisor resets it to paused. Jobs remain on disk.
+
+**Without such a server nothing runs.** Overdue one-shot jobs are still eligible when a server next starts. For a series within its date range, Crew uses the latest overdue occurrence and skips older ones. Once the inclusive end date has passed, no new conversation starts for the series.
 
 ## Outcomes
 
@@ -45,9 +61,11 @@ A sandboxed caller can only use the CLI if it can write `.crew/` (and, for `curr
 | `failed` | refused or broken; not retried. An operator turn that timed out may have partially run |
 | `expired` | target stayed busy or unavailable for 24 h after the first attempt |
 | `cancelled` | cancelled while pending |
+| `skipped` | an occurrence was skipped because the board was unchanged or unavailable by configuration |
+| `completed` | a series reached its final occurrence or end date |
 | `unknown` | the server stopped during dispatch; not retried |
 
-A job is claimed by an atomic rename, so several servers on one project do not dispatch it twice. Delivery is at most once. A busy session is never interrupted.
+A job is claimed by an atomic rename, so several servers on one project do not dispatch it twice. Delivery is at most once. A busy session is never interrupted. Each series occurrence has its own outcome. A failed occurrence or uncertain dispatch does not prevent later occurrences. Busy retries apply until the next occurrence or the end of the series.
 
 ## Permissions and trust
 

@@ -64,7 +64,27 @@ function installedCrew(t) {
   function install(folder) {
     const [pack] = JSON.parse(npm(folder, 'pack', '--json', '--pack-destination', root))
     assert.equal(pack.version, read(join(folder, 'VERSION')).trim())
-    assert.ok(pack.files.every(f => !f.path.startsWith('.crew/') && !f.path.endsWith('.log')))
+    const packed = new Set(pack.files.map(file => file.path))
+    for (const path of packed) {
+      assert.doesNotMatch(path, /(^|\/)\.crew\/|\.log$|\.sqlite(?:-(?:shm|wal|journal))?$/, path)
+      assert.doesNotMatch(path, /(^|\/)tests\/|\.test\.[^/]+$/, path)
+    }
+    for (const artifact of [
+      'templates/board-pm.md',
+      'docs/board-operations.md',
+      'docs/board-source.md',
+      'docs/scheduled-tasks.md',
+      'docs/human-actions.md',
+      ...['', '-cli', '-guard', '-launch', '-mcp', '-paths', '-preview', '-schema', '-store', '-terminal', '-view']
+        .map(part => `crew-ui/human-action${part || 's'}.mjs`),
+      'crew-ui/board-operations.mjs',
+      'crew-ui/board-source.mjs',
+      'crew-ui/board-policy.mjs',
+      'crew-ui/board-storage.mjs',
+      'crew-ui/board-mcp.mjs',
+      'crew-ui/scheduler.mjs',
+      'crew-ui/schedule-recurrence.mjs',
+    ]) assert.ok(packed.has(artifact), `npm package is missing ${artifact}`)
     const tarball = join(root, pack.filename)
     npm(root, 'install', '--global', '--prefix', prefix, tarball)
     return tarball
@@ -124,7 +144,10 @@ function roleUi(html, data, {hash = '',mode = 'project-transcripts',storage = ne
     get firstElementChild() { return this.children[0] }
     get lastElementChild() { return this.children.at(-1) }
     closest() { return this }
-    querySelector() { return null }
+    querySelector(query) {
+      return descendants(this, child => child.tag === query ||
+        (query === '[role=status]' && child.attributes.role === 'status'))[0] ?? null
+    }
     querySelectorAll(query) { return query === '[data-thread]' ? descendants(this, child => !!child.dataset.thread) : [] }
     contains(node) { return node === this || descendants(this, child => child === node).length > 0 }
     setAttribute(key,value) { this.attributes[key] = value }
@@ -139,15 +162,22 @@ function roleUi(html, data, {hash = '',mode = 'project-transcripts',storage = ne
     typeof child === 'string' ? [] : [...(match(child) ? [child] : []), ...descendants(child,match)])
   const body = node => [node.textContent,...node.children.map(child => typeof child === 'string' ? child : body(child))].filter(Boolean).join(' ')
   const document = {documentElement:{dataset:{ui:mode}}, querySelector:select,
+    querySelectorAll:query => query === '#thread-list [data-thread]' ? select('#thread-list').querySelectorAll('[data-thread]') : [],
     createElementNS:(_namespace,tag) => new Node(tag),
     createElement:tag => new Node(tag), createTextNode:text => text}
   select('#task-handoff').append(new Node('summary'), new Node('div'))
+  const noteStatus = new Node('span')
+  noteStatus.setAttribute('role','status')
+  select('#personal-note').append(new Node('summary'), new Node('textarea'), noteStatus,
+    select('#note-retry'), select('#note-delete'))
+  select('#runner-version').append(new Node('summary'), new Node('p'))
   select('#activity').checked = true
   const location = new URL('http://fixture/#' + hash)
   const buttons = () => select('#timeline').querySelectorAll('[data-thread]')
   const labels = id => descendants(select(id),node => node.tag === 'strong').map(node => node.textContent)
   const click = button => button.onclick({preventDefault() {}})
   let hashchange
+  const local = new Map()
   let snapshot = data
   let notModified = false
   let elapsed = 0
@@ -162,12 +192,13 @@ function roleUi(html, data, {hash = '',mode = 'project-transcripts',storage = ne
     addEventListener() {}, ResizeObserver:class { observe() {} },
     getComputedStyle:() => ({columnGap:'12px', paddingLeft:'0px', paddingRight:'0px'}),
     matchMedia:() => ({matches:false}),
-    document, location, URL, URLSearchParams, AbortSignal, setInterval() {}, setTimeout() {},
+    document, location, URL, URLSearchParams, AbortSignal, setInterval() {}, setTimeout() {}, requestAnimationFrame() {},
     Date:class extends Date { static now() { return super.now() + elapsed } },
     crypto:{randomUUID:() => '00000000-0000-4000-8000-' + String(++nextId).padStart(12,'0')},
     sessionStorage:{getItem:key => storage.get(key),setItem:(key,value) => storage.set(key,value)},
+    localStorage:{getItem:key => local.get(key) ?? null,setItem:(key,value) => local.set(key,value),removeItem:key => local.delete(key)},
     history:{replaceState:(_state,_title,url) => { location.hash = url.hash }, pushState:(_state,_title,url) => { location.hash = url.hash }},
-    window:{addEventListener:(_, listener) => { hashchange = listener }},
+    window:{addEventListener:(event, listener) => { if (event === 'hashchange') hashchange = listener }},
     fetch:async (path,options) => {
       if (path === 'events') return notModified ? {status:304} : {ok:true, json:async () => snapshot, headers:{get:() => null}}
       requests.push({path,options})
@@ -196,7 +227,9 @@ async function checkRoleView(html, data, task, threadId) {
   hashchange()
   assert.equal(select('#thread-pane').hidden,false)
   assert.equal(select('#native-heading').textContent,'Revisor')
-  assert.deepEqual(labels('#native-timeline'),['Usuario','Revisor','Revisor'])
+  // The tool call is a shared card: a group title, then the tool's own name (the role moved to the card's detail line).
+  assert.deepEqual(labels('#native-timeline'),['Usuario','Revisor','1 llamada a una herramienta','fixture-tool'])
+  assert.match(body(select('#native-timeline')),/Revisor/)
   assert.match(select('#native-subtitle').textContent,/Ejecución 1.*Codex.*Solo lectura/)
   assert.doesNotMatch(select('#native-subtitle').textContent,/00000000/)
   click(select('#thread-back'))
@@ -255,28 +288,20 @@ async function checkRoleView(html, data, task, threadId) {
   hashchange()
 
   const trigger = buttons()[2]
-  const openLabel = trigger.attributes['aria-label']
   const directHref = trigger.href
+  const row = id => select('#thread-list').querySelectorAll('[data-thread]').find(node => node.dataset.thread === id)
   click(trigger)
   assert.equal(select('#thread-pane').hidden,false)
   assert.equal(document.activeElement,select('#thread-back'))
-  assert.equal(trigger.attributes['aria-expanded'],'true')
-  assert.equal(trigger.textContent,'Cerrar conversación')
-  assert.match(trigger.attributes['aria-label'],/^Cerrar conversación de Desarrollador, ejecución 2 · /)
-  assert.ok(buttons().filter(link => link !== trigger).every(link => link.textContent === 'Abrir conversación'))
   click(trigger)
   assert.equal(select('#thread-pane').hidden,true)
-  assert.equal(document.activeElement,trigger)
+  assert.equal(document.activeElement,row(trigger.dataset.thread))
   assert.equal(location.hash,'#ticket=' + task)
   assert.equal(trigger.href,directHref)
   assert.equal(trigger.textContent,'Abrir conversación')
-  assert.equal(trigger.attributes['aria-label'],openLabel)
-  assert.equal(trigger.attributes['aria-expanded'],'false')
 
   click(buttons()[1])
   click(trigger)
-  assert.equal(buttons()[1].textContent,'Abrir conversación')
-  assert.equal(buttons()[1].attributes['aria-expanded'],'false')
   assert.equal(select('#native-heading').textContent,'Desarrollador')
   assert.match(select('#native-subtitle').textContent,/Ejecución 2/)
   assert.match(body(select('#native-timeline')),/developer 8 reply/)
@@ -292,8 +317,7 @@ async function checkRoleView(html, data, task, threadId) {
   assert.match(location.hash,new RegExp('ticket=' + task))
   assert.equal(buttons().length,5)
   const refreshedTrigger = buttons().find(link => link.dataset.thread === threadId('8'))
-  assert.equal(refreshedTrigger.textContent,'Cerrar conversación')
-  assert.equal(refreshedTrigger.attributes['aria-expanded'],'true')
+  assert.ok(refreshedTrigger)
   snapshot = {...snapshot,events:snapshot.events.filter(event => event.sessionId !== threadId('8'))}
   fixture.snapshot = snapshot
   await ui.refresh()
@@ -343,6 +367,32 @@ function ticketChatFixture() {
   ],usage:{}}
   return {html,data,thread,message}
 }
+
+test('project refresh keeps notes local to each task and updates runner warnings', async () => {
+  const {html,data} = ticketChatFixture()
+  const {ui,select,click,requests} = roleUi(html,data,{hash:'ticket=ONE'})
+  const choose = ticket => click(select('#sessions').children.find(button => button.dataset.ticket === ticket))
+  const note = select('#personal-note')
+  const input = note.querySelector('textarea')
+  const warning = select('#runner-version')
+  await ui.refresh()
+  assert.equal(note.hidden,false)
+  assert.equal(warning.hidden,true)
+  input.value = 'Private reminder'
+  input.oninput()
+  assert.equal(note.querySelector('[role=status]').textContent,'Guardada')
+  choose('TWO')
+  assert.equal(input.value,'')
+  data.runnerVersion = {server:{kind:'DEV',revision:'aaaaaaa'},runner:{revision:'bbbbbbb'},
+    entry:'entry.mjs',different:['revisión'],unknown:[]}
+  await ui.refresh()
+  assert.equal(warning.hidden,false)
+  assert.match(warning.querySelector('summary').textContent,/aaaaaaa.*bbbbbbb/)
+  assert.match(warning.querySelector('p').textContent,/entry\.mjs/)
+  choose('ONE')
+  assert.equal(input.value,'Private reminder')
+  assert.doesNotMatch(JSON.stringify(requests),/Private reminder/)
+})
 
 test('project ticket chat keeps the pane open and remembers exact conversations per ticket', async () => {
   const {html,data,thread} = ticketChatFixture()
@@ -1023,6 +1073,21 @@ console.log(JSON.stringify({type: 'turn.completed'}))
     linkSync(tasks, hardlink)
     assert.equal(evolve(['--contribute', 'history-alias']).status, 1)
   }
+})
+
+test('the installed crew ships the human action queue and its owner CLI refuses a decision without a terminal', t => {
+  const { root, cli } = installedCrew(t)
+  const cwd = join(root,'owner')
+  mkdirSync(cwd)
+  execFileSync(cli,['init'],{cwd,encoding:'utf8',stdio:'pipe'})
+  // The option follows the command, exactly as the dashboard's terminal handoff writes it. Nothing is proposed or run.
+  const owner = (...args) => spawnSync(cli,['actions','--state-root','.',...args],{cwd,encoding:'utf8',input:''})
+  const listed = owner('list','--json')
+  assert.equal(listed.status,0,listed.stderr)
+  assert.deepEqual(JSON.parse(listed.stdout),[])
+  const refused = owner('run','00000000-0000-4000-8000-000000000001')
+  assert.equal(refused.status,2,refused.stderr)
+  assert.match(refused.stderr,/Refused/)
 })
 
 test('the installed tool maker keeps tested recipes local and reuses them without a model', t => {

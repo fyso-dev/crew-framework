@@ -6,6 +6,7 @@
 // history, or a native transcript whose recorded directory lies in that ticket's worktree folder. Browser/page state is
 // never consulted. A UUID that also belongs to another ticket (or to an operator conversation) is refused, and so is a
 // transcript recorded outside this workspace. Nothing here writes, signals or creates anything.
+import { baseRunLabel } from './run-label.mjs'
 import { visibleRequest } from '../tools/project-goal.mjs'
 import { constants } from 'node:fs'
 import { open, readdir, realpath } from 'node:fs/promises'
@@ -70,6 +71,7 @@ export async function ticketRuns(state, ticket) {
     const execution = /^(START|END|FAIL)\b.* execution=([a-f0-9-]{36})$/.exec(detail)
     if (session !== ticket || !identity.startsWith('requested_by=') || !execution) continue
     const run = runs.get(execution[2]) ?? {executionId:execution[2], agent:identity.slice(13), label:action, model:/ model=(\S+)/.exec(detail)?.[1] ?? null, start:null, end:null, exit:null, closed:null}
+    if (run.agent !== identity.slice(13) || run.label !== action || (!run.start && execution[1] !== 'START')) continue
     if (execution[1] === 'START') run.start = time
     else {
       run.end = time
@@ -82,7 +84,7 @@ export async function ticketRuns(state, ticket) {
   const list = [...runs.values()].filter(run => run.start).sort((a, b) => a.start.localeCompare(b.start))
   // The heartbeat file is named after (execution, start time, session, agent, action), exactly as `crew run` derived it.
   const events = list.map(run => ({executionId:run.executionId, time:run.start, session:ticket, agent:run.agent, action:run.label, text:'START '}))
-    .concat(list.filter(run => run.closed).map(run => ({executionId:run.executionId, time:run.end, text:run.closed + ' ' })))
+    .concat(list.filter(run => run.closed).map(run => ({executionId:run.executionId, time:run.end, session:ticket, agent:run.agent, action:run.label, text:run.closed + ' ' })))
   await readHeartbeats(state, events).catch(() => {})
   for (const run of list) {
     const beat = events.find(event => event.executionId === run.executionId && event.text === 'START ')
@@ -91,8 +93,6 @@ export async function ticketRuns(state, ticket) {
   }
   return {runs:list, partial:Boolean(log?.cut), logFound:Boolean(log)}
 }
-
-const baseLabel = label => label.replace(/\.run-[a-f0-9]{32}$/, '')
 
 /** Session id a run belongs to: an explicit binding first, then the unique known session with the label's 8-hex prefix. */
 async function bindRuns(state, ticket, runs, knownIds) {
@@ -107,7 +107,7 @@ async function bindRuns(state, ticket, runs, knownIds) {
     }
     id ??= history[[run.start, ticket, run.agent, run.label].join('|')] ?? null
     if (!uuidPattern.test(id ?? '')) {
-      const prefix = /^claude-([0-9a-f]{8})$/.exec(baseLabel(run.label))?.[1]
+      const prefix = /^claude-([0-9a-f]{8})$/.exec(baseRunLabel(run.label))?.[1]
       const candidates = prefix ? knownIds.filter(known => known.startsWith(prefix)) : []
       id = candidates.length === 1 ? candidates[0] : null
     }

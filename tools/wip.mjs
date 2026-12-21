@@ -2,7 +2,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { readHeartbeats } from './run-liveness.mjs'
+import { baseRunLabel } from '../crew-ui/run-label.mjs'
+import { closedExecutions, executionKey, readHeartbeats } from './run-liveness.mjs'
 import { classifyLock } from '../crew-ui/task-locks.mjs'
 
 const defaults = { stage:4, developer:2, stages:{dev:'developer',review:'reviewer',qa:'qa',doc:'doc'}, fixed:[] }
@@ -44,13 +45,13 @@ export async function capacity(state, config, can, requestedAgent) {
     return [{ time, session, agent: identity.replace(/^requested_by=/, ''), action,
       executionId: execution?.[1], text: execution ? detail.slice(0, execution.index) : detail }]
   })
-  await readHeartbeats(state, events)
+  const ended = closedExecutions(events)
+  await readHeartbeats(state, events, ended)
 
   // Solo corridas de agente (claude-xxxxxxxx); `crew context` y `say` no ocupan cupo.
   const latest = new Map()
-  const ended = new Set(events.filter(e => /^(END|FAIL) /.test(e.text)).map(e => e.executionId))
   for (const e of events)
-    if (e.executionId && /^(claude|codex)-[0-9a-f]{8}$/.test(e.action) && e.text.startsWith('START '))
+    if (e.executionId && /^(claude|codex)-[0-9a-f]{8}$/.test(baseRunLabel(e.action)) && e.text.startsWith('START '))
       latest.set(e.session, e)
 
 
@@ -67,7 +68,7 @@ export async function capacity(state, config, can, requestedAgent) {
   }
   const live = [], cut = []
   for (const e of latest.values()) {
-    if (ended.has(e.executionId)) continue
+    if (ended.has(executionKey(e))) continue
     const item = { session: e.session, agent: e.agent, since: e.time }
     if (e.live) live.push(item)
     else if (locks.has(e.session)) live.push({ ...item, doubtful: true }) // ante la duda, ocupa cupo
