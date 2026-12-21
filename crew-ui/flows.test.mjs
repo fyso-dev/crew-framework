@@ -39,8 +39,8 @@ async function project(t, steps = [dev], after = [], native = false) {
   const retry = attemptId => retryFlow({state,task,attemptId,source:'ui'})
 
   // Keep real claims, queue and evidence checks. Only the provider boundary is replaced.
-  const tick = (result = 'OK', exit = 0) => runDue({
-    state, now:() => Date.now()+1000, identity:async () => ({started:'fixture'}),
+  const tick = (result = 'OK', exit = 0, at) => runDue({
+    state, now:() => at ?? Date.now()+1000, identity:async () => ({started:'fixture'}),
     dispatch:async job => {
       dispatched.push(job)
       const {session,agent} = job.target
@@ -59,6 +59,20 @@ async function project(t, steps = [dev], after = [], native = false) {
     },
   })
   return {state,options,view,retry,tick,dispatched,dagu}
+}
+
+async function raceRecovery(p) {
+  await Promise.all([p.tick(),p.tick(),p.tick()])
+  // Another pass can claim the new job before the publisher releases the
+  // task lock. Only that specific refusal can defer dispatch until backoff.
+  const pending = (await listJobs(p.state)).filter(job => job.status === 'pending')
+  if (!pending.length) return
+  assert.equal(pending.length,1)
+  const [job] = pending
+  assert.equal(job.error,'Task ownership busy')
+  assert.ok(Number.isFinite(job.nextAttemptMs))
+  await p.tick('OK',0,job.nextAttemptMs)
+  assert.equal(p.dispatched.at(-1)?.id,job.id)
 }
 
 test('one Crew session, fresh native IDs, frozen steps and exactly one pair of completion jobs', async t => {
@@ -464,7 +478,7 @@ test('a start committed by Dagu before a lost response resumes the same run exac
   assert.equal(reserved.status,'starting')
   assert.equal(reserved.dagu.pending,'start')
   assert.deepEqual(await listJobs(p.state),[])
-  await Promise.all([p.tick(),p.tick()])
+  await raceRecovery(p)
   assert.deepEqual(p.dagu.starts.map(item => item.dagRunId),[reserved.dagu.runId])
   assert.equal(p.dispatched.length,1)
 })
@@ -552,7 +566,7 @@ for (const interrupted of [true,false]) {
     assert.deepEqual(engine.mutations,[original])
     assert.equal((await p.view()).status,interrupted ? 'advancing' : 'blocked')
 
-    await Promise.all([tick(),tick(),tick()])
+    await raceRecovery(p)
     assert.deepEqual(dispatched.map(job => job.target.agent),interrupted ? ['developer','reviewer'] : ['developer'])
     assert.equal((await listJobs(state)).filter(job => job.target.agent === 'reviewer').length,Number(interrupted))
     assert.deepEqual(engine.mutations.filter(mutation => mutation.nodeId === original.nodeId),[original])
@@ -570,7 +584,7 @@ test('a lost completion response recovers the same transition and publishes one 
   assert.deepEqual(p.dagu.mutations,[{
     verb:'complete',nodeId:'stage_1',receipt:p.dispatched[0].id,iteration:0,
   }])
-  await Promise.all([p.tick(),p.tick(),p.tick()])
+  await raceRecovery(p)
   assert.deepEqual(p.dispatched.map(job => job.target.agent),['developer','reviewer'])
   assert.equal((await listJobs(p.state)).filter(job => job.target.agent === 'reviewer').length,1)
   await p.tick()
@@ -622,7 +636,7 @@ test('a lost native push-back response cannot release the same return twice', as
   await advanceFlows(p.state)
   const pushes = () => p.dagu.mutations.filter(({verb}) => verb === 'push-back')
   assert.deepEqual(pushes(),[{verb:'push-back',nodeId:'stage_2',receipt:p.dispatched[1].id,iteration:0}])
-  await Promise.all([p.tick(),p.tick(),p.tick()])
+  await raceRecovery(p)
   assert.deepEqual(p.dispatched.map(job => job.target.agent),['developer','reviewer','developer'])
   assert.equal(pushes().length,1)
   assert.equal((await p.view()).timeline.filter(event => event.event === 'returned').length,1)

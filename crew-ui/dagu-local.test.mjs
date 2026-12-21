@@ -66,8 +66,11 @@ test('Dagu resolves the selected project without falling back to another connect
 
 test('the Dagu command rejects invalid arguments, unsafe directories and missing binaries',async t => {
   const p = await project(t)
-  const run = (...args) => spawnSync(process.execPath,[cli,'dagu',...args],
-    {cwd:p.workspace,env:{PATH:join(p.workspace,'empty-bin')},encoding:'utf8'})
+  const env = {
+    PATH:join(p.workspace,'empty-bin'),
+    NODE_OPTIONS:'--import=data:text/javascript,'+encodeURIComponent(fakeDaguApi([[port,p]])),
+  }
+  const run = (...args) => spawnSync(process.execPath,[cli,'dagu',...args],{cwd:p.workspace,env,encoding:'utf8'})
   const invalid = run('--port','99999')
   assert.notEqual(invalid.status,0)
   assert.match(invalid.stderr,/Usage: crew dagu/)
@@ -77,7 +80,7 @@ test('the Dagu command rejects invalid arguments, unsafe directories and missing
   assert.notEqual(unsafe.status,0)
   assert.match(unsafe.stderr,/Unsafe Dagu project directory/)
   await rm(join(p.state,'scheduler'))
-  const absent = run()
+  const absent = run('--port',String(port))
   assert.notEqual(absent.status,0)
   assert.match(absent.stderr,/Dagu binary not found on PATH/)
   await assert.rejects(lstat(p.connection),{code:'ENOENT'})
