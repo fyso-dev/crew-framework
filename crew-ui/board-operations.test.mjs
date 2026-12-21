@@ -122,6 +122,59 @@ test('the schedule observes content changes, evidence expiry and removals, and p
   assert.equal(existsSync(target), false)
 })
 
+test('comparison spans manual refreshes and a failed dispatch retry from its last successful revision', async t => {
+  const {paths, settings, writeJson} = await setup(t)
+  let cards = [item(1, {prs:[pull()]}), item(2), item(3)]
+  const opts = {...paths, fetchItems:async () => cards, now:clock}
+  const a = await refreshBoardReport(opts)
+  cards = [item(1, {prs:[pull({head:'b'.repeat(40)})]}), item(3), item(4)]
+  const b = await refreshBoardReport(opts)
+  cards = [cards[0], item(3, {title:'Updated by operator'}), item(4), item(5)]
+  const c = await refreshBoardReport({...opts, now:later})
+  // Simulate two board gates with no successful launch between them.
+  const first = await boardScheduleGate({...opts, previousRevision:a.revision})
+  const retry = await boardScheduleGate({...opts, previousRevision:a.revision, now:later})
+  assert.deepEqual(first, {changed:true, revision:c.revision})
+  assert.deepEqual(retry, first)
+  assert.deepEqual((await readBoardReport(paths)).changes,
+    {added:[], changed:[], removed:[], unchanged:['PVTI_1', 'PVTI_3', 'PVTI_4', 'PVTI_5']})
+  const comparison = await readBoardReport({...paths, sinceRevision:a.revision})
+  assert.equal(comparison.comparison, 'revision')
+  assert.deepEqual(comparison.changes,
+    {added:['PVTI_4', 'PVTI_5'], changed:['PVTI_1', 'PVTI_3'], removed:['PVTI_2'], unchanged:[]})
+  assert.deepEqual((await readBoardReport({...paths, sinceRevision:b.revision})).changes,
+    {added:['PVTI_5'], changed:['PVTI_3'], removed:[], unchanged:['PVTI_1', 'PVTI_4']})
+  assert.deepEqual((await readBoardReport({...paths, sinceRevision:c.revision})).changes,
+    {added:[], changed:[], removed:[], unchanged:[]})
+  for (const sinceRevision of [null, 'f'.repeat(64)]) {
+    const fallback = await readBoardReport({...paths, sinceRevision})
+    assert.equal(fallback.comparison, 'baseline-unavailable')
+    assert.deepEqual(fallback.changes.added, cards.map(card => card.id))
+  }
+  await assert.rejects(readBoardReport({...paths, sinceRevision:'a'}), {statusCode:400})
+  await writeJson(settings, {...config, goal:{...config.goal, target:7}})
+  await refreshBoardReport(opts)
+  const newConfig = await readBoardReport({...paths, sinceRevision:c.revision})
+  assert.equal(newConfig.comparison, 'baseline-unavailable')
+  assert.deepEqual(newConfig.changes.added, cards.map(card => card.id))
+  assert.deepEqual(JSON.parse(await readFile(join(paths.state, 'scheduler/board-monitor/snapshot.json'), 'utf8')).history, [])
+})
+
+test('retained board revisions keep only bounded ID and evidence pairs', async t => {
+  const {paths} = await setup(t)
+  let change = 0
+  const opts = {...paths, fetchItems:async () => [item(1, {title:'Private title ' + change})], now:clock}
+  const first = await refreshBoardReport(opts)
+  for (change = 1; change <= 18; change++) await refreshBoardReport(opts)
+  const {history} = JSON.parse(await readFile(join(paths.state, 'scheduler/board-monitor/snapshot.json'), 'utf8'))
+  assert.equal(history.length, 16)
+  assert.ok(history.every(row => Object.keys(row).sort().join(',') === 'items,revision' && row.items[0][0] === 'PVTI_1'))
+  assert.doesNotMatch(JSON.stringify(history), /Private title/)
+  const report = await readBoardReport({...paths, sinceRevision:first.revision})
+  assert.equal(report.comparison, 'baseline-unavailable')
+  assert.deepEqual(report.changes.added, ['PVTI_1'])
+})
+
 test('human decisions reverify evidence, reject stale and forged selections, then preserve manual data and replay once', async t => {
   const {paths, target, writeJson, evidence} = await setup(t)
   const original = '# Existing approvals\n\n## Manual reference\nDo not rewrite.\n'
@@ -201,6 +254,28 @@ test('concurrent refresh and confirmation serialize without duplicate decisions 
   assert.deepEqual((await readBoardReport(paths)).pending, [])
   assert.equal((await readFile(target, 'utf8')).match(/<!-- crew-board-decision /g).length, 2)
   assert.equal(calls, 4)
+})
+
+test('a board refresh lock timeout is a retryable scheduler busy error', async t => {
+  const {paths} = await setup(t)
+  const {promise:entered, resolve:enter} = Promise.withResolvers()
+  const {promise:held, resolve:release} = Promise.withResolvers()
+  const first = refreshBoardReport({...paths, now:clock, fetchItems:async () => {
+    enter()
+    await held
+    return [item(1)]
+  }})
+  await entered
+  let time = Date.now()
+  const timer = t.mock.method(Date, 'now', () => time += 31_000)
+  try {
+    await assert.rejects(boardScheduleGate({...paths, fetchItems:async () => assert.fail('lock held')}),
+      {code:'busy', statusCode:503})
+  } finally {
+    timer.mock.restore()
+    release()
+    await first
+  }
 })
 
 test('private files reject unsafe links and decision scope can be narrower than monitoring', async t => {

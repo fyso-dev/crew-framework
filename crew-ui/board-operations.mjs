@@ -7,6 +7,7 @@ const digest = value => createHash('sha256').update(JSON.stringify(value)).diges
 const timestamp = now => new Date(typeof now === 'function' ? now() : now ?? Date.now()).toISOString()
 const emptyChanges = () => ({added:[], changed:[], removed:[], unchanged:[]})
 const revisionPattern = /^[a-f0-9]{64}$/
+const priorRevisionLimit = 16
 const configuration = async paths => validateBoardConfig(await readBoardJson(paths.config))
 const itemRef = item => item.repo && item.number ? `${item.repo}#${item.number}` : item.id
 const escaped = value => String(value ?? '').replace(/[\r\n\u2028\u2029]/g, ' ')
@@ -42,7 +43,9 @@ function renderAnnex(report) {
     '# Board monitor', '', `Checked ${report.checkedAt} · Revision ${report.revision}`, '',
     `Open ${counts.open} · Unresolved ${counts.unresolved} · Without evidence ${counts.unevidenced} · Linked tickets ${counts.traceable} · Verified delivery ${counts.delivered} · Awaiting decision ${counts.pending}`,
     `Baseline ${goal.baseline ?? 'unset'} · Target ${goal.target ?? 'unset'} · Due ${goal.dueDate ?? 'unset'}`, '',
-    '## Changes', '', changeGroup('Added', changes.added), changeGroup('Changed', changes.changed),
+    '## Changes', '',
+    ...(report.comparison === 'baseline-unavailable' ? ['Comparison baseline unavailable. Showing the current inventory.', ''] : []),
+    changeGroup('Added', changes.added), changeGroup('Changed', changes.changed),
     changeGroup('Removed', changes.removed), `- Unchanged (${changes.unchanged.length})`, '',
     '## Items and evidence',
   ]
@@ -58,7 +61,26 @@ function renderAnnex(report) {
   return lines.join('\n') + '\n'
 }
 
-function currentReport(config, snapshot = null, decisions = new Map()) {
+function compareRevision(snapshot, sinceRevision) {
+  const changes = emptyChanges()
+  if (snapshot?.revision === sinceRevision) return {comparison:'revision', sinceRevision, changes}
+  const baseline = snapshot?.history?.find(entry => entry.revision === sinceRevision)
+  const current = new Map((snapshot?.items ?? []).map(({id, basis}) => [id, basis]))
+  if (!baseline) {
+    changes.added = [...current.keys()].sort()
+    return {comparison:'baseline-unavailable', sinceRevision, changes}
+  }
+  const prior = new Map(baseline.items)
+  for (const id of [...new Set([...prior.keys(), ...current.keys()])].sort()) {
+    if (!prior.has(id)) changes.added.push(id)
+    else if (!current.has(id)) changes.removed.push(id)
+    else if (prior.get(id) !== current.get(id)) changes.changed.push(id)
+    else changes.unchanged.push(id)
+  }
+  return {comparison:'revision', sinceRevision, changes}
+}
+
+function currentReport(config, snapshot = null, decisions = new Map(), sinceRevision) {
   const items = (snapshot?.items ?? []).map(({basis, ...item}) => ({
     ...item, decision:decisions.get(`${item.id} ${basis}`) ?? null,
   }))
@@ -76,6 +98,7 @@ function currentReport(config, snapshot = null, decisions = new Map()) {
     counts, changes:snapshot?.changes ?? emptyChanges(), pending, items,
     goal:{...(config?.goal ?? {baseline:null, target:null, dueDate:null, openStatuses:[]}),
       openCount:counts.open, unresolvedCount:counts.unresolved, unevidencedCount:counts.unevidenced},
+    ...(sinceRevision === undefined ? {} : compareRevision(snapshot, sinceRevision)),
   }
   return {...report, markdown:renderAnnex(report)}
 }
@@ -120,18 +143,25 @@ async function refreshSnapshot({paths, config, fetchItems, workspace, now, prese
     const basis = old && (same || !changed.has(item.id)) ? old.basis : digest([item.id, revision])
     return {...item, basis}
   })
-  const snapshot = {version:1, configKey, fingerprint, checkedAt, revision, changes, items}
+  const history = comparable?.history ?? []
+  const retained = !same && comparable
+    ? [...history.slice(1 - priorRevisionLimit), {revision:comparable.revision, items:comparable.items.map(({id, basis}) => [id, basis])}]
+    : history
+  const snapshot = {version:1, configKey, fingerprint, checkedAt, revision, changes, items, history:retained}
   await replaceBoardFile(paths.snapshot, JSON.stringify(snapshot) + '\n')
   return snapshot
 }
 
-export async function readBoardReport({workspace, state}) {
+export async function readBoardReport({workspace, state, sinceRevision}) {
+  if (sinceRevision !== undefined && sinceRevision !== null &&
+      (typeof sinceRevision !== 'string' || !revisionPattern.test(sinceRevision)))
+    throw statusError('Expected a board revision for comparison', 400)
   const paths = await boardPaths(workspace, state)
   const config = await configuration(paths)
-  if (!config) return currentReport(null)
+  if (!config) return currentReport(null, null, undefined, sinceRevision)
   const snapshot = await readSnapshot(paths)
-  if (snapshot?.configKey !== digest(config)) return currentReport(config)
-  return currentReport(config, snapshot, recordedDecisions(await readBoardFile(paths.decisions)))
+  if (snapshot?.configKey !== digest(config)) return currentReport(config, null, undefined, sinceRevision)
+  return currentReport(config, snapshot, recordedDecisions(await readBoardFile(paths.decisions)), sinceRevision)
 }
 
 export async function readBoardMetadata({workspace, state}) {

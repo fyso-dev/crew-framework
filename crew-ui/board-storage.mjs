@@ -105,7 +105,8 @@ export async function withBoardLock(paths, work) {
     for (;;) {
       try { db.exec('BEGIN IMMEDIATE'); break } catch (error) {
         if (error.errcode !== 5 && error.errcode !== 6) throw error
-        if (Date.now() >= deadline) throw statusError('Board monitor is busy refreshing', 503)
+        if (Date.now() >= deadline)
+          throw Object.assign(statusError('Board monitor is busy refreshing', 503), {code:'busy'})
         await delay(30)
       }
     }
