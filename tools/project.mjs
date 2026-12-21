@@ -21,7 +21,8 @@ import { fileURLToPath } from 'node:url'
 
 const coreInstructionsPath = fileURLToPath(new URL('../core/AGENTS.md', import.meta.url))
 const privateIgnoreRules = ['/history/', '/debug/', '/live.log', '/sessions/', '/proposals/',
-  '/operator-chat/', '/recovery/', '/optimization/', '/scheduler/']
+  '/operator-chat/', '/recovery/', '/optimization/', '/scheduler/',
+  '/board-monitor.json', '/board-evidence.json', '/board-state.md', '/.board-state.md.*.tmp']
 
 function parseVersion(value) {
   if (typeof value !== 'string' || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(value)) {

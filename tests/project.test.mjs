@@ -175,12 +175,13 @@ test('reports compatibility only for an exact pin and rejects downgrade, major j
   assert.equal(config.purpose, 'local')
 }))
 
-test('private chat, recovery and measurements are ignored by Git after init and compatible updates', () => inProject(() => {
+test('private chat, recovery, measurements and board records are ignored after init and compatible updates', () => inProject(() => {
   execFileSync('git',['init','--quiet'])
   initialize(version)
   const file = '.crew/.gitignore'
   const privateFiles = ['operator-chat/thread.json','recovery/task/work.patch',
-    'optimization/roles.json','optimization/launches/model.json','history/pending/file','history/batch.events.head']
+    'optimization/roles.json','optimization/launches/model.json','history/pending/file','history/batch.events.head',
+    'board-monitor.json','board-evidence.json','board-state.md','.board-state.md.sample.tmp','scheduler/board-monitor/snapshot.json']
     .map(s => '.crew/'+s)
   const check = () => {
     const output = execFileSync('git',['check-ignore','--no-index','--stdin'],{
@@ -189,11 +190,13 @@ test('private chat, recovery and measurements are ignored by Git after init and 
     assert.deepEqual(output.trim().split('\n'),privateFiles)
   }
   check()
+  writeFileSync('.crew/board-state.md', 'Existing manual decision\n')
   writeFileSync(file,'/custom/\n/agents/tool-maker.md')
   assert.throws(() => update('1.0.0'),/major/)
   assert.equal(readFileSync(file,'utf8'),'/custom/\n/agents/tool-maker.md')
   update(version)
   check()
+  assert.equal(readFileSync('.crew/board-state.md','utf8'), 'Existing manual decision\n')
   const bytes = readFileSync(file,'utf8')
   assert.ok(bytes.startsWith('/custom/\n/agents/tool-maker.md\n'))
   update(version)

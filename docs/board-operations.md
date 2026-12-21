@@ -1,0 +1,73 @@
+# Board monitoring
+
+Crew can inspect a single GitHub Projects board for a project with `.crew/board-monitor.json`. Create the file locally. Leaving it absent or setting `"enabled": false` disables monitoring. The GitHub credentials used to read the project must already have access to the configured board and its repositories.
+
+```json
+{
+  "owner": "example-org",
+  "number": 41,
+  "assignee": "example-user",
+  "statusField": "Status",
+  "ticketField": "Tarea",
+  "ticketPrefix": "EX",
+  "goal": {
+    "openStatuses": ["Pendiente", "Completado"],
+    "baseline": 20,
+    "target": 8,
+    "dueDate": "2027-01-31"
+  },
+  "rules": {
+    "owner": "project-owner",
+    "deliveryBranches": ["develop", "main"],
+    "runStatuses": ["Completado"],
+    "boardStateFormat": "etendo"
+  }
+}
+```
+
+Use exact board status names in `goal.openStatuses`, or omit that list to count every open item in the configured board scope. The baseline, target and due date are the operator's goal, and the observed open count comes from the board. The unresolved count measures open items awaiting verified delivery. The unevidenced count measures open items without a linked ticket, verified delivery or current scoped Datadog proof. A linked ticket establishes traceability. Verified delivery requires dated merged PR evidence and successful checks on an explicitly configured delivery branch, with no other unresolved PR evidence. A run in a status such as `Completado` still needs delivery evidence.
+
+Monitoring and human review cover every open board item returned for the assignee. Set `rules.decisionStatuses` to a list of exact status names when only those statuses should be eligible for decisions. The report dates a ticket link at its first verified observation in the current snapshot history.
+
+## Local evidence
+
+Keep the optional `.crew/board-evidence.json` file private. Record operator-verified observations with exact item ID and repository from the report. Times are UTC ISO 8601. Crew uses these observations as evidence, preserves their original dates, and evaluates expiration at each refresh.
+
+```json
+{
+  "version": 1,
+  "observations": [
+    {
+      "kind": "datadog",
+      "itemId": "PVTI_example",
+      "repo": "example-org/example-repo",
+      "at": "2026-12-21T12:00:00Z",
+      "url": "https://app.datadoghq.com/logs?query=example",
+      "scope": "production example-repo incident EX-123",
+      "windowStart": "2026-12-07T12:00:00Z",
+      "windowEnd": "2026-12-21T12:00:00Z",
+      "occurrences": 0,
+      "expiresAt": "2026-12-22T12:00:00Z"
+    },
+    {
+      "kind": "dagu",
+      "itemId": "PVTI_example",
+      "repo": "example-org/example-repo",
+      "at": "2026-12-20T08:00:00Z",
+      "url": "https://dagu.example.com/dags/cleanup",
+      "outcome": "succeeded",
+      "expiresAt": "2026-12-22T08:00:00Z"
+    }
+  ]
+}
+```
+
+A stale-candidate recommendation requires a current, scoped Datadog observation covering at least 14 days with zero recurrences and an item with no linked PR. Datadog expiry must be within 24 hours of the observed window end. Record a failed query with `"outcome": "failed"` and omit `occurrences`. A newer conflicting observation, an expired observation, a failed query, or activity dates by themselves leave the item for its owner to review. A Dagu run observation documents a run result. Crew reads these files and GitHub data without running external work.
+
+## Report and decisions
+
+The report records added, changed, removed and unchanged IDs, open items, items without evidence, pending decisions, and an annex with links and dates. Crew keeps the last verified snapshot under `.crew/scheduler/board-monitor/` with private file permissions. Failed fetches leave it available. An unchanged poll keeps the same evidence revision. Relevant changes include PR head, check result, activity and evidence expiry.
+
+Confirm individual items or batches in the operator UI. Crew verifies the current board evidence before recording a decision and returns the latest report if the selected view has gone stale. Every decision names concrete items and is bound to the observed evidence. Crew appends decisions to local `.crew/board-state.md`, preserving previous entries and manual sections. `rules.boardStateFormat: "etendo"` uses the seven-column table under a distinct heading outside the dispatcher's executable batch format. A rejection uses a separate decision list. An approval records acceptance of the recommendation for owner review and leaves external decisions to the operator.
+
+Recurring checks compare the current evidence revision against the series cursor. Evidence collection and human decisions use the project's local state. Only the schedule's own settings determine whether a changed revision should resume a conversation.

@@ -1,0 +1,223 @@
+import {createHash} from 'node:crypto'
+import {fetchBoardItems, diffBoardItems} from './board-source.mjs'
+import {assessBoardItem, boardObservations, itemMeaning, normalizeBoardItems, statusError, validId, validateBoardConfig} from './board-policy.mjs'
+import {boardPaths, readBoardFile, readBoardJson, readSnapshot, replaceBoardFile, withBoardLock} from './board-storage.mjs'
+
+const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+const timestamp = now => new Date(typeof now === 'function' ? now() : now ?? Date.now()).toISOString()
+const emptyChanges = () => ({added:[], changed:[], removed:[], unchanged:[]})
+const revisionPattern = /^[a-f0-9]{64}$/
+const configuration = async paths => validateBoardConfig(await readBoardJson(paths.config))
+const itemRef = item => item.repo && item.number ? `${item.repo}#${item.number}` : item.id
+const escaped = value => String(value ?? '').replace(/[\r\n\u2028\u2029]/g, ' ')
+  .replace(/[&<>"'|`*_[\]\\~]/g, char => `&#${char.charCodeAt(0)};`)
+const safeLink = (label, url) => url ? `[${escaped(label)}](${url.replace(/[()'|`]/g, char => '%' + char.charCodeAt(0).toString(16))})` : escaped(label)
+
+function recordedDecisions(file) {
+  const decisions = new Map()
+  for (const match of (file?.text ?? '').matchAll(/^<!-- crew-board-decision ([A-Za-z0-9_-]+) -->$/gm)) {
+    let row
+    try { row = JSON.parse(Buffer.from(match[1], 'base64url').toString('utf8')) } catch { continue }
+    if (!row || !validId(row.id) || !revisionPattern.test(row.basis) || !revisionPattern.test(row.revision) ||
+        !['approve', 'reject'].includes(row.decision) || !Number.isFinite(Date.parse(row.at))) continue
+    const key = `${row.id} ${row.basis}`
+    if (!decisions.has(key)) decisions.set(key, {decision:row.decision, at:row.at, revision:row.revision})
+  }
+  return decisions
+}
+
+function evidenceText(row) {
+  const details = [row.at || 'date unavailable', row.expiresAt && `expires ${row.expiresAt}`,
+    row.windowStart && `window ${row.windowStart} to ${row.windowEnd}`, row.head && `head ${row.head}`,
+    row.base && `base ${row.base}`].filter(Boolean).join(' · ')
+  return `${safeLink(row.label, row.url)} (${escaped(details)})`
+}
+
+function renderAnnex(report) {
+  if (!report.enabled) return ''
+  if (!report.revision) return '# Board monitor\n\nNo verified snapshot yet.\n'
+  const {goal, counts, changes, items} = report
+  const changeGroup = (label, ids) => `- ${label} (${ids.length})${ids.length ? ' · ' + ids.map(escaped).join(', ') : ''}`
+  const lines = [
+    '# Board monitor', '', `Checked ${report.checkedAt} · Revision ${report.revision}`, '',
+    `Open ${counts.open} · Unresolved ${counts.unresolved} · Without evidence ${counts.unevidenced} · Linked tickets ${counts.traceable} · Verified delivery ${counts.delivered} · Awaiting decision ${counts.pending}`,
+    `Baseline ${goal.baseline ?? 'unset'} · Target ${goal.target ?? 'unset'} · Due ${goal.dueDate ?? 'unset'}`, '',
+    '## Changes', '', changeGroup('Added', changes.added), changeGroup('Changed', changes.changed),
+    changeGroup('Removed', changes.removed), `- Unchanged (${changes.unchanged.length})`, '',
+    '## Items and evidence',
+  ]
+  for (const item of items) {
+    lines.push('', `### ${safeLink(itemRef(item), item.url)} · ${escaped(item.title)}`, '',
+      `- Status · ${escaped(item.status ?? 'unset')}`,
+      `- ${item.recommendation.category} · ${item.recommendation.action} Owner · ${escaped(item.recommendation.owner)}`)
+    if (item.decision) lines.push(`- Human decision · ${item.decision.decision} · ${escaped(item.decision.at)} · ${item.decision.revision}`)
+    else if (item.decisionEligible) lines.push('- Awaiting human decision')
+    if (item.evidence.length) for (const row of item.evidence) lines.push(`- ${evidenceText(row)}`)
+    else lines.push('- No evidence available')
+  }
+  return lines.join('\n') + '\n'
+}
+
+function currentReport(config, snapshot = null, decisions = new Map()) {
+  const items = (snapshot?.items ?? []).map(({basis, ...item}) => ({
+    ...item, decision:decisions.get(`${item.id} ${basis}`) ?? null,
+  }))
+  const pending = items.filter(item => item.decisionEligible && !item.decision).map(item => item.id)
+  const counts = {total:items.length, open:0, unresolved:0, unevidenced:0, traceable:0, delivered:0, pending:pending.length}
+  for (const item of items) {
+    counts.open += Number(item.open)
+    counts.unresolved += Number(item.unresolved)
+    counts.unevidenced += Number(item.unevidenced)
+    counts.traceable += Number(item.traceable)
+    counts.delivered += Number(item.delivered)
+  }
+  const report = {
+    enabled:Boolean(config), checkedAt:snapshot?.checkedAt ?? null, revision:snapshot?.revision ?? null,
+    counts, changes:snapshot?.changes ?? emptyChanges(), pending, items,
+    goal:{...(config?.goal ?? {baseline:null, target:null, dueDate:null, openStatuses:[]}),
+      openCount:counts.open, unresolvedCount:counts.unresolved, unevidencedCount:counts.unevidenced},
+  }
+  return {...report, markdown:renderAnnex(report)}
+}
+
+async function refreshSnapshot({paths, config, fetchItems, workspace, now, preserveChanges = false}) {
+  const previous = await readSnapshot(paths)
+  const configKey = digest(config)
+  const comparable = previous?.configKey === configKey ? previous : null
+  const input = await fetchItems({workspace, config})
+  if (digest(await configuration(paths)) !== configKey)
+    throw statusError('Board monitor configuration changed during refresh. Review the new settings and retry.', 409)
+  const observations = boardObservations(await readBoardJson(paths.evidence))
+  const checkedAt = timestamp(now)
+  const oldItems = new Map((comparable?.items ?? []).map(item => [item.id, item]))
+  const assessed = normalizeBoardItems(input).map(item => {
+    const old = oldItems.get(item.id)
+    const observedAt = old?.ticket === item.ticket ? old.evidence.find(row => row.kind === 'ticket')?.at : undefined
+    return assessBoardItem(item, config, observations, checkedAt, observedAt)
+  })
+  const meanings = assessed.map(itemMeaning)
+  const fingerprint = digest([configKey, meanings])
+  const same = comparable?.fingerprint === fingerprint
+  const revision = same ? comparable.revision : digest([previous?.revision ?? null, fingerprint])
+  const changes = same && preserveChanges ? comparable.changes
+    : diffBoardItems((comparable?.items ?? []).map(itemMeaning), meanings)
+  if (!same || !preserveChanges) {
+    const changed = new Set(changes.changed)
+    const unchanged = new Set(changes.unchanged)
+    for (const meaning of meanings) {
+      const old = oldItems.get(meaning.id)
+      if (old && digest(itemMeaning(old)) !== digest(meaning)) {
+        changed.add(meaning.id)
+        unchanged.delete(meaning.id)
+      }
+    }
+    changes.changed = [...changed].sort()
+    changes.unchanged = [...unchanged].sort()
+  }
+  const changed = new Set([...changes.added, ...changes.changed])
+  const items = assessed.map(item => {
+    const old = oldItems.get(item.id)
+    const basis = old && (same || !changed.has(item.id)) ? old.basis : digest([item.id, revision])
+    return {...item, basis}
+  })
+  const snapshot = {version:1, configKey, fingerprint, checkedAt, revision, changes, items}
+  await replaceBoardFile(paths.snapshot, JSON.stringify(snapshot) + '\n')
+  return snapshot
+}
+
+export async function readBoardReport({workspace, state}) {
+  const paths = await boardPaths(workspace, state)
+  const config = await configuration(paths)
+  if (!config) return currentReport(null)
+  const snapshot = await readSnapshot(paths)
+  if (snapshot?.configKey !== digest(config)) return currentReport(config)
+  return currentReport(config, snapshot, recordedDecisions(await readBoardFile(paths.decisions)))
+}
+
+export async function readBoardMetadata({workspace, state}) {
+  const paths = await boardPaths(workspace, state)
+  const config = await configuration(paths)
+  const snapshot = config ? await readSnapshot(paths) : null
+  const usable = snapshot?.configKey === digest(config)
+  return {enabled:Boolean(config), revision:usable ? snapshot.revision : null, checkedAt:usable ? snapshot.checkedAt : null}
+}
+
+export async function refreshBoardReport({workspace, state, fetchItems = fetchBoardItems, now} = {}) {
+  const paths = await boardPaths(workspace, state)
+  if (!await configuration(paths)) return currentReport(null)
+  return withBoardLock(paths, async () => {
+    const config = await configuration(paths)
+    if (!config) return currentReport(null)
+    const decisions = recordedDecisions(await readBoardFile(paths.decisions))
+    const snapshot = await refreshSnapshot({paths, config, fetchItems, workspace, now})
+    return currentReport(config, snapshot, decisions)
+  })
+}
+
+export async function boardScheduleGate({workspace, state, previousRevision, fetchItems, now}) {
+  const report = await refreshBoardReport({workspace, state, fetchItems, now})
+  return {changed:Boolean(report.revision && report.revision !== previousRevision), revision:report.revision}
+}
+
+const stateColumns = '| # | Item | Category | Approved action | Evidence | Owner | State |'
+const stateDivider = '|---|---|---|---|---|---|---|'
+
+function decisionSection(config, items, entries, decision, at, revision) {
+  const action = decision === 'approve' ? 'approval' : 'rejection'
+  const lines = [
+    `## Board monitor ${action} batch · ${at}`, '',
+    `- Confirmation · Operator UI · ${at}`,
+    `- Evidence revision · ${revision}`, '',
+  ]
+  if (decision === 'approve' && config.rules.boardStateFormat === 'etendo') {
+    lines.push(stateColumns, stateDivider)
+    for (const [index, item] of items.entries()) {
+      const reference = [itemRef(item), item.ticket, `Board item ${item.id}`].filter(Boolean).map(escaped).join(' · ')
+      const attributions = item.evidence.map(evidenceText).join(' · ') || 'No current delivery evidence'
+      lines.push(`| ${index + 1} | ${reference} | ${item.recommendation.category} | ${item.recommendation.action} | ${attributions} | ${escaped(item.recommendation.owner)} | approved |`)
+    }
+  } else {
+    for (const item of items) {
+      lines.push(`- ${escaped(itemRef(item))} · Board item ${escaped(item.id)} · ${decision} · ${item.recommendation.category} · ${item.recommendation.action} Owner · ${escaped(item.recommendation.owner)}`)
+      for (const row of item.evidence) lines.push(`  - ${evidenceText(row)}`)
+    }
+  }
+  lines.push('', ...entries.map(entry => `<!-- crew-board-decision ${Buffer.from(JSON.stringify(entry)).toString('base64url')} -->`))
+  return lines.join('\n') + '\n'
+}
+
+function staleReport(report) {
+  return Object.assign(statusError('Board evidence changed. Review the refreshed report before deciding.', 409), {report})
+}
+
+export async function decideBoardItems({workspace, state, revision, ids, decision, human, fetchItems = fetchBoardItems, now} = {}) {
+  if (human !== true) throw statusError('Board decisions require manual confirmation in the operator UI', 403)
+  if (typeof revision !== 'string' || !revisionPattern.test(revision) || !Array.isArray(ids) || !ids.length ||
+      !ids.every(validId) || new Set(ids).size !== ids.length || !['approve', 'reject'].includes(decision))
+    throw statusError('Expected an evidence revision, explicit board items and a decision', 400)
+  const paths = await boardPaths(workspace, state)
+  if (!await configuration(paths)) throw statusError('Board monitoring is disabled', 409)
+  return withBoardLock(paths, async () => {
+    const config = await configuration(paths)
+    const previous = await readSnapshot(paths)
+    if (!config || previous?.configKey !== digest(config)) throw staleReport(currentReport(config))
+    const file = await readBoardFile(paths.decisions)
+    const recorded = recordedDecisions(file)
+    if (previous.revision !== revision) throw staleReport(currentReport(config, previous, recorded))
+    const snapshot = await refreshSnapshot({paths, config, fetchItems, workspace, now, preserveChanges:true})
+    if (snapshot.revision !== revision) throw staleReport(currentReport(config, snapshot, recorded))
+    const known = new Map(snapshot.items.map(item => [item.id, item]))
+    const items = ids.map(id => known.get(id))
+    if (items.some(item => !item?.decisionEligible)) throw statusError('Each decision must name an eligible board item', 400)
+    const prior = items.map(item => recorded.get(`${item.id} ${item.basis}`))
+    if (prior.every(row => row?.decision === decision)) return currentReport(config, snapshot, recorded)
+    if (prior.some(Boolean)) throw statusError('A decision already exists for one or more selected items', 409)
+    const at = snapshot.checkedAt
+    const entries = items.map(({id, basis}) => ({id, basis, revision, decision, at}))
+    const before = file?.text || ''
+    const separator = before ? (before.endsWith('\n') ? '\n' : '\n\n') : '# Board state\n\n'
+    const text = before + separator + decisionSection(config, items, entries, decision, at, revision)
+    await replaceBoardFile(paths.decisions, text, file?.stat ?? null)
+    return currentReport(config, snapshot, recordedDecisions({text}))
+  })
+}

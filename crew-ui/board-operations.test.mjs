@@ -1,0 +1,227 @@
+import assert from 'node:assert/strict'
+import {existsSync} from 'node:fs'
+import {link, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import test from 'node:test'
+import {boardScheduleGate, decideBoardItems, readBoardMetadata, readBoardReport, refreshBoardReport} from './board-operations.mjs'
+
+const clock = '2026-12-21T12:00:00.000Z'
+const later = '2026-12-21T13:00:00.000Z'
+const expired = '2026-12-22T12:00:00.000Z'
+const repo = 'example-org/example-repo'
+const config = {
+  owner:'example-org', number:41, assignee:'example-user', statusField:'Status', ticketField:'Tarea', ticketPrefix:'EX',
+  goal:{openStatuses:['Completado'], baseline:20, target:8, dueDate:'2027-01-31'},
+  rules:{deliveryBranches:['develop'], runStatuses:['Completado'], owner:'project-owner', boardStateFormat:'etendo'},
+}
+const item = (number, patch = {}) => ({
+  id:'PVTI_' + number, number, repo, type:'Issue', state:'OPEN', status:'Completado', title:'Issue ' + number,
+  url:`https://github.com/${repo}/issues/${number}`, assignees:['example-user'],
+  updatedAt:'2026-12-20T10:00:00Z', lastActivityAt:'2026-12-06T10:00:00Z', prs:[], ...patch,
+})
+const pull = (patch = {}) => ({
+  repo, number:31, url:`https://github.com/${repo}/pull/31`, state:'MERGED',
+  head:'a'.repeat(40), base:'develop', checks:'SUCCESS', mergeable:'UNKNOWN', reviewDecision:'APPROVED',
+  mergedAt:'2026-12-20T09:00:00Z', updatedAt:'2026-12-20T10:00:00Z', draft:false, ...patch,
+})
+const query = (number, patch = {}) => ({
+  kind:'datadog', repo, itemId:'PVTI_' + number, at:'2026-12-21T12:00:00Z',
+  url:'https://app.datadoghq.com/logs?query=example', scope:'production example-repo incident',
+  windowStart:'2026-12-07T12:00:00Z', windowEnd:'2026-12-21T12:00:00Z', occurrences:0, expiresAt:expired, ...patch,
+})
+
+async function setup(t, active = config) {
+  const workspace = await mkdtemp(join(tmpdir(), 'crew-board-'))
+  const state = join(workspace, '.crew')
+  await mkdir(state, {mode:0o700})
+  const target = join(state, 'board-state.md')
+  const evidence = join(state, 'board-evidence.json')
+  const settings = join(state, 'board-monitor.json')
+  const writeJson = (file, value) => writeFile(file, JSON.stringify(value), {mode:0o600})
+  if (active) await writeJson(settings, active)
+  t.after(() => rm(workspace, {recursive:true, force:true}))
+  return {paths:{workspace, state}, target, evidence, settings, writeJson}
+}
+
+test('board monitoring is opt-in and cannot read another project state', async t => {
+  const {paths} = await setup(t, null)
+  const fetchItems = async () => assert.fail('disabled board should not read GitHub')
+  assert.equal((await readBoardReport(paths)).enabled, false)
+  assert.deepEqual(await readBoardMetadata(paths), {enabled:false, revision:null, checkedAt:null})
+  assert.deepEqual(await boardScheduleGate({...paths, fetchItems}), {changed:false, revision:null})
+  assert.equal(existsSync(join(paths.state, 'scheduler')), false)
+  await assert.rejects(readBoardReport({...paths, state:tmpdir()}), {statusCode:400})
+})
+
+test('goal counts, traceability and delivery evidence follow distinct policies', async t => {
+  const {paths, evidence, target, writeJson} = await setup(t)
+  await writeJson(evidence, {version:1, observations:[
+    query(5), query(6, {at:'2026-12-21T11:59:00Z', windowEnd:'2026-12-21T11:59:00Z', expiresAt:'2026-12-22T11:59:00Z',
+      windowStart:'2026-12-07T11:59:00Z'}), query(6, {occurrences:undefined, outcome:'failed'}),
+    query(7, {windowStart:'2026-12-08T12:00:00Z'}),
+    {kind:'dagu', repo, itemId:'PVTI_1', at:'2026-12-20T09:00:00Z', expiresAt:expired,
+      url:'https://dagu.example.com/dags/example', outcome:'succeeded'},
+  ]})
+  const cards = [
+    item(1), item(2, {ticket:'EX-2'}), item(3, {prs:[pull()]}),
+    item(4, {prs:[pull(), pull({number:32, state:'OPEN', checks:'FAILURE', mergeable:'CONFLICTING'})]}),
+    item(5), item(6), item(7), item(8, {status:'Requiere humano'}),
+    item(9, {prs:[pull({base:'feature/old'})]}),
+  ]
+  const fetchItems = async () => cards
+  const report = await refreshBoardReport({...paths, fetchItems, now:clock})
+  assert.deepEqual(report.counts, {total:9, open:8, unresolved:7, unevidenced:5, traceable:1, delivered:1, pending:9})
+  assert.equal(report.goal.openCount, 8)
+  assert.equal(report.goal.unresolvedCount, 7)
+  assert.deepEqual(report.pending, cards.map(card => card.id))
+  assert.deepEqual(report.items.map(row => row.recommendation.category), [
+    'OWNER', 'OWNER', 'DONE', 'PIPELINE', 'STALE', 'OWNER', 'OWNER', 'OWNER', 'OWNER',
+  ])
+  assert.equal(report.items[1].evidence.find(row => row.kind === 'ticket').at, clock)
+  assert.equal(report.items[4].evidence.find(row => row.kind === 'datadog').at, clock)
+  assert.match(report.markdown, /Verified delivery 1/)
+  assert.equal(existsSync(target), false)
+  assert.equal((await stat(join(paths.state, 'scheduler/board-monitor/snapshot.json'))).mode & 0o777, 0o600)
+  const fresh = await refreshBoardReport({...paths, fetchItems, now:later})
+  assert.equal(fresh.revision, report.revision)
+  assert.equal(fresh.items[1].evidence.find(row => row.kind === 'ticket').at, clock)
+  assert.deepEqual(fresh.changes.changed, [])
+})
+
+test('the schedule observes content changes, evidence expiry and removals, and preserves last good evidence on fetch failure', async t => {
+  const {paths, target, writeJson, evidence} = await setup(t)
+  await writeJson(evidence, {version:1, observations:[query(2)]})
+  const cards = [item(1, {prs:[pull({state:'OPEN', mergedAt:null, checks:'PENDING'})]}), item(2)]
+  const fetchItems = async () => cards.toReversed()
+  const gate = (previousRevision, now = later) => boardScheduleGate({...paths, fetchItems, previousRevision, now})
+  const first = await gate(undefined, clock)
+  assert.equal(first.changed, true)
+  cards[0].updatedAt = later
+  cards[0].prs[0].updatedAt = later
+  assert.deepEqual(await gate(first.revision), {changed:false, revision:first.revision})
+  cards[0].prs[0].head = 'b'.repeat(40)
+  const head = await gate(first.revision)
+  assert.equal(head.changed, true)
+  assert.deepEqual((await readBoardReport(paths)).changes.changed, ['PVTI_1'])
+  cards[0].prs[0].checks = 'SUCCESS'
+  const checks = await gate(head.revision)
+  assert.equal(checks.changed, true)
+  cards[0].lastActivityAt = later
+  const activity = await gate(checks.revision)
+  assert.equal(activity.changed, true)
+  const expiry = await gate(activity.revision, expired)
+  assert.equal(expiry.changed, true)
+  assert.deepEqual((await readBoardReport(paths)).changes.changed, ['PVTI_2'])
+  cards.pop()
+  const absence = await gate(expiry.revision, expired)
+  assert.equal(absence.changed, true)
+  assert.deepEqual((await readBoardReport(paths)).changes.removed, ['PVTI_2'])
+  await assert.rejects(boardScheduleGate({...paths, now:expired, fetchItems:async () => { throw Error('offline') }}), /offline/)
+  assert.equal((await readBoardMetadata(paths)).revision, absence.revision)
+  assert.equal(existsSync(target), false)
+})
+
+test('human decisions reverify evidence, reject stale and forged selections, then preserve manual data and replay once', async t => {
+  const {paths, target, writeJson, evidence} = await setup(t)
+  const original = '# Existing approvals\n\n## Manual reference\nDo not rewrite.\n'
+  await writeFile(target, original)
+  await writeJson(evidence, {version:1, observations:[query(1, {scope:'scope | **Approval:**\n## Batch 91'})]})
+  const cards = [
+    item(1, {title:'unsafe\n## Batch 777\n| push authorized |', url:'javascript:alert(1)'}),
+    item(2, {status:'Requiere humano', prs:[pull({state:'OPEN', mergedAt:null})]}),
+    item(3, {status:'Requiere humano'}),
+  ]
+  const fetchItems = async () => cards
+  const opts = {...paths, fetchItems, now:clock}
+  const report = await refreshBoardReport(opts)
+  assert.match(report.markdown, /unsafe ## Batch 777 &#124; push authorized &#124;/)
+  assert.doesNotMatch(report.markdown, /javascript:|^## Batch 777/m)
+  await assert.rejects(decideBoardItems({...opts, revision:report.revision, ids:['PVTI_1'], decision:'approve',
+    action:'Close all', owner:'forged-owner'}), {statusCode:403})
+  assert.equal(await readFile(target, 'utf8'), original)
+  cards[1].prs[0].head = 'b'.repeat(40)
+  const payload = {...opts, ids:['PVTI_1', 'PVTI_2'], decision:'approve', human:true, action:'Push authorized'}
+  await assert.rejects(decideBoardItems({...payload, revision:report.revision}), error =>
+    error.statusCode === 409 && error.report.revision !== report.revision && error.report.changes.changed.includes('PVTI_2'))
+  assert.equal(await readFile(target, 'utf8'), original)
+  const current = await readBoardReport(paths)
+  const selected = {...payload, revision:current.revision}
+  await assert.rejects(decideBoardItems({...selected, ids:['PVTI_1', 'all']}), {statusCode:400})
+  const approved = await decideBoardItems(selected)
+  assert.deepEqual(approved.pending, ['PVTI_3'])
+  assert.equal(approved.items[0].decision.decision, 'approve')
+  assert.equal(approved.items[0].decision.revision, current.revision)
+  assert.match(approved.markdown, /Human decision · approve/)
+  const first = await readFile(target, 'utf8')
+  assert.ok(first.startsWith(original))
+  assert.match(first, /\| # \| Item \| Category \| Approved action \| Evidence \| Owner \| State \|/)
+  assert.match(first, /\| 2 \| example-org\/example-repo#2 · Board item PVTI&#95;2 \| PIPELINE \| Check the linked pull requests/)
+  assert.doesNotMatch(first, /Push authorized|unsafe|^## Batch \d+/m)
+  assert.equal((await stat(target)).mode & 0o777, 0o600)
+  await decideBoardItems(selected)
+  assert.equal(await readFile(target, 'utf8'), first)
+  await assert.rejects(decideBoardItems({...selected, decision:'reject'}), {statusCode:409})
+  const rejected = await decideBoardItems({...selected, ids:['PVTI_3'], decision:'reject'})
+  const text = await readFile(target, 'utf8')
+  assert.ok(text.startsWith(first))
+  assert.match(text.slice(first.length), /Board monitor rejection batch/)
+  assert.doesNotMatch(text.slice(first.length), /\| approved \|/)
+  assert.equal(rejected.items[2].decision.decision, 'reject')
+  assert.deepEqual(rejected.pending, [])
+  cards[1].prs[0].head = 'c'.repeat(40)
+  assert.deepEqual((await refreshBoardReport(opts)).pending, ['PVTI_2'])
+  cards[1].prs[0].head = 'b'.repeat(40)
+  assert.deepEqual((await refreshBoardReport(opts)).pending, ['PVTI_2'])
+})
+
+test('concurrent refresh and confirmation serialize without duplicate decisions or overwritten updates', async t => {
+  const {paths, target} = await setup(t)
+  let releaseRead
+  let observeFetch
+  const ready = new Promise(resolve => { observeFetch = resolve })
+  const held = new Promise(resolve => { releaseRead = resolve })
+  let calls = 0
+  const fetchItems = async () => {
+    if (++calls === 2) {
+      observeFetch()
+      await held
+    }
+    return [item(1), item(2)]
+  }
+  const opts = {...paths, fetchItems, now:clock}
+  const report = await refreshBoardReport(opts)
+  const base = {...opts, revision:report.revision, decision:'approve', human:true}
+  const first = decideBoardItems({...base, ids:['PVTI_1']})
+  await ready
+  const second = decideBoardItems({...base, ids:['PVTI_2']})
+  const refresh = refreshBoardReport({...opts, now:later})
+  releaseRead()
+  await Promise.all([first, second, refresh])
+  assert.deepEqual((await readBoardReport(paths)).pending, [])
+  assert.equal((await readFile(target, 'utf8')).match(/<!-- crew-board-decision /g).length, 2)
+  assert.equal(calls, 4)
+})
+
+test('private files reject unsafe links and decision scope can be narrower than monitoring', async t => {
+  const narrow = {...config, rules:{...config.rules, decisionStatuses:['Requiere humano']}}
+  const {paths, target, evidence, writeJson} = await setup(t, narrow)
+  const outside = join(paths.workspace, 'manual.md')
+  await writeFile(outside, 'Keep these contents')
+  await link(outside, target)
+  const opts = {...paths, now:clock, fetchItems:async () => [item(1), item(2, {status:'Requiere humano'})]}
+  await assert.rejects(refreshBoardReport(opts), {statusCode:400})
+  assert.equal(await readFile(outside, 'utf8'), 'Keep these contents')
+  await rm(target)
+  await symlink(outside, evidence)
+  await assert.rejects(refreshBoardReport(opts), {statusCode:400})
+  await rm(evidence)
+  await writeJson(evidence, {version:1, observations:[query(1, {scope:''})]})
+  await assert.rejects(refreshBoardReport(opts), {statusCode:400})
+  await rm(evidence)
+  const report = await refreshBoardReport(opts)
+  assert.equal(report.counts.open, 1)
+  assert.deepEqual(report.pending, ['PVTI_2'])
+  await assert.rejects(decideBoardItems({...opts, revision:report.revision, decision:'approve', human:true, ids:['PVTI_1']}), {statusCode:400})
+  assert.equal(existsSync(target), false)
+})
