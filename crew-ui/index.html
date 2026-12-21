@@ -690,20 +690,20 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
 .tool-group[open] { padding-bottom:6px; }
 .tool-stats { margin-left:6px; color:var(--fy-mute); }
 .tool-errors { margin-left:6px; color:var(--fy-down); font-weight:600; }
-.tool-group .activity.tool { min-width:0; margin-bottom:5px; padding:0 8px; border:1px solid var(--fy-line); border-radius:var(--fy-r2); color:var(--fy-body); background:var(--fy-surface); }
+.activity.tool { min-width:0; margin-bottom:5px; padding:0 8px; border:1px solid var(--fy-line); border-radius:var(--fy-r2); color:var(--fy-body); background:var(--fy-surface); }
 .tool-group .activity.tool { margin-left:0; }
-.tool-group .activity.tool.error { border-color:var(--fy-down); }
-.tool-group .activity.tool.running { border-color:var(--fy-warn); }
-.tool-group .activity.tool > summary { cursor:pointer; padding:7px 0; }
-.tool-group .activity.tool > summary::marker { color:var(--fy-mute); }
-.tool-group .activity.tool > summary > strong { font:600 12px/1.5 var(--fy-mono); }
-.tool-group .activity.tool > summary > :is(.badge,.crew-badge,.tool-clock) { display:inline-block; margin-left:5px; }
-.tool-group .activity.tool .tool-clock { color:var(--fy-mute); font-variant-numeric:tabular-nums; }
-.tool-group .tool-preview { display:block; margin:2px 0 0 13px; color:var(--fy-mute); white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
-.tool-group .activity.tool[open] { padding-bottom:8px; }
-.tool-group .activity.tool[open] .tool-preview { white-space:normal; }
-.tool-group .activity.tool > code { display:block; margin-bottom:4px; }
-.tool-group .activity.tool .tool-source { color:var(--fy-accent-hover); }
+.activity.tool.error { border-color:var(--fy-down); }
+.activity.tool.running { border-color:var(--fy-warn); }
+.activity.tool > summary { cursor:pointer; padding:7px 0; }
+.activity.tool > summary::marker { color:var(--fy-mute); }
+.activity.tool > summary > strong { font:600 12px/1.5 var(--fy-mono); }
+.activity.tool > summary > :is(.badge,.crew-badge,.tool-clock) { display:inline-block; margin-left:5px; }
+.activity.tool .tool-clock { color:var(--fy-mute); font-variant-numeric:tabular-nums; }
+.tool-preview { display:block; margin:2px 0 0 13px; color:var(--fy-mute); white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+.activity.tool[open] { padding-bottom:8px; }
+.activity.tool[open] .tool-preview { white-space:normal; }
+.activity.tool > code { display:block; margin-bottom:4px; }
+.activity.tool .tool-source { color:var(--fy-accent-hover); }
 .operator-activity dl { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:2px 4px; }
 .operator-activity dd { text-align:right; }
 @media(max-width:550px) { .tool-batch { margin-left:0; } }
@@ -935,6 +935,7 @@ pre, table { max-width:100%; }
 .live-crew > ul { max-height:min(200px,28dvh); overflow:auto; margin:0; padding:4px 0 4px 20px; }
 #feed .activity:not(.failed):not(.error):not(.running) { border:0; border-bottom:1px solid var(--fy-line); border-radius:0; background:transparent; padding-inline:0; margin-bottom:0; }
 #feed .activity.tool.crew { background:var(--fy-accent-tint); border-radius:var(--fy-r2); padding-inline:8px; border-bottom-color:transparent; }
+#feed .tool-group { background:transparent; border-radius:0; padding:0; }
 #feed .tool-batch { margin-bottom:8px; }
 /* ===== Refinement pass 4: two-level threads (list, then thread) ===== */
 #operator-global[data-thread=open] > :not(.operator-thread-view) { display:none; }
@@ -946,7 +947,7 @@ pre, table { max-width:100%; }
 /* Level 1: thread rows (operator channel and ticket view) */
 #operator-jobs, .thread-list { display:flex; flex-direction:column; }
 #operator-widget #operator-jobs { margin:0 -12px; }
-#feed .tool-batch .activity:last-child { border-bottom:0; }
+#feed .tool-group .activity.tool:last-child { border-bottom:0; }
 .thread-row { display:grid; gap:2px; width:100%; min-width:0; box-sizing:border-box; padding:8px 12px; border:0; border-bottom:1px solid var(--fy-line); border-radius:0; background:transparent; color:var(--fy-body); font:inherit; font-size:12px; text-align:left; text-decoration:none; cursor:pointer; }
 .thread-row:hover { background:var(--fy-accent-tint); }
 .thread-row[data-static] { cursor:default; }
@@ -5650,17 +5651,9 @@ function toolCard({name,status,crew,preview,elapsed,since,when,agent}) {
   return entry;
 }
 function renderTool(e, when) {
-  const entry = element('details', undefined, 'activity tool ' + (statusLabels[e.status] ? e.status : 'unknown') + (e.crew ? ' crew' : ''));
-  const summary = element('summary');
-  const elapsed = Number.isFinite(e.durationMs)
-    ? ' · ' + (e.durationMs < 1000 ? e.durationMs + ' ms' : (e.durationMs / 1000).toLocaleString('es', {maximumFractionDigits:2}) + ' s')
-    : '';
-  summary.append(element('strong', roleLabel(e.agent)), document.createTextNode(' · Herramienta '),
-    element('span', statusLabels[e.status] ?? statusLabels.unknown, 'badge'),
-    document.createTextNode(' '),
-    element('small', when + elapsed));
-  if (e.crew) summary.append(document.createTextNode(' '), element('span', '.crew', 'crew-badge'));
-  entry.append(summary, element('small', [e.action, e.provider, e.callId && 'ID de llamada ' + e.callId].filter(Boolean).join(' · ')));
+  const entry = toolCard({name:e.action,status:e.status,crew:e.crew,agent:roleLabel(e.agent),when,
+    elapsed:chatDuration(e.durationMs),preview:e.title});
+  entry.append(element('small', [e.provider, e.callId && 'ID de llamada ' + e.callId].filter(Boolean).join(' · ')));
   if (e.title) entry.append(element('p',e.title));
   if (e.crew) {
     const list = element('ul');
@@ -5689,16 +5682,16 @@ function bundleTools(events) {
 const toolBatches = new WeakMap();
 function renderNativeRecord(record, existing) {
   if (record.type !== 'tool-batch') return renderEvent(record);
-  const node = existing ?? element('details',undefined,'tool-batch');
+  const node = existing ?? element('details',undefined,'tool-batch tool-group');
   if (!existing) {
     node.append(element('summary'),element('div'));
     toolBatches.set(node,new Map());
   }
   const [summary,body] = node.children;
   const count = record.calls.length;
-  const failures = record.calls.filter(call => call.status === 'error').length;
-  summary.textContent = (count === 1 ? '1 llamada a una herramienta' : count + ' llamadas a herramientas') +
-    (failures ? ' · ' + failures + (failures === 1 ? ' con error' : ' con errores') : '');
+  const names = [...new Set(record.calls.map(call => call.action).filter(Boolean))];
+  toolGroupTitle(summary,count === 1 ? '1 llamada a una herramienta' : count + ' llamadas a herramientas',
+    names.slice(0,3).join(' · ') + (names.length > 3 ? ' · +' + (names.length - 3) : ''),record.calls);
   sync(body, record.calls, toolBatches.get(node),'');
   return node;
 }
