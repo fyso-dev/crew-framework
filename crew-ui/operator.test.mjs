@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 
 import { createHandler } from './mcp-crew.mjs'
 import {
-  acquireLock, consumeUiActions, harnessEnv, queueUiAction, readProjectChat, readRegistry, recordSession, runOperatorChat, sanitizeUiState, ticketCodeDir,
+  acquireLock, consumeUiActions, pendingUiActions, readUiState, uiActionTtlMs, uiFreshMs, harnessEnv, queueUiAction, readProjectChat, readRegistry, recordSession, runOperatorChat, sanitizeUiState, ticketCodeDir,
   ticketWorktree, readyTickets, workspaceId, writeUiState,
 } from './operator.mjs'
 
@@ -255,6 +255,28 @@ test('continue accepts only known dev sessions or Claude sessions of this ticket
     await waitForLaunchCleanup(state)
     await rm(root, {recursive:true, force:true})
   }
+})
+
+test('visible page heartbeat tolerates drift and observing UI actions never consumes them', async () => {
+  const {root,workspace,state} = await fixture()
+  try {
+    const project = await idOf(workspace)
+    assert.equal(uiFreshMs,45000)
+    assert.equal(uiActionTtlMs,60000)
+    for (const [age,fresh] of [[31000,true],[45000,false],[60000,false]]) {
+      await writeUiState(state,project,{...browserState(),at:Date.now()-age})
+      assert.equal((await readUiState(state,project)).fresh,fresh)
+    }
+    const path = join(state,'operator-chat','ui-actions.json')
+    const action = await queueUiAction(state,project,{type:'set_live',enabled:true})
+    const saved = JSON.stringify([{...action,at:Date.now()-uiActionTtlMs},action])
+    await writeFile(path,saved)
+    assert.deepEqual(await pendingUiActions(state,'other'),[])
+    assert.deepEqual(await pendingUiActions(state,project),[action])
+    assert.equal(await readFile(path,'utf8'),saved)
+    assert.deepEqual(await consumeUiActions(state,project),[action])
+    assert.deepEqual(await pendingUiActions(state,project),[])
+  } finally { await rm(root,{recursive:true,force:true}) }
 })
 
 test('UI tools: project-wide snapshot, ticket navigation, actions validated against the page and the workspace, consumed once', async () => {

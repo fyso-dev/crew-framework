@@ -145,8 +145,9 @@ test('a long turn sends response headers early, so the browser does not give up 
     assert.equal(slow.status, 200, 'headers left before the outcome was known')
     assert.match((await slow.json()).error, /^Claude timed out/)
     const page = await readFile(new URL('./index.html', import.meta.url), 'utf8')
-    assert.match(page, /AbortSignal\.timeout\(3700000\)/, 'the page waits longer than the largest allowed turn')
-    assert.match(page, /!response\.ok \|\| answer\.error/)
+    // The page no longer holds a request open for a whole turn: it queues a job and follows it through operator-updates.
+    assert.match(page, /fetch\('operator-job',\{method:'POST',cache:'no-store',signal:AbortSignal\.timeout\(15000\)/, 'the page only waits for the job to be accepted')
+    assert.match(page, /!response\.ok \|\| !result\.job\?\.id/)
   } finally {
     if (server) await new Promise(resolve => server.close(resolve))
     for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key]
