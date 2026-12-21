@@ -20,6 +20,7 @@ let globalUi = false
 while ((command === 'ui' && ['--claude', '--codex', '--global'].includes(args[0])) ||
     args[0] === '--state-root' || args[0] === '--cwd' ||
     (command === 'ui' && args[0] === '--transcript-root') ||
+    (command === 'dagu' && args[0] === '--port') ||
     (command === 'evolve' && ['--contribute', '--supervise', '--queue'].includes(args[0]))) {
   if (command === 'ui' && args[0] === '--global') {
     if (globalUi) throw Error('Duplicate option: --global')
@@ -35,6 +36,8 @@ while ((command === 'ui' && ['--claude', '--codex', '--global'].includes(args[0]
   const [name, value] = args.splice(0, 2)
   if (name === '--supervise') {
     if (!/^(?:[1-9][0-9]?|100)$/.test(value ?? '')) throw Error('--supervise requires a turn budget from 1 to 100')
+  } else if (name === '--port') {
+    if (!value || value.startsWith('--')) throw Error('Expected a port after --port')
   } else if (!value?.trim() || value.startsWith('--')) throw Error(`Expected a path after ${name}`)
   if (name === '--transcript-root') {
     transcriptRoots.push(resolve(value))
@@ -262,7 +265,7 @@ async function execute(config, started, output) {
     }
     return 0
   }
-  else throw Error('Expected init, ui [--state-root <path>] [--claude|--codex], evolve [--supervise <turns>] [--queue <id> | --contribute <summary-file>], plan NAME [revise REASON | report | pilot], status, update, contribute <id> <summary-file>, report, recall <keywords>, schedule <current|new|list|cancel>, actions <list|show|run|reject>, tool <make|revise|test|approve|evaluate|rollback|run|list|show|disable>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
+  else throw Error('Expected init, ui [--state-root <path>] [--claude|--codex], dagu [--state-root <path>] [--port <number>], evolve [--supervise <turns>] [--queue <id> | --contribute <summary-file>], plan NAME [revise REASON | report | pilot], status, update, contribute <id> <summary-file>, report, recall <keywords>, schedule <current|new|list|cancel>, actions <list|show|run|reject>, tool <make|revise|test|approve|evaluate|rollback|run|list|show|disable>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
   const [program, ...parameters] = invocation
   const isGitCommit = isRun && basename(program) === 'git' && parameters[0] === 'commit'
   const previousHead = isGitCommit ? headSha(codeCwd) : null
@@ -312,6 +315,10 @@ if (command === 'ui') {
   } else {
     await startUi(join(stateRoot, '.crew', 'live.log'), {mode:uiMode,transcriptRoots})
   }
+} else if (command === 'dagu') {
+  const { startDagu } = await import('./crew-ui/dagu-service.mjs')
+  const port = options.get('--port')
+  process.exitCode = await startDagu(stateRoot,port === undefined ? args : ['--port',port,...args])
 } else if (command === 'show') {
   const { showContext } = await import('./crew-ui/context.mjs')
   await showContext(stateRoot, session, args)

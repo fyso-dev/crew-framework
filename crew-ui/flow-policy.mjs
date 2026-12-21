@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { join } from 'node:path'
+import { validDaguIdentity, verifyDagu } from './dagu.mjs'
 import { acquireLock } from './task-locks.mjs'
 
 export const canonicalTask = session => session.replace(/^(.+-\d+)-(dev|review|qa|doc)$/i, '$1')
@@ -56,10 +57,35 @@ async function privateJson(path) {
 
 // Removing an action from configuration revokes it, but must not release an existing reservation.
 const gated = run => Boolean(run?.policy?.approvalActions?.length || run?.approval || run?.grant)
+// Only pre-engine records use the legacy path. A damaged discriminator or
+// missing engine data must still fail closed.
+export const usesDagu = run => Object.hasOwn(run,'engine') || Object.hasOwn(run,'dagu')
+export const waitingDagu = run => run.engine === 'dagu' && run.dagu?.status === 'waiting' && !Object.hasOwn(run.dagu,'pending')
+export const daguComplete = run => !usesDagu(run) ||
+  (run.engine === 'dagu' && run.dagu?.status === 'succeeded' && !Object.hasOwn(run.dagu,'pending') &&
+    validDaguIdentity(run.dagu) && run.dagu.stepId === null &&
+    Number.isSafeInteger(run.dagu.iteration) && run.dagu.iteration >= 0 && run.step === run.steps.length)
+
+export async function verifyFlowCheckpoint(state, run) {
+  if (!usesDagu(run)) return
+  if (!waitingDagu(run))
+    throw Object.assign(Error('Dagu workflow state conflicts with Crew.'), {code:'dagu_conflict',status:409})
+  try { await verifyDagu(state, run) }
+  catch (error) {
+    // This refusal precedes the provider launch. Capacity limits only apply
+    // once the workflow engine can confirm the reserved checkpoint.
+    if (error.code === 'unavailable') error.daguCheckpoint = true
+    throw error
+  }
+}
+
 export async function guardsSession(state, session, policy) {
   if (policy.strict || policy.approvalActions.length) return true
   if (!session) return false
-  try { return gated(await reservation(state,canonicalTask(session))) }
+  try {
+    const run = await reservation(state,canonicalTask(session))
+    return usesDagu(run) || gated(run)
+  }
   catch (error) { if (error.code !== 'ENOENT') throw error; return false }
 }
 
@@ -74,6 +100,7 @@ export async function taskOwners(state) {
 // both the local status and the reservation again under the short write lock.
 export async function mergedProof(state, task, current) {
   const run = await reservation(state,task)
+  if (!daguComplete(run)) deny('Dagu workflow state conflicts with Crew.')
   const {verifyMergedFlow} = await import('./flow-board.mjs')
   let proof
   try { proof = await verifyMergedFlow(state,run) }
@@ -83,14 +110,16 @@ export async function mergedProof(state, task, current) {
 
 export async function assertStatusOwner(state, policy, owners, task, status, attempt, merge, current) {
   if (!policy.strict) {
-    if (!owners.owned(task) || !await guardsSession(state,task,policy)) return
+    if (!owners.owned(task)) return
+    const run = await reservation(state,task)
+    if (!policy.approvalActions.length && !gated(run) && (!attempt || !usesDagu(run))) return
     if (!attempt) deny('El estado de esta tarea lo administra el flujo.')
   }
   if (status === 'done') {
     if (attempt || !merge || merge.task !== task || merge.current !== current || !owners.owned(task))
       deny('La finalización requiere verificación remota.')
     const run = await reservation(state,task)
-    if (run.status !== 'completed' || run.jobId !== merge.jobId || run.version !== merge.version ||
+    if (run.status !== 'completed' || !daguComplete(run) || run.jobId !== merge.jobId || run.version !== merge.version ||
         run.board?.itemId !== merge.itemId || run.board?.head !== merge.proof.head || run.board?.url !== merge.proof.url)
       deny('El flujo cambió durante la verificación del merge.')
     return
@@ -101,6 +130,7 @@ export async function assertStatusOwner(state, policy, owners, task, status, att
   }
   const run = await reservation(state,task)
   if (attempt.flowTask !== task || !run.jobId || attempt.attemptId !== run.jobId || run.status !== 'queued' ||
+      (usesDagu(run) && !waitingDagu(run)) ||
       run.steps[run.step-1]?.status !== status || (policy.requireBoard && !run.board))
     deny('El intento no corresponde al paso reservado.')
 }
@@ -114,13 +144,13 @@ export async function assertStandalone(state, session, agent, trustedSupervisor 
     deny('La tarea requiere una ejecución de flujo.')
 }
 
-export async function verifyReservedJob(state, job) {
+export async function verifyReservedJob(state, job, {checkpoint = true} = {}) {
   const policy = await policyFor(state)
   const run = await reservation(state,job.origin?.session)
-  const requiresNativeId = policy.strict || policy.approvalActions.length || gated(run) || job.prompt?.includes('CREW_APPROVAL_GRANT:')
+  const requiresNativeId = usesDagu(run) || policy.strict || policy.approvalActions.length || gated(run) || job.prompt?.includes('CREW_APPROVAL_GRANT:')
   const {kind,agent,session,model} = job.target
   if (!job.id || kind !== 'new-session' || (policy.requireBoard && !run.board)) deny('Invalid flow job')
-  if (job.completion === true && !job.flow && run.status === 'completed' && model === 'sonnet' &&
+  if (job.completion === true && !job.flow && run.status === 'completed' && daguComplete(run) && model === 'sonnet' &&
       run.completionJobs?.some(item => item.jobId === job.id && item.agent === agent && item.session === session &&
         ['pending','queued'].includes(item.status))) return
   if (job.flow !== true || job.completion || run.adapter !== job.target.adapter || run.status !== 'queued' || run.jobId !== job.id || run.session !== session ||
@@ -131,6 +161,7 @@ export async function verifyReservedJob(state, job) {
     const {verifyApprovalGrant} = await import('./approvals.mjs')
     await verifyApprovalGrant(state,run,job)
   }
+  if (checkpoint) await verifyFlowCheckpoint(state, run)
 }
 
 // Only the authenticated worker for the dispatched native session may see its grant.
@@ -151,6 +182,7 @@ export async function currentGrant(state, ticket, currentCaller) {
         job.result.sessionId !== caller.sessionId || !launch || launch.resume || launch.pid !== job.result.pid) return null
     const {verifyApprovalGrant} = await import('./approvals.mjs')
     await verifyApprovalGrant(state,run,job)
+    await verifyFlowCheckpoint(state,run)
     const latest = await reservation(state,ticket)
     if (latest.grant?.requestId !== run.grant.requestId || latest.jobId !== job.id ||
         !['queued','running'].includes(latest.status)) return null

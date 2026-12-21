@@ -84,6 +84,11 @@ function installedCrew(t) {
       'crew-ui/board-mcp.mjs',
       'crew-ui/scheduler.mjs',
       'crew-ui/schedule-recurrence.mjs',
+      'crew-ui/dagu.mjs',
+      'crew-ui/dagu-local.mjs',
+      'crew-ui/dagu-service.mjs',
+      'docs/dagu.md',
+      'docs/flows.md',
     ]) assert.ok(packed.has(artifact), `npm package is missing ${artifact}`)
     const tarball = join(root, pack.filename)
     npm(root, 'install', '--global', '--prefix', prefix, tarball)

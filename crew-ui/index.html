@@ -2696,6 +2696,36 @@ function flowVersionLabel(version) {
 function flowStageName(code) {
   return Object.hasOwn(taskStatusLabels,code) ? taskStatusLabels[code] : code;
 }
+const flowStates = {starting:'Iniciando',advancing:'Avanzando',approval:'Por aprobar',queued:'En cola',
+  running:'En curso',blocked:'Bloqueado',completed:'Completado'};
+const daguStates = {starting:'Iniciando',waiting:'Esperando resultado',succeeded:'Completado',conflict:'En conflicto'};
+const daguTransitions = {start:'Inicio pendiente',complete:'Confirmación de etapa pendiente','push-back':'Retorno pendiente'};
+const daguUnavailable = 'Dagu no está disponible. Verificá que el programador esté activo y que Dagu esté instalado.';
+const daguReasons = {
+  'Dagu is unavailable. Workflow reconciliation will retry.':daguUnavailable + ' Crew volverá a intentar la transición.',
+  'Dagu project connection is unavailable':daguUnavailable,
+  'Dagu API connection is unavailable':daguUnavailable,
+  'Dagu API is temporarily unavailable':'La API de Dagu no está disponible por el momento.',
+  'Dagu API response could not be read completely':'Se interrumpió la respuesta de Dagu. Crew volverá a consultar la ejecución.',
+  'Dagu is reaching the next checkpoint.':'Dagu está procesando la transición. Crew volverá a comprobarla.',
+  'Dagu has not reached the next checkpoint yet':'Dagu todavía está procesando la transición.',
+  'Dagu workflow state conflicts with Crew.':'El estado de Dagu no coincide con el flujo de Crew.',
+  'Dagu is waiting at a different checkpoint':'Dagu está esperando el resultado de otra etapa.',
+  'Scheduler queue is full. Workflow reconciliation will retry.':'La cola del programador está llena. Crew volverá a intentar la transición.',
+  'Missing stage handoff evidence':'Falta la evidencia de entrega obligatoria para avanzar a la próxima etapa.',
+  'Flow prompt too large':'Las instrucciones y la entrega superan el tamaño permitido para la próxima etapa.',
+  'Owner rejection exceeds prompt limit. No return dispatched.':'El rechazo supera el tamaño permitido para las instrucciones del retorno.',
+};
+const daguReason = reason => Object.hasOwn(daguReasons,reason) ? daguReasons[reason] : reason;
+function daguRunDetails({runId,status,stepId,iteration,pending}) {
+  const parts = ['Dagu',Object.hasOwn(daguStates,status) ? daguStates[status] : 'Estado sin confirmar'];
+  if (typeof runId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(runId))
+    parts.push('Ejecución ' + runId);
+  if (typeof stepId === 'string' && /^stage_(?:[1-9]|1[0-2])$/.test(stepId)) parts.push('Paso ' + stepId);
+  if (Number.isSafeInteger(iteration) && iteration >= 0) parts.push('Iteración ' + iteration);
+  if (Object.hasOwn(daguTransitions,pending)) parts.push(daguTransitions[pending]);
+  return parts.join(' · ');
+}
 const completionNames = {'mejora-continua':'Mejora continua','token-saver':'Token Saver'};
 const completionStates = {pending:'Pendiente',queued:'En cola',dispatched:'Despachado',failed:'Falló',unknown:'Sin confirmar',skipped:'Omitido'};
 function completionSummary(jobs,known,after) {
@@ -2940,7 +2970,7 @@ async function retryFlowStep(item) {
     flowFeedback.set(item.task,item.recoverExit ? 'Se revisó la salida original.' : 'Se solicitó un nuevo intento.');
     await reload().catch(() => flowFeedback.set(item.task,'Solicitud procesada. Falta actualizar la vista.'));
   } catch (error) {
-    flowFeedback.set(item.task,error.message);
+    flowFeedback.set(item.task,daguReason(error.message));
   } finally {
     retryingFlows.delete(item.task);
     if (flowsView()) renderProjectFlows();
@@ -3172,8 +3202,8 @@ function approvalCard(item) {
         approvalFeedback.delete(requestId);
         feedback.textContent = 'Solicitud procesada. Consultá el estado actualizado.';
       } catch (error) {
-        feedback.textContent = error.message;
-        approvalFeedback.set(requestId,error.message);
+        feedback.textContent = daguReason(error.message);
+        approvalFeedback.set(requestId,feedback.textContent);
       } finally {
         deciding.delete(requestId);
         disable(false);
@@ -3196,8 +3226,10 @@ function renderTaskGantt(visible) {
   const scroll = panel.querySelector('.gantt')?.scrollTop ?? 0;
   const chart = flowGantt(item,known,true);
   panel.replaceChildren(element('strong',item.flow + ' · Paso ' + item.step + ' de ' + item.steps.length),chart);
+  if (item.dagu) panel.append(element('small',daguRunDetails(item.dagu),'muted'));
   if (item.status === 'approval' && item.approval) panel.append(approvalCard(item));
-  if (item.reason === 'Approval HEAD changed or target ambiguous') panel.append(element('p',
+  if (Object.hasOwn(daguReasons,item.reason)) panel.append(element('p',daguReason(item.reason),'flow-reason'));
+  else if (item.reason === 'Approval HEAD changed or target ambiguous') panel.append(element('p',
     'El commit cambió o el destino es ambiguo. No se autorizó la acción.', 'flow-reason'));
   else if (item.status === 'blocked') panel.append(element('p',item.returnLimitReached
     ? 'Flujo bloqueado por límite de devoluciones. Revisá la autorización del supervisor en Flujos.'
@@ -3213,7 +3245,7 @@ function flowAudit(item, reasons) {
   details.append(element('summary','Historial · ' + events.length));
   if (!events.length) details.append(element('p','Sin eventos registrados.'));
   const list = element('ol',undefined,'flow-audit');
-  const labels = {'approval-requested':'Autorización solicitada','approval-authorized':'Autorizado','approval-rejected':'Autorización rechazada',queued:'En cola',running:'En curso',succeeded:'Paso completado',rejected:'Rechazado',blocked:'Bloqueado',
+  const labels = {starting:'Iniciando','approval-requested':'Autorización solicitada','approval-authorized':'Autorizado','approval-rejected':'Autorización rechazada',queued:'En cola',running:'En curso',succeeded:'Paso completado',rejected:'Rechazado',blocked:'Bloqueado',
     'exit-recovered':'Salida original revalidada','retry-authorized':'Reintento autorizado por el supervisor',retry:'Relanzamiento',returned:'Retorno a un paso previo',completed:'Flujo completado'};
   for (const event of events) {
     const row = element('li');
@@ -3230,7 +3262,7 @@ function flowAudit(item, reasons) {
   details.append(list);
   return details;
 }
-function flowRunRow(item,serial,known,reasons,labels) {
+function flowRunRow(item,serial,known,reasons) {
   const key = 'r:' + item.task;
   if (!flowOpen.has(key)) flowOpen.set(key,item.status === 'approval');
   const stage = item.steps[item.step - 1];
@@ -3260,7 +3292,7 @@ function flowRunRow(item,serial,known,reasons,labels) {
   item.steps.forEach((_,index) => bar.append(element('i',undefined,done || index < item.step - 1 ? 'done' : index === item.step - 1 ? 'now' : '')));
   progress.append(label,bar);
   const tone = {blocked:'down',completed:'ok',approval:'warn',running:'soft'}[item.status] ?? '';
-  const status = element('span',labels[item.status] ?? item.status,'pill' + (tone ? ' ' + tone : ''));
+  const status = element('span',flowStates[item.status] ?? item.status,'pill' + (tone ? ' ' + tone : ''));
   const when = element('span',flowAgo(item.updatedAt ?? item.createdAt),'run-when');
   when.title = 'Creación · ' + flowDate(item.createdAt) + ' · Actualización · ' + flowDate(item.updatedAt);
   head.append(toggle,id,template,progress,status,when);
@@ -3287,6 +3319,7 @@ function flowRunRow(item,serial,known,reasons,labels) {
 
   const body = element('div',undefined,'run-body');
   body.id = bodyId;
+  if (item.dagu) body.append(element('small',daguRunDetails(item.dagu),'muted'));
   body.append(flowGantt(item,known));
   if (item.status === 'approval' && item.approval) body.append(approvalCard(item));
   if (item.board) body.append(boardSync(item.board));
@@ -3338,6 +3371,9 @@ function renderProjectFlows() {
     notes.push(element('p','Modo estricto: ' + (rules.slice(1).join(' · ') || 'activo') + '.'));
   }
   if (devVersion) notes.push(element('p','Programador: Reanudar revisa los trabajos vencidos de este proyecto. Los diferidos siguen en espera. Pausar no interrumpe los trabajos ya iniciados.'));
+  const daguHelp = element('p','Dagu habilita cada etapa. El programador inicia el motor cuando hay un flujo pendiente. Para iniciarlo manualmente, ejecutá ');
+  daguHelp.append(element('code','crew dagu'),' en la raíz del proyecto antes de reanudar el programador.');
+  notes.push(daguHelp);
   notes.push(element('p','Relanzamiento manual: requiere un bloqueo o rechazo explícito y que la etapa siga vigente. Un fallo sin resultado verificable requiere intervención.'));
   document.querySelector('#flows-help-body').replaceChildren(...notes);
   const templates = document.querySelector('#flow-templates');
@@ -3359,8 +3395,8 @@ function renderProjectFlows() {
   const known = new Set(all.map(event => event.session));
   const current = JSON.stringify([flows,flowAfter,flowVersions,[...retryingFlows],[...flowFeedback],taskStatusLabels,hasLoaded,flows?.map(item => [relatedExecutions(item),known.has(item.session),item.timeline?.map(event => [known.has(event.session),!!event.sessionId && all.some(e => e.sessionId === event.sessionId)]),item.completionJobs?.map(job => known.has(job.session))]),approvalDrafts.size ? 0 : Math.floor(Date.now() / 300000)]);
   if (current === runSignature) return;
-  const labels = {approval:'Por aprobar',queued:'En cola', running:'En curso', blocked:'Bloqueado', completed:'Completado'};
   const reasons = {
+    ...daguReasons,
     'Approval rejected':'Solicitud rechazada por el usuario.',
     'Invalid approval request':'Solicitud de autorización inválida.',
     'Approval HEAD changed or target ambiguous':'El commit cambió o el destino es ambiguo. Revisá el destino y solicitá una nueva aprobación.',
@@ -3383,7 +3419,7 @@ function renderProjectFlows() {
   };
   const openRuns = expanded(runs);
   runs.replaceChildren();
-  (flows ?? []).forEach((item,serial) => runs.append(flowRunRow(item,serial,known,reasons,labels)));
+  (flows ?? []).forEach((item,serial) => runs.append(flowRunRow(item,serial,known,reasons)));
   document.querySelector('#flow-runs-count').textContent = flows?.length ? '· ' + flows.length : '';
   if (!runs.childElementCount) runs.append(element('p',!hasLoaded ? 'Cargando…' : flows
     ? 'Todavía no se inició ningún flujo.' : 'No se pudieron leer las ejecuciones.','muted'));
@@ -3751,7 +3787,6 @@ function render(force = false) {
     return steps.some(step => step.live) ? 'live' : !steps.length || steps.some(step => !step.end) ? 'idle' : steps.at(-1).failed ? 'bad' : 'ok';
   };
   const flowByTask = new Map((flows ?? []).map(run => [run.task,run]));
-  const flowStates = {approval:'Por aprobar',queued:'En cola',running:'En curso',blocked:'Bloqueado',completed:'Completado'};
   const focusedTicket = document.activeElement?.dataset.ticket;
   sessions.replaceChildren(...['', ...filterSessions(keys)].map(key => {
     const button = element('button', undefined, 'navitem');
@@ -3778,7 +3813,7 @@ function render(force = false) {
       line.append(element('span',position),element('span',stage,'stage'),element('strong',state));
       button.dataset.flow = run.status;
       button.title += '\nFlujo ' + run.flow + ' · ' + position + ' · ' + stage + ' · ' + state;
-      if (run.status === 'blocked' && run.reason) button.title += ' · ' + run.reason;
+      if (run.status === 'blocked' && run.reason) button.title += ' · ' + daguReason(run.reason);
       button.append(line);
     }
     button.setAttribute('aria-current', String(!boardView() && !humanActionView() && !flowsView() && !improvementView() && !progressView() && !optimizationView() && !catalogView() && key === selected));

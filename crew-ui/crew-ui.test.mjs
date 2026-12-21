@@ -284,6 +284,19 @@ test('conversationView: legacy supervisor notice has no system key', () => {
   assert.equal(view.groups[0].replies.length,1)
 })
 
+test('the dashboard exposes the Dagu checkpoint and retry state without private inputs', async () => {
+  const page = await readFile(new URL('./index.html',import.meta.url),'utf8')
+  const block = page.slice(page.indexOf('const flowStates ='),page.indexOf('const completionNames ='))
+  const {details,states,reason} = runInNewContext(block+'\n({details:daguRunDetails,states:flowStates,reason:daguReason})')
+  const runId = '1d15ec29-44ea-4e5b-a3df-58a002f02f42'
+  const label = details({runId,status:'waiting',stepId:'stage_2',iteration:1,pending:'push-back',password:'private'})
+  assert.equal(label,'Dagu · Esperando resultado · Ejecución '+runId+' · Paso stage_2 · Iteración 1 · Retorno pendiente')
+  assert.equal(details({runId:'unsafe',stepId:'also-unsafe',pending:'private'}),'Dagu · Estado sin confirmar')
+  assert.equal(states.starting,'Iniciando')
+  assert.equal(states.advancing,'Avanzando')
+  assert.match(reason('Dagu is unavailable. Workflow reconciliation will retry.'),/programador/)
+})
+
 test('dashboard labels the autopilot and draws it as a faceless gray gear', async () => {
   const page = await readFile(new URL('./index.html',import.meta.url),'utf8')
   const block = page.slice(page.indexOf('const projectRoles'),page.indexOf('function icon('))

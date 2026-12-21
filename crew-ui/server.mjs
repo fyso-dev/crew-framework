@@ -38,6 +38,7 @@ import * as flowApi from './flows.mjs'
 import { setTaskStatus } from './task-status.mjs'
 import { archiveSession, archiveSessions, archiveView, restoreSession, restoreSessions } from './session-archive.mjs'
 import { createDispatcher, schedulePreview, startScheduler } from './scheduler.mjs'
+import { projectDagu } from './dagu-service.mjs'
 import { validId as validBoardItem } from './board-policy.mjs'
 import * as humanActionStore from './human-actions.mjs'
 import { actionable, idPattern as humanActionId, publicAction, publicQueue, summarize as summarizeHumanActions } from './human-action-view.mjs'
@@ -915,7 +916,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
 /** Scheduled tasks start Claude, so only a Claude-mode server dispatches them. Any number of servers may share a project. */
 function projectScheduler({workspace, state, etendo, operator, mode}) {
   if (mode !== '--claude' || process.env.CREW_SCHEDULER === '0') return null
-  return startScheduler({state, dispatch:createDispatcher({workspace, state, etendo, operator})})
+  return startScheduler({state, dagu:projectDagu(workspace), dispatch:createDispatcher({workspace, state, etendo, operator})})
 }
 
 export async function startUi(logPath, options = {}) {

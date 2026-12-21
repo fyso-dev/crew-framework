@@ -1,5 +1,7 @@
 # Task flows
 
+New flows are orchestrated by [Dagu](dagu.md). Install Dagu 2.25.2 on the server's `PATH` and enable the project scheduler. Templates and the task history remain readable while the engine is offline.
+
 The operator reads `ui_snapshot.flowTemplates` and uses `crew_save_flow` with an explicit template name (`flow`), `mode` (`create` or `update`) and the full ordered `steps` array. Saving changes only the named template in `.crew/flows.json`. It queues no work. Example file:
 
 ```json
@@ -15,11 +17,13 @@ The operator reads `ui_snapshot.flowTemplates` and uses `crew_save_flow` with an
 
 Use 1–12 distinct stages. Each step has a configured project development role, workflow status and optional instruction of 1–500 characters. Instructions are worker context, never shell commands interpreted by the flow engine. Roles and transitions must match the project workflow. The first transition is checked against the task at launch. Only explicit rejection routes may go backwards. The flow grants no new permissions and has no merge step.
 
-Use `crew_start_flow` with `flow`, an explicit task key such as `app-42`, a prompt of up to 1800 bytes and optional `model` (default `sonnet`). This pins the template in private project state under `.crew/flows/` and queues the first stage. One run per task key is retained, including terminal outcomes. Reusing a key is refused. The scheduler must be running for dispatch. Each pass uses Crew's durable jobs, atomic claims, capacity checks and busy retry policy. Every stage, manual retry and rejection return keeps the same Crew session (`CREW_SESSION=app-42`). Each new job starts a fresh Claude conversation. Its UUID is reserved alongside the job ID and stays fixed while waiting for capacity. The worker receives only its assigned context and bounded handoff.
+Use `crew_start_flow` with `flow`, an explicit task key such as `app-42`, a prompt of up to 1800 bytes and optional `model` (default `sonnet`). Crew pins the template and reserves the Dagu run ID under `.crew/flows/` before contacting Dagu. One run per task key is retained, including terminal outcomes. Reusing a key is refused. While the run is `starting`, the scheduler locates or creates the reserved DAG run. Only the waiting checkpoint can receive a job.
+
+The scheduler must be running for dispatch. Each pass uses Crew's durable jobs, atomic claims, capacity checks and busy retry policy. Every stage, manual retry and rejection return keeps the same Crew session (`CREW_SESSION=app-42`). Each new job starts a fresh Claude conversation. Its UUID is reserved alongside the job ID and stays fixed while waiting for capacity. The worker receives only its assigned context and bounded handoff.
 
 The worker receives the task, its stage instruction and a bounded excerpt of the prior handoff. It must finish its own output with exactly one standalone result line. Only `CREW_RESULT: OK` with a matching launch record, successful execution and unchanged task stage advances. `CREW_RESULT: BLOCKED`, missing or ambiguous evidence, invalid transitions, and uncertain dispatch stop the flow. Check the stage logs before any manual recovery. A reservation interrupted before queue publication is never automatically submitted again.
 
-Inspect `ui_snapshot.flows` for the task, pinned stage list, one-based step, session, reason and state (`queued`, `running`, `blocked`, `completed`). Completion leaves the task at its final stage. External approval, merge and closure remain separate decisions.
+Inspect `ui_snapshot.flows` for the task, pinned stage list, one-based step, session, reason and state (`starting`, `queued`, `running`, `approval`, `advancing`, `blocked`, `completed`). The `dagu` object shows the run name, run ID, checkpoint, iteration and pending operation. During `advancing`, Crew reconciles the saved receipt with Dagu. Never launch a replacement worker to resolve this wait. Successful completion requires Dagu to confirm the final step and leaves the task at that stage. External approval, merge and closure remain separate decisions.
 
 Launch with the canonical task key. Existing published jobs keep their original Crew name and provider identity. Historical names such as `app-42-qa` resolve to the same task alongside recorded custom aliases. The next stage always uses `app-42`. Live or uncertain locks prevent overlapping work. Planned steps never create placeholder sessions.
 
@@ -33,7 +37,7 @@ flowchart LR
   review -->|BLOCKED or uncertain| blocked
 ```
 
-Every step can stop. A verified `CREW_RESULT: REJECTED` returns to the earlier status named by `onRejected` only if the handoff contains evidence and workflow policy permits the transition. Each rejection edge may be taken `maxReturns` times across the entire run (1–3, default 1). A manual retry does not reset that counter. Missing routes, missing evidence, exhausted returns and workflow escalations stop the flow.
+Every step can stop. A verified `CREW_RESULT: REJECTED` triggers Dagu's native push-back to the earlier status named by `onRejected` only if the handoff contains evidence and workflow policy permits the transition. Each rejection edge may be taken `maxReturns` times across the entire run (1–3, default 1). A manual retry stays on the open checkpoint and preserves the counter. Missing routes, missing evidence, exhausted returns and workflow escalations stop the flow.
 
 Only an explicit, unambiguous BLOCKED or REJECTED result from a successfully exited worker permits a manual retry. Set `retryable: false` to disable it. A configured rejection route is a separate transition to another stage. Retry only after a user requests it, with the current task and attempt ID. The operator calls `crew_retry_flow` with `confirmed: true`. The engine rechecks the frozen step, project policy and task status under the run lock, then issues a fresh job ID. Uncertain dispatch, failed launches and missing or conflicting result lines never authorize a retry.
 

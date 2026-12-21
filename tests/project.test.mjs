@@ -175,18 +175,19 @@ test('reports compatibility only for an exact pin and rejects downgrade, major j
   assert.equal(config.purpose, 'local')
 }))
 
-test('private chat, recovery, measurements and board records are ignored after init and compatible updates', () => inProject(() => {
+test('private chat, recovery, measurements, workflow and board records are ignored after init and compatible updates', () => inProject(() => {
   execFileSync('git',['init','--quiet'])
   initialize(version)
   const file = '.crew/.gitignore'
   const privateFiles = ['operator-chat/thread.json','recovery/task/work.patch',
     'optimization/roles.json','optimization/launches/model.json','history/pending/file','history/batch.events.head',
     'board-monitor.json','board-evidence.json','board-state.md','.board-state.md.sample.tmp','scheduler/board-monitor/snapshot.json',
+    'scheduler/dagu/connection.json','flows/app-42.json','flows-archive/app-42.json','approvals/app-42.json',
     'human-actions/00000000-0000-4000-8000-000000000000/proposal.json']
     .map(s => '.crew/'+s)
   const check = () => {
     const output = execFileSync('git',['check-ignore','--no-index','--stdin'],{
-      input:[...privateFiles,'.crew/config.json','.crew/agents/local.md'].join('\n')+'\n',encoding:'utf8',
+      input:[...privateFiles,'.crew/config.json','.crew/agents/local.md','.crew/flows.json','.crew/workflow.json'].join('\n')+'\n',encoding:'utf8',
     })
     assert.deepEqual(output.trim().split('\n'),privateFiles)
   }

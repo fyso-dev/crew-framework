@@ -14,3 +14,5 @@
 - [GitHub data source](board-source.md) describes the fields, issue links and change detection.
 - [Scheduled tasks](scheduled-tasks.md) covers single runs, recurring checks, cancellation and recovery.
 - [Board PM template](../templates/board-pm.md) gives a project role a read-only reporting contract.
+
+[Task flows](flows.md) describes the operator contract. [Dagu](dagu.md) covers workflow orchestration and recovery.

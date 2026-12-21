@@ -1,14 +1,21 @@
 import assert from 'node:assert/strict'
+import {execFileSync,spawn} from 'node:child_process'
+import {once} from 'node:events'
+import {createServer} from 'node:net'
 import {randomUUID} from 'node:crypto'
 import {appendFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
+import {setTimeout as delay} from 'node:timers/promises'
+import {fileURLToPath} from 'node:url'
+
+import {mockDagu} from '../tests/fixtures/dagu.mjs'
 
 import {advanceFlows, flowAfter, flowTemplates, flowViews, retryFlow, saveFlow, startFlow, templateVersion} from './flows.mjs'
 import {createHandler} from './mcp-crew.mjs'
 import {writeLaunchRecord} from './operator.mjs'
-import {listJobs, runDue} from './scheduler.mjs'
+import {listJobs, maxPendingJobs, runDue, startScheduler} from './scheduler.mjs'
 import {setTaskStatus, taskView} from './task-status.mjs'
 
 const dev = {status:'dev', agent:'developer'}
@@ -16,11 +23,13 @@ const review = {status:'review', agent:'reviewer', instruction:'Inspect the orig
 const task = 'sample-42'
 const flow = 'delivery'
 
-async function project(t, steps = [dev], after = []) {
+async function project(t, steps = [dev], after = [], native = false) {
   const workspace = await realpath(await mkdtemp(join(tmpdir(),'crew-flows-')))
   t.after(() => rm(workspace,{recursive:true, force:true}))
   const state = join(workspace,'.crew')
+  if (native) execFileSync(process.execPath,[crewCli,'init','--state-root',workspace],{cwd:workspace,stdio:'pipe'})
   await mkdir(join(state,'agents'),{recursive:true})
+  const dagu = native ? undefined : await mockDagu(t,state)
   for (const role of ['developer','reviewer','mejora-continua','token-saver'])
     await writeFile(join(state,'agents',role + '.md'),'# Fixture')
   const options = {workspace,state,flow,task,prompt:'Private task description'}
@@ -49,7 +58,7 @@ async function project(t, steps = [dev], after = []) {
       return {session,sessionId,pid}
     },
   })
-  return {state,options,view,retry,tick,dispatched}
+  return {state,options,view,retry,tick,dispatched,dagu}
 }
 
 test('one Crew session, fresh native IDs, frozen steps and exactly one pair of completion jobs', async t => {
@@ -57,6 +66,13 @@ test('one Crew session, fresh native IDs, frozen steps and exactly one pair of c
   const p = await project(t,[dev,review],roles)
   const starts = await Promise.allSettled([startFlow(p.options),startFlow(p.options)])
   assert.equal(starts.filter(s => s.status === 'fulfilled').length,1)
+  assert.equal(p.dagu.starts.length,1)
+  const [{name,dagRunId,spec}] = p.dagu.starts
+  const {password} = JSON.parse(await readFile(join(p.state,'scheduler','dagu','connection.json'),'utf8'))
+  const privateValues = [p.options.workspace,p.options.prompt,review.instruction,password,Buffer.from('crew:'+password).toString('base64')]
+  for (const value of privateValues) assert.ok(!JSON.stringify(await p.view()).includes(value))
+  for (const value of [task,name,dagRunId,...privateValues]) assert.ok(!spec.includes(value))
+  assert.equal(p.dagu.mutations.length,0)
   await saveFlow({...p.options,mode:'update',steps:[dev],after:[]})
   assert.deepEqual((await flowAfter(p.state))[flow],[])
   await p.tick()
@@ -66,6 +82,7 @@ test('one Crew session, fresh native IDs, frozen steps and exactly one pair of c
   const [first,second] = p.dispatched
   assert.deepEqual(p.dispatched.map(job => job.target.session),[task,task])
   assert.deepEqual(p.dispatched.map(job => job.target.agent),['developer','reviewer'])
+  assert.deepEqual(p.dagu.mutations,[{verb:'complete',nodeId:'stage_1',receipt:first.id,iteration:0}])
   assert.notEqual(first.nativeId,second.nativeId)
   assert.match(second.prompt,/Inspect the original change/)
   assert.match(second.prompt,/Handoff from developer/)
@@ -74,6 +91,9 @@ test('one Crew session, fresh native IDs, frozen steps and exactly one pair of c
   await p.tick()
   const run = await p.view()
   assert.equal(run.status,'completed')
+  assert.deepEqual(p.dagu.mutations.map(({verb,nodeId}) => [verb,nodeId]),[
+    ['complete','stage_1'],['complete','stage_2'],
+  ])
   assert.equal(run.version,templateVersion([dev,review],roles))
   assert.deepEqual(run.timeline.filter(e => e.event === 'succeeded').map(e => e.sessionId),[first.nativeId,second.nativeId])
   assert.doesNotMatch(JSON.stringify(run),/Private task description|Inspect the original change|Handoff from/)
@@ -112,11 +132,15 @@ test('rejection follows the configured return once, then stops until explicit re
   assert.equal(run.status,'blocked')
   assert.equal(run.canRetry,true)
   assert.equal(run.timeline.filter(e => e.event === 'returned').length,1)
+  const transitions = () => p.dagu.mutations.map(({verb,nodeId}) => [verb,nodeId])
+  assert.deepEqual(transitions(),[['complete','stage_1'],['push-back','stage_2'],['complete','stage_1']])
   const retries = await Promise.allSettled([p.retry(run.attemptId),p.retry(run.attemptId)])
   assert.equal(retries.filter(r => r.status === 'fulfilled').length,1)
+  assert.equal(p.dagu.mutations.length,3,'manual retry leaves the Dagu checkpoint unchanged')
   await p.tick()
   await advanceFlows(p.state)
   assert.equal(p.dispatched.length,5)
+  assert.deepEqual(transitions(),[['complete','stage_1'],['push-back','stage_2'],['complete','stage_1'],['complete','stage_2']])
   assert.equal(new Set(p.dispatched.map(j => j.nativeId)).size,5)
   assert.equal((await p.view()).status,'completed')
 })
@@ -371,4 +395,294 @@ for (const tests of [' ',false]) test('malformed tests field permits retry only:
   assert.equal(stopped.status,'blocked')
   assert.equal(stopped.canRetry,true)
   assert.equal((await p.retry(stopped.attemptId)).step,1)
+})
+
+test('an unavailable engine cannot create a first Crew job', async t => {
+  const p = await project(t,[dev,review])
+  p.dagu.offline = true
+  await startFlow(p.options)
+  await p.tick()
+  assert.deepEqual(await listJobs(p.state),[])
+  assert.deepEqual(p.dispatched,[])
+  const file = join(p.state,'flows',task+'.json')
+  const {dagu:{runId}} = JSON.parse(await readFile(file,'utf8'))
+  p.dagu.offline = false
+  await p.tick()
+  assert.deepEqual(p.dagu.starts.map(item => item.dagRunId),[runId])
+  assert.equal(p.dispatched.length,1)
+})
+
+test('an enabled scheduler starts Dagu on demand and drains its own service', async t => {
+  const p = await project(t)
+  const events = []
+  const start = () => startScheduler({
+    state:p.state, now:() => 0, dispatch:assert.fail,
+    dagu:{ensure:() => { events.push('ensure'); p.dagu.offline = false },stop:() => events.push('stop')},
+  })
+  await start().stop()
+  assert.deepEqual(events,['stop'],'a saved template does not need a server')
+  p.dagu.offline = true
+  const reserved = await startFlow(p.options)
+  assert.equal(reserved.status,'starting')
+  await start().stop()
+  assert.deepEqual(events,['stop','ensure','stop'])
+  const queued = await p.view()
+  assert.equal(queued.status,'queued')
+  assert.equal(queued.dagu.runId,reserved.dagu.runId)
+  await p.tick()
+  await p.tick()
+  assert.equal((await p.view()).status,'completed')
+  await start().stop()
+  assert.deepEqual(events,['stop','ensure','stop','stop'])
+})
+
+test('a Dagu outage longer than the capacity deadline preserves the queued attempt', async t => {
+  const p = await project(t)
+  const queued = await startFlow(p.options)
+  const launched = []
+  const pass = time => runDue({state:p.state,now:() => time,identity:async () => ({started:'fixture'}),
+    dispatch:async job => { launched.push(job.id); return {session:task,sessionId:job.nativeId,pid:50000} }})
+  const start = Date.now()+1000
+  const afterWeekend = start+72*3600000
+  p.dagu.offline = true
+  await pass(start)
+  await pass(afterWeekend)
+  assert.deepEqual(launched,[])
+  assert.equal((await listJobs(p.state))[0].status,'pending')
+  assert.match((await p.view()).reason,/Dagu is unavailable/)
+  p.dagu.offline = false
+  await pass(afterWeekend+60000)
+  assert.deepEqual(launched,[queued.attemptId])
+  assert.equal((await p.view()).reason,'')
+  assert.equal(p.dagu.starts.length,1)
+})
+
+test('a start committed by Dagu before a lost response resumes the same run exactly once', async t => {
+  const p = await project(t)
+  p.dagu.loseStartResponse = true
+  const reserved = await startFlow(p.options)
+  assert.equal(reserved.status,'starting')
+  assert.equal(reserved.dagu.pending,'start')
+  assert.deepEqual(await listJobs(p.state),[])
+  await Promise.all([p.tick(),p.tick()])
+  assert.deepEqual(p.dagu.starts.map(item => item.dagRunId),[reserved.dagu.runId])
+  assert.equal(p.dispatched.length,1)
+})
+
+test('queue pressure after a verified receipt cannot rerun the preceding stage', async t => {
+  const p = await project(t,[dev,review])
+  await startFlow(p.options)
+  await p.tick()
+  const pending = join(p.state,'scheduler','pending')
+  const fillers = Array.from({length:maxPendingJobs},(_,i) => join(pending,'padding-'+i+'.json'))
+  await Promise.all(fillers.map(path => writeFile(path,'{}')))
+  await advanceFlows(p.state)
+  const waiting = await p.view()
+  assert.equal(waiting.status,'advancing')
+  assert.equal(waiting.dagu.pending,'complete')
+  assert.match(waiting.reason,/queue is full/)
+  await Promise.all(fillers.map(path => rm(path)))
+  await p.tick()
+  assert.deepEqual(p.dispatched.map(job => job.target.agent),['developer','reviewer'])
+  assert.equal(p.dagu.mutations.length,1)
+  assert.equal((await p.view()).dagu.runId,waiting.dagu.runId)
+})
+
+for (const fault of ['offline','wrong run','wrong graph','wrong checkpoint']) test('a queued flow fails closed with '+fault, async t => {
+  const p = await project(t,[dev,review])
+  await startFlow(p.options)
+  if (fault === 'offline') p.dagu.offline = true
+  if (fault === 'wrong run') p.dagu.inspect = run => ({...run,dagRunId:'unrelated-run'})
+  if (fault === 'wrong graph') p.dagu.inspect = run => {
+    run.nodes[1].step.depends = []
+    return run
+  }
+  if (fault === 'wrong checkpoint') p.dagu.inspect = run => {
+    run.nodes[0].statusLabel = 'succeeded'
+    run.nodes[1].statusLabel = 'waiting'
+    return run
+  }
+  await p.tick()
+  assert.deepEqual(p.dispatched,[])
+  assert.deepEqual(p.dagu.mutations,[])
+  const jobs = await listJobs(p.state)
+  assert.ok(jobs.every(job => job.target.agent === 'developer'))
+  assert.notEqual((await p.view()).status,'completed')
+})
+
+function completionResponse(interrupted) {
+  const prefix = '{"dagName":'
+  const headers = {'Content-Type':'application/json'}
+  if (!interrupted) return new Response(prefix,{headers})
+  let sentPrefix = false
+  return new Response(new ReadableStream({
+    pull(controller) {
+      if (sentPrefix) {
+        const cause = Object.assign(Error('socket closed'),{code:'UND_ERR_SOCKET'})
+        controller.error(new TypeError('terminated',{cause}))
+      } else {
+        controller.enqueue(new TextEncoder().encode(prefix))
+        sentPrefix = true
+      }
+    },
+  }),{headers})
+}
+
+for (const interrupted of [true,false]) {
+  test(interrupted ? 'a cut Dagu completion response recovers and launches one successor' :
+    'fully received invalid Dagu JSON blocks without launching a successor', async t => {
+    const p = await project(t,[dev,review])
+    const {state,dispatched,dagu:engine,tick} = p
+    const fixtureFetch = globalThis.fetch
+    let altered = false
+    globalThis.fetch = async (input,init) => {
+      const response = await fixtureFetch(input,init)
+      if (altered || !new URL(input).pathname.endsWith('/complete')) return response
+      assert.equal(response.status,200)
+      altered = true
+      await response.body.cancel()
+      return completionResponse(interrupted)
+    }
+    await startFlow(p.options)
+    await tick()
+    await advanceFlows(state)
+    assert.equal(altered,true)
+    assert.equal(dispatched.length,1)
+    const original = {verb:'complete',nodeId:'stage_1',receipt:dispatched[0].id,iteration:0}
+    assert.deepEqual(engine.mutations,[original])
+    assert.equal((await p.view()).status,interrupted ? 'advancing' : 'blocked')
+
+    await Promise.all([tick(),tick(),tick()])
+    assert.deepEqual(dispatched.map(job => job.target.agent),interrupted ? ['developer','reviewer'] : ['developer'])
+    assert.equal((await listJobs(state)).filter(job => job.target.agent === 'reviewer').length,Number(interrupted))
+    assert.deepEqual(engine.mutations.filter(mutation => mutation.nodeId === original.nodeId),[original])
+  })
+}
+
+test('a lost completion response recovers the same transition and publishes one next job', async t => {
+  const p = await project(t,[dev,review])
+  await startFlow(p.options)
+  await p.tick()
+  assert.equal(p.dispatched.length,1)
+  assert.deepEqual(p.dagu.mutations,[],'a provider exit cannot complete its Dagu checkpoint')
+  p.dagu.loseMutationResponse = true
+  await advanceFlows(p.state)
+  assert.deepEqual(p.dagu.mutations,[{
+    verb:'complete',nodeId:'stage_1',receipt:p.dispatched[0].id,iteration:0,
+  }])
+  await Promise.all([p.tick(),p.tick(),p.tick()])
+  assert.deepEqual(p.dispatched.map(job => job.target.agent),['developer','reviewer'])
+  assert.equal((await listJobs(p.state)).filter(job => job.target.agent === 'reviewer').length,1)
+  await p.tick()
+  assert.equal((await p.view()).status,'completed')
+  assert.deepEqual(p.dagu.mutations.map(item => item.nodeId),['stage_1','stage_2'])
+  assert.equal(p.dagu.starts.length,1)
+})
+
+test('Crew cannot publish success while the engine has not verified DAG completion', async t => {
+  const p = await project(t,[dev],['token-saver'])
+  await startFlow(p.options)
+  await p.tick()
+  p.dagu.inspect = run => run.statusLabel === 'succeeded' ? {...run,statusLabel:'running'} : run
+  await advanceFlows(p.state)
+  assert.notEqual((await p.view()).status,'completed')
+  assert.equal((await listJobs(p.state)).length,1)
+  assert.equal(p.dagu.mutations.length,1)
+  p.dagu.inspect = run => run
+  await p.tick()
+  assert.equal((await p.view()).status,'completed')
+  assert.equal(p.dagu.mutations.length,1)
+})
+
+test('pre-Dagu records keep their existing queue and do not require an engine', async t => {
+  const p = await project(t,[dev,review])
+  await startFlow(p.options)
+  const file = join(p.state,'flows',task+'.json')
+  const {engine,dagu,...legacy} = JSON.parse(await readFile(file,'utf8'))
+  assert.equal(engine,'dagu')
+  assert.ok(dagu.runId)
+  await writeFile(file,JSON.stringify(legacy))
+  p.dagu.offline = true
+  await p.tick()
+  await p.tick()
+  await p.tick()
+  const done = await p.view()
+  assert.equal(done.status,'completed')
+  assert.equal(done.dagu,undefined)
+  assert.deepEqual(p.dispatched.map(job => job.target.agent),['developer','reviewer'])
+  assert.deepEqual(p.dagu.mutations,[])
+})
+
+test('a lost native push-back response cannot release the same return twice', async t => {
+  const p = await project(t,[dev,{...review,onRejected:'dev'}])
+  await startFlow(p.options)
+  await p.tick()
+  await p.tick('REJECTED')
+  p.dagu.loseMutationResponse = true
+  await advanceFlows(p.state)
+  const pushes = () => p.dagu.mutations.filter(({verb}) => verb === 'push-back')
+  assert.deepEqual(pushes(),[{verb:'push-back',nodeId:'stage_2',receipt:p.dispatched[1].id,iteration:0}])
+  await Promise.all([p.tick(),p.tick(),p.tick()])
+  assert.deepEqual(p.dispatched.map(job => job.target.agent),['developer','reviewer','developer'])
+  assert.equal(pushes().length,1)
+  assert.equal((await p.view()).timeline.filter(event => event.event === 'returned').length,1)
+  await p.tick()
+  await p.tick()
+  assert.equal((await p.view()).status,'completed')
+  assert.equal(pushes().length,1)
+})
+
+const crewCli = fileURLToPath(new URL('../crew.mjs',import.meta.url))
+
+async function isolatedNativeDagu(cleanup, workspace) {
+  const socket = createServer()
+  socket.listen(0,'127.0.0.1')
+  await once(socket,'listening')
+  const {port} = socket.address()
+  await new Promise((resolve,reject) => socket.close(error => error ? reject(error) : resolve()))
+
+  const child = spawn(process.execPath,[crewCli,'dagu','--state-root',workspace,'--port',String(port)],
+    {cwd:workspace,stdio:['ignore','pipe','pipe']})
+  const closed = once(child,'close')
+  let output = ''
+  child.stderr.setEncoding('utf8').on('data',chunk => { output += chunk })
+  child.stdout.setEncoding('utf8').on('data',chunk => { output += chunk })
+  cleanup.push(async () => {
+    child.kill('SIGTERM')
+    await closed
+  })
+  for (let attempt = 0; attempt < 200; attempt++) {
+    if (output.includes('Dagu ready')) return
+    if (child.exitCode !== null) break
+    await delay(100)
+  }
+  assert.fail('Disposable Dagu failed to start: ' + output)
+}
+
+test('native Dagu executes one processless gate at a time, including a rewind', {
+  skip:process.env.CREW_TEST_DAGU !== '1' && 'Set CREW_TEST_DAGU=1 to start an isolated local Dagu',
+  timeout:60000,
+}, async t => {
+  const cleanup = []
+  t.after(async () => { for (const stop of cleanup) await stop() })
+  const p = await project(t,[dev,{...review,onRejected:'dev'}],['token-saver'],true)
+  await isolatedNativeDagu(cleanup,p.options.workspace)
+  await startFlow(p.options)
+  for (const [result,agent] of [['OK','developer'],['REJECTED','reviewer'],['OK','developer'],['OK','reviewer']]) {
+    const consumed = p.dispatched.length
+    for (let wait = 0; wait < 100 && p.dispatched.length === consumed; wait++) {
+      await p.tick(result)
+      if (p.dispatched.length === consumed) await delay(50)
+    }
+    assert.equal(p.dispatched.length,consumed+1)
+    assert.equal(p.dispatched.at(-1).target.agent,agent)
+  }
+  for (let wait = 0; wait < 100 && p.dispatched.length < 5; wait++) {
+    await p.tick()
+    if (p.dispatched.length < 5) await delay(50)
+  }
+  assert.equal((await p.view()).status,'completed')
+  assert.equal((await p.view()).timeline.filter(event => event.event === 'returned').length,1)
+  assert.deepEqual(p.dispatched.map(job => job.target.agent),['developer','reviewer','developer','reviewer','token-saver'])
+  assert.equal(new Set(p.dispatched.map(job => job.nativeId)).size,5)
 })
