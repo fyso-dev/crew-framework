@@ -70,12 +70,14 @@ const projectSessionTools = roles => [
   {name:'crew_continue_project_session', description:'Continue a Claude session that Crew started under an explicit project session name (see crew_status with session). A session that ran elsewhere or belongs to another name is refused.',
     inputSchema:object({session:sessionProperty, agent:{type:'string', enum:roles}, model:{type:'string'}, session_id:{type:'string'}, prompt:{type:'string', maxLength:maxText}}, ['session', 'agent', 'model', 'session_id', 'prompt'])},
 ]
-const atProperty = {type:'string', description:'ISO 8601 time with an explicit timezone, in the future, for example 2030-01-02T10:00:00-03:00. Runs once.'}
+const atProperty = {type:'string', description:'ISO 8601 time with an explicit timezone, in the future, for example 2030-01-02T10:00:00-03:00.'}
 const scheduleTools = roles => [
   {name:'crew_schedule_current', description:'Resume THIS conversation once at a later time. The conversation is identified by Crew, not by you. prompt is optional (default: continue the pending work). Runs only while a "crew ui --claude" server is up, or when one next starts.',
     inputSchema:object({at:atProperty, prompt:{type:'string', maxLength:maxText}}, ['at'])},
-  {name:'crew_schedule_new', description:'Start a NEW Claude conversation once at a later time, with a configured role and a self-contained prompt. Runs only while a "crew ui --claude" server is up, or when one next starts. Roles: ' + (roles.join(', ') || 'none') + '.',
-    inputSchema:object({at:atProperty, agent:{type:'string', enum:roles}, prompt:{type:'string', maxLength:maxText}, model:{type:'string', description:'opus, sonnet, haiku or a claude-* model id; defaults to this conversation\'s model'}, session:sessionProperty}, ['at', 'agent', 'prompt'])},
+  {name:'crew_schedule_new', description:'Start a NEW Claude conversation at a later time, once or on a finite daily or weekly schedule, with a configured role and a self-contained prompt. Runs only while a "crew ui --claude" server is up, or when one next starts. Roles: ' + (roles.join(', ') || 'none') + '.',
+    inputSchema:object({at:atProperty, agent:{type:'string', enum:roles}, prompt:{type:'string', maxLength:maxText}, model:{type:'string', description:'opus, sonnet, haiku or a claude-* model id; defaults to this conversation\'s model'}, session:sessionProperty,
+      recurrence:object({frequency:{type:'string', enum:['daily','weekly']}, until:{type:'string', pattern:'^\\d{4}-\\d{2}-\\d{2}$', description:'Inclusive end date in the same fixed UTC offset as at.'}}, ['frequency','until']),
+      onlyIfBoardChanged:{type:'boolean', description:'Check the configured project board and skip when its revision has not changed.'}}, ['at', 'agent', 'prompt'])},
 ]
 const readSessionTool = {name:'crew_read_session', description:'Etendo only, read-only. Diagnose one Claude development session of an explicit ticket: agent, model, real directory, start/end, run count, final lifecycle (running/completed/failed/interrupted with exit code or cause), the latest recorded error with its run, and the last messages. Needs ticket (ETP-n) and the full session_id UUID (see crew_status sessions[]); a session that is not registered for that ticket is refused. Works for tickets whose worktree no longer exists. Output is redacted and capped (~30k characters).',
   inputSchema:object({ticket:ticketProperty, session_id:{type:'string', description:'Full session UUID. Never taken from the page selection.'}, tail:{type:'integer', minimum:1, maximum:50, description:'Final messages to return (default 20, max 50).'},
@@ -229,9 +231,13 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
         if (mode === 'flow') return fail('Flow stages cannot schedule or manage work')
         if (name === 'crew_schedule_current' || name === 'crew_schedule_new') {
           const caller = await currentCaller()
-          if (name === 'crew_schedule_current') return text(await scheduleCurrent({state, caller, at:args.at, prompt:args.prompt}))
+          if (name === 'crew_schedule_current') {
+            if (args.recurrence !== undefined || args.onlyIfBoardChanged !== undefined) return fail('The current conversation can only be scheduled once')
+            return text(await scheduleCurrent({state, caller, at:args.at, prompt:args.prompt}))
+          }
           const owner = etendo && ticketPattern.test(args.session ?? '') ? 'etendo' : undefined
-          return text(await scheduleNew({workspace, state, caller, at:args.at, agent:args.agent, prompt:args.prompt, model:args.model, session:args.session, adapter:owner}))
+          return text(await scheduleNew({workspace, state, caller, at:args.at, agent:args.agent, prompt:args.prompt, model:args.model, session:args.session, adapter:owner,
+            recurrence:args.recurrence, onlyIfBoardChanged:args.onlyIfBoardChanged}))
         }
         if (name === 'crew_authorize_flow_retry') {
           if (!supervisor) return fail('Supervisor required')

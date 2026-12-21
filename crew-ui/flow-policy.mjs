@@ -117,14 +117,15 @@ export async function assertStandalone(state, session, agent, trustedSupervisor 
 export async function verifyReservedJob(state, job) {
   const policy = await policyFor(state)
   const run = await reservation(state,job.origin?.session)
-  if (!policy.strict && !policy.approvalActions.length && !gated(run) && !job.prompt?.includes('CREW_APPROVAL_GRANT:')) return
+  const requiresNativeId = policy.strict || policy.approvalActions.length || gated(run) || job.prompt?.includes('CREW_APPROVAL_GRANT:')
   const {kind,agent,session,model} = job.target
   if (!job.id || kind !== 'new-session' || (policy.requireBoard && !run.board)) deny('Invalid flow job')
   if (job.completion === true && !job.flow && run.status === 'completed' && model === 'sonnet' &&
       run.completionJobs?.some(item => item.jobId === job.id && item.agent === agent && item.session === session &&
         ['pending','queued'].includes(item.status))) return
   if (job.flow !== true || job.completion || run.adapter !== job.target.adapter || run.status !== 'queued' || run.jobId !== job.id || run.session !== session ||
-      !job.nativeId || run.sessionId !== job.nativeId || run.model !== model || run.steps[run.step-1]?.agent !== agent)
+      (requiresNativeId && !job.nativeId) || (job.nativeId !== undefined && run.sessionId !== job.nativeId) ||
+      run.model !== model || run.steps[run.step-1]?.agent !== agent)
     deny('Flow reservation changed')
   if (run.grant || job.prompt?.includes('CREW_APPROVAL_GRANT:')) {
     const {verifyApprovalGrant} = await import('./approvals.mjs')

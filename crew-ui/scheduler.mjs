@@ -1,16 +1,17 @@
-// Durable one-shot scheduled tasks. See docs/scheduled-tasks.md for the public contract.
+// Durable scheduled tasks. See docs/scheduled-tasks.md for the public contract.
 //
 // <state>/scheduler/pending/<id>.json               waiting for its time (or for a busy target)
 // <state>/scheduler/claimed/<id>.<pid>.<start>.json being dispatched by exactly that process
 // <state>/scheduler/done/<id>.json                  final outcome
+// <state>/scheduler/cancelled-series/<id>.json     cancellation while a recurring occurrence is claimed
 // <state>/scheduler/callers/<pid>.json              running operator turns, to verify "the current conversation"
 //
 // A job moves only by atomic rename, so any number of servers can share one project without dispatching it twice.
 // Delivery is at most once: a claimer that died after starting a dispatch leaves "unknown", which is never retried.
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, realpath, rename, rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, readFile, readdir, realpath, rename, rm, stat } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 
 import { assertStandalone, guardsSession, policyFor, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
@@ -20,6 +21,7 @@ import {
 } from './operator.mjs'
 import { advanceFlows, verifyFlowJob } from './flows.mjs'
 import { processIdentity } from './processes.mjs'
+import { normalizeRecurrence, occurrenceId, occurrenceTime, recurrenceWindow } from './schedule-recurrence.mjs'
 
 export const maxPendingJobs = 50
 const busyLimitMs = 24 * 3600000
@@ -31,6 +33,8 @@ const claimFile = /^([0-9a-f-]{36})\.([0-9]+)\.([0-9a-f]{8})\.json$/
 const directory = (state, name) => join(state, 'scheduler', name)
 const pendingPath = (state, id) => join(directory(state, 'pending'), id + '.json')
 const donePath = (state, id) => join(directory(state, 'done'), id + '.json')
+const cancellationPath = (state, id) => join(directory(state, 'cancelled-series'), id + '.json')
+const cancelled = (state, id) => stat(cancellationPath(state, id)).then(() => true).catch(error => { if (error.code === 'ENOENT') return false; throw error })
 const readJob = path => readFile(path, 'utf8').then(JSON.parse).catch(() => null)
 const names = path => readdir(path).catch(error => { if (error.code === 'ENOENT') return []; throw error })
 const startHash = started => createHash('sha256').update(started ?? '').digest('hex').slice(0, 8)
@@ -55,8 +59,8 @@ const checkPrompt = prompt => {
   return prompt
 }
 
-async function create(state, {at, prompt, target, origin, beforeQueue, reserveCompletion, now = Date.now()}) {
-  const enqueue = () => publishJob(state,{at,prompt,target,origin,beforeQueue,reserveCompletion,now})
+async function create(state, {at, prompt, target, origin, beforeQueue, reserveCompletion, recurrence, onlyIfBoardChanged, now = Date.now()}) {
+  const enqueue = () => publishJob(state,{at,prompt,target,origin,beforeQueue,reserveCompletion,recurrence,onlyIfBoardChanged,now})
   if (beforeQueue || reserveCompletion || target.kind === 'claude-operator' || !await guardsSession(state,target.session,await policyFor(state)))
     return enqueue()
   return withTaskClaim(state,target.session,async () => {
@@ -65,12 +69,17 @@ async function create(state, {at, prompt, target, origin, beforeQueue, reserveCo
   })
 }
 
-async function publishJob(state, {at, prompt, target, origin, beforeQueue, reserveCompletion, now}) {
+async function publishJob(state, {at, prompt, target, origin, beforeQueue, reserveCompletion, recurrence, onlyIfBoardChanged, now}) {
   const dueMs = parseDueTime(at, now)
   checkPrompt(prompt)
+  if (onlyIfBoardChanged !== undefined && typeof onlyIfBoardChanged !== 'boolean') throw Error('onlyIfBoardChanged must be a boolean')
+  if ((recurrence !== undefined || onlyIfBoardChanged) && (beforeQueue || reserveCompletion))
+    throw Error('Reserved flow jobs cannot recur or use a board-change condition')
+  if (recurrence !== undefined) recurrence = normalizeRecurrence(at, recurrence)
   const waiting = [...await names(directory(state, 'pending')), ...await names(directory(state, 'claimed'))].filter(name => name.endsWith('.json'))
   if (waiting.length >= maxPendingJobs) throw Object.assign(Error(`Too many pending scheduled tasks (${maxPendingJobs}); cancel one first`), {code:'queue-full'})
-  const job = {v:1, id:randomUUID(), createdAt:new Date(now).toISOString(), at, dueMs, prompt, target, ...(origin ? {origin} : {}), attempts:0}
+  const job = {v:1, id:randomUUID(), createdAt:new Date(now).toISOString(), at, dueMs, prompt, target, ...(origin ? {origin} : {}), ...(recurrence ? {recurrence} : {}),
+    ...(onlyIfBoardChanged ? {onlyIfBoardChanged:true} : {}), attempts:0}
   if (beforeQueue) {
     job.flow = true
     // A single Crew session owns all stages. Each new job has its own
@@ -108,27 +117,49 @@ export async function scheduleCurrent({state, caller, at, prompt, now = Date.now
 }
 
 /** Starts a new conversation with a configured role, through the project launcher. */
-export async function scheduleNew({workspace, state, caller, at, agent, prompt, session, model, adapter, origin, beforeQueue, reserveCompletion, now = Date.now()}) {
+export async function scheduleNew({workspace, state, caller, at, agent, prompt, session, model, adapter, origin, beforeQueue, reserveCompletion, recurrence, onlyIfBoardChanged, now = Date.now()}) {
   if (!(await developmentRoles(workspace)).includes(agent)) throw Error('Expected a configured development role for the new conversation (.crew/agents)')
   const chosen = model ?? caller?.model
   if (typeof chosen !== 'string' || !modelPattern.test(chosen)) throw Error('A Claude model is required: opus, sonnet, haiku, fable or a claude-* id')
   const name = session ?? 'scheduled-' + randomUUID().slice(0, 8)
   if (typeof name !== 'string' || !identityPattern.test(name)) throw Error('Invalid session name')
   const owner = adapter ?? (caller?.session === name ? caller.adapter : undefined)
-  return create(state, {at, now, prompt, beforeQueue, reserveCompletion, target:{kind:'new-session', session:name, agent, model:chosen, ...(owner ? {adapter:owner} : {})},
+  return create(state, {at, now, prompt, beforeQueue, reserveCompletion, recurrence, onlyIfBoardChanged, target:{kind:'new-session', session:name, agent, model:chosen, ...(owner ? {adapter:owner} : {})},
     origin:origin ?? (caller ? {session:caller.session ?? 'operator', ...(caller.agent ? {agent:caller.agent} : {})} : undefined)})
 }
 
-export async function listJobs(state) {
+async function readJobs(state, includeDone) {
   const found = new Map()
-  for (const [folder, status] of [['pending', 'pending'], ['claimed', 'dispatching'], ['done', undefined]]) {
+  const folders = [['pending', 'pending'], ['claimed', 'dispatching']]
+  if (includeDone) folders.push(['done', undefined])
+  for (const [folder, status] of folders) {
     for (const name of await names(directory(state, folder))) {
       if (!name.endsWith('.json')) continue
       const job = await readJob(join(directory(state, folder), name))
-      if (job?.id) found.set(job.id, {...job, status:status ?? job.status})
+      if (!job?.id) continue
+      const isCancelledSeries = status && job.recurrence && await cancelled(state, job.id)
+      found.set(job.id, {...job, status:isCancelledSeries ? 'cancelled' : status ?? job.status})
     }
   }
-  return [...found.values()].sort((a, b) => a.dueMs - b.dueMs || a.createdAt.localeCompare(b.createdAt))
+  return [...found.values()].sort((a, b) => a.dueMs - b.dueMs || (a.createdAt ?? '').localeCompare(b.createdAt ?? ''))
+}
+
+export const listJobs = state => readJobs(state, true)
+
+/** Read model for local UI consumers. Keep prompts, caller details and results private. */
+export async function schedulePreview(state) {
+  const preview = []
+  for (const job of await readJobs(state, false)) {
+    if (!uuidPattern.test(job.id) || !['pending', 'dispatching'].includes(job.status) || !Number.isFinite(job.dueMs)) continue
+    const {session, agent, kind} = job.target ?? {}
+    preview.push({id:job.id, dueAt:new Date(job.dueMs).toISOString(), status:job.status,
+      kind:job.flow ? 'flow-stage' : job.completion ? 'flow-completion' : kind,
+      ...(typeof session === 'string' && identityPattern.test(session) ? {session} : {}),
+      ...(typeof agent === 'string' && identityPattern.test(agent) ? {agent} : {}),
+      ...(job.recurrence ? {recurrence:{frequency:job.recurrence.frequency, until:job.recurrence.until}} : {}),
+      ...(job.onlyIfBoardChanged ? {onlyIfBoardChanged:true} : {})})
+  }
+  return preview
 }
 
 // --- Claiming and dispatching -----------------------------------------------------------------------------------
@@ -158,8 +189,50 @@ async function requeue(state, claimed, job) {
 export async function cancelJob(state, id) {
   if (!uuidPattern.test(id ?? '')) throw Error('Expected a scheduled task id')
   const claimed = await claimPath(state, id, processIdentity)
-  if (!await claim(state, pendingPath(state, id), claimed)) throw Error(`Scheduled task ${id} is not pending`)
-  return finish(state, claimed, await readJob(claimed), 'cancelled')
+  const takePending = async () => {
+    if (!await claim(state, pendingPath(state, id), claimed)) return
+    const job = await readJob(claimed)
+    return finish(state, claimed, job, 'cancelled')
+  }
+  const pending = await takePending()
+  if (pending) return pending
+  // The series can be looking at the board, starting its current occurrence,
+  // or returning to pending with its next date. Stop every later occurrence.
+  const active = (await readJobs(state, false)).find(job => job.id === id && job.recurrence)
+  if (!active) throw Error(`Scheduled task ${id} is not pending`)
+  await writeJson(cancellationPath(state, id), {cancelledAt:new Date().toISOString()})
+  return await takePending() ?? {...active, status:'cancelled'}
+}
+
+const due = (job, time) => Number.isFinite(job?.dueMs) && job.dueMs <= time && !(job.nextAttemptMs > time)
+
+async function ready(state, job, time) {
+  if (due(job, time)) return true
+  if (!job?.recurrence) return false
+  const {intervalMs, endMs} = recurrenceWindow(job)
+  return time >= Math.min(job.dueMs + intervalMs, endMs) || cancelled(state, job.id)
+}
+
+const outcomeId = job => job.recurrence ? occurrenceId(job.id, job.dueMs) : job.id
+
+async function continueSeries(state, claimed, job, outcome) {
+  if (await cancelled(state, job.id)) return finish(state, claimed, job, 'cancelled')
+  const {intervalMs, endMs, zone} = recurrenceWindow(job)
+  const dueMs = job.dueMs + intervalMs
+  if (dueMs >= endMs) return finish(state, claimed, job, 'completed')
+  const {dispatchStartedAt, error, firstAttemptMs, nextAttemptMs, ...series} = job
+  return requeue(state, claimed, {...series, dueMs, at:occurrenceTime(dueMs, zone), attempts:0,
+    ...(outcome.boardRevision ? {boardRevision:outcome.boardRevision} : {})})
+}
+
+async function completeOccurrence(state, claimed, job, status, extra = {}) {
+  if (!job.recurrence) return finish(state, claimed, job, status, extra)
+  const id = outcomeId(job)
+  const outcome = {...job, ...extra, id, seriesId:job.id, status, finishedAt:new Date().toISOString()}
+  // Journal the result first. Recovery will advance the held series from
+  // this receipt if the process dies before writing the next pending slot.
+  await writeJson(donePath(state, id), outcome)
+  return continueSeries(state, claimed, job, outcome)
 }
 
 async function recover(state, identity) {
@@ -173,23 +246,46 @@ async function recover(state, identity) {
     if (!await claim(state, join(directory(state, 'claimed'), name), mine)) continue
     const job = await readJob(mine)
     if (await readJob(donePath(state, id)) || !job) await rm(mine, {force:true})
-    else if (job.dispatchStartedAt) await finish(state, mine, job, 'unknown', {error:'The scheduler stopped during dispatch; it may or may not have run and is not retried'})
-    else await requeue(state, mine, job)
+    else {
+      const outcome = job.recurrence && await readJob(donePath(state, outcomeId(job)))
+      if (outcome) await continueSeries(state, mine, job, outcome)
+      else if (job.dispatchStartedAt) {
+        await completeOccurrence(state, mine, job, 'unknown', {error:'The scheduler stopped during dispatch; it may or may not have run and is not retried'})
+      } else await requeue(state, mine, job)
+    }
   }
 }
 
-const due = (job, time) => Number.isFinite(job?.dueMs) && job.dueMs <= time && !(job.nextAttemptMs > time)
+const checkBoard = async options => (await import('./board-operations.mjs')).boardScheduleGate(options)
 
-async function dispatchOne(state, id, {dispatch, now, identity}) {
+async function dispatchOne(state, id, {dispatch, now, identity, workspace, boardGate}) {
   const claimed = await claimPath(state, id, identity)
   if (!await claim(state, pendingPath(state, id), claimed)) return
   let job = await readJob(claimed)
   if (!job) return void await rename(claimed, pendingPath(state, id))
   const time = now()
-  // Somebody may have requeued it between our read and our claim.
-  if (!due(job, time)) return requeue(state, claimed, job)
-  job = {...job, dispatchStartedAt:new Date().toISOString()}
-  await writeJson(claimed, job)
+  if (!await ready(state, job, time)) return requeue(state, claimed, job)
+  if (job.recurrence) {
+    if (await cancelled(state, id)) return finish(state, claimed, job, 'cancelled')
+    const {intervalMs, endMs, zone} = recurrenceWindow(job)
+    if (time >= endMs) return finish(state, claimed, job, 'completed')
+    const slots = Math.floor((time - job.dueMs) / intervalMs)
+    if (slots > 0) {
+      const dueMs = job.dueMs + slots * intervalMs
+      const {error, firstAttemptMs, nextAttemptMs, ...series} = job
+      job = {...series, dueMs, at:occurrenceTime(dueMs, zone), attempts:0}
+      await writeJson(claimed, job)
+    }
+  }
+  const markStarted = async () => {
+    job = {...job, dispatchStartedAt:new Date(now()).toISOString()}
+    await writeJson(claimed, job)
+  }
+  // Flow verification can synchronize the remote board before the launcher
+  // starts. Keep legacy one-shot and flow recovery semantics.
+  if (!job.recurrence && !job.onlyIfBoardChanged) await markStarted()
+  let boardRevision
+  let result
   try {
     if (job.id !== id) throw Error('Scheduled job identity changed')
     if (job.flow || job.completion) {
@@ -198,29 +294,43 @@ async function dispatchOne(state, id, {dispatch, now, identity}) {
     } else if (job.target.kind === 'new-session' || job.target.kind === 'claude-session') {
       await assertStandalone(state,job.target.session,job.target.agent)
     }
-    const result = await dispatch(job)
-    return await finish(state, claimed, job, 'dispatched', {result})
+    if (job.onlyIfBoardChanged) {
+      const gate = await boardGate({workspace, state, seriesId:id, previousRevision:job.boardRevision})
+      if (typeof gate?.changed !== 'boolean' || (gate.changed && (typeof gate.revision !== 'string' || !gate.revision)))
+        throw Error('Board-change check returned an invalid result')
+      if (!gate.changed || (gate.revision && gate.revision === job.boardRevision))
+        return completeOccurrence(state, claimed, job, 'skipped')
+      boardRevision = gate.revision
+    }
+    if (job.recurrence) {
+      if (await cancelled(state, id)) return finish(state, claimed, job, 'cancelled')
+      if (now() >= recurrenceWindow(job).endMs) return finish(state, claimed, job, 'completed')
+    }
+    if (!job.dispatchStartedAt) await markStarted()
+    result = await dispatch(job.recurrence ? {...job, id:outcomeId(job), seriesId:id} : job)
   } catch (error) {
     const message = String(error.message).slice(0, 600)
-    if (!retryable.includes(error.code)) return finish(state, claimed, job, 'failed', {error:message})
+    if (!retryable.includes(error.code)) return completeOccurrence(state, claimed, job, 'failed', {error:message})
     // Refused before anything started, so trying again cannot run it twice.
     const {dispatchStartedAt, ...waiting} = job
     const attempts = job.attempts + 1, firstAttemptMs = job.firstAttemptMs ?? time
-    if (time - firstAttemptMs >= busyLimitMs) return finish(state, claimed, {...waiting, attempts}, 'expired', {error:message})
+    if (time - firstAttemptMs >= busyLimitMs)
+      return completeOccurrence(state, claimed, {...waiting, attempts}, 'expired', {error:message})
     return requeue(state, claimed, {...waiting, attempts, firstAttemptMs, error:message, nextAttemptMs:time + Math.min(retryStepMs * attempts, retryMaxMs)})
   }
+  return completeOccurrence(state, claimed, job, 'dispatched', {result, ...(boardRevision ? {boardRevision} : {})})
 }
 
 /** One pass: recover dead claims, then dispatch every due job this process manages to claim. */
-export async function runDue({state, dispatch, now = Date.now, identity = processIdentity}) {
+export async function runDue({state, workspace = dirname(state), dispatch, now = Date.now, identity = processIdentity, boardGate = checkBoard}) {
   await recover(state, identity)
   await advanceFlows(state).catch(() => console.error('Crew: unable to inspect flows'))
   const ids = []
   for (const name of await names(directory(state, 'pending'))) {
     const match = jobFile.exec(name)
-    if (match && due(await readJob(join(directory(state, 'pending'), name)), now())) ids.push(match[1])
+    if (match && await ready(state, await readJob(join(directory(state, 'pending'), name)), now())) ids.push(match[1])
   }
-  await Promise.all(ids.map(id => dispatchOne(state, id, {dispatch, now, identity})))
+  await Promise.all(ids.map(id => dispatchOne(state, id, {dispatch, now, identity, workspace, boardGate})))
 }
 
 /** Sends a job to the same launch paths the page and the MCP use. `kinds` adds or replaces dispatch kinds. */
@@ -252,11 +362,11 @@ export function createDispatcher({workspace, state, env = process.env, etendo = 
   }
 }
 
-export function startScheduler({state, dispatch, intervalMs = 5000, now = Date.now}) {
+export function startScheduler({state, workspace, dispatch, intervalMs = 5000, now = Date.now, boardGate}) {
   const running = new Set()
   let reported = false
   const tick = () => {
-    const pass = runDue({state, dispatch, now}).catch(error => {
+    const pass = runDue({state, workspace, dispatch, now, boardGate}).catch(error => {
       if (!reported) console.error(`Crew scheduler: ${error.message}`)
       reported = true
     }).finally(() => running.delete(pass))
@@ -312,7 +422,7 @@ export async function resolveCaller({state, pid = process.pid, table, identity =
 // --- CLI: crew schedule ------------------------------------------------------------------------------------------
 
 const usage = 'Usage: crew schedule current --at <ISO time> [--prompt <text>] | new --at <ISO time> --agent <role> --prompt <text> ' +
-  '[--model <model>] [--session <name>] | list | cancel <id>'
+  '[--model <model>] [--session <name>] [--repeat <daily|weekly> --until <YYYY-MM-DD>] [--only-if-board-changed] | list | cancel <id>'
 
 export async function scheduleCli(stateRoot, args, env = process.env) {
   const [action, ...rest] = args
@@ -321,14 +431,21 @@ export async function scheduleCli(stateRoot, args, env = process.env) {
   if (action === 'list' && !rest.length) return listJobs(state)
   if (env.CREW_DELEGATING || env.CREW_EVOLVING) throw Error('Scheduling is disabled in supervised and delegated turns')
   if (action === 'cancel' && rest.length === 1) return cancelJob(state, rest[0])
-  const allowed = {current:['at', 'prompt'], new:['at', 'agent', 'prompt', 'model', 'session']}[action]
-  if (!allowed || rest.length % 2) throw Error(usage)
+  const allowed = {current:['at', 'prompt'], new:['at', 'agent', 'prompt', 'model', 'session', 'repeat', 'until', 'only-if-board-changed']}[action]
+  if (!allowed) throw Error(usage)
   const options = {}
-  for (let index = 0; index < rest.length; index += 2) {
+  for (let index = 0; index < rest.length; index++) {
     const name = rest[index].replace(/^--/, '')
     if (!rest[index].startsWith('--') || !allowed.includes(name) || Object.hasOwn(options, name)) throw Error(usage)
-    options[name] = rest[index + 1]
+    if (name === 'only-if-board-changed') options[name] = true
+    else {
+      if (index + 1 >= rest.length) throw Error(usage)
+      options[name] = rest[++index]
+    }
   }
   const caller = await resolveCaller({state})
-  return action === 'current' ? scheduleCurrent({state, caller, ...options}) : scheduleNew({workspace, state, caller, ...options})
+  if (action === 'current') return scheduleCurrent({state, caller, ...options})
+  const {repeat, until, 'only-if-board-changed':onlyIfBoardChanged, ...newOptions} = options
+  const recurrence = repeat !== undefined || until !== undefined ? {frequency:repeat, until} : undefined
+  return scheduleNew({workspace, state, caller, ...newOptions, recurrence, onlyIfBoardChanged})
 }
