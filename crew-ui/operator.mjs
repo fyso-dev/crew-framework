@@ -205,10 +205,35 @@ export async function linkRelocation(state, ticket, from, to, recoveryId) {
 
 /** Launch records: the exact process (pid + start time) and directory behind each session Crew started. */
 const launchPath = (state, ticket, id) => join(area(state), 'launches', `${ticket}-${id}.json`)
-export const writeLaunchRecord = (state, record) => writeJson(launchPath(state, record.ticket, record.sessionId), record)
+const flowLaunchPath = (state, ticket, jobId) => join(area(state), 'flow-launches', `${ticket}-${jobId}.json`)
+export const writeLaunchRecord = (state, record) => writeJson(launchPath(state,record.ticket,record.sessionId),record)
+
+export async function archiveFlowLaunchRecord(state, jobId, record) {
+  if (!identityPattern.test(record.ticket) || !uuidPattern.test(jobId) ||
+      (record.flowJobId !== undefined && record.flowJobId !== jobId)) throw Error('Invalid flow launch identity')
+  await writeJson(flowLaunchPath(state,record.ticket,jobId),{...record,flowJobId:jobId})
+}
+
+export async function readFlowLaunchRecord(state, ticket, jobId) {
+  if (!identityPattern.test(ticket ?? '') || !uuidPattern.test(jobId ?? '')) return null
+  const record = await readLaunchJson(flowLaunchPath(state,ticket,jobId))
+  return record?.ticket === ticket && record.flowJobId === jobId ? record : null
+}
+
+async function readLaunchJson(path) {
+  try {
+    const file = await open(path,constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    try {
+      const info = await file.stat()
+      if (!info.isFile() || info.size > 16_384) return null
+      return JSON.parse(await file.readFile('utf8'))
+    } finally { await file.close() }
+  } catch { return null }
+}
+
 export async function readLaunchRecord(state, ticket, id) {
   if (!identityPattern.test(ticket ?? '') || !uuidPattern.test(id ?? '')) return null
-  try { return JSON.parse(await readFile(launchPath(state, ticket, id), 'utf8')) } catch { return null }
+  return readLaunchJson(launchPath(state,ticket,id))
 }
 
 export async function knownSession(state, ticket, kind, id) {

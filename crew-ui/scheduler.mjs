@@ -15,13 +15,13 @@ import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 
-import { assertStandalone, guardsSession, policyFor, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
+import { assertStandalone, guardsSession, policyFor, validCiResume, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
 import { daguUnavailable } from './dagu.mjs'
 import { launchProjectSession, reservedAdapters } from './launch.mjs'
 import {
   callerDirectory, chatSessions, developmentRoles, identityPattern, maxText, modelPattern, runOperatorChat, uuidPattern, workspaceId, writeJson,
 } from './operator.mjs'
-import { advanceFlows, verifyFlowJob } from './flows.mjs'
+import { advanceCiWaits, advanceFlows, verifyFlowJob } from './flows.mjs'
 import { processIdentity } from './processes.mjs'
 import { normalizeRecurrence, occurrenceId, occurrenceTime, recurrenceWindow } from './schedule-recurrence.mjs'
 
@@ -137,8 +137,8 @@ const checkPrompt = prompt => {
   return prompt
 }
 
-async function create(state, {at, prompt, target, origin, beforeQueue, reserveCompletion, recurrence, onlyIfBoardChanged, now = Date.now()}) {
-  const enqueue = () => publishJob(state,{at,prompt,target,origin,beforeQueue,reserveCompletion,recurrence,onlyIfBoardChanged,now})
+async function create(state, {at, prompt, target, origin, beforeQueue, reserveCompletion, recurrence, onlyIfBoardChanged, ciResume, now = Date.now()}) {
+  const enqueue = () => publishJob(state,{at,prompt,target,origin,beforeQueue,reserveCompletion,recurrence,onlyIfBoardChanged,ciResume,now})
   if (beforeQueue || reserveCompletion || target.kind === 'claude-operator' || !await guardsSession(state,target.session,await policyFor(state)))
     return enqueue()
   return withTaskClaim(state,target.session,async () => {
@@ -147,7 +147,7 @@ async function create(state, {at, prompt, target, origin, beforeQueue, reserveCo
   })
 }
 
-async function publishJob(state, {at, prompt, target, origin, beforeQueue, reserveCompletion, recurrence, onlyIfBoardChanged, now}) {
+async function publishJob(state, {at, prompt, target, origin, beforeQueue, reserveCompletion, recurrence, onlyIfBoardChanged, ciResume, now}) {
   const dueMs = parseDueTime(at, now)
   checkPrompt(prompt)
   if (onlyIfBoardChanged !== undefined && typeof onlyIfBoardChanged !== 'boolean') throw Error('onlyIfBoardChanged must be a boolean')
@@ -160,9 +160,9 @@ async function publishJob(state, {at, prompt, target, origin, beforeQueue, reser
       ...(onlyIfBoardChanged ? {onlyIfBoardChanged:true} : {}), attempts:0}
     if (beforeQueue) {
       job.flow = true
-      // A single Crew session owns all stages. Each new job has its own
-      // provider identity, stable across capacity retries before launch.
-      job.nativeId = randomUUID()
+      // Only a reserved CI continuation reuses a provider identity.
+      job.nativeId = ciResume?.sessionId ?? randomUUID()
+      if (ciResume) job.ciResume = ciResume
       await beforeQueue(job.id, job.nativeId)
     }
     if (reserveCompletion) {
@@ -214,14 +214,19 @@ export async function scheduleCurrent({state, caller, at, prompt, now = Date.now
 }
 
 /** Starts a new conversation with a configured role, through the project launcher. */
-export async function scheduleNew({workspace, state, caller, at, agent, prompt, session, model, adapter, origin, beforeQueue, reserveCompletion, recurrence, onlyIfBoardChanged, now = Date.now()}) {
+export async function scheduleNew({workspace, state, caller, at, agent, prompt, session, model, adapter, origin, beforeQueue, reserveCompletion, recurrence, onlyIfBoardChanged, ciResume, now = Date.now()}) {
   if (!(await developmentRoles(workspace)).includes(agent)) throw Error('Expected a configured development role for the new conversation (.crew/agents)')
   const chosen = model ?? caller?.model
   if (typeof chosen !== 'string' || !modelPattern.test(chosen)) throw Error('A Claude model is required: opus, sonnet, haiku, fable or a claude-* id')
   const name = session ?? 'scheduled-' + randomUUID().slice(0, 8)
   if (typeof name !== 'string' || !identityPattern.test(name)) throw Error('Invalid session name')
   const owner = adapter ?? (caller?.session === name ? caller.adapter : undefined)
-  return create(state, {at, now, prompt, beforeQueue, reserveCompletion, recurrence, onlyIfBoardChanged, target:{kind:'new-session', session:name, agent, model:chosen, ...(owner ? {adapter:owner} : {})},
+  if (ciResume !== undefined && (!validCiResume(ciResume) || typeof beforeQueue !== 'function' || reserveCompletion !== undefined ||
+      recurrence !== undefined || onlyIfBoardChanged !== undefined || caller || origin?.session !== name || agent === 'supervisor'))
+    throw Error('Only a reserved stage can resume after CI')
+  const target = {kind:ciResume ? 'claude-session' : 'new-session', session:name, agent, model:chosen,
+    ...(owner ? {adapter:owner} : {}), ...(ciResume ? {sessionId:ciResume.sessionId} : {})}
+  return create(state, {at, now, prompt, beforeQueue, reserveCompletion, recurrence, onlyIfBoardChanged, ciResume, target,
     origin:origin ?? (caller ? {session:caller.session ?? 'operator', ...(caller.agent ? {agent:caller.agent} : {})} : undefined)})
 }
 
@@ -261,7 +266,7 @@ export async function schedulePreview(state) {
 
 // --- Claiming and dispatching -----------------------------------------------------------------------------------
 
-const claimPath = async (state, id, identity) =>
+export const claimPath = async (state, id, identity = processIdentity) =>
   join(directory(state, 'claimed'), `${id}.${process.pid}.${startHash((await identity(process.pid))?.started)}.json`)
 
 /** Moves a file to a claim owned by this process. False when somebody else moved it first. */
@@ -384,7 +389,7 @@ async function dispatchOne(state, id, {dispatch, now, identity, workspace, board
   let result
   try {
     if (job.id !== id) throw Error('Scheduled job identity changed')
-    if (job.flow || job.completion) {
+    if (job.flow || job.completion || Object.hasOwn(job,'ciResume')) {
       await verifyReservedJob(state,job,{checkpoint:false})
       if (job.flow) await verifyFlowJob(state,job)
     } else if (job.target.kind === 'new-session' || job.target.kind === 'claude-session') {
@@ -429,6 +434,12 @@ async function dispatchOne(state, id, {dispatch, now, identity, workspace, board
 
 /** One pass: recover dead claims, then dispatch every due job this process manages to claim. */
 export async function runDue({state, workspace = dirname(state), dispatch, now = Date.now, identity = processIdentity, boardGate = checkBoard, ensureDagu}) {
+  const waits = advanceCiWaits(state,{now,ensureDagu}).catch(() => console.error('Crew: unable to inspect CI waits'))
+  try { await runScheduledJobs({state,workspace,dispatch,now,identity,boardGate,ensureDagu}) }
+  finally { await waits }
+}
+
+async function runScheduledJobs({state, workspace, dispatch, now, identity, boardGate, ensureDagu}) {
   await recover(state, identity)
   await advanceFlows(state,ensureDagu).catch(() => console.error('Crew: unable to inspect flows'))
   const ids = []
@@ -469,6 +480,10 @@ export function createDispatcher({workspace, state, env = process.env, etendo = 
     ...kinds,
   }
   return async job => {
+    if (Object.hasOwn(job,'ciResume')) {
+      if (job.flow !== true || job.target?.kind !== 'claude-session') throw Error('Invalid reserved CI continuation')
+      return launch(job, true)
+    }
     const handler = Object.hasOwn(handlers, job.target?.kind) ? handlers[job.target.kind] : null
     if (!handler) throw unavailable(`This server cannot dispatch "${job.target?.kind}" tasks`)
     return handler(job)

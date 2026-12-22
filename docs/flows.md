@@ -19,13 +19,26 @@ Use 1–12 distinct stages. Each step has a configured project development role,
 
 Use `crew_start_flow` with `flow`, an explicit task key such as `app-42`, a prompt of up to 1800 bytes and optional `model` (default `sonnet`). Crew pins the template and reserves the Dagu run ID under `.crew/flows/` before contacting Dagu. One run per task key is retained, including terminal outcomes. Reusing a key is refused. While the run is `starting`, the scheduler locates or creates the reserved DAG run. Only the waiting checkpoint can receive a job.
 
-The scheduler must be running for dispatch. Each pass uses Crew's durable jobs, atomic claims, capacity checks and busy retry policy. Every stage, manual retry and rejection return keeps the same Crew session (`CREW_SESSION=app-42`). Each new job starts a fresh Claude conversation. Its UUID is reserved alongside the job ID and stays fixed while waiting for capacity. The worker receives only its assigned context and bounded handoff.
+The scheduler must be running for dispatch. Each pass uses Crew's durable jobs, atomic claims, capacity checks and busy retry policy. Every stage, manual retry and rejection return keeps the same Crew session (`CREW_SESSION=app-42`). Ordinary stage jobs start a fresh Claude conversation. Its UUID is reserved alongside the job ID and stays fixed while waiting for capacity. A check wait resumes the same conversation. The worker receives only its assigned context and bounded handoff.
 
 The worker receives the task, its stage instruction and a bounded excerpt of the prior handoff. It must finish its own output with exactly one standalone result line. Only `CREW_RESULT: OK` with a matching launch record, successful execution and unchanged task stage advances. `CREW_RESULT: BLOCKED`, missing or ambiguous evidence, invalid transitions, and uncertain dispatch stop the flow. Check the stage logs before any manual recovery. A reservation interrupted before queue publication is never automatically submitted again.
 
-Inspect `ui_snapshot.flows` for the task, pinned stage list, one-based step, session, reason and state (`starting`, `queued`, `running`, `approval`, `advancing`, `blocked`, `completed`). The `dagu` object shows the run name, run ID, checkpoint, iteration and pending operation. During `advancing`, Crew reconciles the saved receipt with Dagu. Never launch a replacement worker to resolve this wait. Successful completion requires Dagu to confirm the final step and leaves the task at that stage. External approval, merge and closure remain separate decisions.
+Inspect `ui_snapshot.flows` for the task, pinned stage list, one-based step, session, reason and state (`starting`, `queued`, `running`, `waiting-ci`, `approval`, `advancing`, `blocked`, `completed`). The `dagu` object shows the run name, run ID, checkpoint, iteration and pending operation. During `advancing`, Crew reconciles the saved receipt with Dagu. Never launch a replacement worker to resolve this wait. Successful completion requires Dagu to confirm the final step and leaves the task at that stage. External approval, merge and closure remain separate decisions.
 
 Launch with the canonical task key. Existing published jobs keep their original Crew name and provider identity. Historical names such as `app-42-qa` resolve to the same task alongside recorded custom aliases. The next stage always uses `app-42`. Live or uncertain locks prevent overlapping work. Planned steps never create placeholder sessions.
+
+## Waiting for a pull request check
+
+A stage can finish its turn while a named check runs on GitHub. Use the exact repository, PR number, current PR head and check name. End the successful turn with exactly these two standalone lines, replacing the example values with the actual check details. Approval and stage evidence are supplied in separate turns.
+
+```text
+CREW_WAIT_CI: {"repo":"team/tool","pr":42,"sha":"1234567890abcdef1234567890abcdef12345678","check":"Tests","minutes":30}
+CREW_RESULT: WAIT_CI
+```
+
+Set `minutes` to an integer from 1 to 180. Crew records one wait per stage attempt and leaves its Dagu checkpoint open. The scheduler polls GitHub about every 30 seconds until the deadline. During `waiting-ci`, the stage occupies no agent capacity and the flow view shows the check name and deadline. An unambiguous success, a known terminal non-success or an elapsed deadline queues a continuation of the same Claude conversation in the same stage. The worker receives the observed outcome and supplies the usual stage result and required evidence. A changed head or closed PR blocks the flow. Missing or ambiguous checks and GitHub read errors keep the wait pending until the deadline.
+
+A linked pull request requires the same repository and number. In Dev, the stage can request the current head after pushing a new commit. Other stages must use the pinned head. A wait leaves approval, review, and advancement rules in effect.
 
 ## Outcomes and manual retries
 
@@ -68,7 +81,7 @@ Inspect `completionJobs` and the timeline for pending, queued, dispatched, skipp
 
 ## Optional GitHub Projects synchronization
 
-This requires both project opt-in and an explicit item when starting a flow. Unlinked runs, including existing ones, make no GitHub requests. The operator can inspect `ui_snapshot.flowBoard` before starting. Use a GitHub CLI identity authorized to read the repository and edit the intended GitHub.com project.
+This requires both project opt-in and an explicit item when starting a flow. GitHub Projects requests are limited to linked runs. The operator can inspect `ui_snapshot.flowBoard` before starting. Use a GitHub CLI identity authorized to read the repository and edit the intended GitHub.com project.
 
 For example, a Fyso project using Dev, Review, QA and Doc could add the following property to its existing `.crew/github-project.json`. Keep the adapter's `owner`, `number`, `projectId`, `statuses` and `completedStatus` fields. Enable this only when the project authorizes Crew to move these stages and workers have instructions to leave board updates to Crew.
 
