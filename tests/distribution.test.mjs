@@ -394,8 +394,8 @@ test('the page shows one status per ticket and closes a finished run with its st
     events:[...run('FLOW',1),...run('TASK',3),...run('PROBABLE',5),...run('OPEN',7)],
     flows:[flow('FLOW',1,status,events),flow('PROBABLE',5,'blocked',['running','blocked'])],
     progress:[ticket('FLOW',step(1)),ticket('FLOW-doc',step(9,{conversationId:thread(9)})),ticket('PROBABLE',step(5,{exact:false})),
-      ticket('OPEN',step(7,{end:undefined}))],
-    taskStatuses:{FLOW:'qa',TASK:'blocked',PROBABLE:'qa',OPEN:'qa'},taskKeys:{'FLOW-doc':'FLOW'},
+      ticket('FLOW-ops',step(11,{exit:'143',failed:true,conversationId:thread(11)})),ticket('OPEN',step(7,{end:undefined}))],
+    taskStatuses:{FLOW:'qa',TASK:'blocked',PROBABLE:'qa',OPEN:'qa'},taskKeys:{'FLOW-doc':'FLOW','FLOW-ops':'FLOW'},
     taskStatusLabels:{qa:'En QA',blocked:'Bloqueada'},usage:{},
   })
   const fixture = roleUi(html,data('running',['running']),{hash:'ticket=FLOW'})
@@ -426,6 +426,11 @@ test('the page shows one status per ticket and closes a finished run with its st
   const outside = all('#task-gantt',node => node.dataset.status === 'finished')
   assert.equal(outside.length,1)
   assert.match(body(outside[0]),/Terminó/)
+  // Exit 143 is an interruption, not a failure.
+  const interrupted = all('#task-gantt',node => node.dataset.status === 'interrupted')
+  assert.equal(interrupted.length,1)
+  assert.match(body(interrupted[0]),/Interrumpido/)
+  assert.doesNotMatch(body(interrupted[0]),/La ejecución falló/)
 
   location.hash = 'view=progress&ticket=PROBABLE'
   hashchange()

@@ -35,7 +35,7 @@ function fixture() {
   }
   const ctx = {
     document:{querySelector:selector => node(selector.slice(1))}, URLSearchParams,
-    element:(tag, text) => new FakeNode(tag, text), taskKey:key => key,
+    element:(tag, text, className) => Object.assign(new FakeNode(tag, text), className && {className}), taskKey:key => key,
     all:[], reviewQueue:[], selected:ticket, queueControl:{paused:false}, queueFeedback:'', taskFeedback:{},
     roleLabel:name => name, sharedTask:() => true, formatTime:() => '10:00', executionState:() => [],
     activityStamp:() => '', statusLabel:() => new FakeNode('span'), placements:{}, mascot:() => new FakeNode('svg'),
@@ -66,6 +66,7 @@ test('a task without a conversation shows its verdict, short summary and full pl
   assert.equal(detail.querySelector('em'), undefined)
   assert.equal(node('task-queue-controls').querySelector('button').textContent, 'Archivar')
   assert.equal(node('review-queue').querySelector('button').textContent, 'Detener cola')
+  assert.equal(node('review-queue').querySelector('button').className, 'pill danger')
 
   detail.open = true
   render({...row, note:note + '\nVerificar CI después.'})
