@@ -186,3 +186,45 @@ export const samples = {
   review:payload({reached:4, status:'qa', queue:[review], queueControl:{paused:false}, taskHistory:history, taskLocks:[staleLock]}),
   attention:manyStopped(),
 }
+
+// The operator panel of the preview: a ticket chat, a long global channel and threads without a ticket.
+const thread = number => String(number).padStart(8, '0') + '-0000-4000-8000-' + String(number).padStart(12, '0')
+let jobs = 0
+/** One operator conversation of `turns` messages, oldest first, ending `ago` minutes before the sample started. */
+function operatorThread(number, turns, ago, {scope, task, text, answer, status = 'done', title} = {}) {
+  let parentId
+  return Array.from({length:turns}, (_, index) => {
+    const id = thread(100000 + ++jobs), last = index === turns - 1
+    const job = {id, threadId:thread(number), ...parentId && {parentId}, ...scope && {scope}, ...task && {task},
+      text:index ? 'Y después, ' + text.charAt(0).toLowerCase() + text.slice(1) : text,
+      status:last ? status : 'done', at:origin - (ago + turns - index) * 60000,
+      ...(!last || status === 'done') && {answer:answer ?? 'Listo: revisé el pedido de ejemplo y quedó anotado. Vuelta ' + (index + 1) + '.'},
+      ...last && status === 'failed' && {error:'No se pudo terminar el encargo de ejemplo.'},
+      ...last && title && {summary:{title, summary:'Resumen de muestra de la conversación, con los puntos que quedaron abiertos.'}}}
+    parentId = id
+    return job
+  })
+}
+const topics = ['Resumí el avance de los tickets de ejemplo y decime cuál está trabado',
+  'Revisá por qué el check pruebas-de-muestra quedó en rojo en el último intento de publicación',
+  'Armá la lista de pull requests de ejemplo que esperan revisión desde hace más de dos días',
+  'Explicame qué cambió en la lista de pedidos de ejemplo desde la semana pasada',
+  'Anotá que la exportación a planilla queda para después del filtro por fecha']
+const longTopic = 'Antes de cerrar el día, repasá una por una las conversaciones abiertas del proyecto de ejemplo, separá las que esperan una decisión mía de las que solo están corriendo, y dejame un resumen corto con el próximo paso de cada una y quién lo tiene que dar.'
+
+/** What the first read of operator-updates answers. */
+export const operatorSample = {reset:true, cursor:'demo-1',
+  thread:{session:'', messages:[], details:{name:'demo-app', cwd:'/demo/demo-app', sessions:12}},
+  jobs:[
+    ...operatorThread(1, 2, 8, {scope:'thread', task:ticket, text:'Contame en qué quedó el filtro por fecha',
+      answer:'El filtro por fecha está implementado y sus pruebas pasan. Falta publicar la rama de ejemplo.'}),
+    ...operatorThread(2, 1, 40, {scope:'thread', task:'DEMO-3', text:'Revisá los textos de la pantalla de ajustes'}),
+    ...Array.from({length:38}, (_, index) => operatorThread(10 + index, 1 + index % 4, 3000 - index * 70, {scope:'global',
+      text:topics[index % topics.length], ...index % 3 === 0 && {title:topics[(index + 2) % topics.length]},
+      ...index === 33 && {status:'failed'}})).flat(),
+    ...operatorThread(60, 64, 90, {scope:'global', text:longTopic, title:'Repaso de todas las conversaciones abiertas del proyecto de ejemplo antes de cerrar el día'}),
+    ...operatorThread(61, 1, 20, {scope:'global', text:longTopic}),
+    ...operatorThread(70, 2, 200, {text:'¿Qué puertos usa el entorno de ejemplo?', answer:'El entorno de muestra usa el 55190.'}),
+    ...operatorThread(71, 1, 120, {text:'Probá de nuevo la exportación de ejemplo, sin ticket', status:'failed'}),
+  ],
+}

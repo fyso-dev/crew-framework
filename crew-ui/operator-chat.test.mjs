@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+import { runInNewContext } from 'node:vm'
 import { chatReplyLabel, chatPanelKey, chatRequestAuthor, chatJobRequest, chatThreadLabel, chatJobThreads, chatJobActions, chatDetails, chatKind, chatMaxLength, chatMessage, chatOptions, chatWidthForKey, chatWidthKey, chatWidthLimits, chatWidthRange, clampChatWidth } from './operator-chat.mjs'
 
 const vendor = name => new URL('./vendor/deep-chat/' + name, import.meta.url)
@@ -107,8 +108,9 @@ test('operator composer stays available while queued work runs and rejects stale
   assert.match(script,/draft\.value = '';\s+draft\.focus\(\);\s+try \{\s+const job = await writeJob/)
   assert.match(script,/chatJobRequest\(text,key,parentId\)/)
   assert.match(script,/taskKey\(selected\)/)
-  assert.match(script,/taskChat\.append\(log,form\)/)
-  assert.match(script,/panel\.form\.hidden = !global && key !== target/)
+  assert.match(script,/widget\.append\(log\);\s+composer\.append\(form\)/)
+  assert.match(script,/log\.hidden = form\.hidden = !visible/)
+  assert.match(script,/showPanel\(panel,key === target\)/)
   assert.match(script,/panels\.get\('global'\)\.form\.cloneNode\(true\)/)
   assert.match(script,/chatPanelKey\(job\) === key/)
   assert.match(script,/if \(panels\.has\(key\)\) return panels\.get\(key\)/)
@@ -116,11 +118,11 @@ test('operator composer stays available while queued work runs and rejects stale
   assert.match(script,/chatJobActions\(job.status\)/)
   assert.match(script,/jobViews\.get\(job.id\)/)
   assert.match(script,/'X-Crew-Request':'operator'/)
-  assert.match(page,/#operator-chat > #operator-widget \{ grid-row:3; \}/)
+  assert.match(page,/#operator-chat > #operator-destination \{ grid-row:3; \}/)
+  assert.match(page,/#operator-chat > #operator-widget \{ grid-row:4; \}/)
 })
 
 test('operator long poll preserves jobs across deltas, consumes actions first and retries from the last applied cursor', async () => {
-  const {runInNewContext} = await import('node:vm')
   const page = await readFile(new URL('./index.html',import.meta.url),'utf8')
   const code = page.slice(page.indexOf("let cursor = '', reading"), page.indexOf('async function writeJob(body)'))
   const jobs = new Map(), seen = [], calls = [], history = [], delays = []
@@ -209,4 +211,478 @@ test('inline replies quote the chosen message and preserve the primary composer 
   assert.match(page,/actionButton\('Cancelar',close\)/)
   assert.match(page,/hover:hover/)
   assert.match(page,/any-pointer:coarse/)
+})
+
+/** The operator panel as the page declares it, in a DOM small enough to read, under the page's own operator script. */
+class Node {
+  constructor(tag, doc) {
+    Object.assign(this, {tag, doc, children:[], parent:null, attributes:{}, dataset:{}, className:'', text:'', writes:0,
+      value:'', disabled:false, scrollTop:0, scrollHeight:1000, clientHeight:400, listeners:{}})
+    this._hidden = false
+  }
+  get hidden() { return this._hidden }
+  // Like a browser, a box that stops being shown forgets where it was scrolled.
+  set hidden(value) { this._hidden = Boolean(value); if (value) this.scrollTop = 0 }
+  get shown() { return !this._hidden && (!this.parent || this.parent.shown) }
+  get textContent() { return this.text + this.children.map(child => child.textContent).join('') }
+  set textContent(value) { this.text = String(value); for (const child of this.children) child.parent = null; this.children = []; this.writes++ }
+  get classList() {
+    const names = () => this.className.split(' ').filter(Boolean)
+    return {contains:name => names().includes(name), toggle:() => {},
+      add:name => { this.className = [...new Set([...names(), name])].join(' ') },
+      remove:name => { this.className = names().filter(item => item !== name).join(' ') }}
+  }
+  adopt(item) {
+    const node = item instanceof Node ? item : Object.assign(new Node('#text', this.doc), {text:String(item)})
+    node.remove()
+    node.parent = this
+    return node
+  }
+  append(...items) { for (const item of items) { const node = this.adopt(item); this.children.push(node) } }
+  prepend(...items) { const nodes = items.map(item => this.adopt(item)); this.children.unshift(...nodes) }
+  replaceChildren(...items) { this.textContent = ''; this.append(...items) }
+  insertBefore(item, before) {
+    const node = this.adopt(item)
+    const at = before ? this.children.indexOf(before) : this.children.length
+    this.children.splice(at, 0, node)
+  }
+  after(item) { this.parent.insertBefore(item, this.parent.children[this.parent.children.indexOf(this) + 1] ?? null) }
+  remove() { if (this.parent) this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = null }
+  replaceWith(item) { this.parent.insertBefore(item, this); this.remove() }
+  cloneNode() {
+    const copy = new Node(this.tag, this.doc)
+    Object.assign(copy, {className:this.className, text:this.text, attributes:{...this.attributes}, dataset:{...this.dataset},
+      value:this.value, type:this.type, placeholder:this.placeholder})
+    copy._hidden = this._hidden
+    copy.append(...this.children.map(child => child.cloneNode()))
+    return copy
+  }
+  setAttribute(name, value) { this.attributes[name] = String(value) }
+  getAttribute(name) { return this.attributes[name] ?? null }
+  removeAttribute(name) { delete this.attributes[name]; if (name.startsWith('data-')) delete this.dataset[name.slice(5)] }
+  toggleAttribute(name, on) { if (on) this.attributes[name] = ''; else this.removeAttribute(name) }
+  addEventListener(type, handler) { (this.listeners[type] ??= []).push(handler) }
+  get firstElementChild() { return this.children.find(child => child.tag !== '#text') ?? null }
+  get lastElementChild() { return this.children.findLast(child => child.tag !== '#text') ?? null }
+  get parentElement() { return this.parent }
+  get options() { return this.children }
+  get all() { return this.children.flatMap(child => child.tag === '#text' ? [] : [child, ...child.all]) }
+  is(compound) {
+    return (compound.match(/:not\([^)]*\)|\[[^\]]*\]|[#.]?[\w-]+/g) ?? []).every(token => {
+      if (token.startsWith(':not(')) return !this.is(token.slice(5, -1))
+      if (token.startsWith('[')) {
+        const name = token.slice(1, -1)
+        if (name === 'hidden') return this._hidden
+        return name in this.attributes || (name.startsWith('data-') && name.slice(5) in this.dataset)
+      }
+      if (token.startsWith('#')) return this.attributes.id === token.slice(1)
+      if (token.startsWith('.')) return this.classList.contains(token.slice(1))
+      return this.tag === token
+    })
+  }
+  matches(selector) {
+    const chain = selector.trim().split(/\s+/)
+    if (!this.is(chain.pop())) return false
+    let node = this.parent
+    for (const compound of chain.reverse()) {
+      while (node && !node.is(compound)) node = node.parent
+      if (!node) return false
+      node = node.parent
+    }
+    return true
+  }
+  querySelectorAll(selector) { return this.all.filter(node => node.matches(selector)) }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null }
+  closest(selector) { for (let node = this; node; node = node.parent) if (node.is(selector)) return node; return null }
+  contains(other) { for (let node = other; node; node = node.parent) if (node === this) return true; return false }
+  focus() { if (this.shown) this.doc.active = this }
+  scrollIntoView() {}
+  requestSubmit() { return this.onsubmit({preventDefault() {}}) }
+}
+
+function parse(markup, doc) {
+  const root = new Node('#root', doc)
+  let open = root
+  for (const [, closing, tag, attributes, text] of markup.matchAll(/<(\/?)([a-z][a-z0-9]*)([^>]*)>|([^<]+)/g)) {
+    if (text !== undefined) { if (text.trim()) open.append(text); continue }
+    if (closing) { open = open.parent; continue }
+    const node = new Node(tag, doc)
+    for (const [, name, value] of attributes.matchAll(/([\w-]+)(?:="([^"]*)")?/g)) {
+      node.attributes[name] = value ?? ''
+      if (name === 'class') node.className = value
+      else if (name === 'hidden') node._hidden = true
+      else if (name.startsWith('data-')) node.dataset[name.slice(5)] = value ?? ''
+      else if (name === 'type' || name === 'placeholder') node[name] = value
+    }
+    open.append(node)
+    if (!['input', 'br', 'img'].includes(tag)) open = node
+  }
+  return root
+}
+
+const operatorChat = await import('./operator-chat.mjs')
+const settle = () => new Promise(setImmediate)
+
+async function operatorPage({ticket = 'DEMO-1', jobs = [], tickets = ['DEMO-1', 'DEMO-2', 'DEMO-3']} = {}) {
+  const page = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+  const head = 'if (document.documentElement.dataset.operator) {\n  // The operator belongs to the project'
+  const from = page.indexOf(head), to = page.indexOf('const supervisorForm', from)
+  assert.ok(from > 0 && to > from)
+  const body = page.slice(page.indexOf('\n', from), to).trimEnd().replace(/\}$/, '')
+  const doc = {active:null}
+  const root = parse(page.slice(page.indexOf('<aside id="operator-chat"'), page.indexOf('</aside>', page.indexOf('<aside id="operator-chat"')) + 8), doc)
+  const timers = [], requests = [], actions = []
+  let next, ids = 0
+  const element = (tag, text, css) => {
+    const node = new Node(tag, doc)
+    if (text !== undefined) node.textContent = text
+    if (css) node.className = css
+    return node
+  }
+  const ctx = {
+    ...operatorChat, element, operatorPane:root.querySelector('#operator-chat'),
+    document:{hidden:false, documentElement:{dataset:{operator:'1', project:'demo'}}, addEventListener() {},
+      createElement:tag => element(tag),
+      querySelector:selector => root.querySelector(selector), querySelectorAll:selector => root.querySelectorAll(selector),
+      get activeElement() { return doc.active?.shown ? doc.active : null }},
+    Option:class { constructor(text, value) { const node = element('option', text); node.value = value; return node } },
+    URLSearchParams, AbortSignal, AbortController, confirm:() => true,
+    setTimeout:run => timers.push(run), clearTimeout() {}, setInterval() {},
+    sessionStorage:{getItem:() => null, setItem() {}, removeItem() {}},
+    fetch:(url, options) => {
+      if (url.startsWith('operator-updates')) return Promise.resolve({ok:true, status:200, json:async () => next})
+      if (url === 'operator-job') return new Promise(resolve => {
+        const body = JSON.parse(options.body)
+        requests.push({body, reply(extra = {}) {
+          const id = 'sent-' + ++ids
+          resolve({ok:true, json:async () => ({job:{id, threadId:id, text:body.text, status:'queued', at:Date.now(),
+            scope:body.scope, task:body.task, ...extra}})})
+        }, fail() { resolve({ok:false, json:async () => ({error:'sin conexión'})}) }})
+      })
+      return Promise.resolve({ok:true, status:200, json:async () => url.startsWith('operator-ui/actions') ? {actions:actions.splice(0)} : {}})
+    },
+    selected:ticket, view:'', chosenSession:'', followThread:false, taskKey:key => key, taskMembers:key => [key],
+    all:tickets.map(session => ({session})), progressData:[], etendo:false, operatorReady:null, live:{checked:true}, usage:{},
+    visibleThreads:[], leaving:null, sessionMatches:() => true, operatorEditing:() => false, operatorSelectionChanged:() => {},
+    scrollToEnd:node => { node.scrollTop = node.scrollHeight }, relativeStamp:() => '', plainText:text => text,
+    messageBody:text => element('div', text), mascot:() => element('svg'), roleLabel:name => name,
+    toolGroupTitle() {}, toolCard:() => element('details'),
+    closeThread() {}, showThread() {},
+  }
+  ctx.selectTicket = value => { ctx.selected = value }
+  ctx.saveSelection = () => ctx.operatorSelectionChanged()
+  ctx.render = () => ctx.operatorSelectionChanged()
+  for (const [name, view] of [['humanActionView', 'actions'], ['flowsView', 'flows'], ['improvementView', 'improve'],
+    ['progressView', 'progress'], ['optimizationView', 'token-saver'], ['catalogView', 'crew']]) ctx[name] = () => ctx.view === view
+  runInNewContext(body + '\nthis.setDestination = setDestination', ctx)
+  const $ = selector => root.querySelector(selector)
+  let cursor = 0
+  const api = {
+    ctx, root, requests, doc, $,
+    async poll(update) {
+      next = {cursor:String(++cursor), ...update}
+      const run = timers.findLast(timer => timer.name === 'sync')
+      timers.splice(timers.indexOf(run), 1)
+      await run()
+      assert.equal(root.querySelector('#operator-error').textContent, '', 'the page applied the read')
+    },
+    async act(action) { actions.push({id:'a' + ++ids, project:'demo', ...action}); await api.poll({actionsPending:true}) },
+    open(value) { ctx.selected = value; ctx.operatorSelectionChanged() },
+    repaint() { ctx.operatorSelectionChanged() },
+    get destination() { return $('#operator-destination').dataset.value },
+    get label() { return $('#operator-ticket').textContent },
+    get toTicket() { return $('#operator-to-ticket') },
+    get toGlobal() { return $('#operator-to-global') },
+    get loose() { return $('#operator-destination select') },
+    // The one message box on screen: whatever the label names, there is never a second one to type into.
+    get form() {
+      const shown = $('#operator-compose').querySelectorAll('form').filter(form => form.shown)
+      assert.equal(shown.length, 1, 'exactly one composer on screen')
+      return shown[0]
+    },
+    get draft() { return api.form.querySelector('textarea') },
+    get log() {
+      const shown = $('#operator-widget').querySelectorAll('.operator-log').filter(log => log.shown)
+      assert.equal(shown.length, 1, 'exactly one log on screen')
+      return shown[0]
+    },
+    send(text) { api.draft.value = text; return api.form.requestSubmit() },
+  }
+  await api.poll({reset:true, thread:{}, jobs})
+  return api
+}
+
+const uuid = n => n.repeat(8) + '-0000-4000-8000-000000000000'
+const globalJob = (id, extra = {}) => ({id, threadId:uuid('a'), scope:'global', text:'Resumí el avance', status:'done', answer:'Hecho', at:1, ...extra})
+const taskJob = (task, id, extra = {}) => ({id, threadId:uuid('b'), scope:'thread', task, text:'Revisá esto', status:'done', answer:'Listo', at:2, ...extra})
+const looseJob = (id, extra = {}) => ({id, threadId:uuid('c'), text:'Pregunta suelta', status:'done', answer:'Sí', at:3, ...extra})
+
+test('opening a ticket selects its chat, and the label beside the message box names whoever receives it', async () => {
+  const page = await operatorPage()
+  assert.equal(page.destination, 'task:DEMO-1')
+  assert.equal(page.label, 'Para: Ticket DEMO-1')
+  assert.equal(page.toTicket.getAttribute('aria-pressed'), 'true')
+  assert.equal(page.log.getAttribute('aria-label'), 'DEMO-1')
+
+  page.toGlobal.onclick()
+  assert.equal(page.destination, 'global')
+  assert.equal(page.label, 'Para: Operador global')
+  assert.deepEqual([page.toTicket.getAttribute('aria-pressed'), page.toGlobal.getAttribute('aria-pressed')], ['false', 'true'])
+  assert.equal(page.log.getAttribute('id'), 'operator-global')
+
+  // The choice holds through the refreshes, other views and coming back to the same ticket.
+  page.repaint()
+  page.ctx.view = 'flows'
+  page.repaint()
+  assert.equal(page.destination, 'global')
+  page.ctx.view = ''
+  page.open('')
+  assert.equal(page.toTicket.disabled, true)
+  page.open('DEMO-1')
+  assert.equal(page.destination, 'global')
+
+  page.open('DEMO-2')
+  assert.equal(page.label, 'Para: Ticket DEMO-2')
+  // A view that shows no ticket has no ticket chat.
+  page.ctx.view = 'progress'
+  page.repaint()
+  assert.equal(page.label, 'Para: Operador global')
+})
+
+test('drafts for the ticket and the global operator survive switching between them and changing ticket', async () => {
+  const page = await operatorPage()
+  page.draft.value = 'para el ticket uno'
+  page.toGlobal.onclick()
+  assert.equal(page.draft.value, '')
+  assert.equal(page.toTicket.textContent, 'Ticket · borrador')
+  page.draft.value = 'para todos'
+  page.toTicket.onclick()
+  assert.equal(page.draft.value, 'para el ticket uno')
+  assert.equal(page.toGlobal.textContent, 'Global · borrador')
+  page.open('DEMO-2')
+  assert.equal(page.draft.value, '')
+  page.draft.value = 'para el ticket dos'
+  page.open('DEMO-1')
+  assert.equal(page.draft.value, 'para el ticket uno')
+  page.toGlobal.onclick()
+  assert.equal(page.draft.value, 'para todos')
+  page.open('DEMO-2')
+  assert.equal(page.draft.value, 'para el ticket dos')
+})
+
+test('a message goes to the destination shown when Enviar was pressed, wherever the screen moves while it travels', async () => {
+  const page = await operatorPage()
+  const ticketDraft = page.draft
+  ticketDraft.focus()
+  const sent = page.send('hola ticket')
+  assert.deepEqual(page.requests[0].body, {text:'hola ticket', scope:'thread', task:'DEMO-1'})
+  page.open('DEMO-2')
+  page.draft.value = 'otra cosa'
+  page.draft.focus()
+  const focused = page.ctx.document.activeElement
+  page.requests[0].reply()
+  await sent
+  assert.equal(page.destination, 'task:DEMO-2')
+  assert.equal(page.draft.value, 'otra cosa')
+  assert.equal(page.ctx.document.activeElement, focused)
+  assert.equal(page.requests.length, 1)
+
+  page.toGlobal.onclick()
+  const global = page.send('hola global')
+  assert.deepEqual(page.requests[1].body, {text:'hola global', scope:'global'})
+  page.open('DEMO-3')
+  page.requests[1].reply()
+  await global
+  assert.equal(page.destination, 'task:DEMO-3')
+  // Its thread is not opened behind the person's back.
+  page.toGlobal.onclick()
+  assert.equal(page.$('#operator-global').getAttribute('data-thread'), null)
+  assert.equal(page.$('#operator-global').dataset.thread, undefined)
+
+  // A composer that is no longer on screen cannot send.
+  page.open('DEMO-1')
+  ticketDraft.value = 'escondido'
+  page.toGlobal.onclick()
+  await ticketDraft.closest('form').requestSubmit()
+  assert.equal(page.requests.length, 2)
+})
+
+test('a later message of a ticket chat continues it, and a failed send says for whom it was', async () => {
+  const page = await operatorPage({jobs:[taskJob('DEMO-1', 'one')]})
+  const sent = page.send('seguimos')
+  assert.deepEqual(page.requests[0].body, {text:'seguimos', parentId:'one'})
+  page.open('DEMO-2')
+  page.requests[0].fail()
+  await sent
+  const notice = page.$('#operator-alerts').querySelector('.operator-notice')
+  assert.match(notice.textContent, /Envío sin confirmar \(Ticket DEMO-1\)/)
+  assert.equal(page.destination, 'task:DEMO-2')
+  notice.querySelectorAll('button')[0].onclick()
+  assert.deepEqual([page.ctx.selected, page.destination, page.draft.value], ['DEMO-1', 'task:DEMO-1', 'seguimos'])
+})
+
+test('a reply inside a global thread stays in that thread', async () => {
+  const jobs = [globalJob('root'), globalJob('turn', {parentId:'root', at:2}), globalJob('other', {threadId:uuid('d'), at:3}), taskJob('DEMO-1', 'one')]
+  const page = await operatorPage({jobs})
+  page.toGlobal.onclick()
+  page.$('#operator-jobs').querySelectorAll('.thread-row')[0].onclick()
+  assert.equal(page.$('#operator-global').dataset.thread, 'open')
+  const bar = page.$('#operator-compose').querySelector('.operator-replying')
+  assert.equal(bar.shown, true)
+  page.toTicket.onclick()
+  // Nothing under another destination says the message goes to a global thread.
+  assert.equal(bar.shown, false)
+  await page.poll({jobs:[globalJob('later', {parentId:'turn', at:4})]})
+  assert.equal(bar.shown, false)
+  page.toGlobal.onclick()
+  assert.equal(bar.shown, true)
+  await page.poll({removed:['later']})
+  const sent = page.send('en el hilo')
+  assert.deepEqual(page.requests[0].body, {text:'en el hilo', parentId:'turn'})
+  page.requests[0].fail()
+  await sent
+  // Recovering the text goes back to its own thread, not to the one being read.
+  page.$('.operator-thread-back').onclick()
+  page.$('#operator-jobs').querySelectorAll('.thread-row').at(-1).onclick()
+  page.toTicket.onclick()
+  page.$('#operator-alerts').querySelector('[data-unsent]').onclick()
+  assert.equal(page.destination, 'global')
+  assert.equal(page.draft.value, 'en el hilo')
+  page.send(page.draft.value)
+  assert.deepEqual(page.requests[1].body, {text:'en el hilo', parentId:'turn'})
+})
+
+test('text that was meant to start a global thread is recovered outside any thread', async () => {
+  const page = await operatorPage({jobs:[globalJob('root')]})
+  page.toGlobal.onclick()
+  const sent = page.send('tema nuevo')
+  page.$('#operator-jobs').querySelectorAll('.thread-row')[0].onclick()
+  page.requests[0].fail()
+  await sent
+  page.$('#operator-alerts').querySelector('[data-unsent]').onclick()
+  assert.equal(page.draft.value, 'tema nuevo')
+  page.send(page.draft.value)
+  assert.deepEqual(page.requests[1].body, {text:'tema nuevo', scope:'global'})
+})
+
+test('with no ticket open, a thread without one is offered by name and keeps its own draft', async () => {
+  const page = await operatorPage({jobs:[looseJob('loose')]})
+  assert.equal(page.loose.hidden, true, 'hidden while a ticket is open')
+  page.open('')
+  assert.equal(page.destination, 'global')
+  assert.equal(page.loose.hidden, false)
+  assert.ok(page.loose.options.some(option => /Hilo sin tarea.*#cccccccc.*Pregunta suelta/.test(option.textContent)))
+  page.loose.value = uuid('c')
+  page.loose.onchange()
+  assert.equal(page.destination, uuid('c'))
+  assert.equal(page.label, 'Para: Hilo sin tarea #cccccccc')
+  assert.deepEqual([page.toTicket.getAttribute('aria-pressed'), page.toGlobal.getAttribute('aria-pressed')], ['false', 'false'])
+  page.send('una más')
+  assert.deepEqual(page.requests[0].body, {text:'una más', parentId:'loose'})
+  page.open('DEMO-1')
+  assert.equal(page.destination, 'task:DEMO-1')
+  assert.equal(page.loose.hidden, true)
+})
+
+test('without a thread of its own there is no extra selector', async () => {
+  const page = await operatorPage({ticket:''})
+  assert.equal(page.loose.hidden, true)
+  assert.equal(page.label, 'Para: Operador global')
+})
+
+test('news for a destination that is not shown marks it with text, without switching or moving focus', async () => {
+  const page = await operatorPage({jobs:[taskJob('DEMO-1', 'one', {status:'running', answer:undefined}), looseJob('loose')]})
+  assert.deepEqual([page.toTicket.textContent, page.toGlobal.textContent], ['Ticket', 'Global'], 'history is not news')
+  page.draft.value = 'a medias'
+  page.draft.focus()
+  const focused = page.ctx.document.activeElement
+  await page.poll({jobs:[globalJob('asked')]})
+  assert.equal(page.toGlobal.textContent, 'Global · sin leer')
+  assert.equal(page.destination, 'task:DEMO-1')
+  assert.equal(page.ctx.document.activeElement, focused)
+  assert.equal(page.draft.value, 'a medias')
+  page.toGlobal.onclick()
+  assert.equal(page.toGlobal.textContent, 'Global')
+
+  await page.poll({jobs:[taskJob('DEMO-1', 'one')]})
+  assert.equal(page.toTicket.textContent, 'Ticket · sin leer')
+  assert.equal(page.destination, 'global')
+  page.toTicket.onclick()
+  assert.equal(page.toTicket.textContent, 'Ticket')
+
+  // A thread without ticket says so in its option, and another ticket in a notice.
+  page.open('')
+  await page.poll({jobs:[looseJob('more', {parentId:'loose'})]})
+  assert.ok(page.loose.options.some(option => /#cccccccc · sin leer/.test(option.textContent)))
+  assert.equal(page.destination, 'global')
+  await page.poll({jobs:[taskJob('DEMO-3', 'far', {threadId:uuid('e')})]})
+  assert.match(page.$('#operator-alerts').textContent, /DEMO-3 · #eeeeeeee · Listo/)
+  assert.equal(page.destination, 'global')
+  page.open('DEMO-3')
+  assert.equal(page.toTicket.textContent, 'Ticket')
+})
+
+test('a message sent from here is not news when its destination is left before the server confirms it', async () => {
+  const page = await operatorPage()
+  const sent = page.send('propio')
+  page.toGlobal.onclick()
+  page.requests[0].reply()
+  await sent
+  assert.equal(page.toTicket.textContent, 'Ticket')
+})
+
+test('a ticket the operator opens does not take the message box from the global operator', async () => {
+  const page = await operatorPage({ticket:''})
+  page.draft.value = 'y después'
+  page.draft.focus()
+  await page.act({type:'select_ticket', ticket:'DEMO-2'})
+  assert.equal(page.ctx.selected, 'DEMO-2')
+  assert.equal(page.destination, 'global')
+  assert.equal(page.draft.value, 'y después')
+  assert.match(page.$('#operator-alerts').textContent, /DEMO-2.*Seguís escribiendo al operador global/)
+  // From a ticket chat, the chat follows the ticket on screen and says so.
+  page.toTicket.onclick()
+  await page.act({type:'select_ticket', ticket:'DEMO-3'})
+  assert.equal(page.label, 'Para: Ticket DEMO-3')
+  assert.match(page.$('#operator-alerts').textContent, /DEMO-3.*Ahora escribís a Ticket DEMO-3/)
+  await page.act({type:'select_ticket', ticket:''})
+  assert.equal(page.label, 'Para: Operador global')
+  assert.match(page.$('#operator-alerts').textContent, /Vista general.*Ahora escribís a Operador global/)
+})
+
+test('switching destinations keeps each scroll, and a refresh rewrites nothing that did not change', async () => {
+  const page = await operatorPage({jobs:[taskJob('DEMO-1', 'one'), looseJob('loose')]})
+  page.log.scrollTop = 100
+  page.toGlobal.onclick()
+  page.toTicket.onclick()
+  assert.equal(page.log.scrollTop, 100)
+  page.log.scrollTop = 600
+  page.toGlobal.onclick()
+  page.toTicket.onclick()
+  assert.equal(page.log.scrollTop, page.log.scrollHeight, 'at the end it stays at the end')
+  const nodes = () => [page.$('#operator-ticket'), page.toTicket, page.toGlobal].map(node => node.writes)
+  const before = nodes()
+  page.repaint()
+  page.repaint()
+  assert.deepEqual(nodes(), before)
+})
+
+test('the ticket chat lives in the operator panel, titled Operador with YOLO beside it and the model in Detalles', async () => {
+  const page = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+  assert.doesNotMatch(page, /task-chat/)
+  const panel = page.slice(page.indexOf('<aside id="operator-chat"'), page.indexOf('</aside>', page.indexOf('<aside id="operator-chat"')))
+  assert.match(panel, /<h2 class="side-title">Operador<\/h2><span class="operator-mode">YOLO<\/span>/)
+  assert.match(panel, /<div id="operator-destination" role="group" aria-label="Destino del mensaje">/)
+  assert.match(panel, /<button type="button" id="operator-to-ticket" aria-pressed="false">Ticket<\/button><button type="button" id="operator-to-global" aria-pressed="true">Global<\/button>/)
+  const details = panel.slice(panel.indexOf('<details id="operator-details">'), panel.indexOf('</details>'))
+  assert.match(details, /Modelo: Claude/)
+  assert.match(details, /Modo YOLO/)
+  // The label sits with the message box, not in the panel heading.
+  assert.ok(panel.indexOf('<span id="operator-ticket">') > panel.indexOf('<div id="operator-compose">'))
+  assert.equal(panel.split('<textarea').length, 2, 'one composer in the markup: the rest are copies of it')
+})
+
+test('on a phone the panel grows with its parts, so notices and a long draft never squeeze the conversation away', async () => {
+  const page = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+  assert.match(page, /@media\(max-width:850px\) \{ #operator-chat \{ height:auto; \} #operator-chat > #operator-widget \{ height:min\(50dvh,400px\); \}/)
 })

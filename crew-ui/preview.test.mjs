@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { conversationView } from './conversations.mjs'
+import { chatJobThreads, chatPanelKey } from './operator-chat.mjs'
 import { previewLinks, startPreview } from './preview.mjs'
 import { samples } from './ticket-samples.mjs'
 import { ticketStatus } from './ticket-status.mjs'
@@ -12,7 +13,7 @@ test('serves every sample as a page and an events feed', async t => {
     const page = await fetch(preview.url + name + '/')
     assert.equal(page.status, 200)
     const html = await page.text()
-    assert.match(html, /data-ui="etendo"/)
+    assert.match(html, /data-ui="etendo" data-operator="1" data-project="[0-9a-f]{16}"/)
     assert.doesNotMatch(html, /<!-- crew-projects -->/)
     assert.deepEqual(await (await fetch(preview.url + name + '/events')).json(), samples[name])
   }
@@ -21,6 +22,23 @@ test('refuses writes and unknown samples', async t => {
   const preview = await startPreview({port:0}); t.after(() => preview.close())
   assert.equal((await fetch(preview.url + 'blocked/flow-retry', {method:'POST'})).status, 403)
   assert.equal((await fetch(preview.url + 'missing/')).status, 404)
+})
+test('the operator preview has ticket, global and unattached threads, and stays read only', async t => {
+  const preview = await startPreview({port:0}); t.after(() => preview.close())
+  const update = await (await fetch(preview.url + 'running/operator-updates')).json()
+  assert.ok(update.reset && update.cursor)
+  const threads = chatJobThreads(update.jobs)
+  const kinds = threads.map(turns => chatPanelKey(turns[0]))
+  assert.ok(kinds.includes('task:DEMO-1'))
+  assert.ok(kinds.filter(kind => kind === 'global').length >= 36, 'dozens of global threads')
+  assert.ok(kinds.some(kind => kind !== 'global' && !kind.startsWith('task:')), 'a thread without ticket')
+  assert.ok(threads.some(turns => turns.length === 64))
+  assert.ok(update.jobs.some(job => job.text.length > 200))
+  assert.equal(new Set(update.jobs.map(job => job.id)).size, update.jobs.length)
+  // The next read waits, as the real server does, so the page does not spin.
+  await assert.rejects(fetch(preview.url + 'running/operator-updates?cursor=' + update.cursor, {signal:AbortSignal.timeout(300)}), {name:'TimeoutError'})
+  for (const path of ['operator-job', 'operator-ui/state', 'operator-ui/actions'])
+    assert.equal((await fetch(preview.url + 'running/' + path, {method:'POST'})).status, 403, path)
 })
 test('samples cover the states they are named after', () => {
   assert.equal(samples.blocked.flows[0].status, 'blocked')

@@ -141,17 +141,15 @@ test('touch targets keep 44 px against every later or stronger rule', () => {
     taskFilter:{tag:'select', is:['#task-filter'], within:['#project-nav']},
     compact:button(['.pill', '.line', '.sm'], ['#personal-note']),
     notice:button([], ['#operator-alerts', '.operator-notice', '#operator-chat']),
-    taskNotice:button([], ['#operator-alerts', '.operator-notice', '#task-chat']),
     step:button(['.step-chip'], ['.flow-stepper', '#task-pipeline']),
     back:button(['.operator-thread-back'], ['#operator-chat']),
     conversationBack:button(['.operator-thread-back'], ['#conversations']),
     jump:button(['.jump-latest'], ['#operator-widget']),
     send:button(['.pill', '.soft', submit], ['#operator-compose', '#operator-chat']),
-    taskSend:button(['.pill', '.soft', submit], ['#task-chat']),
     reply:button([submit], ['#operator-chat', '.operator-job', '.operator-inline']),
-    taskReply:button([submit], ['#task-chat', '.operator-job', '.operator-inline']),
+    segment:button(['#operator-to-ticket'], ['#operator-chat', '#operator-destination', '.operator-segments']),
+    looseThread:{tag:'select', is:[], within:['#operator-chat', '#operator-destination']},
     respond:button(['.operator-reply'], ['#operator-chat', '.operator-job', '.operator-actions']),
-    taskRespond:button(['.operator-reply'], ['#task-chat', '.operator-job', '.operator-actions']),
     catalog:button([], ['#catalog-controls']),
     assignment:button(['.pill', '.sm', '.ghost'], ['#thread-pane']),
     toolRow:{tag:'summary', is:[], within:['#thread-pane', '.tool-batch']},
@@ -167,7 +165,7 @@ test('touch targets keep 44 px against every later or stronger rule', () => {
   assert.deepEqual(Object.entries(targets).map(([name, element]) => [name, winner(element, 'min-height')])
     .filter(([, height]) => !(Number.parseFloat(height) >= 44)), [])
   // Icon buttons, and the toggle that is only a chevron on a narrow panel: the height alone would leave them too thin.
-  for (const name of ['stageToggle', 'newTab', 'flowsHelp', 'runToggle', 'replyClose', 'menuButton'])
+  for (const name of ['stageToggle', 'newTab', 'flowsHelp', 'runToggle', 'replyClose', 'menuButton', 'segment'])
     assert.ok(Number.parseFloat(winner(targets[name], 'min-width')) >= 44, name + ' width')
   // The wider toggle gets its own grid column, so it does not cover the run name beside it.
   assert.match(declared('.flow-run', touch), /--run-tog:44px/)

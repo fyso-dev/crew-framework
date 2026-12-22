@@ -697,7 +697,7 @@ a.stage-step:focus-visible { outline-offset:-2px; }
 @keyframes queue-motion { to { transform:rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { #review-queue .queue-motion { animation:none; } }
 html[data-operator] .shell:has(#operator-chat:not([hidden])) { grid-template-columns:var(--nav-w,220px) minmax(0,1fr) var(--operator-w,300px); }
-#operator-chat { position:relative; overflow:visible; min-width:0; display:grid; grid-template-rows:auto auto minmax(0,1fr) auto auto auto auto; gap:8px; align-self:start; height:calc(100dvh - 120px); min-height:360px; }
+#operator-chat { position:relative; overflow:visible; min-width:0; display:grid; grid-template-rows:auto auto auto minmax(0,1fr) auto auto auto auto; gap:8px; align-self:start; height:calc(100dvh - 120px); min-height:360px; }
 #project-nav { min-width:0; overflow-wrap:anywhere; }
 #project-nav > * { flex:none; min-width:0; }
 .shell > #nav-resizer { left:calc(24px + var(--nav-w,220px) + 7px); top:20px; bottom:20px; }
@@ -717,9 +717,9 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
 #operator-details dl { margin:6px 0 0; display:grid; grid-template-columns:max-content minmax(0,1fr); gap:2px 10px; }
 #operator-details dd { margin:0; font-family:var(--fy-mono); overflow-wrap:anywhere; }
 #operator-details p { margin:6px 0 0; }
-#operator-chat > .operator-head { grid-row:1; } #operator-chat > #operator-details { grid-row:2; } #operator-chat > #operator-widget { grid-row:3; }
-#operator-chat > #operator-compose { grid-row:4; }
-#operator-chat > #operator-hint { grid-row:5; } #operator-chat > #operator-error { grid-row:6; } #operator-chat > #operator-feedback { grid-row:7; }
+#operator-chat > .operator-head { grid-row:1; } #operator-chat > #operator-details { grid-row:2; } #operator-chat > #operator-destination { grid-row:3; }
+#operator-chat > #operator-widget { grid-row:4; } #operator-chat > #operator-compose { grid-row:5; }
+#operator-chat > #operator-hint { grid-row:6; } #operator-chat > #operator-error { grid-row:7; } #operator-chat > #operator-feedback { grid-row:8; }
 #operator-widget { display:flex; flex-direction:column; gap:6px; }
 .operator-log { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; padding:0 6px; font-size:13px; overflow-wrap:anywhere; }
 #operator-history summary, .operator-activity summary { cursor:pointer; padding:6px 0; }
@@ -734,14 +734,14 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
 .operator-job .operator-quote { display:block; margin-bottom:6px; }
 .operator-inline { display:grid; gap:8px; padding:8px; margin-top:4px; border-radius:var(--fy-r2); background:var(--fy-accent-soft); }
 .operator-inline strong { font-size:12px; color:var(--fy-accent-hover); }
-:is(#operator-chat,#task-chat) .operator-inline button[type=submit] { min-height:28px; padding:4px 12px; border-radius:var(--fy-r2); background:var(--fy-accent); color:white; }
-:is(#operator-chat,#task-chat) .operator-inline textarea { padding:8px; min-height:62px; border-radius:var(--fy-r2); border:1px solid var(--fy-line-2); width:100%; resize:vertical; }
-:is(#operator-chat,#task-chat) .operator-inline footer { display:flex; justify-content:flex-end; gap:10px; flex-wrap:wrap; }
+#operator-chat .operator-inline button[type=submit] { min-height:28px; padding:4px 12px; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); background:var(--fy-surface); color:var(--fy-accent-hover); }
+#operator-chat .operator-inline textarea { padding:8px; min-height:62px; border-radius:var(--fy-r2); border:1px solid var(--fy-line-2); width:100%; resize:vertical; }
+#operator-chat .operator-inline footer { display:flex; justify-content:flex-end; gap:10px; flex-wrap:wrap; }
 @media(hover:hover) and (pointer:fine) {
  .operator-job:not(:hover):not(:focus-within) .operator-reply:not([data-draft]) { opacity:0; }
 }
 @media(any-pointer:coarse) {
- :is(#operator-chat,#task-chat) .operator-job .operator-reply { opacity:1; min-height:44px; }
+ #operator-chat .operator-job .operator-reply { opacity:1; min-height:44px; }
  .operator-inline textarea { font-size:16px; }
 }
 .operator-job:focus-visible { outline:2px solid var(--fy-accent); outline-offset:-2px; }
@@ -757,38 +757,37 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
 .operator-log .meta { font-size:12px; }
 .operator-log .operator-request { margin:0; white-space:pre-wrap; }
 .operator-actions { margin-top:6px; }
-:is(#operator-chat,#task-chat) :is(.operator-job,.operator-notice) button { padding:4px; border:0; background:transparent; font-size:12px; color:var(--fy-accent); cursor:pointer; text-align:left; overflow-wrap:anywhere; }
+#operator-chat :is(.operator-job,.operator-notice) button { padding:4px; border:0; background:transparent; font-size:12px; color:var(--fy-accent); cursor:pointer; text-align:left; overflow-wrap:anywhere; }
 #operator-chat button:hover { text-decoration:underline; }
 .operator-activity { margin:4px 0; background:var(--fy-bg); border-radius:var(--fy-r2); padding:0 8px; font-size:12px; }
 .operator-activity dl,.operator-activity p { margin:4px 0; }
 .operator-activity dd { margin-left:10px; font-family:var(--fy-mono); }
 .operator-activity dd strong { display:block; color:var(--fy-accent); }
 #operator-compose, #operator-compose form { min-width:0; display:grid; gap:5px; grid-template-columns:minmax(0,1fr); }
-#task-chat { min-width:0; overflow-wrap:anywhere; }
-#task-chat .operator-log { max-height:36dvh; margin:8px 0; }
-#task-chat form { display:grid; gap:5px; }
-@media(min-width:851px) {
- main:has(#task-chat[open]:not([hidden])) { overflow-y:auto; }
- main:has(#task-chat[open]:not([hidden])) > #conversations { min-height:430px; }
-}
-#operator-destination { display:flex; gap:5px; align-items:center; min-width:0; }
-#operator-destination select { flex:1; width:0; min-width:0; height:32px; padding:4px 8px; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); text-overflow:ellipsis; }
+#operator-destination { display:grid; grid-template-columns:minmax(0,1fr); gap:4px; min-width:0; }
+.operator-segments { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:2px; padding:2px; border-radius:var(--fy-r2); background:var(--fy-track); }
+#operator-destination button { min-width:0; min-height:28px; padding:4px 8px; border:1px solid transparent; border-radius:var(--fy-r1); background:transparent; color:var(--fy-body); font-size:13px; line-height:20px; font-weight:500; overflow-wrap:anywhere; }
+#operator-destination button[aria-pressed=true] { border-color:var(--fy-line-2); background:var(--fy-surface); color:var(--fy-accent-hover); font-weight:600; }
+#operator-destination button:disabled { color:var(--fy-mute); cursor:default; }
+#operator-destination button:focus-visible { outline:2px solid var(--fy-accent); outline-offset:1px; }
+#operator-destination select { width:100%; min-width:0; min-height:32px; padding:4px 8px; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); font-size:13px; text-overflow:ellipsis; }
 :where(#operator-destination) select { color:var(--fy-accent-hover); }
-#operator-destination button { background:transparent; border:0; color:var(--fy-accent); font-size:12px; cursor:pointer; padding:6px 0; }
 .operator-thread-label { margin-bottom:6px; font-size:12px; font-weight:600; color:var(--fy-mute); }
 .operator-job[data-selected] { border-color:var(--fy-accent); }
 .operator-job[data-selected] .operator-thread-label { color:var(--fy-accent-hover); }
-:is(#operator-compose,#task-chat) textarea { width:100%; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); padding:8px 12px; font-size:13px; resize:vertical; min-height:54px; max-height:18vh; }
-:is(#operator-compose,#task-chat) button[type=submit] { min-height:32px; padding:4px 12px; border:1px solid transparent; border-radius:var(--fy-r2); background:var(--fy-accent); color:white; font-size:13px; line-height:20px; font-weight:500; cursor:pointer; }
-:is(#operator-compose,#task-chat) footer { display:flex; align-items:center; justify-content:space-between; gap:6px; }
+#operator-compose textarea { width:100%; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); padding:8px 12px; font-size:13px; resize:vertical; min-height:54px; max-height:18vh; }
+#operator-compose button[type=submit] { min-height:32px; padding:4px 12px; border:1px solid transparent; border-radius:var(--fy-r2); background:var(--fy-accent); color:white; font-size:13px; line-height:20px; font-weight:500; cursor:pointer; }
+#operator-compose footer { display:flex; align-items:center; justify-content:space-between; gap:6px; }
 #operator-alerts { max-height:12vh; overflow:auto; }
 .operator-notice { background:var(--fy-bg); border-radius:var(--fy-r1); padding:4px 8px; font-size:12px; overflow-wrap:anywhere; }
 .operator-log pre { white-space:pre-wrap; }
-@media(max-width:850px) { :is(#operator-compose,#task-chat) textarea { font-size:16px; } #operator-chat .operator-actions button { min-height:36px; } }
+@media(max-width:850px) { #operator-compose textarea { font-size:16px; } #operator-chat .operator-actions button { min-height:36px; } }
 #operator-chat[hidden] { display:none; }
-.operator-head { display:flex; align-items:baseline; justify-content:space-between; gap:8px; }
+.operator-head { display:flex; align-items:baseline; gap:8px; }
 .operator-head .side-title { margin:0; }
-#operator-ticket { font-size:12px; color:var(--fy-mute); }
+.operator-mode { flex:none; padding:0 8px; border-radius:var(--fy-pill); background:var(--fy-warn-bg); color:var(--fy-warn); font-size:12px; line-height:18px; font-weight:600; }
+/* Who receives the message: whole, never cut. */
+#operator-ticket { min-width:0; font-size:12px; line-height:16px; font-weight:600; color:var(--fy-text); overflow-wrap:anywhere; }
 #operator-widget { min-height:0; min-width:0; height:100%; }
 
 #operator-chat small { color:var(--fy-mute,#666); min-height:1em; }
@@ -797,7 +796,7 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
 #operator-hint { margin:0; padding:8px 10px; border:1px dashed var(--fy-line); border-radius:var(--fy-r2); color:var(--fy-mute,#666); font-size:13px; }
 #operator-hint[hidden] { display:none; }
 #operator-widget[inert] { opacity:.55; }
-@media(max-width:850px) { #operator-chat { height:min(70dvh,560px); } :is(#nav-resizer,#operator-resizer,#conversation-resizer) { display:none; } }
+@media(max-width:850px) { #operator-chat { height:auto; } #operator-chat > #operator-widget { height:min(50dvh,400px); } :is(#nav-resizer,#operator-resizer,#conversation-resizer) { display:none; } }
 /* The same call disclosure is used in the timeline and every operator conversation. */
 .tool-group { min-width:0; overflow-wrap:anywhere; font-size:12px; border-radius:var(--fy-r2); padding:0 8px; background:var(--fy-bg); }
 .tool-group > summary { cursor:pointer; padding:8px 0; margin-bottom:0; color:var(--fy-accent-hover); }
@@ -904,19 +903,11 @@ summary:focus-visible { border-radius:var(--fy-r1); }
 
 .crew-card:hover { border-color:var(--fy-line-2); }
 .crew-card > summary { cursor:pointer; border-radius:var(--fy-r2); }
-/* Closed <details> as a flex column added an empty gap row below the summary. */
-#task-chat { display:block; }
-#task-chat[open] > summary { margin-bottom:8px; }
-#task-chat > * + * { margin-top:8px; }
-#task-chat .operator-log { margin:0; }
-#task-chat .operator-log:empty { display:none; }
-
 /* Operator panel */
 #operator-chat { gap:8px; }
 #operator-chat > .operator-head { position:relative; z-index:1; align-items:center; padding:0 0 8px; background:var(--fy-bg); border-bottom:1px solid var(--fy-line); }
 #operator-chat .operator-head .side-title { margin:0; padding:0; border-top:0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; color:var(--fy-text); }
-#operator-ticket { flex:none; max-width:40%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:400; }
-#operator-details { position:relative; z-index:1; background:var(--fy-bg); max-height:30dvh; overflow:auto; }
+#operator-details { position:relative; z-index:1; background:var(--fy-bg); max-height:22dvh; overflow:auto; }
 #operator-widget { background:var(--fy-surface); border:1px solid var(--fy-line); border-radius:var(--fy-r4); overflow:hidden; gap:0; }
 #operator-widget .operator-log { padding:4px 12px 12px; scroll-padding-block:8px; }
 .operator-log .message { gap:0; margin:0 0 8px; width:100%; }
@@ -929,7 +920,7 @@ summary:focus-visible { border-radius:var(--fy-r1); }
 .operator-job:last-child { padding-bottom:0; }
 .operator-actions { margin-top:0; }
 .operator-job:last-child .operator-actions { margin-bottom:-12px; }
-:is(#operator-chat,#task-chat) :is(.operator-job,.operator-notice) button { padding:2px 4px; }
+#operator-chat :is(.operator-job,.operator-notice) button { padding:2px 4px; }
 .operator-job { padding:12px 0; }
 .operator-job[data-root] { margin-top:8px; }
 .operator-job-head { margin:4px 0 8px; }
@@ -937,12 +928,12 @@ summary:focus-visible { border-radius:var(--fy-r1); }
 #operator-compose { padding-top:4px; }
 #operator-compose footer { gap:8px; }
 #operator-compose footer small { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-:is(#operator-chat,#task-chat) :is(.operator-job,.operator-notice) button { border-radius:var(--fy-r1); transition:background-color var(--fy-ease), color var(--fy-ease); }
-:is(#operator-chat,#task-chat) :is(.operator-job,.operator-notice) button:hover:not(:disabled) { background:var(--fy-accent-soft); color:var(--fy-accent-hover); text-decoration:none; }
+#operator-chat :is(.operator-job,.operator-notice) button { border-radius:var(--fy-r1); transition:background-color var(--fy-ease), color var(--fy-ease); }
+#operator-chat :is(.operator-job,.operator-notice) button:hover:not(:disabled) { background:var(--fy-accent-soft); color:var(--fy-accent-hover); text-decoration:none; }
 #operator-chat button:hover { text-decoration:none; }
-:is(#operator-compose,#task-chat) button[type=submit] { transition:background-color var(--fy-ease); }
-:is(#operator-compose,#task-chat) button[type=submit]:hover:not(:disabled) { background:var(--fy-accent-hover); }
-:is(#operator-compose,#task-chat) button[type=submit]:disabled { opacity:.5; cursor:not-allowed; }
+#operator-compose button[type=submit] { transition:background-color var(--fy-ease); }
+#operator-compose button[type=submit]:hover:not(:disabled) { background:var(--fy-accent-hover); }
+#operator-compose button[type=submit]:disabled { opacity:.5; cursor:not-allowed; }
 .operator-job { transition:background-color var(--fy-ease); }
 
 /* Start-session dialog */
@@ -970,7 +961,7 @@ pre, table { max-width:100%; }
 #operator-alerts .operator-notice > button:first-of-type:not(:last-of-type) { margin-left:auto; }
 #operator-alerts .operator-notice > button:last-of-type:not(:first-of-type) { margin-left:0; }
 #operator-alerts .operator-notice > button:last-of-type:only-of-type { margin-left:auto; }
-:is(#operator-chat,#task-chat) :is(.operator-job,.operator-notice) button:focus-visible { outline:2px solid var(--fy-accent); outline-offset:1px; }
+#operator-chat :is(.operator-job,.operator-notice) button:focus-visible { outline:2px solid var(--fy-accent); outline-offset:1px; }
 #operator-alerts .operator-notice > button:hover:not(:disabled) { background:var(--fy-accent-tint); border-color:var(--fy-accent); }
 #flows .card > small { color:var(--fy-mute); font-size:12px; line-height:1.4; }
 
@@ -1062,10 +1053,6 @@ pre, table { max-width:100%; }
 @media(max-width:850px) { #task-status { width:120px; min-width:0; } }
 
 /* Compact disclosure rows */
-#task-chat { background:var(--fy-surface); border:1px solid var(--fy-line); border-radius:var(--fy-r2); padding:0 12px; font-size:13px; }
-#task-chat[open] { border-radius:var(--fy-r4); padding-bottom:12px; }
-#task-chat > summary { display:flex; align-items:center; padding:4px 0; font-size:13px; line-height:22px; font-weight:500; color:var(--fy-text); }
-#task-chat > summary:hover { color:var(--fy-accent-hover); }
 .disclosure-title { font-weight:500; }
 .disclosure-meta { color:var(--fy-mute); font-size:12px; }
 
@@ -1172,11 +1159,8 @@ main:has(> #conversations:not([hidden])) .task-header-copy { display:contents; }
 main:has(> #conversations:not([hidden])) :is(h1,#heading-detail,#ticket-state,#lead) { order:1; }
 main:has(> #conversations:not([hidden])) h1 { min-width:0; }
 main:has(> #conversations:not([hidden])) #lead { flex:1 1 0; min-width:120px; margin:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; line-height:16px; color:var(--fy-mute); }
-main:has(> #conversations:not([hidden])) :is(#task-chat,#ticket-actions) { order:2; margin-block:0; }
+main:has(> #conversations:not([hidden])) #ticket-actions { order:2; margin-block:0; }
 main:has(> #conversations:not([hidden])) :is(#task-evidence,#ticket-worktree) { order:3; flex:1 1 100%; margin:0; }
-main:has(> #conversations:not([hidden])) #task-chat:not([open]) { flex:1 1 0; min-width:160px; }
-main:has(> #conversations:not([hidden])) #task-chat[open] { order:4; flex:1 1 100%; }
-main:has(> #conversations:not([hidden])) #task-chat > summary { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 #heading-detail { min-width:0; max-width:40ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; line-height:20px; color:var(--fy-mute); }
 #heading-detail::before { content:"· "; }
 /* The controls wrap beside the menu button, which never drops to a line of its own. */
@@ -1187,7 +1171,6 @@ main:has(> #conversations:not([hidden])) #task-chat > summary { display:block; o
 /* Seguimiento: the menu beside the title, not on a line of its own. */
 main:has(> #progress:not([hidden])) > .task-header:has(#ticket-menu:not([hidden])) { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:start; }
 main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
-main:has(> #progress:not([hidden])) #task-chat { grid-column:1 / -1; }
 #task-evidence { display:flex; flex-wrap:wrap; align-items:center; gap:4px 16px; min-width:0; font-size:13px; }
 #task-evidence:not(:has(> :not([hidden]))) { display:none; }
 #task-pull-requests { margin:0; min-width:0; overflow-wrap:anywhere; }
@@ -1220,11 +1203,11 @@ main:has(> #progress:not([hidden])) #task-chat { grid-column:1 / -1; }
 @media(any-pointer:coarse) {
   button.pill, button.pill.sm, .thread-link, .thread-back, .jump-latest, .step-chip, #catalog-controls button,
   #operator-alerts .operator-notice > button, #operator-chat .operator-thread-back, #conversations .operator-thread-back,
-  :is(#operator-compose,#task-chat) button[type=submit], :is(#operator-chat,#task-chat) .operator-inline button[type=submit],
-  :is(#operator-chat,#task-chat) .operator-actions button { min-height:44px; }
+  #operator-compose button[type=submit], #operator-chat .operator-inline button[type=submit],
+  #operator-chat .operator-actions button, #operator-destination select { min-height:44px; }
   #thread-pane .tool-batch > summary, .stage-line .stage-step { min-height:44px; }
   .stage-toggle, #thread-new-tab, .flow-strip .flow-help { min-width:44px; }
-  button.flow-toggle, #operator-chat .operator-replying button, #ticket-menu > summary { min-width:44px; min-height:44px; }
+  button.flow-toggle, #operator-chat .operator-replying button, #ticket-menu > summary, #operator-destination button { min-width:44px; min-height:44px; }
   .flow-run { --run-tog:44px; }
   #ticket-menu details > summary, #review-queue summary, #archived-sessions > summary { min-height:44px; }
   .ticket-list .navitem, #task-filter { min-height:44px; }
@@ -1277,9 +1260,6 @@ main:has(> #progress:not([hidden])) #task-chat { grid-column:1 / -1; }
 <div id="nav-resizer" role="separator" aria-orientation="vertical" aria-controls="project-nav" aria-label="Ancho de navegación" tabindex="0" title="Arrastrá para ajustar el ancho. Doble clic o Enter para restablecer"></div>
 <main>
 <div class="page-head task-header"><div class="task-header-copy"><h1 id="heading">Tu equipo está en marcha</h1><span id="heading-detail" hidden></span><span id="ticket-state" class="pill" hidden></span><p class="lead" id="lead"></p><div id="task-evidence"><p id="task-pull-requests" hidden></p><div id="task-review-result" hidden></div></div><div id="ticket-worktree" hidden aria-live="polite"></div></div>
-<details id="task-chat" class="panel" hidden><summary></summary>
-<div id="operator-destination"><select aria-label="Hilos sin tarea"></select></div>
-</details>
 <div id="ticket-actions"><div id="ticket-controls"><button type="button" class="pill warn" id="note-warning" hidden>Nota sin guardar</button><div id="task-queue-controls" hidden></div><div id="session-controls" hidden><label id="task-editor" hidden><span id="task-key"></span> <select id="task-status"></select></label><button id="verify-merge" type="button" class="pill soft" hidden>Verificar merge y cerrar</button><small id="session-feedback" role="status"></small><button type="button" class="pill soft" id="open-start-session" aria-haspopup="dialog" hidden>Iniciar</button></div></div>
 <details id="ticket-menu" hidden><summary id="ticket-menu-button" aria-label="Más opciones del ticket" title="Más opciones del ticket">⋯</summary>
 <div id="ticket-menu-panel" class="ticket-menu-panel"><small id="flow-lock" hidden></small><details id="personal-note" hidden>
@@ -1391,10 +1371,15 @@ main:has(> #progress:not([hidden])) #task-chat { grid-column:1 / -1; }
 <p id="project-role-method" hidden>Actividad del registro reciente del proyecto. Activo con al menos cinco sesiones o inicios y actividad en los últimos 90 días. Especialista con uso observado. Dormido sin actividad observada.</p></details>
 </section><div id="catalog-list"></div>
 </section></main>
-<aside id="operator-chat" aria-label="Chat del operador" hidden><div class="operator-head"><h2 class="side-title">Operador global (Claude · YOLO)</h2><span id="operator-ticket">Proyecto</span></div>
+<aside id="operator-chat" aria-label="Chat del operador" hidden><div class="operator-head"><h2 class="side-title">Operador</h2><span class="operator-mode">YOLO</span></div>
 <div id="operator-resizer" role="separator" aria-orientation="vertical" aria-controls="operator-chat" aria-label="Ancho del chat del operador" tabindex="0" title="Arrastra para cambiar el ancho; doble clic o Enter para restablecer"></div>
 <details id="operator-details"><summary>Detalles</summary><dl id="operator-detail-rows"></dl>
+<p>Modelo: Claude. Modo YOLO: ejecuta comandos sin pedir aprobación.</p>
 <p>La actividad muestra herramientas y tokens informados por Claude, sin comandos ni resultados internos.</p></details>
+<div id="operator-destination" role="group" aria-label="Destino del mensaje">
+<div class="operator-segments"><button type="button" id="operator-to-ticket" aria-pressed="false">Ticket</button><button type="button" id="operator-to-global" aria-pressed="true">Global</button></div>
+<select aria-label="Hilos sin tarea" hidden></select>
+</div>
 <div id="operator-widget">
 <div id="operator-global" class="operator-log" aria-label="Operador global" tabindex="0">
 <details id="operator-history" hidden></details>
@@ -1403,7 +1388,7 @@ main:has(> #progress:not([hidden])) #task-chat { grid-column:1 / -1; }
 </div>
 <div id="operator-compose">
 <div id="operator-alerts" role="status"></div>
-
+<span id="operator-ticket">Para: Operador global</span>
 <form>
 <textarea rows="2" aria-label="Mensaje para el operador global" placeholder="Nuevo hilo para el operador global…" required></textarea>
 <footer><small>Mayús + Enter para otra línea</small><button type="submit" class="pill soft">Enviar</button></footer>
@@ -5769,7 +5754,7 @@ const operatorPane = document.querySelector('#operator-chat');
 if (document.documentElement.dataset.operator) {
   // The operator belongs to the project: independent threads, always available, whatever ticket (or none) the page shows.
   const feedback = document.querySelector('#operator-feedback'), error = document.querySelector('#operator-error');
-  const ticketLabel = document.querySelector('#operator-ticket'), hint = document.querySelector('#operator-hint');
+  const hint = document.querySelector('#operator-hint');
   const project = document.documentElement.dataset.project;   // workspace id stamped by the server; actions for another one are refused
   const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
   const ticketOk = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/;
@@ -5786,11 +5771,15 @@ if (document.documentElement.dataset.operator) {
   const composer = document.querySelector('#operator-compose');
   const replies = new Map();
   const alerts = document.querySelector('#operator-alerts');
-  const destination = document.querySelector('#operator-destination select');
-  const taskChat = document.querySelector('#task-chat');
-  const taskTitle = taskChat.querySelector('summary');
-  const panels = new Map(), jobViews = new Map(), jobs = new Map(), changing = new Set();
-  let target = '', legacy = '', epoch = 0, writes = 0, historySignature, loaded = false;
+  const widget = document.querySelector('#operator-widget');
+  const control = document.querySelector('#operator-destination');
+  const toTicket = document.querySelector('#operator-to-ticket'), toGlobal = document.querySelector('#operator-to-global');
+  const loose = control.querySelector('select');
+  const recipient = document.querySelector('#operator-ticket');
+  const panels = new Map(), jobViews = new Map(), jobs = new Map(), changing = new Set(), own = new Set();
+  // `target` is who receives the next message: the label shows it and Enviar reads it.
+  // `choice` is what the person picked over the ticket on screen; `ticketSeen` the last ticket opened.
+  let target = 'global', choice = '', ticketSeen = '', openTicket = '', epoch = 0, writes = 0, historySignature, loaded = false;
   // Discord-style threads: the global channel shows each root; one thread at a time opens in place of the channel.
   const threadKeyName = 'crew.operator-thread.' + project;
   let openThread = '', settleUntil = 0;
@@ -5816,6 +5805,9 @@ if (document.documentElement.dataset.operator) {
     alerts.scrollTop = alerts.scrollHeight;
   };
   const threadKey = job => job.threadId || job.id;
+  const destinationName = key => key === 'global' ? 'Operador global' : key.startsWith('task:') ? 'Ticket ' + key.slice(5) : 'Hilo sin tarea #' + key.slice(0,8);
+  // Writing what is already there would drop a text selection on every refresh.
+  const setText = (node,text) => { if (node.textContent !== text) node.textContent = text; };
   // Separate DOM for each log and composer preserves drafts, scroll and disclosures.
   function chatPanel(key) {
     if (panels.has(key)) return panels.get(key);
@@ -5828,11 +5820,14 @@ if (document.documentElement.dataset.operator) {
     panels.set(key,panel);
     if (!global) {
       log.tabIndex = 0;
-      log.append(list);
-      taskChat.append(log,form);
+      panel.empty = element('p','Todavía no hay mensajes en este chat.','muted');
+      panel.empty.hidden = true;
+      log.append(panel.empty,list);
+      log.hidden = form.hidden = true;
+      widget.append(log);
+      composer.append(form);
       draft.value = '';
     }
-    log.hidden = form.hidden = !global && key !== target;
     draft.maxLength = chatMaxLength;
     form.onsubmit = event => submitChat(event,panel);
     draft.onkeydown = event => {
@@ -5843,6 +5838,14 @@ if (document.documentElement.dataset.operator) {
     };
     return panel;
   }
+  // A hidden log forgets its scroll: keep the place, or the end if that is where the reader was.
+  function showPanel(panel,visible) {
+    const {log,form} = panel;
+    if (log.hidden === !visible) return;
+    if (!visible) panel.place = log.scrollHeight - log.scrollTop - log.clientHeight < 45 ? null : log.scrollTop;
+    log.hidden = form.hidden = !visible;
+    if (visible) log.scrollTop = panel.place ?? log.scrollHeight;
+  }
   function paintDestination() {
     const groups = new Map();
     for (const job of jobs.values()) {
@@ -5850,69 +5853,80 @@ if (document.documentElement.dataset.operator) {
       if (!groups.has(key)) groups.set(key,[]);
       groups.get(key).push(job);
     }
-    const rows = [];
     const inTasks = !humanActionView() && !flowsView() && !improvementView() && !progressView() && !optimizationView() && !catalogView();
-    const task = inTasks && selected ? taskKey(selected) : '';
+    openTicket = inTasks && selected ? taskKey(selected) : '';
+    // Opening another ticket selects its chat, whatever was chosen over the one before.
+    if (openTicket && openTicket !== ticketSeen) { ticketSeen = openTicket; choice = ''; }
+    if (choice && choice !== 'global' && !panels.has(choice)) choice = '';
+    target = openTicket ? (choice === 'global' ? 'global' : 'task:' + openTicket) : choice || 'global';
+    control.dataset.value = target;
+    chatPanel(target).unread = false;
+    setText(recipient,'Para: ' + destinationName(target));
+    const news = panel => panel.unread ? ' · sin leer' : panel.draft.value ? ' · borrador' : '';
+    for (const [button,key,name] of [[toTicket,'task:' + openTicket,'Ticket'],[toGlobal,'global','Global']]) {
+      const panel = panels.get(key);
+      setText(button,name + (panel && key !== target ? news(panel) : ''));
+      button.setAttribute('aria-pressed',String(key === target));
+    }
+    toTicket.disabled = !openTicket;
+    toTicket.title = openTicket ? 'Ticket ' + openTicket : 'Abrí un ticket para escribirle';
+    // Threads without a ticket are offered only while no ticket is open.
+    const rows = [];
     for (const [key,panel] of panels) {
       if (key === 'global' || key.startsWith('task:')) continue;
       const group = groups.get(key) ?? [];
       const state = group.find(job => chatJobActions(job.status).length) ?? group.at(-1);
-      rows.push([key,'#' + key.slice(0,8) + ' · ' + (chatJobLabels[state?.status] || 'No disponible') + ' · ' + (group[0]?.text.slice(0,64) || '') + (panel.draft.value ? ' · borrador' : '')]);
+      rows.push([key,'Hilo sin tarea #' + key.slice(0,8) + (key === target ? '' : news(panel)) + ' · ' +
+        (chatJobLabels[state?.status] || 'No disponible') + ' · ' + (group[0]?.text.slice(0,64) || '')]);
     }
     const signature = JSON.stringify(rows);
-    if (signature !== destination.dataset.options) {
-      destination.replaceChildren(...rows.reverse().map(([key,title]) => new Option(title,key)));
-      destination.dataset.options = signature;
+    if (signature !== loose.dataset.options) {
+      const unread = [...panels.values()].filter(panel => panel.unread && rows.some(([key]) => key === panel.key)).length;
+      loose.replaceChildren(new Option('Elegir hilo sin tarea (' + rows.length + ')' + (unread ? ' · ' + unread + ' sin leer' : ''),''),
+        ...rows.reverse().map(([key,title]) => new Option(title,key)));
+      loose.dataset.options = signature;
     }
-    if (!panels.has(legacy)) legacy = destination.options[0]?.value || '';
-    destination.value = legacy;
-    destination.parentElement.hidden = !!task;
-    target = !inTasks ? '' : task ? 'task:' + task : legacy;
-    taskChat.hidden = !target;
-    if (target) chatPanel(target);
+    const picked = rows.some(([key]) => key === target) ? target : '';
+    if (loose.value !== picked) loose.value = picked;
+    loose.hidden = !!openTicket || !rows.length;
     for (const [key,panel] of panels) {
       const global = key === 'global';
       const group = groups.get(key) ?? [];
       const busy = group.find(job => job.status === 'running') ?? group.find(job => job.status === 'queued');
-      const state = busy ?? group.at(-1);
       const title = global ? 'Operador global' : key.startsWith('task:') ? key.slice(5) : '#' + key.slice(0,8);
-      panel.log.hidden = panel.form.hidden = !global && key !== target;
+      showPanel(panel,key === target);
       panel.log.setAttribute('aria-label',title);
       panel.draft.placeholder = global ? (openThread ? 'Responder en el hilo…' : 'Nuevo hilo para el operador global…') : 'Mensaje para ' + title + '…';
       panel.draft.setAttribute('aria-label',panel.draft.placeholder);
-      if (!global && key === target) {
-        taskTitle.textContent = (task ? 'Chat de ' + task : 'Hilos sin tarea (' + rows.length + ')') +
-          (state ? ' · ' + (task ? '#' + threadKey(state).slice(0,8) + ' · ' : '') + chatJobLabels[state.status] : '') +
-          (panel.draft.value ? ' · borrador' : '');
-        panel.form.querySelector('small').textContent = busy ? 'En espera hasta que termine el encargo activo.' : 'Mayús + Enter para otra línea';
-      }
+      if (panel.empty) panel.empty.hidden = !loaded || !!panel.count;
+      if (!global && key === target) setText(panel.form.querySelector('small'),busy ? 'En espera hasta que termine el encargo activo.' : 'Mayús + Enter para otra línea');
     }
+    paintReplyBar();
+    updateJump();
   }
-  function compose(key) {
-    const panel = chatPanel(key);
+  // Who receives the next message. A ticket, or a thread without one, that is not on screen is opened first.
+  function setDestination(key) {
     if (key !== 'global') {
+      chatPanel(key);
       const task = key.startsWith('task:') ? key.slice(5) : '';
-      if (!task) legacy = key;
-      if (key !== target && (task || selected || !target)) {
+      if (task ? task !== openTicket : openTicket) {
         selectTicket(task);
         saveSelection();
         render(true);
       }
-      taskChat.open = true;
     }
+    // Picking the global operator over a ticket lasts until another ticket is opened.
+    choice = key.startsWith('task:') ? '' : key !== 'global' ? key : openTicket || choice === 'global' ? 'global' : '';
     paintDestination();
-    panel.draft.focus();
   }
-  destination.onchange = () => { if (destination.value) compose(destination.value); };
-  taskChat.ontoggle = () => {
-    const panel = panels.get(target);
-    if (taskChat.open && panel && !panel.visited) {
-      panel.log.scrollTop = panel.log.scrollHeight;
-      panel.visited = true;
-    }
-  };
+  function compose(key) {
+    setDestination(key);
+    chatPanel(key).draft.focus();
+  }
+  toTicket.onclick = () => setDestination('task:' + openTicket);
+  toGlobal.onclick = () => setDestination('global');
+  loose.onchange = () => { if (loose.value) compose(loose.value); };
   chatPanel('global');
-  paintDestination();
   function activityDetails(turn,pending) {
     const box = element('details',undefined,'operator-activity tool-group');
     box.setAttribute('aria-label', 'Actividad de la respuesta');
@@ -5978,6 +5992,7 @@ if (document.documentElement.dataset.operator) {
     const signature = JSON.stringify([messages,!!server.pending,server.session]);
     if (historySignature === signature) return;
     historySignature = signature;
+    if (loaded && messages.length > thread.messages.length && target !== 'global') chatPanel('global').unread = true;
     thread.messages = messages.map(item => ({me:item.role === 'user',text:item.text,turn:item.turn}));
     const previous = [...historyBox.children].slice(1);
     const entries = thread.messages.map((item,index) => {
@@ -6105,7 +6120,12 @@ if (document.documentElement.dataset.operator) {
       actions.append(button);
     }
     content.append(actions);
-    if (oldStatus && oldStatus !== job.status && !chatJobActions(job.status).length) {
+    // Something new for a destination that is not on screen: a message nobody here wrote, or an answer.
+    const key = chatPanelKey(job), active = chatJobActions(job.status).length;
+    const arrived = loaded && !oldStatus && !own.has(job.id);
+    const answered = oldStatus && oldStatus !== job.status && !active;
+    if ((arrived || answered) && key !== target) chatPanel(key).unread = true;
+    if (answered || (arrived && !active && key !== target)) {
       note(chatThreadLabel(job) + ' · ' + chatJobLabels[job.status],actionButton('Ver',() => reveal(job)));
     }
     return node;
@@ -6134,6 +6154,8 @@ if (document.documentElement.dataset.operator) {
   replyExit.title = 'Salir del hilo';
   replyBar.append(replyText,replyExit);
   composer.insertBefore(replyBar,composer.querySelector('form'));
+  // The bar belongs to the global composer: under another destination it would name a second recipient.
+  const paintReplyBar = () => { replyBar.hidden = target !== 'global' || !threadTurns.has(openThread); };
   // Floating jump when the channel list or the open thread is scrolled away from its last message.
   const jump = actionButton('↓ Último mensaje',() => scrollToEnd(activePanel().log));
   jump.className = 'jump-latest';
@@ -6144,8 +6166,10 @@ if (document.documentElement.dataset.operator) {
     jump.hidden = log.hidden || log.scrollHeight - log.scrollTop - log.clientHeight < 120;
   };
   activePanel().log.addEventListener('scroll',updateJump,{passive:true});
+  paintDestination();
   function openThreadView(id) {
-    const {log,draft} = activePanel();
+    const panel = activePanel(), {log,draft} = panel;
+    panel.place = null;
     openThread = id;
     saveThread();
     paintJobs();
@@ -6168,6 +6192,7 @@ if (document.documentElement.dataset.operator) {
   function reveal(job) {
     const key = chatPanelKey(job);
     if (key !== 'global') { compose(key); jobViews.get(job.id)?.node.focus(); return; }
+    setDestination('global');
     const id = threadOf.get(job.id);
     if (id) openThreadView(id);
     jobViews.get(job.id)?.node.focus();
@@ -6211,12 +6236,14 @@ if (document.documentElement.dataset.operator) {
     if (openThread && !turns && (loaded || jobs.size)) { openThread = ''; saveThread(); }
     if (!turns || !openThread) {
       log.removeAttribute('data-thread');
-      threadView.hidden = replyBar.hidden = true;
+      threadView.hidden = true;
+      paintReplyBar();
       updateJump();
       return;
     }
     log.dataset.thread = 'open';
-    threadView.hidden = replyBar.hidden = false;
+    threadView.hidden = false;
+    paintReplyBar();
     threadTitle.textContent = oneLine(turns[0].text,80);
     threadTitle.title = openThread;
     threadMeta.textContent = turns.length + (turns.length === 1 ? ' turno' : ' turnos') + ' · ' + chatThreadLabel(turns[0]);
@@ -6279,7 +6306,7 @@ if (document.documentElement.dataset.operator) {
     paintThreadView();
     for (const [key,panel] of panels) {
       while (panel.list.children.length > panel.count) panel.list.lastElementChild.remove();
-      if (!writes && !panel.count && !panel.draft.value && !['global',target].includes(key)) {
+      if (!writes && !panel.count && !panel.draft.value && !['global',target,choice].includes(key)) {
         panel.form.remove();
         panel.log.remove();
         panels.delete(key);
@@ -6323,7 +6350,7 @@ if (document.documentElement.dataset.operator) {
         const editing = document.activeElement?.closest?.(".operator-inline");
         const settling = Date.now() < settleUntil;
         const follow = !editing && (!loaded || settling || atBottom());
-        const local = panels.get(target)?.log;
+        const local = target === 'global' ? null : panels.get(target)?.log;
         const followTask = !editing && local && local.scrollHeight - local.scrollTop - local.clientHeight < 45;
         if (update.reset) jobs.clear();
         for (const id of update.removed ?? []) jobs.delete(id);
@@ -6365,6 +6392,7 @@ if (document.documentElement.dataset.operator) {
         headers:{...operatorHeaders,'Content-Type':'application/json'},body:JSON.stringify(body)});
       const result = await response.json();
       if (!response.ok || !result.job?.id) throw Error(result.error || 'No se confirmó el encargo.');
+      own.add(result.job.id);
       jobs.set(result.job.id,result.job);
       return result.job;
     } finally {
@@ -6383,8 +6411,10 @@ if (document.documentElement.dataset.operator) {
   }
   async function submitChat(event,panel) {
     event.preventDefault();
-    if (panel.key !== 'global' && panel.key !== target) return;
-    const {draft,key} = panel;
+    // Read once, from what the label shows as Enviar is pressed: nothing that happens later can redirect the message.
+    const key = target;
+    if (panel.key !== key) return;
+    const {draft} = panel;
     const text = draft.value.trim();
     if (!text || (panel.replying && !jobs.has(panel.replying))) return;
     // In an open thread the composer replies to the thread's last turn; the server inherits scope and thread from the parent.
@@ -6403,12 +6433,13 @@ if (document.documentElement.dataset.operator) {
         return;
       }
       paintDestination();
+      panel.place = null;
       panel.log.scrollTop = panel.log.scrollHeight;
-      // A message from the channel starts a new thread: open it.
-      if (key === 'global' && !openThread) openThreadView(job.threadId || job.id);
+      // A message from the channel starts a new thread: open it, unless the person has moved on.
+      if (key === 'global' && !openThread && target === 'global' && !draft.value) openThreadView(job.threadId || job.id);
     } catch (failure) {
       const restore = actionButton('Recuperar texto',() => {
-        if (panel.replying && !jobs.has(parentId)) {
+        if ((panel.replying || key === 'global') && parentId && !jobs.has(parentId)) {
           const copy = element('textarea');
           copy.value = text;
           restore.replaceWith(copy);
@@ -6416,12 +6447,14 @@ if (document.documentElement.dataset.operator) {
           return;
         }
         compose(key);
+        // Text written in a global thread, or for a new one, goes back there and not into the thread now open.
+        if (key === 'global' && !panel.replying) threadOf.has(parentId) ? openThreadView(threadOf.get(parentId)) : closeThreadView();
         const restored = panel.replying ? replyTo(jobs.get(parentId)).draft : chatPanel(key).draft;
         restored.value = [restored.value,text].filter(Boolean).join('\n');
         restore.parentElement.remove();
       });
       restore.dataset.unsent = 'true';
-      note('Envío sin confirmar. Revisá el hilo antes de reenviar. ' + failure.message,restore);
+      note('Envío sin confirmar (' + destinationName(key) + '). Revisá el hilo antes de reenviar. ' + failure.message,restore);
     }
   }
   let painted = null;
@@ -6432,7 +6465,6 @@ if (document.documentElement.dataset.operator) {
     const state = ticket + '|' + missing;
     if (state === painted) return;
     painted = state;
-    ticketLabel.textContent = 'Proyecto';
     hint.hidden = !missing;
     hint.textContent = 'El ticket ' + ticket + ' todavía no tiene worktree: el operador sigue disponible para el proyecto, pero no puede iniciar ni continuar sesiones del ticket hasta que exista (bin/worktree ' + ticket + ').';
   };
@@ -6504,8 +6536,17 @@ if (document.documentElement.dataset.operator) {
     if (action?.type === 'select_ticket' && typeof action.ticket === 'string') {
       const known = knownTickets().includes(action.ticket) || (etendo && !!operatorReady?.includes(action.ticket));
       if (action.ticket !== '' && (!ticketOk.test(action.ticket) || !known)) return result(false, 'unknown-ticket');
-      if (action.ticket !== selected) { selectTicket(action.ticket); saveSelection({push:true}); render(true); }
-      note(action.ticket ? 'Ticket abierto por el operador: ' + action.ticket + '.' : 'Vista general del proyecto abierta por el operador.');
+      let moved = '';
+      if (action.ticket !== selected) {
+        const before = target;
+        // The operator opening a ticket is not the person choosing it: what is being written to the global operator stays there.
+        const stays = target === 'global';
+        if (stays && action.ticket) { ticketSeen = taskKey(action.ticket); choice = 'global'; }
+        selectTicket(action.ticket); saveSelection({push:true}); render(true);
+        if (target !== before) moved = ' Ahora escribís a ' + destinationName(target) + '.';
+        else if (stays && action.ticket) moved = ' Seguís escribiendo al operador global.';
+      }
+      note((action.ticket ? 'Ticket abierto por el operador: ' + action.ticket + '.' : 'Vista general del proyecto abierta por el operador.') + moved);
       return result(true);
     }
     if (action?.type === 'select_session' && typeof action.sessionId === 'string') {
