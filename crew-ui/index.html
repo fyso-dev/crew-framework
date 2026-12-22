@@ -3,6 +3,33 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <title>Crew · Etendo AI</title>
+<script id="skin-boot">
+// skin:start
+// The one list of skins. This runs before the styles, so the page never shows the other skin first.
+const crewSkins = {crew:'Crew', vscode:'VS Code'}, crewSkinKey = 'crew-skin';
+function showSkin(name) {
+  const skin = Object.hasOwn(crewSkins, name) ? name : 'crew';
+  document.documentElement.dataset.skin = skin;
+  const select = document.querySelector('#skin');
+  if (select) select.value = skin;
+  return skin;
+}
+function setSkin(name) {
+  const skin = showSkin(name);
+  try { localStorage.setItem(crewSkinKey, skin); } catch { /* Not remembered: it still applies here. */ }
+}
+function mountSkin(select) {
+  for (const [value, label] of Object.entries(crewSkins)) select.append(new Option(label, value));
+  select.value = document.documentElement.dataset.skin;
+  select.onchange = () => setSkin(select.value);
+}
+let storedSkin;
+try { storedSkin = localStorage.getItem(crewSkinKey); } catch { /* Blocked storage means the default. */ }
+showSkin(storedSkin);
+// Another tab chose: follow it. A null key is storage being cleared.
+addEventListener('storage', event => { if (event.key === crewSkinKey || event.key === null) showSkin(event.newValue); });
+// skin:end
+</script>
 <style>
 :root {
   color-scheme: light;
@@ -16,11 +43,35 @@
   --fy-dot:#8e8d98; --fy-dot-warn:#c26a00; --fy-queued-1:#efb44d; --fy-queued-2:#ffe9c2;
   --fy-backdrop:rgba(10,10,15,.4); --fy-backdrop-board:#18152570;
   --fy-shadow:0 12px 34px rgba(27,19,49,.15); --fy-shadow-dialog:0 24px 64px -16px rgba(10,10,15,.35); --fy-shadow-float:0 4px 14px -4px rgba(10,10,15,.3);
+  --fy-selected:var(--fy-surface); --fy-selected-line:var(--fy-line);
   --fy-control:32px; --fy-control-sm:28px;
   --fy-r1:6px; --fy-r2:8px; --fy-r4:12px; --fy-pill:999px;
   --fy-font:Gilroy, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --fy-display:Demo, Gilroy, system-ui, sans-serif;
   --fy-mono:"JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+/* A skin gives the tokens other values, and nothing else. */
+:root[data-skin=vscode] {
+  color-scheme: dark;
+  --fy-bg:#181818; --fy-surface:#1f1f1f; --fy-text:#e6e6e6; --fy-mute:#9d9d9d; --fy-body:#cccccc;
+  --fy-line:#2b2b2b; --fy-line-2:#454545; --fy-track:#2b2b2b;
+  --fy-accent:#4daafc; --fy-accent-hover:#7cc4ff; --fy-accent-soft:#04395e;
+  --fy-accent-tint:#1b2b3a; --fy-ok:#89d185; --fy-ok-bg:#1c2f1f; --fy-warn:#e2c08d; --fy-warn-bg:#352a14; --fy-down:#f88070; --fy-down-bg:#3a1d1d;
+  --fy-accent-fill:#0078d4; --fy-accent-fill-hover:#026ec1; --fy-on-accent:#fff; --fy-down-fill:#c42b1c;
+  --fy-hover:rgba(255,255,255,.06); --fy-hover-2:rgba(255,255,255,.07); --fy-press:rgba(255,255,255,.1); --fy-neutral:rgba(255,255,255,.08); --fy-accent-wash:rgba(77,170,252,.14);
+  /* What is picked in a row of choices stands above its track, as a selected row does. */
+  --fy-selected:#37373d; --fy-selected-line:#454545;
+  --fy-dot:#8b8b8b; --fy-dot-warn:#cca700; --fy-queued-1:#b89500; --fy-queued-2:#5c4b12;
+  --fy-backdrop:rgba(0,0,0,.5); --fy-backdrop-board:rgba(0,0,0,.55);
+  /* Menus keep a shadow; a dialog is ringed by a line, and what floats has its own border. */
+  --fy-shadow:0 4px 16px rgba(0,0,0,.45); --fy-shadow-dialog:0 0 0 1px #454545; --fy-shadow-float:none;
+  --fy-r1:2px; --fy-r2:3px; --fy-r4:4px; --fy-pill:3px;
+  --fy-font:system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --fy-display:system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --fy-mono:Menlo, Consolas, monospace;
+}
+@media not all and (any-pointer:coarse) {
+  :root[data-skin=vscode] { --fy-control:28px; --fy-control-sm:24px; }
 }
 * { box-sizing:border-box; }
 body { margin:0; height:100dvh; display:flex; flex-direction:column; overflow:hidden; background:var(--fy-bg); color:var(--fy-text); font:14px/1.45 var(--fy-font); }
@@ -67,10 +118,12 @@ small { color:var(--fy-mute); font-size:12px; }
 html:not([data-ui="etendo"]) :is(.brand small, .etendo-only),
 html[data-ui="project"] #total { display:none; }
 .controls { margin-left:auto; display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; font-size:13px; }
+.skin-choice { display:inline-flex; align-items:center; gap:6px; color:var(--fy-mute); font-size:13px; white-space:nowrap; }
+.skin-choice select { height:var(--fy-control); padding:0 4px; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); }
 .seg { display:inline-flex; padding:2px; border-radius:var(--fy-r2); background:var(--fy-bg); }
 .seg:not(:has(label:not([hidden]))) { display:none; }
 .seg label { position:relative; display:inline-flex; align-items:center; height:var(--fy-control-sm); padding:0 12px; border-radius:var(--fy-r1); font-size:13px; font-weight:500; color:var(--fy-mute); cursor:pointer; white-space:nowrap; transition:background-color var(--fy-ease), color var(--fy-ease), box-shadow var(--fy-ease); }
-.seg label:has(input:checked) { background:var(--fy-surface); color:var(--fy-text); box-shadow:0 0 0 1px var(--fy-line); }
+.seg label:has(input:checked) { background:var(--fy-selected); color:var(--fy-text); box-shadow:0 0 0 1px var(--fy-selected-line); }
 .seg label:has(input:focus-visible) { outline:2px solid var(--fy-accent); outline-offset:2px; }
 .seg input { position:absolute; inset:0; width:100%; height:100%; margin:0; opacity:0; cursor:pointer; }
 #connection { display:inline-flex; align-items:center; gap:6px; height:var(--fy-control); padding:0 12px; border-radius:var(--fy-pill); background:var(--fy-bg); color:var(--fy-mute); font-size:12px; line-height:16px; font-weight:500; }
@@ -341,7 +394,7 @@ th,td { border:1px solid var(--fy-line); padding:3px 8px; text-align:left; verti
 #catalog-controls { display:inline-flex; flex-wrap:wrap; padding:2px; border-radius:var(--fy-r2); background:var(--fy-track); }
 #catalog-controls button { height:var(--fy-control); padding:0 12px; border:0; border-radius:var(--fy-r1); background:transparent; font-weight:500; font-size:13px; }
 #catalog-controls:empty { display:none; }
-#catalog-controls button[aria-pressed=true] { background:var(--fy-surface); box-shadow:0 0 0 1px var(--fy-line); }
+#catalog-controls button[aria-pressed=true] { background:var(--fy-selected); box-shadow:0 0 0 1px var(--fy-selected-line); }
 .search { display:flex; align-items:center; gap:8px; height:var(--fy-control); padding:0 12px; border:1px solid var(--fy-line); border-radius:var(--fy-r2); background:var(--fy-surface); color:var(--fy-mute); flex:0 1 320px; min-width:200px; }
 #catalog-search { border:0; outline:none; width:100%; }
 input:where(#catalog-search) { background:transparent; }
@@ -731,7 +784,7 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
 #operator-destination { display:grid; grid-template-columns:minmax(0,1fr); gap:4px; min-width:0; }
 .operator-segments { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:2px; padding:2px; border-radius:var(--fy-r2); background:var(--fy-track); }
 #operator-destination button { min-width:0; min-height:var(--fy-control-sm); padding:4px 8px; border:1px solid transparent; border-radius:var(--fy-r1); background:transparent; color:var(--fy-body); font-size:13px; line-height:20px; font-weight:500; overflow-wrap:anywhere; }
-#operator-destination button[aria-pressed=true] { border-color:var(--fy-line-2); background:var(--fy-surface); color:var(--fy-accent-hover); font-weight:600; }
+#operator-destination button[aria-pressed=true] { border-color:var(--fy-line-2); background:var(--fy-selected); color:var(--fy-accent-hover); font-weight:600; }
 #operator-destination button:disabled { color:var(--fy-mute); cursor:default; }
 #operator-destination button:focus-visible { outline:2px solid var(--fy-accent); outline-offset:1px; }
 #operator-destination select { width:100%; min-width:0; min-height:var(--fy-control); padding:4px 8px; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); font-size:13px; text-overflow:ellipsis; }
@@ -1174,6 +1227,7 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
   /* One line of top bar, so activity never moves the page: the view switches and the total are in the sidebar. */
   .nav-tools { display:flex; flex-direction:column; gap:8px; margin-top:16px; padding:12px 4px 0; border-top:1px solid var(--fy-line); font-size:13px; }
   .nav-tools .seg { flex-direction:column; }
+  .nav-tools .skin-choice { justify-content:space-between; }
   .nav-tools #total { max-width:none; white-space:normal; }
 }
 @media(max-width:850px) {
@@ -1230,7 +1284,7 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
   button.pill, button.pill.sm, .thread-link, .thread-back, .jump-latest, .step-chip, #catalog-controls button,
   #operator-alerts .operator-notice-actions > button, #operator-chat .operator-thread-back, #conversations .operator-thread-back,
   #operator-compose button[type=submit], #operator-chat .operator-inline button[type=submit],
-  #operator-chat .operator-actions button, #operator-destination select { min-height:44px; }
+  #operator-chat .operator-actions button, #operator-destination select, .skin-choice select { min-height:44px; }
   #thread-pane .tool-batch > summary, .stage-line .stage-step { min-height:44px; }
   .stage-toggle, #thread-new-tab, .flow-strip .flow-help, button.drawer-close { min-width:44px; }
   #primary-nav .navitem, .nav-tools .seg label, .project-trigger, #operator-details > summary { min-height:44px; }
@@ -1259,6 +1313,8 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 <button type="button" class="pill line" id="open-nav" aria-controls="project-nav" aria-expanded="false"><span>Tickets<span id="tickets-count"></span><span id="tickets-why" hidden> por atender</span></span></button>
 <div class="brand"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="8" fill="#6e1fff"/><rect x="8" y="8" width="4" height="9" rx="2" fill="#fff"/><rect x="16" y="8" width="4" height="9" rx="2" fill="#fff"/><path d="M10.5 20.5q3.5 2.5 7 0" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg><span>Crew</span><small>Etendo AI</small></div>
 <div class="controls">
+<label class="skin-choice">Apariencia <select id="skin"></select></label>
+<script id="skin-mount">mountSkin(document.querySelector('#skin'));</script>
 <div class="seg" role="group" aria-label="Qué mostrar">
 <label><input type="checkbox" id="activity" checked> Actividad de herramientas</label>
 <label title="Sigue los mensajes nuevos al final de la conversación"><input type="checkbox" id="live" checked> Seguir mensajes nuevos</label>
@@ -7467,7 +7523,7 @@ addEventListener('keydown',event => {
 // The browser's own Back or Forward shows the page behind. A conversation the page is leaving by itself does not.
 addEventListener('popstate',() => { if (!leaving) setDrawer(''); });
 const controlsBar = document.querySelector('.topbar .controls'), navTools = document.querySelector('#nav-tools');
-const viewSwitches = [document.querySelector('.topbar .seg'),document.querySelector('#total')];
+const viewSwitches = ['.topbar .skin-choice','.topbar .seg','#total'].map(css => document.querySelector(css));
 const primaryNav = document.querySelector('#primary-nav'), queuePanel = document.querySelector('#review-queue');
 let inMenu = false;
 // The operator button names what a closed drawer hides; its full name has all of it.

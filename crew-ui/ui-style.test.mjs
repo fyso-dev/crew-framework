@@ -17,6 +17,15 @@ const sizes = body => [
 ]
 const root = rules(css).find(rule => rule.selector === ':root').body
 const token = name => values(root, '--fy-' + name)[0]
+const vscode = ':root[data-skin=vscode]'
+const skinBody = rules(css).filter(rule => rule.selector === vscode).map(rule => rule.body).join(';')
+/** A token as each skin paints it: what the skin does not set stays Crew's. */
+const skins = Object.fromEntries(Object.entries({crew:token, vscode:name => values(skinBody, '--fy-' + name)[0] ?? token(name)})
+  .map(([skin, read]) => {
+    // A token may name another one: follow it to the color.
+    const color = name => { const value = read(name), other = /^var\(--fy-([\w-]+)\)$/.exec(value)?.[1]; return other ? color(other) : value }
+    return [skin, color]
+  }))
 /** Control heights are tokens: read them back as the sizes they stand for. */
 const sized = body => body.replace(/var\(--fy-(control(?:-sm)?)\)/g, (_, name) => token(name))
 const literalColor = /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?)\(|(?<![-\w])(?:white|black)(?![-\w])/i
@@ -105,11 +114,34 @@ test('weight 700 is kept for the brand', () => {
   }
 })
 
-test('text and status pairs reach AA contrast', () => {
-  for (const [text, back] of [['mute','track'],['mute','bg'],['mute','surface'],['mute','accent-tint'],['body','track'],
-    ['accent-hover','accent-soft'],['accent','surface'],['ok','ok-bg'],['warn','warn-bg'],['down','down-bg'],
-    ['on-accent','accent-fill'],['on-accent','accent-fill-hover'],['on-accent','down-fill']])
-    assert.ok(contrast(token(text), token(back)) >= 4.5, text + ' on ' + back)
+test('text and status pairs reach AA contrast in every skin, and rings and borders stand out', () => {
+  for (const [skin, color] of Object.entries(skins)) {
+    for (const [text, back] of [['mute','track'],['mute','bg'],['mute','surface'],['mute','accent-tint'],['body','track'],
+      ['accent-hover','accent-soft'],['accent','surface'],['ok','ok-bg'],['warn','warn-bg'],['down','down-bg'],
+      ['on-accent','accent-fill'],['on-accent','accent-fill-hover'],['on-accent','down-fill'],
+      ['text','surface'],['body','surface'],['text','selected'],['accent-hover','selected'],['accent','bg'],['accent','accent-tint'],['ok','surface'],['warn','surface'],['down','surface']])
+      assert.ok(contrast(color(text), color(back)) >= 4.5, skin + ': ' + text + ' on ' + back)
+    for (const back of ['bg','surface']) assert.ok(contrast(color('accent'), color(back)) >= 3, skin + ': focus ring on ' + back)
+  }
+  assert.ok(contrast(skins.vscode('line-2'), skins.vscode('surface')) >= 1.6)
+})
+
+test('a skin only gives the tokens other values', () => {
+  const colors = [...root.matchAll(/(--fy-[\w-]+)\s*:\s*([^;]+)/g)].filter(([, , value]) => literalColor.test(value)).map(([, name]) => name)
+  assert.ok(colors.length > 30)
+  assert.deepEqual(colors.filter(name => !values(skinBody, name).length), [])
+  assert.deepEqual(values(skinBody, 'color-scheme'), ['dark'])
+  assert.deepEqual(skinBody.split(';').map(line => line.split(':')[0].trim())
+    .filter(property => property && property !== 'color-scheme' && !property.startsWith('--fy-')), [])
+  assert.deepEqual(rules(css).map(rule => rule.selector).filter(selector => selector.includes('data-skin') && selector !== vscode), [])
+})
+
+test('compact controls are for the mouse: touch keeps the sizes every skin has', () => {
+  const mouse = css.match(/@media not all and \(any-pointer:coarse\)\s*\{((?:[^{}]*\{[^{}]*\})*)[^{}]*\}/)?.[1] ?? ''
+  for (const [name, size] of [['--fy-control','28px'],['--fy-control-sm','24px']]) {
+    assert.deepEqual(values(declared(vscode, mouse), name), [size])
+    assert.deepEqual(values(skinBody, name), [size], name + ' is set nowhere else')
+  }
 })
 
 test('placeholders and disabled fields keep readable text', () => {
@@ -139,6 +171,7 @@ test('touch targets keep 44 px against every later or stronger rule', () => {
   const targets = {
     pill:button(['.pill', '.soft']),
     ticketRow:button(['.navitem'], ['#project-nav', '#attention-list', '.ticket-list']),
+    skinChoice:{tag:'select', is:['#skin'], within:['#project-nav', '#nav-tools', '.nav-tools', '.skin-choice']},
     attentionAll:button(['.pill', '.line', '#attention-all'], ['#project-nav', '#attention']),
     queueStop:button(['.pill', '.danger'], ['#project-nav', '#review-queue', '.queue-actions']),
     queueEntry:button(['.navitem'], ['#project-nav', '#review-queue']),
