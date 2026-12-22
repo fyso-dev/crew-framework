@@ -858,7 +858,7 @@ export async function runOperatorChat({workspace, state, ticket = '', text, sess
         messages:stored.messages ?? [], started:resume, pending:{text, at:Date.now()}}))
       reserved = true
     }
-    const tools = crewToolList(etendo, await boardToolEnabled(real, realState), 'thread', await designToolEnabled(realState))
+    const tools = crewToolList(etendo, await boardToolEnabled(real, realState), 'thread', !scheduled && await designToolEnabled(realState))
     const instructions = operatorPrompt({goal, previous, legacy, tools})
     await writeJson(config, mcpServerConfig({workspace:real, state:realState, chatSession:id, etendo, env}))
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--mcp-config', config, '--strict-mcp-config', ...operatorModeArgs,
@@ -917,7 +917,8 @@ export async function runOperatorJobTurn({workspace,state,job,context,env=proces
   const {sessionId:id,etendo,scope} = job
   const config = join(area(state),'mcp-job-'+job.id+'.json')
   const goal = projectGoal(state)
-  const tools = crewToolList(etendo,await boardToolEnabled(workspace,state),scope,await designToolEnabled(state))
+  const tools = crewToolList(etendo,await boardToolEnabled(workspace,state),scope,
+    !job.scheduled && !job.delegated && await designToolEnabled(state))
   const instructions = [
     operatorPrompt({goal,legacy:false,tools})(basename(workspace),'',etendo),
     scope==='global'

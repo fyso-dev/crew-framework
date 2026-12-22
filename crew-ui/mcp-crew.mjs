@@ -48,7 +48,7 @@ const validAfter = after => Array.isArray(after) && after.every(role => completi
 const supervisorTool = {name:'crew_set_flow_after',description:'Change only the completion roles of an existing flow template. Provide all roles to keep, or [] to disable both. Does not start work or change active runs.',
   inputSchema:object({flow:{type:'string'},after:afterSchema},['flow','after'])}
 const newTaskTool = {name:'crew_new_task', description:'Start a designed task from a requirement the user gave. Crew creates the issue in the project tracker, or reads the supplied one, prepares the workspace and starts the flow with the interactive design stage. ' +
-    'It writes to the tracker, so call it only on the user\'s request. If it fails or times out, repeat the identical call to continue: a reworded requirement creates a second issue. flow is needed only when several templates have an interactive stage. It approves nothing: the user answers and approves in the Crew page.',
+    'It writes to the tracker, so call it only on the user\'s request. If it fails or times out, repeat the identical call to continue: a reworded requirement creates a second issue. While an earlier request has not confirmed its issue, no other one is created: find that issue and pass its key as issue. Works only while a person is talking to you, never in a scheduled or delegated turn. flow is needed only when several templates have an interactive stage. It approves nothing: the user answers and approves in the Crew page.',
   inputSchema:object({requirement:{type:'string',minLength:1,maxLength:20000},issue:{type:'string',description:'An existing issue of the project tracker. It is read, never created.'},
     flow:{type:'string'},model:{type:'string'}}, ['requirement'])}
 const authorizeRetryTool = {name:'crew_authorize_flow_retry',
@@ -215,6 +215,18 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
       if (await isGlobalOperator({workspace,state,sessionId:chatSession,pid:caller.pid})) return true
     }
     return false
+  }
+  // A new task creates an issue, so a person has to be asking for it now. The turn's own record says who started it,
+  // and anything that cannot be proven counts as nobody.
+  const attendedOperator = async () => {
+    if (!chatSession) return false
+    const caller = await resolveCaller({state})
+    if (caller?.kind !== 'claude-operator' || caller.sessionId !== chatSession || caller.scheduled) return false
+    const {operatorJobSession,verifiedOperatorJob} = await import('./operator-jobs.mjs')
+    if (Boolean(caller.jobThread) !== await operatorJobSession(state,workspace,chatSession)) return false
+    if (!caller.jobThread) return true
+    const job = await verifiedOperatorJob({workspace,state,sessionId:chatSession,pid:caller.pid,scope:caller.scope})
+    return Boolean(job) && !job.scheduled && !job.delegated
   }
   // Who is proposing comes only from Crew's own records of the verified calling process, checked against how this server was
   // configured. Never from a tool argument and never from an environment value alone. Null means unverified: refuse.
@@ -487,6 +499,8 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
         }
         if (name === newTaskTool.name) {
           if (mode !== 'operator') return fail('Operator required')
+          if (!await attendedOperator()) return fail('crew_new_task works only while a person is talking to the operator. ' +
+            'A scheduled or delegated turn cannot start a task: say what you would create and let the person ask for it')
           if (Object.keys(args).some(key => !Object.hasOwn(newTaskTool.inputSchema.properties,key)))
             return fail('Expected a requirement and optionally issue, flow and model')
           const {newTask} = await import('./new-task.mjs')
