@@ -1,0 +1,145 @@
+// Invented /events payloads for the dashboard preview. Nothing here comes from a real project.
+import { progress } from './progress.mjs'
+import { claudeUsage } from './usage.mjs'
+
+const ticket = 'DEMO-1'
+// Relative to load time, so running clocks show plausible durations.
+const origin = Date.now() - 55 * 60000
+const at = minutes => new Date(origin + minutes * 60000).toISOString()
+const uuid = n => 'de00000' + n + '-0000-4000-8000-00000000000' + n
+
+const labels = {planned:'Planificada', context:'Contexto', dev:'En desarrollo', review:'En revisión', qa:'En QA',
+  push:'Publicación', blocked:'Bloqueada', done:'Finalizada'}
+const stages = [
+  {status:'context', agent:'context', start:0, end:5, goal:'Relevar el comportamiento actual de la lista de pedidos de ejemplo'},
+  {status:'dev', agent:'developer', start:6, end:20, goal:'Agregar el filtro por fecha a la lista de pedidos de ejemplo'},
+  {status:'review', agent:'reviewer', start:21, end:27, goal:'Revisar el cambio del filtro por fecha'},
+  {status:'qa', agent:'qa', start:28, end:38, goal:'Probar el filtro por fecha en la aplicación de muestra'},
+  {status:'push', agent:'shipper', start:39, end:46, goal:'Publicar la rama de ejemplo y seguir los checks'},
+]
+const steps = stages.map(({status, agent, goal}) => ({status, agent, instruction:goal}))
+const jobId = stage => 'ab00000' + stage + '-0000-4000-8000-00000000000' + stage
+
+const assignment = goal => [
+  goal + '.',
+  'Contexto: la pantalla de ejemplo muestra los pedidos en una sola lista y no permite acotarlos por fecha. Quien la usa termina recorriendo varias páginas para encontrar un pedido de la semana pasada.',
+  'Alcance: un rango con fecha desde y fecha hasta, ambos opcionales. Si solo se completa uno, el otro extremo queda abierto. El filtro se conserva al volver desde el detalle y se puede limpiar con un solo botón.',
+  'Restricciones: no agregues dependencias, no cambies el formato de la respuesta y mantené los textos en español con voseo. Los nombres en el código van en inglés.',
+  'Criterios de aceptación: el rango incluye ambos extremos, un rango invertido muestra un aviso y no consulta, la lista vacía explica por qué está vacía y las pruebas existentes siguen pasando.',
+  'Entregá un resumen corto con lo que cambiaste, cómo lo verificaste y lo que quedó pendiente. Terminá con CREW_RESULT.',
+].join('\n\n')
+
+/** One stage conversation. A running one stops at an unanswered tool call. */
+function conversation(number, {agent, start, end, goal}, {running = false, result = 'CREW_RESULT: OK'} = {}) {
+  const sessionId = uuid(number)
+  const span = (running ? 50 : end) - start
+  const common = fraction => ({time:at(start + span * fraction), session:ticket, sessionId})
+  const say = (fraction, text, from = agent) => ({...common(fraction), agent:from, type:'message', text,
+    ...(from === agent ? {model:'claude-sample'} : {})})
+  const tool = (fraction, index, action, status, title, input, output) => ({...common(fraction), agent, type:'tool',
+    callId:'call-' + number + '-' + index, action, status, title, input:JSON.stringify(input, null, 2), output,
+    ...(status === 'pending' ? {} : {durationMs:800 + index * 1300, outputBytes:Buffer.byteLength(output)})})
+  return [
+    {...common(0), agent, type:'activity', action:'Sesión', marker:true, text:'Conversación local'},
+    say(.01, assignment(goal), 'Usuario'),
+    say(.08, 'Voy a empezar por leer cómo está armada la lista de pedidos.'),
+    say(.12, 'Ya ubiqué el componente y sus pruebas. Antes de tocar nada reviso dónde se arma la consulta.'),
+    tool(.2, 1, 'Read', 'ok', 'src/orders/order-list.js', {file_path:'src/orders/order-list.js'}, 'export function orderList(filters) { … }'),
+    tool(.28, 2, 'Grep', 'ok', 'dateFrom', {pattern:'dateFrom', path:'src'}, 'No files found'),
+    tool(.36, 3, 'Bash', 'error', 'Correr las pruebas de la lista', {command:'node --test test/orders.test.js'}, 'not ok 1 - filters by date range\nExpected 2 orders, got 5'),
+    say(.45, 'La prueba falla porque el rango todavía no se aplica. Es el comportamiento que hay que cambiar.'),
+    tool(.6, 4, 'Edit', 'ok', 'src/orders/order-list.js', {file_path:'src/orders/order-list.js'}, 'Updated 1 file'),
+    ...running ? [tool(.8, 5, 'Bash', 'pending', 'Seguir los checks de la rama', {command:'npm run checks'}, null)] : [
+      tool(.75, 5, 'Bash', 'ok', 'Correr las pruebas de la lista', {command:'node --test test/orders.test.js'}, 'ok 1 - filters by date range\n# pass 6'),
+      say(.95, '## Resumen\n\n- Filtro por fecha desde y hasta, ambos opcionales.\n- Aviso cuando el rango está invertido.\n- Pruebas de la lista: 6 correctas.\n\n' + result),
+    ],
+  ]
+}
+
+function crewLog(number, {agent, start, end}, running) {
+  const id = uuid(number)
+  const common = {session:ticket, agent, action:'claude-' + id.slice(0, 8), type:'activity', model:null}
+  return [
+    {...common, time:at(start), text:'START model=claude-sample', boundId:id, conversationId:id},
+    ...running ? [] : [{...common, time:at(end), text:'END exit=0 ' + (end - start) * 60000 + 'ms'}],
+  ]
+}
+
+const others = [
+  {session:'DEMO-2', number:6, status:'planned', start:-300, text:'Quedó anotado el pedido de exportar la lista a planilla.'},
+  {session:'DEMO-3', number:7, status:'dev', start:-180, text:'Estoy ajustando los textos de la pantalla de ajustes de muestra.'},
+  {session:'DEMO-4', number:8, status:'review', start:-90, text:'Hay un cambio de ejemplo listo para revisar.'},
+]
+const otherEvents = others.flatMap(({session, number, start, text}) => [
+  {time:at(start), session, sessionId:uuid(number), agent:'developer', type:'activity', action:'Sesión', marker:true, text:'Conversación local'},
+  {time:at(start + 2), session, sessionId:uuid(number), agent:'developer', type:'message', model:'claude-sample', text},
+])
+
+const event = (number, kind, minutes) => ({at:at(minutes), step:number, session:ticket, agent:stages[number-1].agent,
+  event:kind, status:stages[number-1].status, attemptId:jobId(number), jobId:jobId(number), sessionId:uuid(number)})
+const finished = number => {
+  const {start, end} = stages[number-1]
+  return [event(number, 'queued', start - .5), event(number, 'running', start), event(number, 'succeeded', end)]
+}
+// `last` is the events of the stage the flow is currently on.
+const timeline = (step, last) => [
+  ...stages.slice(0, step - 1).flatMap((_, index) => finished(index + 1)),
+  event(step, 'queued', stages[step-1].start - .5), event(step, 'running', stages[step-1].start),
+  ...last.map(([kind, minutes]) => event(step, kind, minutes)),
+]
+
+function flow(status, step, last, extra = {}) {
+  return {task:ticket, flow:'demo', status, step, steps, session:ticket, sessionId:uuid(step), reason:'',
+    createdAt:at(-1), updatedAt:at(last.at(-1)?.[1] ?? stages[step-1].start), returnLimitReached:false, canAuthorizeRetry:false,
+    after:[], completionJobs:[], version:'demo-version-1', timeline:timeline(step, last), canRetry:false,
+    retryReason:status === 'blocked' ? '' : 'Flow is not blocked', attemptId:jobId(step), ...extra}
+}
+
+function payload({reached, running = false, status, run = null, result}) {
+  const conversations = stages.slice(0, reached).map((stage, index) => {
+    const current = index === reached - 1
+    return {number:index + 1, stage, running:current && running, result:current ? result : undefined}
+  })
+  const log = conversations.flatMap(({number, stage, running}) => crewLog(number, stage, running))
+  const events = [...otherEvents, ...log, ...conversations.flatMap(({number, stage, running, result}) =>
+    conversation(number, stage, {running, result}))].sort((a, b) => a.time.localeCompare(b.time))
+  const liveLog = log.map(entry => running && entry.conversationId === uuid(reached) ? {...entry, live:true, lastActivity:Date.parse(at(54))} : entry)
+  const codes = Object.keys(labels)
+  // Round trip: a sample is exactly what travels, with no undefined fields.
+  return JSON.parse(JSON.stringify({
+    flowTemplates:{demo:steps}, flowNames:['demo'], flowVersions:{demo:'demo-version-1'}, flowAfter:{demo:[]}, completionRoles:[],
+    flows:run ? [run] : [], flowOwned:run ? {[ticket]:true} : {}, flowPolicy:{},
+    events:events.map(({boundId, conversationId, ...item}) => item),
+    progress:progress(liveLog, {etendo:false}),
+    taskStatuses:{[ticket]:status, ...Object.fromEntries(others.map(other => [other.session, other.status]))},
+    taskStatusLabels:labels, taskTransitions:Object.fromEntries(codes.map(code => [code, codes])),
+    taskKeys:{}, sessionGroups:{}, taskRoles:{}, taskHistory:{}, taskRequireEvidence:[], taskRetry:null, taskWorkflowError:null,
+    instructions:Object.fromEntries(conversations.map(({number, stage}) =>
+      [uuid(number), {recorded:{time:at(stage.start), text:assignment(stage.goal)}, role:stage.agent}])),
+    usage:Object.fromEntries(conversations.map(({number}) => [uuid(number), {
+      ...claudeUsage({input:1200 * number, cacheRead:48000 * number, cacheWrite:9000, output:3100 * number, thinking:400, counted:6, inherited:0},
+        {counted:0, inherited:0}), firstObservedInput:11000, peakObservedInput:58000 * number}])),
+    files:{purpose:null, roles:{}}, optimization:{reports:[]}, limits:[], changes:[], archived:[], queue:[], queueControl:null,
+    schedulerControl:null, schedulePreview:[], boardMonitor:{enabled:false}, worktreeReady:[], placements:{}, taskLocks:[],
+    runnerVersion:{server:{}, runner:{}, different:[], unknown:[]},
+  }))
+}
+
+const approval = {requestId:'cd000005-0000-4000-8000-000000000005', attemptId:jobId(5), action:'Publicar la rama de ejemplo',
+  target:'demo-org/demo-app · demo/filtro-fecha', commit:'0123456789abcdef0123456789abcdef01234567',
+  summary:'Filtro por fecha en la lista de pedidos, con sus pruebas.', risk:'Bajo: el cambio se limita a la lista de ejemplo.'}
+const ciWait = {repo:'demo-org/demo-app', pr:42, sha:approval.commit, check:'pruebas-de-muestra',
+  deadlineMs:origin + 180 * 60000, nextCheckMs:origin + 58 * 60000}
+const blockedResult = {result:'CREW_RESULT: BLOCKED'}
+
+export const samples = {
+  running:payload({reached:5, running:true, status:'push', run:flow('running', 5, [])}),
+  blocked:payload({reached:5, status:'push', ...blockedResult,
+    run:flow('blocked', 5, [['blocked', 46]], {reason:'CREW_RESULT: BLOCKED', canRetry:true})}),
+  'blocked-no-reason':payload({reached:4, status:'qa', ...blockedResult,
+    run:flow('blocked', 4, [['blocked', 38]], {retryReason:'No verified retryable result'})}),
+  approval:payload({reached:5, status:'push', run:flow('approval', 5, [['approval-requested', 46]], {approval})}),
+  'waiting-ci':payload({reached:5, status:'push', run:flow('waiting-ci', 5, [['waiting-ci', 46]], {ciWait})}),
+  completed:payload({reached:5, status:'push', run:flow('completed', 5, [['succeeded', 46], ['completed', 46]])}),
+  'no-flow':payload({reached:4, status:'qa'}),
+}

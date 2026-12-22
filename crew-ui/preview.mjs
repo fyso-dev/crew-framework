@@ -1,0 +1,41 @@
+// Serves the dashboard page over invented ticket states, read only.
+import { createHash } from 'node:crypto'
+import { realpath } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { pathToFileURL } from 'node:url'
+
+import { template } from './server.mjs'
+import { samples } from './ticket-samples.mjs'
+
+const page = template.replace('<!--__DEEP_CHAT__-->', '')
+  .replace('<html lang="es">', '<html lang="es" data-ui="etendo">')
+  .replace('<small>Etendo AI</small>', '<!-- crew-projects -->')
+
+export async function startPreview({port = 0} = {}) {
+  const server = createServer((req, res) => {
+    const send = (status, type, body, headers = {}) => {
+      res.writeHead(status, {'Content-Type':type, 'Cache-Control':'no-store', 'X-Content-Type-Options':'nosniff',
+        'Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'", ...headers})
+      res.end(body)
+    }
+    if (req.method !== 'GET') return send(403, 'text/plain', 'Forbidden')
+    const [, name, feed] = /^\/([a-z-]+)\/(events)?$/.exec(req.url.split('?')[0]) ?? []
+    if (!name || !Object.hasOwn(samples, name)) return send(404, 'text/plain', 'Not found')
+    if (!feed) return send(200, 'text/html; charset=utf-8', page)
+    const body = JSON.stringify(samples[name])
+    const ETag = '"' + createHash('sha256').update(body).digest('base64url') + '"'
+    if (req.headers['if-none-match'] === ETag) return send(304, 'application/json; charset=utf-8', undefined, {ETag})
+    send(200, 'application/json; charset=utf-8', body, {ETag})
+  })
+  await new Promise((done, fail) => server.once('error', fail).listen(port, '127.0.0.1', done))
+  return {
+    url:`http://127.0.0.1:${server.address().port}/`,
+    close:() => new Promise(done => { server.close(done); server.closeAllConnections() }),
+  }
+}
+
+const entry = process.argv[1] && await realpath(process.argv[1]).catch(() => null)
+if (entry && import.meta.url === pathToFileURL(entry).href) {
+  const {url} = await startPreview({port:Number(process.env.CREW_PREVIEW_PORT) || 55190})
+  console.log('Crew preview · ' + Object.keys(samples).map(name => url + name + '/#ticket=DEMO-1').join('\n'))
+}

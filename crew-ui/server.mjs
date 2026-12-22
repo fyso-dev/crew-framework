@@ -50,7 +50,7 @@ const conversations = (await readFile(new URL('./conversations.mjs', import.meta
 const operatorChat = (await readFile(new URL('./operator-chat.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
 // Vendored chat component (see vendor/deep-chat/README.md): inlined in its own IIFE-wrapped script, only for the operator page.
 const deepChat = '<script>(()=>{' + (await readFile(new URL('./vendor/deep-chat/deepChat.bundle.js', import.meta.url), 'utf8')).replace(/;?export\{[^}]*\};?\s*$/, ';') + '})()</script>'
-const template = (await readFile(new URL('./index.html', import.meta.url), 'utf8'))
+export const template = (await readFile(new URL('./index.html', import.meta.url), 'utf8'))
   .replace('/*__MARKDOWN__*/', () => markdown)
   .replace('/*__OPERATOR_CHAT__*/', () => operatorChat)
   .replace('/*__CONVERSATIONS__*/', () => conversations)
