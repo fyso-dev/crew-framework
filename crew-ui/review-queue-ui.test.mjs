@@ -7,6 +7,7 @@ const html = await readFile(new URL('./index.html', import.meta.url), 'utf8')
 const section = (start, end) => html.slice(html.indexOf(start), html.indexOf(end))
 const source = [
   section('function renderTaskPullRequests', 'const ticketFeedback'),
+  section('function labelQueueArchive', 'function renderReviewQueue'),
   section('let queueSignature;', 'const hiddenSession'),
   section('function renderReply(', 'function executionTitle('),
 ].join('\n')
@@ -54,6 +55,8 @@ function fixture() {
 test('a task without a conversation shows its verdict, short summary and full plain-text conclusion', () => {
   const {ctx, node, render} = fixture()
   const note = 'Hace falta actualizar la base.\n\n<em>Responsable</em>: el autor del PR.'
+  // An Etendo ticket: it is archived from the queue only, so there is no session button beside it.
+  node('archive-session').hidden = true
   const row = {ticket, status:'done', verdict:'changes-requested', note}
   render(row)
   const result = node('task-review-result')

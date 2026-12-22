@@ -884,7 +884,7 @@ summary:focus-visible { border-radius:var(--fy-r1); }
 #personal-note textarea { display:block; width:100%; margin:8px 0; padding:8px; resize:vertical; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); }
 #personal-note .note-meta { display:flex; align-items:center; flex-wrap:wrap; gap:8px; color:var(--fy-mute); }
 #info:not(:has(details)) { display:none; }
-#info:has(details) ~ .info-hint { display:none; }
+#info[hidden] ~ #info-hint { display:none; }
 .ticket-menu-footer { display:flex; flex-wrap:wrap; gap:8px; }
 .ticket-menu-footer:not(:has(button:not([hidden]))) { display:none; }
 
@@ -1170,6 +1170,10 @@ main:has(> #conversations:not([hidden])) #task-chat > summary { display:block; o
 #ticket-actions:not(:has(> #ticket-controls > :not([hidden]), > #ticket-menu:not([hidden]))) { display:none; }
 #ticket-controls { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:8px; min-width:0; }
 #ticket-menu { flex:none; }
+/* Seguimiento: the menu beside the title, not on a line of its own. */
+main:has(> #progress:not([hidden])) > .task-header:has(#ticket-menu:not([hidden])) { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:start; }
+main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
+main:has(> #progress:not([hidden])) #task-chat { grid-column:1 / -1; }
 #task-evidence { display:flex; flex-wrap:wrap; align-items:center; gap:4px 16px; min-width:0; font-size:13px; }
 #task-evidence:not(:has(> :not([hidden]))) { display:none; }
 #task-pull-requests { margin:0; min-width:0; overflow-wrap:anywhere; }
@@ -1265,7 +1269,7 @@ main:has(> #conversations:not([hidden])) #task-chat > summary { display:block; o
 <div class="note-meta"><span id="note-scope">Solo en este navegador</span><span role="status"></span>
 <button class="pill line sm" type="button" id="note-retry" hidden>Reintentar</button>
 <button class="pill line sm" type="button" id="note-delete">Borrar nota</button></div>
-</details><details id="task-handoff" hidden><summary>Última entrega</summary><div></div></details><div id="info"><div id="instructions"></div><div id="usage"></div></div><small class="info-hint">Los tokens y las instrucciones aparecen al abrir la conversación de un agente.</small><small id="menu-dagu" hidden></small><div class="ticket-menu-footer"><button type="button" class="pill line" id="archive-session" hidden>Archivar</button><div id="task-queue-archive" hidden></div></div></div>
+</details><details id="task-handoff" hidden><summary>Última entrega</summary><div></div></details><div id="info"><div id="instructions"></div><div id="usage"></div></div><small class="info-hint" id="info-hint">Los tokens y las instrucciones aparecen al abrir la conversación de un agente.</small><small id="menu-dagu" hidden></small><div class="ticket-menu-footer"><button type="button" class="pill line" id="archive-session" hidden>Archivar</button><div id="task-queue-archive" hidden></div></div></div>
 </details></div></div>
 <section id="ticket-notice" hidden></section>
 <section id="task-gantt" hidden></section>
@@ -1819,6 +1823,11 @@ function renderReviewResult(task) {
   detail.append(element('summary','Ver conclusión completa'), element('p',task.note));
   result.append(element('p',brief,'review-brief'), detail);
 }
+/** Beside the session's own archive button, the queue one says where it archives from. */
+function labelQueueArchive() {
+  const queued = document.querySelector('#task-queue-archive').querySelector('button');
+  if (queued) queued.textContent = document.querySelector('#archive-session').hidden ? 'Archivar' : 'Archivar de la cola';
+}
 function renderReviewQueue() {
   const panel = document.querySelector('#review-queue');
   const taskView = !boardView() && !humanActionView() && !flowsView() && !improvementView() && !progressView() && !optimizationView() && !catalogView();
@@ -1929,6 +1938,7 @@ function renderReviewQueue() {
     };
     menuArchive.hidden = false;
     menuArchive.append(archive);
+    labelQueueArchive();
     if (archiveFocused) archive.focus({preventScroll:true});
   }
   if (paused.length) {
@@ -3840,22 +3850,41 @@ function placeTicketMenu() {
   ticketMenuPanel.style.top = top + 'px';
   ticketMenuPanel.style.maxHeight = (innerHeight - edge - top) + 'px';
 }
+/** Once the render under way is done: what it drew can move the button or make the panel taller. */
+function placeTicketMenuSoon() {
+  if (ticketMenu.open) Promise.resolve().then(placeTicketMenu);
+}
+/** Why the stage cannot be changed by hand, or nothing. */
+function stageLock() {
+  if (isFlowOwned(selected)) return 'El flujo controla esta tarea. No se permiten cambios manuales de etapa.';
+  return (standaloneDenied() ? 'El proyecto requiere un flujo para iniciar tareas.' : taskWorkflowError) || '';
+}
+/** On Sesiones the menu is there for a ticket, for an open conversation or to explain a lock. */
+function sessionMenuVisible() { return !!(selected || chosenSession || stageLock()); }
 /** The menu belongs to one ticket: it leaves with it, and stays as it is while the page refreshes. */
 function showTicketMenu(visible, key) {
   ticketMenu.hidden = !visible;
   if (!visible || ticketMenu.dataset.ticket !== key) ticketMenu.open = false;
   ticketMenu.dataset.ticket = key;
+  placeTicketMenuSoon();
 }
 /** Rebuilds a part of the menu without closing what was opened in it or dropping the focus. */
 function rebuildMenuBox(box, build) {
   const all = css => [...box.querySelectorAll(css)];
-  const open = all('details').map(details => details.open);
-  const at = all('summary,a').indexOf(document.activeElement);
+  // By name, not by place: a section can appear above another between two renders.
+  const name = node => node.tagName === 'A' ? 'link ' + node.href :
+    (node.tagName === 'SUMMARY' ? node.parentElement : node).dataset.section;
+  const open = new Map(all('details').map(details => [name(details),details.open]));
+  const held = all('summary,a').find(node => node === document.activeElement);
+  const focused = held && name(held);
   build();
-  all('details').forEach((details,index) => { if (open[index] !== undefined) details.open = open[index]; });
-  if (at >= 0) all('summary,a')[at]?.focus({preventScroll:true});
+  for (const details of all('details')) if (open.has(name(details))) details.open = open.get(name(details));
+  if (focused) all('summary,a').find(node => name(node) === focused)?.focus({preventScroll:true});
+  placeTicketMenuSoon();
 }
 ticketMenu.ontoggle = placeTicketMenu;
+// The sections inside: their toggle does not bubble.
+ticketMenuPanel.addEventListener('toggle',placeTicketMenu,true);
 // Captured first: Escape closes the menu, not also the conversation behind it.
 addEventListener('keydown',event => {
   if (!ticketMenu.open || event.key !== 'Escape' || event.isComposing) return;
@@ -3948,15 +3977,18 @@ function renderSessionControls(showSessions, keys = []) {
   const lock = document.querySelector('#flow-lock');
   verifyMerge.hidden = !showSessions || !eligibleMerge();
   // The stage selector is offered only when it can change something; otherwise the menu says why not.
-  const locked = managed ? 'El flujo controla esta tarea. No se permiten cambios manuales de etapa.'
-    : standaloneDenied() ? 'El proyecto requiere un flujo para iniciar tareas.' : taskWorkflowError;
+  const locked = stageLock();
   document.querySelector('#task-editor').hidden = !showSessions || !selected || taskFilter.hidden || !!locked;
-  lock.hidden = !locked;
-  lock.textContent = locked || '';
-  showTicketMenu(showSessions && !!(selected || chosenSession || locked), selected);
+  lock.hidden = !showSessions || !locked;
+  lock.textContent = locked;
+  // Seguimiento has no conversation: its menu is only there for the last delivery.
+  document.querySelector('#info').hidden = !showSessions;
+  const delivery = !showSessions && progressView() && !!selected && !document.querySelector('#task-handoff').hidden;
+  showTicketMenu(showSessions ? sessionMenuVisible() : delivery, selected);
   archive.hidden = !generic || sharedTask(selected) || managed;
   archive.textContent = stored ? 'Restaurar' : 'Archivar';
   archive.onclick = managed || sharedTask(selected) ? null : () => setArchived(selected, !stored);
+  labelQueueArchive();
   const start = document.querySelector('#open-start-session');
   start.hidden = !operator || !showSessions || managed || !!taskWorkflowError;
   start.textContent = standaloneDenied() ? 'Iniciar supervisor' : 'Iniciar';
@@ -5237,7 +5269,7 @@ let supervisorMessages = [];
 function showThread() {
   renderNative(visibleThreads);
   // Without a ticket nothing else renders the header, and the conversation's details are in its menu.
-  if (!selected) showTicketMenu(!!chosenSession || standaloneDenied(), '');
+  if (!selected) showTicketMenu(sessionMenuVisible(), '');
 }
 
 function renderNative(threads, force = false) {
@@ -6494,6 +6526,7 @@ function buildUsage(box, current, list) {
   if (!current && !limits.length) return;
   if (limits.length) {
     const quota = element('details');
+    quota.dataset.section = 'quota';
     quota.append(element('summary', 'Cuota Codex · última lectura registrada'));
     for (const limit of limits) {
       quota.append(element('p', limit.bucket + ' · leído ' + clock.format(new Date(limit.time))));
@@ -6507,6 +6540,7 @@ function buildUsage(box, current, list) {
   }
   if (!current) return;
   const details = element('details');
+  details.dataset.section = 'tokens';
   details.append(element('summary', 'Tokens · ' + current.provider + ' · total de la conversación: ' + tokens(current.total)));
   details.append(table([['Concepto','Conversación'], ...columns.map(([key,label]) =>
     [key === 'input' && current.provider === 'Codex' ? 'Entrada (incluye caché)' : key === 'input' ? 'Entrada (sin caché)' : label, tokens(current[key])])]));
@@ -6527,6 +6561,7 @@ function buildUsage(box, current, list) {
 }
 let instructionsSignature = '';
 function renderInstructions(active) {
+  document.querySelector('#info-hint').hidden = !!active;
   const box = document.querySelector('#instructions');
   const info = instructions[active?.id];
   const role = info?.role ?? null;
@@ -6541,6 +6576,7 @@ function buildInstructions(box, active, info, role, roleFile) {
   box.replaceChildren();
   if (!active) return;
   const details = element('details');
+  details.dataset.section = 'instructions';
   details.append(element('summary', 'Instrucciones de Crew · ' + (role ? 'rol ' + roleLabel(role) : 'sin rol identificado')));
   const block = (title, note, text) => {
     details.append(element('h3', title), element('p', note));

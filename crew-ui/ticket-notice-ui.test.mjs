@@ -46,6 +46,9 @@ class FakeNode {
   get offsetWidth() { return 100 }
   get offsetLeft() { return (this.parent?.children.indexOf(this) ?? 0) * 100 }
   get lastElementChild() { return this.children.at(-1) }
+  get firstElementChild() { return this.children[0] }
+  get tagName() { return this.tag.toUpperCase() }
+  get parentElement() { return this.parent ?? null }
   replaceChildren(...items) { this.children = []; this.text = ''; this.append(...items) }
   isConnected = true
   setAttribute(name, value) { this[name] = value }
@@ -807,6 +810,7 @@ test('rebuilding a part of the menu keeps what was open in it and the focus', ()
   const build = () => {
     const details = new FakeNode('details'), summary = new FakeNode('summary')
     details.open = false
+    details.dataset.section = 'tokens'
     details.append(summary)
     box.replaceChildren(details)
   }
@@ -821,15 +825,18 @@ test('rebuilding a part of the menu keeps what was open in it and the focus', ()
   assert.equal(FakeNode.active, box.children[0].children[0])
 })
 
+const headerSource = () => section('function labelQueueArchive', 'function renderReviewQueue') +
+  section('function renderSessionControls', 'const startDialog')
+
 /** The header controls of one ticket, rendered by the page's own function. */
 function controlsPage({owned = false, strict = false, workflowError = null, ticketKey = 'ETP-123'} = {}) {
   const globals = {
     renderHandoff:() => {}, isFlowOwned:() => owned, standaloneDenied:() => strict, taskWorkflowError:workflowError,
     selected:ticketKey, chosenSession:'', uuidName:/^[0-9a-f-]{36}$/, uuidCount:0, archived:[], archivedSignature:'[]',
     etendo:true, sharedTask:() => false, eligibleMerge:() => null, verifyMerge:new FakeNode('button'), taskFilter:{hidden:false},
-    setArchived:() => {},
+    setArchived:() => {}, progressView:() => false, element:(tag, text) => new FakeNode(tag, text),
   }
-  const page = menuPage({extra:section('function renderSessionControls', 'const startDialog'), globals})
+  const page = menuPage({extra:headerSource(), globals})
   page.ctx.document.documentElement.dataset = {operator:'1'}
   page.render = (visible = true) => page.ctx.renderSessionControls(visible, [])
   return page
@@ -980,16 +987,158 @@ test('the title adds the board item title only when the page already has the boa
 })
 
 test('a conversation opened without a ticket brings its tokens and instructions within reach', () => {
-  const shown = []
-  const ctx = {selected:'', chosenSession:'', visibleThreads:[], renderNative:() => {},
-    standaloneDenied:() => false, showTicketMenu:(...args) => shown.push(args)}
-  runInNewContext(section('function showThread', 'function renderNative'), ctx)
+  const globals = {selected:'', chosenSession:'', visibleThreads:[], renderNative:() => {},
+    isFlowOwned:() => false, standaloneDenied:() => false, taskWorkflowError:null}
+  const page = menuPage({extra:section('function showThread', 'function renderNative'), globals})
+  page.menu.hidden = true
   // Only the conversation pane is rendered again here: the menu they moved to has to follow.
-  ctx.chosenSession = 'de000001'; ctx.showThread()
-  assert.deepEqual([...shown.pop()], [true,''])
-  ctx.chosenSession = ''; ctx.showThread()
-  assert.deepEqual([...shown.pop()], [false,''])
-  // With a ticket the header render decides, and an open menu is left alone.
-  ctx.selected = 'ETP-1'; ctx.chosenSession = 'de000001'; ctx.showThread()
-  assert.deepEqual(shown, [])
+  page.ctx.chosenSession = 'de000001'; page.ctx.showThread()
+  assert.equal(page.menu.hidden, false)
+  page.ctx.chosenSession = ''; page.ctx.showThread()
+  assert.equal(page.menu.hidden, true)
+  // It follows the header's own condition: a lock to explain keeps it, whichever the lock.
+  page.ctx.taskWorkflowError = 'No se pudo leer el flujo de tareas.'; page.ctx.showThread()
+  assert.equal(page.menu.hidden, false)
+  // With a ticket the header render decides, and the menu is left as it is.
+  page.ctx.taskWorkflowError = null; page.ctx.selected = 'ETP-1'; page.menu.hidden = true
+  page.ctx.chosenSession = 'de000001'; page.ctx.showThread()
+  assert.equal(page.menu.hidden, true)
+})
+
+/** Seguimiento or Sesiones over the page's own last delivery renderer. */
+function deliveryPage({ticketKey = 'ETP-123', entries = [{summary:'Filtro listo.', role:'developer'}], owned = true} = {}) {
+  const globals = {
+    selected:ticketKey, chosenSession:'', isFlowOwned:key => owned && !!key, standaloneDenied:() => false,
+    taskWorkflowError:null, uuidName:/^[0-9a-f-]{36}$/, uuidCount:0, archived:[], archivedSignature:'[]', etendo:true,
+    sharedTask:() => false, eligibleMerge:() => null, verifyMerge:new FakeNode('button'), taskFilter:{hidden:false},
+    setArchived:() => {}, taskKey:key => key, taskHistory:entries.length ? {[ticketKey]:entries} : {}, taskRoles:{},
+    taskStatus:() => 'dev', taskStatusLabels:{dev:'En desarrollo'}, flowDate:at => at,
+    element:(tag, text, className) => Object.assign(new FakeNode(tag), text !== undefined && {text:String(text)}, className && {className}),
+    messageBody:text => new FakeNode('div', text),
+  }
+  const views = {boardView:false, humanActionView:false, flowsView:false, improvementView:false, optimizationView:false,
+    catalogView:false, progressView:false}
+  for (const name of Object.keys(views)) globals[name] = () => views[name]
+  const page = menuPage({extra:section('function renderHandoff', 'function renderSessionControls') + headerSource(), globals})
+  page.ctx.document.documentElement.dataset = {operator:'1'}
+  page.node('task-handoff').append(new FakeNode('summary'), new FakeNode('div'))
+  page.render = view => {
+    views.progressView = view === 'progress'
+    views.flowsView = view === 'flows'
+    page.ctx.renderSessionControls(view === 'sessions', [])
+  }
+  return page
+}
+
+test('Seguimiento keeps the last delivery of the selected ticket in the menu, and nothing else', () => {
+  const page = deliveryPage()
+  page.render('progress')
+  assert.equal(page.menu.hidden, false)
+  assert.equal(page.node('task-handoff').hidden, false)
+  assert.match(page.node('task-handoff').textContent, /Filtro listo\./)
+  // What the header hid there before stays hidden.
+  for (const id of ['flow-lock', 'info', 'archive-session', 'task-editor', 'session-controls'])
+    assert.equal(page.node(id).hidden, true, id)
+  page.open()
+  page.render('progress')
+  assert.equal(page.menu.open, true)
+  // Sesiones brings the rest back.
+  page.render('sessions')
+  for (const id of ['flow-lock', 'info', 'session-controls']) assert.equal(page.node(id).hidden, false, id)
+  // Other views have no menu, and neither has Seguimiento without a ticket or without anything delivered.
+  page.render('flows')
+  assert.equal(page.menu.hidden, true)
+  for (const none of [deliveryPage({ticketKey:''}), deliveryPage({entries:[]})]) {
+    none.render('progress')
+    assert.equal(none.menu.hidden, true)
+  }
+})
+
+test('an open menu is placed again after a render and when a section of it opens, without moving its scroll', async () => {
+  const px = value => Number.parseFloat(value)
+  const page = controlsPage()
+  page.render()
+  page.open()
+  assert.equal(px(page.panel.style.top), 116)
+  page.panel.scrollTop = 40
+  const held = page.node('inside')
+  held.focus()
+  // The header changed under it: the button is lower after this render.
+  page.summary.getBoundingClientRect = () => ({top:120, bottom:152, right:1570})
+  page.render()
+  await null
+  assert.equal(px(page.panel.style.top), 156)
+  assert.equal(page.panel.scrollTop, 40)
+  assert.equal(FakeNode.active, held)
+  // A phone, low on the screen: a section that opens makes the panel need the room above.
+  const low = menuPage({width:390, height:844, button:{top:600, bottom:644, right:374}, content:100})
+  low.open()
+  assert.equal(px(low.panel.style.top), 648)
+  low.panel.scrollHeight = 500
+  low.panel.scrollTop = 25
+  low.panel.emit('toggle')
+  assert.equal(px(low.panel.style.top), 94)
+  assert.equal(low.panel.scrollTop, 25)
+  // A section is not the menu: the placement has to listen on the way down, toggle does not bubble.
+  assert.match(menuSource(), /addEventListener\('toggle',placeTicketMenu,true\)/)
+})
+
+test('a section that appears above an open one does not take its place', () => {
+  const page = menuPage({globals:{
+    limits:[], selected:'DEMO-1', number:{format:String}, clock:{format:() => '10:00'}, tokens:String, scopeSum:() => '1',
+    columns:[['input','Entrada']], element:(tag, text) => new FakeNode(tag, text), table:() => new FakeNode('table'),
+  }, extra:section('function buildUsage', 'let instructionsSignature')})
+  const box = new FakeNode('div')
+  box.querySelectorAll = selector => box.all().filter(node => selector.split(',').includes(node.tag))
+  const current = {provider:'Codex', total:10, input:1}
+  const draw = () => page.ctx.rebuildMenuBox(box, () => page.ctx.buildUsage(box, current, [current]))
+  draw()
+  const [tokens] = box.querySelectorAll('details')
+  tokens.open = true
+  tokens.children[0].focus()
+  page.ctx.limits.push({bucket:'codex', time:0, windows:[]})
+  draw()
+  const [quota, again] = box.querySelectorAll('details')
+  assert.match(quota.textContent, /Cuota Codex/)
+  assert.ok(!quota.open)
+  assert.equal(again.open, true)
+  assert.equal(FakeNode.active, again.children[0])
+})
+
+test('the hint about tokens and instructions goes by whether a conversation is shown, not by what is listed', () => {
+  const page = menuPage({globals:{instructions:{}, files:{roles:{}}, buildInstructions:() => {}},
+    extra:section('let instructionsSignature', 'function buildInstructions')})
+  const box = page.node('instructions')
+  box.querySelectorAll = () => []
+  const hint = page.node('info-hint')
+  page.ctx.renderInstructions(undefined)
+  assert.equal(hint.hidden, false)
+  page.ctx.renderInstructions({id:'de000001'})
+  assert.equal(hint.hidden, true)
+  // Also on a render that has nothing new to draw.
+  hint.hidden = false
+  page.ctx.renderInstructions({id:'de000001'})
+  assert.equal(hint.hidden, true)
+  // The account quota is listed without any conversation: it must not take the hint away.
+  assert.doesNotMatch(html, /#info:has\(details\) ~/)
+  assert.match(html, /#info\[hidden\] ~ #info-hint \{ display:none; \}/)
+})
+
+test('two archive buttons in the menu say which one takes the ticket out of the queue', () => {
+  const both = controlsPage({ticketKey:'DEMO-1'}), queued = new FakeNode('button', 'Archivar')
+  both.node('task-queue-archive').append(queued)
+  both.render()
+  assert.equal(queued.textContent, 'Archivar de la cola')
+  assert.equal(both.node('archive-session').textContent, 'Archivar')
+  // Already restorable as a session, the queue one still says where it archives from.
+  both.ctx.archived.push({session:'DEMO-1'})
+  both.render()
+  assert.equal(both.node('archive-session').textContent, 'Restaurar')
+  assert.equal(queued.textContent, 'Archivar de la cola')
+  // An Etendo ticket has only the queue one.
+  const single = controlsPage(), alone = new FakeNode('button', 'Archivar')
+  single.node('task-queue-archive').append(alone)
+  single.render()
+  assert.equal(single.node('archive-session').hidden, true)
+  assert.equal(alone.textContent, 'Archivar')
 })
