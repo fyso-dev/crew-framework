@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 
+import { chatOptions } from './operator-chat.mjs'
+
 const html = await readFile(new URL('./index.html', import.meta.url), 'utf8')
 const css = html.slice(html.indexOf('<style>') + 7, html.indexOf('</style>')).replace(/\/\*[\s\S]*?\*\//g, '')
 
@@ -15,6 +17,9 @@ const sizes = body => [
 ]
 const root = rules(css).find(rule => rule.selector === ':root').body
 const token = name => values(root, '--fy-' + name)[0]
+/** Control heights are tokens: read them back as the sizes they stand for. */
+const sized = body => body.replace(/var\(--fy-(control(?:-sm)?)\)/g, (_, name) => token(name))
+const literalColor = /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?)\(|(?<![-\w])(?:white|black)(?![-\w])/i
 const luminance = hex => {
   const full = hex.length === 4 ? [...hex.slice(1)].map(digit => digit + digit).join('') : hex.slice(1)
   return [0, 2, 4].map(at => parseInt(full.slice(at, at + 2), 16) / 255)
@@ -102,7 +107,8 @@ test('weight 700 is kept for the brand', () => {
 
 test('text and status pairs reach AA contrast', () => {
   for (const [text, back] of [['mute','track'],['mute','bg'],['mute','surface'],['mute','accent-tint'],['body','track'],
-    ['accent-hover','accent-soft'],['accent','surface'],['ok','ok-bg'],['warn','warn-bg'],['down','down-bg']])
+    ['accent-hover','accent-soft'],['accent','surface'],['ok','ok-bg'],['warn','warn-bg'],['down','down-bg'],
+    ['on-accent','accent-fill'],['on-accent','accent-fill-hover'],['on-accent','down-fill']])
     assert.ok(contrast(token(text), token(back)) >= 4.5, text + ' on ' + back)
 })
 
@@ -113,11 +119,11 @@ test('placeholders and disabled fields keep readable text', () => {
 
 test('buttons are 32 px, 28 px compact and 44 px on touch', () => {
   for (const button of ['button.pill', '.thread-link', '.thread-back']) {
-    assert.match(declared(button), /min-height:32px/, button)
+    assert.match(sized(declared(button)), /min-height:32px/, button)
     assert.match(declared(button), /border-radius:var\(--fy-r2\)/, button)
     assert.match(declared(button, touch), /min-height:44px/, button + ' touch')
   }
-  assert.match(declared('button.pill.sm'), /min-height:28px/)
+  assert.match(sized(declared('button.pill.sm')), /min-height:28px/)
   assert.match(declared('button.pill.sm', touch), /min-height:44px/)
   assert.match(declared('button.pill.danger'), /color:var\(--fy-down\)/)
   assert.match(declared('button.pill.ghost'), /background:transparent/)
@@ -182,7 +188,7 @@ test('touch targets keep 44 px against every later or stronger rule', () => {
     assert.ok(Number.parseFloat(winner(targets[name], 'min-width')) >= 44, name + ' width')
   // The wider toggle gets its own grid column, so it does not cover the run name beside it.
   assert.match(declared('.flow-run', touch), /--run-tog:44px/)
-  for (const columns of values(declared('.run-head'), 'grid-template-columns')) assert.match(columns, /^var\(--run-tog,28px\) /)
+  for (const columns of values(declared('.run-head'), 'grid-template-columns')) assert.match(columns, /^var\(--run-tog,var\(--fy-control-sm\)\) /)
 })
 
 test('no rule outranks the disabled field colors', () => {
@@ -224,6 +230,43 @@ test('drop shadows are only on menus, dialogs and the floating button', () => {
     if (shadow === 'none' || /^(inset |0 0 0 )/.test(shadow)) continue
     assert.match(selector, /\.project-popover|\.ticket-menu-panel|#start-session|#board-confirm|\.jump-latest/, shadow)
   }
+})
+
+test('no rule holds a color of its own', () => {
+  const found = []
+  for (const {selector, body} of rules(css)) for (const declaration of body.split(';')) {
+    const [property, ...value] = declaration.split(':')
+    if (!property.trim().startsWith('--fy-') && literalColor.test(value.join(':'))) found.push(selector + ' { ' + declaration.trim() + ' }')
+  }
+  assert.deepEqual(found, [])
+})
+
+test('the chat styles hold no color of their own, fallbacks included', () => {
+  const {chatStyle, messageStyles, textInput, inputAreaStyle} = chatOptions()
+  const text = JSON.stringify({chatStyle, messageStyles, textInput, inputAreaStyle})
+  assert.doesNotMatch(text, literalColor)
+  assert.equal(messageStyles.default.user.bubble.backgroundColor, 'var(--fy-accent-fill)')
+  assert.equal(messageStyles.default.user.bubble.color, 'var(--fy-on-accent)')
+})
+
+test('white text sits on the fill tokens, never on the text accent or red', () => {
+  for (const [selector, fill] of [['.crew-badge','accent-fill'],['.how .n','accent-fill'],['.flow-step','accent-fill'],
+    ['.step-chip .n','accent-fill'],['button.pill.soft','accent-fill'],['#operator-compose button[type=submit]','accent-fill'],
+    ['.flow-run[data-status=blocked] .run-head .pill','down-fill']]) {
+    assert.match(declared(selector), new RegExp('background:var\\(--fy-' + fill + '\\)'), selector)
+    assert.match(declared(selector), /(^|;)\s*color:var\(--fy-on-accent\)/, selector)
+  }
+  for (const selector of ['button.pill.soft:hover:not(:disabled,[aria-disabled=true])', '#operator-compose button[type=submit]:hover:not(:disabled)'])
+    assert.match(declared(selector), /background:var\(--fy-accent-fill-hover\)/, selector)
+})
+
+test('control heights come from the tokens', () => {
+  assert.equal(token('control'), '32px')
+  assert.equal(token('control-sm'), '28px')
+  // A worktree row is a line of a list and the brand a logo: neither is a control.
+  assert.deepEqual(flat.filter(({part, body}) => !/\.wt-row|\.brand/.test(part) &&
+    ['height', 'min-height', 'width', 'min-width', 'min-block-size', 'min-inline-size']
+      .some(property => values(body, property).some(value => value === '32px' || value === '28px'))).map(rule => rule.part), [])
 })
 
 const media = query => css.match(new RegExp('@media\\s*\\(' + query + '\\)\\s*\\{((?:[^{}]*\\{[^{}]*\\})*)[^{}]*\\}', 'g'))?.join('\n') ?? ''
