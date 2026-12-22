@@ -214,3 +214,23 @@ test('drop shadows are only on menus, dialogs and the floating button', () => {
     assert.match(selector, /\.project-popover|\.ticket-menu-panel|#start-session|#board-confirm|\.jump-latest/, shadow)
   }
 })
+
+const media = query => css.match(new RegExp('@media\\s*\\(' + query + '\\)\\s*\\{((?:[^{}]*\\{[^{}]*\\})*)[^{}]*\\}', 'g'))?.join('\n') ?? ''
+
+test('on a narrow screen the tickets that need attention stack, so all five and the selected one show', () => {
+  const narrow = media('max-width:850px')
+  assert.match(declared('#attention-list', narrow), /flex-direction:column/)
+  assert.match(declared('#attention-list .navitem[data-detail]', narrow), /width:100%/)
+})
+
+test('the review queue stays at the bottom of the sidebar, within a third of its height', () => {
+  const wide = media('min-width:851px')
+  const queue = declared('#review-queue', wide)
+  assert.match(queue, /position:sticky/)
+  assert.match(queue, /bottom:0/)
+  assert.match(queue, /max-height:33%/)
+  assert.match(declared('#review-queue'), /overflow:auto/)
+  // Its stop control stays while its entries scroll, and a row brought into view is not left under it.
+  assert.match(declared('#review-queue .queue-actions'), /position:sticky/)
+  assert.match(declared('#project-nav:has(#review-queue:not([hidden]))', wide), /scroll-padding-bottom:/)
+})

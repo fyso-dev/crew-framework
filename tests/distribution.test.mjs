@@ -555,6 +555,90 @@ test('the attention group is hidden when nothing needs attention', async () => {
   assert.ok(sidebar(fixture).rest().includes('ONE'))
 })
 
+test('a ticket known only to the review queue or to a task lock is listed, once', async () => {
+  const {html,data} = ticketChatFixture()
+  const fixture = roleUi(html,{...data,
+    queue:[{ticket:'QUEUED',status:'waiting'},{ticket:'PAUSED',status:'paused'},{ticket:'ONE',status:'waiting'},
+      {ticket:'HIDDEN',status:'waiting'}],
+    taskLocks:[{ticket:'LOCKED',state:'unknown'},{ticket:'STALE',state:'stale'},{ticket:'',state:'unknown'},
+      {ticket:'HIDDEN',state:'unknown'}],
+    archived:[{session:'HIDDEN',active:false}]})
+  const {ui} = fixture
+  const list = sidebar(fixture)
+  await ui.refresh()
+  assert.deepEqual(list.attention(),['ONE','LOCKED','QUEUED'])
+  assert.deepEqual(list.detail('LOCKED'),['Estado incierto'])
+  assert.deepEqual(list.detail('QUEUED'),['Requiere intervención'])
+  for (const key of ['ONE','LOCKED','QUEUED','PAUSED','STALE','HIDDEN']) assert.ok(!list.rest().includes(key),key)
+  assert.equal(list.rest().filter(key => key === '').length,1)
+})
+
+test('an archived session or ticket does not come back through its blocked flow', async () => {
+  const {html,data} = ticketChatFixture()
+  const held = heldData([1,2,3],data)
+  const fixture = roleUi(html,{...held,archived:[{session:'HELD-1',active:false}],
+    queue:[{ticket:'HELD-2',status:'archived'}]})
+  const {ui,location,hashchange} = fixture
+  const list = sidebar(fixture)
+  await ui.refresh()
+  assert.deepEqual(list.attention(),['HELD-3'])
+  assert.ok(!list.rest().some(key => key.startsWith('HELD')))
+
+  // Restored, it needs attention again; archived once more, it leaves.
+  fixture.snapshot = held
+  await ui.refresh()
+  assert.deepEqual(list.attention(),['HELD-3','HELD-2','HELD-1'])
+  fixture.snapshot = {...held,archived:[{session:'HELD-1',active:false}]}
+  await ui.refresh()
+  assert.deepEqual(list.attention(),['HELD-3','HELD-2'])
+  // Opened by its link, it is listed while selected. One with a task in progress is never hidden.
+  location.hash = 'ticket=HELD-1'
+  hashchange()
+  assert.deepEqual(list.attention(),['HELD-3','HELD-2','HELD-1'])
+  fixture.snapshot = {...held,archived:[{session:'HELD-3',active:true}]}
+  await ui.refresh()
+  assert.ok(list.attention().includes('HELD-3'))
+})
+
+test('the filter counts what its list shows and says when those tickets are above', async () => {
+  const {html,data} = ticketChatFixture()
+  const fixture = roleUi(html,{...heldData([1,2],data),
+    taskStatusLabels:{qa:'En QA',dev:'En desarrollo',done:'Listo'},
+    taskStatuses:{ONE:'qa',TWO:'done',THREE:'dev','HELD-1':'dev','HELD-2':'qa'}})
+  const {ui,select} = fixture
+  const list = sidebar(fixture)
+  const filter = select('#task-filter'), note = select('#sessions-above')
+  const options = () => filter.children.map(option => option.textContent)
+  const choose = value => { filter.value = value; filter.onchange() }
+  await ui.refresh()
+  assert.deepEqual(options(),['Sin finalizar (2)','Todas las tareas (3)','En QA (1)','En desarrollo (1)','Listo (1)'])
+  assert.deepEqual(list.rest(),['','THREE','ONE'])
+  assert.equal(note.hidden,true)
+
+  // The only unfinished QA tickets left are above: the count and the list agree.
+  fixture.snapshot = {...heldData([1,2],data),taskStatusLabels:{qa:'En QA',done:'Listo'},
+    taskStatuses:{ONE:'done',TWO:'done',THREE:'done','HELD-1':'qa','HELD-2':'qa'}}
+  await ui.refresh()
+  assert.equal(options()[0],'Sin finalizar (0)')
+  assert.deepEqual(list.rest(),[''])
+  assert.equal(note.hidden,false)
+  choose('qa')
+  assert.equal(note.hidden,false)
+  choose('done')
+  assert.equal(note.hidden,true)
+  assert.deepEqual(list.rest(),['','THREE','TWO','ONE'])
+})
+
+test('a row names the local task stage in its tooltip when it differs from the flow step', async () => {
+  const {html,data} = ticketChatFixture()
+  const fixture = roleUi(html,{...heldData([1,2,3],data),taskStatusLabels:{qa:'En QA',dev:'En desarrollo'},
+    taskStatuses:{'HELD-1':'dev','HELD-2':'qa'}})
+  const list = sidebar(fixture)
+  await fixture.ui.refresh()
+  assert.equal(list.find('HELD-1').title,'HELD-1 · Bloqueado\nFlujo demo · 1/1 · En QA\nEstado local: En desarrollo')
+  for (const key of ['HELD-2','HELD-3']) assert.doesNotMatch(list.find(key).title,/Estado local/,key)
+})
+
 test('project refresh keeps notes local to each task and updates runner warnings', async () => {
   const {html,data} = ticketChatFixture()
   const {ui,select,click,requests} = roleUi(html,data,{hash:'ticket=ONE'})

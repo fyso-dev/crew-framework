@@ -91,6 +91,7 @@ nav { display:flex; flex-direction:column; gap:2px; }
 #attention { display:flex; flex-direction:column; gap:2px; }
 #attention-total { margin-left:4px; font-variant-numeric:tabular-nums; }
 #attention-all { align-self:flex-start; margin:4px 4px 0; }
+#sessions-above { margin:0 12px 8px; }
 .ticket-list .navitem { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-content:center; align-items:center; gap:2px 8px; height:auto; min-height:36px; padding:6px 8px 6px 12px; }
 .ticket-list .navitem .count { margin-left:0; font-variant-numeric:tabular-nums; }
 .ticket-list .label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font:500 13px/18px var(--fy-font); font-variant-numeric:tabular-nums; }
@@ -408,6 +409,9 @@ details[open] > summary .more::before { content:"Ocultar"; }
   .navitem { width:auto; flex:none; white-space:nowrap; }
   .ticket-list .navitem { max-width:220px; align-content:start; }
   .ticket-list .navitem[data-detail] { width:206px; }
+  #attention-list { flex-direction:column; overflow:visible; }
+  #attention-list .navitem { max-width:none; padding-block:4px; }
+  #attention-list .navitem[data-detail] { width:100%; }
   main { display:block; }
   main > * { margin-bottom:16px; }
   main > .split,main > #flows, main > #board, main > #actions, main > #progress,main > #improve,main > #optimization,main > #catalog { min-height:auto; }
@@ -636,14 +640,19 @@ a.stage-step:focus-visible { outline-offset:-2px; }
   #task-gantt .gantt-row { min-height:0; padding:4px 8px; }
 }
 /* The review queue is work to run, not navigation: its own block after the ticket lists. */
-#review-queue { margin-top:16px; padding:4px; border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-surface); }
+#review-queue { margin-top:16px; padding:4px; max-height:44vh; overflow:auto; border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-surface); }
+@media(min-width:851px) {
+  /* Stuck to the bottom of the sidebar, a third of it at most; the lists scroll behind it. */
+  #review-queue { position:sticky; bottom:0; z-index:1; max-height:33%; overscroll-behavior:contain; box-shadow:0 0 0 4px var(--fy-bg); }
+  #project-nav:has(#review-queue:not([hidden])) { scroll-padding-bottom:calc(33% + 8px); }
+}
 #review-queue .side-title { margin:0; padding:8px 12px; border-top:0; }
 #review-queue .navitem { width:100%; height:auto; min-height:44px; gap:8px; padding:6px 12px; white-space:normal; }
 #review-queue .queue-note { margin:0 12px 8px; font-size:12px; color:var(--fy-mute); overflow-wrap:anywhere; }
 #review-queue .queue-note p { margin:4px 0 8px; }
 #review-queue .queue-entry { display:grid; gap:2px; min-width:0; }
 #review-queue .queue-entry small { display:block; font-size:12px; line-height:16px; font-weight:400; }
-#review-queue .queue-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:4px 12px 8px; }
+#review-queue .queue-actions { position:sticky; top:-4px; z-index:1; display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:4px 12px 8px; background:var(--fy-surface); }
 #review-queue .queue-motion { display:inline-block; flex:none; width:12px; height:12px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; color:var(--fy-ok); animation:queue-motion .8s linear infinite; }
 #ticket-worktree { margin:8px 0 0; display:grid; gap:4px; }
 #ticket-worktree[hidden] { display:none; }
@@ -1260,6 +1269,7 @@ main:has(> #progress:not([hidden])) #task-chat { grid-column:1 / -1; }
 <div class="side-title" id="sessions-heading">Tareas</div>
 <select id="task-filter" aria-label="Filtrar sesiones por estado de tarea" hidden></select>
 <small id="task-workflow-error" role="alert" hidden></small>
+<small id="sessions-above" role="status" hidden>Están en «Requieren atención».</small>
 <nav id="sessions" class="ticket-list" aria-label="Sesiones"></nav>
 <button type="button" class="pill line" id="archive-uuid-sessions" hidden></button>
 <details id="archived-sessions" hidden><summary id="archived-summary"></summary><button type="button" class="pill line" id="restore-uuid-sessions" hidden>Restaurar sesiones UUID</button><ul id="archived-list"></ul></details>
@@ -1495,6 +1505,7 @@ live.checked = new URLSearchParams(location.hash.slice(1)).get('live') !== '0';
 let progressData = [];
 let archived = [];             // sessions hidden from this project's page: {session, at, active}
 let reviewQueue = [];
+let closedTickets = new Set();   // archived from the review queue: load() drops their queue, events and progress
 let queueControl = null;
 let worktreeReady = null;   // Etendo tickets a launch accepts (feed); null until known
 let placements = {};        // sessionId -> {ticket,state,path,source}: where each observed session really ran
@@ -3847,7 +3858,8 @@ async function saveStatus(status) {
     updateTaskEditor();
   }
 }
-function filterSessions(keys) {
+/** The keys the filter shows. `above` are listed under attention: not counted, only mentioned when they are all there is. */
+function filterSessions(keys,above = []) {
   const labels = Object.entries(taskStatusLabels);
   const approvals = new Set((flows ?? []).filter(item => item.status === 'approval').map(item => item.task));
   const filterStatus = key => approvals.has(taskKey(key)) ? 'approval' : taskStatus(key);
@@ -3855,6 +3867,8 @@ function filterSessions(keys) {
   const warning = document.querySelector('#task-workflow-error');
   warning.hidden = !taskWorkflowError;
   warning.textContent = taskWorkflowError ?? '';
+  const elsewhere = document.querySelector('#sessions-above');
+  elsewhere.hidden = true;
   taskFilter.hidden = !labels.length;
   if (!labels.length) return keys;
   const tasks = new Map(keys.map(key => [taskKey(key), filterStatus(key)]));
@@ -3874,8 +3888,11 @@ function filterSessions(keys) {
   document.querySelector('#task-key').textContent = 'Estado';
   document.querySelector('#task-editor').title = 'Estado local de ' + taskKey(selected);
   updateTaskEditor();
-  if (taskFilter.value === ':open') return keys.filter(key => filterStatus(key) !== 'done');
-  return keys.filter(key => taskFilter.value === ':all' || filterStatus(key) === taskFilter.value);
+  const matches = key => taskFilter.value === ':open' ? filterStatus(key) !== 'done'
+    : taskFilter.value === ':all' || filterStatus(key) === taskFilter.value;
+  const shown = keys.filter(matches);
+  elsewhere.hidden = shown.length > 0 || !above.some(matches);
+  return shown;
 }
 // ticket-menu:start
 // Secondary ticket details, in one floating panel.
@@ -4108,6 +4125,7 @@ function sidebarRow(key,status,run,count) {
     if (run.status === 'blocked' && run.reason) hint += ' · ' + flowReason(run.reason);
     hint += '\nFlujo ' + run.flow + ' · ' + position + ' · ' + name;
     if (run.status === 'waiting-ci' && run.ciWait) hint += '\n' + flowCiNotice(run.ciWait);
+    if (task !== undefined && task !== 'unset' && task !== step.status) hint += '\nEstado local: ' + (taskStatusLabels[task] ?? task);
   } else if (task !== undefined) {
     // Without a flow, a status taken from the task stage already says it: do not repeat the stage.
     if (status.code === 'task') label = '';
@@ -4146,7 +4164,9 @@ function sidebarButton({key,title,count,current,hint,tone,task,flow,label,stage}
 }
 function renderSidebar(keys,flowByTask,counts,total) {
   const statuses = new Map(keys.map(key => [key,ticketStatus(ticketInput(key,flowByTask.get(key)))]));
-  const {attention,rest} = groupTickets(keys,filterSessions(keys),key => statuses.get(key),selected);
+  const needs = key => statuses.get(key).attention;
+  const shown = filterSessions(keys.filter(key => !needs(key)),keys.filter(needs));
+  const {attention,rest} = groupTickets(keys,shown,key => statuses.get(key),selected);
   const held = [attentionList,sessions].some(list => list.contains(document.activeElement))
     ? document.activeElement.dataset.ticket : undefined;
   // Collapsed, the selected and the focused ticket stay listed, wherever they are.
@@ -4204,9 +4224,14 @@ function render(force = false) {
   }
   for (const event of sessionEvents) if (!flowTasks.has(taskKey(event.session))) noteStart(taskKey(event.session), event.time);
   const started = sessionStarts;
+  // The review queue and the task locks also name tickets that need attention, with or without events.
   const keys = [...new Set([...sessionEvents].map(e => taskKey(e.session))
     .concat(optimization.reports.map(report => taskKey(report.ticket)),
-      (flows ?? []).filter(run => etendo || ['approval','waiting-ci','blocked'].includes(run.status)).map(run => run.task)))]
+      (flows ?? []).filter(run => etendo || ['approval','waiting-ci','blocked'].includes(run.status)).map(run => run.task),
+      reviewQueue.filter(item => item.status === 'waiting').map(item => item.ticket),
+      taskLocks.filter(lock => lock.state === 'unknown').map(lock => lock.ticket)))]
+    // What was archived stays out, whatever still names it; the selected one is listed.
+    .filter(key => key && (key === selected || !(hiddenSession(key) || closedTickets.has(key))))
     .sort((a,b) => (started.get(b) ?? -Infinity) - (started.get(a) ?? -Infinity) || String(a).localeCompare(String(b)));
   if (sessionStartsDirty) {
     sessionStartsDirty = false;
@@ -7005,7 +7030,7 @@ async function load() {
       ({events:all, taskRetry = null, flowPolicy = {}, flowOwned = {}, sessionGroups = {}, completionRoles = null, flowAfter = {}, flows = [], flowTemplates = {}, flowVersions = {}, schedulerControl = null, schedulePreview = [], boardMonitor = null, humanActions = null, taskRequireEvidence = [], taskRoles = {}, taskHistory = {}, taskTransitions = {}, taskWorkflowError = null, taskStatuses = {}, taskStatusLabels = {}, taskKeys = {}, progress:progressData = [], queue:reviewQueue = [], queueControl = null, usage, optimization = {reports:[]}, limits = [], changes = [], instructions = {}, files = {purpose:null, roles:{}}, operatorReady = null, worktreeReady = null, placements = {}, taskLocks = [], archived = []} = payload);
       const activeApprovals = new Set((flows ?? []).filter(run => run.status === 'approval').map(run => run.approval?.requestId));
       for (const map of [approvalDrafts,approvalFeedback]) for (const key of map.keys()) if (flows && !activeApprovals.has(key)) map.delete(key);
-      const closed = new Set(reviewQueue.filter(task => task.status === 'archived').map(task => task.ticket));
+      const closed = closedTickets = new Set(reviewQueue.filter(task => task.status === 'archived').map(task => task.ticket));
       reviewQueue = reviewQueue.filter(task => !closed.has(task.ticket));
       all = all.filter(event => !closed.has(event.session));
       progressData = progressData.filter(ticket => !closed.has(ticket.session));
