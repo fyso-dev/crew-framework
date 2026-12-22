@@ -27,6 +27,7 @@ import { operatorUpdates, operatorThread } from './operator-updates.mjs'
 import { createSummarizer } from './operator-summary.mjs'
 import { chatSessions, groupedTaskView, flowCatalog, consumeUiActions, developmentRoles, identityPattern, maxText, ownedSessions, readRegistry, readUiState, runOperatorChat, sanitizeUiState, ticketPattern, uiThreads, uuidPattern, workspaceId, writeUiState } from './operator.mjs'
 import { claudeProjectsRoot, readRunCwds, readyLaunchTickets, sessionPlacement, within } from './placement.mjs'
+import { createDesignRoutes, designPath } from './design-http.mjs'
 import { relocateSession } from './recovery.mjs'
 import { createAgentSummaries } from './agent-summary.mjs'
 import { createTicketWorktree } from './worktree-action.mjs'
@@ -323,7 +324,7 @@ function operatorQueue(options) {
 }
 
 // Service overrides are in-process fixtures only. HTTP requests cannot select them.
-async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots = [], navigation = '', devVersion, drainSignal, schedulerControl, operatorHeartbeatMs = 60000, humanActionServices, inspectionServices} = {}) {
+async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots = [], navigation = '', devVersion, drainSignal, schedulerControl, operatorHeartbeatMs = 60000, humanActionServices, inspectionServices, designServices} = {}) {
   const log = resolve(logPath)
   const state = dirname(log)
   const workspace = await realpath(resolve(state,'..'))
@@ -414,6 +415,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     humanQueueCache = {at:Date.now(), value}
     return value
   }
+  const design = createDesignRoutes({workspace, state, adapters:launchAdapters, services:designServices})
   const handoffs = new Map()
   let handingOff = false
   async function humanActionRoute(req, send, host) {
@@ -662,8 +664,9 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     const taskInspection = await inspectionTargets({...feed, events:feed.localEvents, nativeLinks:feed.inspection.nativeLinks},boardMonitor)
     // Counts only: the proposals themselves are loaded by the page on demand.
     const humanQueue = await humanActionQueue()
+    const newTasks = await design.openTasks().catch(() => undefined)
     const body = JSON.stringify({...flowData, ...taskData, runnerVersion:await runnerVersion(),
-      boardMonitor, schedulePreview:scheduled, taskInspection, repoPlans, ...(humanQueue ? {humanActions:summarizeHumanActions(humanQueue)} : {}),
+      boardMonitor, schedulePreview:scheduled, taskInspection, repoPlans, ...(humanQueue ? {humanActions:summarizeHumanActions(humanQueue)} : {}), ...(newTasks ? {newTasks} : {}),
       events:events.map(({executionId,live,lastActivity,...event}) => event),
       progress:progress(progressEvents,{etendo}), queue, queueControl:etendo ? await reviewQueueControl(state) : null, ...(operator ? {operatorReady:await readyLaunchTickets(workspace)} : {}), ...(etendo ? {...await placementReport(), taskLocks:await lockReport()} : {}), usage:{...codex.usage, ...claude.usage}, instructions, ...(agentSummaries ? {threadSummaries:agentSummaries.snapshot()} : {}),
       limits:codex.limits ?? [], optimization:etendo ? await optimizationReports(log) : await projectOptimization(state,allCrew), archived, changes:await scanChanges(),
@@ -1014,6 +1017,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       } catch (error) { return json(error.status ?? 500, {error:error.status ? error.message : 'No se pudo completar la acción.'}) }
     }
     if (req.url === '/human-actions' || req.url === '/human-actions/terminal') return humanActionRoute(req, send, host)
+    if (designPath.test(req.url)) return design.handle(req, send, host)
     if (req.method !== 'GET') return send(403, 'text/plain', 'Forbidden')
     if (req.url === '/') return send(200, 'text/html; charset=utf-8',
       page.replace('<!-- crew-projects -->', () => typeof navigation === 'function' ? navigation() :
@@ -1130,7 +1134,7 @@ async function readProjectRegistry(file) {
   } finally { await handle?.close() }
 }
 
-export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode, dev = false, devProjects = new Set(), onDevScheduler, humanActionServices, inspectionServices} = {}) {
+export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode, dev = false, devProjects = new Set(), onDevScheduler, humanActionServices, inspectionServices, designServices} = {}) {
   const devVersion = dev ? randomUUID() : undefined
   const writes = new Set()
   const drain = dev ? new AbortController() : undefined
@@ -1264,7 +1268,7 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
     if (!active.has(id)) {
       active.set(id, projectPath(workspace).then(path => createProjectUi(resolve(path,'.crew','live.log'),
         {etendo:path === etendo, mode, devVersion, drainSignal:drain?.signal, schedulerControl:dev ? enabled => control(path,id,enabled) : undefined,
-          navigation:() => navigation(id), humanActionServices, inspectionServices})).catch(error => {
+          navigation:() => navigation(id), humanActionServices, inspectionServices, designServices})).catch(error => {
         active.delete(id)
         throw error
       }))

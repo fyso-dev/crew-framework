@@ -1,0 +1,390 @@
+// The design routes of the page. The tracker is an in-memory origin, Dagu is the fixture and the scheduler is off: the
+// only dispatch is the fake one in this file, so no test reaches Jira, GitHub or a model.
+import assert from 'node:assert/strict'
+import {createHash, randomUUID} from 'node:crypto'
+import {appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile} from 'node:fs/promises'
+import {request} from 'node:http'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {test} from 'node:test'
+import {setTimeout as delay} from 'node:timers/promises'
+
+import {mockDagu} from '../tests/fixtures/dagu.mjs'
+
+import {advanceFlows, startFlow} from './flows.mjs'
+import {issueError} from './issue-origin.mjs'
+import {archiveFlowLaunchRecord, readLaunchRecord, writeLaunchRecord} from './operator.mjs'
+import {listJobs, runDue} from './scheduler.mjs'
+import {startGlobalUi} from './server.mjs'
+
+// The Dagu fixture replaces the global fetch; the page's requests use the real one.
+const web = globalThis.fetch
+const task = 'ETP-7001'
+const browser = 'Mozilla/5.0 (Macintosh) Chrome/140'
+const designed = {extends:'design', stages:['design','dev','review'], after:[]}
+const plan = '---\ntitle: Limit per company\ntype: Story\n---\n## Goal\n\nA limit per company.\n'
+const offer = 'The plan is complete.\nCREW_PLAN_READY: {"summary":"Limit per company"}\nCREW_RESULT: WAIT_HUMAN\n'
+const question = 'How many attempts are allowed?\nCREW_RESULT: WAIT_HUMAN\n'
+const json = async path => JSON.parse(await readFile(path,'utf8'))
+
+// What issue-origin.mjs offers, over a map. `control` breaks it.
+function fakeOrigin(project = 'ETP') {
+  const issues = new Map(), calls = {create:[], publish:0, read:0}
+  const control = {}
+  let next = 7001
+  const get = key => {
+    const item = issues.get(key)
+    if (!item) throw issueError('not_found','The Jira issue or project was not found')
+    return {key, url:'https://jira.example.test/browse/'+key, title:item.title, body:item.body, type:'Task', labels:[],
+      parent:null, updated:'r1'}
+  }
+  return {issues, calls, control,
+    async check() { if (control.check) throw control.check() },
+    parse(input) {
+      const key = String(input).trim()
+      if (!key.startsWith(project+'-')) throw issueError('not_found','Not an issue of project '+project)
+      return key
+    },
+    taskKey:key => key,
+    isAsCreated:(body, text) => body === text,
+    async read(key) { calls.read++; if (control.read) throw control.read(); return get(key) },
+    async create(issue) {
+      calls.create.push(issue)
+      if (control.delay) await delay(control.delay)
+      const key = project+'-'+next++
+      issues.set(key,issue)
+      if (control.lose) throw control.lose()
+      return key
+    },
+    async publish(key) { calls.publish++; if (control.publish) throw control.publish(); return get(key) },
+  }
+}
+
+async function fixture(t, {started = true} = {}) {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(),'crew-design-http-')))
+  const state = join(workspace,'.crew')
+  const previous = {...process.env}
+  Object.assign(process.env,{CREW_UI_PORT:'0',CREW_SCHEDULER:'0',HOME:workspace, GIT_CONFIG_NOSYSTEM:'1',
+    CLAUDE_CONFIG_DIR:join(workspace,'claude'), CODEX_HOME:join(workspace,'codex')})
+  delete process.env.CREW_LAUNCH_ADAPTERS
+  let server
+  t.after(async () => {
+    if (server) await server.drain()
+    for (const key of Object.keys(process.env)) if (!(key in previous)) delete process.env[key]
+    Object.assign(process.env,previous)
+    await rm(workspace,{recursive:true,force:true})
+  })
+  for (const folder of ['agents','operator-chat']) await mkdir(join(state,folder),{recursive:true})
+  for (const role of ['developer','reviewer','qa']) await writeFile(join(state,'agents',role+'.md'),'# Fixture')
+  await mockDagu(t,state)
+  const config = join(state,'config.json')
+  const current = await json(config).catch(() => ({}))
+  await writeFile(config,JSON.stringify({...current, issues:{provider:'jira',project:'ETP'}}))
+  await writeFile(join(state,'flows.json'),JSON.stringify({planned:designed}))
+  const origin = fakeOrigin()
+  const claudeRoot = join(workspace,'claude','projects')
+  await mkdir(join(claudeRoot,'fixture'),{recursive:true})
+  const issue = {key:task, url:'https://jira.example.test/browse/'+task, created:true,
+    requirement:'.crew/design/'+task+'/requirement.md'}
+  origin.issues.set(task,{title:'We need a limit', body:'We need a limit on attempts.'})
+
+  // Real claims, verification, queue and receipts. Only the provider boundary is replaced.
+  const tick = async (output = question) => {
+    await runDue({state, now:() => Date.now()+5000, identity:async () => ({started:'fixture'}), dispatch:async job => {
+      const {session,agent} = job.target
+      const sessionId = job.nativeId ?? randomUUID(), pid = 2147480000
+      const label = 'claude-'+sessionId.slice(0,8)
+      const resume = job.target.kind === 'claude-session'
+      const earlier = (job.humanResume ?? job.ciResume)?.previousJobId
+      const live = join(state,'live.log'), log = join(state,'operator-chat',session+'-'+sessionId+'.log')
+      const offsets = resume ? {outputOffset:(await stat(log)).size, liveLogOffset:(await stat(live)).size} : {}
+      if (resume) await archiveFlowLaunchRecord(state,earlier,await readLaunchRecord(state,session,sessionId))
+      await writeLaunchRecord(state,{ticket:session,agent,sessionId,pid,label,resume,flowJobId:job.id,...offsets})
+      await writeFile(join(claudeRoot,'fixture',sessionId+'.jsonl'),'{}\n')
+      const row = [new Date().toISOString(),session,'requested_by='+agent,label].join('  ')+'  '
+      const end = ' executor=process execution='+randomUUID()+'\n'
+      await appendFile(live,row+'START'+end+row+'END exit=0'+end)
+      await (resume ? appendFile : writeFile)(log,output)
+      return {session,sessionId,pid}
+    }})
+    await advanceFlows(state)
+  }
+  if (started) {
+    await startFlow({workspace,state,flow:'planned',task,prompt:'Private requirement',issue})
+    await tick()
+  }
+  const planFile = join(state,'design',task,'plan.md')
+  const writePlan = async (text = plan) => {
+    await mkdir(join(state,'design',task),{recursive:true})
+    await writeFile(planFile,text)
+  }
+  const run = () => json(join(state,'flows',task+'.json'))
+  const jobs = async () => (await listJobs(state)).filter(job => job.status === 'pending')
+
+  server = await startGlobalUi(workspace,{dev:true,mode:'--claude',designServices:{origin}})
+  const host = 'http://127.0.0.1:'+server.address().port
+  const url = host+'/projects/'+createHash('sha256').update(workspace).digest('hex').slice(0,16)+'/'
+  const headers = {origin:host,'content-type':'application/json','x-crew-request':'approval','user-agent':browser,
+    'sec-fetch-site':'same-origin'}
+  const post = async (route, data, extra = {}) => {
+    const response = await web(url+route,{method:'POST',headers:{...headers,...extra},
+      body:typeof data === 'string' ? data : JSON.stringify(data)})
+    const text = await response.text()
+    let body
+    try { body = JSON.parse(text) } catch { body = text }
+    return {status:response.status, body, text}
+  }
+  const get = async (query = 'flow-design?task='+task, extra = {}) => {
+    const {origin:_, 'content-type':__, ...base} = headers
+    const response = await web(url+query,{headers:{...base,...extra}})
+    const text = await response.text()
+    let body
+    try { body = JSON.parse(text) } catch { body = text }
+    return {status:response.status, body, text}
+  }
+  const decide = async (action, extra = {}, more) => post('flow-design-decision',
+    {task, attemptId:(await run()).jobId, action, ...extra}, more)
+  return {workspace,state,url,host,origin,post,get,decide,tick,writePlan,planFile,run,jobs,server}
+}
+
+// Each value replaces the header the page sends; undefined removes it.
+const hostile = [
+  {'x-crew-request':undefined}, {'x-crew-request':'project-session'},
+  {origin:'https://example.invalid'}, {'sec-fetch-site':'cross-site'}, {'sec-fetch-site':'same-site'},
+  {'x-crew-agent':'designer'}, {'mcp-session-id':'fixture'}, {authorization:'Bearer fixture'}, {forwarded:'for=1.2.3.4'},
+  {'user-agent':'node'}, {'user-agent':'curl/8.0'}, {'user-agent':'Mozilla/5.0 claude-code'},
+  {'user-agent':'Mozilla/5.0 (crew-agent)'},
+]
+
+// fetch cannot send a header twice, leave the origin out reliably or lie about the host.
+function raw(url, {method = 'POST', headers, body}) {
+  return new Promise((resolve, reject) => {
+    const call = request(url,{method, headers},response => {
+      response.resume()
+      response.on('end',() => resolve(response.statusCode))
+    })
+    call.on('error',reject)
+    call.end(body)
+  })
+}
+
+test('each action needs the approval header, same origin and a browser user agent', async t => {
+  const p = await fixture(t)
+  await p.writePlan()
+  const before = await p.run()
+  const attemptId = before.jobId
+  const calls = [
+    ...['answer','approve','publish','restore','discard'].map(action => ['flow-design-decision',
+      {task, attemptId, action, ...(action === 'answer' ? {text:'Five'} : {}),
+        ...(action === 'approve' ? {sha256:'0'.repeat(64)} : {})}]),
+    ['new-task',{requestId:'form-0001-abcd', requirement:'Another limit'}],
+    ['new-task-dismiss',{requestId:'form-0001-abcd'}],
+  ]
+  for (const [route, data] of calls) {
+    for (const extra of hostile) {
+      const sent = {origin:p.host,'content-type':'application/json','x-crew-request':'approval','user-agent':browser,...extra}
+      const headers = Object.fromEntries(Object.entries(sent).filter(([,value]) => value !== undefined))
+      assert.equal((await web(p.url+route,{method:'POST',headers,body:JSON.stringify(data)})).status,403,
+        route+' '+JSON.stringify(extra))
+    }
+    assert.equal((await p.post(route,data,{'content-type':'text/plain'})).status,403,route)
+    assert.equal((await p.get(route)).status,403,'GET '+route)
+    const good = {origin:p.host,'content-type':'application/json','x-crew-request':'approval','user-agent':browser}
+    const body = JSON.stringify(data)
+    const {origin:_, ...anonymous} = good
+    assert.equal(await raw(p.url+route,{headers:anonymous, body}),403,route+' without origin')
+    assert.equal(await raw(p.url+route,{headers:{...good,host:'attacker.example'}, body}),403,route+' host')
+    assert.equal(await raw(p.url+route,{headers:{...good,'x-crew-request':['approval','approval']}, body}),403,
+      route+' twice')
+  }
+  for (const extra of hostile.filter(extra => !extra.origin))
+    assert.equal((await p.get(undefined,Object.fromEntries(Object.entries(extra).map(([key,value]) => [key,value ?? '']))))
+      .status,403,'view '+JSON.stringify(extra))
+  assert.equal((await p.get(undefined,{origin:'https://example.invalid'})).status,403)
+  // Nothing was shown, answered, approved, started or written.
+  assert.deepEqual(await p.run(),before)
+  assert.deepEqual(await p.jobs(),[])
+  assert.equal(p.origin.calls.create.length,0)
+  assert.equal(p.origin.calls.read,0)
+  assert.deepEqual(await readdir(join(p.state,'approvals')).catch(() => []),[])
+})
+
+test('unknown keys and oversized text are refused', async t => {
+  const p = await fixture(t)
+  await p.writePlan()
+  const before = await p.run()
+  for (const [action, extra] of [['answer',{text:'Five', by:'operator'}], ['answer',{text:'Five', sha256:'0'.repeat(64)}],
+    ['approve',{sha256:'0'.repeat(64), text:'Five'}], ['publish',{sha256:'0'.repeat(64)}], ['restore',{text:'x'}],
+    ['discard',{reason:'x'}], ['reject',{}]])
+    assert.equal((await p.decide(action,extra)).status,403,action+' '+JSON.stringify(extra))
+  for (const data of ['[]','null','"answer"','{'])
+    assert.ok([400,403].includes((await p.post('flow-design-decision',data)).status),data)
+  for (const extra of [{text:''},{text:'   '},{text:7},{},{text:'a'.repeat(4001)},{text:'á'.repeat(2001)}])
+    assert.equal((await p.decide('answer',extra)).status,400,JSON.stringify(extra).slice(0,40))
+  assert.equal((await p.decide('answer',{text:'a'.repeat(40000)})).status,413)
+  assert.equal((await p.post('new-task',{requestId:'form-0001-abcd', requirement:'x', model:'opus'})).status,403)
+  assert.equal((await p.post('new-task',{requestId:'form-0001-abcd', requirement:'a'.repeat(20001)})).status,400)
+  assert.equal((await p.post('new-task',{requirement:'No id'})).status,400)
+  assert.equal((await p.post('new-task',{requestId:'form-0001-abcd', requirement:'a'.repeat(200000)})).status,413)
+  assert.equal((await p.post('new-task-dismiss',{requestId:'form-0001-abcd', step:'dismissed'})).status,403)
+  assert.deepEqual(await p.run(),before)
+  assert.deepEqual(await p.jobs(),[])
+  assert.equal(p.origin.calls.create.length,0)
+})
+
+test('a stale attempt gives 409', async t => {
+  const p = await fixture(t)
+  await p.writePlan()
+  const before = await p.run()
+  const attemptId = randomUUID()
+  for (const [action, extra] of [['answer',{text:'Five'}], ['approve',{sha256:'0'.repeat(64)}], ['publish',{}],
+    ['restore',{}], ['discard',{}]]) {
+    const result = await p.decide(action,{attemptId,...extra})
+    assert.equal(result.status,409,action)
+    assert.match(result.body.error,/diseño/,action)
+  }
+  assert.deepEqual(await p.run(),before)
+  assert.deepEqual(await p.jobs(),[])
+})
+
+test('errors carry a neutral Spanish message and no internal text', async t => {
+  const p = await fixture(t)
+  const clean = result => {
+    assert.ok(result.body.error, result.text)
+    assert.ok(!result.text.includes(p.workspace), result.text)
+    assert.doesNotMatch(result.body.error,/\b(?:Invalid|stale|the|is|not|plan changed|ENOENT|Error)\b|\/private|\/Users/i)
+  }
+  const unknown = await p.get('flow-design?task=ETP-1')
+  assert.deepEqual([unknown.status, unknown.body.error],[404,'No hay un diseño para esta tarea.'])
+  for (const query of ['flow-design','flow-design?task=','flow-design?task=..%2Fx','flow-design?task='+task+'&x=1'])
+    clean(await p.get(query))
+  const early = await p.decide('approve',{sha256:'0'.repeat(64)})
+  assert.equal(early.status,409)
+  assert.equal(early.body.error,'El diseñador todavía no ofreció un plan para aprobar.')
+  p.origin.control.read = () => Error('boom at '+p.workspace+'/secret token=abc123')
+  await p.writePlan()
+  const broken = await p.get()
+  assert.ok(!broken.text.includes('abc123') && !broken.text.includes(p.workspace), broken.text)
+})
+
+test('the page reads the design, answers once and approves what it was shown', async t => {
+  const p = await fixture(t)
+  let view = await p.get()
+  assert.equal(view.status,200)
+  assert.equal(view.body.attemptId,(await p.run()).jobId)
+  assert.deepEqual(view.body.conversation.map(({by,text}) => [by,text]),[['agent','How many attempts are allowed?']])
+  assert.equal(view.body.plan,null)
+
+  const twice = await Promise.all([p.decide('answer',{text:'Five'}), p.decide('answer',{text:'Five'})])
+  assert.deepEqual(twice.map(result => result.status).sort(),[200,409])
+  assert.deepEqual([twice.find(result => result.status === 200).body.status],['queued'])
+  assert.equal((await p.jobs()).length,1)
+
+  await p.writePlan()
+  await p.tick(offer)
+  view = await p.get()
+  assert.equal(view.body.planReady,true)
+  assert.equal(view.body.plan.sha256,createHash('sha256').update(plan).digest('hex'))
+  assert.ok(view.body.issueDigest)
+
+  // The agent edits the plan between display and click.
+  await p.writePlan(plan+'\nAnd one more thing.\n')
+  const moved = await p.decide('approve',{sha256:view.body.plan.sha256, issueDigest:view.body.issueDigest})
+  assert.deepEqual([moved.status, moved.body.error],[409,'El plan cambió. Revisa la versión nueva antes de aprobarla.'])
+
+  view = await p.get()
+  p.origin.control.publish = () => issueError('unavailable','Jira did not answer')
+  const approved = await p.decide('approve',{sha256:view.body.plan.sha256, issueDigest:view.body.issueDigest})
+  assert.deepEqual([approved.status, approved.body.status, approved.body.publishError],
+    [200,'waiting-human',{message:'Jira no respondió.', canRetry:true}])
+  view = await p.get()
+  assert.deepEqual([view.body.approved, view.body.publishError.message],[true,'Jira no respondió.'])
+  delete p.origin.control.publish
+  const published = await p.decide('publish')
+  assert.deepEqual([published.status, published.body.status],[200,'queued'])
+})
+
+test('an issue that cannot be read keeps its reason in Spanish', async t => {
+  const p = await fixture(t)
+  await p.writePlan()
+  await p.decide('answer',{text:'Five'})
+  await p.tick(offer)
+  p.origin.control.read = () => issueError('auth','Jira refused the login (HTTP 401)')
+  const view = await p.get()
+  assert.deepEqual([view.status, view.body.issueError],[200,'Jira rechazó el acceso (HTTP 401).'])
+})
+
+test('a waiting design is discarded and leaves the feed', async t => {
+  const p = await fixture(t)
+  const discarded = await p.decide('discard')
+  assert.deepEqual([discarded.status, discarded.body.status],[200,'discarded'])
+  const events = await (await web(p.url+'events')).json()
+  assert.deepEqual(events.flows,[])
+})
+
+test('a repeated request creates one issue, and an unknown outcome is listed until it is dismissed', async t => {
+  const p = await fixture(t,{started:false})
+  p.origin.issues.clear()
+  const data = {requestId:'form-0001-abcd', requirement:'Limit attempts per company'}
+  p.origin.control.delay = 30
+  const results = await Promise.all([p.post('new-task',data), p.post('new-task',data)])
+  assert.ok(results.some(result => result.status === 200),JSON.stringify(results.map(result => result.body)))
+  assert.equal(p.origin.calls.create.length,1)
+  const again = await p.post('new-task',data)
+  assert.deepEqual([again.status, again.body.task, again.body.existing],[200,'ETP-7001',true])
+  assert.ok(!('note' in again.body))
+  assert.equal((await (await web(p.url+'events')).json()).newTasks,undefined)
+
+  p.origin.control.lose = () => issueError('unknown_outcome','Jira did not confirm the change; check the project before trying again')
+  const lost = await p.post('new-task',{requestId:'form-0002-abcd', requirement:'Another limit'})
+  assert.equal(lost.status,409)
+  assert.match(lost.body.error,/Jira no confirmó|No se pudo confirmar/)
+  assert.deepEqual([lost.body.request.requestId, lost.body.request.step],['form-0002-abcd','unknown'])
+  let events = await (await web(p.url+'events')).json()
+  assert.deepEqual(events.newTasks.requests.map(item => [item.requestId,item.step,item.title]),
+    [['form-0002-abcd','unknown','Another limit']])
+  assert.deepEqual(events.newTasks.tracker,{provider:'jira',project:'ETP'})
+  assert.equal((await p.post('new-task',{requestId:'form-0002-abcd', continue:true})).status,409)
+  assert.equal(p.origin.calls.create.length,2)
+
+  const dismissed = await p.post('new-task-dismiss',{requestId:'form-0002-abcd'})
+  assert.deepEqual([dismissed.status, dismissed.body.step],[200,'dismissed'])
+  events = await (await web(p.url+'events')).json()
+  assert.equal(events.newTasks,undefined)
+})
+
+test('the page continues or closes an unfinished request, and another issue takes a confirmation', async t => {
+  const p = await fixture(t,{started:false})
+  p.origin.issues.clear()
+  p.origin.control.lose = () => issueError('unknown_outcome','Jira did not confirm the change')
+  await p.post('new-task',{requestId:'form-0001-abcd', requirement:'Limit attempts per company'})
+  delete p.origin.control.lose
+  p.origin.issues.set('ETP-9',{title:'Some other work', body:'Nothing to do with it'})
+
+  const asked = await p.post('new-task',{requestId:'form-0001-abcd', continue:true, issue:'ETP-9'})
+  assert.equal(asked.status,409)
+  assert.deepEqual([asked.body.code, asked.body.issue],['unconfirmed_issue',{key:'ETP-9', title:'Some other work'}])
+  for (const data of [{requestId:'form-0001-abcd', requirement:'x', confirmedIssue:true},
+    {requestId:'form-0001-abcd', continue:'yes'}, {requestId:'form-0001-abcd', continue:true, confirmedIssue:'yes'},
+    {requestId:'form-0001-abcd', continue:true, requirement:'Another'}])
+    assert.equal((await p.post('new-task',data)).status,400,JSON.stringify(data))
+  const chosen = await p.post('new-task',{requestId:'form-0001-abcd', continue:true, issue:'ETP-9', confirmedIssue:true})
+  assert.deepEqual([chosen.status, chosen.body.task, chosen.body.issue.created],[200,'ETP-9',false],chosen.text)
+
+  // Its issue exists and the tracker stopped answering: the person abandons it, naming the issue.
+  p.origin.control.read = () => issueError('unavailable','Jira did not answer')
+  const failed = await p.post('new-task',{requestId:'form-0002-abcd', requirement:'Another limit'})
+  assert.equal(failed.status,409,failed.text)
+  assert.match(failed.body.error,/Jira no respondió.*ETP-7002 ya existe/)
+  assert.deepEqual([failed.body.request.step, failed.body.request.key],['created','ETP-7002'])
+  assert.equal((await p.post('new-task-dismiss',{requestId:'form-0002-abcd'})).status,409)
+  const abandoned = await p.post('new-task-dismiss',{requestId:'form-0002-abcd', issue:'ETP-7002'})
+  assert.deepEqual([abandoned.status, abandoned.body.step],[200,'abandoned'],abandoned.text)
+  assert.ok(p.origin.issues.has('ETP-7002'))
+})
+
+test('no MCP tool answers, approves, restores, discards or dismisses', async () => {
+  const {stewardToolList, crewToolList} = await import('./operator.mjs')
+  for (const tool of [...stewardToolList(false), ...crewToolList(false,false,'thread',true), ...crewToolList(true,false,'thread',true)])
+    assert.doesNotMatch(tool,/approve_plan|answer|restore|discard|dismiss|abandon/)
+})
