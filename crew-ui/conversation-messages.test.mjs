@@ -39,11 +39,6 @@ const section = (start, end) => {
   return html.slice(from, to)
 }
 
-test('the agent thread presents its messages and the supervisor chat does not', () => {
-  assert.match(section('function renderNative(threads', '// Floating jump'),
-    /supervisor \? bundleTools\(events\) : presentMessages\(bundleTools\(events\)\)/)
-})
-
 class FakeNode {
   children = []
   constructor(tag, text = '') { this.tag = tag; this.text = text }
@@ -119,4 +114,76 @@ test('a continued message keeps its time and drops the author', () => {
   assert.equal(node.find('small').textContent, '10:00')
   assert.match(node.textContent, /Segundo/)
   assert.equal(node.find('button'), undefined)
+})
+
+const collapsed = text => {
+  const node = page()(presentMessages([{...request, text}])[0])
+  return {button:node.find('button'), body:node.named('bubble').children[1]}
+}
+
+test('a request that is only a code block keeps its content in the summary', () => {
+  const {button, body} = collapsed('```\n' + 'const pedido = 1\n'.repeat(40) + '```')
+  assert.equal(button.textContent, 'Ver encargo completo')
+  assert.match(body.textContent, /const pedido = 1 .*…$/)
+})
+
+test('a dropped code block is announced in the summary', () => {
+  const {button, body} = collapsed('Arreglá esto:\n```\n' + 'const pedido = 1\n'.repeat(40) + '```')
+  assert.equal(button.textContent, 'Ver encargo completo')
+  assert.equal(body.textContent, 'Arreglá esto:…')
+})
+
+test('trailing blank lines do not make an assignment', () => {
+  assert.deepEqual(flags([msg('Usuario', 'corto' + '\n'.repeat(400))]), [[false,false]])
+})
+
+test('a request whose summary would lose no words is shown whole', () => {
+  for (const text of ['a\n'.repeat(7), '```\n' + 'a\n'.repeat(7) + '```']) {
+    const {button, body} = collapsed(text)
+    assert.equal(button, undefined)
+    assert.match(body.textContent, /a\na\na/)
+  }
+})
+
+// Runs renderNative over a fake page and returns the records it hands to sync.
+function drawn(chosenSession, threads, supervisorMessages) {
+  let records
+  const context = {
+    URLSearchParams, chosenSession, supervisorMessages, presentMessages, followThread:false, visibleThreads:[], renderedSession:'',
+    nativeMascotName:undefined, feedScroll:0, feedWasPinned:true, selected:'DEMO-1', etendo:false, hasLoaded:true,
+    usage:{}, placements:{}, cache:{native:new Map()}, live:{checked:false}, activity:{checked:false},
+    document:{querySelector:() => Object.assign(new FakeNode('div'), {classList:{toggle() {}}})},
+    element:(tag, text, className) => Object.assign(new FakeNode(tag, text), className && {className}),
+    threadPane:{}, openSupervisor:{}, switchSupervisor:{}, threadBack:{}, feed:{}, nativeFeed:{}, nativeTimeline:{},
+    sync:(container, events) => { records = events },
+    taskKey:session => session, formatTime:() => '10:00', roleLabel:name => name, mascot:() => new FakeNode('svg'),
+    operatorSelectionChanged() {}, rememberThread() {}, renderThreadList() {}, renderUsage() {}, renderInstructions() {},
+    renderQuestions() {}, refreshQuestions() {}, updateNativeJump() {}, scrollToEnd() {}, renderNativeRecord() {},
+    activityStamp:() => '', stageOf:() => '', executionState:() => ['', ''], statusLabel() {},
+  }
+  runInNewContext([
+    section('function bundleTools(', 'const toolBatches'),
+    section('function renderNative(threads', '// Floating jump'),
+    'renderNative(' + JSON.stringify(threads) + ')',
+  ].join('\n'), context)
+  return JSON.parse(JSON.stringify(records))
+}
+
+test('the agent thread presents its messages', () => {
+  const event = {type:'message', agent:'qa', session:'DEMO-1', sessionId:'s1', time:request.time, text:'x'}
+  const records = drawn('s1', [{session:'DEMO-1', sessionId:'s1', agent:'qa', events:[event, event]}], [])
+  assert.deepEqual(records.map(record => !!record.continued), [false, true])
+})
+
+test('the supervisor chat keeps author and time on every message', () => {
+  const message = {...request, agent:'supervisor'}
+  const records = drawn('supervisor', [], [message, message])
+  assert.deepEqual(records, [message, message])
+  const renderEvent = page()
+  for (const record of records) {
+    const node = renderEvent(record)
+    assert.equal(node.find('strong').textContent, 'supervisor')
+    assert.equal(node.find('small').textContent, '10:00')
+    assert.equal(node.find('button'), undefined)
+  }
 })

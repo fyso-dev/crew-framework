@@ -1083,6 +1083,7 @@ html #conversations.with-thread { grid-template-columns:minmax(0,1fr); grid-temp
 #thread-pane .tool-batch > summary > strong { flex:none; font-weight:500; }
 #thread-pane .tool-batch > summary > .tool-stats { min-width:0; overflow:hidden; text-overflow:ellipsis; color:inherit; }
 #thread-pane .tool-batch > summary > .tool-errors { flex:none; }
+#thread-pane .tool pre { max-height:none; }
 #thread-pane .timeline > :is(.message,.system-row,.tool-batch,.activity):first-child { margin-top:0; }
 /* ===== Ticket view: compact chrome so the conversation gets the height ===== */
 main:has(> #conversations:not([hidden])) { overflow-y:auto; gap:8px; }
@@ -6325,7 +6326,16 @@ function renderSystemRow(event) {
 
 // Open assignments live outside the nodes, so a redraw keeps them open.
 const expandedAssignments = new Set();
-function assignmentParts(event) {
+// The collapsed text of an assignment, or nothing when it would not leave anything out.
+function assignmentSummary(text) {
+  const plain = plainText(text), source = plain || text;
+  const summary = excerpt(source,320);
+  const cut = summary !== excerpt(source,Infinity);
+  if (cut) return summary;
+  // Plain text skips code blocks: say so when the rest fits.
+  return plain && /```[\s\S]*?```/.test(text) ? summary + '…' : '';
+}
+function assignmentParts(event, summary) {
   const key = recordKey(event);
   const body = element('div',undefined,'markdown');
   const toggle = element('button',undefined,'pill sm ghost');
@@ -6334,7 +6344,7 @@ function assignmentParts(event) {
     const open = expandedAssignments.has(key);
     toggle.textContent = open ? 'Ver menos' : 'Ver encargo completo';
     toggle.setAttribute('aria-expanded',String(open));
-    body.replaceChildren(...(open ? parseMarkdown(event.text).map(buildMarkdown) : [element('p',excerpt(plainText(event.text),320))]));
+    body.replaceChildren(...(open ? parseMarkdown(event.text).map(buildMarkdown) : [element('p',summary)]));
   };
   toggle.onclick = () => {
     const closing = expandedAssignments.delete(key);
@@ -6356,9 +6366,10 @@ function renderEvent(event) {
   const entry = element('article',undefined,'message' + (user ? ' user' : isSupervisor(event.agent) ? ' lead-message' : '') + (event.continued ? ' continued' : ''));
   const bubble = element('div',undefined,'bubble');
   const meta = element('div',undefined,'meta');
+  const summary = event.assignment ? assignmentSummary(event.text) : '';
   if (!event.continued) meta.append(element('strong',roleLabel(event.agent)));
   meta.append(element('small',[(!selected || sharedTask(selected)) && event.session,when].filter(Boolean).join(' · ')));
-  bubble.append(meta,...(event.assignment ? assignmentParts(event) : [messageBody(event.text)]));
+  bubble.append(meta,...(summary ? assignmentParts(event,summary) : [messageBody(event.text)]));
   entry.append(...(user || event.continued ? [bubble] : [mascot(event.agent,32),bubble]));
   return entry;
 }

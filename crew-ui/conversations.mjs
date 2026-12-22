@@ -31,7 +31,8 @@ export function presentMessages(records) {
     if (record.type === 'tool-batch') return copy
     if (record.type === 'message') {
       if (previous?.type === 'message' && previous.agent === record.agent) copy.continued = true
-      if (!index && record.agent === 'Usuario' && (record.text.length > 400 || record.text.trim().split('\n').length > 6)) copy.assignment = true
+      const text = !index && record.agent === 'Usuario' ? record.text.trim() : ''
+      if (text.length > 400 || text.split('\n').length > 6) copy.assignment = true
     }
     previous = record
     return copy
