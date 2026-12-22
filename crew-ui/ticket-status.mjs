@@ -84,10 +84,18 @@ export function retryAction(flow) {
   return {label:flow.recoverExit ? 'Revalidar salida' : 'Relanzar paso ' + flow.step}
 }
 
+const clock = new Intl.DateTimeFormat('es', {dateStyle:'short', timeStyle:'medium'})
+export function flowDate(value) {
+  const date = new Date(value)
+  return value && Number.isFinite(date.getTime()) ? clock.format(date) : 'Fecha no registrada'
+}
+export const ciWaitText = (check, deadline) => 'CI en espera · ' + check + (deadline ? ' · Límite ' + deadline : '') + ' · Reanudación automática'
+
 const noReason = 'No hay una causa registrada.'
-function flowCause({returnLimitReached,reason}) {
-  if (returnLimitReached) return 'Se alcanzó el límite de devoluciones. Hace falta la autorización de un supervisor.'
-  return reason ? flowReason(reason) : noReason
+function flowCause({status,returnLimitReached,canRetry,reason}) {
+  if (returnLimitReached && !canRetry) return 'Se alcanzó el límite de devoluciones. Hace falta la autorización de un supervisor.'
+  if (reason) return flowReason(reason)
+  return status === 'blocked' ? noReason : ''
 }
 
 /** Why the ticket is stopped or waiting, in the order of ticketStatus: the first cause heads the notice. */
@@ -107,12 +115,12 @@ export function ticketNotice({flow, locks = [], queue, taskStatus, stageName}) {
       (causes ? ' (' + causes + ')' : ''))
   }
   if (queue?.status === 'waiting') add('warn', 'Requiere intervención', queue.note || noReason)
-  if (!flow && needsPerson(taskStatus)) stopped(taskStatus, noReason)
+  if (!flow && needsPerson(taskStatus)) stopped(taskStatus, flowCause({status:taskStatus}))
   if (flow && !needsPerson(flow.status)) {
     const title = Object.hasOwn(flowStates,flow.status) ? flowStates[flow.status] : flow.status
     if (flow.reason) add('quiet', title, flowReason(flow.reason))
     else if (flow.status === 'waiting-ci') add('quiet', title,
-      (flow.ciWait ? 'CI en espera · ' + flow.ciWait.check + ' · ' : '') + 'Reanudación automática')
+      flow.ciWait ? ciWaitText(flow.ciWait.check, flow.ciWait.deadlineMs ? flowDate(flow.ciWait.deadlineMs) : '') : 'Reanudación automática')
   }
   if (!notices.length) return null
   const [head, ...rest] = notices

@@ -78,8 +78,12 @@ test('a blocked ticket explains its cause', () => {
   assert.equal(notice(blocked()).body, 'No hay una causa registrada.')
   assert.equal(notice(blocked({reason:'CREW_RESULT: BLOCKED'})).body, 'El agente se detuvo. Leé su último mensaje.')
   assert.equal(notice(blocked({reason:'Return limit reached'})).body, 'Se alcanzó el límite de retornos.')
-  assert.equal(notice(blocked({reason:'Return limit reached', returnLimitReached:true})).body,
-    'Se alcanzó el límite de devoluciones. Hace falta la autorización de un supervisor.')
+  const exhausted = extra => notice(blocked({reason:'Return limit reached', returnLimitReached:true, ...extra}))
+  assert.equal(exhausted({canRetry:false}).body, 'Se alcanzó el límite de devoluciones. Hace falta la autorización de un supervisor.')
+  assert.equal(exhausted({canRetry:false}).retry, null)
+  // Once a supervisor authorizes, returnLimitReached stays set and the retry is enabled.
+  assert.equal(exhausted({canRetry:true}).body, 'Se alcanzó el límite de retornos.')
+  assert.deepEqual(exhausted({canRetry:true}).retry, {label:'Relanzar paso 5'})
   assert.equal(notice(blocked({reason:'<b>raro</b>'})).body, '<b>raro</b>')
   assert.equal(notice(blocked()).tone, 'down')
   assert.deepEqual(notice(blocked()).retry, {label:'Relanzar paso 5'})
@@ -88,9 +92,20 @@ test('a blocked ticket explains its cause', () => {
 test('quiet and combined notices', () => {
   assert.equal(notice({status:'running', reason:''}), null)
   assert.equal(notice({status:'completed', reason:''}), null)
-  assert.equal(notice({status:'running', reason:'Dagu API connection is unavailable'}).tone, 'quiet')
-  assert.equal(notice({status:'waiting-ci', ciWait:{check:'build', deadlineMs:0}}).tone, 'quiet')
+  const dagu = notice({status:'running', reason:'Dagu API connection is unavailable'})
+  assert.deepEqual([dagu.tone, dagu.title, dagu.body], ['quiet', 'En curso',
+    'Dagu no está disponible. Verificá que el programador esté activo y que Dagu esté instalado.'])
+  for (const ciWait of [{check:'build', deadlineMs:0}, {check:'build'}]) {
+    const waiting = notice({status:'waiting-ci', ciWait})
+    assert.deepEqual([waiting.tone, waiting.title, waiting.body], ['quiet', 'Esperando CI', 'CI en espera · build · Reanudación automática'])
+  }
+  const deadlineMs = Date.UTC(2026, 11, 22, 15, 30)
+  const date = new Intl.DateTimeFormat('es', {dateStyle:'short', timeStyle:'medium'}).format(deadlineMs)
+  assert.equal(notice({status:'waiting-ci', ciWait:{check:'build', deadlineMs}}).body,
+    'CI en espera · build · Límite ' + date + ' · Reanudación automática')
   assert.equal(notice({status:'approval'}).title, 'Esperando tu autorización en Publicación')
+  assert.equal(notice({status:'approval'}).body, '')
+  assert.equal(notice({status:'approval', reason:'Approval rejected'}).body, 'Solicitud rechazada por el usuario.')
   const both = ticketNotice({flow:blocked(), locks:[{state:'unknown', cause:'command_mismatch'}], queue:{status:'waiting'}, stageName:'Publicación'})
   assert.equal(both.title, 'Bloqueado en Publicación')
   assert.deepEqual(both.details.map(item => item.title), ['Estado incierto', 'Requiere intervención'])
@@ -103,7 +118,9 @@ test('notices without a blocked flow', () => {
   assert.match(ticketNotice({locks:[{state:'unknown'}]}).body, /no la libera sola\.$/)
   assert.equal(ticketNotice({queue:{status:'waiting', note:'Falta revisar'}}).body, 'Falta revisar')
   assert.equal(ticketNotice({taskStatus:'blocked'}).title, 'Bloqueado')
+  assert.equal(ticketNotice({taskStatus:'blocked'}).body, 'No hay una causa registrada.')
   assert.equal(ticketNotice({taskStatus:'approval', stageName:'QA'}).title, 'Esperando tu autorización en QA')
+  assert.equal(ticketNotice({taskStatus:'approval'}).body, '')
   assert.equal(ticketNotice({flow:{status:'running', reason:''}, taskStatus:'blocked'}), null)
   assert.equal(ticketNotice({}), null)
 })

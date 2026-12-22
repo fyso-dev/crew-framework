@@ -1385,7 +1385,6 @@ const nativeFeed = document.querySelector('#native-feed');
 const nativeTimeline = document.querySelector('#native-timeline');
 const connection = document.querySelector('#connection');
 const live = document.querySelector('#live');
-const clock = new Intl.DateTimeFormat('es', { dateStyle:'short', timeStyle:'medium' });
 function ticketFromUrl() {
   const value = new URLSearchParams(location.hash.slice(1)).get('ticket') ?? '';
   return /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/.test(value) ? value : '';
@@ -2608,10 +2607,6 @@ document.querySelector('#flows-help').onclick = event => {
 };
 const retryingFlows = new Set();
 const flowFeedback = new Map();
-function flowDate(value) {
-  const date = new Date(value);
-  return value && Number.isFinite(date.getTime()) ? clock.format(date) : 'Fecha no registrada';
-}
 function flowVersionLabel(version) {
   return version ? version.slice(0,10) : 'sin versión registrada';
 }
@@ -2619,7 +2614,7 @@ function flowStageName(code) {
   return Object.hasOwn(taskStatusLabels,code) ? taskStatusLabels[code] : code;
 }
 function flowCiNotice({check,deadlineMs}) {
-  return 'CI en espera · ' + check + ' · Límite ' + flowDate(deadlineMs) + ' · Reanudación automática';
+  return ciWaitText(check,flowDate(deadlineMs));
 }
 const daguStates = {starting:'Iniciando',waiting:'Esperando resultado',succeeded:'Completado',conflict:'En conflicto'};
 const daguTransitions = {start:'Inicio pendiente',complete:'Confirmación de etapa pendiente','push-back':'Retorno pendiente'};
