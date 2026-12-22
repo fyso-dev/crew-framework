@@ -29,6 +29,8 @@ The enabled scheduler starts a private Dagu service when a workflow needs it. Da
 
 Agents use `human_action_propose` to prepare a command, a new Crew session, a flow or a manual task. Inspect the [human actions queue](docs/human-actions.md) in the project dashboard or run `crew actions list`. Review the complete proposal with `crew actions show <id>`. From your own terminal, use `crew actions run <id>` or `crew actions reject <id>` and confirm one decision. Check the recorded result against the expected proof.
 
+In **Acciones**, review the proposal and use its confirmation button. A manual task with no preconditions can be recorded in one click. Add an optional observation or rejection reason if useful. Open the resulting session or flow from the recorded launch. To ask an agent for help, open the conversation for that action and send a question. [Dashboard decisions and agent help](docs/human-actions.md#dashboard-decisions-and-agent-help)
+
 ## Review a project board
 
 The optional [board monitor](docs/board-operations.md) reads an assignee's open GitHub Projects items, compares evidence with the previous snapshot and shows pending decisions in the dashboard. [Configure the source](docs/board-source.md) and review the [board PM template](templates/board-pm.md) before assigning a role. [Scheduled tasks](docs/scheduled-tasks.md) can check for changes on a finite daily or weekly schedule. The scheduler must be running for that project.

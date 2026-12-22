@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import { bounded } from './redact.mjs'
+import { digestOf } from './human-action-schema.mjs'
 
 // What the dashboard may learn about the human action queue. The records come from the private
 // store; this keeps only the known fields, so the page never receives an unexpected property.
@@ -55,10 +56,13 @@ function publicTarget(record) {
 export function publicAction(record) {
   if (!record || typeof record !== 'object' || !idPattern.test(record.id) || !statuses.has(record.status)) return null
   const sessionTarget = publicTarget(record)
+  const {sessionId,threadId} = record.createdBy ?? {}
   return {
     ...(sessionTarget ? {sessionTarget} : {}),
     id: record.id, status: record.status, createdAt: text(record.createdAt, 40),
-    createdBy: {session: text(record.createdBy?.session, 120), role: text(record.createdBy?.role, 80)},
+    createdBy: {session: text(record.createdBy?.session, 120), role: text(record.createdBy?.role, 80),
+      ...(typeof sessionId === 'string' && idPattern.test(sessionId) ? {sessionId} : {}),
+      ...(typeof threadId === 'string' && idPattern.test(threadId) ? {threadId} : {})},
     task: text(record.task, 120), title: text(record.title, 500), why: text(record.why, 8000), kind: text(record.kind, 40),
     payload: plain(record.payload) ?? null, preconditions: Array.isArray(record.preconditions) ? plain(record.preconditions) : [],
     expectedProof: text(record.expectedProof, 4000), expiresAt: text(record.expiresAt, 40), result: publicResult(record.result),
@@ -71,16 +75,23 @@ export function publicAction(record) {
  */
 export function publicQueue(records) {
   if (!Array.isArray(records)) throw new TypeError('Expected a list of human actions')
-  const valid = records.map(publicAction).filter(Boolean)
+  const digests = new Map()
+  const valid = records.flatMap(record => {
+    const action = publicAction(record)
+    if (!action) return []
+    const {status,result,...proposal} = record
+    digests.set(action.id,digestOf(proposal))
+    return [action]
+  })
   let finished = 0
   const actions = valid.filter(action => openStatuses.has(action.status) || ++finished <= historyLimit)
-  return {actions, omitted: valid.length - actions.length}
+  return {actions, omitted: valid.length - actions.length,digests}
 }
 
 /** Counts and a revision, with no proposal content: the page polls this and loads the list only when it changes. */
-export function summarize({actions, omitted}, now = Date.now()) {
+export function summarize({actions, omitted, digests}, now = Date.now()) {
   const pending = actions.filter(action => actionable(action, now)).length
-  const revision = createHash('sha256').update(JSON.stringify([pending, omitted, actions.map(action => [action.id, action.status, action.result?.at ?? null])]))
+  const revision = createHash('sha256').update(JSON.stringify([pending, omitted, actions.map(action => [action.id, action.status, action.result?.at ?? null, digests?.get(action.id)])]))
     .digest('base64url').slice(0, 22)
   return {pending, total: actions.length, revision}
 }

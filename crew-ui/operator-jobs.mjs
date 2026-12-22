@@ -18,7 +18,7 @@ const scopeOf = job => job.scope === 'global' ? 'global' : 'thread'
 const sourceOf = job => ({...(job.task ? {task:job.task} : {}),delegated:job.delegated===true,scheduled:job.scheduled===true})
 const visible = job => {
   const {id,parentId,text,status,at,answer='',error='',ms} = job
-  return {id,parentId,...sourceOf(job),scope:scopeOf(job),threadId:job.thread,text,status,at,tools:[],answer,error,ms,...cleanTurn(job)}
+  return {id,parentId,...sourceOf(job),...(job.actionId ? {actionId:job.actionId} : {}),scope:scopeOf(job),threadId:job.thread,text,status,at,tools:[],answer,error,ms,...cleanTurn(job)}
 }
 
 async function read(state,workspace,writing=false) {
@@ -45,6 +45,32 @@ async function read(state,workspace,writing=false) {
     if (!validTask(j.task) || scopeOf(j)!=='thread' || data.taskThreads[j.task]?.thread!==j.thread)
       fail('Invalid task thread binding')
   }
+  data.actionThreads ??= {}
+  if (typeof data.actionThreads !== 'object' || Array.isArray(data.actionThreads) ||
+      Object.entries(data.actionThreads).some(([id,item])=>!uuidPattern.test(id) || !uuidPattern.test(item?.thread) ||
+        (item.sessionId !== undefined && (typeof item.sessionId !== 'string' || !uuidPattern.test(item.sessionId))))) fail('Invalid action thread index')
+  const actionThreads = new Set(Object.values(data.actionThreads).map(item=>item.thread))
+  if (actionThreads.size !== Object.keys(data.actionThreads).length) fail('Duplicate action thread binding')
+  const actionSessions = new Map()
+  const bindActionSession = (sessionId, id) => {
+    if (actionSessions.has(sessionId) && actionSessions.get(sessionId) !== id) fail('Duplicate action session binding')
+    actionSessions.set(sessionId, id)
+  }
+  for (const [id,item] of Object.entries(data.actionThreads)) {
+    if (item.sessionId) {
+      if (!data.sessions.includes(item.sessionId)) fail('Unknown action session')
+      bindActionSession(item.sessionId, id)
+    }
+  }
+  for (const j of data.jobs) if (j.actionId !== undefined) {
+    if (typeof j.actionId !== 'string' || !uuidPattern.test(j.actionId) || j.scope !== 'thread' || j.task !== undefined ||
+        data.actionThreads[j.actionId]?.thread !== j.thread || j.delegated || j.scheduled || j.replyTo)
+      fail('Invalid action thread binding')
+    bindActionSession(j.sessionId, j.actionId)
+  }
+  for (const binding of [...Object.values(data.taskThreads), ...data.jobs.filter(j=>j.actionId === undefined)]) {
+    if (actionThreads.has(binding.thread) || actionSessions.has(binding.sessionId)) fail('Invalid operator thread binding')
+  }
   return data
 }
 
@@ -52,7 +78,7 @@ async function read(state,workspace,writing=false) {
 // probing or waits for cancellation occur while holding it.
 async function update({state,workspace},change) {
   return withMutex(state,'operator-jobs',async()=>{
-    const data = await read(state,workspace,true) ?? {workspace:await realpath(workspace),jobs:[],sessions:[],taskThreads:{}}
+    const data = await read(state,workspace,true) ?? {workspace:await realpath(workspace),jobs:[],sessions:[],taskThreads:{},actionThreads:{}}
     const result = change(data)
     if (result !== false) await writeJson(file(state),data)
     return result
@@ -64,7 +90,7 @@ export async function operatorJobSessions(state,workspace) {
 }
 
 function scheduledParent(data,id) {
-  const job = data.jobs.findLast(j=>j.sessionId===id)
+  const job = data.jobs.findLast(j=>j.sessionId===id && !j.actionId)
   if (job) return job
   // A scheduled continuation may outlive the retained job window.
   const archived = Object.entries(data.taskThreads).find(([,record])=>record.sessionId===id)
@@ -83,20 +109,20 @@ export async function listJobs({workspace,state}) {
   if (!jobs.length) return jobs
   // Model-written thread descriptions live beside the queue. Absent or unreadable: the row keeps its plain fallback.
   const summaries = await readSummaries(state)
-  return jobs.map(job => { const summary = publicSummary(summaries[job.threadId]); return summary ? {...job,summary} : job })
+  return jobs.map(job => { const summary = job.actionId ? undefined : publicSummary(summaries[job.threadId]); return summary ? {...job,summary} : job })
 }
 
 // Require a live provider process bound to this project, job and native session.
 export async function verifiedOperatorJob({workspace,state,sessionId,pid,task,scope}) {
   if (!uuidPattern.test(sessionId) || !Number.isSafeInteger(pid) || pid<=1) return null
   const find = async () => (await read(state,workspace))?.jobs.find(j=>
-    j.sessionId===sessionId && j.pid===pid && j.status==='running' && j.spawned && !j.cancelling &&
+    !j.actionId && j.sessionId===sessionId && j.pid===pid && j.status==='running' && j.spawned && !j.cancelling &&
     (!task || !j.task || j.task===task) && (!scope || j.scope===scope))
   const job=await find()
   if (!job || !sameProcess(job,await processIdentity(pid))) return null
   const current=await find()
   if (current?.id!==job.id) return null
-  return {id:current.id,scope:scopeOf(current),...sourceOf(current)}
+  return {id:current.id,scope:scopeOf(current),threadId:current.thread,...sourceOf(current)}
 }
 
 export async function isGlobalOperator({workspace,state,sessionId,pid}) {
@@ -114,7 +140,7 @@ async function taskKey(state,value) {
 function resolveThread(jobs,id) {
   if (typeof id!=='string' || !(uuidPattern.test(id) || /^[a-f0-9]{8}$/.test(id)))
     fail('Invalid thread id',400)
-  const ids = new Set(jobs.filter(j=>scopeOf(j)==='thread' && j.thread.startsWith(id)).map(j=>j.thread))
+  const ids = new Set(jobs.filter(j=>!j.actionId && scopeOf(j)==='thread' && j.thread.startsWith(id)).map(j=>j.thread))
   if (!ids.size) fail('Unknown operator thread',404)
   if (ids.size!==1) fail('Ambiguous thread id. Use the full UUID.')
   return [...ids][0]
@@ -123,7 +149,7 @@ function resolveThread(jobs,id) {
 function summaries(jobs) {
   const groups = new Map()
   for (const j of jobs) {
-    if (scopeOf(j)!=='thread') continue
+    if (j.actionId || scopeOf(j)!=='thread') continue
     const item = groups.get(j.thread) ?? {threadId:j.thread,text:redact(j.text.slice(0,240)),turns:0}
     item.turns++
     Object.assign(item,{...sourceOf(j),at:j.at,status:j.status,answer:redact((j.answer || j.error || '').slice(-400))})
@@ -155,29 +181,38 @@ export async function readOperatorThread({workspace,state,threadId,task}) {
   return jobs.filter(j=>scopeOf(j)==='thread' && j.thread===id).slice(-12).map(excerpt)
 }
 
-export async function submitJob({workspace,state,text,etendo=false,parentId=null,sessionId,threadId,scope,task,
+export async function submitJob({workspace,state,text,etendo=false,parentId=null,sessionId,threadId,scope,task,actionId,
   delegated=false,queueOnly=false,env=process.env}) {
+  const hasAction = actionId !== undefined
   if (typeof text !== 'string' || !text.trim() || Buffer.byteLength(text)>maxText ||
       (scope!==undefined && !['global','thread'].includes(scope)) ||
       (parentId!==null && !uuidPattern.test(parentId)) || (sessionId!==undefined && !uuidPattern.test(sessionId)) ||
       [sessionId,parentId,threadId,task].filter(x=>x!=null).length>1 ||
+      (hasAction && (typeof actionId !== 'string' || !uuidPattern.test(actionId) || scope !== 'thread' ||
+        parentId !== null || sessionId !== undefined || threadId !== undefined || task !== undefined || delegated)) ||
       (delegated && (sessionId || parentId || scope==='global')) || ((threadId!==undefined || task!==undefined) && scope==='global'))
     fail('Invalid operator request',400)
   const options = {workspace,state,env,etendo}
+  if (hasAction) {
+    const {actionHelpContext} = await import('./human-action-help.mjs')
+    await actionHelpContext({workspace,state,actionId})
+  }
   const key = task===undefined ? undefined : await taskKey(state,task)
   const job = await update(options,data=>{
-    const {jobs,taskThreads} = data
+    const {jobs,taskThreads,actionThreads} = data
     const target = threadId===undefined ? null : resolveThread(jobs,threadId)
-    const parent = key ? jobs.findLast(j=>j.task===key) : target ? jobs.findLast(j=>j.thread===target && scopeOf(j)==='thread') :
-      sessionId ? scheduledParent(data,sessionId) : jobs.find(j=>j.id===parentId)
+    const parent = hasAction ? jobs.findLast(j=>j.actionId===actionId) : key ? jobs.findLast(j=>j.task===key) :
+      target ? jobs.findLast(j=>j.thread===target && scopeOf(j)==='thread') :
+      sessionId ? scheduledParent(data,sessionId) : jobs.find(j=>j.id===parentId && !j.actionId)
     if ((parentId || sessionId || target) && !parent) fail('Unknown operator thread',404)
     const role = parent ? scopeOf(parent) : scope ?? 'thread'
     if ((scope && scope!==role) || (delegated && role!=='thread')) fail('Cannot change operator scope')
     if (jobs.filter(j=>j.status==='queued').length >= queueLimit) fail('Operator queue full',429)
     const bound = parent?.task ?? key
-    const id = randomUUID(), thread = parent?.thread ?? (bound && taskThreads[bound]?.thread) ?? id
+    const id = randomUUID()
+    const thread = hasAction ? (actionThreads[actionId] ??= {thread:id}).thread : parent?.thread ?? (bound && taskThreads[bound]?.thread) ?? id
     if (bound) taskThreads[bound] ??= {thread}
-    const item = {id,...(bound ? {task:bound} : {}),parentId:parent?.id ?? null,thread,scope:role,scheduled:Boolean(sessionId),delegated:Boolean(delegated),sessionId:randomUUID(),
+    const item = {id,...(bound ? {task:bound} : {}),...(hasAction ? {actionId} : {}),parentId:parent?.id ?? null,thread,scope:role,scheduled:Boolean(sessionId),delegated:Boolean(delegated),sessionId:randomUUID(),
       status:'queued',at:Date.now(),text,etendo:Boolean(etendo),tools:[]}
     // Preserve the explicit selection across queue delays and retention
     // rollover. Auto-linking a task turn does not imply a quoted reply.
@@ -246,7 +281,7 @@ async function drain(options) {
       // Start clean on the first continuation; only isolated turns may resume.
       const prior = job.scope==='thread' && jobs.findLast(j=>j.thread===job.thread && j.spawned &&
         j.scope==='thread' && j.isolated===true)
-      const saved = prior?.sessionId ?? (job.task && data.taskThreads[job.task].sessionId)
+      const saved = job.actionId ? data.actionThreads[job.actionId].sessionId : prior?.sessionId ?? (job.task && data.taskThreads[job.task].sessionId)
       job.resume = Boolean(saved)
       job.sessionId = saved || randomUUID()
       job.isolated = true
@@ -288,6 +323,10 @@ export async function waitForOperatorJobs() {
 }
 
 async function references({workspace,state},job) {
+  if (job.actionId) {
+    const {actionHelpContext} = await import('./human-action-help.mjs')
+    return [{action:await actionHelpContext({workspace,state,actionId:job.actionId})}]
+  }
   const jobs = (await read(state,workspace))?.jobs ?? []
   const earlier = jobs.slice(0,Math.max(0,jobs.findIndex(j=>j.id===job.id)))
     .filter(j=>scopeOf(j)===job.scope && j.thread===job.thread && j.task===job.task)
@@ -368,11 +407,12 @@ async function execute(options,job,slot) {
   await writes
   for (let attempt=0; ; attempt++) {
     try {
-      await mutate(item=>{
+      await mutate((item,data)=>{
         if (item.cancelling) complete(item,'cancelled')
         else if (failure) complete(item,'failed',failure)
         else {
           Object.assign(item,result)
+          if (item.actionId) data.actionThreads[item.actionId].sessionId = item.sessionId
           complete(item,'done')
         }
       })

@@ -424,10 +424,12 @@ async function enqueue(state,run,handoff = '',retry = false,returningFrom = null
   return view(run)
 }
 
-export async function startFlow({workspace, state, flow, task, prompt, model = 'sonnet', board:binding, etendo = false}) {
+export async function startFlow({workspace, state, flow, task, prompt, model = 'sonnet', board:binding, etendo = false, expectedVersion}) {
   const spec = (await definitionsFor(state))[flow]
   const steps = spec?.steps ?? spec
   const after = selection(spec?.after)
+  if (expectedVersion !== undefined && (!steps || templateVersion(steps,after) !== expectedVersion))
+    throw Error('The reviewed flow version changed')
   await validate(workspace, state, flow, steps)
   if (!name(task) || /^.+-\d+-(dev|review|qa|doc)$/i.test(task) || defaults.includes(task) ||
       typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > 1800 ||

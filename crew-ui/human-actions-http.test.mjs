@@ -7,6 +7,9 @@ import {join} from 'node:path'
 import {test} from 'node:test'
 import {startGlobalUi} from './server.mjs'
 import {crewScript, TerminalUnavailable} from './human-action-terminal.mjs'
+import {getHumanAction,proposeHumanAction} from './human-actions.mjs'
+import {markersPresent} from './human-action-guard.mjs'
+import {saveFlow} from './flows.mjs'
 
 // The queue reader and the terminal opener are recording stubs: no real store is read and no terminal is ever opened.
 const future = '2030-01-01T00:00:00Z'
@@ -18,7 +21,7 @@ const record = (number, extra = {}) => ({
   expectedProof:'Exit code 0', expiresAt:future, status:'proposed', result:null, ...extra,
 })
 
-async function fixture(t, {records, failList = false, open, projectNames = []} = {}) {
+async function fixture(t, {records, failList = false, open, projectNames = [], realStore = false} = {}) {
   const workspace = await realpath(await mkdtemp(join(tmpdir(), 'crew-human-http-')))
   const state = join(workspace, '.crew')
   const previous = Object.fromEntries(['CREW_UI_PORT', 'CREW_SCHEDULER', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME'].map(key => [key, process.env[key]]))
@@ -48,7 +51,7 @@ async function fixture(t, {records, failList = false, open, projectNames = []} =
     opened.push(handoff)
     return open ? open(handoff) : {opened:true}
   }
-  server = await startGlobalUi(workspace, {dev:true, mode:'--claude', humanActionServices:{actions, openTerminal}})
+  server = await startGlobalUi(workspace,{dev:true,mode:'--claude',humanActionServices:{actions:realStore ? undefined : actions,openTerminal}})
   const origin = 'http://127.0.0.1:' + server.address().port
   const projectLink = project => origin + '/projects/' + createHash('sha256').update(project).digest('hex').slice(0,16) + '/'
   const link = projectLink(workspace)
@@ -60,14 +63,14 @@ async function fixture(t, {records, failList = false, open, projectNames = []} =
       res.on('data', chunk => chunks.push(chunk))
       res.on('end', () => {
         const text = Buffer.concat(chunks).toString('utf8')
-        resolve({status:res.statusCode, text, json:() => JSON.parse(text)})
+        resolve({status:res.statusCode,headers:res.headers,text,json:() => JSON.parse(text)})
       })
     })
     req.on('error', reject)
     req.end(body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body))
   })
   const post = (body, headers) => call('human-actions/terminal', {method:'POST', body, headers})
-  return {workspace, state, store, reads, opened, call, post, link, projects}
+  return {workspace,state,store,reads,opened,call,post,link,projects,drain:() => server.drain()}
 }
 
 test('events carry only counts; the list is read on demand and keeps only known fields', async t => {
@@ -122,6 +125,118 @@ test('the protected list supplies only trusted copy arguments for the selected p
   assert.equal(expired.pending,0)
   assert.equal(expired.actions.length,1)
   assert.equal(expired.cliPrefix,undefined)
+})
+
+async function ownerBrowser(t, options = {}) {
+  const saved = Object.fromEntries(markersPresent().map(name => [name,process.env[name]]))
+  for (const name of Object.keys(saved)) delete process.env[name]
+  t.after(() => Object.assign(process.env,saved))
+  const fixtureData = await fixture(t,{realStore:true,...options})
+  const {workspace,state,call} = fixtureData
+  const plain = await call('')
+  assert.equal(plain.headers['set-cookie'],undefined)
+  const page = await call('',{headers:{origin:undefined,'x-crew-request':undefined,
+    'sec-fetch-site':'none','sec-fetch-mode':'navigate','sec-fetch-dest':'document',accept:'text/html'}})
+  const cookie = page.headers['set-cookie'][0]
+  assert.match(cookie,/; Path=\/projects\/[a-f\d]{16}\/human-actions; HttpOnly; SameSite=Strict$/)
+  const headers = {'sec-fetch-mode':'cors','sec-fetch-dest':'empty',cookie:cookie.split(';')[0]}
+  const propose = async extra => proposeHumanAction({workspace,state,createdBy:{session:'demo',role:'developer'},
+    args:{task:'demo',title:'Action',why:'Verify a fixture.',kind:'manual',payload:{instructions:'Read the fixture.'},expectedProof:'Seen.',expiresAt:future,...extra}})
+  const list = () => call('human-actions',{headers})
+  const read = id => getHumanAction({workspace,state,id})
+  const web = (which,body,extras = {}) => call('human-actions/'+which,{method:'POST',body,headers,...extras})
+  const review = async (id,decision) => web('review',{id,decision,revision:(await list()).json().revision})
+  return {...fixtureData,headers,list,propose,read,review,web}
+}
+
+test('the browser authority requires a project document session and consumes one exact review', {skip:process.platform === 'win32'}, async t => {
+  const p = await ownerBrowser(t,{projectNames:['other']})
+  const {id} = await p.propose()
+  const queue = (await p.list()).json()
+  assert.equal(queue.decisionAvailable,true)
+  assert.equal(queue.helpAvailable,true)
+  assert.equal(queue.cliPrefix[2],'actions')
+  const {revision} = queue
+  const body = {id,decision:'run',revision}
+  assert.equal((await p.web('review',body,{headers:{}})).status,403)
+  const other = await p.call('human-actions',{project:p.projects[0],headers:p.headers})
+  assert.equal(other.json().decisionAvailable,false)
+  const reviewed = await p.web('review',body)
+  assert.equal(reviewed.status,200)
+  const {action,targets,token} = reviewed.json()
+  assert.equal(action.id,id)
+  assert.deepEqual(targets,{action:null,checks:[]})
+  assert.equal((await p.read(id)).status,'proposed')
+  assert.equal((await p.web('decide',{id,decision:'reject',token})).status,409)
+  const confirmed = {id,decision:'run',token,note:'Seen.'}
+  const [first,second] = await Promise.all([p.web('decide',confirmed),p.web('decide',confirmed)])
+  assert.deepEqual([first.status,second.status].sort(),[202,409])
+  assert.deepEqual(p.opened,[])
+  await p.drain()
+  const result = await p.read(id)
+  assert.equal(result.status,'done')
+  assert.equal(result.result.note,'Seen.')
+})
+
+test('a changed proposal fails review and a browser can reject without executing checks', {skip:process.platform === 'win32'}, async t => {
+  const p = await ownerBrowser(t)
+  const {id} = await p.propose({preconditions:[{kind:'command',cwd:'.',argv:['does-not-exist']}]})
+  const revision = (await p.list()).json().revision
+  await p.propose()
+  assert.equal((await p.web('review',{id,decision:'reject',revision})).status,409)
+  const review = await p.review(id,'reject')
+  assert.equal(review.status,200)
+  assert.equal(typeof review.json().targets.checks[0].error,'string')
+  const response = await p.web('decide',{id,decision:'reject',token:review.json().token,note:'Declined.'})
+  assert.equal(response.status,200)
+  assert.equal(response.json().action.status,'rejected')
+  assert.equal((await p.read(id)).result.reason,'Declined.')
+  assert.equal((await p.web('decide',{id,decision:'reject',token:review.json().token})).status,409)
+})
+
+test('browser review pins the development role and the flow template before approving', {skip:process.platform === 'win32'}, async t => {
+  const p = await ownerBrowser(t)
+  const session = await p.propose({kind:'crew-session',payload:{session:'review-session',agent:'developer',model:'sonnet',prompt:'Review this fixture.'}})
+  const review = await p.review(session.id,'run')
+  assert.equal(review.status,200)
+  assert.equal(review.json().targets.action.cwd,p.workspace)
+  assert.match(review.json().targets.action.roleVersion,/^[a-f\d]{64}$/)
+  await writeFile(join(p.state,'agents','developer.md'),'Updated role\n')
+  assert.equal((await p.web('decide',{id:session.id,decision:'run',token:review.json().token})).status,409)
+  assert.equal((await p.read(session.id)).status,'proposed')
+
+  const config = {workspace:p.workspace,state:p.state,flow:'deliver',after:[],steps:[{status:'dev',agent:'developer'}]}
+  await saveFlow({...config,mode:'create'})
+  const flow = await p.propose({kind:'crew-flow',payload:{flow:'deliver',task:'prepare-fixture',prompt:'Prepare fixture.'}})
+  const reviewedFlow = await p.review(flow.id,'run')
+  assert.equal(reviewedFlow.status,200)
+  assert.match(reviewedFlow.json().targets.action.flowVersion,/^[a-f\d]{64}$/)
+  await saveFlow({...config,mode:'update',steps:[{...config.steps[0],instruction:'Use the updated fixture.'}]})
+  assert.equal((await p.web('decide',{id:flow.id,decision:'run',token:reviewedFlow.json().token})).status,409)
+  assert.equal((await p.read(flow.id)).status,'proposed')
+  assert.deepEqual(p.opened,[])
+})
+
+test('DEV drain preserves in-flight writes and keeps reads until the listener closes',async t => {
+  let release, started
+  const waiting = new Promise(resolve => { release = resolve })
+  const entered = new Promise(resolve => { started = resolve })
+  const p = await fixture(t,{records:[record(1)],open:async () => {
+    started()
+    return waiting
+  }})
+  const previous = p.post({id:uuid(1),decision:'run'})
+  await entered
+  const drain = p.drain()
+  try {
+    const [read,write] = await Promise.all([p.call('events'),p.post({id:uuid(1),decision:'reject'})])
+    assert.equal(read.status,200)
+    assert.equal(write.status,503)
+    assert.equal(write.headers.connection,'close')
+  } finally { release({opened:true}) }
+  assert.equal((await previous).status,200)
+  await drain
+  await assert.rejects(p.call('events'))
 })
 
 test('a crew-session keeps only a well-formed pinned target from the record; other kinds and payload look-alikes never pass', async t => {
@@ -262,7 +377,7 @@ test('a repeated or concurrent handoff is refused and a failure gives the manual
   assert.equal((await post({id:uuid(3), decision:'reject'})).status, 200)
 })
 
-test('the page ships the click-only terminal flow and no direct decision route', async t => {
+test('the page uses guarded review and decision routes and keeps the terminal fallback', async t => {
   const {link} = await fixture(t)
   const html = await (await fetch(link)).text()
   assert.match(html, /async function requestHumanTerminal\(event, action, decision\) \{\s*if \(!event\.isTrusted/)
@@ -270,5 +385,6 @@ test('the page ships the click-only terminal flow and no direct decision route',
   const block = html.slice(html.indexOf('// human-actions:start'), html.indexOf('// human-actions:end'))
   assert.ok(block.length > 1000)
   assert.doesNotMatch(block, /innerHTML|insertAdjacentHTML|outerHTML|document\.write|eval\(|new Function/)
-  assert.deepEqual([...block.matchAll(/fetch\('([^']+)'/g)].map(match => match[1]).sort(), ['human-actions', 'human-actions/terminal'])
+  assert.deepEqual([...block.matchAll(/fetch\('([^']+)'/g)].map(match => match[1]).sort(), ['human-actions','human-actions/','human-actions/terminal'])
+  assert.deepEqual([...new Set([...block.matchAll(/requestHumanAction\('([^']+)'/g)].map(match => match[1]))].sort(), ['decide','review'])
 })

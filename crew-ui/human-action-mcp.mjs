@@ -19,7 +19,7 @@ const maxPending = 10, maxRecent = 5, recentMs = 14 * 24 * 3600 * 1000
 export const humanActionToolName = 'human_action_propose'
 export const humanActionDefinition = {name:humanActionToolName,
   description:'Propose ONE item for the project owner: a command, a new Crew session (crew-session), a Crew flow (crew-flow) or a manual task. ' +
-    'It only queues a request. It grants no authority, starts nothing, schedules nothing and is never completion; the owner alone reviews, runs or rejects it in a terminal. ' +
+    'It only queues a request. It grants no authority, starts nothing, schedules nothing and is never completion. Only the owner confirms in the dashboard or their own terminal. Never use the owner decision controls. ' +
     'Never tell anyone the action ran. Proof comes only from its recorded outcome checked against expectedProof. ' +
     'Payloads: command {argv:[...], cwd}; crew-session {session, agent, model, prompt}; crew-flow {flow, task, prompt, model?, board?}; manual {instructions}. ' +
     'Preconditions (at most ' + maxPreconditions + '): {kind:"git-head", cwd, sha} or {kind:"command", argv, cwd, expectedStdout?}. Your identity and role are assigned by Crew.',
@@ -103,6 +103,7 @@ const outcome = result => {
   return {...(Number.isInteger(result.exitCode) ? {exitCode:result.exitCode} : {}), at:when(result.at),
     ...(result.actor !== undefined ? {actor:clean(typeof result.actor === 'object' ? result.actor?.name ?? result.actor?.user : result.actor, 60)} : {}),
     ...(result.reason ? {reason:clean(result.reason, 160)} : {}),
+    ...(result.note ? {note:clean(result.note, 160)} : {}),
     ...(uuidPattern.test(result.sessionId ?? '') ? {sessionId:result.sessionId} : {}),
     ...(output ? {outputExcerpt:output} : {})}
 }

@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeSync } from 'node:fs'
 import { userInfo } from 'node:os'
 import { join, sep } from 'node:path'
-import { assertHumanTerminal } from './human-action-guard.mjs'
+import { assertHumanActionStep } from './human-action-guard.mjs'
 import { redact } from './redact.mjs'
 import { closedObject, digestOf, invalid, isoTime, parseTime, proposalFields, statuses, text, validCreatedBy, validSessionTarget, validateProposal, validateStoredProposal } from './human-action-schema.mjs'
 
@@ -294,12 +294,13 @@ export async function createEntry({workspace, state, createdBy, args, sessionTar
 }
 
 /**
- * Writes one transition file. The only way to change an action after proposing it, and always guarded: it needs a person at a
- * terminal (assertHumanTerminal), takes the actor from the operating system, re-reads the private directory and the reviewed
+ * Writes one transition file. The terminal guard or a scoped browser authority must grant this exact step. The actor comes
+ * from the operating system. The store re-reads the private directory and the reviewed
  * digest, and checks the transition against the derived status before creating the file. The first creator wins; others get false.
  */
-async function transition({workspace, state, id, digest}, file, allowed, build, {contested = false} = {}) {
-  await assertHumanTerminal(state)
+async function transition(scope, file, allowed, build, {contested = false, authority} = {}) {
+  const {workspace, state, id, digest} = scope
+  await assertHumanActionStep(scope,{'decision.json':'decision','running.json':'start','final.json':'finish'}[file],authority)
   const root = storeRoot(workspace, state)
   const entry = readEntry({workspace, state, id})
   if (entry.digest !== digest) invalid('The action changed after it was reviewed')
@@ -316,22 +317,22 @@ const pick = ({exitCode, stdout, reason, sessionId, note}) => ({exitCode, stdout
 const mine = entry => entry.steps.decision?.pid === process.pid && (!entry.steps.running || entry.steps.running.pid === process.pid)
 
 /** The owner approves or rejects one reviewed proposal. */
-export async function decideAction({workspace, state, id, digest, decision, reason}) {
+export async function decideAction({workspace, state, id, digest, decision, reason},authority) {
   if (!['approved', 'rejected'].includes(decision)) invalid('decision is invalid')
-  return transition({workspace, state, id, digest}, 'decision.json', entry => entry.record.status === 'proposed',
-    () => ({decision, ...(decision === 'approved' ? {pid: process.pid} : {}), ...(reason ? {reason: auditText(reason, 500)} : {})}), {contested: true})
+  return transition({workspace, state, id, digest, decision}, 'decision.json', entry => entry.record.status === 'proposed',
+    () => ({decision, ...(decision === 'approved' ? {pid: process.pid} : {}), ...(reason ? {reason: auditText(reason, 500)} : {})}), {contested: true,authority})
 }
 
 /** The approving process starts the action. */
-export const startAction = ({workspace, state, id, digest}) =>
-  transition({workspace, state, id, digest}, 'running.json', entry => entry.record.status === 'approved' && mine(entry), () => ({pid: process.pid}))
+export const startAction = ({workspace, state, id, digest},authority) =>
+  transition({workspace, state, id, digest}, 'running.json', entry => entry.record.status === 'approved' && mine(entry), () => ({pid: process.pid}), {authority})
 
 /** The running process records the outcome once. 'done' needs a started action; 'failed' and 'expired' may follow approval directly. */
-export async function finishAction({workspace, state, id, digest, status, outcome}) {
+export async function finishAction({workspace, state, id, digest, status, outcome},authority) {
   if (!['done', 'failed', 'expired'].includes(status)) invalid('status is invalid')
   return transition({workspace, state, id, digest}, 'final.json',
     entry => mine(entry) && (entry.record.status === 'running' || (status !== 'done' && entry.record.status === 'approved')),
-    () => ({status, result: resultShape(buildResult(pick(outcome)))}))
+    () => ({status, result: resultShape(buildResult(pick(outcome)))}), {authority})
 }
 
 /** Chronological audit trail for the owner's `show` view. */

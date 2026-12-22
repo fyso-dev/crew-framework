@@ -8,7 +8,7 @@ const source = html.slice(html.indexOf('// human-actions:start'), html.indexOf('
 
 // A small DOM that keeps text and structure, so a test can see exactly what a user would read and which controls exist.
 class FakeNode {
-  constructor(tag, text = '') { this.tag = tag; this.own = text; this.children = []; this.hidden = false; this.attributes = {} }
+  constructor(tag, text = '') { this.tag = tag; this.own = text; this.children = []; this.hidden = false; this.attributes = {}; this.dataset = {}; this.value = '' }
   get textContent() { return this.own + this.children.map(child => child.textContent).join('') }
   set textContent(value) { this.own = String(value); this.children = [] }
   append(...items) { this.children.push(...items.map(item => item instanceof FakeNode ? item : new FakeNode('#text', String(item)))) }
@@ -16,6 +16,8 @@ class FakeNode {
   setAttribute(name, value) { this.attributes[name] = value }
   focus() { this.focused = true }
   select() { this.selectedText = this.value }
+  showModal() { this.open = true }
+  close() { this.open = false; this.onclose?.() }
   all() { return [this, ...this.children.flatMap(child => child.all())] }
 }
 
@@ -27,6 +29,7 @@ function fixture(responses = []) {
     return nodes.get(id)
   }}
   const ctx = {document, Node:FakeNode, JSON, Date, Error, Promise, URLSearchParams, navigator:{}, location:{hash:'#view=actions'},
+    taskKey:value => value, taskInspection:null, roleLabel:value => value, showFlowRun() {},
     element:(tag, text, css) => Object.assign(new FakeNode(tag, text ?? ''), css ? {className:css} : {}),
     flowDate:value => 'fecha:' + value, setTimeout:(callback, ms) => timers.push({callback, ms}),
     fetch:async (path, options) => {
@@ -34,7 +37,7 @@ function fixture(responses = []) {
       const next = responses.shift() ?? [503, {}]
       if (next === 'offline') throw new TypeError('Failed to fetch')
       const [status, body] = next
-      return {ok:status === 200, status, json:async () => body}
+      return {ok:status >= 200 && status < 300, status, json:async () => body}
     }}
   runInNewContext(source + `
     globalThis.api = {
@@ -55,9 +58,9 @@ const uuid = number => `00000000-0000-4000-8000-${String(number).padStart(12, '0
 const action = (number, extra = {}) => ({id:uuid(number), status:'proposed', task:'demo', title:'Check', why:'Because', kind:'command',
   createdAt:'2026-12-01T10:00:00Z', createdBy:{session:'dev-session', role:'developer'}, payload:{argv:['echo', 'ok'], cwd:'.'},
   preconditions:[], expectedProof:'Exit code 0', expiresAt:future, result:null, ...extra})
-const show = (page, actions, revision = 'r1', cliPrefix) => {
+const show = (page, actions, revision = 'r1', cliPrefix, options = {}) => {
   page.api.summary({pending:actions.length, total:actions.length, revision})
-  page.api.list({revision, actions, cliPrefix})
+  page.api.list({revision, actions, cliPrefix,decisionAvailable:true,...options})
   page.api.loaded(revision)
   page.api.show()
 }
@@ -117,7 +120,7 @@ test('a crew-session or crew-flow shows its destination, the pinned adapter and 
   const mismatch = byId(uuid(1)), same = byId(uuid(2))
   for (const expected of ['Sesión de destino', '"ETP-2"', 'Adaptador', '"etendo"', 'Directorio canónico', '"/work/project/worktrees/ETP-1"'])
     assert.ok(mismatch.textContent.includes(expected), expected)
-  assert.deepEqual(warning(mismatch), ['Atención: la propuesta es de la tarea "ETP-1" pero la sesión de destino es "ETP-2". Un nombre nuevo puede ser legítimo; confirma en la terminal que es el destino que quieres.'])
+  assert.deepEqual(warning(mismatch), ['Atención: la propuesta es de la tarea "ETP-1" pero la sesión de destino es "ETP-2". Verifica el destino antes de confirmar.'])
   assert.deepEqual(warning(same), [])
   assert.ok(same.textContent.includes('Sesión de destino') && same.textContent.includes('"etendo"'))
   assert.ok(mismatch.textContent.includes('"prompt"') === false && mismatch.textContent.includes('Pedido (prompt)'))
@@ -165,7 +168,8 @@ test('every list of non-task views in the page, including the operator thread de
   for (const line of lists) assert.ok(line.includes('humanActionView()'), line.trim().slice(0, 120))
   assert.match(html, /<a class="navitem" id="actions-nav" href="#view=actions" hidden>/)
   assert.match(html, /<section id="actions" aria-label="Acciones propuestas" hidden>/)
-  assert.match(html, /Copiar un comando deja la propuesta pendiente\..*terminal del servidor, localmente o por SSH\./)
+  assert.match(html, /<dialog id="action-decision" aria-labelledby="action-decision-title"/)
+  assert.doesNotMatch(html, /id="action-pair(?:-|\")/)
   assert.equal([...html.matchAll(/id="actions-nav"|id="actions"/g)].length, 2)
 })
 
@@ -405,4 +409,155 @@ test('the Acciones link appears only when the queue has records and counts what 
   assert.equal(link.attributes['aria-current'], 'false')
   page.ctx.location.hash = '#view=board'
   assert.equal(page.api.view(), false)
+})
+
+const click = node => node.onclick({isTrusted:true,currentTarget:node})
+const control = (page,text) => page.node('actions-pending').all().find(item => item.tag === 'button' && item.own === text)
+const reviewed = (record, targets = {action:null,checks:[]}) => ({action:record,targets,token:'reviewed-on-server',expiresAt:future})
+const queue = records => ({enabled:true,revision:'r2',actions:records,decisionAvailable:true})
+
+test('reviewing a command displays verified destinations and a separate click confirms the receipt', async () => {
+  const record = action(1)
+  const active = {...record,status:'approved'}
+  const target = {program:'/usr/bin/echo',cwd:'/project',real:'/bin/echo',identity:{inode:'fixture'}}
+  const page = fixture([[200,reviewed(record,{action:target,checks:[]})],[202,{action:active}],[200,queue([active])]])
+  show(page,[record])
+  await click(control(page,'Ejecutar comando'))
+  const confirm = page.node('action-decision-confirm')
+  assert.equal(page.node('action-decision').open,true)
+  assert.deepEqual(page.calls.map(call=>call.path),['human-actions/review'])
+  assert.deepEqual(JSON.parse(page.calls[0].options.body),{id:record.id,decision:'run',revision:'r1'})
+  assert.match(page.node('action-decision-details').textContent,/\/bin\/echo/)
+  assert.equal(page.node('action-decision-details').all().find(item=>item.tag==='summary').textContent,'Detalles técnicos')
+  await confirm.onclick({isTrusted:false})
+  assert.equal(page.calls.length,1)
+  await click(confirm)
+  assert.deepEqual(page.calls.map(call=>call.path),['human-actions/review','human-actions/decide','human-actions'])
+  assert.deepEqual(JSON.parse(page.calls[1].options.body),{id:record.id,decision:'run',token:'reviewed-on-server'})
+  assert.equal(page.node('action-decision').open,false)
+  assert.match(page.node('actions-pending').textContent,/Aprobada/)
+})
+
+test('a manual action with no conditions records only the observation after a single click', async () => {
+  const record = action(1,{kind:'manual',payload:{instructions:'Confirmar la pantalla externa'}})
+  const done = {...record,status:'done',result:{at:'2026-12-22T19:00:00Z',note:'Revisado',exitCode:null}}
+  const page = fixture([[200,reviewed(record)],[200,{action:done}],[200,queue([done])]])
+  show(page,[record])
+  const note = page.node('actions-pending').all().find(item=>item.tag==='textarea' && !item.readOnly)
+  note.value = 'Revisado'
+  await click(control(page,'Registrar como hecha'))
+  assert.deepEqual(page.calls.map(call=>call.path),['human-actions/review','human-actions/decide','human-actions'])
+  assert.deepEqual(JSON.parse(page.calls[1].options.body),{id:record.id,decision:'run',token:'reviewed-on-server',note:'Revisado'})
+  assert.equal(page.node('action-decision').open,undefined)
+  assert.match(page.node('actions-history-list').textContent,/Revisado/)
+})
+
+test('changed manual instructions withhold a decision, and conditions require an inline confirmation', async () => {
+  const record = action(1,{kind:'manual',payload:{instructions:'Original'}})
+  const changed = {...record,payload:{instructions:'Otra instrucción'}}
+  const changes = fixture([[200,reviewed(changed)],[200,queue([changed])]])
+  show(changes,[record])
+  await click(control(changes,'Registrar como hecha'))
+  assert.deepEqual(changes.calls.map(call=>call.path),['human-actions/review','human-actions'])
+  assert.match(changes.node('actions-feedback').textContent,/propuesta cambió/)
+  const origin = {...record,createdBy:{...record.createdBy,sessionId:uuid(4)}}
+  const linkChanged = fixture([[200,reviewed(origin)],[200,queue([origin])]])
+  show(linkChanged,[record])
+  await click(control(linkChanged,'Registrar como hecha'))
+  assert.deepEqual(linkChanged.calls.map(call=>call.path),['human-actions/review','human-actions'])
+
+  const guarded = {...record,preconditions:[{kind:'git-head',cwd:'.',sha:'a'.repeat(40)}]}
+  const page = fixture([[200,reviewed(guarded)],[200,reviewed(guarded)],[409,{error:'Token vencido'}],[200,queue([guarded])]])
+  show(page,[guarded])
+  await click(control(page,'Registrar como hecha'))
+  assert.equal(page.node('action-decision').open,undefined)
+  assert.ok(control(page,'Confirmar registro'))
+  assert.deepEqual(page.calls.map(call=>call.path),['human-actions/review'])
+  await click(control(page,'Cancelar'))
+  assert.equal(page.calls.length,1)
+  await click(control(page,'Registrar como hecha'))
+  await click(control(page,'Confirmar registro'))
+  assert.deepEqual(page.calls.map(call=>call.path),['human-actions/review','human-actions/review','human-actions/decide','human-actions'])
+  assert.match(page.node('actions-pending').textContent,/revisión cambió o venció/)
+})
+
+test('a new review uses the last list revision even if the feed is behind, and a busy action gives feedback', async () => {
+  const first = action(1), second = action(2)
+  const page = fixture([[200,reviewed(first)]])
+  show(page,[first,second],'list-r2')
+  page.api.summary({pending:2,total:2,revision:'feed-r1'})
+  const firstClick = click(control(page,'Ejecutar comando'))
+  await click(control(page,'Rechazar'))
+  assert.match(page.node('actions-feedback').textContent,/Hay una acción abierta/)
+  await firstClick
+  assert.deepEqual(page.calls.map(call=>call.path),['human-actions/review'])
+  assert.equal(JSON.parse(page.calls[0].options.body).revision,'list-r2')
+})
+
+test('reject sends its optional reason only after explicit confirmation and an unavailable capability never writes', async () => {
+  const record = action(1), rejected = {...record,status:'rejected'}
+  const page = fixture([[200,reviewed(record)],[200,{action:rejected}],[200,queue([rejected])]])
+  show(page,[record])
+  await click(control(page,'Rechazar'))
+  page.node('action-decision-note').value = 'Falta evidencia'
+  await click(page.node('action-decision-confirm'))
+  assert.deepEqual(JSON.parse(page.calls[1].options.body),{id:record.id,decision:'reject',token:'reviewed-on-server',note:'Falta evidencia'})
+  const unavailable = fixture()
+  show(unavailable,[record],'r1',undefined,{decisionAvailable:false})
+  await click(control(unavailable,'Ejecutar comando'))
+  assert.deepEqual(unavailable.calls,[])
+  assert.match(unavailable.node('actions-feedback').textContent,/Recarga la página/)
+})
+
+test('a session launch links the verified origin and the returned destination; agent questions remain scoped to their action', async () => {
+  const record = action(1,{kind:'crew-session',createdBy:{session:'ORIGIN-1',role:'developer',sessionId:uuid(2)},
+    payload:{session:'TARGET-2',agent:'developer',model:'sonnet',prompt:'Revisar'},
+    status:'done',result:{sessionId:uuid(3),exitCode:0}})
+  const pending = action(2), asked = [], jobs = new Map()
+  const page = fixture()
+  page.ctx.crewActionOperator = {
+    turns:id=>jobs.get(id) ?? [], activity:()=>null,
+    async send(id,text) {
+      asked.push({id,text})
+      const job = {id:uuid(10),actionId:id,text,status:'done',answer:'Respuesta aislada'}
+      jobs.set(id,[job])
+      return job
+    },
+  }
+  show(page,[pending,record],'r1',undefined,{helpAvailable:true})
+  const links = page.node('actions-history-list').all().filter(item=>item.tag==='a')
+  assert.ok(links.some(link=>link.href===`#ticket=ORIGIN-1&session=${uuid(2)}`))
+  assert.ok(links.some(link=>link.href===`#ticket=TARGET-2&session=${uuid(3)}`))
+  assert.match(page.node('actions-history-list').textContent,/Sesión iniciada/)
+  await click(control(page,'Preguntar al agente'))
+  assert.deepEqual(asked,[])
+  const draft = page.node('action-question-draft')
+  draft.value = '¿Qué falta?'
+  draft.oninput({target:draft})
+  await click(page.node('action-question-close'))
+  await click(control(page,'Preguntar al agente'))
+  assert.equal(draft.value,'¿Qué falta?')
+  await click(page.node('action-question-send'))
+  assert.deepEqual(asked,[{id:pending.id,text:'¿Qué falta?'}])
+  assert.match(page.node('action-question-turns').textContent,/Respuesta aislada/)
+  assert.deepEqual(page.calls,[])
+  assert.match(html,/writeJob\(\{scope:'thread',actionId,text\}\)/)
+  assert.match(html,/ordinaryJobs = \(\) => \[\.\.\.jobs\.values\(\)\]\.filter\(job => !job\.actionId\)/)
+})
+
+test('an unlinked legacy operator UUID only offers a known associated task', () => {
+  const page = fixture()
+  page.ctx.taskInspection = {'DEMO-1':[],'DEMO-2':[]}
+  show(page,[
+    action(1,{task:'DEMO-1',createdBy:{session:uuid(5),role:'operator'}}),
+    action(2,{task:'DEMO-2',createdBy:{session:uuid(6),sessionId:uuid(6),role:'operator'}}),
+    action(3,{task:'UNKNOWN',createdBy:{session:uuid(7),role:'operator'}}),
+  ])
+  const links = page.node('actions-pending').all().filter(item=>item.tag==='a')
+  assert.deepEqual(links.map(link=>[link.textContent,link.href]),[
+    ['Ver tarea relacionada','#ticket=DEMO-1'],['Ver tarea relacionada','#ticket=DEMO-2'],
+  ])
+  page.ctx.taskInspection = {'DEMO-2':[]}
+  page.api.show()
+  assert.deepEqual(page.node('actions-pending').all().filter(item=>item.tag==='a').map(link=>link.href),['#ticket=DEMO-2'])
 })

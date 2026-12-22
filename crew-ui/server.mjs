@@ -44,6 +44,8 @@ import { validId as validBoardItem } from './board-policy.mjs'
 import * as humanActionStore from './human-actions.mjs'
 import { actionable, idPattern as humanActionId, publicAction, publicQueue, summarize as summarizeHumanActions } from './human-action-view.mjs'
 import { copyCliPrefix, manualCommand, openHumanActionTerminal, TerminalUnavailable } from './human-action-terminal.mjs'
+import { decideHumanActionInBrowser, reviewHumanAction } from './human-action-web.mjs'
+import { authenticateHumanBrowser, issueHumanBrowserSession } from './human-action-browser.mjs'
 
 // The Markdown module is inlined so the page stays a single script under the CSP.
 const markdown = (await readFile(new URL('./markdown.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
@@ -402,7 +404,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     if (Date.now() - locksCache.at > 2000) locksCache = {at:Date.now(), value:(await taskLocks(state).catch(() => [])).map(({name, kind, ticket, state:lock, cause, pid, sessionId, agent, cwd, lockedAt}) => ({name, kind, ticket, state:lock, cause, pid, sessionId, agent, cwd, lockedAt}))}
     return locksCache.value
   }
-  // Human action queue: the page reads it and asks for a terminal, but never runs, approves or rejects anything itself.
+  // The page uses a scoped review before it can record a decision or request a fallback terminal.
   // The store module is part of core and imported statically: a broken install fails loudly instead of hiding the panel.
   const humanActions = humanActionServices?.actions ?? humanActionStore
   const openTerminal = humanActionServices?.openTerminal ?? openHumanActionTerminal
@@ -419,9 +421,11 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
   async function humanActionRoute(req, send, host) {
     const origin = 'http://' + host
     const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
-    const post = req.url === '/human-actions/terminal'
+    const post = req.url !== '/human-actions'
+    const webReview = req.url === '/human-actions/review'
+    const webDecision = req.url === '/human-actions/decide'
     const single = name => req.headersDistinct[name]?.length === 1
-    // A browser-origin boundary, not authentication: the decision itself is always taken in the owner's terminal.
+    // Loopback and origin are request boundaries in addition to browser session and review checks on web decisions.
     if (!['127.0.0.1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress) || !single('host') || !single('x-crew-request') ||
         req.headers['x-crew-request'] !== 'human-actions' || req.headers['sec-fetch-site'] !== 'same-origin' ||
         (req.headers.origin !== undefined ? !single('origin') || req.headers.origin !== origin : post) ||
@@ -434,20 +438,49 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       if (!queue) return json(503, {error:'No se pudo leer la cola de acciones.'})
       const summary = summarizeHumanActions(queue)
       const cliPrefix = summary.pending ? await copyCliPrefix(workspace) : undefined
-      return json(200, {enabled:true, ...summary, omitted:queue.omitted, actions:queue.actions, cliPrefix})
+      return json(200, {enabled:true,...summary,omitted:queue.omitted,actions:queue.actions,cliPrefix,
+        decisionAvailable:Boolean(authenticateHumanBrowser({workspace,state,origin,req})),helpAvailable:operator})
     }
+    const limit = webDecision ? 4096 : 1024
     const chunks = []; let size = 0
     for await (const chunk of req) {
       size += chunk.length
-      if (size <= 1024) chunks.push(chunk)
+      if (size <= limit) chunks.push(chunk)
       else if (size > 64 * 1024) { req.destroy(); return }
     }
-    if (size > 1024) return json(413, {error:'El pedido es demasiado largo.'})
+    if (size > limit) return json(413, {error:'El pedido es demasiado largo.'})
     let body
     try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return json(400, {error:'Pedido inválido.'}) }
-    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).sort().join() !== 'decision,id' ||
+    if (!body || typeof body !== 'object' || Array.isArray(body) ||
         typeof body.id !== 'string' || !humanActionId.test(body.id) || !['run', 'reject'].includes(body.decision))
       return json(400, {error:'Pedido inválido.'})
+    const fields = Object.keys(body).sort().join()
+    if (webReview || webDecision) {
+      if (webReview ? fields !== 'decision,id,revision' || typeof body.revision !== 'string' || !/^[\w-]{22}$/.test(body.revision) :
+        !['decision,id,token','decision,id,note,token'].includes(fields) || typeof body.token !== 'string' || !/^[\w-]{43}$/.test(body.token) ||
+        (body.note !== undefined && (typeof body.note !== 'string' || body.note.length > 500 || body.note.includes('\0'))))
+        return json(400,{error:'Pedido inválido.'})
+      const context = {workspace,state,origin,etendo,env:uiEnv(req.socket.localPort),req}
+      try {
+        if (webReview) {
+          const queue = await humanActionQueue({fresh:true})
+          if (!queue) return json(503,{error:'No se pudo leer la cola de acciones.'})
+          if (summarizeHumanActions(queue).revision !== body.revision) return json(409,{error:'La cola cambió. Revisa la acción actual.'})
+          return json(200,await reviewHumanAction({...context,listedDigest:queue.digests.get(body.id)},body))
+        }
+        const {status,action,run} = await decideHumanActionInBrowser(context,body)
+        humanQueueCache.at = 0
+        json(status,{action})
+        // The response is complete, but the enclosing DEV handler remains tracked until execution finishes.
+        await run?.().catch(() => {})
+        humanQueueCache.at = 0
+        return
+      } catch (error) {
+        if ([403,409,429].includes(error.status)) return json(error.status,{error:error.message})
+        return json(503,{error:'No se pudo completar la decisión.'})
+      }
+    }
+    if (fields !== 'decision,id') return json(400,{error:'Pedido inválido.'})
     const {id, decision} = body
     // The record is read fresh from this project's store by ID, so an action of another project or a stale list cannot match.
     let action
@@ -810,9 +843,14 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
           try { request = JSON.parse(body) } catch { return json(400, {error:'Invalid JSON'}) }
           if (!request || typeof request !== 'object' || Array.isArray(request))
             return json(400, {error:'Invalid operator job'})
-          const {text,parentId,id,action,scope,task} = request
+          const {text,parentId,id,action,scope,task,actionId} = request
           const uuid = value => typeof value === 'string' && uuidPattern.test(value)
           const keys = Object.keys(request)
+          if (keys.sort().join() === 'actionId,scope,text' && scope === 'thread' && uuid(actionId) &&
+              typeof text === 'string' && text.trim()) {
+            if (Buffer.byteLength(text) > maxText) return json(413,{error:'Message too long'})
+            return json(200,{job:await submitJob({workspace,state,env,etendo,scope:'thread',actionId,text})})
+          }
           const rootJob = parentId === undefined && (scope === 'thread' || (task === undefined && (scope === undefined || scope === 'global')))
           const followUp = uuid(parentId) && scope === undefined && task === undefined
           if (keys.every(key => ['text','parentId','scope','task'].includes(key)) && typeof text === 'string' &&
@@ -1013,11 +1051,16 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         return json(200, {session, archived:true})
       } catch (error) { return json(error.status ?? 500, {error:error.status ? error.message : 'No se pudo completar la acción.'}) }
     }
-    if (req.url === '/human-actions' || req.url === '/human-actions/terminal') return humanActionRoute(req, send, host)
+    if (['/human-actions','/human-actions/terminal','/human-actions/review','/human-actions/decide'].includes(req.url))
+      return humanActionRoute(req,send,host)
     if (req.method !== 'GET') return send(403, 'text/plain', 'Forbidden')
-    if (req.url === '/') return send(200, 'text/html; charset=utf-8',
-      page.replace('<!-- crew-projects -->', () => typeof navigation === 'function' ? navigation() :
+    if (req.url === '/') {
+      const route = typeof navigation === 'function' ? '/projects/' + createHash('sha256').update(workspace).digest('hex').slice(0,16) : ''
+      const cookie = await issueHumanBrowserSession({workspace,state,origin:'http://' + host,req},route + '/human-actions')
+      if (cookie) res.setHeader('Set-Cookie',cookie)
+      return send(200,'text/html; charset=utf-8',page.replace('<!-- crew-projects -->',() => typeof navigation === 'function' ? navigation() :
         '<small>' + escapeHtml(etendo ? 'Etendo AI' : basename(workspace)) + '</small>'))
+    }
     if (req.url !== '/events' && req.url !== '/catalog' && req.url !== '/board-report') return send(404, 'text/plain', 'Not found')
     const fetchSite = req.headers['sec-fetch-site']
     if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
@@ -1067,7 +1110,10 @@ export async function startUi(logPath, options = {}) {
   const {etendo, mode} = options
   const {handler, identity, state, workspace, operator} = await createProjectUi(logPath, options)
   const port = uiPort()
-  const server = createServer((req, res) => handler(req, res, `127.0.0.1:${server.address().port}`))
+  const server = createServer((req,res) => {
+    if (!req.socket.localPort) return res.writeHead(503).end()
+    return handler(req,res,`127.0.0.1:${req.socket.localPort}`)
+  })
 
   // A second launch reports the URL only if it matches this project and mode.
   server.on('error', async error => {
@@ -1147,6 +1193,8 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
   const schedulers = new Map()
   const queues = new Map()
   let listening = false
+  let draining = false
+  let closing = false
   const stopping = new Map()
   function stopScheduler(path) {
     const scheduler = schedulers.get(path)
@@ -1215,7 +1263,10 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
   }
 
   const server = createServer(async (req, res) => {
-    const host = `127.0.0.1:${server.address().port}`
+    if (!req.socket.localPort || closing || (draining && req.method === 'POST')) {
+      req.resume(); return res.writeHead(503,{Connection:'close'}).end()
+    }
+    const host = `127.0.0.1:${req.socket.localPort}`
     if (req.headers.host !== host) {
       res.writeHead(403).end()
       return
@@ -1276,6 +1327,7 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
         '<p>La carpeta del proyecto guardado no está disponible.</p><a href="/">Volver a Crew</a>')
       return
     }
+    if (closing || (draining && req.method === 'POST')) { req.resume(); return res.writeHead(503,{Connection:'close'}).end() }
     req.url = route[2]
     const result = project.handler(req,res,host)
     if (!dev || req.method !== 'POST') return result
@@ -1291,12 +1343,14 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
     })
   })
   if (dev) server.drain = async () => {
+    draining = true
     listening = false
     for (const path of schedulers.keys()) stopScheduler(path)
     await Promise.allSettled([...stopping.values(), ...[...queues.values()].map(stop => stop())])
     queues.clear()
     if (mode === '--claude') await waitForOperatorJobs()
     while (writes.size) await Promise.allSettled(writes)
+    closing = true
     drain.abort()
     await new Promise(done => server.close(done))
     await Promise.allSettled([...writes, pendingSave])

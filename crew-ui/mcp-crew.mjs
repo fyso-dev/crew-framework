@@ -223,11 +223,14 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
     if (mode === 'operator') {
       if (caller?.kind !== 'claude-operator' || !chatSession || caller.sessionId !== chatSession) return null
       // Same rule as currentCaller: a queued or global operator job session must be proven as one, and a project chat must not claim to be one.
-      const {operatorJobSession} = await import('./operator-jobs.mjs')
-      return Boolean(caller.jobThread) === await operatorJobSession(state, workspace, chatSession) ? {session:chatSession, role:'operator'} : null
+      const {operatorJobSession, verifiedOperatorJob} = await import('./operator-jobs.mjs')
+      if (Boolean(caller.jobThread) !== await operatorJobSession(state, workspace, chatSession)) return null
+      const job = caller.jobThread ? await verifiedOperatorJob({workspace,state,sessionId:chatSession,pid:caller.pid}) : null
+      return {session:chatSession, role:'operator', sessionId:chatSession, ...(job?.threadId ? {threadId:job.threadId} : {})}
     }
     if (caller?.kind !== 'claude-session' || !identityPattern.test(caller.agent ?? '')) return null
-    if (steward) return isStewardSession(await stewardSessionNames(state), caller.session) ? {session:caller.session, role:caller.agent} : null
+    if (steward && !isStewardSession(await stewardSessionNames(state), caller.session)) return null
+    if (steward) return {session:caller.session, role:caller.agent, sessionId:caller.sessionId}
     return caller.session === ticket ? {session:caller.session, role:caller.agent, sessionId:caller.sessionId} : null
   }
   // Every session that is bound to one task (ordinary, flow, supervisor, board review) proposes only for that task or its group.
@@ -241,12 +244,12 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
     if (!who) throw Error('A verified Crew session is required to propose a human action')
     const root = join(workspaceReal, '.crew')
     if (await realpath(state) !== root) throw Error('Human actions need the project state of this workspace')
-    const {sessionId, ...createdBy} = who
+    const {sessionId} = who
     // Restricted sessions never load adapter modules: when the project has custom adapters they can only vouch for their own name.
     const restricted = mode !== 'operator' && !steward
     const resolveTarget = async session => sessionTargetFor({adapters, workspace:workspaceReal, state:root, session, unverifiedAdapters:restricted && customAdapters,
-      ownRecord:restricted && sessionId ? await readLaunchRecord(state, createdBy.session, sessionId) : null})
-    return handleProposal({workspace:workspaceReal, state:root, createdBy, args, resolveTarget, tasks:mode === 'operator' || steward ? null : await ownTasks()})
+      ownRecord:restricted && sessionId ? await readLaunchRecord(state, who.session, sessionId) : null})
+    return handleProposal({workspace:workspaceReal, state:root, createdBy:who, args, resolveTarget, tasks:mode === 'operator' || steward ? null : await ownTasks()})
   }
   // The queue summary is for the operator only, scoped to the tasks being read. Absent when there is nothing to show.
   const queueField = async tasks => {

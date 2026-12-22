@@ -1,6 +1,7 @@
 // Resolves the directories and programs of a human action against the canonical project root, at the moment of use.
 // The owner reviews exactly what this returns, and the run recomputes it and refuses any difference, so what is reviewed is what starts.
 import { accessSync, constants, readFileSync, realpathSync, statSync } from 'node:fs'
+import { lstat, open } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { delimiter, isAbsolute, join, relative, sep } from 'node:path'
 import { invalid } from './human-action-schema.mjs'
@@ -82,4 +83,21 @@ export function targetsOf(workspace, record, lenient = false) {
     action: record.kind === 'command' ? resolve(record.payload.cwd, record.payload.argv[0]) : null,
     checks: record.preconditions.map(check => resolve(check.cwd, check.kind === 'git-head' ? 'git' : check.argv[0])),
   }
+}
+
+/** Read a bounded fingerprint without following a replaced or linked role file. */
+export async function actionRoleVersion(state, agent) {
+  if (typeof agent !== 'string' || !/^[a-z\d][a-z\d._-]{0,79}$/i.test(agent)) invalid('Invalid role')
+  const path = join(state,'agents',agent + '.md')
+  const handle = await open(path,constants.O_NOFOLLOW | constants.O_NONBLOCK | constants.O_RDONLY)
+  try {
+    const info = await handle.stat()
+    if (!info.isFile() || info.size > 65536) invalid('Invalid role profile')
+    const buffer = Buffer.alloc(info.size + 1)
+    const {bytesRead} = await handle.read(buffer)
+    const fresh = await lstat(path)
+    if (bytesRead !== info.size || info.ino !== fresh.ino || info.dev !== fresh.dev || info.mtimeMs !== fresh.mtimeMs)
+      invalid('The role profile changed')
+    return createHash('sha256').update(buffer.subarray(0,bytesRead)).digest('hex')
+  } finally { await handle.close() }
 }
