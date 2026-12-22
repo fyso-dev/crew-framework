@@ -1579,6 +1579,8 @@ function forgetTicket(closed) {
   // A way back under way writes its list on arrival: all tasks, not the closed ticket.
   if (leaving) { if (closed.has(taskKey(due))) due = ''; return; }
   const hash = hashOf(location.href);
+  // The person may already be going elsewhere, their hashchange still to come: that address is not ours to clear.
+  if (!closed.has(taskKey(hash.get('ticket') ?? ''))) return;
   hash.delete('ticket');
   hash.delete('session');
   wayBack = {back:0};
@@ -5928,9 +5930,24 @@ if (document.documentElement.dataset.operator) {
     copy.select();
   };
   const draftButton = text => {
-    const button = actionButton('Ver borrador',() => showText(button,text));
+    const button = actionButton('Ver borrador',() => showText(button,button.unsentText));
+    button.unsentText = text;
     button.dataset.unsent = 'true';
     return button;
+  };
+  // A notice the person is in is not replaced: it says the new thing where it stands.
+  const rewrite = (line,message,text) => {
+    setText(line.querySelector('span'),message);
+    const copy = line.querySelector('textarea'), button = line.querySelector('button[data-unsent]');
+    if (copy) {
+      if (copy.value !== text) copy.value = text;
+      alerts.style.maxHeight = line.offsetHeight + 'px';
+      return;
+    }
+    if (!text) button?.remove();
+    else if (button) button.unsentText = text;
+    else line.querySelector('.operator-notice-actions').prepend(draftButton(text));
+    fitAlerts();
   };
   const threadKey = job => job.threadId || job.id;
   const destinationName = key => key === 'global' ? 'Operador global' : key.startsWith('task:') ? 'Ticket ' + key.slice(5) : 'Hilo sin tarea #' + key.slice(0,8);
@@ -6064,9 +6081,9 @@ if (document.documentElement.dataset.operator) {
       if (!key.startsWith('task:')) continue;
       const state = ticketState(key);
       // Back in view, so is its draft: what the notice said no longer holds. But one being read is not taken away
-      // unless the box now writes there.
-      const line = handovers.get(key);
-      if (line && inView(key) && (key === target || !line.contains(document.activeElement))) { dismiss(line); handovers.delete(key); }
+      // by the page: the person leaves it, or asks for the chat.
+      const line = handovers.get(key), reading = !!line && line.contains(document.activeElement);
+      if (line && inView(key) && !reading) { dismiss(line); handovers.delete(key); }
       if (inView(key) || !state) { retired.delete(key); continue; }
       if (retired.has(key)) continue;
       retired.add(key);
@@ -6098,10 +6115,13 @@ if (document.documentElement.dataset.operator) {
         // Never on a thread that was left open.
         if (target === 'global') newMessage();
       } else if (carried) message = 'El borrador de ' + ticket + ' pasó a ' + now + '.';
-      else if (texts.length) message = ticket + why + '.';
+      else if (texts.length || reading) message = ticket + why + '.';
       if (!message) continue;
-      if (handovers.has(key)) dismiss(handovers.get(key));
-      handovers.set(key,note(message,texts.length ? draftButton(texts.join('\n')) : undefined));
+      if (reading) rewrite(line,message,texts.join('\n'));
+      else {
+        if (line) dismiss(line);
+        handovers.set(key,note(message,texts.length ? draftButton(texts.join('\n')) : undefined));
+      }
     }
     return refocus;
   }
@@ -6125,7 +6145,12 @@ if (document.documentElement.dataset.operator) {
     setDestination(key);
     chatPanel(key).draft.focus();
   }
-  toTicket.onclick = () => setDestination('task:' + openTicket);
+  // Asking for the chat is being done with its notice: the draft it offers is there.
+  toTicket.onclick = () => {
+    const key = 'task:' + openTicket, line = handovers.get(key);
+    if (line) { dismiss(line); handovers.delete(key); }
+    setDestination(key);
+  };
   toGlobal.onclick = () => setDestination('global');
   loose.onchange = () => { if (loose.value) compose(loose.value); };
   operatorTicketOpened = () => { held = ''; };
@@ -7308,8 +7333,12 @@ function closeTickets(closed) {
   const before = closedTickets, key = taskKey(selected);
   closedTickets = closed;
   if (!hasLoaded || !closed.has(key) || (key === selected && before.has(key))) return;
+  // A way back under way no longer finds the conversation to leave: the focus in it would go nowhere.
+  const reading = !!leaving && threadPane.contains(document.activeElement);
   selectTicket('');
   forgetTicket(closed);
+  // What moves it, once the list is drawn.
+  if (reading) return () => document.querySelector('#narrative-heading').focus();
 }
 async function load() {
     const res = await fetch('events', {cache:'no-store', headers: etag ? {'If-None-Match':etag} : {}});
@@ -7336,12 +7365,13 @@ async function load() {
       all = all.filter(event => !closed.has(event.session));
       progressData = progressData.filter(ticket => !closed.has(ticket.session));
       optimization.reports = optimization.reports.filter(report => !closed.has(report.ticket));
-      closeTickets(closed);
+      const refocus = closeTickets(closed);
       threadSummaries = payload.threadSummaries ?? {};
       etag = res.headers.get('ETag') ?? '';
       hasLoaded = true;
       const editing = document.activeElement;
       render();
+      refocus?.();
       if (editing?.dataset.approval && !editing.isConnected) {
         const next = [...document.querySelectorAll('textarea[data-approval]')].find(input =>
           input.dataset.approval === editing.dataset.approval && input.getClientRects().length);

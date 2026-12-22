@@ -73,6 +73,8 @@ function browser(hash) {
     },
     reset:() => { for (const type of Object.keys(listeners)) delete listeners[type] },
     back() { history.go(-1); this.settle() },
+    /** The person's Back or Forward button: the address changes at once, its events arrive later. */
+    press(delta) { const old = entries[at].url; at += delta; queue.push(() => arrive(old)) },
     forward() { history.go(1); this.settle() },
     settle() { while (queue.length) queue.shift()() },
     get at() { return at },
@@ -201,7 +203,7 @@ function open(hash = list, {nav = browser(hash), loaded = true, live = true, cou
     },
     refresh() { ctx.render() },
     /** A read of the feed that names these tickets as closed, and what load() draws then. */
-    close(...tickets) { ctx.closeTickets(new Set(tickets)); ctx.render() },
+    close(...tickets) { const after = ctx.closeTickets(new Set(tickets)); ctx.render(); after?.() },
     add(n, type = 'message') {
       const events = threads[0].events
       for (let i = 0; i < n; i++) events.push({...message(S1, events.length), type})
@@ -670,4 +672,38 @@ test('the operator closing the conversation that has the focus takes it to its r
   assert.equal(page.focused, page.heading())
   await operatorCloses(page)
   assert.equal(page.focused, page.rows[0])
+})
+
+test('a read that closes the old ticket leaves alone the address the person is going to', () => {
+  const there = ['DEMO-2', conversation(S2, 'DEMO-2'), false]
+  const clicked = open()
+  clicked.ctx.location.hash = conversation(S2, 'DEMO-2')
+  clicked.close('DEMO-1')
+  clicked.nav.settle()
+  assert.deepEqual(place(clicked), there, 'a link')
+
+  const gone = open('#ticket=DEMO-2')
+  gone.open(S2, 'DEMO-2')
+  gone.ctx.location.hash = list
+  gone.nav.settle()
+  gone.nav.press(-1)
+  gone.close('DEMO-1')
+  gone.nav.settle()
+  assert.deepEqual(place(gone), there, 'Back')
+  assert.equal(gone.nav.history.state.crew.back, 1, 'the entry keeps its way back')
+})
+
+test('data closing the ticket while Volver is under way takes the focus out of the hidden conversation only', () => {
+  for (const where of ['in the conversation', 'in another field']) {
+    const page = open()
+    page.open()
+    const field = page.ctx.element('textarea')
+    page.ctx.threadBack.onclick()
+    page.focus(where === 'in another field' ? field : page.ctx.threadBack)
+    const expected = where === 'in another field' ? field : page.node('narrative-heading')
+    page.close('DEMO-1')
+    assert.equal(page.focused, expected, where)
+    page.nav.settle()
+    assert.equal(page.focused, expected, where + ', after arriving')
+  }
 })

@@ -1037,6 +1037,73 @@ test('a view over a closed ticket writes to global, keeps the thread and hands o
   assert.equal(notice.querySelector('textarea').value, 'para A')
 })
 
+// The box on DEMO-2, the notice of DEMO-1 open and read.
+async function readingNotice() {
+  const page = await operatorPage()
+  page.draft.value = 'para A'
+  page.open('DEMO-2')
+  page.read(['DEMO-1'])
+  const notice = page.notices[0]
+  return {page, notice, show:() => {
+    page.button(notice, 'Ver borrador').onclick()
+    const copy = notice.querySelector('textarea')
+    copy.focus()
+    return copy
+  }}
+}
+
+test('a notice being read stays when the operator opens its ticket', async () => {
+  const {page, notice, show} = await readingNotice()
+  const copy = show()
+  page.open('DEMO-1')
+  assert.equal(page.label, 'Para: Ticket DEMO-1 · cerrado')
+  assert.ok(page.notices.includes(notice))
+  assert.equal(page.ctx.document.activeElement, copy)
+  page.elsewhere()
+  page.repaint()
+  assert.equal(page.notices.length, 0)
+})
+
+test('a notice being read is rewritten where it stands when its ticket is out of view again', async () => {
+  for (const [name, again, text] of [
+    ['the operator opens another ticket', page => page.open('DEMO-2'), /^DEMO-1 se cerró\.(?! Ahora)/],
+    ['the ticket closes again', page => { page.read([]); page.read(['DEMO-1']) }, /^DEMO-1 se cerró\. Ahora escribís al operador global\./],
+  ]) {
+    for (const reading of ['the draft', 'the button']) {
+      const {page, notice, show} = await readingNotice()
+      let held = reading === 'the draft' ? show() : page.button(notice, 'Ver borrador')
+      held.focus()
+      page.open('DEMO-1')
+      page.draft.value = 'para A, mejor'
+      again(page)
+      assert.deepEqual([page.notices.length, page.notices[0]], [1, notice], name)
+      assert.equal(page.ctx.document.activeElement, held, name + ', ' + reading)
+      assert.match(notice.textContent, text, name)
+      if (reading === 'the button') held = show()
+      assert.equal(held.value, 'para A, mejor', name + ', ' + reading)
+      assert.equal(page.ctx.operatorEditing(), true)
+    }
+  }
+})
+
+test('a notice being read takes the draft written since, and loses the one deleted since', async () => {
+  const page = await operatorPage()
+  page.read(['DEMO-1'])
+  const notice = page.notices[0]
+  const close = page.button(notice, 'Cerrar')
+  close.focus()
+  page.open('DEMO-1')
+  page.draft.value = 'escrito después'
+  page.open('DEMO-2')
+  assert.deepEqual([page.notices.length, page.ctx.document.activeElement], [1, close])
+  assert.ok(page.button(notice, 'Ver borrador'))
+  page.open('DEMO-1')
+  page.draft.value = ''
+  page.open('DEMO-2')
+  assert.equal(notice.textContent, 'DEMO-1 se cerró.Cerrar')
+  assert.equal(page.ctx.document.activeElement, close)
+})
+
 test('the first read is not news: a closed ticket stays on screen and the remembered thread is kept', async () => {
   const page = await operatorPage({jobs:twoThreads(), thread:uuid('a')})
   page.ctx.hasLoaded = false
@@ -1237,7 +1304,7 @@ test('the box leaves a ticket that is closed only when the close is news', async
   page.read(['DEMO-1', 'DEMO-2'])
   assert.equal(page.ctx.selected, 'DEMO-1')
   const source = await readFile(new URL('./index.html', import.meta.url), 'utf8')
-  assert.match(source, /closeTickets\(closed\);/)
+  assert.match(source, /= closeTickets\(closed\);/)
 })
 
 test('a regroup into a closed ticket lands on a new message and keeps the draft in the notice', async () => {
