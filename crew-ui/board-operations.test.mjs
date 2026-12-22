@@ -47,7 +47,9 @@ async function setup(t, active = config) {
 test('board monitoring is opt-in and cannot read another project state', async t => {
   const {paths} = await setup(t, null)
   const fetchItems = async () => assert.fail('disabled board should not read GitHub')
-  assert.equal((await readBoardReport(paths)).enabled, false)
+  const report = await readBoardReport(paths)
+  assert.equal(report.enabled, false)
+  assert.deepEqual(report.audit, [])
   assert.deepEqual(await readBoardMetadata(paths), {enabled:false, revision:null, checkedAt:null, reviewAt:null})
   assert.deepEqual(await boardScheduleGate({...paths, fetchItems}), {changed:false, revision:null, reviewAgent:null})
   assert.equal(existsSync(join(paths.state, 'scheduler')), false)
@@ -108,6 +110,46 @@ test('a merged PR verifies delivery only when its board item relationship is ver
   assert.notEqual(second.revision, first.revision)
   assert.deepEqual(second.changes.changed, ['PVTI_1'])
   assert.equal(second.counts.delivered, 1)
+})
+
+test('cleanup audit proposes eligible open issues and uses verified relationships as hints', async t => {
+  const {paths, target} = await setup(t, {...config, rules:{...config.rules,
+    decisionStatuses:['Completado', 'Requiere humano'], staleAfterDays:30}})
+  const cards = [
+    item(1, {prs:[pull()]}),
+    item(2, {status:'Requiere humano', ticket:'EX-54', prs:[pull({number:32, url:`https://github.com/${repo}/pull/32`,
+      state:'OPEN', checks:'FAILURE', mergedAt:null})]}),
+    item(3, {ticket:'EX-54'}),
+    item(4, {status:'En espera', prs:[pull()]}),
+    item(5),
+    item(6, {lastActivityAt:'2026-10-06T10:00:00Z'}),
+    item(7, {prs:[pull({linkVerified:false})]}),
+    item(8, {prs:[pull({number:33, url:`https://github.com/${repo}/pull/33`, state:'CLOSED', mergedAt:null})]}),
+    item(9, {state:'CLOSED', ticket:'EX-54'}),
+    item(10, {type:'PullRequest', ticket:'EX-54'}),
+  ]
+  const opts = {...paths, fetchItems:async () => cards, now:clock}
+  const report = await refreshBoardReport(opts)
+  const proposals = Object.fromEntries(report.audit.map(row => [row.id, row]))
+  assert.deepEqual(Object.fromEntries(report.audit.map(row => [row.id, row.kind])), {
+    PVTI_1:'delivery', PVTI_2:'pipeline', PVTI_3:'pipeline', PVTI_5:'needs-ticket', PVTI_6:'stale', PVTI_7:'owner', PVTI_8:'owner',
+  })
+  const ref = number => ({repo, number, url:`https://github.com/${repo}/issues/${number}`})
+  assert.deepEqual(proposals.PVTI_1.related, [ref(4)])
+  assert.deepEqual(proposals.PVTI_2.related, [ref(3)])
+  assert.deepEqual(proposals.PVTI_7.related, [])
+  assert.match(proposals.PVTI_2.action, /checks fallidos/)
+  assert.equal(proposals.PVTI_1.owner, 'project-owner')
+  assert.equal(report.items.find(row => row.id === 'PVTI_5').recommendation.category, 'OWNER')
+  assert.match(report.markdown, /## Propuestas de limpieza/)
+  assert.match(report.markdown, /Fecha de evidencia/)
+  assert.match(report.markdown, /2026-12-20T09:00:00\.000Z/)
+  assert.equal(existsSync(target), false)
+  assert.deepEqual((await readBoardReport(paths)).audit, report.audit)
+
+  const decided = await decideBoardItems({...opts, revision:report.revision, ids:['PVTI_1'], decision:'reject', human:true})
+  assert.ok(!decided.audit.some(row => row.id === 'PVTI_1'))
+  assert.equal(decided.items.find(row => row.id === 'PVTI_1').decision.decision, 'reject')
 })
 
 test('moving a shared base tip changes pending PR evidence without reopening merged delivery decisions', async t => {

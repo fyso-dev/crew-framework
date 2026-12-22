@@ -3,7 +3,7 @@ import {mkdir,mkdtemp,realpath,rm,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
-import {refreshBoardReport} from './board-operations.mjs'
+import {decideBoardItems,refreshBoardReport} from './board-operations.mjs'
 import {createHandler} from './mcp-crew.mjs'
 import {boardSnapshotTool, boardToolEnabled, crewToolList, stewardToolList} from './operator.mjs'
 
@@ -65,6 +65,8 @@ test('MCP advertises board reads only in enabled operator and readonly sessions 
   assert.equal(firstPage.totalRows,36)
   assert.equal(firstPage.items.length,10)
   assert.equal(firstPage.items[0].change,'added')
+  assert.deepEqual(Object.keys(firstPage.items[0].audit).sort(),['action','kind','owner'])
+  assert.equal(firstPage.items[0].audit.kind,'pipeline')
   assert.equal(JSON.stringify(firstPage).includes(token),false)
   assert.equal(JSON.stringify(firstPage).includes('Provider-only secret prompt'),false)
   assert.equal(Object.hasOwn(firstPage,'markdown'),false)
@@ -73,6 +75,7 @@ test('MCP advertises board reads only in enabled operator and readonly sessions 
   let cursor = firstPage.nextCursor
   while (cursor) {
     const page = await result('operator',{cursor})
+    assert.ok(page.items.every(item => item.audit?.kind === 'pipeline'))
     ids.push(...page.items.map(item => item.id))
     cursor = page.nextCursor
   }
@@ -104,8 +107,9 @@ test('reviewOnly preserves aggregate counts and scopes each page to ambiguous an
   t.after(() => rm(workspace,{recursive:true,force:true}))
   await mkdir(state)
   const now = Date.parse('2026-12-20T12:00:00Z')
+  const ownerToken = 'sk-AbCdEfGhIjKlMnOpQrStUvWx'
   await writeFile(join(state,'board-monitor.json'),JSON.stringify({...config,goal:{openStatuses:['Assess','Waiting']},rules:{
-    staleAfterDays:14,deliveryBranches:['develop'],decisionStatuses:['Assess']
+    owner:ownerToken,staleAfterDays:14,deliveryBranches:['develop'],decisionStatuses:['Assess']
   }}))
   const handle = createHandler({workspace,state})
   const call = async args => (await handle({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}})).result
@@ -122,11 +126,13 @@ test('reviewOnly preserves aggregate counts and scopes each page to ambiguous an
   const merged = {repo:'example/repo',number:1,url:'https://github.com/example/repo/pull/1',
     state:'MERGED',mergedAt:second,head:'a'.repeat(40),base:'develop',checks:'SUCCESS',linkVerified:true}
   const rows = [
-    row('a_done',{prs:[merged]}),row('b_stale',{lastActivityAt:first}),
+    row('a_done',{number:1,url:'https://github.com/example/repo/issues/1',ticket:'ETP-5',prs:[merged]}),row('b_stale',{lastActivityAt:first}),
     row('c_pipeline',{status:'Waiting',prs:[{...merged,state:'OPEN',mergedAt:null,linkVerified:false}]}),
-    ...Array.from({length:11},(_,i) => row('owner_'+i)),
+    row('owner_0',{number:2,url:'https://github.com/example/repo/issues/2',ticket:'ETP-5'}),
+    ...Array.from({length:10},(_,i) => row('owner_'+(i+1))),
   ]
   const firstReport = await refreshBoardReport({workspace,state,now,fetchItems:async () => [...rows,row('removed')]})
+  assert.equal(firstReport.audit.find(row => row.id === 'owner_0').related[0].number,1)
   await refreshBoardReport({workspace,state,now,fetchItems:async () => rows})
   const custom = await read({reviewOnly:true})
   assert.deepEqual(custom.deterministic,{done:1,stale:1})
@@ -139,6 +145,13 @@ test('reviewOnly preserves aggregate counts and scopes each page to ambiguous an
   assert.equal(pipeline.open,true)
   assert.equal(pipeline.decisionEligible,false)
   assert.equal(pipeline.prs[0].linkVerified,false)
+  assert.equal(Object.hasOwn(pipeline,'audit'),false)
+  const proposed = custom.items.find(item => item.id === 'owner_0')
+  assert.equal(proposed.audit.kind,'pipeline')
+  assert.equal(proposed.audit.owner,'[oculto]')
+  assert.match(proposed.audit.action,/ETP-5/)
+  assert.equal(Object.hasOwn(proposed.audit,'related'),false)
+  assert.equal(JSON.stringify(custom).includes('https://github.com/example/repo/issues/1'),false)
   assert.equal((await call({cursor:custom.nextCursor,reviewOnly:false})).isError,true)
   const next = await read({cursor:custom.nextCursor})
   assert.deepEqual(next.items.at(-1),{id:'removed',change:'removed'})
@@ -148,7 +161,13 @@ test('reviewOnly preserves aggregate counts and scopes each page to ambiguous an
   assert.equal(full.totalRows,15)
   assert.deepEqual(full.items.slice(0,2).map(item => item.recommendation.category), ['DONE','STALE'])
   assert.equal(full.items[0].prs[0].linkVerified,true)
+  assert.equal(full.items[0].audit.kind,'delivery')
   const changes = await read({reviewOnly:true,changesOnly:true,sinceRevision:firstReport.revision})
   assert.deepEqual(changes.items,[{id:'removed',change:'removed'}])
   assert.deepEqual(changes.deterministic,{done:1,stale:1})
+  await decideBoardItems({workspace,state,now,fetchItems:async () => rows,revision:full.revision,
+    ids:['owner_0'],decision:'reject',human:true})
+  const decided = (await read({reviewOnly:true})).items.find(item => item.id === 'owner_0')
+  assert.equal(decided.decision,'reject')
+  assert.equal(Object.hasOwn(decided,'audit'),false)
 })

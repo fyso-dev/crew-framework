@@ -14,9 +14,16 @@ function node(tag, text = '') {
     append(...items) { this.children.push(...items) },
     replaceChildren(...items) { this.children = items },
     querySelector() { return this.pre ??= node('pre') },
-    querySelectorAll() { return [] },
+    querySelectorAll(selector) {
+      if (selector !== '[data-audit-task]') return []
+      return this.children.flatMap(child => [
+        ...(child?.dataset?.auditTask ? [child] : []),
+        ...(child?.querySelectorAll?.(selector) ?? []),
+      ])
+    },
     get childElementCount() { return this.children.length },
     setAttribute() {},
+    removeAttribute(name) { delete this[name] },
     click() {},
     remove() {},
     showModal() { this.open = true },
@@ -40,6 +47,7 @@ function fixture(responses = []) {
     }
   }
   const ctx = {document,URL:BrowserURL,Date,Blob,setTimeout:() => {},element:node,roleLabel:value => value,flowDate:value => value,
+    URLSearchParams,taskInspection:null,
     flows:[],devVersion:'',flowsView:() => true,boardView:() => false,schedulerControl:{available:true,running:false}, reload:async () => {},
     fetch:async (path,options) => {
       calls.push({path,options})
@@ -57,6 +65,7 @@ function fixture(responses = []) {
     globalThis.refreshFeed = load;
     globalThis.setMonitor = value => { boardMonitor = value; };
     globalThis.showReport = showBoardReport;
+    globalThis.setInspection = value => { taskInspection = value; boardLoadKey = boardMonitorKey(); showBoardReport(); };
   `,ctx)
   return {root,ctx,calls,downloads,contents}
 }
@@ -101,6 +110,61 @@ test('goal and recommendation filters prioritize and scope batch targets', () =>
   root('board-select').onclick()
   assert.equal(ctx.visible(),'item3,item1')
   assert.equal(ctx.selected(),'item3,item1')
+})
+
+test('cleanup proposals are advisory and preserve selection in the normal board view', () => {
+  const {root,ctx,calls} = fixture()
+  const current = report()
+  current.audit = [
+    {id:'item1',kind:'delivery',action:'Verificar que la entrega cubra el issue.',owner:'octocat',related:[
+      {repo:'example/repo',number:42,url:'https://github.com/example/repo/issues/42'},
+      {repo:'unsafe/repo',number:43,url:'javascript:alert(1)'},
+    ]},
+    {id:'item3',kind:'owner',action:'Resuelto anteriormente.',owner:'octocat',related:[]},
+  ]
+  root('board-filter').value = 'all'
+  ctx.useReport(current)
+  ctx.select('item1')
+  root('board-filter').value = 'audit'
+  root('board-filter').onchange()
+  assert.equal(ctx.visible(),'item1')
+  assert.equal(root('board-audit-note').hidden,false)
+  assert.equal(root('board-approve').hidden,true)
+  assert.equal(root('board-select').hidden,true)
+  root('board-approve').onclick({isTrusted:true})
+  assert.equal(root('board-confirm').open,undefined)
+  assert.deepEqual(calls,[])
+  const cards = JSON.stringify(root('board-items').children)
+  assert.match(cards,/Verificar que la entrega cubra el issue/)
+  assert.match(cards,/Responsable sugerido · octocat/)
+  assert.match(cards,/https:\/\/github\.com\/example\/repo\/issues\/42/)
+  assert.doesNotMatch(cards,/javascript:|checkbox|Aprobar|Rechazar/)
+  root('board-filter').value = 'all'
+  root('board-filter').onchange()
+  assert.equal(ctx.selected(),'item1')
+  assert.equal(root('board-approve').hidden,false)
+})
+
+test('cleanup opens only visible project tasks through the ordinary task hash', () => {
+  const {root,ctx,calls} = fixture()
+  const current = report('first',['item1','item2'])
+  for (const row of current.items) Object.assign(row,{ticket:'ETP-' + row.number,
+    url:`https://github.com/example/repo/issues/${row.number}`})
+  current.audit = current.items.map(({id}) => ({id,kind:'pipeline',action:'Revisar PR.'}))
+  const taskLinks = () => root('board-items').querySelectorAll('[data-audit-task]').filter(link => !link.hidden)
+  ctx.taskInspection = {'ETP-1':['https://github.com/example/repo/pull/4'],'ETP-3':[]}
+  root('board-filter').value = 'audit'
+  ctx.useReport(current)
+  assert.deepEqual(taskLinks().map(link => [link.textContent,link.href]),[['Abrir tarea ETP-1','#ticket=ETP-1']])
+  assert.match(JSON.stringify(root('board-items').children),/https:\/\/github\.com\/example\/repo\/issues\/1/)
+  assert.equal(taskLinks()[0].target,undefined)
+  ctx.setInspection({'ETP-3':[]})
+  assert.deepEqual(taskLinks(),[])
+  assert.ok(root('board-items').querySelectorAll('[data-audit-task]').every(link => link.href === undefined))
+  root('board-filter').value = 'all'
+  root('board-filter').onchange()
+  assert.deepEqual(taskLinks(),[])
+  assert.deepEqual(calls,[])
 })
 
 test('manual confirmation submits the displayed evidence revision and a conflict refreshes it without retrying', async () => {

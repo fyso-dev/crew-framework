@@ -42,6 +42,24 @@ Every other name keeps the three-tool read-only MCP and no extra settings.
 
 Etendo is one adapter (`etendo`, `ETP-n`). Its tools are unchanged: `crew_start_session`, `crew_continue_session`, `crew_create_worktree`, `crew_relocate_session`, `crew_read_session`, `crew_clear_stale_task`. They require an explicit ticket, a validated ticket worktree, the workspace `bin/crew` and the shared ticket settings. The generic tools also accept an `ETP-n` name in an Etendo project, but then the Etendo adapter owns it and all its safeguards apply. In a project that is not Etendo, `ETP-1` is just a session name.
 
+## Repository preparation preview
+
+A project can describe its GitHub repositories in `.crew/repositories.json`.
+
+```json
+{
+  "repositories": [
+    {"repo": "example/platform", "path": ".", "base": "main"},
+    {"repo": "example/web", "path": "packages/web", "base": "develop"},
+    {"repo": "example/flags", "path": null, "base": "main"}
+  ]
+}
+```
+
+Paths are relative to the task root. A `null` path defines delivery policy for a repository without a local checkout in the preview. Each local row checks the Git root, the GitHub `origin`, the current branch and commit, tracked changes, and operations in progress. `requireCurrentBase` defaults to `true` and checks whether `HEAD` contains the locally available `origin/<base>` commit. Set it to `false` to skip the local ancestry check. The preview reads local Git state without fetching or changing the checkout. It excludes untracked files and submodule worktree changes from the status check.
+
+When `.crew/repositories.json` is absent, explicit Etendo tickets use the repository names and `expectedBase` values in `.crew/tools/pr-batch.repos.json`. The preview checks `feature/ETP-n` in the four ticket checkouts under `worktrees/ETP-n`. Generic sessions use the project root. Custom adapters can supply the task root (even when it is missing) and optionally an expected branch.
+
 ## Writing an adapter (trusted, local)
 
 An adapter is an ES module that exports `adapter` (or a default) with this shape; see `tests/fixtures/launch-adapter-sites.mjs`.
@@ -52,6 +70,7 @@ An adapter is an ES module that exports `adapter` (or a default) with this shape
 | `claims(scope)` | `true` for the names this adapter owns; exactly one adapter may claim a name (several is an error, a throwing claim only fails that name). Names nobody claims are generic. |
 | `validateScope(scope)` (optional) | throws for malformed names |
 | `target({workspace, scope})` | returns `{root, cwd}`: the containment root and the launch directory |
+| `repositoryTarget({workspace, state, scope})` (optional) | returns `{root, branch?}` for read-only repository preparation, including roots that have yet to be created. The absolute root and each checkout must stay within the workspace without symlinks. If omitted, the preview reads the root from `target()`. |
 | `resume({workspace, state, scope, sessionId, target, claudeRoot})` | returns `{cwd}` to continue from (may throw) |
 | `preflight(...)` (optional), `prepare({workspace, scope, target, exception})` | checks before the lock; returns `{flags}` extra Claude flags |
 | `invocation({workspace, scope, label, claude, target, env})` | returns `{program, args, env}`; the core applies `CREW_AGENT`, `CREW_MODEL` and `CREW_REQUIRE_CWD_WITHIN` after this env and strips API keys, so they cannot be overridden; use `coreRunInvocation()` for the core `crew run` |

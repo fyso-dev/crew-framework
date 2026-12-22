@@ -15,6 +15,7 @@ import { readWorkflow, setTaskStatus, taskView } from './task-status.mjs'
 import { launchTarget } from './placement.mjs'
 import { classifyLock } from './task-locks.mjs'
 import { approvalPrompt, auditDecision, parseApproval, staleHead, verifyApprovalGrant, verifyRequest } from './approvals.mjs'
+import { rememberFlowDelivery } from './delivery-evidence.mjs'
 import { latestRun, matchesRunLabel } from './run-label.mjs'
 import { processIdentity } from './processes.mjs'
 
@@ -456,6 +457,7 @@ export async function startFlow({workspace, state, flow, task, prompt, model = '
       const run = {task, flow, board, policy, steps, after, model, prompt, step:1, session:task, status:'starting',engine:'dagu',
         ...(etendo ? {adapter:'etendo'} : {}),
         ...(taskRetry?.globalFlowLimit ? {returnRule:taskRetry} : {})}
+      if (policy.strict && board?.type === 'PullRequest') run.deliveryProofs = {review:null,qa:null}
       await requireIdle(state,run)
       stagePrompt(run)
       run.dagu = {...newDaguRun(),pending:{kind:'start',expectedStatus:current}}
@@ -881,6 +883,7 @@ async function acceptOutput(state,run,receipt) {
     catch { return stop(state,run,badEvidence,last !== 'CREW_RESULT: REJECTED' && formatRetryable(run,output)) }
     const blocked = await blockOnInvalidBoardEvidence(state,run,evidence,last === 'CREW_RESULT: OK')
     if (blocked) return blocked
+    rememberFlowDelivery(run,evidence,last === 'CREW_RESULT: OK')
     run.evidence = evidence
     run.handoff = evidence.summary
   }

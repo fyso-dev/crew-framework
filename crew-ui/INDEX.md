@@ -34,6 +34,10 @@ Visible labels: a finished run says **Terminó** (was **Finalizó** or **Ejecuci
 
 Outside the menu: the stage selector when it can change something, **Iniciar** or **Iniciar supervisor**, the review queue's **Continuar** / **Detener**, **Verificar merge y cerrar**, pull requests and the review result. If the personal note cannot be saved or read, **Nota sin guardar** or **Nota no disponible** appears outside and opens it.
 
+**Revisar entrega** opens a dated read-only check of the linked PRs. Each result shows the head and current base tip, CI and evidence for review and QA, plus the responsible role and next step. **Ver plan de repositorios** opens the local checkout preview. It appears in the ticket menu and next to **Crear worktree** when an Etendo worktree is missing. Both dialogs refresh only on request. `task-inspection.mjs` collects known task keys and linked PRs from local records. [Delivery](../docs/delivery.md) and [launch adapters](../docs/launch-adapters.md) describe the evidence and checkout policy.
+
+The board filter **Propuestas de limpieza** shows advisory actions and potential related issues from the stored board report. **Abrir tarea** opens the project ticket when it is visible in Crew. Board selections are still available when returning to the ordinary filters.
+
 **Conversations.** **← Conversaciones** returns to the list the conversation was opened from, the ticket's or all tasks, keeping its role filter, scroll and focus. Without one behind, it shows the ticket's list. A reload keeps the way back, but not the filter or the scroll. With the focus in the conversation, Escape returns the same way, unless the supervisor question has unsent text. With **Seguir mensajes nuevos** on, the conversation follows new messages while you are near its end. Scrolled up, a button reads **↓ Último mensaje**, or counts what arrived (**2 mensajes nuevos ↓**), and takes you to the end.
 
 `preview.mjs` serves that page read only over the invented ticket states of `ticket-samples.mjs` (`node crew-ui/preview.mjs`, port `CREW_PREVIEW_PORT` or 55190), to check its look in every state. It prints one link per state.

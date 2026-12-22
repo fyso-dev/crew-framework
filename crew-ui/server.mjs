@@ -36,6 +36,7 @@ import { createAdapterRegistry, loadAdapters } from './launch-adapters.mjs'
 import { runnerMonitor } from './runner-version.mjs'
 import * as flowApi from './flows.mjs'
 import { setTaskStatus } from './task-status.mjs'
+import { taskInspectionInputs, taskInspectionRequest } from './task-inspection.mjs'
 import { archiveSession, archiveSessions, archiveView, restoreSession, restoreSessions } from './session-archive.mjs'
 import { createDispatcher, schedulePreview, startScheduler } from './scheduler.mjs'
 import { projectDagu } from './dagu-service.mjs'
@@ -463,6 +464,116 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         manual:manualCommand(id, decision)})
     } finally { handingOff = false }
   }
+  // Both endpoints resolve targets from the same project-scoped, read-only feed.
+  async function projectFeed() {
+    const recentCrew = await recentEvents(log,{etendo})
+    await readHeartbeats(state,recentCrew)
+    const allCrew = etendo ? await bindRuns(recentCrew,state) : recentCrew
+    // Archived sessions leave the feed before anything is derived from it. The records themselves stay as they are.
+    const {archived, hidden} = await archiveView(state, new Set(allCrew.filter(event => event.live).map(event => event.session)))
+    const visible = event => !hidden.has(event.session)
+    const crew = allCrew.filter(visible)
+    const empty = {events:[], usage:{}, instructions:{}}
+    const codexRoot = process.env.CODEX_HOME && resolve(process.env.CODEX_HOME, 'sessions')
+    const claudeRoot = process.env.CLAUDE_CONFIG_DIR && resolve(process.env.CLAUDE_CONFIG_DIR, 'projects')
+    // Etendo also needs the registry, but not the operator's own conversations: those are not tickets or project sessions.
+    const providerScope = etendo ? {owned:mode === '--claude' ? await ownedSessions(state,workspace,{projectChat:false}) : undefined} : {generic:true, owned:mode === '--claude' ? await ownedSessions(state,workspace) : undefined}
+    const readsCodex = mode === '--codex' || (etendo && mode === '--claude')
+    const project = readsCodex ? {roots:etendo ? [workspace] : roots, bindings:await projectBindings(state)} : undefined
+    const worktrees = resolve(workspace,'worktrees')
+    const codex = readsCodex ? await codexConversations(worktrees,codexRoot || undefined,crew,{project}) : empty
+    if (readsCodex && etendo) {
+      // An existing ticket worktree association wins over a conflicting project binding.
+      const historical = await codexConversations(worktrees,codexRoot || undefined,crew)
+      const exactMarkers = new Map(codex.events.filter(event => event.marker).map(event => [event.sessionId,event.session]))
+      const conflicts = new Set()
+      for (const event of historical.events) {
+        const id = event.sessionId?.toLowerCase()
+        if (event.marker && exactMarkers.has(id) && exactMarkers.get(id) !== event.session) conflicts.add(id)
+      }
+      codex.events = codex.events.filter(event => !conflicts.has(event.sessionId))
+      for (const id of conflicts) {
+        exactMarkers.delete(id)
+        delete codex.usage[id]
+        delete codex.instructions[id]
+      }
+      codex.events.push(...historical.events.filter(event => !exactMarkers.has(event.sessionId?.toLowerCase())))
+      codex.usage = {...historical.usage,...codex.usage}
+      codex.instructions = {...historical.instructions,...codex.instructions}
+      for (const id of new Set([...Object.keys(codex.usage), ...Object.keys(codex.instructions)])) {
+        if (!hidden.has(exactMarkers.get(id.toLowerCase()))) continue
+        delete codex.usage[id]
+        delete codex.instructions[id]
+      }
+      codex.limits = historical.limits
+    }
+    const claude = mode === '--claude'
+      ? await claudeEvents(workspace,crew,claudeRoot || undefined,providerScope) : empty
+    const byTime = (a,b) => String(a.time).localeCompare(String(b.time))
+    const native = [...codex.events, ...claude.events].filter(visible).sort(byTime)
+    // Session markers survive the cap so every conversation stays selectable.
+    const recent = new Set(native.slice(-2000))
+    const available = new Set(native.filter(event => event.marker).map(event => event.session + '/' + event.sessionId))
+    const launches = linkLaunches(crew, claude.launches ?? new Map(),available)
+    const linkable = etendo ? new Set(codex.events.filter(event => event.marker && event.provider === 'Codex' && visible(event)).map(event => event.session + '/' + event.sessionId)) : available
+    const linked = project ? linkListeners(launches,project.bindings,linkable) : launches
+    const events = [...linked, ...native.filter(e => e.marker || recent.has(e))].sort(byTime)
+    const instructions = {...codex.instructions, ...claude.instructions}
+    const progressEvents = project && !etendo ? [...linked, ...native.filter(event => event.marker)] : linked
+    const [runs, queue] = await Promise.all([
+      flowApi.flowViews(state).catch(() => null),
+      etendo ? reviewQueue(state) : [],
+    ])
+    const taskData = await groupedTaskView(state, events.map(event => event.session)
+      .concat(etendo ? (runs ?? []).map(run => run.task) : []))
+    return {events, archived, allCrew, codex, claude, visible, native, instructions, progressEvents, runs, taskData, queue, hidden}
+  }
+  const boardMetadata = () => import('./board-operations.mjs').then(({readBoardMetadata}) =>
+    readBoardMetadata({workspace,state})).catch(() => ({enabled:false}))
+  let cachedBoardLinks
+  async function inspectionTargets(feed, board) {
+    if (!board.revision) cachedBoardLinks = undefined
+    else if (board.revision !== cachedBoardLinks?.revision) {
+      const {readBoardReport} = await import('./board-operations.mjs')
+      const report = await readBoardReport({workspace,state}).catch(() => null)
+      cachedBoardLinks = report?.revision ? {revision:report.revision, items:report.items} : undefined
+    }
+    return taskInspectionInputs({events:feed.events, taskKeys:feed.taskData.taskKeys, queue:feed.queue,
+      flows:feed.runs, hidden:feed.hidden, boardItems:cachedBoardLinks?.items ?? []})
+  }
+  async function planAvailability() {
+    const [generic, legacy] = await Promise.all([
+      lstat(resolve(state,'repositories.json')).catch(() => null),
+      etendo ? lstat(resolve(state,'tools','pr-batch.repos.json')).catch(() => null) : null,
+    ])
+    return {generic:Boolean(generic), etendo:Boolean(generic || legacy)}
+  }
+  const inspections = new Set()
+  async function inspectTask(req, send, host, kind) {
+    const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
+    const {task, status, error} = taskInspectionRequest(req,host,kind)
+    req.resume()
+    if (!task) return json(status, {error})
+    if (inspections.has(kind)) return json(429, {error:'Ya hay una consulta en curso en este proyecto.'})
+    inspections.add(kind)
+    try {
+      const [feed, board] = await Promise.all([projectFeed(), boardMetadata()])
+      const targets = await inspectionTargets(feed,board)
+      if (!Object.hasOwn(targets, task)) return json(404, {error:'Tarea desconocida en este proyecto.'})
+      if (kind === 'delivery') {
+        const urls = targets[task]
+        if (!urls.length) return json(200, {task, links:urls, pulls:[], checkedAt:new Date().toISOString()})
+        const {inspectDelivery} = await import('./delivery.mjs')
+        return json(200, {...await inspectDelivery({workspace,state,task,urls,etendo}), links:urls})
+      }
+      const {previewRepositoryPlan} = await import('./repository-plan.mjs')
+      const result = await previewRepositoryPlan({workspace,state,task,etendo,adapters:await launchAdapters()})
+      return json(200, {...result, checkedAt:new Date().toISOString()})
+    } catch (error) {
+      if (error.status === 400) return json(400, {error:error.message})
+      return json(503, {error:kind === 'delivery' ? 'No se pudo consultar la entrega.' : 'No se pudo consultar el plan de repositorios.'})
+    } finally { inspections.delete(kind) }
+  }
   // Startup: proven stale locks of a previous run get an audit line and a stale record; healthy and detached-alive tasks are untouched.
   if (etendo) reconcileLocks(state).catch(() => {})
   const handler = async (req, res, host) => {
@@ -481,6 +592,8 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     if (req.headers.host !== host) {
       return send(403, 'text/plain', 'Forbidden')
     }
+    const inspection = /^\/task-inspection\/(delivery|repositories)(?:\?|$)/.exec(req.url ?? '')
+    if (inspection) return inspectTask(req,send,host,inspection[1])
     const taskAction = /^\/review-queue\/(pause-task|continue-task|archive-task)\/(ETP-[0-9]+)$/.exec(req.url ?? '');
     if (etendo && (taskAction || ['/review-queue/pause','/review-queue/continue'].includes(req.url))) {
       if (req.method !== 'POST' || req.headers.origin !== 'http://' + host ||
@@ -837,80 +950,25 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         }
         return send(200, 'application/json; charset=utf-8', JSON.stringify(catalog))
       }
-      const recentCrew = await recentEvents(log,{etendo})
-      await readHeartbeats(state,recentCrew)
-      const allCrew = etendo ? await bindRuns(recentCrew,state) : recentCrew
-      // Archived sessions leave the feed before anything is derived from it. The records themselves stay as they are.
-      const {archived, hidden} = await archiveView(state, new Set(allCrew.filter(event => event.live).map(event => event.session)))
-      const visible = event => !hidden.has(event.session)
-      const crew = allCrew.filter(visible)
-      const empty = {events:[], usage:{}, instructions:{}}
-      const codexRoot = process.env.CODEX_HOME && resolve(process.env.CODEX_HOME, 'sessions')
-      const claudeRoot = process.env.CLAUDE_CONFIG_DIR && resolve(process.env.CLAUDE_CONFIG_DIR, 'projects')
-      // Etendo also needs the registry, but not the operator's own conversations: those are not tickets or project sessions.
-      const providerScope = etendo ? {owned:mode === '--claude' ? await ownedSessions(state,workspace,{projectChat:false}) : undefined} : {generic:true, owned:mode === '--claude' ? await ownedSessions(state,workspace) : undefined}
-      const readsCodex = mode === '--codex' || (etendo && mode === '--claude')
-      const project = readsCodex ? {roots:etendo ? [workspace] : roots, bindings:await projectBindings(state)} : undefined
-      const worktrees = resolve(workspace,'worktrees')
-      const codex = readsCodex ? await codexConversations(worktrees,codexRoot || undefined,crew,{project}) : empty
-      if (readsCodex && etendo) {
-        // An existing ticket worktree association wins over a conflicting project binding.
-        const historical = await codexConversations(worktrees,codexRoot || undefined,crew)
-        const exactMarkers = new Map(codex.events.filter(event => event.marker).map(event => [event.sessionId,event.session]))
-        const conflicts = new Set()
-        for (const event of historical.events) {
-          const id = event.sessionId?.toLowerCase()
-          if (event.marker && exactMarkers.has(id) && exactMarkers.get(id) !== event.session) conflicts.add(id)
-        }
-        codex.events = codex.events.filter(event => !conflicts.has(event.sessionId))
-        for (const id of conflicts) {
-          exactMarkers.delete(id)
-          delete codex.usage[id]
-          delete codex.instructions[id]
-        }
-        codex.events.push(...historical.events.filter(event => !exactMarkers.has(event.sessionId?.toLowerCase())))
-        codex.usage = {...historical.usage,...codex.usage}
-        codex.instructions = {...historical.instructions,...codex.instructions}
-        for (const id of new Set([...Object.keys(codex.usage), ...Object.keys(codex.instructions)])) {
-          if (!hidden.has(exactMarkers.get(id.toLowerCase()))) continue
-          delete codex.usage[id]
-          delete codex.instructions[id]
-        }
-        codex.limits = historical.limits
-      }
-      const claude = mode === '--claude'
-        ? await claudeEvents(workspace,crew,claudeRoot || undefined,providerScope) : empty
-      const byTime = (a,b) => String(a.time).localeCompare(String(b.time))
-      const native = [...codex.events, ...claude.events].filter(visible).sort(byTime)
-      // Session markers survive the cap so every conversation stays selectable.
-      const recent = new Set(native.slice(-2000))
-      const available = new Set(native.filter(event => event.marker).map(event => event.session + '/' + event.sessionId))
-      const launches = linkLaunches(crew, claude.launches ?? new Map(),available)
-      const linkable = etendo ? new Set(codex.events.filter(event => event.marker && event.provider === 'Codex' && visible(event)).map(event => event.session + '/' + event.sessionId)) : available
-      const linked = project ? linkListeners(launches,project.bindings,linkable) : launches
-      const events = [...linked, ...native.filter(e => e.marker || recent.has(e))].sort(byTime)
+      const feed = await projectFeed()
+      const {events, archived, allCrew, codex, claude, visible, native, instructions, progressEvents, runs, taskData, queue} = feed
       recentMarkers = native.filter(event => event.marker && event.sessionId)
-      const instructions = {...codex.instructions, ...claude.instructions}
       agentSummaries?.observe(native,instructions)
-      const progressEvents = project && !etendo ? [...linked, ...native.filter(event => event.marker)] : linked
-      const [catalog, runs] = await Promise.all([
+      await flowApi.enrichFlowHistory(state, taskData.taskHistory, runs, claude.events.filter(visible))
+      const [boardMonitor, scheduled, catalog, repoPlans] = await Promise.all([
+        boardMetadata(),
+        schedulePreview(state).catch(() => []),
         flowCatalog(state,workspace).catch(() => ({flowTemplates:null,flowAfter:{},flowVersions:{},completionRoles:[]})),
-        flowApi.flowViews(state).catch(() => null),
+        planAvailability(),
       ])
       const flowData = {schedulerControl:schedulerControl?.(), ...catalog, flows:runs, flowNames:Object.keys(catalog.flowTemplates ?? {})}
-      const taskData = await groupedTaskView(state, events.map(event => event.session)
-        .concat(etendo ? (runs ?? []).map(run => run.task) : []))
-      await flowApi.enrichFlowHistory(state, taskData.taskHistory, runs, claude.events.filter(visible))
-      const [boardMonitor, scheduled] = await Promise.all([
-        import('./board-operations.mjs').then(({readBoardMetadata}) => readBoardMetadata({workspace,state})).catch(() => ({enabled:false})),
-        schedulePreview(state).catch(() => []),
-      ])
+      const taskInspection = await inspectionTargets(feed,boardMonitor)
       // Counts only: the proposals themselves are loaded by the page on demand.
       const humanQueue = await humanActionQueue()
       const body = JSON.stringify({...flowData, ...taskData, runnerVersion:await runnerVersion(),
-        boardMonitor, schedulePreview:scheduled, ...(humanQueue ? {humanActions:summarizeHumanActions(humanQueue)} : {}),
+        boardMonitor, schedulePreview:scheduled, taskInspection, repoPlans, ...(humanQueue ? {humanActions:summarizeHumanActions(humanQueue)} : {}),
         events:events.map(({executionId,live,lastActivity,...event}) => event),
-        progress:progress(progressEvents,{etendo}), queue:etendo ? await reviewQueue(state) : [], queueControl:etendo ? await reviewQueueControl(state) : null, ...(operator ? {operatorReady:await readyLaunchTickets(workspace)} : {}), ...(etendo ? {...await placementReport(), taskLocks:await lockReport()} : {}), usage:{...codex.usage, ...claude.usage}, instructions, ...(agentSummaries ? {threadSummaries:agentSummaries.snapshot()} : {}),
+        progress:progress(progressEvents,{etendo}), queue, queueControl:etendo ? await reviewQueueControl(state) : null, ...(operator ? {operatorReady:await readyLaunchTickets(workspace)} : {}), ...(etendo ? {...await placementReport(), taskLocks:await lockReport()} : {}), usage:{...codex.usage, ...claude.usage}, instructions, ...(agentSummaries ? {threadSummaries:agentSummaries.snapshot()} : {}),
         limits:codex.limits ?? [], optimization:etendo ? await optimizationReports(log) : await projectOptimization(state,allCrew), archived, changes:await scanChanges(),
         files:await crewFiles(workspace, Object.values(instructions).map(item => item.role))})
       headers.ETag = '"' + createHash('sha256').update(body).digest('base64url') + '"'
