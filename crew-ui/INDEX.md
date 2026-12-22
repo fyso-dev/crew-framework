@@ -18,6 +18,18 @@ Cases 1 to 3, and `blocked` or `approval` in case 5, need attention. Status is n
 
 Visible labels: a finished run says **Terminó** (was **Finalizó** or **Ejecución finalizada**), with **Etapa bloqueada** or **Etapa rechazada** only if the flow recorded it for that run. A failed run says **La ejecución falló** (was **Falló** or **Ejecución fallida**). A long opening request is collapsed behind **Ver encargo completo** / **Ver menos**.
 
+## Appearance
+
+**Apariencia** chooses the skin: **Crew** (the default) or **VS Code** (dark). It is in the top bar, and at 1100 px and below in the sidebar with the other view controls. The choice stays in this browser (`localStorage['crew-skin']`) and reaches its other tabs; an unknown value or blocked storage means **Crew**. Changing it keeps drafts, focus, scroll and open panels.
+
+To add a skin:
+
+1. Add its name and label to `crewSkins` in the script at the top of `index.html`.
+2. Add a `:root[data-skin=NAME]` block after `:root`, with custom properties and `color-scheme` only. Give a value to every color token, the corner tokens (`--fy-r1`, `--fy-r2`, `--fy-r4`, `--fy-r-grip`) and `--fy-pill`, and the two `--fy-backdrop*` tokens again on `:root[data-skin=NAME] ::backdrop`.
+3. Set compact control heights inside `@media not all and (any-pointer:coarse)`, so touch keeps its sizes.
+
+The selector and the tests read `crewSkins`, so a new skin is checked for contrast and missing tokens with no other change.
+
 ## Ticket view
 
 **Status.** The status sits beside the ticket title. **Seguimiento** does not show it there.
