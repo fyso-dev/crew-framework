@@ -45,6 +45,9 @@ function simulator({port,password}) {
   const removed = []
   const control = {
     starts, mutations, errors, removed,
+    // When each human task completion was requested, and how many of the next ones Dagu refuses.
+    attempts:[],
+    refusals:0,
     // Real Dagu queues a resumed run before its next checkpoint opens. A queued run can be taken off the queue.
     queueCompletions:false,
     offline:false,
@@ -104,6 +107,13 @@ function simulator({port,password}) {
       const body = await request.json()
       assert.deepEqual(Object.keys(body),['receipt'])
       assert.match(body.receipt,/^[a-zA-Z0-9_-]+$/)
+      if (verb === 'complete') {
+        control.attempts.push({nodeId,at:Date.now()})
+        if (control.refusals) {
+          control.refusals--
+          return failure(409,'Human task is not waiting')
+        }
+      }
       const iteration = node.approvalIteration
       const expectedIteration = url.searchParams.get('expectedIteration')
       const response = {dagName:name,dagRunId:id,stepId:nodeId}

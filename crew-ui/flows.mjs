@@ -223,12 +223,18 @@ export async function flowPlans(state) {
 export async function listFlows(state) { return Object.keys(await flowTemplates(state)) }
 
 // Pinned steps may hold a combined instruction, so only a save applies the project's own limit.
+// What Crew writes itself when a design is approved. Nobody else is asked for the evidence of that stage.
+const designFields = ['plan','sha256','summary','head']
+
 async function validate(workspace, state, flow, steps, limit = combinedInstruction) {
   shape(flow, steps, limit)
   const roles = await developmentRoles(workspace)
   const policy = await readWorkflow(state)
   if (policy.taskWorkflowError) throw Error(policy.taskWorkflowError)
-  for (const [i, {agent, status}] of steps.entries()) {
+  for (const [i, {agent, status, interactive}] of steps.entries()) {
+    if (interactive && policy.flowPolicy?.requiredEvidence?.[status]?.some(field => !designFields.includes(field)))
+      throw Error('Crew writes the evidence of the ' + status + ' stage: requiredEvidence.' + status +
+        ' accepts only plan, sha256, summary and head')
     if (!roles.includes(agent) || !Object.hasOwn(policy.taskStatusLabels, status) ||
         (policy.taskRoles[status] && policy.taskRoles[status] !== agent)) throw Error('Unknown or mismatched flow role or status')
     const rule = policy.taskRetry
@@ -340,6 +346,15 @@ async function requireIdle(state, run) {
   for (const session of sessions) {
     const lock = await classifyLock(state, run.adapter === 'etendo' && session === run.task ? session : 'session-' + session)
     if (lock && lock.state !== 'stale') throw Object.assign(Error('Task session busy: ' + session), {code:'busy'})
+  }
+}
+
+// For the page a busy session is a conflict, not a failure.
+async function requireFree(state, run) {
+  try { await requireIdle(state,run) }
+  catch (error) {
+    if (error.code === 'busy') error.status = 409
+    throw error
   }
 }
 
@@ -1028,13 +1043,16 @@ async function resumeNeverStarted(state,run) {
 // Only a positive answer counts: a failing `ps` says nothing about whether the process is gone.
 async function processGone({pid,started}) {
   if (!Number.isSafeInteger(pid) || pid <= 1) return false
+  // A pid is not reused while its process group has members. So a process with this pid that started at another
+  // time proves that the recorded runner is gone, and its group with it.
+  const live = await processIdentity(pid)
+  if (live && started) return live.started !== started
   // The runner leads its own process group, and a background command it started can outlive it.
   try { process.kill(-pid,0); return false }
   catch (error) { if (error.code !== 'ESRCH') return false }
   try { process.kill(pid,0) }
   catch (error) { return error.code === 'ESRCH' }
-  const live = await processIdentity(pid)
-  return Boolean(live && started && live.started !== started)
+  return false
 }
 
 // A conversation that cannot be continued, such as a rejected --resume or one too long to load, ends its process
@@ -1142,13 +1160,15 @@ async function acceptOutput(state,run,receipt) {
   // Only the plan the person approved, byte for byte and already in the issue, lets the conversation end.
   const approved = last === 'CREW_RESULT: OK' && interactive
   if (approved && !(await hasApprovedPlan(state,run) && inIssue(run))) return stop(state,run,noApproval,true)
-  if (!run.policy?.strict || last === 'CREW_RESULT: BLOCKED') run.handoff = output.join('\n').trim().slice(-1000)
+  // A design passes on what it was handed, such as the findings that sent the task back to it.
+  const passesOn = interactive && (last === 'CREW_RESULT: BLOCKED' || (approved && Boolean(run.handoff?.trim())))
+  if (!passesOn && (!run.policy?.strict || last === 'CREW_RESULT: BLOCKED')) run.handoff = output.join('\n').trim().slice(-1000)
   if (last === 'CREW_RESULT: BLOCKED') return stop(state, run, last, true)
   if (approved) {
     // Crew knows what was approved, so the designer is not asked for evidence.
     run.evidence = designEvidence(run)
     if (run.policy?.strict) {
-      run.handoff = run.evidence.summary
+      handOverDesign(run)
       const blocked = await blockOnInvalidBoardEvidence(state,run,run.evidence,true)
       if (blocked) return blocked
     }
@@ -1248,11 +1268,7 @@ async function confirmWait(state,run,attemptId,outcome) {
   await validate(dirname(state),state,run.flow,run.steps)
   try { await humanWaitReceipt(state,run,attemptId) }
   catch { return notSent(stop(state,run,invalidHumanWait,true)) }
-  try { await requireIdle(state,run) }
-  catch (error) {
-    if (error.code === 'busy') error.status = 409
-    throw error
-  }
+  await requireFree(state,run)
   try { await verifyFlowCheckpoint(state,run) }
   catch (error) {
     if (error.code === 'dagu_conflict') return notSent(daguConflict(state,run))
@@ -1290,10 +1306,15 @@ export async function answerDesign({state,task,attemptId,text,claudeRoot = claud
     const {sessionId} = run
     // Without its transcript the conversation cannot be resumed: a fresh designer reads the record.
     const resume = await nativeTranscript(claudeRoot,sessionId) ? {sessionId,previousJobId:attemptId,round} : null
+    // Asking for changes withdraws an approval that had not moved the stage on. That is saved first, so an answer
+    // that cannot be delivered never leaves it valid.
+    if (run.planApproval?.attemptId === attemptId) {
+      delete run.planApproval
+      delete run.publishError
+      await writeJson(file(state,task),run)
+    }
     await writeTaskFile(state,run,answerFile(round),text)
     await recordTurn(state,task,{round,by:'owner',text,at:new Date().toISOString()})
-    // Asking for changes withdraws an approval that had not moved the stage on.
-    if (run.planApproval?.attemptId === attemptId) delete run.planApproval
     record(run,'human-answer',undefined,'local-ui')
     run.timeline.at(-1).round = round
     let queued
@@ -1315,15 +1336,18 @@ const maxTitle = 120
 const longTitle = 'The plan title must have at most ' + maxTitle + ' characters.'
 const unpublished = 'The plan is approved but the design has not moved on. Retry to continue.'
 
-// What the page showed for one wait and one plan text. An approval must match it, and the publication
-// overwrites the issue only where it still has these values.
+// What a page displayed last for one wait and one plan text. An approval must name the same issue values, and the
+// publication overwrites the issue only where it still has them.
 const shownPath = (state,task) => join(folder(state),'shown',task + '.json')
+const digestOf = ({title,type,labels,parent,body}) =>
+  createHash('sha256').update(JSON.stringify([title,type,labels,parent,body])).digest('hex')
 
 const inIssue = run => !run.issue || run.issue.published === run.planApproval?.sha256
 const designEvidence = run => ({summary:run.planSummary ?? 'Approved plan', plan:run.plan,
   sha256:run.planApproval.sha256,
   // A linked pull request keeps its pinned head: the design changed no code.
   ...(run.board?.type === 'PullRequest' ? {head:run.board.head} : {})})
+const handOverDesign = run => { if (!run.handoff?.trim()) run.handoff = run.evidence.summary }
 const publishFailure = run => ({message:run.publishError.message, canRetry:run.publishError.code !== 'changed'})
 
 async function projectOrigin(state) {
@@ -1361,7 +1385,7 @@ export async function designView(state,task,{origin} = {}) {
   const wait = run.status === 'waiting-human' && isHumanWait(run.humanWait) ? run.humanWait : null
   const turns = await readConversation(state,task)
   const conversation = turns.map(({round,by,text,at}) => ({round,by,text:redact(text),at}))
-  let parsed, planError, issueError, missing = [], changes = [], shown
+  let parsed, planError, issueError, issueDigest, missing = [], changes = []
   try { parsed = await readPlan({root:await taskRoot(state,run),path:run.plan}) }
   catch (error) {
     if (error.code !== 'ENOENT') planError = safeMessage(error,'Crew could not read the plan')
@@ -1370,24 +1394,24 @@ export async function designView(state,task,{origin} = {}) {
     try { ({missing, planError} = await planProblems(state,parsed)) }
     catch (error) { issueError = safeMessage(error,'Crew could not read the issue configuration') }
   }
-  if (wait?.planReady && parsed && !issueError) {
-    shown = {attemptId:run.jobId, sha256:parsed.sha256}
-    if (run.issue) {
+  if (wait?.planReady && parsed) {
+    let shown = issueError ? null : {attemptId:run.jobId, sha256:parsed.sha256}
+    if (shown && run.issue) {
       try {
         const tracker = origin ?? await projectOrigin(state)
         const current = await tracker.read(run.issue.key)
         changes = fieldChanges(tracker.fields ?? issueFields,current,parsed.issue)
         const {title,type,labels,parent,body} = current
         shown.issue = {title,type,labels,parent,body}
+        issueDigest = digestOf(shown.issue)
       } catch (error) {
         issueError = safeMessage(error,'Crew could not read the issue')
-        shown = undefined
+        shown = null
       }
     }
-    // The first display wins. A value that changed since then is refused by the publication, never overwritten.
-    const previous = shown && await read(shownPath(state,task))
-    if (shown && (previous?.attemptId !== shown.attemptId || previous.sha256 !== shown.sha256))
-      await writeJson(shownPath(state,task),shown)
+    // The last display wins. One that could not read the issue leaves nothing to approve.
+    if (shown) await writeJson(shownPath(state,task),shown)
+    else await rm(shownPath(state,task),{force:true})
   }
   const publishError = !wait ? undefined : run.publishError ? publishFailure(run) :
     run.planApproval?.attemptId === run.jobId ? {message:unpublished,canRetry:true} : undefined
@@ -1397,19 +1421,22 @@ export async function designView(state,task,{origin} = {}) {
     plan:parsed ? {text:parsed.text,sha256:parsed.sha256} : null, changes, missing,
     approved:Boolean(parsed && run.planApproval?.sha256 === parsed.sha256), conversation,
     ...(run.issue ? {issue:{key:run.issue.key,url:run.issue.url}} : {}),
+    ...(issueDigest ? {issueDigest} : {}),
     ...(publishError ? {publishError} : {}), ...(planError ? {planError} : {}), ...(issueError ? {issueError} : {})}
 }
 
 // Writes the approved plan to the issue. A failure is recorded on the run, which stays in design.
 async function publishPlan(state,run,origin) {
   const {task,issue} = run
+  let first = false
   try {
     const plan = await readPlan({root:await taskRoot(state,run),path:run.plan})
     if (plan.sha256 !== run.planApproval.sha256) refuse('The plan changed since it was approved')
     const tracker = origin ?? await projectOrigin(state)
     const {key,created,expected} = issue
     const attempted = Boolean(issue.publishAttempted)
-    if (!attempted && issue.before === undefined) issue.before = (await tracker.read(key)).body
+    first = !attempted
+    if (first && issue.before === undefined) issue.before = (await tracker.read(key)).body
     // Saved before the call: after a crash the next publication knows this one may have reached the tracker.
     issue.publishAttempted = true
     await writeJson(file(state,task),run)
@@ -1424,6 +1451,11 @@ async function publishPlan(state,run,origin) {
     await writeJson(file(state,task),run)
     return true
   } catch (error) {
+    // The origin proves that this first attempt sent nothing, so there is no earlier write to protect.
+    if (first && error.unwritten) {
+      delete issue.publishAttempted
+      delete issue.before
+    }
     run.publishError = {message:safeMessage(error,'Crew could not publish the plan'),
       ...(error.code === 'changed' ? {code:'changed'} : {})}
     run.updatedAt = new Date().toISOString()
@@ -1439,14 +1471,15 @@ async function advanceApproved(state,run,origin) {
   if (!inIssue(run) && !await publishPlan(state,run,origin)) return view(run)
   delete run.publishError
   run.evidence = designEvidence(run)
-  run.handoff = run.evidence.summary
+  handOverDesign(run)
   await finishStage(state,run,'CREW_RESULT: OK')
   return view(await read(file(state,run.task)))
 }
 
 const notApproved = 'The plan was not approved.'
 
-export async function approveDesign({state,task,attemptId,sha256,origin}) {
+// `issueDigest` is the one `designView` returned with what the person is looking at. A run without an issue has none.
+export async function approveDesign({state,task,attemptId,sha256,issueDigest,origin}) {
   const invalid = 'Invalid or stale approval'
   if (!name(task) || !uuidPattern.test(attemptId) || !hashPattern.test(sha256)) refuse(invalid)
   return withTaskClaim(state,task,async () => {
@@ -1466,7 +1499,8 @@ export async function approveDesign({state,task,attemptId,sha256,origin}) {
       if (planError) refuse(planError)
     }
     const shown = await read(shownPath(state,task))
-    if (shown?.attemptId !== attemptId || shown.sha256 !== sha256 || (run.issue && !shown.issue))
+    if (shown?.attemptId !== attemptId || shown.sha256 !== sha256 ||
+        (run.issue && (!shown.issue || digestOf(shown.issue) !== issueDigest)))
       refuse('Review the plan and the issue before approving.')
     // The approval is on record before anything is published.
     run.planApproval = await approvePlan({state,task,attemptId,plan,shownSha256:sha256})
@@ -1529,7 +1563,7 @@ export async function restoreDesign({state,task,attemptId}) {
       if ((await taskView(state,[task])).taskStatuses[task] !== status) refuse('Task status changed')
       await validate(dirname(state),state,run.flow,run.steps)
     }
-    await requireIdle(state,run)
+    await requireFree(state,run)
     if (stopped) await verifyFlowCheckpoint(state,run)
     const root = await taskRoot(state,run)
     try { await restorePlan({state,root,path:run.plan,approval:run.planApproval}) }
@@ -1547,11 +1581,7 @@ export async function restoreDesign({state,task,attemptId}) {
 
 // Discarding while something still runs would leave an agent working on a task that another run may take.
 async function requireStopped(state,run) {
-  try { await requireIdle(state,run) }
-  catch (error) {
-    if (error.code === 'busy') error.status = 409
-    throw error
-  }
+  await requireFree(state,run)
   if (!run.jobId) return
   const claimed = await readdir(join(state,'scheduler','claimed')).catch(missing)
   if (claimed?.some(entry => entry.startsWith(run.jobId + '.'))) refuse('The stage is being dispatched. Try again.')

@@ -16,11 +16,12 @@ import {fileURLToPath} from 'node:url'
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 
 import {daguConnection} from './dagu-local.mjs'
-import {advanceFlows, answerDesign, approveDesign, designView, discardDesign, flowViews, publishDesign,
+import {advanceCiWaits, advanceFlows, answerDesign, approveDesign, designView, discardDesign, flowViews, publishDesign,
   restoreDesign, retryFlow, startFlow} from './flows.mjs'
 import {issueOrigin} from './issue-origin.mjs'
 import {archiveFlowLaunchRecord, readLaunchRecord, writeLaunchRecord} from './operator.mjs'
-import {cancelJob, listJobs, runDue} from './scheduler.mjs'
+import {processIdentity} from './processes.mjs'
+import {cancelJob, listJobs, maxPendingJobs, runDue} from './scheduler.mjs'
 import {acquireLock} from './task-locks.mjs'
 import {setTaskStatus, taskView} from './task-status.mjs'
 
@@ -108,10 +109,10 @@ async function project(t, {definition = designed, withIssue = true, native = fal
       const sessionId = job.nativeId ?? randomUUID(), pid = 2147483647-dispatched.length
       const label = 'claude-'+sessionId.slice(0,8)
       const resume = job.target.kind === 'claude-session'
+      const previous = (job.humanResume ?? job.ciResume)?.previousJobId
       const live = join(state,'live.log'), log = join(state,'operator-chat',session+'-'+sessionId+'.log')
       const offsets = resume ? {outputOffset:(await stat(log)).size, liveLogOffset:(await stat(live)).size} : {}
-      if (resume) await archiveFlowLaunchRecord(state,job.humanResume.previousJobId,
-        await readLaunchRecord(state,session,sessionId))
+      if (resume) await archiveFlowLaunchRecord(state,previous,await readLaunchRecord(state,session,sessionId))
       await writeLaunchRecord(state,{ticket:session,agent,sessionId,pid,label,resume,flowJobId:job.id,...offsets})
       await writeFile(join(claudeRoot,'fixture',sessionId+'.jsonl'),'{}\n')
       const row = [new Date().toISOString(),session,'requested_by='+agent,label].join('  ')+'  '
@@ -123,9 +124,13 @@ async function project(t, {definition = designed, withIssue = true, native = fal
     await advanceFlows(state)
   }
   // What the page does: it shows the design, and the person acts on what was shown.
-  const show = (options = {}) => designView(state,task,{origin,...options})
-  const approve = async (sha256, options = {}) => approveDesign({state,task,origin,
-    attemptId:(await run()).jobId, sha256:sha256 ?? (await show()).plan.sha256, ...options})
+  let page
+  const show = async (options = {}) => page = await designView(state,task,{origin,...options})
+  const approve = async (sha256, options = {}) => {
+    sha256 ??= (await show()).plan.sha256
+    return approveDesign({state,task,origin,attemptId:(await run()).jobId,sha256,issueDigest:page?.issueDigest,
+      ...options})
+  }
   const publish = async () => publishDesign({state,task,origin,attemptId:(await run()).jobId})
   const restore = async () => restoreDesign({state,task,attemptId:(await run()).jobId})
   const discard = async () => discardDesign({state,task,attemptId:(await run()).jobId})
@@ -312,13 +317,79 @@ test('an issue changed after it was shown needs a new approval that shows it', a
   assert.equal((await p.run()).issue.before,requirement+' And per user.')
 })
 
+const approval = (p, shown, issueDigest = shown.issueDigest) => approveDesign({state:p.state,task,origin:p.origin,
+  attemptId:shown.attemptId,sha256:shown.plan.sha256,issueDigest})
+
+test('a page showing older issue values cannot approve over them, whatever another page did', async t => {
+  const p = await offered(t)
+  const first = await p.show(), second = await p.show()
+  assert.match(first.issueDigest,/^[a-f0-9]{64}$/)
+  assert.equal(first.issueDigest,second.issueDigest)
+  p.jira.issue.summary = 'Renamed by someone'
+  // The first page approves, learns that the issue changed, and reads it again.
+  assert.equal((await approval(p,first)).publishError.canRetry,false)
+  const current = await p.show()
+  assert.notEqual(current.issueDigest,first.issueDigest)
+  // The second page still shows the old title, and the record now holds the new one.
+  await assert.rejects(approval(p,second),refused(/Review the plan/))
+  assert.equal(p.jira.issue.summary,'Renamed by someone')
+  assert.equal(p.jira.writes().length,0)
+  await assert.rejects(approveDesign({state:p.state,task,origin:p.origin,attemptId:current.attemptId,
+    sha256:current.plan.sha256}),refused(/Review the plan/))
+  for (const digest of ['',null,'a'.repeat(64)])
+    await assert.rejects(approval(p,current,digest),refused(/Review the plan/),String(digest))
+  assert.equal((await approval(p,current)).status,'queued')
+})
+
+test('another page reading the issue again withdraws what the older page showed', async t => {
+  const p = await offered(t)
+  const older = await p.show()
+  p.jira.issue.summary = 'Renamed by someone'
+  await p.show()
+  await assert.rejects(approval(p,older),refused(/Review the plan/))
+  assert.deepEqual(await p.approvals(),[])
+  assert.equal(p.jira.writes().length,0)
+})
+
+test('a display that cannot read the issue leaves nothing to approve', async t => {
+  const p = await offered(t)
+  const older = await p.show()
+  p.jira.control.fail = () => 500
+  const failed = await p.show()
+  assert.ok(failed.issueError && !('issueDigest' in failed))
+  p.jira.control.fail = undefined
+  await assert.rejects(approval(p,older),refused(/Review the plan/))
+  assert.deepEqual(await p.approvals(),[])
+})
+
+// --- A publication refused before writing ---
+
+test('a refusal before the first write does not count as an attempt', async t => {
+  const p = await offered(t)
+  const shown = await p.show()
+  p.jira.issue.description = requirement+' And per user.'
+  assert.equal((await approval(p,shown)).publishError.canRetry,false)
+  assert.equal(p.jira.writes().length,0)
+  const {issue} = await p.run()
+  assert.ok(!('publishAttempted' in issue) && !('before' in issue),JSON.stringify(issue))
+  // Nothing was written, so editing the description again is not a lost section.
+  p.jira.issue.description = requirement+' And per team.'
+  const view = await p.approve()
+  assert.equal(view.status,'queued',view.publishError?.message)
+  assert.ok(p.jira.issue.description.endsWith(requirement+' And per team.'))
+  assert.equal((await p.run()).issue.before,requirement+' And per team.')
+})
+
 test('a second approval keeps the body captured before the first write', async t => {
   const p = await offered(t)
   p.jira.control.fail = method => method === 'PUT' ? 500 : 0
   await p.approve()
   p.jira.control.fail = undefined
+  // The tracker answered a write with an error: whether it landed is not proven.
+  assert.equal((await p.run()).issue.publishAttempted,true)
   p.jira.issue.summary = 'Renamed by someone'
   assert.equal((await p.publish()).publishError.canRetry,false)
+  assert.equal((await p.run()).issue.publishAttempted,true)
   p.jira.issue.description = 'Another description'
   await p.approve()
   assert.equal((await p.run()).issue.before,requirement)
@@ -337,6 +408,21 @@ test('answering after a failed publication withdraws the approval', async t => {
   assert.deepEqual([(await p.view()).status,(await p.view()).reason],['blocked','The plan has no valid approval'])
   assert.equal(p.dagu.mutations.length,0)
   assert.equal(p.jira.writes().length,1)
+})
+
+test('a withdrawn approval stays withdrawn when the answer cannot be queued', async t => {
+  const p = await offered(t)
+  p.jira.control.fail = method => method === 'PUT' ? 500 : 0
+  await p.approve()
+  p.jira.control.fail = undefined
+  const fillers = Array.from({length:maxPendingJobs},(_,i) => join(p.state,'scheduler','pending','padding-'+i+'.json'))
+  await Promise.all(fillers.map(path => writeFile(path,'{}')))
+  await assert.rejects(p.answer('Change the limit'),error => error.code === 'queue-full')
+  const run = await p.run()
+  assert.equal(run.status,'waiting-human')
+  assert.ok(!('planApproval' in run) && !('publishError' in run))
+  await Promise.all(fillers.map(path => rm(path)))
+  await assert.rejects(p.publish(),refused(/no approved plan/i))
 })
 
 test('an approved plan that the designer confirms is refused until it is in the issue', async t => {
@@ -415,32 +501,120 @@ test('restore brings back the approved text while the publication is still pendi
   assert.equal((await p.publish()).status,'queued')
 })
 
+test('restore reports a busy session as a conflict', async t => {
+  const p = await offered(t)
+  await p.approve()
+  await appendFile(p.planFile,'Changed.\n')
+  await p.tick()
+  const lock = await acquireLock(p.state,task,process.pid,'session-'+task)
+  await assert.rejects(p.restore(),error => error.status === 409 && error.code === 'busy')
+  await lock.release()
+  assert.equal((await p.restore()).status,'queued')
+})
+
+// A dev stage waiting for a check is resumed by the scheduler, not by the person.
+test('an edited plan blocks a CI resume before launch', async t => {
+  const p = await offered(t)
+  const sha = 'a'.repeat(40)
+  const path = process.env.PATH
+  process.env.PATH = p.workspace+':'+path
+  t.after(() => { process.env.PATH = path })
+  await writeFile(join(p.workspace,'gh'),`#!${process.execPath}
+process.stdout.write(JSON.stringify({state:'OPEN',headRefOid:'${sha}',
+  statusCheckRollup:[{__typename:'CheckRun',name:'Tests',status:'COMPLETED',conclusion:'SUCCESS'}]}))
+`,{mode:0o700})
+  await p.approve()
+  await p.tick(() => 'Handoff\nCREW_WAIT_CI: '+JSON.stringify({repo:'example/repo',pr:48,sha,check:'Tests',minutes:5})+
+    '\nCREW_RESULT: WAIT_CI\n')
+  assert.equal((await p.view()).status,'waiting-ci',(await p.view()).reason)
+  await appendFile(p.planFile,'Changed.\n')
+  await advanceCiWaits(p.state)
+  assert.equal((await p.view()).status,'queued',(await p.view()).reason)
+  await p.tick()
+  const view = await p.view()
+  assert.deepEqual([view.status,view.reason,view.step,view.canRestorePlan],
+    ['blocked','The approved plan changed',2,true])
+  assert.equal(p.dispatched.length,2)
+  assert.equal((await p.restore()).status,'queued')
+  await p.tick()
+  assert.equal((await p.view()).step,3)
+})
+
 test('restore is refused without a stopped or pending approval', async t => {
   const p = await offered(t)
   await assert.rejects(p.restore(),refused())
 })
 
-for (const [mode,workflow] of [['a relaxed policy',undefined],['a strict policy',{flowPolicy:{strict:true}}]]) {
-  test('a return through design with an unchanged plan passes on OK: '+mode, async t => {
+const findings = 'Missing the limit per user.'
+// Under a strict policy the findings travel in the evidence, otherwise in what the reviewer wrote.
+const stageOutput = (workflow, text, result) => () => text+'\n'+
+  (workflow ? 'CREW_EVIDENCE: '+JSON.stringify({summary:text})+'\n' : '')+'CREW_RESULT: '+result+'\n'
+const receivesFindings = p => {
+  const {prompt,target} = p.dispatched.at(-1)
+  assert.equal(target.agent,'developer')
+  assert.match(prompt,/Missing the limit per user\./)
+  assert.ok(Buffer.byteLength(prompt) <= 4000)
+}
+
+const policies = [['a relaxed policy',undefined],['a strict policy',{flowPolicy:{strict:true}}]]
+for (const [mode,workflow] of policies) {
+  // Review sends the task back to the design, and development needs to know why.
+  const returned = async t => {
     const p = await offered(t,{definition:returning,workflow})
     await p.approve()
-    const evidence = (extra = {}) => workflow ?
-      'CREW_EVIDENCE: '+JSON.stringify({summary:'Done',...extra})+'\n' : ''
-    await p.tick(() => 'Handoff\n'+evidence()+'CREW_RESULT: OK\n')
-    await p.tick(() => 'Missing the limit.\n'+evidence()+'CREW_RESULT: REJECTED\n')
-    let view = await p.view()
+    await p.tick(stageOutput(workflow,'Done','OK'))
+    await p.tick(stageOutput(workflow,findings,'REJECTED'))
+    const view = await p.view()
     assert.deepEqual([view.status,view.step],['queued',1],view.reason)
-    const written = p.jira.writes().length
-
-    await p.tick(() => 'The plan already covers it.\nCREW_RESULT: OK\n')
-    view = await p.view()
+    return p
+  }
+  const developAgain = async p => {
+    const view = await p.view()
     assert.deepEqual([view.status,view.step],['queued',2],view.reason)
+    await p.tick(stageOutput(workflow,'Fixed','OK'))
+    receivesFindings(p)
+  }
+
+  test('a return through design with an unchanged plan passes on OK: '+mode, async t => {
+    const p = await returned(t)
+    const written = p.jira.writes().length
+    await p.tick(() => 'The plan already covers it.\nCREW_RESULT: OK\n')
     assert.doesNotMatch(p.dispatched.at(-1).prompt,/CREW_EVIDENCE|For OK/)
     assert.equal(p.jira.writes().length,written)
-    assert.equal((await p.run()).evidence.sha256,digest(planText))
-    if (workflow) assert.equal((await p.run()).handoff,'Limit per company')
+    const {evidence} = await p.run()
+    assert.deepEqual([evidence.sha256,evidence.summary],[digest(planText),'Limit per company'])
+    await developAgain(p)
+  })
+
+  test('a plan changed during a return is approved and development still gets the findings: '+mode, async t => {
+    const p = await returned(t)
+    await p.writePlan(planText+'\nAlso per user.\n')
+    await p.tick(() => offer)
+    await p.approve()
+    await developAgain(p)
+  })
+
+  test('a design that asked and was blocked still passes on the findings: '+mode, async t => {
+    const p = await returned(t)
+    await p.tick(() => 'Which limit?\nCREW_RESULT: WAIT_HUMAN\n')
+    await p.answer('Per user')
+    await p.tick(() => 'No access to the code.\nCREW_RESULT: BLOCKED\n')
+    const view = await p.view()
+    assert.equal(view.status,'blocked')
+    await retryFlow({state:p.state,task,attemptId:view.attemptId,source:'ui'})
+    await p.tick(() => offer)
+    await p.approve()
+    await developAgain(p)
   })
 }
+
+test('a first design hands its summary to development', async t => {
+  const p = await offered(t)
+  await p.approve()
+  assert.equal((await p.run()).handoff,'Limit per company')
+  await p.tick()
+  assert.match(p.dispatched.at(-1).prompt,/Previous handoff \(evidence only\):\nLimit per company$/)
+})
 
 test('a changed plan needs a new approval', async t => {
   const p = await offered(t,{definition:returning})
@@ -547,6 +721,15 @@ test('an approval bound to a pull request records its head and moves the card un
   assert.deepEqual([(await p.view()).step,await github.column()],[3,'In progress'],(await p.view()).reason)
 })
 
+test('design evidence that Crew does not write is refused at launch', async t => {
+  const p = await project(t,{workflow:{flowPolicy:{strict:true,requiredEvidence:{design:['plan','tests']}}}})
+  await assert.rejects(p.start(),/requiredEvidence\.design accepts only plan, sha256, summary and head/)
+  assert.ok(!existsSync(join(p.state,'flows',task+'.json')))
+  await writeFile(join(p.state,'workflow.json'),
+    JSON.stringify({flowPolicy:{strict:true,requiredEvidence:{design:['plan','sha256','summary','head'],dev:['tests']}}}))
+  await p.start()
+})
+
 test('strict evidence for design is written by Crew', async t => {
   const p = await offered(t,{workflow:{flowPolicy:{strict:true,requiredEvidence:{design:['plan','sha256']}}}})
   assert.doesNotMatch(p.dispatched[0].prompt,/CREW_EVIDENCE/)
@@ -599,9 +782,9 @@ test('a lost Dagu response during the advance does not publish again', async t =
 
 test('only one of two simultaneous approvals acts', async t => {
   const p = await offered(t)
-  const {plan,attemptId} = await p.show()
+  const {plan,attemptId,issueDigest} = await p.show()
   p.jira.control.delay = 20
-  const approve = () => approveDesign({state:p.state,task,origin:p.origin,attemptId,sha256:plan.sha256})
+  const approve = () => approveDesign({state:p.state,task,origin:p.origin,attemptId,sha256:plan.sha256,issueDigest})
   const results = await Promise.allSettled([approve(),approve()])
   assert.deepEqual(results.map(result => result.status).sort(),['fulfilled','rejected'])
   assert.equal(results.find(result => result.status === 'rejected').reason.status,409)
@@ -616,10 +799,10 @@ for (const [other,act] of [
   ['a discard',(p,attemptId) => discardDesign({state:p.state,task,attemptId})],
 ]) test('an approval racing '+other+' lets only one through', async t => {
   const p = await offered(t)
-  const {plan,attemptId} = await p.show()
+  const {plan,attemptId,issueDigest} = await p.show()
   p.jira.control.delay = 20
   const results = await Promise.allSettled([
-    approveDesign({state:p.state,task,origin:p.origin,attemptId,sha256:plan.sha256}), act(p,attemptId)])
+    approveDesign({state:p.state,task,origin:p.origin,attemptId,sha256:plan.sha256,issueDigest}), act(p,attemptId)])
   assert.deepEqual(results.map(result => result.status).sort(),['fulfilled','rejected'])
   assert.equal(results.find(result => result.status === 'rejected').reason.status,409)
 })
@@ -672,6 +855,28 @@ test('discard takes a resumed run off the Dagu queue', async t => {
   await p.discard()
   assert.equal(p.dagu.removed.length,1)
   assert.deepEqual(p.dagu.mutations.map(({verb}) => verb),['complete'])
+})
+
+test('discard waits between attempts while Dagu refuses to end the run', async t => {
+  const p = await offered(t)
+  p.dagu.refusals = 3
+  assert.equal((await p.discard()).status,'discarded')
+  const at = p.dagu.attempts.map(attempt => attempt.at)
+  assert.ok(at.length > 3)
+  for (let i = 1; i < at.length; i++) assert.ok(at[i]-at[i-1] >= 200,'attempt '+i+' came after '+(at[i]-at[i-1])+' ms')
+})
+
+test('a reused process id does not keep a design from being discarded', async t => {
+  const p = await offered(t)
+  const other = spawn(process.execPath,['-e','setInterval(() => {},1000)'],{stdio:'ignore', detached:true})
+  t.after(() => { try { process.kill(-other.pid,'SIGKILL') } catch { /* already gone */ } })
+  const {sessionId} = await p.view()
+  const record = await readLaunchRecord(p.state,task,sessionId)
+  const {started} = await processIdentity(other.pid)
+  await writeLaunchRecord(p.state,{...record,pid:other.pid,started})
+  await assert.rejects(p.discard(),refused(/may still be running/))
+  await writeLaunchRecord(p.state,{...record,pid:other.pid,started:'Thu Jan  1 00:00:00 1970'})
+  assert.equal((await p.discard()).status,'discarded')
 })
 
 test('discard is refused outside waiting-human', async t => {

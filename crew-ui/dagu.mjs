@@ -299,9 +299,7 @@ export async function endDagu(state, run) {
       if (!/^stage_([1-9]|1[0-2])$/.test(open.step?.id)) throw conflict('Dagu returned an invalid graph checkpoint')
       await request(connection, `${path}/human-tasks/${open.step.id}/complete`, {body:{receipt}, allow:[400, 409]})
       await dequeue()
-      continue
-    }
-    if (status === 'queued') await dequeue()
+    } else if (status === 'queued') await dequeue()
     else if (status === 'running') await request(connection, `${path}/stop`, {body:{}, allow:[400, 404, 409], empty:true})
     await delay(250)
   }

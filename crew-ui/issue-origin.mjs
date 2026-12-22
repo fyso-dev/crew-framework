@@ -116,7 +116,7 @@ export function issueOrigin(config, {run, fetch = globalThis.fetch, env = proces
 
   // `attempted` says an earlier publication of this run may have reached the tracker, and `before` is the body as
   // it was before the run first wrote to it. `expected` is what was shown to whoever approved.
-  async function publish(key, {issue = {}, body, created = false, expected, before, attempted = false} = {}) {
+  async function send(key, {issue = {}, body, created = false, expected, before, attempted = false} = {}, writing) {
     const current = await provider.read(key)
     // An empty header field means "not decided", never "erase it".
     const target = Object.fromEntries(fields.filter(field => issue[field]?.length).map(field => [field, issue[field]]))
@@ -155,12 +155,23 @@ export function issueOrigin(config, {run, fetch = globalThis.fetch, env = proces
     }
     const changes = Object.fromEntries(Object.entries(target).filter(([field, value]) => !same(field, current[field], value)))
     if (!Object.keys(changes).length) return current
+    writing()
     await provider.write(current.key, changes)
     const published = await provider.read(current.key)
     const lost = Object.keys(changes).find(field => !same(field, published[field], changes[field]))
     if (lost === 'body' && !sectionOf(published.body, markers)) throw lostMarkers()
     if (lost) throw issueError('changed', `The tracker did not keep the published ${lost}`)
     return published
+  }
+
+  // An error marked `unwritten` was raised before anything was sent to the tracker.
+  async function publish(key, request) {
+    let sent = false
+    try { return await send(key,request,() => { sent = true }) }
+    catch (error) {
+      if (!sent) error.unwritten = true
+      throw error
+    }
   }
 
   return {
