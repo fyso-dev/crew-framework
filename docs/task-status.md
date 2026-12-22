@@ -53,7 +53,7 @@ Read `ui_snapshot` for the task key, current status, transitions, stage roles an
 }
 ```
 
-Use `waiting` for a pending dependency with a known follow-up. Use `blocked` for required intervention and include `handoff.blocker`. Neither schedules work. Check the returned status for escalation. All handoff fields are optional. Omit unknown facts and secrets. Status changes and handoffs share an atomic write to the existing version 1 status file. The task panel and `ui_snapshot.taskHistory[taskKey]` show up to ten recent entries with timestamps. Earlier entries remain on disk.
+Use `waiting` for a pending dependency with a known follow-up. Use `blocked` for required intervention and include `handoff.blocker`. Neither schedules work. Check the returned status for escalation. All handoff fields are optional. Omit unknown facts and secrets. Status changes and handoffs share an atomic write to the existing version 1 status file. **Entrega**, in the ticket's **⋯** menu, and `ui_snapshot.taskHistory[taskKey]` show up to ten recent entries with timestamps. Earlier entries remain on disk.
 
 Use `"requireEvidence":["done"]` to require a nonempty operator handoff evidence field when entering a stage, including initial assignment. These destinations are disabled in the manual selector. The framework stores the citation. The operator must verify the external record and applicable approvals independently.
 
