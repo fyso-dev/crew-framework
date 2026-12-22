@@ -26,7 +26,11 @@ export function flows() {
     ...attempt('ETP-1', 'a-dev-2', 'dev', sessions.dev, at('20', '12:30:00'), at('20', '12:31:00'), 'succeeded', at('20', '13:00:00')),
     ...attempt('ETP-1', 'a-rev-1', 'review', sessions.review, at('20', '13:01:00'), at('20', '13:02:00'), 'succeeded', at('20', '13:20:00')),
     ...attempt('ETP-1', 'a-push-1', 'push', sessions.push, at('20', '13:21:00'), at('20', '13:22:00'), 'blocked', at('20', '13:40:00'), {reason: 'CREW_RESULT: BLOCKED'}),
-    ...attempt('ETP-1', 'a-push-2', 'push', sessions.push, at('20', '16:00:00'), at('20', '16:01:00'), 'completed', at('20', '16:20:00')),
+    // CI settles this attempt: waiting-ci then ci-result passed.
+    event('ETP-1', 'a-push-2', 'push', 'queued', at('20', '16:00:00'), {sessionId: sessions.push}),
+    event('ETP-1', 'a-push-2', 'push', 'running', at('20', '16:01:00'), {sessionId: sessions.push}),
+    event('ETP-1', 'a-push-2', 'push', 'waiting-ci', at('20', '16:10:00'), {sessionId: sessions.push}),
+    event('ETP-1', 'a-push-2', 'push', 'ci-result', at('20', '16:20:00'), {sessionId: sessions.push, reason: 'passed'}),
   ]
   const etp2 = [
     ...attempt('ETP-2', 'b-ctx-1', 'context', sessions.missing, at('21', '09:00:00'), at('21', '09:01:00'), 'succeeded', at('21', '09:05:00')),
@@ -38,12 +42,35 @@ export function flows() {
     {...event('ETP-3', 'c-rev-1', 'review', 'returned', at('22', '08:40:05'), {reason: 'dev'}), sessionId: null},
     ...attempt('ETP-3', 'c-dev-2', 'dev', null, at('22', '08:40:05'), at('22', '08:40:10'), 'succeeded', at('22', '09:00:00')),
   ]
+  const etp5 = [
+    // Succeeded, then blocked: the last terminal event decides. The reason is free text and must not reach the output.
+    ...attempt('ETP-5', 'e-dev-1', 'dev', null, at('23', '08:00:00'), at('23', '08:01:00'), 'succeeded', at('23', '08:20:00')),
+    event('ETP-5', 'e-dev-1', 'dev', 'blocked', at('23', '08:25:00'), {reason: 'Error at /Users/someone/private/file.txt'}),
+    ...attempt('ETP-5', 'e-dev-2', 'dev', null, at('23', '10:00:00'), at('23', '10:01:00'), 'succeeded', at('23', '10:30:00')),
+    // CI fails the first push attempt, so the ticket is not a first pass; the retry passes.
+    event('ETP-5', 'e-push-1', 'push', 'queued', at('23', '11:00:00')),
+    event('ETP-5', 'e-push-1', 'push', 'running', at('23', '11:01:00')),
+    event('ETP-5', 'e-push-1', 'push', 'waiting-ci', at('23', '11:10:00')),
+    event('ETP-5', 'e-push-1', 'push', 'ci-result', at('23', '11:30:00'), {reason: 'failed'}),
+    event('ETP-5', 'e-push-2', 'push', 'queued', at('23', '12:00:00')),
+    event('ETP-5', 'e-push-2', 'push', 'running', at('23', '12:01:00')),
+    event('ETP-5', 'e-push-2', 'push', 'waiting-ci', at('23', '12:10:00')),
+    event('ETP-5', 'e-push-2', 'push', 'ci-result', at('23', '12:20:00'), {reason: 'passed'}),
+  ]
+  // An attempt whose timestamps cannot be read is left out of the metrics and counted.
+  const etp6 = [
+    event('ETP-6', 'f-ctx-1', 'context', 'queued', 'not-a-date'),
+    event('ETP-6', 'f-ctx-1', 'context', 'running', at('23', '09:01:00')),
+    event('ETP-6', 'f-ctx-1', 'context', 'succeeded', at('23', '09:05:00')),
+  ]
   const doc = (ticket, timeline, extra = {}) => ({task: ticket, session: ticket, status: 'completed', reason: null, handoff: null, timeline, ...extra})
   return {
     live: {
       'ETP-1.json': doc('ETP-1', etp1),
       'ETP-2.json': doc('ETP-2', etp2, {status: 'blocked', reason: 'Push refused', handoff: 'Push refused: authorization does not match the board-state row 7.'}),
       'ETP-3.json': doc('ETP-3', etp3, {status: 'running'}),
+      'ETP-5.json': doc('ETP-5', etp5, {status: 'running'}),
+      'ETP-6.json': doc('ETP-6', etp6, {status: 'running'}),
       'ETP-3.json.bak-retry': 'not part of the analysis',
     },
     archive: {

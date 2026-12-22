@@ -73,7 +73,7 @@ test('one row per attempt: archived copies and unreadable files do not duplicate
   const insights = build(paths)
   const ids = insights.attempts.map(row => row.attemptId)
   assert.equal(new Set(ids).size, ids.length)
-  assert.equal(ids.length, 11)
+  assert.equal(ids.length, 15)
   assert.equal(insights.counts.unreadableFlowFiles, 1)
   const row = insights.attempts.find(item => item.attemptId === 'a-dev-1')
   assert.deepEqual({stage: row.stage, outcome: row.outcome, tryIndex: row.tryIndex, ownerWaitMin: row.ownerWaitMin, sessionId: row.sessionId, queuedAt: row.queuedAt, endedAt: row.endedAt},
@@ -122,13 +122,14 @@ test('reads Claude and Codex transcripts: dedupes responses, normalizes cached i
 test('metrics: first-pass yield, owner wait, coverage and per-ticket totals', t => {
   const insights = build(fixture(t))
   const stages = insights.stages
-  assert.deepEqual(stages.dev.firstPass, {tickets: 2, passed: 1, fpy: 0.5})
-  assert.deepEqual(stages.push.firstPass, {tickets: 2, passed: 0, fpy: 0})
+  assert.deepEqual(stages.dev.firstPass, {tickets: 3, passed: 1, fpy: 0.3333})
+  // ETP-5's first push attempt was failed by CI, so the retry that passed is not a first pass.
+  assert.deepEqual(stages.push.firstPass, {tickets: 3, passed: 0, fpy: 0})
   assert.equal(stages.review.firstPass.fpy, 0.5)
-  assert.equal(stages.dev.ownerWait.meanMin, 120)
+  assert.deepEqual([stages.dev.ownerWait.n, stages.dev.ownerWait.meanMin], [2, 107.5])
   assert.equal(stages.push.ownerWait.n, 1)
   assert.equal(stages.review.ownerWait.maxMin, 0.08)
-  assert.deepEqual([insights.coverage.withTranscript, insights.coverage.withModel, insights.coverage.withEffort, insights.coverage.attempts], [4, 4, 4, 11])
+  assert.deepEqual([insights.coverage.withTranscript, insights.coverage.withModel, insights.coverage.withEffort, insights.coverage.attempts], [4, 4, 4, 15])
   assert.equal(insights.perDeliveredTicket.tickets, 1)
   assert.equal(insights.perDeliveredTicket.meanTokens, 3665 + 8550 + 12490 + 30700)
   assert.equal(insights.tickets['ETP-1'].delivered, true)
@@ -177,8 +178,8 @@ test('detectors respect thresholds and minimum samples, and point at evidence', 
   const base = build(paths, rules)
   assert.ok(ids(base).includes('fpy-low/push/none'))
   const rec = base.recommendations.find(item => item.id === 'fpy-low/push/none')
-  assert.deepEqual([rec.value, rec.threshold, rec.n, rec.lifecycle], [0, 0.8, 2, true])
-  assert.deepEqual(rec.evidence.map(item => item.attemptId), ['a-push-1', 'b-push-1'])
+  assert.deepEqual([rec.value, rec.threshold, rec.n, rec.lifecycle], [0, 0.8, 3, true])
+  assert.deepEqual(rec.evidence.map(item => item.attemptId), ['a-push-1', 'b-push-1', 'e-push-1'])
   assert.deepEqual(Object.keys(rec.evidence[0]).sort(), ['attemptId', 'file', 'index', 'sessionId', 'ticket'])
   assert.equal(rec.success.metric, 'fpy')
   assert.ok(ids(base).includes('peak-input-over-cap/dev/none'))
@@ -188,7 +189,7 @@ test('detectors respect thresholds and minimum samples, and point at evidence', 
   assert.ok(base.recommendations.every((item, i, list) => i === 0 || list[i - 1].score >= item.score))
 
   const strict = relaxed()
-  strict.detectors['fpy-low'].minN = 3
+  strict.detectors['fpy-low'].minN = 4
   assert.equal(ids(build(paths, strict)).includes('fpy-low/push/none'), false)
   const lenient = relaxed()
   lenient.detectors['fpy-low'].threshold = 0
@@ -199,6 +200,60 @@ test('detectors respect thresholds and minimum samples, and point at evidence', 
   const high = relaxed()
   high.detectors['peak-input-over-cap'].capTokens = 1e9
   assert.equal(ids(build(paths, high)).some(id => id.startsWith('peak-input-over-cap')), false)
+})
+
+test('CI settles a waiting attempt, the last terminal event wins, and a retry is not a first pass', t => {
+  const rows = Object.fromEntries(build(fixture(t)).attempts.map(row => [row.attemptId, row]))
+  assert.deepEqual([rows['a-push-2'].outcome, rows['a-push-2'].reason, rows['a-push-2'].runMin], ['succeeded', 'passed', 19])
+  assert.deepEqual([rows['e-push-1'].outcome, rows['e-push-1'].reason, rows['e-push-1'].endedAt], ['failed', 'failed', '2026-12-23T11:30:00.000Z'])
+  assert.deepEqual(rows['e-push-1'].source, {file: 'flows/ETP-5.json', index: 10})
+  assert.equal(rows['e-push-2'].outcome, 'succeeded')
+  // succeeded, then blocked: the later event decides.
+  assert.deepEqual([rows['e-dev-1'].outcome, rows['e-dev-1'].endedAt, rows['e-dev-1'].ownerWaitMin], ['blocked', '2026-12-23T08:25:00.000Z', 95])
+  const rules = relaxed()
+  const timeout = (reason) => buildInsights({files: [{path: 'flows/ETP-9.json', raw: Buffer.from(JSON.stringify({session: 'ETP-9', timeline: [
+    {at: '2026-12-24T10:00:00.000Z', event: 'queued', attemptId: 'x', status: 'push'}, {at: '2026-12-24T10:01:00.000Z', event: 'waiting-ci', attemptId: 'x', status: 'push'},
+    {at: '2026-12-24T10:05:00.000Z', event: 'ci-result', attemptId: 'x', status: 'push', reason}]}))}], rules, window: parseWindow()}).attempts[0]
+  assert.equal(timeout('timeout').outcome, 'blocked')
+  assert.equal(timeout('passed').outcome, 'succeeded')
+  assert.equal(build(fixture(t)).attempts.find(row => row.attemptId === 'a-push-1').outcome, 'blocked')
+})
+
+test('first-pass yield counts only the attempt that opened the stage, also inside a window', t => {
+  const paths = fixture(t)
+  const since = parseWindow({since: '2026-12-23T09:00:00Z'})
+  const windowed = build(paths, relaxed(), since)
+  // ETP-5's e-dev-2 and e-push-2 are retries: their first attempts are before the window.
+  assert.deepEqual(windowed.attempts.map(row => row.attemptId), ['e-dev-2', 'e-push-1', 'e-push-2'])
+  assert.deepEqual(windowed.stages.dev.firstPass, {tickets: 0, passed: 0, fpy: null})
+  assert.deepEqual(windowed.stages.push.firstPass, {tickets: 1, passed: 0, fpy: 0})
+  assert.equal(windowed.recommendations.some(rec => rec.id === 'fpy-low/dev/none'), false)
+})
+
+test('free-text reasons never reach the output and unreadable timestamps are counted, not measured', t => {
+  const paths = fixture(t)
+  const insights = build(paths)
+  const text = stringify(insights)
+  assert.doesNotMatch(text, /private\/file|someone/)
+  assert.match(insights.attempts.find(row => row.attemptId === 'e-dev-1').reason, /^sha256:[a-f0-9]{16}$/)
+  assert.equal(insights.attempts.find(row => row.attemptId === 'a-dev-1').reason, 'Missing or invalid structured evidence')
+  assert.equal(insights.attempts.some(row => row.attemptId === 'f-ctx-1'), false)
+  assert.equal(insights.coverage.invalidTimestamps, 1)
+  assert.equal(insights.stages.context.attempts, 2)
+})
+
+test('a trial is closed, not judged, when the rules version changes, and unclassified causes never open one', t => {
+  const insights = build(fixture(t))
+  const rules = loadRules()
+  const now = Date.parse('2026-12-25T00:00:00Z')
+  const [plan] = insightPlans(insights.recommendations.filter(rec => rec.detector === 'fpy-low'), insights.attempts, [], now, rules)
+  assert.equal(plan.criterion.rulesVersion, rules.version)
+  const changed = insightPlans([], insights.attempts, [plan], now + 1000, {...rules, version: '9.9.9'})[0]
+  assert.deepEqual([changed.status, changed.closeReason], ['expired', 'rules-version-changed'])
+  assert.equal(insightPlans([], insights.attempts, [plan], now + 1000, rules)[0].status, 'trial')
+  const unclassified = {id: 'block-cause-dominant/push/unclassified', detector: 'block-cause-dominant', stage: 'push', cause: 'unclassified', lifecycle: true,
+    success: {metric: 'causeRate', comparator: 'lte', targetRatio: 0.5, minN: 3}, value: 0.5, stageRate: 0.4, n: 4, tickets: []}
+  assert.deepEqual(insightPlans([unclassified], [], [], now, rules), [])
 })
 
 test('block-cause and owner-wait detectors rank the dominant cause and carry a relative target', t => {
@@ -318,7 +373,7 @@ test('crew insights prints the report and writes only the canonical files', t =>
   const run = (...args) => spawnSync(process.execPath, [cli, 'insights', '--state-root', paths.project, ...args], {encoding: 'utf8', env: {...process.env, CREW_SESSION: undefined}})
   const json = run('--home', paths.home, '--json')
   assert.equal(json.status, 0, json.stderr)
-  assert.equal(JSON.parse(json.stdout).counts.attempts, 11)
+  assert.equal(JSON.parse(json.stdout).counts.attempts, 15)
   assert.equal(existsSync(join(paths.crew, 'optimization', 'insights.json')), true)
   assert.equal(run('--home', paths.home, '--json').stdout, json.stdout)
   const sheet = run('--home', paths.home, '--ticket', 'ETP-1', '--json')
@@ -328,7 +383,7 @@ test('crew insights prints the report and writes only the canonical files', t =>
   assert.equal(run('--home', paths.home, '--ticket', 'ETP-404').status !== 0, true)
   const before = readFileSync(join(paths.crew, 'optimization', 'insights.json'), 'utf8')
   const filtered = run('--home', paths.home, '--since', '2026-12-21T00:00:00Z', '--json')
-  assert.equal(JSON.parse(filtered.stdout).counts.attempts, 5)
+  assert.equal(JSON.parse(filtered.stdout).counts.attempts, 9)
   assert.equal(readFileSync(join(paths.crew, 'optimization', 'insights.json'), 'utf8'), before, 'a filtered run leaves the canonical report alone')
   const quiet = run('--home', paths.home, '--no-write', '--json', '--out', join(paths.root, 'elsewhere'))
   assert.equal(quiet.status, 0)

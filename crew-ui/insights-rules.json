@@ -12,6 +12,13 @@
     {"id": "dagu-state-conflict", "re": "dagu"},
     {"id": "pr-state-mismatch", "re": "pr #|pr is|pr head|otro ticket|already open"}
   ],
+  "knownReasons": [
+    "CREW_RESULT: OK", "CREW_RESULT: BLOCKED", "CREW_RESULT: REJECTED",
+    "Missing or invalid structured evidence", "Missing or ambiguous result", "No verified successful stage exit",
+    "Workflow redirected the stage", "Dagu workflow state conflicts with Crew.",
+    "Return limit reached", "Missing rejection evidence", "Invalid return target", "Task status changed",
+    "passed", "failed", "timeout"
+  ],
   "detectors": {
     "fpy-low": {
       "enabled": true,

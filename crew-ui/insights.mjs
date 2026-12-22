@@ -11,6 +11,12 @@ export const schema = 1
 const rulesPath = fileURLToPath(new URL('./insights-rules.json', import.meta.url))
 const TERMINAL = new Set(['succeeded', 'blocked', 'rejected', 'failed', 'completed'])
 const PASS = new Set(['succeeded', 'completed'])
+/** Outcome a timeline event settles, or null. A CI result settles a waiting-ci attempt: passed passes, failed fails, anything else (timeout) blocks. */
+function endOutcome(event) {
+  if (TERMINAL.has(event.event)) return event.event
+  if (event.event !== 'ci-result') return null
+  return event.reason === 'passed' ? 'succeeded' : event.reason === 'failed' ? 'failed' : 'blocked'
+}
 
 const sha = value => createHash('sha256').update(value).digest('hex')
 export const round = (value, digits = 4) => {
@@ -113,6 +119,13 @@ export function parseWindow({since = null, until = null} = {}) {
 
 const eventOrder = (a, b) => (ms(a.at) ?? 0) - (ms(b.at) ?? 0) || a.fileOrder - b.fileOrder || a.index - b.index
 
+/** Known framework reasons are kept as they are; any other text (it may carry paths or messages) becomes a digest. */
+export function boundedReason(reason, rules) {
+  if (typeof reason !== 'string' || !reason) return null
+  const known = (rules.knownReasons ?? []).find(item => item.toLowerCase() === reason.trim().toLowerCase())
+  return known ?? `sha256:${sha(reason.toLowerCase()).slice(0, 16)}`
+}
+
 /** One row per stage attempt, deduplicated by attemptId across live and archived copies of a flow. */
 export function buildAttempts(flows, window, rules) {
   const byId = new Map()
@@ -166,42 +179,47 @@ export function buildAttempts(flows, window, rules) {
     const first = attempt.events[0]
     const queued = attempt.events.find(e => e.event === 'queued')
     const running = attempt.events.find(e => e.event === 'running')
-    const end = attempt.events.find(e => TERMINAL.has(e.event))
+    // The last terminal event wins: a later block overrides an earlier success, and a CI result settles a waiting attempt.
+    const ended = attempt.events.map(e => ({e, outcome: endOutcome(e)})).filter(item => item.outcome).at(-1)
     const waiting = attempt.events.find(e => e.event === 'waiting-ci')
-    const outcome = end ? end.event : waiting ? 'waiting-ci' : 'open'
+    const end = ended?.e ?? null
+    const outcome = ended ? ended.outcome : waiting ? 'waiting-ci' : 'open'
     const stop = end ?? waiting ?? null
     const startedAt = queued?.at ?? first.at
+    const invalidTime = ms(startedAt) === null || (stop?.at !== undefined && ms(stop.at) === null)
     const row = {
       attemptId: attempt.attemptId, ticket: attempt.ticket, stage: attempt.stage ?? 'unknown', agent: attempt.agent, step: attempt.step,
       sessionId: attempt.sessionId, queuedAt: queued?.at ?? null, runningAt: running?.at ?? null, endedAt: stop?.at ?? null,
-      outcome, reason: stop?.reason ?? null,
+      outcome, reason: boundedReason(stop?.reason, rules),
       retries: attempt.events.filter(e => e.event === 'retry').length,
       source: {file: stop?.file ?? attempt.file, index: stop?.index ?? first.index},
-      startMs: ms(startedAt) ?? 0,
+      startMs: ms(startedAt) ?? 0, invalidTime,
     }
     row.returnIndex = (returns.get(row.ticket) ?? []).filter(t => t <= row.startMs).length
     if (outcome === 'blocked') {
       const handoff = handoffs.get(attempt.attemptId)
-      row.blockCause = classify(handoff ? `${handoff} || ${row.reason ?? ''}` : row.reason ?? '', rules)
+      row.blockCause = classify(handoff ? `${handoff} || ${stop?.reason ?? ''}` : stop?.reason ?? '', rules)
     }
-    row.inWindow = (!window.since || row.startMs >= Date.parse(window.since)) && (!window.until || row.startMs < Date.parse(window.until))
+    row.inWindow = !invalidTime && (!window.since || row.startMs >= Date.parse(window.since)) && (!window.until || row.startMs < Date.parse(window.until))
     attempts.push(row)
   }
   attempts.sort((a, b) => a.startMs - b.startMs || compare(a.attemptId, b.attemptId))
   const ordinal = new Map()
   for (const row of attempts) {
+    if (row.invalidTime) { row.tryIndex = null; continue }
     const key = `${row.ticket}|${row.stage}`
     row.tryIndex = ordinal.get(key) ?? 0
     ordinal.set(key, row.tryIndex + 1)
   }
   // Owner wait: how long a blocked attempt sat before the next one was queued (same stage); a rejection returns to the previous stage, so any stage counts.
   for (const row of attempts) {
-    row.queueMin = row.queuedAt && row.runningAt ? Math.max(0, (ms(row.runningAt) - ms(row.queuedAt)) / 60000) : null
-    row.runMin = row.runningAt && row.endedAt && TERMINAL.has(row.outcome) ? Math.max(0, (ms(row.endedAt) - ms(row.runningAt)) / 60000) : null
+    const minutes = (from, to) => ms(from) === null || ms(to) === null ? null : Math.max(0, (ms(to) - ms(from)) / 60000)
+    row.queueMin = row.queuedAt && row.runningAt ? minutes(row.queuedAt, row.runningAt) : null
+    row.runMin = row.runningAt && row.endedAt && TERMINAL.has(row.outcome) ? minutes(row.runningAt, row.endedAt) : null
     row.ownerWaitMin = null
-    if (!['blocked', 'rejected'].includes(row.outcome) || !row.endedAt) continue
+    if (row.invalidTime || !['blocked', 'rejected'].includes(row.outcome) || !row.endedAt) continue
     const end = ms(row.endedAt)
-    const next = attempts.find(other => other.ticket === row.ticket && other.attemptId !== row.attemptId && other.queuedAt && ms(other.queuedAt) >= end &&
+    const next = attempts.find(other => other.ticket === row.ticket && other.attemptId !== row.attemptId && !other.invalidTime && other.queuedAt && ms(other.queuedAt) !== null && ms(other.queuedAt) >= end &&
       (row.outcome === 'rejected' || other.stage === row.stage))
     if (next) row.ownerWaitMin = (ms(next.queuedAt) - end) / 60000
   }
@@ -385,7 +403,7 @@ export function sessionAttempts(crew) {
 export function enrichAttempts(attempts, index, {maxBytes = Infinity} = {}) {
   const bySession = new Map()
   for (const attempt of attempts) {
-    if (!attempt.sessionId) continue
+    if (!attempt.sessionId || attempt.invalidTime) continue
     if (!bySession.has(attempt.sessionId)) bySession.set(attempt.sessionId, [])
     bySession.get(attempt.sessionId).push(attempt)
   }
@@ -435,7 +453,8 @@ const sumTokens = rows => {
 
 function firstPass(rows) {
   const byTicket = new Map()
-  for (const row of rows) if (TERMINAL.has(row.outcome) && !byTicket.has(row.ticket)) byTicket.set(row.ticket, row)
+  // Only the attempt that opened the stage on the ticket counts: a later one in a window is a retry, not a first pass.
+  for (const row of rows) if (row.tryIndex === 0 && TERMINAL.has(row.outcome) && !byTicket.has(row.ticket)) byTicket.set(row.ticket, row)
   const firsts = [...byTicket.values()]
   const passed = firsts.filter(row => PASS.has(row.outcome))
   return {firsts, passed: passed.length, n: firsts.length, fpy: firsts.length ? passed.length / firsts.length : null}
@@ -636,7 +655,7 @@ export function detect({rows, stages, tickets, coverage, causes}, rules) {
 // ---------- assembly ----------
 
 const compact = row => {
-  const {startMs, inWindow, sessionCostUsd, ...rest} = row
+  const {startMs, inWindow, invalidTime, sessionCostUsd, ...rest} = row
   return {...rest,
     runMin: round(row.runMin, 2), queueMin: round(row.queueMin, 2), ownerWaitMin: round(row.ownerWaitMin, 2)}
 }
@@ -651,7 +670,7 @@ export function buildInsights({files, index = null, rules, window = {since: null
   const rate = list => rows.length ? list / rows.length : 1
   const coverage = {
     attempts: rows.length, withSessionId: withSession.length, withTranscript: rows.filter(row => row.transcript).length,
-    withModel: rows.filter(row => row.model).length, withEffort: rows.filter(row => row.effort).length, skippedLargeSessions: enrichment.skippedLarge,
+    withModel: rows.filter(row => row.model).length, withEffort: rows.filter(row => row.effort).length, invalidTimestamps: all.filter(row => row.invalidTime).length, skippedLargeSessions: enrichment.skippedLarge,
     transcriptRate: rate(rows.filter(row => row.transcript).length), modelRate: rate(rows.filter(row => row.model).length), effortRate: rate(rows.filter(row => row.effort).length),
     byProvider: {},
   }

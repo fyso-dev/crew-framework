@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { optimize, deliveryEvidence, improvements } from './improvement.mjs'
+import { loadRules } from './insights.mjs'
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -65,7 +66,7 @@ test('insight plans and the existing rules are stored together and evolve indepe
   await writeFile(join(crew,'live.log'),'')
   const legacy = {id:'a',key:'workflow/claude-sonnet/review',kind:'retry',title:'t',action:'a',created:now,status:'review',before:{runs:4,hits:3},after:{runs:3,hits:1},tickets:['ETP-1']}
   const trial = {id:'b',key:'fpy-low/dev/none',kind:'insight-fpy-low',title:'t',action:'a',created:now-1000,status:'trial',
-    criterion:{metric:'fpy',comparator:'gte',target:0.8,minN:3,baseline:0.5,stage:'dev',cause:null},before:{runs:5,hits:3},after:{runs:0,hits:0},tickets:['ETP-1']}
+    criterion:{metric:'fpy',rulesVersion:loadRules().version,comparator:'gte',target:0.8,minN:3,baseline:0.5,stage:'dev',cause:null},before:{runs:5,hits:3},after:{runs:0,hits:0},tickets:['ETP-1']}
   await writeFile(join(crew,'optimization','improvements.json'),JSON.stringify([legacy,trial]))
   const attempts = ['ETP-10','ETP-11','ETP-12'].map((ticket,i)=>({attemptId:ticket,ticket,stage:'dev',outcome:'succeeded',tryIndex:0,
     queuedAt:new Date(now+(i+1)*60000).toISOString(),runMin:1,queueMin:1,ownerWaitMin:null,retries:0}))

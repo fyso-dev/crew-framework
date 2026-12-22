@@ -217,11 +217,11 @@
       "agent": "push-agent",
       "attemptId": "a-push-2",
       "endedAt": "2026-12-20T16:20:00.000Z",
-      "outcome": "completed",
+      "outcome": "succeeded",
       "ownerWaitMin": null,
       "queueMin": 1,
       "queuedAt": "2026-12-20T16:00:00.000Z",
-      "reason": null,
+      "reason": "passed",
       "retries": 0,
       "returnIndex": 0,
       "runMin": 19,
@@ -229,7 +229,7 @@
       "sessionId": "aaaaaaaa-0000-4000-8000-000000000004",
       "source": {
         "file": "flows/ETP-1.json",
-        "index": 17
+        "index": 18
       },
       "stage": "push",
       "step": 1,
@@ -268,7 +268,7 @@
       "ownerWaitMin": null,
       "queueMin": 1,
       "queuedAt": "2026-12-21T09:10:00.000Z",
-      "reason": "Push refused: authorization does not match the board-state row",
+      "reason": "sha256:0a218b74f9ff7bb5",
       "retries": 0,
       "returnIndex": 0,
       "runMin": 9,
@@ -351,13 +351,106 @@
       "step": 1,
       "ticket": "ETP-3",
       "tryIndex": 1
+    },
+    {
+      "agent": "dev-agent",
+      "attemptId": "e-dev-1",
+      "blockCause": "unclassified",
+      "endedAt": "2026-12-23T08:25:00.000Z",
+      "outcome": "blocked",
+      "ownerWaitMin": 95,
+      "queueMin": 1,
+      "queuedAt": "2026-12-23T08:00:00.000Z",
+      "reason": "sha256:ddc69c3bdeb9b990",
+      "retries": 0,
+      "returnIndex": 0,
+      "runMin": 24,
+      "runningAt": "2026-12-23T08:01:00.000Z",
+      "sessionId": null,
+      "source": {
+        "file": "flows/ETP-5.json",
+        "index": 3
+      },
+      "stage": "dev",
+      "step": 1,
+      "ticket": "ETP-5",
+      "tryIndex": 0
+    },
+    {
+      "agent": "dev-agent",
+      "attemptId": "e-dev-2",
+      "endedAt": "2026-12-23T10:30:00.000Z",
+      "outcome": "succeeded",
+      "ownerWaitMin": null,
+      "queueMin": 1,
+      "queuedAt": "2026-12-23T10:00:00.000Z",
+      "reason": null,
+      "retries": 0,
+      "returnIndex": 0,
+      "runMin": 29,
+      "runningAt": "2026-12-23T10:01:00.000Z",
+      "sessionId": null,
+      "source": {
+        "file": "flows/ETP-5.json",
+        "index": 6
+      },
+      "stage": "dev",
+      "step": 1,
+      "ticket": "ETP-5",
+      "tryIndex": 1
+    },
+    {
+      "agent": "push-agent",
+      "attemptId": "e-push-1",
+      "endedAt": "2026-12-23T11:30:00.000Z",
+      "outcome": "failed",
+      "ownerWaitMin": null,
+      "queueMin": 1,
+      "queuedAt": "2026-12-23T11:00:00.000Z",
+      "reason": "failed",
+      "retries": 0,
+      "returnIndex": 0,
+      "runMin": 29,
+      "runningAt": "2026-12-23T11:01:00.000Z",
+      "sessionId": null,
+      "source": {
+        "file": "flows/ETP-5.json",
+        "index": 10
+      },
+      "stage": "push",
+      "step": 1,
+      "ticket": "ETP-5",
+      "tryIndex": 0
+    },
+    {
+      "agent": "push-agent",
+      "attemptId": "e-push-2",
+      "endedAt": "2026-12-23T12:20:00.000Z",
+      "outcome": "succeeded",
+      "ownerWaitMin": null,
+      "queueMin": 1,
+      "queuedAt": "2026-12-23T12:00:00.000Z",
+      "reason": "passed",
+      "retries": 0,
+      "returnIndex": 0,
+      "runMin": 19,
+      "runningAt": "2026-12-23T12:01:00.000Z",
+      "sessionId": null,
+      "source": {
+        "file": "flows/ETP-5.json",
+        "index": 14
+      },
+      "stage": "push",
+      "step": 1,
+      "ticket": "ETP-5",
+      "tryIndex": 1
     }
   ],
   "blockCauses": {
     "attempts": {
       "evidence-gap-structured": 1,
       "push-authorization-mismatch": 1,
-      "unclassified": 1
+      "unclassified": 2
     },
     "flows": {
       "evidence-gap-structured": 1,
@@ -366,30 +459,31 @@
     "unclassified": []
   },
   "counts": {
-    "attempts": 11,
+    "attempts": 15,
     "blockedFlows": 2,
     "deliveredTickets": 1,
-    "flowFiles": 5,
-    "tickets": 3,
+    "flowFiles": 7,
+    "tickets": 4,
     "unreadableFlowFiles": 1
   },
   "coverage": {
-    "attempts": 11,
+    "attempts": 15,
     "byProvider": {
       "claude": 3,
       "codex": 1,
-      "none": 7
+      "none": 11
     },
-    "effortRate": 0.3636,
-    "modelRate": 0.3636,
+    "effortRate": 0.2667,
+    "invalidTimestamps": 1,
+    "modelRate": 0.2667,
     "skippedLargeSessions": 0,
-    "transcriptRate": 0.3636,
+    "transcriptRate": 0.2667,
     "withEffort": 4,
     "withModel": 4,
     "withSessionId": 7,
     "withTranscript": 4
   },
-  "inputHash": "d65e29bbd75f905e6aa236e77050b6bc0700089711014ca504c9dfc1668b0e5d",
+  "inputHash": "84670eebcfb4de4567b15a1c3de7455b9f4274214c051c639c8beddb40e91b21",
   "perDeliveredTicket": {
     "meanCostUsd": 2.5,
     "meanTokens": 55405,
@@ -419,13 +513,20 @@
           "index": 5,
           "sessionId": null,
           "ticket": "ETP-2"
+        },
+        {
+          "attemptId": "e-push-1",
+          "file": "flows/ETP-5.json",
+          "index": 10,
+          "sessionId": null,
+          "ticket": "ETP-5"
         }
       ],
       "id": "fpy-low/push/none",
       "lifecycle": true,
-      "n": 2,
+      "n": 3,
       "rank": 1,
-      "score": 1.585,
+      "score": 2,
       "stage": "push",
       "success": {
         "comparator": "gte",
@@ -436,43 +537,93 @@
       "threshold": 0.8,
       "tickets": [
         "ETP-1",
-        "ETP-2"
+        "ETP-2",
+        "ETP-5"
       ],
       "title": "Low first-pass yield in push",
       "value": 0
     },
     {
-      "action": "Bound large tool outputs (ranges, filters, summaries) and split the work before the context grows past the cap.",
-      "cap": 5000,
-      "cause": null,
-      "detector": "peak-input-over-cap",
+      "action": "Label these blocked handoffs by hand, add a rule for each pattern to insights-rules.json and bump its version; until then the cause is unknown.",
+      "blockedAttempts": 4,
+      "cause": "unclassified",
+      "detector": "block-cause-dominant",
       "evidence": [
         {
-          "attemptId": "a-dev-2",
+          "attemptId": "a-push-1",
           "file": "flows/ETP-1.json",
-          "index": 8,
-          "sessionId": "aaaaaaaa-0000-4000-8000-000000000002",
+          "index": 14,
+          "sessionId": "aaaaaaaa-0000-4000-8000-000000000004",
           "ticket": "ETP-1"
+        },
+        {
+          "attemptId": "e-dev-1",
+          "file": "flows/ETP-5.json",
+          "index": 3,
+          "sessionId": null,
+          "ticket": "ETP-5"
         }
       ],
-      "id": "peak-input-over-cap/dev/none",
+      "id": "block-cause-dominant/dev/unclassified",
       "lifecycle": true,
       "n": 2,
       "rank": 2,
-      "score": 1.109,
+      "score": 1.585,
       "stage": "dev",
+      "stageRate": 0.1667,
       "success": {
         "comparator": "lte",
-        "metric": "overCapShare",
+        "metric": "causeRate",
         "minN": 3,
-        "target": 0.1
+        "targetRatio": 0.5
       },
-      "threshold": 0.2,
+      "threshold": 0.25,
       "tickets": [
-        "ETP-1"
+        "ETP-1",
+        "ETP-5"
       ],
-      "title": "Peak input over the cap in dev",
+      "title": "Dominant block cause in dev: unclassified",
       "value": 0.5
+    },
+    {
+      "action": "Review the failing first attempts, add the missing check to the stage instruction or the preceding stage, and compare first-pass yield on the next tickets.",
+      "cause": null,
+      "detector": "fpy-low",
+      "evidence": [
+        {
+          "attemptId": "a-dev-1",
+          "file": "flows/ETP-1.json",
+          "index": 5,
+          "sessionId": "aaaaaaaa-0000-4000-8000-000000000002",
+          "ticket": "ETP-1"
+        },
+        {
+          "attemptId": "e-dev-1",
+          "file": "flows/ETP-5.json",
+          "index": 3,
+          "sessionId": null,
+          "ticket": "ETP-5"
+        }
+      ],
+      "id": "fpy-low/dev/none",
+      "lifecycle": true,
+      "n": 3,
+      "rank": 3,
+      "score": 1.167,
+      "stage": "dev",
+      "success": {
+        "comparator": "gte",
+        "metric": "fpy",
+        "minN": 3,
+        "target": 0.8
+      },
+      "threshold": 0.8,
+      "tickets": [
+        "ETP-1",
+        "ETP-5"
+      ],
+      "title": "Low first-pass yield in dev",
+      "value": 0.3333
     },
     {
       "action": "Make sure sessions record the sessionId in the flow and that native transcripts are retained for the analyzed window.",
@@ -489,7 +640,7 @@
         {
           "attemptId": "a-push-2",
           "file": "flows/ETP-1.json",
-          "index": 17,
+          "index": 18,
           "sessionId": "aaaaaaaa-0000-4000-8000-000000000004",
           "ticket": "ETP-1"
         },
@@ -517,24 +668,58 @@
       ],
       "id": "telemetry-gap/all/none",
       "lifecycle": false,
-      "n": 11,
-      "rank": 3,
-      "score": 0.855,
+      "n": 15,
+      "rank": 4,
+      "score": 1.126,
       "stage": "all",
       "success": null,
       "threshold": 0.9,
       "tickets": [
         "ETP-1",
         "ETP-2",
-        "ETP-3"
+        "ETP-3",
+        "ETP-5"
       ],
       "title": "Transcript telemetry coverage is low",
-      "value": 0.3636
+      "value": 0.2667
     },
     {
-      "action": "Review the failing first attempts, add the missing check to the stage instruction or the preceding stage, and compare first-pass yield on the next tickets.",
+      "action": "Bound large tool outputs (ranges, filters, summaries) and split the work before the context grows past the cap.",
+      "cap": 5000,
       "cause": null,
-      "detector": "fpy-low",
+      "detector": "peak-input-over-cap",
+      "evidence": [
+        {
+          "attemptId": "a-dev-2",
+          "file": "flows/ETP-1.json",
+          "index": 8,
+          "sessionId": "aaaaaaaa-0000-4000-8000-000000000002",
+          "ticket": "ETP-1"
+        }
+      ],
+      "id": "peak-input-over-cap/dev/none",
+      "lifecycle": true,
+      "n": 2,
+      "rank": 5,
+      "score": 1.109,
+      "stage": "dev",
+      "success": {
+        "comparator": "lte",
+        "metric": "overCapShare",
+        "minN": 3,
+        "target": 0.1
+      },
+      "threshold": 0.2,
+      "tickets": [
+        "ETP-1"
+      ],
+      "title": "Peak input over the cap in dev",
+      "value": 0.5
+    },
+    {
+      "action": "Move the decision that blocks this stage earlier, pre-authorize the recurring action, or notify the owner when the attempt blocks.",
+      "cause": null,
+      "detector": "owner-wait-share",
       "evidence": [
         {
           "attemptId": "a-dev-1",
@@ -542,26 +727,34 @@
           "index": 5,
           "sessionId": "aaaaaaaa-0000-4000-8000-000000000002",
           "ticket": "ETP-1"
+        },
+        {
+          "attemptId": "e-dev-1",
+          "file": "flows/ETP-5.json",
+          "index": 3,
+          "sessionId": null,
+          "ticket": "ETP-5"
         }
       ],
-      "id": "fpy-low/dev/none",
+      "id": "owner-wait-share/dev/none",
       "lifecycle": true,
       "n": 2,
-      "rank": 4,
-      "score": 0.594,
+      "rank": 6,
+      "score": 0.747,
       "stage": "dev",
       "success": {
-        "comparator": "gte",
-        "metric": "fpy",
+        "comparator": "lte",
+        "metric": "ownerWaitShare",
         "minN": 3,
-        "target": 0.8
+        "target": 0.25
       },
-      "threshold": 0.8,
+      "threshold": 0.3,
       "tickets": [
-        "ETP-1"
+        "ETP-1",
+        "ETP-5"
       ],
-      "title": "Low first-pass yield in dev",
-      "value": 0.5
+      "title": "Owner wait dominates dev",
+      "value": 0.5828
     },
     {
       "action": "Review the failing first attempts, add the missing check to the stage instruction or the preceding stage, and compare first-pass yield on the next tickets.",
@@ -579,7 +772,7 @@
       "id": "fpy-low/review/none",
       "lifecycle": true,
       "n": 2,
-      "rank": 5,
+      "rank": 7,
       "score": 0.594,
       "stage": "review",
       "success": {
@@ -646,29 +839,29 @@
       }
     },
     "dev": {
-      "attempts": 4,
+      "attempts": 6,
       "cacheWriteShare": 0.0764,
       "costUsd": {
         "n": 0,
         "total": 0
       },
       "firstPass": {
-        "fpy": 0.5,
+        "fpy": 0.3333,
         "passed": 1,
-        "tickets": 2
+        "tickets": 3
       },
       "operatorRetries": 0,
       "outcomes": {
-        "blocked": 1,
-        "succeeded": 3
+        "blocked": 2,
+        "succeeded": 4
       },
       "ownerWait": {
         "maxMin": 120,
-        "meanMin": 120,
-        "medianMin": 120,
-        "n": 1,
-        "share": 0.5482,
-        "totalMin": 120
+        "meanMin": 107.5,
+        "medianMin": 95,
+        "n": 2,
+        "share": 0.5828,
+        "totalMin": 215
       },
       "peakInput": {
         "cap": 5000,
@@ -678,10 +871,10 @@
         "p50": 4030,
         "p90": 6050
       },
-      "queueMeanMin": 0.77,
-      "reattempts": 2,
-      "runMeanMin": 23.96,
-      "tickets": 2,
+      "queueMeanMin": 0.85,
+      "reattempts": 3,
+      "runMeanMin": 24.81,
+      "tickets": 3,
       "tokens": {
         "attempts": 2,
         "cacheRead": 18000,
@@ -693,7 +886,7 @@
       }
     },
     "push": {
-      "attempts": 3,
+      "attempts": 5,
       "cacheWriteShare": null,
       "costUsd": {
         "n": 0,
@@ -702,19 +895,20 @@
       "firstPass": {
         "fpy": 0,
         "passed": 0,
-        "tickets": 2
+        "tickets": 3
       },
       "operatorRetries": 0,
       "outcomes": {
         "blocked": 2,
-        "completed": 1
+        "failed": 1,
+        "succeeded": 2
       },
       "ownerWait": {
         "maxMin": 140,
         "meanMin": 140,
         "medianMin": 140,
         "n": 1,
-        "share": 0.7407,
+        "share": 0.5858,
         "totalMin": 140
       },
       "peakInput": {
@@ -726,9 +920,9 @@
         "p90": null
       },
       "queueMeanMin": 1,
-      "reattempts": 1,
-      "runMeanMin": 15.33,
-      "tickets": 2,
+      "reattempts": 2,
+      "runMeanMin": 18.8,
+      "tickets": 3,
       "tokens": {
         "attempts": 0,
         "cacheRead": 0,
@@ -873,11 +1067,36 @@
         "reasoning": 0,
         "total": 0
       }
+    },
+    "ETP-5": {
+      "attempts": 4,
+      "blockCauses": {
+        "unclassified": 1
+      },
+      "costUsd": null,
+      "delivered": false,
+      "efforts": [],
+      "models": [],
+      "providers": [],
+      "returns": 0,
+      "stages": [
+        "dev",
+        "push"
+      ],
+      "tokens": {
+        "attempts": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "total": 0
+      }
     }
   },
   "window": {
     "observedFirst": "2026-12-20T10:00:00.000Z",
-    "observedLast": "2026-12-22T08:40:05.000Z",
+    "observedLast": "2026-12-23T12:00:00.000Z",
     "since": null,
     "until": null
   }

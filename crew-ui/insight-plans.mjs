@@ -18,11 +18,14 @@ const passes = ({comparator,target},value) => comparator === 'gte' ? value >= ta
  * Feeds the insight detectors into the same lifecycle as the other rules: a recommendation with a success criterion opens a trial,
  * and the trial is closed by comparing the metric on at least `minN` later samples with the target fixed when it opened.
  */
-export function insightPlans(recommendations, attempts, previous = [], now = Date.now(), {trial = {windowDays:30,cooldownDays:7}} = {}) {
+export function insightPlans(recommendations, attempts, previous = [], now = Date.now(), rules = {}) {
+  const {trial = {windowDays:30,cooldownDays:7}} = rules
   const trialMs = trial.windowDays*86400000
   const cooldownMs = trial.cooldownDays*86400000
   const plans = previous.map(old=>{
     if (old.status !== 'trial') return old
+    // A trial compares metrics defined by one rules version; once the rules change, its baseline and target no longer mean the same thing.
+    if (old.criterion.rulesVersion !== rules.version) return {...old,status:'expired',closed:now,closeReason:'rules-version-changed',after:old.after}
     const {metric,minN,stage,cause,cap} = old.criterion
     const sample = metricOver(metric,trialSample(old,attempts),{stage,cause,cap})
     const after = {runs:sample.n,hits:0,value:sample.value === null ? null : Math.round(sample.value*10000)/10000}
@@ -34,7 +37,8 @@ export function insightPlans(recommendations, attempts, previous = [], now = Dat
   const opened = new Set()
   for (const rec of recommendations) {
     // At most one new trial per detector in a pass, so one noisy detector cannot take every slot.
-    if (!rec.lifecycle || !rec.success || opened.size >= maxNewInsightPlans || opened.has(rec.detector)) continue
+    // An unclassified residue has no cause to fix: it asks for labeling, which a trial cannot verify.
+    if (!rec.lifecycle || !rec.success || rec.cause === 'unclassified' || opened.size >= maxNewInsightPlans || opened.has(rec.detector)) continue
     const key = rec.id
     const earlier = plans.filter(plan=>plan.key === key)
     if (earlier.some(plan=>['trial','review'].includes(plan.status))) continue
@@ -43,7 +47,7 @@ export function insightPlans(recommendations, attempts, previous = [], now = Dat
     // The cause detector ranks by share of blocks, but the trial is judged on the cause rate within the stage.
     const baseline = metric === 'causeRate' ? rec.stageRate : rec.value
     const goal = target ?? Math.round(baseline*targetRatio*10000)/10000
-    const criterion = {metric,comparator,target:goal,minN:Math.max(3,minN),baseline,stage:rec.stage,cause:rec.cause,
+    const criterion = {metric,comparator,target:goal,minN:Math.max(3,minN),baseline,stage:rec.stage,cause:rec.cause,rulesVersion:rules.version,
       ...(metric === 'overCapShare' ? {cap:rec.cap} : {})}
     const hits = metric === 'fpy' ? Math.round((1-baseline)*rec.n) : Math.round(baseline*rec.n)
     plans.push({id:createHash('sha256').update(key+now).digest('hex').slice(0,16),key,kind:'insight-'+rec.detector,
