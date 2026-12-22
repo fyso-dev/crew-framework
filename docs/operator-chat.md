@@ -1,4 +1,4 @@
-# Operator chat (Crew UI sidebar)
+# Operator chat (Crew UI)
 
 Scope: **Claude only** (`crew ui --claude`). Codex and the normal/non-Claude modes have no operator.
 
@@ -10,11 +10,37 @@ The operator acts as the **project supervisor**. See [Goal, system prompt and SO
 
 The Etendo review panel shows queued ticket results and linked PRs and issues, including links without conversations. The trusted local adapter syncs links at startup and every five minutes. DEV and generic projects are excluded, and `CREW_ETENDO_LINK_SYNC=0` opts out. A `waiting` result requires human intervention.
 
+## Dashboard layout
+
+**Sidebar.** **Requieren atención** lists, above **Tus sesiones**, the tickets that need a person, with their total. It shows five and the selected one; **Ver todos (N)** shows the rest and **Ver menos** folds them. It ignores the stage filter, leaves out archived work and is hidden when empty. A ticket listed there is not repeated below.
+
+### Operator panel
+
+One panel, **Operador**, holds every conversation, and **Para: …** beside the message box names who gets the message. The destination is read once, when the message is sent.
+
+- With a ticket open, the box writes to its chat. **Ticket** / **Global** switches, and the label reads **Para: Ticket X** or **Para: Operador global**, followed by **· hilo nuevo** or **· hilo #…** for the global thread.
+- A thread without a ticket is picked from a list, offered while no ticket is open or while one of them has something unread (**Para: Hilo sin tarea #…**).
+- A ticket the operator opens on screen does not take the box from the global operator until the person leaves that ticket or opens one.
+
+**Drafts.** Each ticket chat, thread without a ticket and global thread keeps its own unsent text, as does a new global message. Drafts do not survive a reload. A dropped global thread with text stays selected and cannot send; **Usar en un hilo nuevo** moves the text.
+
+**Closed, archived and regrouped tickets.** A ticket that closes while on screen is left, address included. The box moves to a new global message and a notice says so; **Ver borrador** hands over unsent text. A closed ticket the person opens again, or reaches with Back, a link or a reload, keeps the box, marked **· cerrado**: the server still takes messages for it. A ticket archived elsewhere stays on screen, marked **· archivado**. When a ticket is regrouped, its draft follows to the new ticket's box, unless that box has one of its own or the move would put it in the box the person is writing in; then a notice keeps it.
+
+### Narrow screens
+
+- At 1100 px and below, the operator is a drawer on the right, opened with **Operador**. The view switches and the token total move into the sidebar.
+- At 850 px and below, the sidebar is a drawer on the left, opened with **Tickets**.
+- **Cerrar**, Escape, a press outside, or choosing a ticket or view closes a drawer.
+- **Tickets** adds the number that need attention (**Tickets, 3 por atender**). At 640 px and below it reads **Tickets, 3** and is still announced in full.
+- **Operador** shows the first that applies of **con error**, **N sin leer**, **N en curso**, **N en cola** and **N avisos**. It announces all of them, adding **en todos los tickets** to the running and queued counts.
+
+The message box above the iPhone keyboard has not been tested on a device.
+
 ## Concurrent threads
 
 Send `POST /operator-job` under the project URL with the same origin, `X-Crew-Request: operator` and `Content-Type: application/json`. The endpoint returns `{job}` immediately.
 
-- One sidebar panel, "Operador", holds every conversation and names the recipient beside the message box. The global operator gets `{"scope":"global","text":"Summarize progress"}`. Opening a ticket selects its chat, the person can switch back to the global operator, and threads without a task are offered while no ticket is open, or while one of them has something unread. The destination is read once, when the message is sent. A ticket the operator opens on screen does not take the message box from the global operator until the person leaves that ticket or opens one. Each global thread keeps its own draft, as does a new message. When a thread is dropped, or a ticket is closed or regrouped, the page says so and keeps any unsent text within reach. A ticket that closes while on screen is left, address included. A closed ticket the person opens again, or reaches with Back, a link or a reload, keeps the message box, marked "cerrado": the server still takes messages for it. Within a task, send `{"scope":"thread","task":"issue-42","text":"Investigate this"}`. The server checks the project records and opens or resumes the canonical task thread. Older requests without scope or task remain independent. Each message is limited to 4000 UTF-8 bytes.
+- The global operator gets `{"scope":"global","text":"Summarize progress"}`. Within a task, send `{"scope":"thread","task":"issue-42","text":"Investigate this"}`. The server checks the project records and opens or resumes the canonical task thread. Older requests without scope or task remain independent. Each message is limited to 4000 UTF-8 bytes.
 - Use `{"parentId":"<job UUID>","text":"Continue"}` to follow up in a conversation. The parent determines the scope and task. Neither can be supplied with parentId. Task turns run in order. Global turns run independently, including explicit replies. Up to three turns run concurrently per project and 50 turns can wait.
 - Send `{"id":"<job UUID>","action":"prioritize"}` to raise a queued thread's priority or use `cancel` to request cancellation of the specified turn.
 
