@@ -17,6 +17,7 @@
     "crew-ui/*.mjs",
     "!crew-ui/*.test.mjs",
     "crew-ui/*.py",
+    "crew-ui/insights-rules.json",
     "crew-ui/index.html",
     "crew-ui/OPENMAUSBOT-LICENSE",
     "crew-ui/vendor/",
@@ -32,6 +33,7 @@
     "docs/human-actions.md",
     "docs/flows.md",
     "docs/dagu.md",
+    "docs/insights.md",
     "CHANGELOG.md"
   ],
   "scripts": {
