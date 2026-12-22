@@ -21,9 +21,9 @@
 // Every detection and release leaves an audit line and a stale record that stays until it is acknowledged.
 import { createHash, randomUUID } from 'node:crypto'
 import { appendFile, link, lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 
-import { alive, area, ticketPattern, uuidPattern, withMutex, writeJson } from './operator.mjs'
+import { alive, area, readLaunchRecord, ticketPattern, uuidPattern, withMutex, writeJson } from './operator.mjs'
 import { processIdentity } from './processes.mjs'
 
 export const sharedKinds = ['session', 'create_worktree', 'relocate']
@@ -53,6 +53,33 @@ const owner = (identity = processIdentity) => identity === processIdentity
 
 const fileIdOf = info => `${info.dev}:${info.ino}:${info.mtimeMs}:${info.size}`
 const digest = command => typeof command === 'string' && command ? createHash('sha256').update(command).digest('hex') : null
+
+/** Etendo's bin/crew can replace itself with the installed CLI in the same process. */
+async function matchesEtendoExec(state, lock, command) {
+  const {kind, ticket, pid, started, sessionId, cwd, commandHash} = lock
+  if (kind !== 'session' || !uuidPattern.test(sessionId ?? '') || !isAbsolute(state) || basename(state) !== '.crew') return false
+  const workspace = dirname(state)
+  const worktree = join(workspace, 'worktrees', ticket)
+  if (cwd !== worktree) return false
+  const label = 'claude-' + sessionId.slice(0, 8)
+  const claude = `-- ${label} claude`
+  const cli = join(state, 'toolchain', 'node_modules', '.bin', 'crew')
+  const settings = join(worktree, '.claude', 'settings.local.json')
+  const prefix = `node ${cli} run --state-root ${workspace} --cwd ${worktree} ${claude} --settings ${settings} `
+  if (!command.startsWith(prefix)) return false
+
+  // Preserve the entire Claude argument string, including whitespace in multiline prompts.
+  const args = command.slice(prefix.length)
+  const resume = args.endsWith(` --resume ${sessionId}`)
+  if (!args.startsWith('-p ') || (!resume && !args.endsWith(` --session-id ${sessionId}`))) return false
+  const launcher = `bash ${join(workspace, 'bin', 'crew')} ${ticket} run ${claude} ${args}`
+  if (digest(launcher) !== commandHash) return false
+
+  const receipt = await readLaunchRecord(state, ticket, sessionId)
+  return receipt?.adapter === 'etendo' && receipt.ticket === ticket && receipt.pid === pid &&
+    receipt.started === started && receipt.sessionId === sessionId && receipt.label === label && receipt.resume === resume &&
+    receipt.cwd === worktree && receipt.worktree === worktree && receipt.root === worktree
+}
 
 /** The lock file and the identity of that very file (device, inode, mtime, size), so a later removal can prove it is the same record. */
 async function readLockFile(path) {
@@ -115,7 +142,11 @@ export async function classifyLock(state, name, {isAlive = alive, identity = pro
   if (recorded) {
     if (recorded.started !== live.started) return verdict('stale', 'pid_reused', {recorded, live:seen, serverRestart:await restarted()})
     if (view.sessionId && !live.command.includes(view.sessionId)) return verdict('unknown', 'command_mismatch', {recorded, live:seen, commandVerified:false, note:'Same pid and start time, but the command line does not mention the recorded session.'})
-    if (view.commandHash && view.commandHash !== digest(live.command)) return verdict('unknown', 'command_mismatch', {recorded, live:seen, commandVerified:false, note:'Same pid and start time, but the command line differs from the recorded one.'})
+    if (view.commandHash && view.commandHash !== digest(live.command)) {
+      const verifiedExec = meta?.v === 1 && meta.kind === 'session' && meta.ticket === ticket &&
+        await matchesEtendoExec(state, view, live.command)
+      if (!verifiedExec) return verdict('unknown', 'command_mismatch', {recorded, live:seen, commandVerified:false, note:'Same pid and start time, but the command line differs from the recorded one.'})
+    }
     return verdict('alive', 'running', {recorded, live:seen, commandVerified:Boolean(view.sessionId || view.commandHash)})
   }
   // No recorded start time (a legacy pid-only lock without a launch record): the lock file itself is the only clock.

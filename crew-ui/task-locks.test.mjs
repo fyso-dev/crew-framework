@@ -51,6 +51,69 @@ test('a live task is denied, never released, and never signalled', async () => {
   } finally { await f.cleanup() }
 })
 
+async function etendoExecFixture(t, resume = false) {
+  const f = await setup()
+  t.after(f.cleanup)
+  const pid = 4242, ticket = 'ETP-12', session = sid(12)
+  const root = join(f.root, 'worktrees', ticket)
+  const settings = join(root, '.claude', 'settings.local.json')
+  const label = 'claude-' + session.slice(0, 8)
+  const flag = resume ? '--resume' : '--session-id'
+  const args = `-p --model sonnet --permission-mode acceptEdits --mcp-config /fixture/mcp.json --allowedTools mcp__crew__crew_status --append-system-prompt fixture\ninstructions ${flag} ${session}`
+  const launch = `bash ${join(f.root, 'bin', 'crew')} ${ticket} run -- ${label} claude ${args}`
+  const installed = join(f.state, 'toolchain', 'node_modules', '.bin', 'crew')
+  const afterExec = `node ${installed} run --state-root ${f.root} --cwd ${root} -- ${label} claude --settings ${settings} ${args}`
+  const shell = {[process.pid]:{started, command:'node'}, [pid]:{started, command:launch}}
+  const held = await acquireLock(f.state, ticket, process.pid, ticket, {sessionId:session, agent:'developer', model:'sonnet', cwd:root}, world(shell))
+  assert.equal(await held.set(pid), true)
+  const receipt = {ticket, sessionId:session, pid, started, cwd:root, worktree:root, root,
+    adapter:'etendo', label, resume, agent:'developer', model:'sonnet', at:new Date().toISOString()}
+  const current = command => world({[pid]:{started, command}})
+  return {f, pid, ticket, session, root, settings, launch, afterExec, receipt, current}
+}
+
+test('an existing Etendo launcher lock still owns the same process after it execs the installed Crew CLI', async t => {
+  const {f, pid, ticket, session, root, settings, launch, afterExec, receipt, current} = await etendoExecFixture(t)
+  const check = command => classifyLock(f.state, ticket, current(command))
+  assert.equal((await check(launch)).state, 'alive')
+  assert.equal((await check(afterExec)).cause, 'command_mismatch')
+
+  for (const changed of [{pid:pid + 1}, {started:'different'}, {cwd:f.root}, {worktree:f.root}, {root:f.root},
+    {adapter:'generic'}, {label:'claude-other'}, {resume:true}]) {
+    await writeLaunchRecord(f.state, {...receipt, ...changed})
+    assert.equal((await check(afterExec)).cause, 'command_mismatch')
+  }
+  await writeLaunchRecord(f.state, receipt)
+
+  const before = await snapshot(f.state)
+  const [row] = await taskLocks(f.state, {ticket, deps:current(afterExec)})
+  assert.deepEqual([row.state, row.cause, row.evidence.commandVerified], ['alive', 'running', true])
+  assert.ok(!JSON.stringify(row).includes('instructions'))
+  assert.equal((await clearStaleTask(f.state, {ticket, deps:current(afterExec)})).status, 'denied')
+
+  for (const unrelated of [
+    `other-command --session-id ${session}`,
+    afterExec.replace(`--state-root ${f.root}`, `--state-root ${join(f.root, 'foreign')}`),
+    afterExec.replace(` --cwd ${root}`, ` --cwd ${join(f.root, 'worktrees', 'ETP-99')}`),
+    afterExec.replace(settings, join(root, 'unapproved.json')),
+    afterExec.replace('acceptEdits', 'plan'),
+    afterExec.replace('fixture\n', `fixture ${session}\n`).replace(`--session-id ${session}`, `--session-id ${sid(99)}`),
+  ]) {
+    const observed = await check(unrelated)
+    assert.deepEqual([observed.state, observed.cause], ['unknown', 'command_mismatch'])
+  }
+  const recycled = await classifyLock(f.state, ticket, world({[pid]:{started:'Tue Dec 15 15:30:00 2026', command:afterExec}}))
+  assert.deepEqual([recycled.state, recycled.cause], ['stale', 'pid_reused'])
+  assert.deepEqual(await snapshot(f.state), before)
+})
+
+test('a resumed Etendo session at the ticket root keeps its verified launcher lock', async t => {
+  const {f, ticket, afterExec, receipt, current} = await etendoExecFixture(t, true)
+  await writeLaunchRecord(f.state, receipt)
+  const observed = await classifyLock(f.state, ticket, current(afterExec))
+  assert.deepEqual([observed.state, observed.cause, observed.evidence.commandVerified], ['alive', 'running', true])
+})
+
 test('the ETP-5417 shape: a legacy pid-only lock with a matching launch record, process gone, is stale and enriched', async () => {
   const f = await setup()
   try {
