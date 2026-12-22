@@ -1504,17 +1504,24 @@ function optimizationView() {
   return new URLSearchParams(location.hash.slice(1)).get('view') === 'token-saver';
 }
 // conversation-history:start
-// history.state.crew.back: how many entries behind a conversation's entry its list is; 0 when there is none to go back to.
+// history.state.crew: `back`, how many entries behind a conversation's entry its list is (0 when there is none to go
+// back to), and `list`, that list's ticket ('' for all tasks).
 if (!history.state?.crew) history.replaceState({...history.state,crew:{back:0}},'');
-let listBack = history.state?.crew?.back ?? 0;   // of the entry on screen: the one a new navigation leaves behind
-let leaving, arrive;                      // set while the browser goes back to the list
+let wayBack = history.state?.crew ?? {back:0};   // of the entry on screen: the one a new navigation leaves behind
+let leaving, arrive, due;                        // set while the browser goes back to the list `due`
 const hashOf = url => new URLSearchParams(new URL(url).hash.slice(1));
-/** The count of a conversation entry just added after `prior`, whose own count was `priorBack`. */
-function stepsToList(prior, priorBack, ticket) {
+/** The way back of a conversation entry just added after `prior`, whose own way back was `known`. */
+function wayToList(prior, known, ticket) {
   const from = taskKey(prior.get('ticket') ?? '');
-  if (prior.get('session')) return priorBack && from === ticket ? priorBack + 1 : 0;
+  if (prior.get('session')) return {back:known.back && from === ticket ? known.back + 1 : 0, list:known.list};
   // Another view, or another ticket's list, is not the list this conversation belongs to.
-  return !prior.get('view') && (!from || from === ticket) ? 1 : 0;
+  return {back:!prior.get('view') && (!from || from === ticket) ? 1 : 0, list:from};
+}
+/** An entry written over since the conversation was opened shows another list: write the expected one there. */
+function writeList(list) {
+  const hash = hashOf(location.href);
+  if (!hash.get('session') && !hash.get('view') && taskKey(hash.get('ticket') ?? '') === list) return;
+  history.replaceState(history.state,'','#' + (list ? new URLSearchParams({ticket:list}) : ''));
 }
 function saveSelection({push = false} = {}) {
   const url = new URL(location.href);
@@ -1526,10 +1533,10 @@ function saveSelection({push = false} = {}) {
   url.hash = hash.toString();
   // Opening what the address already names adds no entry.
   if (url.href === location.href) push = false;
-  if (!chosenSession) listBack = 0;
-  else if (push) listBack = stepsToList(prior,listBack,selected);
-  else listBack = taskKey(prior.get('ticket') ?? '') === selected ? history.state?.crew?.back ?? 0 : 0;
-  history[push ? 'pushState' : 'replaceState']({...history.state,crew:{back:listBack}},'',url);
+  if (!chosenSession) wayBack = {back:0};
+  else if (push) wayBack = wayToList(prior,wayBack,selected);
+  else wayBack = taskKey(prior.get('ticket') ?? '') === selected ? history.state?.crew ?? {back:0} : {back:0};
+  history[push ? 'pushState' : 'replaceState']({...history.state,crew:wayBack},'',url);
   operatorSelectionChanged();
 }
 // conversation-history:end
@@ -1545,6 +1552,7 @@ function rememberedThread(ticket) {
 function selectTicket(ticket, session = '') {
   ticket = taskKey(ticket);
   followThread = !etendo && !!ticket && ticket !== selected && !session && !!(chosenSession || followThread);
+  if (session) followListPlace(session);
   if (ticket !== selected) roleChoice = '';
   selected = ticket;
   chosenSession = session;
@@ -4070,7 +4078,7 @@ const startDialog = document.querySelector('#start-session');
 }
 
 function render(force = false) {
-  keepListPlace();
+  followListPlace();
   normalizeSelection();
   operatorSelectionChanged();
   renderReviewQueue();
@@ -4163,7 +4171,7 @@ function render(force = false) {
     button.onclick = () => {
       roleChoice = '';
       // The list behind this conversation: go back to it instead of writing a second entry for it.
-      if (etendo && key === selected && history.state?.crew?.back) return closeThread();
+      if (etendo && key === selected && history.state?.crew?.back && history.state.crew.list === key) return closeThread();
       if (key !== selected || etendo) selectTicket(key);
       saveSelection();
       render(true);
@@ -5286,13 +5294,19 @@ function plainText(text) {
     .replace(/^\s{0,3}(?:#{1,6}|>|[-*+]|\d+[.)])\s+/gm,'').replace(/(\*\*|__|~~)/g,'').replace(/(^|\s)[*_](\S[^*_]*)[*_](?=\s|$)/g,'$1$2')
     .replace(/\s+/g,' ').trim();
 }
-let feedScroll = 0, feedWasPinned = true, listKept = false;
-/** Notes where the list is while it is still on screen, before anything redraws it. */
-function keepListPlace() {
-  if (listKept || !threadPane.hidden || !(chosenSession || followThread)) return;
-  listKept = true;
-  feedScroll = feed.scrollTop;
-  feedWasPinned = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90;
+// The list a conversation was opened from: its ticket, its role filter and where it was scrolled.
+let feedScroll = 0, feedWasPinned = true, feedTicket, feedRole = '', listKept = false;
+/** Notes the list while it is still on screen, and gives it its filter back before it is drawn again. */
+function followListPlace(opening = chosenSession || followThread) {
+  if (!opening) {
+    if (listKept && !threadPane.hidden && feedTicket === selected) roleChoice = feedRole;
+  } else if (!listKept && threadPane.hidden) {
+    listKept = true;
+    feedTicket = selected;
+    feedRole = roleChoice;
+    feedScroll = feed.scrollTop;
+    feedWasPinned = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90;
+  }
 }
 // The conversation on screen: the messages it has had, those that arrived above the reader and the feed's height.
 let heardMessages, unseenMessages = 0, feedHeight = 0;
@@ -5313,7 +5327,7 @@ function renderNative(threads, force = false) {
   const open = !!(chosenSession || followThread);
   // The agent conversation replaces the feed. Remember where the feed was to restore it on return.
   const wasOpen = !threadPane.hidden;
-  keepListPlace();
+  followListPlace();
   if (!open) listKept = false;
   const active = chosenSession ? threads.find(thread => thread.sessionId === chosenSession) : undefined;
   const newTab = document.querySelector('#thread-new-tab');
@@ -5325,7 +5339,7 @@ function renderNative(threads, force = false) {
   openSupervisor.hidden = etendo || !selected || open;
   switchSupervisor.hidden = etendo || !selected || !open || supervisor;
   document.querySelector('#conversations').classList.toggle('with-thread',open);
-  if (!open && wasOpen) {
+  if (!open && wasOpen && feedTicket === selected) {
     feed.scrollTop = feedScroll;
     requestAnimationFrame(() => { feed.scrollTop = feedScroll; });
   }
@@ -5392,7 +5406,11 @@ function countNewMessages(events,opened,loaded) {
 const nativeJump = element('button','↓ Último mensaje','jump-latest');
 nativeJump.type = 'button';
 nativeJump.hidden = true;
-nativeJump.onclick = () => scrollToEnd(nativeFeed);
+nativeJump.onclick = () => {
+  scrollToEnd(nativeFeed);
+  // The button is hidden now: the focus stays in the conversation, where Escape works.
+  nativeHeading.focus({preventScroll:true});
+};
 threadPane.append(nativeJump);
 function updateNativeJump() {
   const above = nativeFeed.scrollHeight - nativeFeed.scrollTop - nativeFeed.clientHeight >= 120;
@@ -5542,21 +5560,32 @@ function renderThreadList(threads) {
 /** Volver and Escape: back to the list the way the browser goes, or in place when no entry leads there. */
 function closeThread() {
   if (leaving) return;
-  const back = history.state?.crew?.back;
+  const {back, list} = history.state?.crew ?? {};
   if (back) {
     // The hashchange does the rest, as for the browser's own Back.
     const from = location.href;
+    due = list;
     leaving = new Promise(resolve => { arrive = () => { leaving = undefined; resolve(); }; });
     // Going back onto this same address brings no hashchange: the arrival ends the leaving.
-    window.addEventListener('popstate',() => { if (location.href === from) arrive(); },{once:true});
+    window.addEventListener('popstate',() => {
+      if (location.href !== from) return;
+      arrive();
+      closeInPlace(list);
+    },{once:true});
     history.go(-back);
     return;
   }
+  closeInPlace();
+}
+function closeInPlace(list = selected) {
   const id = chosenSession;
-  chosenSession = '';
+  const moved = list !== selected;
+  if (moved) selectTicket(list);
+  else chosenSession = '';
   followThread = false;
   saveSelection();
-  showThread();
+  if (moved) render();
+  else showThread();
   focusNarrative(id);
 }
 
@@ -6870,10 +6899,11 @@ window.addEventListener('hashchange', event => {
   // On the way back, focus kept elsewhere on the page stays there.
   const free = !held || held === document.body || threadPane.contains(held);
   const returning = !!leaving;
+  if (returning) writeList(due);
   const visited = history.state?.crew;   // already noted: reached with Back or Forward
   const ticket = ticketFromUrl();
-  listBack = visited ? visited.back : sessionFromUrl() ? stepsToList(hashOf(event.oldURL),listBack,taskKey(ticket)) : 0;
-  if (!visited) history.replaceState({...history.state,crew:{back:listBack}},'');
+  wayBack = visited ?? (sessionFromUrl() ? wayToList(hashOf(event.oldURL),wayBack,taskKey(ticket)) : {back:0});
+  if (!visited) history.replaceState({...history.state,crew:wayBack},'');
   const changedTicket = taskKey(ticket) !== selected;
   selectTicket(ticket,sessionFromUrl());
   // An entry reached again shows what it showed: no conversation is picked for it.

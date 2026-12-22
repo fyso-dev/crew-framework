@@ -18,6 +18,9 @@ const source = [
   section("let renderedSession = '';", 'const threadRows'),
   section('const openRow = ', '// Steps with no readable transcript'),
   'this.openRow = openRow;',
+  'this.sidebar = key => { const button = {};',
+  section('    button.onclick = () => {\n      roleChoice', '    return button;'),
+  'button.onclick(); };',
   section('function closeThread()', 'const operatorPane'),
   section('  function apply(action) {', '  // Update local elapsed labels'),
   // The handlers, the hashchange listener and the first render of the page.
@@ -34,7 +37,7 @@ const list = '#ticket=DEMO-1'
 function browser(hash) {
   const entries = [{url:app + hash, state:null}], listeners = {}, queue = []
   let at = 0
-  const emit = (type, event = {}) => { for (const handler of listeners[type] ?? []) handler(event) }
+  const emit = (type, event = {}) => { for (const handler of [...listeners[type] ?? []]) handler(event) }
   const arrive = old => { emit('popstate'); if (new URL(old).hash !== new URL(entries[at].url).hash) emit('hashchange', {oldURL:old, newURL:entries[at].url}) }
   const write = (state, url) => ({state:structuredClone(state), url:url === undefined ? entries[at].url : new URL(url, entries[at].url).href})
   const location = {
@@ -62,7 +65,11 @@ function browser(hash) {
     },
   }
   return {entries, location, history, emit,
-    on:(type, handler) => (listeners[type] ??= []).push(handler),
+    on:(type, handler, options) => {
+      const list = listeners[type] ??= []
+      const once = event => { list.splice(list.indexOf(once), 1); handler(event) }
+      list.push(options?.once ? once : handler)
+    },
     reset:() => { for (const type of Object.keys(listeners)) delete listeners[type] },
     back() { history.go(-1); this.settle() },
     forward() { history.go(1); this.settle() },
@@ -99,7 +106,7 @@ class FakeNode {
     return null
   }
   // A closed disclosure does not take the focus of what it hides.
-  focus() { if (!this.closest('details:not([open])')) this.doc.active = this }
+  focus(options) { this.focusOptions = options; if (!this.closest('details:not([open])')) this.doc.active = this }
 }
 
 /** A scroller 400px tall whose content the test or the drawing sets. */
@@ -164,11 +171,11 @@ function open(hash = list, {nav = browser(hash), loaded = true, live = true, cou
   // The page's own render does far more; only what the conversation depends on is kept.
   let drawn = ctx.selected
   ctx.render = force => {
-    ctx.keepListPlace()
+    ;(ctx.followListPlace ?? ctx.keepListPlace)()
     // Another ticket's list is another list: its scroll starts over.
     if (drawn !== ctx.selected) feed.scrollTop = 0
     drawn = ctx.selected
-    ctx.renderNative(threads, force)
+    if (!new URLSearchParams(nav.hash.slice(1)).has('view')) ctx.renderNative(threads, force)
   }
   runInNewContext(source, ctx)
   return {
@@ -177,6 +184,7 @@ function open(hash = list, {nav = browser(hash), loaded = true, live = true, cou
     get focused() { return doc.active },
     focus:target => { doc.active = target },
     heading:() => byId('native-heading'),
+    sidebar:key => ctx.sidebar(key),
     jump:() => threadPane.children.find(child => child.className === 'jump-latest'),
     /** A click on a conversation row. */
     open(session = S1, ticket = 'DEMO-1') {
@@ -291,17 +299,59 @@ test('with no list of this ticket behind, Volver stays in place', () => {
   }
 })
 
-test('a conversation opened from the list of all tasks goes back to it, where it was', () => {
-  const page = open('#')
-  page.feed.scrollTop = 900
-  page.open(S1)
-  assert.equal(page.nav.hash, conversation())
+test('a conversation opened from the list of all tasks goes back to it, where it was and as filtered', () => {
+  const ways = {Volver:page => page.back(), Escape:page => page.escape(), 'browser Back':page => page.nav.back()}
+  for (const [way, leave] of Object.entries(ways)) {
+    const page = open('#')
+    page.ctx.roleChoice = 'qa'
+    page.feed.scrollTop = 900
+    page.open(S1)
+    assert.equal(page.nav.hash, conversation(), way)
+    // Inside the ticket the filter of all tasks does not apply.
+    assert.equal(page.ctx.roleChoice, '', way)
+    leave(page)
+    assert.equal(page.nav.at, 0, way)
+    assert.deepEqual([page.ctx.selected, page.ctx.chosenSession, page.ctx.roleChoice], ['', '', 'qa'], way)
+    assert.equal(page.feed.scrollTop, 900, way)
+    assert.equal(page.focused, page.rows[0], way)
+  }
+})
+
+test('a list written over behind a conversation: Volver still shows the list it came from', () => {
+  for (const [from, ticket] of [[list, 'DEMO-1'], ['#', '']]) {
+    const page = open(from)
+    page.open(S1)
+    page.back()
+    // Another ticket chosen in the sidebar is written over the list entry, then the browser goes Forward.
+    page.ctx.selectTicket('DEMO-2')
+    page.ctx.saveSelection()
+    page.ctx.render(true)
+    page.nav.forward()
+    assert.equal(page.nav.hash, conversation(), from)
+    page.back()
+    assert.deepEqual([page.nav.at, page.nav.entries.length], [0, 2], from)
+    assert.equal(page.ctx.selected, ticket, from)
+    assert.equal(page.nav.hash, ticket ? list : '', from)
+    assert.equal(page.threadPane.hidden, true, from)
+    assert.equal(page.focused, page.rows[0], from)
+    page.nav.forward()
+    page.back()
+    assert.deepEqual([page.nav.at, page.ctx.selected], [0, ticket], from)
+  }
+})
+
+test('a list scroll saved for one ticket is not applied to another', () => {
+  const page = open()
+  page.feed.scrollTop = 700
+  page.open()
+  page.ctx.location.hash = '#view=progress&ticket=DEMO-1'
+  page.nav.settle()
+  page.ctx.location.hash = conversation(S2, 'DEMO-2')
+  page.nav.settle()
   page.back()
-  assert.equal(page.nav.at, 0)
-  assert.equal(page.ctx.selected, '')
-  assert.equal(page.ctx.chosenSession, '')
-  assert.equal(page.feed.scrollTop, 900)
-  assert.equal(page.focused, page.rows[0])
+  assert.equal(page.ctx.selected, 'DEMO-2')
+  assert.equal(page.threadPane.hidden, true)
+  assert.equal(page.feed.scrollTop, 0)
 })
 
 test('writing the address again keeps the way back, and the follow choice survives it', () => {
@@ -338,9 +388,8 @@ test('going back onto the same address does not leave Volver stuck', () => {
   // The list entry behind was written over with this very conversation.
   page.nav.entries[0].url = page.nav.entries[1].url
   page.back()
-  assert.equal(page.nav.at, 0)
-  page.back()
-  assert.deepEqual([page.nav.hash, page.threadPane.hidden], [list, true])
+  assert.deepEqual([page.nav.at, page.nav.hash, page.threadPane.hidden], [0, list, true])
+  assert.equal(page.focused, page.rows[0])
 })
 
 test('a source row in the closed history is shown to take the focus back', () => {
@@ -428,6 +477,28 @@ test('what was there when the conversation first loaded is not new', () => {
   page.add(10)
   page.nativeFeed.scroll(0)
   assert.equal(page.jump().textContent, '↓ Último mensaje')
+})
+
+test('the ticket in the sidebar shows its own list, not the all-tasks one the conversation came from', () => {
+  for (const [from, at, entries] of [[list, 0, 2], ['#', 1, 2]]) {
+    const page = open(from)
+    page.open(S1)
+    page.ctx.etendo = true
+    page.sidebar('DEMO-1')
+    page.nav.settle()
+    assert.deepEqual([page.ctx.selected, page.ctx.chosenSession, page.nav.hash], ['DEMO-1', '', list], from)
+    assert.deepEqual([page.nav.at, page.nav.entries.length], [at, entries], from)
+  }
+})
+
+test('the jump button leaves the focus on the conversation, where Escape works', () => {
+  const page = open(conversation())
+  page.nativeFeed.scroll(0)
+  page.focus(page.jump())
+  page.jump().onclick()
+  assert.equal(page.nativeFeed.scrollTop, page.nativeFeed.end)
+  assert.equal(page.focused, page.heading())
+  assert.equal(page.heading().focusOptions.preventScroll, true)
 })
 
 test('following moves only within 120 px of the end', () => {

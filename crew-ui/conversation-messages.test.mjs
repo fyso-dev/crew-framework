@@ -157,7 +157,7 @@ function drawn(chosenSession, threads, supervisorMessages) {
     threadPane:{}, openSupervisor:{}, switchSupervisor:{}, threadBack:{}, feed:{}, nativeFeed:{}, nativeTimeline:{},
     sync:(container, events) => { records = events },
     taskKey:session => session, formatTime:() => '10:00', roleLabel:name => name, mascot:() => new FakeNode('svg'),
-    keepListPlace() {}, operatorSelectionChanged() {}, rememberThread() {}, renderThreadList() {}, renderUsage() {}, renderInstructions() {},
+    followListPlace() {}, operatorSelectionChanged() {}, rememberThread() {}, renderThreadList() {}, renderUsage() {}, renderInstructions() {},
     renderQuestions() {}, refreshQuestions() {}, updateNativeJump() {}, scrollToEnd() {}, renderNativeRecord() {},
     activityStamp:() => '', stageOf:() => '', recordKey:event => event.time, executionState:() => ['', ''], statusLabel() {},
   }
