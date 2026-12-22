@@ -1180,3 +1180,36 @@ test('two archive buttons in the menu say which one takes the ticket out of the 
   assert.equal(single.node('archive-session').hidden, true)
   assert.equal(alone.textContent, 'Archivar')
 })
+
+test('worktree panel actions ask for a new read, and a read that fails keeps their result', async () => {
+  const session = 'abcdef12-abcd-4321-abcd-123456789000'
+  const actions = [
+    ['Crear worktree', {status:'created', cwd:'/w/ETP-123'}, /Worktree creado: \/w\/ETP-123/],
+    ['Liberar', {status:'released'}, /Bloqueo liberado\./],
+    ['Trasladar al worktree', {status:'done', newSession:{sessionId:session, cwd:'/w/ETP-123'}}, /Traslado completo/],
+  ]
+  for (const fails of [false, true]) for (const [label, result, said] of actions) {
+    const page = fixture()
+    Object.assign(page.ctx, {worktreeReady:[], confirm:() => true, Option:class {},
+      taskLocks:[{ticket, state:'stale', cause:'pid_not_found', pid:7, kind:'session'}],
+      placements:{[session]:{ticket, state:'outside', path:'/elsewhere'}},
+      fetch:async () => ({ok:true, json:async () => result})})
+    if (fails) page.ctx.reload = async () => { page.calls.reloads++; throw Error('offline') }
+    page.ctx.renderTicketPlacement()
+    const panel = page.node('ticket-worktree')
+    await panel.all().find(node => node.tag === 'button' && node.textContent === label).onclick()
+    assert.equal(page.calls.reloads, 1, label)
+    assert.match(panel.textContent, said, label)
+    assert.doesNotMatch(panel.textContent, /offline|refresh/, label)
+  }
+})
+
+test('the timeline button says what it does next', () => {
+  const page = stagePage('blocked')
+  page.toggle().onclick()
+  assert.equal(page.toggle().textContent, 'Ocultar cronología')
+  assert.equal(page.toggle()['aria-expanded'], 'true')
+  page.toggle().onclick()
+  assert.equal(page.toggle().textContent, 'Ver cronología')
+  assert.equal(page.toggle()['aria-expanded'], 'false')
+})

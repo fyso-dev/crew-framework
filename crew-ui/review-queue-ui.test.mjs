@@ -128,3 +128,34 @@ test('the review queue sits in its own block after both ticket lists', () => {
   assert.deepEqual(order.map(at), order.map(at).sort((a,b) => a - b))
   assert.match(html, /#review-queue \{[^}]*border:1px solid var\(--fy-line\)/)
 })
+
+test('queue actions ask for a new read without starting another polling loop', async () => {
+  const {ctx, node, render} = fixture()
+  const timers = [], reads = [], posts = []
+  Object.assign(ctx, {etag:'"1"', load:async () => reads.push(ctx.etag), setTimeout:handler => timers.push(handler),
+    fetch:async path => { posts.push(path); ctx.etag = '"1"'; return {ok:true, json:async () => ({})} },
+    connection:{dataset:{}, setAttribute() {}}, refreshQuestions:async () => {}})
+  runInNewContext(section('async function reload()', 'async function setArchived') +
+    section('async function refresh()', '// drawer:start'), ctx)
+  const click = async place => { await node(place).querySelector('button').onclick() }
+  render({ticket, status:'paused', verdict:null})
+  await click('task-queue-controls')
+  await click('task-queue-archive')
+  render({ticket, status:'running', verdict:null})
+  await click('task-queue-controls')
+  assert.deepEqual(posts.map(path => path.split('/')[1]), ['continue-task', 'archive-task', 'pause-task'])
+  assert.deepEqual(reads, ['', '', ''], 'each action reads again, past the cached answer')
+  assert.equal(timers.length, 0)
+  assert.doesNotMatch(node('task-queue-controls').textContent, /No se pudo/)
+
+  // The action was done: a read that fails is left to the running loop, not reported as a failed action.
+  ctx.load = async () => { throw Error('offline') }
+  render({ticket, status:'paused', verdict:null})
+  await click('task-queue-controls')
+  await click('task-queue-archive')
+  assert.doesNotMatch(node('task-queue-controls').textContent, /No se pudo/)
+})
+
+test('only the page start and the loop itself schedule the next read', () => {
+  assert.deepEqual(html.match(/^.*\brefresh\(\).*$/gm), ['async function refresh() {', 'refresh();'])
+})

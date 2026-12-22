@@ -1124,9 +1124,9 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 #task-pull-requests { margin:0; min-width:0; overflow-wrap:anywhere; }
 #crew-strip { display:none !important; }
 /* ===== Ticket view: one-line alerts ===== */
-#ticket-worktree .wt-row:not(:has(input,select,pre)) { flex-wrap:nowrap; min-width:0; min-height:28px; padding:4px 12px; gap:8px; font-size:12px; line-height:16px; }
-#ticket-worktree .wt-row:not(:has(input,select,pre)) > :not(.placement-flag):not(button):not(code) { min-width:0; flex:1 1 0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-#ticket-worktree .wt-row:not(:has(input,select,pre)) > :is(.placement-flag,button) { flex:none; white-space:nowrap; }
+#ticket-worktree .wt-row:not(:has(input,select,pre)) { min-width:0; min-height:28px; padding:4px 12px; gap:8px; font-size:12px; line-height:16px; }
+#ticket-worktree .wt-row:not(:has(input,select,pre)) > :not(.placement-flag):not(button):not(code):not(strong) { min-width:0; flex:1 1 12em; overflow-wrap:anywhere; }
+#ticket-worktree .wt-row:not(:has(input,select,pre)) > :is(.placement-flag,button,strong) { flex:none; white-space:nowrap; }
 /* ===== Single collapsed history ===== */
 .thread-history { padding:4px 8px; font-size:12px; color:var(--fy-mute); border-bottom:1px solid var(--fy-line); }
 .thread-history > summary { padding:4px 0; font-size:13px; line-height:20px; font-weight:500; }
@@ -1232,6 +1232,9 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
   #ticket-menu details > summary, #review-queue summary, #archived-sessions > summary { min-height:44px; }
   .ticket-list .navitem, #task-filter { min-height:44px; }
   #catalog-controls button { height:44px; }
+  #task-status, #conversation-role { min-height:44px; }
+  .gantt-row a.session-link, #task-pull-requests a { display:inline-flex; align-items:center; min-height:44px; }
+  #task-review-result summary, .thread-history > summary, .live-crew > summary { min-height:44px; padding-block:13px; }
 }
 </style>
 <dialog id="start-session" aria-labelledby="start-title"><form id="start-form">
@@ -1800,7 +1803,7 @@ function renderTicketPlacement() {
         const result = await ticketAction('worktree', {ticket:selected});
         report(result.status === 'created' ? 'Worktree creado: ' + result.cwd : result.status === 'exists' ? 'El worktree ya existía y se conservó.'
           : result.note || ('Estado: ' + result.status), result.status === 'created' || result.status === 'exists' ? 'ok' : 'bad');
-        await refresh();
+        await reload().catch(() => {});
       } catch (error) { report(error.message, 'bad'); }
     };
     row.append(create);
@@ -1818,7 +1821,7 @@ function renderTicketPlacement() {
       try {
         const result = await ticketAction('clear-stale', {ticket:selected});
         report(result.status === 'released' ? 'Bloqueo liberado.' : result.status === 'no_lock' ? 'No había ningún bloqueo.' : 'No se liberó: ' + (result.locks.find(item => item.action !== 'released')?.reason ?? result.status), result.status === 'released' || result.status === 'no_lock' ? 'ok' : 'bad');
-        await refresh();
+        await reload().catch(() => {});
       } catch (error) { report(error.message, 'bad'); }
     };
     row.append(release);
@@ -1851,7 +1854,7 @@ function renderTicketPlacement() {
         const result = await ticketAction('relocate', {ticket:selected, session:sessionId, apply:'1', agent:agent.value, model:model.value});
         report(result.status === 'done' ? 'Traslado completo. Nueva sesión ' + result.newSession.sessionId.slice(0, 8) + ' verificada en ' + result.newSession.cwd
           : (result.reason || 'Estado: ' + result.status) + (result.where ? ' Cambios en: ' + JSON.stringify(result.where) : ''), result.status === 'done' ? 'ok' : 'bad');
-        await refresh();
+        await reload().catch(() => {});
       } catch (error) { report(error.message + (error.body?.recovery?.where ? ' Cambios en: ' + JSON.stringify(error.body.recovery.where) : ''), 'bad'); }
     };
     row.append(agent, model, plan, move, detail);
@@ -1998,7 +2001,7 @@ function renderReviewQueue() {
         if (!response.ok) throw Error();
         taskFeedback[task.ticket] = continuing ? 'Prioridad para el próximo turno.' :
           task.status === 'running' ? 'Se detendrá al terminar el turno.' : 'Tarea detenida.';
-        await refresh();
+        await reload().catch(() => {});
       } catch { taskFeedback[task.ticket] = 'No se pudo actualizar la tarea.'; }
       finally { button.disabled = false; renderReviewQueue(); }
     };
@@ -2014,7 +2017,7 @@ function renderReviewQueue() {
           method:'POST', headers:{'X-Crew-Request':'review-queue'},
         });
         if (!response.ok) throw Error();
-        await refresh();
+        await reload().catch(() => {});
       } catch {
         taskControls.append(element('small', 'No se pudo archivar la tarea.'));
       } finally { archive.disabled = false; }
@@ -3398,6 +3401,8 @@ function renderTaskGantt(visible) {
   timeline.hidden = !open;
   panel.dataset.open = String(open);
   toggle.setAttribute('aria-expanded',String(expanded));
+  const action = expanded ? 'Ocultar cronología' : 'Ver cronología';
+  if (toggle.firstElementChild.textContent !== action) toggle.firstElementChild.textContent = action;
   toggle.onclick = () => {
     if (!stageOpen.delete(item.task)) stageOpen.add(item.task);
     renderTaskGantt(true);
@@ -6084,6 +6089,8 @@ if (document.documentElement.dataset.operator) {
       // by the page: the person leaves it, or asks for the chat.
       const line = handovers.get(key), reading = !!line && line.contains(document.activeElement);
       if (line && inView(key) && !reading) { dismiss(line); handovers.delete(key); }
+      // Once the box is on that ticket, a notice kept for being read no longer says where the box went.
+      else if (reading && key === target) setText(line.querySelector('span'),line.lead);
       if (inView(key) || !state) { retired.delete(key); continue; }
       if (retired.has(key)) continue;
       retired.add(key);
@@ -6109,9 +6116,10 @@ if (document.documentElement.dataset.operator) {
       };
       const why = state === 'movido' ? ' ahora es parte de ' + now + (blocked && ', que está ' + blocked)
         : state === 'cerrado' ? ' se cerró' : ' se archivó';
-      let message = '';
+      let message = '', lead;
       if (forced && before === key) {
-        message = ticket + why + '. Ahora escribís ' + (target === 'global' ? 'al operador global.' : 'a ' + destinationName(target) + '.');
+        lead = ticket + why + '.';
+        message = lead + ' Ahora escribís ' + (target === 'global' ? 'al operador global.' : 'a ' + destinationName(target) + '.');
         // Never on a thread that was left open.
         if (target === 'global') newMessage();
       } else if (carried) message = 'El borrador de ' + ticket + ' pasó a ' + now + '.';
@@ -6122,6 +6130,7 @@ if (document.documentElement.dataset.operator) {
         if (line) dismiss(line);
         handovers.set(key,note(message,texts.length ? draftButton(texts.join('\n')) : undefined));
       }
+      handovers.get(key).lead = lead ?? message;
     }
     return refocus;
   }
@@ -6584,6 +6593,7 @@ if (document.documentElement.dataset.operator) {
         panel.form.remove();
         panel.log.remove();
         panels.delete(key);
+        missed.delete(key);
       }
     }
     paintDestination();

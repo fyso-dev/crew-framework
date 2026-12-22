@@ -773,6 +773,16 @@ test('the button stops naming news of a ticket that was closed since', async () 
   assert.equal(page.pending.unread, 0)
 })
 
+test('news of a loose thread that was dropped since is not named any more', async () => {
+  const page = await operatorPage({jobs:[looseJob('loose', {status:'running', answer:undefined})]})
+  page.ctx.operatorInView(false)
+  await page.poll({jobs:[looseJob('loose')]})
+  assert.equal(page.pending.unread, 1)
+  await page.poll({removed:['loose']})
+  assert.equal(page.loose.hidden, true, 'the thread is gone')
+  assert.equal(page.pending.unread, 0)
+})
+
 test('an unread thread without a ticket is offered while a ticket is open, and only choosing it moves the box', async () => {
   const page = await operatorPage({jobs:[looseJob('loose', {status:'running', answer:undefined})]})
   assert.equal(page.loose.hidden, true, 'nothing unread')
@@ -1083,6 +1093,26 @@ test('a notice being read is rewritten where it stands when its ticket is out of
       assert.equal(held.value, 'para A, mejor', name + ', ' + reading)
       assert.equal(page.ctx.operatorEditing(), true)
     }
+  }
+})
+
+test('a kept notice stops saying where the box went once the box is on that ticket', async () => {
+  const closed = async () => {
+    const page = await operatorPage()
+    page.draft.value = 'para A'
+    page.read(['DEMO-1'])
+    const notice = page.notices[0]
+    assert.match(notice.textContent, /DEMO-1 se cerró\. Ahora escribís al operador global\./)
+    return {page, notice, close:page.button(notice, 'Cerrar')}
+  }
+  for (const [name, back] of [['opened again', page => page.open('DEMO-1')], ['reopened by the data', page => { page.read([]); page.open('DEMO-1') }]]) {
+    const {page, notice, close} = await closed()
+    close.focus()
+    back(page)
+    assert.match(page.label, /^Para: Ticket DEMO-1/, name)
+    assert.deepEqual(page.notices, [notice], name)
+    assert.equal(notice.querySelector('span').textContent, 'DEMO-1 se cerró.', name)
+    assert.equal(page.ctx.document.activeElement, close, name)
   }
 })
 

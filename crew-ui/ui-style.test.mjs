@@ -167,6 +167,13 @@ test('touch targets keep 44 px against every later or stronger rule', () => {
     viewLink:{tag:'a', is:['.navitem'], within:['#project-nav', '#primary-nav']},
     operatorDetails:{tag:'summary', is:[], within:['#operator-chat', '#operator-details']},
     viewSwitch:{tag:'label', is:[], within:['#project-nav', '#nav-tools', '.nav-tools', '.seg']},
+    timelineStage:{tag:'a', is:['.session-link'], within:['#task-gantt', '.stage-timeline', '.gantt', '.gantt-row']},
+    conclusion:{tag:'summary', is:[], within:['#task-evidence', '#task-review-result', 'details']},
+    pullRequest:{tag:'a', is:['.pill', '.soft', '.session-link'], within:['#task-evidence', '#task-pull-requests']},
+    history:{tag:'summary', is:[], within:['.thread-history']},
+    roleFilter:{tag:'select', is:['#conversation-role'], within:['#narrative-pane', '.pane-bar']},
+    stageSelect:{tag:'select', is:['#task-status'], within:['#ticket-controls', '#session-controls', '#task-editor']},
+    resources:{tag:'summary', is:['#crew-label'], within:['#narrative-pane', '.live-crew']},
   }
   assert.deepEqual(Object.entries(targets).map(([name, element]) => [name, winner(element, 'min-height')])
     .filter(([, height]) => !(Number.parseFloat(height) >= 44)), [])
@@ -240,4 +247,14 @@ test('the review queue stays at the bottom of the sidebar, within a third of its
   // Its stop control stays while its entries scroll, and a row brought into view is not left under it.
   assert.match(declared('#review-queue .queue-actions'), /position:sticky/)
   assert.match(declared('#project-nav:has(#review-queue:not([hidden]))'), /scroll-padding-bottom:/)
+})
+
+test('the reason a ticket is locked wraps in full: a one-line alert never cuts its text', () => {
+  const text = flat.filter(({part}) => part.startsWith('#ticket-worktree .wt-row'))
+  assert.ok(text.length)
+  for (const {part, body} of text) {
+    assert.doesNotMatch(body, /text-overflow|overflow:hidden|flex-wrap:nowrap/, part)
+    if (/white-space:nowrap/.test(body)) assert.match(part, /> :is\(\.placement-flag,button,strong\)$/, part)
+  }
+  assert.ok(text.some(({body}) => /overflow-wrap:anywhere/.test(body)))
 })
