@@ -4,7 +4,7 @@ import { runInNewContext } from 'node:vm'
 
 import { executionState } from './conversations.mjs'
 import { template } from './server.mjs'
-import { flowReason, flowReasons, retryAction, stageResult, stageResults, ticketNotice, ticketStatus } from './ticket-status.mjs'
+import { flowReason, flowReasons, flowStates, retryAction, stageResult, stageResults, ticketNotice, ticketStatus } from './ticket-status.mjs'
 
 const ev = (event, sessionId = 's1') => ({event, sessionId})
 test('the latest decisive event of the same session is the stage result', () => {
@@ -121,4 +121,16 @@ test('the page translates reasons only through the shared rules', () => {
 })
 test('the page uses the same execution wording everywhere', () => {
   assert.doesNotMatch(template, /'Ejecución finalizada'|'Ejecución fallida'|'Finalizó'/)
+})
+test('the Flows list colors each status like the ticket', () => {
+  const row = template.indexOf('function flowRunRow(')
+  const block = template.slice(template.indexOf('const tone =', row), template.indexOf('const when =', row))
+  const inlined = template.slice(template.indexOf('const flowStates ='), template.indexOf('const statusOf ='))
+  for (const status of Object.keys(flowStates)) {
+    const pill = runInNewContext(inlined + block + 'status', {item:{status}, element:(tag, text, className) => className})
+    const {tone} = ticketStatus({flow:{status}})
+    // A pill spells purple "soft"; the ticket pill spells it "live".
+    const expected = tone === 'live' ? 'soft' : tone
+    assert.equal(pill, expected ? 'pill ' + expected : 'pill', status)
+  }
 })

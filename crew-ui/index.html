@@ -3204,7 +3204,7 @@ function flowRunRow(item,serial,known) {
   bar.setAttribute('aria-hidden','true');
   item.steps.forEach((_,index) => bar.append(element('i',undefined,done || index < item.step - 1 ? 'done' : index === item.step - 1 ? 'now' : '')));
   progress.append(label,bar);
-  const tone = {blocked:'down',completed:'ok',approval:'warn',running:'soft'}[item.status] ?? '';
+  const tone = item.status === 'running' ? 'soft' : flowTones[item.status] ?? '';
   const status = element('span',flowStates[item.status] ?? item.status,'pill' + (tone ? ' ' + tone : ''));
   const when = element('span',flowAgo(item.updatedAt ?? item.createdAt),'run-when');
   when.title = 'Creación · ' + flowDate(item.createdAt) + ' · Actualización · ' + flowDate(item.updatedAt);
