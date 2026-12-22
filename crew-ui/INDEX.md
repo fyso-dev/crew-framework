@@ -25,9 +25,9 @@ Visible labels: a finished run says **Terminó** (was **Finalizó** or **Ejecuci
 To add a skin:
 
 1. Add its name and label to `crewSkins` in the script at the top of `index.html`.
-2. Add a `:root[data-skin=NAME]` block after `:root`, with custom properties and `color-scheme` only. Give every color token a value.
+2. Add a `:root[data-skin=NAME]` block after `:root`, with custom properties and `color-scheme` only. Give every color token a value, and the two `--fy-backdrop*` tokens again on `:root[data-skin=NAME] ::backdrop`.
 3. Set compact control heights inside `@media not all and (any-pointer:coarse)`, so touch keeps its sizes.
-4. Add the skin to `skins` in `ui-style.test.mjs`, which checks its contrast.
+4. Add the skin to `skins` in `ui-style.test.mjs`, which checks its contrast, and the selector of its blocks to `tokenRules` there.
 
 ## Ticket view
 

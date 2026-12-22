@@ -73,6 +73,9 @@ addEventListener('storage', event => { if (event.key === crewSkinKey || event.ke
 @media not all and (any-pointer:coarse) {
   :root[data-skin=vscode] { --fy-control:28px; --fy-control-sm:24px; }
 }
+/* Older browsers give ::backdrop none of the root's properties: it gets its own copy. */
+::backdrop { --fy-backdrop:rgba(10,10,15,.4); --fy-backdrop-board:#18152570; }
+:root[data-skin=vscode] ::backdrop { --fy-backdrop:rgba(0,0,0,.5); --fy-backdrop-board:rgba(0,0,0,.55); }
 * { box-sizing:border-box; }
 body { margin:0; height:100dvh; display:flex; flex-direction:column; overflow:hidden; background:var(--fy-bg); color:var(--fy-text); font:14px/1.45 var(--fy-font); }
 button,select,input,textarea { font:inherit; color:inherit; }

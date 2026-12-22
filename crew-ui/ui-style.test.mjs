@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 
 import { chatOptions } from './operator-chat.mjs'
+import { template } from './server.mjs'
 
 const html = await readFile(new URL('./index.html', import.meta.url), 'utf8')
 const css = html.slice(html.indexOf('<style>') + 7, html.indexOf('</style>')).replace(/\/\*[\s\S]*?\*\//g, '')
@@ -29,6 +30,39 @@ const skins = Object.fromEntries(Object.entries({crew:token, vscode:name => valu
 /** Control heights are tokens: read them back as the sizes they stand for. */
 const sized = body => body.replace(/var\(--fy-(control(?:-sm)?)\)/g, (_, name) => token(name))
 const literalColor = /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?)\(|(?<![-\w])(?:white|black)(?![-\w])/i
+const colorProperty = /(color|^background(-image)?|^border(-(top|right|bottom|left)|-(block|inline)(-(start|end))?)?|^outline|shadow|^fill|^stroke|^text-decoration|^column-rule|^filter)$/i
+/** The only words a color may be written with, and the ones that shape a border, shadow or stripe around it. */
+const plainWords = new Set(['transparent', 'currentcolor', 'inherit', 'none',
+  'solid', 'dashed', 'dotted', 'inset', 'underline', 'linear-gradient', 'repeating-linear-gradient', 'calc', 'to', 'top', 'right', 'bottom', 'left'])
+/** What a color property holds once var() is gone, its fallback kept, that is not in the whitelist. */
+const namedColors = value => {
+  let rest = value.replace(/url\([^)]*\)/g, ''), previous
+  do { previous = rest; rest = rest.replace(/var\(\s*--[\w-]+\s*(?:,((?:[^()]|\([^()]*\))*))?\)/g, ' $1 ') } while (rest !== previous)
+  const hex = rest.match(/#[0-9a-z]+/gi) ?? []
+  const words = rest.replace(/#[0-9a-z]+/gi, ' ').replace(/(?<![a-z_-])-?\d*\.?\d+(?:[a-z]+|%)?/gi, ' ').match(/[a-z][a-z-]*/gi) ?? []
+  return [...hex, ...words.filter(word => !plainWords.has(word.toLowerCase()))]
+}
+/** Rules that may define tokens: each skin's block and the backdrop, which older browsers leave without inheritance. */
+const tokenRules = [':root', ':root[data-skin=vscode]', '::backdrop', ':root[data-skin=vscode] ::backdrop']
+/** Declarations of a style sheet that write a color of their own. */
+const colorsIn = text => rules(text).flatMap(({selector, body}) => body.split(';').filter(declaration => {
+  const [property, ...rest] = declaration.split(':'), name = property.trim(), value = rest.join(':')
+  if (name.startsWith('--fy-')) return !tokenRules.includes(selector)
+  if (name.startsWith('--')) return literalColor.test(value)
+  return colorProperty.test(name) && namedColors(value).length > 0
+}).map(declaration => selector + ' { ' + declaration.trim() + ' }'))
+/** The same for what is not in the style block: inline styles, SVG attributes and scripts. */
+const colorsOutside = text => [
+  // A color written out, wherever it is.
+  // A short hex that is the id of an element is a selector, as '#feed' is.
+  ...(text.match(/(?<![&\w])#(?:[0-9a-f]{8}|[0-9a-f]{6})(?![\w-])|(['"`])#[0-9a-f]{3,4}\1|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color-mix)\(/gi) ?? [])
+    .filter(found => !template.includes('id="' + found.replace(/['"`#]/g, '') + '"')),
+  // A color by name, where a color is given: an attribute, a style property, an object key or setAttribute.
+  ...[...text.matchAll(/(?:\.style\.(?:color|background\w*|border\w*Color|border|outline\w*|boxShadow|fill|stroke)\s*=|(?<![\w-])['"]?(?:fill|stroke|stop-color|flood-color|bgcolor|color|background|backgroundColor|borderColor)['"]?\s*[:=]|(?:setAttribute|setProperty)\(\s*['"](?:fill|stroke|stop-color|color|background|background-color|border-color)['"]\s*,)\s*(['"`])((?:(?!\1).)*)\1/g)]
+    .filter(([, , value]) => namedColors(value).length).map(([found]) => found),
+  ...[...text.matchAll(/(?:\sstyle=|\.cssText\s*=|setAttribute\(\s*['"]style['"]\s*,)\s*(['"`])((?:(?!\1).)*)\1/g)]
+    .flatMap(([, , value]) => colorsIn('inline{' + value + '}')),
+]
 const luminance = hex => {
   const full = hex.length === 4 ? [...hex.slice(1)].map(digit => digit + digit).join('') : hex.slice(1)
   return [0, 2, 4].map(at => parseInt(full.slice(at, at + 2), 16) / 255)
@@ -133,7 +167,16 @@ test('a skin only gives the tokens other values', () => {
   assert.deepEqual(values(skinBody, 'color-scheme'), ['dark'])
   assert.deepEqual(skinBody.split(';').map(line => line.split(':')[0].trim())
     .filter(property => property && property !== 'color-scheme' && !property.startsWith('--fy-')), [])
-  assert.deepEqual(rules(css).map(rule => rule.selector).filter(selector => selector.includes('data-skin') && selector !== vscode), [])
+  assert.deepEqual(rules(css).map(rule => rule.selector).filter(selector => selector.includes('data-skin') && !tokenRules.includes(selector)), [])
+})
+
+test('with a coarse pointer the control tokens stay as they are in Crew, whatever the skin', () => {
+  // What applies on touch: everything but the block kept for the mouse.
+  const onTouch = css.replace(/@media not all and \(any-pointer:coarse\)\s*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, '')
+  assert.notEqual(onTouch, css)
+  const set = rules(onTouch).filter(({body}) => /--fy-control(-sm)?\s*:/.test(body))
+  assert.deepEqual(set.map(rule => rule.selector), [':root'])
+  assert.deepEqual([values(set[0].body, '--fy-control'), values(set[0].body, '--fy-control-sm')], [['32px'], ['28px']])
 })
 
 test('compact controls are for the mouse: touch keeps the sizes every skin has', () => {
@@ -266,12 +309,39 @@ test('drop shadows are only on menus, dialogs and the floating button', () => {
 })
 
 test('no rule holds a color of its own', () => {
-  const found = []
-  for (const {selector, body} of rules(css)) for (const declaration of body.split(';')) {
-    const [property, ...value] = declaration.split(':')
-    if (!property.trim().startsWith('--fy-') && literalColor.test(value.join(':'))) found.push(selector + ' { ' + declaration.trim() + ' }')
+  assert.deepEqual(colorsIn(css), [])
+})
+
+test('the guard catches colors however they are written', () => {
+  for (const value of ['red', 'Canvas', 'oklch(60% .2 30)', 'hwb(0 0% 0%)', 'lab(50% 40 30)', 'color-mix(in srgb, var(--fy-accent) 50%, white)',
+    'var(--fy-line, #ddd)', '1px solid ButtonText']) assert.ok(colorsIn('a{border:' + value + '}').length, value)
+  for (const value of ['transparent', 'currentColor', 'inherit', 'none', '1px dashed var(--fy-line)', 'inset 3px 0 0 var(--fy-accent)',
+    'repeating-linear-gradient(120deg,var(--fy-queued-1) 0 3px,var(--fy-queued-2) 3px 6px)']) assert.deepEqual(colorsIn('a{box-shadow:' + value + '}'), [], value)
+  assert.ok(colorsIn('.card{--fy-surface:#fff}').length, 'a token defined outside the token rules')
+  for (const code of ["node.style.color = 'red'", "node.setAttribute('fill', 'teal')", '<rect fill="white"/>', '<i style="color:Canvas">',
+    "node.style.cssText = 'border:1px solid red'", "paint({stroke:'#abc'})", "const tone = 'oklch(60% .2 30)'", "node.style.setProperty('color','red')"])
+    assert.ok(colorsOutside(code).length, code)
+})
+
+test('no inline style, SVG attribute or script holds a color, except the brand and the mascots', () => {
+  const between = (text, start, end) => {
+    const from = text.indexOf(start), to = text.indexOf(end, from)
+    assert.ok(from >= 0 && to > from, start)
+    return text.slice(0, from) + text.slice(to + end.length)
   }
-  assert.deepEqual(found, [])
+  let outside = between(template, '<style>', '</style>')
+  outside = between(outside, '<div class="brand"><svg', '</svg>')
+  outside = between(outside, 'const MASCOT_BODIES', 'function icon(')
+  assert.deepEqual(colorsOutside(outside), [])
+})
+
+test('the backdrop has its own copy of its tokens, for browsers where it inherits none', () => {
+  // Every var() a backdrop rule reads.
+  const needed = [...new Set(flat.filter(rule => rule.part.endsWith('::backdrop'))
+    .flatMap(rule => [...rule.body.matchAll(/var\((--fy-[\w-]+)/g)].map(([, name]) => name)))]
+  assert.deepEqual(needed.sort(), ['--fy-backdrop', '--fy-backdrop-board'])
+  for (const [skin, selector] of [['crew', '::backdrop'], ['vscode', vscode + ' ::backdrop']]) for (const name of needed)
+    assert.deepEqual(values(declared(selector), name), [skins[skin](name.slice(5))], skin + ' ' + name)
 })
 
 test('the chat styles hold no color of their own, fallbacks included', () => {
@@ -283,12 +353,12 @@ test('the chat styles hold no color of their own, fallbacks included', () => {
 })
 
 test('white text sits on the fill tokens, never on the text accent or red', () => {
-  for (const [selector, fill] of [['.crew-badge','accent-fill'],['.how .n','accent-fill'],['.flow-step','accent-fill'],
-    ['.step-chip .n','accent-fill'],['button.pill.soft','accent-fill'],['#operator-compose button[type=submit]','accent-fill'],
-    ['.flow-run[data-status=blocked] .run-head .pill','down-fill']]) {
-    assert.match(declared(selector), new RegExp('background:var\\(--fy-' + fill + '\\)'), selector)
-    assert.match(declared(selector), /(^|;)\s*color:var\(--fy-on-accent\)/, selector)
-  }
+  const filled = rules(css).filter(({body}) => values(body, 'color').includes('var(--fy-on-accent)'))
+    .map(({selector, body}) => ({selector, backs:[...values(body, 'background'), ...values(body, 'background-color')]}))
+    .filter(rule => rule.backs.length)
+  assert.ok(filled.length >= 6)
+  assert.deepEqual(filled.filter(({backs}) => !backs.every(back => /^var\(--fy-[\w-]+-fill(-hover)?\)$/.test(back))), [])
+  // Their hover rules repeat only the background.
   for (const selector of ['button.pill.soft:hover:not(:disabled,[aria-disabled=true])', '#operator-compose button[type=submit]:hover:not(:disabled)'])
     assert.match(declared(selector), /background:var\(--fy-accent-fill-hover\)/, selector)
 })
