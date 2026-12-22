@@ -48,7 +48,7 @@ const validAfter = after => Array.isArray(after) && after.every(role => completi
 const supervisorTool = {name:'crew_set_flow_after',description:'Change only the completion roles of an existing flow template. Provide all roles to keep, or [] to disable both. Does not start work or change active runs.',
   inputSchema:object({flow:{type:'string'},after:afterSchema},['flow','after'])}
 const newTaskTool = {name:'crew_new_task', description:'Start a designed task from a requirement the user gave. Crew creates the issue in the project tracker, or reads the supplied one, prepares the workspace and starts the flow with the interactive design stage. ' +
-    'It writes to the tracker, so call it only on the user\'s request. Send requirement to start a task, or continue to finish one. While a request is unfinished (no flow yet), no other issue is created: the refusal names its request id, and continue resumes it with its saved requirement, flow and model, plus issue when it has no issue key yet. If a call fails or times out, repeat it unchanged. Works only while a person is talking to you, never in a scheduled or delegated turn. flow is needed only when several templates have an interactive stage. It approves nothing: the user answers and approves in the Crew page.',
+    'It writes to the tracker, so call it only on the user\'s request. Send requirement to start a task, or continue to finish one. While a request is unfinished (no flow yet), no other issue is created: the refusal names its request id, and continue resumes it with its saved requirement, flow and model, plus issue when it has no issue key yet. An issue that does not look like the one the request created is refused: only the person can confirm it, in the Crew page. If a call fails or times out, repeat it unchanged. Works only while a person is talking to you, never in a scheduled or delegated turn. flow is needed only when several templates have an interactive stage. It approves nothing: the user answers and approves in the Crew page.',
   inputSchema:object({requirement:{type:'string',minLength:1,maxLength:20000},
     continue:{type:'string',description:'The request id of an unfinished new task, as a refusal names it. Send no requirement, flow or model with it.'},
     issue:{type:'string',description:'An existing issue of the project tracker. It is read, never created.'},
@@ -239,7 +239,8 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
     if (mode !== 'operator' || !await designToolEnabled(state)) return false
     for (const wait of [0,50,100,200,400,500,750]) {
       if (wait) await delay(wait)
-      const origin = await turnOrigin()
+      // A record that cannot be read proves nothing, and must not take the other tools with it.
+      const origin = await turnOrigin().catch(() => 'unproven')
       if (origin) return origin !== 'unattended'
     }
     return true

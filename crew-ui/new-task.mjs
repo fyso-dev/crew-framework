@@ -40,7 +40,9 @@ function checkId(id) {
   if (typeof id !== 'string' || !requestPattern.test(id)) refuse('Invalid request id', 400)
 }
 
-function checkInput({requirement, issue, flow, model, resume}) {
+function checkInput({requirement, issue, flow, model, resume, confirmedIssue}) {
+  if (confirmedIssue !== undefined && (typeof confirmedIssue !== 'boolean' || resume === undefined))
+    refuse('"confirmedIssue" is true or false, and only goes with "continue"', 400)
   if (resume !== undefined) {
     if ([requirement, flow, model].some(value => value !== undefined))
       refuse('"continue" uses the saved requirement, flow and model of the request: do not send any of them with it', 400)
@@ -208,9 +210,9 @@ async function where(state) {
 const longestKey = ({provider, project}) => provider === 'jira' ? project + '-9999999999' : '9999999999'
 
 export async function newTask({workspace, state, requirement, issue, flow, model, origin, adapters, requestId,
-  continue:resume, env = process.env}) {
+  continue:resume, confirmedIssue, env = process.env}) {
   if (!adapters?.resolve) throw Error('The launch adapters of the project are required')
-  checkInput({requirement, issue, flow, model, resume})
+  checkInput({requirement, issue, flow, model, resume, confirmedIssue})
   // A caller with an id of its own is the page. The operator has none: its requirement and issue name the request.
   const operator = requestId === undefined
   const digest = resume === undefined ? sha256(JSON.stringify([requirement, issue?.trim() ?? null])) : undefined
@@ -221,7 +223,7 @@ export async function newTask({workspace, state, requirement, issue, flow, model
   return claimRequest(state, id, async () => {
     try {
       return await runRequest({workspace, state, requirement, issue, flow, model, origin, adapters, env, digest, id, path,
-        operator, resume:resume !== undefined})
+        operator, resume:resume !== undefined, confirmedIssue})
     } catch (error) {
       // Say what already exists, so nobody words the requirement again to get around it.
       const saved = await readRecord(path).catch(() => null)
@@ -234,7 +236,7 @@ export async function newTask({workspace, state, requirement, issue, flow, model
 }
 
 async function runRequest({workspace, state, requirement, issue, flow, model, origin, adapters, env, digest, id, path,
-  operator, resume}) {
+  operator, resume, confirmedIssue}) {
   let journal = await readRecord(path)
   if (resume) {
     if (!journal?.requirement) refuse('No new task request has this id', 404)
@@ -266,16 +268,12 @@ async function runRequest({workspace, state, requirement, issue, flow, model, or
   })()
   const read = async (tracker, input) => tracked('read the issue', async () => tracker.read(tracker.parse(input)))
 
-  let item, recorded = false
-  // Under this request's claim nobody else is creating, so `creating` is what a crash left.
-  if (unconfirmedSteps.includes(journal?.step)) {
+  let item
+  // Under this request's claim nobody else is creating, so `creating` is what a crash left. A continuation may name the
+  // issue; nothing of it is recorded until every check has passed.
+  const recovering = unconfirmedSteps.includes(journal?.step)
+  if (recovering) {
     if (!resume || issue === undefined) await unconfirmed()
-    // The person says which issue it was. It counts as Crew's own only while it holds exactly what Crew sent.
-    const {tracker} = await connect()
-    item = await read(tracker, issue)
-    await save({step:'created', key:item.key, task:tracker.taskKey(item.key), url:item.url,
-      created:tracker.isAsCreated(item.body, requirement)})
-    recorded = true
   } else if (resume && issue !== undefined) {
     const {tracker} = await connect()
     if (await tracked('read the issue', async () => tracker.taskKey(tracker.parse(issue))) !== journal.task)
@@ -296,12 +294,33 @@ async function runRequest({workspace, state, requirement, issue, flow, model, or
 
   let key = journal?.key
   const owned = async task => (await flowTaskKeys(state)).has(task)
-  const taken = task => refuse('The task ' + task + ' already has a flow; ' +
-    (recorded ? 'the request is recorded with it and nothing was started' : 'nothing was changed'))
+  const taken = task => refuse('The task ' + task + ' already has a flow; nothing was changed')
   if (key && await owned(journal.task)) taken(journal.task)
 
   // Everything that can refuse, before the tracker is written to.
   const {config, tracker} = await connect()
+  if (!key && issue !== undefined) {
+    item = await read(tracker, issue)
+    key = item.key
+  }
+  // Crew's own issue holds what Crew sent. A named issue that still has the title is the same one, edited since.
+  const created = journal?.key ? journal.created
+    : recovering ? tracker.isAsCreated(item.body, requirement) : issue === undefined
+  const recognised = recovering && (created || String(item.title).trim() === title)
+  const known = key ? tracker.taskKey(key) : undefined
+  // The task already has a flow. An unconfirmed request is closed by it only when the issue is recognisably its own.
+  const alreadyTaken = async task => {
+    if (!recovering) taken(task)
+    if (!recognised) refuse('The task ' + task + ' already has a flow, and issue ' + key + ' does not look like the one ' +
+      'this request created, so the request stays unfinished')
+    await save({step:'started', key, task, created, url:item.url})
+    refuse('The task ' + task + ' already has a flow; the request is recorded with it and nothing was started')
+  }
+  if (known && await owned(known)) await alreadyTaken(known)
+  if (recovering && !recognised && !confirmedIssue) throw Object.assign(Error('Issue ' + key + ' does not look like the ' +
+    'one this request created: neither its text nor its title match, so it is not tied to the request. If it is the ' +
+    'right issue, the person confirms it on the Crew page. Its title: "' + redact(item.title) + '"'),
+    {status:409, code:'unconfirmed_issue', issue:{key, title:redact(item.title)}})
   const template = await designFlow(state, flow ?? journal?.flow)
   const chosen = model ?? journal?.model ?? 'sonnet'
   if ((await policyFor(state)).requireBoard)
@@ -310,13 +329,6 @@ async function runRequest({workspace, state, requirement, issue, flow, model, or
   const pattern = template.plan ?? defaultPlan
   if (besideNames.test(posix.basename(pattern))) refuse('The plan path of the flow is a file Crew writes beside the plan: ' + pattern)
 
-  if (!key && issue !== undefined) {
-    item = await read(tracker, issue)
-    key = item.key
-  }
-  const created = journal?.key ? journal.created : issue === undefined
-  const known = key ? tracker.taskKey(key) : undefined
-  if (known && await owned(known)) taken(known)
 
   const planned = (task, issueKey) => {
     const plan = planFor(pattern, task)
@@ -335,7 +347,7 @@ async function runRequest({workspace, state, requirement, issue, flow, model, or
   await requireWritable({workspace, state, adapter:expected, task:known, pattern, plan:standIn.plan,
     names:[requirementFile, ...(created ? [] : [suppliedFile])]})
 
-  if (!journal?.key) {
+  if (!journal?.key && !recovering) {
     const request = {source:operator ? 'operator' : 'page', requirement, title, flow:template.flow, model:chosen, created}
     if (issue === undefined) {
       // On disk before the call: from here until the key is saved, nobody creates again for this request. The claim
@@ -356,17 +368,19 @@ async function runRequest({workspace, state, requirement, issue, flow, model, or
     }
     await save({...request, step:'created', key, task:tracker.taskKey(key)})
   }
-  const {task} = journal
+  const task = recovering ? known : journal.task
   // The address of the issue comes from the tracker. A failure here is retried with the saved key.
   item ??= await tracked('read the issue', () => tracker.read(key))
-  await save({url:item.url})
+  if (!recovering) await save({url:item.url})
 
   // Two requests for one supplied issue must not write over each other's requirement.
   return claim(state, ':new-task-issue:' + task, 'This task is already being started. Try again in a moment', async () => {
-    if (await owned(task)) taken(task)
+    if (await owned(task)) await alreadyTaken(task)
     const layout = planned(task, key)
     const {plan, prompt} = layout
     const adapter = await resolveProjectAdapter({adapters, state, session:task})
+    // Every check has passed: from here the request is tied to this issue. A stop before this write changed nothing.
+    if (recovering) await save({step:'created', key, task, created, url:item.url})
     // An adapter with nothing to prepare runs where it already runs.
     const provision = adapter.provision ?? adapter.target
     const prepared = await provision.call(adapter, {workspace, state, scope:task, env})

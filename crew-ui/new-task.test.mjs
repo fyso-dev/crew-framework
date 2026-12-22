@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
-import {mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile} from 'node:fs/promises'
+import {chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
@@ -454,7 +454,8 @@ test('the operator tool starts the task through the project issue origin', async
   const response = await call(handle,{requirement})
   assert.equal(response.isError,true)
   assert.match(response.content[0].text,/JIRA_API_TOKEN/)
-  for (const args of [{requirement, requestId:'form-0001-abcd'},{requirement, origin:'x'},{},{requirement, continue:'0'.repeat(64)}]) {
+  for (const args of [{requirement, requestId:'form-0001-abcd'},{requirement, origin:'x'},{},{requirement, continue:'0'.repeat(64)},
+    {continue:'0'.repeat(64), issue:'ETP-1', confirmedIssue:true}]) {
     assert.equal((await call(handle,args)).isError,true,JSON.stringify(Object.keys(args)))
   }
   assert.deepEqual(await p.journals(),[])
@@ -639,6 +640,96 @@ test('a key whose task already has a flow is recorded, and nothing is started', 
   assert.equal((await p.runs()).length,2)
 })
 
+// Neither the text nor the title of what this request sent.
+const foreign = {title:'Some other work', body:'Nothing to do with it'}
+const unrecognised = key => error => {
+  assert.deepEqual([error.status,error.code,error.issue],[409,'unconfirmed_issue',{key, title:foreign.title}],error.stack)
+  assert.match(error.message,new RegExp('Issue '+key+' does not look like.*Crew page.*"Some other work"','s'))
+  return true
+}
+
+test('a key Crew cannot recognise is not tied to the request', async t => {
+  const p = await project(t)
+  const id = await unresolved(p)
+  p.origin.issues.set('ETP-9',foreign)
+  const before = await p.journals()
+  await assert.rejects(resume(p,id,{issue:'ETP-9'}),unrecognised('ETP-9'))
+  await assert.rejects(resume(p,id,{issue:'ETP-9', requestId:'form-0001-abcd'}),unrecognised('ETP-9'))
+  assert.deepEqual(await p.journals(),before)
+  assert.deepEqual(await p.runs(),[])
+
+  // Its task has a flow: not even a person's word closes the request with it.
+  await startFlow({workspace:p.workspace,state:p.state,flow:'planned',task:'ETP-9',prompt:'Started by hand'})
+  for (const extra of [{},{confirmedIssue:true}])
+    await assert.rejects(resume(p,id,{issue:'ETP-9', ...extra}),refused(/ETP-9 already has a flow.*stays unfinished/))
+  assert.deepEqual(await p.journals(),before)
+  await assert.rejects(p.start(reworded),blocked({id, step:'unknown'}))
+  assert.equal(p.origin.calls.create.length,1)
+  // The right key is still taken.
+  assert.equal((await resume(p,id,{issue:'ETP-7001'})).task,'ETP-7001')
+})
+
+test('on the page a person may choose another issue, and has to say so', async t => {
+  const p = await project(t)
+  const id = await unresolved(p)
+  p.origin.issues.set('ETP-9',foreign)
+  for (const extra of [{confirmedIssue:'yes'},{confirmedIssue:1}])
+    await assert.rejects(resume(p,id,{issue:'ETP-9', ...extra}),error => error.status === 400,JSON.stringify(extra))
+  await assert.rejects(p.start({confirmedIssue:true}),error => error.status === 400)
+  const result = await resume(p,id,{issue:'ETP-9', confirmedIssue:true})
+  assert.deepEqual([result.task,result.issue.created,result.status],['ETP-9',false,'queued'])
+  assert.match(await readFile(join(p.state,'design','ETP-9','supplied-issue.md'),'utf8'),/> Nothing to do with it/)
+  assert.deepEqual(await open(p),[])
+  assert.deepEqual([p.origin.calls.create.length,(await p.runs()).length],[1,1])
+})
+
+test('an issue with the title of the request is its own, whatever its body says now', async t => {
+  const p = await project(t)
+  const id = await unresolved(p)
+  p.origin.issues.set('ETP-7001',{title:' Limit attempts per company ', body:'Rewritten'})
+  await startFlow({workspace:p.workspace,state:p.state,flow:'planned',task:'ETP-7001',prompt:'Started by hand'})
+  await assert.rejects(resume(p,id,{issue:'ETP-7001'}),refused(/ETP-7001 already has a flow.*recorded/))
+  assert.deepEqual(await open(p),[])
+  assert.deepEqual((await p.journals()).map(({key,created}) => [key,created]),[['ETP-7001',false]])
+  // Closed for good: discarding that flow does not open it again.
+  await rm(join(p.state,'flows','ETP-7001.json'))
+  assert.deepEqual(await open(p),[])
+})
+
+test('a key is recorded only after every check has passed', async t => {
+  const p = await project(t)
+  const id = await unresolved(p)
+  const before = await p.journals()
+  const role = join(p.state,'agents','reviewer.md')
+  await rm(role)
+  await assert.rejects(resume(p,id,{issue:'ETP-7001'}),refused(/no role "reviewer"/))
+  assert.deepEqual(await p.journals(),before)
+  await writeFile(role,'# Fixture')
+  // A check of the flow launch itself, the last one that can refuse.
+  const workflow = join(p.state,'workflow.json')
+  await writeFile(workflow,JSON.stringify({labels, transitions:{unset:['dev'], design:['dev'], dev:['review'], review:['dev']}}))
+  await assert.rejects(resume(p,id,{issue:'ETP-7001'}),/unset → design/)
+  assert.deepEqual(await p.journals(),before)
+  await rm(workflow)
+  assert.equal((await resume(p,id,{issue:'ETP-7001'})).task,'ETP-7001')
+})
+
+test('a stop between the checks and the record leaves a request that can be continued', async t => {
+  const p = await project(t)
+  const id = await unresolved(p)
+  const before = await p.journals()
+  const folder = join(p.state,'new-tasks')
+  // Everything passes and the write of the key fails.
+  await chmod(folder,0o500)
+  t.after(() => chmod(folder,0o700).catch(() => {}))
+  await assert.rejects(resume(p,id,{issue:'ETP-7001'}),/EACCES/)
+  await chmod(folder,0o700)
+  assert.deepEqual(await p.journals(),before)
+  assert.deepEqual(await p.runs(),[])
+  assert.equal((await resume(p,id,{issue:'ETP-7001'})).task,'ETP-7001')
+  assert.equal(p.origin.calls.create.length,1)
+})
+
 test('an issue Crew sent in the tracker markup is still recognised as its own', async t => {
   const p = await project(t)
   const config = join(p.workspace,'jira.yml')
@@ -688,9 +779,17 @@ test('simultaneous and repeated continuations start one flow and create nothing'
   const rejected = results.filter(result => result.status === 'rejected').map(result => result.reason)
   for (const reason of rejected) assert.ok(reason.code === 'busy' || reason.status === 409,reason.stack)
   assert.equal(p.origin.calls.create.length,1)
-  const [journal] = await p.journals()
-  if (journal.step === 'dismissed') assert.deepEqual(await p.runs(),[])
-  else assert.deepEqual([(await p.runs()).length,(await p.pending()).length],[1,1])
+  let [journal] = await p.journals()
+  // The repeated request can take the claim first. It is refused as unconfirmed, the other four find the claim taken,
+  // and the request is left as it was: one more continuation finishes it.
+  if (journal.step === 'unknown') {
+    assert.deepEqual(results.map(result => result.reason?.code),['busy','busy','busy','unknown_outcome','busy'])
+    assert.deepEqual(await p.runs(),[])
+    await resume(p,id,{issue:'ETP-7001'})
+    ;[journal] = await p.journals()
+  }
+  assert.equal(p.origin.calls.create.length,1)
+  assert.deepEqual([(await p.runs()).length,(await p.pending()).length],journal.step === 'dismissed' ? [0,0] : [1,1])
 })
 
 test('a request that is still being created cannot be dismissed or run twice', async t => {
@@ -782,6 +881,26 @@ test('the list shows the tool unless the turn is known to have nobody in it', as
   // Not proven either way, so it stays listed: the call is what refuses.
   assert.equal(await offered(await talking(p,{jobThread:true, scope:'thread'})),true)
   assert.equal(await offered(randomUUID()),true)
+})
+
+test('a turn record that cannot be read lists every tool, and the call still refuses', async t => {
+  const p = await project(t)
+  const handle = createHandler({workspace:p.workspace,state:p.state,chatSession:await talking(p)})
+  const stillRefuses = async () => {
+    const tools = await listed(handle)
+    assert.ok(tools.includes('crew_new_task') && tools.includes('crew_status'))
+    assert.equal((await call(handle,{requirement})).isError,true)
+    assert.deepEqual(await p.journals(),[])
+  }
+  const jobs = join(p.state,'operator-chat','jobs.json')
+  await mkdir(join(p.state,'operator-chat'),{recursive:true})
+  await writeFile(jobs,'{')
+  await stillRefuses()
+  await rm(jobs)
+  await chmod(callerDirectory(p.state),0)
+  t.after(() => chmod(callerDirectory(p.state),0o700).catch(() => {}))
+  await stillRefuses()
+  await chmod(callerDirectory(p.state),0o700)
 })
 
 // A stand-in for Claude: it calls crew_new_task through the MCP server its turn was given and answers with what came back.
