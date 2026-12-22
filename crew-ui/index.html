@@ -5860,10 +5860,11 @@ if (document.documentElement.dataset.operator) {
   let outOfSight = false;
   function paintActivity() {
     const count = status => [...jobs.values()].filter(job => job.status === status).length;
-    // The chat of a ticket that is not open cannot be read from here, and one that data took away not at all.
-    const listed = panel => !panel.key.startsWith('task:') || panel.key === 'task:' + openTicket;
-    const news = [...missed,...[...panels.values()].filter(panel => panel.unread && listed(panel)).map(panel => panel.key)];
-    operatorActivity({unread:new Set(news.filter(key => !stranded(key))).size,running:count('running'),queued:count('queued'),
+    // News is what the panel can show: Global, the threads without a ticket and the chat of the open ticket. So the
+    // chat of another ticket does not count, nor one that data took away.
+    const listed = key => !key.startsWith('task:') || key === 'task:' + openTicket;
+    const news = [...missed,...[...panels.values()].filter(panel => panel.unread).map(panel => panel.key)];
+    operatorActivity({unread:new Set(news.filter(listed)).size,running:count('running'),queued:count('queued'),
       notices:alerts.children.length,failed:!error.hidden});
   }
   operatorInView = shown => {
@@ -6008,7 +6009,7 @@ if (document.documentElement.dataset.operator) {
     }
     toTicket.disabled = !openTicket;
     toTicket.title = openTicket ? 'Ticket ' + openTicket : 'Abrí un ticket para escribirle';
-    // Threads without a ticket are offered only while no ticket is open.
+    // Threads without a ticket are offered while no ticket is open, and over a ticket while one has something unread.
     const rows = [];
     for (const [key,panel] of panels) {
       if (key === 'global' || key.startsWith('task:')) continue;
@@ -6017,16 +6018,16 @@ if (document.documentElement.dataset.operator) {
       rows.push([key,'Hilo sin tarea #' + key.slice(0,8) + (key === target ? '' : news(panel)) + ' · ' +
         (chatJobLabels[state?.status] || 'No disponible') + ' · ' + (group[0]?.text.slice(0,64) || '')]);
     }
+    const unread = rows.filter(([key]) => panels.get(key).unread).length;
     const signature = JSON.stringify(rows);
     if (signature !== loose.dataset.options) {
-      const unread = [...panels.values()].filter(panel => panel.unread && rows.some(([key]) => key === panel.key)).length;
       loose.replaceChildren(new Option('Elegir hilo sin tarea (' + rows.length + ')' + (unread ? ' · ' + unread + ' sin leer' : ''),''),
         ...rows.reverse().map(([key,title]) => new Option(title,key)));
       loose.dataset.options = signature;
     }
     const picked = rows.some(([key]) => key === target) ? target : '';
     if (loose.value !== picked) loose.value = picked;
-    loose.hidden = !!openTicket || !rows.length;
+    loose.hidden = !rows.length || (!!openTicket && !unread);
     for (const [key,panel] of panels) {
       const global = key === 'global';
       const group = groups.get(key) ?? [];
@@ -6058,7 +6059,8 @@ if (document.documentElement.dataset.operator) {
   function retireTickets(before) {
     const forced = ticketState(before) !== targetState;
     let refocus;
-    for (const [key,panel] of panels) {
+    // The box's own chat first: when two tickets become one, it is the one that carries.
+    for (const [key,panel] of [...panels].sort(([a],[b]) => (b === before) - (a === before))) {
       if (!key.startsWith('task:')) continue;
       const state = ticketState(key);
       // Back in view, so is its draft: what the notice said no longer holds. But one being read is not taken away
@@ -6072,21 +6074,22 @@ if (document.documentElement.dataset.operator) {
       const blocked = state === 'movido' && !inView(nextKey) ? ticketState(nextKey) : '';
       const texts = [...replies.values()].filter(reply => reply.key === key && reply.draft.value).map(reply => reply.draft.value);
       let carried = false;
-      if (panel.draft.value) {
-        const next = state === 'movido' && !blocked ? chatPanel(nextKey) : null;
-        if (!next || next.draft.value) texts.unshift(panel.draft.value);
-        else {
-          const box = panel.draft, held = document.activeElement === box;
-          const {selectionStart,selectionEnd,selectionDirection} = box;
-          next.draft.value = box.value;
-          box.value = '';
-          carried = true;
-          if (held) refocus = () => {
-            next.draft.focus({preventScroll:true});
-            next.draft.setSelectionRange(selectionStart,selectionEnd,selectionDirection);
-          };
-        }
+      const next = state === 'movido' && !blocked ? chatPanel(nextKey) : null;
+      // The box follows its ticket, keeping the focus and the selection. Another ticket's draft never appears in
+      // the box the person is on: it goes to the notice.
+      const follows = !!next && !next.draft.value && (key === before || nextKey !== target);
+      const box = panel.draft, held = document.activeElement === box;
+      const {selectionStart,selectionEnd,selectionDirection} = box;
+      if (box.value && !follows) texts.unshift(box.value);
+      else if (box.value) {
+        next.draft.value = box.value;
+        box.value = '';
+        carried = true;
       }
+      if (follows && held) refocus = () => {
+        next.draft.focus({preventScroll:true});
+        next.draft.setSelectionRange(selectionStart,selectionEnd,selectionDirection);
+      };
       const why = state === 'movido' ? ' ahora es parte de ' + now + (blocked && ', que está ' + blocked)
         : state === 'cerrado' ? ' se cerró' : ' se archivó';
       let message = '';
@@ -7418,6 +7421,7 @@ addEventListener('keydown',event => {
 addEventListener('popstate',() => { if (!leaving) setDrawer(''); });
 const controlsBar = document.querySelector('.topbar .controls'), navTools = document.querySelector('#nav-tools');
 const viewSwitches = [document.querySelector('.topbar .seg'),document.querySelector('#total')];
+const primaryNav = document.querySelector('#primary-nav'), queuePanel = document.querySelector('#review-queue');
 let inMenu = false;
 // The operator button names what a closed drawer hides; its full name has all of it.
 operatorActivity = ({unread,running,queued,notices,failed}) => {
@@ -7426,7 +7430,9 @@ operatorActivity = ({unread,running,queued,notices,failed}) => {
     notices && notices + (notices === 1 ? ' aviso' : ' avisos')].filter(Boolean);
   const text = ['Operador',parts[0]].filter(Boolean).join(', ');
   if (opener.textContent !== text) opener.textContent = text;
-  if (parts.length > 1) opener.setAttribute('aria-label',['Operador',...parts].join(', '));
+  // Jobs are counted over every ticket, unlike the news: the full name says so.
+  const name = ['Operador',...parts.map(part => /en (curso|cola)$/.test(part) ? part + ' en todos los tickets' : part)].join(', ');
+  if (name !== text) opener.setAttribute('aria-label',name);
   else opener.removeAttribute('aria-label');
   opener.toggleAttribute('data-pending',parts.length > 0);
 };
@@ -7455,10 +7461,17 @@ function fitDrawers() {
     if (inMenu) navTools.append(...viewSwitches);
     else controlsBar.prepend(...viewSwitches);
   }
+  // In the sidebar column they sit above ticket lists that may be long; in the drawer the tickets come first.
+  if (narrowScreen.matches) queuePanel.before(navTools);
+  else primaryNav.after(navTools);
   if (!drawer) held?.opener.focus({preventScroll:true});
   setDrawer('');
   if (freed) freed.first.focus({preventScroll:true});
-  else if (moving) (drawers.nav.column() ? active : drawers.nav.opener).focus({preventScroll:true});
+  else if (moving && !drawers.nav.column()) drawers.nav.opener.focus({preventScroll:true});
+  else if (moving) {
+    active.focus({preventScroll:true});
+    active.scrollIntoView({block:'nearest'});
+  }
 }
 narrowScreen.onchange = mediumScreen.onchange = fitDrawers;
 fitDrawers();

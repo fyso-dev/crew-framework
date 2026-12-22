@@ -139,6 +139,9 @@ function roleUi(html, data, {hash = '',mode = 'project-transcripts',storage = ne
     constructor(tag) { this.tag = tag }
     append(...children) { this.children.push(...children) }
     replaceChildren(...children) { this.children = children }
+    // Where the drawer script puts a block is checked in drawer-ui.test.mjs.
+    before() {}
+    after() {}
     insertBefore(node, before) {
       this.children = this.children.filter(child => child !== node)
       this.children.splice(before ? this.children.indexOf(before) : this.children.length, 0, node)

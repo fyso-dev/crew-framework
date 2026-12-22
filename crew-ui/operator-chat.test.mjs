@@ -748,25 +748,45 @@ test('the button stops naming news the panel cannot show: the chat of a ticket t
   page.ctx.operatorInView(false)
   await page.poll({jobs:[taskJob('DEMO-2', 'far', {status:'running', answer:undefined})]})
   await page.poll({jobs:[taskJob('DEMO-2', 'far'), looseJob('aside')]})
-  assert.equal(page.pending.unread, 2, 'just arrived')
-  page.ctx.operatorInView(true)
-  // The other ticket keeps its notice, which says how to get there. The thread without a ticket still counts.
-  assert.equal(page.pending.unread, 1)
+  assert.equal(page.pending.unread, 1, 'only the thread without a ticket, not even just arrived')
+  // The other ticket keeps its notice, which says how to get there.
   assert.equal(page.pending.notices, 2)
-  page.ctx.operatorInView(false)
-  assert.equal(page.pending.unread, 1)
-  // Opening that ticket shows its chat, with the news still to be read there.
+  // Opening that ticket brings its chat into the panel, and its news into the count.
   page.open('DEMO-2')
-  assert.equal(page.label, 'Para: Ticket DEMO-2')
+  assert.equal(page.pending.unread, 2)
+  // Opening what it counts clears it.
+  page.ctx.operatorInView(true)
+  assert.equal(page.pending.unread, 1)
+  page.loose.value = uuid('c')
+  page.loose.onchange()
+  assert.equal(page.pending.unread, 0)
+  page.ctx.operatorInView(false)
+  assert.equal(page.pending.unread, 0)
 })
 
 test('the button stops naming news of a ticket that was closed since', async () => {
   const page = await operatorPage()
   page.ctx.operatorInView(false)
-  await page.poll({jobs:[taskJob('DEMO-2', 'far')]})
+  await page.poll({jobs:[taskJob('DEMO-1', 'mine')]})
   assert.equal(page.pending.unread, 1)
-  page.read(['DEMO-2'])
+  page.read(['DEMO-1'])
   assert.equal(page.pending.unread, 0)
+})
+
+test('an unread thread without a ticket is offered while a ticket is open, and only choosing it moves the box', async () => {
+  const page = await operatorPage({jobs:[looseJob('loose', {status:'running', answer:undefined})]})
+  assert.equal(page.loose.hidden, true, 'nothing unread')
+  page.draft.value = 'a medias'
+  await page.poll({jobs:[looseJob('loose')]})
+  assert.equal(page.loose.hidden, false)
+  assert.match(page.loose.options[0].textContent, /· 1 sin leer/)
+  assert.ok(page.loose.options.some(option => /#cccccccc · sin leer/.test(option.textContent)))
+  assert.deepEqual([page.destination, page.draft.value, page.loose.value, page.ctx.selected], ['task:DEMO-1', 'a medias', '', 'DEMO-1'])
+  page.loose.value = uuid('c')
+  page.loose.onchange()
+  assert.equal(page.label, 'Para: Hilo sin tarea #cccccccc')
+  page.open('DEMO-1')
+  assert.equal(page.loose.hidden, true, 'read: no picker over the ticket')
 })
 
 test('a failed update is named for the button until a read works again', async () => {
@@ -963,6 +983,58 @@ test('data that closes the open ticket says so, lands on a new message and hands
   assert.match(global.notices[0].textContent, /DEMO-1 se cerró\./)
   assert.doesNotMatch(global.notices[0].textContent, /Ahora escribís/)
   assert.ok(global.button(global.notices[0], 'Ver borrador'))
+})
+
+test('two tickets regrouped into one: the text under the person stays and the other draft goes to the notice', async () => {
+  for (const own of ['de B', '']) {
+    const page = await operatorPage()
+    page.draft.value = 'de A'
+    page.open('DEMO-2')
+    page.draft.value = own
+    page.draft.focus()
+    if (own) page.draft.setSelectionRange(1, 3)
+    page.ctx.taskKey = key => ['DEMO-1', 'DEMO-2'].includes(key) ? 'DEMO-3' : key
+    page.ctx.selected = 'DEMO-3'
+    page.repaint()
+    assert.equal(page.label, 'Para: Ticket DEMO-3')
+    assert.equal(page.draft.value, own)
+    assert.equal(page.ctx.document.activeElement, page.draft, 'box of ' + (own || 'no text'))
+    if (own) assert.deepEqual([page.draft.selectionStart, page.draft.selectionEnd], [1, 3])
+    const notice = page.notices.find(line => /DEMO-1 ahora es parte de DEMO-3/.test(line.textContent))
+    page.button(notice, 'Ver borrador').onclick()
+    assert.equal(notice.querySelector('textarea').value, 'de A')
+  }
+})
+
+test('a ticket absorbed into the one being written to does not put its draft in that box', async () => {
+  const page = await operatorPage()
+  page.draft.value = 'de A'
+  page.open('DEMO-2')
+  page.draft.focus()
+  page.regroup('DEMO-1', 'DEMO-2')
+  assert.equal(page.draft.value, '')
+  assert.equal(page.ctx.document.activeElement, page.draft)
+  const notice = page.notices.at(-1)
+  page.button(notice, 'Ver borrador').onclick()
+  assert.equal(notice.querySelector('textarea').value, 'de A')
+})
+
+test('a view over a closed ticket writes to global, keeps the thread and hands over the ticket draft', async () => {
+  const page = await operatorPage({jobs:twoThreads()})
+  page.read(['DEMO-1'])
+  page.open('DEMO-1')
+  page.toGlobal.onclick()
+  page.thread(0)
+  page.toTicket.onclick()
+  page.draft.value = 'para A'
+  page.ctx.view = 'progress'
+  page.repaint()
+  assert.equal(page.label, 'Para: Operador global · hilo #aaaaaaaa')
+  const notice = page.notices.at(-1)
+  assert.match(notice.textContent, /DEMO-1 se cerró\./)
+  assert.doesNotMatch(notice.textContent, /Ahora escribís/)
+  page.button(notice, 'Ver borrador').onclick()
+  assert.equal(notice.querySelector('textarea').value, 'para A')
 })
 
 test('the first read is not news: a closed ticket stays on screen and the remembered thread is kept', async () => {

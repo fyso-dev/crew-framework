@@ -43,6 +43,9 @@ class Node {
     return null
   }
   focus() { this.doc.active = this }
+  scrollIntoView(options) { this.scrolled = options }
+  before(node) { node.remove(); node.parent = this.parent; this.parent.children.splice(this.parent.children.indexOf(this), 0, node) }
+  after(node) { node.remove(); node.parent = this.parent; this.parent.children.splice(this.parent.children.indexOf(this) + 1, 0, node) }
 }
 
 function page({width = 390, operator = true} = {}) {
@@ -67,7 +70,8 @@ function page({width = 390, operator = true} = {}) {
   const link = make('a', {href:'#view=flows', css:'navitem'}), row = make('button', {css:'ticket navitem'}), rowText = make('span'),
     filter = make('select'), outer = make('a', {href:'https://example.com/pull/1'}), threadLink = make('a', {href:'#ticket=DEMO-2'})
   row.append(rowText)
-  nav.append(navClose, link, filter, row, tools)
+  const primaryNav = node('#primary-nav', 'nav'), attention = make('div'), queue = node('#review-queue', 'section')
+  nav.append(navClose, primaryNav, attention, link, filter, row, tools, queue)
   const composer = make('textarea')
   chat.append(chatClose, composer, threadLink, outer)
   const backdrop = node('#drawer-backdrop')
@@ -101,7 +105,7 @@ function page({width = 390, operator = true} = {}) {
   return {
     count, why, summary, sessionsLink, viewInput:viewSwitch,
     ctx, doc, topbar, controls, openNav, openOperator, viewSwitch, total, connection, nav, resizer, main, chat, tools,
-    navClose, chatClose, link, row, rowText, filter, outer, threadLink, composer, backdrop,
+    primaryNav, queue, navClose, chatClose, link, row, rowText, filter, outer, threadLink, composer, backdrop,
     emit,
     key:(key = 'Escape', extra) => emit('keydown', {key, ...extra}),
     click(target, extra) {
@@ -292,11 +296,12 @@ test('the operator button names pending activity as text', () => {
   const activity = counts => view.ctx.operatorActivity({unread:0, running:0, queued:0, notices:0, failed:false, ...counts})
   activity({running:1})
   assert.equal(view.openOperator.textContent, 'Operador, 1 en curso')
-  assert.equal(view.openOperator.attributes['aria-label'], undefined)
+  // Jobs are counted over every ticket, unlike the news: the full name says so.
+  assert.equal(view.openOperator.attributes['aria-label'], 'Operador, 1 en curso en todos los tickets')
   // The most useful one is on the button; its name has them all.
   activity({unread:2, running:1, queued:3, notices:1})
   assert.equal(view.openOperator.textContent, 'Operador, 2 sin leer')
-  assert.equal(view.openOperator.attributes['aria-label'], 'Operador, 2 sin leer, 1 en curso, 3 en cola, 1 aviso')
+  assert.equal(view.openOperator.attributes['aria-label'], 'Operador, 2 sin leer, 1 en curso en todos los tickets, 3 en cola en todos los tickets, 1 aviso')
   activity({notices:2})
   assert.equal(view.openOperator.textContent, 'Operador, 2 avisos')
   // A panel that stopped updating comes first: what it says may be out of date.
@@ -339,6 +344,26 @@ test('below the third column the view switches and the token total move into the
   view.resize(900)
   assert.deepEqual(view.tools.children, [view.viewSwitch, view.total])
   assert.match(media('max-width:1100px'), /\.nav-tools \{ display:flex;/)
+})
+
+test('in the sidebar column the view switches come before the ticket lists, in the drawer after them', () => {
+  const view = page({width:1000})
+  const at = node => view.nav.children.indexOf(node)
+  for (const [width, column] of [[1000, true], [390, false], [900, true], [1400, true], [390, false]]) {
+    view.resize(width)
+    if (column) assert.equal(at(view.tools), at(view.primaryNav) + 1, width + ' px')
+    else assert.equal(at(view.tools), at(view.queue) - 1, width + ' px')
+  }
+})
+
+test('a focused view switch that moves within a sidebar column is scrolled back into view', () => {
+  for (const [from, to] of [[1400, 1000], [390, 900]]) {
+    const view = page({width:from})
+    view.focus(view.viewSwitch)
+    view.resize(to)
+    assert.equal(view.focused, view.viewSwitch)
+    assert.equal(view.viewSwitch.scrolled?.block, 'nearest', from + ' to ' + to)
+  }
 })
 
 test('widening with the focus on Cerrar moves it to the first control of the panel that became a column', () => {
