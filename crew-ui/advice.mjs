@@ -20,8 +20,8 @@ export function recommend(session) {
     const first = session.usage.firstObservedInput.toLocaleString('es-AR')
     return {
       evidence: 'Entrada inicial de ' + first + ' tokens. Sin resultados individuales de 16 KiB o más entre las llamadas exitosas medidas.',
-      action: 'Probá un traspaso con objetivo, SHA, archivos y pruebas pendientes. Referenciá los logs por ruta y cargá los fragmentos necesarios al investigar un fallo.',
-      check: 'Compará la entrada inicial y el pico con el mismo modelo, tarea y controles.'
+      action: 'Prueba un traspaso con objetivo, SHA, archivos y pruebas pendientes. Referencia los logs por ruta y carga los fragmentos necesarios al investigar un fallo.',
+      check: 'Compara la entrada inicial y el pico con el mismo modelo, tarea y controles.'
     }
   }
   const size = Math.round(group.bytes / 1024)
@@ -29,34 +29,34 @@ export function recommend(session) {
   let action
   switch (name) {
     case 'varios comandos':
-      action = 'Separá los comandos de exploración. Primero listá las rutas relevantes con rg --files <módulo>. Después consultá un símbolo con rg -n -C 2 -- <símbolo> <archivo>. Medí cada salida por separado para localizar la más pesada.'
+      action = 'Separa los comandos de exploración. Primero lista las rutas relevantes con rg --files <módulo>. Después consulta un símbolo con rg -n -C 2 -- <símbolo> <archivo>. Mide cada salida por separado para localizar la más pesada.'
       break
     case 'git diff':
     case 'git show':
-      action = 'Para ubicar cambios, empezá con ' + name + ' --stat <revisión>. Después usá ' + name + ' <revisión> -- <archivo> por archivo. Conservá el rango original y cubrí todos los archivos en la revisión.'
+      action = 'Para ubicar cambios, empieza con ' + name + ' --stat <revisión>. Después usa ' + name + ' <revisión> -- <archivo> por archivo. Conserva el rango original y cubre todos los archivos en la revisión.'
       break
     case 'gh pr diff':
-      action = 'Listá los archivos con gh pr diff <PR> --name-only. Guardá el diff completo una vez y revisalo por archivo, evitando pedirlo entero en cada paso.'
+      action = 'Lista los archivos con gh pr diff <PR> --name-only. Guarda el diff completo una vez y revísalo por archivo, evitando pedirlo entero en cada paso.'
       break
     case 'Read':
-      action = 'Localizá el símbolo con Grep y usá Read con offset en la primera línea relevante y limit=80. Ampliá el rango si la función continúa.'
+      action = 'Localiza el símbolo con Grep y usa Read con offset en la primera línea relevante y limit=80. Amplía el rango si la función continúa.'
       break
     case 'cat':
     case 'sed':
-      action = 'Para explorar código, ubicá el símbolo con rg -n -- <símbolo> <archivo>. Leé el bloque con sed -n \'80,120p\' <archivo>, ajustando las líneas al resultado. Leé completas las instrucciones obligatorias.'
+      action = 'Para explorar código, ubica el símbolo con rg -n -- <símbolo> <archivo>. Lee el bloque con sed -n \'80,120p\' <archivo>, ajustando las líneas al resultado. Lee completas las instrucciones obligatorias.'
       break
     case 'Grep':
     case 'rg':
     case 'grep':
     case 'ls':
     case 'find':
-      action = 'Limitá la búsqueda al módulo afectado. Listá rutas con rg --files <módulo> y pedí coincidencias con rg -n -C 2 -- <símbolo> <archivo>.'
+      action = 'Limita la búsqueda al módulo afectado. Lista rutas con rg --files <módulo> y pide coincidencias con rg -n -C 2 -- <símbolo> <archivo>.'
       break
     case 'git log':
-      action = 'Empezá con git log -10 --oneline -- <archivo>. Abrí el cambio relevante con git show <SHA> -- <archivo>.'
+      action = 'Empieza con git log -10 --oneline -- <archivo>. Abre el cambio relevante con git show <SHA> -- <archivo>.'
       break
     default:
-      action = 'Guardá la salida completa en un log privado, preservá el código de salida y traé las últimas 30 líneas. Para fallos, extraé el primer error con 5 líneas de contexto.'
+      action = 'Guarda la salida completa en un log privado, preserva el código de salida y trae las últimas 30 líneas. Para fallos, extrae el primer error con 5 líneas de contexto.'
   }
-  return {evidence, action, check:'Compará los KiB acumulados de estas llamadas y el pico de entrada en otra ejecución equivalente. Verificá la misma cobertura y resultado.'}
+  return {evidence, action, check:'Compara los KiB acumulados de estas llamadas y el pico de entrada en otra ejecución equivalente. Verifica la misma cobertura y resultado.'}
 }

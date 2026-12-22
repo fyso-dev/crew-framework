@@ -121,7 +121,7 @@ test('a blocked ticket shows its status, its cause and the next actions', () => 
   assert.equal(page.pill.textContent, 'Bloqueado')
   assert.equal(page.pill.className, 'pill down')
   assert.equal(page.title().textContent, 'Bloqueado en Publicación')
-  assert.match(page.text(), /El agente se detuvo\. Leé su último mensaje\./)
+  assert.match(page.text(), /El agente se detuvo\. Lee su último mensaje\./)
   assert.deepEqual(page.labels(), ['Relanzar paso 5', 'Ver conversación', 'Ver flujo'])
   assert.deepEqual(page.buttons().map(button => button.className), ['pill soft', 'pill line', 'pill line'])
   assert.deepEqual(page.notice.all().filter(node => node.role === 'status').map(node => node.className), ['notice-title', 'notice-feedback'])
@@ -420,7 +420,7 @@ test('the stage timeline and the worktree panel no longer repeat what the notice
   assert.match(timeline, /demo · Paso 5 de 5/)
   assert.doesNotMatch(timeline, /Dagu no está|Autorizar/)
   assert.equal(page.node('ticket-worktree').hidden, true)
-  assert.doesNotMatch(html, /'Estado incierto', 'placement-flag'|Flujo bloqueado\. Revisá/)
+  assert.doesNotMatch(html, /'Estado incierto', 'placement-flag'|Flujo bloqueado\. Revis/)
 })
 
 /** A preview sample open on its ticket, with the stage panel rendered. */

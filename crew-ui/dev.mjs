@@ -36,7 +36,7 @@ if (process.argv[3] === '--serve') {
       if (restarting) {
         restarting = false
         start()
-      } else console.error('Crew dev detenido. Guardá un cambio para reintentar.')
+      } else console.error('Crew dev detenido. Guarda un cambio para reintentar.')
     })
   }
   watch(new URL('./', import.meta.url), {recursive:true}, (_, name) => {

@@ -85,7 +85,7 @@ test('unknown reasons are shown as recorded', () => {
 test('a blocked ticket explains its cause', () => {
   assert.equal(notice(blocked()).title, 'Bloqueado en Publicación')
   assert.equal(notice(blocked()).body, 'No hay una causa registrada.')
-  assert.equal(notice(blocked({reason:'CREW_RESULT: BLOCKED'})).body, 'El agente se detuvo. Leé su último mensaje.')
+  assert.equal(notice(blocked({reason:'CREW_RESULT: BLOCKED'})).body, 'El agente se detuvo. Lee su último mensaje.')
   assert.equal(notice(blocked({reason:'Return limit reached'})).body, 'Se alcanzó el límite de retornos.')
   const exhausted = extra => notice(blocked({reason:'Return limit reached', returnLimitReached:true, ...extra}))
   assert.equal(exhausted({canRetry:false}).body, 'Se alcanzó el límite de devoluciones. Hace falta la autorización de un supervisor.')
@@ -103,7 +103,7 @@ test('quiet and combined notices', () => {
   assert.equal(notice({status:'completed', reason:''}), null)
   const dagu = notice({status:'running', reason:'Dagu API connection is unavailable'})
   assert.deepEqual([dagu.tone, dagu.title, dagu.body], ['quiet', 'En curso',
-    'Dagu no está disponible. Verificá que el programador esté activo y que Dagu esté instalado.'])
+    'Dagu no está disponible. Verifica que el programador esté activo y que Dagu esté instalado.'])
   for (const ciWait of [{check:'build', deadlineMs:0}, {check:'build'}]) {
     const waiting = notice({status:'waiting-ci', ciWait})
     assert.deepEqual([waiting.tone, waiting.title, waiting.body], ['quiet', 'Esperando CI', 'CI en espera · build · Reanudación automática'])

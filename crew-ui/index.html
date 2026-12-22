@@ -1283,7 +1283,7 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 <details id="archived-sessions" hidden><summary id="archived-summary"></summary><button type="button" class="pill line" id="restore-uuid-sessions" hidden>Restaurar sesiones UUID</button><ul id="archived-list"></ul></details>
 <div id="nav-tools" class="nav-tools"></div>
 <section id="review-queue" aria-label="Cola de revisión" hidden></section></aside>
-<div id="nav-resizer" role="separator" aria-orientation="vertical" aria-controls="project-nav" aria-label="Ancho de navegación" tabindex="0" title="Arrastrá para ajustar el ancho. Doble clic o Enter para restablecer"></div>
+<div id="nav-resizer" role="separator" aria-orientation="vertical" aria-controls="project-nav" aria-label="Ancho de navegación" tabindex="0" title="Arrastra para ajustar el ancho. Doble clic o Enter para restablecer"></div>
 <main>
 <div class="page-head task-header"><div class="task-header-copy"><h1 id="heading">Tu equipo está en marcha</h1><span id="heading-detail" hidden></span><span id="ticket-state" class="pill" hidden></span><p class="lead" id="lead"></p><div id="task-evidence"><p id="task-pull-requests" hidden></p><div id="task-review-result" hidden></div></div><div id="ticket-worktree" hidden aria-live="polite"></div></div>
 <div id="ticket-actions"><div id="ticket-controls"><button type="button" class="pill warn" id="note-warning" hidden>Nota sin guardar</button><div id="task-queue-controls" hidden></div><div id="session-controls" hidden><label id="task-editor" hidden><span id="task-key"></span> <select id="task-status"></select></label><button id="verify-merge" type="button" class="pill soft" hidden>Verificar merge y cerrar</button><small id="session-feedback" role="status"></small><button type="button" class="pill soft" id="open-start-session" aria-haspopup="dialog" hidden>Iniciar</button></div></div>
@@ -1309,7 +1309,7 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 <details class="timeline-all" id="timeline-all" hidden><summary>Línea de tiempo del registro</summary><div class="timeline" id="timeline"></div></details>
 <details class="timeline" id="log-evidence" hidden><summary>Eventos técnicos</summary><div id="log-events"></div></details>
 </div></section>
-<div id="conversation-resizer" role="separator" aria-orientation="vertical" aria-controls="narrative-pane thread-pane" aria-label="Ancho de la conversación de Crew" tabindex="0" title="Arrastrá para ajustar el ancho. Doble clic o Enter para dividir en partes iguales"></div>
+<div id="conversation-resizer" role="separator" aria-orientation="vertical" aria-controls="narrative-pane thread-pane" aria-label="Ancho de la conversación de Crew" tabindex="0" title="Arrastra para ajustar el ancho. Doble clic o Enter para dividir en partes iguales"></div>
 <section class="pane native" id="thread-pane" aria-labelledby="native-heading" hidden><div class="pane-bar"><span id="native-mascot"></span>
 <div><h2 id="native-heading" tabindex="-1">Conversación del agente</h2><small id="native-subtitle">Solo lectura</small><div id="native-status" role="status" hidden></div></div>
 <div class="thread-actions"><button class="thread-link" id="switch-supervisor" type="button" hidden>Chat del supervisor</button>
@@ -1387,9 +1387,9 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 </section><section id="progress" hidden></section><section id="improve" hidden></section><section id="optimization" hidden><div id="optimization-hero" class="card hero" hidden></div><h2 id="optimization-label" class="sec-title"></h2><div id="optimization-reports"></div></section><section id="catalog" hidden>
 <div id="catalog-purpose"></div>
 <div class="catalog-bar"><div id="catalog-controls" role="group" aria-label="Qué mirar"></div>
-<label class="search"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="catalog-search" type="search" placeholder="Buscá un agente o una capacidad" aria-label="Buscar en Mi Crew"></label></div>
+<label class="search"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="catalog-search" type="search" placeholder="Busca un agente o una capacidad" aria-label="Buscar en Mi Crew"></label></div>
 <section id="role-summary" hidden>
-<p class="etendo-only">Los roles activos se ofrecen al iniciar. Para buscar en toda la biblioteca, usá <code>bin/crew agents Cypress</code> o escribí en el buscador el nombre de una capacidad.</p>
+<p class="etendo-only">Los roles activos se ofrecen al iniciar. Para buscar en toda la biblioteca, usa <code>bin/crew agents Cypress</code> o escribe en el buscador el nombre de una capacidad.</p>
 <label>Estado <select id="role-filter"><option value="">Todos</option></select></label>
 <details><summary>Cómo se clasifica el equipo</summary>
 <p class="etendo-only">Activo con 5 sesiones históricas o 5 inicios de Crew y actividad en los últimos 90 días. Especialista con uso previo o una función protegida. Dormido sin actividad identificada. Se propone revisar roles sin uso con al menos 80 % de coincidencia de vocabulario en su descripción.</p>
@@ -1409,7 +1409,7 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 <div id="operator-widget">
 <div id="operator-global" class="operator-log" aria-label="Operador global" tabindex="0">
 <details id="operator-history" hidden></details>
-<p id="operator-empty" class="muted">Enviá un encargo al operador global o abrí una tarea para conversar ahí.</p>
+<p id="operator-empty" class="muted">Envía un encargo al operador global o abre una tarea para conversar ahí.</p>
 <div id="operator-jobs"></div></div>
 </div>
 <div id="operator-compose">
@@ -2045,7 +2045,7 @@ async function setArchived(session, value) {
   try {
     await sessionRequest('session-archive/' + (value ? 'archive' : 'restore'), {session});
     if (value) {
-      sessionFeedback.textContent = session + ' archivada. Podés restaurarla desde «Archivadas».';
+      sessionFeedback.textContent = session + ' archivada. Puedes restaurarla desde «Archivadas».';
       if (selected === session) { operatorTicketArchived(); selectTicket(''); saveSelection(); }
     } else sessionFeedback.textContent = session + ' restaurada.';
     await reload();
@@ -2054,7 +2054,7 @@ async function setArchived(session, value) {
 // Sessions named by a bare UUID can be archived (and restored) in one step; named ones are never part of it.
 const uuidName = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 async function bulkUuid(action, count) {
-  if (action === 'archive' && !confirm('Se van a ocultar ' + count + ' sesiones con nombre UUID. Las sesiones con nombre propio no se tocan y podés restaurarlas desde «Archivadas». ¿Archivarlas?')) return;
+  if (action === 'archive' && !confirm('Se van a ocultar ' + count + ' sesiones con nombre UUID. Las sesiones con nombre propio no se tocan y puedes restaurarlas desde «Archivadas». ¿Archivarlas?')) return;
   sessionFeedback.textContent = '';
   try {
     const result = await sessionRequest('session-archive/' + action + '-uuid', {});
@@ -2452,7 +2452,7 @@ function showBoardReport() {
   const reviewOnly = reviewChanged && (boardSelected.size || boardReport.checkedAt === boardMonitor?.checkedAt);
   if (boardSelected.size && !reviewOnly) {
     if (boardReport?.revision && !sameRevision)
-      boardNode('board-feedback').textContent = 'Cambió la evidencia del tablero. Actualizá el informe antes de confirmar decisiones.';
+      boardNode('board-feedback').textContent = 'Cambió la evidencia del tablero. Actualiza el informe antes de confirmar decisiones.';
     renderBoardControls();
     return;
   }
@@ -2560,7 +2560,7 @@ boardNode('board-confirm-submit').onclick = async event => {
         if (report) applyBoardReport(report);
       }
       await reload().catch(() => {});
-      boardNode('board-feedback').textContent = 'Cambió el estado del tablero. Revisá el informe antes de confirmar otra decisión.';
+      boardNode('board-feedback').textContent = 'Cambió el estado del tablero. Revisa el informe antes de confirmar otra decisión.';
     } else boardNode('board-feedback').textContent = error.message;
   } finally {
     boardBusy = false;
@@ -2636,7 +2636,7 @@ function humanActionDestination(action) {
     : [['Adaptador y directorio',plainField('No quedaron registrados en esta propuesta')]]));
   const warning = name === action.task ? null : element('p','Atención: la propuesta es de la tarea ' + quoteExact(action.task) + ' pero ' +
     (session ? 'la sesión de destino es ' : 'el flujo actúa sobre la tarea ') + quoteExact(name) + '. Un nombre nuevo puede ser legítimo; ' +
-    'confirmá en la terminal que es el destino que querés.','action-warning');
+    'confirma en la terminal que es el destino que quieres.','action-warning');
   return {fields:actionFields(rows),warning};
 }
 function humanActionCard(action, pending, now) {
@@ -2748,12 +2748,12 @@ async function requestHumanTerminal(event, action, decision) {
     if (!response.ok) throw Object.assign(Error(),{shown:typeof body?.error === 'string' ? body.error : 'No se pudo abrir la terminal.',manual:body?.manual});
     humanActionOpened.set(action.id,Date.now());
     setTimeout(() => { humanActionOpened.delete(action.id); humanActionSignature = undefined; renderHumanActions(); },humanActionPause);
-    feedback.textContent = 'Se abrió una terminal local. Revisá allí la acción completa y confirmá o cancelá; esta página no decide nada.';
+    feedback.textContent = 'Se abrió una terminal local. Revisa allí la acción completa y confirma o cancela; esta página no decide nada.';
   } catch (error) {
     // Whatever went wrong, nothing was run, approved or rejected from this page.
     feedback.textContent = (error.shown ?? 'No se pudo pedir la terminal.') + ' No se ejecutó nada.';
     if (/^crew actions (?:run|reject) [0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(error.manual ?? '')) {
-      feedback.append(' Desde la carpeta del proyecto, ejecutá ',element('code',error.manual),'.');
+      feedback.append(' Desde la carpeta del proyecto, ejecuta ',element('code',error.manual),'.');
     }
   } finally {
     humanActionBusy = false;
@@ -3291,7 +3291,7 @@ function approvalCard(item,inNotice = false) {
         await sessionRequest('flow-approval',{task,requestId,attemptId,decision,comment:input.value});
         approvalDrafts.delete(requestId);
         approvalFeedback.delete(requestId);
-        feedback.textContent = 'Solicitud procesada. Consultá el estado actualizado.';
+        feedback.textContent = 'Solicitud procesada. Consulta el estado actualizado.';
       } catch (error) {
         const message = flowReason(error.message);
         approvalFeedback.set(requestId,message);
@@ -3300,7 +3300,7 @@ function approvalCard(item,inNotice = false) {
       } finally {
         deciding.delete(requestId);
         disable(false);
-        await reload().catch(() => { feedback.textContent = 'No se pudo actualizar. Verificá el estado antes de repetir.'; });
+        await reload().catch(() => { feedback.textContent = 'No se pudo actualizar. Verifica el estado antes de repetir.'; });
       }
     };
   }
@@ -3698,7 +3698,7 @@ function renderProjectFlows() {
     notes.push(element('p','Modo estricto: ' + (rules.slice(1).join(' · ') || 'activo') + '.'));
   }
   if (devVersion) notes.push(element('p','Programador: Reanudar revisa los trabajos vencidos de este proyecto. Los diferidos siguen en espera. Pausar no interrumpe los trabajos ya iniciados.'));
-  const daguHelp = element('p','Dagu habilita cada etapa. El programador inicia el motor cuando hay un flujo pendiente. Para iniciarlo manualmente, ejecutá ');
+  const daguHelp = element('p','Dagu habilita cada etapa. El programador inicia el motor cuando hay un flujo pendiente. Para iniciarlo manualmente, ejecuta ');
   daguHelp.append(element('code','crew dagu'),' en la raíz del proyecto antes de reanudar el programador.');
   notes.push(daguHelp);
   notes.push(element('p','Relanzamiento manual: requiere un bloqueo o rechazo explícito y que la etapa siga vigente. Un fallo sin resultado verificable requiere intervención.'));
@@ -3716,7 +3716,7 @@ function renderProjectFlows() {
     for (const [name,steps] of Object.entries(flowTemplates ?? {})) templates.append(flowTemplateCard(name,steps,serial++));
     document.querySelector('#flow-templates-count').textContent = serial ? '· ' + serial : '';
     if (!templates.childElementCount) templates.append(element('p',!hasLoaded ? 'Cargando…' : flowTemplates
-      ? 'Todavía no hay plantillas. Podés pedirle al operador que cree una.' : 'No se pudieron leer las plantillas. Revisá .crew/flows.json.','muted'));
+      ? 'Todavía no hay plantillas. Puedes pedirle al operador que cree una.' : 'No se pudieron leer las plantillas. Revisa .crew/flows.json.','muted'));
     templateSignature = signature;
   }
   const known = new Set(all.map(event => event.session));
@@ -3789,7 +3789,7 @@ function saveNote() {
     noteState('Guardada');
   } catch {
     noteDrafts.set(noteKey,noteInput.value);
-    noteState('No se pudo guardar. Copiá el texto antes de salir.',true);
+    noteState('No se pudo guardar. Copia el texto antes de salir.',true);
   }
 }
 function readNote() {
@@ -3813,7 +3813,7 @@ noteDelete.onclick = () => {
     noteInput.value = '';
     noteState('Nota borrada');
     noteInput.focus();
-  } catch { noteFeedback.textContent = 'No se pudo borrar. Volvé a intentarlo.'; }
+  } catch { noteFeedback.textContent = 'No se pudo borrar. Vuelve a intentarlo.'; }
 };
 window.addEventListener('beforeunload',event => {
   if (noteDrafts.size) { event.preventDefault(); event.returnValue = true; }
@@ -3830,7 +3830,7 @@ function renderNote(visible) {
   if (!noteDrafts.has(key)) return readNote();
   noteInput.disabled = false;
   noteInput.value = noteDrafts.get(key);
-  noteState('No se pudo guardar. Copiá el texto antes de salir.',true);
+  noteState('No se pudo guardar. Copia el texto antes de salir.',true);
 }
 function normalizeSelection() {
   const task = taskKey(selected);
@@ -4114,7 +4114,7 @@ const startDialog = document.querySelector('#start-session');
       const response = await sessionRequest('project-sessions');
       const roles = response.roles.filter(role => !standaloneDenied() || role === 'supervisor');
       const choice = form.elements.agent.value;
-      form.elements.agent.replaceChildren(new Option('Elegí un rol', ''), ...roles.map(role => new Option(role, role)));
+      form.elements.agent.replaceChildren(new Option('Elige un rol', ''), ...roles.map(role => new Option(role, role)));
       form.elements.agent.value = standaloneDenied() && roles.length ? 'supervisor' : roles.includes(choice) ? choice : '';
       if (!roles.length) error.textContent = standaloneDenied() ? 'El proyecto no tiene un supervisor configurado.' : 'Este proyecto no tiene roles en .crew/agents.';
     } catch (failure) { error.textContent = failure.message; }
@@ -4321,7 +4321,7 @@ function render(force = false) {
     : showProgress ? 'Cómo avanza cada ticket, paso a paso, y quién del equipo se encargó.'
     : showCatalog ? 'Tu equipo: agentes, skills, herramientas y conocimiento, con lo que hizo cada uno.'
     : showOptimization ? 'Reviso cuánto contexto lee tu equipo y te propongo un ahorro concreto, sin aflojar ningún control de entrega.'
-    : selected ? '' : 'Elegí una sesión para ver qué hizo cada agente.';
+    : selected ? '' : 'Elige una sesión para ver qué hizo cada agente.';
   if (!showSessions) {
     document.querySelector('#crew-strip').hidden = true;
     renderQuestions('');
@@ -4417,7 +4417,7 @@ function renderProjectImprovements(box, plans, proposals) {
   if (!plans.length) {
     const none = element('section', undefined, 'card');
     const head = element('div', undefined, 'card-head');
-    head.append(mascot('coordinator', 56), element('p', 'Aún no hay evidencia de patrones repetidos en el registro reciente. Cuando el equipo repita una demora o un reintento, te propongo un cambio acá.', 'muted'));
+    head.append(mascot('coordinator', 56), element('p', 'Aún no hay evidencia de patrones repetidos en el registro reciente. Cuando el equipo repita una demora o un reintento, te propongo un cambio aquí.', 'muted'));
     none.append(head);
     box.append(none);
   }
@@ -4602,7 +4602,7 @@ function renderProgress() {
   }
   if (!tickets.length) {
     const none = element('section', undefined, 'card');
-    none.append(element('p','Todavía no hay ejecuciones en el registro reciente. Cuando el equipo arranque un ticket, vas a ver los pasos acá.', 'muted'));
+    none.append(element('p','Todavía no hay ejecuciones en el registro reciente. Cuando el equipo arranque un ticket, vas a ver los pasos aquí.', 'muted'));
     box.append(none);
   }
   for (const ticket of tickets) {
@@ -4930,10 +4930,10 @@ function projectContextCard(metrics) {
   }
   const examples = {diff:'un diff largo',history:'el historial detallado de Git',search:'una búsqueda con muchas coincidencias',
     tests:'una corrida de pruebas con salida extensa',log:'un log de compilación extenso'};
-  card.append(element('p', 'En tu sesión de Crew, probá con ' + (examples[metrics?.operation] ?? examples.diff) +
-    '. Cambiá la etiqueta y el comando para ajustarlos a tu tarea. Crew registra RTK cuando usa su resumen.'));
+  card.append(element('p', 'En tu sesión de Crew, prueba con ' + (examples[metrics?.operation] ?? examples.diff) +
+    '. Cambia la etiqueta y el comando para ajustarlos a tu tarea. Crew registra RTK cuando usa su resumen.'));
   card.append(copyContextCommand(metrics?.command ?? 'crew context diff git diff'));
-  const retrieve = element('p', 'Para recuperar el original desde la misma sesión, usá el ID que devuelve el resumen con ');
+  const retrieve = element('p', 'Para recuperar el original desde la misma sesión, usa el ID que devuelve el resumen con ');
   retrieve.append(element('code', 'crew show <id>'), '.');
   card.append(retrieve);
   if (metrics?.show) {
@@ -5522,7 +5522,7 @@ nativeFeed.addEventListener('scroll',updateNativeJump,{passive:true});
 const threadRows = new Map(), historyView = {};
 // The middle column of a closed ticket has nothing left to show: say why, not that nothing happened yet.
 function emptyColumn(text) {
-  return closedTickets.has(taskKey(selected)) ? 'Ticket cerrado: su actividad ya no se muestra acá.' : text;
+  return closedTickets.has(taskKey(selected)) ? 'Ticket cerrado: su actividad ya no se muestra aquí.' : text;
 }
 // Level 1 of the ticket view: one row per agent run (plus the supervisor), newest last.
 function renderThreadList(threads) {
@@ -6030,7 +6030,7 @@ if (document.documentElement.dataset.operator) {
       button.setAttribute('aria-pressed',String(key === target));
     }
     toTicket.disabled = !openTicket;
-    toTicket.title = openTicket ? 'Ticket ' + openTicket : 'Abrí un ticket para escribirle';
+    toTicket.title = openTicket ? 'Ticket ' + openTicket : 'Abre un ticket para escribirle';
     // Threads without a ticket are offered while no ticket is open, and over a ticket while one has something unread.
     const rows = [];
     for (const [key,panel] of panels) {
@@ -6119,7 +6119,7 @@ if (document.documentElement.dataset.operator) {
       let message = '', lead;
       if (forced && before === key) {
         lead = ticket + why + '.';
-        message = lead + ' Ahora escribís ' + (target === 'global' ? 'al operador global.' : 'a ' + destinationName(target) + '.');
+        message = lead + ' Ahora escribes ' + (target === 'global' ? 'al operador global.' : 'a ' + destinationName(target) + '.');
         // Never on a thread that was left open.
         if (target === 'global') newMessage();
       } else if (carried) message = 'El borrador de ' + ticket + ' pasó a ' + now + '.';
@@ -6261,7 +6261,7 @@ if (document.documentElement.dataset.operator) {
       const draft = form.querySelector('textarea');
       const label = chatReplyLabel(job);
       draft.value = '';
-      draft.placeholder = 'Escribí tu respuesta…';
+      draft.placeholder = 'Escribe tu respuesta…';
       draft.setAttribute('aria-label',label);
       form.prepend(element('strong',label));
       form.querySelector('small').remove();
@@ -6509,7 +6509,7 @@ if (document.documentElement.dataset.operator) {
       // With text for it the thread stays; an empty box moves to a new message, and says so.
       if (draft.value) lost = openThread;
       else {
-        if (loaded) note('El hilo ya no está disponible.' + (target === 'global' ? ' Ahora escribís un mensaje nuevo.' : ''));
+        if (loaded) note('El hilo ya no está disponible.' + (target === 'global' ? ' Ahora escribes un mensaje nuevo.' : ''));
         setThread('');
       }
     }
@@ -6737,7 +6737,7 @@ if (document.documentElement.dataset.operator) {
         dismiss(restore.closest('.operator-notice'));
       });
       restore.dataset.unsent = 'true';
-      note('Envío sin confirmar (' + destinationName(key) + '). Revisá el hilo antes de reenviar. ' + failure.message,restore);
+      note('Envío sin confirmar (' + destinationName(key) + '). Revisa el hilo antes de reenviar. ' + failure.message,restore);
     }
   }
   let painted = null;
@@ -6826,8 +6826,8 @@ if (document.documentElement.dataset.operator) {
         const stays = target === 'global';
         if (stays && action.ticket) held = taskKey(action.ticket);
         selectTicket(action.ticket); saveSelection({push:true}); render(true);
-        if (target !== before) moved = ' Ahora escribís a ' + destinationName(target) + '.';
-        else if (stays && action.ticket) moved = ' Seguís escribiendo al operador global.';
+        if (target !== before) moved = ' Ahora escribes a ' + destinationName(target) + '.';
+        else if (stays && action.ticket) moved = ' Sigues escribiendo al operador global.';
       }
       note((action.ticket ? 'Ticket abierto por el operador: ' + action.ticket + '.' : 'Vista general del proyecto abierta por el operador.') + moved);
       return result(true);
@@ -6983,7 +6983,7 @@ supervisorForm.onsubmit = async event => {
       if (questionTicket === ticket) supervisorDraft.value = '';
     }
   } catch {
-    state.sendError = 'No se pudo enviar. Podés reintentar.';
+    state.sendError = 'No se pudo enviar. Puedes reintentar.';
   } finally {
     state.sending = false;
     if (questionTicket === ticket) renderQuestions(ticket);
@@ -7333,7 +7333,7 @@ function renderRunnerVersion(info) {
     info.different.length && 'Diferencias en ' + info.different.join(', ') + '.',
     info.unknown.length && 'Sin verificar ' + info.unknown.join(', ') + '.',
     info.entry === 'entry.mjs' && 'El adaptador entry.mjs usa launch.py y delega en crew.mjs.',
-    'Alineá la instalación de Etendo con el servidor antes de iniciar tickets. Una diferencia puede impedir que Crew valide el resultado.'
+    'Alinea la instalación de Etendo con el servidor antes de iniciar tickets. Una diferencia puede impedir que Crew valide el resultado.'
   ].filter(Boolean).join(' ');
 }
 let etag = '';

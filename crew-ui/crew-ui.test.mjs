@@ -383,7 +383,7 @@ test('the middle column of a closed ticket says its activity is no longer shown'
   // What the column shows today is the list of conversations; the record timeline is its hidden twin.
   assert.match(page,/'Buscando conversaciones…' : emptyColumn\('Todavía no hay conversaciones de agentes para mostrar\.'\),'empty'/)
   const empty = 'Todavía no hay mensajes ni actividad para mostrar.'
-  for (const [selected,expected] of [['DEMO-1','Ticket cerrado: su actividad ya no se muestra acá.'],['DEMO-2',empty],['',empty]]) {
+  for (const [selected,expected] of [['DEMO-1','Ticket cerrado: su actividad ya no se muestra aquí.'],['DEMO-2',empty],['',empty]]) {
     const shown = []
     const scope = {selected,closedTickets:new Set(['DEMO-1']),taskKey:key => key,roleOptions:'[]',roleChoice:'',
       document:{activeElement:null,querySelector:() => ({})},conversationRole:{},activity:{checked:true},timeline:{},cache:{},

@@ -114,7 +114,7 @@ test('a crew-session or crew-flow shows its destination, the pinned adapter and 
   const mismatch = byId(uuid(1)), same = byId(uuid(2))
   for (const expected of ['Sesión de destino', '"ETP-2"', 'Adaptador', '"etendo"', 'Directorio canónico', '"/work/project/worktrees/ETP-1"'])
     assert.ok(mismatch.textContent.includes(expected), expected)
-  assert.deepEqual(warning(mismatch), ['Atención: la propuesta es de la tarea "ETP-1" pero la sesión de destino es "ETP-2". Un nombre nuevo puede ser legítimo; confirmá en la terminal que es el destino que querés.'])
+  assert.deepEqual(warning(mismatch), ['Atención: la propuesta es de la tarea "ETP-1" pero la sesión de destino es "ETP-2". Un nombre nuevo puede ser legítimo; confirma en la terminal que es el destino que quieres.'])
   assert.deepEqual(warning(same), [])
   assert.ok(same.textContent.includes('Sesión de destino') && same.textContent.includes('"etendo"'))
   assert.ok(mismatch.textContent.includes('"prompt"') === false && mismatch.textContent.includes('Pedido (prompt)'))
@@ -280,7 +280,7 @@ test('an action that expired on screen cannot be sent, and a failed handoff show
   const [run] = page.buttons()
   await run.onclick({isTrusted:true})
   assert.equal(page.node('actions-feedback').textContent,
-    `No se pudo abrir una terminal local. No se ejecutó nada. Desde la carpeta del proyecto, ejecutá crew actions run ${uuid(1)}.`)
+    `No se pudo abrir una terminal local. No se ejecutó nada. Desde la carpeta del proyecto, ejecuta crew actions run ${uuid(1)}.`)
   assert.ok(page.node('actions-feedback').all().some(item => item.tag === 'code' && item.own === `crew actions run ${uuid(1)}`))
   // A failed handoff leaves the buttons usable but never retries by itself.
   assert.ok(page.buttons().every(button => !button.disabled))

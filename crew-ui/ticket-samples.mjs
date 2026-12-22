@@ -24,9 +24,9 @@ const assignment = goal => [
   goal + '.',
   'Contexto: la pantalla de ejemplo muestra los pedidos en una sola lista y no permite acotarlos por fecha. Quien la usa termina recorriendo varias páginas para encontrar un pedido de la semana pasada.',
   'Alcance: un rango con fecha desde y fecha hasta, ambos opcionales. Si solo se completa uno, el otro extremo queda abierto. El filtro se conserva al volver desde el detalle y se puede limpiar con un solo botón.',
-  'Restricciones: no agregues dependencias, no cambies el formato de la respuesta y mantené los textos en español con voseo. Los nombres en el código van en inglés.',
+  'Restricciones: no agregues dependencias, no cambies el formato de la respuesta y mantén los textos en español neutro. Los nombres en el código van en inglés.',
   'Criterios de aceptación: el rango incluye ambos extremos, un rango invertido muestra un aviso y no consulta, la lista vacía explica por qué está vacía y las pruebas existentes siguen pasando.',
-  'Entregá un resumen corto con lo que cambiaste, cómo lo verificaste y lo que quedó pendiente. Terminá con CREW_RESULT.',
+  'Entrega un resumen corto con lo que cambiaste, cómo lo verificaste y lo que quedó pendiente. Termina con CREW_RESULT.',
 ].join('\n\n')
 
 const summary = '## Resumen\n\n- Filtro por fecha desde y hasta, ambos opcionales.\n- Aviso cuando el rango está invertido.\n- Pruebas de la lista: 6 correctas.'
@@ -69,7 +69,7 @@ function crewLog(number, {agent, start, end}, running) {
 }
 
 const others = [
-  {session:'DEMO-2', number:6, status:'planned', start:-300, text:'Quedó anotado el pedido de exportar la lista a planilla.'},
+  {session:'DEMO-2', number:6, status:'planned', start:-300, text:'Quedó anotado el pedido de exportar la lista a una hoja de cálculo.'},
   {session:'DEMO-3', number:7, status:'dev', start:-180, text:'Estoy ajustando los textos de la pantalla de ajustes de muestra.'},
   {session:'DEMO-4', number:8, status:'review', start:-90, text:'Hay un cambio de ejemplo listo para revisar.'},
 ]
@@ -205,26 +205,26 @@ function operatorThread(number, turns, ago, {scope, task, text, answer, status =
     return job
   })
 }
-const topics = ['Resumí el avance de los tickets de ejemplo y decime cuál está trabado',
-  'Revisá por qué el check pruebas-de-muestra quedó en rojo en el último intento de publicación',
-  'Armá la lista de pull requests de ejemplo que esperan revisión desde hace más de dos días',
-  'Explicame qué cambió en la lista de pedidos de ejemplo desde la semana pasada',
-  'Anotá que la exportación a planilla queda para después del filtro por fecha']
-const longTopic = 'Antes de cerrar el día, repasá una por una las conversaciones abiertas del proyecto de ejemplo, separá las que esperan una decisión mía de las que solo están corriendo, y dejame un resumen corto con el próximo paso de cada una y quién lo tiene que dar.'
+const topics = ['Resume el avance de los tickets de ejemplo y dime cuál está bloqueado',
+  'Revisa por qué el check pruebas-de-muestra quedó en rojo en el último intento de publicación',
+  'Arma la lista de pull requests de ejemplo que esperan revisión desde hace más de dos días',
+  'Explícame qué cambió en la lista de pedidos de ejemplo desde la semana pasada',
+  'Anota que la exportación a una hoja de cálculo queda para después del filtro por fecha']
+const longTopic = 'Antes de cerrar el día, repasa una por una las conversaciones abiertas del proyecto de ejemplo, separa las que esperan una decisión mía de las que solo están corriendo, y déjame un resumen corto con el próximo paso de cada una y quién lo tiene que dar.'
 
 /** What the first read of operator-updates answers. */
 export const operatorSample = {reset:true, cursor:'demo-1',
   thread:{session:'', messages:[], details:{name:'demo-app', cwd:'/demo/demo-app', sessions:12}},
   jobs:[
-    ...operatorThread(1, 2, 8, {scope:'thread', task:ticket, text:'Contame en qué quedó el filtro por fecha',
+    ...operatorThread(1, 2, 8, {scope:'thread', task:ticket, text:'Cuéntame en qué quedó el filtro por fecha',
       answer:'El filtro por fecha está implementado y sus pruebas pasan. Falta publicar la rama de ejemplo.'}),
-    ...operatorThread(2, 1, 40, {scope:'thread', task:'DEMO-3', text:'Revisá los textos de la pantalla de ajustes'}),
+    ...operatorThread(2, 1, 40, {scope:'thread', task:'DEMO-3', text:'Revisa los textos de la pantalla de ajustes'}),
     ...Array.from({length:38}, (_, index) => operatorThread(10 + index, 1 + index % 4, 3000 - index * 70, {scope:'global',
       text:topics[index % topics.length], ...index % 3 === 0 && {title:topics[(index + 2) % topics.length]},
       ...index === 33 && {status:'failed'}})).flat(),
     ...operatorThread(60, 64, 90, {scope:'global', text:longTopic, title:'Repaso de todas las conversaciones abiertas del proyecto de ejemplo antes de cerrar el día'}),
     ...operatorThread(61, 1, 20, {scope:'global', text:longTopic}),
     ...operatorThread(70, 2, 200, {text:'¿Qué puertos usa el entorno de ejemplo?', answer:'El entorno de muestra usa el 55190.'}),
-    ...operatorThread(71, 1, 120, {text:'Probá de nuevo la exportación de ejemplo, sin ticket', status:'failed'}),
+    ...operatorThread(71, 1, 120, {text:'Prueba de nuevo la exportación de ejemplo, sin ticket', status:'failed'}),
   ],
 }

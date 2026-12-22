@@ -672,15 +672,15 @@ test('a ticket the operator opens does not take the message box from the global 
   assert.equal(page.ctx.selected, 'DEMO-2')
   assert.equal(page.destination, 'global')
   assert.equal(page.draft.value, 'y después')
-  assert.match(page.$('#operator-alerts').textContent, /DEMO-2.*Seguís escribiendo al operador global/)
+  assert.match(page.$('#operator-alerts').textContent, /DEMO-2.*Sigues escribiendo al operador global/)
   // From a ticket chat, the chat follows the ticket on screen and says so.
   page.toTicket.onclick()
   await page.act({type:'select_ticket', ticket:'DEMO-3'})
   assert.equal(page.label, 'Para: Ticket DEMO-3')
-  assert.match(page.$('#operator-alerts').textContent, /DEMO-3.*Ahora escribís a Ticket DEMO-3/)
+  assert.match(page.$('#operator-alerts').textContent, /DEMO-3.*Ahora escribes a Ticket DEMO-3/)
   await page.act({type:'select_ticket', ticket:''})
   assert.equal(page.label, 'Para: Operador global · hilo nuevo')
-  assert.match(page.$('#operator-alerts').textContent, /Vista general.*Ahora escribís a Operador global/)
+  assert.match(page.$('#operator-alerts').textContent, /Vista general.*Ahora escribes a Operador global/)
 })
 
 test('switching destinations keeps each scroll, and a refresh rewrites nothing that did not change', async () => {
@@ -899,7 +899,7 @@ test('leaving a vanished thread keeps its draft, and an empty box moves to a new
   empty.thread(0)
   await empty.poll({removed:['root']})
   assert.equal(empty.label, 'Para: Operador global · hilo nuevo')
-  assert.match(empty.$('#operator-alerts').textContent, /El hilo ya no está disponible\. Ahora escribís un mensaje nuevo\./)
+  assert.match(empty.$('#operator-alerts').textContent, /El hilo ya no está disponible\. Ahora escribes un mensaje nuevo\./)
 })
 
 test('a remembered thread the server no longer has does not leave the box stuck', async () => {
@@ -968,7 +968,7 @@ test('data that closes the open ticket says so, lands on a new message and hands
   page.repaint()
   assert.equal(page.notices.length, 1)
   const notice = page.notices[0]
-  assert.match(notice.textContent, /DEMO-1 se cerró\. Ahora escribís al operador global\./)
+  assert.match(notice.textContent, /DEMO-1 se cerró\. Ahora escribes al operador global\./)
   assert.equal(page.ctx.operatorEditing(), true, 'the draft holds the reload while its notice is on screen')
   page.button(notice, 'Ver borrador').onclick()
   assert.equal(notice.querySelector('textarea').value, 'para el ticket')
@@ -979,7 +979,7 @@ test('data that closes the open ticket says so, lands on a new message and hands
 
   const bare = await operatorPage()
   bare.close(['DEMO-1'])
-  assert.match(bare.notices[0].textContent, /DEMO-1 se cerró\. Ahora escribís al operador global\./)
+  assert.match(bare.notices[0].textContent, /DEMO-1 se cerró\. Ahora escribes al operador global\./)
   assert.equal(bare.button(bare.notices[0], 'Ver borrador'), undefined)
   assert.equal(bare.ctx.operatorEditing(), false)
 
@@ -991,7 +991,7 @@ test('data that closes the open ticket says so, lands on a new message and hands
   global.close(['DEMO-1'])
   assert.equal(global.label, 'Para: Operador global · hilo #aaaaaaaa')
   assert.match(global.notices[0].textContent, /DEMO-1 se cerró\./)
-  assert.doesNotMatch(global.notices[0].textContent, /Ahora escribís/)
+  assert.doesNotMatch(global.notices[0].textContent, /Ahora escribes/)
   assert.ok(global.button(global.notices[0], 'Ver borrador'))
 })
 
@@ -1042,7 +1042,7 @@ test('a view over a closed ticket writes to global, keeps the thread and hands o
   assert.equal(page.label, 'Para: Operador global · hilo #aaaaaaaa')
   const notice = page.notices.at(-1)
   assert.match(notice.textContent, /DEMO-1 se cerró\./)
-  assert.doesNotMatch(notice.textContent, /Ahora escribís/)
+  assert.doesNotMatch(notice.textContent, /Ahora escribes/)
   page.button(notice, 'Ver borrador').onclick()
   assert.equal(notice.querySelector('textarea').value, 'para A')
 })
@@ -1077,7 +1077,7 @@ test('a notice being read stays when the operator opens its ticket', async () =>
 test('a notice being read is rewritten where it stands when its ticket is out of view again', async () => {
   for (const [name, again, text] of [
     ['the operator opens another ticket', page => page.open('DEMO-2'), /^DEMO-1 se cerró\.(?! Ahora)/],
-    ['the ticket closes again', page => { page.read([]); page.read(['DEMO-1']) }, /^DEMO-1 se cerró\. Ahora escribís al operador global\./],
+    ['the ticket closes again', page => { page.read([]); page.read(['DEMO-1']) }, /^DEMO-1 se cerró\. Ahora escribes al operador global\./],
   ]) {
     for (const reading of ['the draft', 'the button']) {
       const {page, notice, show} = await readingNotice()
@@ -1102,7 +1102,7 @@ test('a kept notice stops saying where the box went once the box is on that tick
     page.draft.value = 'para A'
     page.read(['DEMO-1'])
     const notice = page.notices[0]
-    assert.match(notice.textContent, /DEMO-1 se cerró\. Ahora escribís al operador global\./)
+    assert.match(notice.textContent, /DEMO-1 se cerró\. Ahora escribes al operador global\./)
     return {page, notice, close:page.button(notice, 'Cerrar')}
   }
   for (const [name, back] of [['opened again', page => page.open('DEMO-1')], ['reopened by the data', page => { page.read([]); page.open('DEMO-1') }]]) {
@@ -1179,7 +1179,7 @@ test('a regrouped ticket keeps the choice of the person and takes its draft alon
   writing.regroup('DEMO-1', 'DEMO-2')
   assert.equal(writing.label, 'Para: Ticket DEMO-2')
   assert.equal(writing.draft.value, 'uno')
-  assert.match(writing.notices[0].textContent, /DEMO-1 ahora es parte de DEMO-2\. Ahora escribís a Ticket DEMO-2\./)
+  assert.match(writing.notices[0].textContent, /DEMO-1 ahora es parte de DEMO-2\. Ahora escribes a Ticket DEMO-2\./)
 
   const taken = await operatorPage()
   taken.draft.value = 'del viejo'
@@ -1285,7 +1285,7 @@ test('a closed ticket the person opens again keeps the box, and the draft stays 
     // Leaving is the person's move: the draft is handed over, and nothing says the page moved the box.
     page.open('')
     assert.equal(closedNotice(page).length, 1, way)
-    assert.doesNotMatch(closedNotice(page)[0].textContent, /Ahora escribís/, way)
+    assert.doesNotMatch(closedNotice(page)[0].textContent, /Ahora escribes/, way)
     page.button(closedNotice(page)[0], 'Ver borrador').onclick()
     assert.equal(closedNotice(page)[0].querySelector('textarea').value, 'sigo acá', way)
   }
@@ -1304,7 +1304,7 @@ test('a ticket reopened by the data and closed again moves the box out loud, on 
   page.read(['DEMO-1'])
   assert.equal(page.label, 'Para: Operador global · hilo nuevo')
   assert.equal(closedNotice(page).length, 1, 'one notice, not one per close')
-  assert.match(closedNotice(page)[0].textContent, /DEMO-1 se cerró\. Ahora escribís al operador global\./)
+  assert.match(closedNotice(page)[0].textContent, /DEMO-1 se cerró\. Ahora escribes al operador global\./)
   page.button(closedNotice(page)[0], 'Ver borrador').onclick()
   assert.equal(closedNotice(page)[0].querySelector('textarea').value, 'primero')
 })
@@ -1357,7 +1357,7 @@ test('a regroup into a closed ticket lands on a new message and keeps the draft 
     page.read(['DEMO-2'])
     assert.equal(page.label, 'Para: Operador global · hilo nuevo', name)
     const notice = page.notices.find(item => /DEMO-1 ahora/.test(item.textContent))
-    assert.match(notice.textContent, /DEMO-1 ahora es parte de DEMO-2, que está cerrado\. Ahora escribís al operador global\./, name)
+    assert.match(notice.textContent, /DEMO-1 ahora es parte de DEMO-2, que está cerrado\. Ahora escribes al operador global\./, name)
     page.button(notice, 'Ver borrador').onclick()
     assert.equal(notice.querySelector('textarea').value, 'uno', name)
     page.open('DEMO-2')
@@ -1421,7 +1421,7 @@ test('a ticket archived elsewhere keeps the box while it is on screen, and hands
   assert.equal(page.ctx.operatorEditing(), true)
   page.open('DEMO-2')
   assert.match(page.notices[0].textContent, /DEMO-1 se archivó\./)
-  assert.doesNotMatch(page.notices[0].textContent, /Ahora escribís/)
+  assert.doesNotMatch(page.notices[0].textContent, /Ahora escribes/)
   // Restored: the chat is reachable again and the notice goes once it is on screen.
   page.ctx.hiddenSession = () => false
   page.open('DEMO-1')
