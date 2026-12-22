@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { conversationView } from './conversations.mjs'
-import { startPreview } from './preview.mjs'
+import { previewLinks, startPreview } from './preview.mjs'
 import { samples } from './ticket-samples.mjs'
 
 test('serves every sample as a page and an events feed', async t => {
@@ -10,7 +10,9 @@ test('serves every sample as a page and an events feed', async t => {
   for (const name of Object.keys(samples)) {
     const page = await fetch(preview.url + name + '/')
     assert.equal(page.status, 200)
-    assert.match(await page.text(), /data-ui="etendo"/)
+    const html = await page.text()
+    assert.match(html, /data-ui="etendo"/)
+    assert.doesNotMatch(html, /<!-- crew-projects -->/)
     assert.deepEqual(await (await fetch(preview.url + name + '/events')).json(), samples[name])
   }
 })
@@ -25,6 +27,9 @@ test('samples cover the states they are named after', () => {
   assert.equal(samples['blocked-no-reason'].flows[0].reason, '')
   assert.equal(samples.approval.flows[0].status, 'approval')
   assert.equal(samples['waiting-ci'].flows[0].status, 'waiting-ci')
+  assert.equal(samples.running.flows[0].status, 'running')
+  assert.equal(samples.completed.flows[0].status, 'completed')
+  assert.ok(samples.running.progress.some(ticket => ticket.steps.some(step => step.live)))
   assert.deepEqual(samples['no-flow'].flows, [])
 })
 test('stage executions match their conversations', () => {
@@ -48,4 +53,21 @@ test('stage executions match their conversations', () => {
         ['queued','approval-requested'].includes(event.event), name + ' ' + event.event)
     }
   }
+})
+// The last thing the agent of the last stage said.
+const closing = name => {
+  const last = Object.keys(samples[name].instructions).at(-1)
+  return samples[name].events.findLast(event => event.sessionId === last && event.type === 'message').text
+}
+test('final messages agree with the stage result', () => {
+  assert.match(closing('waiting-ci'), /CREW_RESULT: WAIT_CI$/)
+  for (const name of ['blocked', 'blocked-no-reason']) {
+    assert.match(closing(name), /check `pruebas-de-muestra`.*rojo[^]*CREW_RESULT: BLOCKED$/)
+  }
+})
+test('printed links open the last stage conversation', () => {
+  assert.deepEqual(previewLinks('http://preview/').filter(link => /\/(running|no-flow)\//.test(link)), [
+    'http://preview/running/#ticket=DEMO-1&session=de000005-0000-4000-8000-000000000005',
+    'http://preview/no-flow/#ticket=DEMO-1&session=de000004-0000-4000-8000-000000000004',
+  ])
 })

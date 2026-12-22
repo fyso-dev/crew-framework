@@ -29,8 +29,11 @@ const assignment = goal => [
   'Entregá un resumen corto con lo que cambiaste, cómo lo verificaste y lo que quedó pendiente. Terminá con CREW_RESULT.',
 ].join('\n\n')
 
+const summary = '## Resumen\n\n- Filtro por fecha desde y hasta, ambos opcionales.\n- Aviso cuando el rango está invertido.\n- Pruebas de la lista: 6 correctas.'
+const passed = summary + '\n\nCREW_RESULT: OK'
+
 /** One stage conversation. A running one stops at an unanswered tool call. */
-function conversation(number, {agent, start, end, goal}, {running = false, result = 'CREW_RESULT: OK'} = {}) {
+function conversation(number, {agent, start, end, goal}, {running = false, closing = passed} = {}) {
   const sessionId = uuid(number)
   const span = (running ? 50 : end) - start
   const common = fraction => ({time:at(start + span * fraction), session:ticket, sessionId})
@@ -51,7 +54,7 @@ function conversation(number, {agent, start, end, goal}, {running = false, resul
     tool(.6, 4, 'Edit', 'ok', 'src/orders/order-list.js', {file_path:'src/orders/order-list.js'}, 'Updated 1 file'),
     ...running ? [tool(.8, 5, 'Bash', 'pending', 'Seguir los checks de la rama', {command:'npm run checks'}, null)] : [
       tool(.75, 5, 'Bash', 'ok', 'Correr las pruebas de la lista', {command:'node --test test/orders.test.js'}, 'ok 1 - filters by date range\n# pass 6'),
-      say(.95, '## Resumen\n\n- Filtro por fecha desde y hasta, ambos opcionales.\n- Aviso cuando el rango está invertido.\n- Pruebas de la lista: 6 correctas.\n\n' + result),
+      say(.95, closing),
     ],
   ]
 }
@@ -95,14 +98,14 @@ function flow(status, step, last, extra = {}) {
     retryReason:status === 'blocked' ? '' : 'Flow is not blocked', attemptId:jobId(step), ...extra}
 }
 
-function payload({reached, running = false, status, run = null, result}) {
+function payload({reached, running = false, status, run = null, closing}) {
   const conversations = stages.slice(0, reached).map((stage, index) => {
     const current = index === reached - 1
-    return {number:index + 1, stage, running:current && running, result:current ? result : undefined}
+    return {number:index + 1, stage, running:current && running, closing:current ? closing : undefined}
   })
   const log = conversations.flatMap(({number, stage, running}) => crewLog(number, stage, running))
-  const events = [...otherEvents, ...log, ...conversations.flatMap(({number, stage, running, result}) =>
-    conversation(number, stage, {running, result}))].sort((a, b) => a.time.localeCompare(b.time))
+  const events = [...otherEvents, ...log, ...conversations.flatMap(({number, stage, running, closing}) =>
+    conversation(number, stage, {running, closing}))].sort((a, b) => a.time.localeCompare(b.time))
   const liveLog = log.map(entry => running && entry.conversationId === uuid(reached) ? {...entry, live:true, lastActivity:Date.parse(at(54))} : entry)
   const codes = Object.keys(labels)
   // Round trip: a sample is exactly what travels, with no undefined fields.
@@ -130,16 +133,17 @@ const approval = {requestId:'cd000005-0000-4000-8000-000000000005', attemptId:jo
   summary:'Filtro por fecha en la lista de pedidos, con sus pruebas.', risk:'Bajo: el cambio se limita a la lista de ejemplo.'}
 const ciWait = {repo:'demo-org/demo-app', pr:42, sha:approval.commit, check:'pruebas-de-muestra',
   deadlineMs:origin + 180 * 60000, nextCheckMs:origin + 58 * 60000}
-const blockedResult = {result:'CREW_RESULT: BLOCKED'}
+const redCheck = {closing:'## No pude cerrar la etapa\n\nEl check `pruebas-de-muestra` del PR de ejemplo quedó en rojo: una prueba de la exportación falla y está fuera del alcance de este cambio. No toqué ese módulo ni reintenté.\n\nCREW_RESULT: BLOCKED'}
+const pendingCheck = {closing:summary + '\n\nLa rama ya está publicada y el check `pruebas-de-muestra` sigue corriendo.\n\nCREW_RESULT: WAIT_CI'}
 
 export const samples = {
   running:payload({reached:5, running:true, status:'push', run:flow('running', 5, [])}),
-  blocked:payload({reached:5, status:'push', ...blockedResult,
+  blocked:payload({reached:5, status:'push', ...redCheck,
     run:flow('blocked', 5, [['blocked', 46]], {reason:'CREW_RESULT: BLOCKED', canRetry:true})}),
-  'blocked-no-reason':payload({reached:4, status:'qa', ...blockedResult,
+  'blocked-no-reason':payload({reached:4, status:'qa', ...redCheck,
     run:flow('blocked', 4, [['blocked', 38]], {retryReason:'No verified retryable result'})}),
   approval:payload({reached:5, status:'push', run:flow('approval', 5, [['approval-requested', 46]], {approval})}),
-  'waiting-ci':payload({reached:5, status:'push', run:flow('waiting-ci', 5, [['waiting-ci', 46]], {ciWait})}),
+  'waiting-ci':payload({reached:5, status:'push', ...pendingCheck, run:flow('waiting-ci', 5, [['waiting-ci', 46]], {ciWait})}),
   completed:payload({reached:5, status:'push', run:flow('completed', 5, [['succeeded', 46], ['completed', 46]])}),
   'no-flow':payload({reached:4, status:'qa'}),
 }
