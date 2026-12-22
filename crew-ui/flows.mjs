@@ -999,10 +999,35 @@ async function resumeNeverStarted(state,run) {
   } catch { return false }
 }
 
+// Only a positive answer counts: a failing `ps` says nothing about whether the process is gone.
+async function processGone({pid,started}) {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return false
+  try { process.kill(pid,0) }
+  catch (error) { return error.code === 'ESRCH' }
+  const live = await processIdentity(pid)
+  return Boolean(live && started && live.started !== started)
+}
+
+// A conversation that cannot be continued, such as a rejected --resume or one too long to load, ends its process
+// with an error. A fresh designer takes the answer once that attempt is proven over: its failure exit is
+// recorded, its process is gone and no session lock is held.
+async function resumeFailed(state,run) {
+  if (run.status !== 'blocked' || run.reason !== unverifiedExit || !validHumanResume(run.humanResume) ||
+      !name(run.session) || !uuidPattern.test(run.jobId) || !uuidPattern.test(run.sessionId)) return false
+  try {
+    const job = await read(join(state,'scheduler','done',run.jobId+'.json'))
+    const {error,exit,launch} = await stageReceipt(state,run,job)
+    if (error || exit?.status !== 'failed' || !await processGone(launch)) return false
+    await requireIdle(state,run)
+    return true
+  } catch { return false }
+}
+
 async function retryProof(state,run) {
   if (run.status !== 'blocked') return {eligible:false}
   if (![badResult,badEvidence,unverifiedExit].includes(run.reason))
     return {eligible:run.retryAllowed || await refusedBeforeLaunch(state,run) || await resumeNeverStarted(state,run)}
+  if (await resumeFailed(state,run)) return {eligible:true}
   return await verifiedRetry(state,run) ?? {eligible:false}
 }
 
@@ -1172,9 +1197,17 @@ export async function answerDesign({state,task,attemptId,text,claudeRoot = claud
     if (run?.task !== task || run.status !== 'waiting-human' || run.jobId !== attemptId ||
         run.humanWait?.attemptId !== attemptId) refuse('Invalid or stale answer')
     if (run.timeline.length >= 3500) refuse('Flow history limit reached')
-    // The typed text is queued nowhere on these paths, so the caller must not read them as sent.
-    const unsent = reason => reason.replace(/\.?$/,'. The answer was not sent.')
+    // Nothing is queued on these paths, so the caller must not read the answer as sent.
+    const followed = (reason,outcome) => reason.replace(/\.?$/,'. ' + outcome)
+    const unsent = reason => followed(reason,'The answer was not sent.')
     const notSent = async stopped => refuse(unsent((await stopped).reason))
+    // Once the answer is recorded, the fresh designer of a retry reads it, when the stage can still be retried.
+    const kept = async stopped => {
+      const {reason} = await stopped
+      const {eligible} = await retryProof(state,await read(file(state,task)))
+      refuse(followed(reason,eligible ? 'The answer was saved and retrying the stage delivers it.' :
+        'The answer was saved but not delivered.'))
+    }
     // A retry opens a fresh designer, which continues from the record.
     if (!validHumanWait(run,attemptId)) return notSent(stop(state,run,invalidHumanWait,true))
     const {status} = run.steps[run.step-1]
@@ -1211,10 +1244,10 @@ export async function answerDesign({state,task,attemptId,text,claudeRoot = claud
     let queued
     try { queued = await enqueue(state,run,resume ? '' : run.handoff,true,null,null,status,null,resume) }
     catch (error) {
-      if (error.code === 'status_changed') return notSent(stop(state,run,'Task status changed'))
+      if (error.code === 'status_changed') return kept(stop(state,run,'Task status changed'))
       throw error
     }
-    return queued.status === 'queued' ? queued : notSent(queued)
+    return queued.status === 'queued' ? queued : kept(queued)
   })
 }
 

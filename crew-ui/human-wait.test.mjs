@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {execFileSync} from 'node:child_process'
+import {execFileSync, spawn} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {existsSync} from 'node:fs'
 import {appendFile, chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile} from 'node:fs/promises'
@@ -18,6 +18,7 @@ import {advanceCiWaits, advanceFlows, answerDesign, flowViews, retryFlow, saveFl
 import {parseHumanWait} from './human-wait.mjs'
 import {archiveFlowLaunchRecord, readLaunchRecord, writeLaunchRecord} from './operator.mjs'
 import {approvePlan, readPlan, writeBesidePlan} from './plan-approval.mjs'
+import {processIdentity} from './processes.mjs'
 import {cancelJob, createDispatcher, listJobs, runDue} from './scheduler.mjs'
 import {acquireLock} from './task-locks.mjs'
 import {setTaskStatus, taskView} from './task-status.mjs'
@@ -262,12 +263,18 @@ async function realLauncher(t) {
   const p = await project(t,{native:true})
   const script = join(p.workspace,'fake-claude')
   const turns = join(p.workspace,'turns.jsonl'), reply = join(p.workspace,'reply.txt')
+  // While this file exists the CLI exits with an error, as when it rejects the conversation it is asked to resume.
+  const reject = join(p.workspace,'reject')
   await writeFile(script,`#!${process.execPath}
 const fs = require('fs')
 const args = process.argv.slice(2)
 const resume = args.indexOf('--resume')
 const id = args[(resume < 0 ? args.indexOf('--session-id') : resume) + 1]
 const prompt = fs.readFileSync(0,'utf8')
+if (fs.existsSync(${JSON.stringify(reject)})) {
+  fs.appendFileSync(${JSON.stringify(turns)},JSON.stringify({id,resume:resume >= 0,prompt}) + '\\n')
+  process.exit(1)
+}
 fs.writeFileSync(${JSON.stringify(join(p.claudeRoot,'fixture'))} + '/' + id + '.jsonl','{}\\n')
 fs.appendFileSync(${JSON.stringify(turns)},JSON.stringify({id,resume:resume >= 0,prompt}) + '\\n')
 process.stdout.write(fs.readFileSync(${JSON.stringify(reply)},'utf8'))
@@ -285,8 +292,86 @@ process.stdout.write(fs.readFileSync(${JSON.stringify(reply)},'utf8'))
     return p.view()
   }
   const launched = async () => (await readFile(turns,'utf8')).trim().split('\n').map(JSON.parse)
-  return {p,turn,launched}
+  const failing = async on => on ? writeFile(reject,'') : rm(reject,{force:true})
+  return {p,turn,launched,failing}
 }
+
+// A first question, then an answer whose resume the CLI rejects.
+async function failedResume(t) {
+  const launcher = await realLauncher(t)
+  const {p,turn,failing} = launcher
+  assert.equal((await turn('Question 1?')).status,'waiting-human')
+  await failing(true)
+  await p.answer('Answer 1')
+  const failed = await turn('Never printed')
+  assert.deepEqual([failed.status,failed.reason],['blocked','No verified successful stage exit'])
+  await failing(false)
+  return {...launcher,failed}
+}
+
+test('a resume the CLI rejects starts a fresh designer with the last answer on retry', async t => {
+  const {p,turn,launched,failed} = await failedResume(t)
+  assert.equal(failed.canRetry,true)
+  await retryFlow({state:p.state,task,attemptId:failed.attemptId,source:'ui'})
+  const view = await turn('Question 2?')
+  assert.deepEqual([view.status,view.humanWait.round],['waiting-human',2])
+  const [first,rejected,fresh] = await launched()
+  assert.deepEqual([first.resume,rejected.resume,fresh.resume],[false,true,false])
+  assert.equal(rejected.id,first.id)
+  assert.notEqual(fresh.id,first.id)
+  assert.match(fresh.prompt,/\.crew\/design\/sample-42\/conversation\.md/)
+  assert.match(fresh.prompt,/\.crew\/design\/sample-42\/plan\.md/)
+  assert.match(await readFile(join(p.workspace,'.crew/design/sample-42/conversation.md'),'utf8'),/^> Answer 1$/m)
+})
+
+test('a failed resume is retried only with its failed exit, a gone process and a free lock', async t => {
+  const {p,failed} = await failedResume(t)
+  const refused = async missing => {
+    assert.equal((await p.view()).canRetry,false,missing)
+    await assert.rejects(retryFlow({state:p.state,task,attemptId:failed.attemptId,source:'ui'}),
+      /No verified retryable result/,missing)
+  }
+  const proven = async () => assert.equal((await p.view()).canRetry,true)
+  await proven()
+
+  const live = join(p.state,'live.log')
+  const logged = await readFile(live,'utf8')
+  const unfinished = logged.split('\n').filter(line => !line.includes('  FAIL exit=1 ')).join('\n')
+  assert.notEqual(unfinished,logged)
+  await writeFile(live,unfinished)
+  await refused('no END recorded')
+  await writeFile(live,logged)
+  await proven()
+
+  const lock = await acquireLock(p.state,task,process.pid,'session-'+task)
+  await refused('a held session lock')
+  await lock.release()
+  await proven()
+
+  // The same receipts, naming a process that still runs.
+  const sleeper = spawn(process.execPath,['-e','setInterval(() => {},1000)'],{stdio:'ignore'})
+  t.after(() => sleeper.kill('SIGKILL'))
+  const {started} = await processIdentity(sleeper.pid)
+  const {sessionId,attemptId} = failed
+  const record = await readLaunchRecord(p.state,task,sessionId)
+  await writeLaunchRecord(p.state,{...record,pid:sleeper.pid,started})
+  const done = join(p.state,'scheduler','done',attemptId+'.json')
+  const job = await json(done)
+  await writeFile(done,JSON.stringify({...job,result:{...job.result,pid:sleeper.pid}}))
+  await refused('a live process')
+  const exited = new Promise(resolve => sleeper.once('exit',resolve))
+  sleeper.kill('SIGKILL')
+  await exited
+  await proven()
+})
+
+test('a new conversation that exits with an error keeps the existing retry rule', async t => {
+  const {turn,failing} = await realLauncher(t)
+  await failing(true)
+  const view = await turn('Never printed')
+  assert.deepEqual([view.status,view.reason],['blocked','No verified successful stage exit'])
+  assert.equal(view.canRetry,false)
+})
 
 test('the real launcher resumes a conversation that was already resumed', async t => {
   const {p,turn,launched:read} = await realLauncher(t)
@@ -345,8 +430,10 @@ for (const [fault,reason,strand] of [
   ['a job that could not be written','Could not publish the stage and its status',async p => {
     const pending = join(p.state,'scheduler','pending')
     await chmod(pending,0o500)
-    try { await assert.rejects(p.answer('Answer 1'),error => error.status === 409 && /not sent/.test(error.message)) }
-    finally { await chmod(pending,0o700) }
+    try {
+      await assert.rejects(p.answer('Answer 1'),error => error.status === 409 &&
+        /answer was saved and retrying the stage delivers it/.test(error.message))
+    } finally { await chmod(pending,0o700) }
   }],
 ]) test('an answer that never launched is retried by a fresh designer: '+fault, async t => {
   const p = await waiting(t)
@@ -367,6 +454,18 @@ for (const [fault,reason,strand] of [
   assert.match(await readFile(join(p.workspace,'.crew/design/sample-42/conversation.md'),'utf8'),/^> Answer 1$/m)
   assert.equal((await p.view()).humanWait.round,2)
   assert.equal(p.dagu.mutations.length,0)
+})
+
+test('an answer for a fresh designer that could not be published is not reported as retryable', async t => {
+  const p = await waiting(t)
+  await rm(p.transcript((await p.view()).sessionId))
+  const pending = join(p.state,'scheduler','pending')
+  await chmod(pending,0o500)
+  try {
+    await assert.rejects(p.answer('Answer 1'),error => error.status === 409 &&
+      /answer was saved but not delivered/.test(error.message))
+  } finally { await chmod(pending,0o700) }
+  assert.equal((await p.view()).canRetry,false)
 })
 
 for (const [fault,reason,lose] of [
