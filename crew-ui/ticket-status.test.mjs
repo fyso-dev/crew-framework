@@ -4,7 +4,7 @@ import { runInNewContext } from 'node:vm'
 
 import { executionState } from './conversations.mjs'
 import { template } from './server.mjs'
-import { stageResult, stageResults, ticketStatus } from './ticket-status.mjs'
+import { flowReason, flowReasons, retryAction, stageResult, stageResults, ticketNotice, ticketStatus } from './ticket-status.mjs'
 
 const ev = (event, sessionId = 's1') => ({event, sessionId})
 test('the latest decisive event of the same session is the stage result', () => {
@@ -60,6 +60,53 @@ test('without a flow the last finished step decides, ignoring maintenance action
   assert.equal(ticketStatus({steps:[{live:true, action:'listen'}], taskLabel:'En QA'}).code, 'task')
   assert.equal(ticketStatus({steps:[done, {...failed, action:'report'}]}).code, 'finished')
 })
+const blocked = extra => ({status:'blocked', step:5, steps:Array(5).fill({}), reason:'', attemptId:'a', canRetry:true, ...extra})
+const notice = flow => ticketNotice({flow, stageName:'Publicación'})
+test('retry follows the Flujos condition', () => {
+  assert.deepEqual(retryAction(blocked()), {label:'Relanzar paso 5'})
+  assert.deepEqual(retryAction(blocked({recoverExit:true})), {label:'Revalidar salida'})
+  for (const flow of [undefined, blocked({canRetry:false}), blocked({attemptId:null}), blocked({status:'approval'}), blocked({status:'waiting-ci'})])
+    assert.equal(retryAction(flow), null)
+})
+test('unknown reasons are shown as recorded', () => {
+  assert.equal(flowReason('CREW_RESULT: REJECTED'), 'El agente rechazó el paso.')
+  assert.equal(flowReason('toString'), 'toString')
+  assert.match(flowReasons['Dagu is unavailable. Workflow reconciliation will retry.'], /programador/)
+})
+test('a blocked ticket explains its cause', () => {
+  assert.equal(notice(blocked()).title, 'Bloqueado en Publicación')
+  assert.equal(notice(blocked()).body, 'No hay una causa registrada.')
+  assert.equal(notice(blocked({reason:'CREW_RESULT: BLOCKED'})).body, 'El agente se detuvo. Leé su último mensaje.')
+  assert.equal(notice(blocked({reason:'Return limit reached'})).body, 'Se alcanzó el límite de retornos.')
+  assert.equal(notice(blocked({reason:'Return limit reached', returnLimitReached:true})).body,
+    'Se alcanzó el límite de devoluciones. Hace falta la autorización de un supervisor.')
+  assert.equal(notice(blocked({reason:'<b>raro</b>'})).body, '<b>raro</b>')
+  assert.equal(notice(blocked()).tone, 'down')
+  assert.deepEqual(notice(blocked()).retry, {label:'Relanzar paso 5'})
+  assert.deepEqual(notice(blocked()).details, [])
+})
+test('quiet and combined notices', () => {
+  assert.equal(notice({status:'running', reason:''}), null)
+  assert.equal(notice({status:'completed', reason:''}), null)
+  assert.equal(notice({status:'running', reason:'Dagu API connection is unavailable'}).tone, 'quiet')
+  assert.equal(notice({status:'waiting-ci', ciWait:{check:'build', deadlineMs:0}}).tone, 'quiet')
+  assert.equal(notice({status:'approval'}).title, 'Esperando tu autorización en Publicación')
+  const both = ticketNotice({flow:blocked(), locks:[{state:'unknown', cause:'command_mismatch'}], queue:{status:'waiting'}, stageName:'Publicación'})
+  assert.equal(both.title, 'Bloqueado en Publicación')
+  assert.deepEqual(both.details.map(item => item.title), ['Estado incierto', 'Requiere intervención'])
+})
+test('notices without a blocked flow', () => {
+  const uncertain = ticketNotice({locks:[{state:'unknown', cause:'command_mismatch'}]})
+  assert.equal(uncertain.body, 'No podemos comprobar si una tarea sigue en ejecución. Crew no la libera sola. (command_mismatch)')
+  assert.equal(uncertain.tone, 'warn')
+  assert.equal(uncertain.retry, null)
+  assert.match(ticketNotice({locks:[{state:'unknown'}]}).body, /no la libera sola\.$/)
+  assert.equal(ticketNotice({queue:{status:'waiting', note:'Falta revisar'}}).body, 'Falta revisar')
+  assert.equal(ticketNotice({taskStatus:'blocked'}).title, 'Bloqueado')
+  assert.equal(ticketNotice({taskStatus:'approval', stageName:'QA'}).title, 'Esperando tu autorización en QA')
+  assert.equal(ticketNotice({flow:{status:'running', reason:''}, taskStatus:'blocked'}), null)
+  assert.equal(ticketNotice({}), null)
+})
 test('the page script resolves the inlined status module', () => {
   const start = template.indexOf('const flowStates =')
   const end = template.indexOf("const etendo = document.documentElement.dataset.ui")
@@ -68,6 +115,9 @@ test('the page script resolves the inlined status module', () => {
   const inlined = template.slice(template.lastIndexOf('<script>', start) + '<script>'.length, end)
   const code = runInNewContext(inlined + "\nticketStatus({steps:[{live:true}]}).code")
   assert.equal(code, 'running')
+})
+test('the page translates reasons only through the shared rules', () => {
+  assert.doesNotMatch(template, /\bdaguReason\b/)
 })
 test('the page uses the same execution wording everywhere', () => {
   assert.doesNotMatch(template, /'Ejecución finalizada'|'Ejecución fallida'|'Finalizó'/)

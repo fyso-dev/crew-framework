@@ -34,3 +34,87 @@ export function ticketStatus({flow, locks = [], queue, taskStatus, taskLabel, st
   if (last) return last.failed ? statusOf('failed','La ejecución falló','down') : statusOf('finished','Terminó')
   return statusOf('task',taskLabel ?? '')
 }
+
+const daguUnavailable = 'Dagu no está disponible. Verificá que el programador esté activo y que Dagu esté instalado.';
+const daguReasons = {
+  'Dagu is unavailable. Workflow reconciliation will retry.':daguUnavailable + ' Crew volverá a intentar la transición.',
+  'Dagu project connection is unavailable':daguUnavailable,
+  'Dagu API connection is unavailable':daguUnavailable,
+  'Dagu API is temporarily unavailable':'La API de Dagu no está disponible por el momento.',
+  'Dagu API response could not be read completely':'Se interrumpió la respuesta de Dagu. Crew volverá a consultar la ejecución.',
+  'Dagu is reaching the next checkpoint.':'Dagu está procesando la transición. Crew volverá a comprobarla.',
+  'Dagu has not reached the next checkpoint yet':'Dagu todavía está procesando la transición.',
+  'Dagu workflow state conflicts with Crew.':'El estado de Dagu no coincide con el flujo de Crew.',
+  'Dagu is waiting at a different checkpoint':'Dagu está esperando el resultado de otra etapa.',
+  'Scheduler queue is full. Workflow reconciliation will retry.':'La cola del programador está llena. Crew volverá a intentar la transición.',
+  'Missing stage handoff evidence':'Falta la evidencia de entrega obligatoria para avanzar a la próxima etapa.',
+  'Flow prompt too large':'Las instrucciones y la entrega superan el tamaño permitido para la próxima etapa.',
+  'Owner rejection exceeds prompt limit. No return dispatched.':'El rechazo supera el tamaño permitido para las instrucciones del retorno.',
+  'Invalid CI wait request':'La solicitud para esperar el check de CI es inválida.',
+  'CI wait stopped because the pull request head changed':'La espera de CI se detuvo porque cambió el commit del PR.',
+  'CI wait stopped because the pull request closed':'La espera de CI se detuvo porque el PR se cerró.',
+};
+export const flowReasons = {
+  ...daguReasons,
+  'Approval rejected':'Solicitud rechazada por el usuario.',
+  'Invalid approval request':'Solicitud de autorización inválida.',
+  'Approval HEAD changed or target ambiguous':'El commit cambió o el destino es ambiguo. Revisá el destino y solicitá una nueva aprobación.',
+  'Missing or invalid structured evidence':'Falta la evidencia obligatoria o su formato es inválido.',
+  'Could not verify remote stage evidence':'No se pudo confirmar la evidencia de la etapa en GitHub.',
+  'Supervisor authorization required for the exhausted return limit':'Se necesita una autorización excepcional del supervisor.',
+  'Return limit reached':'Se alcanzó el límite de retornos.',
+  'Missing rejection evidence':'Falta evidencia del rechazo.',
+  'Invalid return target':'El paso de retorno no es válido.',
+  'No verified retryable result':'No hay un resultado verificado que permita relanzar.',
+  'Manual retry disabled':'El relanzamiento manual está desactivado.',
+  'Pinned template changed':'Cambió la versión guardada de la plantilla.',
+  'Stage was not dispatched successfully':'No se pudo iniciar el paso.',
+  'Unconfirmed launch identity':'No se pudo confirmar la identidad de la ejecución.',
+  'No verified successful stage exit':'No se pudo confirmar que el paso terminó correctamente.',
+  'Missing or ambiguous result':'Falta un resultado claro del agente.',
+  'Task status changed':'Cambió el estado de la tarea.',
+  'CREW_RESULT: BLOCKED':'El agente se detuvo. Leé su último mensaje.',
+  'CREW_RESULT: REJECTED':'El agente rechazó el paso.',
+}
+// Reasons are untrusted text: an unknown one is returned as recorded, for the caller to render as text.
+export const flowReason = reason => Object.hasOwn(flowReasons,reason) ? flowReasons[reason] : reason
+
+export function retryAction(flow) {
+  if (!flow?.canRetry || !flow.attemptId || flow.status === 'approval' || flow.status === 'waiting-ci') return null
+  return {label:flow.recoverExit ? 'Revalidar salida' : 'Relanzar paso ' + flow.step}
+}
+
+const noReason = 'No hay una causa registrada.'
+function flowCause({returnLimitReached,reason}) {
+  if (returnLimitReached) return 'Se alcanzó el límite de devoluciones. Hace falta la autorización de un supervisor.'
+  return reason ? flowReason(reason) : noReason
+}
+
+/** Why the ticket is stopped or waiting, in the order of ticketStatus: the first cause heads the notice. */
+export function ticketNotice({flow, locks = [], queue, taskStatus, stageName}) {
+  const notices = []
+  const add = (tone, title, body, retry = null) => notices.push({tone, title, body, retry})
+  const stopped = (status, body, retry) => {
+    const title = status === 'blocked' ? 'Bloqueado' : 'Esperando tu autorización'
+    add(status === 'blocked' ? 'down' : 'warn', stageName ? title + ' en ' + stageName : title, body, retry)
+  }
+  const needsPerson = status => status === 'blocked' || status === 'approval'
+  if (needsPerson(flow?.status)) stopped(flow.status, flowCause(flow), retryAction(flow))
+  const uncertain = locks.filter(lock => lock.state === 'unknown')
+  if (uncertain.length) {
+    const causes = [...new Set(uncertain.map(lock => lock.cause).filter(Boolean))].join(', ')
+    add('warn', 'Estado incierto', 'No podemos comprobar si una tarea sigue en ejecución. Crew no la libera sola.' +
+      (causes ? ' (' + causes + ')' : ''))
+  }
+  if (queue?.status === 'waiting') add('warn', 'Requiere intervención', queue.note || noReason)
+  if (!flow && needsPerson(taskStatus)) stopped(taskStatus, noReason)
+  if (flow && !needsPerson(flow.status)) {
+    const title = Object.hasOwn(flowStates,flow.status) ? flowStates[flow.status] : flow.status
+    if (flow.reason) add('quiet', title, flowReason(flow.reason))
+    else if (flow.status === 'waiting-ci') add('quiet', title,
+      (flow.ciWait ? 'CI en espera · ' + flow.ciWait.check + ' · ' : '') + 'Reanudación automática')
+  }
+  if (!notices.length) return null
+  const [head, ...rest] = notices
+  return {...head, details:rest.map(({title,body}) => ({title,body}))}
+}

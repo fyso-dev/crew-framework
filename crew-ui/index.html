@@ -2623,26 +2623,6 @@ function flowCiNotice({check,deadlineMs}) {
 }
 const daguStates = {starting:'Iniciando',waiting:'Esperando resultado',succeeded:'Completado',conflict:'En conflicto'};
 const daguTransitions = {start:'Inicio pendiente',complete:'Confirmación de etapa pendiente','push-back':'Retorno pendiente'};
-const daguUnavailable = 'Dagu no está disponible. Verificá que el programador esté activo y que Dagu esté instalado.';
-const daguReasons = {
-  'Dagu is unavailable. Workflow reconciliation will retry.':daguUnavailable + ' Crew volverá a intentar la transición.',
-  'Dagu project connection is unavailable':daguUnavailable,
-  'Dagu API connection is unavailable':daguUnavailable,
-  'Dagu API is temporarily unavailable':'La API de Dagu no está disponible por el momento.',
-  'Dagu API response could not be read completely':'Se interrumpió la respuesta de Dagu. Crew volverá a consultar la ejecución.',
-  'Dagu is reaching the next checkpoint.':'Dagu está procesando la transición. Crew volverá a comprobarla.',
-  'Dagu has not reached the next checkpoint yet':'Dagu todavía está procesando la transición.',
-  'Dagu workflow state conflicts with Crew.':'El estado de Dagu no coincide con el flujo de Crew.',
-  'Dagu is waiting at a different checkpoint':'Dagu está esperando el resultado de otra etapa.',
-  'Scheduler queue is full. Workflow reconciliation will retry.':'La cola del programador está llena. Crew volverá a intentar la transición.',
-  'Missing stage handoff evidence':'Falta la evidencia de entrega obligatoria para avanzar a la próxima etapa.',
-  'Flow prompt too large':'Las instrucciones y la entrega superan el tamaño permitido para la próxima etapa.',
-  'Owner rejection exceeds prompt limit. No return dispatched.':'El rechazo supera el tamaño permitido para las instrucciones del retorno.',
-  'Invalid CI wait request':'La solicitud para esperar el check de CI es inválida.',
-  'CI wait stopped because the pull request head changed':'La espera de CI se detuvo porque cambió el commit del PR.',
-  'CI wait stopped because the pull request closed':'La espera de CI se detuvo porque el PR se cerró.',
-};
-const daguReason = reason => Object.hasOwn(daguReasons,reason) ? daguReasons[reason] : reason;
 function daguRunDetails({runId,status,stepId,iteration,pending}) {
   const parts = ['Dagu',Object.hasOwn(daguStates,status) ? daguStates[status] : 'Estado sin confirmar'];
   if (typeof runId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(runId))
@@ -2896,7 +2876,7 @@ async function retryFlowStep(item) {
     flowFeedback.set(item.task,item.recoverExit ? 'Se revisó la salida original.' : 'Se solicitó un nuevo intento.');
     await reload().catch(() => flowFeedback.set(item.task,'Solicitud procesada. Falta actualizar la vista.'));
   } catch (error) {
-    flowFeedback.set(item.task,daguReason(error.message));
+    flowFeedback.set(item.task,flowReason(error.message));
   } finally {
     retryingFlows.delete(item.task);
     if (flowsView()) renderProjectFlows();
@@ -3131,7 +3111,7 @@ function approvalCard(item) {
         approvalFeedback.delete(requestId);
         feedback.textContent = 'Solicitud procesada. Consultá el estado actualizado.';
       } catch (error) {
-        feedback.textContent = daguReason(error.message);
+        feedback.textContent = flowReason(error.message);
         approvalFeedback.set(requestId,feedback.textContent);
       } finally {
         deciding.delete(requestId);
@@ -3158,7 +3138,7 @@ function renderTaskGantt(visible) {
   if (item.dagu) panel.append(element('small',daguRunDetails(item.dagu),'muted'));
   if (item.status === 'approval' && item.approval) panel.append(approvalCard(item));
   if (item.status === 'waiting-ci' && item.ciWait) panel.append(element('p',flowCiNotice(item.ciWait),'muted'));
-  if (Object.hasOwn(daguReasons,item.reason)) panel.append(element('p',daguReason(item.reason),'flow-reason'));
+  if (Object.hasOwn(daguReasons,item.reason)) panel.append(element('p',flowReason(item.reason),'flow-reason'));
   else if (item.reason === 'Approval HEAD changed or target ambiguous') panel.append(element('p',
     'El commit cambió o el destino es ambiguo. No se autorizó la acción.', 'flow-reason'));
   else if (item.status === 'blocked') panel.append(element('p',item.returnLimitReached
@@ -3168,7 +3148,7 @@ function renderTaskGantt(visible) {
   chart.scrollTop = scroll;
   taskGanttSignature = signature;
 }
-function flowAudit(item, reasons) {
+function flowAudit(item) {
   const details = element('details');
   details.dataset.step = JSON.stringify(['audit',item.task]);
   const events = item.timeline ?? [];
@@ -3189,13 +3169,13 @@ function flowAudit(item, reasons) {
     if (event.attemptId) row.append(element('small','Intento · ' + event.attemptId));
     if (event.supervisor) row.append(element('small','Supervisor · ' + event.supervisor));
     const ciResult = event.event === 'ci-result' && {passed:'Check aprobado',failed:'Check finalizado sin éxito',timeout:'Se alcanzó el límite de espera'}[event.reason];
-    if (event.reason) row.append(element('p',ciResult || (reasons[event.reason] ?? event.reason)));
+    if (event.reason) row.append(element('p',ciResult || flowReason(event.reason)));
     list.append(row);
   }
   details.append(list);
   return details;
 }
-function flowRunRow(item,serial,known,reasons) {
+function flowRunRow(item,serial,known) {
   const key = 'r:' + item.task;
   if (!flowOpen.has(key)) flowOpen.set(key,item.status === 'approval');
   const stage = item.steps[item.step - 1];
@@ -3233,19 +3213,20 @@ function flowRunRow(item,serial,known,reasons) {
 
   // Alerts and actions stay visible while the row is collapsed.
   const notice = element('div',undefined,'run-alert');
-  if (item.reason) notice.append(element('p',reasons[item.reason] ?? item.reason,'flow-reason'));
+  if (item.reason) notice.append(element('p',flowReason(item.reason),'flow-reason'));
   if (item.status === 'waiting-ci' && item.ciWait) notice.append(element('p',flowCiNotice(item.ciWait),'muted'));
   if (item.canAuthorizeRetry) {
     notice.append(element('p','Límite de retornos alcanzado. Se requiere autorización excepcional de un supervisor iniciado desde la interfaz.', 'flow-reason'),
       element('small','Intento · ' + item.attemptId));
   }
-  if (item.status !== 'approval' && item.status !== 'waiting-ci' && item.canRetry && item.attemptId) {
-    const button = element('button',item.recoverExit ? 'Revalidar salida' : 'Relanzar paso ' + item.step,'pill soft');
+  const retry = retryAction(item);
+  if (retry) {
+    const button = element('button',retry.label,'pill soft');
     button.type = 'button';
     button.disabled = retryingFlows.has(item.task);
     button.onclick = () => retryFlowStep(item);
     notice.append(button);
-  } else if (item.status === 'blocked' && item.retryReason) notice.append(element('small',reasons[item.retryReason] ?? item.retryReason));
+  } else if (item.status === 'blocked' && item.retryReason) notice.append(element('small',flowReason(item.retryReason)));
   const feedback = element('p',flowFeedback.get(item.task) ?? '','flow-feedback');
   feedback.setAttribute('role','status');
   notice.append(feedback);
@@ -3275,7 +3256,7 @@ function flowRunRow(item,serial,known,reasons) {
     body.append(element('p','Autorización de ' + authorization.supervisor + ' · ' + flowDate(authorization.at) + ' · ' + authorization.reason),
       element('small','Intento autorizado · ' + authorization.attemptId));
   }
-  body.append(flowAudit(item,reasons));
+  body.append(flowAudit(item));
   card.append(body);
   const sync = () => {
     const open = flowOpen.get(key) === true;
@@ -3329,31 +3310,9 @@ function renderProjectFlows() {
   const known = new Set(all.map(event => event.session));
   const current = JSON.stringify([flows,flowAfter,flowVersions,[...retryingFlows],[...flowFeedback],taskStatusLabels,hasLoaded,flows?.map(item => [relatedExecutions(item),known.has(item.session),item.timeline?.map(event => [known.has(event.session),!!event.sessionId && all.some(e => e.sessionId === event.sessionId)]),item.completionJobs?.map(job => known.has(job.session))]),approvalDrafts.size ? 0 : Math.floor(Date.now() / 300000)]);
   if (current === runSignature) return;
-  const reasons = {
-    ...daguReasons,
-    'Approval rejected':'Solicitud rechazada por el usuario.',
-    'Invalid approval request':'Solicitud de autorización inválida.',
-    'Approval HEAD changed or target ambiguous':'El commit cambió o el destino es ambiguo. Revisá el destino y solicitá una nueva aprobación.',
-    'Missing or invalid structured evidence':'Falta la evidencia obligatoria o su formato es inválido.',
-    'Could not verify remote stage evidence':'No se pudo confirmar la evidencia de la etapa en GitHub.',
-    'Supervisor authorization required for the exhausted return limit':'Se necesita una autorización excepcional del supervisor.',
-    'Return limit reached':'Se alcanzó el límite de retornos.',
-    'Missing rejection evidence':'Falta evidencia del rechazo.',
-    'Invalid return target':'El paso de retorno no es válido.',
-    'No verified retryable result':'No hay un resultado verificado que permita relanzar.',
-    'Manual retry disabled':'El relanzamiento manual está desactivado.',
-    'Pinned template changed':'Cambió la versión guardada de la plantilla.',
-    'Stage was not dispatched successfully':'No se pudo iniciar el paso.',
-    'Unconfirmed launch identity':'No se pudo confirmar la identidad de la ejecución.',
-    'No verified successful stage exit':'No se pudo confirmar que el paso terminó correctamente.',
-    'Missing or ambiguous result':'Falta un resultado claro del agente.',
-    'Task status changed':'Cambió el estado de la tarea.',
-    'CREW_RESULT: BLOCKED':'El agente informó un bloqueo.',
-    'CREW_RESULT: REJECTED':'El agente rechazó el paso.'
-  };
   const openRuns = expanded(runs);
   runs.replaceChildren();
-  (flows ?? []).forEach((item,serial) => runs.append(flowRunRow(item,serial,known,reasons)));
+  (flows ?? []).forEach((item,serial) => runs.append(flowRunRow(item,serial,known)));
   document.querySelector('#flow-runs-count').textContent = flows?.length ? '· ' + flows.length : '';
   if (!runs.childElementCount) runs.append(element('p',!hasLoaded ? 'Cargando…' : flows
     ? 'Todavía no se inició ningún flujo.' : 'No se pudieron leer las ejecuciones.','muted'));
@@ -3747,7 +3706,7 @@ function render(force = false) {
       const line = element('span',undefined,'flow-line');
       line.append(element('span',position),element('span',stage,'stage'),element('strong',status.label));
       button.dataset.flow = run.status;
-      if (run.status === 'blocked' && run.reason) button.title += ' · ' + daguReason(run.reason);
+      if (run.status === 'blocked' && run.reason) button.title += ' · ' + flowReason(run.reason);
       button.title += '\nFlujo ' + run.flow + ' · ' + position + ' · ' + stage;
       if (run.status === 'waiting-ci' && run.ciWait) button.title += '\n' + flowCiNotice(run.ciWait);
       button.append(line);
