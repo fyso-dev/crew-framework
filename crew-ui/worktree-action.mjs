@@ -25,6 +25,9 @@ async function script(workspace) {
   return {root, path}
 }
 
+/** Refuses a project that cannot create worktrees, without creating anything. */
+export async function requireWorktreeCommand(workspace) { await script(workspace) }
+
 export async function readWorktreeJournal(state, ticket) {
   try { return JSON.parse(await readFile(journalPath(state, ticket), 'utf8')) } catch { return null }
 }

@@ -534,8 +534,9 @@ function validIssue(issue) {
     (issue.requirement === undefined || typeof issue.requirement === 'string')
 }
 
-export async function startFlow({workspace, state, flow, task, prompt, model = 'sonnet', board:binding, etendo = false, issue}) {
-  if (issue !== undefined && !validIssue(issue)) throw Error('Invalid flow issue')
+// What a launch is checked for before anything is written. These only read, so Crew can also run them before the
+// task exists: see checkStart.
+async function launchable(workspace, state, {flow, task, prompt, model}) {
   const definitions = await definitionsFor(state)
   const spec = Object.hasOwn(definitions, flow) ? specOf(definitions[flow]) : undefined
   const steps = spec?.steps
@@ -544,7 +545,10 @@ export async function startFlow({workspace, state, flow, task, prompt, model = '
   if (!name(task) || /^.+-\d+-(dev|review|qa|doc)$/i.test(task) || defaults.includes(task) ||
       typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > 1800 ||
       typeof model !== 'string' || !modelPattern.test(model)) throw Error('Invalid flow launch')
-  if (etendo) await launchTarget(workspace,task)
+  return {spec, steps, after}
+}
+
+async function launchPolicy(state, steps, binding) {
   const policy = await policyFor(state)
   if (policy.requireBoard && binding === undefined) throw Error('This project requires a verified board item')
   if (policy.allowedPaths && !policy.allowedPaths.some(path =>
@@ -552,6 +556,54 @@ export async function startFlow({workspace, state, flow, task, prompt, model = '
     throw Error('Stage sequence not permitted by this project')
   if (policy.strict && steps.some(s => ['supervisor','operator','crew-steward'].includes(s.agent)))
     throw Error('Management roles cannot execute strict stages')
+  return policy
+}
+
+// The run a launch would pin, once the task's current status allows its first stage.
+async function draftRun(state, {spec, steps, after, policy, board}, {flow, task, prompt, model, etendo, issue}) {
+  const {taskRetry,taskStatuses,taskTransitions,taskRequireEvidence} = await taskView(state,[task])
+  const current = taskStatuses[task]
+  const first = steps[0].status
+  if (current !== first && !taskTransitions[current]?.includes(first))
+    throw Error('Transición no permitida por el proyecto' + (steps[0].interactive ? ': ' + current + ' → ' + first : '') + '.')
+  if (current !== first && taskRequireEvidence.includes(first))
+    throw Error('Esta etapa requiere evidencia mediante el operador.')
+  const run = {task, flow, board, policy, steps, after, model, prompt, step:1, session:task, status:'starting',engine:'dagu',
+    ...(etendo ? {adapter:'etendo'} : {}),
+    ...(issue ? {issue:{...issue}} : {}),
+    ...(taskRetry?.globalFlowLimit ? {returnRule:taskRetry} : {}),
+    ...(spec.plan ? {planPattern:spec.plan} : {}),
+    ...(spec.plan || steps.some(s => s.interactive) ? {plan:planFor(spec.plan ?? defaultPlan, task)} : {})}
+  if (policy.strict && board?.type === 'PullRequest') run.deliveryProofs = {review:null,qa:null}
+  return {run, current}
+}
+
+function checkPrompts(run, spec) {
+  stagePrompt(run)
+  // A standard instruction plus the project's own must fit every stage as a retry with its handoff would send it.
+  // A conversation also adds the record of a new session and the answer of a resumed one.
+  for (const [index,{interactive}] of run.steps.entries()) {
+    const staged = {...run,step:index+1,...(interactive ? {timeline:[{event:'waiting-human'}]} : {})}
+    if (spec.extends || interactive) stagePrompt(staged,'handoff',true)
+    if (interactive) stagePrompt(staged,'',false,null,null,{round:999})
+  }
+}
+
+/** Everything startFlow would refuse that can be known now. The task may not exist yet, nor its workspace. */
+export async function checkStart({workspace, state, flow, task, prompt, model = 'sonnet', etendo = false}) {
+  const input = {flow, task, prompt, model, etendo}
+  const launch = await launchable(workspace, state, input)
+  const policy = await launchPolicy(state, launch.steps)
+  const {run} = await draftRun(state, {...launch, policy}, input)
+  await requireIdle(state,run)
+  checkPrompts(run, launch.spec)
+}
+
+export async function startFlow({workspace, state, flow, task, prompt, model = 'sonnet', board:binding, etendo = false, issue}) {
+  if (issue !== undefined && !validIssue(issue)) throw Error('Invalid flow issue')
+  const {spec, steps, after} = await launchable(workspace, state, {flow, task, prompt, model})
+  if (etendo) await launchTarget(workspace,task)
+  const policy = await launchPolicy(state, steps, binding)
   const board = await bindBoard(state,binding,steps)
   return withTaskClaim(state, task, async () => {
     const run = await withTaskClaim(state, ':reserve', async () => {
@@ -559,29 +611,9 @@ export async function startFlow({workspace, state, flow, task, prompt, model = '
       if (reserved.has(task)) throw Error('Task or session already reserved by a flow')
       if (board && (await runs(state)).some(r => r.board?.itemId === board.itemId && r.status !== 'completed'))
         throw Error('Board item already linked to another flow')
-      const {taskRetry,taskStatuses,taskTransitions,taskRequireEvidence} = await taskView(state,[task])
-      const current = taskStatuses[task]
-      const first = steps[0].status
-      if (current !== first && !taskTransitions[current]?.includes(first))
-        throw Error('Transición no permitida por el proyecto' + (steps[0].interactive ? ': ' + current + ' → ' + first : '') + '.')
-      if (current !== first && taskRequireEvidence.includes(first))
-        throw Error('Esta etapa requiere evidencia mediante el operador.')
-      const run = {task, flow, board, policy, steps, after, model, prompt, step:1, session:task, status:'starting',engine:'dagu',
-        ...(etendo ? {adapter:'etendo'} : {}),
-        ...(issue ? {issue:{...issue}} : {}),
-        ...(taskRetry?.globalFlowLimit ? {returnRule:taskRetry} : {}),
-        ...(spec.plan ? {planPattern:spec.plan} : {}),
-        ...(spec.plan || steps.some(s => s.interactive) ? {plan:planFor(spec.plan ?? defaultPlan, task)} : {})}
-      if (policy.strict && board?.type === 'PullRequest') run.deliveryProofs = {review:null,qa:null}
+      const {run, current} = await draftRun(state, {spec, steps, after, policy, board}, {flow, task, prompt, model, etendo, issue})
       await requireIdle(state,run)
-      stagePrompt(run)
-      // A standard instruction plus the project's own must fit every stage as a retry with its handoff would send it.
-      // A conversation also adds the record of a new session and the answer of a resumed one.
-      for (const [index,{interactive}] of steps.entries()) {
-        const staged = {...run,step:index+1,...(interactive ? {timeline:[{event:'waiting-human'}]} : {})}
-        if (spec.extends || interactive) stagePrompt(staged,'handoff',true)
-        if (interactive) stagePrompt(staged,'',false,null,null,{round:999})
-      }
+      checkPrompts(run, spec)
       run.dagu = {...newDaguRun(),pending:{kind:'start',expectedStatus:current}}
       record(run,'starting')
       if (run.planPattern) await writeJson(pinnedMark(state,task),{})

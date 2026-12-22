@@ -13,7 +13,7 @@ import { handleProposal, humanActionDefinition, humanActionSummary, sessionTarge
 import { isStewardSession, stewardSessionNames } from './steward-sessions.mjs'
 
 import {
-  boardToolEnabled, chatSessions, groupedTaskView, projectSessionNames, completionAgents, flowCatalog, developmentRoles, harnessEnv, identityPattern, maxText, queueUiAction, readLaunchRecord, readRegistry, readUiState, stewardToolList,
+  boardToolEnabled, designToolEnabled, chatSessions, groupedTaskView, projectSessionNames, completionAgents, flowCatalog, developmentRoles, harnessEnv, identityPattern, maxText, queueUiAction, readLaunchRecord, readRegistry, readUiState, stewardToolList,
   ticketPattern, uiThreads, uuidPattern, workspaceId,
   readProjectChat,
 } from './operator.mjs'
@@ -47,6 +47,10 @@ const afterSchema = {type:'array',uniqueItems:true,maxItems:2,items:{type:'strin
 const validAfter = after => Array.isArray(after) && after.every(role => completionAgents.includes(role)) && new Set(after).size === after.length
 const supervisorTool = {name:'crew_set_flow_after',description:'Change only the completion roles of an existing flow template. Provide all roles to keep, or [] to disable both. Does not start work or change active runs.',
   inputSchema:object({flow:{type:'string'},after:afterSchema},['flow','after'])}
+const newTaskTool = {name:'crew_new_task', description:'Start a designed task from a requirement the user gave. Crew creates the issue in the project tracker, or reads the supplied one, prepares the workspace and starts the flow with the interactive design stage. ' +
+    'It writes to the tracker, so call it only on the user\'s request. If it fails or times out, repeat the identical call to continue: a reworded requirement creates a second issue. flow is needed only when several templates have an interactive stage. It approves nothing: the user answers and approves in the Crew page.',
+  inputSchema:object({requirement:{type:'string',minLength:1,maxLength:20000},issue:{type:'string',description:'An existing issue of the project tracker. It is read, never created.'},
+    flow:{type:'string'},model:{type:'string'}}, ['requirement'])}
 const authorizeRetryTool = {name:'crew_authorize_flow_retry',
   description:'Authorize one manual retry of the rejected stage after its return limit. Requires the current blocked attempt, an explicit reason and a supervisor started from the project UI. Does not enqueue work, reset returns or bypass checks.',
   inputSchema:object({task:{type:'string'},attemptId:{type:'string'},reason:{type:'string',minLength:10,maxLength:500}},['task','attemptId','reason'])}
@@ -274,6 +278,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
       const {taskStatusLabels,flowPolicy} = await readWorkflow(state)
       const all = [...projectTools(taskStatusLabels,flowPolicy,etendo), humanActionDefinition, ...tickets, ...scheduleTools(roles), ...projectSessionTools(roles), ...boardTools]
       if (await globalOperator(true).catch(()=>false)) all.push(...threadTools)
+      if (mode === 'operator' && await designToolEnabled(state)) all.push(newTaskTool)
       return reply({tools:steward ? all.filter(tool => stewardAllowed.has(tool.name)) : all})
     }
     if (method === 'tools/call') {
@@ -479,6 +484,14 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
               typeof attemptId !== 'string' || !attemptId.trim()) return fail('Explicit retry confirmation, task and attemptId required')
           const {retryFlow} = await import('./flows.mjs')
           return text(await retryFlow({state,task,attemptId,source:'operator'}))
+        }
+        if (name === newTaskTool.name) {
+          if (mode !== 'operator') return fail('Operator required')
+          if (Object.keys(args).some(key => !Object.hasOwn(newTaskTool.inputSchema.properties,key)))
+            return fail('Expected a requirement and optionally issue, flow and model')
+          const {newTask} = await import('./new-task.mjs')
+          const {requirement,issue,flow,model} = args
+          return text(await newTask({workspace,state,requirement,issue,flow,model,adapters,env}))
         }
         if (name === 'crew_start_flow' || name === 'crew_save_flow') {
           if (mode !== 'operator') return fail('Operator required')

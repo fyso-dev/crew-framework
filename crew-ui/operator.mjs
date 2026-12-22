@@ -34,9 +34,14 @@ export const boardSubmitReviewTool = 'mcp__crew__crew_board_submit_review'
 export const boardToolEnabled = async (workspace, state) => import('./board-operations.mjs')
   .then(({readBoardMetadata}) => readBoardMetadata({workspace,state})).then(report => report.enabled).catch(() => false)
 const globalOperatorTools = ['mcp__crew__crew_list_threads','mcp__crew__crew_read_thread','mcp__crew__crew_ask_thread']
-export const crewToolList = (etendo, board = false, scope = 'thread') => [
+const newTaskTool = 'mcp__crew__crew_new_task'
+/** A project whose templates have no interactive stage has nothing to start a new task with, so its tools do not change. */
+export const designToolEnabled = async state => import('./flows.mjs')
+  .then(({flowTemplates}) => flowTemplates(state))
+  .then(templates => Object.values(templates).some(steps => steps.some(step => step.interactive))).catch(() => false)
+export const crewToolList = (etendo, board = false, scope = 'thread', design = false) => [
   ...baseTools, ...(etendo ? [...taskTools, etendoRecoveryTool] : []), ...scheduleTools, ...projectSessionTools, ...(board ? [boardSnapshotTool] : []),
-  ...(scope === 'global' ? globalOperatorTools : []),
+  ...(scope === 'global' ? globalOperatorTools : []), ...(design ? [newTaskTool] : []),
 ]
 export const crewTools = crewToolList(true)
 /** Management tools for Crew process sessions (crew-steward, crew-improve): no page control and no way to create worktrees or start ticket sessions. */
@@ -747,6 +752,7 @@ function operatorPrompt({goal, previous, legacy, tools}) {
     identityPattern.test(project) && 'Workspace identifier only: ' + project + '.',
     'Available Crew tools include ' + tools.map(name => name.slice('mcp__crew__'.length)).join(', ') + '.',
     pageHelp,
+    tools.includes(newTaskTool) && 'When the user asks to start a task from a new requirement, use crew_new_task with their text. It creates an issue in the tracker, so only on their request. If it fails or times out, repeat the identical call: a reworded one creates a second issue.',
     etendo && 'For authorized new flows use crew_start_flow via MCP. Dagu starts on demand. Runs without .dagu are legacy. Check ui_snapshot.flowEngine (view=flows) and .crew/board-state.md. Preview crew_recover_flow first. Confirm the exact SHA only on owner request. Never use direct commands for scheduling, approvals or retries.',
     ticket ? 'Page selection (context, never a default target): ' + ticket + '.' : 'No ticket is selected.',
     etendo ? 'Require explicit ETP-n and ready worktree. Never publish from a flow. Diagnose via crew_status and crew_read_session. Preview worktree creation and stale lock release (dry_run=true) or relocation (apply=false). Confirm before applying.' :
@@ -852,7 +858,7 @@ export async function runOperatorChat({workspace, state, ticket = '', text, sess
         messages:stored.messages ?? [], started:resume, pending:{text, at:Date.now()}}))
       reserved = true
     }
-    const tools = crewToolList(etendo, await boardToolEnabled(real, realState))
+    const tools = crewToolList(etendo, await boardToolEnabled(real, realState), 'thread', await designToolEnabled(realState))
     const instructions = operatorPrompt({goal, previous, legacy, tools})
     await writeJson(config, mcpServerConfig({workspace:real, state:realState, chatSession:id, etendo, env}))
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--mcp-config', config, '--strict-mcp-config', ...operatorModeArgs,
@@ -911,7 +917,7 @@ export async function runOperatorJobTurn({workspace,state,job,context,env=proces
   const {sessionId:id,etendo,scope} = job
   const config = join(area(state),'mcp-job-'+job.id+'.json')
   const goal = projectGoal(state)
-  const tools = crewToolList(etendo,await boardToolEnabled(workspace,state),scope)
+  const tools = crewToolList(etendo,await boardToolEnabled(workspace,state),scope,await designToolEnabled(state))
   const instructions = [
     operatorPrompt({goal,legacy:false,tools})(basename(workspace),'',etendo),
     scope==='global'
