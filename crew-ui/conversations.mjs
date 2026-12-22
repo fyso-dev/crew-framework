@@ -4,11 +4,15 @@ const maintenanceActions = new Set(['init','listen','say','status','update','rep
 export const isAutopilot = agent => agent?.toLowerCase() === 'autopilot'
 export const isConversationActivity = action => !maintenanceActions.has(action)
 
-export function executionState(step) {
+// `result` is how the flow closed the stage (stageResult): a finished process alone does not claim success.
+export function executionState(step, result = '') {
   if (!step) return ['Conversación registrada', '']
-  if (!step.end) return step.live ? ['En curso', 'live'] : ['Estado sin confirmar', 'warn']
+  if (!step.end) return step.live ? ['En curso', 'live'] : ['Estado sin confirmar', '']
   if (step.exit === '143') return ['Interrumpido', 'warn']
-  return step.failed ? ['Falló', 'down'] : ['Ejecución finalizada', 'ok']
+  if (step.failed) return ['La ejecución falló', 'down']
+  if (result === 'blocked') return ['Terminó · Etapa bloqueada', 'down']
+  if (result === 'rejected') return ['Terminó · Etapa rechazada', 'down']
+  return ['Terminó', '']
 }
 
 export function excerpt(text, limit = 180) {

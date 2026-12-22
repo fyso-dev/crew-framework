@@ -89,7 +89,8 @@ nav { display:flex; flex-direction:column; gap:2px; }
 #sessions .navitem[data-flow] { height:auto; min-height:60px; padding:6px 10px; display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:3px 7px; }
 #sessions .flow-line { grid-column:1/-1; display:flex; align-items:baseline; gap:5px; color:var(--fy-body); font:500 11px/15px var(--fy-font); font-variant-numeric:tabular-nums; white-space:nowrap; }
 #sessions .flow-line .stage { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
-#sessions [data-flow=approval] .flow-line strong { color:var(--fy-warn); }
+#sessions .flow-line strong { margin-left:auto; }
+#sessions [data-tone=warn] .flow-line strong { color:var(--fy-warn); }
 .flow-approval { margin:10px 0; padding:12px; background:var(--fy-warn-bg); border-radius:var(--fy-r3); overflow-wrap:anywhere; }
 .flow-approval h4 { margin:0; color:var(--fy-warn); }
 .flow-approval dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:4px 12px; margin:8px 0; font-size:13px; }
@@ -98,14 +99,10 @@ nav { display:flex; flex-direction:column; gap:2px; }
 .flow-approval textarea { width:100%; display:block; resize:vertical; padding:6px; background:var(--fy-surface); border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); }
 .flow-approval button { margin:8px 8px 0 0; }
 .flow-approval [role=status] { display:block; margin-top:4px; font-size:13px; }
-#sessions [data-flow=blocked] .flow-line strong { color:var(--fy-down); }
-#sessions [data-flow=completed] .flow-line strong { color:var(--fy-ok); }
-#sessions [data-flow=running] .flow-line strong { color:var(--fy-accent); }
-#sessions .status-line { display:block; width:fit-content; max-width:100%; overflow:hidden; text-overflow:ellipsis; margin-top:3px; padding:1px 7px; border-radius:var(--fy-pill); font:600 11px/16px var(--fy-font); color:var(--fy-accent); background:rgba(110,31,255,.09); }
-#sessions [data-status=unset] .status-line { color:var(--fy-body); background:var(--fy-track); }
-#sessions [data-status=done] .status-line { color:var(--fy-ok); background:var(--fy-ok-bg); }
-#sessions [data-status=blocked] .status-line { color:var(--fy-down); background:var(--fy-down-bg); }
-#sessions [data-status=waiting] .status-line { color:var(--fy-warn); background:var(--fy-warn-bg); }
+#sessions [data-tone=down] .flow-line strong { color:var(--fy-down); }
+#sessions [data-tone=ok] .flow-line strong { color:var(--fy-ok); }
+#sessions [data-tone=live] .flow-line strong { color:var(--fy-accent); }
+#sessions .status-line { display:block; width:fit-content; max-width:100%; overflow:hidden; text-overflow:ellipsis; margin-top:2px; padding:1px 7px; border-radius:var(--fy-pill); font:600 11px/16px var(--fy-font); color:var(--fy-body); background:var(--fy-track); }
 #task-filter, #task-status { padding:7px; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); background:var(--fy-surface); color:var(--fy-text); font:inherit; font-size:13px; }
 #task-filter { margin:3px 5px 6px; flex:none; }
 #task-handoff[hidden] { display:none; }
@@ -124,7 +121,7 @@ nav { display:flex; flex-direction:column; gap:2px; }
 #sessions .label.all { font-family:var(--fy-font); font-size:14px; }
 #sessions .label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:var(--fy-mono); font-size:12px; }
 .dot { flex:none; width:8px; height:8px; border-radius:var(--fy-pill); background:#8e8d98; }
-.dot.ok { background:var(--fy-ok); } .dot.run { background:#c26a00; } .dot.bad { background:var(--fy-down); }
+.dot.ok { background:var(--fy-ok); } .dot.warn { background:#c26a00; } .dot.down { background:var(--fy-down); }
 main { min-width:0; min-height:0; display:flex; flex-direction:column; gap:16px; }
 main > * { flex:none; }
 main > .split, main > #flows, main > #board, main > #actions, main > #progress, main > #improve, main > #optimization, main > #catalog { flex:1 1 0; min-height:0; }
@@ -152,8 +149,8 @@ h1 { font:700 28px/1.2 var(--fy-display); letter-spacing:-.015em; overflow-wrap:
 .who > div { min-width:0; }
 .who strong,.who small { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .who small { font-size:13px; }
-.status-live { display:inline-flex; align-items:center; gap:5px; color:var(--fy-ok); }
-.dot.live { background:var(--fy-ok); }
+.status-live { display:inline-flex; align-items:center; gap:5px; color:var(--fy-accent); }
+.dot.live { background:var(--fy-accent); }
 .split { position:relative; min-height:0; min-width:0; display:grid; grid-template-columns:var(--conversation-w,minmax(0,1fr)) minmax(0,1fr); grid-template-rows:minmax(0,1fr); gap:20px; }
 .split:not(.with-thread) #conversation-resizer,.split.stacked #conversation-resizer { display:none; }
 #conversations > #conversation-resizer { left:calc(var(--conversation-w,50%) + 5px); }
@@ -304,8 +301,7 @@ th,td { border:1px solid var(--fy-line); padding:3px 8px; text-align:left; verti
 .step-top strong,.step-top small { display:block; }
 .step-foot { display:flex; align-items:center; gap:6px; font-size:12px; }
 .step-foot .res { font-weight:700; }
-.step-foot .res.ok { color:var(--fy-ok); } .step-foot .res.down { color:var(--fy-down); } .step-foot .res.warn { color:var(--fy-warn); }
-.step-foot .dot.ok { background:var(--fy-ok); } .step-foot .dot.down { background:var(--fy-down); } .step-foot .dot.warn { background:#c26a00; }
+.step-foot .res.down { color:var(--fy-down); } .step-foot .res.warn { color:var(--fy-warn); }
 .step-foot .dur { margin-left:auto; color:var(--fy-mute); white-space:nowrap; }
 .step small { color:var(--fy-mute); }
 .step.warn small,.step.failed small { color:var(--fy-body); }
@@ -552,7 +548,6 @@ details[open] > summary .more::before { content:"Ocultar"; }
 .gantt { container-type:inline-size; min-width:0; font-size:12px; font-variant-numeric:tabular-nums; }
 .gantt-row { display:grid; grid-template-columns:minmax(0,26%) minmax(0,1fr) minmax(0,24%); align-items:center; gap:8px; padding:6px 0; overflow-wrap:anywhere; }
 .gantt-row + .gantt-row { border-top:1px solid var(--fy-line); }
-.gantt-row[aria-current=step] { color:var(--fy-accent); background:var(--fy-accent-soft); border-radius:5px; }
 .gantt-row small { display:block; font-size:11px; }
 .gantt-row > :last-child { text-align:right; }
 .gantt-axis { color:var(--fy-mute); font-size:11px; }
@@ -797,7 +792,6 @@ button:disabled, button[aria-disabled="true"] { opacity:.5; cursor:not-allowed; 
 #sessions .label, #sessions .label.all { font-family:var(--fy-font); font-size:13px; line-height:1.35; font-variant-numeric:tabular-nums; }
 #sessions .label:not(.all) { font-weight:600; }
 #sessions .navitem .count { margin-left:0; font-variant-numeric:tabular-nums; }
-#sessions .status-line { margin-top:2px; }
 #review-queue { padding:0 0 4px; }
 #review-queue .navitem { padding:6px 12px; gap:8px; }
 #review-queue .side-title { margin-inline:4px; }
@@ -1054,8 +1048,11 @@ pre, table { max-width:100%; }
 .gantt-axis > :last-child { display:block; }
 .gantt-row > :last-child strong { padding:1px 8px; border-radius:var(--fy-pill); background:var(--fy-track); color:var(--fy-body); font-size:11px; font-weight:700; line-height:1.5; white-space:nowrap; }
 #task-gantt .gantt-row > :last-child small { display:inline; margin:0; color:var(--fy-mute); }
-.gantt-row[aria-current=step] { color:var(--fy-text); background:var(--fy-accent-tint); box-shadow:inset 3px 0 0 var(--fy-accent); }
-.gantt-row[aria-current=step] > :last-child strong { background:var(--fy-accent-soft); color:var(--fy-accent-hover); }
+.gantt-row[aria-current=step] { background:var(--fy-accent-tint); box-shadow:inset 3px 0 0 var(--fy-accent); }
+.gantt-row:is([data-status=blocked],[data-status=rejected],[data-status="La ejecución falló"]) > :last-child strong { background:var(--fy-down-bg); color:var(--fy-down); }
+.gantt-row:is([data-status=approval],[data-status=approval-requested],[data-status=waiting-ci]) > :last-child strong { background:var(--fy-warn-bg); color:var(--fy-warn); }
+.gantt-row[data-status=running] > :last-child strong { background:var(--fy-accent-soft); color:var(--fy-accent-hover); }
+.gantt-row[data-status=succeeded] > :last-child strong { background:var(--fy-ok-bg); color:var(--fy-ok); }
 .gantt-row a.session-link { text-decoration:none; }
 .gantt-row a.session-link:hover, .gantt-row a.session-link:focus-visible { text-decoration:underline; }
 .gantt-row > :first-child > strong { font-weight:600; }
@@ -1101,10 +1098,8 @@ pre, table { max-width:100%; }
 .thread-row[data-status=running] .thread-row-dot { background:var(--fy-accent); }
 .thread-row[data-status=queued] .thread-row-dot { background:var(--fy-warn); }
 .thread-row[data-status=failed] .thread-row-dot { background:var(--fy-down); }
-.thread-row[data-status=done] .thread-row-dot { background:var(--fy-ok); }
 .thread-row[data-status=running] .thread-row-title, .thread-row[data-status=running] .thread-row-status { color:var(--fy-accent); }
 .thread-row[data-status=failed] .thread-row-status { color:var(--fy-down); }
-.thread-row[data-status=done] .thread-row-status { color:var(--fy-ok); }
 .thread-list { max-width:880px; margin:0 auto; }
 .timeline-all { max-width:880px; margin:16px auto 0; font-size:13px; }
 .timeline-all > summary { color:var(--fy-mute); }
@@ -1213,7 +1208,6 @@ main:has(> #conversations:not([hidden])) :is(#task-chat,#task-handoff) > summary
 .thread-row-compact .thread-row-time { margin-right:auto; }
 .thread-row-badge { flex:none; padding:0 8px; border-radius:var(--fy-pill); background:var(--fy-track); color:var(--fy-body); font-size:11px; font-weight:600; line-height:1.6; white-space:nowrap; }
 .thread-row[data-status=running] .thread-row-badge { background:var(--fy-accent-soft); color:var(--fy-accent-hover); }
-.thread-row[data-status=done] .thread-row-badge { background:var(--fy-ok-bg); color:var(--fy-ok); }
 .thread-row[data-status=failed] .thread-row-badge { background:var(--fy-down-bg); color:var(--fy-down); }
 .thread-row[data-status=queued] .thread-row-badge { background:var(--fy-warn-bg); color:var(--fy-warn); }
 .thread-row-count { flex:none; color:var(--fy-mute); font-variant-numeric:tabular-nums; }
@@ -1413,6 +1407,7 @@ main:has(> #conversations:not([hidden])) :is(#task-chat,#task-handoff) > summary
 <!--__DEEP_CHAT__-->
 <script>
 /*__MARKDOWN__*/
+/*__TICKET_STATUS__*/
 /*__CONVERSATIONS__*/
 /*__OPERATOR_CHAT__*/
 const etendo = document.documentElement.dataset.ui === 'etendo';
@@ -2696,8 +2691,6 @@ function flowVersionLabel(version) {
 function flowStageName(code) {
   return Object.hasOwn(taskStatusLabels,code) ? taskStatusLabels[code] : code;
 }
-const flowStates = {starting:'Iniciando',advancing:'Avanzando',approval:'Por aprobar',queued:'En cola',
-  running:'En curso','waiting-ci':'Esperando CI',blocked:'Bloqueado',completed:'Completado'};
 function flowCiNotice({check,deadlineMs}) {
   return 'CI en espera · ' + check + ' · Límite ' + flowDate(deadlineMs) + ' · Reanudación automática';
 }
@@ -3031,7 +3024,7 @@ function relatedExecutions(item) {
     if (!runs.length) continue;
     const last = runs.at(-1);
     rows.push({stage:{status,agent:last.agent},session:ticket.session,sessionId:last.exact ? last.conversationId : undefined,
-      status:last.end ? last.failed ? 'Falló' : 'Finalizó' : last.live ? 'running' : 'Sin confirmar',
+      status:last.end ? last.failed ? 'La ejecución falló' : 'Terminó' : last.live ? 'running' : 'Sin confirmar',
       spans:runs.filter(run => run.end || run.live).map(run => ({kind:'running',start:run.start,end:run.end,
         result:run.end ? run.failed ? 'blocked' : 'succeeded' : undefined}))});
   }
@@ -3793,12 +3786,10 @@ function render(force = false) {
     const key = taskKey(event.session);
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
-  const sessionState = key => {
-    const steps = progressData.filter(ticket => taskKey(ticket.session) === key).flatMap(ticket => ticket.steps)
-      .filter(step => isConversationActivity(step.action)).sort((a,b) => a.start-b.start);
-    return steps.some(step => step.live) ? 'live' : !steps.length || steps.some(step => !step.end) ? 'idle' : steps.at(-1).failed ? 'bad' : 'ok';
-  };
   const flowByTask = new Map((flows ?? []).map(run => [run.task,run]));
+  const sidebarStatus = key => ticketStatus({flow:flowByTask.get(key), locks:taskLocks.filter(lock => lock.ticket === key),
+    queue:reviewQueue.find(item => item.ticket === key), taskStatus:taskStatus(key), taskLabel:taskStatusLabels[taskStatus(key)],
+    steps:progressData.filter(ticket => taskKey(ticket.session) === key).flatMap(ticket => ticket.steps)});
   const focusedTicket = document.activeElement?.dataset.ticket;
   sessions.replaceChildren(...['', ...filterSessions(keys)].map(key => {
     const button = element('button', undefined, 'navitem');
@@ -3806,27 +3797,32 @@ function render(force = false) {
     button.dataset.ticket = key;
     button.title = key || (etendo ? 'Todas las sesiones' : 'Todas las tareas');
     const label = element('span',button.title,key ? 'label' : 'label all');
-    button.append(element('span', undefined, 'dot ' + (key ? sessionState(key) : 'idle')), label,
+    const status = key ? sidebarStatus(key) : undefined;
+    button.append(element('span', undefined, 'dot ' + (status?.tone ?? '')), label,
       element('span', String(key ? counts.get(key) ?? 0 : sessionEvents.length), 'count'));
+    if (status) {
+      button.dataset.tone = status.tone;
+      if (status.label) button.title = key + ' · ' + status.label;
+    }
     if (key && !taskFilter.hidden) {
-      const waiting = flowByTask.get(key)?.status === 'approval';
-      button.dataset.status = waiting ? 'approval' : taskStatus(key);
-      const status = waiting ? 'Por aprobar' : taskStatusLabels[taskStatus(key)];
-      label.append(element('span', status, 'status-line'));
-      button.title = key + ' · ' + status;
+      button.dataset.status = taskStatus(key);
+      label.append(element('span', taskStatusLabels[taskStatus(key)], 'status-line'));
     }
     const run = flowByTask.get(key);
     const step = run?.steps?.[run.step - 1];
     if (step) {
       const stage = flowStageName(step.status);
       const position = run.step + '/' + run.steps.length;
-      const state = flowStates[run.status] ?? run.status;
       const line = element('span',undefined,'flow-line');
-      line.append(element('span',position),element('span',stage,'stage'),element('strong',state));
+      line.append(element('span',position),element('span',stage,'stage'),element('strong',status.label));
       button.dataset.flow = run.status;
-      button.title += '\nFlujo ' + run.flow + ' · ' + position + ' · ' + stage + ' · ' + state;
-      if (run.status === 'waiting-ci' && run.ciWait) button.title += '\n' + flowCiNotice(run.ciWait);
       if (run.status === 'blocked' && run.reason) button.title += ' · ' + daguReason(run.reason);
+      button.title += '\nFlujo ' + run.flow + ' · ' + position + ' · ' + stage;
+      if (run.status === 'waiting-ci' && run.ciWait) button.title += '\n' + flowCiNotice(run.ciWait);
+      button.append(line);
+    } else if (status?.attention) {
+      const line = element('span',undefined,'flow-line');
+      line.append(element('strong',status.label));
       button.append(line);
     }
     button.setAttribute('aria-current', String(!boardView() && !humanActionView() && !flowsView() && !improvementView() && !progressView() && !optimizationView() && !catalogView() && key === selected));
@@ -4127,6 +4123,11 @@ function activityStamp(step) {
   return !step?.end && !step?.live && step?.lastActivity ? 'Última actividad · ' + formatTime(step.lastActivity) : '';
 }
 
+// Session IDs are unique, so the ticket is not needed to find the flow events of a stage run.
+function stageOf(sessionId) {
+  return stageResult((flows ?? []).flatMap(run => run.timeline ?? []), sessionId);
+}
+
 function renderProgress() {
   const box = document.querySelector('#progress');
   const open = new Set([...box.querySelectorAll('details[open]')].map(node=>node.id));
@@ -4202,7 +4203,7 @@ function renderProgress() {
       if (step.overlap.length) alerts.push('Coincidió con ' + step.overlap.join(', '));
       if (step.retry) alerts.push('Reintento tras fallo sin commit o publicación registrados entre ambos');
       if (long) alerts.push('Superó 15 min');
-      const [status,tone] = executionState(step);
+      const [status,tone] = executionState(step,stageOf(step.conversationId));
       const row = element('div',undefined,'step' + (alerts.length || step.failed ? ' warn' : step.live ? ' busy' : '') + (step.failed ? ' failed' : ''));
       const top = element('div', undefined, 'step-top');
       const who = element('div');
@@ -4767,7 +4768,8 @@ function renderReply(record) {
   const label = roleLabel(record.agent);
   const thread = record.type === 'thread';
   const stamp = [(!selected || sharedTask(selected)) && record.session, thread && 'Ejecución ' + record.run, formatTime(record.time)].filter(Boolean).join(' · ');
-  const state = thread ? executionState(record.step) : record.type === 'execution' ? executionState(record)
+  const state = thread ? executionState(record.step,stageOf(record.sessionId))
+    : record.type === 'execution' ? executionState(record,stageOf(record.conversationId))
     : [record.type === 'message' ? 'Mensaje registrado' : milestoneLabel(record), ''];
   const lastActivity = activityStamp(thread ? record.step : record.type === 'execution' ? record : undefined);
   meta.append(element('strong',label), element('small',stamp), statusLabel(...state));
@@ -4856,15 +4858,15 @@ function renderCrewStrip(scoped, threads) {
     if (event.type === 'message') observe(event.agent,event.time,'Mensaje registrado');
     else if (/^(COMMIT|PUBLISHED|BLOCKED)\b/.test(event.text)) observe(event.agent,event.time,milestoneLabel(event));
     else if (event.type === 'activity' && isConversationActivity(event.action)) {
-      if (event.text.startsWith('END')) observe(event.agent,event.time,'Ejecución finalizada');
-      if (event.text.startsWith('FAIL')) observe(event.agent,event.time,/\bexit=143\b/.test(event.text) ? 'Interrumpido' : 'Ejecución fallida');
+      if (event.text.startsWith('END')) observe(event.agent,event.time,'Terminó');
+      if (event.text.startsWith('FAIL')) observe(event.agent,event.time,/\bexit=143\b/.test(event.text) ? 'Interrumpido' : 'La ejecución falló');
     }
   }
   for (const thread of threads) {
     const last = thread.events.at(-1);
     const end = thread.step?.end && new Date(thread.step.end).toISOString();
     const time = end && end >= (last?.time ?? thread.time) ? end : last?.time ?? thread.time;
-    const [label] = end && time === end ? executionState(thread.step)
+    const [label] = end && time === end ? executionState(thread.step,stageOf(thread.sessionId))
       : last?.type === 'message' && last.agent !== 'Usuario' ? ['Mensaje registrado'] : ['Conversación registrada'];
     observe(thread.agent,time,label);
   }
@@ -4880,7 +4882,7 @@ function renderCrewStrip(scoped, threads) {
   }
   for (const [agent,step] of runs) {
     if (step.end || isAutopilot(agent)) continue;
-    const [label,tone] = executionState(step);
+    const [label,tone] = executionState(step,stageOf(step.conversationId));
     latest.set(agent,{agent,time:new Date(step.lastActivity ?? step.start).toISOString(),label,tone,stamp:activityStamp(step)});
   }
   const recent = [...latest.values()].sort((a,b) =>
@@ -4985,7 +4987,7 @@ function renderNative(threads, force = false) {
     active && (active.provider ?? usage[active.sessionId]?.provider), active && placements[active.sessionId]?.state === 'outside' && 'Fuera del worktree: ' + placements[active.sessionId].path, 'Solo lectura'].filter(Boolean).join(' · ');
   const nativeStatus = document.querySelector('#native-status');
   nativeStatus.hidden = !active?.step;
-  nativeStatus.replaceChildren(...(active?.step ? [statusLabel(...executionState(active.step))] : []));
+  nativeStatus.replaceChildren(...(active?.step ? [statusLabel(...executionState(active.step,stageOf(active.sessionId)))] : []));
   const stamp = activityStamp(active?.step);
   if (stamp) nativeStatus.append(element('small',' ' + stamp));
   threadBack.textContent = '← Volver';
@@ -5017,12 +5019,12 @@ const threadRows = new Map(), historyView = {};
 // Level 1 of the ticket view: one row per agent run (plus the supervisor), newest last.
 function renderThreadList(threads) {
   const list = document.querySelector('#thread-list');
-  const toneStatus = {live:'running',ok:'done',down:'failed',warn:'queued'};
+  const toneStatus = {live:'running',down:'failed',warn:'queued'};
   const time = value => Date.parse(value) || 0;
   let entries = threads.filter(thread => !roleChoice || thread.agent === roleChoice).map(thread => {
     const messages = thread.events.filter(event => event.type === 'message');
     const last = messages.at(-1);
-    const [status,tone] = executionState(thread.step);
+    const [status,tone] = executionState(thread.step,stageOf(thread.sessionId));
     const mine = last && last.agent !== 'Usuario';
     return {id:thread.sessionId, session:thread.session, agent:thread.agent, title:roleLabel(thread.agent) + ' · Ejecución ' + thread.run,
       status, state:thread.step ? toneStatus[tone] ?? 'none' : 'none', count:messages.length,
@@ -5071,7 +5073,7 @@ function renderThreadList(threads) {
   }
   const history = [];
   for (const step of orphans) {
-    const [status,tone] = executionState(step);
+    const [status,tone] = executionState(step,stageOf(step.conversationId));
     const stamp = step.lastActivity ?? step.end ?? step.start;
     if (latestRun.get(step.agent) === step && !step.end) {
       entries.push({id:'step:' + step.agent + ':' + step.start, step:true, agent:step.agent, title:roleLabel(step.agent),
@@ -6359,8 +6361,8 @@ function renderNativeRecord(record, existing) {
 
 function renderLogEvidence(event) {
   const entry = element('details',undefined,'activity');
-  const label = event.text.startsWith('FAIL') ? 'Ejecución fallida' : event.text.startsWith('END')
-    ? 'Ejecución finalizada' : 'Ejecución registrada';
+  const label = event.text.startsWith('FAIL') ? 'La ejecución falló' : event.text.startsWith('END')
+    ? 'Terminó' : 'Ejecución registrada';
   entry.append(element('summary',[roleLabel(event.agent),label,formatTime(event.time)].join(' · ')),
     element('pre',event.action + '\n' + event.text));
   return entry;

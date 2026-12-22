@@ -8,6 +8,7 @@ import { runInNewContext } from 'node:vm'
 
 import { claudeEvents } from './claude.mjs'
 import { conversationView, isAutopilot } from './conversations.mjs'
+import { flowStates } from './ticket-status.mjs'
 import { crewFiles, crewPaths } from './crew.mjs'
 import { parseMarkdown } from './markdown.mjs'
 import { bounded, describeInput, redact } from './redact.mjs'
@@ -286,8 +287,8 @@ test('conversationView: legacy supervisor notice has no system key', () => {
 
 test('the dashboard exposes the Dagu checkpoint and retry state without private inputs', async () => {
   const page = await readFile(new URL('./index.html',import.meta.url),'utf8')
-  const block = page.slice(page.indexOf('const flowStates ='),page.indexOf('const completionNames ='))
-  const {details,states,reason} = runInNewContext(block+'\n({details:daguRunDetails,states:flowStates,reason:daguReason})')
+  const block = page.slice(page.indexOf('function flowCiNotice'),page.indexOf('const completionNames ='))
+  const {details,states,reason} = runInNewContext(block+'\n({details:daguRunDetails,states:flowStates,reason:daguReason})',{flowStates})
   const runId = '1d15ec29-44ea-4e5b-a3df-58a002f02f42'
   const label = details({runId,status:'waiting',stepId:'stage_2',iteration:1,pending:'push-back',password:'private'})
   assert.equal(label,'Dagu · Esperando resultado · Ejecución '+runId+' · Paso stage_2 · Iteración 1 · Retorno pendiente')

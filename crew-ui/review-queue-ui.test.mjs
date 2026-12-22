@@ -37,7 +37,7 @@ function fixture() {
     document:{querySelector:selector => node(selector.slice(1))}, URLSearchParams,
     element:(tag, text) => new FakeNode(tag, text), taskKey:key => key,
     all:[], reviewQueue:[], selected:ticket, queueControl:{paused:false}, queueFeedback:'', taskFeedback:{},
-    roleLabel:name => name, sharedTask:() => true, formatTime:() => '10:00', executionState:() => [],
+    roleLabel:name => name, sharedTask:() => true, formatTime:() => '10:00', executionState:() => [], stageOf:() => '',
     activityStamp:() => '', statusLabel:() => new FakeNode('span'), placements:{}, mascot:() => new FakeNode('svg'),
   }
   for (const name of ['board', 'humanAction', 'flows', 'improvement', 'progress', 'optimization', 'catalog']) {

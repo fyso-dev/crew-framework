@@ -252,7 +252,7 @@ async function checkRoleView(html, data, task, threadId) {
     [['6','7'],['8','9']].map(ids => ids.map(threadId)))
   assert.match(body(rounds[0]),/Primera actualización del supervisor.*developer 6 reply/)
   assert.match(body(rounds[1]),/Segunda actualización del supervisor.*developer 8 reply/)
-  assert.match(body(rounds[1]),/Falló/)
+  assert.match(body(rounds[1]),/La ejecución falló/)
   assert.doesNotMatch(body(select('#timeline')),/Original request|Terminó listen|00000000/)
   // The dashboard now shows complete replies inline, once for each execution.
   for (const round of rounds) assert.equal((body(round).match(/detalle extenso/g) ?? []).length, 20)
@@ -356,6 +356,7 @@ function ticketChatFixture() {
   const html = uiFile('index.html')
     .replace('/*__OPERATOR_CHAT__*/',() => uiFile('operator-chat.mjs').replace(/^export /gm,''))
     .replace('/*__MARKDOWN__*/',() => uiFile('markdown.mjs').replace(/^export /gm,''))
+    .replace('/*__TICKET_STATUS__*/',() => uiFile('ticket-status.mjs').replace(/^(?:import .*\n|export )/gm,''))
     .replace('/*__CONVERSATIONS__*/',() => uiFile('conversations.mjs').replace(/^export /gm,''))
   const thread = number => '00000000-0000-4000-8000-' + String(number).padStart(12,'0')
   const time = minute => new Date(Date.UTC(2026,0,1,0,minute)).toISOString()

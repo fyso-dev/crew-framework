@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { runInNewContext } from 'node:vm'
+
+import { executionState } from './conversations.mjs'
+import { template } from './server.mjs'
+import { stageResult, ticketStatus } from './ticket-status.mjs'
+
+const ev = (event, sessionId = 's1') => ({event, sessionId})
+test('the latest decisive event of the same session is the stage result', () => {
+  assert.equal(stageResult([ev('running'), ev('blocked')], 's1'), 'blocked')
+  assert.equal(stageResult([ev('rejected'), ev('returned')], 's1'), 'rejected')
+  assert.equal(stageResult([ev('blocked'), ev('succeeded')], 's1'), '')
+  assert.equal(stageResult([ev('blocked', 's2')], 's1'), '')
+  assert.equal(stageResult([{event:'blocked'}], undefined), '')
+  assert.equal(stageResult(undefined, 's1'), '')
+})
+test('a finished process does not claim success', () => {
+  assert.deepEqual(executionState({end:1}), ['Terminó', ''])
+  assert.deepEqual(executionState({end:1}, 'blocked'), ['Terminó · Etapa bloqueada', 'down'])
+  assert.deepEqual(executionState({end:1}, 'rejected'), ['Terminó · Etapa rechazada', 'down'])
+  assert.deepEqual(executionState({end:1, failed:true}, 'blocked'), ['La ejecución falló', 'down'])
+  assert.deepEqual(executionState({}), ['Estado sin confirmar', ''])
+  assert.deepEqual(executionState({live:true}), ['En curso', 'live'])
+})
+test('what needs the person wins', () => {
+  const lock = {state:'unknown'}, queue = {status:'waiting'}, live = [{live:true}]
+  const code = input => ticketStatus(input).code
+  assert.equal(code({flow:{status:'blocked'}, locks:[lock], queue, steps:live}), 'blocked')
+  assert.equal(code({flow:{status:'approval'}, locks:[lock]}), 'approval')
+  assert.equal(code({flow:{status:'running'}, locks:[lock], queue}), 'uncertain')
+  assert.equal(code({flow:{status:'running'}, queue}), 'queue-waiting')
+  assert.equal(code({flow:{status:'running'}, taskStatus:'blocked'}), 'running')
+  assert.equal(code({taskStatus:'blocked', steps:live}), 'blocked')
+  assert.equal(code({taskStatus:'qa', taskLabel:'En QA', steps:live}), 'running')
+  assert.equal(code({flow:{status:'running'}, locks:[{state:'stale'}, {state:'alive'}], queue:{status:'queued'}}), 'running')
+})
+test('labels, tones and attention', () => {
+  const of = status => ticketStatus({flow:{status}})
+  assert.deepEqual(of('blocked'), {code:'blocked', label:'Bloqueado', tone:'down', attention:true})
+  assert.deepEqual(of('approval'), {code:'approval', label:'Por aprobar', tone:'warn', attention:true})
+  assert.deepEqual(of('waiting-ci'), {code:'waiting-ci', label:'Esperando CI', tone:'warn', attention:false})
+  assert.deepEqual(of('running'), {code:'running', label:'En curso', tone:'live', attention:false})
+  assert.deepEqual(of('completed'), {code:'completed', label:'Completado', tone:'ok', attention:false})
+  assert.deepEqual(of('later'), {code:'later', label:'later', tone:'', attention:false})
+  for (const [status, label] of [['starting','Iniciando'], ['advancing','Avanzando'], ['queued','En cola']]) {
+    assert.deepEqual(of(status), {code:status, label, tone:'', attention:false})
+  }
+  assert.deepEqual(ticketStatus({locks:[{state:'unknown'}]}), {code:'uncertain', label:'Estado incierto', tone:'warn', attention:true})
+  assert.deepEqual(ticketStatus({queue:{status:'waiting'}}), {code:'queue-waiting', label:'Requiere intervención', tone:'warn', attention:true})
+  assert.deepEqual(ticketStatus({taskStatus:'qa', taskLabel:'En QA'}), {code:'task', label:'En QA', tone:'', attention:false})
+  assert.deepEqual(ticketStatus({taskStatus:'unset'}), {code:'task', label:'', tone:'', attention:false})
+})
+test('without a flow the last finished step decides, ignoring maintenance actions', () => {
+  const done = {end:2}, failed = {end:3, failed:true}, unconfirmed = {start:4}
+  assert.deepEqual(ticketStatus({steps:[failed, done, unconfirmed]}), {code:'failed', label:'La ejecución falló', tone:'down', attention:false})
+  assert.deepEqual(ticketStatus({steps:[done, unconfirmed]}), {code:'finished', label:'Terminó', tone:'', attention:false})
+  assert.equal(ticketStatus({steps:[{live:true, action:'listen'}], taskLabel:'En QA'}).code, 'task')
+  assert.equal(ticketStatus({steps:[done, {...failed, action:'report'}]}).code, 'finished')
+})
+test('the page script resolves the inlined status module', () => {
+  const start = template.indexOf('const flowStates =')
+  const end = template.indexOf("const etendo = document.documentElement.dataset.ui")
+  assert.ok(start > 0 && end > start)
+  assert.doesNotMatch(template.slice(0, end), /^import |__TICKET_STATUS__/m)
+  const inlined = template.slice(template.lastIndexOf('<script>', start) + '<script>'.length, end)
+  const code = runInNewContext(inlined + "\nticketStatus({steps:[{live:true}]}).code")
+  assert.equal(code, 'running')
+})
+test('the page uses the same execution wording everywhere', () => {
+  assert.doesNotMatch(template, /'Ejecución finalizada'|'Ejecución fallida'|'Finalizó'/)
+})

@@ -46,6 +46,7 @@ import { manualCommand, openHumanActionTerminal, TerminalUnavailable } from './h
 
 // The Markdown module is inlined so the page stays a single script under the CSP.
 const markdown = (await readFile(new URL('./markdown.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
+const ticketStatus = (await readFile(new URL('./ticket-status.mjs', import.meta.url), 'utf8')).replace(/^(?:import .*\n|export )/gm, '')
 const conversations = (await readFile(new URL('./conversations.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
 const operatorChat = (await readFile(new URL('./operator-chat.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
 // Vendored chat component (see vendor/deep-chat/README.md): inlined in its own IIFE-wrapped script, only for the operator page.
@@ -53,6 +54,7 @@ const deepChat = '<script>(()=>{' + (await readFile(new URL('./vendor/deep-chat/
 export const template = (await readFile(new URL('./index.html', import.meta.url), 'utf8'))
   .replace('/*__MARKDOWN__*/', () => markdown)
   .replace('/*__OPERATOR_CHAT__*/', () => operatorChat)
+  .replace('/*__TICKET_STATUS__*/', () => ticketStatus)
   .replace('/*__CONVERSATIONS__*/', () => conversations)
 const message = /^MODEL (\S+) MESSAGE (.*)$/
 
