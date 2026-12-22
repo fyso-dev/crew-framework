@@ -2,6 +2,8 @@
 
 Open a task in Crew and select **Revisar entrega**. Crew uses the GitHub PR links already associated with the task in the selected project. Each PR has its own result, current GitHub head, base tip and CI status, plus the Review and QA evidence found for that PR. The report is a point-in-time read.
 
+Crew combines PR links from the last published conversation feed with current local task records and reads GitHub anew for each requested report. If the task or its PR links change during a check, request a fresh report.
+
 A PR is ready if it is open, ready for review, targeting the configured branch, mergeable with clean GitHub merge status and successful checks on its current head. Review and QA must both pass for that exact head SHA. A green CI result is required even if the same check also fails on the base. A merged PR is shown as merged from its GitHub state.
 
 Configure the repository and expected target branch in `.crew/repositories.json`. `requireCurrentBase` defaults to `true`. Crew compares the immutable PR head SHA against the immutable SHA observed at the base tip when this policy is enabled. Crew checks the GitHub PR and base again before reporting readiness, including when `requireCurrentBase` is `false`. GitHub's own integration requirements always apply. In Etendo, `.crew/tools/pr-batch.repos.json` supplies the policy when `.crew/repositories.json` is absent.

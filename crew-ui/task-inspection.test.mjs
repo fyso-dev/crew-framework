@@ -5,15 +5,25 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
-import { taskInspectionInputs, taskInspectionRequest } from './task-inspection.mjs'
+import { inspectionEventLinks, taskInspectionInputs, taskInspectionRequest } from './task-inspection.mjs'
 import { startGlobalUi } from './server.mjs'
 
 const pull = number => `https://github.com/example/repo/pull/${number}`
 const msg = (session,text) => ({session,type:'message',text})
+const thread = number => `00000000-0000-4000-8000-${String(number).padStart(12,'0')}`
+async function register(workspace, sessions) {
+  const area = join(workspace,'.crew','operator-chat')
+  await mkdir(area,{recursive:true})
+  await writeFile(join(area,'sessions.json'),JSON.stringify(Object.fromEntries(Object.entries(sessions)
+    .map(([session, ids]) => [session,{dev:ids.map(thread)}]))),{mode:0o600})
+}
 
 test('task inspection uses canonical aliases, queue-only tickets, flow and cached board references', () => {
+  const nativeLinks = inspectionEventLinks([msg('ETP-10-review', 'Native text '+pull(2)+'#discussion'), msg('archived',pull(7))])
+  assert.deepEqual([...nativeLinks], [['ETP-10-review',[pull(2)]],['archived',[pull(7)]]])
   const indexed = taskInspectionInputs({
-    events:[msg('ETP-10-dev',pull(1)),msg('ETP-10-review',pull(2)+'#discussion'),msg('archived',pull(7)),msg('ETP-30',pull(8)),
+    nativeLinks,
+    events:[msg('ETP-10-dev',pull(1)),msg('ETP-30',pull(8)),
       msg('ETP-10-dev','https://github.com/example/../pull/9 https://github.com/other/repo/pull/7x')],
     taskKeys:{'ETP-10-dev':'ETP-10','ETP-10-review':'ETP-10'},
     queue:[{ticket:'ETP-10',pullRequests:[pull(1)]},{ticket:'ETP-20',pullRequests:[pull(3),pull(4)]},{ticket:'ETP-30',status:'archived',pullRequests:[pull(8)]}],
@@ -42,33 +52,44 @@ test('inspection accepts only a bodyless same-origin POST with exactly one task 
     assert.equal(request({url:pathname+extra}).status,400)
 })
 
-test('global inspection routes resolve targets and repository settings inside the selected project', async t => {
+async function fixture(t, options = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(),'crew-task-inspect-')))
   const workspaces = ['first','second'].map(name => join(root,name))
   const [first, second] = workspaces
-  const oldPort = process.env.CREW_UI_PORT
+  const oldEnv = Object.fromEntries(['CREW_UI_PORT','CREW_SCHEDULER','CREW_THREAD_SUMMARIES','CODEX_HOME'].map(key => [key,process.env[key]]))
   let server
   t.after(async () => {
     if (server) await server.drain()
-    if (oldPort === undefined) delete process.env.CREW_UI_PORT
-    else process.env.CREW_UI_PORT = oldPort
+    for (const [key,value] of Object.entries(oldEnv)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
     await rm(root,{recursive:true,force:true})
   })
   process.env.CREW_UI_PORT = '0'
+  process.env.CREW_SCHEDULER = '0'
+  process.env.CREW_THREAD_SUMMARIES = '0'
+  process.env.CODEX_HOME = join(root,'codex')
   for (const [index, workspace] of workspaces.entries()) {
     const state = join(workspace,'.crew')
     await mkdir(state,{recursive:true})
     await writeFile(join(state,'live.log'),`2030-01-01T00:00:00Z  TASK-${index + 1}-dev  developer  say  MODEL test MESSAGE Recorded locally\n`)
   }
   await writeFile(join(first,'.crew','global-projects.json'),JSON.stringify([second]),{mode:0o600})
-  await writeFile(join(first,'.crew','repositories.json'),'{')
-  server = await startGlobalUi(first,{dev:true})
+  server = await startGlobalUi(first,{dev:true,...options})
   const origin = `http://127.0.0.1:${server.address().port}`
   const route = workspace => origin + '/projects/' + createHash('sha256').update(workspace).digest('hex').slice(0,16) + '/'
-  const getFeed = async workspace => (await fetch(route(workspace) + 'events')).json()
+  const getEvents = (workspace,headers) => fetch(route(workspace) + 'events',{headers,signal:AbortSignal.timeout(10000)})
   const post = (workspace,kind,task,headers = {}) => fetch(route(workspace) + `task-inspection/${kind}?task=${task}`,{
-    method:'POST',headers:{origin,'sec-fetch-site':'same-origin','x-crew-request':'task-inspection', ...headers},
+    method:'POST',headers:{origin,'sec-fetch-site':'same-origin','x-crew-request':'task-inspection', ...headers},signal:AbortSignal.timeout(10000),
   })
+  return {first,second,getEvents,post}
+}
+
+test('global inspection routes resolve targets and repository settings inside the selected project', async t => {
+  const {first,second,getEvents,post} = await fixture(t)
+  const getFeed = async workspace => (await getEvents(workspace)).json()
+  await writeFile(join(first,'.crew','repositories.json'),'{')
   assert.deepEqual((await getFeed(first)).taskInspection,{'TASK-1':[]})
   assert.deepEqual((await getFeed(second)).taskInspection,{'TASK-2':[]})
   assert.equal((await post(first,'delivery','TASK-2')).status,404)
@@ -79,6 +100,131 @@ test('global inspection routes resolve targets and repository settings inside th
   assert.equal(invalid.status,400)
   assert.match((await invalid.json()).error,/repositories\.json/)
   assert.deepEqual((await (await post(second,'repositories','TASK-2')).json()).repositories,[])
+})
+
+test('published native links support independent inspections and concurrent event requests share one build', async t => {
+  const scans = new Map(), checks = []
+  const scanning = Promise.withResolvers(), releaseScan = Promise.withResolvers()
+  const {first,second,getEvents,post} = await fixture(t,{mode:'--claude',inspectionServices:{
+    async claudeEvents(workspace, crew, projects, {owned}) {
+      scans.set(workspace,(scans.get(workspace) ?? 0)+1)
+      const index = workspace.endsWith('/first') ? 1 : 2
+      if (index === 1 && scans.get(workspace) === 2) {
+        scanning.resolve()
+        await releaseScan.promise
+      }
+      const events = (index === 1 ? [1,3] : [2]).flatMap(number => {
+        const sessionId = thread(number), name = owned.get(sessionId)?.session
+        return name ? [{...msg(name,pull(number)),sessionId}] : []
+      })
+      return {events,usage:{},instructions:{}}
+    },
+    async inspectDelivery({workspace,task,urls}) {
+      checks.push({workspace,task,urls})
+      return {task,pulls:[],checkedAt:new Date().toISOString()}
+    },
+  }})
+  const original = {'NATIVE-1-dev':[1],'NATIVE-3-qa':[3]}
+  await register(first,original)
+  await register(second,{'NATIVE-2-dev':[2]})
+  const index = {'TASK-1':[],'NATIVE-1':[pull(1)],'NATIVE-3':[pull(3)]}
+  assert.deepEqual((await (await getEvents(first)).json()).taskInspection,index)
+  // A cold direct POST still finds native links and selects the provider scope of its own workspace.
+  assert.deepEqual((await (await post(second,'delivery','NATIVE-2')).json()).links,[pull(2)])
+  assert.equal((await post(first,'delivery','NATIVE-2')).status,404)
+  assert.equal(scans.get(first),1)
+  assert.equal(scans.get(second),1)
+
+  const poll = getEvents(first)
+  const conditional = getEvents(first,{'If-None-Match':'"unseen"'})
+  try {
+    await Promise.race([scanning.promise,poll.then(() => { throw Error('The events request ended before the provider scan') })])
+    const [delivery, repositories] = await Promise.all([post(first,'delivery','NATIVE-1'),post(first,'repositories','NATIVE-1')])
+    assert.equal(delivery.status,200)
+    assert.equal(repositories.status,200)
+    assert.deepEqual((await delivery.json()).links,[pull(1)])
+    assert.deepEqual((await repositories.json()).repositories,[])
+    assert.equal(scans.get(first),2)
+  } finally { releaseScan.resolve() }
+  const [firstFeed, secondFeed] = await Promise.all([poll,conditional])
+  assert.equal(firstFeed.headers.get('ETag'),secondFeed.headers.get('ETag'))
+  assert.deepEqual(JSON.parse(await firstFeed.text()).taskInspection,index)
+  await secondFeed.arrayBuffer()
+  assert.equal(scans.get(first),2)
+  assert.deepEqual(checks,[{workspace:second,task:'NATIVE-2',urls:[pull(2)]},{workspace:first,task:'NATIVE-1',urls:[pull(1)]}])
+
+  await register(first,{...original,'NATIVE-1-dev':[1,4],'NATIVE-99-dev':[99]})
+  assert.deepEqual((await (await post(first,'delivery','NATIVE-1')).json()).links,[pull(1)])
+  assert.equal((await post(first,'repositories','NATIVE-1')).status,200)
+
+  // The same observed conversation moves into the consulted task, out of it, or disappears.
+  for (const changed of [{'NATIVE-1-dev':[1,3]}, {'NATIVE-3-qa':[3],'NATIVE-99-dev':[1]}, {'NATIVE-3-qa':[3]}]) {
+    await register(first,changed)
+    const invalidated = await post(first,'delivery','NATIVE-1')
+    assert.equal(invalidated.status,409)
+    assert.match((await invalidated.json()).error,/vínculo de las conversaciones/)
+    assert.equal((await post(first,'repositories','NATIVE-1')).status,409)
+  }
+  assert.equal(scans.get(first),2)
+  assert.equal(checks.length,3)
+})
+
+test('an Etendo worktree association takes priority over a changed Claude registry', async t => {
+  const checks = []
+  const {first,getEvents,post} = await fixture(t,{mode:'--claude',etendo:true,inspectionServices:{
+    async claudeEvents(workspace) {
+      const cwd = join(workspace,'worktrees','ETP-1','modules','repo')
+      const sessionId = thread(1), session = 'ETP-1'
+      return {events:[{sessionId,session,cwd,marker:true,type:'activity'}, {...msg(session,pull(1)),sessionId}], usage:{}, instructions:{}}
+    },
+    async inspectDelivery({task,urls}) {
+      checks.push(urls)
+      return {task,pulls:[],checkedAt:new Date().toISOString()}
+    },
+  }})
+  await register(first,{'ETP-1':[1]})
+  assert.deepEqual((await (await getEvents(first)).json()).taskInspection['ETP-1'],[pull(1)])
+  await register(first,{'ETP-2':[1]})
+  assert.deepEqual((await (await post(first,'delivery','ETP-1')).json()).links,[pull(1)])
+  assert.equal((await post(first,'delivery','ETP-2')).status,404)
+  assert.deepEqual(checks,[[pull(1)]])
+})
+
+test('inspection refreshes local links and withholds a GitHub result after links or scope change', async t => {
+  const started = Promise.withResolvers(), releaseCheck = Promise.withResolvers()
+  const checked = []
+  const {first,getEvents,post} = await fixture(t,{mode:'--claude',inspectionServices:{
+    async claudeEvents() { return {events:[msg('TASK-1-qa',pull(1))],usage:{},instructions:{}} },
+    async inspectDelivery({task,urls}) {
+      checked.push(urls)
+      if (checked.length === 1) {
+        started.resolve()
+        await releaseCheck.promise
+      }
+      return {task,pulls:[],checkedAt:new Date().toISOString()}
+    },
+  }})
+  assert.deepEqual((await (await getEvents(first)).json()).taskInspection,{'TASK-1':[pull(1)]})
+  const log = join(first,'.crew','live.log')
+  const local = number => `2030-01-01T00:00:00Z  TASK-1-dev  developer  say  MODEL test MESSAGE Linked ${pull(number)}\n`
+  await writeFile(log,local(2))
+  const pending = post(first,'delivery','TASK-1')
+  try {
+    await Promise.race([started.promise,pending.then(() => { throw Error('The inspection ended before checking its links') })])
+    assert.deepEqual(checked,[[pull(1),pull(2)]])
+    await writeFile(log,local(3))
+  } finally { releaseCheck.resolve() }
+  const changed = await pending
+  assert.equal(changed.status,409)
+  assert.match((await changed.json()).error,/cambiaron durante la consulta/)
+  assert.deepEqual((await (await post(first,'delivery','TASK-1')).json()).links,[pull(1),pull(3)])
+
+  const area = join(first,'.crew','operator-chat')
+  await mkdir(area,{recursive:true})
+  await writeFile(join(area,'archive.json'),JSON.stringify({version:1,sessions:{'TASK-1':'2030-01-01T00:00:00Z'}}),{mode:0o600})
+  assert.equal((await post(first,'delivery','TASK-1')).status,404)
+  assert.equal((await post(first,'repositories','TASK-1')).status,404)
+  assert.deepEqual(checked,[[pull(1),pull(2)],[pull(1),pull(3)]])
 })
 
 test('a delivery dialog ignores replies after its links or task change', async () => {
