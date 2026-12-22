@@ -170,7 +170,7 @@ test('the stylesheet gives phones one wide column and no empty gaps', () => {
   const fields = /\.action-fields \{([^}]*)\}/.exec(css)[1]
   assert.doesNotMatch(fields, /grid-template-columns/)
   assert.match(css, /#actions-feedback:empty, #actions-pending:empty \{ display:none; \}/)
-  const phone = /@media\(max-width:850px\) \{\s*#actions \.card \{([^}]*)\}\s*\.action-buttons \.pill \{([^}]*)\}/.exec(css)
+  const phone = /@media\(max-width:850px\) \{(?:[^{}]*\{[^{}]*\})*?\s*#actions \.card \{([^}]*)\}\s*\.action-buttons \.pill \{([^}]*)\}/.exec(css)
   assert.ok(phone, 'phone rules')
   assert.match(phone[1], /padding:12px/)
   assert.match(phone[2], /flex:1 1 100%/)

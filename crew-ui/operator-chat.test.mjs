@@ -83,7 +83,9 @@ test('the page has a keyboard separator and a collapsed details panel, hidden on
   assert.match(page, /<div id="operator-resizer" role="separator" aria-orientation="vertical"[^>]*tabindex="0"/)
   assert.match(page, /<details id="operator-details"><summary>Detalles<\/summary>/)
   assert.doesNotMatch(page, /<details id="operator-details" open/)
-  assert.match(page, /@media\(max-width:850px\) \{.*:is\(#nav-resizer,#operator-resizer,#conversation-resizer\) \{ display:none; \}/)
+  // A drawer has a set width, and a single column has nothing to resize.
+  assert.match(page, /@media\(max-width:1100px\) \{[\s\S]*?#operator-chat #operator-resizer \{ display:none; \}/)
+  assert.match(page, /@media\(max-width:850px\) \{[\s\S]*?#nav-resizer, #conversation-resizer \{ display:none; \}/)
   assert.match(page, /grid-template-columns:var\(--nav-w,220px\) minmax\(0,1fr\) var\(--operator-w,300px\)/)
 })
 
@@ -370,6 +372,8 @@ async function operatorPage({ticket = 'DEMO-1', jobs = [], tickets = ['DEMO-1', 
     messageBody:text => element('div', text), mascot:() => element('svg'), roleLabel:name => name,
     toolGroupTitle() {}, toolCard:() => element('details'),
     closeThread() {}, showThread() {}, closedTickets:new Set(), history:{state:null},
+    // The hook of the drawer button, which lives outside the operator script.
+    operatorActivity:counts => { ctx.pending = {...counts} },
   }
   ctx.selectTicket = value => { ctx.selected = value }
   ctx.saveSelection = () => ctx.operatorSelectionChanged()
@@ -381,6 +385,7 @@ async function operatorPage({ticket = 'DEMO-1', jobs = [], tickets = ['DEMO-1', 
   let cursor = 0
   const api = {
     ctx, root, requests, doc, $,
+    get pending() { return ctx.pending },
     // A box of the page outside the panel, to put the focus somewhere else.
     elsewhere() { const node = element('textarea'); node.focus(); return node },
     get notices() { return $('#operator-alerts').querySelectorAll('.operator-notice') },
@@ -694,9 +699,41 @@ test('the ticket chat lives in the operator panel, titled Operador with YOLO bes
   assert.equal(panel.split('<textarea').length, 2, 'one composer in the markup: the rest are copies of it')
 })
 
-test('on a phone the panel grows with its parts, so notices and a long draft never squeeze the conversation away', async () => {
+test('in a drawer the panel is as tall as the screen and the log takes what is left, never less than a few lines', async () => {
   const page = await readFile(new URL('./index.html', import.meta.url), 'utf8')
-  assert.match(page, /@media\(max-width:850px\) \{ #operator-chat \{ height:auto; \} #operator-chat > #operator-widget \{ height:min\(50dvh,400px\); \}/)
+  const drawer = /@media\(max-width:1100px\) \{[\s\S]*?#operator-chat \{ ([^}]*)\}/.exec(page)?.[1]
+  assert.match(drawer, /height:100dvh/)
+  assert.match(drawer, /grid-template-rows:auto auto auto minmax\(120px,1fr\) auto auto auto auto/)
+  assert.match(drawer, /overflow:auto/)
+})
+
+test('what a closed drawer would hide is counted for the button that opens it', async () => {
+  const page = await operatorPage({jobs:[globalJob('root'), taskJob('DEMO-1', 'mine')]})
+  const none = {unread:0, running:0, queued:0, notices:0}
+  assert.deepEqual(page.pending, none, 'history at first load is not news')
+  page.ctx.operatorInView(false)
+  await page.poll({jobs:[taskJob('DEMO-1', 'next', {status:'running', answer:undefined})]})
+  assert.deepEqual(page.pending, {...none, unread:1, running:1}, 'even for the destination the label names')
+  await page.poll({jobs:[taskJob('DEMO-1', 'next'), globalJob('other', {status:'queued', answer:undefined, threadId:uuid('d')})]})
+  // The finished answer also has its "Ver" notice, which stays until closed.
+  assert.deepEqual(page.pending, {...none, unread:2, queued:1, notices:1})
+  // Looking changes neither who receives the next message nor what is written, and clears what was on screen.
+  page.draft.value = 'a medio escribir'
+  page.ctx.operatorInView(true)
+  assert.equal(page.destination, 'task:DEMO-1')
+  assert.equal(page.draft.value, 'a medio escribir')
+  assert.deepEqual(page.pending, {...none, unread:1, queued:1, notices:1}, 'the other destination is still unread')
+  page.toGlobal.onclick()
+  assert.deepEqual(page.pending, {...none, queued:1, notices:1})
+})
+
+test('notices count as pending until the person closes them', async () => {
+  const page = await operatorPage()
+  page.ctx.operatorInView(false)
+  await page.act({type:'set_live', enabled:false})
+  assert.equal(page.pending.notices, 1)
+  page.button(page.notices[0], 'Cerrar').onclick()
+  assert.equal(page.pending.notices, 0)
 })
 
 const twoThreads = () => [globalJob('root'), globalJob('second', {threadId:uuid('d'), text:'Otro tema', at:3})]

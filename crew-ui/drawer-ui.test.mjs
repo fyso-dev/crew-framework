@@ -1,0 +1,339 @@
+// Medium and small screens: the ticket first, the sidebar and the operator panel as drawers.
+import assert from 'node:assert/strict'
+import {readFile} from 'node:fs/promises'
+import {test} from 'node:test'
+import {runInNewContext} from 'node:vm'
+
+const html = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+const css = html.slice(html.indexOf('<style>') + 7, html.indexOf('</style>')).replace(/\/\*[\s\S]*?\*\//g, '')
+const section = (start, end) => {
+  const from = html.indexOf(start), to = html.indexOf(end, from)
+  assert.ok(from >= 0 && to > from, start + ' … ' + end)
+  return html.slice(from, to)
+}
+const media = query => css.match(new RegExp('@media\\s*\\(' + query + '\\)\\s*\\{((?:[^{}]*\\{[^{}]*\\})*)[^{}]*\\}', 'g'))?.join('\n') ?? ''
+
+/** Just enough of the page for the drawers: who is inert, hidden or open, and where the focus is. */
+class Node {
+  children = []
+  attributes = {}
+  listeners = {}
+  parent = null
+  inert = false
+  hidden = false
+  text = ''
+  constructor(doc, tag, {id = '', css = '', href} = {}) { Object.assign(this, {doc, tag, id, css, href}) }
+  get textContent() { return this.text }
+  set textContent(value) { this.text = String(value) }
+  append(...nodes) { for (const node of nodes) { node.remove(); node.parent = this; this.children.push(node) } }
+  prepend(...nodes) { for (const node of [...nodes].reverse()) { node.remove(); node.parent = this; this.children.unshift(node) } }
+  remove() { if (this.parent) this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = null }
+  setAttribute(name, value) { this.attributes[name] = String(value) }
+  removeAttribute(name) { delete this.attributes[name] }
+  toggleAttribute(name, on) { if (on) this.attributes[name] = ''; else delete this.attributes[name] }
+  addEventListener(type, handler) { (this.listeners[type] ??= []).push(handler) }
+  contains(node) { for (; node; node = node.parent) if (node === this) return true; return false }
+  matches(selector) {
+    if (selector === 'a[href^="#"]') return this.tag === 'a' && this.href?.startsWith('#') === true
+    if (selector === 'button.navitem') return this.tag === 'button' && this.css.split(' ').includes('navitem')
+    throw Error('unexpected selector ' + selector)
+  }
+  closest(selector) {
+    for (let node = this; node; node = node.parent) if (selector.split(',').some(part => node.matches(part.trim()))) return node
+    return null
+  }
+  focus() { this.doc.active = this }
+}
+
+function page({width = 390, operator = true} = {}) {
+  const doc = {active:null}
+  const make = (tag, options) => new Node(doc, tag, options)
+  const byCss = new Map()
+  const node = (selector, tag = 'div', options) => { const made = make(tag, options); byCss.set(selector, made); return made }
+  const topbar = node('.topbar', 'header'), controls = node('.topbar .controls')
+  const openNav = node('#open-nav', 'button'), openOperator = node('#open-operator', 'button')
+  openNav.textContent = 'Tickets'; openOperator.textContent = 'Operador'
+  const viewSwitch = node('.topbar .seg'), total = node('#total', 'span'), connection = node('#connection', 'span')
+  controls.append(viewSwitch, total, openOperator, connection)
+  topbar.append(openNav, controls)
+  const nav = node('#project-nav', 'aside'), resizer = node('#nav-resizer'), main = node('main', 'main')
+  const chat = node('#operator-chat', 'aside')
+  chat.hidden = !operator
+  const navClose = node('#close-nav', 'button'), chatClose = node('#close-operator', 'button')
+  const tools = node('#nav-tools')
+  const link = make('a', {href:'#view=flows', css:'navitem'}), row = make('button', {css:'ticket navitem'}), rowText = make('span'),
+    filter = make('select'), outer = make('a', {href:'https://example.com/pull/1'}), threadLink = make('a', {href:'#ticket=DEMO-2'})
+  row.append(rowText)
+  nav.append(navClose, link, filter, row, tools)
+  const composer = make('textarea')
+  chat.append(chatClose, composer, threadLink, outer)
+  const backdrop = node('#drawer-backdrop')
+  backdrop.hidden = true
+  const listeners = {}, queries = new Map()
+  let viewport = width
+  const matchMedia = query => {
+    if (!queries.has(query)) {
+      const limit = Number(/max-width:(\d+)px/.exec(query)[1])
+      queries.set(query, {get matches() { return viewport <= limit }, last:viewport <= limit, onchange:null})
+    }
+    return queries.get(query)
+  }
+  const ctx = {
+    matchMedia, leaving:undefined, ticketMenu:{open:false}, projectPicker:{open:false},
+    seen:[],
+    addEventListener:(type, handler) => { (listeners[type] ??= []).push(handler) },
+    document:{
+      get activeElement() { return doc.active },
+      querySelector:selector => selector === 'dialog[open]' ? ctx.dialog ?? null : byCss.get(selector),
+    },
+  }
+  ctx.operatorInView = shown => ctx.seen.push(shown)
+  runInNewContext(section('// drawer:start', '// drawer:end') + '\nthis.setDrawer = setDrawer', ctx)
+  const emit = (type, event = {}) => {
+    const seen = {defaultPrevented:false, ...event, preventDefault() { this.defaultPrevented = true }}
+    for (const handler of listeners[type] ?? []) handler(seen)
+    return seen
+  }
+  return {
+    ctx, doc, topbar, controls, openNav, openOperator, viewSwitch, total, connection, nav, resizer, main, chat, tools,
+    navClose, chatClose, link, row, rowText, filter, outer, threadLink, composer, backdrop,
+    emit,
+    key:(key = 'Escape', extra) => emit('keydown', {key, ...extra}),
+    click(target, extra) {
+      target.onclick?.({target})
+      for (let node = target; node; node = node.parent) for (const handler of node.listeners.click ?? []) handler({target, ...extra})
+    },
+    resize(next) {
+      viewport = next
+      for (const query of queries.values()) {
+        if (query.matches === query.last) continue
+        query.last = query.matches
+        query.onchange?.({matches:query.matches})
+      }
+    },
+    expanded:() => [openNav.attributes['aria-expanded'], openOperator.attributes['aria-expanded']],
+    get focused() { return doc.active },
+    focus:target => { doc.active = target },
+  }
+}
+
+test('the top bar has one button per drawer, each naming the panel it opens', () => {
+  for (const [id, panel, label] of [['open-nav', 'project-nav', 'Tickets'], ['open-operator', 'operator-chat', 'Operador']]) {
+    const button = new RegExp('<button[^>]*id="' + id + '"[^>]*>' + label + '</button>').exec(html)?.[0]
+    assert.ok(button, id)
+    assert.match(button, new RegExp('aria-controls="' + panel + '"'))
+    assert.match(button, /aria-expanded="false"/)
+    assert.match(html, new RegExp('<aside id="' + panel + '"'))
+  }
+  assert.match(html, /<div id="drawer-backdrop" hidden><\/div>/)
+  // Each drawer can also be closed from inside, for touch and screen readers.
+  assert.equal(html.match(/<button type="button" class="pill line sm drawer-close" id="close-(nav|operator)">Cerrar<\/button>/g)?.length, 2)
+})
+
+test('opening moves the focus into the drawer and puts the rest of the page out of reach', () => {
+  const view = page()
+  view.click(view.openNav)
+  assert.equal(view.focused, view.navClose)
+  assert.deepEqual(view.expanded(), ['true', 'false'])
+  assert.equal(view.nav.attributes['data-open'], '')
+  assert.equal(view.nav.attributes.role, 'dialog')
+  assert.equal(view.nav.attributes['aria-modal'], 'true')
+  assert.equal(view.backdrop.hidden, false)
+  assert.deepEqual([view.topbar.inert, view.main.inert, view.resizer.inert, view.chat.inert, view.nav.inert], [true, true, true, true, false])
+})
+
+test('only one drawer is open at a time', () => {
+  const view = page()
+  view.ctx.setDrawer('nav')
+  view.ctx.setDrawer('operator')
+  assert.deepEqual(view.expanded(), ['false', 'true'])
+  assert.equal(view.nav.attributes['data-open'], undefined)
+  assert.equal(view.nav.attributes.role, undefined)
+  assert.equal(view.chat.attributes['data-open'], '')
+  assert.deepEqual([view.nav.inert, view.chat.inert], [true, false])
+  assert.equal(view.focused, view.chatClose)
+})
+
+test('Escape, the backdrop, its close button and choosing a ticket or a view close it and give the focus back', () => {
+  for (const [name, close] of [
+    ['Escape', view => view.key()],
+    ['backdrop', view => view.click(view.backdrop)],
+    ['close button', view => view.click(view.navClose)],
+    ['ticket row', view => view.click(view.rowText)],
+    ['view link', view => view.click(view.link)],
+  ]) {
+    const view = page()
+    view.click(view.openNav)
+    close(view)
+    assert.equal(view.nav.attributes['data-open'], undefined, name)
+    assert.equal(view.focused, view.openNav, name)
+    assert.equal(view.backdrop.hidden, true, name)
+    assert.deepEqual([view.topbar.inert, view.main.inert, view.chat.inert], [false, false, false], name)
+    assert.deepEqual(view.expanded(), ['false', 'false'], name)
+  }
+  const chat = page()
+  chat.click(chat.openOperator)
+  chat.click(chat.threadLink)
+  assert.equal(chat.chat.attributes['data-open'], undefined, 'a link to a ticket in an answer')
+  assert.equal(chat.focused, chat.openOperator)
+})
+
+test('what goes nowhere leaves the drawer open: a filter, an outside link, a link opened in a new tab', () => {
+  const view = page()
+  view.click(view.openNav)
+  view.click(view.filter)
+  view.click(view.link, {metaKey:true})
+  assert.equal(view.nav.attributes['data-open'], '')
+  const chat = page()
+  chat.click(chat.openOperator)
+  chat.click(chat.outer)
+  chat.click(chat.composer)
+  assert.equal(chat.chat.attributes['data-open'], '')
+})
+
+test('Escape is taken only by the open drawer, after whatever used it first', () => {
+  const view = page()
+  // Closed, it is left alone for the conversation behind.
+  assert.equal(view.key().defaultPrevented, false)
+  view.click(view.openOperator)
+  // A reply box closed by the key, a composition and a modal dialog keep it.
+  view.key('Escape', {defaultPrevented:true})
+  view.key('Escape', {isComposing:true})
+  view.ctx.dialog = {}
+  assert.equal(view.key().defaultPrevented, false)
+  view.ctx.dialog = undefined
+  view.key('Enter')
+  assert.equal(view.chat.attributes['data-open'], '')
+  // The conversation cannot hear it: it is inert and the key is taken.
+  assert.equal(view.main.inert, true)
+  assert.equal(view.key().defaultPrevented, true)
+  assert.equal(view.chat.attributes['data-open'], undefined)
+})
+
+test('opening a drawer closes the menus behind it', () => {
+  const view = page()
+  view.ctx.ticketMenu.open = view.ctx.projectPicker.open = true
+  view.click(view.openNav)
+  assert.deepEqual([view.ctx.ticketMenu.open, view.ctx.projectPicker.open], [false, false])
+})
+
+test('the browser going back closes it, a conversation the page itself is leaving does not', () => {
+  const view = page()
+  view.click(view.openOperator)
+  // The operator closing a conversation goes back too: data must not close what the person opened.
+  view.ctx.leaving = Promise.resolve()
+  view.emit('popstate')
+  assert.equal(view.chat.attributes['data-open'], '')
+  view.ctx.leaving = undefined
+  view.emit('popstate')
+  assert.equal(view.chat.attributes['data-open'], undefined)
+})
+
+test('crossing the breakpoint closes the drawer', () => {
+  const view = page({width:1000})
+  view.click(view.openOperator)
+  view.focus(view.composer)
+  view.resize(1400)
+  assert.equal(view.chat.attributes['data-open'], undefined)
+  assert.equal(view.main.inert, false)
+  assert.equal(view.backdrop.hidden, true)
+  // Now a column: what was being written keeps the focus.
+  assert.equal(view.focused, view.composer)
+  const phone = page()
+  phone.click(phone.openNav)
+  phone.resize(900)
+  assert.equal(phone.nav.attributes['data-open'], undefined)
+})
+
+test('a panel that stops being a column hands the focus to its button', () => {
+  const view = page({width:1400})
+  view.focus(view.composer)
+  view.resize(1000)
+  assert.equal(view.focused, view.openOperator)
+  view.focus(view.filter)
+  view.resize(390)
+  assert.equal(view.focused, view.openNav)
+})
+
+test('a column is not a drawer, and there is no operator drawer without an operator', () => {
+  const wide = page({width:1400})
+  wide.ctx.setDrawer('operator')
+  wide.ctx.setDrawer('nav')
+  assert.equal(wide.backdrop.hidden, true)
+  assert.equal(wide.main.inert, false)
+  const medium = page({width:1000})
+  medium.ctx.setDrawer('nav')
+  assert.equal(medium.backdrop.hidden, true)
+  const none = page({operator:false})
+  none.ctx.setDrawer('operator')
+  assert.equal(none.backdrop.hidden, true)
+  assert.match(css, /#open-nav, #open-operator[^{}]*\{ display:none; \}/)
+  assert.match(media('max-width:1100px'), /html\[data-operator\] #open-operator \{ display:inline-flex; \}/)
+})
+
+test('the operator hears whether its panel is in sight', () => {
+  const view = page({width:1000})
+  assert.equal(view.ctx.seen.at(-1), false)
+  view.click(view.openOperator)
+  assert.equal(view.ctx.seen.at(-1), true)
+  view.key()
+  assert.equal(view.ctx.seen.at(-1), false)
+  view.resize(1400)
+  assert.equal(view.ctx.seen.at(-1), true)
+})
+
+test('the operator button names pending activity as text', () => {
+  const view = page()
+  const activity = counts => view.ctx.operatorActivity({unread:0, running:0, queued:0, notices:0, ...counts})
+  activity({running:1})
+  assert.equal(view.openOperator.textContent, 'Operador, 1 en curso')
+  assert.equal(view.openOperator.attributes['aria-label'], undefined)
+  // The most useful one is on the button; its name has them all.
+  activity({unread:2, running:1, queued:3, notices:1})
+  assert.equal(view.openOperator.textContent, 'Operador, 2 sin leer')
+  assert.equal(view.openOperator.attributes['aria-label'], 'Operador, 2 sin leer, 1 en curso, 3 en cola, 1 aviso')
+  activity({notices:2})
+  assert.equal(view.openOperator.textContent, 'Operador, 2 avisos')
+  activity({})
+  assert.equal(view.openOperator.textContent, 'Operador')
+  assert.equal(view.openOperator.attributes['aria-label'], undefined)
+})
+
+test('on a phone the view switches and the token total move into the menu, and back', () => {
+  const view = page()
+  assert.deepEqual(view.tools.children, [view.viewSwitch, view.total])
+  view.resize(1000)
+  assert.deepEqual(view.controls.children, [view.viewSwitch, view.total, view.openOperator, view.connection])
+  view.resize(390)
+  assert.deepEqual(view.tools.children, [view.viewSwitch, view.total])
+})
+
+test('three columns above 1100 px, the operator as a drawer below, both below 850', () => {
+  assert.match(media('min-width:1101px'), /grid-template-columns:var\(--nav-w,220px\) minmax\(0,1fr\) var\(--operator-w,300px\)/)
+  const medium = media('max-width:1100px'), narrow = media('max-width:850px')
+  const drawer = (text, id, width) => {
+    const closed = new RegExp(id + ' \\{ ([^}]*position:fixed[^}]*)\\}').exec(text)?.[1]
+    assert.ok(closed, id)
+    assert.match(closed, width)
+    assert.match(closed, /height:100dvh/)
+    assert.match(closed, /visibility:hidden/)
+    assert.match(text, new RegExp(id + '\\[data-open\\] \\{[^}]*visibility:visible'))
+  }
+  drawer(medium, '#operator-chat', /width:min\(400px,calc\(100vw - 48px\)\)/)
+  drawer(narrow, '#project-nav', /width:min\(320px,calc\(100vw - 48px\)\)/)
+  assert.doesNotMatch(medium, /#project-nav \{/)
+  // The log takes what is left, so notices and a long draft never squeeze the message box off the screen.
+  assert.match(medium, /grid-template-rows:auto auto auto minmax\(120px,1fr\) auto auto auto auto/)
+  // The keyboard shrinks the page, and with it the drawer.
+  assert.match(html, /<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">/)
+})
+
+test('on a phone the ticket comes first: one scrolling column and one line for the current stage', () => {
+  const narrow = media('max-width:850px')
+  assert.match(narrow, /main \{ overflow-y:auto; \}/)
+  assert.match(narrow, /\.stage-line li:not\(\[data-current\]\), \.stage-line li \+ li::before \{ display:none; \}/)
+  assert.match(narrow, /\.stage-line:not\(:has\(li\[data-current\]\)\) li:last-child \{ display:flex; \}/)
+  assert.match(narrow, /\.stage-count \{ display:block; \}/)
+  assert.doesNotMatch(css, /@media\(min-width:851px\) and \(max-width:920px\)/)
+  assert.equal(css.match(/@media\(max-width:850px\)/g).length, 1, 'one set of phone rules')
+})

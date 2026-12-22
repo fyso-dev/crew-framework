@@ -436,6 +436,7 @@ function stagePage(name, {view = '', edit} = {}) {
   draw()
   return {...page, sample, panel, find, draw,
     line:() => find('stage-line'),
+    count:() => find('stage-count'),
     stages:() => find('stage-line').children,
     steps:() => find('stage-line').children.map(item => item.children[0]),
     toggle:() => find('stage-toggle'),
@@ -457,6 +458,13 @@ test('a flow ticket shows its five stages in one ordered line, in template order
   assert.equal(page.toggle()['aria-expanded'], 'false')
   // Collapsed, only the line and its toggle can be reached.
   assert.doesNotMatch(page.visible(), /Estado · tiempo|demo · Paso/)
+})
+
+test('the line can say where the ticket is in a few characters, for a screen with room for one stage', () => {
+  const page = stagePage('blocked')
+  const count = page.count()
+  assert.equal(count.textContent, '5/5')
+  assert.equal(count['aria-hidden'], 'true', 'the list label already says it')
 })
 
 test('each stage is read with its state, and its mark is decoration', () => {

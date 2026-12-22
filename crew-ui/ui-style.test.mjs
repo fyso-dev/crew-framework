@@ -161,11 +161,17 @@ test('touch targets keep 44 px against every later or stronger rule', () => {
     replyClose:button([], ['#operator-chat', '#operator-compose', '.operator-replying']),
     menuButton:{tag:'summary', is:['#ticket-menu-button'], within:['.task-header', '#ticket-menu']},
     menuRow:{tag:'summary', is:[], within:['.task-header', '#ticket-menu', '#personal-note', 'details']},
+    openNav:button(['.pill', '.line', '#open-nav'], ['.topbar']),
+    openOperator:button(['.pill', '.line', '#open-operator'], ['.topbar', '.controls']),
+    drawerClose:button(['.pill', '.line', '.sm', '.drawer-close'], ['#operator-chat', '.operator-head']),
+    viewLink:{tag:'a', is:['.navitem'], within:['#project-nav', '#primary-nav']},
+    operatorDetails:{tag:'summary', is:[], within:['#operator-chat', '#operator-details']},
+    viewSwitch:{tag:'label', is:[], within:['#project-nav', '#nav-tools', '.nav-tools', '.seg']},
   }
   assert.deepEqual(Object.entries(targets).map(([name, element]) => [name, winner(element, 'min-height')])
     .filter(([, height]) => !(Number.parseFloat(height) >= 44)), [])
   // Icon buttons, and the toggle that is only a chevron on a narrow panel: the height alone would leave them too thin.
-  for (const name of ['stageToggle', 'newTab', 'flowsHelp', 'runToggle', 'replyClose', 'menuButton', 'segment'])
+  for (const name of ['stageToggle', 'newTab', 'flowsHelp', 'runToggle', 'replyClose', 'menuButton', 'segment', 'drawerClose'])
     assert.ok(Number.parseFloat(winner(targets[name], 'min-width')) >= 44, name + ' width')
   // The wider toggle gets its own grid column, so it does not cover the run name beside it.
   assert.match(declared('.flow-run', touch), /--run-tog:44px/)
@@ -216,19 +222,22 @@ test('drop shadows are only on menus, dialogs and the floating button', () => {
 const media = query => css.match(new RegExp('@media\\s*\\(' + query + '\\)\\s*\\{((?:[^{}]*\\{[^{}]*\\})*)[^{}]*\\}', 'g'))?.join('\n') ?? ''
 
 test('on a narrow screen the tickets that need attention stack, so all five and the selected one show', () => {
+  // The drawer is the same column as the wide sidebar: no rule of a narrow screen lays the list in a row.
+  assert.match(declared('nav'), /flex-direction:column/)
+  assert.match(declared('#attention'), /flex-direction:column/)
   const narrow = media('max-width:850px')
-  assert.match(declared('#attention-list', narrow), /flex-direction:column/)
-  assert.match(declared('#attention-list .navitem[data-detail]', narrow), /width:100%/)
+  for (const selector of ['nav', '#attention-list', '.ticket-list', '.ticket-list .navitem', '.navitem'])
+    assert.doesNotMatch(declared(selector, narrow), /flex-direction:row|overflow-x|max-width|width:/, selector)
 })
 
 test('the review queue stays at the bottom of the sidebar, within a third of its height', () => {
-  const wide = media('min-width:851px')
-  const queue = declared('#review-queue', wide)
+  // In the column and in the drawer alike: both scroll on their own.
+  const queue = declared('#review-queue')
   assert.match(queue, /position:sticky/)
   assert.match(queue, /bottom:0/)
   assert.match(queue, /max-height:33%/)
   assert.match(declared('#review-queue'), /overflow:auto/)
   // Its stop control stays while its entries scroll, and a row brought into view is not left under it.
   assert.match(declared('#review-queue .queue-actions'), /position:sticky/)
-  assert.match(declared('#project-nav:has(#review-queue:not([hidden]))', wide), /scroll-padding-bottom:/)
+  assert.match(declared('#project-nav:has(#review-queue:not([hidden]))'), /scroll-padding-bottom:/)
 })

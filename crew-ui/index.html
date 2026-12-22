@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="es">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <title>Crew · Etendo AI</title>
 <style>
 :root {
@@ -157,10 +157,6 @@ span.pill.line, a.pill { border-radius:var(--fy-r1); }
 .split { position:relative; min-height:0; min-width:0; display:grid; grid-template-columns:var(--conversation-w,minmax(0,1fr)) minmax(0,1fr); grid-template-rows:minmax(0,1fr); gap:20px; }
 .split:not(.with-thread) #conversation-resizer,.split.stacked #conversation-resizer { display:none; }
 #conversations > #conversation-resizer { left:calc(var(--conversation-w,50%) + 5px); }
-@media(min-width:851px) {
-  .split.with-thread.stacked { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr) minmax(0,1fr); }
-  html:not([data-ui="etendo"]) .split.with-thread.stacked { grid-template-rows:minmax(0,2fr) minmax(0,3fr); }
-}
 .split:not(.with-thread) { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr); }
 .pane { min-width:0; min-height:0; display:grid; grid-template-rows:auto minmax(0,1fr); background:var(--fy-surface); border:1px solid var(--fy-line); border-radius:var(--fy-r4); overflow:hidden; }
 .pane.native { grid-template-rows:auto minmax(0,1fr) auto; }
@@ -397,32 +393,6 @@ details[open] > summary .more::before { content:"Ocultar"; }
 #optimization-reports > * { flex:none; margin-top:0; margin-bottom:0; }
 #optimization-reports ul { padding-left:18px; margin:0; }
 
-@media(max-width:850px) {
-  body { display:block; height:auto; min-height:100dvh; overflow:visible; }
-  .shell { display:block; padding:12px 16px 24px; }
-  aside { overflow:visible; padding-bottom:12px; }
-  nav { flex-direction:row; overflow-x:auto; gap:4px; scrollbar-width:none; }
-  nav::-webkit-scrollbar { display:none; }
-  #crew-strip { grid-auto-flow:column; grid-template-columns:none; grid-auto-columns:minmax(142px,max-content); overflow-x:auto; }
-  .who { padding:8px 10px; }
-  .who .mascot { width:30px; height:30px; }
-  .navitem { width:auto; flex:none; white-space:nowrap; }
-  .ticket-list .navitem { max-width:220px; align-content:start; }
-  .ticket-list .navitem[data-detail] { width:206px; }
-  #attention-list { flex-direction:column; overflow:visible; }
-  #attention-list .navitem { max-width:none; padding-block:4px; }
-  #attention-list .navitem[data-detail] { width:100%; }
-  main { display:block; }
-  main > * { margin-bottom:16px; }
-  main > .split,main > #flows, main > #board, main > #actions, main > #progress,main > #improve,main > #optimization,main > #catalog { min-height:auto; }
-  .split { display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:auto; }
-  html:not([data-ui="etendo"]) .split.with-thread { grid-template-rows:auto auto; }
-  .feed { max-height:60dvh; min-height:200px; }
-  #flows,#board,#actions,#progress,#improve,#optimization,#catalog { overflow:visible; }
-  .activity { margin-left:8px; }
-  .controls { margin-left:0; width:100%; }
-  .nums { grid-template-columns:repeat(2,minmax(0,1fr)); }
-}
 #flows { overflow-wrap:anywhere; }
 #flows .card { min-width:0; container-type:inline-size; }
 #flows .flow-diagram { display:flex; flex-direction:column; list-style:none; margin:0; padding:0; font-size:13px; }
@@ -517,10 +487,6 @@ details[open] > summary .more::before { content:"Ocultar"; }
 .action-note { margin:0; font-size:12px; color:var(--fy-mute); }
 .action-warning { padding:8px 10px; border-radius:var(--fy-r2); background:var(--fy-warn-bg); color:var(--fy-warn); font-size:12px; }
 #actions-history summary { cursor:pointer; color:var(--fy-accent); }
-@media(max-width:850px) {
-  #actions .card { padding:12px; }
-  .action-buttons .pill { flex:1 1 100%; justify-content:center; height:36px; font-size:13px; white-space:normal; text-align:center; }
-}
 #scheduled-work { display:grid; gap:8px; }
 #schedule-jobs, #schedule-jobs ul { margin:0; padding:0; list-style:none; }
 #schedule-jobs li { padding:8px 0; border-top:1px solid var(--fy-line); }
@@ -640,12 +606,9 @@ a.stage-step:focus-visible { outline-offset:-2px; }
   #task-gantt .gantt-row { min-height:0; padding:4px 8px; }
 }
 /* The review queue is work to run, not navigation: its own block after the ticket lists. */
-#review-queue { margin-top:16px; padding:4px; max-height:44vh; overflow:auto; border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-surface); }
-@media(min-width:851px) {
-  /* Stuck to the bottom of the sidebar, a third of it at most; the lists scroll behind it. */
-  #review-queue { position:sticky; bottom:0; z-index:1; max-height:33%; overscroll-behavior:contain; box-shadow:0 0 0 4px var(--fy-bg); }
-  #project-nav:has(#review-queue:not([hidden])) { scroll-padding-bottom:calc(33% + 8px); }
-}
+/* Stuck to the bottom of the sidebar, column or drawer, a third of it at most; the lists scroll behind it. */
+#review-queue { position:sticky; bottom:0; z-index:1; margin-top:16px; padding:4px; max-height:33%; overflow:auto; overscroll-behavior:contain; border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-surface); box-shadow:0 0 0 4px var(--fy-bg); }
+#project-nav:has(#review-queue:not([hidden])) { scroll-padding-bottom:calc(33% + 8px); }
 #review-queue .side-title { margin:0; padding:8px 12px; border-top:0; }
 #review-queue .navitem { width:100%; height:auto; min-height:44px; gap:8px; padding:6px 12px; white-space:normal; }
 #review-queue .queue-note { margin:0 12px 8px; font-size:12px; color:var(--fy-mute); overflow-wrap:anywhere; }
@@ -696,16 +659,10 @@ a.stage-step:focus-visible { outline-offset:-2px; }
 .task-header-copy { flex:0 0 auto; min-width:0; }
 @keyframes queue-motion { to { transform:rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { #review-queue .queue-motion { animation:none; } }
-html[data-operator] .shell:has(#operator-chat:not([hidden])) { grid-template-columns:var(--nav-w,220px) minmax(0,1fr) var(--operator-w,300px); }
 #operator-chat { position:relative; overflow:visible; min-width:0; display:grid; grid-template-rows:auto auto auto minmax(0,1fr) auto auto auto auto; gap:8px; align-self:start; height:calc(100dvh - 120px); min-height:360px; }
 #project-nav { min-width:0; overflow-wrap:anywhere; }
 #project-nav > * { flex:none; min-width:0; }
 .shell > #nav-resizer { left:calc(24px + var(--nav-w,220px) + 7px); top:20px; bottom:20px; }
-@media(min-width:851px) and (max-width:920px) {
-  .shell { padding-inline:8px; gap:16px; }
-  .shell > #nav-resizer { left:calc(8px + var(--nav-w,220px) + 3px); }
-  #operator-chat #operator-resizer { left:-13px; }
-}
 :is(#nav-resizer,#operator-resizer,#conversation-resizer) { position:absolute; top:0; bottom:0; left:-17px; width:10px; cursor:col-resize; touch-action:none; z-index:2; border-radius:5px; }
 :is(#nav-resizer,#operator-resizer,#conversation-resizer)::before { content:""; position:absolute; top:0; bottom:0; left:4px; width:2px; border-radius:1px; background:var(--fy-line-2,#bbb); }
 :is(#nav-resizer,#operator-resizer,#conversation-resizer)::after { content:""; position:absolute; top:50%; left:1px; width:8px; height:44px; margin-top:-22px; border-radius:4px; background:var(--fy-line-2,#bbb); }
@@ -781,7 +738,6 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
 #operator-alerts { max-height:12vh; overflow:auto; }
 .operator-notice { background:var(--fy-bg); border-radius:var(--fy-r1); padding:4px 8px; font-size:12px; overflow-wrap:anywhere; }
 .operator-log pre { white-space:pre-wrap; }
-@media(max-width:850px) { #operator-compose textarea { font-size:16px; } #operator-chat .operator-actions button { min-height:36px; } }
 #operator-chat[hidden] { display:none; }
 .operator-head { display:flex; align-items:baseline; gap:8px; }
 .operator-head .side-title { margin:0; }
@@ -796,7 +752,6 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
 #operator-hint { margin:0; padding:8px 10px; border:1px dashed var(--fy-line); border-radius:var(--fy-r2); color:var(--fy-mute,#666); font-size:13px; }
 #operator-hint[hidden] { display:none; }
 #operator-widget[inert] { opacity:.55; }
-@media(max-width:850px) { #operator-chat { height:auto; } #operator-chat > #operator-widget { height:min(50dvh,400px); } :is(#nav-resizer,#operator-resizer,#conversation-resizer) { display:none; } }
 /* The same call disclosure is used in the timeline and every operator conversation. */
 .tool-group { min-width:0; overflow-wrap:anywhere; font-size:12px; border-radius:var(--fy-r2); padding:0 8px; background:var(--fy-bg); }
 .tool-group > summary { cursor:pointer; padding:8px 0; margin-bottom:0; color:var(--fy-accent-hover); }
@@ -945,11 +900,6 @@ summary:focus-visible { border-radius:var(--fy-r1); }
 .chip > summary, .agent-chip { transition:background-color var(--fy-ease); }
 .chip > summary:hover { background:var(--fy-track); }
 pre, table { max-width:100%; }
-@media(max-width:850px) {
-  body { overflow-x:clip; }
-  #operator-chat { margin-top:16px; }
-  #total { max-width:100%; }
-}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition:none !important; scroll-behavior:auto !important; }
   button.pill:active, .thread-link:active, .thread-back:active { transform:none; }
@@ -1055,7 +1005,6 @@ pre, table { max-width:100%; }
 #task-editor { display:inline-flex; flex:none; align-items:center; gap:8px; color:var(--fy-mute); font-size:12px; overflow-wrap:anywhere; }
 #task-key { color:var(--fy-text); font-weight:600; }
 #task-status { min-width:140px; }
-@media(max-width:850px) { #task-status { width:120px; min-width:0; } }
 
 /* Compact disclosure rows */
 .disclosure-title { font-weight:500; }
@@ -1123,8 +1072,7 @@ pre, table { max-width:100%; }
 .operator-replying[data-lost] .operator-renew { margin-right:auto; }
 
 /* ===== Ticket view: agent conversation as a thread view replacing the feed ===== */
-html #conversations.with-thread { grid-template-columns:minmax(0,1fr); grid-template-rows:auto; }
-@media(min-width:851px) { html #conversations.with-thread { grid-template-rows:minmax(0,1fr); } }
+html #conversations.with-thread { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr); }
 #conversations.with-thread > :is(#narrative-pane,#conversation-resizer) { display:none; }
 #thread-pane .pane-bar { display:flex; flex-wrap:nowrap; align-items:center; gap:8px 12px; min-height:40px; padding:4px 16px; }
 #thread-pane .thread-actions { order:-1; margin-left:0; flex:none; flex-wrap:nowrap; }
@@ -1133,13 +1081,6 @@ html #conversations.with-thread { grid-template-columns:minmax(0,1fr); grid-temp
 #native-status { grid-area:status; display:flex; align-items:center; gap:4px; min-width:0; }
 #native-status[hidden] { display:none; }
 #native-subtitle { grid-area:sub; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:left; color:var(--fy-mute); font-size:12px; line-height:16px; }
-/* Narrow screens: the actions get their own line so title and status are not cut off. */
-@media(max-width:850px) {
-  #thread-pane .pane-bar { flex-wrap:wrap; }
-  #thread-pane .thread-actions { flex-basis:100%; }
-  #thread-pane .thread-back { margin-left:0; }
-  #thread-pane .pane-bar > div:not(.thread-actions) { grid-template-columns:auto minmax(0,1fr); grid-template-areas:"title status" "sub sub"; }
-}
 #native-mascot { flex:none; display:inline-flex; }
 /* Agent conversation: one reading column whose text and tool rows share a left edge, 32px of mascot plus 8px. */
 #thread-pane .timeline { max-width:760px; }
@@ -1208,6 +1149,70 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 .jump-latest { position:absolute; left:50%; bottom:12px; transform:translateX(-50%); z-index:4; min-height:32px; padding:4px 12px; border:1px solid var(--fy-accent); border-radius:var(--fy-r2); background:var(--fy-surface); color:var(--fy-accent); font-size:13px; line-height:20px; font-weight:500; box-shadow:0 4px 14px -4px rgba(10,10,15,.3); cursor:pointer; }
 .jump-latest:hover { background:var(--fy-accent-tint); }
 .jump-latest:focus-visible { outline:2px solid var(--fy-accent); outline-offset:2px; }
+/* ===== Columns by width: the ticket first, side panels as drawers when there is no room for them ===== */
+#open-nav, #open-operator, button.drawer-close, .nav-tools:empty { display:none; }
+.operator-head .drawer-close { margin-left:auto; }
+#drawer-backdrop { position:fixed; inset:0; z-index:25; background:rgba(10,10,15,.4); }
+/* The current stage as "5/5", for the screen that shows no other. */
+.stage-count { display:none; flex:none; padding-left:8px; color:var(--fy-mute); font-size:13px; font-variant-numeric:tabular-nums; }
+#open-operator[data-pending] { border-color:var(--fy-accent); color:var(--fy-accent-hover); }
+@media(min-width:1101px) {
+  html[data-operator] .shell:has(#operator-chat:not([hidden])) { grid-template-columns:var(--nav-w,220px) minmax(0,1fr) var(--operator-w,300px); }
+}
+@media(max-width:1100px) {
+  html[data-operator] #open-operator { display:inline-flex; }
+  /* Closed, it keeps its layout, so the log keeps its place; hidden, nothing in it can take the focus. */
+  #operator-chat { position:fixed; z-index:30; top:0; right:0; width:min(400px,calc(100vw - 48px)); height:100dvh; min-height:0; overflow:auto; overscroll-behavior:contain; padding:8px 16px 12px; background:var(--fy-bg); border-left:1px solid var(--fy-line-2); grid-template-rows:auto auto auto minmax(120px,1fr) auto auto auto auto; transform:translateX(100%); visibility:hidden; transition:transform var(--fy-ease), visibility 0s var(--fy-ease); }
+  #operator-chat[data-open] { transform:none; visibility:visible; transition:transform var(--fy-ease); }
+  #operator-chat #operator-resizer { display:none; }
+  #operator-chat button.drawer-close { display:inline-flex; }
+}
+@media(max-width:850px) {
+  /* Top bar: what does not fit moves into the menu, never off screen. */
+  #open-nav { display:inline-flex; }
+  .topbar { gap:8px; padding:8px 12px; }
+  .project-popover { position:fixed; top:auto; left:12px; right:12px; width:auto; margin-top:9px; }
+  .shell { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr); padding:8px 12px; }
+  #project-nav { position:fixed; z-index:30; top:0; left:0; width:min(320px,calc(100vw - 48px)); height:100dvh; overscroll-behavior:contain; padding:8px 12px 12px; background:var(--fy-bg); border-right:1px solid var(--fy-line-2); transform:translateX(-100%); visibility:hidden; transition:transform var(--fy-ease), visibility 0s var(--fy-ease); }
+  #project-nav[data-open] { transform:none; visibility:visible; transition:transform var(--fy-ease); }
+  #project-nav button.drawer-close { display:inline-flex; align-self:flex-end; }
+  #nav-resizer, #conversation-resizer { display:none; }
+  .nav-tools { display:flex; flex-direction:column; gap:8px; margin-top:16px; padding:12px 4px 0; border-top:1px solid var(--fy-line); font-size:13px; }
+  .nav-tools .seg { flex-direction:column; }
+  .nav-tools #total { max-width:none; white-space:normal; }
+  /* One scrolling column: the other views take their own height, a conversation takes what is left. */
+  main { overflow-y:auto; }
+  main > .split, main > #flows, main > #board, main > #actions, main > #progress, main > #improve, main > #optimization, main > #catalog { flex:none; min-height:auto; }
+  #flows,#board,#actions,#progress,#improve,#optimization,#catalog { overflow:visible; }
+  main:has(> #conversations:not([hidden])) > #conversations { flex:1 1 auto; min-height:320px; }
+  .stage-line li:not([data-current]), .stage-line li + li::before { display:none; }
+  .stage-line:not(:has(li[data-current])) li:last-child { display:flex; }
+  .stage-count { display:block; }
+  #ticket-notice { gap:6px; padding:8px 12px; }
+  #thread-pane .pane-bar { flex-wrap:wrap; }
+  #thread-pane .thread-actions { flex-basis:100%; }
+  #thread-pane .thread-back { margin-left:0; }
+  #thread-pane .pane-bar > div:not(.thread-actions) { grid-template-columns:auto minmax(0,1fr); grid-template-areas:"title status" "sub sub"; }
+  #task-status { width:120px; min-width:0; }
+  .activity { margin-left:8px; }
+  .nums { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  #actions .card { padding:12px; }
+  .action-buttons .pill { flex:1 1 100%; justify-content:center; height:36px; font-size:13px; white-space:normal; text-align:center; }
+  #operator-compose textarea { font-size:16px; }
+  #operator-chat .operator-actions button { min-height:36px; }
+}
+/* Very narrow: the logo names the app and a dot says it is connected, so both drawer buttons fit on one line. */
+@media(max-width:520px) {
+  .brand > span { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+  /* The name of the workspace gives way before the operator button, however long its text, takes a second line. */
+  .brand { flex:1 1 0; min-width:28px; gap:8px; }
+  .brand > svg { flex:none; }
+  .brand small { display:block; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; line-height:24px; }
+  .brand:has(.project-picker) { min-width:112px; }
+  .brand .project-picker { flex:0 1 auto; }
+  .project-trigger span { max-width:100%; min-width:0; }
+  #connection[data-state=ok] { gap:0; padding:0 8px; font-size:0; }
+}
 /* Touch targets: last, so no component rule resets their height. */
 @media(any-pointer:coarse) {
   button.pill, button.pill.sm, .thread-link, .thread-back, .jump-latest, .step-chip, #catalog-controls button,
@@ -1215,7 +1220,8 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
   #operator-compose button[type=submit], #operator-chat .operator-inline button[type=submit],
   #operator-chat .operator-actions button, #operator-destination select { min-height:44px; }
   #thread-pane .tool-batch > summary, .stage-line .stage-step { min-height:44px; }
-  .stage-toggle, #thread-new-tab, .flow-strip .flow-help { min-width:44px; }
+  .stage-toggle, #thread-new-tab, .flow-strip .flow-help, button.drawer-close { min-width:44px; }
+  #primary-nav .navitem, .nav-tools .seg label, .project-trigger, #operator-details > summary { min-height:44px; }
   button.flow-toggle, #operator-chat .operator-replying button, #ticket-menu > summary, #operator-destination button { min-width:44px; min-height:44px; }
   .flow-run { --run-tog:44px; }
   #ticket-menu details > summary, #review-queue summary, #archived-sessions > summary { min-height:44px; }
@@ -1235,17 +1241,19 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 <div class="dialog-actions"><button type="button" class="pill line" id="cancel-start">Cancelar</button><button type="submit" class="pill soft" id="submit-start">Iniciar</button></div>
 </form></dialog>
 <header class="topbar">
+<button type="button" class="pill line" id="open-nav" aria-controls="project-nav" aria-expanded="false">Tickets</button>
 <div class="brand"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="8" fill="#6e1fff"/><rect x="8" y="8" width="4" height="9" rx="2" fill="#fff"/><rect x="16" y="8" width="4" height="9" rx="2" fill="#fff"/><path d="M10.5 20.5q3.5 2.5 7 0" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg><span>Crew</span><small>Etendo AI</small></div>
 <div class="controls">
 <div class="seg" role="group" aria-label="Qué mostrar">
 <label><input type="checkbox" id="activity" checked> Actividad de herramientas</label>
 <label title="Sigue los mensajes nuevos al final de la conversación"><input type="checkbox" id="live" checked> Seguir mensajes nuevos</label>
 </div>
-<span id="total">Tokens · sin datos</span><span id="connection" role="status">Conectando…</span></div>
+<span id="total">Tokens · sin datos</span><button type="button" class="pill line" id="open-operator" aria-controls="operator-chat" aria-expanded="false">Operador</button><span id="connection" role="status">Conectando…</span></div>
 <details id="runner-version" hidden><summary></summary><p></p></details>
 </header>
 <div class="shell">
-<aside id="project-nav"><nav aria-label="Crew" id="primary-nav">
+<aside id="project-nav" aria-label="Tickets y vistas"><button type="button" class="pill line sm drawer-close" id="close-nav">Cerrar</button>
+<nav aria-label="Crew" id="primary-nav">
 <a class="navitem" id="sessions-nav" href="#"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 5h16v11H8l-4 4z"/></svg>Sesiones</a>
 <a class="navitem" id="progress-nav" href="#view=progress"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/><path d="M7 12h3M14 12h3"/></svg>Seguimiento</a>
 <a class="navitem" id="flows-nav" href="#view=flows"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="6" rx="2"/><rect x="14" y="15" width="7" height="6" rx="2"/><path d="M6 9v6a3 3 0 0 0 3 3h5"/></svg>Flujos</a>
@@ -1265,6 +1273,7 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 <nav id="sessions" class="ticket-list" aria-label="Sesiones"></nav>
 <button type="button" class="pill line" id="archive-uuid-sessions" hidden></button>
 <details id="archived-sessions" hidden><summary id="archived-summary"></summary><button type="button" class="pill line" id="restore-uuid-sessions" hidden>Restaurar sesiones UUID</button><ul id="archived-list"></ul></details>
+<div id="nav-tools" class="nav-tools"></div>
 <section id="review-queue" aria-label="Cola de revisión" hidden></section></aside>
 <div id="nav-resizer" role="separator" aria-orientation="vertical" aria-controls="project-nav" aria-label="Ancho de navegación" tabindex="0" title="Arrastrá para ajustar el ancho. Doble clic o Enter para restablecer"></div>
 <main>
@@ -1380,7 +1389,7 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 <p id="project-role-method" hidden>Actividad del registro reciente del proyecto. Activo con al menos cinco sesiones o inicios y actividad en los últimos 90 días. Especialista con uso observado. Dormido sin actividad observada.</p></details>
 </section><div id="catalog-list"></div>
 </section></main>
-<aside id="operator-chat" aria-label="Chat del operador" hidden><div class="operator-head"><h2 class="side-title">Operador</h2><span class="operator-mode">YOLO</span></div>
+<aside id="operator-chat" aria-label="Chat del operador" hidden><div class="operator-head"><h2 class="side-title">Operador</h2><span class="operator-mode">YOLO</span><button type="button" class="pill line sm drawer-close" id="close-operator">Cerrar</button></div>
 <div id="operator-resizer" role="separator" aria-orientation="vertical" aria-controls="operator-chat" aria-label="Ancho del chat del operador" tabindex="0" title="Arrastra para cambiar el ancho; doble clic o Enter para restablecer"></div>
 <details id="operator-details"><summary>Detalles</summary><dl id="operator-detail-rows"></dl>
 <p>Modelo: Claude. Modo YOLO: ejecuta comandos sin pedir aprobación.</p>
@@ -1407,6 +1416,7 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 <p id="operator-error" role="alert" hidden></p>
 <small id="operator-feedback" role="status"></small></aside>
 </div>
+<div id="drawer-backdrop" hidden></div>
 <dialog id="board-confirm" aria-labelledby="board-confirm-title">
   <h2 id="board-confirm-title"></h2>
   <p>La decisión se registra localmente para revisión humana.</p>
@@ -3298,12 +3308,14 @@ function stagePanel(panel) {
   toggle.type = 'button';
   toggle.setAttribute('aria-controls','stage-timeline');
   toggle.append(element('span','Ver cronología','stage-toggle-label'));
-  bar.append(line,toggle);
+  const count = element('span',undefined,'stage-count');
+  count.setAttribute('aria-hidden','true');
+  bar.append(count,line,toggle);
   const timeline = element('div',undefined,'stage-timeline');
   timeline.id = 'stage-timeline';
   const board = element('div',undefined,'stage-board');
   panel.append(bar,timeline,board);
-  return stageNodes = {bar,line,toggle,timeline,board};
+  return stageNodes = {bar,count,line,toggle,timeline,board};
 }
 function stageMark(row) {
   if (['blocked','rejected','failed'].includes(row.status)) return '!';
@@ -3358,7 +3370,8 @@ function renderTaskGantt(visible) {
   dagu.textContent = item && !progressView() && item.dagu ? daguRunDetails(item.dagu) : '';
   dagu.hidden = !dagu.textContent;
   if (!item) { stageTicket = undefined; return; }
-  const {bar,line,toggle,timeline,board} = stagePanel(panel);
+  const {bar,count,line,toggle,timeline,board} = stagePanel(panel);
+  count.textContent = item.step + '/' + item.steps.length;
   // Seguimiento keeps its compact timeline; the ticket shows one line, with the full timeline behind the toggle.
   const compact = progressView();
   const expanded = stageOpen.has(item.task);
@@ -3709,6 +3722,7 @@ let taskTransitions = {}, taskWorkflowError = null, savingStatus = false;
 let taskRetry = null, sessionGroups = {}, taskStatuses = {}, taskKeys = {}, taskStatusLabels = {};
 const devVersion = document.documentElement.dataset.devVersion;
 let operatorEditing = () => false, operatorSelectionChanged = () => {}, operatorTicketOpened = () => {};
+let operatorActivity = () => {}, operatorInView = () => {};
 const devBadge = devVersion && element('span','DEV','pill soft');
 if (devBadge) connection.before(devBadge);
 const taskFilter = document.querySelector('#task-filter');
@@ -5697,15 +5711,18 @@ const operatorPane = document.querySelector('#operator-chat');
   const clamp = (pane, value, limit) => Math.round(Math.max(pane.min, Math.min(value,pane.max,limit)));
   function layout() {
     if (matchMedia('(max-width:850px)').matches) return;
+    // The operator is a column above 1100px only; as a drawer it takes no room, and its saved width waits.
+    const docked = withChat && !matchMedia('(max-width:1100px)').matches;
+    const shown = docked ? panes : [nav];
     const css = getComputedStyle(shell);
     const free = shell.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)
-      - panes.length * parseFloat(css.columnGap) - chat.mainMin;
-    nav.width = clamp(nav, nav.wanted, free - (withChat ? chat.min : 0));
+      - shown.length * parseFloat(css.columnGap) - chat.mainMin;
+    nav.width = clamp(nav, nav.wanted, free - (docked ? chat.min : 0));
     chat.viewport = free - nav.width + chat.fixed + chat.mainMin;
-    chat.width = withChat ? clampChatWidth(chat.wanted,chat.viewport) : 0;
+    chat.width = docked ? clampChatWidth(chat.wanted,chat.viewport) : 0;
     nav.limit = clamp(nav, nav.max, free - chat.width);
     chat.limit = chatWidthLimits(chat.viewport).max;
-    for (const pane of panes) sizePane(pane,shell);
+    for (const pane of shown) sizePane(pane,shell);
   }
   for (const pane of [...panes,conversation]) {
     const refreshPane = pane === conversation ? layoutConversations : layout;
@@ -5804,6 +5821,19 @@ if (document.documentElement.dataset.operator) {
   // The chat of a ticket that data closed or regrouped can no longer be reached: a notice hands its drafts over.
   const stranded = key => key.startsWith('task:') && (closedTickets.has(key.slice(5)) || taskKey(key.slice(5)) !== key.slice(5));
   const retired = new Set();
+  // What arrived while the panel was out of sight (a closed drawer), and what the button that opens it says.
+  const missed = new Set();
+  let outOfSight = false;
+  function paintActivity() {
+    const count = status => [...jobs.values()].filter(job => job.status === status).length;
+    const unread = new Set([...missed,...[...panels.values()].filter(panel => panel.unread).map(panel => panel.key)]);
+    operatorActivity({unread:unread.size,running:count('running'),queued:count('queued'),notices:alerts.children.length});
+  }
+  operatorInView = shown => {
+    outOfSight = !shown;
+    if (shown) missed.clear();
+    paintActivity();
+  };
   const unsent = item => item.draft.value && !stranded(item.key);
   operatorEditing = () => writes > 0 || [...replies.values()].some(unsent) || [...panels.values()].some(unsent) || drafts.size > 0 || !!alerts.querySelector('[data-unsent]');
   const atBottom = () => {
@@ -5837,8 +5867,9 @@ if (document.documentElement.dataset.operator) {
     const line = element('div',undefined,'operator-notice');
     line.append(element('span',text));
     if (action) line.append(action);
-    line.append(actionButton('Cerrar',() => { line.remove(); fitAlerts(); }));
+    line.append(actionButton('Cerrar',() => { line.remove(); fitAlerts(); paintActivity(); }));
     alerts.append(line);
+    paintActivity();
     fitAlerts();
     alerts.scrollTop = alerts.scrollHeight;
   };
@@ -5967,6 +5998,7 @@ if (document.documentElement.dataset.operator) {
     }
     paintReplyBar();
     updateJump();
+    paintActivity();
   }
   // Data closed or regrouped a ticket with a chat here: say so, and keep its drafts within reach.
   function retireTickets(before) {
@@ -6222,6 +6254,7 @@ if (document.documentElement.dataset.operator) {
     const arrived = loaded && !oldStatus && !own.has(job.id);
     const answered = oldStatus && oldStatus !== job.status && !active;
     if ((arrived || answered) && key !== target) chatPanel(key).unread = true;
+    if ((arrived || answered) && outOfSight) missed.add(key);
     if (answered || (arrived && !active && key !== target)) {
       note(chatThreadLabel(job) + ' · ' + chatJobLabels[job.status],actionButton('Ver',() => reveal(job)));
     }
@@ -7247,6 +7280,88 @@ async function refresh() {
     connection.setAttribute('role','alert');
   } finally { setTimeout(refresh, 1000); }
 }
+// drawer:start
+// Without room for a column, the sidebar and the operator open over the ticket. Only a click or a key moves them.
+const narrowScreen = matchMedia('(max-width:850px)'), mediumScreen = matchMedia('(max-width:1100px)');
+const backdrop = document.querySelector('#drawer-backdrop');
+const drawers = {
+  nav:{panel:document.querySelector('#project-nav'), opener:document.querySelector('#open-nav'), close:document.querySelector('#close-nav'),
+    column:() => !narrowScreen.matches},
+  operator:{panel:document.querySelector('#operator-chat'), opener:document.querySelector('#open-operator'), close:document.querySelector('#close-operator'),
+    column:() => !mediumScreen.matches},
+};
+// Everything else is out of reach while one is open. A modal dialog escapes `inert` by itself.
+const behindDrawer = ['.topbar','#project-nav','#nav-resizer','main','#operator-chat'].map(css => document.querySelector(css));
+let drawer = '';
+function setDrawer(name) {
+  if (name && (drawers[name].column() || drawers[name].panel.hidden)) name = '';
+  if (name !== drawer) {
+    const before = drawers[drawer];
+    drawer = name;
+    for (const [key,{panel,opener}] of Object.entries(drawers)) {
+      const open = key === name;
+      panel.toggleAttribute('data-open',open);
+      if (open) { panel.setAttribute('role','dialog'); panel.setAttribute('aria-modal','true'); }
+      else { panel.removeAttribute('role'); panel.removeAttribute('aria-modal'); }
+      opener.setAttribute('aria-expanded',String(open));
+    }
+    backdrop.hidden = !name;
+    for (const node of behindDrawer) node.inert = !!name && node !== drawers[name].panel;
+    if (name) {
+      ticketMenu.open = false;
+      if (projectPicker) projectPicker.open = false;
+      drawers[name].close.focus({preventScroll:true});
+    } else if (!before.column()) before.opener.focus({preventScroll:true});
+  }
+  operatorInView(drawers.operator.column() || drawer === 'operator');
+}
+for (const [name,{panel,opener,close}] of Object.entries(drawers)) {
+  opener.onclick = () => setDrawer(name);
+  close.onclick = () => setDrawer('');
+  // Going somewhere from inside closes it: the ticket or view behind is what was asked for.
+  panel.addEventListener('click',event => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (event.target.closest('a[href^="#"], button.navitem')) setDrawer('');
+  });
+}
+backdrop.onclick = () => setDrawer('');
+// Bubble phase: a reply box or a menu that used the key keeps it, and a dialog closes on its own.
+addEventListener('keydown',event => {
+  if (!drawer || event.key !== 'Escape' || event.defaultPrevented || event.isComposing || document.querySelector('dialog[open]')) return;
+  event.preventDefault();
+  setDrawer('');
+});
+// The browser's own Back or Forward shows the page behind. A conversation the page is leaving by itself does not.
+addEventListener('popstate',() => { if (!leaving) setDrawer(''); });
+const controlsBar = document.querySelector('.topbar .controls'), navTools = document.querySelector('#nav-tools');
+const viewSwitches = [document.querySelector('.topbar .seg'),document.querySelector('#total')];
+let inMenu = false;
+// The operator button names what a closed drawer hides; its full name has all of it.
+operatorActivity = ({unread,running,queued,notices}) => {
+  const {opener} = drawers.operator;
+  const parts = [unread && unread + ' sin leer',running && running + ' en curso',queued && queued + ' en cola',
+    notices && notices + (notices === 1 ? ' aviso' : ' avisos')].filter(Boolean);
+  const text = ['Operador',parts[0]].filter(Boolean).join(', ');
+  if (opener.textContent !== text) opener.textContent = text;
+  if (parts.length > 1) opener.setAttribute('aria-label',['Operador',...parts].join(', '));
+  else opener.removeAttribute('aria-label');
+  opener.toggleAttribute('data-pending',parts.length > 0);
+};
+function fitDrawers() {
+  // Read before anything moves: a moved or hidden element drops the focus.
+  const held = Object.values(drawers).find(item => !item.column() && item.panel.contains(document.activeElement));
+  // The view switches and the token total live in the menu when the top bar has no room for them.
+  if (inMenu !== narrowScreen.matches) {
+    inMenu = narrowScreen.matches;
+    if (inMenu) navTools.append(...viewSwitches);
+    else controlsBar.prepend(...viewSwitches);
+  }
+  if (!drawer) held?.opener.focus({preventScroll:true});
+  setDrawer('');
+}
+narrowScreen.onchange = mediumScreen.onchange = fitDrawers;
+fitDrawers();
+// drawer:end
 refresh();
 </script>
 </html>
