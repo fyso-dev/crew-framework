@@ -1192,7 +1192,7 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 #task-evidence:not(:has(> :not([hidden]))) { display:none; }
 #task-pull-requests { margin:0; min-width:0; overflow-wrap:anywhere; }
 #task-inspection { width:min(680px,calc(100vw - 32px)); max-height:calc(100dvh - 32px); padding:20px; border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-surface); color:var(--fy-text); }
-#task-inspection::backdrop { background:rgba(10,10,15,.4); }
+#task-inspection::backdrop { background:var(--fy-backdrop); }
 #task-inspection header, .inspection-row header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 12px; }
 #task-inspection h2, #task-inspection h3, #task-inspection p { margin:0; }
 #task-inspection h3 { font-size:14px; }
