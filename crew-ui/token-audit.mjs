@@ -5,6 +5,7 @@ import { constants } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { claudeEvents } from './claude.mjs'
 import { codexConversations } from './transcripts.mjs'
+import { indexTranscripts, sessionAttempts, sessionFacts } from './insights.mjs'
 
 const workspace = resolve(process.argv[2])
 const ticket = process.argv[3]
@@ -61,6 +62,16 @@ for (const entry of [...claude.events,...codex.events]) {
     if (Number.isFinite(entry.durationMs)) row.largestObservedToolMs = Math.max(row.largestObservedToolMs ?? 0,entry.durationMs)
   }
   sessions.set(entry.sessionId,row)
+}
+// Provider, model, effort and reported cost come from the native transcript of each session; the attempt ids come from the flow timeline.
+const attemptsOf = (() => { try { return sessionAttempts(join(workspace,'.crew')) } catch { return new Map() } })()
+const transcriptIndex = (() => { try { return indexTranscripts() } catch { return null } })()
+for (const row of sessions.values()) {
+  let facts = null
+  try { facts = transcriptIndex ? sessionFacts(row.id,{index:transcriptIndex}) : null } catch { /* The transcript may be unreadable; the audit still reports the observed session. */ }
+  const ids = attemptsOf.get(row.id) ?? []
+  Object.assign(row,{provider:facts?.provider ?? null,model:facts?.model ?? null,effort:facts?.effort ?? null,costUsd:facts?.costUsd ?? null,
+    attemptId:ids[0] ?? null,...(ids.length > 1 ? {attemptIds:ids} : {})})
 }
 const list = [...sessions.values()]
 const measured = list.filter(row => Number.isFinite(row.usage?.total))
