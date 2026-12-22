@@ -479,6 +479,18 @@ test('what was there when the conversation first loaded is not new', () => {
   assert.equal(page.jump().textContent, '↓ Último mensaje')
 })
 
+test('the role filter saved for one ticket is not applied to another', () => {
+  const page = open()
+  page.ctx.roleChoice = 'qa'
+  page.open()
+  page.ctx.location.hash = '#view=progress&ticket=DEMO-1'
+  page.nav.settle()
+  page.ctx.location.hash = conversation(S2, 'DEMO-2')
+  page.nav.settle()
+  page.back()
+  assert.deepEqual([page.ctx.selected, page.threadPane.hidden, page.ctx.roleChoice], ['DEMO-2', true, ''])
+})
+
 test('the ticket in the sidebar shows its own list, not the all-tasks one the conversation came from', () => {
   for (const [from, at, entries] of [[list, 0, 2], ['#', 1, 2]]) {
     const page = open(from)
@@ -499,6 +511,20 @@ test('the jump button leaves the focus on the conversation, where Escape works',
   assert.equal(page.nativeFeed.scrollTop, page.nativeFeed.end)
   assert.equal(page.focused, page.heading())
   assert.equal(page.heading().focusOptions.preventScroll, true)
+})
+
+test('Escape leaves the conversation right after the new-message button', () => {
+  const page = open(conversation())
+  page.nativeFeed.scroll(0)
+  page.focus(page.jump())
+  page.jump().onclick()
+  page.nativeFeed.emit('scroll')
+  assert.equal(page.jump().hidden, true)
+  // The browser drops the focus of a button it hides, and a key reaches the pane only from inside it.
+  if (page.focused.hidden) page.focus(null)
+  assert.ok(page.threadPane.contains(page.focused))
+  page.escape()
+  assert.equal(page.threadPane.hidden, true)
 })
 
 test('following moves only within 120 px of the end', () => {
