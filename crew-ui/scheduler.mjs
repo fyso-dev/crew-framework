@@ -474,7 +474,7 @@ export function createDispatcher({workspace, state, env = process.env, etendo = 
         const child = await submitJob({workspace,state,sessionId,text:job.prompt,etendo,env})
         return {sessionId,operatorJobId:child.id}
       }
-      const turn = await runOperatorChat({workspace, state, ticket, text:job.prompt, sessionId, etendo, env})
+      const turn = await runOperatorChat({workspace, state, ticket, text:job.prompt, sessionId, etendo, scheduled:true, env})
       return {sessionId:turn.sessionId, reply:turn.reply.slice(0, 2000)}
     },
     ...kinds,
@@ -543,7 +543,8 @@ export async function resolveCaller({state, pid = process.pid, table, identity =
       const live = await identity(at)
       const record = candidates.find(item => item.started === live?.started)
       if (record?.kind === 'operator') return {kind:'claude-operator', sessionId:record.sessionId, ticket:record.ticket ?? '',
-        ...(record.jobThread === true ? {jobThread:true,pid:at,scope:record.scope} : {})}
+        ...(record.jobThread === true ? {jobThread:true,pid:at,scope:record.scope} : {}),
+        ...(record.scheduled === true ? {scheduled:true} : {})}
       if (record) return {kind:'claude-session', ...(record.trustedSupervisor === true ? {trustedSupervisor:true} : {}), session:record.ticket, sessionId:record.sessionId, adapter:record.adapter, agent:record.agent, model:record.model}
     }
     // A Codex process between the caller and a launched Claude session is its own conversation, not the Claude one.

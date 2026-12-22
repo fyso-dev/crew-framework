@@ -83,3 +83,36 @@ test('per-task Continue/Stop/Archive endpoints validate the request and drive th
     await rm(root, {recursive:true, force:true})
   }
 })
+
+const template = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+
+/** The ids each element of the ticket header sits inside, read from the static markup. */
+function headerAncestors() {
+  const markup = template.slice(template.indexOf('<div class="page-head task-header">'), template.indexOf('<section id="ticket-notice"'))
+  const stack = [], found = new Map()
+  for (const [, closing, tag, attributes] of markup.matchAll(/<(\/?)([a-z][a-z0-9]*)\b([^>]*)>/g)) {
+    if (closing) { stack.pop(); continue }
+    const id = /\sid="([^"]+)"/.exec(attributes)?.[1]
+    if (id) found.set(id, stack.filter(Boolean))
+    if (!['input', 'br', 'img'].includes(tag)) stack.push(id ?? '')
+  }
+  return found
+}
+
+test('secondary ticket details are inside the ticket menu and the ticket controls stay outside it', () => {
+  const found = headerAncestors()
+  for (const id of ['flow-lock', 'personal-note', 'archive-session', 'task-queue-archive', 'task-handoff', 'menu-dagu', 'instructions', 'usage'])
+    assert.ok(found.get(id)?.includes('ticket-menu'), id + ' inside the menu')
+  for (const id of ['open-start-session', 'verify-merge', 'task-queue-controls', 'task-editor', 'session-feedback', 'note-warning',
+    'task-pull-requests', 'task-review-result', 'ticket-worktree']) {
+    assert.ok(found.has(id), id + ' in the header')
+    assert.ok(!found.get(id).includes('ticket-menu'), id + ' outside the menu')
+  }
+  // The ticket chat left the header for the operator panel, so the header stays on one line.
+  assert.ok(!found.has('task-chat') && !found.has('operator-destination'))
+  // Pull requests and the review result share one row.
+  for (const id of ['task-pull-requests', 'task-review-result']) assert.ok(found.get(id).includes('task-evidence'), id)
+  // Moved, not copied.
+  for (const id of found.keys()) assert.equal(template.split(' id="' + id + '"').length, 2, id + ' once')
+  assert.match(template, /<details id="ticket-menu" hidden>\s*<summary id="ticket-menu-button" aria-label="Más opciones del ticket"/)
+})

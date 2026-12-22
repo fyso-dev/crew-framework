@@ -86,14 +86,21 @@ export async function listJobs({workspace,state}) {
   return jobs.map(job => { const summary = publicSummary(summaries[job.threadId]); return summary ? {...job,summary} : job })
 }
 
-// A scope flag in an MCP configuration is not proof of authority. Require a
-// live provider process bound to this exact project, job and native session.
+// Require a live provider process bound to this project, job and native session.
+export async function verifiedOperatorJob({workspace,state,sessionId,pid,task,scope}) {
+  if (!uuidPattern.test(sessionId) || !Number.isSafeInteger(pid) || pid<=1) return null
+  const find = async () => (await read(state,workspace))?.jobs.find(j=>
+    j.sessionId===sessionId && j.pid===pid && j.status==='running' && j.spawned && !j.cancelling &&
+    (!task || !j.task || j.task===task) && (!scope || j.scope===scope))
+  const job=await find()
+  if (!job || !sameProcess(job,await processIdentity(pid))) return null
+  const current=await find()
+  if (current?.id!==job.id) return null
+  return {id:current.id,scope:scopeOf(current),...sourceOf(current)}
+}
+
 export async function isGlobalOperator({workspace,state,sessionId,pid}) {
-  if (!uuidPattern.test(sessionId) || !Number.isSafeInteger(pid) || pid<=1) return false
-  const find = async () => (await read(state,workspace))?.jobs.find(j=>j.scope==='global' &&
-    j.sessionId===sessionId && j.pid===pid && j.status==='running' && j.spawned && !j.cancelling)
-  const job = await find()
-  return Boolean(job && sameProcess(job,await processIdentity(pid)) && (await find())?.id===job.id)
+  return Boolean(await verifiedOperatorJob({workspace,state,sessionId,pid,scope:'global'}))
 }
 
 const validTask = value => typeof value==='string' && identityPattern.test(value) && !Object.hasOwn(Object.prototype,value)
@@ -221,7 +228,7 @@ async function drain(options) {
     const {jobs} = data
     if (closing) return false
     for (const job of jobs) if (abandoned.has(job.id) && job.status==='running')
-      complete(job,job.cancelling?'cancelled':'failed','Operador interrumpido. Verificá los efectos antes de reenviar.')
+      complete(job,job.cancelling?'cancelled':'failed','Operador interrumpido. Verifica los efectos antes de reenviar.')
     const running = jobs.filter(j=>j.status==='running')
     const busy = new Set(running.filter(j=>scopeOf(j)==='thread').map(j=>j.thread))
     // A priority boost moves the whole thread, never a continuation ahead

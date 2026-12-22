@@ -1,0 +1,170 @@
+// One status per ticket, so the views that show it cannot disagree. Never read it from message text.
+// server.mjs inlines this module next to conversations.mjs and drops the import line: the page shares one script scope.
+import { isConversationActivity } from './conversations.mjs'
+
+export const flowStates = {starting:'Iniciando',advancing:'Avanzando',approval:'Por aprobar',queued:'En cola',
+  running:'En curso','waiting-ci':'Esperando CI',blocked:'Bloqueado',completed:'Completado'}
+const flowTones = {approval:'warn','waiting-ci':'warn',blocked:'down',running:'live',completed:'ok'}
+
+const statusOf = (code, label, tone = '', attention = false) => ({code, label, tone, attention})
+const namedStatus = (code, attention = false) => statusOf(code,
+  Object.hasOwn(flowStates,code) ? flowStates[code] : code, Object.hasOwn(flowTones,code) ? flowTones[code] : '', attention)
+
+/** How the flow closed each stage run, by session: 'blocked', 'rejected', or '' when it passed. The latest event decides. */
+export function stageResults(timeline = []) {
+  const results = new Map()
+  for (const {event,sessionId} of timeline) {
+    if (sessionId && ['succeeded','blocked','rejected'].includes(event)) results.set(sessionId, event === 'succeeded' ? '' : event)
+  }
+  return results
+}
+export const stageResult = (timeline, sessionId) => stageResults(timeline).get(sessionId) ?? ''
+
+/** What needs the person wins over the flow, and the flow over the local task and its processes. */
+export function ticketStatus({flow, locks = [], queue, taskStatus, taskLabel, steps = []}) {
+  if (flow?.status === 'blocked' || flow?.status === 'approval') return namedStatus(flow.status,true)
+  if (locks.some(lock => lock.state === 'unknown')) return statusOf('uncertain','Estado incierto','warn',true)
+  if (queue?.status === 'waiting') return statusOf('queue-waiting','Requiere intervención','warn',true)
+  if (flow) return namedStatus(flow.status)
+  if (taskStatus === 'blocked' || taskStatus === 'approval') return namedStatus(taskStatus,true)
+  const runs = steps.filter(step => isConversationActivity(step.action))
+  if (runs.some(step => step.live)) return namedStatus('running')
+  const last = runs.filter(step => step.end).sort((a,b) => a.end - b.end).at(-1)
+  if (last?.exit === '143') return statusOf('interrupted','Interrumpido','warn')
+  if (last) return last.failed ? statusOf('failed','La ejecución falló','down') : statusOf('finished','Terminó')
+  return statusOf('task',taskLabel ?? '')
+}
+
+/** The sidebar's two lists, in the order of `keys`. Attention ignores the filter, which cannot hide a blocker. */
+export function groupTickets(keys, visible, ticketStatusOf, selected) {
+  const attention = keys.filter(key => ticketStatusOf(key).attention)
+  const listed = new Set(attention)
+  const shown = new Set(visible).add(selected)
+  return {attention, rest:keys.filter(key => shown.has(key) && !listed.has(key))}
+}
+
+const daguUnavailable = 'Dagu no está disponible. Verifica que el programador esté activo y que Dagu esté instalado.';
+const daguReasons = {
+  'Dagu is unavailable. Workflow reconciliation will retry.':daguUnavailable + ' Crew volverá a intentar la transición.',
+  'Dagu project connection is unavailable':daguUnavailable,
+  'Dagu API connection is unavailable':daguUnavailable,
+  'Dagu API is temporarily unavailable':'La API de Dagu no está disponible por el momento.',
+  'Dagu API response could not be read completely':'Se interrumpió la respuesta de Dagu. Crew volverá a consultar la ejecución.',
+  'Dagu is reaching the next checkpoint.':'Dagu está procesando la transición. Crew volverá a comprobarla.',
+  'Dagu has not reached the next checkpoint yet':'Dagu todavía está procesando la transición.',
+  'Dagu workflow state conflicts with Crew.':'El estado de Dagu no coincide con el flujo de Crew.',
+  'Dagu is waiting at a different checkpoint':'Dagu está esperando el resultado de otra etapa.',
+  'Scheduler queue is full. Workflow reconciliation will retry.':'La cola del programador está llena. Crew volverá a intentar la transición.',
+  'Missing stage handoff evidence':'Falta la evidencia de entrega obligatoria para avanzar a la próxima etapa.',
+  'Flow prompt too large':'Las instrucciones y la entrega superan el tamaño permitido para la próxima etapa.',
+  'Owner rejection exceeds prompt limit. No return dispatched.':'El rechazo supera el tamaño permitido para las instrucciones del retorno.',
+  'Invalid CI wait request':'La solicitud para esperar el check de CI es inválida.',
+  'CI wait stopped because the pull request head changed':'La espera de CI se detuvo porque cambió el commit del PR.',
+  'CI wait stopped because the pull request closed':'La espera de CI se detuvo porque el PR se cerró.',
+};
+// What a GitHub Projects sync records in English; its other reasons are already in Spanish.
+const boardReasons = {
+  'Invalid GitHub Projects flow configuration':'La configuración de GitHub Projects del flujo es inválida.',
+  'Flow reservation changed':'Cambió la reserva del flujo antes de iniciar el paso.',
+  'Task status changed before launch':'Cambió el estado de la tarea antes de iniciar el paso.',
+  'Stage was not synchronized':'El paso no se sincronizó con el tablero.',
+  'Board status changed during the stage':'El estado en el tablero cambió durante el paso.',
+  'The reported head is not the verified PR revision':'El commit informado no es la revisión verificada del PR.',
+}
+export const flowReasons = {
+  ...daguReasons,
+  ...boardReasons,
+  'Approval rejected':'Solicitud rechazada por el usuario.',
+  'Invalid approval request':'Solicitud de autorización inválida.',
+  'Approval HEAD changed or target ambiguous':'El commit cambió o el destino es ambiguo. Revisa el destino y solicita una nueva aprobación.',
+  'Missing or invalid structured evidence':'Falta la evidencia obligatoria o su formato es inválido.',
+  'Could not verify remote stage evidence':'No se pudo confirmar la evidencia de la etapa en GitHub.',
+  'Supervisor authorization required for the exhausted return limit':'Se necesita una autorización excepcional del supervisor.',
+  'Return limit reached':'Se alcanzó el límite de retornos.',
+  'Missing rejection evidence':'Falta evidencia del rechazo.',
+  'Invalid return target':'El paso de retorno no es válido.',
+  'No verified retryable result':'No hay un resultado verificado que permita relanzar.',
+  'Manual retry disabled':'El relanzamiento manual está desactivado.',
+  'Pinned template changed':'Cambió la versión guardada de la plantilla.',
+  'Stage was not dispatched successfully':'No se pudo iniciar el paso.',
+  'Unconfirmed launch identity':'No se pudo confirmar la identidad de la ejecución.',
+  'No verified successful stage exit':'No se pudo confirmar que el paso terminó correctamente.',
+  'Missing or ambiguous result':'Falta un resultado claro del agente.',
+  'Task status changed':'Cambió el estado de la tarea.',
+  'CREW_RESULT: BLOCKED':'El agente se detuvo. Lee su último mensaje.',
+  'CREW_RESULT: REJECTED':'El agente rechazó el paso.',
+  'Flow history limit reached':'Se alcanzó el límite del historial del flujo.',
+  'Workflow redirected the stage':'El proyecto llevó la etapa a otro estado.',
+  'Could not publish the stage and its status':'No se pudo publicar la etapa con su estado.',
+  'Approval prompt too large. No grant issued.':'Las instrucciones con la autorización superan el tamaño permitido. No se autorizó.',
+  'Could not read the stage output':'No se pudo leer la salida del paso.',
+  'Fresh approval required':'Hace falta una nueva aprobación.',
+  'Invalid approval grant':'La autorización entregada al paso es inválida.',
+  'Could not verify stage or transition':'No se pudo verificar el paso ni la transición.',
+  'Dispatch uncertain. Verify manually.':'No se sabe si el paso se inició. Verifícalo a mano.',
+  'Mismatched stage execution':'La ejecución no corresponde a este paso.',
+  'Role not configured':'El rol no está configurado.',
+  'Queue full':'La cola está llena.',
+  'Could not prepare job':'No se pudo preparar la ejecución.',
+  'Dispatch uncertain':'No se sabe si la ejecución se inició.',
+  'Dispatch did not succeed':'No se pudo iniciar la ejecución.',
+}
+// Reasons are untrusted text: an unknown one is returned as recorded, for the caller to render as text.
+export const flowReason = reason => Object.hasOwn(flowReasons,reason) ? flowReasons[reason] : reason
+
+export function retryAction(flow) {
+  if (!flow?.canRetry || !flow.attemptId || flow.status === 'approval' || flow.status === 'waiting-ci') return null
+  return {label:flow.recoverExit ? 'Revalidar salida' : 'Relanzar paso ' + flow.step}
+}
+
+/** Why a blocked flow offers no retry, or '' when there is nothing to say. */
+export const retryBlocker = flow => flow?.status === 'blocked' && !retryAction(flow) && flow.retryReason ? flowReason(flow.retryReason) : ''
+// The limit cause of the notice already asks for the supervisor.
+const limitRetryReasons = ['Supervisor authorization required for the exhausted return limit','Return limit reached']
+
+const clock = new Intl.DateTimeFormat('es', {dateStyle:'short', timeStyle:'medium'})
+export function flowDate(value) {
+  const date = new Date(value)
+  return value && Number.isFinite(date.getTime()) ? clock.format(date) : 'Fecha no registrada'
+}
+export const ciWaitText = (check, deadline) => 'CI en espera · ' + check + (deadline ? ' · Límite ' + deadline : '') + ' · Reanudación automática'
+
+const noReason = 'No hay una causa registrada.'
+function flowCause({status,returnLimitReached,canRetry,reason}) {
+  if (returnLimitReached && !canRetry) return 'Se alcanzó el límite de devoluciones. Hace falta la autorización de un supervisor.'
+  if (reason) return flowReason(reason)
+  return status === 'blocked' ? noReason : ''
+}
+
+/** Why the ticket is stopped or waiting, in the order of ticketStatus: the first cause heads the notice. */
+export function ticketNotice({flow, locks = [], queue, taskStatus, stageName}) {
+  const notices = []
+  const add = (tone, title, body, retry = null, note = '') => notices.push({tone, title, body, retry, ...note && {note}})
+  const stopped = (status, body, retry, note) => {
+    const title = status === 'blocked' ? 'Bloqueado' : 'Esperando tu autorización'
+    add(status === 'blocked' ? 'down' : 'warn', stageName ? title + ' en ' + stageName : title, body, retry, note)
+  }
+  const needsPerson = status => status === 'blocked' || status === 'approval'
+  if (needsPerson(flow?.status)) {
+    const body = flowCause(flow), blocker = retryBlocker(flow)
+    const repeated = blocker === body || (flow.returnLimitReached && !flow.canRetry && limitRetryReasons.includes(flow.retryReason))
+    stopped(flow.status, body, retryAction(flow), repeated ? '' : blocker)
+  }
+  const uncertain = locks.filter(lock => lock.state === 'unknown')
+  if (uncertain.length) {
+    const causes = [...new Set(uncertain.map(lock => lock.cause).filter(Boolean))].join(', ')
+    add('warn', 'Estado incierto', 'No podemos comprobar si una tarea sigue en ejecución. Crew no la libera sola.' +
+      (causes ? ' (' + causes + ')' : ''))
+  }
+  if (queue?.status === 'waiting') add('warn', 'Requiere intervención', queue.note || noReason)
+  if (!flow && needsPerson(taskStatus)) stopped(taskStatus, flowCause({status:taskStatus}))
+  if (flow && !needsPerson(flow.status)) {
+    const title = Object.hasOwn(flowStates,flow.status) ? flowStates[flow.status] : flow.status
+    if (flow.reason) add('quiet', title, flowReason(flow.reason))
+    else if (flow.status === 'waiting-ci') add('quiet', title,
+      flow.ciWait ? ciWaitText(flow.ciWait.check, flow.ciWait.deadlineMs ? flowDate(flow.ciWait.deadlineMs) : '') : 'Reanudación automática')
+  }
+  if (!notices.length) return null
+  const [head, ...rest] = notices
+  return {...head, details:rest.map(({title,body}) => ({title,body}))}
+}

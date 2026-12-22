@@ -8,6 +8,7 @@ import { runInNewContext } from 'node:vm'
 
 import { claudeEvents } from './claude.mjs'
 import { conversationView, isAutopilot } from './conversations.mjs'
+import { flowReason, flowStates } from './ticket-status.mjs'
 import { crewFiles, crewPaths } from './crew.mjs'
 import { parseMarkdown } from './markdown.mjs'
 import { bounded, describeInput, redact } from './redact.mjs'
@@ -286,15 +287,15 @@ test('conversationView: legacy supervisor notice has no system key', () => {
 
 test('the dashboard exposes the Dagu checkpoint and retry state without private inputs', async () => {
   const page = await readFile(new URL('./index.html',import.meta.url),'utf8')
-  const block = page.slice(page.indexOf('const flowStates ='),page.indexOf('const completionNames ='))
-  const {details,states,reason} = runInNewContext(block+'\n({details:daguRunDetails,states:flowStates,reason:daguReason})')
+  const block = page.slice(page.indexOf('function flowCiNotice'),page.indexOf('const completionNames ='))
+  const {details,states} = runInNewContext(block+'\n({details:daguRunDetails,states:flowStates})',{flowStates})
   const runId = '1d15ec29-44ea-4e5b-a3df-58a002f02f42'
   const label = details({runId,status:'waiting',stepId:'stage_2',iteration:1,pending:'push-back',password:'private'})
   assert.equal(label,'Dagu · Esperando resultado · Ejecución '+runId+' · Paso stage_2 · Iteración 1 · Retorno pendiente')
   assert.equal(details({runId:'unsafe',stepId:'also-unsafe',pending:'private'}),'Dagu · Estado sin confirmar')
   assert.equal(states.starting,'Iniciando')
   assert.equal(states.advancing,'Avanzando')
-  assert.match(reason('Dagu is unavailable. Workflow reconciliation will retry.'),/programador/)
+  assert.match(flowReason('Dagu is unavailable. Workflow reconciliation will retry.'),/programador/)
 })
 
 test('dashboard labels the autopilot and draws it as a faceless gray gear', async () => {
@@ -353,7 +354,7 @@ test('dashboard renders autopilot records as compact system rows, not chat bubbl
 test('dashboard keeps the autopilot out of generic agent lists and matches it case-insensitively', async () => {
   const page = await readFile(new URL('./index.html',import.meta.url),'utf8')
   const strip = page.slice(page.indexOf('function renderCrewStrip'),page.indexOf('let crewSignature'))
-  assert.match(strip,/const observe = \(agent,time,label\) => \{\s*if \(!agent \|\| agent === 'Usuario' \|\| isAutopilot\(agent\)\) return;/)
+  assert.match(strip,/const observe = \(agent,time,label,tone\) => \{\s*if \(!agent \|\| agent === 'Usuario' \|\| isAutopilot\(agent\)\) return;/)
   const narrative = page.slice(page.indexOf('function renderNarrative('),page.indexOf('function renderNarrativeGroup'))
   assert.match(narrative,/agent !== 'Usuario' && !isAutopilot\(agent\)/)
   const mascotSource = page.slice(page.indexOf('function mascot('),page.indexOf('const [body, color]'))
@@ -373,4 +374,21 @@ test('dashboard gear label and icon agree for a differently cased autopilot', as
   runInNewContext(block + '\nthis.roleLabel = roleLabel; this.mascot = mascot',scope)
   assert.equal(scope.roleLabel('Autopilot'),'Piloto automático')
   assert.equal(scope.mascot('Autopilot',40).attrs['aria-label'],'Piloto automático')
+})
+
+test('the middle column of a closed ticket says its activity is no longer shown', async () => {
+  const page = await readFile(new URL('./index.html',import.meta.url),'utf8')
+  const source = page.slice(page.indexOf('function emptyColumn('),page.indexOf('function renderThreadList(')) +
+    page.slice(page.indexOf('function renderNarrative('),page.indexOf('function renderNarrativeGroup'))
+  // What the column shows today is the list of conversations; the record timeline is its hidden twin.
+  assert.match(page,/'Buscando conversaciones…' : emptyColumn\('Todavía no hay conversaciones de agentes para mostrar\.'\),'empty'/)
+  const empty = 'Todavía no hay mensajes ni actividad para mostrar.'
+  for (const [selected,expected] of [['DEMO-1','Ticket cerrado: su actividad ya no se muestra aquí.'],['DEMO-2',empty],['',empty]]) {
+    const shown = []
+    const scope = {selected,closedTickets:new Set(['DEMO-1']),taskKey:key => key,roleOptions:'[]',roleChoice:'',
+      document:{activeElement:null,querySelector:() => ({})},conversationRole:{},activity:{checked:true},timeline:{},cache:{},
+      sync:(_container,_events,_nodes,text) => shown.push(text),renderNarrativeGroup() {},renderLogEvidence() {}}
+    runInNewContext(source + '\nrenderNarrative({groups:[],evidence:[]})',scope)
+    assert.equal(shown[0],expected,selected || 'all tasks')
+  }
 })

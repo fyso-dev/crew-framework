@@ -7,6 +7,7 @@ const html = await readFile(new URL('./index.html', import.meta.url), 'utf8')
 const section = (start, end) => html.slice(html.indexOf(start), html.indexOf(end))
 const source = [
   section('function renderTaskPullRequests', 'const ticketFeedback'),
+  section('function labelQueueArchive', 'function renderReviewQueue'),
   section('let queueSignature;', 'const hiddenSession'),
   section('function renderReply(', 'function executionTitle('),
 ].join('\n')
@@ -35,7 +36,7 @@ function fixture() {
   }
   const ctx = {
     document:{querySelector:selector => node(selector.slice(1))}, URLSearchParams,
-    element:(tag, text) => new FakeNode(tag, text), taskKey:key => key,
+    element:(tag, text, className) => Object.assign(new FakeNode(tag, text), className && {className}), taskKey:key => key,
     all:[], reviewQueue:[], selected:ticket, queueControl:{paused:false}, queueFeedback:'', taskFeedback:{},
     roleLabel:name => name, sharedTask:() => true, formatTime:() => '10:00', executionState:() => [],
     activityStamp:() => '', statusLabel:() => new FakeNode('span'), placements:{}, mascot:() => new FakeNode('svg'),
@@ -54,6 +55,8 @@ function fixture() {
 test('a task without a conversation shows its verdict, short summary and full plain-text conclusion', () => {
   const {ctx, node, render} = fixture()
   const note = 'Hace falta actualizar la base.\n\n<em>Responsable</em>: el autor del PR.'
+  // An Etendo ticket: it is archived from the queue only, so there is no session button beside it.
+  node('archive-session').hidden = true
   const row = {ticket, status:'done', verdict:'changes-requested', note}
   render(row)
   const result = node('task-review-result')
@@ -64,8 +67,11 @@ test('a task without a conversation shows its verdict, short summary and full pl
   assert.equal(detail.open, false)
   assert.equal(detail.querySelector('p').textContent, note)
   assert.equal(detail.querySelector('em'), undefined)
-  assert.equal(node('task-queue-controls').querySelector('button').textContent, 'Archivar')
+  // Archiving is in the ticket menu; continuing and stopping stay in the header.
+  assert.equal(node('task-queue-archive').querySelector('button').textContent, 'Archivar')
+  assert.equal(node('task-queue-controls').querySelector('button'), undefined)
   assert.equal(node('review-queue').querySelector('button').textContent, 'Detener cola')
+  assert.equal(node('review-queue').querySelector('button').className, 'pill danger')
 
   detail.open = true
   render({...row, note:note + '\nVerificar CI después.'})
@@ -79,6 +85,7 @@ test('a task without a conversation shows its verdict, short summary and full pl
   render(row)
   assert.equal(result.hidden, true)
   assert.equal(node('task-queue-controls').hidden, true)
+  assert.equal(node('task-queue-archive').hidden, true)
 })
 
 test('queue links work without a conversation and accept only canonical GitHub PR and issue URLs', () => {
@@ -111,4 +118,44 @@ test('a bound thread has an explicit link to open the exact execution in a new t
   assert.equal(newTab?.href, '#ticket=ETP-123&session=' + sessionId)
   assert.equal(newTab.rel, 'noopener noreferrer')
   assert.ok(links.some(link => link.target !== '_blank' && link.href === newTab.href))
+})
+
+test('the review queue sits in its own block after both ticket lists', () => {
+  const sidebar = html.slice(html.indexOf('<aside id="project-nav"'), html.indexOf('<div id="nav-resizer"'))
+  const at = id => { const found = sidebar.indexOf('id="' + id + '"'); assert.ok(found >= 0, id); return found }
+  const order = ['primary-nav','attention','attention-list','attention-all','sessions-heading','task-filter','sessions',
+    'archive-uuid-sessions','archived-sessions','review-queue']
+  assert.deepEqual(order.map(at), order.map(at).sort((a,b) => a - b))
+  assert.match(html, /#review-queue \{[^}]*border:1px solid var\(--fy-line\)/)
+})
+
+test('queue actions ask for a new read without starting another polling loop', async () => {
+  const {ctx, node, render} = fixture()
+  const timers = [], reads = [], posts = []
+  Object.assign(ctx, {etag:'"1"', load:async () => reads.push(ctx.etag), setTimeout:handler => timers.push(handler),
+    fetch:async path => { posts.push(path); ctx.etag = '"1"'; return {ok:true, json:async () => ({})} },
+    connection:{dataset:{}, setAttribute() {}}, refreshQuestions:async () => {}})
+  runInNewContext(section('async function reload()', 'async function setArchived') +
+    section('async function refresh()', '// drawer:start'), ctx)
+  const click = async place => { await node(place).querySelector('button').onclick() }
+  render({ticket, status:'paused', verdict:null})
+  await click('task-queue-controls')
+  await click('task-queue-archive')
+  render({ticket, status:'running', verdict:null})
+  await click('task-queue-controls')
+  assert.deepEqual(posts.map(path => path.split('/')[1]), ['continue-task', 'archive-task', 'pause-task'])
+  assert.deepEqual(reads, ['', '', ''], 'each action reads again, past the cached answer')
+  assert.equal(timers.length, 0)
+  assert.doesNotMatch(node('task-queue-controls').textContent, /No se pudo/)
+
+  // The action was done: a read that fails is left to the running loop, not reported as a failed action.
+  ctx.load = async () => { throw Error('offline') }
+  render({ticket, status:'paused', verdict:null})
+  await click('task-queue-controls')
+  await click('task-queue-archive')
+  assert.doesNotMatch(node('task-queue-controls').textContent, /No se pudo/)
+})
+
+test('only the page start and the loop itself schedule the next read', () => {
+  assert.deepEqual(html.match(/^.*\brefresh\(\).*$/gm), ['async function refresh() {', 'refresh();'])
 })

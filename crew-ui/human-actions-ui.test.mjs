@@ -114,7 +114,7 @@ test('a crew-session or crew-flow shows its destination, the pinned adapter and 
   const mismatch = byId(uuid(1)), same = byId(uuid(2))
   for (const expected of ['Sesión de destino', '"ETP-2"', 'Adaptador', '"etendo"', 'Directorio canónico', '"/work/project/worktrees/ETP-1"'])
     assert.ok(mismatch.textContent.includes(expected), expected)
-  assert.deepEqual(warning(mismatch), ['Atención: la propuesta es de la tarea "ETP-1" pero la sesión de destino es "ETP-2". Un nombre nuevo puede ser legítimo; confirmá en la terminal que es el destino que querés.'])
+  assert.deepEqual(warning(mismatch), ['Atención: la propuesta es de la tarea "ETP-1" pero la sesión de destino es "ETP-2". Un nombre nuevo puede ser legítimo; confirma en la terminal que es el destino que quieres.'])
   assert.deepEqual(warning(same), [])
   assert.ok(same.textContent.includes('Sesión de destino') && same.textContent.includes('"etendo"'))
   assert.ok(mismatch.textContent.includes('"prompt"') === false && mismatch.textContent.includes('Pedido (prompt)'))
@@ -170,7 +170,7 @@ test('the stylesheet gives phones one wide column and no empty gaps', () => {
   const fields = /\.action-fields \{([^}]*)\}/.exec(css)[1]
   assert.doesNotMatch(fields, /grid-template-columns/)
   assert.match(css, /#actions-feedback:empty, #actions-pending:empty \{ display:none; \}/)
-  const phone = /@media\(max-width:850px\) \{\s*#actions \.card \{([^}]*)\}\s*\.action-buttons \.pill \{([^}]*)\}/.exec(css)
+  const phone = /@media\(max-width:850px\) \{(?:[^{}]*\{[^{}]*\})*?\s*#actions \.card \{([^}]*)\}\s*\.action-buttons \.pill \{([^}]*)\}/.exec(css)
   assert.ok(phone, 'phone rules')
   assert.match(phone[1], /padding:12px/)
   assert.match(phone[2], /flex:1 1 100%/)
@@ -280,7 +280,7 @@ test('an action that expired on screen cannot be sent, and a failed handoff show
   const [run] = page.buttons()
   await run.onclick({isTrusted:true})
   assert.equal(page.node('actions-feedback').textContent,
-    `No se pudo abrir una terminal local. No se ejecutó nada. Desde la carpeta del proyecto, ejecutá crew actions run ${uuid(1)}.`)
+    `No se pudo abrir una terminal local. No se ejecutó nada. Desde la carpeta del proyecto, ejecuta crew actions run ${uuid(1)}.`)
   assert.ok(page.node('actions-feedback').all().some(item => item.tag === 'code' && item.own === `crew actions run ${uuid(1)}`))
   // A failed handoff leaves the buttons usable but never retries by itself.
   assert.ok(page.buttons().every(button => !button.disabled))

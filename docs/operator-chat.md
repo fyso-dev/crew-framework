@@ -1,4 +1,4 @@
-# Operator chat (Crew UI sidebar)
+# Operator chat (Crew UI)
 
 Scope: **Claude only** (`crew ui --claude`). Codex and the normal/non-Claude modes have no operator.
 
@@ -10,11 +10,37 @@ The operator acts as the **project supervisor**. See [Goal, system prompt and SO
 
 The Etendo review panel shows queued ticket results and linked PRs and issues, including links without conversations. The trusted local adapter syncs links at startup and every five minutes. DEV and generic projects are excluded, and `CREW_ETENDO_LINK_SYNC=0` opts out. A `waiting` result requires human intervention.
 
+## Dashboard layout
+
+**Sidebar.** **Requieren atención** lists, above **Tus sesiones**, the tickets that need a person, with their total. It shows five and the selected one; **Ver todos (N)** shows the rest and **Ver menos** folds them. It ignores the stage filter, leaves out archived work and is hidden when empty. A ticket listed there is not repeated below.
+
+### Operator panel
+
+One panel, **Operador**, holds every conversation, and **Para: …** beside the message box names who gets the message. The destination is read once, when the message is sent.
+
+- With a ticket open, the box writes to its chat. **Ticket** / **Global** switches, and the label reads **Para: Ticket X** or **Para: Operador global**, followed by **· hilo nuevo** or **· hilo #…** for the global thread.
+- A thread without a ticket is picked from a list, offered while no ticket is open or while one of them has something unread (**Para: Hilo sin tarea #…**).
+- A ticket the operator opens on screen does not take the box from the global operator until the person leaves that ticket or opens one.
+
+**Drafts.** Each ticket chat, thread without a ticket and global thread keeps its own unsent text, as does a new global message. Drafts do not survive a reload. A dropped global thread with text stays selected and cannot send; **Usar en un hilo nuevo** moves the text.
+
+**Closed, archived and regrouped tickets.** A ticket that closes while on screen is left, address included. The box moves to a new global message and a notice says so; **Ver borrador** hands over unsent text. A closed ticket the person opens again, or reaches with Back, a link or a reload, keeps the box, marked **· cerrado**: the server still takes messages for it. A ticket archived elsewhere stays on screen, marked **· archivado**. When a ticket is regrouped, its draft follows to the new ticket's box, unless that box has one of its own or the move would put it in the box the person is writing in; then a notice keeps it.
+
+### Narrow screens
+
+- At 1100 px and below, the operator is a drawer on the right, opened with **Operador**. The view switches and the token total move into the sidebar.
+- At 850 px and below, the sidebar is a drawer on the left, opened with **Tickets**.
+- **Cerrar**, Escape, a press outside, or choosing a ticket or view closes a drawer.
+- **Tickets** adds the number that need attention (**Tickets, 3 por atender**). At 640 px and below it reads **Tickets, 3** and is still announced in full.
+- **Operador** shows the first that applies of **con error**, **N sin leer**, **N en curso**, **N en cola** and **N avisos**. It announces all of them, adding **en todos los tickets** to the running and queued counts.
+
+The message box above the iPhone keyboard has not been tested on a device.
+
 ## Concurrent threads
 
 Send `POST /operator-job` under the project URL with the same origin, `X-Crew-Request: operator` and `Content-Type: application/json`. The endpoint returns `{job}` immediately.
 
-- The sidebar always addresses the global operator via `{"scope":"global","text":"Summarize progress"}`. Within a task, send `{"scope":"thread","task":"issue-42","text":"Investigate this"}`. The server checks the project records and opens or resumes the canonical task thread. Older requests without scope or task remain independent. Each message is limited to 4000 UTF-8 bytes.
+- The global operator gets `{"scope":"global","text":"Summarize progress"}`. Within a task, send `{"scope":"thread","task":"issue-42","text":"Investigate this"}`. The server checks the project records and opens or resumes the canonical task thread. Older requests without scope or task remain independent. Each message is limited to 4000 UTF-8 bytes.
 - Use `{"parentId":"<job UUID>","text":"Continue"}` to follow up in a conversation. The parent determines the scope and task. Neither can be supplied with parentId. Task turns run in order. Global turns run independently, including explicit replies. Up to three turns run concurrently per project and 50 turns can wait.
 - Send `{"id":"<job UUID>","action":"prioritize"}` to raise a queued thread's priority or use `cancel` to request cancellation of the specified turn.
 
@@ -48,7 +74,10 @@ Ticket and session workers are unchanged: they keep `--permission-mode acceptEdi
 |---|---|---|
 | `crew_status` | all | no args: project status (Etendo: ready tickets, page state). `ticket` (Etendo only): that ticket's task, resumable sessions, `bin/crew status`; every session carries `lastState` and a one-line `lastError` (for registry-vouched sessions it includes the latest tool/permission error found in the recent transcript tail, even when the run completed; otherwise null) |
 | `crew_start_project_session` / `crew_continue_project_session` | all | explicit session, configured role, model and prompt; continuation needs a known session ID. Inspect it with `crew_status` using `session`, not `ticket`. |
-| `ui_snapshot` | all | selected ticket (empty on overview), conversation, live toggle, known tickets, Claude threads of the selected ticket, pending human actions |
+| `ui_snapshot` | all | Page selection, known tickets, conversations, pending actions and workflow state. Pass `{"view":"flows"}` and an optional `task` to inspect runs without conversation or task history. |
+| `crew_start_flow` | all | Reserve the authorized task and template once. Check its run ID and checkpoint in the flows view. |
+| `crew_retry_flow` | all | Retry a permitted stage on explicit instruction with its current attempt ID. |
+| `crew_recover_flow` | Etendo only | Preview verified [blocked flow recovery](flows.md#etendo-operator-recovery). Applying it requires a current authorized turn and the exact attempt and commit. |
 | `human_action_propose` | all | prepare an item in the [human actions queue](human-actions.md) for the owner to review |
 | `ui_select_ticket` | all | ask the page to open a known ticket, or `none` for the overview |
 | `ui_select_session` | all | open a Claude thread of the ticket the page shows, or `none` |

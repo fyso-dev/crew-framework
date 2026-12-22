@@ -183,13 +183,13 @@ export function chatJobActions(status) {
 export function chatJobRequest(text,destination,parentId) {
   if (!parentId && destination.startsWith('task:')) return {text,scope:'thread',task:destination.slice(5)}
   if (!parentId && (destination === 'global' || destination === 'thread')) return {text,scope:destination}
-  if (!parentId) throw Error('El hilo ya no está disponible. Elegí otro destino.')
+  if (!parentId) throw Error('El hilo ya no está disponible. Elige otro destino.')
   return {text,parentId}
 }
 
 export function chatThreadLabel(job) {
   const id = job.threadId || job.id
-  return (job.scope === 'global' ? 'Global' : job.task || 'Independiente') + ' · #' + id.slice(0,8)
+  return (job.scope === 'global' ? 'Global' : job.task || 'Hilo sin tarea') + ' · #' + id.slice(0,8)
 }
 
 export function chatPanelKey(job) {

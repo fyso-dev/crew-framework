@@ -54,6 +54,21 @@ Every step can stop. A verified `CREW_RESULT: REJECTED` triggers Dagu's native p
 
 Only an explicit, unambiguous BLOCKED or REJECTED result from a successfully exited worker permits a manual retry. Set `retryable: false` to disable it. A configured rejection route is a separate transition to another stage. Retry only after a user requests it, with the current task and attempt ID. The operator calls `crew_retry_flow` with `confirmed: true`. The engine rechecks the frozen step, project policy and task status under the run lock, then issues a fresh job ID. Uncertain dispatch, failed launches and missing or conflicting result lines never authorize a retry.
 
+## Etendo operator recovery
+
+Use `ui_snapshot` with `{"view":"flows","task":"ETP-1234"}` to check the scheduler, available templates, current attempt and Dagu checkpoint. Omit `task` for the project overview. The server supplies scheduler state even when the page is closed. `flowEngine.startup` is `on-demand`. Zero Dagu runs is expected when the project contains only legacy runs. An authorized new task uses `crew_start_flow` once. Follow the returned ID through the same view. Leave scheduler activation and approval decisions to the owner.
+
+Etendo operator turns expose the installed project CLI as `crew` when its entry and directories can be verified. This is scoped to the turn. Use the Crew MCP tools for flow operations. The server and runner revisions are available under `runnerVersion`.
+
+For a blocked attempt, preview `crew_recover_flow` with the explicit `task` and `attemptId`. A successful preview includes the operation, target, PR, full commit and approved launch rows. To apply on explicit owner instruction, repeat the call with the same identifiers, `confirmed: true` and the exact `commit`. Crew rechecks the evidence, policy, task ownership and current permissions. Confirm the new status with another snapshot. Scheduled or delegated work cannot confirm a recovery.
+
+| Verified case | Result |
+|---|---|
+| A terminal push succeeded before a provider DNS failure. The detached receipt, prior Review and QA, local branch, open PR and complete green checks agree on the published work. | `record-published` records the existing outcome without pushing again, merging or launching follow-up jobs. |
+| QA explicitly rejected the reviewed commit with failed tests and an extra redundant `verdict` field. | `return-rejected` preserves the failure and follows the configured return to context within its budget. |
+
+Recovery covers the first pass of the strict Etendo context, development, review, QA and push workflow. The frozen prompt must identify the approved Goal revision, board rows, repository, PR, work branch and base. Crew checks those references against the current Goal, `.crew/board-state.md` and repository configuration. Ambiguous receipts, changed permissions, grants, a conflicting checkpoint or missing evidence leave the attempt blocked. Ordinary retries still require separate authorization. Recovery never supplies a new permission to publish.
+
 ## Audit
 
 Compare `ui_snapshot.flowVersions` with each run's `version`, a SHA-256 digest of the canonical pinned steps including instructions and defaults. The task record keeps the original template even after edits. Its public view exposes `createdAt`, `updatedAt`, `attemptId`, `canRetry`, `retryReason` and a timeline of queued, running, succeeded, rejected, returned, blocked, retry and completed events. New stage events carry the one-based step, workflow status, role, Crew session, scheduler job ID and native Claude session ID. Older entries keep their recorded fields. Manual retries also record their source. Prompts, handoff text and step instructions are omitted from run views. Legacy runs show the matching job timestamp if available, without reconstructing unobserved events.

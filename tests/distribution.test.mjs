@@ -87,6 +87,9 @@ function installedCrew(t) {
       'crew-ui/dagu.mjs',
       'crew-ui/dagu-local.mjs',
       'crew-ui/dagu-service.mjs',
+      'crew-ui/operator-runtime.mjs',
+      'crew-ui/flow-recovery.mjs',
+      'crew-ui/etendo-flow-proof.mjs',
       'docs/dagu.md',
       'docs/flows.md',
     ]) assert.ok(packed.has(artifact), `npm package is missing ${artifact}`)
@@ -136,6 +139,9 @@ function roleUi(html, data, {hash = '',mode = 'project-transcripts',storage = ne
     constructor(tag) { this.tag = tag }
     append(...children) { this.children.push(...children) }
     replaceChildren(...children) { this.children = children }
+    // Where the drawer script puts a block is checked in drawer-ui.test.mjs.
+    before() {}
+    after() {}
     insertBefore(node, before) {
       this.children = this.children.filter(child => child !== node)
       this.children.splice(before ? this.children.indexOf(before) : this.children.length, 0, node)
@@ -202,8 +208,8 @@ function roleUi(html, data, {hash = '',mode = 'project-transcripts',storage = ne
     crypto:{randomUUID:() => '00000000-0000-4000-8000-' + String(++nextId).padStart(12,'0')},
     sessionStorage:{getItem:key => storage.get(key),setItem:(key,value) => storage.set(key,value)},
     localStorage:{getItem:key => local.get(key) ?? null,setItem:(key,value) => local.set(key,value),removeItem:key => local.delete(key)},
-    history:{replaceState:(_state,_title,url) => { location.hash = url.hash }, pushState:(_state,_title,url) => { location.hash = url.hash }},
-    window:{addEventListener:(event, listener) => { if (event === 'hashchange') hashchange = listener }},
+    history:{replaceState:(_state,_title,url) => { if (url) location.hash = url.hash }, pushState:(_state,_title,url) => { location.hash = url.hash }},
+    window:{addEventListener:(event, listener) => { if (event === 'hashchange') hashchange = () => listener({oldURL:'http://fixture/'}) }},
     fetch:async (path,options) => {
       if (path === 'events') return notModified ? {status:304} : {ok:true, json:async () => snapshot, headers:{get:() => null}}
       requests.push({path,options})
@@ -249,7 +255,7 @@ async function checkRoleView(html, data, task, threadId) {
     [['6','7'],['8','9']].map(ids => ids.map(threadId)))
   assert.match(body(rounds[0]),/Primera actualización del supervisor.*developer 6 reply/)
   assert.match(body(rounds[1]),/Segunda actualización del supervisor.*developer 8 reply/)
-  assert.match(body(rounds[1]),/Falló/)
+  assert.match(body(rounds[1]),/La ejecución falló/)
   assert.doesNotMatch(body(select('#timeline')),/Original request|Terminó listen|00000000/)
   // The dashboard now shows complete replies inline, once for each execution.
   for (const round of rounds) assert.equal((body(round).match(/detalle extenso/g) ?? []).length, 20)
@@ -297,7 +303,7 @@ async function checkRoleView(html, data, task, threadId) {
   const row = id => select('#thread-list').querySelectorAll('[data-thread]').find(node => node.dataset.thread === id)
   click(trigger)
   assert.equal(select('#thread-pane').hidden,false)
-  assert.equal(document.activeElement,select('#thread-back'))
+  assert.equal(document.activeElement,select('#native-heading'))
   click(trigger)
   assert.equal(select('#thread-pane').hidden,true)
   assert.equal(document.activeElement,row(trigger.dataset.thread))
@@ -353,6 +359,7 @@ function ticketChatFixture() {
   const html = uiFile('index.html')
     .replace('/*__OPERATOR_CHAT__*/',() => uiFile('operator-chat.mjs').replace(/^export /gm,''))
     .replace('/*__MARKDOWN__*/',() => uiFile('markdown.mjs').replace(/^export /gm,''))
+    .replace('/*__TICKET_STATUS__*/',() => uiFile('ticket-status.mjs').replace(/^(?:import .*\n|export )/gm,''))
     .replace('/*__CONVERSATIONS__*/',() => uiFile('conversations.mjs').replace(/^export /gm,''))
   const thread = number => '00000000-0000-4000-8000-' + String(number).padStart(12,'0')
   const time = minute => new Date(Date.UTC(2026,0,1,0,minute)).toISOString()
@@ -372,6 +379,271 @@ function ticketChatFixture() {
   ],usage:{}}
   return {html,data,thread,message}
 }
+
+test('the page shows one status per ticket and closes a finished run with its stage result', async () => {
+  const {html,thread} = ticketChatFixture()
+  const time = minute => new Date(Date.UTC(2026,0,1,0,minute)).toISOString()
+  const run = (session,number) => [
+    {session,sessionId:thread(number),agent:'developer',time:time(number),type:'activity',action:'Sesión',marker:true},
+    {session,sessionId:thread(number),agent:'developer',time:time(number),type:'message',text:session + ' reply'},
+  ]
+  const step = (number,extra = {}) => ({agent:'developer',action:'build',start:Date.parse(time(number)),
+    end:Date.parse(time(number + 1)),exact:true,conversationId:thread(number),overlap:[],...extra})
+  const ticket = (session,...steps) => ({session,steps,blocked:[]})
+  const flow = (task,number,status,events) => ({task,flow:'demo',status,step:1,steps:[{status:'qa',agent:'developer'}],
+    session:task,reason:'',after:[],completionJobs:[],
+    timeline:events.map(event => ({event,step:1,session:task,sessionId:thread(number),at:time(number)}))})
+  const data = (status,events) => ({
+    events:[...run('FLOW',1),...run('TASK',3),...run('PROBABLE',5),...run('OPEN',7)],
+    flows:[flow('FLOW',1,status,events),flow('PROBABLE',5,'blocked',['running','blocked'])],
+    progress:[ticket('FLOW',step(1)),ticket('FLOW-doc',step(9,{conversationId:thread(9)})),ticket('PROBABLE',step(5,{exact:false})),
+      ticket('FLOW-ops',step(11,{exit:'143',failed:true,conversationId:thread(11)})),ticket('OPEN',step(7,{end:undefined}))],
+    taskStatuses:{FLOW:'qa',TASK:'blocked',PROBABLE:'qa',OPEN:'qa'},taskKeys:{'FLOW-doc':'FLOW','FLOW-ops':'FLOW'},
+    taskStatusLabels:{qa:'En QA',blocked:'Bloqueada'},usage:{},
+  })
+  const fixture = roleUi(html,data('running',['running']),{hash:'ticket=FLOW'})
+  const {ui,select,body,descendants,location,hashchange} = fixture
+  const row = key => [...select('#attention-list').children,...select('#sessions').children]
+    .find(button => button.dataset.ticket === key)
+  const all = (id,match) => descendants(select(id),match)
+  const classed = (node,name) => descendants(node,child => child.className?.split(' ').includes(name))
+  await ui.refresh()
+  assert.match(body(select('#timeline')),/Terminó/)
+  assert.doesNotMatch(body(select('#timeline')),/Etapa bloqueada/)
+
+  // The flow records the block later: rows already drawn must follow.
+  fixture.snapshot = data('blocked',['running','blocked'])
+  await ui.refresh()
+  assert.match(body(select('#timeline')),/Terminó · Etapa bloqueada/)
+  const blocked = row('FLOW')
+  assert.equal(blocked.children[0].className,'dot down')
+  assert.deepEqual(classed(blocked,'detail-line').map(body),['Bloqueado 1/1 En QA'])
+  assert.equal(blocked.title,'FLOW · Bloqueado\nFlujo demo · 1/1 · En QA')
+  const stuck = row('TASK')
+  assert.equal(stuck.children[0].className,'dot down')
+  // The task stage says the same as the status: it is not repeated.
+  assert.deepEqual(classed(stuck,'detail-line').map(body),['Bloqueado'])
+  assert.deepEqual(select('#sessions').children.map(button => button.dataset.ticket).filter(key => ['FLOW','TASK','PROBABLE'].includes(key)),[])
+  assert.equal(stuck.title,'TASK · Bloqueado')
+  const strip = all('#crew-strip',node => node.className === 'pill sm down')
+  assert.deepEqual(strip.map(body),['Terminó · Etapa bloqueada'])
+  const outside = all('#task-gantt',node => node.dataset.status === 'finished')
+  assert.equal(outside.length,1)
+  assert.match(body(outside[0]),/Terminó/)
+  // Exit 143 is an interruption, not a failure.
+  const interrupted = all('#task-gantt',node => node.dataset.status === 'interrupted')
+  assert.equal(interrupted.length,1)
+  assert.match(body(interrupted[0]),/Interrumpido/)
+  assert.doesNotMatch(body(interrupted[0]),/La ejecución falló/)
+  assert.deepEqual(classed(interrupted[0],'gantt-piece').map(piece => piece.dataset.tone),['interrupted'])
+
+  location.hash = 'view=progress&ticket=PROBABLE'
+  hashchange()
+  assert.match(body(select('#progress')),/Terminó/)
+  assert.doesNotMatch(body(select('#progress')),/Etapa bloqueada/)
+  location.hash = 'view=progress&ticket=OPEN'
+  hashchange()
+  assert.deepEqual(all('#progress',node => /Estado sin confirmar/.test(node.textContent ?? '') && /pill/.test(node.className ?? ''))
+    .map(node => node.className.trim()),['pill','pill sm'])
+})
+
+test('the merge action replaces Iniciar, so the header never has two primary buttons', async () => {
+  const {html,data} = ticketChatFixture()
+  const merged = {task:'ONE',flow:'demo',status:'completed',step:1,steps:[{status:'qa',agent:'developer'}],session:'ONE',reason:'',
+    after:[],completionJobs:[],attemptId:'job',board:{type:'PullRequest',status:'synced',ref:'org/repo#1'},
+    timeline:[{event:'completed',step:1,jobId:'job',session:'ONE',at:new Date(Date.UTC(2026,0,1)).toISOString()}]}
+  const fixture = roleUi(html,{...data,flowPolicy:{strict:true,allowStandalone:true},flowOwned:{ONE:true},flows:[merged],
+    taskStatuses:{ONE:'qa'},taskStatusLabels:{qa:'En QA',done:'Listo'},taskTransitions:{qa:['done']}},{hash:'ticket=ONE'})
+  fixture.document.documentElement.dataset.operator = 'true'
+  await fixture.ui.refresh()
+  const merge = fixture.select('#verify-merge'), start = fixture.select('#open-start-session')
+  assert.equal(merge.hidden,false)
+  assert.equal(start.hidden,true)
+  fixture.click(fixture.select('#sessions').children.find(button => button.dataset.ticket === 'TWO'))
+  assert.equal(merge.hidden,true)
+  assert.equal(start.hidden,false)
+})
+
+/** Blocked flows with no events at all; HELD-7 started last, so it lists first. Their task stage is filtered out. */
+function heldData(numbers, data) {
+  const time = minute => new Date(Date.UTC(2026,0,2,0,minute)).toISOString()
+  return {...data,
+    flows:numbers.map(number => ({task:'HELD-' + number,flow:'demo',status:'blocked',step:1,steps:[{status:'qa',agent:'developer'}],
+      session:'HELD-' + number,reason:'',after:[],completionJobs:[],timeline:[],createdAt:time(number)})),
+    taskStatuses:Object.fromEntries(numbers.map(number => ['HELD-' + number,'done'])),
+    taskStatusLabels:{qa:'En QA',done:'Listo'}}
+}
+const sidebar = fixture => {
+  const {select,descendants,body} = fixture
+  const keys = id => select(id).children.map(button => button.dataset.ticket)
+  const find = key => [...select('#attention-list').children,...select('#sessions').children]
+    .find(button => button.dataset.ticket === key)
+  return {keys,find,attention:() => keys('#attention-list'),rest:() => keys('#sessions'),
+    detail:key => descendants(find(key),node => node.className === 'detail-line').map(body)}
+}
+
+test('the sidebar lists blocked tickets first, five at a time, whatever the filter says', async () => {
+  const {html,data} = ticketChatFixture()
+  const fixture = roleUi(html,heldData([1,2,3,4,5,6,7],data))
+  const {ui,select,click,location,hashchange,document} = fixture
+  const list = sidebar(fixture)
+  const held = (...numbers) => numbers.map(number => 'HELD-' + number)
+  await ui.refresh()
+  assert.equal(select('#attention').hidden,false)
+  assert.equal(select('#attention-total').textContent,'7')
+  // The button that opens the sidebar on a smaller screen names the same total.
+  assert.equal(select('#open-nav').attributes['aria-label'],'Tickets, 7 por atender')
+  assert.deepEqual(list.attention(),held(7,6,5,4,3))
+  assert.deepEqual(list.detail('HELD-7'),['Bloqueado 1/1 En QA'])
+  assert.deepEqual(list.rest().filter(key => key.startsWith('HELD')),[])
+  assert.equal(list.rest()[0],'')
+  const toggle = select('#attention-all')
+  assert.equal(toggle.hidden,false)
+  assert.equal(toggle.textContent,'Ver todos (7)')
+  assert.equal(toggle.attributes['aria-expanded'],'false')
+
+  click(toggle)
+  assert.equal(toggle.textContent,'Ver menos')
+  assert.equal(toggle.attributes['aria-expanded'],'true')
+  await ui.refresh()
+  assert.deepEqual(list.attention(),held(7,6,5,4,3,2,1))
+  click(toggle)
+  await ui.refresh()
+  assert.deepEqual(list.attention(),held(7,6,5,4,3))
+
+  // The selected ticket is never collapsed away, and it is listed once.
+  location.hash = 'ticket=HELD-1'
+  hashchange()
+  assert.deepEqual(list.attention(),held(7,6,5,4,3,1))
+  assert.equal(list.find('HELD-1').attributes['aria-current'],'true')
+  assert.deepEqual(list.rest().filter(key => key.startsWith('HELD')),[])
+  assert.equal(document.activeElement?.dataset.ticket,undefined)
+})
+
+test('an unchanged sidebar is not rebuilt and focus stays on its ticket across refreshes', async () => {
+  const {html,data} = ticketChatFixture()
+  const fixture = roleUi(html,heldData([1,2,3,4,5],data))
+  const {ui,select,document} = fixture
+  const list = sidebar(fixture)
+  await ui.refresh()
+  assert.equal(select('#attention-all').hidden,true)
+  const before = list.find('HELD-1'), other = list.find('ONE')
+  before.focus()
+  await ui.refresh()
+  assert.equal(list.find('HELD-1'),before)
+  assert.equal(list.find('ONE'),other)
+
+  // A newer blocked ticket pushes the focused one past the fifth place: it stays listed and focused.
+  fixture.snapshot = heldData([1,2,3,4,5,6],data)
+  await ui.refresh()
+  assert.notEqual(list.find('HELD-1'),before)
+  assert.deepEqual(list.attention(),['HELD-6','HELD-5','HELD-4','HELD-3','HELD-2','HELD-1'])
+  assert.equal(document.activeElement,list.find('HELD-1'))
+
+  // Focus follows a ticket that starts to need attention.
+  list.find('ONE').focus()
+  const blocked = heldData([1,2,3,4,5,6],data)
+  fixture.snapshot = {...blocked,taskStatuses:{...blocked.taskStatuses,ONE:'blocked'},
+    taskStatusLabels:{...blocked.taskStatusLabels,blocked:'Bloqueada'}}
+  await ui.refresh()
+  assert.ok(list.attention().includes('ONE'))
+  assert.ok(!list.rest().includes('ONE'))
+  assert.equal(document.activeElement,list.find('ONE'))
+})
+
+test('the attention group is hidden when nothing needs attention', async () => {
+  const {html,data} = ticketChatFixture()
+  const fixture = roleUi(html,data)
+  await fixture.ui.refresh()
+  assert.equal(fixture.select('#attention').hidden,true)
+  assert.equal(fixture.select('#open-nav').attributes['aria-label'],undefined)
+  assert.deepEqual(sidebar(fixture).attention(),[])
+  assert.ok(sidebar(fixture).rest().includes('ONE'))
+})
+
+test('a ticket known only to the review queue or to a task lock is listed, once', async () => {
+  const {html,data} = ticketChatFixture()
+  const fixture = roleUi(html,{...data,
+    queue:[{ticket:'QUEUED',status:'waiting'},{ticket:'PAUSED',status:'paused'},{ticket:'ONE',status:'waiting'},
+      {ticket:'HIDDEN',status:'waiting'}],
+    taskLocks:[{ticket:'LOCKED',state:'unknown'},{ticket:'STALE',state:'stale'},{ticket:'',state:'unknown'},
+      {ticket:'HIDDEN',state:'unknown'}],
+    archived:[{session:'HIDDEN',active:false}]})
+  const {ui} = fixture
+  const list = sidebar(fixture)
+  await ui.refresh()
+  assert.deepEqual(list.attention(),['ONE','LOCKED','QUEUED'])
+  assert.deepEqual(list.detail('LOCKED'),['Estado incierto'])
+  assert.deepEqual(list.detail('QUEUED'),['Requiere intervención'])
+  for (const key of ['ONE','LOCKED','QUEUED','PAUSED','STALE','HIDDEN']) assert.ok(!list.rest().includes(key),key)
+  assert.equal(list.rest().filter(key => key === '').length,1)
+})
+
+test('an archived session or ticket does not come back through its blocked flow', async () => {
+  const {html,data} = ticketChatFixture()
+  const held = heldData([1,2,3],data)
+  const fixture = roleUi(html,{...held,archived:[{session:'HELD-1',active:false}],
+    queue:[{ticket:'HELD-2',status:'archived'}]})
+  const {ui,location,hashchange} = fixture
+  const list = sidebar(fixture)
+  await ui.refresh()
+  assert.deepEqual(list.attention(),['HELD-3'])
+  assert.ok(!list.rest().some(key => key.startsWith('HELD')))
+
+  // Restored, it needs attention again; archived once more, it leaves.
+  fixture.snapshot = held
+  await ui.refresh()
+  assert.deepEqual(list.attention(),['HELD-3','HELD-2','HELD-1'])
+  fixture.snapshot = {...held,archived:[{session:'HELD-1',active:false}]}
+  await ui.refresh()
+  assert.deepEqual(list.attention(),['HELD-3','HELD-2'])
+  // Opened by its link, it is listed while selected. One with a task in progress is never hidden.
+  location.hash = 'ticket=HELD-1'
+  hashchange()
+  assert.deepEqual(list.attention(),['HELD-3','HELD-2','HELD-1'])
+  fixture.snapshot = {...held,archived:[{session:'HELD-3',active:true}]}
+  await ui.refresh()
+  assert.ok(list.attention().includes('HELD-3'))
+})
+
+test('the filter counts what its list shows and says when those tickets are above', async () => {
+  const {html,data} = ticketChatFixture()
+  const fixture = roleUi(html,{...heldData([1,2],data),
+    taskStatusLabels:{qa:'En QA',dev:'En desarrollo',done:'Listo'},
+    taskStatuses:{ONE:'qa',TWO:'done',THREE:'dev','HELD-1':'dev','HELD-2':'qa'}})
+  const {ui,select} = fixture
+  const list = sidebar(fixture)
+  const filter = select('#task-filter'), note = select('#sessions-above')
+  const options = () => filter.children.map(option => option.textContent)
+  const choose = value => { filter.value = value; filter.onchange() }
+  await ui.refresh()
+  assert.deepEqual(options(),['Sin finalizar (2)','Todas las tareas (3)','En QA (1)','En desarrollo (1)','Listo (1)'])
+  assert.deepEqual(list.rest(),['','THREE','ONE'])
+  assert.equal(note.hidden,true)
+
+  // The only unfinished QA tickets left are above: the count and the list agree.
+  fixture.snapshot = {...heldData([1,2],data),taskStatusLabels:{qa:'En QA',done:'Listo'},
+    taskStatuses:{ONE:'done',TWO:'done',THREE:'done','HELD-1':'qa','HELD-2':'qa'}}
+  await ui.refresh()
+  assert.equal(options()[0],'Sin finalizar (0)')
+  assert.deepEqual(list.rest(),[''])
+  assert.equal(note.hidden,false)
+  choose('qa')
+  assert.equal(note.hidden,false)
+  choose('done')
+  assert.equal(note.hidden,true)
+  assert.deepEqual(list.rest(),['','THREE','TWO','ONE'])
+})
+
+test('a row names the local task stage in its tooltip when it differs from the flow step', async () => {
+  const {html,data} = ticketChatFixture()
+  const fixture = roleUi(html,{...heldData([1,2,3],data),taskStatusLabels:{qa:'En QA',dev:'En desarrollo'},
+    taskStatuses:{'HELD-1':'dev','HELD-2':'qa'}})
+  const list = sidebar(fixture)
+  await fixture.ui.refresh()
+  assert.equal(list.find('HELD-1').title,'HELD-1 · Bloqueado\nFlujo demo · 1/1 · En QA\nEstado local: En desarrollo')
+  for (const key of ['HELD-2','HELD-3']) assert.doesNotMatch(list.find(key).title,/Estado local/,key)
+})
 
 test('project refresh keeps notes local to each task and updates runner warnings', async () => {
   const {html,data} = ticketChatFixture()
@@ -433,7 +705,7 @@ test('project ticket chat keeps the pane open and remembers exact conversations 
   assert.equal(select('#thread-pane').hidden,true)
   assert.equal(select('#open-supervisor').hidden,false)
   click(select('#open-supervisor'))
-  assert.equal(document.activeElement,select('#thread-back'))
+  assert.equal(document.activeElement,select('#native-heading'))
   assert.doesNotMatch(transcript(),/Answer from ONE|Answer from THREE|transcript/)
   click(select('#thread-back'))
   assert.equal(document.activeElement,select('#open-supervisor'))
@@ -677,7 +949,10 @@ test('offline npm install serves Crew logs and only explicitly selected project 
   ]))
   mkdirSync(join(workspace,'.crew/operator-chat'),{recursive:true,mode:0o700})
   writeFileSync(join(workspace,'.crew/operator-chat/sessions.json'),JSON.stringify({'BOARD-003':{chat:[],dev:[threadId('1')]}}),{mode:0o600})
-  const options = {cwd:other,env:{...actor,CREW_UI_PORT:'0',CODEX_HOME:codex,CLAUDE_CONFIG_DIR:claude}}
+  // Transcript discovery must stay offline. A provider summarizing the
+  // synthetic threads can also outlive this fixture and recreate its files.
+  const options = {cwd:other,env:{...actor,CREW_UI_PORT:'0',CODEX_HOME:codex,
+    CLAUDE_CONFIG_DIR:claude,CREW_THREAD_SUMMARIES:'0',CREW_CLAUDE_BIN:join(root,'no-provider')}}
   const args = ['ui','--state-root',workspace]
   await openUi(cli,args,options,async request => {
     const page = await request()

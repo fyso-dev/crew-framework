@@ -41,10 +41,10 @@ export async function archiveView(state, liveNames) {
 
 export async function archiveSession(state, name, {running = false} = {}) {
   await withMutex(state, 'archive', async () => {
-    if (running || await locked(state, name)) throw fail('La sesión tiene una tarea en curso. Archivala cuando termine.', 409)
+    if (running || await locked(state, name)) throw fail('La sesión tiene una tarea en curso. Archívala cuando termine.', 409)
     const sessions = await load(state)
     if (sessions.has(name)) return
-    if (sessions.size >= maxArchived) throw fail('El archivo de sesiones está lleno; restaurá alguna.', 409)
+    if (sessions.size >= maxArchived) throw fail('El archivo de sesiones está lleno; restaura alguna.', 409)
     await save(state, sessions.set(name, new Date().toISOString()))
   })
 }

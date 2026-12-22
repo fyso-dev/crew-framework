@@ -30,6 +30,7 @@ import { boardReviewContext, boardReviewSnapshotDefinition, boardSnapshotDefinit
   mcpBoardSnapshot, mcpSubmitBoardReview } from './board-mcp.mjs'
 import { diagnoseSessions, readSession } from './session-read.mjs'
 import { createTicketWorktree, readWorktreeJournal } from './worktree-action.mjs'
+import { operatorRuntime } from './operator-runtime.mjs'
 
 const object = (properties, required = []) => ({type:'object', properties, required, additionalProperties:false})
 const threadProperty = {type:'string',description:'A thread UUID or its unique eight-character prefix from crew_list_threads.'}
@@ -61,13 +62,19 @@ const projectTools = (taskStatusLabels,policy,etendo) => [
       prompt:{type:'string', maxLength:1800}, model:{type:'string'}}, ['flow','task','prompt',...(policy?.requireBoard ? ['board'] : [])])},
   {name:'crew_retry_flow', description:'Retry only on explicit user instruction for this task. Check ui_snapshot.flows for canRetry and the current attemptId. Never retry automatically.',
     inputSchema:object({task:{type:'string'},attemptId:{type:'string'},confirmed:{type:'boolean',enum:[true],description:'True only when the user explicitly requested this retry.'}},['task','attemptId','confirmed'])},
+  ...(etendo ? [{name:'crew_recover_flow',
+    description:'Preview a verified existing publication or a bounded return after rejected QA in a strict Etendo flow. ' +
+      'Use the task and attemptId from the flows view. Confirm only on explicit owner instruction with the exact preview commit. ' +
+      'Recovery never pushes, merges or grants approval.',
+    inputSchema:object({task:{type:'string',pattern:ticketPattern.source},attemptId:{type:'string',pattern:uuidPattern.source},
+      confirmed:{type:'boolean'},commit:{type:'string',pattern:'^[0-9a-f]{40}$'}},['task','attemptId'])}] : []),
   {name:'crew_save_flow', description:'Create or replace a project flow template using configured agents and distinct workflow stages. Inspect ui_snapshot.flowTemplates before updating. Saving does not start work or alter runs already launched.',
     inputSchema:object({flow:{type:'string'},mode:{type:'string',enum:['create','update']},
       after:{...afterSchema,
         description:'Completion roles. Omit for both on creation or to preserve the selection on update. Use [] to disable both.'},
       steps:{type:'array',minItems:1,maxItems:12,items:object({status:{type:'string'},agent:{type:'string'},instruction:{type:'string',minLength:1,maxLength:500},
         retryable:{type:'boolean'},onRejected:{type:'string',description:'Status of an earlier step'},maxReturns:{type:'integer',minimum:1,maximum:3}},['status','agent'])}}, ['flow','mode','steps'])},
-  {name:'ui_snapshot', description:'Pending approvals require the user to decide in the UI. Only point to its button. Page state: selected ticket (empty on the overview), selected conversation, live toggle, known tickets, and the Claude sessions of the selected ticket you may continue (the operator itself is excluded).', inputSchema:object({})},
+  {name:'ui_snapshot', description:'Default returns the full page and project snapshot. For Etendo flow launch or recovery use {view:\'flows\',task?} for a compact flow-only snapshot with engine, scheduler, approvals and current stages. Pending approvals require the user to decide in the UI. Only point to its button.', inputSchema:object({view:{type:'string',enum:['flows']},task:taskProperty})},
   {name:'ui_select_ticket', description:'Ask the open Crew page to show a ticket of this project, or "none" for the project overview.',
     inputSchema:object({ticket:{type:'string', description:'A ticket from ui_snapshot.tickets, or "none"'}}, ['ticket'])},
   {name:'ui_select_session', description:'Ask the open Crew page to show a Claude session of the ticket it has selected (or "none" to close the conversation pane).',
@@ -439,6 +446,32 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           return text(await relocateSession({workspace, state, project, ticket:at, sessionId:args.session_id, apply:args.apply === true,
             agent:args.agent, model:args.model, startWithoutChanges:args.start_without_changes === true, env, chatIds:await chatIds(at), feedIds}))
         }
+        if (name === 'crew_recover_flow') {
+          if (!etendo || mode !== 'operator') return fail('Etendo operator required')
+          if (Object.keys(args).some(key => !['task','attemptId','confirmed','commit'].includes(key)) ||
+              typeof args.task !== 'string' || !ticketPattern.test(args.task) || typeof args.attemptId !== 'string' || !uuidPattern.test(args.attemptId) ||
+              (args.confirmed !== undefined && typeof args.confirmed !== 'boolean') ||
+              (args.commit !== undefined && (typeof args.commit !== 'string' || !/^[0-9a-f]{40}$/.test(args.commit))))
+            return fail('Invalid flow recovery request')
+          const caller=await resolveCaller({state})
+          if (caller?.kind !== 'claude-operator' || caller.sessionId !== chatSession ||
+              (caller.ticket && caller.ticket !== args.task)) return fail('Verified project caller required')
+          if (caller.jobThread) {
+            const {operatorJobSession,verifiedOperatorJob}=await import('./operator-jobs.mjs')
+            if (!await operatorJobSession(state,workspace,chatSession)) return fail('Verified operator job required')
+            const job=await verifiedOperatorJob({workspace,state,sessionId:chatSession,pid:caller.pid,task:args.task,scope:caller.scope})
+            if (!job || (args.confirmed===true && (job.scheduled || job.delegated)))
+              return fail('Active eligible operator job required')
+          }
+          if (args.confirmed === true) {
+            if (caller.scheduled) return fail('Scheduled turns cannot confirm flow recovery')
+            if (!args.commit) return fail('Confirmed recovery requires the exact preview commit')
+            if (caller.jobThread && caller.scope!=='thread' && caller.scope!=='global')
+              return fail('Verified operator instruction for this task required')
+          }
+          const {recoverFlow} = await import('./flows.mjs')
+          return text(await recoverFlow({state,task:args.task,attemptId:args.attemptId,confirmed:args.confirmed === true,commit:args.commit,source:'operator'}))
+        }
         if (name === 'crew_retry_flow') {
           if (mode !== 'operator') return fail('Operator required')
           const {task,attemptId,confirmed} = args
@@ -468,25 +501,44 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           return text(await setTaskStatus(state, session, status, args.handoff))
         }
         if (name === 'ui_snapshot') {
-          const ui = await readUiState(state, project)
-          const at = ui?.ticket ?? ''
-          const threads = await uiThreads(state, at, ui, await chatIds(at))
-          const {flowViews} = await import('./flows.mjs')
-          const templates = await flowCatalog(state,workspace).catch(() => ({flowVersions:{},flowAfter:{},completionRoles:[],flowError:'Check .crew/flows.json'}))
-          const flows = await flowViews(state)
+          if (typeof args !== 'object' || Array.isArray(args) || Object.keys(args).some(key => !['view','task'].includes(key)) ||
+              (args.view !== undefined && args.view !== 'flows') ||
+              (args.task !== undefined && (args.view !== 'flows' || typeof args.task !== 'string' ||
+                !(etendo ? ticketPattern : identityPattern).test(args.task)))) return fail('Invalid snapshot view')
+          if (args.view === 'flows' && mode !== 'operator') return fail('Operator required')
+          const {flowViews,listFlows} = await import('./flows.mjs')
+          const [ui,allFlows,runtime,scheduled] = await Promise.all([
+            readUiState(state, project), flowViews(state), operatorRuntime({project,env}),
+            schedulePreview(state).catch(() => null),
+          ])
+          const pending = scheduled?.filter(job => job.status === 'pending')
+          const now = Date.now()
+          const daguRuns = allFlows.filter(run => run.dagu).length
+          const flowEngine = {name:'dagu',startup:'on-demand',daguRuns,legacyRuns:allFlows.length-daguRuns}
+          const scheduler = {running:runtime?.schedulerRunning ?? (ui?.fresh ? ui.schedulerRunning ?? null : null),
+            pending:pending?.length ?? null, overdue:pending?.filter(job => Date.parse(job.dueAt) <= now).length ?? null}
+          const flows = args.task === undefined ? allFlows : allFlows.filter(run => run.task === args.task)
           const pendingApprovals = flows.filter(run => run.status === 'approval' && run.approval)
             .map(run => ({...run.approval, task:run.task, step:run.step}))
+          const overview = {project:basename(workspace),flowEngine,scheduler,pendingApprovals,
+            ...(runtime?.runnerVersion ? {runnerVersion:runtime.runnerVersion} : {})}
+          if (args.view === 'flows') {
+            return text({...overview,flowNames:await listFlows(state),flows:flows.map(run => ({
+              task:run.task,flow:run.flow,step:run.step,status:run.status,attemptId:run.attemptId,
+              stage:run.steps[run.step-1].status,agent:run.steps[run.step-1].agent,canRetry:run.canRetry,
+              ...(run.retryReason ? {retryReason:run.retryReason} : {}),
+              ...(run.reason ? {reason:run.reason} : {}),...(run.dagu ? {dagu:run.dagu} : {}),
+            }))})
+          }
+          const at = ui?.ticket ?? ''
+          const threads = await uiThreads(state, at, ui, await chatIds(at))
+          const templates = await flowCatalog(state,workspace).catch(() => ({flowVersions:{},flowAfter:{},completionRoles:[],flowError:'Check .crew/flows.json'}))
           const names = await projectSessionNames(state)
           if (etendo) names.push(...flows.map(run => run.task))
           const observed = await groupedTaskView(state,names)
           const extra = (ui?.tickets ?? []).filter(name => !Object.hasOwn(observed.sessionGroups,name))
           const view = extra.length ? await groupedTaskView(state,[...names,...extra]) : observed
-          const scheduled = await schedulePreview(state).catch(() => null)
-          const pending = scheduled?.filter(job => job.status === 'pending')
-          const now = Date.now()
-          const scheduler = {running:ui?.fresh ? ui.schedulerRunning ?? null : null,
-            pending:pending?.length ?? null, overdue:pending?.filter(job => Date.parse(job.dueAt) <= now).length ?? null}
-          return text({...templates, flows, pendingApprovals, ...await queueField(null), ...view, scheduler, project:basename(workspace), connected:Boolean(ui?.fresh), ageMs:ui ? Date.now() - ui.at : null, selectedTicket:ui?.ticket ?? '', tickets:ui?.tickets ?? [],
+          return text({...templates, flows, ...await queueField(null), ...view, ...overview, connected:Boolean(ui?.fresh), ageMs:ui ? Date.now() - ui.at : null, selectedTicket:ui?.ticket ?? '', tickets:ui?.tickets ?? [],
             selectedSession:threads.some(item => item.sessionId === ui?.session) ? ui.session : '', live:ui?.live ?? null,
             threads, recentActions:ui?.acks ?? [], ...(ui?.fresh ? {} : {hint:'The Crew page is not open on this project'})})
         }
