@@ -1251,7 +1251,8 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
   #catalog-controls button { height:44px; }
   #task-status, #conversation-role { min-height:44px; }
   .gantt-row a.session-link, #task-pull-requests a { display:inline-flex; align-items:center; min-height:44px; }
-  #task-review-result summary, .thread-history > summary, .live-crew > summary { min-height:44px; padding-block:13px; }
+  #task-review-result summary, .thread-history > summary, .live-crew > summary, .action-commands > summary { min-height:44px; padding-block:13px; }
+  .inspection-row h3 a, #board-items a[data-audit-task] { display:inline-flex; align-items:center; min-height:44px; }
 }
 </style>
 <dialog id="start-session" aria-labelledby="start-title"><form id="start-form">
@@ -1397,7 +1398,7 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 </section><section id="actions" aria-label="Acciones propuestas" hidden>
 <div class="card">
   <div><h2>Acciones propuestas</h2><small id="actions-summary"></small></div>
-  <p class="action-note">Copiar un comando deja la propuesta pendiente. Revisá la acción completa y confirmá la decisión en una terminal del servidor, localmente o por SSH.</p>
+  <p class="action-note">Copiar un comando deja la propuesta pendiente. Revisa la acción completa y confirma la decisión en una terminal del servidor, localmente o por SSH.</p>
 </div>
 <p id="actions-feedback" role="status"></p>
 <div id="actions-pending"></div>
@@ -2683,8 +2684,8 @@ function humanActionCommands(action) {
   if (!run || !reject) return null;
   const details = element('details',undefined,'action-commands');
   details.append(element('summary','Copiar comando'),element('p',humanActionCliPrefix(humanActionList.cliPrefix) ?
-    'Pegá el comando en una terminal del servidor de este proyecto, localmente o por SSH.' :
-    'Pegá el comando en una terminal abierta en la carpeta del proyecto y confirmá allí.','action-note'));
+    'Pega el comando en una terminal del servidor de este proyecto, localmente o por SSH.' :
+    'Pega el comando en una terminal abierta en la carpeta del proyecto y confirma allí.','action-note'));
   const status = element('p',undefined,'action-note action-copy-status');
   status.setAttribute('role','status');
   for (const [decision,label,command] of [['run',action.kind === 'manual' ? 'Registrar como hecha' : 'Ejecutar',run],['reject','Rechazar',reject]]) {
@@ -2707,7 +2708,7 @@ function humanActionCommands(action) {
       }
       try {
         await navigator.clipboard.writeText(command);
-        status.textContent = 'Comando copiado. Pegalo en tu terminal.';
+        status.textContent = 'Comando copiado. Pégalo en tu terminal.';
       } catch {
         if (!current()) {
           status.textContent = 'La propuesta ya no está vigente o la cola cambió.';
@@ -2715,7 +2716,7 @@ function humanActionCommands(action) {
         }
         text.focus();
         text.select();
-        status.textContent = 'Comando seleccionado. Copialo y pegalo en tu terminal.';
+        status.textContent = 'Comando seleccionado. Cópialo y pégalo en tu terminal.';
       }
     };
     controls.append(button);
@@ -4383,7 +4384,7 @@ function inspectionRow(title, state, fields, next, reasons = []) {
   const heading = element('h3');
   heading.append(title);
   const status = element('span',inspectionLevels.get(state) ?? 'Sin verificar','pill ' +
-    (state === 'ready' || state === 'merged' ? 'soft' : state === 'blocked' ? 'danger' : 'line'));
+    (state === 'ready' || state === 'merged' ? 'ok' : state === 'blocked' ? 'down' : 'line'));
   header.append(heading,status);
   const list = element('dl');
   for (const [label, ...values] of fields) {
@@ -4451,7 +4452,7 @@ function renderTaskInspection(ticket) {
     openInspection.controller?.abort();
     openInspection = {...openInspection, controller:null, signature:inspectionContext.signature};
     inspectResult.replaceChildren();
-    inspectStatus.textContent = 'Cambiaron los PR vinculados. Actualizá la consulta.';
+    inspectStatus.textContent = 'Cambiaron los PR vinculados. Actualiza la consulta.';
     inspectRefresh.disabled = !urls.length;
   }
   return urls;
@@ -4475,7 +4476,7 @@ async function refreshTaskInspection() {
     if (result.task !== task) throw Error('La consulta devolvió otra tarea.');
     const isDelivery = kind === 'delivery';
     if (isDelivery && inspectionLinkKey(result.links ?? []) !== signature) {
-      inspectStatus.textContent = 'Cambiaron los PR vinculados. Actualizá la consulta.';
+      inspectStatus.textContent = 'Cambiaron los PR vinculados. Actualiza la consulta.';
       return;
     }
     const rows = isDelivery ? result.pulls : result.repositories;
@@ -4487,7 +4488,7 @@ async function refreshTaskInspection() {
       [element('p',isDelivery ? 'La tarea no tiene PR vinculados.' : 'El proyecto no tiene repositorios configurados para esta tarea.')]));
   } catch (error) {
     if (openInspection === current && inspectionDialog.open) inspectStatus.textContent =
-      error.name === 'TimeoutError' ? 'La consulta tardó demasiado. Volvé a intentar.' : error.message || 'No se pudo completar la consulta.';
+      error.name === 'TimeoutError' ? 'La consulta tardó demasiado. Vuelve a intentar.' : error.message || 'No se pudo completar la consulta.';
   } finally {
     if (openInspection === current) {
       current.controller = null;

@@ -42,29 +42,29 @@ function cleanupProposal(item, config) {
   const owner = recommendation.owner
   const proposal = (kind, action) => ({id:item.id, kind, action, owner})
   if (item.delivered)
-    return proposal('delivery', 'Validá el merge y los checks antes de decidir el cierre del issue.')
+    return proposal('delivery', 'Valida el merge y los checks antes de decidir el cierre del issue.')
   if (recommendation.category === 'STALE')
     return proposal('stale', recommendation.reason === 'datadog'
-      ? 'Revisá la ventana sin recurrencias y decidí si corresponde cerrar o reclasificar.'
-      : 'Confirmá si el issue sigue vigente con su responsable y decidí cómo clasificarlo.')
+      ? 'Revisa la ventana sin recurrencias y decide si corresponde cerrar o reclasificar.'
+      : 'Confirma si el issue sigue vigente con su responsable y decide cómo clasificarlo.')
   if (prs.some(pr => !pr.linkVerified || !pr.repo || !pr.number))
-    return proposal('owner', 'Confirmá qué PR corresponde al issue y completá el vínculo verificable.')
+    return proposal('owner', 'Confirma qué PR corresponde al issue y completa el vínculo verificable.')
   if (prs.some(pr => pr.state === 'CLOSED'))
-    return proposal('owner', 'Revisá los PR cerrados sin merge y definí si queda trabajo pendiente.')
+    return proposal('owner', 'Revisa los PR cerrados sin merge y define si queda trabajo pendiente.')
   const open = prs.filter(pr => pr.state === 'OPEN')
   if (open.some(pr => pr.mergeable === 'CONFLICTING'))
-    return proposal('pipeline', 'Revisá los conflictos del PR abierto con su responsable.')
+    return proposal('pipeline', 'Revisa los conflictos del PR abierto con su responsable.')
   if (open.some(pr => ['FAILURE', 'ERROR'].includes(pr.checks)))
-    return proposal('pipeline', 'Revisá los checks fallidos en el head del PR abierto.')
+    return proposal('pipeline', 'Revisa los checks fallidos en el head del PR abierto.')
   if (open.length)
-    return proposal('pipeline', 'Seguí el PR abierto y verificá su revisión, CI y merge.')
+    return proposal('pipeline', 'Sigue el PR abierto y verifica su revisión, CI y merge.')
   if (prs.length || item.evidence.some(row => row.kind === 'dagu'))
-    return proposal('owner', 'Completá la evidencia de entrega y confirmá el resultado con su responsable.')
+    return proposal('owner', 'Completa la evidencia de entrega y confirma el resultado con su responsable.')
   if (ticket)
-    return proposal('pipeline', `Revisá el estado de ${ticket} y vinculá el PR correspondiente si existe.`)
+    return proposal('pipeline', `Revisa el estado de ${ticket} y vincula el PR correspondiente si existe.`)
   return proposal('needs-ticket', config.ticketField || config.ticketPrefix
-    ? 'Buscá y vinculá el ticket existente. Si no aparece, confirmá si corresponde crearlo.'
-    : 'Hacé el triage del issue y definí cómo registrar el seguimiento.')
+    ? 'Busca y vincula el ticket existente. Si no aparece, confirma si corresponde crearlo.'
+    : 'Haz el triage del issue y define cómo registrar el seguimiento.')
 }
 
 function cleanupAudit(items, pending, config) {

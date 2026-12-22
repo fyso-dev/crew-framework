@@ -590,7 +590,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     if (Object.hasOwn(targets,task) && changes.some(([before, after]) => {
       const previousTask = visibleTask(before), currentTask = visibleTask(after)
       return previousTask !== currentTask && (previousTask === task || currentTask === task)
-    })) throw inspectionChanged('Cambió el vínculo de las conversaciones. Actualizá la página y volvé a consultar.')
+    })) throw inspectionChanged('Cambió el vínculo de las conversaciones. Actualiza la página y vuelve a consultar.')
     return targets
   }
   async function planAvailability() {
@@ -631,7 +631,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       }
       const latest = await currentInspectionTargets(task,coldInspection)
       if (!Object.hasOwn(latest, task) || JSON.stringify(latest[task]) !== JSON.stringify(urls))
-        throw inspectionChanged('La tarea o sus PR vinculados cambiaron durante la consulta. Volvé a consultar.')
+        throw inspectionChanged('La tarea o sus PR vinculados cambiaron durante la consulta. Vuelve a consultar.')
       return json(200, result)
     } catch (error) {
       if (error.status === 400 || error.status === 409) return json(error.status, {error:error.message})

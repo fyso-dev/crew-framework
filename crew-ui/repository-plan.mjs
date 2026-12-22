@@ -20,7 +20,7 @@ const relativePath = path => typeof path === 'string' && (path === '.' || path.l
 const branchName = branch => typeof branch === 'string' && branch.length <= 250 && branch !== '@' &&
   !branch.startsWith('-') && !branch.endsWith('.') && !branch.includes('..') &&
   branch.split('/').every(part => /^[\w@+.-]+$/.test(part) && !part.startsWith('.') && !part.endsWith('.lock'))
-const policyError = (file, reason) => Object.assign(Error(`${reason} Revisá ${file}.`), {code:'repository_policy', status:400})
+const policyError = (file, reason) => Object.assign(Error(`${reason} Revisa ${file}.`), {code:'repository_policy', status:400})
 
 // Etendo's worktree layout is also used for its ticket settings. Other legacy
 // PR policies have no checkout inside the ticket root.
@@ -161,8 +161,8 @@ async function inspectRepository(workspace, root, expectedBranch, definition) {
   const blocked = (reason, action) => result('blocked', reason, action)
   let dir
   try { dir = await plainDirectory(root, join(root, path)) } catch (error) {
-    if (error.code === 'ENOENT') return result('missing', 'Falta el checkout en la ruta configurada.', 'Prepará el checkout de este repositorio dentro de la tarea.')
-    return blocked('La ruta del repositorio no es un directorio seguro.', 'Revisá la ubicación configurada del repositorio.')
+    if (error.code === 'ENOENT') return result('missing', 'Falta el checkout en la ruta configurada.', 'Prepara el checkout de este repositorio dentro de la tarea.')
+    return blocked('La ruta del repositorio no es un directorio seguro.', 'Revisa la ubicación configurada del repositorio.')
   }
 
   const signal = AbortSignal.timeout(5000)
@@ -170,7 +170,7 @@ async function inspectRepository(workspace, root, expectedBranch, definition) {
   try {
     const gitdir = await gitDirectory(workspace, dir)
     if (await realpath(await run('rev-parse', '--show-toplevel')) !== dir)
-      return blocked('La ruta no es la raíz de su propio checkout Git.', 'Revisá la ubicación configurada del repositorio.')
+      return blocked('La ruta no es la raíz de su propio checkout Git.', 'Revisa la ubicación configurada del repositorio.')
     const branch = await optional(run('symbolic-ref', '--quiet', 'HEAD'))
     const head = await run('rev-parse', '--verify', 'HEAD^{commit}')
     if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) throw Error('invalid HEAD')
@@ -178,31 +178,31 @@ async function inspectRepository(workspace, root, expectedBranch, definition) {
     if (branch?.startsWith('refs/heads/') && branchName(branch.slice(11))) row.branch = branch.slice(11)
     const remote = await optional(run('remote', 'get-url', '--all', 'origin'), 2)
     if (originRepo(remote) !== repo.toLowerCase())
-      return blocked('El origin del checkout no coincide con el repositorio configurado.', 'Verificá el remoto origin del checkout.')
+      return blocked('El origin del checkout no coincide con el repositorio configurado.', 'Verifica el remoto origin del checkout.')
     if (!row.branch || (expectedBranch && row.branch !== expectedBranch))
-      return blocked('El checkout no está en la rama esperada de la tarea.', 'Confirmá la rama de trabajo y preservá los cambios locales antes de cambiarla.')
+      return blocked('El checkout no está en la rama esperada de la tarea.', 'Confirma la rama de trabajo y preserva los cambios locales antes de cambiarla.')
 
     for (const marker of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer', 'BISECT_START']) {
       const found = await lstat(join(gitdir, marker)).catch(error => { if (error.code !== 'ENOENT') throw error })
-      if (found) return blocked('Hay una operación Git en curso.', 'Revisá la operación y preservá los cambios locales.')
+      if (found) return blocked('Hay una operación Git en curso.', 'Revisa la operación y preserva los cambios locales.')
     }
-    if (await worktreeStatus(run)) return blocked('El checkout tiene cambios locales.', 'Revisá y preservá tu trabajo antes de preparar el repositorio.')
+    if (await worktreeStatus(run)) return blocked('El checkout tiene cambios locales.', 'Revisa y preserva tu trabajo antes de preparar el repositorio.')
     if (requireCurrentBase) {
       const ref = `refs/remotes/origin/${base}`
       if (await optional(run('show-ref', '--verify', '--quiet', ref)) === null)
-        return blocked(`No hay una referencia local de origin/${base}.`, 'Verificá y actualizá la referencia de la base antes de preparar el repositorio.')
+        return blocked(`No hay una referencia local de origin/${base}.`, 'Verifica y actualiza la referencia de la base antes de preparar el repositorio.')
       if (await optional(run('merge-base', '--is-ancestor', ref, row.head)) === null)
-        return blocked(`La rama no contiene la referencia local de origin/${base}.`, 'Revisá cómo integrar la base preservando los cambios locales.')
+        return blocked(`La rama no contiene la referencia local de origin/${base}.`, 'Revisa cómo integrar la base preservando los cambios locales.')
     }
-    return result('ready', requireCurrentBase ? `La rama contiene la referencia local de origin/${base}.` : 'El checkout y su rama local están verificados.', 'Continuá con este checkout.')
+    return result('ready', requireCurrentBase ? `La rama contiene la referencia local de origin/${base}.` : 'El checkout y su rama local están verificados.', 'Continúa con este checkout.')
   } catch {
-    return blocked('No se pudo verificar el checkout Git.', 'Revisá que sea un checkout completo y accesible.')
+    return blocked('No se pudo verificar el checkout Git.', 'Revisa que sea un checkout completo y accesible.')
   }
 }
 
 /** Inspect each configured checkout without starting or changing a worktree. */
 export async function previewRepositoryPlan({workspace, state, task, etendo = false, adapters = createAdapterRegistry({etendo})}) {
-  if (typeof task !== 'string' || !identityPattern.test(task)) throw Object.assign(Error('Indicá una tarea válida.'), {status:400})
+  if (typeof task !== 'string' || !identityPattern.test(task)) throw Object.assign(Error('Indica una tarea válida.'), {status:400})
   const definitions = (await repositoryDefinitions({workspace, state, task, etendo})).filter(row => row.path !== null)
   if (!definitions.length) return {task, repositories:[]}
   const workspaceReal = await workspaceRoot(workspace)
@@ -218,7 +218,7 @@ export async function previewRepositoryPlan({workspace, state, task, etendo = fa
   } catch (error) {
     const missing = error.code === 'ENOENT'
     const reason = missing ? 'Falta el directorio de trabajo de la tarea.' : 'No se pudo verificar el directorio de trabajo de la tarea.'
-    const action = missing && adapter?.id === 'etendo' ? 'Usá la acción de crear el worktree de la tarea.' : 'Revisá el directorio de trabajo del adaptador.'
+    const action = missing && adapter?.id === 'etendo' ? 'Usa la acción de crear el worktree de la tarea.' : 'Revisa el directorio de trabajo del adaptador.'
     return {task, repositories:definitions.map(({repo, path, base}) => ({repo, path, base, branch:null, head:null,
       status:missing ? 'missing' : 'blocked', reason, action}))}
   }

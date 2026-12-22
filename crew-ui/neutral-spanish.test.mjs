@@ -15,6 +15,8 @@ const words = [
   'traé ubicá usá vení verificá volvé',
   'abrilo acordate archivala borralo contame copiala decime dejalo dejame explicame fijate guardalo hacelo mandame',
   'pasame pedile ponete revisalo sumate verificalo',
+  'corregí decidí definí validá vinculá prepará continuá pegá',
+  'pegalo copialo',
   'acá recién planilla',
 ].join(' ').split(' ')
 // "Elegí" or "escribí" are also the first person in the past. What people and agents write is data the page shows, not
