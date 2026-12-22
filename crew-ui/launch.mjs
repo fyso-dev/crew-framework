@@ -8,7 +8,7 @@ import { constants } from 'node:fs'
 import { mkdir, open, readFile, realpath, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { assertStandalone, guardsSession, policyFor, verifyClaimedCiJob, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
+import { assertStandalone, guardsSession, policyFor, verifyClaimedResume, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
 import { capacity, wipConfig } from '../tools/wip.mjs'
 import { agentContext } from '../tools/agent-context.mjs'
 import { goalHeader, goalInput, projectGoal } from '../tools/project-goal.mjs'
@@ -71,19 +71,19 @@ export async function launch(options) {
   const {state, ticket, flow, flowJob, agent, model, resume, newSessionId} = options
   const policy = await policyFor(state)
   const trustedSupervisor = options.trustedSupervisor === true && agent === 'supervisor' && !flow && !resume && options.adapter?.id === 'generic'
-  const start = ciPriorLaunch => launchSession({...options,trustedSupervisor,ciPriorLaunch})
+  const start = priorLaunch => launchSession({...options,trustedSupervisor,priorLaunch})
   if (!flow && !await guardsSession(state,ticket,policy)) return start()
   if (typeof ticket !== 'string' || !identityPattern.test(ticket)) throw Error('Invalid session')
   return withTaskClaim(state, ticket, async () => {
     if (flow) {
       if (!flowJob || flowJob.target.session !== ticket || flowJob.target.agent !== agent ||
           flowJob.target.model !== model || flowJob.prompt !== options.prompt ||
-          (resume ? (!flowJob.ciResume || options.sessionId !== flowJob.nativeId || newSessionId !== undefined) :
-            (Object.hasOwn(flowJob,'ciResume') || flowJob.nativeId !== newSessionId)))
+          (resume ? (Boolean(flowJob.ciResume) === Boolean(flowJob.humanResume) || options.sessionId !== flowJob.nativeId || newSessionId !== undefined) :
+            (Object.hasOwn(flowJob,'ciResume') || Object.hasOwn(flowJob,'humanResume') || flowJob.nativeId !== newSessionId)))
         throw Error('Expected the exact reserved flow attempt')
-      if (resume) await verifyClaimedCiJob(state,flowJob)
-      const ciPriorLaunch = await verifyReservedJob(state,flowJob)
-      return start(ciPriorLaunch)
+      if (resume) await verifyClaimedResume(state,flowJob)
+      const priorLaunch = await verifyReservedJob(state,flowJob)
+      return start(priorLaunch)
     } else {
       await assertStandalone(state,ticket,agent,trustedSupervisor)
       if (resume && uuidPattern.test(options.sessionId ?? '') && (await readLaunchRecord(state,ticket,options.sessionId))?.trustedSupervisor)
@@ -119,7 +119,7 @@ async function crewRole(workspace, agent) {
     text.replace(/^---\n[\s\S]*?\n---\n/, '').trim()
 }
 
-async function launchSession({workspace, state, project, ticket, trustedSupervisor, flow = false, flowJob, ciPriorLaunch, adapter = etendoAdapter, etendoProject = adapter.id === 'etendo', prompt, agent, model, sessionId, resume, env, chatIds, newSessionId, expectedTarget, claudeRoot = claudeProjectsRoot(env)}) {
+async function launchSession({workspace, state, project, ticket, trustedSupervisor, flow = false, flowJob, priorLaunch, adapter = etendoAdapter, etendoProject = adapter.id === 'etendo', prompt, agent, model, sessionId, resume, env, chatIds, newSessionId, expectedTarget, claudeRoot = claudeProjectsRoot(env)}) {
   const scope = ticket
   ;(adapter.validateScope ?? genericAdapter.validateScope)(scope)
   if (typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > maxText) throw Error('Invalid prompt')
@@ -146,7 +146,7 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
   let cwd = base, exception = null
   const previousLaunch = resume ? await readLaunchRecord(state,scope,sessionId) : null
   if (previousLaunch?.boardReview) throw Error('Schedule a new conversation for the next board review')
-  if (previousLaunch?.flowJobId && !ciPriorLaunch) throw Error('Flow sessions require a reserved continuation')
+  if (previousLaunch?.flowJobId && !priorLaunch) throw Error('Flow sessions require a reserved continuation')
   if (resume && adapter.id !== 'etendo') {
     if (!await knownSession(state, scope, 'dev', sessionId) || !previousLaunch || previousLaunch.ticket !== scope ||
         previousLaunch.sessionId !== sessionId || previousLaunch.adapter !== adapter.id || previousLaunch.root !== root)
@@ -157,13 +157,16 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
     cwd = await contained(root, placed.cwd, 'Launch directory')
     exception = placed.exception ?? null
   }
-  const previousJobId = flowJob?.ciResume?.previousJobId
-  if (flow && resume && (!ciPriorLaunch || !previousLaunch || previousLaunch.resume || previousLaunch.trustedSupervisor ||
-      (previousLaunch.flowJobId ?? previousJobId) !== (ciPriorLaunch.flowJobId ?? previousJobId) || previousLaunch.pid !== ciPriorLaunch.pid ||
-      previousLaunch.started !== ciPriorLaunch.started || previousLaunch.ticket !== scope || previousLaunch.sessionId !== sessionId ||
+  const previousJobId = (flowJob?.humanResume ?? flowJob?.ciResume)?.previousJobId
+  // A conversation with a person is resumed round after round, so its prior launch may itself be a resume, but
+  // only the one recorded for the named attempt. A CI wait still resumes an original launch only.
+  const resumedPrior = previousLaunch?.resume && !(flowJob?.humanResume && previousLaunch.flowJobId === previousJobId)
+  if (flow && resume && (!priorLaunch || !previousLaunch || resumedPrior || previousLaunch.trustedSupervisor ||
+      (previousLaunch.flowJobId ?? previousJobId) !== (priorLaunch.flowJobId ?? previousJobId) || previousLaunch.pid !== priorLaunch.pid ||
+      previousLaunch.started !== priorLaunch.started || previousLaunch.ticket !== scope || previousLaunch.sessionId !== sessionId ||
       previousLaunch.agent !== agent || previousLaunch.model !== model || previousLaunch.adapter !== adapter.id ||
       previousLaunch.cwd !== cwd || previousLaunch.root !== root || previousLaunch.worktree !== (target.worktree ?? root) ||
-      ciPriorLaunch.cwd !== cwd || ciPriorLaunch.root !== root || ciPriorLaunch.worktree !== previousLaunch.worktree))
+      priorLaunch.cwd !== cwd || priorLaunch.root !== root || priorLaunch.worktree !== previousLaunch.worktree))
     throw Error('Prior stage launch target or identity changed')
   await (adapter.preflight ?? (() => {}))({workspace, scope, target})
   const id = resume ? sessionId : newSessionId ?? randomUUID()
@@ -240,7 +243,7 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
       ...(boardReview ? ['--tools', '', '--strict-mcp-config'] : []), '--allowedTools', ...allowed, ...(steward ? ['--settings', JSON.stringify(stewardSettings())] : []), ...(prepared?.flags ?? []), ...(resume ? ['--resume', id] : ['--session-id', id])]
     const run = adapter.invocation({workspace, scope, label, claude, target:{...target, cwd}, env})
     const flowJobId = flow && flowJob?.flow === true ? flowJob.id : undefined
-    if (ciPriorLaunch) await archiveFlowLaunchRecord(state,flowJob.ciResume.previousJobId,previousLaunch)
+    if (priorLaunch) await archiveFlowLaunchRecord(state,previousJobId,previousLaunch)
     const outputFlags = flowJobId ? constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK : 'a'
     const log = await open(join(state, 'operator-chat', `${scope}-${id}.log`), outputFlags, 0o600)
     let offsets, child

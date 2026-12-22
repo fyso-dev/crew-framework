@@ -17,6 +17,7 @@ import {advanceCiWaits, advanceFlows, decideApproval, flowAfter, flowSpec, flowT
 import {genericAdapter} from './launch-adapters.mjs'
 import {launch} from './launch.mjs'
 import {developmentRoles, flowCatalog, rolePath, writeLaunchRecord} from './operator.mjs'
+import {approvePlan, readPlan} from './plan-approval.mjs'
 import {runDue} from './scheduler.mjs'
 import {readWorkflow, taskView} from './task-status.mjs'
 
@@ -70,6 +71,17 @@ function engine(p) {
   }
   const view = async task => (await flowViews(p.state)).find(run => run.task === task)
   return {jobs, tick, view}
+}
+
+// A design stage ends with OK only on an approved plan. The page records approvals; this records one the same way.
+async function approve(p, task) {
+  const path = join(p.state,'flows',task+'.json')
+  const run = JSON.parse(await readFile(path,'utf8'))
+  await mkdir(join(p.workspace,run.plan,'..'),{recursive:true})
+  await writeFile(join(p.workspace,run.plan),'## Goal\nUnit fixture\n')
+  const plan = await readPlan({root:p.workspace, path:run.plan})
+  run.planApproval = await approvePlan({state:p.state, task, attemptId:run.jobId, plan, shownSha256:plan.sha256})
+  await writeFile(path,JSON.stringify(run))
 }
 
 test('extends resolves to design, dev, review, qa', () => {
@@ -453,7 +465,8 @@ test('an extended run keeps its version past queuing', async t => {
   }
   await startFlow({...p, flow:'designed', task, prompt:'Unit fixture'})
   const {version} = await view(task)
-  // Verified before launch, checked and advanced after it. The designer's OK is faked until approval exists.
+  // Verified before launch, checked and advanced after it.
+  await approve(p,task)
   await tick()
   assert.deepEqual(await state(),[2,'queued',''])
   await tick('Stuck\nCREW_RESULT: BLOCKED\n')
@@ -526,6 +539,7 @@ for (const [change, edit] of [['broken', '{ not json'], ['without its extends en
     const {tick, view, jobs} = engine(p)
     const task = 'sample-10'
     await startFlow({...p, flow:'designed', task, prompt:'Unit fixture'})
+    await approve(p,task)
     if (stage === 'dev') await tick()
     assert.equal((await view(task)).steps[(await view(task)).step-1].status,stage)
     await writeFile(join(p.state,'flows.json'),edit)

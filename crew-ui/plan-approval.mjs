@@ -3,7 +3,7 @@
 import {createHash, randomUUID} from 'node:crypto'
 import {constants} from 'node:fs'
 import {lstat, mkdir, open, realpath, rename, rm, writeFile} from 'node:fs/promises'
-import {dirname, isAbsolute, join} from 'node:path'
+import {basename, dirname, isAbsolute, join, posix} from 'node:path'
 import {identityPattern, writeJson} from './operator.mjs'
 
 const maxPlan = 262144
@@ -172,6 +172,16 @@ async function writeAtomic(file, bytes, mode) {
     await writeFile(temporary, bytes, {flag:'wx', mode})
     await rename(temporary, file)
   } finally { await rm(temporary, {force:true}) }
+}
+
+// Crew's own files beside the plan (answers, the recorded conversation), under the same path rules.
+export async function writeBesidePlan({root, path, name, text}) {
+  if (typeof path !== 'string' || basename(path) === name) refuse('Unsafe plan path')
+  const file = await locate(root, posix.join(posix.dirname(path), name), {create:true})
+  const current = await lstat(file).catch(error => { if (error.code !== 'ENOENT') throw error })
+  if (current && !current.isFile() || await realpath(dirname(file)) !== dirname(file)) refuse('Unsafe plan path')
+  // Renaming replaces whatever holds the name, so it never writes through a link.
+  await writeAtomic(file, Buffer.from(text, 'utf8'), 0o600)
 }
 
 // Caller holds the task claim. `plan` is read again when the person confirms; `shownSha256` is what they saw.
