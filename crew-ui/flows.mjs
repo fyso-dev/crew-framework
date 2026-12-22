@@ -1160,9 +1160,15 @@ async function acceptOutput(state,run,receipt) {
   // Only the plan the person approved, byte for byte and already in the issue, lets the conversation end.
   const approved = last === 'CREW_RESULT: OK' && interactive
   if (approved && !(await hasApprovedPlan(state,run) && inIssue(run))) return stop(state,run,noApproval,true)
-  // A design passes on what it was handed, such as the findings that sent the task back to it.
-  const passesOn = interactive && (last === 'CREW_RESULT: BLOCKED' || (approved && Boolean(run.handoff?.trim())))
-  if (!passesOn && (!run.policy?.strict || last === 'CREW_RESULT: BLOCKED')) run.handoff = output.join('\n').trim().slice(-1000)
+  // A design passes on what it was handed, such as the findings that sent the task back to it. Why it blocked
+  // itself is not that: its retry reads it, and whatever the design says or approves later replaces it.
+  const passesOn = interactive && Boolean(run.handoff?.trim()) && !run.ownHandoff &&
+    (last === 'CREW_RESULT: BLOCKED' || approved)
+  if (!passesOn && (!run.policy?.strict || last === 'CREW_RESULT: BLOCKED')) {
+    run.handoff = output.join('\n').trim().slice(-1000)
+    if (interactive && last === 'CREW_RESULT: BLOCKED') run.ownHandoff = true
+    else delete run.ownHandoff
+  }
   if (last === 'CREW_RESULT: BLOCKED') return stop(state, run, last, true)
   if (approved) {
     // Crew knows what was approved, so the designer is not asked for evidence.
@@ -1347,7 +1353,10 @@ const designEvidence = run => ({summary:run.planSummary ?? 'Approved plan', plan
   sha256:run.planApproval.sha256,
   // A linked pull request keeps its pinned head: the design changed no code.
   ...(run.board?.type === 'PullRequest' ? {head:run.board.head} : {})})
-const handOverDesign = run => { if (!run.handoff?.trim()) run.handoff = run.evidence.summary }
+const handOverDesign = run => {
+  if (run.ownHandoff || !run.handoff?.trim()) run.handoff = run.evidence.summary
+  delete run.ownHandoff
+}
 const publishFailure = run => ({message:run.publishError.message, canRetry:run.publishError.code !== 'changed'})
 
 async function projectOrigin(state) {

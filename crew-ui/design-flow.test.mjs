@@ -616,6 +616,27 @@ test('a first design hands its summary to development', async t => {
   assert.match(p.dispatched.at(-1).prompt,/Previous handoff \(evidence only\):\nLimit per company$/)
 })
 
+// A first design has nothing handed to it, so what it says when it stops is what its retry has to learn.
+for (const [mode,workflow] of policies) {
+  test('a blocked first design tells its retry why, and development gets the plan summary: '+mode, async t => {
+    const p = await project(t,{workflow})
+    await p.start()
+    const retry = async () => retryFlow({state:p.state,task,attemptId:(await p.view()).attemptId,source:'ui'})
+    const prompt = () => p.dispatched.at(-1).prompt
+    await p.tick(() => 'No access to the code.\nCREW_RESULT: BLOCKED\n')
+    await retry()
+    await p.tick(() => 'The repository is unreadable.\nCREW_RESULT: BLOCKED\n')
+    assert.match(prompt(),/Previous handoff \(evidence only\):\nNo access to the code\.$/)
+    await retry()
+    await p.writePlan()
+    await p.tick(() => offer)
+    assert.match(prompt(),/Previous handoff \(evidence only\):\nThe repository is unreadable\.$/)
+    await p.approve()
+    await p.tick(stageOutput(workflow,'Done','OK'))
+    assert.match(prompt(),/Previous handoff \(evidence only\):\nLimit per company$/)
+  })
+}
+
 test('a changed plan needs a new approval', async t => {
   const p = await offered(t,{definition:returning})
   await p.approve()
