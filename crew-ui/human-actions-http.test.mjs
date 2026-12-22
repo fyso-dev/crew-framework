@@ -9,6 +9,7 @@ import {startGlobalUi} from './server.mjs'
 import {crewScript, TerminalUnavailable} from './human-action-terminal.mjs'
 import {getHumanAction,proposeHumanAction} from './human-actions.mjs'
 import {markersPresent} from './human-action-guard.mjs'
+import {digestOf,proposalFields,validateStoredProposal} from './human-action-schema.mjs'
 import {saveFlow} from './flows.mjs'
 
 // The queue reader and the terminal opener are recording stubs: no real store is read and no terminal is ever opened.
@@ -72,6 +73,110 @@ async function fixture(t, {records, failList = false, open, projectNames = [], r
   const post = (body, headers) => call('human-actions/terminal', {method:'POST', body, headers})
   return {workspace,state,store,reads,opened,call,post,link,projects,drain:() => server.drain()}
 }
+
+const decidedAt = day => `2026-12-${String(day).padStart(2,'0')}T10:00:00Z`
+const owner = {user:'Owner',uid:501}
+
+async function actionAudit(state,number,{proposal = {},decision = 'approved',day = 3,reason,status,note} = {}) {
+  const action = record(number,proposal)
+  const {id,createdAt,createdBy} = action
+  const fields = {id,createdAt,createdBy,...validateStoredProposal(Object.fromEntries(proposalFields.map(key => [key,action[key]])))}
+  const digest = digestOf(fields)
+  const dir = join(state,'human-actions',id)
+  await mkdir(dir,{recursive:true,mode:0o700})
+  const write = (file,value) => writeFile(join(dir,file),JSON.stringify(value),{mode:0o600})
+  await write('proposal.json',{version:1,...fields,digest})
+  if (!decision) return id
+  await write('decision.json',{version:1,decision,at:decidedAt(day),actor:owner,digest,
+    ...(decision === 'approved' ? {pid:process.pid} : {}),...(reason ? {reason} : {})})
+  if (status) {
+    const actor = {user:'Executor',uid:502}
+    await write('running.json',{version:1,at:decidedAt(day),actor,digest,pid:process.pid})
+    await write('final.json',{version:1,status,at:decidedAt(day+1),actor,digest,
+      result:{exitCode:status === 'failed' ? 1 : 0,stdoutTail:'PRIVATE OUTPUT',at:decidedAt(day+1),actor,
+        sessionId:uuid(95),...(note ? {note} : {})}})
+  }
+  return id
+}
+
+test('decision history filters actual owner decisions by grouped task and exact origin',async t => {
+  const p = await fixture(t,{realStore:true,projectNames:['Other project']})
+  const sessionId = uuid(90), threadId = uuid(91), nativeId = uuid(92)
+  const createdBy = {session:sessionId,role:'operator',sessionId,threadId}
+  const done = await actionAudit(p.state,1,{day:5,status:'done',note:'Observed password=do-not-display',
+    proposal:{task:'ETP-91-dev',kind:'manual',payload:{instructions:'PRIVATE INSTRUCTIONS'},createdBy}})
+  const rejected = await actionAudit(p.state,2,{day:3,decision:'rejected',reason:'Owner declined',proposal:{task:'ETP-91-qa',createdBy}})
+  const native = {session:'ETP-91-dev',role:'developer',sessionId:nativeId}
+  const failed = await actionAudit(p.state,3,{day:4,status:'failed',proposal:{task:'ETP-91-dev',createdBy:native}})
+  await actionAudit(p.state,4,{decision:null,proposal:{task:'ETP-91',expiresAt:past}})
+  await actionAudit(p.state,5,{decision:'rejected',proposal:{task:'Other'}})
+  const noReason = await actionAudit(p.state,6,{decision:'rejected',day:6,proposal:{task:'ETP-91'}})
+  const request = query => p.call('human-actions/decisions?'+query)
+  const task = await request('task=ETP-91')
+  assert.equal(task.status,200)
+  const rows = task.json().decisions
+  assert.deepEqual(rows.map(item => item.id),[rejected,failed,done,noReason])
+  assert.deepEqual(rows[1],{id:failed,task:'ETP-91-dev',title:'Check the console',kind:'command',
+    createdBy:native,decision:'approved',actor:owner,at:decidedAt(4),status:'failed',finishedAt:decidedAt(5)})
+  assert.equal(rows[0].reason,'Owner declined')
+  assert.equal(rows[2].note,'Observed password=[oculto]')
+  assert.equal(rows[3].reason,undefined)
+  assert.doesNotMatch(task.text,/PRIVATE|do-not-display|Executor|stdout|payload/)
+  for (const query of ['session='+sessionId,'thread='+threadId]) {
+    assert.deepEqual((await request(query)).json().decisions.map(item => item.id),[rejected,done])
+  }
+  assert.deepEqual((await request('session='+uuid(95))).json(),{decisions:[]})
+  assert.deepEqual((await request('session='+nativeId)).json().decisions.map(item => item.id),[failed])
+  assert.deepEqual((await p.call('human-actions/decisions?task=ETP-91',{project:p.projects[0]})).json(),{decisions:[]})
+  for (const query of ['', 'task=', 'thread=demo','session=demo','task=ETP-91&task=ETP-91','task=ETP-91&session='+sessionId,'id='+sessionId])
+    assert.equal((await request(query)).status,400,query)
+  assert.equal((await p.call('human-actions/decisions?task=ETP-91',{headers:{'sec-fetch-site':'cross-site'}})).status,403)
+  assert.equal((await p.call('human-actions/decisions?task=ETP-91',{method:'POST'})).status,405)
+  assert.deepEqual(p.opened,[])
+})
+
+test('legacy operator thread origins require a unique project job binding outside action help',async t => {
+  const p = await fixture(t,{realStore:true})
+  const legacy = uuid(20), ambiguous = uuid(21), help = uuid(22), thread = uuid(23), other = uuid(24), helpThread = uuid(25)
+  const job = (n,sessionId,thread) => ({id:uuid(n),sessionId,thread})
+  const writeJobIndex = async workspace => {
+    await mkdir(join(p.state,'operator-chat'),{recursive:true})
+    await writeFile(join(p.state,'operator-chat','jobs.json'),JSON.stringify({workspace,sessions:[legacy,ambiguous,help],jobs:[
+      job(26,legacy,thread),job(27,ambiguous,thread),job(28,ambiguous,other),{...job(29,help,helpThread),scope:'thread',actionId:uuid(30)}
+    ],actionThreads:{[uuid(30)]:{thread:helpThread,sessionId:help}}}),{mode:0o600})
+  }
+  const approvals = await Promise.all([legacy,ambiguous,help].map((session,index) =>
+    actionAudit(p.state,80+index,{proposal:{createdBy:{session,role:'operator'}}})))
+  await writeJobIndex(p.workspace)
+  const history = async query => (await p.call('human-actions/decisions?'+query)).json().decisions.map(row => row.id)
+  assert.deepEqual(await history('thread='+thread),[approvals[0]])
+  assert.deepEqual(await history('thread='+other),[])
+  assert.deepEqual(await history('thread='+helpThread),[])
+  assert.deepEqual(await history('session='+legacy),[])
+  await writeJobIndex('/other/project')
+  assert.deepEqual(await history('thread='+thread),[])
+  assert.deepEqual(await history('task=demo'),approvals)
+})
+
+test('decision history and polling revision cover actions beyond the queue history limit',async t => {
+  const p = await fixture(t,{realStore:true})
+  await Promise.all(Array.from({length:102},(_,index) => actionAudit(p.state,index+1,{
+    decision:'rejected',proposal:{createdAt:index === 0 ? '2026-11-30T10:00:00Z' : '2026-12-01T10:00:00Z'}
+  })))
+  const first = (await p.call('human-actions')).json()
+  assert.equal(first.actions.length,100)
+  assert.equal(first.actions.some(action => action.id === uuid(1)),false)
+  const history = (await p.call('human-actions/decisions?task=demo')).json().decisions
+  assert.equal(history.length,102)
+  assert.equal(history[0].id,uuid(1))
+  await actionAudit(p.state,1,{decision:'rejected',reason:'New audited reason',proposal:{createdAt:'2026-11-30T10:00:00Z'}})
+  const changed = (await p.call('human-actions')).json()
+  assert.deepEqual(changed.actions,first.actions)
+  assert.notEqual(changed.revision,first.revision)
+  const feed = await p.call('events')
+  assert.deepEqual(feed.json().humanActions,{pending:0,total:100,revision:changed.revision})
+  assert.doesNotMatch(feed.text,/New audited reason/)
+})
 
 test('events carry only counts; the list is read on demand and keeps only known fields', async t => {
   const secret = record(1, {why:'SECRET REASON', payload:{argv:['echo', 'SECRET ARGUMENT'], cwd:'.'}, extra:'dropped', internal:{path:'/private'}})

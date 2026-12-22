@@ -104,6 +104,20 @@ export async function operatorJobSession(state,workspace,id) {
   return Boolean(data && scheduledParent(data,id))
 }
 
+/** A retained, unambiguous operator session can identify a pre-threadId proposal's origin. */
+export async function operatorDecisionOrigins({workspace,state,thread}) {
+  const data = await read(state,workspace)
+  if (!data) return new Set()
+  const known = new Set(data.sessions)
+  const origins = new Map()
+  const candidates = [...data.jobs.filter(job => job.actionId === undefined),...Object.values(data.taskThreads)]
+  for (const {sessionId,thread:bound} of candidates) {
+    if (!known.has(sessionId)) continue
+    origins.set(sessionId,origins.has(sessionId) && origins.get(sessionId) !== bound ? null : bound)
+  }
+  return new Set([...origins].filter(([,bound]) => bound === thread).map(([sessionId]) => sessionId))
+}
+
 export async function listJobs({workspace,state}) {
   const jobs = (await read(state,workspace))?.jobs.map(visible) ?? []
   if (!jobs.length) return jobs

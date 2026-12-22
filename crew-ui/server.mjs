@@ -46,6 +46,7 @@ import { actionable, idPattern as humanActionId, publicAction, publicQueue, summ
 import { copyCliPrefix, manualCommand, openHumanActionTerminal, TerminalUnavailable } from './human-action-terminal.mjs'
 import { decideHumanActionInBrowser, reviewHumanAction } from './human-action-web.mjs'
 import { authenticateHumanBrowser, issueHumanBrowserSession } from './human-action-browser.mjs'
+import { decisionListPath, decisionListSelector, listHumanActionDecisions } from './human-action-decisions.mjs'
 
 // The Markdown module is inlined so the page stays a single script under the CSP.
 const markdown = (await readFile(new URL('./markdown.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
@@ -421,7 +422,8 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
   async function humanActionRoute(req, send, host) {
     const origin = 'http://' + host
     const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
-    const post = req.url !== '/human-actions'
+    const history = req.url.split('?',1)[0] === decisionListPath
+    const post = req.url !== '/human-actions' && !history
     const webReview = req.url === '/human-actions/review'
     const webDecision = req.url === '/human-actions/decide'
     const single = name => req.headersDistinct[name]?.length === 1
@@ -433,6 +435,13 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       req.resume(); return json(403, {error:'Forbidden'})
     }
     if (req.method !== (post ? 'POST' : 'GET')) { req.resume(); return json(405, {error:'Method not allowed'}) }
+    if (history) {
+      req.resume()
+      const selector = decisionListSelector(req.url)
+      if (!selector) return json(400,{error:'Indica una tarea o conversación para leer sus decisiones.'})
+      try { return json(200,{decisions:await listHumanActionDecisions({workspace,state},selector)}) }
+      catch { return json(503,{error:'No se pudo leer el historial de decisiones.'}) }
+    }
     if (!post) {
       const queue = await humanActionQueue({fresh:true})
       if (!queue) return json(503, {error:'No se pudo leer la cola de acciones.'})
@@ -1051,7 +1060,8 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         return json(200, {session, archived:true})
       } catch (error) { return json(error.status ?? 500, {error:error.status ? error.message : 'No se pudo completar la acción.'}) }
     }
-    if (['/human-actions','/human-actions/terminal','/human-actions/review','/human-actions/decide'].includes(req.url))
+    if (['/human-actions','/human-actions/terminal','/human-actions/review','/human-actions/decide'].includes(req.url) ||
+        req.url.split('?',1)[0] === decisionListPath)
       return humanActionRoute(req,send,host)
     if (req.method !== 'GET') return send(403, 'text/plain', 'Forbidden')
     if (req.url === '/') {

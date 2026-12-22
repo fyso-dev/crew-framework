@@ -53,16 +53,20 @@ function publicTarget(record) {
   return {adapter: target.adapter, cwd: target.cwd}
 }
 
+export function publicCreatedBy(createdBy) {
+  const {sessionId,threadId} = createdBy ?? {}
+  return {session:text(createdBy?.session,120),role:text(createdBy?.role,80),
+    ...(typeof sessionId === 'string' && idPattern.test(sessionId) ? {sessionId} : {}),
+    ...(typeof threadId === 'string' && idPattern.test(threadId) ? {threadId} : {})}
+}
+
 export function publicAction(record) {
   if (!record || typeof record !== 'object' || !idPattern.test(record.id) || !statuses.has(record.status)) return null
   const sessionTarget = publicTarget(record)
-  const {sessionId,threadId} = record.createdBy ?? {}
   return {
     ...(sessionTarget ? {sessionTarget} : {}),
     id: record.id, status: record.status, createdAt: text(record.createdAt, 40),
-    createdBy: {session: text(record.createdBy?.session, 120), role: text(record.createdBy?.role, 80),
-      ...(typeof sessionId === 'string' && idPattern.test(sessionId) ? {sessionId} : {}),
-      ...(typeof threadId === 'string' && idPattern.test(threadId) ? {threadId} : {})},
+    createdBy:publicCreatedBy(record.createdBy),
     task: text(record.task, 120), title: text(record.title, 500), why: text(record.why, 8000), kind: text(record.kind, 40),
     payload: plain(record.payload) ?? null, preconditions: Array.isArray(record.preconditions) ? plain(record.preconditions) : [],
     expectedProof: text(record.expectedProof, 4000), expiresAt: text(record.expiresAt, 40), result: publicResult(record.result),
@@ -85,13 +89,14 @@ export function publicQueue(records) {
   })
   let finished = 0
   const actions = valid.filter(action => openStatuses.has(action.status) || ++finished <= historyLimit)
-  return {actions, omitted: valid.length - actions.length,digests}
+  const revision = digestOf(valid.map(({id,status,result}) => [id,status,result?.at,result?.actor,result?.note,result?.reason,digests.get(id)]))
+  return {actions,omitted:valid.length - actions.length,digests,revision}
 }
 
 /** Counts and a revision, with no proposal content: the page polls this and loads the list only when it changes. */
-export function summarize({actions, omitted, digests}, now = Date.now()) {
+export function summarize({actions,omitted,revision:recordsRevision}, now = Date.now()) {
   const pending = actions.filter(action => actionable(action, now)).length
-  const revision = createHash('sha256').update(JSON.stringify([pending, omitted, actions.map(action => [action.id, action.status, action.result?.at ?? null, digests?.get(action.id)])]))
+  const revision = createHash('sha256').update(JSON.stringify([pending,omitted,recordsRevision]))
     .digest('base64url').slice(0, 22)
   return {pending, total: actions.length, revision}
 }

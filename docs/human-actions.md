@@ -85,3 +85,9 @@ Proposal tools and agent conversations can request work or explain evidence. The
 Open the proposal's verified origin to see the conversation where it was filed. Use **Ask an agent** to open the action's own conversation. It reopens the same conversation when you return. Type and send a question to start a turn. The assistant receives an abbreviated description of the proposal and can explain a condition or clarify proof. It has no tools or access to the other conversations. Return to **Acciones** to make a decision.
 
 The dashboard assumes a trusted local owner, their browser, and their Crew installation. For remote access, use a loopback tunnel owned by the project user's account. The operating system can verify the peer account. A process's access to that account alone cannot verify that a person made a decision. Use a separate operating-system account for untrusted code.
+
+## Decision history in tasks and conversations
+
+Open **Decisiones registradas** in a task to see the owner's decisions from **Acciones** and `crew actions`. Each notice shows the recorded owner, decision time, and any manual observation or rejection reason. A later run or launch keeps its own status and completion time. The notice comes from Crew's action record and leaves the provider transcript intact.
+
+Crew also shows the notice in the exact conversation that filed the proposal when it can verify the origin in the current project. Action help and any resulting session or flow have their own conversations. For an older proposal, Crew can use a single matching successful proposal receipt in the conversation. If the origin is ambiguous or unavailable, the decision remains visible in the task. Opening the history only reads the record and starts no agents or work.

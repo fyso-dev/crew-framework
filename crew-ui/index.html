@@ -578,6 +578,15 @@ details[open] > summary .more::before { content:"Ocultar"; }
 .action-inline-review, .action-exact { display:grid; gap:8px; }
 .action-inline-review { padding:12px; border:1px solid var(--fy-line); border-radius:var(--fy-r2); }
 #actions-history summary { cursor:pointer; color:var(--fy-accent); }
+#task-decisions { display:grid; gap:8px; margin:0 0 12px; }
+#task-decisions h3 { margin:0; font-size:14px; }
+#task-decision-list, #task-decision-older { display:grid; gap:8px; }
+#task-decision-history > summary { width:fit-content; cursor:pointer; color:var(--fy-accent); }
+.human-decision { display:grid; gap:4px; min-width:0; padding:10px 12px; margin-block:4px; border:1px solid var(--fy-line);
+  border-inline-start:3px solid var(--fy-accent); border-radius:var(--fy-r2); background:var(--fy-surface); overflow-wrap:anywhere; }
+.human-decision header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px 8px; }
+.human-decision p { margin:0; white-space:pre-wrap; }
+.human-decision small { color:var(--fy-mute); }
 #scheduled-work { display:grid; gap:8px; }
 #schedule-jobs, #schedule-jobs ul { margin:0; padding:0; list-style:none; }
 #schedule-jobs li { padding:8px 0; border-top:1px solid var(--fy-line); }
@@ -1415,7 +1424,7 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 <button class="thread-link" id="open-supervisor" type="button" aria-controls="thread-pane" hidden>Abrir chat del supervisor</button></div>
 <details class="live-crew"><summary id="crew-label">Recursos usados (.crew)</summary><ul id="crew-events"></ul></details>
 </div>
-<div class="feed" id="feed"><div class="thread-list" id="thread-list"></div>
+<div class="feed" id="feed"><section id="task-decisions" aria-labelledby="task-decisions-heading" hidden><h3 id="task-decisions-heading">Decisiones registradas</h3><div id="task-decision-list"></div><details id="task-decision-history" hidden><summary id="task-decision-summary">Ver decisiones anteriores</summary><div id="task-decision-older"></div></details></section><div class="thread-list" id="thread-list"></div>
 <details class="timeline-all" id="timeline-all" hidden><summary>Línea de tiempo del registro</summary><div class="timeline" id="timeline"></div></details>
 <details class="timeline" id="log-evidence" hidden><summary>Eventos técnicos</summary><div id="log-events"></div></details>
 </div></section>
@@ -3378,6 +3387,166 @@ async function requestHumanTerminal(event, action, decision) {
 }
 // human-actions:end
 
+// human-decision-history:start
+const decisionScopes = new Map(), taskDecisionNodes = new Map(), olderDecisionNodes = new Map();
+const decisionTime = value => typeof value === 'number' ? value : Date.parse(value ?? '');
+
+function readHumanDecisions(scope, key, updated, receiver = scope) {
+  const revision = humanActions?.revision, old = decisionScopes.get(receiver);
+  const validKey = (scope === 'task' ? humanActionScope : humanActionId).exec(key ?? '')?.[0] === key && !!key;
+  if (old && old.key === key && old.revision === revision) return old.rows;
+  old?.controller.abort();
+  if (old?.retry) clearTimeout(old.retry);
+  decisionScopes.delete(receiver);
+  if (!revision || !humanActions?.total || !validKey) return [];
+  const entry = {key,revision,rows:old?.key === key ? old.rows : [],controller:new AbortController()};
+  const active = () => decisionScopes.get(receiver) === entry && humanActions?.revision === revision;
+  decisionScopes.set(receiver,entry);
+  async function load(retried = false) {
+    try {
+      const response = await fetch('human-actions/decisions?' + new URLSearchParams({[scope]:key}),{
+        cache:'no-store',headers:{'X-Crew-Request':'human-actions'},signal:entry.controller.signal,
+      });
+      if (!response.ok) throw Error();
+      const result = await response.json();
+      if (!active()) return;
+      if (!Array.isArray(result?.decisions)) throw Error();
+      const rows = new Map();
+      for (const row of result.decisions) {
+        if (!humanActionId.test(row?.id ?? '') || !Number.isFinite(decisionTime(row.at)) || !['approved','rejected'].includes(row.decision)) continue;
+        // The task endpoint also knows historical aliases that this page may never have seen.
+        if ((scope === 'session' && row.createdBy?.sessionId !== key) ||
+            (scope === 'thread' && row.createdBy?.threadId && row.createdBy.threadId !== key)) continue;
+        rows.set(row.id,row);
+      }
+      const before = JSON.stringify(entry.rows);
+      entry.rows = [...rows.values()].sort((a,b) => decisionTime(a.at) - decisionTime(b.at) || a.id.localeCompare(b.id));
+      if (JSON.stringify(entry.rows) !== before) updated();
+    } catch {
+      if (active() && !retried) entry.retry = setTimeout(() => { if (active()) void load(true); },1500);
+    }
+  }
+  void load();
+  return entry.rows;
+}
+
+function renderHumanDecision(row) {
+  const notice = element('article',undefined,'human-decision');
+  const approved = row.decision === 'approved';
+  const manual = approved && row.kind === 'manual' && row.status === 'done';
+  const head = element('header');
+  head.append(element('small','Decisión registrada por Crew'), element('span',manual ? 'Registrada como hecha' : approved ? 'Aprobada' : 'Rechazada',
+    'pill sm ' + (approved ? 'ok' : 'down')));
+  const stamp = element('time',flowDate(row.at));
+  stamp.dateTime = row.at;
+  const signature = element('small',showExact(row.actor?.user ?? '') || 'Responsable sin registrar');
+  signature.append(' · ',stamp);
+  notice.append(head,element('strong',showExact(row.title)),signature);
+  if (row.note && row.note !== row.reason) notice.append(element('p','Observación · ' + showExact(row.note)));
+  const result = approved && !manual ? row.status === 'done' ? row.kind === 'crew-session' ? 'Sesión iniciada' :
+    row.kind === 'crew-flow' ? 'Flujo iniciado' : 'Ejecución completada' : row.status === 'failed' ? 'La ejecución falló' :
+    row.status === 'expired' ? 'Venció antes de ejecutarse' : row.status === 'running' ? 'Ejecución en curso' : 'Ejecución pendiente' : '';
+  if (result) {
+    const outcome = element('p',result);
+    if (row.finishedAt && row.finishedAt !== row.at && Number.isFinite(decisionTime(row.finishedAt))) {
+      const finished = element('time',flowDate(row.finishedAt));
+      finished.dateTime = row.finishedAt;
+      outcome.append(' · ',finished);
+    }
+    notice.append(outcome);
+  }
+  if (row.reason) notice.append(element('p','Motivo · ' + showExact(row.reason)));
+  return notice;
+}
+
+function decisionProposalReceipt(output) {
+  if (typeof output !== 'string') return null;
+  try {
+    let value = JSON.parse(output);
+    if (value?.isError === true) return null;
+    if (Array.isArray(value?.content)) value = value.content;
+    if (Array.isArray(value) && value.length === 1 && value[0]?.type === 'text' && typeof value[0].text === 'string')
+      value = JSON.parse(value[0].text);
+    return value?.queued === true && value.status === 'proposed' ? value : null;
+  } catch { return null; }
+}
+
+function legacyNativeDecisions(rows, active, threads) {
+  return rows.filter(row => {
+    const {sessionId,threadId,session,role} = row.createdBy ?? {};
+    if (sessionId || threadId || !session || !role || active.session !== session || active.agent !== role) return false;
+    let match;
+    for (const thread of threads) {
+      if (thread.session !== session || thread.agent !== role || !humanActionId.test(thread.sessionId ?? '')) continue;
+      for (const event of thread.events) {
+        if (event.type !== 'tool' || event.action !== 'mcp__crew__human_action_propose' || event.status !== 'ok' ||
+            event.session !== session || event.sessionId !== thread.sessionId || !event.callId) continue;
+        const receipt = decisionProposalReceipt(event.output);
+        if (receipt?.id !== row.id || receipt.task !== row.task || receipt.kind !== row.kind) continue;
+        if (match) return false;
+        match = thread.sessionId;
+      }
+    }
+    return match === active.sessionId;
+  });
+}
+
+// Interleave notices in a view without changing the provider events or their order.
+function mergeHumanDecisions(items, rows, timeOf) {
+  const unique = new Map(rows.map(row => [row.id,row]));
+  const sorted = [...unique.values()].sort((a,b) => decisionTime(a.at) - decisionTime(b.at) || a.id.localeCompare(b.id));
+  const result = [];
+  let next = 0;
+  const take = () => result.push({type:'human-decision', row:sorted[next++]});
+  for (const item of items) {
+    while (next < sorted.length && decisionTime(sorted[next].at) < decisionTime(timeOf(item))) take();
+    result.push(item);
+  }
+  while (next < sorted.length) take();
+  return result;
+}
+
+function renderTaskDecisions(ticket) {
+  const rows = readHumanDecisions('task',ticket,() => {
+    renderTaskDecisions(ticket);
+    if (chosenSession && chosenSession !== 'supervisor') showThread();
+  });
+  const panel = document.querySelector('#task-decisions');
+  const history = document.querySelector('#task-decision-history');
+  if (panel.dataset.ticket !== ticket) {
+    panel.dataset.ticket = ticket;
+    history.open = false;
+  }
+  panel.hidden = !rows.length;
+  const older = rows.slice(0,-1);
+  history.hidden = !older.length;
+  const summary = document.querySelector('#task-decision-summary');
+  const label = 'Ver decisiones anteriores (' + older.length + ')';
+  if (summary.textContent !== label) summary.textContent = label;
+  sync(document.querySelector('#task-decision-list'),rows.slice(-1),taskDecisionNodes,'',renderHumanDecision,row => row.id);
+  sync(document.querySelector('#task-decision-older'),older,olderDecisionNodes,'',renderHumanDecision,row => row.id);
+}
+
+function nativeDecisionNotices(items, active, threads) {
+  const rows = readHumanDecisions('session',active?.sessionId,showThread);
+  const task = decisionScopes.get('task');
+  const nativeTask = active && taskKey(active.session);
+  const shared = nativeTask && task?.key === nativeTask;
+  const source = readHumanDecisions('task',shared ? '' : nativeTask,showThread,'native-task');
+  if (!active) return items;
+  const legacy = legacyNativeDecisions(shared ? task.rows : source,active,threads);
+  return mergeHumanDecisions(items,[...legacy,...rows],item => item.time ?? item.calls?.[0]?.time);
+}
+
+let operatorDecisionRevision;
+function syncOperatorDecisionRevision() {
+  if (operatorDecisionRevision === humanActions?.revision) return;
+  operatorDecisionRevision = humanActions?.revision;
+  globalThis.crewDecisionHistory.redrawOperator?.();
+}
+globalThis.crewDecisionHistory = {read:readHumanDecisions,render:renderHumanDecision,merge:mergeHumanDecisions,native:nativeDecisionNotices};
+// human-decision-history:end
+
 document.querySelector('#flows-help').onclick = event => {
   const body = document.querySelector('#flows-help-body');
   body.hidden = !body.hidden;
@@ -5084,6 +5253,9 @@ function render(force = false) {
   improveCount.hidden = !(optimization.improvements ?? []).length;
   const inspectionTask = showSessions ? selected : '';
   renderTaskPullRequests(inspectionTask,renderTaskInspection(inspectionTask));
+  renderTaskDecisions(inspectionTask);
+  if (!showSessions) nativeDecisionNotices([],null,[]);
+  syncOperatorDecisionRevision();
   renderTicketPlacement(Boolean(inspectionContext.plan));
   document.querySelector('#heading').textContent = showBoard ? 'Tablero' : showActions ? 'Acciones' : showFlows ? 'Flujos' : showImprove ? 'Mejora continua' : showProgress ? 'Seguimiento' : showCatalog ? 'Mi Crew' : showOptimization ? 'Token Saver' : selected || 'Tu equipo está en marcha';
   const detail = document.querySelector('#heading-detail');
@@ -6243,9 +6415,12 @@ function renderNative(threads, force = false) {
   }
   const events = supervisor ? supervisorMessages : active?.events.filter(event => activity.checked || event.type === 'message').map(event =>
     event.agent === 'Usuario' ? event : {...event,agent:active.agent}) ?? [];
-  sync(nativeTimeline, supervisor ? bundleTools(events) : presentMessages(bundleTools(events)), cache.native, supervisor ? 'Todavía no hay mensajes del supervisor en este ticket.'
+  const messages = supervisor ? bundleTools(events) : presentMessages(bundleTools(events));
+  const display = globalThis.crewDecisionHistory?.native(messages,active,threads) ?? messages;
+  sync(nativeTimeline, display, cache.native, supervisor ? 'Todavía no hay mensajes del supervisor en este ticket.'
     : active ? 'Esta ejecución todavía no tiene mensajes para mostrar.'
-    : !hasLoaded ? 'Buscando la conversación…' : 'Esta conversación no está disponible en el registro reciente.', renderNativeRecord);
+    : !hasLoaded ? 'Buscando la conversación…' : 'Esta conversación no está disponible en el registro reciente.', renderNativeRecord,
+    row => row.type === 'human-decision' ? 'decision:' + row.row.id : recordKey(row));
   renderUsage(active?.sessionId, threads.map(thread => ({id:thread.sessionId})));
   renderInstructions(active && {id:active.sessionId});
   renderQuestions(!etendo && open ? selected : '');
@@ -6628,6 +6803,8 @@ if (document.documentElement.dataset.operator) {
   // `choice` is what the person picked over the ticket on screen; `ticketSeen` the last ticket opened;
   // `held` the ticket the operator opened while the global operator was being written to.
   let target = 'global', choice = '', ticketSeen = '', held = '', openTicket = '', epoch = 0, writes = 0, historySignature, loaded = false;
+  let decisionOrigin;
+  const operatorDecisionNodes = new Map();
   // Discord-style threads: the global channel shows each root; one thread at a time opens in place of the channel.
   const threadKeyName = 'crew.operator-thread.' + project;
   let openThread = '', settleUntil = 0;
@@ -6805,6 +6982,11 @@ if (document.documentElement.dataset.operator) {
     if (openTicket && openTicket !== ticketSeen) { ticketSeen = openTicket; choice = ''; }
     if (choice && choice !== 'global' && !panels.has(choice)) choice = '';
     target = openTicket ? (choice === 'global' || held === openTicket ? 'global' : 'task:' + openTicket) : choice || 'global';
+    if (target !== before && globalThis.crewDecisionHistory) {
+      if (decisionOrigin?.panel !== target) decisionOrigin = undefined;
+      globalThis.crewDecisionHistory.read('thread','');
+      void Promise.resolve().then(paintJobs);
+    }
     const refocus = retireTickets(before);
     targetState = ticketState(target);
     control.dataset.value = target;
@@ -7250,7 +7432,13 @@ if (document.documentElement.dataset.operator) {
   // A notice's "Ver" opens the job's thread (global) or its ticket chat.
   function reveal(job) {
     const key = chatPanelKey(job);
-    if (key !== 'global') { compose(key); jobViews.get(job.id)?.node.focus(); return; }
+    if (key !== 'global') {
+      decisionOrigin = {panel:key,thread:threadKey(job)};
+      compose(key);
+      if (globalThis.crewDecisionHistory) paintJobs();
+      jobViews.get(job.id)?.node.focus();
+      return;
+    }
     setDestination('global');
     const id = threadOf.get(job.id);
     if (id) openThreadView(id);
@@ -7289,6 +7477,15 @@ if (document.documentElement.dataset.operator) {
     node.replaceChildren(head,line);
     return node;
   }
+  function operatorDecisionNode(entry) {
+    const row = entry.row, signature = JSON.stringify(row);
+    const old = operatorDecisionNodes.get(row.id);
+    if (old?.signature === signature) return old.node;
+    const node = globalThis.crewDecisionHistory.render(row);
+    if (operatorDecisionNodes.size >= 512) operatorDecisionNodes.delete(operatorDecisionNodes.keys().next().value);
+    operatorDecisionNodes.set(row.id,{signature,node});
+    return node;
+  }
   function paintThreadView() {
     const {log,draft} = activePanel();
     // Nothing is judged gone before the first read arrives (it brings the history, even with no jobs).
@@ -7307,6 +7504,8 @@ if (document.documentElement.dataset.operator) {
       note('El hilo ya no está disponible.',draftButton(text));
     }
     const turns = openThread ? threadTurns.get(openThread) : null;
+    const history = globalThis.crewDecisionHistory;
+    const decisions = target === 'global' ? history?.read('thread',turns ? openThread : '',paintThreadView) ?? [] : [];
     if (!turns) {
       const gone = !!openThread && lost === openThread;
       if (gone) {
@@ -7328,12 +7527,13 @@ if (document.documentElement.dataset.operator) {
     threadTitle.title = openThread;
     threadMeta.textContent = turns.length + (turns.length === 1 ? ' turno' : ' turnos') + ' · ' + chatThreadLabel(turns[0]);
     replyText.textContent = 'Respondiendo en hilo · ' + oneLine(turns[0].text,48);
-    turns.forEach((job,index) => {
-      const node = jobViews.get(job.id).node;
+    const displayed = decisions.length ? history.merge(turns,decisions,job => job.at) : turns;
+    displayed.forEach((item,index) => {
+      const node = item.type === 'human-decision' ? operatorDecisionNode(item) : jobViews.get(item.id).node;
       const before = threadBody.children[index];
       if (before !== node) threadBody.insertBefore(node,before ?? null);
     });
-    while (threadBody.children.length > turns.length) threadBody.lastElementChild.remove();
+    while (threadBody.children.length > displayed.length) threadBody.lastElementChild.remove();
     updateJump();
   }
   function paintJobs() {
@@ -7346,6 +7546,11 @@ if (document.documentElement.dataset.operator) {
     const when = job => Number.isFinite(job.at) ? job.at : 0;
     const groups = chatJobThreads(ordinaryJobs()).map(group => group.map((job,i) => [job,i])
       .sort((a,b) => when(a[0]) - when(b[0]) || a[1] - b[1]).map(item => item[0]));
+    const history = globalThis.crewDecisionHistory;
+    const flat = target !== 'global' ? ordinaryJobs().findLast(job => chatPanelKey(job) === target) : undefined;
+    const explicit = decisionOrigin?.panel === target && groups.some(turns => chatPanelKey(turns[0]) === target && threadKey(turns[0]) === decisionOrigin.thread);
+    const flatThread = explicit ? decisionOrigin.thread : flat ? threadKey(flat) : '';
+    const decisions = target !== 'global' ? history?.read('thread',flatThread,paintJobs) ?? [] : [];
     for (const panel of panels.values()) panel.count = 0;
     const place = (panel,node) => {
       const before = panel.list.children[panel.count ?? 0];
@@ -7356,11 +7561,14 @@ if (document.documentElement.dataset.operator) {
     threadOf.clear();
     // Ticket chats and unattached threads stay flat.
     for (const turns of groups.filter(turns => chatPanelKey(turns[0]) !== 'global')) {
-      for (const job of turns) {
+      const panel = chatPanel(chatPanelKey(turns[0]));
+      const displayed = decisions.length && target === panel.key && threadKey(turns[0]) === flatThread ? history.merge(turns,decisions,job => job.at) : turns;
+      for (const job of displayed) {
+        if (job.type === 'human-decision') { place(panel,operatorDecisionNode(job)); continue; }
         const node = paintJob(job);
         node.toggleAttribute('data-root',job === turns[0]);
         node.toggleAttribute('data-last',job === turns.at(-1));
-        place(chatPanel(chatPanelKey(job)),node);
+        place(panel,node);
       }
     }
     // Global channel = list of threads ordered by last activity (newest last). Turns only render inside an open thread.
@@ -7672,6 +7880,7 @@ if (document.documentElement.dataset.operator) {
   });
   scheduleUpdates();
   scheduleState();
+  if (globalThis.crewDecisionHistory) globalThis.crewDecisionHistory.redrawOperator = paintJobs;
 }
 
 const supervisorForm = document.querySelector('#supervisor-form');
@@ -7968,6 +8177,7 @@ function bundleTools(events) {
 
 const toolBatches = new WeakMap();
 function renderNativeRecord(record, existing) {
+  if (record.type === 'human-decision') return globalThis.crewDecisionHistory.render(record.row);
   if (record.type !== 'tool-batch') return renderEvent(record);
   const node = existing ?? element('details',undefined,'tool-batch tool-group');
   if (!existing) {
