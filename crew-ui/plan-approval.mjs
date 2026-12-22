@@ -1,0 +1,188 @@
+// The plan file is written by an agent: neither its path nor its content is trusted. An approval binds to the
+// exact bytes the person saw, and Crew keeps its own record and copy of them outside the task root.
+import {createHash, randomUUID} from 'node:crypto'
+import {constants} from 'node:fs'
+import {lstat, mkdir, open, realpath, rename, rm, writeFile} from 'node:fs/promises'
+import {dirname, isAbsolute, join} from 'node:path'
+import {identityPattern, writeJson} from './operator.mjs'
+
+const maxPlan = 262144
+const maxHistory = 4194304
+const readFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+// Fatal, keeping a byte order mark: the text shown encodes back to exactly the bytes that were hashed.
+const utf8 = new TextDecoder('utf-8', {fatal:true, ignoreBOM:true})
+const control = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/
+const recordFields = ['task', 'attemptId', 'sha256', 'at', 'by']
+
+const refuse = message => { throw Object.assign(Error(message), {status:409}) }
+const digest = bytes => createHash('sha256').update(bytes).digest('hex')
+
+// One component at a time, so a symlink anywhere below the root is refused before anything is opened.
+async function locate(root, path, {create = false} = {}) {
+  if (typeof path !== 'string' || isAbsolute(path) || path.includes('\0')) refuse('Unsafe plan path')
+  const parts = path.split('/').filter(part => part && part !== '.')
+  if (!parts.length || parts.includes('..') || await realpath(root) !== root) refuse('Unsafe plan path')
+  let current = root
+  for (const part of parts.slice(0, -1)) {
+    current = join(current, part)
+    if (create) await mkdir(current).catch(error => { if (error.code !== 'EEXIST') throw error })
+    if (!(await lstat(current)).isDirectory()) refuse('Unsafe plan path')
+  }
+  return join(current, parts.at(-1))
+}
+
+async function readRegular(file, max = maxPlan) {
+  const handle = await open(file, readFlags).catch(error => {
+    if (error.code === 'ELOOP') refuse('Unsafe plan path')
+    throw error
+  })
+  try {
+    const info = await handle.stat()
+    if (!info.isFile() || info.size > max) refuse('Invalid plan file')
+    // Bounded by the buffer, not by stat: the file may grow while it is read.
+    const data = Buffer.alloc(max + 1)
+    let length = 0, bytesRead
+    do {
+      ({bytesRead} = await handle.read(data, length, data.length - length, length))
+      length += bytesRead
+    } while (bytesRead && length < data.length)
+    if (length > max) refuse('Invalid plan file')
+    return {bytes:data.subarray(0, length), info}
+  } finally { await handle.close() }
+}
+
+async function planBytes(root, path) {
+  const file = await locate(root, path)
+  const {bytes, info} = await readRegular(file)
+  // A second name could expose a file from outside the root; a parent swapped after the walk would too.
+  if (info.nlink !== 1 || await realpath(file) !== file) refuse('Unsafe plan path')
+  return bytes
+}
+
+const unquote = value => /^(["']).*\1$/.test(value) ? value.slice(1, -1) : value
+// Not a regular expression: a trailing-space pattern is quadratic on a padded line, and the agent writes the line.
+function unpad(value) {
+  let start = 0, end = value.length
+  while (value[start] === ' ' || value[start] === '\t') start++
+  while (end > start && (value[end - 1] === ' ' || value[end - 1] === '\t')) end--
+  return value.slice(start, end)
+}
+
+// Only `key: value` and `[a, b]`. Anything ambiguous is refused rather than shown as something it may not mean.
+function parsePlan(text) {
+  const issue = {title:'', type:'', labels:[], parent:''}
+  const header = /^\ufeff?---\r?\n((?:(?!---\r?(?:\n|$))[^\n]*\n)*)---\r?(?:\n|$)/.exec(text)
+  if (!header) return {issue, body:text}
+  const seen = new Set()
+  for (const line of header[1].split(/\r?\n/)) {
+    const entry = /^(title|type|labels|parent):(.*)$/s.exec(line)
+    if (!entry) continue
+    const [, key, raw] = entry
+    const value = unpad(raw)
+    if (control.test(value) || seen.has(key)) refuse('Invalid plan header: ' + key)
+    seen.add(key)
+    const list = /^\[(.*)\]$/.exec(value)
+    if (key === 'labels') {
+      if (value && !list) refuse('Invalid plan header: labels must be a [a, b] list')
+      issue.labels = (list?.[1] ?? '').split(',').map(item => unquote(item.trim())).filter(Boolean)
+    } else {
+      if (list) refuse('Invalid plan header: ' + key)
+      issue[key] = unquote(value)
+    }
+  }
+  return {issue, body:text.slice(header[0].length)}
+}
+
+export async function readPlan({root, path}) {
+  const bytes = await planBytes(root, path)
+  let text
+  try { text = utf8.decode(bytes) } catch { refuse('Invalid plan file') }
+  return {text, sha256:digest(bytes), ...parsePlan(text)}
+}
+
+/** Required entries are header fields, or `labels:<pattern>` for exactly one matching label. */
+export function missingFields(issue, required) {
+  return required.filter(rule => {
+    const at = rule.indexOf(':')
+    if (at < 0) return !(Object.hasOwn(issue, rule) && issue[rule].length)
+    const field = rule.slice(0, at)
+    const pattern = RegExp('^' + rule.slice(at + 1).split('*')
+      .map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$')
+    const values = Object.hasOwn(issue, field) ? [issue[field]].flat() : []
+    return new Set(values.filter(value => pattern.test(value))).size !== 1
+  })
+}
+
+const folder = (state, task) => join(state, 'approvals', 'plans', task)
+const copyPath = (state, task, sha256) => join(folder(state, task), sha256 + '.md')
+const historyPath = (state, task) => join(folder(state, task), 'approvals.json')
+const validTask = task => typeof task === 'string' && identityPattern.test(task)
+
+async function history(state, task) {
+  try {
+    const entries = JSON.parse((await readRegular(historyPath(state, task), maxHistory)).bytes)
+    if (!Array.isArray(entries)) refuse('Invalid approval history')
+    return entries
+  } catch (error) {
+    if (error.code === 'ENOENT') return []
+    throw error
+  }
+}
+
+async function writeAtomic(file, bytes, mode) {
+  const temporary = file + '.' + process.pid + '.' + randomUUID().slice(0, 8)
+  try {
+    await writeFile(temporary, bytes, {flag:'wx', mode})
+    await rename(temporary, file)
+  } finally { await rm(temporary, {force:true}) }
+}
+
+// Caller holds the task claim. `plan` is read again when the person confirms; `shownSha256` is what they saw.
+export async function approvePlan({state, task, attemptId, plan, shownSha256}) {
+  if (!validTask(task) || typeof attemptId !== 'string' || !attemptId) refuse('Invalid plan approval')
+  const bytes = Buffer.from(plan.text, 'utf8')
+  const sha256 = digest(bytes)
+  if (sha256 !== shownSha256 || sha256 !== plan.sha256) refuse('Plan changed')
+  const dir = folder(state, task)
+  await mkdir(dir, {recursive:true, mode:0o700})
+  if (!(await lstat(dir)).isDirectory()) refuse('Invalid approval directory')
+  // The copy goes first, so a recorded approval always has one.
+  await writeAtomic(copyPath(state, task, sha256), bytes, 0o600)
+  const entries = await history(state, task)
+  const previous = entries.find(entry => entry.attemptId === attemptId && entry.sha256 === sha256)
+  if (previous) return previous
+  const record = {task, attemptId, sha256, at:new Date().toISOString(), by:'local-ui'}
+  await writeJson(historyPath(state, task), [...entries, record])
+  return record
+}
+
+// An approval counts only if Crew recorded it and its private copy still holds the approved bytes.
+async function approvedBytes(state, approval) {
+  if (!validTask(approval?.task) || !/^[a-f0-9]{64}$/.test(approval.sha256) || approval.by !== 'local-ui' ||
+      !(await history(state, approval.task)).some(entry => recordFields.every(key => entry[key] === approval[key])))
+    refuse('Unverified plan approval')
+  const {bytes} = await readRegular(copyPath(state, approval.task, approval.sha256))
+  if (digest(bytes) !== approval.sha256) refuse('Approved plan copy changed')
+  return bytes
+}
+
+/** False for anything that is not the approved plan; unexpected I/O failures still throw. */
+export async function verifyApprovedPlan({state, root, path, approval}) {
+  try {
+    await approvedBytes(state, approval)
+    return digest(await planBytes(root, path)) === approval.sha256
+  } catch (error) {
+    if (error.status === 409 || error.code === 'ENOENT' || error.code === 'ENOTDIR') return false
+    throw error
+  }
+}
+
+export async function restorePlan({state, root, path, approval}) {
+  // Read the copy first: nothing in the task root is touched unless it is intact.
+  const bytes = await approvedBytes(state, approval)
+  const file = await locate(root, path, {create:true})
+  const current = await lstat(file).catch(error => { if (error.code !== 'ENOENT') throw error })
+  if (current && !current.isFile() || await realpath(dirname(file)) !== dirname(file)) refuse('Unsafe plan path')
+  // Renaming replaces whatever holds the name, so it never writes through a link.
+  await writeAtomic(file, bytes, 0o644)
+}
