@@ -18,23 +18,26 @@ const sizes = body => [
 ]
 const root = rules(css).find(rule => rule.selector === ':root').body
 const token = name => values(root, '--fy-' + name)[0]
-const vscode = ':root[data-skin=vscode]'
-const skinBody = rules(css).filter(rule => rule.selector === vscode).map(rule => rule.body).join(';')
-/** A token as each skin paints it: what the skin does not set stays Crew's. */
-const skins = Object.fromEntries(Object.entries({crew:token, vscode:name => values(skinBody, '--fy-' + name)[0] ?? token(name)})
-  .map(([skin, read]) => {
-    // A token may name another one: follow it to the color.
-    const color = name => { const value = read(name), other = /^var\(--fy-([\w-]+)\)$/.exec(value)?.[1]; return other ? color(other) : value }
-    return [skin, color]
-  }))
+/** The skins the page declares; the first one is what :root paints, the others are a block each. */
+const skinNames = [...html.match(/const crewSkins = \{([^}]*)\}/)[1].matchAll(/(\w+):/g)].map(([, name]) => name)
+const added = skinNames.slice(1)
+const block = name => ':root[data-skin=' + name + ']'
+const skinBody = name => rules(css).filter(rule => rule.selector === block(name)).map(rule => rule.body).join(';')
+/** A token as each skin paints it: what the skin does not set stays Crew's, and a token may name another one. */
+const skins = Object.fromEntries(skinNames.map(skin => {
+  const read = name => (skin === skinNames[0] ? undefined : values(skinBody(skin), '--fy-' + name)[0]) ?? token(name)
+  const color = name => { const value = read(name), other = /^var\(--fy-([\w-]+)\)$/.exec(value)?.[1]; return other ? color(other) : value }
+  return [skin, color]
+}))
 /** Control heights are tokens: read them back as the sizes they stand for. */
 const sized = body => body.replace(/var\(--fy-(control(?:-sm)?)\)/g, (_, name) => token(name))
 const literalColor = /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?)\(|(?<![-\w])(?:white|black)(?![-\w])/i
-const colorProperty = /(color|^background(-image)?|^border(-(top|right|bottom|left)|-(block|inline)(-(start|end))?)?|^outline|shadow|^fill|^stroke|^text-decoration|^column-rule|^filter)$/i
+const colorProperty = /(color|^background(-image)?|^border(-(top|right|bottom|left)|-(block|inline)(-(start|end))?)?|^border-image(-source)?|^outline|shadow|^fill|^stroke|^text-decoration|^column-rule|^filter)$/i
 /** The only words a color may be written with, and the ones that shape a border, shadow or stripe around it. */
 const plainWords = new Set(['transparent', 'currentcolor', 'inherit', 'none',
-  'solid', 'dashed', 'dotted', 'inset', 'underline', 'linear-gradient', 'repeating-linear-gradient', 'calc', 'to', 'top', 'right', 'bottom', 'left'])
-/** What a color property holds once var() is gone, its fallback kept, that is not in the whitelist. */
+  'solid', 'dashed', 'dotted', 'inset', 'underline', 'linear-gradient', 'repeating-linear-gradient', 'calc', 'to', 'top', 'right', 'bottom', 'left',
+  'stretch', 'repeat', 'round', 'space', 'fill'])
+/** What a color value holds once var() is gone, its fallback kept, that is not in the whitelist. */
 const namedColors = value => {
   let rest = value.replace(/url\([^)]*\)/g, ''), previous
   do { previous = rest; rest = rest.replace(/var\(\s*--[\w-]+\s*(?:,((?:[^()]|\([^()]*\))*))?\)/g, ' $1 ') } while (rest !== previous)
@@ -42,26 +45,63 @@ const namedColors = value => {
   const words = rest.replace(/#[0-9a-z]+/gi, ' ').replace(/(?<![a-z_-])-?\d*\.?\d+(?:[a-z]+|%)?/gi, ' ').match(/[a-z][a-z-]*/gi) ?? []
   return [...hex, ...words.filter(word => !plainWords.has(word.toLowerCase()))]
 }
+const dataUrl = /url\(\s*(?:(["'])(data:(?:(?!\1)[\s\S])*)\1|(data:[^)"']*))\s*\)/g
+/** The image a data: URL carries, readable. */
+const decoded = url => {
+  const at = url.indexOf(','), body = url.slice(at + 1)
+  if (/;base64$/i.test(url.slice(0, at))) return Buffer.from(body, 'base64').toString()
+  return body.replace(/%([0-9a-f]{2})/gi, (_, code) => String.fromCharCode(parseInt(code, 16)))
+}
+const skinRules = added.flatMap(name => [block(name), block(name) + ' ::backdrop'])
 /** Rules that may define tokens: each skin's block and the backdrop, which older browsers leave without inheritance. */
-const tokenRules = [':root', ':root[data-skin=vscode]', '::backdrop', ':root[data-skin=vscode] ::backdrop']
+const tokenRules = [':root', '::backdrop', ...skinRules]
+/** The conditional blocks of a style sheet, whose tokens would hold only sometimes. */
+const conditional = text => [...text.matchAll(/@(?:media|supports|container)([^{]*)\{((?:[^{}]*\{[^{}]*\})*)[^{}]*\}/g)]
+  .map(([, condition, body]) => ({condition:condition.trim(), body}))
+const mouseOnly = 'not all and (any-pointer:coarse)'
+/** Only the backdrop copies, and the control sizes a skin keeps for the mouse, may depend on a condition. */
+const conditionalTokens = text => conditional(text).flatMap(({condition, body}) => rules(body).flatMap(({selector, body}) => body.split(';')
+  .map(declaration => declaration.split(':')[0].trim())
+  .filter(name => name.startsWith('--fy-') && !selector.endsWith('::backdrop') &&
+    !(condition === mouseOnly && skinRules.includes(selector) && /^--fy-control(-sm)?$/.test(name)))
+  .map(name => '@' + condition + ' ' + selector + ' { ' + name + ' }')))
 /** Declarations of a style sheet that write a color of their own. */
-const colorsIn = text => rules(text).flatMap(({selector, body}) => body.split(';').filter(declaration => {
-  const [property, ...rest] = declaration.split(':'), name = property.trim(), value = rest.join(':')
-  if (name.startsWith('--fy-')) return !tokenRules.includes(selector)
-  if (name.startsWith('--')) return literalColor.test(value)
-  return colorProperty.test(name) && namedColors(value).length > 0
-}).map(declaration => selector + ' { ' + declaration.trim() + ' }'))
+const colorsIn = text => [
+  ...[...text.matchAll(dataUrl)].flatMap(([, , quoted, bare]) => colorsOutside(decoded(quoted ?? bare))),
+  ...conditionalTokens(text),
+  ...rules(text.replace(dataUrl, 'none')).flatMap(({selector, body}) => body.split(';').filter(declaration => {
+    const [property, ...rest] = declaration.split(':'), name = property.trim(), value = rest.join(':')
+    if (name.startsWith('--fy-')) return !tokenRules.includes(selector)
+    if (name.startsWith('--')) return namedColors(value).length > 0
+    return colorProperty.test(name) && namedColors(value).length > 0
+  }).map(declaration => selector + ' { ' + declaration.trim() + ' }')),
+]
+/** Where a script or a tag gives a color, or a whole style. */
+const colorTarget = new RegExp([
+  /\.style(?:\[[^\]]*\])?\s*=(?!=)/,
+  /\.style\.(?:color|background\w*|border\w*|outline\w*|boxShadow|textShadow|fill|stroke|caretColor|accentColor|filter)\s*=(?!=)/,
+  /\.(?:cssText|fillStyle|strokeStyle|shadowColor)\s*=(?!=)/,
+  /(?<![\w-])['"]?(?:fill|stroke|stop-color|flood-color|bgcolor|color|background|backgroundColor|borderColor)['"]?\s*[:=](?!=)/,
+  /\sstyle=(?=['"])/,
+  /(?:setAttribute|setProperty)\(\s*['"](?:fill|stroke|stop-color|color|background|background-color|border-color|style|--[\w-]+)['"]\s*,/,
+].map(pattern => pattern.source).join('|'), 'g')
+/** The literals an assigned value can turn into: one, or the branches of a choice between them. */
+const chain = /^\s*(?:[^'"`;,\n<>{}]*?(?:\?|===?|!==?|\|\|)\s*)?(?:(['"`])(?:(?!\1)[^\n])*\1)(?:\s*(?:\?\?|\?|:|\|\||&&|\+|===?|!==?)[^'"`;,\n<>{}]*?(['"`])(?:(?!\2)[^\n])*\2)*/
+const assigned = text => [...text.matchAll(colorTarget)].flatMap(match => {
+  const value = chain.exec(text.slice(match.index + match[0].length, match.index + match[0].length + 400))?.[0] ?? ''
+  // What a value is compared with is not what gets painted.
+  return [...value.replace(/[=!]==?\s*(['"`])(?:(?!\1).)*\1/g, '').matchAll(/(['"`])((?:(?!\1).)*)\1/g)]
+    .map(([, , literal]) => literal.replace(/\$\{[^}]*\}/g, ' '))
+    .filter(literal => (literal.includes(':') ? colorsIn('inline{' + literal + '}') : namedColors(literal)).length)
+    .map(literal => match[0].trim() + ' ' + literal)
+})
 /** The same for what is not in the style block: inline styles, SVG attributes and scripts. */
 const colorsOutside = text => [
-  // A color written out, wherever it is.
-  // A short hex that is the id of an element is a selector, as '#feed' is.
+  // A color written out, wherever it is. A short hex that is the id of an element is a selector, as '#feed' is.
   ...(text.match(/(?<![&\w])#(?:[0-9a-f]{8}|[0-9a-f]{6})(?![\w-])|(['"`])#[0-9a-f]{3,4}\1|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color-mix)\(/gi) ?? [])
     .filter(found => !template.includes('id="' + found.replace(/['"`#]/g, '') + '"')),
-  // A color by name, where a color is given: an attribute, a style property, an object key or setAttribute.
-  ...[...text.matchAll(/(?:\.style\.(?:color|background\w*|border\w*Color|border|outline\w*|boxShadow|fill|stroke)\s*=|(?<![\w-])['"]?(?:fill|stroke|stop-color|flood-color|bgcolor|color|background|backgroundColor|borderColor)['"]?\s*[:=]|(?:setAttribute|setProperty)\(\s*['"](?:fill|stroke|stop-color|color|background|background-color|border-color)['"]\s*,)\s*(['"`])((?:(?!\1).)*)\1/g)]
-    .filter(([, , value]) => namedColors(value).length).map(([found]) => found),
-  ...[...text.matchAll(/(?:\sstyle=|\.cssText\s*=|setAttribute\(\s*['"]style['"]\s*,)\s*(['"`])((?:(?!\1).)*)\1/g)]
-    .flatMap(([, , value]) => colorsIn('inline{' + value + '}')),
+  // A color by name, where a color is given.
+  ...assigned(text),
 ]
 const luminance = hex => {
   const full = hex.length === 4 ? [...hex.slice(1)].map(digit => digit + digit).join('') : hex.slice(1)
@@ -157,16 +197,19 @@ test('text and status pairs reach AA contrast in every skin, and rings and borde
       assert.ok(contrast(color(text), color(back)) >= 4.5, skin + ': ' + text + ' on ' + back)
     for (const back of ['bg','surface']) assert.ok(contrast(color('accent'), color(back)) >= 3, skin + ': focus ring on ' + back)
   }
-  assert.ok(contrast(skins.vscode('line-2'), skins.vscode('surface')) >= 1.6)
+  for (const skin of added) assert.ok(contrast(skins[skin]('line-2'), skins[skin]('surface')) >= 1.6, skin + ' borders')
 })
 
 test('a skin only gives the tokens other values', () => {
-  const colors = [...root.matchAll(/(--fy-[\w-]+)\s*:\s*([^;]+)/g)].filter(([, , value]) => literalColor.test(value)).map(([, name]) => name)
-  assert.ok(colors.length > 30)
-  assert.deepEqual(colors.filter(name => !values(skinBody, name).length), [])
-  assert.deepEqual(values(skinBody, 'color-scheme'), ['dark'])
-  assert.deepEqual(skinBody.split(';').map(line => line.split(':')[0].trim())
-    .filter(property => property && property !== 'color-scheme' && !property.startsWith('--fy-')), [])
+  const tokens = [...root.matchAll(/(--fy-[\w-]+)\s*:\s*([^;]+)/g)]
+  const needed = tokens.filter(([, name, value]) => literalColor.test(value) || /^--fy-(r\d|r-\w+|pill)$/.test(name)).map(([, name]) => name)
+  assert.ok(needed.length > 30 && added.length)
+  for (const skin of added) {
+    assert.deepEqual(needed.filter(name => !values(skinBody(skin), name).length), [], skin)
+    assert.match(values(skinBody(skin), 'color-scheme').join(), /^(light|dark)$/, skin)
+    assert.deepEqual(skinBody(skin).split(';').map(line => line.split(':')[0].trim())
+      .filter(property => property && property !== 'color-scheme' && !property.startsWith('--fy-')), [], skin)
+  }
   assert.deepEqual(rules(css).map(rule => rule.selector).filter(selector => selector.includes('data-skin') && !tokenRules.includes(selector)), [])
 })
 
@@ -180,11 +223,10 @@ test('with a coarse pointer the control tokens stay as they are in Crew, whateve
 })
 
 test('compact controls are for the mouse: touch keeps the sizes every skin has', () => {
-  const mouse = css.match(/@media not all and \(any-pointer:coarse\)\s*\{((?:[^{}]*\{[^{}]*\})*)[^{}]*\}/)?.[1] ?? ''
-  for (const [name, size] of [['--fy-control','28px'],['--fy-control-sm','24px']]) {
-    assert.deepEqual(values(declared(vscode, mouse), name), [size])
-    assert.deepEqual(values(skinBody, name), [size], name + ' is set nowhere else')
-  }
+  const mouse = conditional(css).filter(({condition}) => condition === mouseOnly).map(({body}) => body).join('')
+  for (const skin of added) for (const name of ['--fy-control','--fy-control-sm'])
+    assert.deepEqual(values(skinBody(skin), name), values(declared(block(skin), mouse), name), skin + ' ' + name + ' is set nowhere else')
+  assert.deepEqual(['--fy-control','--fy-control-sm'].map(name => values(declared(block('vscode'), mouse), name)), [['28px'], ['24px']])
 })
 
 test('placeholders and disabled fields keep readable text', () => {
@@ -315,12 +357,24 @@ test('no rule holds a color of its own', () => {
 test('the guard catches colors however they are written', () => {
   for (const value of ['red', 'Canvas', 'oklch(60% .2 30)', 'hwb(0 0% 0%)', 'lab(50% 40 30)', 'color-mix(in srgb, var(--fy-accent) 50%, white)',
     'var(--fy-line, #ddd)', '1px solid ButtonText']) assert.ok(colorsIn('a{border:' + value + '}').length, value)
+  for (const sheet of ['a{--tone:red}', 'a{border-image:linear-gradient(red,blue) 1}', 'a{border-image-source:linear-gradient(red,blue)}',
+    'a{background:url("data:image/svg+xml;utf8,<svg fill=\'red\'/>")}', 'a{mask:url("data:image/svg+xml,%3Csvg%20fill=%22%23ff0000%22/%3E")}',
+    'a{background:url(data:image/svg+xml;base64,' + Buffer.from('<rect stroke="teal"/>').toString('base64') + ')}',
+    '@media(max-width:850px){:root{--fy-bg:#000}}', '@media print{' + block('vscode') + '{--fy-r2:0}}',
+    '@media ' + mouseOnly + '{:root{--fy-control:20px}}']) assert.ok(colorsIn(sheet).length, sheet)
+  for (const sheet of ['@media print{::backdrop{--fy-backdrop:transparent}}', '@media ' + mouseOnly + '{' + block('vscode') + '{--fy-control:28px}}',
+    'a{--run-tog:44px}', 'a{background:url("data:image/svg+xml,%3Csvg%20fill=%22none%22/%3E")}']) assert.deepEqual(colorsIn(sheet), [], sheet)
   for (const value of ['transparent', 'currentColor', 'inherit', 'none', '1px dashed var(--fy-line)', 'inset 3px 0 0 var(--fy-accent)',
     'repeating-linear-gradient(120deg,var(--fy-queued-1) 0 3px,var(--fy-queued-2) 3px 6px)']) assert.deepEqual(colorsIn('a{box-shadow:' + value + '}'), [], value)
   assert.ok(colorsIn('.card{--fy-surface:#fff}').length, 'a token defined outside the token rules')
   for (const code of ["node.style.color = 'red'", "node.setAttribute('fill', 'teal')", '<rect fill="white"/>', '<i style="color:Canvas">',
-    "node.style.cssText = 'border:1px solid red'", "paint({stroke:'#abc'})", "const tone = 'oklch(60% .2 30)'", "node.style.setProperty('color','red')"])
+    "node.style.cssText = 'border:1px solid red'", "paint({stroke:'#abc'})", "const tone = 'oklch(60% .2 30)'", "node.style.setProperty('color','red')",
+    "node.style = 'color:red'", "node.style.color = failed ? 'red' : 'inherit'", "node.style.background = state === 'x' ? 'none' : 'teal'",
+    'node.style.color = `red`', 'node.style = `width:1px;color:${tone} red`', "context.fillStyle = 'red'", "node.style.setProperty('--tone', 'red')"])
     assert.ok(colorsOutside(code).length, code)
+  for (const code of ["node.style.color = state === 'red' ? 'inherit' : 'transparent'", "node.style.width = 100 * share + '%'",
+    "node.style.left = 'min(calc(100% - 3px),' + at + '%)'", '<svg fill="none" stroke="currentColor" aria-hidden="true">', "node.style.display = 'none'"])
+    assert.deepEqual(colorsOutside(code), [], code)
 })
 
 test('no inline style, SVG attribute or script holds a color, except the brand and the mascots', () => {
@@ -340,8 +394,8 @@ test('the backdrop has its own copy of its tokens, for browsers where it inherit
   const needed = [...new Set(flat.filter(rule => rule.part.endsWith('::backdrop'))
     .flatMap(rule => [...rule.body.matchAll(/var\((--fy-[\w-]+)/g)].map(([, name]) => name)))]
   assert.deepEqual(needed.sort(), ['--fy-backdrop', '--fy-backdrop-board'])
-  for (const [skin, selector] of [['crew', '::backdrop'], ['vscode', vscode + ' ::backdrop']]) for (const name of needed)
-    assert.deepEqual(values(declared(selector), name), [skins[skin](name.slice(5))], skin + ' ' + name)
+  for (const skin of skinNames) for (const name of needed)
+    assert.deepEqual(values(declared(skin === skinNames[0] ? '::backdrop' : block(skin) + ' ::backdrop'), name), [skins[skin](name.slice(5))], skin + ' ' + name)
 })
 
 test('the chat styles hold no color of their own, fallbacks included', () => {
@@ -361,6 +415,25 @@ test('white text sits on the fill tokens, never on the text accent or red', () =
   // Their hover rules repeat only the background.
   for (const selector of ['button.pill.soft:hover:not(:disabled,[aria-disabled=true])', '#operator-compose button[type=submit]:hover:not(:disabled)'])
     assert.match(declared(selector), /background:var\(--fy-accent-fill-hover\)/, selector)
+})
+
+test('round marks stay round and nothing keeps a large corner of its own, whatever the skin', () => {
+  // A dot or a numbered circle is as wide as it is tall: the pill radius is a skin's to square off.
+  assert.deepEqual(flat.filter(({body}) => values(body, 'border-radius').some(value => value.includes('--fy-pill')))
+    .filter(({body}) => values(body, 'width').length && values(body, 'width').join() === values(body, 'height').join()).map(rule => rule.part), [])
+  for (const [selector, radius] of [['.dot','50%'], ['#connection::before','50%'], ['.how .n','50%'],
+    ['.navitem .count.warn','999px'], ['.mascot-stack .more','999px']])
+    assert.equal(values(declared(selector), 'border-radius').at(-1), radius, selector)
+  const corners = flat.flatMap(({part, body}) => [...body.matchAll(/(?:^|;)\s*border(?:-[\w-]+)?-radius\s*:\s*([^;]+)/g)]
+    .filter(([, value]) => (value.match(/\d*\.?\d+(?=px)/g) ?? []).some(size => Number(size) > 4 && size !== '999'))
+    .map(([, value]) => part + ' ' + value.trim()))
+  assert.deepEqual(corners, [])
+})
+
+test('the unpicked operator tab answers the pointer where a skin asks for it, and not in Crew', () => {
+  assert.match(declared('#operator-destination button:not([aria-pressed=true],:disabled):hover'), /background:var\(--fy-tab-hover\)/)
+  assert.equal(token('tab-hover'), 'transparent')
+  assert.equal(values(skinBody('vscode'), '--fy-tab-hover')[0], 'var(--fy-hover)')
 })
 
 test('control heights come from the tokens', () => {

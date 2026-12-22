@@ -25,7 +25,7 @@ function page({stored = null, broken = false, mounted = true} = {}) {
     addEventListener:(type, handler) => { listeners[type] = handler },
   }
   Object.defineProperty(ctx, 'localStorage', {get:() => storage})
-  runInNewContext(html.slice(from, to) + '\nthis.setSkin = setSkin; this.mountSkin = mountSkin', ctx)
+  runInNewContext(html.slice(from, to) + '\nthis.setSkin = setSkin; this.mountSkin = mountSkin; this.crewSkins = crewSkins', ctx)
   if (mounted) { present = true; ctx.mountSkin(select) }
   return {ctx, dataset, select, writes, storage:event => listeners.storage(event),
     choose(value) { select.value = value; select.onchange() }}
@@ -45,11 +45,16 @@ test('no choice, an unknown one and storage that throws all mean crew', () => {
   assert.equal(view.dataset.skin, 'vscode', 'the change still applies where it cannot be remembered')
 })
 
-test('the selector offers both skins and shows the current one', () => {
-  const view = page({stored:'vscode'})
-  assert.deepEqual(view.select.options.map(option => [option.value, option.text]), [['crew', 'Crew'], ['vscode', 'VS Code']])
-  assert.equal(view.select.value, 'vscode')
-  assert.match(html, /<label class="skin-choice">Apariencia <select id="skin"><\/select><\/label>/)
+test('the selector offers every declared skin and shows the current one', () => {
+  const declared = Object.entries(page().ctx.crewSkins)
+  assert.deepEqual(declared.slice(0, 2), [['crew', 'Crew'], ['vscode', 'VS Code']])
+  for (const [name] of declared) {
+    const view = page({stored:name})
+    assert.deepEqual(view.select.options.map(option => [option.value, option.text]), declared)
+    assert.deepEqual([view.dataset.skin, view.select.value], [name, name])
+  }
+  // The browser must not restore an old value over the stored one on reload.
+  assert.match(html, /<label class="skin-choice">Apariencia <select id="skin" autocomplete="off"><\/select><\/label>/)
   assert.match(html, /mountSkin\(document\.querySelector\('#skin'\)\)/)
 })
 
