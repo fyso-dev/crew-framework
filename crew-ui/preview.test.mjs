@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import { conversationView } from './conversations.mjs'
 import { previewLinks, startPreview } from './preview.mjs'
 import { samples } from './ticket-samples.mjs'
+import { ticketStatus } from './ticket-status.mjs'
 
 test('serves every sample as a page and an events feed', async t => {
   const preview = await startPreview({port:0}); t.after(() => preview.close())
@@ -42,6 +43,13 @@ test('samples cover the states they are named after', () => {
   assert.ok(taskHistory['DEMO-1'].length > 1)
   assert.equal(stale.state, 'stale')
   assert.ok(samples.running.flows[0].dagu)
+  // More tickets needing attention than the sidebar shows at once, most of them with no events.
+  const many = samples.attention
+  const held = many.flows.filter(run => ticketStatus({flow:run}).attention)
+  assert.ok(held.length > 6)
+  assert.ok(held.some(run => !many.events.some(event => event.session === run.task)))
+  assert.ok(held.some(run => run.status === 'approval'))
+  assert.ok(many.queue.some(item => item.status === 'waiting'))
 })
 test('stage executions match their conversations', () => {
   for (const [name, sample] of Object.entries(samples)) {

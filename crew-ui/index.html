@@ -87,13 +87,18 @@ nav { display:flex; flex-direction:column; gap:2px; }
 .navitem .count { margin-left:auto; font-size:12px; font-weight:400; color:var(--fy-mute); }
 .navitem .count.warn { height:20px; padding:0 7px; display:inline-flex; align-items:center; border-radius:var(--fy-pill); background:var(--fy-warn-bg); color:var(--fy-warn); font-weight:600; font-size:11px; }
 .side-title { margin:16px 4px 8px; padding-top:12px; border-top:1px solid var(--fy-line); font-size:12px; line-height:16px; font-weight:600; letter-spacing:.01em; color:var(--fy-mute); }
-#sessions .navitem { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; column-gap:8px; height:auto; min-height:36px; padding:4px 12px; }
-#sessions .navitem[data-status] { min-height:48px; padding:6px 12px; }
-#sessions .navitem[data-flow] { min-height:56px; padding:6px 12px; gap:2px 8px; }
-#sessions .flow-line { grid-column:1/-1; display:flex; align-items:baseline; gap:5px; color:var(--fy-body); font:400 12px/16px var(--fy-font); font-variant-numeric:tabular-nums; white-space:nowrap; }
-#sessions .flow-line .stage { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
-#sessions .flow-line strong { margin-left:auto; }
-#sessions [data-tone=warn] .flow-line strong { color:var(--fy-warn); }
+/* Ticket lists: the ticket on the first line, its status and stage on the second. */
+#attention { display:flex; flex-direction:column; gap:2px; }
+#attention-total { margin-left:4px; font-variant-numeric:tabular-nums; }
+#attention-all { align-self:flex-start; margin:4px 4px 0; }
+.ticket-list .navitem { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-content:center; align-items:center; gap:2px 8px; height:auto; min-height:36px; padding:6px 8px 6px 12px; }
+.ticket-list .navitem .count { margin-left:0; font-variant-numeric:tabular-nums; }
+.ticket-list .label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font:500 13px/18px var(--fy-font); font-variant-numeric:tabular-nums; }
+.ticket-list .detail-line { grid-column:2/-1; display:flex; align-items:baseline; min-width:0; color:var(--fy-mute); font:400 12px/16px var(--fy-font); font-variant-numeric:tabular-nums; white-space:nowrap; }
+/* The status is never clipped: the stage gives way, and only a status wider than the row wraps. */
+.ticket-list .detail-line strong { flex:none; max-width:100%; overflow-wrap:anywhere; white-space:normal; color:var(--fy-body); }
+.ticket-list .detail-line .stage { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.ticket-list .detail-line strong + .stage::before { content:"·"; margin:0 4px; }
 .flow-approval { margin:8px 0; padding:12px; background:var(--fy-warn-bg); border-radius:var(--fy-r4); overflow-wrap:anywhere; }
 .flow-approval h4 { margin:0; color:var(--fy-warn); }
 .flow-approval dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:4px 12px; margin:8px 0; font-size:13px; }
@@ -102,18 +107,17 @@ nav { display:flex; flex-direction:column; gap:2px; }
 .flow-approval textarea { width:100%; display:block; resize:vertical; padding:8px 12px; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); }
 .flow-approval button { margin:8px 8px 0 0; }
 .flow-approval [role=status] { display:block; margin-top:4px; font-size:13px; }
-#sessions [data-tone=down] .flow-line strong { color:var(--fy-down); }
-#sessions [data-tone=ok] .flow-line strong { color:var(--fy-ok); }
-#sessions [data-tone=live] .flow-line strong { color:var(--fy-accent); }
-#sessions .status-line { display:block; width:fit-content; max-width:100%; overflow:hidden; text-overflow:ellipsis; margin-top:2px; padding:1px 7px; border-radius:var(--fy-pill); font:500 12px/16px var(--fy-font); color:var(--fy-body); background:var(--fy-track); }
+.ticket-list [data-tone=warn] .detail-line strong { color:var(--fy-warn); }
+.ticket-list [data-tone=down] .detail-line strong { color:var(--fy-down); }
+.ticket-list [data-tone=ok] .detail-line strong { color:var(--fy-ok); }
+.ticket-list [data-tone=live] .detail-line strong { color:var(--fy-accent); }
 #task-filter, #task-status { height:32px; padding:4px 8px; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); }
-#task-filter { margin:4px 4px 8px; flex:none; }
+#task-filter { margin:0 4px 8px; flex:none; }
 #task-handoff[hidden] { display:none; }
 #task-handoff { display:block; font-size:13px; overflow-wrap:anywhere; }
 #task-handoff > div, #task-handoff > div > details, #task-handoff details > div, #task-handoff .handoff-field { margin-top:8px; }
 #task-handoff .markdown pre { max-height:none; white-space:pre-wrap; overflow-wrap:anywhere; }
 #task-handoff p { margin:4px 0; white-space:pre-wrap; }
-#sessions .label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font:500 13px/18px var(--fy-font); font-variant-numeric:tabular-nums; }
 .dot { flex:none; width:8px; height:8px; border-radius:var(--fy-pill); background:#8e8d98; }
 .dot.ok { background:var(--fy-ok); } .dot.warn { background:#c26a00; } .dot.down { background:var(--fy-down); }
 main { min-width:0; min-height:0; display:flex; flex-direction:column; gap:16px; }
@@ -402,8 +406,8 @@ details[open] > summary .more::before { content:"Ocultar"; }
   .who { padding:8px 10px; }
   .who .mascot { width:30px; height:30px; }
   .navitem { width:auto; flex:none; white-space:nowrap; }
-  #sessions .navitem { max-width:220px; }
-  #sessions .navitem[data-flow] { width:206px; }
+  .ticket-list .navitem { max-width:220px; align-content:start; }
+  .ticket-list .navitem[data-detail] { width:206px; }
   main { display:block; }
   main > * { margin-bottom:16px; }
   main > .split,main > #flows, main > #board, main > #actions, main > #progress,main > #improve,main > #optimization,main > #catalog { min-height:auto; }
@@ -631,7 +635,9 @@ a.stage-step:focus-visible { outline-offset:-2px; }
   .gantt-track,.gantt-times { grid-column:1/-1; grid-row:2; }
   #task-gantt .gantt-row { min-height:0; padding:4px 8px; }
 }
-#review-queue { max-height:44vh; overflow:auto; padding:0 0 4px; }
+/* The review queue is work to run, not navigation: its own block after the ticket lists. */
+#review-queue { margin-top:16px; padding:4px; border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-surface); }
+#review-queue .side-title { margin:0; padding:8px 12px; border-top:0; }
 #review-queue .navitem { width:100%; height:auto; min-height:44px; gap:8px; padding:6px 12px; white-space:normal; }
 #review-queue .queue-note { margin:0 12px 8px; font-size:12px; color:var(--fy-mute); overflow-wrap:anywhere; }
 #review-queue .queue-note p { margin:4px 0 8px; }
@@ -843,9 +849,8 @@ button:disabled, button[aria-disabled="true"] { opacity:.5; cursor:not-allowed; 
 .navitem:active { background:rgba(38,37,45,.09); }
 .navitem:focus-visible { outline-offset:-2px; }
 .navitem[aria-current=page]:hover,.navitem[aria-current=true]:hover { background:var(--fy-accent-tint); }
-#sessions .navitem .count { margin-left:0; font-variant-numeric:tabular-nums; }
 #review-queue > details { margin-top:4px; }
-#review-queue > details > summary { display:flex; align-items:center; margin:8px 4px 4px; padding:8px 8px 4px; border-top:1px solid var(--fy-line); font-size:12px; line-height:16px; font-weight:600; color:var(--fy-mute); border-radius:var(--fy-r1); transition:color var(--fy-ease); }
+#review-queue > details > summary { display:flex; align-items:center; margin:4px 0 0; padding:8px 12px 4px; border-top:1px solid var(--fy-line); font-size:12px; line-height:16px; font-weight:600; color:var(--fy-mute); border-radius:var(--fy-r1); transition:color var(--fy-ease); }
 #review-queue > details > summary:hover { color:var(--fy-text); }
 #archived-sessions > summary { font-weight:600; padding:4px 0; }
 #task-filter, #task-status, #role-filter, #conversation-role { transition:border-color var(--fy-ease); }
@@ -1212,7 +1217,8 @@ main:has(> #progress:not([hidden])) #task-chat { grid-column:1 / -1; }
   .stage-toggle, #thread-new-tab, .flow-strip .flow-help { min-width:44px; }
   button.flow-toggle, #operator-chat .operator-replying button, #ticket-menu > summary { min-width:44px; min-height:44px; }
   .flow-run { --run-tog:44px; }
-  #ticket-menu details > summary { min-height:44px; }
+  #ticket-menu details > summary, #review-queue summary, #archived-sessions > summary { min-height:44px; }
+  .ticket-list .navitem, #task-filter { min-height:44px; }
   #catalog-controls button { height:44px; }
 }
 </style>
@@ -1248,13 +1254,16 @@ main:has(> #progress:not([hidden])) #task-chat { grid-column:1 / -1; }
 <a class="navitem" id="improve-nav" href="#view=improve"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 17l6-6 4 4 6-6"/><path d="M14 9h6v6"/></svg>Mejora continua<span class="count warn" id="improve-count" hidden></span></a>
 <a class="navitem" id="optimization-nav" href="#view=token-saver"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M13 3 5 14h6l-1 7 8-11h-6z"/></svg>Token Saver</a>
 </nav>
-<section id="review-queue" aria-label="Cola de revisión" hidden></section>
+<div id="attention" hidden><h2 class="side-title" id="attention-heading">Requieren atención <span class="count" id="attention-total"></span></h2>
+<nav id="attention-list" class="ticket-list" aria-labelledby="attention-heading"></nav>
+<button type="button" class="pill line" id="attention-all" aria-controls="attention-list" aria-expanded="false" hidden></button></div>
 <div class="side-title" id="sessions-heading">Tareas</div>
 <select id="task-filter" aria-label="Filtrar sesiones por estado de tarea" hidden></select>
 <small id="task-workflow-error" role="alert" hidden></small>
-<nav id="sessions" aria-label="Sesiones"></nav>
+<nav id="sessions" class="ticket-list" aria-label="Sesiones"></nav>
 <button type="button" class="pill line" id="archive-uuid-sessions" hidden></button>
-<details id="archived-sessions" hidden><summary id="archived-summary"></summary><button type="button" class="pill line" id="restore-uuid-sessions" hidden>Restaurar sesiones UUID</button><ul id="archived-list"></ul></details></aside>
+<details id="archived-sessions" hidden><summary id="archived-summary"></summary><button type="button" class="pill line" id="restore-uuid-sessions" hidden>Restaurar sesiones UUID</button><ul id="archived-list"></ul></details>
+<section id="review-queue" aria-label="Cola de revisión" hidden></section></aside>
 <div id="nav-resizer" role="separator" aria-orientation="vertical" aria-controls="project-nav" aria-label="Ancho de navegación" tabindex="0" title="Arrastrá para ajustar el ancho. Doble clic o Enter para restablecer"></div>
 <main>
 <div class="page-head task-header"><div class="task-header-copy"><h1 id="heading">Tu equipo está en marcha</h1><span id="heading-detail" hidden></span><span id="ticket-state" class="pill" hidden></span><p class="lead" id="lead"></p><div id="task-evidence"><p id="task-pull-requests" hidden></p><div id="task-review-result" hidden></div></div><div id="ticket-worktree" hidden aria-live="polite"></div></div>
@@ -1413,6 +1422,11 @@ const etendo = document.documentElement.dataset.ui === 'etendo';
 if (etendo) document.querySelector('#sessions-heading').textContent = 'Tus sesiones';
 document.querySelector('#project-role-method').hidden = etendo;
 const sessions = document.querySelector('#sessions');
+const attentionList = document.querySelector('#attention-list');
+const attentionAll = document.querySelector('#attention-all');
+const attentionShown = 5;      // tickets needing attention listed before "Ver todos"
+let attentionOpen = false, sidebarSignature;
+attentionAll.onclick = () => { attentionOpen = !attentionOpen; render(); };
 const globalUi = document.documentElement.dataset.globalUi !== undefined;
 const projectPath = globalUi ? location.pathname : '';
 const projectPicker = globalUi ? document.querySelector('.project-picker') : null;
@@ -1893,6 +1907,13 @@ function renderReviewQueue() {
   const paused = reviewQueue.filter(isPaused);
   panel.replaceChildren(element('h2','Cola de revisión','side-title'),
     ...reviewQueue.filter(item => !isPaused(item)).map(renderEntry));
+  if (paused.length) {
+    const group = element('details');
+    group.open = pausedQueueOpen;
+    group.ontoggle = () => { pausedQueueOpen = group.open; };
+    group.append(element('summary','En pausa (' + paused.length + ')'), ...paused.map(renderEntry));
+    panel.append(group);
+  }
   if (queueControl) {
     const action = queueControl.paused ? 'continue' : 'pause';
     const button = element('button', queueControl.paused ? 'Continuar' : 'Detener cola', queueControl.paused ? 'pill line' : 'pill danger');
@@ -1969,13 +1990,6 @@ function renderReviewQueue() {
     menuArchive.append(archive);
     labelQueueArchive();
     if (archiveFocused) archive.focus({preventScroll:true});
-  }
-  if (paused.length) {
-    const group = element('details');
-    group.open = pausedQueueOpen;
-    group.ontoggle = () => { pausedQueueOpen = group.open; };
-    group.append(element('summary','En pausa (' + paused.length + ')'), ...paused.map(renderEntry));
-    panel.append(group);
   }
 }
 
@@ -4077,6 +4091,84 @@ const startDialog = document.querySelector('#start-session');
   };
 }
 
+/** One row as data, so the lists are only rebuilt when what they show changes. */
+function sidebarRow(key,status,run,count) {
+  const title = key || (etendo ? 'Todas las sesiones' : 'Todas las tareas');
+  const current = key === selected && !boardView() && !humanActionView() && !flowsView() && !improvementView() &&
+    !progressView() && !optimizationView() && !catalogView();
+  if (!key) return {key,title,count,current,hint:title};
+  const task = !taskFilter.hidden ? taskStatus(key) : undefined;
+  const step = run?.steps?.[run.step - 1];
+  let label = status.label, stage = '';
+  let hint = status.label ? key + ' · ' + status.label : key;
+  if (step) {
+    const position = run.step + '/' + run.steps.length;
+    const name = flowStageName(step.status);
+    stage = position + ' ' + name;
+    if (run.status === 'blocked' && run.reason) hint += ' · ' + flowReason(run.reason);
+    hint += '\nFlujo ' + run.flow + ' · ' + position + ' · ' + name;
+    if (run.status === 'waiting-ci' && run.ciWait) hint += '\n' + flowCiNotice(run.ciWait);
+  } else if (task !== undefined) {
+    // Without a flow, a status taken from the task stage already says it: do not repeat the stage.
+    if (status.code === 'task') label = '';
+    if (!(status.attention && status.code === task)) stage = taskStatusLabels[task] ?? '';
+    if (stage && status.code !== 'task') hint += '\n' + stage;
+  }
+  return {key,title,count,current,hint,tone:status.tone,task,flow:step && run.status,label,stage};
+}
+function sidebarButton({key,title,count,current,hint,tone,task,flow,label,stage}) {
+  const button = element('button', undefined, 'navitem');
+  button.type = 'button';
+  button.dataset.ticket = key;
+  button.title = hint;
+  button.append(element('span', undefined, 'dot ' + (tone ?? '')), element('span',title,key ? 'label' : 'label all'),
+    element('span', String(count), 'count'));
+  if (tone !== undefined) button.dataset.tone = tone;
+  if (task !== undefined) button.dataset.status = task;
+  if (flow) button.dataset.flow = flow;
+  if (label || stage) {
+    const line = element('span',undefined,'detail-line');
+    if (label) line.append(element('strong',label));
+    if (stage) line.append(element('span',stage,'stage'));
+    button.dataset.detail = 'true';
+    button.append(line);
+  }
+  button.setAttribute('aria-current', String(current));
+  button.onclick = () => {
+    roleChoice = '';
+    // The list behind this conversation: go back to it instead of writing a second entry for it.
+    if (etendo && key === selected && history.state?.crew?.back && history.state.crew.list === key) return closeThread();
+    if (key !== selected || etendo) selectTicket(key);
+    saveSelection();
+    render(true);
+  };
+  return button;
+}
+function renderSidebar(keys,flowByTask,counts,total) {
+  const statuses = new Map(keys.map(key => [key,ticketStatus(ticketInput(key,flowByTask.get(key)))]));
+  const {attention,rest} = groupTickets(keys,filterSessions(keys),key => statuses.get(key),selected);
+  const held = [attentionList,sessions].some(list => list.contains(document.activeElement))
+    ? document.activeElement.dataset.ticket : undefined;
+  // Collapsed, the selected and the focused ticket stay listed, wherever they are.
+  const listed = attention.filter((key,index) => attentionOpen || index < attentionShown || key === selected || key === held);
+  const row = key => sidebarRow(key,statuses.get(key),flowByTask.get(key),key ? counts.get(key) ?? 0 : total);
+  const urgent = listed.map(row), others = ['',...rest].map(row);
+  const signature = JSON.stringify([attentionOpen,attention.length,urgent,others]);
+  if (signature === sidebarSignature) return;
+  sidebarSignature = signature;
+  document.querySelector('#attention').hidden = !attention.length;
+  document.querySelector('#attention-total').textContent = String(attention.length);
+  attentionAll.hidden = attention.length <= attentionShown;
+  attentionAll.textContent = attentionOpen ? 'Ver menos' : 'Ver todos (' + attention.length + ')';
+  attentionAll.setAttribute('aria-expanded',String(attentionOpen));
+  attentionList.replaceChildren(...urgent.map(sidebarButton));
+  sessions.replaceChildren(...others.map(sidebarButton));
+  if (held !== undefined) {
+    [...attentionList.children,...sessions.children].find(button => button.dataset.ticket === held)
+      ?.focus({preventScroll:true});
+  }
+}
+
 function render(force = false) {
   followListPlace();
   normalizeSelection();
@@ -4114,7 +4206,7 @@ function render(force = false) {
   const started = sessionStarts;
   const keys = [...new Set([...sessionEvents].map(e => taskKey(e.session))
     .concat(optimization.reports.map(report => taskKey(report.ticket)),
-      (flows ?? []).filter(run => etendo || run.status === 'approval' || run.status === 'waiting-ci').map(run => run.task)))]
+      (flows ?? []).filter(run => etendo || ['approval','waiting-ci','blocked'].includes(run.status)).map(run => run.task)))]
     .sort((a,b) => (started.get(b) ?? -Infinity) - (started.get(a) ?? -Infinity) || String(a).localeCompare(String(b)));
   if (sessionStartsDirty) {
     sessionStartsDirty = false;
@@ -4129,58 +4221,7 @@ function render(force = false) {
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   const flowByTask = new Map((flows ?? []).map(run => [run.task,run]));
-  const sidebarStatus = key => ticketStatus(ticketInput(key,flowByTask.get(key)));
-  const focusedTicket = document.activeElement?.dataset.ticket;
-  sessions.replaceChildren(...['', ...filterSessions(keys)].map(key => {
-    const button = element('button', undefined, 'navitem');
-    button.type = 'button';
-    button.dataset.ticket = key;
-    button.title = key || (etendo ? 'Todas las sesiones' : 'Todas las tareas');
-    const label = element('span',button.title,key ? 'label' : 'label all');
-    const status = key ? sidebarStatus(key) : undefined;
-    button.append(element('span', undefined, 'dot ' + (status?.tone ?? '')), label,
-      element('span', String(key ? counts.get(key) ?? 0 : sessionEvents.length), 'count'));
-    if (status) {
-      button.dataset.tone = status.tone;
-      if (status.label) button.title = key + ' · ' + status.label;
-    }
-    if (key && !taskFilter.hidden) {
-      button.dataset.status = taskStatus(key);
-      // Without a flow, a status taken from the task stage already says it: do not repeat the stage.
-      const repeated = !flowByTask.has(key) && status.attention && status.code === taskStatus(key);
-      if (!repeated) label.append(element('span', taskStatusLabels[taskStatus(key)], 'status-line'));
-    }
-    const run = flowByTask.get(key);
-    const step = run?.steps?.[run.step - 1];
-    if (step) {
-      const stage = flowStageName(step.status);
-      const position = run.step + '/' + run.steps.length;
-      const line = element('span',undefined,'flow-line');
-      line.append(element('span',position),element('span',stage,'stage'),element('strong',status.label));
-      button.dataset.flow = run.status;
-      if (run.status === 'blocked' && run.reason) button.title += ' · ' + flowReason(run.reason);
-      button.title += '\nFlujo ' + run.flow + ' · ' + position + ' · ' + stage;
-      if (run.status === 'waiting-ci' && run.ciWait) button.title += '\n' + flowCiNotice(run.ciWait);
-      button.append(line);
-    } else if (status?.attention) {
-      const line = element('span',undefined,'flow-line');
-      line.append(element('strong',status.label));
-      button.append(line);
-    }
-    button.setAttribute('aria-current', String(!boardView() && !humanActionView() && !flowsView() && !improvementView() && !progressView() && !optimizationView() && !catalogView() && key === selected));
-    button.onclick = () => {
-      roleChoice = '';
-      // The list behind this conversation: go back to it instead of writing a second entry for it.
-      if (etendo && key === selected && history.state?.crew?.back && history.state.crew.list === key) return closeThread();
-      if (key !== selected || etendo) selectTicket(key);
-      saveSelection();
-      render(true);
-    };
-    return button;
-  }));
-  if (focusedTicket !== undefined && !sessions.contains(document.activeElement)) {
-    [...sessions.children].find(button => button.dataset.ticket === focusedTicket)?.focus();
-  }
+  renderSidebar(keys,flowByTask,counts,sessionEvents.length);
   const showImprove = improvementView();
   document.querySelector('#improve-nav').setAttribute('aria-current', showImprove ? 'page' : 'false');
   document.querySelector('#improve').hidden = !showImprove;

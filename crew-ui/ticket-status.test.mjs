@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm'
 
 import { executionState } from './conversations.mjs'
 import { template } from './server.mjs'
-import { flowReason, flowReasons, flowStates, retryAction, stageResult, stageResults, ticketNotice, ticketStatus } from './ticket-status.mjs'
+import { flowReason, flowReasons, flowStates, groupTickets, retryAction, stageResult, stageResults, ticketNotice, ticketStatus } from './ticket-status.mjs'
 
 const ev = (event, sessionId = 's1') => ({event, sessionId})
 test('the latest decisive event of the same session is the stage result', () => {
@@ -52,6 +52,14 @@ test('labels, tones and attention', () => {
   assert.deepEqual(ticketStatus({queue:{status:'waiting'}}), {code:'queue-waiting', label:'Requiere intervención', tone:'warn', attention:true})
   assert.deepEqual(ticketStatus({taskStatus:'qa', taskLabel:'En QA'}), {code:'task', label:'En QA', tone:'', attention:false})
   assert.deepEqual(ticketStatus({taskStatus:'unset'}), {code:'task', label:'', tone:'', attention:false})
+})
+test('attention ignores the filter and keeps the order', () => {
+  const status = {a:{attention:false}, b:{attention:true}, c:{attention:false}, d:{attention:true}}
+  const group = (visible, selected = '') => groupTickets(['a','b','c','d'], visible, key => status[key], selected)
+  assert.deepEqual(group(['a','c']), {attention:['b','d'], rest:['a','c']})
+  assert.deepEqual(group(['a','b']), {attention:['b','d'], rest:['a']})
+  assert.deepEqual(group(['a'], 'c'), {attention:['b','d'], rest:['a','c']})
+  assert.deepEqual(group([], 'b'), {attention:['b','d'], rest:[]})
 })
 test('without a flow the last finished step decides, ignoring maintenance actions', () => {
   const done = {end:2}, failed = {end:3, failed:true}, unconfirmed = {start:4}

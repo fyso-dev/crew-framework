@@ -132,6 +132,13 @@ test('touch targets keep 44 px against every later or stronger rule', () => {
   const submit = '[type=submit]'
   const targets = {
     pill:button(['.pill', '.soft']),
+    ticketRow:button(['.navitem'], ['#project-nav', '#attention-list', '.ticket-list']),
+    attentionAll:button(['.pill', '.line', '#attention-all'], ['#project-nav', '#attention']),
+    queueStop:button(['.pill', '.danger'], ['#project-nav', '#review-queue', '.queue-actions']),
+    queueEntry:button(['.navitem'], ['#project-nav', '#review-queue']),
+    pausedQueue:{tag:'summary', is:[], within:['#project-nav', '#review-queue', 'details']},
+    archivedToggle:{tag:'summary', is:['#archived-summary'], within:['#project-nav', '#archived-sessions']},
+    taskFilter:{tag:'select', is:['#task-filter'], within:['#project-nav']},
     compact:button(['.pill', '.line', '.sm'], ['#personal-note']),
     notice:button([], ['#operator-alerts', '.operator-notice', '#operator-chat']),
     taskNotice:button([], ['#operator-alerts', '.operator-notice', '#task-chat']),

@@ -119,3 +119,12 @@ test('a bound thread has an explicit link to open the exact execution in a new t
   assert.equal(newTab.rel, 'noopener noreferrer')
   assert.ok(links.some(link => link.target !== '_blank' && link.href === newTab.href))
 })
+
+test('the review queue sits in its own block after both ticket lists', () => {
+  const sidebar = html.slice(html.indexOf('<aside id="project-nav">'), html.indexOf('<div id="nav-resizer"'))
+  const at = id => { const found = sidebar.indexOf('id="' + id + '"'); assert.ok(found >= 0, id); return found }
+  const order = ['primary-nav','attention','attention-list','attention-all','sessions-heading','task-filter','sessions',
+    'archive-uuid-sessions','archived-sessions','review-queue']
+  assert.deepEqual(order.map(at), order.map(at).sort((a,b) => a - b))
+  assert.match(html, /#review-queue \{[^}]*border:1px solid var\(--fy-line\)/)
+})

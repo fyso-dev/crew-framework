@@ -35,6 +35,14 @@ export function ticketStatus({flow, locks = [], queue, taskStatus, taskLabel, st
   return statusOf('task',taskLabel ?? '')
 }
 
+/** The sidebar's two lists, in the order of `keys`. Attention ignores the filter, which cannot hide a blocker. */
+export function groupTickets(keys, visible, ticketStatusOf, selected) {
+  const attention = keys.filter(key => ticketStatusOf(key).attention)
+  const listed = new Set(attention)
+  const shown = new Set(visible).add(selected)
+  return {attention, rest:keys.filter(key => shown.has(key) && !listed.has(key))}
+}
+
 const daguUnavailable = 'Dagu no está disponible. Verificá que el programador esté activo y que Dagu esté instalado.';
 const daguReasons = {
   'Dagu is unavailable. Workflow reconciliation will retry.':daguUnavailable + ' Crew volverá a intentar la transición.',

@@ -400,7 +400,8 @@ test('the page shows one status per ticket and closes a finished run with its st
   })
   const fixture = roleUi(html,data('running',['running']),{hash:'ticket=FLOW'})
   const {ui,select,body,descendants,location,hashchange} = fixture
-  const row = key => select('#sessions').children.find(button => button.dataset.ticket === key)
+  const row = key => [...select('#attention-list').children,...select('#sessions').children]
+    .find(button => button.dataset.ticket === key)
   const all = (id,match) => descendants(select(id),match)
   const classed = (node,name) => descendants(node,child => child.className?.split(' ').includes(name))
   await ui.refresh()
@@ -413,13 +414,13 @@ test('the page shows one status per ticket and closes a finished run with its st
   assert.match(body(select('#timeline')),/Terminó · Etapa bloqueada/)
   const blocked = row('FLOW')
   assert.equal(blocked.children[0].className,'dot down')
-  assert.deepEqual(classed(blocked,'flow-line').map(body),['1/1 En QA Bloqueado'])
-  assert.deepEqual(classed(blocked,'status-line').map(body),['En QA'])
+  assert.deepEqual(classed(blocked,'detail-line').map(body),['Bloqueado 1/1 En QA'])
   assert.equal(blocked.title,'FLOW · Bloqueado\nFlujo demo · 1/1 · En QA')
   const stuck = row('TASK')
   assert.equal(stuck.children[0].className,'dot down')
-  assert.deepEqual(classed(stuck,'flow-line').map(body),['Bloqueado'])
-  assert.deepEqual(classed(stuck,'status-line'),[])
+  // The task stage says the same as the status: it is not repeated.
+  assert.deepEqual(classed(stuck,'detail-line').map(body),['Bloqueado'])
+  assert.deepEqual(select('#sessions').children.map(button => button.dataset.ticket).filter(key => ['FLOW','TASK','PROBABLE'].includes(key)),[])
   assert.equal(stuck.title,'TASK · Bloqueado')
   const strip = all('#crew-strip',node => node.className === 'pill sm down')
   assert.deepEqual(strip.map(body),['Terminó · Etapa bloqueada'])
@@ -458,6 +459,100 @@ test('the merge action replaces Iniciar, so the header never has two primary but
   fixture.click(fixture.select('#sessions').children.find(button => button.dataset.ticket === 'TWO'))
   assert.equal(merge.hidden,true)
   assert.equal(start.hidden,false)
+})
+
+/** Blocked flows with no events at all; HELD-7 started last, so it lists first. Their task stage is filtered out. */
+function heldData(numbers, data) {
+  const time = minute => new Date(Date.UTC(2026,0,2,0,minute)).toISOString()
+  return {...data,
+    flows:numbers.map(number => ({task:'HELD-' + number,flow:'demo',status:'blocked',step:1,steps:[{status:'qa',agent:'developer'}],
+      session:'HELD-' + number,reason:'',after:[],completionJobs:[],timeline:[],createdAt:time(number)})),
+    taskStatuses:Object.fromEntries(numbers.map(number => ['HELD-' + number,'done'])),
+    taskStatusLabels:{qa:'En QA',done:'Listo'}}
+}
+const sidebar = fixture => {
+  const {select,descendants,body} = fixture
+  const keys = id => select(id).children.map(button => button.dataset.ticket)
+  const find = key => [...select('#attention-list').children,...select('#sessions').children]
+    .find(button => button.dataset.ticket === key)
+  return {keys,find,attention:() => keys('#attention-list'),rest:() => keys('#sessions'),
+    detail:key => descendants(find(key),node => node.className === 'detail-line').map(body)}
+}
+
+test('the sidebar lists blocked tickets first, five at a time, whatever the filter says', async () => {
+  const {html,data} = ticketChatFixture()
+  const fixture = roleUi(html,heldData([1,2,3,4,5,6,7],data))
+  const {ui,select,click,location,hashchange,document} = fixture
+  const list = sidebar(fixture)
+  const held = (...numbers) => numbers.map(number => 'HELD-' + number)
+  await ui.refresh()
+  assert.equal(select('#attention').hidden,false)
+  assert.equal(select('#attention-total').textContent,'7')
+  assert.deepEqual(list.attention(),held(7,6,5,4,3))
+  assert.deepEqual(list.detail('HELD-7'),['Bloqueado 1/1 En QA'])
+  assert.deepEqual(list.rest().filter(key => key.startsWith('HELD')),[])
+  assert.equal(list.rest()[0],'')
+  const toggle = select('#attention-all')
+  assert.equal(toggle.hidden,false)
+  assert.equal(toggle.textContent,'Ver todos (7)')
+  assert.equal(toggle.attributes['aria-expanded'],'false')
+
+  click(toggle)
+  assert.equal(toggle.textContent,'Ver menos')
+  assert.equal(toggle.attributes['aria-expanded'],'true')
+  await ui.refresh()
+  assert.deepEqual(list.attention(),held(7,6,5,4,3,2,1))
+  click(toggle)
+  await ui.refresh()
+  assert.deepEqual(list.attention(),held(7,6,5,4,3))
+
+  // The selected ticket is never collapsed away, and it is listed once.
+  location.hash = 'ticket=HELD-1'
+  hashchange()
+  assert.deepEqual(list.attention(),held(7,6,5,4,3,1))
+  assert.equal(list.find('HELD-1').attributes['aria-current'],'true')
+  assert.deepEqual(list.rest().filter(key => key.startsWith('HELD')),[])
+  assert.equal(document.activeElement?.dataset.ticket,undefined)
+})
+
+test('an unchanged sidebar is not rebuilt and focus stays on its ticket across refreshes', async () => {
+  const {html,data} = ticketChatFixture()
+  const fixture = roleUi(html,heldData([1,2,3,4,5],data))
+  const {ui,select,document} = fixture
+  const list = sidebar(fixture)
+  await ui.refresh()
+  assert.equal(select('#attention-all').hidden,true)
+  const before = list.find('HELD-1'), other = list.find('ONE')
+  before.focus()
+  await ui.refresh()
+  assert.equal(list.find('HELD-1'),before)
+  assert.equal(list.find('ONE'),other)
+
+  // A newer blocked ticket pushes the focused one past the fifth place: it stays listed and focused.
+  fixture.snapshot = heldData([1,2,3,4,5,6],data)
+  await ui.refresh()
+  assert.notEqual(list.find('HELD-1'),before)
+  assert.deepEqual(list.attention(),['HELD-6','HELD-5','HELD-4','HELD-3','HELD-2','HELD-1'])
+  assert.equal(document.activeElement,list.find('HELD-1'))
+
+  // Focus follows a ticket that starts to need attention.
+  list.find('ONE').focus()
+  const blocked = heldData([1,2,3,4,5,6],data)
+  fixture.snapshot = {...blocked,taskStatuses:{...blocked.taskStatuses,ONE:'blocked'},
+    taskStatusLabels:{...blocked.taskStatusLabels,blocked:'Bloqueada'}}
+  await ui.refresh()
+  assert.ok(list.attention().includes('ONE'))
+  assert.ok(!list.rest().includes('ONE'))
+  assert.equal(document.activeElement,list.find('ONE'))
+})
+
+test('the attention group is hidden when nothing needs attention', async () => {
+  const {html,data} = ticketChatFixture()
+  const fixture = roleUi(html,data)
+  await fixture.ui.refresh()
+  assert.equal(fixture.select('#attention').hidden,true)
+  assert.deepEqual(sidebar(fixture).attention(),[])
+  assert.ok(sidebar(fixture).rest().includes('ONE'))
 })
 
 test('project refresh keeps notes local to each task and updates runner warnings', async () => {

@@ -149,6 +149,28 @@ const history = {[ticket]:[delivery(20, 'dev', 'developer', 'Filtro por fecha im
 const staleLock = {ticket, state:'stale', cause:'pid_not_found', kind:'session', sessionId:uuid(4), pid:4242}
 const daguRun = {runId:'ef000005-0000-4000-8000-000000000005', status:'waiting', stepId:'stage_5', iteration:1}
 
+// More tickets stopped than the sidebar lists at once: flows with no events at all, beside some that are moving.
+function manyStopped() {
+  const base = payload({reached:5, running:true, status:'push', run:flow('running', 5, []),
+    queueControl:{paused:false}, queue:[
+      {ticket:'DEMO-4', status:'waiting', verdict:'unreviewed', note:'Falta que alguien confirme el texto de la lista vacía.'},
+      {ticket:'DEMO-2', status:'paused', verdict:'changes-requested'},
+    ], taskLocks:[{ticket:'DEMO-3', state:'unknown', cause:'command_mismatch', kind:'session', sessionId:uuid(7)}]})
+  const runs = [['blocked', 4], ['approval', 5], ['blocked', 2], ['blocked', 3], ['approval', 5], ['blocked', 1], ['blocked', 5],
+    ['waiting-ci', 5], ['running', 2], ['completed', 5]].map(([status, step], index) => {
+    const task = 'DEMO-' + (index + 5)
+    return {task, flow:'demo', status, step, steps, session:task, reason:status === 'blocked' ? 'CREW_RESULT: BLOCKED' : '',
+      createdAt:at(-600 - index * 30), updatedAt:at(-500 - index * 30), returnLimitReached:false, canAuthorizeRetry:false,
+      after:[], completionJobs:[], version:'demo-version-1', timeline:[], canRetry:false,
+      retryReason:status === 'blocked' ? '' : 'Flow is not blocked',
+      ...status === 'approval' ? {approval:{...approval, requestId:jobId(step).replace('ab', 'c' + index), attemptId:jobId(step)}} : {},
+      ...status === 'waiting-ci' ? {ciWait} : {}}
+  })
+  return {...base, flows:[...base.flows, ...runs],
+    flowOwned:{...base.flowOwned, ...Object.fromEntries(runs.map(run => [run.task, true]))},
+    taskStatuses:{...base.taskStatuses, ...Object.fromEntries(runs.map(run => [run.task, run.steps[run.step - 1].status]))}}
+}
+
 export const samples = {
   running:payload({reached:5, running:true, status:'push', run:flow('running', 5, [], {dagu:daguRun})}),
   blocked:payload({reached:5, status:'push', ...redCheck,
@@ -162,4 +184,5 @@ export const samples = {
   completed:payload({reached:5, status:'push', run:flow('completed', 5, [['succeeded', 46], ['completed', 46]])}),
   'no-flow':payload({reached:4, status:'qa'}),
   review:payload({reached:4, status:'qa', queue:[review], queueControl:{paused:false}, taskHistory:history, taskLocks:[staleLock]}),
+  attention:manyStopped(),
 }

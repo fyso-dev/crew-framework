@@ -19,7 +19,7 @@ const source = [
   section('const openRow = ', '// Steps with no readable transcript'),
   'this.openRow = openRow;',
   'this.sidebar = key => { const button = {};',
-  section('    button.onclick = () => {\n      roleChoice', '    return button;'),
+  section('  button.onclick = () => {\n    roleChoice', '  return button;'),
   'button.onclick(); };',
   section('function closeThread()', 'const operatorPane'),
   section('  function apply(action) {', '  // Update local elapsed labels'),
