@@ -44,7 +44,7 @@ export const isHumanWait = wait => plain(wait) && uuidPattern.test(wait.attemptI
   (wait.planReady ? typeof wait.summary === 'string' : !Object.hasOwn(wait,'summary')) &&
   Number.isFinite(Date.parse(wait.at))
 
-const recordPath = (state, task) => join(state,'flows','design',task + '.json')
+export const recordPath = (state, task) => join(state,'flows','design',task + '.json')
 
 export async function readConversation(state, task) {
   const path = recordPath(state,task)

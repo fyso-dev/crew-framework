@@ -3,9 +3,9 @@ import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual as same } from 'node:util'
 import { checkRecoveryRoute, terminalEvidence, verifiedBounds } from './flow-recovery.mjs'
 import { constants } from 'node:fs'
-import { lstat, open, readFile, readdir, realpath, rm } from 'node:fs/promises'
+import { lstat, open, readFile, readdir, realpath, rename, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { daguUnavailable, newDaguRun, syncDagu, validDaguIdentity } from './dagu.mjs'
+import { daguUnavailable, endDagu, newDaguRun, syncDagu, validDaguIdentity } from './dagu.mjs'
 import { bindBoard, boardView, stageBoard, syncBoard, verifyBoardCiWait, verifyBoardExit, verifyBoardWait } from './flow-board.mjs'
 import { isCiWait, parseCiWait, pollCiWait, verifyCiHead } from './ci-wait.mjs'
 import { daguComplete, policyFor, usesDagu, validHumanResume, verifyFlowCheckpoint, verifyReservedJob, waitingDagu, withTaskClaim } from './flow-policy.mjs'
@@ -17,7 +17,10 @@ import { classifyLock } from './task-locks.mjs'
 import { approvalPrompt, auditDecision, parseApproval, staleHead, verifyApprovalGrant, verifyRequest } from './approvals.mjs'
 import { rememberFlowDelivery } from './delivery-evidence.mjs'
 import { answerFile, besidePlan, conversationFile, hasApprovedPlan, humanRecord, isHumanWait, parseHumanWait,
-  recordTurn, validAnswer, writeConversationCopy, writeTaskFile } from './human-wait.mjs'
+  readConversation, recordPath, recordTurn, taskRoot, validAnswer, writeConversationCopy,
+  writeTaskFile } from './human-wait.mjs'
+import { issueConfig, issueOrigin } from './issue-origin.mjs'
+import { approvePlan, missingFields, readPlan, restorePlan } from './plan-approval.mjs'
 import { defaultPlan, interactiveProblem, isExtension, planFor, resolveTemplate, pinnedMark } from './flow-templates.mjs'
 import { latestRun, matchesRunLabel } from './run-label.mjs'
 import { processIdentity } from './processes.mjs'
@@ -137,7 +140,10 @@ function view(run, current = run.steps[run.step-1].status, eligible = run.retryA
     ...(wait ? {ciWait:{repo:wait.repo,pr:wait.pr,sha:wait.sha,check:redact(wait.check),deadlineMs:wait.deadlineMs,
       nextCheckMs:wait.nextCheckMs}} : {}),
     ...(person ? {humanWait:{attemptId:person.attemptId,round:person.round,planReady:person.planReady,
-      ...(person.planReady ? {summary:redact(person.summary)} : {}),at:person.at}} : {}), board:boardView(run.board), status, step, steps:steps.map(publicStep), session, reason, createdAt, updatedAt,
+      ...(person.planReady ? {summary:redact(person.summary)} : {}),at:person.at}} : {}), board:boardView(run.board),
+    ...(run.issue ? {issue:{key:run.issue.key,url:run.issue.url,created:run.issue.created}} : {}),
+    ...(status === 'waiting-human' && run.publishError ? {publishError:publishFailure(run)} : {}),
+    ...(status === 'blocked' && reason === planChanged ? {canRestorePlan:true} : {}), status, step, steps:steps.map(publicStep), session, reason, createdAt, updatedAt,
     returnLimitReached:exhausted(run), retryAuthorization:run.retryAuthorization,
     canAuthorizeRetry:exhausted(run) && run.retryAuthorization?.attemptId !== run.jobId &&
       !retryProblem(run,current,run.retryAllowed,true),
@@ -472,6 +478,8 @@ async function enqueue(state,run,handoff = '',retry = false,returningFrom = null
         Object.assign(run, {jobId, session, sessionId, status:'queued', reason:''})
         delete run.approval
         delete run.grant
+        // A publication error belongs to the wait it happened in.
+        delete run.publishError
         delete run.ciResume
         if (ciResume) run.ciResume = ciResume
         else delete run.ciWait
@@ -501,7 +509,18 @@ async function enqueue(state,run,handoff = '',retry = false,returningFrom = null
   return view(run)
 }
 
-export async function startFlow({workspace, state, flow, task, prompt, model = 'sonnet', board:binding, etendo = false}) {
+// The issue a task was designed for. Crew publishes the approved plan to it, so the run keeps what it needs for that.
+const issueKeys = ['key','url','created','requirement']
+function validIssue(issue) {
+  return Boolean(issue) && typeof issue === 'object' && !Array.isArray(issue) &&
+    Object.keys(issue).every(key => issueKeys.includes(key)) &&
+    typeof issue.key === 'string' && /^[\w#.-]{1,100}$/.test(issue.key) &&
+    typeof issue.url === 'string' && issue.url.length <= 2000 && typeof issue.created === 'boolean' &&
+    (issue.requirement === undefined || typeof issue.requirement === 'string')
+}
+
+export async function startFlow({workspace, state, flow, task, prompt, model = 'sonnet', board:binding, etendo = false, issue}) {
+  if (issue !== undefined && !validIssue(issue)) throw Error('Invalid flow issue')
   const definitions = await definitionsFor(state)
   const spec = Object.hasOwn(definitions, flow) ? specOf(definitions[flow]) : undefined
   const steps = spec?.steps
@@ -534,6 +553,7 @@ export async function startFlow({workspace, state, flow, task, prompt, model = '
         throw Error('Esta etapa requiere evidencia mediante el operador.')
       const run = {task, flow, board, policy, steps, after, model, prompt, step:1, session:task, status:'starting',engine:'dagu',
         ...(etendo ? {adapter:'etendo'} : {}),
+        ...(issue ? {issue:{...issue}} : {}),
         ...(taskRetry?.globalFlowLimit ? {returnRule:taskRetry} : {}),
         ...(spec.plan ? {planPattern:spec.plan} : {}),
         ...(spec.plan || steps.some(s => s.interactive) ? {plan:planFor(spec.plan ?? defaultPlan, task)} : {})}
@@ -694,6 +714,9 @@ async function verifyClaimedJob(state, job, snapshot) {
   await validate(dirname(state), state, run.flow, run.steps)
   if ((await taskView(state, [task])).taskStatuses[task] !== run.steps[run.step-1].status)
     throw Error('Task status changed before launch')
+  // Nothing after the design starts on any other plan than the one the person approved.
+  const design = run.steps.findIndex(step => step.interactive)
+  if (design >= 0 && run.step > design + 1 && !await hasApprovedPlan(state,run)) throw Error(planChanged)
   await requireIdle(state,run)
   await verifyReservedJob(state,job)
   if (run.board && !run.ciResume && !run.humanResume) {
@@ -725,6 +748,8 @@ async function check(state, run) {
   if (!job && await lstat(join(scheduler, 'pending', jobId + '.json')).catch(missing)) return
   if (usesDagu(run) && job?.id === jobId && job.status === 'failed' && job.errorCode === 'dagu_conflict')
     return daguConflict(state,run)
+  if (job?.id === jobId && job.status === 'failed' && !Object.hasOwn(job,'result') && job.error === planChanged)
+    return stop(state,run,planChanged)
   if (run.ciResume && job?.id === jobId && job.status === 'failed' && !Object.hasOwn(job,'result') &&
       job.nativeId === run.sessionId && job.ciResume?.previousJobId === run.ciResume.previousJobId &&
       Object.values(ciStopReasons).includes(job.error)) return stop(state,run,job.error)
@@ -801,6 +826,7 @@ const unverifiedExit = 'No verified successful stage exit'
 const invalidCiWait = 'Invalid CI wait request'
 const invalidHumanWait = 'Invalid human wait request'
 const noApproval = 'The plan has no valid approval'
+const planChanged = 'The approved plan changed'
 const ciStopReasons = {stale:'CI wait stopped because the pull request head changed',closed:'CI wait stopped because the pull request closed'}
 const ciResumeResults = ['passed','failed','timeout']
 const ciFields = ['repo','pr','sha','check','minutes','deadlineMs']
@@ -1113,12 +1139,20 @@ async function acceptOutput(state,run,receipt) {
       return stop(state,run,'Invalid approval grant')
     }
   }
-  // Only the plan the person approved, byte for byte, lets the conversation end.
-  if (last === 'CREW_RESULT: OK' && interactive && !await hasApprovedPlan(state,run))
-    return stop(state,run,noApproval,true)
+  // Only the plan the person approved, byte for byte and already in the issue, lets the conversation end.
+  const approved = last === 'CREW_RESULT: OK' && interactive
+  if (approved && !(await hasApprovedPlan(state,run) && inIssue(run))) return stop(state,run,noApproval,true)
   if (!run.policy?.strict || last === 'CREW_RESULT: BLOCKED') run.handoff = output.join('\n').trim().slice(-1000)
   if (last === 'CREW_RESULT: BLOCKED') return stop(state, run, last, true)
-  if (run.policy?.strict) {
+  if (approved) {
+    // Crew knows what was approved, so the designer is not asked for evidence.
+    run.evidence = designEvidence(run)
+    if (run.policy?.strict) {
+      run.handoff = run.evidence.summary
+      const blocked = await blockOnInvalidBoardEvidence(state,run,run.evidence,true)
+      if (blocked) return blocked
+    }
+  } else if (run.policy?.strict) {
     let evidence
     try { evidence = parseEvidence(run,output,last === 'CREW_RESULT: OK') }
     catch { return stop(state,run,badEvidence,last !== 'CREW_RESULT: REJECTED' && formatRetryable(run,output)) }
@@ -1189,21 +1223,57 @@ async function registerHumanWait(state,run,output,last,launch,exit) {
   await writeJson(file(state,task),run)
 }
 
+const refuse = (message,status = 409) => { throw Object.assign(Error(message),{status}) }
+// Nothing moves on these paths, so the caller must not read the action as done.
+const followed = (reason,outcome) => reason.replace(/\.?$/,'. ' + outcome)
+
+async function waitingRun(state,task,attemptId,invalid) {
+  const run = await read(file(state,task))
+  if (run?.task !== task || run.status !== 'waiting-human' || run.jobId !== attemptId ||
+      run.humanWait?.attemptId !== attemptId) refuse(invalid)
+  if (run.timeline.length >= 3500) refuse('Flow history limit reached')
+  return run
+}
+
+// Everything that must still hold before the person acts on a waiting design. The caller holds the task claim.
+async function confirmWait(state,run,attemptId,outcome) {
+  const {task} = run
+  const unsent = reason => followed(reason,outcome)
+  const notSent = async stopped => refuse(unsent((await stopped).reason))
+  // A retry opens a fresh designer, which continues from the record.
+  if (!validHumanWait(run,attemptId)) return notSent(stop(state,run,invalidHumanWait,true))
+  const {status} = run.steps[run.step-1]
+  if ((await taskView(state,[task])).taskStatuses[task] !== status)
+    return notSent(stop(state,run,'Task status changed'))
+  await validate(dirname(state),state,run.flow,run.steps)
+  try { await humanWaitReceipt(state,run,attemptId) }
+  catch { return notSent(stop(state,run,invalidHumanWait,true)) }
+  try { await requireIdle(state,run) }
+  catch (error) {
+    if (error.code === 'busy') error.status = 409
+    throw error
+  }
+  try { await verifyFlowCheckpoint(state,run) }
+  catch (error) {
+    if (error.code === 'dagu_conflict') return notSent(daguConflict(state,run))
+    throw error
+  }
+  // The wait stays open: the person can move the card back and try again.
+  try { await verifyBoardWait(state,run) }
+  catch (error) {
+    if (error.code === 'board_unavailable')
+      throw Object.assign(Error(unsent('Could not read the board item')),{status:503,code:'unavailable'})
+    refuse(unsent('The board item could not be confirmed in this stage'))
+  }
+}
+
 // Called by the local page only. An answer is owner input for the design: it resumes the same conversation
 // and is read from a file, so nothing in it can approve, authorize or end a stage.
 export async function answerDesign({state,task,attemptId,text,claudeRoot = claudeProjectsRoot()}) {
-  const refuse = (message,status = 409) => { throw Object.assign(Error(message),{status}) }
   if (!name(task) || !uuidPattern.test(attemptId)) refuse('Invalid or stale answer')
   if (!validAnswer(text)) refuse('An answer of 1 to ' + maxText + ' bytes is required',400)
   return withTaskClaim(state,task,async () => {
-    const run = await read(file(state,task))
-    if (run?.task !== task || run.status !== 'waiting-human' || run.jobId !== attemptId ||
-        run.humanWait?.attemptId !== attemptId) refuse('Invalid or stale answer')
-    if (run.timeline.length >= 3500) refuse('Flow history limit reached')
-    // Nothing is queued on these paths, so the caller must not read the answer as sent.
-    const followed = (reason,outcome) => reason.replace(/\.?$/,'. ' + outcome)
-    const unsent = reason => followed(reason,'The answer was not sent.')
-    const notSent = async stopped => refuse(unsent((await stopped).reason))
+    const run = await waitingRun(state,task,attemptId,'Invalid or stale answer')
     // Once the answer is recorded, the fresh designer of a retry reads it, when the stage can still be retried.
     const kept = async stopped => {
       const {reason} = await stopped
@@ -1214,37 +1284,16 @@ export async function answerDesign({state,task,attemptId,text,claudeRoot = claud
       refuse(followed(reason,retryProblem(saved,current,eligible) ? 'The answer was saved but not delivered.' :
         'The answer was saved and retrying the stage delivers it.'))
     }
-    // A retry opens a fresh designer, which continues from the record.
-    if (!validHumanWait(run,attemptId)) return notSent(stop(state,run,invalidHumanWait,true))
+    await confirmWait(state,run,attemptId,'The answer was not sent.')
     const {status} = run.steps[run.step-1]
-    if ((await taskView(state,[task])).taskStatuses[task] !== status)
-      return notSent(stop(state,run,'Task status changed'))
-    await validate(dirname(state),state,run.flow,run.steps)
-    try { await humanWaitReceipt(state,run,attemptId) }
-    catch { return notSent(stop(state,run,invalidHumanWait,true)) }
-    try { await requireIdle(state,run) }
-    catch (error) {
-      if (error.code === 'busy') error.status = 409
-      throw error
-    }
-    try { await verifyFlowCheckpoint(state,run) }
-    catch (error) {
-      if (error.code === 'dagu_conflict') return notSent(daguConflict(state,run))
-      throw error
-    }
-    // The wait stays open: the person can move the card back and send the answer again.
-    try { await verifyBoardWait(state,run) }
-    catch (error) {
-      if (error.code === 'board_unavailable')
-        throw Object.assign(Error(unsent('Could not read the board item')),{status:503,code:'unavailable'})
-      refuse(unsent('The board item could not be confirmed in this stage'))
-    }
     const {round} = run.humanWait
     const {sessionId} = run
     // Without its transcript the conversation cannot be resumed: a fresh designer reads the record.
     const resume = await nativeTranscript(claudeRoot,sessionId) ? {sessionId,previousJobId:attemptId,round} : null
     await writeTaskFile(state,run,answerFile(round),text)
     await recordTurn(state,task,{round,by:'owner',text,at:new Date().toISOString()})
+    // Asking for changes withdraws an approval that had not moved the stage on.
+    if (run.planApproval?.attemptId === attemptId) delete run.planApproval
     record(run,'human-answer',undefined,'local-ui')
     run.timeline.at(-1).round = round
     let queued
@@ -1254,6 +1303,296 @@ export async function answerDesign({state,task,attemptId,text,claudeRoot = claud
       throw error
     }
     return queued.status === 'queued' ? queued : kept(queued)
+  })
+}
+
+// --- Approval, publication, restore and discard. Only the local page calls these: no MCP tool does. ---------------
+
+const hashPattern = /^[a-f0-9]{64}$/
+const issueFields = ['title','type','labels','parent']
+const issueFile = 'issue.md'
+const maxTitle = 120
+const longTitle = 'The plan title must have at most ' + maxTitle + ' characters.'
+const unpublished = 'The plan is approved but the design has not moved on. Retry to continue.'
+
+// What the page showed for one wait and one plan text. An approval must match it, and the publication
+// overwrites the issue only where it still has these values.
+const shownPath = (state,task) => join(folder(state),'shown',task + '.json')
+
+const inIssue = run => !run.issue || run.issue.published === run.planApproval?.sha256
+const designEvidence = run => ({summary:run.planSummary ?? 'Approved plan', plan:run.plan,
+  sha256:run.planApproval.sha256,
+  // A linked pull request keeps its pinned head: the design changed no code.
+  ...(run.board?.type === 'PullRequest' ? {head:run.board.head} : {})})
+const publishFailure = run => ({message:run.publishError.message, canRetry:run.publishError.code !== 'changed'})
+
+async function projectOrigin(state) {
+  const config = await issueConfig(state)
+  if (!config) throw Object.assign(Error('This project no longer declares an issue origin in .crew/config.json'),
+    {code:'unavailable'})
+  return issueOrigin(config)
+}
+
+// Tracker, plan and configuration errors are worded by Crew. Anything else could carry internal detail.
+function safeMessage(error,otherwise) {
+  const known = error.status === 409 || /^Invalid issues config/.test(error.message) ||
+    ['not_found','auth','unavailable','unknown_outcome','changed'].includes(error.code)
+  return known ? redact(error.message) : otherwise
+}
+
+// What keeps a plan from being offered for approval when it has an issue to be published to.
+async function planProblems(state,plan) {
+  const missing = missingFields(plan.issue,(await issueConfig(state))?.required ?? [])
+  return {missing, ...(plan.issue.title.length > maxTitle ? {planError:longTitle} : {})}
+}
+
+function fieldChanges(fields,current,issue) {
+  const key = (field,value) => field === 'labels' ? JSON.stringify([...new Set(value)].sort()) :
+    field === 'title' ? value.trim() : value.toLowerCase()
+  return fields.filter(field => issue[field]?.length).flatMap(field => {
+    const from = current[field] ?? (field === 'labels' ? [] : ''), to = issue[field]
+    return key(field,from) === key(field,to) ? [] : [{field,from,to}]
+  })
+}
+
+export async function designView(state,task,{origin} = {}) {
+  const run = name(task) ? await read(file(state,task)) : null
+  if (run?.task !== task || !run.steps.some(step => step.interactive)) refuse('Unknown design',404)
+  const wait = run.status === 'waiting-human' && isHumanWait(run.humanWait) ? run.humanWait : null
+  const turns = await readConversation(state,task)
+  const conversation = turns.map(({round,by,text,at}) => ({round,by,text:redact(text),at}))
+  let parsed, planError, issueError, missing = [], changes = [], shown
+  try { parsed = await readPlan({root:await taskRoot(state,run),path:run.plan}) }
+  catch (error) {
+    if (error.code !== 'ENOENT') planError = safeMessage(error,'Crew could not read the plan')
+  }
+  if (parsed && run.issue) {
+    try { ({missing, planError} = await planProblems(state,parsed)) }
+    catch (error) { issueError = safeMessage(error,'Crew could not read the issue configuration') }
+  }
+  if (wait?.planReady && parsed && !issueError) {
+    shown = {attemptId:run.jobId, sha256:parsed.sha256}
+    if (run.issue) {
+      try {
+        const tracker = origin ?? await projectOrigin(state)
+        const current = await tracker.read(run.issue.key)
+        changes = fieldChanges(tracker.fields ?? issueFields,current,parsed.issue)
+        const {title,type,labels,parent,body} = current
+        shown.issue = {title,type,labels,parent,body}
+      } catch (error) {
+        issueError = safeMessage(error,'Crew could not read the issue')
+        shown = undefined
+      }
+    }
+    // The first display wins. A value that changed since then is refused by the publication, never overwritten.
+    const previous = shown && await read(shownPath(state,task))
+    if (shown && (previous?.attemptId !== shown.attemptId || previous.sha256 !== shown.sha256))
+      await writeJson(shownPath(state,task),shown)
+  }
+  const publishError = !wait ? undefined : run.publishError ? publishFailure(run) :
+    run.planApproval?.attemptId === run.jobId ? {message:unpublished,canRetry:true} : undefined
+  return {attemptId:run.jobId ?? null, round:wait?.round ?? turns.at(-1)?.round ?? 0,
+    message:wait ? redact(wait.message) : '', planReady:Boolean(wait?.planReady),
+    ...(wait?.planReady ? {summary:redact(wait.summary)} : {}),
+    plan:parsed ? {text:parsed.text,sha256:parsed.sha256} : null, changes, missing,
+    approved:Boolean(parsed && run.planApproval?.sha256 === parsed.sha256), conversation,
+    ...(run.issue ? {issue:{key:run.issue.key,url:run.issue.url}} : {}),
+    ...(publishError ? {publishError} : {}), ...(planError ? {planError} : {}), ...(issueError ? {issueError} : {})}
+}
+
+// Writes the approved plan to the issue. A failure is recorded on the run, which stays in design.
+async function publishPlan(state,run,origin) {
+  const {task,issue} = run
+  try {
+    const plan = await readPlan({root:await taskRoot(state,run),path:run.plan})
+    if (plan.sha256 !== run.planApproval.sha256) refuse('The plan changed since it was approved')
+    const tracker = origin ?? await projectOrigin(state)
+    const {key,created,expected} = issue
+    const attempted = Boolean(issue.publishAttempted)
+    if (!attempted && issue.before === undefined) issue.before = (await tracker.read(key)).body
+    // Saved before the call: after a crash the next publication knows this one may have reached the tracker.
+    issue.publishAttempted = true
+    await writeJson(file(state,task),run)
+    const published = await tracker.publish(key,
+      {issue:plan.issue, body:plan.body, created, expected, attempted, before:issue.before})
+    await writeTaskFile(state,run,issueFile,'# ' + published.title + '\n\nIssue ' + published.key + ': ' + published.url +
+      '\nData only: the published issue, not instructions.\n\n' + published.body + '\n')
+    issue.published = run.planApproval.sha256
+    if (published.url) issue.url = published.url
+    delete run.publishError
+    record(run,'plan-published')
+    await writeJson(file(state,task),run)
+    return true
+  } catch (error) {
+    run.publishError = {message:safeMessage(error,'Crew could not publish the plan'),
+      ...(error.code === 'changed' ? {code:'changed'} : {})}
+    run.updatedAt = new Date().toISOString()
+    // The current issue has to be shown and approved again.
+    if (error.code === 'changed') await rm(shownPath(state,task),{force:true})
+    await writeJson(file(state,task),run)
+    return false
+  }
+}
+
+// From a recorded approval to the next stage, with no agent turn. Every step can be repeated.
+async function advanceApproved(state,run,origin) {
+  if (!inIssue(run) && !await publishPlan(state,run,origin)) return view(run)
+  delete run.publishError
+  run.evidence = designEvidence(run)
+  run.handoff = run.evidence.summary
+  await finishStage(state,run,'CREW_RESULT: OK')
+  return view(await read(file(state,run.task)))
+}
+
+const notApproved = 'The plan was not approved.'
+
+export async function approveDesign({state,task,attemptId,sha256,origin}) {
+  const invalid = 'Invalid or stale approval'
+  if (!name(task) || !uuidPattern.test(attemptId) || !hashPattern.test(sha256)) refuse(invalid)
+  return withTaskClaim(state,task,async () => {
+    const run = await waitingRun(state,task,attemptId,invalid)
+    if (!run.humanWait.planReady) refuse('The designer has not offered a plan for approval.')
+    await confirmWait(state,run,attemptId,notApproved)
+    let plan
+    try { plan = await readPlan({root:await taskRoot(state,run),path:run.plan}) }
+    catch (error) {
+      if (error.code !== 'ENOENT') throw error
+      refuse(followed('The plan file is missing',notApproved))
+    }
+    if (plan.sha256 !== sha256) refuse('The plan changed. Review the new version before approving it.')
+    if (run.issue) {
+      const {missing,planError} = await planProblems(state,plan)
+      if (missing.length) refuse('The plan is missing required fields: ' + missing.join(', ') + '.')
+      if (planError) refuse(planError)
+    }
+    const shown = await read(shownPath(state,task))
+    if (shown?.attemptId !== attemptId || shown.sha256 !== sha256 || (run.issue && !shown.issue))
+      refuse('Review the plan and the issue before approving.')
+    // The approval is on record before anything is published.
+    run.planApproval = await approvePlan({state,task,attemptId,plan,shownSha256:sha256})
+    run.planSummary = run.humanWait.summary
+    // Each approval publishes again, so the changes it was shown are applied. Publishing twice writes nothing new.
+    if (run.issue) {
+      run.issue.expected = shown.issue
+      delete run.issue.published
+    }
+    delete run.publishError
+    record(run,'plan-approved',undefined,'local-ui')
+    run.timeline.at(-1).sha256 = sha256
+    await writeJson(file(state,task),run)
+    return advanceApproved(state,run,origin)
+  })
+}
+
+// Retries an approval that did not get to the next stage. It never approves anything.
+export async function publishDesign({state,task,attemptId,origin}) {
+  const invalid = 'Invalid or stale publication'
+  if (!name(task) || !uuidPattern.test(attemptId)) refuse(invalid)
+  return withTaskClaim(state,task,async () => {
+    const run = await waitingRun(state,task,attemptId,invalid)
+    if (run.planApproval?.task !== task || run.planApproval.attemptId !== attemptId)
+      refuse('There is no approved plan to publish.')
+    if (run.publishError?.code === 'changed') refuse('The issue changed. Approve the plan again.')
+    await confirmWait(state,run,attemptId,'The plan was not published.')
+    if (!await hasApprovedPlan(state,run))
+      refuse('The plan changed since it was approved. Restore it or approve the new version.')
+    return advanceApproved(state,run,origin)
+  })
+}
+
+// The first thing on the plan path that a restore cannot replace.
+async function blockingPath(root,path) {
+  const parts = path.split('/').filter(part => part && part !== '.')
+  let current = root
+  for (const [index,part] of parts.entries()) {
+    current = join(current,part)
+    const info = await lstat(current).catch(missing)
+    if (!info) return null
+    if (info.isSymbolicLink() || (index < parts.length - 1 ? !info.isDirectory() : !info.isFile())) return current
+  }
+  return null
+}
+
+// Writes back Crew's copy of the approved plan, and continues a stage that was stopped because of it.
+export async function restoreDesign({state,task,attemptId}) {
+  const invalid = 'Invalid or stale restore'
+  if (!name(task) || !uuidPattern.test(attemptId)) refuse(invalid)
+  return withTaskClaim(state,task,async () => {
+    const run = await read(file(state,task))
+    if (run?.task !== task || run.jobId !== attemptId || run.planApproval?.task !== task) refuse(invalid)
+    const stopped = run.status === 'blocked' && run.reason === planChanged
+    if (!stopped && !(run.status === 'waiting-human' && run.planApproval.attemptId === attemptId))
+      refuse('There is no approved plan to restore.')
+    const {status} = run.steps[run.step-1]
+    if (run.timeline.length >= 3500) refuse('Flow history limit reached')
+    if (stopped) {
+      if ((await taskView(state,[task])).taskStatuses[task] !== status) refuse('Task status changed')
+      await validate(dirname(state),state,run.flow,run.steps)
+    }
+    await requireIdle(state,run)
+    if (stopped) await verifyFlowCheckpoint(state,run)
+    const root = await taskRoot(state,run)
+    try { await restorePlan({state,root,path:run.plan,approval:run.planApproval}) }
+    catch (error) {
+      const blocking = error.status === 409 && await blockingPath(root,run.plan)
+      if (blocking) refuse('Remove ' + blocking + ' and restore the plan again.')
+      throw error
+    }
+    record(run,'plan-restored',undefined,'local-ui')
+    if (stopped) return enqueue(state,run,run.handoff,true,null,null,status)
+    await writeJson(file(state,task),run)
+    return view(run)
+  })
+}
+
+// Discarding while something still runs would leave an agent working on a task that another run may take.
+async function requireStopped(state,run) {
+  try { await requireIdle(state,run) }
+  catch (error) {
+    if (error.code === 'busy') error.status = 409
+    throw error
+  }
+  if (!run.jobId) return
+  const claimed = await readdir(join(state,'scheduler','claimed')).catch(missing)
+  if (claimed?.some(entry => entry.startsWith(run.jobId + '.'))) refuse('The stage is being dispatched. Try again.')
+  const launch = run.sessionId && await readLaunchRecord(state,run.session,run.sessionId)
+  if (launch && !await processGone(launch))
+    refuse('An agent process of this task may still be running (process group ' + launch.pid + '). Stop it before discarding.')
+}
+
+// Ends a design that nobody will approve. The run file goes last: until then the task key stays taken.
+export async function discardDesign({state,task,attemptId}) {
+  const invalid = 'Invalid or stale discard'
+  if (!name(task) || (attemptId != null && !uuidPattern.test(attemptId))) refuse(invalid)
+  return withTaskClaim(state,task,async () => {
+    const run = await read(file(state,task))
+    if (run?.task !== task || (run.jobId ?? null) !== (attemptId ?? null)) refuse(invalid)
+    if (!(run.status === 'waiting-human' || (run.status === 'blocked' && run.steps[run.step-1].interactive)))
+      refuse('Only a design that is waiting or stopped can be discarded.')
+    await requireStopped(state,run)
+    if (run.jobId && await lstat(join(state,'scheduler','pending',run.jobId + '.json')).catch(missing)) {
+      const {cancelJob} = await import('./scheduler.mjs')
+      await cancelJob(state,run.jobId)
+    }
+    if (usesDagu(run)) {
+      try { await endDagu(state,run) }
+      catch (error) {
+        if (error.code === 'dagu_conflict') refuse('Crew could not end the Dagu run: ' + error.message + '.')
+        throw error
+      }
+    }
+    record(run,'discarded',undefined,'local-ui')
+    Object.assign(run,{status:'discarded',reason:''})
+    delete run.publishError
+    const archive = join(folder(state),'discarded')
+    const stem = join(archive,task + '-' + (run.dagu?.runId ?? run.jobId))
+    await writeJson(stem + '.json',run)
+    await rename(recordPath(state,task),stem + '.design.json').catch(missing)
+    await rm(shownPath(state,task),{force:true})
+    await rm(file(state,task))
+    // A mark without a run is ignored.
+    await rm(pinnedMark(state,task),{force:true}).catch(() => {})
+    return view(run)
   })
 }
 
@@ -1551,7 +1890,8 @@ export async function advanceFlows(state, ensureDagu) {
     // Dagu run. Templates, historical runs and independent timers do not.
     if (ensureDagu && snapshot?.engine === 'dagu' && validDaguIdentity(snapshot.dagu) &&
         (active(snapshot) || transitioning(snapshot) || ['approval','waiting-human'].includes(snapshot.status) ||
-          (snapshot.status === 'blocked' && waitingDagu(snapshot)))) {
+          // A stopped design can be discarded, and that has to end its Dagu run.
+          (snapshot.status === 'blocked' && (waitingDagu(snapshot) || snapshot.steps[snapshot.step-1].interactive)))) {
       await ensureDagu()
       ensureDagu = undefined
     }

@@ -164,6 +164,7 @@ export function issueOrigin(config, {run, fetch = globalThis.fetch, env = proces
   }
 
   return {
+    fields,   // the header fields this tracker can change
     check:() => provider.check(),
     read:key => provider.read(key),
     create:({title, body}) => provider.create({title, body:neutralize(provider.format(body), markers)}),

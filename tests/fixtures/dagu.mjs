@@ -42,8 +42,11 @@ function simulator({port,password}) {
   const mutations = []
   const runs = new Map()
   const errors = []
+  const removed = []
   const control = {
-    starts, mutations, errors,
+    starts, mutations, errors, removed,
+    // Real Dagu queues a resumed run before its next checkpoint opens. A queued run can be taken off the queue.
+    queueCompletions:false,
     offline:false,
     loseStartResponse:false,
     loseMutationResponse:false,
@@ -85,6 +88,14 @@ function simulator({port,password}) {
         assert.equal(url.search,'')
         return Response.json({dagRunDetails:control.inspect(structuredClone(run))})
       }
+      if (subresource === 'dequeue') {
+        assert.equal(request.method,'GET')
+        assert.equal(url.search,'')
+        if (run.statusLabel !== 'queued') return failure(400,'DAGRun status is not queued')
+        runs.delete(name+'/'+id)
+        removed.push(id)
+        return new Response('')
+      }
       assert.equal(subresource,'human-tasks')
       assert.equal(request.method,'POST')
       assert.ok(['complete','push-back'].includes(verb))
@@ -115,7 +126,8 @@ function simulator({port,password}) {
         node.statusLabel = 'succeeded'
         node.approvalInputs = body
         const next = run.nodes[run.nodes.indexOf(node)+1]
-        if (next) next.statusLabel = 'waiting'
+        if (control.queueCompletions) run.statusLabel = 'queued'
+        else if (next) next.statusLabel = 'waiting'
         else run.statusLabel = 'succeeded'
       } else {
         if (Number(expectedIteration) !== iteration) return failure(409,'Iteration changed')

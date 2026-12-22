@@ -17,13 +17,13 @@ The operator reads `ui_snapshot.flowTemplates` and uses `crew_save_flow` with an
 
 Use 1–12 distinct stages. Each step has a configured project development role, workflow status and optional instruction of 1–500 characters. Instructions are worker context, never shell commands interpreted by the flow engine. Roles and transitions must match the project workflow. The first transition is checked against the task at launch. Only explicit rejection routes may go backwards. The flow grants no new permissions and has no merge step.
 
-Use `crew_start_flow` with `flow`, an explicit task key such as `app-42`, a prompt of up to 1800 bytes and optional `model` (default `sonnet`). Crew pins the template and reserves the Dagu run ID under `.crew/flows/` before contacting Dagu. One run per task key is retained, including terminal outcomes. Reusing a key is refused. While the run is `starting`, the scheduler locates or creates the reserved DAG run. Only the waiting checkpoint can receive a job.
+Use `crew_start_flow` with `flow`, an explicit task key such as `app-42`, a prompt of up to 1800 bytes and optional `model` (default `sonnet`). Crew pins the template and reserves the Dagu run ID under `.crew/flows/` before contacting Dagu. One run per task key is retained, including terminal outcomes. Reusing a key is refused. Only [discarding a design](#approving-a-design) frees it. While the run is `starting`, the scheduler locates or creates the reserved DAG run. Only the waiting checkpoint can receive a job.
 
 The scheduler must be running for dispatch. Each pass uses Crew's durable jobs, atomic claims, capacity checks and busy retry policy. Every stage, manual retry and rejection return keeps the same Crew session (`CREW_SESSION=app-42`). Ordinary stage jobs start a fresh Claude conversation. Its UUID is reserved alongside the job ID and stays fixed while waiting for capacity. A check wait resumes the same conversation. The worker receives only its assigned context and bounded handoff.
 
 The worker receives the task, its stage instruction and a bounded excerpt of the prior handoff. It must finish its own output with exactly one standalone result line. Only `CREW_RESULT: OK` with a matching launch record, successful execution and unchanged task stage advances. `CREW_RESULT: BLOCKED`, missing or ambiguous evidence, invalid transitions, and uncertain dispatch stop the flow. Check the stage logs before any manual recovery. A reservation interrupted before queue publication is never automatically submitted again.
 
-Inspect `ui_snapshot.flows` for the task, pinned stage list, one-based step, session, reason and state (`starting`, `queued`, `running`, `waiting-ci`, `approval`, `advancing`, `blocked`, `completed`). The `dagu` object shows the run name, run ID, checkpoint, iteration and pending operation. During `advancing`, Crew reconciles the saved receipt with Dagu. Never launch a replacement worker to resolve this wait. Successful completion requires Dagu to confirm the final step and leaves the task at that stage. External approval, merge and closure remain separate decisions.
+Inspect `ui_snapshot.flows` for the task, pinned stage list, one-based step, session, reason and state (`starting`, `queued`, `running`, `waiting-ci`, `waiting-human`, `approval`, `advancing`, `blocked`, `completed`). The `dagu` object shows the run name, run ID, checkpoint, iteration and pending operation. During `advancing`, Crew reconciles the saved receipt with Dagu. Never launch a replacement worker to resolve this wait. Successful completion requires Dagu to confirm the final step and leaves the task at that stage. External approval, merge and closure remain separate decisions.
 
 Launch with the canonical task key. Existing published jobs keep their original Crew name and provider identity. Historical names such as `app-42-qa` resolve to the same task alongside recorded custom aliases. The next stage always uses `app-42`. Live or uncertain locks prevent overlapping work. Planned steps never create placeholder sessions.
 
@@ -39,6 +39,24 @@ CREW_RESULT: WAIT_CI
 Set `minutes` to an integer from 1 to 180. Crew records one wait per stage attempt and leaves its Dagu checkpoint open. The scheduler polls GitHub about every 30 seconds until the deadline. During `waiting-ci`, the stage occupies no agent capacity and the flow view shows the check name and deadline. An unambiguous success, a known terminal non-success or an elapsed deadline queues a continuation of the same Claude conversation in the same stage. The worker receives the observed outcome and supplies the usual stage result and required evidence. A changed head or closed PR blocks the flow. Missing or ambiguous checks and GitHub read errors keep the wait pending until the deadline.
 
 A linked pull request requires the same repository and number. In Dev, the stage can request the current head after pushing a new commit. Other stages must use the pinned head. A wait leaves approval, review, and advancement rules in effect.
+
+## Approving a design
+
+A stage marked `interactive` talks with a person before any code exists. While it is `waiting-human`, only the local page acts on it: it answers, approves the plan, retries a publication, restores an approved plan or discards the design. No MCP tool does any of this.
+
+At most one stage is interactive, and it must come before development. Only the `dev` status counts as a stage that changes code in that check. A project with its own code-changing stages must place them after the design.
+
+**Approval** names the exact text the person saw. Crew reads the plan and the issue again when the person confirms. It refuses when the plan changed since it was shown, when the designer has not offered it, or when a field the project requires is missing. A title longer than 120 characters is refused too. The approval records the task, attempt, SHA-256, time and source, and Crew keeps a private copy of the text. Answering again at the same wait withdraws an approval that has not moved the stage on.
+
+**Publication** happens between the approval and the next stage, and only for a run that was started for an issue. Crew writes the plan to the issue, reads it back and saves the published text as `issue.md` beside the plan. A failure leaves the run in the design stage with the error, and the approval stays valid. Retrying publishes without a second approval and never writes the section twice. If someone changed the issue after it was shown, a retry is refused: the person reviews the current values and approves again.
+
+The approval then completes the stage with no further agent turn. Crew writes the stage evidence (`plan`, `sha256`, `summary`, and `head` for a linked pull request), also under a strict policy. A designer that returns after a rejection can finish with `CREW_RESULT: OK` only while the plan still matches an approval that is in the issue. A changed plan has to be offered and approved again.
+
+**Restore.** Before each later stage starts, Crew checks that the plan still matches the approved hash. If it does not, the flow is `blocked` with `The approved plan changed`. Restoring writes Crew's copy back and queues the same stage again. Crew does not replace a symlink or a directory: it names the path to remove first.
+
+**Discard** ends a design that is waiting, or stopped in the design stage, and frees the task key. Crew refuses while an agent process of the run may still be alive, and while Dagu cannot confirm that the run ended. The run and its conversation move to `.crew/flows/discarded/`. The issue, the workspace and the task history stay. The task status is not changed, so a project whose workflow cannot enter the first stage from it moves the task before starting again.
+
+The security level of an approval is that of [action approvals](#human-approval-for-one-action): a same-origin check in the local page. It keeps out agents that use Crew's normal channels. It is not authentication against a process with shell access on the same machine.
 
 ## Outcomes and manual retries
 
