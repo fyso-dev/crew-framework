@@ -150,16 +150,16 @@ function drawn(chosenSession, threads, supervisorMessages) {
   let records
   const context = {
     URLSearchParams, chosenSession, supervisorMessages, presentMessages, followThread:false, visibleThreads:[], renderedSession:'',
-    nativeMascotName:undefined, feedScroll:0, feedWasPinned:true, selected:'DEMO-1', etendo:false, hasLoaded:true,
+    nativeMascotName:undefined, feedScroll:0, feedWasPinned:true, feedHeight:0, listKept:false, selected:'DEMO-1', etendo:false, hasLoaded:true,
     usage:{}, placements:{}, cache:{native:new Map()}, live:{checked:false}, activity:{checked:false},
-    document:{querySelector:() => Object.assign(new FakeNode('div'), {classList:{toggle() {}}})},
+    document:{querySelector:() => Object.assign(new FakeNode('div'), {classList:{toggle() {}}, dataset:{}})},
     element:(tag, text, className) => Object.assign(new FakeNode(tag, text), className && {className}),
     threadPane:{}, openSupervisor:{}, switchSupervisor:{}, threadBack:{}, feed:{}, nativeFeed:{}, nativeTimeline:{},
     sync:(container, events) => { records = events },
     taskKey:session => session, formatTime:() => '10:00', roleLabel:name => name, mascot:() => new FakeNode('svg'),
-    operatorSelectionChanged() {}, rememberThread() {}, renderThreadList() {}, renderUsage() {}, renderInstructions() {},
+    keepListPlace() {}, operatorSelectionChanged() {}, rememberThread() {}, renderThreadList() {}, renderUsage() {}, renderInstructions() {},
     renderQuestions() {}, refreshQuestions() {}, updateNativeJump() {}, scrollToEnd() {}, renderNativeRecord() {},
-    activityStamp:() => '', stageOf:() => '', executionState:() => ['', ''], statusLabel() {},
+    activityStamp:() => '', stageOf:() => '', recordKey:event => event.time, executionState:() => ['', ''], statusLabel() {},
   }
   runInNewContext([
     section('function bundleTools(', 'const toolBatches'),

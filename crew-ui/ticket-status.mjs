@@ -54,8 +54,18 @@ const daguReasons = {
   'CI wait stopped because the pull request head changed':'La espera de CI se detuvo porque cambió el commit del PR.',
   'CI wait stopped because the pull request closed':'La espera de CI se detuvo porque el PR se cerró.',
 };
+// What a GitHub Projects sync records in English; its other reasons are already in Spanish.
+const boardReasons = {
+  'Invalid GitHub Projects flow configuration':'La configuración de GitHub Projects del flujo es inválida.',
+  'Flow reservation changed':'Cambió la reserva del flujo antes de iniciar el paso.',
+  'Task status changed before launch':'Cambió el estado de la tarea antes de iniciar el paso.',
+  'Stage was not synchronized':'El paso no se sincronizó con el tablero.',
+  'Board status changed during the stage':'El estado en el tablero cambió durante el paso.',
+  'The reported head is not the verified PR revision':'El commit informado no es la revisión verificada del PR.',
+}
 export const flowReasons = {
   ...daguReasons,
+  ...boardReasons,
   'Approval rejected':'Solicitud rechazada por el usuario.',
   'Invalid approval request':'Solicitud de autorización inválida.',
   'Approval HEAD changed or target ambiguous':'El commit cambió o el destino es ambiguo. Revisá el destino y solicitá una nueva aprobación.',

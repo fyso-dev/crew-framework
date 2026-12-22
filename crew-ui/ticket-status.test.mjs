@@ -169,3 +169,22 @@ test('every reason the flow records for a person has a translation', async () =>
   assert.deepEqual([...new Set(reasons.filter(reason => !Object.hasOwn(flowReasons, reason)))], [])
   assert.equal(flowReason('Flow history limit reached'), 'Se alcanzó el límite del historial del flujo.')
 })
+
+test('every reason a board sync records in English has a translation', async () => {
+  const [board, flows] = await Promise.all(['./flow-board.mjs', './flows.mjs']
+    .map(name => readFile(new URL(name, import.meta.url), 'utf8')))
+  const part = (source, from, to) => {
+    const start = source.indexOf(from), end = to ? source.indexOf(to, start) : source.length
+    assert.ok(start >= 0 && end > start, from)
+    return source.slice(start, end)
+  }
+  // What ends up in board.reason: the exit check, the sync, what both call and the sync's save callback.
+  const recorded = [part(board, 'const invalid =', 'const reserved'), part(board, 'async function inspect(', 'export async function bindBoard'),
+    part(board, 'async function pinned(', '// Local closure'), part(board, 'export async function verifyBoardExit', 'export async function verifyBoardCiWait'),
+    part(board, 'export async function syncBoard', "if (b.status !== 'synced')"), part(flows, 'await syncBoard(state,run', 'await verifyFlowCheckpoint')].join('\n')
+  const sentences = [...recorded.matchAll(/'([A-Z][^'\n]* [^'\n]*)'/g)].map(match => match[1])
+  // The rest are already recorded in Spanish.
+  const english = sentences.filter(reason => !/[áéíóúñ]|\b(el|la|no)\b/i.test(reason))
+  assert.ok(english.length >= 6, english.join())
+  assert.deepEqual([...new Set(english.filter(reason => flowReason(reason) === reason))], [])
+})

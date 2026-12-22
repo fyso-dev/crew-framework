@@ -1232,7 +1232,7 @@ main:has(> #progress:not([hidden])) #task-chat { grid-column:1 / -1; }
 <div class="controls">
 <div class="seg" role="group" aria-label="Qué mostrar">
 <label><input type="checkbox" id="activity" checked> Actividad de herramientas</label>
-<label title="Sigue los mensajes nuevos al final de la conversación"><input type="checkbox" id="live" checked> En vivo</label>
+<label title="Sigue los mensajes nuevos al final de la conversación"><input type="checkbox" id="live" checked> Seguir mensajes nuevos</label>
 </div>
 <span id="total">Tokens · sin datos</span><span id="connection" role="status">Conectando…</span></div>
 <details id="runner-version" hidden><summary></summary><p></p></details>
@@ -1286,10 +1286,10 @@ main:has(> #progress:not([hidden])) #task-chat { grid-column:1 / -1; }
 </div></section>
 <div id="conversation-resizer" role="separator" aria-orientation="vertical" aria-controls="narrative-pane thread-pane" aria-label="Ancho de la conversación de Crew" tabindex="0" title="Arrastrá para ajustar el ancho. Doble clic o Enter para dividir en partes iguales"></div>
 <section class="pane native" id="thread-pane" aria-labelledby="native-heading" hidden><div class="pane-bar"><span id="native-mascot"></span>
-<div><h2 id="native-heading">Conversación del agente</h2><small id="native-subtitle">Solo lectura</small><div id="native-status" hidden></div></div>
+<div><h2 id="native-heading" tabindex="-1">Conversación del agente</h2><small id="native-subtitle">Solo lectura</small><div id="native-status" role="status" hidden></div></div>
 <div class="thread-actions"><button class="thread-link" id="switch-supervisor" type="button" hidden>Chat del supervisor</button>
 <a class="thread-link" id="thread-new-tab" target="_blank" rel="noopener noreferrer" aria-label="Abrir conversación en otra pestaña" title="Abrir en otra pestaña" hidden>↗</a>
-<button class="thread-back" id="thread-back" type="button">Volver</button></div></div>
+<button class="thread-back" id="thread-back" type="button">← Conversaciones</button></div></div>
 <div class="feed" id="native-feed"><div class="timeline" id="native-timeline"></div></div>
 <form class="supervisor-form" id="supervisor-form" hidden>
 <ul id="supervisor-questions" aria-label="Preguntas al supervisor" hidden></ul>
@@ -1452,6 +1452,7 @@ const activity = document.querySelector('#activity');
 const conversationRole = document.querySelector('#conversation-role');
 const threadPane = document.querySelector('#thread-pane');
 const threadBack = document.querySelector('#thread-back');
+const nativeHeading = document.querySelector('#native-heading');
 const openSupervisor = document.querySelector('#open-supervisor');
 const switchSupervisor = document.querySelector('#switch-supervisor');
 const nativeFeed = document.querySelector('#native-feed');
@@ -1502,16 +1503,36 @@ function boardView() {
 function optimizationView() {
   return new URLSearchParams(location.hash.slice(1)).get('view') === 'token-saver';
 }
+// conversation-history:start
+// history.state.crew.back: how many entries behind a conversation's entry its list is; 0 when there is none to go back to.
+if (!history.state?.crew) history.replaceState({...history.state,crew:{back:0}},'');
+let listBack = history.state?.crew?.back ?? 0;   // of the entry on screen: the one a new navigation leaves behind
+let leaving, arrive;                      // set while the browser goes back to the list
+const hashOf = url => new URLSearchParams(new URL(url).hash.slice(1));
+/** The count of a conversation entry just added after `prior`, whose own count was `priorBack`. */
+function stepsToList(prior, priorBack, ticket) {
+  const from = taskKey(prior.get('ticket') ?? '');
+  if (prior.get('session')) return priorBack && from === ticket ? priorBack + 1 : 0;
+  // Another view, or another ticket's list, is not the list this conversation belongs to.
+  return !prior.get('view') && (!from || from === ticket) ? 1 : 0;
+}
 function saveSelection({push = false} = {}) {
   const url = new URL(location.href);
+  const prior = hashOf(url);
   const hash = new URLSearchParams();
   if (selected) hash.set('ticket',selected);
   if (chosenSession) hash.set('session',chosenSession);
   if (!live.checked) hash.set('live','0');
   url.hash = hash.toString();
-  history[push ? 'pushState' : 'replaceState'](null,'',url);
+  // Opening what the address already names adds no entry.
+  if (url.href === location.href) push = false;
+  if (!chosenSession) listBack = 0;
+  else if (push) listBack = stepsToList(prior,listBack,selected);
+  else listBack = taskKey(prior.get('ticket') ?? '') === selected ? history.state?.crew?.back ?? 0 : 0;
+  history[push ? 'pushState' : 'replaceState']({...history.state,crew:{back:listBack}},'',url);
   operatorSelectionChanged();
 }
+// conversation-history:end
 function rememberThread() {
   if (etendo || !selected || !chosenSession || lastThreads.get(selected) === chosenSession) return;
   lastThreads.set(selected,chosenSession);
@@ -3150,7 +3171,7 @@ function boardSync(board) {
   if (board.current) panel.append(element('span','Actual · ' + board.current));
   if (board.target) panel.append(element('span','Destino · ' + board.target));
   if (board.checkedAt) panel.append(element('small',flowDate(board.checkedAt)));
-  if (board.reason) panel.append(element('span',board.reason,'board-reason'));
+  if (board.reason) panel.append(element('span',flowReason(board.reason),'board-reason'));
   return panel;
 }
 const approvalDrafts = new Map(), deciding = new Set(), approvalFeedback = new Map();
@@ -3341,7 +3362,8 @@ function renderTaskGantt(visible) {
   const current = line.querySelector('li[data-current]') ?? line.lastElementChild;
   if (compact) stageTicket = undefined;
   else if (current && line.clientWidth) {
-    const shown = [...line.children].indexOf(current);
+    // The stage and its state: a longer state label can push the current stage out of view.
+    const shown = [...line.children].indexOf(current) + ':' + current.dataset.status;
     if (item.task !== stageTicket || ((shown !== stageShown || line.clientWidth !== stageWidth) && untouched)) {
       line.scrollLeft = Math.max(0,current.offsetLeft + current.offsetWidth - line.clientWidth);
       stageScroll = line.scrollLeft;
@@ -3386,7 +3408,7 @@ function openExecution(ticket,session) {
   if (location.hash.slice(1) !== hash) { location.hash = hash; return; }
   // Already open: the address does not change, so move there.
   threadPane.scrollIntoView({block:'nearest'});
-  threadBack.focus();
+  nativeHeading.focus();
 }
 function showFlowRun(task) {
   flowOpen.set('r:' + task,true);
@@ -4048,6 +4070,7 @@ const startDialog = document.querySelector('#start-session');
 }
 
 function render(force = false) {
+  keepListPlace();
   normalizeSelection();
   operatorSelectionChanged();
   renderReviewQueue();
@@ -4138,8 +4161,10 @@ function render(force = false) {
     }
     button.setAttribute('aria-current', String(!boardView() && !humanActionView() && !flowsView() && !improvementView() && !progressView() && !optimizationView() && !catalogView() && key === selected));
     button.onclick = () => {
-      if (key !== selected || etendo) selectTicket(key);
       roleChoice = '';
+      // The list behind this conversation: go back to it instead of writing a second entry for it.
+      if (etendo && key === selected && history.state?.crew?.back) return closeThread();
+      if (key !== selected || etendo) selectTicket(key);
       saveSelection();
       render(true);
     };
@@ -5131,7 +5156,7 @@ function renderReply(record) {
       saveSelection({push:true});
       if (changedTicket) render(true);
       else showThread();
-      threadBack.focus();
+      nativeHeading.focus();
     };
     const newTab = element('a','Abrir en otra pestaña ↗','session-link');
     newTab.href = link.href;
@@ -5261,7 +5286,16 @@ function plainText(text) {
     .replace(/^\s{0,3}(?:#{1,6}|>|[-*+]|\d+[.)])\s+/gm,'').replace(/(\*\*|__|~~)/g,'').replace(/(^|\s)[*_](\S[^*_]*)[*_](?=\s|$)/g,'$1$2')
     .replace(/\s+/g,' ').trim();
 }
-let feedScroll = 0, feedWasPinned = true;
+let feedScroll = 0, feedWasPinned = true, listKept = false;
+/** Notes where the list is while it is still on screen, before anything redraws it. */
+function keepListPlace() {
+  if (listKept || !threadPane.hidden || !(chosenSession || followThread)) return;
+  listKept = true;
+  feedScroll = feed.scrollTop;
+  feedWasPinned = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90;
+}
+// The conversation on screen: the messages it has had, those that arrived above the reader and the feed's height.
+let heardMessages, unseenMessages = 0, feedHeight = 0;
 let nativeMascotName;
 let visibleThreads = [];
 let threadSummaries = {};
@@ -5279,10 +5313,8 @@ function renderNative(threads, force = false) {
   const open = !!(chosenSession || followThread);
   // The agent conversation replaces the feed. Remember where the feed was to restore it on return.
   const wasOpen = !threadPane.hidden;
-  if (open && !wasOpen) {
-    feedScroll = feed.scrollTop;
-    feedWasPinned = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90;
-  }
+  keepListPlace();
+  if (!open) listKept = false;
   const active = chosenSession ? threads.find(thread => thread.sessionId === chosenSession) : undefined;
   const newTab = document.querySelector('#thread-new-tab');
   const threadTicket = supervisor ? selected : active && taskKey(active.session);
@@ -5301,20 +5333,29 @@ function renderNative(threads, force = false) {
   const opened = open && renderedSession !== chosenSession;
   const pinned = force || renderedSession !== chosenSession || (live.checked &&
     nativeFeed.scrollHeight - nativeFeed.scrollTop - nativeFeed.clientHeight < 120);
+  // Only what this refresh draws moves the reader: an assignment or a tool group opened since the last one does not.
+  const height = nativeFeed.scrollHeight;
   const agent = supervisor ? 'supervisor' : active?.agent ?? null;
   if (agent !== nativeMascotName) {
     nativeMascotName = agent;
     document.querySelector('#native-mascot').replaceChildren(...(agent ? [mascot(agent,24)] : []));
   }
-  document.querySelector('#native-heading').textContent = supervisor ? 'Conversación del supervisor' : agent ? roleLabel(agent) : 'Conversación del agente';
+  const heading = document.querySelector('#native-heading');
+  const title = supervisor ? 'Conversación del supervisor' : agent ? roleLabel(agent) : 'Conversación del agente';
+  if (heading.textContent !== title) heading.textContent = title;
   document.querySelector('#native-subtitle').textContent = supervisor ? '' : [active?.session, active && 'Ejecución ' + active.run, active && formatTime(active.time),
     active && (active.provider ?? usage[active.sessionId]?.provider), active && placements[active.sessionId]?.state === 'outside' && 'Fuera del worktree: ' + placements[active.sessionId].path, 'Solo lectura'].filter(Boolean).join(' · ');
   const nativeStatus = document.querySelector('#native-status');
-  nativeStatus.hidden = !active?.step;
-  nativeStatus.replaceChildren(...(active?.step ? [statusLabel(...executionState(active.step,stageOf(active.sessionId)))] : []));
+  const state = active?.step ? executionState(active.step,stageOf(active.sessionId)) : null;
   const stamp = activityStamp(active?.step);
-  if (stamp) nativeStatus.append(element('small',' ' + stamp));
-  threadBack.textContent = '← Volver';
+  nativeStatus.hidden = !state;
+  // A live region: written only when what it says changes, or every refresh would announce it again.
+  const said = JSON.stringify([state,stamp]);
+  if (nativeStatus.dataset.said !== said) {
+    nativeStatus.dataset.said = said;
+    nativeStatus.replaceChildren(...(state ? [statusLabel(...state)] : []));
+    if (stamp) nativeStatus.append(element('small',' ' + stamp));
+  }
   const events = supervisor ? supervisorMessages : active?.events.filter(event => activity.checked || event.type === 'message').map(event =>
     event.agent === 'Usuario' ? event : {...event,agent:active.agent}) ?? [];
   sync(nativeTimeline, supervisor ? bundleTools(events) : presentMessages(bundleTools(events)), cache.native, supervisor ? 'Todavía no hay mensajes del supervisor en este ticket.'
@@ -5325,10 +5366,28 @@ function renderNative(threads, force = false) {
   renderQuestions(!etendo && open ? selected : '');
   void refreshQuestions();
   renderedSession = chosenSession;
-  if (pinned) { if (opened || force) scrollToEnd(nativeFeed); else nativeFeed.scrollTop = nativeFeed.scrollHeight; }
+  const grew = nativeFeed.scrollHeight !== height || nativeFeed.clientHeight !== feedHeight;
+  if (pinned) { if (opened || force) scrollToEnd(nativeFeed); else if (grew) nativeFeed.scrollTop = nativeFeed.scrollHeight; }
+  feedHeight = nativeFeed.clientHeight;
+  countNewMessages(events,opened,hasLoaded && !!(supervisor || active));
   updateNativeJump();
 }
 
+/** Counts the messages that arrive once the conversation has loaded; `updateNativeJump` forgets those the reader reaches. */
+function countNewMessages(events,opened,loaded) {
+  // Equal records are told apart by their place, as when they are drawn.
+  const seen = new Map();
+  const keys = events.filter(event => event.type === 'message').map(event => {
+    const key = recordKey(event), place = seen.get(key) ?? 0;
+    seen.set(key,place + 1);
+    return key + '#' + place;
+  });
+  if (opened) heardMessages = undefined;
+  if (!heardMessages) {
+    unseenMessages = 0;
+    if (loaded) heardMessages = new Set(keys);
+  } else for (const key of keys) if (!heardMessages.has(key)) { heardMessages.add(key); unseenMessages++; }
+}
 // Floating jump to the last message when the agent thread is scrolled up.
 const nativeJump = element('button','↓ Último mensaje','jump-latest');
 nativeJump.type = 'button';
@@ -5336,7 +5395,11 @@ nativeJump.hidden = true;
 nativeJump.onclick = () => scrollToEnd(nativeFeed);
 threadPane.append(nativeJump);
 function updateNativeJump() {
-  nativeJump.hidden = threadPane.hidden || nativeFeed.scrollHeight - nativeFeed.scrollTop - nativeFeed.clientHeight < 120;
+  const above = nativeFeed.scrollHeight - nativeFeed.scrollTop - nativeFeed.clientHeight >= 120;
+  nativeJump.hidden = threadPane.hidden || !above;
+  if (!above) unseenMessages = 0;
+  const label = !unseenMessages ? '↓ Último mensaje' : unseenMessages + (unseenMessages === 1 ? ' mensaje nuevo ↓' : ' mensajes nuevos ↓');
+  if (nativeJump.textContent !== label) nativeJump.textContent = label;
 }
 nativeFeed.addEventListener('scroll',updateNativeJump,{passive:true});
 const threadRows = new Map(), historyView = {};
@@ -5377,7 +5440,7 @@ function renderThreadList(threads) {
       saveSelection({push:true});
       if (changedTicket) render(true); else showThread();
     }
-    threadBack.focus();
+    nativeHeading.focus();
   };
   // Steps with no readable transcript. The current run per role (the one the cards above show) is listed as a static row;
   // everything older goes into one collapsed disclosure at the end.
@@ -5476,7 +5539,19 @@ function renderThreadList(threads) {
   while (list.children.length > wanted.length) list.lastElementChild.remove();
 }
 
+/** Volver and Escape: back to the list the way the browser goes, or in place when no entry leads there. */
 function closeThread() {
+  if (leaving) return;
+  const back = history.state?.crew?.back;
+  if (back) {
+    // The hashchange does the rest, as for the browser's own Back.
+    const from = location.href;
+    leaving = new Promise(resolve => { arrive = () => { leaving = undefined; resolve(); }; });
+    // Going back onto this same address brings no hashchange: the arrival ends the leaving.
+    window.addEventListener('popstate',() => { if (location.href === from) arrive(); },{once:true});
+    history.go(-back);
+    return;
+  }
   const id = chosenSession;
   chosenSession = '';
   followThread = false;
@@ -5487,6 +5562,9 @@ function closeThread() {
 
 function focusNarrative(id) {
   const trigger = [...document.querySelectorAll('#thread-list [data-thread]')].find(link => link.dataset.thread === id);
+  // A row of the closed history cannot take the focus until it is shown.
+  const folded = trigger?.closest?.('details:not([open])');
+  if (folded) folded.open = true;
   (trigger ?? (id === 'supervisor' && !openSupervisor.hidden ? openSupervisor : document.querySelector('#narrative-heading'))).focus();
 }
 
@@ -6325,7 +6403,7 @@ if (document.documentElement.dataset.operator) {
     if (action?.type === 'set_live' && typeof action.enabled === 'boolean') {
       live.checked = action.enabled;
       saveSelection();
-      note('Vista en vivo ' + (action.enabled ? 'activada' : 'desactivada') + ' por el operador.');
+      note('«Seguir mensajes nuevos» ' + (action.enabled ? 'activado' : 'desactivado') + ' por el operador.');
       return result(true);
     }
     if (action?.type === 'select_ticket' && typeof action.ticket === 'string') {
@@ -6338,8 +6416,8 @@ if (document.documentElement.dataset.operator) {
     if (action?.type === 'select_session' && typeof action.sessionId === 'string') {
       if (action.ticket !== ticketNow()) return result(false, 'ticket-changed');
       if (action.sessionId === '') {
-        chosenSession = ''; followThread = false;
-        saveSelection(); showThread();
+        if (history.state?.crew?.back) closeThread();
+        else { chosenSession = ''; followThread = false; saveSelection(); showThread(); }
         note('Conversación cerrada por el operador.');
         return result(true);
       }
@@ -6358,6 +6436,8 @@ if (document.documentElement.dataset.operator) {
     const {actions = []} = await response.json();
     for (const action of actions.slice(0,8)) {
       if (!acks.some(ack => ack.id === action.id)) acks.push(apply(action));
+      // A conversation left by going back is closed only once the browser arrives.
+      await leaving;
     }
     acks.splice(0,Math.max(0,acks.length - 10));
     scheduleState();
@@ -6773,34 +6853,50 @@ openSupervisor.onclick = switchSupervisor.onclick = () => {
   followThread = false;
   saveSelection({push:true});
   showThread();
-  threadBack.focus();
+  nativeHeading.focus();
 };
 threadPane.onkeydown = event => {
-  if (event.key === 'Escape' && !event.isComposing) {
-    event.preventDefault();
-    closeThread();
-  }
+  if (event.key !== 'Escape' || event.isComposing) return;
+  event.preventDefault();
+  // A question half written is not left behind by a key: the button still leaves, and keeps it.
+  if (supervisorForm.hidden || !supervisorDraft.value.trim()) closeThread();
 };
 activity.onchange = () => render();
 conversationRole.onchange = () => { roleChoice = conversationRole.value; render(); };
 live.onchange = () => saveSelection();
-window.addEventListener('hashchange', () => {
+window.addEventListener('hashchange', event => {
   const priorThread = chosenSession;
+  const held = document.activeElement;
+  // On the way back, focus kept elsewhere on the page stays there.
+  const free = !held || held === document.body || threadPane.contains(held);
+  const returning = !!leaving;
+  const visited = history.state?.crew;   // already noted: reached with Back or Forward
   const ticket = ticketFromUrl();
+  listBack = visited ? visited.back : sessionFromUrl() ? stepsToList(hashOf(event.oldURL),listBack,taskKey(ticket)) : 0;
+  if (!visited) history.replaceState({...history.state,crew:{back:listBack}},'');
   const changedTicket = taskKey(ticket) !== selected;
   selectTicket(ticket,sessionFromUrl());
+  // An entry reached again shows what it showed: no conversation is picked for it.
+  if (visited) followThread = false;
   if (ticket !== selected) {
     const hash = new URLSearchParams(location.hash.slice(1));
     hash.set('ticket',selected);
     history.replaceState(history.state,'','#' + hash);
   }
   const liveParam = new URLSearchParams(location.hash.slice(1)).get('live');
-  if (liveParam !== null) live.checked = liveParam !== '0';
-  render(changedTicket);
-  if (chosenSession && !threadPane.hidden) threadBack.focus();
-  else if (priorThread && !changedTicket && !document.querySelector('#conversations').hidden) focusNarrative(priorThread);
+  // Leaving a conversation keeps the follow choice made in it.
+  if (liveParam !== null && !returning) live.checked = liveParam !== '0';
+  const closed = !!priorThread && !chosenSession;
+  // Going back to a list keeps its scroll, even when it is another ticket's.
+  render(changedTicket && !(closed && visited));
+  if (returning) saveSelection();
+  if (chosenSession && !threadPane.hidden) nativeHeading.focus();
+  else if (closed && (visited ? free : !changedTicket) && !document.querySelector('#conversations').hidden) focusNarrative(priorThread);
+  if (returning) arrive();
 });
 render();
+// A conversation opened by its own link starts at its heading, where Escape works.
+if (chosenSession && !threadPane.hidden) nativeHeading.focus();
 function renderRunnerVersion(info) {
   const box = document.querySelector('#runner-version');
   box.hidden = !info || !(info.different.length || info.unknown.length);

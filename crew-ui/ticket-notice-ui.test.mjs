@@ -94,7 +94,7 @@ function fixture(run = flow(), {view = ''} = {}) {
     renderProjectFlows:() => calls.projects++,
     sessionRequest:async (path, body) => { calls.requests.push([path, body]) },
     reload:async () => { calls.reloads++ },
-    threadBack:{focus:() => {}}, threadPane:{scrollIntoView:() => {}},
+    nativeHeading:{focus:() => {}}, threadPane:{scrollIntoView:() => {}},
     flowToggle:() => new FakeNode('button'), flowAgo:() => 'recién', flowDate:() => '22/12/26', flowTones:{}, flowVersions:{},
     flowAfter:{}, completionRoles:[], completionNames:{}, completionStates:{}, flowVersionLabel:() => '', flowDiagram:() => new FakeNode('div'), flowAudit:() => new FakeNode('details'), flowCiNotice:() => '',
     daguRunDetails:() => '', devVersion:undefined, schedulerControl:null,
@@ -545,6 +545,16 @@ test('a board sync error stays in view while the timeline is collapsed', () => {
   assert.doesNotMatch(page.visible(), /Estado · tiempo/)
 })
 
+test('a board reason recorded in English is translated, and an unknown one stays as text', () => {
+  for (const [reason, shown] of [['Stage was not synchronized', 'El paso no se sincronizó con el tablero.'],
+    ['<b>spawn gh ENOENT</b>', '<b>spawn gh ENOENT</b>']]) {
+    const page = stagePage('blocked', {edit:sample => {
+      sample.flows[0].board = {status:'blocked', ref:'demo-org/demo-app#42', reason}
+    }})
+    assert.equal(page.panel.all().find(node => node.className === 'board-reason').textContent, shown)
+  }
+})
+
 test('a ticket without a flow has no stage line', () => {
   const page = stagePage('no-flow')
   assert.equal(page.panel.hidden, true)
@@ -615,7 +625,7 @@ test('a plain click on the stage already open goes to the conversation; other cl
   const page = stagePage('blocked')
   const [first, second] = page.steps()
   let moved = 0, prevented = 0
-  page.ctx.threadBack = {focus:() => { moved++ }}
+  page.ctx.nativeHeading = {focus:() => { moved++ }}
   const click = (step, extra) => step.onclick({button:0, preventDefault:() => { prevented++ }, ...extra})
   page.ctx.location.hash = first.href
   click(first)
@@ -641,6 +651,26 @@ test('the line follows the current stage when it changes', () => {
   assert.equal(page.line().scrollLeft, 350)
   assert.equal(page.at(4), 250)
   assert.equal(page.at(2), 50)
+})
+
+test('the line follows the current stage when only its status changes', () => {
+  const page = narrowLine()
+  // A longer label leaves the end of the current stage out of view.
+  const restate = status => {
+    page.line().scrollLeft = 320
+    page.sample.flows[0].status = status
+    page.draw()
+    return page.line().scrollLeft
+  }
+  restate('queued')
+  assert.equal(restate('running'), 350)
+  // Nothing changed: the line is left alone.
+  assert.equal(restate('running'), 320)
+  page.steps()[0].focus()
+  assert.equal(restate('queued'), 320)
+  FakeNode.active = undefined
+  page.line().emit('touchmove')
+  assert.equal(restate('running'), 320)
 })
 
 /** The scroll inputs of a person, as the line hears them. */

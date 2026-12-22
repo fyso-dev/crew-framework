@@ -205,8 +205,8 @@ function roleUi(html, data, {hash = '',mode = 'project-transcripts',storage = ne
     crypto:{randomUUID:() => '00000000-0000-4000-8000-' + String(++nextId).padStart(12,'0')},
     sessionStorage:{getItem:key => storage.get(key),setItem:(key,value) => storage.set(key,value)},
     localStorage:{getItem:key => local.get(key) ?? null,setItem:(key,value) => local.set(key,value),removeItem:key => local.delete(key)},
-    history:{replaceState:(_state,_title,url) => { location.hash = url.hash }, pushState:(_state,_title,url) => { location.hash = url.hash }},
-    window:{addEventListener:(event, listener) => { if (event === 'hashchange') hashchange = listener }},
+    history:{replaceState:(_state,_title,url) => { if (url) location.hash = url.hash }, pushState:(_state,_title,url) => { location.hash = url.hash }},
+    window:{addEventListener:(event, listener) => { if (event === 'hashchange') hashchange = () => listener({oldURL:'http://fixture/'}) }},
     fetch:async (path,options) => {
       if (path === 'events') return notModified ? {status:304} : {ok:true, json:async () => snapshot, headers:{get:() => null}}
       requests.push({path,options})
@@ -300,7 +300,7 @@ async function checkRoleView(html, data, task, threadId) {
   const row = id => select('#thread-list').querySelectorAll('[data-thread]').find(node => node.dataset.thread === id)
   click(trigger)
   assert.equal(select('#thread-pane').hidden,false)
-  assert.equal(document.activeElement,select('#thread-back'))
+  assert.equal(document.activeElement,select('#native-heading'))
   click(trigger)
   assert.equal(select('#thread-pane').hidden,true)
   assert.equal(document.activeElement,row(trigger.dataset.thread))
@@ -520,7 +520,7 @@ test('project ticket chat keeps the pane open and remembers exact conversations 
   assert.equal(select('#thread-pane').hidden,true)
   assert.equal(select('#open-supervisor').hidden,false)
   click(select('#open-supervisor'))
-  assert.equal(document.activeElement,select('#thread-back'))
+  assert.equal(document.activeElement,select('#native-heading'))
   assert.doesNotMatch(transcript(),/Answer from ONE|Answer from THREE|transcript/)
   click(select('#thread-back'))
   assert.equal(document.activeElement,select('#open-supervisor'))
