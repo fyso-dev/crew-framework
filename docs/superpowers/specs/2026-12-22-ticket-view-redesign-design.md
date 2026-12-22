@@ -97,7 +97,7 @@ ETP-6260 [· title if known]            [Bloqueado]  [⋯]
 ## Constraints
 
 - `crew-ui/index.html` is one vanilla file, and its CSS has several override passes. Consolidate the rules of each component touched instead of adding another pass or `!important`. Scope shared classes such as `.bubble`, `.pill` and `.thread-row`.
-- UI text is Spanish with voseo. Code, commits and docs are English.
+- UI text is neutral Spanish, without voseo. Code, commits and docs are English.
 - The live dashboard reloads when its source changes, so work happens in this separate worktree and reaches the live checkout only with the operator's approval.
 
 ## Verification, per delivery

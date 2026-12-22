@@ -455,7 +455,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     if (action?.id !== id) return json(404, {error:'La acción no existe en este proyecto.'})
     if (!actionable(action)) return json(409, {error:'La acción ya no está pendiente.'})
     if (handingOff || Date.now() - (handoffs.get(id) ?? 0) < 15000)
-      return json(429, {error:'Ya se pidió una terminal para esta acción. Revisá las ventanas abiertas.'})
+      return json(429, {error:'Ya se pidió una terminal para esta acción. Revisa las ventanas abiertas.'})
     handingOff = true
     handoffs.set(id, Date.now())
     if (handoffs.size > 100) handoffs.delete(handoffs.keys().next().value)
@@ -934,17 +934,17 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
               : await refreshBoardReport({workspace,state}))
           } catch (error) {
             const status = error.statusCode ?? error.status
-            if (status === 409) return json(409, {error:'Revisá el informe vigente antes de volver a decidir.',
+            if (status === 409) return json(409, {error:'Revisa el informe vigente antes de volver a decidir.',
               ...(error.report ? {report:error.report} : {})})
             if (status === 404) return json(404, {error:'El seguimiento del board no está disponible.'})
-            if (status === 400) return json(400, {error:'Revisá la configuración y los datos del board.'})
+            if (status === 400) return json(400, {error:'Revisa la configuración y los datos del board.'})
             return json(503, {error:'No se pudo completar la operación del board.'})
           }
         }
         if (req.url === '/scheduler-control') {
           if (!schedulerControl?.().available) return json(403, {error:'Scheduler no disponible en este modo.'})
           if (!body || typeof body.enabled !== 'boolean' || Object.keys(body).length !== 1)
-            return json(400, {error:'Indicá si el scheduler debe estar activo.'})
+            return json(400, {error:'Indica si el scheduler debe estar activo.'})
           return json(200, schedulerControl(body.enabled))
         }
         if (approval) {
@@ -961,7 +961,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
             const result = await flowApi.decideApproval({state,task,requestId,attemptId,decision,comment:comment.trim()})
             return json(200,{task,status:result.status})
           } catch {
-            return json(409,{error:'No se pudo registrar la decisión. Revisá si cambió la solicitud, la etapa, la política o el commit.'})
+            return json(409,{error:'No se pudo registrar la decisión. Revisa si cambió la solicitud, la etapa, la política o el commit.'})
           }
         }
         if (req.url === '/flow-retry') {
@@ -971,7 +971,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
               typeof body.attemptId !== 'string' || !body.attemptId.trim())
             return json(400, {error:'Tarea o intento inválido.'})
           try { return json(200, await flowApi.retryFlow({state,task:body.task,attemptId:body.attemptId,source:'ui'})) }
-          catch { return json(409, {error:'No se pudo reintentar. Revisá el intento actual y las condiciones del flujo.'}) }
+          catch { return json(409, {error:'No se pudo reintentar. Revisa el intento actual y las condiciones del flujo.'}) }
         }
         // Bulk archive of the sessions named by a bare UUID: the body is an empty object.
         if (req.url.endsWith('-uuid')) {
@@ -1081,7 +1081,7 @@ export async function startUi(logPath, options = {}) {
         return
       }
     } catch { /* The process using the port may have stopped. */ }
-    console.error(`El puerto ${port} está ocupado. Detené el proceso previo o elegí otro CREW_UI_PORT.`)
+    console.error(`El puerto ${port} está ocupado. Detén el proceso previo o elige otro CREW_UI_PORT.`)
     process.exitCode = 1
   })
 
@@ -1246,7 +1246,7 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
       try {
         const {path} = JSON.parse(Buffer.concat(chunks).toString('utf8'))
         const expanded = path.startsWith('~/') ? resolve(homedir(),path.slice(2)) : path
-        if (!isAbsolute(expanded)) return json(400, {error:'Ingresá una ruta absoluta.'})
+        if (!isAbsolute(expanded)) return json(400, {error:'Ingresa una ruta absoluta.'})
         workspace = await projectPath(expanded)
       } catch {
         return json(400, {error:'La ruta debe apuntar a un proyecto con una carpeta .crew.'})

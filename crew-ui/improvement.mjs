@@ -148,7 +148,7 @@ export function optimize(tickets, previous = [], now = Date.now(), {etendo = tru
       tickets:[...new Set(hits.map(s=>s.ticket))],
       ...(!etendo ? {evidence:hits.slice(0,5).map(s=>({session:s.ticket,action:s.action,
         time:new Date(s.end).toISOString(),elapsedMs:s.end-s.start,exit:s.exit})),
-      check:'En las próximas 3 ejecuciones comparables, registrá cuántas veces se repite el patrón y comprobá que los resultados y la tasa de fallos se mantengan.'} : {}),
+      check:'En las próximas 3 ejecuciones comparables, registra cuántas veces se repite el patrón y comprueba que los resultados y la tasa de fallos se mantengan.'} : {}),
     })
   }
   return plans.sort((a,b)=>b.before.hits-a.before.hits)
@@ -258,9 +258,9 @@ export function projectImprovements(tickets, events, runs, previous = [], now = 
     const hits = rows.filter(run=>run.raw >= largeOutputBytes)
     add(key,'large-output',rows,hits,{
       title:'Salidas grandes repetidas',
-      action:'Acotá la misma operación por archivo, rango o prueba. Usá el resumen de Crew y recuperá el original cuando necesites más detalle.',
+      action:'Acota la misma operación por archivo, rango o prueba. Usa el resumen de Crew y recupera el original cuando necesites más detalle.',
       command:operations[rows[0].operation],
-      check:'En las próximas 3 ejecuciones comparables, registrá los bytes originales, entregados y recuperados. Confirmá que disminuya el volumen leído y que sigan visibles los resultados y errores necesarios.',
+      check:'En las próximas 3 ejecuciones comparables, registra los bytes originales, entregados y recuperados. Confirma que disminuya el volumen leído y que sigan visibles los resultados y errores necesarios.',
       evidence:hits.slice(-5).map(({session,time,filter,raw,sent,recovered})=>({session,time,filter,raw,sent,recovered})),
     })
   }
@@ -268,8 +268,8 @@ export function projectImprovements(tickets, events, runs, previous = [], now = 
     const hits = rows.filter(row=>row.elapsedMs >= handoffMinutes*60000)
     add(key,'handoff',rows,hits,{
       title:'Demoras entre el cierre y la siguiente acción de supervisión',
-      action:'Al cerrar la ejecución o revisión, dejá el resultado, la comprobación y la decisión pendiente en la misma sesión. Pedile a supervisión que registre el próximo paso ahí.',
-      check:'En los próximos 3 traspasos comparables, medí el tiempo hasta la primera acción registrada de supervisión y confirmá que se mantengan las revisiones y aprobaciones requeridas.',
+      action:'Al cerrar la ejecución o revisión, deja el resultado, la comprobación y la decisión pendiente en la misma sesión. Pide a supervisión que registre el próximo paso ahí.',
+      check:'En los próximos 3 traspasos comparables, mide el tiempo hasta la primera acción registrada de supervisión y confirma que se mantengan las revisiones y aprobaciones requeridas.',
       evidence:hits.slice(-5).map(({session,completion,action,from,to,elapsedMs})=>({session,completion,action,from,to,elapsedMs})),
     })
   }

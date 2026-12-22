@@ -228,7 +228,7 @@ async function drain(options) {
     const {jobs} = data
     if (closing) return false
     for (const job of jobs) if (abandoned.has(job.id) && job.status==='running')
-      complete(job,job.cancelling?'cancelled':'failed','Operador interrumpido. Verificá los efectos antes de reenviar.')
+      complete(job,job.cancelling?'cancelled':'failed','Operador interrumpido. Verifica los efectos antes de reenviar.')
     const running = jobs.filter(j=>j.status==='running')
     const busy = new Set(running.filter(j=>scopeOf(j)==='thread').map(j=>j.thread))
     // A priority boost moves the whole thread, never a continuation ahead

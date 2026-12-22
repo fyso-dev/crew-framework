@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm'
 
 import { executionState } from './conversations.mjs'
 import { template } from './server.mjs'
-import { flowReason, flowReasons, flowStates, retryAction, stageResult, stageResults, ticketNotice, ticketStatus } from './ticket-status.mjs'
+import { flowReason, flowReasons, flowStates, groupTickets, retryAction, stageResult, stageResults, ticketNotice, ticketStatus } from './ticket-status.mjs'
 
 const ev = (event, sessionId = 's1') => ({event, sessionId})
 test('the latest decisive event of the same session is the stage result', () => {
@@ -53,6 +53,14 @@ test('labels, tones and attention', () => {
   assert.deepEqual(ticketStatus({taskStatus:'qa', taskLabel:'En QA'}), {code:'task', label:'En QA', tone:'', attention:false})
   assert.deepEqual(ticketStatus({taskStatus:'unset'}), {code:'task', label:'', tone:'', attention:false})
 })
+test('attention ignores the filter and keeps the order', () => {
+  const status = {a:{attention:false}, b:{attention:true}, c:{attention:false}, d:{attention:true}}
+  const group = (visible, selected = '') => groupTickets(['a','b','c','d'], visible, key => status[key], selected)
+  assert.deepEqual(group(['a','c']), {attention:['b','d'], rest:['a','c']})
+  assert.deepEqual(group(['a','b']), {attention:['b','d'], rest:['a']})
+  assert.deepEqual(group(['a'], 'c'), {attention:['b','d'], rest:['a','c']})
+  assert.deepEqual(group([], 'b'), {attention:['b','d'], rest:[]})
+})
 test('without a flow the last finished step decides, ignoring maintenance actions', () => {
   const done = {end:2}, failed = {end:3, failed:true}, unconfirmed = {start:4}
   assert.deepEqual(ticketStatus({steps:[failed, done, unconfirmed]}), {code:'failed', label:'La ejecución falló', tone:'down', attention:false})
@@ -77,7 +85,7 @@ test('unknown reasons are shown as recorded', () => {
 test('a blocked ticket explains its cause', () => {
   assert.equal(notice(blocked()).title, 'Bloqueado en Publicación')
   assert.equal(notice(blocked()).body, 'No hay una causa registrada.')
-  assert.equal(notice(blocked({reason:'CREW_RESULT: BLOCKED'})).body, 'El agente se detuvo. Leé su último mensaje.')
+  assert.equal(notice(blocked({reason:'CREW_RESULT: BLOCKED'})).body, 'El agente se detuvo. Lee su último mensaje.')
   assert.equal(notice(blocked({reason:'Return limit reached'})).body, 'Se alcanzó el límite de retornos.')
   const exhausted = extra => notice(blocked({reason:'Return limit reached', returnLimitReached:true, ...extra}))
   assert.equal(exhausted({canRetry:false}).body, 'Se alcanzó el límite de devoluciones. Hace falta la autorización de un supervisor.')
@@ -95,7 +103,7 @@ test('quiet and combined notices', () => {
   assert.equal(notice({status:'completed', reason:''}), null)
   const dagu = notice({status:'running', reason:'Dagu API connection is unavailable'})
   assert.deepEqual([dagu.tone, dagu.title, dagu.body], ['quiet', 'En curso',
-    'Dagu no está disponible. Verificá que el programador esté activo y que Dagu esté instalado.'])
+    'Dagu no está disponible. Verifica que el programador esté activo y que Dagu esté instalado.'])
   for (const ciWait of [{check:'build', deadlineMs:0}, {check:'build'}]) {
     const waiting = notice({status:'waiting-ci', ciWait})
     assert.deepEqual([waiting.tone, waiting.title, waiting.body], ['quiet', 'Esperando CI', 'CI en espera · build · Reanudación automática'])

@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- UI text is Spanish with voseo. Code, commits and docs are English.
+- UI text is neutral Spanish, without voseo. Code, commits and docs are English.
 - No framework, build step, endpoint, permission or stored-data change.
 - Consolidate the rules of each component touched. Add no override pass and no `!important`.
 - Never infer a status or cause from message text. Never offer a retry that Flujos would not offer.

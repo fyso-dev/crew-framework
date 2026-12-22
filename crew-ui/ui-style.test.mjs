@@ -132,19 +132,24 @@ test('touch targets keep 44 px against every later or stronger rule', () => {
   const submit = '[type=submit]'
   const targets = {
     pill:button(['.pill', '.soft']),
+    ticketRow:button(['.navitem'], ['#project-nav', '#attention-list', '.ticket-list']),
+    attentionAll:button(['.pill', '.line', '#attention-all'], ['#project-nav', '#attention']),
+    queueStop:button(['.pill', '.danger'], ['#project-nav', '#review-queue', '.queue-actions']),
+    queueEntry:button(['.navitem'], ['#project-nav', '#review-queue']),
+    pausedQueue:{tag:'summary', is:[], within:['#project-nav', '#review-queue', 'details']},
+    archivedToggle:{tag:'summary', is:['#archived-summary'], within:['#project-nav', '#archived-sessions']},
+    taskFilter:{tag:'select', is:['#task-filter'], within:['#project-nav']},
     compact:button(['.pill', '.line', '.sm'], ['#personal-note']),
-    notice:button([], ['#operator-alerts', '.operator-notice', '#operator-chat']),
-    taskNotice:button([], ['#operator-alerts', '.operator-notice', '#task-chat']),
+    notice:button([], ['#operator-alerts', '.operator-notice', '.operator-notice-actions', '#operator-chat']),
     step:button(['.step-chip'], ['.flow-stepper', '#task-pipeline']),
     back:button(['.operator-thread-back'], ['#operator-chat']),
     conversationBack:button(['.operator-thread-back'], ['#conversations']),
     jump:button(['.jump-latest'], ['#operator-widget']),
     send:button(['.pill', '.soft', submit], ['#operator-compose', '#operator-chat']),
-    taskSend:button(['.pill', '.soft', submit], ['#task-chat']),
     reply:button([submit], ['#operator-chat', '.operator-job', '.operator-inline']),
-    taskReply:button([submit], ['#task-chat', '.operator-job', '.operator-inline']),
+    segment:button(['#operator-to-ticket'], ['#operator-chat', '#operator-destination', '.operator-segments']),
+    looseThread:{tag:'select', is:[], within:['#operator-chat', '#operator-destination']},
     respond:button(['.operator-reply'], ['#operator-chat', '.operator-job', '.operator-actions']),
-    taskRespond:button(['.operator-reply'], ['#task-chat', '.operator-job', '.operator-actions']),
     catalog:button([], ['#catalog-controls']),
     assignment:button(['.pill', '.sm', '.ghost'], ['#thread-pane']),
     toolRow:{tag:'summary', is:[], within:['#thread-pane', '.tool-batch']},
@@ -156,11 +161,24 @@ test('touch targets keep 44 px against every later or stronger rule', () => {
     replyClose:button([], ['#operator-chat', '#operator-compose', '.operator-replying']),
     menuButton:{tag:'summary', is:['#ticket-menu-button'], within:['.task-header', '#ticket-menu']},
     menuRow:{tag:'summary', is:[], within:['.task-header', '#ticket-menu', '#personal-note', 'details']},
+    openNav:button(['.pill', '.line', '#open-nav'], ['.topbar']),
+    openOperator:button(['.pill', '.line', '#open-operator'], ['.topbar', '.controls']),
+    drawerClose:button(['.pill', '.line', '.sm', '.drawer-close'], ['#operator-chat', '.operator-head']),
+    viewLink:{tag:'a', is:['.navitem'], within:['#project-nav', '#primary-nav']},
+    operatorDetails:{tag:'summary', is:[], within:['#operator-chat', '#operator-details']},
+    viewSwitch:{tag:'label', is:[], within:['#project-nav', '#nav-tools', '.nav-tools', '.seg']},
+    timelineStage:{tag:'a', is:['.session-link'], within:['#task-gantt', '.stage-timeline', '.gantt', '.gantt-row']},
+    conclusion:{tag:'summary', is:[], within:['#task-evidence', '#task-review-result', 'details']},
+    pullRequest:{tag:'a', is:['.pill', '.soft', '.session-link'], within:['#task-evidence', '#task-pull-requests']},
+    history:{tag:'summary', is:[], within:['.thread-history']},
+    roleFilter:{tag:'select', is:['#conversation-role'], within:['#narrative-pane', '.pane-bar']},
+    stageSelect:{tag:'select', is:['#task-status'], within:['#ticket-controls', '#session-controls', '#task-editor']},
+    resources:{tag:'summary', is:['#crew-label'], within:['#narrative-pane', '.live-crew']},
   }
   assert.deepEqual(Object.entries(targets).map(([name, element]) => [name, winner(element, 'min-height')])
     .filter(([, height]) => !(Number.parseFloat(height) >= 44)), [])
   // Icon buttons, and the toggle that is only a chevron on a narrow panel: the height alone would leave them too thin.
-  for (const name of ['stageToggle', 'newTab', 'flowsHelp', 'runToggle', 'replyClose', 'menuButton'])
+  for (const name of ['stageToggle', 'newTab', 'flowsHelp', 'runToggle', 'replyClose', 'menuButton', 'segment', 'drawerClose'])
     assert.ok(Number.parseFloat(winner(targets[name], 'min-width')) >= 44, name + ' width')
   // The wider toggle gets its own grid column, so it does not cover the run name beside it.
   assert.match(declared('.flow-run', touch), /--run-tog:44px/)
@@ -206,4 +224,37 @@ test('drop shadows are only on menus, dialogs and the floating button', () => {
     if (shadow === 'none' || /^(inset |0 0 0 )/.test(shadow)) continue
     assert.match(selector, /\.project-popover|\.ticket-menu-panel|#start-session|#board-confirm|\.jump-latest/, shadow)
   }
+})
+
+const media = query => css.match(new RegExp('@media\\s*\\(' + query + '\\)\\s*\\{((?:[^{}]*\\{[^{}]*\\})*)[^{}]*\\}', 'g'))?.join('\n') ?? ''
+
+test('on a narrow screen the tickets that need attention stack, so all five and the selected one show', () => {
+  // The drawer is the same column as the wide sidebar: no rule of a narrow screen lays the list in a row.
+  assert.match(declared('nav'), /flex-direction:column/)
+  assert.match(declared('#attention'), /flex-direction:column/)
+  const narrow = media('max-width:850px')
+  for (const selector of ['nav', '#attention-list', '.ticket-list', '.ticket-list .navitem', '.navitem'])
+    assert.doesNotMatch(declared(selector, narrow), /flex-direction:row|overflow-x|max-width|width:/, selector)
+})
+
+test('the review queue stays at the bottom of the sidebar, within a third of its height', () => {
+  // In the column and in the drawer alike: both scroll on their own.
+  const queue = declared('#review-queue')
+  assert.match(queue, /position:sticky/)
+  assert.match(queue, /bottom:0/)
+  assert.match(queue, /max-height:33%/)
+  assert.match(declared('#review-queue'), /overflow:auto/)
+  // Its stop control stays while its entries scroll, and a row brought into view is not left under it.
+  assert.match(declared('#review-queue .queue-actions'), /position:sticky/)
+  assert.match(declared('#project-nav:has(#review-queue:not([hidden]))'), /scroll-padding-bottom:/)
+})
+
+test('the reason a ticket is locked wraps in full: a one-line alert never cuts its text', () => {
+  const text = flat.filter(({part}) => part.startsWith('#ticket-worktree .wt-row'))
+  assert.ok(text.length)
+  for (const {part, body} of text) {
+    assert.doesNotMatch(body, /text-overflow|overflow:hidden|flex-wrap:nowrap/, part)
+    if (/white-space:nowrap/.test(body)) assert.match(part, /> :is\(\.placement-flag,button,strong\)$/, part)
+  }
+  assert.ok(text.some(({body}) => /overflow-wrap:anywhere/.test(body)))
 })

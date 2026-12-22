@@ -375,3 +375,20 @@ test('dashboard gear label and icon agree for a differently cased autopilot', as
   assert.equal(scope.roleLabel('Autopilot'),'Piloto automático')
   assert.equal(scope.mascot('Autopilot',40).attrs['aria-label'],'Piloto automático')
 })
+
+test('the middle column of a closed ticket says its activity is no longer shown', async () => {
+  const page = await readFile(new URL('./index.html',import.meta.url),'utf8')
+  const source = page.slice(page.indexOf('function emptyColumn('),page.indexOf('function renderThreadList(')) +
+    page.slice(page.indexOf('function renderNarrative('),page.indexOf('function renderNarrativeGroup'))
+  // What the column shows today is the list of conversations; the record timeline is its hidden twin.
+  assert.match(page,/'Buscando conversaciones…' : emptyColumn\('Todavía no hay conversaciones de agentes para mostrar\.'\),'empty'/)
+  const empty = 'Todavía no hay mensajes ni actividad para mostrar.'
+  for (const [selected,expected] of [['DEMO-1','Ticket cerrado: su actividad ya no se muestra aquí.'],['DEMO-2',empty],['',empty]]) {
+    const shown = []
+    const scope = {selected,closedTickets:new Set(['DEMO-1']),taskKey:key => key,roleOptions:'[]',roleChoice:'',
+      document:{activeElement:null,querySelector:() => ({})},conversationRole:{},activity:{checked:true},timeline:{},cache:{},
+      sync:(_container,_events,_nodes,text) => shown.push(text),renderNarrativeGroup() {},renderLogEvidence() {}}
+    runInNewContext(source + '\nrenderNarrative({groups:[],evidence:[]})',scope)
+    assert.equal(shown[0],expected,selected || 'all tasks')
+  }
+})

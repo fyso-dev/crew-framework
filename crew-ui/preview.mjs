@@ -5,12 +5,13 @@ import { createServer } from 'node:http'
 import { pathToFileURL } from 'node:url'
 
 import { template } from './server.mjs'
-import { samples } from './ticket-samples.mjs'
+import { operatorSample, samples } from './ticket-samples.mjs'
 
 const page = template.replace('<!--__DEEP_CHAT__-->', '')
-  .replace('<html lang="es">', '<html lang="es" data-ui="etendo">')
+  .replace('<html lang="es">', '<html lang="es" data-ui="etendo" data-operator="1" data-project="0123456789abcdef">')
 
 export async function startPreview({port = 0} = {}) {
+  const waiting = new Set()
   const server = createServer((req, res) => {
     const send = (status, type, body, headers = {}) => {
       res.writeHead(status, {'Content-Type':type, 'Cache-Control':'no-store', 'X-Content-Type-Options':'nosniff',
@@ -18,9 +19,17 @@ export async function startPreview({port = 0} = {}) {
       res.end(body)
     }
     if (req.method !== 'GET') return send(403, 'text/plain', 'Forbidden')
-    const [, name, feed] = /^\/([a-z-]+)\/(events)?$/.exec(req.url.split('?')[0]) ?? []
+    const [path, query] = req.url.split('?')
+    const [, name, feed] = /^\/([a-z-]+)\/(events|operator-updates)?$/.exec(path) ?? []
     if (!name || !Object.hasOwn(samples, name)) return send(404, 'text/plain', 'Not found')
     if (!feed) return send(200, 'text/html; charset=utf-8', page)
+    if (feed === 'operator-updates') {
+      if (!query) return send(200, 'application/json; charset=utf-8', JSON.stringify(operatorSample))
+      // Nothing changes: hold the read as long as the server does before answering that it has no news.
+      const timer = setTimeout(() => { waiting.delete(timer); send(204, 'text/plain') }, 25000)
+      waiting.add(timer)
+      return res.on('close', () => { clearTimeout(timer); waiting.delete(timer) })
+    }
     const body = JSON.stringify(samples[name])
     const ETag = '"' + createHash('sha256').update(body).digest('base64url') + '"'
     if (req.headers['if-none-match'] === ETag) return send(304, 'application/json; charset=utf-8', undefined, {ETag})
@@ -29,7 +38,10 @@ export async function startPreview({port = 0} = {}) {
   await new Promise((done, fail) => server.once('error', fail).listen(port, '127.0.0.1', done))
   return {
     url:`http://127.0.0.1:${server.address().port}/`,
-    close:() => new Promise(done => { server.close(done); server.closeAllConnections() }),
+    close:() => new Promise(done => {
+      for (const timer of waiting) clearTimeout(timer)
+      server.close(done); server.closeAllConnections()
+    }),
   }
 }
 

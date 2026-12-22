@@ -24,9 +24,9 @@ const assignment = goal => [
   goal + '.',
   'Contexto: la pantalla de ejemplo muestra los pedidos en una sola lista y no permite acotarlos por fecha. Quien la usa termina recorriendo varias páginas para encontrar un pedido de la semana pasada.',
   'Alcance: un rango con fecha desde y fecha hasta, ambos opcionales. Si solo se completa uno, el otro extremo queda abierto. El filtro se conserva al volver desde el detalle y se puede limpiar con un solo botón.',
-  'Restricciones: no agregues dependencias, no cambies el formato de la respuesta y mantené los textos en español con voseo. Los nombres en el código van en inglés.',
+  'Restricciones: no agregues dependencias, no cambies el formato de la respuesta y mantén los textos en español neutro. Los nombres en el código van en inglés.',
   'Criterios de aceptación: el rango incluye ambos extremos, un rango invertido muestra un aviso y no consulta, la lista vacía explica por qué está vacía y las pruebas existentes siguen pasando.',
-  'Entregá un resumen corto con lo que cambiaste, cómo lo verificaste y lo que quedó pendiente. Terminá con CREW_RESULT.',
+  'Entrega un resumen corto con lo que cambiaste, cómo lo verificaste y lo que quedó pendiente. Termina con CREW_RESULT.',
 ].join('\n\n')
 
 const summary = '## Resumen\n\n- Filtro por fecha desde y hasta, ambos opcionales.\n- Aviso cuando el rango está invertido.\n- Pruebas de la lista: 6 correctas.'
@@ -69,7 +69,7 @@ function crewLog(number, {agent, start, end}, running) {
 }
 
 const others = [
-  {session:'DEMO-2', number:6, status:'planned', start:-300, text:'Quedó anotado el pedido de exportar la lista a planilla.'},
+  {session:'DEMO-2', number:6, status:'planned', start:-300, text:'Quedó anotado el pedido de exportar la lista a una hoja de cálculo.'},
   {session:'DEMO-3', number:7, status:'dev', start:-180, text:'Estoy ajustando los textos de la pantalla de ajustes de muestra.'},
   {session:'DEMO-4', number:8, status:'review', start:-90, text:'Hay un cambio de ejemplo listo para revisar.'},
 ]
@@ -149,6 +149,28 @@ const history = {[ticket]:[delivery(20, 'dev', 'developer', 'Filtro por fecha im
 const staleLock = {ticket, state:'stale', cause:'pid_not_found', kind:'session', sessionId:uuid(4), pid:4242}
 const daguRun = {runId:'ef000005-0000-4000-8000-000000000005', status:'waiting', stepId:'stage_5', iteration:1}
 
+// More tickets stopped than the sidebar lists at once: flows with no events at all, beside some that are moving.
+function manyStopped() {
+  const base = payload({reached:5, running:true, status:'push', run:flow('running', 5, []),
+    queueControl:{paused:false}, queue:[
+      {ticket:'DEMO-4', status:'waiting', verdict:'unreviewed', note:'Falta que alguien confirme el texto de la lista vacía.'},
+      {ticket:'DEMO-2', status:'paused', verdict:'changes-requested'},
+    ], taskLocks:[{ticket:'DEMO-3', state:'unknown', cause:'command_mismatch', kind:'session', sessionId:uuid(7)}]})
+  const runs = [['blocked', 4], ['approval', 5], ['blocked', 2], ['blocked', 3], ['approval', 5], ['blocked', 1], ['blocked', 5],
+    ['waiting-ci', 5], ['running', 2], ['completed', 5]].map(([status, step], index) => {
+    const task = 'DEMO-' + (index + 5)
+    return {task, flow:'demo', status, step, steps, session:task, reason:status === 'blocked' ? 'CREW_RESULT: BLOCKED' : '',
+      createdAt:at(-600 - index * 30), updatedAt:at(-500 - index * 30), returnLimitReached:false, canAuthorizeRetry:false,
+      after:[], completionJobs:[], version:'demo-version-1', timeline:[], canRetry:false,
+      retryReason:status === 'blocked' ? '' : 'Flow is not blocked',
+      ...status === 'approval' ? {approval:{...approval, requestId:jobId(step).replace('ab', 'c' + index), attemptId:jobId(step)}} : {},
+      ...status === 'waiting-ci' ? {ciWait} : {}}
+  })
+  return {...base, flows:[...base.flows, ...runs],
+    flowOwned:{...base.flowOwned, ...Object.fromEntries(runs.map(run => [run.task, true]))},
+    taskStatuses:{...base.taskStatuses, ...Object.fromEntries(runs.map(run => [run.task, run.steps[run.step - 1].status]))}}
+}
+
 export const samples = {
   running:payload({reached:5, running:true, status:'push', run:flow('running', 5, [], {dagu:daguRun})}),
   blocked:payload({reached:5, status:'push', ...redCheck,
@@ -162,4 +184,47 @@ export const samples = {
   completed:payload({reached:5, status:'push', run:flow('completed', 5, [['succeeded', 46], ['completed', 46]])}),
   'no-flow':payload({reached:4, status:'qa'}),
   review:payload({reached:4, status:'qa', queue:[review], queueControl:{paused:false}, taskHistory:history, taskLocks:[staleLock]}),
+  attention:manyStopped(),
+}
+
+// The operator panel of the preview: a ticket chat, a long global channel and threads without a ticket.
+const thread = number => String(number).padStart(8, '0') + '-0000-4000-8000-' + String(number).padStart(12, '0')
+let jobs = 0
+/** One operator conversation of `turns` messages, oldest first, ending `ago` minutes before the sample started. */
+function operatorThread(number, turns, ago, {scope, task, text, answer, status = 'done', title} = {}) {
+  let parentId
+  return Array.from({length:turns}, (_, index) => {
+    const id = thread(100000 + ++jobs), last = index === turns - 1
+    const job = {id, threadId:thread(number), ...parentId && {parentId}, ...scope && {scope}, ...task && {task},
+      text:index ? 'Y después, ' + text.charAt(0).toLowerCase() + text.slice(1) : text,
+      status:last ? status : 'done', at:origin - (ago + turns - index) * 60000,
+      ...(!last || status === 'done') && {answer:answer ?? 'Listo: revisé el pedido de ejemplo y quedó anotado. Vuelta ' + (index + 1) + '.'},
+      ...last && status === 'failed' && {error:'No se pudo terminar el encargo de ejemplo.'},
+      ...last && title && {summary:{title, summary:'Resumen de muestra de la conversación, con los puntos que quedaron abiertos.'}}}
+    parentId = id
+    return job
+  })
+}
+const topics = ['Resume el avance de los tickets de ejemplo y dime cuál está bloqueado',
+  'Revisa por qué el check pruebas-de-muestra quedó en rojo en el último intento de publicación',
+  'Arma la lista de pull requests de ejemplo que esperan revisión desde hace más de dos días',
+  'Explícame qué cambió en la lista de pedidos de ejemplo desde la semana pasada',
+  'Anota que la exportación a una hoja de cálculo queda para después del filtro por fecha']
+const longTopic = 'Antes de cerrar el día, repasa una por una las conversaciones abiertas del proyecto de ejemplo, separa las que esperan una decisión mía de las que solo están corriendo, y déjame un resumen corto con el próximo paso de cada una y quién lo tiene que dar.'
+
+/** What the first read of operator-updates answers. */
+export const operatorSample = {reset:true, cursor:'demo-1',
+  thread:{session:'', messages:[], details:{name:'demo-app', cwd:'/demo/demo-app', sessions:12}},
+  jobs:[
+    ...operatorThread(1, 2, 8, {scope:'thread', task:ticket, text:'Cuéntame en qué quedó el filtro por fecha',
+      answer:'El filtro por fecha está implementado y sus pruebas pasan. Falta publicar la rama de ejemplo.'}),
+    ...operatorThread(2, 1, 40, {scope:'thread', task:'DEMO-3', text:'Revisa los textos de la pantalla de ajustes'}),
+    ...Array.from({length:38}, (_, index) => operatorThread(10 + index, 1 + index % 4, 3000 - index * 70, {scope:'global',
+      text:topics[index % topics.length], ...index % 3 === 0 && {title:topics[(index + 2) % topics.length]},
+      ...index === 33 && {status:'failed'}})).flat(),
+    ...operatorThread(60, 64, 90, {scope:'global', text:longTopic, title:'Repaso de todas las conversaciones abiertas del proyecto de ejemplo antes de cerrar el día'}),
+    ...operatorThread(61, 1, 20, {scope:'global', text:longTopic}),
+    ...operatorThread(70, 2, 200, {text:'¿Qué puertos usa el entorno de ejemplo?', answer:'El entorno de muestra usa el 55190.'}),
+    ...operatorThread(71, 1, 120, {text:'Prueba de nuevo la exportación de ejemplo, sin ticket', status:'failed'}),
+  ],
 }

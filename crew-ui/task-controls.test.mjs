@@ -104,10 +104,12 @@ test('secondary ticket details are inside the ticket menu and the ticket control
   for (const id of ['flow-lock', 'personal-note', 'archive-session', 'task-queue-archive', 'task-handoff', 'menu-dagu', 'instructions', 'usage'])
     assert.ok(found.get(id)?.includes('ticket-menu'), id + ' inside the menu')
   for (const id of ['open-start-session', 'verify-merge', 'task-queue-controls', 'task-editor', 'session-feedback', 'note-warning',
-    'task-pull-requests', 'task-review-result', 'ticket-worktree', 'task-chat']) {
+    'task-pull-requests', 'task-review-result', 'ticket-worktree']) {
     assert.ok(found.has(id), id + ' in the header')
     assert.ok(!found.get(id).includes('ticket-menu'), id + ' outside the menu')
   }
+  // The ticket chat left the header for the operator panel, so the header stays on one line.
+  assert.ok(!found.has('task-chat') && !found.has('operator-destination'))
   // Pull requests and the review result share one row.
   for (const id of ['task-pull-requests', 'task-review-result']) assert.ok(found.get(id).includes('task-evidence'), id)
   // Moved, not copied.

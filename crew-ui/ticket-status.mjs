@@ -35,7 +35,15 @@ export function ticketStatus({flow, locks = [], queue, taskStatus, taskLabel, st
   return statusOf('task',taskLabel ?? '')
 }
 
-const daguUnavailable = 'Dagu no está disponible. Verificá que el programador esté activo y que Dagu esté instalado.';
+/** The sidebar's two lists, in the order of `keys`. Attention ignores the filter, which cannot hide a blocker. */
+export function groupTickets(keys, visible, ticketStatusOf, selected) {
+  const attention = keys.filter(key => ticketStatusOf(key).attention)
+  const listed = new Set(attention)
+  const shown = new Set(visible).add(selected)
+  return {attention, rest:keys.filter(key => shown.has(key) && !listed.has(key))}
+}
+
+const daguUnavailable = 'Dagu no está disponible. Verifica que el programador esté activo y que Dagu esté instalado.';
 const daguReasons = {
   'Dagu is unavailable. Workflow reconciliation will retry.':daguUnavailable + ' Crew volverá a intentar la transición.',
   'Dagu project connection is unavailable':daguUnavailable,
@@ -68,7 +76,7 @@ export const flowReasons = {
   ...boardReasons,
   'Approval rejected':'Solicitud rechazada por el usuario.',
   'Invalid approval request':'Solicitud de autorización inválida.',
-  'Approval HEAD changed or target ambiguous':'El commit cambió o el destino es ambiguo. Revisá el destino y solicitá una nueva aprobación.',
+  'Approval HEAD changed or target ambiguous':'El commit cambió o el destino es ambiguo. Revisa el destino y solicita una nueva aprobación.',
   'Missing or invalid structured evidence':'Falta la evidencia obligatoria o su formato es inválido.',
   'Could not verify remote stage evidence':'No se pudo confirmar la evidencia de la etapa en GitHub.',
   'Supervisor authorization required for the exhausted return limit':'Se necesita una autorización excepcional del supervisor.',
@@ -83,7 +91,7 @@ export const flowReasons = {
   'No verified successful stage exit':'No se pudo confirmar que el paso terminó correctamente.',
   'Missing or ambiguous result':'Falta un resultado claro del agente.',
   'Task status changed':'Cambió el estado de la tarea.',
-  'CREW_RESULT: BLOCKED':'El agente se detuvo. Leé su último mensaje.',
+  'CREW_RESULT: BLOCKED':'El agente se detuvo. Lee su último mensaje.',
   'CREW_RESULT: REJECTED':'El agente rechazó el paso.',
   'Flow history limit reached':'Se alcanzó el límite del historial del flujo.',
   'Workflow redirected the stage':'El proyecto llevó la etapa a otro estado.',
@@ -93,7 +101,7 @@ export const flowReasons = {
   'Fresh approval required':'Hace falta una nueva aprobación.',
   'Invalid approval grant':'La autorización entregada al paso es inválida.',
   'Could not verify stage or transition':'No se pudo verificar el paso ni la transición.',
-  'Dispatch uncertain. Verify manually.':'No se sabe si el paso se inició. Verificalo a mano.',
+  'Dispatch uncertain. Verify manually.':'No se sabe si el paso se inició. Verifícalo a mano.',
   'Mismatched stage execution':'La ejecución no corresponde a este paso.',
   'Role not configured':'El rol no está configurado.',
   'Queue full':'La cola está llena.',

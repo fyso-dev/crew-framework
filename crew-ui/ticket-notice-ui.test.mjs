@@ -121,7 +121,7 @@ test('a blocked ticket shows its status, its cause and the next actions', () => 
   assert.equal(page.pill.textContent, 'Bloqueado')
   assert.equal(page.pill.className, 'pill down')
   assert.equal(page.title().textContent, 'Bloqueado en Publicación')
-  assert.match(page.text(), /El agente se detuvo\. Leé su último mensaje\./)
+  assert.match(page.text(), /El agente se detuvo\. Lee su último mensaje\./)
   assert.deepEqual(page.labels(), ['Relanzar paso 5', 'Ver conversación', 'Ver flujo'])
   assert.deepEqual(page.buttons().map(button => button.className), ['pill soft', 'pill line', 'pill line'])
   assert.deepEqual(page.notice.all().filter(node => node.role === 'status').map(node => node.className), ['notice-title', 'notice-feedback'])
@@ -420,7 +420,7 @@ test('the stage timeline and the worktree panel no longer repeat what the notice
   assert.match(timeline, /demo · Paso 5 de 5/)
   assert.doesNotMatch(timeline, /Dagu no está|Autorizar/)
   assert.equal(page.node('ticket-worktree').hidden, true)
-  assert.doesNotMatch(html, /'Estado incierto', 'placement-flag'|Flujo bloqueado\. Revisá/)
+  assert.doesNotMatch(html, /'Estado incierto', 'placement-flag'|Flujo bloqueado\. Revis/)
 })
 
 /** A preview sample open on its ticket, with the stage panel rendered. */
@@ -436,6 +436,7 @@ function stagePage(name, {view = '', edit} = {}) {
   draw()
   return {...page, sample, panel, find, draw,
     line:() => find('stage-line'),
+    count:() => find('stage-count'),
     stages:() => find('stage-line').children,
     steps:() => find('stage-line').children.map(item => item.children[0]),
     toggle:() => find('stage-toggle'),
@@ -457,6 +458,13 @@ test('a flow ticket shows its five stages in one ordered line, in template order
   assert.equal(page.toggle()['aria-expanded'], 'false')
   // Collapsed, only the line and its toggle can be reached.
   assert.doesNotMatch(page.visible(), /Estado · tiempo|demo · Paso/)
+})
+
+test('the line can say where the ticket is in a few characters, for a screen with room for one stage', () => {
+  const page = stagePage('blocked')
+  const count = page.count()
+  assert.equal(count.textContent, '5/5')
+  assert.equal(count['aria-hidden'], 'true', 'the list label already says it')
 })
 
 test('each stage is read with its state, and its mark is decoration', () => {
@@ -1171,4 +1179,37 @@ test('two archive buttons in the menu say which one takes the ticket out of the 
   single.render()
   assert.equal(single.node('archive-session').hidden, true)
   assert.equal(alone.textContent, 'Archivar')
+})
+
+test('worktree panel actions ask for a new read, and a read that fails keeps their result', async () => {
+  const session = 'abcdef12-abcd-4321-abcd-123456789000'
+  const actions = [
+    ['Crear worktree', {status:'created', cwd:'/w/ETP-123'}, /Worktree creado: \/w\/ETP-123/],
+    ['Liberar', {status:'released'}, /Bloqueo liberado\./],
+    ['Trasladar al worktree', {status:'done', newSession:{sessionId:session, cwd:'/w/ETP-123'}}, /Traslado completo/],
+  ]
+  for (const fails of [false, true]) for (const [label, result, said] of actions) {
+    const page = fixture()
+    Object.assign(page.ctx, {worktreeReady:[], confirm:() => true, Option:class {},
+      taskLocks:[{ticket, state:'stale', cause:'pid_not_found', pid:7, kind:'session'}],
+      placements:{[session]:{ticket, state:'outside', path:'/elsewhere'}},
+      fetch:async () => ({ok:true, json:async () => result})})
+    if (fails) page.ctx.reload = async () => { page.calls.reloads++; throw Error('offline') }
+    page.ctx.renderTicketPlacement()
+    const panel = page.node('ticket-worktree')
+    await panel.all().find(node => node.tag === 'button' && node.textContent === label).onclick()
+    assert.equal(page.calls.reloads, 1, label)
+    assert.match(panel.textContent, said, label)
+    assert.doesNotMatch(panel.textContent, /offline|refresh/, label)
+  }
+})
+
+test('the timeline button says what it does next', () => {
+  const page = stagePage('blocked')
+  page.toggle().onclick()
+  assert.equal(page.toggle().textContent, 'Ocultar cronología')
+  assert.equal(page.toggle()['aria-expanded'], 'true')
+  page.toggle().onclick()
+  assert.equal(page.toggle().textContent, 'Ver cronología')
+  assert.equal(page.toggle()['aria-expanded'], 'false')
 })
