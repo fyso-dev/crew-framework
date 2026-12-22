@@ -963,6 +963,11 @@ pre, table { max-width:100%; }
 #operator-alerts .operator-notice > button:last-of-type:only-of-type { margin-left:auto; }
 #operator-chat :is(.operator-job,.operator-notice) button:focus-visible { outline:2px solid var(--fy-accent); outline-offset:1px; }
 #operator-alerts .operator-notice > button:hover:not(:disabled) { background:var(--fy-accent-tint); border-color:var(--fy-accent); }
+/* The words give way before a button wraps alone, a shown draft takes its own line, and no notice rests cut in half. */
+#operator-alerts { scroll-snap-type:y mandatory; }
+#operator-alerts .operator-notice { flex:none; scroll-snap-align:start; }
+#operator-alerts .operator-notice > span { flex:1 1 9em; min-width:0; }
+#operator-alerts .operator-notice > textarea { flex:1 1 100%; min-width:0; order:1; }
 #flows .card > small { color:var(--fy-mute); font-size:12px; line-height:1.4; }
 
 /* Flujos: status strip */
@@ -1112,6 +1117,10 @@ pre, table { max-width:100%; }
 .operator-replying-text { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; }
 #operator-chat .operator-replying button { flex:none; width:28px; height:28px; padding:0; border:0; border-radius:var(--fy-r1); background:transparent; color:var(--fy-accent-hover); font-size:16px; line-height:1; cursor:pointer; }
 #operator-chat .operator-replying button:hover { background:var(--fy-accent-soft); }
+#operator-chat .operator-replying button.operator-renew { width:auto; padding:0 8px; border:1px solid var(--fy-line-2); font-size:12px; font-weight:500; }
+.operator-replying[data-lost] { flex-wrap:wrap; }
+.operator-replying[data-lost] .operator-replying-text { flex:1 1 100%; white-space:normal; }
+.operator-replying[data-lost] .operator-renew { margin-right:auto; }
 
 /* ===== Ticket view: agent conversation as a thread view replacing the feed ===== */
 html #conversations.with-thread { grid-template-columns:minmax(0,1fr); grid-template-rows:auto; }
@@ -3699,7 +3708,7 @@ let taskRequireEvidence = [], taskRoles = {}, taskHistory = {};
 let taskTransitions = {}, taskWorkflowError = null, savingStatus = false;
 let taskRetry = null, sessionGroups = {}, taskStatuses = {}, taskKeys = {}, taskStatusLabels = {};
 const devVersion = document.documentElement.dataset.devVersion;
-let operatorEditing = () => false, operatorSelectionChanged = () => {};
+let operatorEditing = () => false, operatorSelectionChanged = () => {}, operatorTicketOpened = () => {};
 const devBadge = devVersion && element('span','DEV','pill soft');
 if (devBadge) connection.before(devBadge);
 const taskFilter = document.querySelector('#task-filter');
@@ -4141,6 +4150,7 @@ function sidebarButton({key,title,count,current,hint,tone,task,flow,label,stage}
     roleChoice = '';
     // The list behind this conversation: go back to it instead of writing a second entry for it.
     if (etendo && key === selected && history.state?.crew?.back && history.state.crew.list === key) return closeThread();
+    operatorTicketOpened();
     if (key !== selected || etendo) selectTicket(key);
     saveSelection();
     render(true);
@@ -5778,15 +5788,24 @@ if (document.documentElement.dataset.operator) {
   const recipient = document.querySelector('#operator-ticket');
   const panels = new Map(), jobViews = new Map(), jobs = new Map(), changing = new Set(), own = new Set();
   // `target` is who receives the next message: the label shows it and Enviar reads it.
-  // `choice` is what the person picked over the ticket on screen; `ticketSeen` the last ticket opened.
-  let target = 'global', choice = '', ticketSeen = '', openTicket = '', epoch = 0, writes = 0, historySignature, loaded = false;
+  // `choice` is what the person picked over the ticket on screen; `ticketSeen` the last ticket opened;
+  // `held` the ticket the operator opened while the global operator was being written to.
+  let target = 'global', choice = '', ticketSeen = '', held = '', openTicket = '', epoch = 0, writes = 0, historySignature, loaded = false;
   // Discord-style threads: the global channel shows each root; one thread at a time opens in place of the channel.
   const threadKeyName = 'crew.operator-thread.' + project;
   let openThread = '', settleUntil = 0;
   try { openThread = sessionStorage.getItem(threadKeyName) || ''; } catch {}
   const saveThread = () => { try { openThread ? sessionStorage.setItem(threadKeyName,openThread) : sessionStorage.removeItem(threadKeyName); } catch {} };
   const activePanel = () => panels.get('global');
-  operatorEditing = () => writes > 0 || [...replies.values()].some(reply => reply.draft.value) || [...panels.values()].some(panel => panel.draft.value) || !!alerts.querySelector('[data-unsent]');
+  // The one global box shows the draft of the open thread ('' is a new message); the others wait here.
+  const drafts = new Map();
+  // The open thread the server dropped while there was text for it: it stays the destination until the person leaves it.
+  let lost = '';
+  // The chat of a ticket that data closed or regrouped can no longer be reached: a notice hands its drafts over.
+  const stranded = key => key.startsWith('task:') && (closedTickets.has(key.slice(5)) || taskKey(key.slice(5)) !== key.slice(5));
+  const retired = new Set();
+  const unsent = item => item.draft.value && !stranded(item.key);
+  operatorEditing = () => writes > 0 || [...replies.values()].some(unsent) || [...panels.values()].some(unsent) || drafts.size > 0 || !!alerts.querySelector('[data-unsent]');
   const atBottom = () => {
     const {log} = activePanel();
     return log.scrollHeight - log.scrollTop - log.clientHeight < (openThread ? 120 : 45);
@@ -5797,12 +5816,48 @@ if (document.documentElement.dataset.operator) {
     button.onclick = action;
     return button;
   };
-  const note = (text,action) => {
-    const line = element('div',text,'operator-notice');
-    if (action) line.append(action);
-    line.append(actionButton('Cerrar',() => line.remove()));
-    alerts.append(line);
+  // The list ends on whole notices: its height shrinks to the newest ones that fit.
+  const fitAlerts = () => {
+    alerts.style.maxHeight = '';
+    const limit = alerts.clientHeight, lines = [...alerts.children];
+    if (!lines.length || alerts.scrollHeight <= limit) return;
+    const end = lines.at(-1).offsetTop + lines.at(-1).offsetHeight;
+    const first = lines.find(line => end - line.offsetTop <= limit) ?? lines.at(-1);
+    alerts.style.maxHeight = end - first.offsetTop + 'px';
     alerts.scrollTop = alerts.scrollHeight;
+  };
+  // Only a new width rewraps the notices; a height change may be a draft being shown.
+  let paneWidth;
+  if (typeof ResizeObserver === 'function') new ResizeObserver(([entry]) => {
+    if (entry.contentRect.width === paneWidth) return;
+    paneWidth = entry.contentRect.width;
+    fitAlerts();
+  }).observe(operatorPane);
+  const note = (text,action) => {
+    const line = element('div',undefined,'operator-notice');
+    line.append(element('span',text));
+    if (action) line.append(action);
+    line.append(actionButton('Cerrar',() => { line.remove(); fitAlerts(); }));
+    alerts.append(line);
+    fitAlerts();
+    alerts.scrollTop = alerts.scrollHeight;
+  };
+  // Text the page could not leave in a box: it stays readable in its notice until the person closes it.
+  const showText = (button,text) => {
+    const copy = element('textarea');
+    copy.readOnly = true;
+    copy.value = text;
+    copy.dataset.unsent = 'true';
+    button.replaceWith(copy);
+    const line = copy.parentElement;
+    alerts.style.maxHeight = line.offsetHeight + 'px';
+    line.scrollIntoView({block:'nearest'});
+    copy.select();
+  };
+  const draftButton = text => {
+    const button = actionButton('Ver borrador',() => showText(button,text));
+    button.dataset.unsent = 'true';
+    return button;
   };
   const threadKey = job => job.threadId || job.id;
   const destinationName = key => key === 'global' ? 'Operador global' : key.startsWith('task:') ? 'Ticket ' + key.slice(5) : 'Hilo sin tarea #' + key.slice(0,8);
@@ -5829,6 +5884,7 @@ if (document.documentElement.dataset.operator) {
       draft.value = '';
     }
     draft.maxLength = chatMaxLength;
+    form.querySelector('button').disabled = false;
     form.onsubmit = event => submitChat(event,panel);
     draft.onkeydown = event => {
       if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
@@ -5854,15 +5910,23 @@ if (document.documentElement.dataset.operator) {
       groups.get(key).push(job);
     }
     const inTasks = !humanActionView() && !flowsView() && !improvementView() && !progressView() && !optimizationView() && !catalogView();
+    const before = target, left = openTicket && taskKey(openTicket);
     openTicket = inTasks && selected ? taskKey(selected) : '';
+    // A regrouped ticket is the same ticket: what was chosen over it still holds.
+    ticketSeen = ticketSeen && taskKey(ticketSeen);
+    held = held && taskKey(held);
+    // The hold ends when its ticket is left, or another one is opened.
+    if (held && openTicket !== held && (openTicket || left === held)) held = '';
     // Opening another ticket selects its chat, whatever was chosen over the one before.
     if (openTicket && openTicket !== ticketSeen) { ticketSeen = openTicket; choice = ''; }
     if (choice && choice !== 'global' && !panels.has(choice)) choice = '';
-    target = openTicket ? (choice === 'global' ? 'global' : 'task:' + openTicket) : choice || 'global';
+    target = openTicket ? (choice === 'global' || held === openTicket ? 'global' : 'task:' + openTicket) : choice || 'global';
+    retireTickets(before);
     control.dataset.value = target;
     chatPanel(target).unread = false;
-    setText(recipient,'Para: ' + destinationName(target));
-    const news = panel => panel.unread ? ' · sin leer' : panel.draft.value ? ' · borrador' : '';
+    const thread = target !== 'global' ? '' : openThread ? ' · hilo #' + openThread.slice(0,8) : ' · hilo nuevo';
+    setText(recipient,'Para: ' + destinationName(target) + thread);
+    const news = panel => panel.unread ? ' · sin leer' : panel.draft.value || (panel.key === 'global' && drafts.size) ? ' · borrador' : '';
     for (const [button,key,name] of [[toTicket,'task:' + openTicket,'Ticket'],[toGlobal,'global','Global']]) {
       const panel = panels.get(key);
       setText(button,name + (panel && key !== target ? news(panel) : ''));
@@ -5904,6 +5968,36 @@ if (document.documentElement.dataset.operator) {
     paintReplyBar();
     updateJump();
   }
+  // Data closed or regrouped a ticket with a chat here: say so, and keep its drafts within reach.
+  function retireTickets(before) {
+    for (const [key,panel] of panels) {
+      if (!key.startsWith('task:')) continue;
+      if (!stranded(key)) { retired.delete(key); continue; }
+      if (retired.has(key)) continue;
+      retired.add(key);
+      const ticket = key.slice(5), now = taskKey(ticket), closed = closedTickets.has(ticket);
+      const texts = [...replies.values()].filter(reply => reply.key === key && reply.draft.value).map(reply => reply.draft.value);
+      let carried = false;
+      if (!closed && panel.draft.value) {
+        const next = chatPanel('task:' + now);
+        if (next.draft.value) texts.unshift(panel.draft.value);
+        else { next.draft.value = panel.draft.value; panel.draft.value = ''; carried = true; }
+      } else if (panel.draft.value) texts.unshift(panel.draft.value);
+      let message = '';
+      if (before === key) {
+        message = closed ? ticket + ' se cerró. Ahora escribís al operador global.'
+          : ticket + ' ahora es parte de ' + now + '. Ahora escribís a ' + destinationName(target) + '.';
+        // Land on a new message, never on a thread that was left open.
+        if (closed && target === 'global' && openThread) {
+          setThread('');
+          activePanel().place = null;
+          paintThreadView();
+        }
+      } else if (carried) message = 'El borrador de ' + ticket + ' pasó a ' + now + '.';
+      else if (texts.length) message = closed ? ticket + ' se cerró.' : ticket + ' ahora es parte de ' + now + '.';
+      if (message) note(message,texts.length ? draftButton(texts.join('\n')) : undefined);
+    }
+  }
   // Who receives the next message. A ticket, or a thread without one, that is not on screen is opened first.
   function setDestination(key) {
     if (key !== 'global') {
@@ -5917,6 +6011,7 @@ if (document.documentElement.dataset.operator) {
     }
     // Picking the global operator over a ticket lasts until another ticket is opened.
     choice = key.startsWith('task:') ? '' : key !== 'global' ? key : openTicket || choice === 'global' ? 'global' : '';
+    held = '';
     paintDestination();
   }
   function compose(key) {
@@ -5926,6 +6021,7 @@ if (document.documentElement.dataset.operator) {
   toTicket.onclick = () => setDestination('task:' + openTicket);
   toGlobal.onclick = () => setDestination('global');
   loose.onchange = () => { if (loose.value) compose(loose.value); };
+  operatorTicketOpened = () => { held = ''; };
   chatPanel('global');
   function activityDetails(turn,pending) {
     const box = element('details',undefined,'operator-activity tool-group');
@@ -6029,6 +6125,7 @@ if (document.documentElement.dataset.operator) {
       form.prepend(element('strong',label));
       form.querySelector('small').remove();
       form.querySelector('button').textContent = 'Responder';
+      form.querySelector('button').disabled = false;
       const close = () => {
         const focused = form.contains(document.activeElement);
         form.hidden = true;
@@ -6152,10 +6249,26 @@ if (document.documentElement.dataset.operator) {
   const replyExit = actionButton('×',() => closeThreadView());
   replyExit.setAttribute('aria-label','Salir del hilo');
   replyExit.title = 'Salir del hilo';
-  replyBar.append(replyText,replyExit);
+  // For a dropped thread: the person, not the page, turns its text into a new message.
+  const renew = actionButton('Usar en un hilo nuevo',() => {
+    const {draft} = activePanel(), text = draft.value;
+    draft.value = '';
+    closeThreadView();
+    draft.value = [draft.value,text].filter(Boolean).join('\n');
+  });
+  renew.className = 'operator-renew';
+  renew.hidden = true;
+  replyBar.append(replyText,renew,replyExit);
   composer.insertBefore(replyBar,composer.querySelector('form'));
   // The bar belongs to the global composer: under another destination it would name a second recipient.
-  const paintReplyBar = () => { replyBar.hidden = target !== 'global' || !threadTurns.has(openThread); };
+  const paintReplyBar = () => {
+    const gone = !!openThread && lost === openThread;
+    replyBar.hidden = target !== 'global' || !(gone || threadTurns.has(openThread));
+    replyBar.toggleAttribute('data-lost',gone);
+    renew.hidden = !gone;
+    if (gone) setText(replyText,'El hilo ya no está disponible.');
+    activePanel().form.querySelector('button').disabled = gone;
+  };
   // Floating jump when the channel list or the open thread is scrolled away from its last message.
   const jump = actionButton('↓ Último mensaje',() => scrollToEnd(activePanel().log));
   jump.className = 'jump-latest';
@@ -6167,20 +6280,35 @@ if (document.documentElement.dataset.operator) {
   };
   activePanel().log.addEventListener('scroll',updateJump,{passive:true});
   paintDestination();
-  function openThreadView(id) {
+  // Each thread keeps its own draft: changing thread swaps what the box holds.
+  function setThread(id) {
+    if (id === openThread) return;
+    const {draft} = activePanel(), from = openThread;
+    if (draft.value) drafts.set(from,draft.value);
+    openThread = id;
+    draft.value = drafts.get(id) ?? '';
+    drafts.delete(id);
+    lost = '';
+    saveThread();
+    if (threadTurns.has(from)) paintRow(from,threadTurns.get(from));
+  }
+  // After a wait, the focus moves only if the person left it in that composer or nowhere.
+  const mayFocus = form => {
+    const active = document.activeElement;
+    return !active || active === document.body || form.contains(active);
+  };
+  function openThreadView(id,focus = true) {
     const panel = activePanel(), {log,draft} = panel;
     panel.place = null;
-    openThread = id;
-    saveThread();
+    setThread(id);
     paintJobs();
     scrollToEnd(log);
-    draft.focus({preventScroll:true});
+    if (focus) draft.focus({preventScroll:true});
   }
   function closeThreadView() {
     if (!openThread) return;
     const {log,draft} = activePanel();
-    openThread = '';
-    saveThread();
+    setThread('');
     paintJobs();
     // Back to the channel: land on the newest thread, and keep following it while polling re-renders settle.
     settleUntil = Date.now() + 1000;
@@ -6206,8 +6334,8 @@ if (document.documentElement.dataset.operator) {
     const excerpt = oneLine(described?.summary || latest.answer || latest.text,140);
     const status = chatJobLabels[latest.status] ?? latest.status;
     const count = turns.length + (turns.length === 1 ? ' turno' : ' turnos');
-    const time = clockOf(latest);
-    const signature = JSON.stringify([title,author,excerpt,status,count,time,latest.status,Boolean(described),first.text.slice(0,200)]);
+    const time = clockOf(latest), waiting = drafts.has(id);
+    const signature = JSON.stringify([title,author,excerpt,status,count,time,waiting,latest.status,Boolean(described),first.text.slice(0,200)]);
     let view = rows.get(id);
     if (!view) {
       const node = element('button',undefined,'thread-row');
@@ -6225,18 +6353,39 @@ if (document.documentElement.dataset.operator) {
     const head = element('span',undefined,'thread-row-head');
     head.append(element('i',undefined,'thread-row-dot'),element('strong',title,'thread-row-title'),element('span',time,'thread-row-time'));
     const line = element('span',undefined,'thread-row-line');
-    line.append(element('span',status,'thread-row-status'),element('span','· ' + count),
+    line.append(element('span',status,'thread-row-status'),element('span','· ' + count),...(waiting ? [element('span','· borrador')] : []),
       element('span',described?.summary ? '· ' + excerpt : author + ': ' + excerpt,'thread-row-excerpt'));
     node.replaceChildren(head,line);
     return node;
   }
   function paintThreadView() {
-    const {log} = activePanel();
+    const {log,draft} = activePanel();
+    // Nothing is judged gone before the first read arrives (it brings the history, even with no jobs).
+    const read = loaded || jobs.size || historySignature !== undefined;
+    if (threadTurns.has(openThread)) lost = '';
+    else if (openThread && lost !== openThread && read) {
+      // With text for it the thread stays; an empty box moves to a new message, and says so.
+      if (draft.value) lost = openThread;
+      else {
+        if (loaded) note('El hilo ya no está disponible. Ahora escribís un mensaje nuevo.');
+        setThread('');
+      }
+    }
+    if (read) for (const [id,text] of drafts) if (id && !threadTurns.has(id)) {
+      drafts.delete(id);
+      note('El hilo ya no está disponible.',draftButton(text));
+    }
     const turns = openThread ? threadTurns.get(openThread) : null;
-    if (openThread && !turns && (loaded || jobs.size)) { openThread = ''; saveThread(); }
-    if (!turns || !openThread) {
-      log.removeAttribute('data-thread');
-      threadView.hidden = true;
+    if (!turns) {
+      const gone = !!openThread && lost === openThread;
+      if (gone) {
+        log.dataset.thread = 'open';
+        threadBody.replaceChildren();
+        threadTitle.textContent = 'El hilo ya no está disponible';
+        threadTitle.title = openThread;
+        threadMeta.textContent = '';
+      } else log.removeAttribute('data-thread');
+      threadView.hidden = !gone;
       paintReplyBar();
       updateJump();
       return;
@@ -6261,15 +6410,7 @@ if (document.documentElement.dataset.operator) {
       if (jobs.has(id)) continue;
       replies.delete(id);
       if (!reply.draft.value) continue;
-      const recover = actionButton('Ver borrador',() => {
-        const copy = element('textarea');
-        copy.readOnly = true;
-        copy.value = reply.draft.value;
-        recover.replaceWith(copy);
-        copy.select();
-      });
-      recover.dataset.unsent = 'true';
-      note('El hilo ya no está disponible.',recover);
+      note('El hilo ya no está disponible.',draftButton(reply.draft.value));
     }
     const when = job => Number.isFinite(job.at) ? job.at : 0;
     const groups = chatJobThreads([...jobs.values()]).map(group => group.map((job,i) => [job,i])
@@ -6436,17 +6577,14 @@ if (document.documentElement.dataset.operator) {
       panel.place = null;
       panel.log.scrollTop = panel.log.scrollHeight;
       // A message from the channel starts a new thread: open it, unless the person has moved on.
-      if (key === 'global' && !openThread && target === 'global' && !draft.value) openThreadView(job.threadId || job.id);
+      if (key === 'global' && !openThread && target === 'global' && !draft.value) openThreadView(job.threadId || job.id,mayFocus(panel.form));
     } catch (failure) {
       const restore = actionButton('Recuperar texto',() => {
-        if ((panel.replying || key === 'global') && parentId && !jobs.has(parentId)) {
-          const copy = element('textarea');
-          copy.value = text;
-          restore.replaceWith(copy);
-          copy.select();
-          return;
-        }
+        // With its thread dropped, or its ticket closed or regrouped, there is no box to put it back in.
+        const gone = parentId && !jobs.has(parentId) && (panel.replying || !key.startsWith('task:'));
+        if (gone || stranded(key)) return showText(restore,text);
         compose(key);
+        if (target !== key) return showText(restore,text);
         // Text written in a global thread, or for a new one, goes back there and not into the thread now open.
         if (key === 'global' && !panel.replying) threadOf.has(parentId) ? openThreadView(threadOf.get(parentId)) : closeThreadView();
         const restored = panel.replying ? replyTo(jobs.get(parentId)).draft : chatPanel(key).draft;
@@ -6541,7 +6679,7 @@ if (document.documentElement.dataset.operator) {
         const before = target;
         // The operator opening a ticket is not the person choosing it: what is being written to the global operator stays there.
         const stays = target === 'global';
-        if (stays && action.ticket) { ticketSeen = taskKey(action.ticket); choice = 'global'; }
+        if (stays && action.ticket) held = taskKey(action.ticket);
         selectTicket(action.ticket); saveSelection({push:true}); render(true);
         if (target !== before) moved = ' Ahora escribís a ' + destinationName(target) + '.';
         else if (stays && action.ticket) moved = ' Seguís escribiendo al operador global.';
@@ -6571,9 +6709,12 @@ if (document.documentElement.dataset.operator) {
     if (!response.ok) throw Error();
     const {actions = []} = await response.json();
     for (const action of actions.slice(0,8)) {
+      const focused = document.activeElement;
       if (!acks.some(ack => ack.id === action.id)) acks.push(apply(action));
       // A conversation left by going back is closed only once the browser arrives.
       await leaving;
+      // Closing a conversation focuses its row; asked by the operator, the person's focus stays.
+      if (focused && focused !== document.body && focused !== document.activeElement) focused.focus({preventScroll:true});
     }
     acks.splice(0,Math.max(0,acks.length - 10));
     scheduleState();

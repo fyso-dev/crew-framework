@@ -177,7 +177,7 @@ test('global requests and independent roots use explicit scope, replies inherit 
   const reply = {...root,id:'reply',parentId:'expired',text:'two'}
   assert.deepEqual(chatJobThreads([root,reply]),[[root,reply]])
   assert.equal(chatThreadLabel(reply),'Global · #12345678')
-  assert.equal(chatThreadLabel({...reply,scope:undefined}),'Independiente · #12345678')
+  assert.equal(chatThreadLabel({...reply,scope:undefined}),'Hilo sin tarea · #12345678')
   assert.deepEqual(chatJobRequest('a','global'),{text:'a',scope:'global'})
   assert.deepEqual(chatJobRequest('b','thread'),{text:'b',scope:'thread'})
   assert.deepEqual(chatJobRequest('c',id,reply.id),{text:'c',parentId:'reply'})
@@ -217,13 +217,15 @@ test('inline replies quote the chosen message and preserve the primary composer 
 class Node {
   constructor(tag, doc) {
     Object.assign(this, {tag, doc, children:[], parent:null, attributes:{}, dataset:{}, className:'', text:'', writes:0,
-      value:'', disabled:false, scrollTop:0, scrollHeight:1000, clientHeight:400, listeners:{}})
+      value:'', disabled:false, scrollTop:0, scrollHeight:1000, clientHeight:400, offsetHeight:40, style:{}, listeners:{}})
     this._hidden = false
   }
   get hidden() { return this._hidden }
   // Like a browser, a box that stops being shown forgets where it was scrolled.
   set hidden(value) { this._hidden = Boolean(value); if (value) this.scrollTop = 0 }
   get shown() { return !this._hidden && (!this.parent || this.parent.shown) }
+  get offsetTop() { return this.parent ? this.parent.children.indexOf(this) * 44 : 0 }
+  select() { this.selected = true }
   get textContent() { return this.text + this.children.map(child => child.textContent).join('') }
   set textContent(value) { this.text = String(value); for (const child of this.children) child.parent = null; this.children = []; this.writes++ }
   get classList() {
@@ -323,7 +325,7 @@ function parse(markup, doc) {
 const operatorChat = await import('./operator-chat.mjs')
 const settle = () => new Promise(setImmediate)
 
-async function operatorPage({ticket = 'DEMO-1', jobs = [], tickets = ['DEMO-1', 'DEMO-2', 'DEMO-3']} = {}) {
+async function operatorPage({ticket = 'DEMO-1', jobs = [], tickets = ['DEMO-1', 'DEMO-2', 'DEMO-3'], thread = null} = {}) {
   const page = await readFile(new URL('./index.html', import.meta.url), 'utf8')
   const head = 'if (document.documentElement.dataset.operator) {\n  // The operator belongs to the project'
   const from = page.indexOf(head), to = page.indexOf('const supervisorForm', from)
@@ -348,7 +350,7 @@ async function operatorPage({ticket = 'DEMO-1', jobs = [], tickets = ['DEMO-1', 
     Option:class { constructor(text, value) { const node = element('option', text); node.value = value; return node } },
     URLSearchParams, AbortSignal, AbortController, confirm:() => true,
     setTimeout:run => timers.push(run), clearTimeout() {}, setInterval() {},
-    sessionStorage:{getItem:() => null, setItem() {}, removeItem() {}},
+    sessionStorage:{getItem:() => thread, setItem() {}, removeItem() {}},
     fetch:(url, options) => {
       if (url.startsWith('operator-updates')) return Promise.resolve({ok:true, status:200, json:async () => next})
       if (url === 'operator-job') return new Promise(resolve => {
@@ -367,7 +369,7 @@ async function operatorPage({ticket = 'DEMO-1', jobs = [], tickets = ['DEMO-1', 
     scrollToEnd:node => { node.scrollTop = node.scrollHeight }, relativeStamp:() => '', plainText:text => text,
     messageBody:text => element('div', text), mascot:() => element('svg'), roleLabel:name => name,
     toolGroupTitle() {}, toolCard:() => element('details'),
-    closeThread() {}, showThread() {},
+    closeThread() {}, showThread() {}, closedTickets:new Set(), history:{state:null},
   }
   ctx.selectTicket = value => { ctx.selected = value }
   ctx.saveSelection = () => ctx.operatorSelectionChanged()
@@ -379,6 +381,16 @@ async function operatorPage({ticket = 'DEMO-1', jobs = [], tickets = ['DEMO-1', 
   let cursor = 0
   const api = {
     ctx, root, requests, doc, $,
+    // A box of the page outside the panel, to put the focus somewhere else.
+    elsewhere() { const node = element('textarea'); node.focus(); return node },
+    get notices() { return $('#operator-alerts').querySelectorAll('.operator-notice') },
+    get bar() { return $('#operator-compose').querySelector('.operator-replying') },
+    get submit() { return api.form.querySelector('button') },
+    thread(index) { $('#operator-jobs').querySelectorAll('.thread-row')[index].onclick() },
+    back() { $('.operator-thread-back').onclick() },
+    button(scope, name) { return scope.querySelectorAll('button').find(button => button.textContent === name) },
+    close(tickets) { ctx.closedTickets = new Set(tickets); ctx.selected = ''; ctx.operatorSelectionChanged() },
+    regroup(from, to) { ctx.taskKey = key => key === from ? to : key; ctx.selected = to; ctx.operatorSelectionChanged() },
     async poll(update) {
       next = {cursor:String(++cursor), ...update}
       const run = timers.findLast(timer => timer.name === 'sync')
@@ -426,7 +438,7 @@ test('opening a ticket selects its chat, and the label beside the message box na
 
   page.toGlobal.onclick()
   assert.equal(page.destination, 'global')
-  assert.equal(page.label, 'Para: Operador global')
+  assert.equal(page.label, 'Para: Operador global · hilo nuevo')
   assert.deepEqual([page.toTicket.getAttribute('aria-pressed'), page.toGlobal.getAttribute('aria-pressed')], ['false', 'true'])
   assert.equal(page.log.getAttribute('id'), 'operator-global')
 
@@ -446,7 +458,7 @@ test('opening a ticket selects its chat, and the label beside the message box na
   // A view that shows no ticket has no ticket chat.
   page.ctx.view = 'progress'
   page.repaint()
-  assert.equal(page.label, 'Para: Operador global')
+  assert.equal(page.label, 'Para: Operador global · hilo nuevo')
 })
 
 test('drafts for the ticket and the global operator survive switching between them and changing ticket', async () => {
@@ -587,7 +599,7 @@ test('with no ticket open, a thread without one is offered by name and keeps its
 test('without a thread of its own there is no extra selector', async () => {
   const page = await operatorPage({ticket:''})
   assert.equal(page.loose.hidden, true)
-  assert.equal(page.label, 'Para: Operador global')
+  assert.equal(page.label, 'Para: Operador global · hilo nuevo')
 })
 
 test('news for a destination that is not shown marks it with text, without switching or moving focus', async () => {
@@ -646,7 +658,7 @@ test('a ticket the operator opens does not take the message box from the global 
   assert.equal(page.label, 'Para: Ticket DEMO-3')
   assert.match(page.$('#operator-alerts').textContent, /DEMO-3.*Ahora escribís a Ticket DEMO-3/)
   await page.act({type:'select_ticket', ticket:''})
-  assert.equal(page.label, 'Para: Operador global')
+  assert.equal(page.label, 'Para: Operador global · hilo nuevo')
   assert.match(page.$('#operator-alerts').textContent, /Vista general.*Ahora escribís a Operador global/)
 })
 
@@ -685,4 +697,245 @@ test('the ticket chat lives in the operator panel, titled Operador with YOLO bes
 test('on a phone the panel grows with its parts, so notices and a long draft never squeeze the conversation away', async () => {
   const page = await readFile(new URL('./index.html', import.meta.url), 'utf8')
   assert.match(page, /@media\(max-width:850px\) \{ #operator-chat \{ height:auto; \} #operator-chat > #operator-widget \{ height:min\(50dvh,400px\); \}/)
+})
+
+const twoThreads = () => [globalJob('root'), globalJob('second', {threadId:uuid('d'), text:'Otro tema', at:3})]
+
+test('each global thread keeps its own draft, and so does a new message', async () => {
+  const page = await operatorPage({ticket:'', jobs:twoThreads()})
+  assert.equal(page.label, 'Para: Operador global · hilo nuevo')
+  page.draft.value = 'tema nuevo'
+  page.thread(0)
+  assert.equal(page.label, 'Para: Operador global · hilo #aaaaaaaa')
+  assert.equal(page.draft.value, '')
+  page.draft.value = 'respuesta a'
+  page.back()
+  assert.equal(page.draft.value, 'tema nuevo')
+  page.thread(1)
+  assert.equal(page.label, 'Para: Operador global · hilo #dddddddd')
+  assert.equal(page.draft.value, '')
+  page.back()
+  const rows = () => page.$('#operator-jobs').querySelectorAll('.thread-row').map(row => /borrador/.test(row.textContent))
+  assert.deepEqual(rows(), [true, false], 'the row says which thread holds a draft')
+  assert.equal(page.ctx.operatorEditing(), true)
+  page.draft.value = ''
+  assert.equal(page.ctx.operatorEditing(), true, 'a draft stored under a thread still holds the reload')
+  page.thread(0)
+  assert.equal(page.draft.value, 'respuesta a')
+
+  // A stored draft whose thread is dropped is handed over in a notice.
+  page.back()
+  await page.poll({removed:['root']})
+  assert.equal(page.label, 'Para: Operador global · hilo nuevo')
+  const notice = page.notices.at(-1)
+  assert.match(notice.textContent, /El hilo ya no está disponible/)
+  page.button(notice, 'Ver borrador').onclick()
+  assert.equal(notice.querySelector('textarea').value, 'respuesta a')
+})
+
+test('a thread that vanishes under a draft stays the destination until the person decides', async () => {
+  const page = await operatorPage({ticket:'', jobs:twoThreads()})
+  page.draft.value = 'para después'
+  page.thread(0)
+  page.draft.value = 'respuesta a medias'
+  await page.poll({removed:['root']})
+  assert.equal(page.label, 'Para: Operador global · hilo #aaaaaaaa')
+  assert.equal(page.draft.value, 'respuesta a medias')
+  assert.equal(page.bar.shown, true)
+  assert.match(page.bar.textContent, /El hilo ya no está disponible/)
+  assert.equal(page.submit.disabled, true)
+  await page.send(page.draft.value)
+  assert.equal(page.requests.length, 0)
+  // Erasing the text does not move the box by itself either.
+  page.draft.value = ''
+  await page.poll({jobs:[globalJob('third', {threadId:uuid('e'), at:5})]})
+  assert.equal(page.label, 'Para: Operador global · hilo #aaaaaaaa')
+
+  page.draft.value = 'respuesta a medias'
+  page.button(page.bar, 'Usar en un hilo nuevo').onclick()
+  assert.equal(page.label, 'Para: Operador global · hilo nuevo')
+  assert.equal(page.draft.value, 'para después\nrespuesta a medias', 'the new message draft is not overwritten')
+  assert.equal(page.submit.disabled, false)
+  assert.equal(page.bar.shown, false)
+  assert.equal(page.requests.length, 0, 'moving the text does not send it')
+  page.send(page.draft.value)
+  assert.deepEqual(page.requests[0].body, {text:'para después\nrespuesta a medias', scope:'global'})
+})
+
+test('leaving a vanished thread keeps its draft, and an empty box moves to a new message saying so', async () => {
+  const left = await operatorPage({ticket:'', jobs:twoThreads()})
+  left.thread(0)
+  left.draft.value = 'no perder'
+  await left.poll({removed:['root']})
+  left.button(left.bar, '×').onclick()
+  assert.equal(left.label, 'Para: Operador global · hilo nuevo')
+  assert.equal(left.draft.value, '')
+  left.button(left.notices.at(-1), 'Ver borrador').onclick()
+  assert.equal(left.notices.at(-1).querySelector('textarea').value, 'no perder')
+
+  const empty = await operatorPage({ticket:'', jobs:twoThreads()})
+  empty.thread(0)
+  await empty.poll({removed:['root']})
+  assert.equal(empty.label, 'Para: Operador global · hilo nuevo')
+  assert.match(empty.$('#operator-alerts').textContent, /El hilo ya no está disponible\. Ahora escribís un mensaje nuevo\./)
+})
+
+test('a remembered thread the server no longer has does not leave the box stuck', async () => {
+  const page = await operatorPage({ticket:'', thread:uuid('f')})
+  assert.equal(page.label, 'Para: Operador global · hilo nuevo')
+  assert.equal(page.notices.length, 0)
+  page.send('sigo')
+  assert.deepEqual(page.requests[0].body, {text:'sigo', scope:'global'})
+})
+
+test('a returning request opens its thread without taking the focus from another box', async () => {
+  const away = await operatorPage({ticket:''})
+  away.draft.focus()
+  const sent = away.send('tema nuevo')
+  const other = away.elsewhere()
+  away.requests[0].reply()
+  await sent
+  assert.equal(away.label, 'Para: Operador global · hilo #sent-1')
+  assert.equal(away.ctx.document.activeElement, other)
+
+  const still = await operatorPage({ticket:''})
+  still.draft.focus()
+  const reply = still.send('tema nuevo')
+  still.requests[0].reply()
+  await reply
+  assert.equal(still.ctx.document.activeElement, still.draft)
+})
+
+test('the operator closing a conversation does not take the focus either', async () => {
+  const page = await operatorPage()
+  let away
+  page.ctx.history = {state:{crew:{back:1}}}
+  page.ctx.closeThread = () => away.focus()
+  away = page.elsewhere()
+  const typing = page.elsewhere()
+  await page.act({type:'select_session', ticket:'DEMO-1', sessionId:''})
+  assert.equal(page.ctx.document.activeElement, typing)
+})
+
+test('data that closes the open ticket says so, lands on a new message and hands over the ticket draft', async () => {
+  const page = await operatorPage({jobs:twoThreads()})
+  page.toGlobal.onclick()
+  page.thread(0)
+  page.toTicket.onclick()
+  page.draft.value = 'para el ticket'
+  page.close(['DEMO-1'])
+  assert.equal(page.label, 'Para: Operador global · hilo nuevo')
+  assert.equal(page.draft.value, '')
+  page.repaint()
+  assert.equal(page.notices.length, 1)
+  const notice = page.notices[0]
+  assert.match(notice.textContent, /DEMO-1 se cerró\. Ahora escribís al operador global\./)
+  assert.equal(page.ctx.operatorEditing(), true, 'the draft holds the reload while its notice is on screen')
+  page.button(notice, 'Ver borrador').onclick()
+  assert.equal(notice.querySelector('textarea').value, 'para el ticket')
+  assert.equal(page.$('#operator-alerts').style.maxHeight, '40px', 'the list makes room for the whole notice')
+  assert.equal(page.ctx.operatorEditing(), true)
+  page.button(notice, 'Cerrar').onclick()
+  assert.equal(page.ctx.operatorEditing(), false, 'a draft nobody can see does not hold the reload')
+
+  const bare = await operatorPage()
+  bare.close(['DEMO-1'])
+  assert.match(bare.notices[0].textContent, /DEMO-1 se cerró\. Ahora escribís al operador global\./)
+  assert.equal(bare.button(bare.notices[0], 'Ver borrador'), undefined)
+  assert.equal(bare.ctx.operatorEditing(), false)
+
+  // Already writing to the global operator: the thread being read stays, only the stranded draft is named.
+  const global = await operatorPage({jobs:twoThreads()})
+  global.draft.value = 'borrador del ticket'
+  global.toGlobal.onclick()
+  global.thread(0)
+  global.close(['DEMO-1'])
+  assert.equal(global.label, 'Para: Operador global · hilo #aaaaaaaa')
+  assert.match(global.notices[0].textContent, /DEMO-1 se cerró\./)
+  assert.doesNotMatch(global.notices[0].textContent, /Ahora escribís/)
+  assert.ok(global.button(global.notices[0], 'Ver borrador'))
+})
+
+test('a regrouped ticket keeps the choice of the person and takes its draft along', async () => {
+  const chosen = await operatorPage()
+  chosen.draft.value = 'uno'
+  chosen.toGlobal.onclick()
+  chosen.regroup('DEMO-1', 'DEMO-2')
+  assert.equal(chosen.destination, 'global')
+  assert.match(chosen.notices[0].textContent, /El borrador de DEMO-1 pasó a DEMO-2\./)
+  chosen.toTicket.onclick()
+  assert.equal(chosen.label, 'Para: Ticket DEMO-2')
+  assert.equal(chosen.draft.value, 'uno')
+  assert.equal(chosen.ctx.operatorEditing(), true)
+
+  const writing = await operatorPage()
+  writing.draft.value = 'uno'
+  writing.regroup('DEMO-1', 'DEMO-2')
+  assert.equal(writing.label, 'Para: Ticket DEMO-2')
+  assert.equal(writing.draft.value, 'uno')
+  assert.match(writing.notices[0].textContent, /DEMO-1 ahora es parte de DEMO-2\. Ahora escribís a Ticket DEMO-2\./)
+
+  const taken = await operatorPage()
+  taken.draft.value = 'del viejo'
+  taken.open('DEMO-2')
+  taken.draft.value = 'del nuevo'
+  taken.open('DEMO-1')
+  taken.regroup('DEMO-1', 'DEMO-2')
+  assert.equal(taken.draft.value, 'del nuevo')
+  const notice = taken.notices[0]
+  taken.button(notice, 'Ver borrador').onclick()
+  assert.equal(notice.querySelector('textarea').value, 'del viejo')
+})
+
+test('recovering the text of a regrouped or closed ticket keeps it readable in the notice', async () => {
+  for (const change of [page => page.regroup('DEMO-1', 'DEMO-2'), page => page.close(['DEMO-1'])]) {
+    const page = await operatorPage()
+    const sent = page.send('seguimos')
+    change(page)
+    page.requests[0].fail()
+    await sent
+    const notice = page.notices.at(-1)
+    page.button(notice, 'Recuperar texto').onclick()
+    assert.equal(notice.querySelector('textarea')?.value, 'seguimos')
+    assert.ok(page.notices.includes(notice))
+    assert.equal(page.ctx.operatorEditing(), true)
+  }
+})
+
+test('the hold on global after the operator opens a ticket ends when the person leaves it or opens one', async () => {
+  const left = await operatorPage({ticket:''})
+  await left.act({type:'select_ticket', ticket:'DEMO-2'})
+  assert.equal(left.destination, 'global')
+  left.open('')
+  left.open('DEMO-2')
+  assert.equal(left.destination, 'task:DEMO-2')
+
+  const again = await operatorPage({ticket:''})
+  await again.act({type:'select_ticket', ticket:'DEMO-2'})
+  again.ctx.operatorTicketOpened()
+  again.repaint()
+  assert.equal(again.destination, 'task:DEMO-2')
+
+  // What the person picked is theirs and stays.
+  const picked = await operatorPage({ticket:''})
+  await picked.act({type:'select_ticket', ticket:'DEMO-2'})
+  picked.toGlobal.onclick()
+  picked.open('')
+  picked.open('DEMO-2')
+  assert.equal(picked.destination, 'global')
+
+  const page = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+  assert.match(page, /operatorTicketOpened\(\);\s+if \(key !== selected \|\| etendo\) selectTicket\(key\)/)
+})
+
+test('notices keep their buttons together and the list ends on whole notices', async () => {
+  const source = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+  assert.match(source, /#operator-alerts \.operator-notice > span \{ flex:1 1 9em; min-width:0; \}/)
+  assert.match(source, /#operator-alerts \.operator-notice > textarea \{ flex:1 1 100%;/)
+  assert.match(source, /#operator-alerts \{ scroll-snap-type:y mandatory; \}/)
+  const page = await operatorPage()
+  const alerts = page.$('#operator-alerts')
+  alerts.clientHeight = 101
+  for (let index = 0; index < 4; index++) await page.act({type:'set_live', enabled:true})
+  assert.equal(alerts.style.maxHeight, '84px', 'two whole notices, not two and a half')
 })

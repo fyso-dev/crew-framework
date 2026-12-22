@@ -158,7 +158,7 @@ function open(hash = list, {nav = browser(hash), loaded = true, live = true, cou
     mascot:() => node('svg'), roleLabel:name => name, formatTime:value => value,
     executionState:step => [step.status, ''], stageOf:() => '', activityStamp:step => step?.stamp ?? '',
     statusLabel:label => Object.assign(new FakeNode(doc, 'span', label)),
-    operatorSelectionChanged() {}, rememberThread() {}, renderThreadList() {}, renderUsage() {}, renderInstructions() {},
+    operatorSelectionChanged() {}, operatorTicketOpened() {}, rememberThread() {}, renderThreadList() {}, renderUsage() {}, renderInstructions() {},
     renderQuestions() {}, refreshQuestions() {}, renderNativeRecord() {}, showTicketMenu() {}, sessionMenuVisible:() => false,
     project:'demo', ticketOk:/^[\w.-]*$/, note() {}, scheduleState() {}, acks:[], leftover:null,
     ...globals,

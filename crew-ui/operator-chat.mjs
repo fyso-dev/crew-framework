@@ -189,7 +189,7 @@ export function chatJobRequest(text,destination,parentId) {
 
 export function chatThreadLabel(job) {
   const id = job.threadId || job.id
-  return (job.scope === 'global' ? 'Global' : job.task || 'Independiente') + ' · #' + id.slice(0,8)
+  return (job.scope === 'global' ? 'Global' : job.task || 'Hilo sin tarea') + ' · #' + id.slice(0,8)
 }
 
 export function chatPanelKey(job) {
