@@ -274,6 +274,16 @@ test('a launch carries the Crew designer text only when the project has no file'
   assert.doesNotMatch(pointed,/CREW_PLAN_READY|# Project designer/)
   assert.doesNotMatch(await appended('developer'),/read and follow your role file/)
   assert.doesNotMatch(builtinTemplates().design.steps[0].instruction,/\.crew\//)
+
+  // A project's own designer without any extension launches as every other role does.
+  await p.save({development:documented.slice(0,3)})
+  assert.doesNotMatch(await appended('designer'),/read and follow your role file/)
+  // An open run of the standard still needs it, even after the extension is removed.
+  await p.save({designed:base})
+  await mockDagu(t,p.state)
+  await startFlow({...p, flow:'designed', task:'sample-8', prompt:'Unit fixture'})
+  await p.save({})
+  assert.match(await appended('designer'),/read and follow your role file/)
 })
 
 test('a project without extends sees no new label, role or template', async t => {
@@ -484,13 +494,63 @@ test('a copy of Crew without templates/ still loads; only what extends a standar
   await api.saveFlow({...p, flow:'other', mode:'create', steps:flat})
   assert.deepEqual((await p.raw()).designed,base)
 
+  // A shipped template that is there but damaged says so, and still only for what extends it.
+  const shipped = join(copy,'templates','flows','design.json')
+  await mkdir(shipped,{recursive:true})
+  const damaged = async () => {
+    assert.deepEqual(Object.keys(await api.flowTemplates(p.state)),['flat','other'])
+    await assert.rejects(api.flowSpec(p.state,'designed'),/Crew template design is damaged or unreadable/)
+  }
+  await damaged()
+  await rm(shipped,{recursive:true})
+  for (const content of ['{ not json','{}','{"plan":"x.md","steps":[null]}']) {
+    await writeFile(shipped,content)
+    await damaged()
+  }
+
   // The role text is read when a designer is launched, and its absence is named.
-  await mkdir(join(copy,'templates','flows'),{recursive:true})
-  await cp(join(root,'templates','flows','design.json'),join(copy,'templates','flows','design.json'))
+  await cp(join(root,'templates','flows','design.json'),shipped)
   assert.equal((await api.flowSpec(p.state,'designed')).steps.length,4)
   await rm(join(copy,'core','roles','designer.md'))
   const {launch:copiedLaunch} = await load('launch.mjs')
   const {genericAdapter:adapter} = await load('launch-adapters.mjs')
   await assert.rejects(copiedLaunch({...p, ticket:'design-2', agent:'designer', model:'sonnet', prompt:'x', adapter,
     chatIds:[], env:{...process.env, CREW_CLAUDE_BIN:process.execPath}}),/role definition of designer is not available/)
+})
+
+// The reproduced case: a generic project with neither workflow.json nor designer.md.
+for (const [change, edit] of [['broken', '{ not json'], ['without its extends entry', '{}']])
+  for (const stage of ['design','dev']) test('a pinned run at '+stage+' finishes with flows.json '+change, async t => {
+    const p = await project(t,{designed:{...base, after:[]}})
+    await mockDagu(t,p.state)
+    const {tick, view, jobs} = engine(p)
+    const task = 'sample-10'
+    await startFlow({...p, flow:'designed', task, prompt:'Unit fixture'})
+    if (stage === 'dev') await tick()
+    assert.equal((await view(task)).steps[(await view(task)).step-1].status,stage)
+    await writeFile(join(p.state,'flows.json'),edit)
+
+    assert.ok((await developmentRoles(p.workspace)).includes('designer'))
+    assert.equal((await readWorkflow(p.state)).taskStatusLabels.design,'Diseño')
+    for (let step = jobs.length; step < 4; step++) await tick()
+    const run = await view(task)
+    assert.deepEqual([run.status,run.reason],['completed',''])
+    assert.deepEqual(jobs.map(job => job.target.agent),['designer','developer','reviewer','qa'])
+
+    // A completed run keeps nothing alive, even if its mark survived a crash.
+    const gone = async () => {
+      assert.ok(!(await developmentRoles(p.workspace)).includes('designer'))
+      assert.ok(!('design' in (await readWorkflow(p.state)).taskStatusLabels))
+    }
+    assert.ok(!existsSync(join(p.state,'flows','pinned',task)))
+    await gone()
+    await writeFile(join(p.state,'flows','pinned',task),'')
+    await gone()
+  })
+
+test('flat runs are never marked, so a project without extensions reads no run file', async t => {
+  const p = await project(t,{flat:[{status:'dev', agent:'developer'}]})
+  await mockDagu(t,p.state)
+  await startFlow({...p, flow:'flat', task:'sample-11', prompt:'Unit fixture'})
+  assert.ok(!existsSync(join(p.state,'flows','pinned')))
 })

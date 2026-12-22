@@ -1,17 +1,25 @@
 // The flow templates Crew ships and how a project extends them. Resolving is pure: the project's entry in,
 // plain steps out. Pinning, role and policy checks stay in flows.mjs.
 import { readFileSync } from 'node:fs'
-import { lstat, readFile } from 'node:fs/promises'
+import { lstat, readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 
 // A standard is read only when something extends it, so a copy of Crew without templates/ still runs flat flows.
 const standards = ['design'], cache = new Map()
 function builtin(name) {
   if (!cache.has(name)) {
-    try { cache.set(name, JSON.parse(readFileSync(new URL('../templates/flows/' + name + '.json', import.meta.url), 'utf8'))) }
-    catch {
-      throw Object.assign(Error('Invalid flow extension: the Crew template ' + name + ' is not available in this installation'),
-        {code:'template_missing'})
+    const refuse = (code, problem) => {
+      throw Object.assign(Error('Invalid flow extension: the Crew template ' + name + ' ' + problem), {code})
+    }
+    try {
+      const template = JSON.parse(readFileSync(new URL('../templates/flows/' + name + '.json', import.meta.url), 'utf8'))
+      if (!validPlan(template?.plan) || !Array.isArray(template.steps) ||
+          !template.steps.every(step => plain(step) && typeof step.status === 'string' && typeof step.agent === 'string'))
+        throw Error('Unexpected shape')
+      cache.set(name, template)
+    } catch (error) {
+      if (error.code === 'ENOENT') refuse('template_missing', 'is not available in this installation')
+      refuse('template_unreadable', 'is damaged or unreadable')
     }
   }
   return structuredClone(cache.get(name))
@@ -90,23 +98,42 @@ export function resolveTemplate(spec) {
   return {steps, after:spec.after, plan, extends:spec.extends}
 }
 
-/** Roles and statuses the project's extended templates use, so that nothing appears in projects without them.
- *  Never throws: flows.mjs reports a broken definition where templates are read. */
+/** Marks an open run of an extended template, so its roles can be found without reading every run file.
+ * flows.mjs writes it before pinning the run and removes it when the run completes. */
+export const pinnedMark = (state, task) => join(state, 'flows', 'pinned', task)
+
+async function privateJson(path, limit) {
+  const info = await lstat(path)
+  if (!info.isFile() || info.size > limit) throw Error('Unsupported file')
+  return JSON.parse(await readFile(path, 'utf8'))
+}
+
+/**
+ * The roles and statuses in use beyond the standard ones: by the project's current extensions, and by open runs
+ * already pinned from one, which must finish however flows.json changes. Projects that never launched an extended
+ * template have no mark folder, and a completed run has no mark, so only open extended runs are ever parsed.
+ */
 export async function extensionUse(state) {
   const roles = new Set(), statuses = new Set()
+  const add = steps => {
+    for (const step of steps) {
+      roles.add(step.agent)
+      statuses.add(step.status)
+    }
+  }
   try {
-    const path = join(state, 'flows.json')
-    const info = await lstat(path)
-    if (!info.isFile() || info.size > 262144) return {roles, statuses}
-    for (const spec of Object.values(JSON.parse(await readFile(path, 'utf8')))) {
+    for (const spec of Object.values(await privateJson(join(state, 'flows.json'), 262144))) {
       if (!isExtension(spec)) continue
-      try {
-        for (const step of resolveTemplate(spec).steps) {
-          roles.add(step.agent)
-          statuses.add(step.status)
-        }
-      } catch { /* One broken entry adds nothing. */ }
+      try { add(resolveTemplate(spec).steps) }
+      catch { /* One broken entry adds nothing. */ }
     }
   } catch { /* No readable definitions: nothing to add. */ }
+  for (const task of await readdir(join(state, 'flows', 'pinned')).catch(() => [])) {
+    try {
+      const run = await privateJson(join(state, 'flows', task + '.json'), 2097152)
+      // A crash can leave the mark of a run that already completed or was never written.
+      if (run.planPattern && run.status !== 'completed') add(run.steps)
+    } catch { /* No readable run: nothing to add. */ }
+  }
   return {roles, statuses}
 }

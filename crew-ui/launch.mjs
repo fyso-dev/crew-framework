@@ -17,6 +17,7 @@ import {
   archiveFlowLaunchRecord, crewSupplies, rolePath, stewardMcpConfig, stewardToolList, uiThreads, uuidPattern, writeLaunchRecord,
 } from './operator.mjs'
 import { contained, createAdapterRegistry, etendoAdapter, genericAdapter, loadAdapters } from './launch-adapters.mjs'
+import { extensionUse } from './flow-templates.mjs'
 import { claudeProjectsRoot, launchTarget } from './placement.mjs'
 import { processIdentity } from './processes.mjs'
 import { restoreSession } from './session-archive.mjs'
@@ -107,8 +108,10 @@ async function liveLogSize(state) {
 
 async function crewRole(workspace, agent) {
   const role = rolePath(workspace, agent)
+  // The project's own file is pointed at only while an extension, or an open run of one, uses the role.
   if (role === join(workspace, '.crew', 'agents', agent + '.md'))
-    return 'Before anything else, read and follow your role file: ' + role
+    return (await extensionUse(join(workspace, '.crew'))).roles.has(agent)
+      ? 'Before anything else, read and follow your role file: ' + role : null
   const text = await readFile(role, 'utf8').catch(() => {
     throw Error('The Crew role definition of ' + agent + ' is not available in this installation')
   })

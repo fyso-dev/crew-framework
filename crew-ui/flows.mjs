@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual as same } from 'node:util'
 import { checkRecoveryRoute, terminalEvidence, verifiedBounds } from './flow-recovery.mjs'
 import { constants } from 'node:fs'
-import { lstat, open, readFile, readdir, realpath } from 'node:fs/promises'
+import { lstat, open, readFile, readdir, realpath, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { daguUnavailable, newDaguRun, syncDagu, validDaguIdentity } from './dagu.mjs'
 import { bindBoard, boardView, stageBoard, syncBoard, verifyBoardCiWait, verifyBoardExit } from './flow-board.mjs'
@@ -16,7 +16,7 @@ import { launchTarget } from './placement.mjs'
 import { classifyLock } from './task-locks.mjs'
 import { approvalPrompt, auditDecision, parseApproval, staleHead, verifyApprovalGrant, verifyRequest } from './approvals.mjs'
 import { rememberFlowDelivery } from './delivery-evidence.mjs'
-import { defaultPlan, interactiveProblem, isExtension, planFor, resolveTemplate } from './flow-templates.mjs'
+import { defaultPlan, interactiveProblem, isExtension, planFor, resolveTemplate, pinnedMark } from './flow-templates.mjs'
 import { latestRun, matchesRunLabel } from './run-label.mjs'
 import { processIdentity } from './processes.mjs'
 
@@ -166,7 +166,7 @@ function specOf(definition) {
 function resolveAvailable(spec) {
   try { return resolveTemplate(spec) }
   catch (error) {
-    if (error.code !== 'template_missing') throw error
+    if (!['template_missing','template_unreadable'].includes(error.code)) throw error
     return null
   }
 }
@@ -522,6 +522,7 @@ export async function startFlow({workspace, state, flow, task, prompt, model = '
       if (spec.extends) for (const index of steps.keys()) stagePrompt({...run,step:index+1},'handoff',true)
       run.dagu = {...newDaguRun(),pending:{kind:'start',expectedStatus:current}}
       record(run,'starting')
+      if (run.planPattern) await writeJson(pinnedMark(state,task),{})
       await writeJson(file(state,task),run)
       return run
     })
@@ -1039,6 +1040,7 @@ async function completeRun(state,run) {
   for (const item of run.completionJobs) noteCompletion(run,item,'pending')
   Object.assign(run,{status:'completed',reason:''})
   await writeJson(file(state,run.task),run)
+  await rm(pinnedMark(state,run.task),{force:true})
   return view(run)
 }
 
