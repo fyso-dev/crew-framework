@@ -184,6 +184,14 @@ export async function writeBesidePlan({root, path, name, text}) {
   await writeAtomic(file, Buffer.from(text, 'utf8'), 0o600)
 }
 
+/** What writeBesidePlan would refuse for this name, found without writing. Missing directories are not a refusal. */
+export async function checkBesidePlan({root, path, name}) {
+  const missing = error => { if (error.code !== 'ENOENT') throw error }
+  const file = await locate(root, posix.join(posix.dirname(path), name)).catch(missing)
+  const current = file && await lstat(file).catch(missing)
+  if (current && !current.isFile()) refuse('Unsafe plan path')
+}
+
 // Caller holds the task claim. `plan` is read again when the person confirms; `shownSha256` is what they saw.
 export async function approvePlan({state, task, attemptId, plan, shownSha256}) {
   if (!validTask(task) || typeof attemptId !== 'string' || !attemptId) refuse('Invalid plan approval')

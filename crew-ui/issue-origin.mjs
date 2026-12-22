@@ -113,6 +113,8 @@ export function issueOrigin(config, {run, fetch = globalThis.fetch, env = proces
   const unmarked = reason => issueError('changed',
     `${reason}. Put ${markers[0]} and ${markers[1]} on their own lines in the description, around any earlier copy of the plan, then retry`)
   const lostMarkers = () => unmarked('The plan section markers were lost from the issue, so publishing again could copy the plan twice')
+  // The body of a new issue as this tracker is sent it.
+  const sent = body => neutralize(provider.format(body), markers)
 
   // `attempted` says an earlier publication of this run may have reached the tracker, and `before` is the body as
   // it was before the run first wrote to it. `expected` is what was shown to whoever approved.
@@ -178,7 +180,9 @@ export function issueOrigin(config, {run, fetch = globalThis.fetch, env = proces
     fields,   // the header fields this tracker can change
     check:() => provider.check(),
     read:key => provider.read(key),
-    create:({title, body}) => provider.create({title, body:neutralize(provider.format(body), markers)}),
+    create:({title, body}) => provider.create({title, body:sent(body)}),
+    // Whether an issue still has the body it was created with from this text.
+    isAsCreated:(current, body) => same('body', current, sent(body)),
     publish,
     taskKey:key => provider.taskKey(key),
     parse:input => provider.parse(input),

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
-import {mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile} from 'node:fs/promises'
+import {mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
@@ -13,10 +13,10 @@ import {fileURLToPath} from 'node:url'
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 
 import {flowViews, startFlow} from './flows.mjs'
-import {issueError} from './issue-origin.mjs'
+import {issueError, issueOrigin} from './issue-origin.mjs'
 import {createAdapterRegistry} from './launch-adapters.mjs'
 import {createHandler} from './mcp-crew.mjs'
-import {newTask} from './new-task.mjs'
+import {dismissNewTask, newTask, openRequests} from './new-task.mjs'
 import {listJobs as operatorJobs, operatorJobSessions, submitJob} from './operator-jobs.mjs'
 import {callerDirectory, crewToolList, runOperatorChat, stewardToolList, writeJson} from './operator.mjs'
 import {processIdentity} from './processes.mjs'
@@ -51,6 +51,8 @@ function fakeOrigin({project = 'ETP'} = {}) {
       return key
     },
     taskKey:key => key,
+    // This tracker keeps what it is sent as it is.
+    isAsCreated:(body, text) => body === text,
     async read(key) { calls.read.push(key); if (control.read) throw control.read(); return get(key) },
     async create(issue) {
       calls.create.push(issue)
@@ -268,7 +270,7 @@ test('a request id is not reused for a different requirement or issue', async t 
 test('an unknown create outcome stops, and repeating the request does not create again', async t => {
   const p = await project(t)
   p.origin.control.lose = () => issueError('unknown_outcome','Jira did not confirm the change')
-  const stops = refused(/could not confirm.*Jira project ETP.*"Limit attempts per company".*supplied issue/s)
+  const stops = refused(/could not confirm.*Jira project ETP.*"continue".*dismiss.*"Limit attempts per company"/s)
   await assert.rejects(p.start(),stops)
   assert.equal((await p.journals())[0].step,'unknown')
   delete p.origin.control.lose
@@ -277,8 +279,9 @@ test('an unknown create outcome stops, and repeating the request does not create
   assert.equal(p.origin.calls.create.length,1)
   assert.deepEqual(await p.runs(),[])
 
-  // The person found it and passes its key.
-  assert.equal((await p.start({issue:'ETP-7001'})).task,'ETP-7001')
+  // The person found it and gives its key.
+  const [{requestId}] = await openRequests({state:p.state})
+  assert.equal((await resume(p,requestId,{issue:'ETP-7001'})).task,'ETP-7001')
   assert.equal(p.origin.calls.create.length,1)
 })
 
@@ -371,7 +374,8 @@ test('a provision failure resumes from the saved key', async t => {
 test('a failure after the issue exists says so', async t => {
   const p = await project(t,{etendo:true})
   await writeFile(join(p.workspace,'worktree-fails'),'')
-  await assert.rejects(p.start(),refused(/The issue ETP-7001 already exists for this request: repeat it unchanged/))
+  await assert.rejects(p.start(),
+    refused(/The issue ETP-7001 already exists for this request.*call crew_new_task with \{"continue":"[0-9a-f]{64}"\}/))
 })
 
 test('an adapter without a provision hook runs from its target', async t => {
@@ -450,7 +454,7 @@ test('the operator tool starts the task through the project issue origin', async
   const response = await call(handle,{requirement})
   assert.equal(response.isError,true)
   assert.match(response.content[0].text,/JIRA_API_TOKEN/)
-  for (const args of [{requirement, requestId:'form-0001-abcd'},{requirement, origin:'x'},{}]) {
+  for (const args of [{requirement, requestId:'form-0001-abcd'},{requirement, origin:'x'},{},{requirement, continue:'0'.repeat(64)}]) {
     assert.equal((await call(handle,args)).isError,true,JSON.stringify(Object.keys(args)))
   }
   assert.deepEqual(await p.journals(),[])
@@ -514,85 +518,231 @@ test('an Etendo task keeps the supplied issue in its worktree', async t => {
 })
 
 const lose = () => issueError('unknown_outcome','Jira did not confirm the change')
-const blocked = refused(/earlier request.*"Limit attempts per company".*call crew_new_task.*key.*Crew page/s)
 const reworded = {requirement:'Cap the attempts of each company'}
-// The operator's request whose answer never came: the issue ETP-7001 exists and Crew does not know it.
+const resume = (p, id, extra) => p.start({requirement:undefined, continue:id, ...extra})
+const open = async p => openRequests({state:p.state})
+// A request whose answer never came: the issue ETP-7001 exists and Crew does not know it.
 const unresolved = async (p, extra) => {
   p.origin.control.lose = lose
   await assert.rejects(p.start(extra),refused(/could not confirm/))
   delete p.origin.control.lose
+  return (await open(p)).at(-1).requestId
 }
+// A request whose issue exists and whose worktree could not be made.
+const unfinished = async (extra) => {
+  const p = await project(t0,{etendo:true})
+  await writeFile(join(p.workspace,'worktree-fails'),'')
+  await assert.rejects(p.start(extra),refused(/worktree of ETP-7001 is not ready/))
+  await rm(join(p.workspace,'worktree-fails'))
+  return {p, id:(await open(p))[0].requestId}
+}
+let t0
+const blocked = ({id, step, key}) => refused(new RegExp('will not create another issue.*Request '+id+', step '+step+
+  (key ? ', issue '+key+'.*\\{"continue":"'+id+'"\\}' : ', no issue key.*Jira project ETP.*\\{"continue":"'+id+'","issue":"<its key>"\\}.*dismiss')+
+  '.*"Limit attempts per company"','s'))
 
-test('an unresolved operator creation blocks another one until its issue is named', async t => {
-  const p = await project(t)
-  p.origin.control.lose = lose
-  await assert.rejects(p.start(),refused(/could not confirm.*supplied issue.*they use the Crew page/s))
-  delete p.origin.control.lose
-  await assert.rejects(p.start(reworded),blocked)
+test('an open request blocks an operator creation, whatever its step', async t => {
+  t0 = t
+  const {p, id} = await unfinished()
+  assert.deepEqual((await open(p)).map(({at, ...request}) => request),
+    [{requestId:id, source:'operator', title:'Limit attempts per company', step:'created', key:'ETP-7001'}])
+  assert.ok(Date.parse((await open(p))[0].at))
+  await assert.rejects(p.start(reworded),blocked({id, step:'created', key:'ETP-7001'}))
+  await rewrite(p,journal => ({...journal, step:'provisioned'}))
+  await assert.rejects(p.start(reworded),blocked({id, step:'provisioned', key:'ETP-7001'}))
+  for (const step of ['creating','unknown']) {
+    await rewrite(p,({key,task,...journal}) => ({...journal, step}))
+    await assert.rejects(p.start(reworded),blocked({id, step}))
+  }
   assert.equal(p.origin.calls.create.length,1)
+  assert.equal((await open(p)).length,1,'a refused request leaves nothing behind')
 
-  // Supplied issues are not blocked, and an unrelated one settles nothing.
-  p.origin.issues.set('ETP-42',{title:'Unrelated', body:''})
-  assert.equal((await p.start({issue:'ETP-42', requirement:'Something else'})).task,'ETP-42')
-  await assert.rejects(p.start(reworded),blocked)
-  assert.equal(p.origin.calls.create.length,1)
-
-  // The lost issue, found in the tracker: worded differently here, it is known by the title Crew gave it.
-  assert.equal((await p.start({...reworded, issue:'ETP-7001'})).task,'ETP-7001')
-  assert.equal((await p.start({requirement:'A third one'})).task,'ETP-7002')
-  assert.equal(p.origin.calls.create.length,2)
-
-  // The original request, repeated word for word, answers with that task.
-  const again = await p.start()
-  assert.deepEqual(again,repeated({task:'ETP-7001',
-    issue:{key:'ETP-7001', url:'https://jira.example.test/browse/ETP-7001', created:false}, status:'queued'}))
-  assert.equal(p.origin.calls.create.length,2)
+  // A supplied issue creates nothing, so it is never blocked, and it answers no open request.
+  p.origin.issues.set('ETP-42',{title:'Limit attempts per company', body:requirement})
+  assert.equal((await p.start({issue:'ETP-42'})).task,'ETP-42')
+  assert.deepEqual((await open(p)).map(request => [request.requestId,request.step]),[[id,'unknown']])
 })
 
-test('the same requirement with a key settles it, whatever the issue is called', async t => {
+test('a request from the page blocks the operator too, and the page only for the same requirement', async t => {
   const p = await project(t)
-  await unresolved(p)
-  p.origin.issues.set('ETP-9',{title:'Typed by hand', body:''})
-  assert.equal((await p.start({issue:'ETP-9'})).task,'ETP-9')
+  const id = await unresolved(p,{requestId:'form-0001-abcd'})
+  assert.equal((await open(p))[0].source,'page')
+  await assert.rejects(p.start(reworded),blocked({id, step:'unknown'}))
+  const spaced = '  Limit attempts per company \r\n\r\nA person must not be able   to try more than five times.\n'
+  await assert.rejects(p.start({requestId:'form-0002-abcd', requirement:spaced}),
+    refused(new RegExp('will not create another issue.*Request '+id+'.*continue request '+id)))
+  assert.equal(p.origin.calls.create.length,1)
+  assert.equal((await p.start({requestId:'form-0003-abcd', ...reworded})).task,'ETP-7002')
+
+  const operator = await project(t)
+  await unresolved(operator)
+  assert.equal((await operator.start({requestId:'form-0004-abcd', ...reworded})).task,'ETP-7002')
+  await assert.rejects(operator.start({requestId:'form-0005-abcd', requirement:spaced}),refused(/will not create another/))
+})
+
+test('continuing a request resumes it with what it saved', async t => {
+  t0 = t
+  const {p, id} = await unfinished({model:'opus'})
+  for (const extra of [{requirement:'another'},{flow:'planned'},{model:'sonnet'}])
+    await assert.rejects(p.start({requirement:undefined, continue:id, ...extra}),
+      error => error.status === 400 && /do not send/.test(error.message),JSON.stringify(extra))
+  p.origin.issues.set('ETP-42',{title:'Another', body:''})
+  await assert.rejects(resume(p,id,{issue:'ETP-42'}),refused(/already has the issue ETP-7001/))
+  await assert.rejects(resume(p,'0'.repeat(64)),/No new task request/)
+  await assert.rejects(resume(p,'../../etc'),error => error.status === 400)
+
+  const result = await resume(p,id,{issue:'ETP-7001'})
+  assert.deepEqual(result,{task:'ETP-7001',
+    issue:{key:'ETP-7001', url:'https://jira.example.test/browse/ETP-7001', created:true}, status:'queued'})
+  const run = await p.run()
+  assert.deepEqual([run.model,run.flow],['opus','planned'])
+  assert.equal(await readFile(join(p.workspace,'worktrees','ETP-7001','.crew-ticket','requirement.md'),'utf8'),requirement)
+  assert.deepEqual(await open(p),[])
+  assert.deepEqual(await resume(p,id),repeated(result))
+  await assert.rejects(resume(p,id,{issue:'ETP-42'}),refused(/already has the issue ETP-7001/))
+  assert.deepEqual([p.origin.calls.create.length,(await p.runs()).length,(await p.pending()).length],[1,1,1])
+})
+
+test('continuing a request without a key needs the issue, and knows its own', async t => {
+  const p = await project(t)
+  const id = await unresolved(p)
+  await assert.rejects(resume(p,id),refused(/could not confirm.*"issue":"<its key>"/s))
+  await assert.rejects(resume(p,id,{issue:'ABC-1'}),/Not an issue/)
+  await assert.rejects(resume(p,id,{issue:'ETP-9999'}),/not found/)
+  assert.deepEqual((await open(p)).map(request => [request.step,request.key]),[['unknown',undefined]])
+
+  const result = await resume(p,id,{issue:' ETP-7001 '})
+  assert.deepEqual([result.task,result.issue.created,result.status],['ETP-7001',true,'queued'])
+  assert.equal((await p.run()).issue.created,true)
+  assert.deepEqual(await readdir(join(p.state,'design','ETP-7001')),['requirement.md'])
+  assert.equal(p.origin.calls.create.length,1)
+  assert.deepEqual(await open(p),[])
+  // The original request, repeated word for word, finds the same task.
+  assert.deepEqual(await p.start(),repeated(result))
+
+  // Somebody else wrote in that issue, so it is read like any supplied one.
+  const edited = await project(t)
+  const other = await unresolved(edited)
+  edited.origin.issues.set('ETP-7001',{title:'Limit attempts per company', body:'Rewritten by a person'})
+  assert.equal((await resume(edited,other,{issue:'ETP-7001'})).issue.created,false)
+  assert.match(await readFile(join(edited.state,'design','ETP-7001','supplied-issue.md'),'utf8'),/> Rewritten by a person/)
+})
+
+test('a key whose task already has a flow is recorded, and nothing is started', async t => {
+  const p = await project(t)
+  const id = await unresolved(p)
+  await p.start({issue:'ETP-7001', requirement:'Started apart'})
+  assert.equal((await open(p)).length,1,'a supplied issue answers no open request')
+  await assert.rejects(resume(p,id,{issue:'ETP-7001'}),refused(/ETP-7001 already has a flow.*recorded/))
+  assert.deepEqual(await open(p),[])
   assert.equal((await p.start(reworded)).task,'ETP-7002')
-  assert.equal(p.origin.calls.create.length,2)
+  assert.equal((await p.runs()).length,2)
 })
 
-test('naming the lost issue settles it even when its task already has a flow', async t => {
+test('an issue Crew sent in the tracker markup is still recognised as its own', async t => {
   const p = await project(t)
-  await unresolved(p)
-  await startFlow({workspace:p.workspace,state:p.state,flow:'planned',task:'ETP-7001',prompt:'Started by hand'})
-  await assert.rejects(p.start({...reworded, issue:'ETP-7001'}),refused(/ETP-7001 already has a flow/))
+  const config = join(p.workspace,'jira.yml')
+  await writeFile(config,'login: owner@example.test\nserver: "https://jira.example.test/"\n')
+  let sent
+  const fetch = async (url, {method, body}) => {
+    if (method === 'POST') { sent = JSON.parse(body).fields; throw Error('socket hang up') }
+    const fields = url.includes('/issue/') && {summary:sent.summary, description:sent.description.replaceAll('\n','\r\n')+'\r\n'}
+    return new Response(JSON.stringify(fields ? {key:'ETP-7001', fields} : {}))
+  }
+  const origin = issueOrigin(jiraIssues,{fetch, env:{JIRA_CONFIG_FILE:config, JIRA_API_TOKEN:'fixture-token'}})
+  const marked = '## Goal\n\n- one limit per `company`\n\n**Always.**'
+  await assert.rejects(p.start({origin, requirement:marked}),refused(/could not confirm/))
+  assert.notEqual(sent.description,marked)
+  const [{requestId}] = await open(p)
+  assert.equal((await resume(p,requestId,{origin, issue:'ETP-7001'})).issue.created,true)
+})
+
+test('only an unknown outcome without a key can be dismissed, and it is never run again', async t => {
+  t0 = t
+  const {p:keyed, id:keyedId} = await unfinished()
+  const dismiss = (p, requestId) => dismissNewTask({state:p.state, requestId})
+  await assert.rejects(dismiss(keyed,keyedId),refused(/Only a request/))
+  await resume(keyed,keyedId)
+  await assert.rejects(dismiss(keyed,keyedId),refused(/Only a request/))
+  await assert.rejects(dismiss(keyed,'0'.repeat(64)),/No new task request/)
+  await assert.rejects(dismiss(keyed,'../../etc'),error => error.status === 400)
+
+  const p = await project(t)
+  const id = await unresolved(p)
+  assert.deepEqual(await dismiss(p,id),{requestId:id, step:'dismissed'})
+  assert.deepEqual(await dismiss(p,id),{requestId:id, step:'dismissed'})
+  assert.deepEqual(await open(p),[])
+  await assert.rejects(p.start(),refused(/dismissed.*Crew page/))
+  for (const extra of [{},{issue:'ETP-7001'}])
+    await assert.rejects(resume(p,id,extra),refused(/dismissed/))
+  assert.equal(p.origin.calls.create.length,1)
+  assert.deepEqual(await p.runs(),[])
   assert.equal((await p.start(reworded)).task,'ETP-7002')
 })
 
-test('a crash while creating blocks other operator requests too', async t => {
+test('simultaneous and repeated continuations start one flow and create nothing', async t => {
   const p = await project(t)
-  await unresolved(p)
-  await rewrite(p,journal => ({...journal, step:'creating'}))
-  await assert.rejects(p.start(reworded),blocked)
+  const id = await unresolved(p)
+  const results = await Promise.allSettled([
+    ...[1,2,3].map(() => resume(p,id,{issue:'ETP-7001'})), p.start(), dismissNewTask({state:p.state, requestId:id})])
+  const rejected = results.filter(result => result.status === 'rejected').map(result => result.reason)
+  for (const reason of rejected) assert.ok(reason.code === 'busy' || reason.status === 409,reason.stack)
   assert.equal(p.origin.calls.create.length,1)
+  const [journal] = await p.journals()
+  if (journal.step === 'dismissed') assert.deepEqual(await p.runs(),[])
+  else assert.deepEqual([(await p.runs()).length,(await p.pending()).length],[1,1])
 })
 
-test('two different operator requests at once create one issue', async t => {
+test('a request that is still being created cannot be dismissed or run twice', async t => {
   const p = await project(t)
   p.origin.control.delay = 1000
-  const results = await Promise.allSettled(['First wording','Second wording'].map(requirement => p.start({requirement})))
-  assert.equal(p.origin.calls.create.length,1)
-  assert.equal(results.filter(result => result.status === 'fulfilled').length,1)
+  const first = p.start()
+  while (!p.origin.calls.create.length) await delay(20)
+  const [{requestId, step}] = await open(p)
+  assert.equal(step,'creating')
+  for (const attempt of [() => dismissNewTask({state:p.state, requestId}), () => resume(p,requestId,{issue:'ETP-7001'})])
+    await assert.rejects(attempt(),error => error.code === 'busy')
+  await assert.rejects(p.start(reworded),blocked({id:requestId, step:'creating'}))
+  assert.equal((await first).task,'ETP-7001')
+  assert.deepEqual([p.origin.calls.create.length,(await p.runs()).length],[1,1])
 })
 
-test('the page is not blocked by the operator, and its requests block nobody', async t => {
-  const p = await project(t)
-  await unresolved(p)
-  // The person confirmed on the page that nothing was created: the same requirement there answers the operator's request.
-  assert.equal((await p.start({requestId:'form-0001-abcd'})).task,'ETP-7002')
-  assert.equal((await p.start(reworded)).task,'ETP-7003')
-  assert.deepEqual([(await p.start()).task,(await p.start()).existing],['ETP-7002',true])
+test('two different creations at once record one of them', async t => {
+  for (const second of [{},{requestId:'form-0001-abcd', requirement:requirement+'\n'}]) {
+    const p = await project(t)
+    p.origin.control.delay = 1000
+    const results = await Promise.allSettled([p.start(), p.start({...reworded, ...second})])
+    assert.equal(p.origin.calls.create.length,1)
+    assert.equal(results.filter(result => result.status === 'fulfilled').length,1)
+  }
+})
 
-  const other = await project(t)
-  await unresolved(other,{requestId:'form-0002-abcd'})
-  assert.equal((await other.start(reworded)).task,'ETP-7002')
+test('the journal keeps the request as it was, privately', async t => {
+  const p = await project(t)
+  await p.start({model:'opus'})
+  const [journal] = await p.journals()
+  assert.deepEqual([journal.requirement,journal.flow,journal.model,journal.source],[requirement,'planned','opus','operator'])
+  const [file] = await readdir(join(p.state,'new-tasks'))
+  assert.equal((await stat(join(p.state,'new-tasks',file))).mode & 0o777,0o600)
+  assert.equal((await stat(join(p.state,'new-tasks'))).mode & 0o777,0o700)
+})
+
+test('a plan directory that cannot be used is found before anything is created', async t => {
+  const block = {
+    'a file':p => writeFile(join(p.state,'design'),''),
+    'a link':async p => { await mkdir(join(p.workspace,'elsewhere')); await symlink(join(p.workspace,'elsewhere'),join(p.state,'design')) },
+  }
+  for (const [name,obstruct] of Object.entries(block)) {
+    const p = await project(t)
+    await obstruct(p)
+    await assert.rejects(p.start(),refused(/cannot write beside the plan/i),name)
+    await untouched(p)
+  }
+  const p = await project(t)
+  p.origin.issues.set('ETP-42',{title:'Existing', body:''})
+  await mkdir(join(p.state,'design','ETP-42','supplied-issue.md'),{recursive:true})
+  await assert.rejects(p.start({issue:'ETP-42'}),refused(/cannot write beside the plan/i))
+  await untouched(p)
 })
 
 // The record the server writes for a running operator turn. This test process stands for the Claude process.
@@ -623,6 +773,17 @@ test('only a turn with a person in it can start a task', async t => {
   assert.deepEqual(await p.journals(),[])
 })
 
+test('the list shows the tool unless the turn is known to have nobody in it', async t => {
+  const p = await project(t)
+  const offered = async chatSession => (await listed(createHandler({workspace:p.workspace,state:p.state,chatSession})))
+    .includes('crew_new_task')
+  assert.equal(await offered(await talking(p)),true)
+  assert.equal(await offered(await talking(p,{scheduled:true})),false)
+  // Not proven either way, so it stays listed: the call is what refuses.
+  assert.equal(await offered(await talking(p,{jobThread:true, scope:'thread'})),true)
+  assert.equal(await offered(randomUUID()),true)
+})
+
 // A stand-in for Claude: it calls crew_new_task through the MCP server its turn was given and answers with what came back.
 async function operatorProvider(p) {
   const provider = join(p.workspace,'mock-claude.cjs')
@@ -637,11 +798,11 @@ async function operatorProvider(p) {
       const record=join(${JSON.stringify(callerDirectory(p.state))},process.pid+'.json')
       const deadline=Date.now()+15000
       while(!fs.existsSync(record) && Date.now()<deadline) await delay(25)
-      const request={jsonrpc:'2.0',id:1,method:'tools/call',
-        params:{name:'crew_new_task',arguments:{requirement:'Limit attempts'}}}
-      const {result}=JSON.parse(execFileSync(command,args,{input:JSON.stringify(request)+'\\n',
-        encoding:'utf8',env:{...process.env,...env},timeout:30000}))
-      console.log(JSON.stringify({result:JSON.stringify({
+      const ask=request=>JSON.parse(execFileSync(command,args,{input:JSON.stringify({jsonrpc:'2.0',id:1,...request})+'\\n',
+        encoding:'utf8',env:{...process.env,...env},timeout:30000})).result
+      const listed=ask({method:'tools/list'}).tools.some(tool=>tool.name==='crew_new_task')
+      const result=ask({method:'tools/call',params:{name:'crew_new_task',arguments:{requirement:'Limit attempts'}}})
+      console.log(JSON.stringify({result:JSON.stringify({listed,
         offered:flag('--allowedTools').includes('mcp__crew__crew_new_task'),answer:result.content[0].text})}))
     })`,{mode:0o700})
   return {HOME:p.workspace, PATH:process.env.PATH, CREW_CLAUDE_BIN:provider, GIT_CONFIG_GLOBAL:'/dev/null', GIT_CONFIG_NOSYSTEM:'1'}
@@ -651,12 +812,12 @@ test('scheduled and delegated operator turns cannot start a task', async t => {
   const p = await project(t)
   const {workspace,state} = p
   const env = await operatorProvider(p)
-  const person = ({offered,answer},turn) => {
-    assert.equal(offered,true,turn)
+  const person = ({listed,offered,answer},turn) => {
+    assert.deepEqual([listed,offered],[true,true],turn)
     assert.match(answer,/JIRA_API_TOKEN/,turn)
   }
-  const nobody = ({offered,answer},turn) => {
-    assert.equal(offered,false,turn)
+  const nobody = ({listed,offered,answer},turn) => {
+    assert.deepEqual([listed,offered],[false,false],turn)
     assert.match(answer,unattended,turn)
   }
   const chat = async extra => JSON.parse((await runOperatorChat({workspace,state,env,text:'Create it',...extra})).reply)

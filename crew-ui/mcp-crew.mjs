@@ -48,9 +48,11 @@ const validAfter = after => Array.isArray(after) && after.every(role => completi
 const supervisorTool = {name:'crew_set_flow_after',description:'Change only the completion roles of an existing flow template. Provide all roles to keep, or [] to disable both. Does not start work or change active runs.',
   inputSchema:object({flow:{type:'string'},after:afterSchema},['flow','after'])}
 const newTaskTool = {name:'crew_new_task', description:'Start a designed task from a requirement the user gave. Crew creates the issue in the project tracker, or reads the supplied one, prepares the workspace and starts the flow with the interactive design stage. ' +
-    'It writes to the tracker, so call it only on the user\'s request. If it fails or times out, repeat the identical call to continue: a reworded requirement creates a second issue. While an earlier request has not confirmed its issue, no other one is created: find that issue and pass its key as issue. Works only while a person is talking to you, never in a scheduled or delegated turn. flow is needed only when several templates have an interactive stage. It approves nothing: the user answers and approves in the Crew page.',
-  inputSchema:object({requirement:{type:'string',minLength:1,maxLength:20000},issue:{type:'string',description:'An existing issue of the project tracker. It is read, never created.'},
-    flow:{type:'string'},model:{type:'string'}}, ['requirement'])}
+    'It writes to the tracker, so call it only on the user\'s request. Send requirement to start a task, or continue to finish one. While a request is unfinished (no flow yet), no other issue is created: the refusal names its request id, and continue resumes it with its saved requirement, flow and model, plus issue when it has no issue key yet. If a call fails or times out, repeat it unchanged. Works only while a person is talking to you, never in a scheduled or delegated turn. flow is needed only when several templates have an interactive stage. It approves nothing: the user answers and approves in the Crew page.',
+  inputSchema:object({requirement:{type:'string',minLength:1,maxLength:20000},
+    continue:{type:'string',description:'The request id of an unfinished new task, as a refusal names it. Send no requirement, flow or model with it.'},
+    issue:{type:'string',description:'An existing issue of the project tracker. It is read, never created.'},
+    flow:{type:'string'},model:{type:'string'}})}
 const authorizeRetryTool = {name:'crew_authorize_flow_retry',
   description:'Authorize one manual retry of the rejected stage after its return limit. Requires the current blocked attempt, an explicit reason and a supervisor started from the project UI. Does not enqueue work, reset returns or bypass checks.',
   inputSchema:object({task:{type:'string'},attemptId:{type:'string'},reason:{type:'string',minLength:10,maxLength:500}},['task','attemptId','reason'])}
@@ -216,17 +218,31 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
     }
     return false
   }
-  // A new task creates an issue, so a person has to be asking for it now. The turn's own record says who started it,
-  // and anything that cannot be proven counts as nobody.
-  const attendedOperator = async () => {
-    if (!chatSession) return false
+  // A new task creates an issue, so a person has to be asking for it now. The turn's own record says who started it:
+  // `attended`, `unattended`, or `unproven` for anything that cannot show either. Null means no record yet.
+  const turnOrigin = async () => {
+    if (!chatSession) return 'unproven'
     const caller = await resolveCaller({state})
-    if (caller?.kind !== 'claude-operator' || caller.sessionId !== chatSession || caller.scheduled) return false
+    if (!caller) return null
+    if (caller.kind !== 'claude-operator' || caller.sessionId !== chatSession) return 'unproven'
+    if (caller.scheduled) return 'unattended'
     const {operatorJobSession,verifiedOperatorJob} = await import('./operator-jobs.mjs')
-    if (Boolean(caller.jobThread) !== await operatorJobSession(state,workspace,chatSession)) return false
-    if (!caller.jobThread) return true
+    if (Boolean(caller.jobThread) !== await operatorJobSession(state,workspace,chatSession)) return 'unproven'
+    if (!caller.jobThread) return 'attended'
     const job = await verifiedOperatorJob({workspace,state,sessionId:chatSession,pid:caller.pid,scope:caller.scope})
-    return Boolean(job) && !job.scheduled && !job.delegated
+    if (!job) return 'unproven'
+    return job.scheduled || job.delegated ? 'unattended' : 'attended'
+  }
+  // Hidden only when nobody is provably there; the call checks for itself. Listing can race the turn's record, so it
+  // waits for it a little.
+  const listsNewTask = async () => {
+    if (mode !== 'operator' || !await designToolEnabled(state)) return false
+    for (const wait of [0,50,100,200,400,500,750]) {
+      if (wait) await delay(wait)
+      const origin = await turnOrigin()
+      if (origin) return origin !== 'unattended'
+    }
+    return true
   }
   // Who is proposing comes only from Crew's own records of the verified calling process, checked against how this server was
   // configured. Never from a tool argument and never from an environment value alone. Null means unverified: refuse.
@@ -290,7 +306,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
       const {taskStatusLabels,flowPolicy} = await readWorkflow(state)
       const all = [...projectTools(taskStatusLabels,flowPolicy,etendo), humanActionDefinition, ...tickets, ...scheduleTools(roles), ...projectSessionTools(roles), ...boardTools]
       if (await globalOperator(true).catch(()=>false)) all.push(...threadTools)
-      if (mode === 'operator' && await designToolEnabled(state)) all.push(newTaskTool)
+      if (await listsNewTask()) all.push(newTaskTool)
       return reply({tools:steward ? all.filter(tool => stewardAllowed.has(tool.name)) : all})
     }
     if (method === 'tools/call') {
@@ -499,13 +515,13 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
         }
         if (name === newTaskTool.name) {
           if (mode !== 'operator') return fail('Operator required')
-          if (!await attendedOperator()) return fail('crew_new_task works only while a person is talking to the operator. ' +
+          if (await turnOrigin() !== 'attended') return fail('crew_new_task works only while a person is talking to the operator. ' +
             'A scheduled or delegated turn cannot start a task: say what you would create and let the person ask for it')
           if (Object.keys(args).some(key => !Object.hasOwn(newTaskTool.inputSchema.properties,key)))
-            return fail('Expected a requirement and optionally issue, flow and model')
+            return fail('Expected a requirement, or continue, and optionally issue, flow and model')
           const {newTask} = await import('./new-task.mjs')
           const {requirement,issue,flow,model} = args
-          return text(await newTask({workspace,state,requirement,issue,flow,model,adapters,env}))
+          return text(await newTask({workspace,state,requirement,issue,flow,model,continue:args.continue,adapters,env}))
         }
         if (name === 'crew_start_flow' || name === 'crew_save_flow') {
           if (mode !== 'operator') return fail('Operator required')

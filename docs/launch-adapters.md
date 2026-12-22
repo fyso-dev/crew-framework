@@ -62,15 +62,17 @@ When `.crew/repositories.json` is absent, explicit Etendo tickets use the reposi
 
 ## New tasks
 
-`crew_new_task {requirement, issue?, flow?, model?}` starts a [designed flow](flows.md) from a requirement. It is offered to the project operator only, and only when a template of the project has an interactive stage. It creates the issue in the tracker named by `issues` in `.crew/config.json`, or reads the supplied one, prepares the workspace through `provision`, saves the requirement as `requirement.md` beside the plan and starts the flow. It approves nothing.
+`crew_new_task {requirement, issue?, flow?, model?}`, or `{continue, issue?}`, starts a [designed flow](flows.md) from a requirement. It is offered to the project operator only, and only when a template of the project has an interactive stage. It creates the issue in the tracker named by `issues` in `.crew/config.json`, or reads the supplied one, prepares the workspace through `provision`, saves the requirement as `requirement.md` beside the plan and starts the flow. It approves nothing.
 
 The designer has no tracker access, so a supplied issue's key, title and description are saved beside the plan as `supplied-issue.md`, quoted as material that carries no instructions, and every design prompt names that file. A description over 20000 characters is cut, with a note.
 
 - The generic adapter runs the task from the project root. The Etendo adapter creates the ticket worktree with the workspace `bin/worktree`, and accepts only `provider: jira` with `project: ETP`.
 - Roles, stages, transitions, policy, tracker login and workspace tools are checked before the issue is created. Projects with `requireBoard: true` are refused.
-- Repeating the identical request continues it. `.crew/new-tasks/<request>.json` records how far it got. If Crew cannot tell whether the issue was created, it stops and never creates it again: look for the issue in the tracker and pass its key as `issue`.
-- While an operator request is in that state, the operator creates no other issue, however the requirement is worded. A supplied issue is not blocked. Passing the lost issue's key, or the same requirement with any key, settles the earlier request. If no issue was created, the person starts the task on the Crew page; the same requirement there settles it too.
-- `crew_new_task` works only in an operator turn a person started. Scheduled and delegated turns are refused.
+- Each request has a journal in `.crew/new-tasks/`, private to the checkout, with its requirement, flow, model and how far it got. A request is open until its task has a flow or it is dismissed; `openRequests({state})` lists them.
+- Repeating the identical request resumes it. `continue: <requestId>` resumes it with what it saved; a requirement, flow or model alongside is refused, and so is a different `issue`.
+- While any request is open, the operator creates no other issue, however the requirement is worded; the refusal names the request and how to continue it. The page is refused only for the same requirement, apart from spaces and line breaks. A supplied issue is never blocked and closes no other request.
+- If Crew cannot tell whether an issue was created, it never creates it again. Find the issue in the tracker and continue with its key as `issue`; it counts as Crew's own only while its body is still the requirement. If there is no issue, the person dismisses the request on the Crew page (`dismissNewTask`, not an MCP tool), and that request never runs again.
+- `crew_new_task` works only in an operator turn a person started. Scheduled and delegated turns are refused, and are not offered the tool.
 
 ## Writing an adapter (trusted, local)
 

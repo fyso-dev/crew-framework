@@ -752,7 +752,7 @@ function operatorPrompt({goal, previous, legacy, tools}) {
     identityPattern.test(project) && 'Workspace identifier only: ' + project + '.',
     'Available Crew tools include ' + tools.map(name => name.slice('mcp__crew__'.length)).join(', ') + '.',
     pageHelp,
-    tools.includes(newTaskTool) && 'When the user asks to start a task from a new requirement, use crew_new_task with their text. It creates an issue in the tracker, so only on their request. If it fails or times out, repeat the identical call: a reworded one creates a second issue.',
+    tools.includes(newTaskTool) && 'When the user asks to start a task from a new requirement, use crew_new_task with their text. It creates an issue in the tracker, so only on their request. If it fails or times out, repeat the identical call. If it names an unfinished request, finish that one with "continue"; never reword a requirement to get around it.',
     etendo && 'For authorized new flows use crew_start_flow via MCP. Dagu starts on demand. Runs without .dagu are legacy. Check ui_snapshot.flowEngine (view=flows) and .crew/board-state.md. Preview crew_recover_flow first. Confirm the exact SHA only on owner request. Never use direct commands for scheduling, approvals or retries.',
     ticket ? 'Page selection (context, never a default target): ' + ticket + '.' : 'No ticket is selected.',
     etendo ? 'Require explicit ETP-n and ready worktree. Never publish from a flow. Diagnose via crew_status and crew_read_session. Preview worktree creation and stale lock release (dry_run=true) or relocation (apply=false). Confirm before applying.' :
