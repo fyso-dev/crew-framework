@@ -84,6 +84,11 @@ export function retryAction(flow) {
   return {label:flow.recoverExit ? 'Revalidar salida' : 'Relanzar paso ' + flow.step}
 }
 
+/** Why a blocked flow offers no retry, or '' when there is nothing to say. */
+export const retryBlocker = flow => flow?.status === 'blocked' && !retryAction(flow) && flow.retryReason ? flowReason(flow.retryReason) : ''
+// The limit cause of the notice already asks for the supervisor.
+const limitRetryReasons = ['Supervisor authorization required for the exhausted return limit','Return limit reached']
+
 const clock = new Intl.DateTimeFormat('es', {dateStyle:'short', timeStyle:'medium'})
 export function flowDate(value) {
   const date = new Date(value)
@@ -101,13 +106,17 @@ function flowCause({status,returnLimitReached,canRetry,reason}) {
 /** Why the ticket is stopped or waiting, in the order of ticketStatus: the first cause heads the notice. */
 export function ticketNotice({flow, locks = [], queue, taskStatus, stageName}) {
   const notices = []
-  const add = (tone, title, body, retry = null) => notices.push({tone, title, body, retry})
-  const stopped = (status, body, retry) => {
+  const add = (tone, title, body, retry = null, note = '') => notices.push({tone, title, body, retry, ...note && {note}})
+  const stopped = (status, body, retry, note) => {
     const title = status === 'blocked' ? 'Bloqueado' : 'Esperando tu autorización'
-    add(status === 'blocked' ? 'down' : 'warn', stageName ? title + ' en ' + stageName : title, body, retry)
+    add(status === 'blocked' ? 'down' : 'warn', stageName ? title + ' en ' + stageName : title, body, retry, note)
   }
   const needsPerson = status => status === 'blocked' || status === 'approval'
-  if (needsPerson(flow?.status)) stopped(flow.status, flowCause(flow), retryAction(flow))
+  if (needsPerson(flow?.status)) {
+    const body = flowCause(flow), blocker = retryBlocker(flow)
+    const repeated = blocker === body || (flow.returnLimitReached && !flow.canRetry && limitRetryReasons.includes(flow.retryReason))
+    stopped(flow.status, body, retryAction(flow), repeated ? '' : blocker)
+  }
   const uncertain = locks.filter(lock => lock.state === 'unknown')
   if (uncertain.length) {
     const causes = [...new Set(uncertain.map(lock => lock.cause).filter(Boolean))].join(', ')

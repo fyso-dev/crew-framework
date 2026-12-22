@@ -3,7 +3,8 @@ import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 import {runInNewContext} from 'node:vm'
 
-import {flowReason, flowStates, retryAction, ticketNotice, ticketStatus} from './ticket-status.mjs'
+import {samples} from './ticket-samples.mjs'
+import {flowReason, flowStates, retryAction, retryBlocker, ticketNotice, ticketStatus} from './ticket-status.mjs'
 
 const html = await readFile(new URL('./index.html', import.meta.url), 'utf8')
 const section = (start, end) => {
@@ -15,8 +16,7 @@ const source = [
   section('const ticketFeedback', 'let queueSignature;'),
   section('let queueSignature;', 'function renderReviewQueue'),
   section('const retryingFlows', 'function flowVersionLabel'),
-  section('async function retryFlowStep', 'const ganttClock'),
-  section('const approvalDrafts', 'function flowAudit'),
+  section('async function retryFlowStep', 'function flowAudit'),
   section('function flowRunRow', 'function flowsView'),
 ].join('\n') + '\nthis.state = {approvalDrafts, retryingFlows, flowFeedback}'
 
@@ -35,6 +35,8 @@ class FakeNode {
   replaceChildren(...items) { this.children = []; this.text = ''; this.append(...items) }
   isConnected = true
   setAttribute(name, value) { this[name] = value }
+  contains(node) { return this.all().includes(node) }
+  focus() { FakeNode.active = this }
   all() { return [this, ...this.children.flatMap(child => child.all())] }
   matches(selector) {
     const [, tag, css, data] = /^([a-z0-9]*)(?:\.([\w-]+))?(?:\[data-([\w-]+)\])?$/.exec(selector)
@@ -49,6 +51,7 @@ class FakeNode {
 const ticket = 'ETP-123'
 const stageSession = '12345678-abcd-4321-abcd-123456789000'
 const steps = ['context', 'dev', 'review', 'qa', 'push'].map(status => ({status, agent:status}))
+const stageLabels = {context:'Contexto', dev:'En desarrollo', review:'En revisión', qa:'En QA', push:'Publicación'}
 const flow = extra => ({task:ticket, flow:'demo', status:'blocked', step:5, steps, reason:'CREW_RESULT: BLOCKED',
   attemptId:'attempt-1', canRetry:true, timeline:[{event:'blocked', step:5, sessionId:stageSession}], ...extra})
 const approval = {requestId:'request-1', attemptId:'attempt-1', action:'push', target:'example/demo:feature',
@@ -61,11 +64,12 @@ function fixture(run = flow(), {view = ''} = {}) {
   const calls = {projects:0, requests:[], reloads:0, confirmed:true}
   const ctx = {
     document:{querySelector:selector => nodes.get(selector.slice(1)),
-      querySelectorAll:selector => [...nodes.values()].flatMap(root => root.querySelectorAll(selector)), activeElement:null},
+      querySelectorAll:selector => [...nodes.values()].flatMap(root => root.querySelectorAll(selector)),
+      get activeElement() { return FakeNode.active }},
     window:{confirm:() => calls.confirmed}, location:{hash:'#ticket=' + ticket}, URLSearchParams, Date, JSON,
     element:(tag, text, className) => Object.assign(new FakeNode(tag, text ?? ''), className && {className}),
-    ticketStatus, ticketNotice, retryAction, flowReason, flowStates, taskKey:key => key,
-    taskStatus:() => 'push', taskStatusLabels:{push:'Publicación'}, flowStageName:code => code === 'push' ? 'Publicación' : code,
+    ticketStatus, ticketNotice, retryAction, retryBlocker, flowReason, flowStates, taskKey:key => key, setInterval:() => {},
+    taskStatus:() => 'push', taskStatusLabels:{push:'Publicación'}, flowStageName:code => stageLabels[code] ?? code,
     selected:ticket, flows:run ? [run] : [], all:[message(stageSession, '2026-12-22T10:00:00Z')], progressData:[],
     taskLocks:[], reviewQueue:[], placements:{}, etendo:true, worktreeReady:[ticket],
     flowOpen:new Map(), runSignature:'built', flowReveal:'',
@@ -74,7 +78,6 @@ function fixture(run = flow(), {view = ''} = {}) {
     sessionRequest:async (path, body) => { calls.requests.push([path, body]) },
     reload:async () => { calls.reloads++ },
     threadBack:{focus:() => {}}, threadPane:{scrollIntoView:() => {}},
-    flowGantt:() => new FakeNode('div'), relatedExecutions:() => [], boardSync:() => new FakeNode('div'),
     flowToggle:() => new FakeNode('button'), flowAgo:() => 'recién', flowDate:() => '22/12/26', flowTones:{}, flowVersions:{},
     flowAfter:{}, completionNames:{}, flowVersionLabel:() => '', flowDiagram:() => new FakeNode('div'), flowAudit:() => new FakeNode('details'), flowCiNotice:() => '',
     daguRunDetails:() => '', devVersion:undefined, schedulerControl:null,
@@ -394,10 +397,183 @@ test('the stage timeline and the worktree panel no longer repeat what the notice
   const page = fixture(flow({status:'approval', approval, reason:'Dagu API connection is unavailable'}))
   page.ctx.taskLocks = [{ticket, state:'unknown', cause:'command_mismatch'}]
   page.ctx.renderTaskGantt(true)
+  page.node('task-gantt').querySelector('button').onclick()
   page.ctx.renderTicketPlacement()
   const timeline = page.node('task-gantt').textContent
   assert.match(timeline, /demo · Paso 5 de 5/)
   assert.doesNotMatch(timeline, /Dagu no está|Autorizar/)
   assert.equal(page.node('ticket-worktree').hidden, true)
   assert.doesNotMatch(html, /'Estado incierto', 'placement-flag'|Flujo bloqueado\. Revisá/)
+})
+
+/** A preview sample open on its ticket, with the stage panel rendered. */
+function stagePage(name, {view = '', edit} = {}) {
+  const sample = structuredClone(samples[name])
+  edit?.(sample)
+  const page = fixture(null, {view})
+  Object.assign(page.ctx, {selected:'DEMO-1', flows:sample.flows, all:sample.events, progressData:sample.progress,
+    taskKey:key => key.replace(/-doc$/, '')})
+  const panel = page.node('task-gantt')
+  const find = css => panel.all().find(node => node.className?.split(' ').includes(css))
+  const draw = () => page.ctx.renderTaskGantt(true)
+  draw()
+  return {...page, sample, panel, find, draw,
+    line:() => find('stage-line'),
+    stages:() => find('stage-line').children,
+    steps:() => find('stage-line').children.map(item => item.children[0]),
+    toggle:() => find('stage-toggle'),
+    visible:() => panel.shown().map(node => node.text).join('\n'),
+  }
+}
+/** What a screen reader gets: decorative marks are left out. */
+const spoken = node => node['aria-hidden'] === 'true' ? '' : node.text + node.children.map(spoken).join('')
+const mark = node => node.children.find(child => child.className === 'stage-mark')
+const sessionOf = number => 'de00000' + number + '-0000-4000-8000-00000000000' + number
+
+test('a flow ticket shows its five stages in one ordered line, in template order', () => {
+  const page = stagePage('blocked')
+  assert.equal(page.panel.hidden, false)
+  assert.equal(page.line().tag, 'ol')
+  assert.deepEqual(page.steps().map(step => step.children.find(child => child.className === 'stage-name').textContent),
+    ['Contexto', 'En desarrollo', 'En revisión', 'En QA', 'Publicación'])
+  assert.equal(page.toggle().textContent, 'Ver cronología')
+  assert.equal(page.toggle()['aria-expanded'], 'false')
+  // Collapsed, only the line and its toggle can be reached.
+  assert.doesNotMatch(page.visible(), /Estado · tiempo|demo · Paso/)
+})
+
+test('each stage is read with its state, and its mark is decoration', () => {
+  const page = stagePage('blocked')
+  assert.deepEqual(page.steps().map(spoken), ['Contexto, Completado', 'En desarrollo, Completado',
+    'En revisión, Completado', 'En QA, Completado', 'Publicación, Bloqueado, etapa actual'])
+  assert.deepEqual(page.steps().map(step => mark(step).textContent), ['✓', '✓', '✓', '✓', '!'])
+  assert.ok(page.steps().every(step => mark(step)['aria-hidden'] === 'true'))
+  assert.deepEqual(page.stages().map(item => item.dataset.status), ['succeeded', 'succeeded', 'succeeded', 'succeeded', 'blocked'])
+  assert.deepEqual(page.stages().map(item => item.dataset.current), [undefined, undefined, undefined, undefined, 'true'])
+})
+
+test('a running stage, a pending one and repeated attempts have their own marks and text', () => {
+  const page = stagePage('running', {edit:sample => {
+    const [run] = sample.flows
+    run.step = 4
+    run.timeline = run.timeline.filter(event => event.step < 5)
+    const at = minute => new Date(Date.UTC(2026, 0, 1, 0, minute)).toISOString()
+    run.timeline.push({step:4, event:'running', at:at(1)}, {step:4, event:'blocked', at:at(2)},
+      {step:4, event:'running', at:at(3), sessionId:sessionOf(4)})
+  }})
+  const [, , , current, pending] = page.steps()
+  assert.equal(mark(current).textContent, '●')
+  assert.equal(spoken(current), 'En QA, En curso, 3 intentos, etapa actual')
+  assert.equal(current.children.find(child => child.className === 'stage-attempts').textContent, '×3')
+  assert.equal(mark(pending).textContent, '○')
+  assert.equal(spoken(pending), 'Publicación, Pendiente')
+})
+
+test('a stage with a readable conversation links to it, and one without is plain text', () => {
+  const page = stagePage('blocked', {edit:sample => { sample.events = sample.events.filter(event => event.sessionId !== sessionOf(1)) }})
+  const [unlinked, ...linked] = page.steps()
+  assert.equal(unlinked.tag, 'span')
+  assert.equal(unlinked.href, undefined)
+  assert.deepEqual(linked.map(step => [step.tag, step.href]),
+    [2, 3, 4, 5].map(number => ['a', '#ticket=DEMO-1&session=' + sessionOf(number)]))
+})
+
+test('the toggle opens the full timeline, which stays open after rendering again', () => {
+  const page = stagePage('blocked', {edit:sample => {
+    sample.progress.push({session:'DEMO-1-doc', blocked:[], steps:[{agent:'writer', action:'claude-doc', start:1, end:2, exit:'0'}]})
+    sample.flows[0].board = {status:'synced', ref:'demo-org/demo-app#42'}
+  }})
+  assert.doesNotMatch(page.visible(), /GitHub Projects/)
+  page.toggle().onclick()
+  const open = () => {
+    assert.equal(page.toggle()['aria-expanded'], 'true')
+    // The full chart: legend, roles, queue time, runs outside the template and board sync.
+    for (const text of ['demo · Paso 5 de 5', 'Estado · tiempo', 'Cola', 'Éxito', 'shipper', 'Fuera del flujo', 'GitHub Projects'])
+      assert.ok(page.visible().includes(text), text)
+  }
+  open()
+  // Runs outside the template are part of the timeline, not of the line.
+  assert.equal(page.stages().length, 5)
+  page.draw()
+  open()
+  page.sample.flows[0].updatedAt = new Date().toISOString()
+  page.draw()
+  open()
+  page.toggle().onclick()
+  assert.equal(page.toggle()['aria-expanded'], 'false')
+  assert.doesNotMatch(page.visible(), /Estado · tiempo|GitHub Projects/)
+})
+
+test('a refresh keeps an unchanged line, and a changed one keeps the focused stage and the scroll', () => {
+  const page = stagePage('blocked')
+  const line = page.line(), before = page.steps(), toggle = page.toggle()
+  page.draw()
+  assert.ok(page.steps().every((step, index) => step === before[index]))
+  line.scrollLeft = 40
+  before[1].focus()
+  page.sample.flows[0].status = 'running'
+  page.draw()
+  assert.equal(page.line(), line)
+  assert.equal(page.toggle(), toggle)
+  assert.equal(line.scrollLeft, 40)
+  assert.notEqual(page.steps()[1], before[1])
+  assert.equal(page.ctx.document.activeElement, page.steps()[1])
+})
+
+test('a board sync error stays in view while the timeline is collapsed', () => {
+  const page = stagePage('blocked', {edit:sample => {
+    sample.flows[0].board = {status:'blocked', ref:'demo-org/demo-app#42', reason:'Falta permiso en el proyecto'}
+  }})
+  assert.match(page.visible(), /Sincronización bloqueada[\s\S]*Falta permiso en el proyecto/)
+  assert.doesNotMatch(page.visible(), /Estado · tiempo/)
+})
+
+test('a ticket without a flow has no stage line', () => {
+  const page = stagePage('no-flow')
+  assert.equal(page.panel.hidden, true)
+  assert.equal(page.panel.children.length, 0)
+})
+
+test('Seguimiento keeps its compact timeline, without the line or the legend', () => {
+  const page = stagePage('blocked', {view:'progress'})
+  assert.match(page.visible(), /demo · Paso 5 de 5/)
+  assert.match(page.visible(), /Estado · tiempo/)
+  assert.doesNotMatch(page.visible(), /Ver cronología|Éxito|shipper/)
+})
+
+test('the line scrolls inside itself instead of widening the page', () => {
+  assert.match(html, /\.stage-line \{[^}]*min-width:0;[^}]*overflow-x:auto/)
+})
+
+const note = page => page.notice.shown().find(node => node.className === 'notice-note')?.textContent ?? ''
+
+test('a blocked flow that cannot be retried says why, with the Flujos wording', () => {
+  const page = fixture(flow({canRetry:false, retryReason:'No verified retryable result'}))
+  page.render()
+  const why = 'No hay un resultado verificado que permita relanzar.'
+  assert.equal(note(page), why)
+  assert.ok(page.ctx.flowRunRow(page.ctx.flows[0], 0, new Set()).textContent.includes(why))
+  assert.deepEqual(page.labels(), ['Ver conversación', 'Ver flujo'])
+})
+
+test('no second line when a retry is possible, no reason is given or the notice already says it', () => {
+  for (const run of [
+    flow({retryReason:''}),
+    flow({retryReason:'No verified retryable result'}),
+    flow({canRetry:false, retryReason:''}),
+    flow({canRetry:false, reason:'Dagu workflow state conflicts with Crew.', retryReason:'Dagu workflow state conflicts with Crew.'}),
+    flow({canRetry:false, returnLimitReached:true, retryReason:'Supervisor authorization required for the exhausted return limit'}),
+    flow({status:'running', reason:'', canRetry:false, retryReason:'Flow is not blocked'}),
+  ]) {
+    const page = fixture(run)
+    page.render()
+    assert.equal(note(page), '', JSON.stringify([run.status, run.reason, run.retryReason]))
+  }
+  // It leaves with the reason that caused it.
+  const page = fixture(flow({canRetry:false, retryReason:'Task status changed'}))
+  page.render()
+  assert.equal(note(page), 'Cambió el estado de la tarea.')
+  page.ctx.flows = [flow()]
+  page.render()
+  assert.equal(note(page), '')
 })

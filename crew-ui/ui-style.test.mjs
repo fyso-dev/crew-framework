@@ -148,6 +148,8 @@ test('touch targets keep 44 px against every later or stronger rule', () => {
     catalog:button([], ['#catalog-controls']),
     assignment:button(['.pill', '.sm', '.ghost'], ['#thread-pane']),
     toolRow:{tag:'summary', is:[], within:['#thread-pane', '.tool-batch']},
+    stageLink:{tag:'a', is:['.stage-step'], within:['.stage-line', '#task-gantt']},
+    stageToggle:button(['.pill', '.line', '.sm', '.stage-toggle'], ['#task-gantt']),
   }
   assert.deepEqual(Object.entries(targets).map(([name, element]) => [name, winner(element, 'min-height')])
     .filter(([, height]) => !(Number.parseFloat(height) >= 44)), [])

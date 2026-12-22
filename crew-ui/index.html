@@ -452,7 +452,6 @@ details[open] > summary .more::before { content:"Ocultar"; }
 .board-sync[data-sync=blocked] strong,.board-sync .board-reason { color:var(--fy-down); }
 .board-sync[data-sync=synced] strong { color:var(--fy-ok); }
 .board-sync .board-reason { flex-basis:100%; }
-#task-gantt .board-sync { border-top:1px solid var(--fy-line); padding:8px 8px 0; margin-top:4px; }
 #board { overflow:auto; min-height:0; display:grid; align-content:start; gap:16px; overflow-wrap:anywhere; }
 .board-toolbar, .board-actions, .schedule-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; }
 .board-toolbar, .schedule-head { justify-content:space-between; }
@@ -537,7 +536,8 @@ details[open] > summary .more::before { content:"Ocultar"; }
 #ticket-notice[data-tone=quiet] .notice-title { font-size:13px; }
 /* The pill already names a quiet state: the title is only announced. */
 #ticket-notice[data-tone=quiet][data-pill=true] .notice-title { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
-#ticket-notice :is(.notice-body,.notice-details) { max-width:80ch; white-space:pre-wrap; }
+#ticket-notice :is(.notice-body,.notice-note,.notice-details) { max-width:80ch; white-space:pre-wrap; }
+#ticket-notice .notice-note { font-size:13px; color:var(--fy-body); }
 #ticket-notice .notice-details { display:grid; gap:4px; padding:0; list-style:none; font-size:13px; }
 #ticket-notice .notice-actions { display:flex; flex-wrap:wrap; gap:8px; }
 #ticket-notice .notice-feedback { font-size:13px; }
@@ -545,14 +545,44 @@ details[open] > summary .more::before { content:"Ocultar"; }
 #ticket-notice .notice-feedback:empty { position:absolute; }
 #ticket-notice .notice-approval { justify-self:stretch; max-width:80ch; }
 #ticket-notice .flow-approval { margin:0; padding:0; background:none; }
-#task-gantt { background:var(--fy-surface); border:1px solid var(--fy-line); border-radius:var(--fy-r4); padding:8px; }
-#task-gantt > :not(.gantt) { padding-inline:8px; }
-#task-gantt > strong { display:block; font-size:15px; line-height:20px; }
-#task-gantt .gantt { max-height:22dvh; overflow:auto; }
+/* Stages: one line, with the full timeline behind its toggle. */
+#task-gantt { container:stages / inline-size; background:var(--fy-surface); border:1px solid var(--fy-line); border-radius:var(--fy-r4); padding:8px; }
+#task-gantt[data-open=false] { padding-block:4px; }
+.stage-bar { display:flex; align-items:center; gap:8px; }
+.stage-line { position:relative; flex:1 1 0; min-width:0; display:flex; align-items:center; margin:0; padding:2px; list-style:none; overflow-x:auto; scrollbar-width:thin; font-size:13px; line-height:20px; }
+.stage-line li { position:relative; flex:none; display:flex; align-items:center; }
+.stage-line li + li::before { content:""; width:8px; height:1px; margin:0 2px; background:var(--fy-line-2); }
+.stage-step { display:inline-flex; align-items:center; gap:4px; min-height:28px; padding:0 8px; border-radius:var(--fy-r1); color:var(--fy-text); font-weight:500; text-decoration:none; white-space:nowrap; }
+a.stage-step:hover { background:var(--fy-bg); text-decoration:underline; text-underline-offset:3px; }
+a.stage-step:focus-visible { outline-offset:-2px; }
+/* The current stage keeps the tint and side bar; the status keeps its own color. */
+.stage-line li[data-current] .stage-step { background:var(--fy-accent-tint); box-shadow:inset 3px 0 0 var(--fy-accent); }
+.stage-mark { width:12px; text-align:center; color:var(--fy-mute); }
+.stage-attempts { color:var(--fy-mute); font-variant-numeric:tabular-nums; }
+.stage-line li[data-status=succeeded] .stage-mark { color:var(--fy-ok); }
+.stage-line li[data-status=running] .stage-mark { color:var(--fy-accent); }
+.stage-line li:is([data-status=blocked],[data-status=rejected],[data-status=failed]) :is(.stage-mark,.stage-name) { color:var(--fy-down); }
+.stage-line li:is([data-status=approval],[data-status=approval-requested],[data-status=waiting-ci],[data-status=interrupted]) :is(.stage-mark,.stage-name) { color:var(--fy-warn); }
+.stage-line li[data-status=pending] .stage-step { color:var(--fy-mute); font-weight:400; }
+/* Read aloud with the stage name; the mark and color already show it. */
+.stage-said { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+.stage-toggle { flex:none; }
+.stage-toggle::after { content:""; width:6px; height:6px; margin:0 2px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:translateY(-2px) rotate(45deg); }
+.stage-toggle[aria-expanded=true]::after { transform:translateY(1px) rotate(-135deg); }
+@container stages (max-width:520px) {
+  .stage-toggle-label { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+}
+.stage-bar:not([hidden]) + .stage-timeline:not([hidden]) { border-top:1px solid var(--fy-line); margin-top:4px; padding-top:8px; }
+.stage-timeline > :not(.gantt) { padding-inline:8px; }
+.stage-timeline > strong { display:block; font-size:15px; line-height:20px; }
+.stage-timeline .gantt { max-height:22dvh; overflow:auto; }
+/* Asked for, the full timeline gets more room than the one in Seguimiento. */
+.stage-bar:not([hidden]) + .stage-timeline .gantt { max-height:40dvh; }
+.stage-board .board-sync { border-top:1px solid var(--fy-line); padding:8px 8px 0; margin-top:4px; }
 @media(min-width:851px) {
-  main:has(> #task-gantt:not([hidden])) { overflow-y:auto; }
-  main:has(> #task-gantt:not([hidden])) > :is(#conversations,#progress) { min-height:340px; }
-  main:has(> #task-gantt:not([hidden])) > #conversations.stacked.with-thread { min-height:540px; }
+  main:has(> #task-gantt:where([data-open=true]):not([hidden])) { overflow-y:auto; }
+  main:has(> #task-gantt:where([data-open=true]):not([hidden])) > :is(#conversations,#progress) { min-height:340px; }
+  main:has(> #task-gantt:where([data-open=true]):not([hidden])) > #conversations.stacked.with-thread { min-height:540px; }
 }
 .gantt { container-type:inline-size; min-width:0; font-size:12px; line-height:16px; font-variant-numeric:tabular-nums; }
 .gantt-row { display:grid; grid-template-columns:minmax(0,24%) minmax(0,1fr) minmax(176px,28%); align-items:center; gap:8px 12px; padding:4px 8px; border-radius:var(--fy-r1); overflow-wrap:anywhere; }
@@ -588,9 +618,11 @@ details[open] > summary .more::before { content:"Ocultar"; }
 #task-gantt .gantt-row { min-height:28px; padding:0 8px; }
 #task-gantt .gantt-axis { min-height:24px; }
 #task-gantt .gantt-track { height:12px; }
-#task-gantt .gantt-row > :first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+/* The compact chart keeps one line per stage; the full one wraps, so no value is cut off. */
+.stage-bar[hidden] + .stage-timeline .gantt-row > :first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 #task-gantt .gantt-row small { display:inline; margin-left:8px; }
-#task-gantt .gantt-row > :last-child { flex-wrap:nowrap; white-space:nowrap; gap:0 8px; }
+#task-gantt .gantt-row > :last-child { gap:0 8px; }
+.stage-bar[hidden] + .stage-timeline .gantt-row > :last-child { flex-wrap:nowrap; white-space:nowrap; }
 #task-gantt .gantt-row > :last-child small { margin:0; color:var(--fy-mute); }
 @container (max-width:420px) {
   .gantt-row { grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:4px 8px; }
@@ -1161,7 +1193,7 @@ main:has(> #conversations:not([hidden])) :is(#task-chat,#task-handoff) > summary
   #operator-alerts .operator-notice > button, #operator-chat .operator-thread-back, #conversations .operator-thread-back,
   :is(#operator-compose,#task-chat) button[type=submit], :is(#operator-chat,#task-chat) .operator-inline button[type=submit],
   :is(#operator-chat,#task-chat) .operator-actions button { min-height:44px; }
-  #thread-pane .tool-batch > summary { min-height:44px; }
+  #thread-pane .tool-batch > summary, .stage-line .stage-step { min-height:44px; }
   #catalog-controls button { height:44px; }
 }
 </style>
@@ -2901,8 +2933,7 @@ async function retryFlowStep(item) {
   }
 }
 const ganttClock = new Intl.DateTimeFormat('es-AR',{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
-const ganttLabels = {approval:'Por aprobar',queued:'En cola',running:'En curso','waiting-ci':'Esperando CI',
-  succeeded:'Completado',rejected:'Rechazado',blocked:'Bloqueado',pending:'Pendiente',
+const ganttLabels = {...flowStates,succeeded:'Completado',rejected:'Rechazado',pending:'Pendiente',
   failed:'La ejecución falló',interrupted:'Interrumpido',finished:'Terminó',unconfirmed:'Sin confirmar'};
 const ganttUpdates = new WeakMap();
 function ganttIntervals(item) {
@@ -2956,11 +2987,25 @@ function relatedExecutions(item) {
   }
   return rows;
 }
+/** What the ticket shows per stage: runs outside the template first, then the template stages in order. */
+function stageRows(item) {
+  const related = relatedExecutions(item);
+  return [...related,...ganttIntervals(item)].map((row,index) => {
+    const step = index-related.length;
+    const stage = row.stage ?? item.steps[step];
+    const id = row.sessionId || (row.session && row.session !== item.task && progressData
+      .find(ticket => ticket.session === row.session)?.steps.findLast(run => run.exact && run.agent === stage.agent)?.conversationId);
+    // Only a conversation this ticket can show is linked.
+    const readable = id && all.some(event => event.sessionId === id && taskKey(event.session) === item.task);
+    return {...row,name:flowStageName(stage.status),agent:stage.agent,sessionId:readable ? id : '',
+      attempts:row.spans.filter(span => span.kind === 'running').length,outside:!!row.stage,
+      current:step+1 === item.step && item.status !== 'completed'};
+  });
+}
 function flowGantt(item,known,compact = false) {
   const chart = element('div',undefined,'gantt');
   chart.setAttribute('aria-label','Cronología de ' + item.task);
-  const related = relatedExecutions(item);
-  const rows = [...related,...ganttIntervals(item)];
+  const rows = stageRows(item);
   const spans = rows.flatMap(row => row.spans);
   const first = Math.min(...spans.map(span => span.start));
   const live = spans.some(span => span.end === undefined);
@@ -2970,22 +3015,17 @@ function flowGantt(item,known,compact = false) {
   times.append(start,end);
   axis.append(element('span','Etapa'),times,element('span','Estado · tiempo'));
   chart.append(axis);
-  rows.forEach((row,index) => {
-    const stage = row.stage ?? item.steps[index-related.length];
+  rows.forEach(row => {
     const line = element('div',undefined,'gantt-row');
-    if (index-related.length+1 === item.step && item.status !== 'completed') line.setAttribute('aria-current','step');
+    if (row.current) line.setAttribute('aria-current','step');
     line.dataset.status = row.status;
     const name = element('div');
-    const stageSession = row.session;
-    const id = row.sessionId || (stageSession && stageSession !== item.task && progressData
-      .find(ticket => ticket.session === stageSession)?.steps.findLast(step => step.exact && step.agent === stage.agent)?.conversationId);
-    const thread = id && all.some(event => event.sessionId === id && taskKey(event.session) === item.task);
-    const linked = thread || (stageSession && known.has(stageSession));
-    const title = element(linked ? 'a' : 'strong',flowStageName(stage.status),linked ? 'session-link' : '');
-    if (linked) title.href = '#' + new URLSearchParams({ticket:item.task,...(thread ? {session:id} : {})});
+    const linked = row.sessionId || (row.session && known.has(row.session));
+    const title = element(linked ? 'a' : 'strong',row.name,linked ? 'session-link' : '');
+    if (linked) title.href = '#' + new URLSearchParams({ticket:item.task,...(row.sessionId ? {session:row.sessionId} : {})});
     name.append(title);
-    if (row.stage) name.append(element('small','Fuera del flujo'));
-    if (!compact) name.append(element('small',stage.agent));
+    if (row.outside) name.append(element('small','Fuera del flujo'));
+    if (!compact) name.append(element('small',row.agent));
     const track = element('div',undefined,'gantt-track');
     for (const span of row.spans) {
       span.node = element('span',undefined,'gantt-piece');
@@ -2993,10 +3033,9 @@ function flowGantt(item,known,compact = false) {
         : span.result === 'interrupted' ? 'interrupted' : ['rejected','blocked'].includes(span.result) ? 'failed' : 'succeeded';
       track.append(span.node);
     }
-    const attempts = row.spans.filter(span => span.kind === 'running').length;
     row.time = element('small');
     const info = element('div');
-    info.append(element('strong',(ganttLabels[row.status] ?? row.status) + (attempts > 1 ? ' ×' + attempts : '')),row.time);
+    info.append(element('strong',(ganttLabels[row.status] ?? row.status) + (row.attempts > 1 ? ' ×' + row.attempts : '')),row.time);
     line.append(name,track,info);
     chart.append(line);
   });
@@ -3150,20 +3189,103 @@ function approvalCard(item,inNotice = false) {
   box.append(label,yes,no,feedback);
   return box;
 }
-let taskGanttSignature;
+const stageOpen = new Set();
+let stageNodes, stageLineSignature, taskGanttSignature, stageTicket;
+// Built once: the line keeps its scroll and the toggle its focus across polls.
+function stagePanel(panel) {
+  if (stageNodes) return stageNodes;
+  const bar = element('div',undefined,'stage-bar');
+  const line = element('ol',undefined,'stage-line');
+  const toggle = element('button',undefined,'pill line sm stage-toggle');
+  toggle.type = 'button';
+  toggle.setAttribute('aria-controls','stage-timeline');
+  toggle.append(element('span','Ver cronología','stage-toggle-label'));
+  bar.append(line,toggle);
+  const timeline = element('div',undefined,'stage-timeline');
+  timeline.id = 'stage-timeline';
+  const board = element('div',undefined,'stage-board');
+  panel.append(bar,timeline,board);
+  return stageNodes = {bar,line,toggle,timeline,board};
+}
+function stageMark(row) {
+  if (['blocked','rejected','failed'].includes(row.status)) return '!';
+  return row.current ? '●' : row.status === 'succeeded' ? '✓' : '○';
+}
+// Names are untrusted text: they are only ever set as textContent.
+function stageItem(task,row) {
+  const entry = element('li');
+  entry.dataset.status = row.status;
+  if (row.current) entry.dataset.current = 'true';
+  const step = element(row.sessionId ? 'a' : 'span',undefined,'stage-step');
+  if (row.sessionId) step.href = '#' + new URLSearchParams({ticket:task,session:row.sessionId});
+  const label = ganttLabels[row.status] ?? row.status;
+  const repeated = row.attempts > 1;
+  step.title = row.name + ' · ' + label + (repeated ? ' · ' + row.attempts + ' intentos' : '');
+  const mark = element('span',stageMark(row),'stage-mark');
+  mark.setAttribute('aria-hidden','true');
+  step.append(mark,element('span',row.name,'stage-name'));
+  if (repeated) {
+    const count = element('span','×' + row.attempts,'stage-attempts');
+    count.setAttribute('aria-hidden','true');
+    step.append(count);
+  }
+  step.append(element('span',', ' + [label,repeated && row.attempts + ' intentos',row.current && 'etapa actual'].filter(Boolean).join(', '),'stage-said'));
+  entry.append(step);
+  return entry;
+}
+/** Replaces the content without dropping the focus of the link the person was on. */
+function replaceKeepingFocus(box,children,fallback) {
+  const active = document.activeElement;
+  const href = active && box.contains(active) ? active.href : undefined;
+  box.replaceChildren(...children);
+  if (href) ([...box.querySelectorAll('a')].find(link => link.href === href) ?? fallback)?.focus();
+}
 function renderTaskGantt(visible) {
   const panel = document.querySelector('#task-gantt');
   const item = visible && selected && flows?.find(run => run.task === taskKey(selected));
   panel.hidden = !item;
-  if (!item) return;
+  if (!item) { stageTicket = undefined; return; }
+  const {bar,line,toggle,timeline,board} = stagePanel(panel);
+  // Seguimiento keeps its compact timeline; the ticket shows one line, with the full timeline behind the toggle.
+  const compact = progressView();
+  const expanded = stageOpen.has(item.task);
+  const open = compact || expanded;
+  bar.hidden = compact;
+  timeline.hidden = !open;
+  panel.dataset.open = String(open);
+  toggle.setAttribute('aria-expanded',String(expanded));
+  toggle.onclick = () => {
+    if (!stageOpen.delete(item.task)) stageOpen.add(item.task);
+    renderTaskGantt(true);
+  };
+
+  const stages = stageRows(item).filter(row => !row.outside);
+  const lineSignature = JSON.stringify([item.task,item.flow,item.step,
+    stages.map(({name,status,sessionId,attempts,current}) => [name,status,sessionId,attempts,current])]);
+  if (lineSignature !== stageLineSignature) {
+    const scroll = line.scrollLeft;
+    line.setAttribute('aria-label','Etapas del flujo ' + item.flow + ' · Paso ' + item.step + ' de ' + item.steps.length);
+    const entries = stages.map(row => stageItem(item.task,row));
+    replaceKeepingFocus(line,entries,toggle);
+    line.scrollLeft = scroll;
+    stageLineSignature = lineSignature;
+  }
+  // A newly shown line starts with its current stage, or the last one, in view.
+  const current = line.querySelector('li[data-current]') ?? line.lastElementChild;
+  if (item.task !== stageTicket && current && line.clientWidth) {
+    line.scrollLeft = Math.max(0,current.offsetLeft + current.offsetWidth - line.clientWidth);
+    stageTicket = item.task;
+  }
+
+  board.hidden = !item.board || !(open || item.board.status === 'blocked' || item.board.reason);
   const known = new Set(all.map(event => event.session));
-  const signature = JSON.stringify([item,relatedExecutions(item),taskStatusLabels,known.has(item.session),item.timeline?.map(event => [known.has(event.session),!!event.sessionId && all.some(e => e.sessionId === event.sessionId)])]);
+  const signature = JSON.stringify([compact,item,relatedExecutions(item),taskStatusLabels,known.has(item.session),item.timeline?.map(event => [known.has(event.session),!!event.sessionId && all.some(e => e.sessionId === event.sessionId)])]);
   if (signature === taskGanttSignature) return;
-  const scroll = panel.querySelector('.gantt')?.scrollTop ?? 0;
-  const chart = flowGantt(item,known,true);
-  panel.replaceChildren(element('strong',item.flow + ' · Paso ' + item.step + ' de ' + item.steps.length),chart);
-  if (item.dagu) panel.append(element('small',daguRunDetails(item.dagu),'muted'));
-  if (item.board) panel.append(boardSync(item.board));
+  const scroll = timeline.querySelector('.gantt')?.scrollTop ?? 0;
+  const chart = flowGantt(item,known,compact);
+  replaceKeepingFocus(timeline,[element('strong',item.flow + ' · Paso ' + item.step + ' de ' + item.steps.length),chart,
+    ...item.dagu ? [element('small',daguRunDetails(item.dagu),'muted')] : []],toggle);
+  replaceKeepingFocus(board,item.board ? [boardSync(item.board)] : [],toggle);
   chart.scrollTop = scroll;
   taskGanttSignature = signature;
 }
@@ -3203,15 +3325,15 @@ function noticeNodes(panel) {
   if (ticketNoticeNodes) return ticketNoticeNodes;
   const title = element('strong',undefined,'notice-title');
   title.setAttribute('role','status');
-  const body = element('p',undefined,'notice-body'), approval = element('div',undefined,'notice-approval'), details = element('ul',undefined,'notice-details');
+  const body = element('p',undefined,'notice-body'), note = element('p',undefined,'notice-note'), approval = element('div',undefined,'notice-approval'), details = element('ul',undefined,'notice-details');
   const actions = element('div',undefined,'notice-actions'), feedback = element('p',undefined,'notice-feedback');
   // Never hidden: a status line must exist before its text changes to be announced.
   feedback.setAttribute('role','status');
   const retry = element('button',undefined,'pill soft'), thread = element('button','Ver conversación','pill line'), run = element('button','Ver flujo','pill line');
   for (const button of [retry,thread,run]) button.type = 'button';
   actions.append(retry,thread,run);
-  panel.append(title,body,approval,details,actions,feedback);
-  return ticketNoticeNodes = {title,body,approval,details,actions,feedback,retry,thread,run,shown:{}};
+  panel.append(title,body,note,approval,details,actions,feedback);
+  return ticketNoticeNodes = {title,body,note,approval,details,actions,feedback,retry,thread,run,shown:{}};
 }
 function setText(node,text) {
   if (node.textContent !== text) node.textContent = text;
@@ -3242,6 +3364,7 @@ function renderTicketNotice(visible) {
   panel.dataset.pill = String(!pill.hidden);
   setText(nodes.title,notice.title);
   setText(nodes.body,notice.body);
+  setText(nodes.note,notice.note ?? '');
 
   const approval = flow?.status === 'approval' && flow.approval ? JSON.stringify([key,flow.step,flow.approval]) : '';
   if (approval !== shown.approval) {
@@ -3355,7 +3478,7 @@ function flowRunRow(item,serial,known) {
     button.disabled = retryingFlows.has(item.task);
     button.onclick = () => retryFlowStep(item);
     notice.append(button);
-  } else if (item.status === 'blocked' && item.retryReason) notice.append(element('small',flowReason(item.retryReason)));
+  } else if (retryBlocker(item)) notice.append(element('small',retryBlocker(item)));
   const feedback = element('p',retryFeedback(item),'flow-feedback');
   feedback.setAttribute('role','status');
   notice.append(feedback);
