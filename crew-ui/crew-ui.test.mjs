@@ -354,7 +354,7 @@ test('dashboard renders autopilot records as compact system rows, not chat bubbl
 test('dashboard keeps the autopilot out of generic agent lists and matches it case-insensitively', async () => {
   const page = await readFile(new URL('./index.html',import.meta.url),'utf8')
   const strip = page.slice(page.indexOf('function renderCrewStrip'),page.indexOf('let crewSignature'))
-  assert.match(strip,/const observe = \(agent,time,label\) => \{\s*if \(!agent \|\| agent === 'Usuario' \|\| isAutopilot\(agent\)\) return;/)
+  assert.match(strip,/const observe = \(agent,time,label,tone\) => \{\s*if \(!agent \|\| agent === 'Usuario' \|\| isAutopilot\(agent\)\) return;/)
   const narrative = page.slice(page.indexOf('function renderNarrative('),page.indexOf('function renderNarrativeGroup'))
   assert.match(narrative,/agent !== 'Usuario' && !isAutopilot\(agent\)/)
   const mascotSource = page.slice(page.indexOf('function mascot('),page.indexOf('const [body, color]'))

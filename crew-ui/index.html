@@ -1049,7 +1049,7 @@ pre, table { max-width:100%; }
 .gantt-row > :last-child strong { padding:1px 8px; border-radius:var(--fy-pill); background:var(--fy-track); color:var(--fy-body); font-size:11px; font-weight:700; line-height:1.5; white-space:nowrap; }
 #task-gantt .gantt-row > :last-child small { display:inline; margin:0; color:var(--fy-mute); }
 .gantt-row[aria-current=step] { background:var(--fy-accent-tint); box-shadow:inset 3px 0 0 var(--fy-accent); }
-.gantt-row:is([data-status=blocked],[data-status=rejected],[data-status="La ejecución falló"]) > :last-child strong { background:var(--fy-down-bg); color:var(--fy-down); }
+.gantt-row:is([data-status=blocked],[data-status=rejected],[data-status=failed]) > :last-child strong { background:var(--fy-down-bg); color:var(--fy-down); }
 .gantt-row:is([data-status=approval],[data-status=approval-requested],[data-status=waiting-ci]) > :last-child strong { background:var(--fy-warn-bg); color:var(--fy-warn); }
 .gantt-row[data-status=running] > :last-child strong { background:var(--fy-accent-soft); color:var(--fy-accent-hover); }
 .gantt-row[data-status=succeeded] > :last-child strong { background:var(--fy-ok-bg); color:var(--fy-ok); }
@@ -1990,6 +1990,7 @@ document.querySelector('#restore-uuid-sessions').onclick = () => bulkUuid('resto
 let archivedSignature = '';
 let completionRoles = null, flowAfter = {};
 let flows = [], flowTemplates = {}, flowVersions = {}, templateSignature, runSignature;
+let stageIndex = {};
 let schedulerControl = null, changingScheduler = false;
 const schedulerToggle = document.querySelector('#scheduler-toggle');
 const schedulerFeedback = document.querySelector('#scheduler-feedback');
@@ -2977,7 +2978,8 @@ async function retryFlowStep(item) {
 }
 const ganttClock = new Intl.DateTimeFormat('es-AR',{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
 const ganttLabels = {approval:'Por aprobar',queued:'En cola',running:'En curso','waiting-ci':'Esperando CI',
-  succeeded:'Completado',rejected:'Rechazado',blocked:'Bloqueado',pending:'Pendiente'};
+  succeeded:'Completado',rejected:'Rechazado',blocked:'Bloqueado',pending:'Pendiente',
+  failed:'La ejecución falló',finished:'Terminó',unconfirmed:'Sin confirmar'};
 const ganttUpdates = new WeakMap();
 function ganttIntervals(item) {
   const rows = item.steps.map(() => ({spans:[],status:'pending'}));
@@ -3024,7 +3026,7 @@ function relatedExecutions(item) {
     if (!runs.length) continue;
     const last = runs.at(-1);
     rows.push({stage:{status,agent:last.agent},session:ticket.session,sessionId:last.exact ? last.conversationId : undefined,
-      status:last.end ? last.failed ? 'La ejecución falló' : 'Terminó' : last.live ? 'running' : 'Sin confirmar',
+      status:last.end ? last.failed ? 'failed' : 'finished' : last.live ? 'running' : 'unconfirmed',
       spans:runs.filter(run => run.end || run.live).map(run => ({kind:'running',start:run.start,end:run.end,
         result:run.end ? run.failed ? 'blocked' : 'succeeded' : undefined}))});
   }
@@ -3806,7 +3808,9 @@ function render(force = false) {
     }
     if (key && !taskFilter.hidden) {
       button.dataset.status = taskStatus(key);
-      label.append(element('span', taskStatusLabels[taskStatus(key)], 'status-line'));
+      // Without a flow, a status taken from the task stage already says it: do not repeat the stage.
+      const repeated = !flowByTask.has(key) && status.attention && status.code === taskStatus(key);
+      if (!repeated) label.append(element('span', taskStatusLabels[taskStatus(key)], 'status-line'));
     }
     const run = flowByTask.get(key);
     const step = run?.steps?.[run.step - 1];
@@ -4123,10 +4127,13 @@ function activityStamp(step) {
   return !step?.end && !step?.live && step?.lastActivity ? 'Última actividad · ' + formatTime(step.lastActivity) : '';
 }
 
-// Session IDs are unique, so the ticket is not needed to find the flow events of a stage run.
+// Indexed once per payload, which replaces `flows`. Session IDs are unique, so no ticket is needed.
 function stageOf(sessionId) {
-  return stageResult((flows ?? []).flatMap(run => run.timeline ?? []), sessionId);
+  if (stageIndex.flows !== flows) stageIndex = {flows, results:stageResults((flows ?? []).flatMap(run => run.timeline ?? []))};
+  return stageIndex.results.get(sessionId) ?? '';
 }
+// A probable conversation link proves nothing about the stage of a run.
+const stepStage = step => stageOf(step.exact ? step.conversationId : undefined);
 
 function renderProgress() {
   const box = document.querySelector('#progress');
@@ -4180,11 +4187,11 @@ function renderProgress() {
     if (involved.length > 4) stack.append(element('span', '+' + (involved.length - 4), 'more'));
     if (involved.length) head.append(stack);
     head.append(heading,
-      active.length ? statusLabel('En curso','live') : unknown.length ? element('span','Estado sin confirmar','pill warn')
+      active.length ? statusLabel('En curso','live') : unknown.length ? element('span','Estado sin confirmar','pill')
         : failures > 0 ? element('span','Con fallas','pill down')
         : ended.length ? element('span','Con cierre registrado','pill ok') : element('span','Conversaciones registradas','pill'));
     const counters = element('span', undefined, 'ticket-meta');
-    const incidents = [['Estado sin confirmar',unknown.length,'warn'],['Interrupciones',interruptions,'down'],['Otros fallos',failures,'down'],
+    const incidents = [['Estado sin confirmar',unknown.length],['Interrupciones',interruptions,'down'],['Otros fallos',failures,'down'],
       ['Solapamientos',overlaps],['Reintentos',retries],['Duplicados evitados',ticket.blocked.length]].filter(([, count]) => count > 0);
     for (const [label, count, tone] of incidents) counters.append(element('span', label + ': ' + count, 'pill sm ' + (tone ?? '')));
     if (!incidents.length) counters.append(element('span', 'Sin incidencias', 'pill sm'));
@@ -4203,7 +4210,7 @@ function renderProgress() {
       if (step.overlap.length) alerts.push('Coincidió con ' + step.overlap.join(', '));
       if (step.retry) alerts.push('Reintento tras fallo sin commit o publicación registrados entre ambos');
       if (long) alerts.push('Superó 15 min');
-      const [status,tone] = executionState(step,stageOf(step.conversationId));
+      const [status,tone] = executionState(step,stepStage(step));
       const row = element('div',undefined,'step' + (alerts.length || step.failed ? ' warn' : step.live ? ' busy' : '') + (step.failed ? ' failed' : ''));
       const top = element('div', undefined, 'step-top');
       const who = element('div');
@@ -4725,12 +4732,16 @@ function renderNarrative(view) {
   conversationRole.hidden = roles.length < 2;
   conversationRole.value = roleChoice;
   const shown = record => (!roleChoice || record.agent === roleChoice) && (activity.checked || record.type !== 'execution');
+  // Rows are redrawn only when their data changes, so the stage result travels with the record.
+  const staged = record => record.type === 'thread' ? {...record, stageResult:stageOf(record.sessionId)}
+    : record.type === 'execution' ? {...record, stageResult:stepStage(record)} : record;
   const groups = view.groups.flatMap(group => {
-    const replies = group.replies.filter(shown);
+    const replies = group.replies.filter(shown).map(staged);
     const anchor = group.anchor && (shown(group.anchor) ||
       (replies.length && isSupervisor(group.anchor.agent) && (activity.checked || group.anchor.type !== 'execution')))
       ? group.anchor : null;
-    return anchor || replies.length ? [{...group, anchor, replies, key:group.anchor ? recordKey(group.anchor) : group.session}] : [];
+    return anchor || replies.length ? [{...group, anchor:anchor && staged(anchor), replies,
+      key:group.anchor ? recordKey(group.anchor) : group.session}] : [];
   });
   sync(timeline, groups, cache.timeline, 'Todavía no hay mensajes ni actividad para mostrar.', renderNarrativeGroup, group => group.key);
   const evidence = activity.checked ? view.evidence.filter(shown) : [];
@@ -4768,8 +4779,8 @@ function renderReply(record) {
   const label = roleLabel(record.agent);
   const thread = record.type === 'thread';
   const stamp = [(!selected || sharedTask(selected)) && record.session, thread && 'Ejecución ' + record.run, formatTime(record.time)].filter(Boolean).join(' · ');
-  const state = thread ? executionState(record.step,stageOf(record.sessionId))
-    : record.type === 'execution' ? executionState(record,stageOf(record.conversationId))
+  const state = thread ? executionState(record.step,record.stageResult)
+    : record.type === 'execution' ? executionState(record,record.stageResult)
     : [record.type === 'message' ? 'Mensaje registrado' : milestoneLabel(record), ''];
   const lastActivity = activityStamp(thread ? record.step : record.type === 'execution' ? record : undefined);
   meta.append(element('strong',label), element('small',stamp), statusLabel(...state));
@@ -4849,9 +4860,9 @@ let stripSignature = '';
 function renderCrewStrip(scoped, threads) {
   const strip = document.querySelector('#crew-strip');
   const latest = new Map();
-  const observe = (agent,time,label) => {
+  const observe = (agent,time,label,tone) => {
     if (!agent || agent === 'Usuario' || isAutopilot(agent)) return;
-    if (!latest.has(agent) || String(time) >= String(latest.get(agent).time)) latest.set(agent,{agent,time,label});
+    if (!latest.has(agent) || String(time) >= String(latest.get(agent).time)) latest.set(agent,{agent,time,label,tone});
   };
   for (const event of scoped) {
     if (event.sessionId) continue;
@@ -4866,9 +4877,9 @@ function renderCrewStrip(scoped, threads) {
     const last = thread.events.at(-1);
     const end = thread.step?.end && new Date(thread.step.end).toISOString();
     const time = end && end >= (last?.time ?? thread.time) ? end : last?.time ?? thread.time;
-    const [label] = end && time === end ? executionState(thread.step,stageOf(thread.sessionId))
+    const [label,tone] = end && time === end ? executionState(thread.step,stageOf(thread.sessionId))
       : last?.type === 'message' && last.agent !== 'Usuario' ? ['Mensaje registrado'] : ['Conversación registrada'];
-    observe(thread.agent,time,label);
+    observe(thread.agent,time,label,tone);
   }
   const runs = new Map();
   for (const ticket of progressData) {
@@ -4882,7 +4893,7 @@ function renderCrewStrip(scoped, threads) {
   }
   for (const [agent,step] of runs) {
     if (step.end || isAutopilot(agent)) continue;
-    const [label,tone] = executionState(step,stageOf(step.conversationId));
+    const [label,tone] = executionState(step,stepStage(step));
     latest.set(agent,{agent,time:new Date(step.lastActivity ?? step.start).toISOString(),label,tone,stamp:activityStamp(step)});
   }
   const recent = [...latest.values()].sort((a,b) =>
@@ -5073,7 +5084,7 @@ function renderThreadList(threads) {
   }
   const history = [];
   for (const step of orphans) {
-    const [status,tone] = executionState(step,stageOf(step.conversationId));
+    const [status,tone] = executionState(step,stepStage(step));
     const stamp = step.lastActivity ?? step.end ?? step.start;
     if (latestRun.get(step.agent) === step && !step.end) {
       entries.push({id:'step:' + step.agent + ':' + step.start, step:true, agent:step.agent, title:roleLabel(step.agent),

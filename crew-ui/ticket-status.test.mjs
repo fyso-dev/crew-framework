@@ -4,7 +4,7 @@ import { runInNewContext } from 'node:vm'
 
 import { executionState } from './conversations.mjs'
 import { template } from './server.mjs'
-import { stageResult, ticketStatus } from './ticket-status.mjs'
+import { stageResult, stageResults, ticketStatus } from './ticket-status.mjs'
 
 const ev = (event, sessionId = 's1') => ({event, sessionId})
 test('the latest decisive event of the same session is the stage result', () => {
@@ -14,6 +14,7 @@ test('the latest decisive event of the same session is the stage result', () => 
   assert.equal(stageResult([ev('blocked', 's2')], 's1'), '')
   assert.equal(stageResult([{event:'blocked'}], undefined), '')
   assert.equal(stageResult(undefined, 's1'), '')
+  assert.deepEqual([...stageResults([ev('blocked'), ev('rejected', 's2'), ev('succeeded')])], [['s1', ''], ['s2', 'rejected']])
 })
 test('a finished process does not claim success', () => {
   assert.deepEqual(executionState({end:1}), ['Terminó', ''])
@@ -55,6 +56,7 @@ test('without a flow the last finished step decides, ignoring maintenance action
   const done = {end:2}, failed = {end:3, failed:true}, unconfirmed = {start:4}
   assert.deepEqual(ticketStatus({steps:[failed, done, unconfirmed]}), {code:'failed', label:'La ejecución falló', tone:'down', attention:false})
   assert.deepEqual(ticketStatus({steps:[done, unconfirmed]}), {code:'finished', label:'Terminó', tone:'', attention:false})
+  assert.deepEqual(ticketStatus({steps:[{end:5, failed:true, exit:'143'}]}), {code:'interrupted', label:'Interrumpido', tone:'warn', attention:false})
   assert.equal(ticketStatus({steps:[{live:true, action:'listen'}], taskLabel:'En QA'}).code, 'task')
   assert.equal(ticketStatus({steps:[done, {...failed, action:'report'}]}).code, 'finished')
 })

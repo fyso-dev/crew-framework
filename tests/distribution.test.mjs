@@ -377,6 +377,66 @@ function ticketChatFixture() {
   return {html,data,thread,message}
 }
 
+test('the page shows one status per ticket and closes a finished run with its stage result', async () => {
+  const {html,thread} = ticketChatFixture()
+  const time = minute => new Date(Date.UTC(2026,0,1,0,minute)).toISOString()
+  const run = (session,number) => [
+    {session,sessionId:thread(number),agent:'developer',time:time(number),type:'activity',action:'Sesión',marker:true},
+    {session,sessionId:thread(number),agent:'developer',time:time(number),type:'message',text:session + ' reply'},
+  ]
+  const step = (number,extra = {}) => ({agent:'developer',action:'build',start:Date.parse(time(number)),
+    end:Date.parse(time(number + 1)),exact:true,conversationId:thread(number),overlap:[],...extra})
+  const ticket = (session,...steps) => ({session,steps,blocked:[]})
+  const flow = (task,number,status,events) => ({task,flow:'demo',status,step:1,steps:[{status:'qa',agent:'developer'}],
+    session:task,reason:'',after:[],completionJobs:[],
+    timeline:events.map(event => ({event,step:1,session:task,sessionId:thread(number),at:time(number)}))})
+  const data = (status,events) => ({
+    events:[...run('FLOW',1),...run('TASK',3),...run('PROBABLE',5),...run('OPEN',7)],
+    flows:[flow('FLOW',1,status,events),flow('PROBABLE',5,'blocked',['running','blocked'])],
+    progress:[ticket('FLOW',step(1)),ticket('FLOW-doc',step(9,{conversationId:thread(9)})),ticket('PROBABLE',step(5,{exact:false})),
+      ticket('OPEN',step(7,{end:undefined}))],
+    taskStatuses:{FLOW:'qa',TASK:'blocked',PROBABLE:'qa',OPEN:'qa'},taskKeys:{'FLOW-doc':'FLOW'},
+    taskStatusLabels:{qa:'En QA',blocked:'Bloqueada'},usage:{},
+  })
+  const fixture = roleUi(html,data('running',['running']),{hash:'ticket=FLOW'})
+  const {ui,select,body,descendants,location,hashchange} = fixture
+  const row = key => select('#sessions').children.find(button => button.dataset.ticket === key)
+  const all = (id,match) => descendants(select(id),match)
+  const classed = (node,name) => descendants(node,child => child.className?.split(' ').includes(name))
+  await ui.refresh()
+  assert.match(body(select('#timeline')),/Terminó/)
+  assert.doesNotMatch(body(select('#timeline')),/Etapa bloqueada/)
+
+  // The flow records the block later: rows already drawn must follow.
+  fixture.snapshot = data('blocked',['running','blocked'])
+  await ui.refresh()
+  assert.match(body(select('#timeline')),/Terminó · Etapa bloqueada/)
+  const blocked = row('FLOW')
+  assert.equal(blocked.children[0].className,'dot down')
+  assert.deepEqual(classed(blocked,'flow-line').map(body),['1/1 En QA Bloqueado'])
+  assert.deepEqual(classed(blocked,'status-line').map(body),['En QA'])
+  assert.equal(blocked.title,'FLOW · Bloqueado\nFlujo demo · 1/1 · En QA')
+  const stuck = row('TASK')
+  assert.equal(stuck.children[0].className,'dot down')
+  assert.deepEqual(classed(stuck,'flow-line').map(body),['Bloqueado'])
+  assert.deepEqual(classed(stuck,'status-line'),[])
+  assert.equal(stuck.title,'TASK · Bloqueado')
+  const strip = all('#crew-strip',node => node.className === 'pill sm down')
+  assert.deepEqual(strip.map(body),['Terminó · Etapa bloqueada'])
+  const outside = all('#task-gantt',node => node.dataset.status === 'finished')
+  assert.equal(outside.length,1)
+  assert.match(body(outside[0]),/Terminó/)
+
+  location.hash = 'view=progress&ticket=PROBABLE'
+  hashchange()
+  assert.match(body(select('#progress')),/Terminó/)
+  assert.doesNotMatch(body(select('#progress')),/Etapa bloqueada/)
+  location.hash = 'view=progress&ticket=OPEN'
+  hashchange()
+  assert.deepEqual(all('#progress',node => /Estado sin confirmar/.test(node.textContent ?? '') && /pill/.test(node.className ?? ''))
+    .map(node => node.className.trim()),['pill','pill sm'])
+})
+
 test('project refresh keeps notes local to each task and updates runner warnings', async () => {
   const {html,data} = ticketChatFixture()
   const {ui,select,click,requests} = roleUi(html,data,{hash:'ticket=ONE'})
