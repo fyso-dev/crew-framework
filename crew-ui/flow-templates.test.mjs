@@ -1,0 +1,328 @@
+import assert from 'node:assert/strict'
+import {existsSync} from 'node:fs'
+import {mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {test} from 'node:test'
+import {setTimeout as delay} from 'node:timers/promises'
+import {fileURLToPath} from 'node:url'
+
+import {mockDagu} from '../tests/fixtures/dagu.mjs'
+
+import {builtinTemplates, resolveTemplate} from './flow-templates.mjs'
+import {flowAfter, flowSpec, flowTemplates, flowViews, saveFlow, setFlowAfter, startFlow, templateVersion} from './flows.mjs'
+import {genericAdapter} from './launch-adapters.mjs'
+import {launch} from './launch.mjs'
+import {developmentRoles, flowCatalog, rolePath} from './operator.mjs'
+import {readWorkflow, taskView} from './task-status.mjs'
+
+const crewRole = fileURLToPath(new URL('../core/roles/designer.md', import.meta.url))
+const base = {extends:'design'}
+const stages = steps => steps.map(step => step.status)
+const step = (resolved, status) => resolved.steps.find(item => item.status === status)
+const refused = (spec, reason) => assert.throws(() => resolveTemplate(spec), error =>
+  error.message.startsWith('Invalid flow extension: ') && reason.test(error.message))
+
+// The docs/flows.md example. Both hashes were computed with the code before extensions existed.
+const documented = [
+  {status:'dev', agent:'developer', instruction:'Report the changed files and verification evidence.'},
+  {status:'review', agent:'reviewer', onRejected:'dev', maxReturns:1},
+  {status:'qa', agent:'qa'},
+  {status:'docs', agent:'doc', retryable:false},
+]
+const documentedHash = 'ca284c881c61dd8fe7156d9e3e3c8105e7b9c6e24c213c48cded3be4ff731178'
+const selectedHash = 'd3ebf1c4e09349cde87ccea32395858269efa20e00444e44d078546852201bee'
+
+async function project(t, definitions, {roles = ['developer','reviewer','qa'], workflow} = {}) {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(),'crew-templates-')))
+  t.after(() => rm(workspace,{recursive:true, force:true}))
+  const state = join(workspace,'.crew')
+  await mkdir(join(state,'agents'),{recursive:true})
+  for (const role of roles) await writeFile(join(state,'agents',role+'.md'),'# Project '+role)
+  const save = value => writeFile(join(state,'flows.json'),JSON.stringify(value))
+  if (definitions) await save(definitions)
+  if (workflow) await writeFile(join(state,'workflow.json'),JSON.stringify(workflow))
+  const raw = async () => JSON.parse(await readFile(join(state,'flows.json'),'utf8'))
+  return {workspace, state, save, raw}
+}
+
+test('extends resolves to design, dev, review, qa', () => {
+  const resolved = resolveTemplate(base)
+  assert.deepEqual(stages(resolved.steps),['design','dev','review','qa'])
+  assert.deepEqual(resolved.steps.map(item => item.agent),['designer','developer','reviewer','qa'])
+  assert.deepEqual(resolved.steps.map(item => item.interactive === true),[true,false,false,false])
+  assert.equal(resolved.extends,'design')
+  assert.ok(resolved.steps.every(item => item.instruction.length <= 500))
+  assert.deepEqual(stages(builtinTemplates().design.steps),stages(resolved.steps))
+  assert.equal(builtinTemplates().design.plan,resolved.plan)
+  // Callers get copies: changing one result never changes the standard.
+  builtinTemplates().design.steps[0].agent = 'changed'
+  resolved.steps[0].instruction = 'changed'
+  assert.equal(resolveTemplate(base).steps[0].agent,'designer')
+  assert.notEqual(resolveTemplate(base).steps[0].instruction,'changed')
+})
+
+test('stages reorders and adds fully defined stages', () => {
+  const resolved = resolveTemplate({...base, stages:['context','design','dev','qa','review','push'], steps:{
+    context:{agent:'context', instruction:'Gather the task context.'},
+    push:{agent:'shipper', onRejected:'context', maxReturns:2},
+  }})
+  assert.deepEqual(stages(resolved.steps),['context','design','dev','qa','review','push'])
+  assert.deepEqual(step(resolved,'context'),{status:'context', agent:'context', instruction:'Gather the task context.'})
+  assert.deepEqual(step(resolved,'push'),{status:'push', agent:'shipper', onRejected:'context', maxReturns:2})
+  assert.equal(step(resolved,'design').agent,'designer')
+})
+
+test('append joins the standard instruction with a newline', () => {
+  const standard = step(resolveTemplate(base),'design').instruction
+  const resolved = resolveTemplate({...base, steps:{design:{append:'Ask about permissions too.'}}})
+  assert.equal(step(resolved,'design').instruction,standard+'\nAsk about permissions too.')
+  assert.equal(step(resolved,'design').interactive,true)
+  assert.ok(!('append' in step(resolved,'design')))
+})
+
+test('instruction replaces it', () => {
+  const resolved = resolveTemplate({...base, steps:{dev:{agent:'forge', instruction:'Follow the project plan.'}}})
+  assert.equal(step(resolved,'dev').instruction,'Follow the project plan.')
+  assert.equal(step(resolved,'dev').agent,'forge')
+  const both = resolveTemplate({...base, steps:{dev:{instruction:'First.', append:'Second.'}}})
+  assert.equal(step(both,'dev').instruction,'First.\nSecond.')
+})
+
+test('unknown base, unknown stage, duplicate stage, two interactive steps, or an interactive step after dev is refused', () => {
+  refused({extends:'other'},/base template/)
+  refused({extends:'toString'},/base template/)
+  refused({extends:['design']},/base template/)
+  refused({...base, stages:['design','push']},/unknown stage push/)
+  refused({...base, steps:{desing:{append:'x'}}},/unknown stage desing/)
+  refused({...base, stages:['design','dev'], steps:{qa:{append:'x'}}},/unknown stage qa/)
+  refused({...base, stages:['design','dev','dev']},/duplicate stage/)
+  refused({...base, steps:{dev:{interactive:true}}},/one interactive/)
+  refused({...base, stages:['dev','design','review','qa']},/before dev/)
+  refused({...base, steps:{design:{interactive:false}, dev:{interactive:true}}},/before dev/)
+  refused({...base, steps:{design:{interactive:false}, review:{interactive:true}}},/before dev/)
+  refused({...base, stages:['design','review']},/review returns to dev/)
+  refused({...base, stages:[]},/stages/)
+  refused({...base, stages:'dev'},/stages/)
+  refused({...base, steps:[]},/steps/)
+  refused({...base, steps:{dev:'developer'}},/dev/)
+  refused({...base, steps:{dev:{model:'opus'}}},/unknown field model/)
+  refused({...base, steps:{dev:{instruction:'x'.repeat(501)}}},/500/)
+  refused({...base, steps:{dev:{append:'x'.repeat(501)}}},/500/)
+  refused({...base, steps:{dev:{append:'  '}}},/500/)
+  refused({...base, stages:['design','dev','push']},/unknown stage push/)
+  refused({...base, stages:['design','dev','push'], steps:{push:{maxReturns:2}}},/push needs an agent/)
+  refused({...base, stages:['design','dev','push'], steps:{push:{agent:'shipper', append:'x'}}},/instruction/)
+  refused({...base, extra:true},/unknown option extra/)
+  refused({...base, stages:Array.from({length:13},(_,i) => 's'+i),
+    steps:Object.fromEntries(Array.from({length:13},(_,i) => ['s'+i,{agent:'a'}]))},/12/)
+  // Each text keeps the 500 limit; their combination may be longer.
+  assert.equal(step(resolveTemplate({...base, steps:{dev:{instruction:'a'.repeat(500), append:'b'.repeat(500)}}}),'dev').instruction.length,1001)
+})
+
+test('plan defaults to .crew/design/{task}/plan.md and rejects absolute paths and ..', () => {
+  assert.equal(resolveTemplate(base).plan,'.crew/design/{task}/plan.md')
+  assert.equal(resolveTemplate({...base, plan:'.crew-ticket/plan.md'}).plan,'.crew-ticket/plan.md')
+  for (const plan of ['/etc/plan.md','C:/plan.md','../plan.md','.crew/../../plan.md','.crew/./plan.md',
+    '.crew//plan.md','plans/','plan\\..\\x.md','plan\n.md','{other}/plan.md','',42,null,'a'.repeat(201)])
+    refused({...base, plan},/plan/)
+})
+
+test('review and qa return to dev by default and an override to context is kept', () => {
+  const standard = resolveTemplate(base)
+  assert.equal(step(standard,'review').onRejected,'dev')
+  assert.equal(step(standard,'qa').onRejected,'dev')
+  const resolved = resolveTemplate({...base, stages:['context','design','dev','review','qa'], steps:{
+    context:{agent:'context'}, review:{onRejected:'context', maxReturns:2}, qa:{onRejected:'context'},
+  }})
+  assert.equal(step(resolved,'review').onRejected,'context')
+  assert.equal(step(resolved,'qa').onRejected,'context')
+  assert.equal(step(resolved,'review').maxReturns,2)
+})
+
+test('a flat template keeps its exact version hash', async t => {
+  assert.equal(templateVersion(documented),documentedHash)
+  assert.equal(templateVersion([{status:'review', agent:'reviewer'}],['token-saver']),selectedHash)
+  const p = await project(t,{development:documented, review:{steps:[{status:'review', agent:'reviewer'}], after:['token-saver']},
+    designed:base},{roles:['developer','reviewer','qa','doc']})
+  const catalog = await flowCatalog(p.state,p.workspace)
+  assert.equal(catalog.flowVersions.development,documentedHash)
+  assert.equal(catalog.flowVersions.review,selectedHash)
+  assert.deepEqual(await flowSpec(p.state,'development'),{steps:documented, after:['mejora-continua','token-saver']})
+  await assert.rejects(flowSpec(p.state,'missing'),/Unknown template/)
+  await assert.rejects(flowSpec(p.state,'toString'),/Unknown template/)
+})
+
+test('interactive changes the hash', async t => {
+  const interactive = [{...documented[0], interactive:true}, ...documented.slice(1)]
+  assert.notEqual(templateVersion(interactive),documentedHash)
+  assert.equal(templateVersion([{...documented[0], interactive:false}, ...documented.slice(1)]),documentedHash)
+
+  // For an extended template the plan path is part of the version.
+  const p = await project(t,{plain:base, moved:{...base, plan:'notes/{task}.md'}, explicit:{...base, plan:'.crew/design/{task}/plan.md'}})
+  const {flowVersions, flowTemplates:templates} = await flowCatalog(p.state,p.workspace)
+  assert.notEqual(flowVersions.plain,flowVersions.moved)
+  assert.equal(flowVersions.plain,flowVersions.explicit)
+  assert.notEqual(flowVersions.plain,templateVersion(templates.plain))
+  assert.deepEqual(stages(templates.plain),['design','dev','review','qa'])
+})
+
+test('flat templates follow the same interactive rules', async t => {
+  const p = await project(t)
+  const save = steps => saveFlow({...p, flow:'flat', mode:'create', steps})
+  const talk = {status:'planned', agent:'developer', interactive:true}
+  await assert.rejects(save([talk, {status:'review', agent:'reviewer', interactive:true}]),/Invalid flow definition: only one interactive/)
+  await assert.rejects(save([{status:'dev', agent:'developer'}, {status:'review', agent:'reviewer', interactive:true}]),/before dev/)
+  await assert.rejects(save([{...talk, interactive:'yes'}]),/Invalid flow definition/)
+  await assert.rejects(save([{status:'dev', agent:'developer', instruction:'x'.repeat(501)}]),/Invalid flow definition/)
+  await save([talk, {status:'dev', agent:'developer'}])
+  assert.equal((await flowTemplates(p.state)).flat[0].interactive,true)
+})
+
+test('saveFlow and setFlowAfter refuse to flatten an extended template', async t => {
+  const extension = {...base, steps:{design:{append:'Extra.'}}}
+  const p = await project(t,{designed:extension})
+  await assert.rejects(saveFlow({...p, flow:'designed', mode:'update', steps:[{status:'dev', agent:'developer'}]}),/extends/)
+  await assert.rejects(setFlowAfter({...p, flow:'designed', after:[]}),/extends/)
+  assert.deepEqual(await p.raw(),{designed:extension})
+  // Saving another template keeps the extension as the project wrote it.
+  await saveFlow({...p, flow:'other', mode:'create', steps:[{status:'dev', agent:'developer'}]})
+  await setFlowAfter({...p, flow:'other', after:[]})
+  assert.deepEqual((await p.raw()).designed,extension)
+  assert.deepEqual((await flowAfter(p.state)).designed,['mejora-continua','token-saver'])
+})
+
+test('an extended template may select completion roles, and invalid ones are refused', async t => {
+  const p = await project(t,{designed:{...base, after:['token-saver']}})
+  assert.deepEqual((await flowSpec(p.state,'designed')).after,['token-saver'])
+  await p.save({designed:{...base, after:['developer']}})
+  await assert.rejects(flowTemplates(p.state),/completion roles/)
+  await p.save({designed:{...base, steps:{dev:{agent:'../escape'}}}})
+  await assert.rejects(flowTemplates(p.state),/Invalid flow definition/)
+  await p.save({flat:{steps:documented, plan:'x.md'}})
+  await assert.rejects(flowTemplates(p.state),/Invalid flow options/)
+})
+
+test('designer falls back to the Crew role and a project file wins', async t => {
+  const p = await project(t,{designed:base})
+  assert.ok(existsSync(crewRole))
+  assert.equal(rolePath(p.workspace,'designer'),crewRole)
+  assert.equal(rolePath(p.workspace,'developer'),join(p.state,'agents','developer.md'))
+  assert.equal(rolePath(p.workspace,'absent'),join(p.state,'agents','absent.md'))
+  assert.throws(() => rolePath(p.workspace,'../designer'))
+  assert.deepEqual(await developmentRoles(p.workspace),['designer','developer','qa','reviewer'])
+  const own = join(p.state,'agents','designer.md')
+  await writeFile(own,'# Project designer')
+  assert.equal(rolePath(p.workspace,'designer'),own)
+  assert.deepEqual(await developmentRoles(p.workspace),['designer','developer','qa','reviewer'])
+  const role = await readFile(crewRole,'utf8')
+  for (const word of ['CREW_RESULT: WAIT_HUMAN','CREW_PLAN_READY','CREW_RESULT: OK','CREW_RESULT: BLOCKED','title:','Acceptance criteria'])
+    assert.ok(role.includes(word),word)
+})
+
+test('a launch carries the Crew designer text only when the project has no file', async t => {
+  const p = await project(t,{designed:base})
+  const out = join(p.workspace,'argv.json')
+  const adapter = {...genericAdapter, invocation:({claude}) => ({program:process.execPath,
+    args:['-e','require("fs").writeFileSync(process.argv[1],JSON.stringify(process.argv.slice(2)))',out,...claude], env:{}})}
+  const appended = async agent => {
+    await rm(out,{force:true})
+    await launch({...p, ticket:'design-1', agent, model:'sonnet', prompt:'Design it', adapter, chatIds:[],
+      env:{...process.env, CREW_CLAUDE_BIN:process.execPath}})
+    const lock = join(p.state,'operator-chat','session-design-1.lock')
+    for (let i = 0; i < 200 && (!existsSync(out) || existsSync(lock)); i++) await delay(25)
+    const argv = JSON.parse(await readFile(out,'utf8'))
+    return argv[argv.indexOf('--append-system-prompt')+1]
+  }
+  const supplied = await appended('designer')
+  assert.match(supplied,/CREW_PLAN_READY/)
+  assert.match(supplied,/I never edit product code/)
+  assert.doesNotMatch(supplied,/^name: designer$/m)
+  assert.doesNotMatch(await appended('developer'),/CREW_PLAN_READY|# Project developer/)
+  await writeFile(join(p.state,'agents','designer.md'),'# Project designer')
+  assert.doesNotMatch(await appended('designer'),/CREW_PLAN_READY|# Project designer/)
+})
+
+test('a project without extends sees no new label, role or template', async t => {
+  for (const definitions of [undefined, {development:documented}]) {
+    const p = await project(t,definitions)
+    const {taskStatusLabels, taskTransitions} = await readWorkflow(p.state)
+    assert.ok(!('design' in taskStatusLabels))
+    assert.ok(!Object.values(taskTransitions).flat().includes('design'))
+    assert.deepEqual(await developmentRoles(p.workspace),['developer','qa','reviewer'])
+    assert.deepEqual(Object.keys(await flowTemplates(p.state)),definitions ? ['development'] : [])
+  }
+})
+
+test('the design label appears only where a resolved template uses it', async t => {
+  const p = await project(t,{designed:base})
+  assert.equal((await readWorkflow(p.state)).taskStatusLabels.design,'Diseño')
+  assert.ok((await taskView(p.state,['sample-1'])).taskTransitions.unset.includes('design'))
+
+  await writeFile(join(p.state,'workflow.json'),JSON.stringify({labels:{dev:'Dev', review:'Review', qa:'QA'}}))
+  assert.equal((await readWorkflow(p.state)).taskStatusLabels.design,'Diseño')
+  await writeFile(join(p.state,'workflow.json'),JSON.stringify({labels:{design:'Propia', dev:'Dev'}}))
+  assert.equal((await readWorkflow(p.state)).taskStatusLabels.design,'Propia')
+
+  // Without the standard design stage, or with a broken extension, nothing is added.
+  await writeFile(join(p.state,'workflow.json'),JSON.stringify({labels:{dev:'Dev'}}))
+  for (const spec of [{...base, stages:['dev']}, {extends:'other'}]) {
+    await p.save({designed:spec})
+    assert.ok(!('design' in (await readWorkflow(p.state)).taskStatusLabels))
+  }
+})
+
+test('explicit transitions are never invented for design, and the missing one is named', async t => {
+  const workflow = {transitions:{unset:['design'], dev:['review'], review:['qa','dev'], qa:['dev']}}
+  const p = await project(t,{designed:base},{workflow})
+  await mockDagu(t,p.state)
+  assert.deepEqual((await readWorkflow(p.state)).taskTransitions.design,[])
+  const options = {...p, flow:'designed', task:'sample-1', prompt:'Read the requirement'}
+  await assert.rejects(startFlow(options),/Transition not allowed: design → dev/)
+  await writeFile(join(p.state,'workflow.json'),JSON.stringify({transitions:{unset:['dev'], design:['dev'], dev:['review'], review:['qa','dev'], qa:['dev']}}))
+  await assert.rejects(startFlow(options),/Transición no permitida por el proyecto: unset → design/)
+})
+
+test('a launch pins the resolved steps and replaces {task} in the plan path', async t => {
+  const extension = {...base, plan:'notes/{task}/plan.md', steps:{design:{append:'a'.repeat(500)}}}
+  const p = await project(t,{designed:extension})
+  await mockDagu(t,p.state)
+  const task = 'sample-42'
+  const started = await startFlow({...p, flow:'designed', task, prompt:'Read the requirement'})
+  assert.equal(started.status,'queued')
+  assert.deepEqual(stages(started.steps),['design','dev','review','qa'])
+  assert.equal(started.steps[0].interactive,true)
+  const run = JSON.parse(await readFile(join(p.state,'flows',task+'.json'),'utf8'))
+  assert.equal(run.plan,'notes/sample-42/plan.md')
+  assert.equal(run.steps[0].instruction.length,builtinTemplates().design.steps[0].instruction.length+501)
+  const {flowVersions} = await flowCatalog(p.state,p.workspace)
+  assert.equal(run.version,flowVersions.designed)
+  const job = JSON.parse(await readFile(join(p.state,'scheduler','pending',run.jobId+'.json'),'utf8'))
+  assert.equal(job.target.agent,'designer')
+  assert.match(job.prompt,/Plan file \(relative to the task root\): notes\/sample-42\/plan\.md/)
+
+  // Editing the project file changes later launches only.
+  await p.save({designed:base})
+  const [view] = await flowViews(p.state)
+  assert.equal(view.version,run.version)
+  assert.equal(view.status,'queued')
+  assert.notEqual((await flowCatalog(p.state,p.workspace)).flowVersions.designed,run.version)
+})
+
+test('a flat interactive run gets the default plan path without changing its version', async t => {
+  const steps = [{status:'planned', agent:'developer', interactive:true}, {status:'dev', agent:'developer'}]
+  const p = await project(t,{flat:steps})
+  await mockDagu(t,p.state)
+  await startFlow({...p, flow:'flat', task:'sample-7', prompt:'Read the requirement'})
+  const run = JSON.parse(await readFile(join(p.state,'flows','sample-7.json'),'utf8'))
+  assert.equal(run.plan,'.crew/design/sample-7/plan.md')
+  assert.equal(run.version,templateVersion(steps))
+})
+
+test('a combination that cannot fit the stage prompt is refused at launch', async t => {
+  const long = '€'.repeat(500)
+  const p = await project(t,{designed:{...base, steps:{qa:{instruction:long, append:long}}}})
+  await mockDagu(t,p.state)
+  await assert.rejects(startFlow({...p, flow:'designed', task:'sample-9', prompt:'x'.repeat(1800)}),/Flow prompt too large/)
+  assert.ok(!existsSync(join(p.state,'flows','sample-9.json')))
+})

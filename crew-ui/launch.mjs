@@ -5,7 +5,7 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { mkdir, open, realpath, rm } from 'node:fs/promises'
+import { mkdir, open, readFile, realpath, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { assertStandalone, guardsSession, policyFor, verifyClaimedCiJob, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
@@ -14,7 +14,7 @@ import { agentContext } from '../tools/agent-context.mjs'
 import { goalHeader, goalInput, projectGoal } from '../tools/project-goal.mjs'
 import {
   boardReviewMcpConfig, boardSnapshotTool, boardSubmitReviewTool, boardToolEnabled, crewToolList, acquireLock, humanActionTool, identityPattern, developmentRoles, claudeBinary, harnessEnv, knownSession, maxText, modelPattern, readLaunchRecord, readUiState, readonlyMcpConfig, recordSession,
-  archiveFlowLaunchRecord, stewardMcpConfig, stewardToolList, uiThreads, uuidPattern, writeLaunchRecord,
+  archiveFlowLaunchRecord, rolePath, stewardMcpConfig, stewardToolList, uiThreads, uuidPattern, writeLaunchRecord,
 } from './operator.mjs'
 import { contained, createAdapterRegistry, etendoAdapter, genericAdapter, loadAdapters } from './launch-adapters.mjs'
 import { claudeProjectsRoot, launchTarget } from './placement.mjs'
@@ -200,9 +200,15 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
         JSON.stringify({changesOnly:true,sinceRevision:prior,reviewOnly:true}) +
         '. If comparison is baseline-unavailable, review the full current scope. Follow nextCursor until exhausted.'
       : 'Read the current scope from cache with crew_board_snapshot using {"reviewOnly":true}. Follow nextCursor until exhausted.'
+    // A role Crew supplies has no project file for the worker to read, so its packaged text travels with the launch.
+    // A project's own role text never enters this privileged channel.
+    const role = rolePath(workspace, agent)
+    const suppliedRole = role === join(workspace, '.crew', 'agents', agent + '.md') ? null :
+      (await readFile(role, 'utf8')).replace(/^---\n[\s\S]*?\n---\n/, '').trim()
     const instructions = [
       agentContext(supervisor ? 'session-supervisor' : 'session'),
       'Assigned project role (identifier only): ' + agent + '. Crew MCP: ' + sessionTools.join(', ') + '.',
+      suppliedRole && 'Crew definition of the ' + agent + ' role (this project has no file of its own):\n' + suppliedRole,
       'human_action_propose only queues a request for the project owner. It grants nothing, runs nothing and never counts as done; only the owner decides, outside this session.',
       goal && goalHeader(goal),
       supervisor && !goal && 'This scoped session has no attached project Goal. Obtain an approved criterion before steering.',

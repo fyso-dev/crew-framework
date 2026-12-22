@@ -3,9 +3,10 @@ import { open } from 'node:fs/promises'
 import { join } from 'node:path'
 import { parseFlowPolicy, mergedProof, taskOwners, assertStatusOwner, withTaskClaim } from './flow-policy.mjs'
 import { area, identityPattern, withMutex, writeJson } from './operator.mjs'
+import { extensionUse } from './flow-templates.mjs'
 
 export const taskStatusLabels = Object.freeze({
-  unset:'Sin estado', planned:'Planificada', dev:'En desarrollo', review:'En revisión',
+  unset:'Sin estado', planned:'Planificada', design:'Diseño', dev:'En desarrollo', review:'En revisión',
   qa:'En QA', docs:'Documentación', waiting:'En espera', blocked:'Bloqueada',
   approval:'Por aprobar', done:'Finalizada',
 })
@@ -14,13 +15,16 @@ const pathFor = state => join(area(state), 'task-status.json')
 const valid = status => typeof status === 'string' && /^[a-z][a-z0-9_-]{0,39}$/.test(status) && !Object.hasOwn(Object.prototype, status)
 const record = value => value && typeof value === 'object' && !Array.isArray(value)
 
-function workflow(config, error = null) {
+// `design` is a status of a project only when one of its extended templates uses it.
+function workflow(config, error = null, design = false) {
   const labels = config.labels ?? taskStatusLabels
   if (!record(config) || Object.keys(config).some(key => !['labels','transitions','roles','retry','requireEvidence','flowPolicy'].includes(key)) ||
       !record(labels) || config.labels === null || !Object.keys(labels).some(code => code !== 'unset') ||
       Object.entries(labels).some(([code,label]) => !valid(code) || typeof label !== 'string' || !label.trim() || label.length > 80))
     throw Error('Invalid workflow labels')
   const names = {unset:taskStatusLabels.unset, ...labels}
+  if (!design && config.labels === undefined) delete names.design
+  if (design && !Object.hasOwn(names,'design')) names.design = taskStatusLabels.design
   const codes = Object.keys(names)
   const rules = config.transitions
   if (rules !== undefined && (!record(rules) || Object.entries(rules).some(([code, next]) =>
@@ -44,14 +48,15 @@ function workflow(config, error = null) {
 }
 
 export async function readWorkflow(state) {
+  const design = (await extensionUse(state)).statuses.has('design')
   let file
   try {
     file = await open(join(state, 'workflow.json'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     const info = await file.stat()
     if (!info.isFile() || info.size > 65536) throw Error('Invalid workflow file')
-    return workflow(JSON.parse(await file.readFile('utf8')))
+    return workflow(JSON.parse(await file.readFile('utf8')), null, design)
   } catch (error) {
-    return error.code === 'ENOENT' ? workflow({}) : workflow({}, 'Revisa .crew/workflow.json. La edición de estados está deshabilitada.')
+    return workflow({}, error.code === 'ENOENT' ? null : 'Revisa .crew/workflow.json. La edición de estados está deshabilitada.', design)
   } finally { await file?.close() }
 }
 

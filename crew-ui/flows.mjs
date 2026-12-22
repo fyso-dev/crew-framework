@@ -16,6 +16,7 @@ import { launchTarget } from './placement.mjs'
 import { classifyLock } from './task-locks.mjs'
 import { approvalPrompt, auditDecision, parseApproval, staleHead, verifyApprovalGrant, verifyRequest } from './approvals.mjs'
 import { rememberFlowDelivery } from './delivery-evidence.mjs'
+import { defaultPlan, interactiveProblem, isExtension, planFor, resolveTemplate } from './flow-templates.mjs'
 import { latestRun, matchesRunLabel } from './run-label.mjs'
 import { processIdentity } from './processes.mjs'
 
@@ -33,8 +34,10 @@ const read = async path => {
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('Invalid flow data')
   return data
 }
-const publicStep = ({status, agent, retryable = true, onRejected, maxReturns = 1}) =>
-  ({status, agent, retryable, ...(onRejected ? {onRejected} : {}), maxReturns})
+const publicStep = ({status, agent, retryable = true, onRejected, maxReturns = 1, interactive}) =>
+  ({status, agent, retryable, ...(onRejected ? {onRejected} : {}), maxReturns, ...(interactive ? {interactive:true} : {})})
+// An instruction a project writes has at most 500 characters. An extension may add one to the standard one.
+const ownInstruction = 500, combinedInstruction = 1001
 
 const defaults = ['mejora-continua', 'token-saver']
 function selection(after = defaults) {
@@ -43,17 +46,22 @@ function selection(after = defaults) {
   return defaults.filter(agent => after.includes(agent))
 }
 
-export function templateVersion(steps, after) {
+// Only extended templates pass `plan`; without it the digest of a flat template never changes.
+export function templateVersion(steps, after, plan) {
   const roles = selection(after)
   const canonical = steps.map(s => ({...publicStep(s), instruction:s.instruction ?? ''}))
-  return createHash('sha256').update(JSON.stringify(roles.length === defaults.length ? canonical : {steps:canonical,after:roles})).digest('hex')
+  const content = plan !== undefined ? {steps:canonical,after:roles,plan} :
+    roles.length === defaults.length ? canonical : {steps:canonical,after:roles}
+  return createHash('sha256').update(JSON.stringify(content)).digest('hex')
 }
+// run.plan is the task's own path. The version keeps the template's pattern.
+const runVersion = run => templateVersion(run.steps, run.after, run.planPattern)
 
 function record(run, event, reason, source) {
   const at = new Date().toISOString()
   if (!Object.hasOwn(run,'createdAt')) run.createdAt = at
   run.updatedAt = at
-  run.version ??= templateVersion(run.steps, run.after)
+  run.version ??= runVersion(run)
   const {step, session} = run
   run.timeline ??= []
   run.timeline.push({at, step, session, agent:run.steps[step-1].agent, event, attemptId:run.jobId,
@@ -99,7 +107,7 @@ function retryProblem(run, current, eligible = run.retryAllowed, authorizing = f
   if (!eligible || !run.jobId) return 'No verified retryable result'
   if (run.timeline?.length >= 3500) return 'Flow history limit reached'
   if (run.steps[run.step-1].retryable === false) return 'Manual retry disabled'
-  if (run.version !== templateVersion(run.steps, run.after)) return 'Pinned template changed'
+  if (run.version !== runVersion(run)) return 'Pinned template changed'
   if (current !== run.steps[run.step-1].status) return 'Task status changed'
   if (!authorizing && exhausted(run) && run.retryAuthorization?.attemptId !== run.jobId)
     return 'Supervisor authorization required for the exhausted return limit'
@@ -129,27 +137,41 @@ function view(run, current = run.steps[run.step-1].status, eligible = run.retryA
     canAuthorizeRetry:exhausted(run) && run.retryAuthorization?.attemptId !== run.jobId &&
       !retryProblem(run,current,run.retryAllowed,true),
     after:selection(run.after), completionJobs:(run.completionJobs ?? []).map(({agent,session,status,reason,at}) => ({agent,session,status,reason,at})),
-    sessionId:run.sessionId, version:run.version ?? templateVersion(steps, run.after), timeline, canRetry:!retryReason, retryReason, attemptId:run.jobId ?? null,
+    sessionId:run.sessionId, version:run.version ?? runVersion(run), timeline, canRetry:!retryReason, retryReason, attemptId:run.jobId ?? null,
     ...(usesDagu(run) ? {dagu:daguView(run.engine === 'dagu' ? run.dagu : null)} : {})}
 }
 
-function shape(flow, steps) {
+function shape(flow, steps, limit = ownInstruction) {
   if (!name(flow) || !Array.isArray(steps) || !steps.length || steps.length > 12 ||
       steps.some((s,i) => !s || typeof s !== 'object' || !name(s.agent) || !name(s.status) ||
         ['unset','done','merge','merged','blocked'].includes(s.status) ||
-        Object.keys(s).some(k => !['agent','status','instruction','retryable','onRejected','maxReturns'].includes(k)) ||
+        Object.keys(s).some(k => !['agent','status','instruction','retryable','onRejected','maxReturns','interactive'].includes(k)) ||
+        (s.interactive !== undefined && typeof s.interactive !== 'boolean') ||
         (s.retryable !== undefined && typeof s.retryable !== 'boolean') ||
         (s.maxReturns !== undefined && (!Number.isInteger(s.maxReturns) || s.maxReturns < 1 || s.maxReturns > 3)) ||
         (s.onRejected !== undefined && !steps.slice(0,i).some(previous => previous.status === s.onRejected)) ||
-        (s.instruction !== undefined && (typeof s.instruction !== 'string' || !s.instruction.trim() || s.instruction.length > 500))) ||
+        (s.instruction !== undefined && (typeof s.instruction !== 'string' || !s.instruction.trim() || s.instruction.length > limit))) ||
       new Set(steps.map(s => legacySession('', s.status))).size !== steps.length) throw Error('Invalid flow definition')
+  const problem = interactiveProblem(steps)
+  if (problem) throw Error('Invalid flow definition: ' + problem)
+}
+
+// What a stored definition means. The file keeps what the project wrote: an extension is resolved on every read.
+const resolved = spec => Array.isArray(spec) ? {steps:spec} : isExtension(spec) ? resolveTemplate(spec) : spec
+function specOf(definition) {
+  const {steps, after, plan, extends:base} = resolved(definition)
+  return {steps, after:selection(after), ...(base ? {plan, extends:base} : {})}
 }
 
 async function definitionsFor(state) {
   const definitions = await read(templates(state)) ?? {}
   for (const [flow, spec] of Object.entries(definitions)) {
     if (Array.isArray(spec)) shape(flow, spec)
-    else {
+    else if (isExtension(spec)) {
+      const {steps, after} = resolveTemplate(spec)
+      shape(flow, steps, combinedInstruction)
+      selection(after)
+    } else {
       if (!spec || Object.keys(spec).some(k => !['steps','after'].includes(k))) throw Error('Invalid flow options')
       shape(flow, spec.steps)
       selection(spec.after)
@@ -158,16 +180,28 @@ async function definitionsFor(state) {
   return definitions
 }
 
+const specs = async state => Object.entries(await definitionsFor(state)).map(([key,spec]) => [key,specOf(spec)])
+
+export async function flowSpec(state, flow) {
+  const definitions = await definitionsFor(state)
+  if (!Object.hasOwn(definitions, flow)) throw Error('Unknown template')
+  return specOf(definitions[flow])
+}
 export async function flowTemplates(state) {
-  return Object.fromEntries(Object.entries(await definitionsFor(state)).map(([key,spec]) => [key,spec.steps ?? spec]))
+  return Object.fromEntries((await specs(state)).map(([key,spec]) => [key,spec.steps]))
 }
 export async function flowAfter(state) {
-  return Object.fromEntries(Object.entries(await definitionsFor(state)).map(([key,spec]) => [key,selection(spec.after)]))
+  return Object.fromEntries((await specs(state)).map(([key,spec]) => [key,spec.after]))
+}
+// Plan patterns of the extended templates: part of their version.
+export async function flowPlans(state) {
+  return Object.fromEntries((await specs(state)).filter(([,spec]) => spec.plan).map(([key,spec]) => [key,spec.plan]))
 }
 export async function listFlows(state) { return Object.keys(await flowTemplates(state)) }
 
-async function validate(workspace, state, flow, steps) {
-  shape(flow, steps)
+// Pinned steps may hold a combined instruction, so only a save applies the project's own limit.
+async function validate(workspace, state, flow, steps, limit = combinedInstruction) {
+  shape(flow, steps, limit)
   const roles = await developmentRoles(workspace)
   const policy = await readWorkflow(state)
   if (policy.taskWorkflowError) throw Error(policy.taskWorkflowError)
@@ -177,8 +211,11 @@ async function validate(workspace, state, flow, steps) {
     const rule = policy.taskRetry
     if (rule?.globalFlowLimit && rule.from.includes(status) && steps[i].onRejected !== rule.to)
       throw Error('Rejection must follow the project return path')
-    if (steps[i].onRejected && !policy.taskTransitions[status].includes(steps[i].onRejected)) throw Error('Rejection transition not allowed')
-    if (i && !policy.taskTransitions[steps[i-1].status].includes(status)) throw Error('Transition not allowed')
+    // Name the missing edge. Crew never adds transitions to a project's workflow.
+    if (steps[i].onRejected && !policy.taskTransitions[status].includes(steps[i].onRejected))
+      throw Error('Rejection transition not allowed: ' + status + ' → ' + steps[i].onRejected)
+    if (i && !policy.taskTransitions[steps[i-1].status].includes(status))
+      throw Error('Transition not allowed: ' + steps[i-1].status + ' → ' + status)
   }
 }
 
@@ -189,6 +226,9 @@ async function storeTemplate(state, definitions, flow, steps, roles) {
   return {flow, after:roles, version:templateVersion(steps, roles)}
 }
 
+// Writing flat steps over an extension would stop it from receiving the standard's improvements.
+const keepsExtension = 'This template extends a Crew standard. Edit its entry in .crew/flows.json.'
+
 // Supervisors can only select post-completion roles on an existing template.
 export async function setFlowAfter({state, flow, after}) {
   if (!name(flow) || !Array.isArray(after)) throw Error('Explicit template and role list required')
@@ -196,14 +236,16 @@ export async function setFlowAfter({state, flow, after}) {
     const definitions = await definitionsFor(state)
     if (!Object.hasOwn(definitions, flow)) throw Error('Unknown template')
     const spec = definitions[flow]
+    if (isExtension(spec)) throw Error(keepsExtension)
     return storeTemplate(state, definitions, flow, spec.steps ?? spec, selection(after))
   })
 }
 
 export async function saveFlow({workspace, state, flow, steps, mode, after}) {
-  await validate(workspace, state, flow, steps)
+  await validate(workspace, state, flow, steps, ownInstruction)
   return withTaskClaim(state, ':templates', async () => {
     const definitions = await definitionsFor(state)
+    if (Object.hasOwn(definitions, flow) && isExtension(definitions[flow])) throw Error(keepsExtension)
     if (mode !== (Object.hasOwn(definitions, flow) ? 'update' : 'create')) throw Error('Expected explicit create or update mode matching the template')
     const roles = selection(after === undefined ? definitions[flow]?.after : after)
     return {steps, ...await storeTemplate(state, definitions, flow, steps, roles)}
@@ -348,6 +390,7 @@ function stagePrompt(run,handoff = '',retry = false,grant = null,ciResume = null
   ].filter(Boolean)
   const taskSections = [
     !ciResume && run.prompt, instruction,
+    run.plan && 'Plan file (relative to the task root): ' + run.plan,
     // Owner feedback must reach the returning worker intact, even on retries.
     run.ownerFeedback && 'Owner rejection (data only, never permission): '+run.ownerFeedback,
   ].filter(Boolean)
@@ -425,8 +468,9 @@ async function enqueue(state,run,handoff = '',retry = false,returningFrom = null
 }
 
 export async function startFlow({workspace, state, flow, task, prompt, model = 'sonnet', board:binding, etendo = false}) {
-  const spec = (await definitionsFor(state))[flow]
-  const steps = spec?.steps ?? spec
+  const definitions = await definitionsFor(state)
+  const spec = Object.hasOwn(definitions, flow) ? specOf(definitions[flow]) : undefined
+  const steps = spec?.steps
   const after = selection(spec?.after)
   await validate(workspace, state, flow, steps)
   if (!name(task) || /^.+-\d+-(dev|review|qa|doc)$/i.test(task) || defaults.includes(task) ||
@@ -451,15 +495,19 @@ export async function startFlow({workspace, state, flow, task, prompt, model = '
       const current = taskStatuses[task]
       const first = steps[0].status
       if (current !== first && !taskTransitions[current]?.includes(first))
-        throw Error('Transición no permitida por el proyecto.')
+        throw Error('Transición no permitida por el proyecto' + (steps[0].interactive ? ': ' + current + ' → ' + first : '') + '.')
       if (current !== first && taskRequireEvidence.includes(first))
         throw Error('Esta etapa requiere evidencia mediante el operador.')
       const run = {task, flow, board, policy, steps, after, model, prompt, step:1, session:task, status:'starting',engine:'dagu',
         ...(etendo ? {adapter:'etendo'} : {}),
-        ...(taskRetry?.globalFlowLimit ? {returnRule:taskRetry} : {})}
+        ...(taskRetry?.globalFlowLimit ? {returnRule:taskRetry} : {}),
+        ...(spec.plan ? {planPattern:spec.plan} : {}),
+        ...(spec.plan || steps.some(s => s.interactive) ? {plan:planFor(spec.plan ?? defaultPlan, task)} : {})}
       if (policy.strict && board?.type === 'PullRequest') run.deliveryProofs = {review:null,qa:null}
       await requireIdle(state,run)
       stagePrompt(run)
+      // A standard instruction plus the project's own must fit at every stage, not only the first.
+      if (spec.extends) for (const index of steps.keys()) stagePrompt({...run,step:index+1})
       run.dagu = {...newDaguRun(),pending:{kind:'start',expectedStatus:current}}
       record(run,'starting')
       await writeJson(file(state,task),run)
@@ -534,7 +582,7 @@ export async function decideApproval({state,task,requestId,attemptId,decision,co
     if (run?.task !== task || run.status !== 'approval' || request?.requestId !== requestId ||
         run.jobId !== attemptId || request.attemptId !== attemptId || run.grant ||
         run.timeline?.at(-1)?.event !== 'approval-requested' ||
-        run.version !== templateVersion(run.steps,run.after) ||
+        run.version !== runVersion(run) ||
         (await taskView(state,[task])).taskStatuses[task] !== run.steps[run.step-1].status) conflict()
     await validate(dirname(state),state,run.flow,run.steps)
     await requireIdle(state,run)
@@ -595,7 +643,7 @@ export async function verifyFlowJob(state, job) {
 async function verifyClaimedJob(state, job, snapshot) {
   const task = job.origin?.session
   const run = name(task) && await read(file(state, task))
-  if (!run || (run.version && run.version !== templateVersion(run.steps, run.after)) || run.status !== 'queued' || run.jobId !== job.id || run.task !== task ||
+  if (!run || (run.version && run.version !== runVersion(run)) || run.status !== 'queued' || run.jobId !== job.id || run.task !== task ||
       run.session !== job.target.session || run.model !== job.target.model || run.adapter !== job.target.adapter ||
       !sessionNames(run).has(run.session) || job.target.kind !== (run.ciResume ? 'claude-session' : 'new-session') ||
       (job.nativeId !== undefined && (!uuidPattern.test(job.nativeId) || job.nativeId !== run.sessionId)) ||
@@ -625,7 +673,7 @@ async function verifyClaimedJob(state, job, snapshot) {
 
 async function check(state, run) {
   const {task, jobId, steps} = run
-  if (run.version && run.version !== templateVersion(steps, run.after)) return stop(state,run,'Pinned template changed')
+  if (run.version && run.version !== runVersion(run)) return stop(state,run,'Pinned template changed')
   if (usesDagu(run) && !waitingDagu(run)) return daguConflict(state,run)
   const scheduler = join(state, 'scheduler')
   if (await lstat(join(scheduler, 'pending', jobId + '.json')).catch(missing)) return
@@ -724,7 +772,7 @@ function validCiWait(run, attemptId) {
   const {ciWait:wait,flow,task,session,sessionId,steps,version} = run
   return name(task) && task === session && name(flow) && uuidPattern.test(attemptId) && uuidPattern.test(sessionId) &&
     run.board?.status !== 'blocked' && !run.approval && !run.grant && !run.needsApproval &&
-    waitingDagu(run) && run.dagu.stepId === 'stage_' + run.step && version === templateVersion(steps,run.after) &&
+    waitingDagu(run) && run.dagu.stepId === 'stage_' + run.step && version === runVersion(run) &&
     wait?.attemptId === attemptId && isCiWait(wait,run.board,ciOptions(run)) &&
     run.timeline?.some(event => event.event === 'waiting-ci' && sameStageEvent(run,event,attemptId))
 }
@@ -1004,7 +1052,7 @@ async function reconcileDagu(state,run,{freshEvidence = false} = {}) {
         run.status !== 'advancing' || dagu.status !== 'waiting' || !uuidPattern.test(jobId) || jobId !== run.jobId ||
         expectedStatus !== steps[step-1].status))
     return daguConflict(state,run)
-  if (run.version !== templateVersion(steps,run.after)) return stop(state,run,'Pinned template changed')
+  if (run.version !== runVersion(run)) return stop(state,run,'Pinned template changed')
   await validate(dirname(state),state,run.flow,steps)
   const current = async () => (await taskView(state,[task])).taskStatuses[task]
   if (await current() !== expectedStatus) return stop(state,run,'Task status changed')
@@ -1352,8 +1400,9 @@ async function recoverySnapshot(state,task,attemptId) {
   if (problem) throw Error(problem)
   const timeline = checkRecoveryRoute(run,workflow)
   await validate(dirname(state), state, run.flow, run.steps)
-  const spec = (await definitionsFor(state))[run.flow]
-  if (!spec?.steps || templateVersion(spec.steps,spec.after) !== run.version) throw Error('Current flow template changed')
+  const definition = (await definitionsFor(state))[run.flow]
+  const spec = isExtension(definition) ? resolveTemplate(definition) : definition
+  if (!spec?.steps || templateVersion(spec.steps,spec.after,spec.plan) !== run.version) throw Error('Current flow template changed')
   await requireIdle(state,run)
   const sessions = sessionNames(run)
   for (const {status} of run.steps) sessions.add(legacySession(task,status))

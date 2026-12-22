@@ -3,13 +3,14 @@ import { spawn } from 'node:child_process'
 import { agentContext } from '../tools/agent-context.mjs'
 import { goalHeader, goalInput, projectGoal, visibleRequest } from '../tools/project-goal.mjs'
 import { createHash, randomUUID } from 'node:crypto'
-import { constants } from 'node:fs'
+import { constants, existsSync } from 'node:fs'
 import { lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { processIdentity } from './processes.mjs'
+import { extensionUse } from './flow-templates.mjs'
 import { bounded, describeInput, hiddenOutput, readsSecrets, redact } from './redact.mjs'
 import { contentText } from './tools.mjs'
 import { acquireLock, runningTask } from './task-locks.mjs'
@@ -92,7 +93,20 @@ export async function agentRoles(workspace) {
 
 // Development launches run with acceptEdits. Tool design has its own read-only path.
 export async function developmentRoles(workspace) {
-  return (await agentRoles(workspace)).filter(role => role !== 'tool-maker')
+  const roles = (await agentRoles(workspace)).filter(role => role !== 'tool-maker')
+  // A Crew role joins only where an extended template uses it and the project has no file for it.
+  const used = (await extensionUse(join(workspace, '.crew'))).roles
+  const supplied = [...suppliedRoles].filter(role => used.has(role) && !roles.includes(role))
+  return supplied.length ? [...roles, ...supplied].sort() : roles
+}
+
+const suppliedRoles = new Set(['designer'])
+/** Where a role is defined: the project's own file, or Crew's default for a role Crew supplies. */
+export function rolePath(workspace, role) {
+  if (typeof role !== 'string' || !identityPattern.test(role)) throw Error('Invalid role')
+  const own = join(workspace, '.crew', 'agents', role + '.md')
+  return suppliedRoles.has(role) && !existsSync(own) ?
+    fileURLToPath(new URL('../core/roles/' + role + '.md', import.meta.url)) : own
 }
 
 // Group only observed names. A synthetic task key can receive status changes but is
@@ -122,12 +136,12 @@ export const completionAgents = Object.freeze(['mejora-continua','token-saver'])
 
 export async function flowCatalog(state, workspace) {
   const api = await import('./flows.mjs')
-  const [flowTemplates, after, roles] = await Promise.all([
-    api.flowTemplates(state), api.flowAfter?.(state), developmentRoles(workspace),
+  const [flowTemplates, after, roles, plans] = await Promise.all([
+    api.flowTemplates(state), api.flowAfter?.(state), developmentRoles(workspace), api.flowPlans?.(state),
   ])
   const flowAfter = Object.fromEntries(Object.keys(flowTemplates).map(name => [name, after?.[name] ?? completionAgents]))
   const flowVersions = Object.fromEntries(Object.entries(flowTemplates).map(([name,steps]) =>
-    [name, api.templateVersion(steps,flowAfter[name])]))
+    [name, api.templateVersion(steps,flowAfter[name],plans?.[name])]))
   const {boardCatalog} = await import('./flow-board.mjs')
   return {flowBoard:await boardCatalog(state), flowTemplates, flowAfter, flowVersions, completionRoles:roles.filter(role => completionAgents.includes(role))}
 }

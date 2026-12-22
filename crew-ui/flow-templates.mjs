@@ -1,0 +1,102 @@
+// The flow templates Crew ships and how a project extends them. Resolving is pure: the project's entry in,
+// plain steps out. Pinning, role and policy checks stay in flows.mjs.
+import { readFileSync } from 'node:fs'
+import { lstat, readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+const builtins = Object.freeze({
+  design:JSON.parse(readFileSync(new URL('../templates/flows/design.json', import.meta.url), 'utf8')),
+})
+export const builtinTemplates = () => structuredClone(builtins)
+export const defaultPlan = builtins.design.plan
+export const planFor = (pattern, task) => pattern.replaceAll('{task}', task)
+
+const plain = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+export const isExtension = spec => plain(spec) && Object.hasOwn(spec, 'extends')
+
+/** At most one stage talks with a person, and it comes before any stage that changes code. */
+export function interactiveProblem(steps) {
+  const talk = steps.findIndex(step => step.interactive)
+  if (talk < 0) return ''
+  if (steps.filter(step => step.interactive).length > 1) return 'only one interactive stage is allowed'
+  const code = steps.findIndex(step => step.status === 'dev')
+  return code >= 0 && code <= talk ? 'the interactive stage must come before dev' : ''
+}
+
+const options = ['extends', 'stages', 'steps', 'plan', 'after']
+const fields = ['agent', 'instruction', 'append', 'retryable', 'onRejected', 'maxReturns', 'interactive']
+
+const validPlan = plan => typeof plan === 'string' && plan.length <= 200 && !/[\u0000-\u001f\u007f\\]|^[A-Za-z]:/.test(plan) &&
+  plan.split('/').every(part => part && part !== '.' && part !== '..') && !/[{}]/.test(plan.replaceAll('{task}', ''))
+
+export function resolveTemplate(spec) {
+  const fail = reason => { throw Error('Invalid flow extension: ' + reason) }
+  if (!plain(spec)) fail('expected an object')
+  const unknown = Object.keys(spec).find(key => !options.includes(key))
+  if (unknown !== undefined) fail('unknown option ' + unknown)
+  if (typeof spec.extends !== 'string' || !Object.hasOwn(builtins, spec.extends)) fail('unknown base template')
+  const base = builtinTemplates()[spec.extends]
+  const changes = spec.steps === undefined ? {} : spec.steps
+  if (!plain(changes)) fail('steps must map each stage to its changes')
+  const standard = new Map(base.steps.map(step => [step.status, step]))
+  const stages = spec.stages === undefined ? [...standard.keys()] : spec.stages
+  if (!Array.isArray(stages) || !stages.length || stages.some(stage => typeof stage !== 'string' || !stage))
+    fail('stages must list the stage names in order')
+  if (stages.length > 12) fail('a flow has at most 12 stages')
+  if (new Set(stages).size !== stages.length) fail('duplicate stage')
+  const stray = Object.keys(changes).find(key => !stages.includes(key))
+  if (stray !== undefined) fail('unknown stage ' + stray)
+
+  const steps = stages.map(status => {
+    const change = Object.hasOwn(changes, status) ? changes[status] : undefined
+    const original = standard.get(status)
+    if (!original && change === undefined) fail('unknown stage ' + status)
+    if (change !== undefined && !plain(change)) fail('the changes of ' + status + ' must be an object')
+    const extra = Object.keys(change ?? {}).find(key => !fields.includes(key))
+    if (extra !== undefined) fail('unknown field ' + extra + ' in ' + status)
+    for (const key of ['instruction', 'append']) {
+      const value = change?.[key]
+      if (value !== undefined && (typeof value !== 'string' || !value.trim() || value.length > 500))
+        fail(key + ' of ' + status + ' must have 1 to 500 characters')
+    }
+    const {append, ...replaced} = change ?? {}
+    const step = {...original, ...replaced, status}
+    if (typeof step.agent !== 'string' || !step.agent) fail(status + ' needs an agent')
+    if (step.interactive !== undefined && typeof step.interactive !== 'boolean') fail('interactive of ' + status + ' must be true or false')
+    if (append !== undefined) {
+      if (!step.instruction) fail('append of ' + status + ' needs an instruction to add to')
+      step.instruction += '\n' + append
+    }
+    return step
+  })
+  for (const [index, {status, onRejected}] of steps.entries()) {
+    if (onRejected !== undefined && !stages.slice(0, index).includes(onRejected))
+      fail(status + ' returns to ' + onRejected + ', which is not an earlier stage')
+  }
+  const problem = interactiveProblem(steps)
+  if (problem) fail(problem)
+  const plan = spec.plan === undefined ? base.plan : spec.plan
+  if (!validPlan(plan)) fail('plan must be a relative path inside the task, with no "." or ".." and only {task} as placeholder')
+  return {steps, after:spec.after, plan, extends:spec.extends}
+}
+
+/** Roles and statuses the project's extended templates use, so that nothing appears in projects without them.
+ *  Never throws: flows.mjs reports a broken definition where templates are read. */
+export async function extensionUse(state) {
+  const roles = new Set(), statuses = new Set()
+  try {
+    const path = join(state, 'flows.json')
+    const info = await lstat(path)
+    if (!info.isFile() || info.size > 262144) return {roles, statuses}
+    for (const spec of Object.values(JSON.parse(await readFile(path, 'utf8')))) {
+      if (!isExtension(spec)) continue
+      try {
+        for (const step of resolveTemplate(spec).steps) {
+          roles.add(step.agent)
+          statuses.add(step.status)
+        }
+      } catch { /* One broken entry adds nothing. */ }
+    }
+  } catch { /* No readable definitions: nothing to add. */ }
+  return {roles, statuses}
+}
