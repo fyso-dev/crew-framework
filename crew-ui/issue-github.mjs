@@ -62,6 +62,7 @@ export function githubProvider({repo, defaults = {}, required = []}, {run = exec
   return {
     markers,
     fields:['title', 'labels'],   // GitHub has no issue type or parent in this API
+    foldLabel:label => String(label).toLowerCase(),   // one label, however it is capitalised
     format:text => String(text ?? ''),
     heading:text => '## ' + text,
     taskKey:key => 'issue-' + number(key),

@@ -417,3 +417,142 @@ process.stdin.on('data',chunk => input += chunk).on('end',() => {
   assert.equal(await origin.create({title:'$(x); "y"',body:'b'}),'5')
   await assert.rejects(origin.create({title:'fail',body:'b'}),code('not_found'))
 })
+
+const markerText = /<!-- crew:plan(?:-end)? -->|\{anchor:crew-plan(?:-end)?\}/g
+// Three ways a tracker can lose the section: the marker lines vanish, the lines are also rejoined, or the text
+// is rewritten as well, so that nothing of the plan can be recognised.
+const stripped = text => text.replace(markerText,'')
+const reflowed = text => stripped(text).replace(/\n+/g,' ')
+const rewritten = text => reflowed(text).replace(/Limit/g,'Restrict')
+const planCopies = body => body.split('attempts.').length - 1
+const lostMarkers = error => { assert.match(error.message,/markers/); return code('changed')(error) }
+
+async function trackers(context, mangle) {
+  const made = []
+  for (const provider of ['github','jira']) {
+    for (const created of [false,true]) {
+      const {origin,fake} = provider === 'github'
+        ? github({7:{title:'T',body:'The requirement.',labels:[]}},{mangle})
+        : await jira(context,{'ETP-7':{summary:'T',description:'The requirement.',updated:'r1'}},{mangle})
+      const key = provider === 'github' ? '7' : 'ETP-7'
+      made.push({name:provider + (created ? ' created' : ' supplied'),origin,fake,key,created,
+        body:() => provider === 'github' ? fake.issues[7].body : fake.issues['ETP-7'].description})
+    }
+  }
+  return made
+}
+
+test('a tracker that loses the markers never gets a second copy of the plan', async context => {
+  for (const [mangle,attempted] of [[stripped,false],[reflowed,false],[stripped,true],[reflowed,true],[rewritten,true]]) {
+    for (const {name,origin,fake,key,created,body} of await trackers(context,mangle)) {
+      const request = {body:plan,created,expected:{body:'The requirement.'}}
+      await assert.rejects(origin.publish(key,request),lostMarkers,name)
+      const kept = body()
+      for (let retry = 0; retry < 2; retry++) {
+        await assert.rejects(origin.publish(key,attempted ? {...request,attempted} : {body:plan,created}),lostMarkers,name)
+      }
+      assert.equal(fake.writes().length,1,name)
+      assert.equal(body(),kept,name)
+      assert.equal(planCopies(body()),1,name)
+    }
+  }
+})
+
+test('an attempted publication that never landed is published once', async context => {
+  let attempts = 0
+  const lostOnce = method => (method === 'PATCH' || method === 'PUT') && attempts++ === 0
+  const gh = github({7:{title:'T',body:'The requirement.'}},{fail:method => lostOnce(method) && {killed:true,code:null}})
+  let first = true
+  const tracker = await jira(context,{'ETP-7':{summary:'T',description:'The requirement.',updated:'r1'}},
+    {fail:method => { if (method !== 'PUT' || !first) return; first = false; throw new DOMException('timed out','TimeoutError') }})
+  for (const [origin,fake,key,created] of [[gh.origin,gh.fake,'7',false],[tracker.origin,tracker.fake,'ETP-7',true]]) {
+    const request = {body:plan,created,expected:{body:'The requirement.'}}
+    await assert.rejects(origin.publish(key,request),code('unknown_outcome'))
+    assert.equal(fake.writes().length,1,'the write is not repeated by itself')
+    // Without the body as it was shown there is no telling whether that write landed.
+    await assert.rejects(origin.publish(key,{body:plan,created,attempted:true}),lostMarkers)
+    assert.equal(fake.writes().length,1)
+    const published = await origin.publish(key,{...request,attempted:true})
+    assert.equal(planCopies(published.body),1)
+    assert.deepEqual(await origin.publish(key,{...request,attempted:true}),published)
+    assert.equal(fake.writes().length,2)
+  }
+})
+
+test('a retry after a failed read-back finds its own write', async context => {
+  for (const created of [false,true]) {
+    let written = false
+    let broken = true
+    const breakReadBack = method => {
+      if (method === 'PUT' || method === 'PATCH') written = true
+      else if (written && broken) { broken = false; return true }
+      return false
+    }
+    const request = {body:plan,created,expected:{body:'The requirement.',title:'T'},issue:{title:'New'}}
+    const gh = github({7:{title:'T',body:'The requirement.'}},{fail:method => breakReadBack(method) && {stderr:'gh: Server Error (HTTP 502)'}})
+    const tracker = await jira(context,{'ETP-7':{summary:'T',description:'The requirement.',updated:'r1'}},
+      {fail:method => breakReadBack(method) && 502})
+    for (const [origin,fake,key] of [[gh.origin,gh.fake,'7'],[tracker.origin,tracker.fake,'ETP-7']]) {
+      written = false
+      broken = true
+      await assert.rejects(origin.publish(key,request),code('unavailable'))
+      for (let retry = 0; retry < 2; retry++) {
+        const published = await origin.publish(key,{...request,attempted:true})
+        assert.equal(published.title,'New')
+        assert.equal(planCopies(published.body),1)
+      }
+      assert.equal(fake.writes().length,1)
+    }
+  }
+})
+
+test('labels are deduplicated, and GitHub compares them without case', async context => {
+  // GitHub answers with the spelling the repository already has.
+  const gh = github({7:{title:'T',body:'',labels:['Bug']}})
+  await gh.origin.publish('7',{body:plan,issue:{labels:['bug','BUG']},expected:{labels:['BUG','bug']}})
+  assert.equal(gh.fake.writes()[0].body.labels,undefined,'the same label is not rewritten')
+  await gh.origin.publish('7',{body:plan,issue:{labels:['Auth','auth','bug']}})
+  assert.deepEqual(gh.fake.writes().at(-1).body.labels,['Auth','bug'])
+
+  const tracker = await jira(context,{'ETP-7':{summary:'T',description:'',labels:['Bug'],updated:'r1'}})
+  await tracker.origin.publish('ETP-7',{body:plan,issue:{labels:['bug','bug']}})
+  assert.deepEqual(tracker.fake.writes()[0].body.fields.labels,['bug'],'Jira labels are case sensitive')
+})
+
+test('globs, dunder names and indented code keep their text', () => {
+  for (const text of [
+    'src/**/*.mjs and lib/**/*.mjs', '**/*.mjs and **/*.ts', 'lib/*.js and src/*.js', 'see *.mjs or *.ts.',
+    '__init__ and __main__.py', 'call __init__', '2**10 and 3**2',
+  ]) assert.equal(jiraMarkup(text),text,text)
+  assert.equal(jiraMarkup('**Note:** (**bold**) and *A sentence.*'),'*Note:* (*bold*) and _A sentence._')
+  const code = ['    const x = {a: **b**} // [y]', '', '    - not a list', '\t# not a heading']
+  assert.equal(jiraMarkup(['Run:','',...code,'','After **that**.'].join('\n')),
+    ['Run:','','{code}',...code,'{code}','','After *that*.'].join('\n'))
+  assert.equal(jiraMarkup('- item\n\n      x = **y**\n- next'),'* item\n\n{code}\n      x = **y**\n{code}\n* next')
+  // Indentation that continues a list or a paragraph is not code.
+  assert.equal(jiraMarkup('- a\n\n    - **b**'),'* a\n** *b*')
+  assert.equal(jiraMarkup('text\n    more **text**'),'text\n    more *text*')
+})
+
+test('a Jira write that times out is unknown_outcome and is not retried', async context => {
+  const tracker = await jira(context,{'ETP-7':{summary:'T',description:'',updated:'r1'}},
+    {fail:method => { if (method === 'PUT') throw new DOMException('timed out','TimeoutError') }})
+  await assert.rejects(tracker.origin.publish('ETP-7',{body:plan}),code('unknown_outcome'))
+  assert.equal(tracker.fake.writes().length,1)
+})
+
+test('401 is a refused login, 403 a missing permission for the operation', async context => {
+  const tracker = await jira(context,{'ETP-7':{summary:'T',description:'',updated:'r1'}},{fail:method => method !== 'GET' && 403})
+  for (const [attempt,operation] of [
+    [() => tracker.origin.publish('ETP-7',{body:plan}),/permission to edit/],
+    [() => tracker.origin.create({title:'T',body:'B'}),/permission to create/],
+  ]) await assert.rejects(attempt,error => {
+    assert.match(error.message,operation)
+    assert.doesNotMatch(error.message,/login/)
+    return code('auth')(error)
+  })
+  const refused = await jira(context,{},{fail:() => 401})
+  await assert.rejects(refused.origin.create({title:'T',body:'B'}),/refused the login/)
+  const hidden = await jira(context,{},{fail:() => 403})
+  await assert.rejects(hidden.origin.read('ETP-7'),/permission to read/)
+})

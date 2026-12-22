@@ -20,19 +20,19 @@ const inlineSyntax = new RegExp([
   /!?\[([^\]]*)\]\(\s*<?((?:https?:\/\/|mailto:)(?:[^()\s>]|\([^()\s]*\))+)>?(?:\s+"[^"]*")?\s*\)/,   // 3-4 link
   /<(https?:\/\/[^\s<>]+)>/,                                                  // 5 bare link
   /(\\.)/,                                                                    // 6 escaped by the author
-  /\*\*(?!\s)(.+?)(?<!\s)\*\*/,                                               // 7 bold
-  /(?<!\w)__(?!\s)(.+?)(?<!\s)__(?!\w)/,                                      // 8 bold
-  /~~(.+?)~~/,                                                                // 9 struck
-  /(?<![*\w])\*(?![\s*])([^*]+?)(?<![\s*])\*(?![*\w])/,                       // 10 italic
-  /([{}[\]|])/,                                                               // 11 literal
+  // Asterisks next to a slash or inside a word are a glob or an operator. `__x__` is left alone: it is a name.
+  /(?<![\w*\/\\.])\*\*(?![\s*\/])(.+?)(?<![\s*\/])\*\*(?![\w*\/])/,               // 7 bold
+  /~~(.+?)~~/,                                                                // 8 struck
+  /(?<![*\w\/\\.])\*(?![\s*\/.])([^*]+?)(?<![\s*\/])\*(?![*\w\/]|\.\w)/,         // 9 italic
+  /([{}[\]|])/,                                                               // 10 literal
 ].map(part => part.source).join('|'), 'g')
 
-const inline = text => text.replace(inlineSyntax, (match, ticks, code, label, href, bare, kept, bold, strong, struck, italic, special) => {
+const inline = text => text.replace(inlineSyntax, (match, ticks, code, label, href, bare, kept, bold, struck, italic, special) => {
   if (ticks) return '{{' + literal(code.replace(/\\\|/g, '|').trim()) + '}}'
   if (href) return label ? `[${inline(label)}|${href}]` : `[${href}]`
   if (bare) return `[${bare}]`
   if (kept) return kept
-  if (bold ?? strong) return `*${inline(bold ?? strong)}*`
+  if (bold) return `*${inline(bold)}*`
   if (struck) return `-${inline(struck)}-`
   if (italic) return `_${inline(italic)}_`
   return '\\' + special
@@ -44,6 +44,16 @@ const tableRule = /^\s*\|?(?:\s*:?-+:?\s*\|)+(?:\s*:?-+:?\s*)?$/
 const languages = {bash:'bash', sh:'bash', shell:'bash', java:'java', javascript:'javascript', js:'javascript', json:'javascript',
   sql:'sql', xml:'xml', html:'xml', python:'python', py:'python', yaml:'yaml', yml:'yaml', css:'css', diff:'diff'}
 
+const width = line => /^[ \t]*/.exec(line)[0].replace(/\t/g, '    ').length
+
+// What is inside is shown as written.
+function codeBlock(block, language = '') {
+  const macro = block.some(value => value.includes('{code}')) ? 'noformat' : 'code'
+  const name = language.toLowerCase()
+  const known = macro === 'code' && Object.hasOwn(languages, name) && languages[name]
+  return [known ? `{code:${known}}` : `{${macro}}`, ...block, `{${macro}}`]
+}
+
 function row(line, separator) {
   const cells = line.trim().slice(1, -1).split(/(?<!\\)\|/)
   return separator + cells.map(cell => inline(cell.trim())).join(separator) + separator
@@ -53,16 +63,27 @@ function row(line, separator) {
 export function jiraMarkup(markdown) {
   const source = String(markdown ?? '').replace(/\r\n?/g, '\n').split('\n')
   const out = []
-  let levels = []   // open list levels: {indent, mark}
+  let levels = []   // open list levels: {indent, column, mark}
   for (let i = 0; i < source.length; i++) {
     const line = source[i]
+    // Indented code: after a blank line, four columns past the text of the open list item, or past the margin.
+    const code = (levels.at(-1)?.column ?? 0) + 4
+    if (line.trim() && width(line) >= code && !source[i - 1]?.trim()) {
+      let end = i
+      for (let next = i + 1; next < source.length && (!source[next].trim() || width(source[next]) >= code); next++) {
+        if (source[next].trim()) end = next
+      }
+      out.push(...codeBlock(source.slice(i, end + 1)))
+      i = end
+      continue
+    }
     const fence = /^(\s*)(`{3,}|~{3,})[ \t]*([\w+-]*)/.exec(line)
     const item = !fence && !/^\s*([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(line) && listItem.exec(line)
     if (item) {
       const indent = item[1].length
       while (levels.length && indent < levels.at(-1).indent) levels.pop()
       if (!levels.length || indent > levels.at(-1).indent) levels.push({indent})
-      levels.at(-1).mark = /\d/.test(item[2]) ? '#' : '*'
+      Object.assign(levels.at(-1), {column:item[0].length - item[3].length, mark:/\d/.test(item[2]) ? '#' : '*'})
       out.push(levels.map(level => level.mark).join('') + ' ' + inline(item[3]))
       continue
     }
@@ -81,9 +102,7 @@ export function jiraMarkup(markdown) {
       while (++i < source.length && !closing.test(source[i])) {
         block.push(source[i].startsWith(fence[1]) ? source[i].slice(fence[1].length) : source[i])
       }
-      const macro = block.some(value => value.includes('{code}')) ? 'noformat' : 'code'
-      const language = macro === 'code' && languages[fence[3].toLowerCase()]
-      out.push(language ? `{code:${language}}` : `{${macro}}`, ...block, `{${macro}}`)
+      out.push(...codeBlock(block, fence[3]))
     } else if (/^\s*>/.test(line)) {
       const quoted = [line]
       while (/^\s*>/.test(source[i + 1] ?? '')) quoted.push(source[++i])
@@ -147,7 +166,11 @@ export function jiraProvider({project, defaults = {}}, {fetch, env}) {
       })
     } catch { throw unsure() }
     const {status} = response
-    if (status === 401 || status === 403) throw issueError('auth', `Jira refused the login (HTTP ${status})`)
+    if (status === 401) throw issueError('auth', 'Jira refused the login (HTTP 401)')
+    if (status === 403) {
+      const action = {GET:'read', POST:'create', PUT:'edit'}[method]
+      throw issueError('auth', `The Jira account has no permission to ${action} issues of ${project} (HTTP 403)`)
+    }
     if (status === 404) throw issueError('not_found', 'The Jira issue or project was not found')
     if (!response.ok) {
       if (write && (status >= 500 || status === 408)) throw unsure()
@@ -163,6 +186,7 @@ export function jiraProvider({project, defaults = {}}, {fetch, env}) {
   return {
     markers,
     fields:['title', 'type', 'labels', 'parent'],
+    foldLabel:label => label,
     format:jiraMarkup,
     heading:text => 'h2. ' + text,
     taskKey:valid,

@@ -92,25 +92,44 @@ const comparable = {
   title:value => String(value ?? '').trim(),
   type:value => String(value ?? '').toLowerCase(),
   parent:value => String(value ?? '').toUpperCase(),
-  labels:value => JSON.stringify([...value ?? []].sort()),
   body:content,
 }
-const same = (field, a, b) => comparable[field](a) === comparable[field](b)
+
+// Words only: a tracker that drops the markers may also rewrap lines or glue a marker to its neighbour.
+function flat(text, markers) {
+  const words = markers.reduce((value, marker) => value.split(marker).join(' '), String(text ?? '')).split(/\s+/).filter(Boolean)
+  return words.length ? ` ${words.join(' ')} ` : ''
+}
 
 export function issueOrigin(config, {run, fetch = globalThis.fetch, env = process.env} = {}) {
   if (!Object.hasOwn(providers, config?.provider)) throw invalid('provider must be "jira" or "github"')
   const provider = providers[config.provider].create(config, {run, fetch, env})
   const heading = headings[config.language] ?? headings.en
-  const {markers, fields} = provider
+  const {markers, fields, foldLabel} = provider
+  const distinct = labels => (labels ?? []).filter((label, index, all) => all.findIndex(other => foldLabel(other) === foldLabel(label)) === index)
+  const labelSet = labels => JSON.stringify(distinct(labels).map(foldLabel).sort())
+  const same = (field, a, b) => field === 'labels' ? labelSet(a) === labelSet(b) : comparable[field](a) === comparable[field](b)
+  const lostMarkers = () => issueError('changed', 'The plan section markers were lost from the issue, so publishing again could ' +
+    `copy the plan twice. Put ${markers[0]} and ${markers[1]} on their own lines around the plan in the issue, then retry`)
 
-  async function publish(key, {issue = {}, body, created = false, expected} = {}) {
+  // `attempted` says an earlier publication of this run may have reached the tracker.
+  async function publish(key, {issue = {}, body, created = false, expected, attempted = false} = {}) {
     const current = await provider.read(key)
     // An empty header field means "not decided", never "erase it".
     const target = Object.fromEntries(fields.filter(field => issue[field]?.length).map(field => [field, issue[field]]))
+    if (target.labels) target.labels = distinct(target.labels)
     const text = provider.format(body)
+    const section = sectionOf(current.body, markers)
+    // Without its markers an earlier publication cannot be replaced, only copied below itself. A tracker may rewrite
+    // the text too, so after an attempt only a body still exactly as shown proves that nothing landed.
+    if (!section) {
+      const plan = flat(neutralize(text, markers), markers)
+      const untouched = expected?.body !== undefined && same('body', current.body, expected.body)
+      if ((plan && flat(current.body, markers).includes(plan)) || (attempted && !untouched)) throw lostMarkers()
+    }
     // The first publication of an issue Crew created moves its body, the requirement, below the plan. From then on
     // it is an ordinary marked section, so publishing again never stacks a second copy.
-    if (created && !sectionOf(current.body, markers)) {
+    if (created && !section) {
       const original = current.body.trim()
       target.body = replaceSection('', text, markers) + (original ? `\n\n${provider.heading(heading)}\n\n${original}` : '')
     } else target.body = replaceSection(current.body, text, markers)
@@ -126,6 +145,7 @@ export function issueOrigin(config, {run, fetch = globalThis.fetch, env = proces
     await provider.write(current.key, changes)
     const published = await provider.read(current.key)
     const lost = Object.keys(changes).find(field => !same(field, published[field], changes[field]))
+    if (lost === 'body' && !sectionOf(published.body, markers)) throw lostMarkers()
     if (lost) throw issueError('changed', `The tracker did not keep the published ${lost}`)
     return published
   }
