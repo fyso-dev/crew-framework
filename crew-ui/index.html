@@ -907,12 +907,10 @@ pre, table { max-width:100%; }
 /* Operator notices: aligned footer row with link buttons */
 #operator-alerts { display:flex; flex-direction:column; gap:4px; padding:0; }
 #operator-alerts .operator-notice { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; padding:4px 0 4px 0; background:transparent; border-radius:0; color:var(--fy-mute); font-size:12px; line-height:1.4; }
-#operator-alerts .operator-notice > button { margin:0; padding:2px 8px; min-height:28px; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); background:var(--fy-surface); color:var(--fy-accent); font-size:13px; line-height:20px; font-weight:500; text-align:center; }
-#operator-alerts .operator-notice > button:first-of-type:not(:last-of-type) { margin-left:auto; }
-#operator-alerts .operator-notice > button:last-of-type:not(:first-of-type) { margin-left:0; }
-#operator-alerts .operator-notice > button:last-of-type:only-of-type { margin-left:auto; }
+#operator-alerts .operator-notice-actions { flex:none; display:flex; flex-wrap:nowrap; gap:4px; margin-left:auto; }
+#operator-alerts .operator-notice-actions > button { margin:0; padding:2px 8px; min-height:28px; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); background:var(--fy-surface); color:var(--fy-accent); font-size:13px; line-height:20px; font-weight:500; text-align:center; white-space:nowrap; }
 #operator-chat :is(.operator-job,.operator-notice) button:focus-visible { outline:2px solid var(--fy-accent); outline-offset:1px; }
-#operator-alerts .operator-notice > button:hover:not(:disabled) { background:var(--fy-accent-tint); border-color:var(--fy-accent); }
+#operator-alerts .operator-notice-actions > button:hover:not(:disabled) { background:var(--fy-accent-tint); border-color:var(--fy-accent); }
 /* The words give way before a button wraps alone, a shown draft takes its own line, and no notice rests cut in half. */
 #operator-alerts { scroll-snap-type:y mandatory; }
 #operator-alerts .operator-notice { flex:none; scroll-snap-align:start; }
@@ -1216,7 +1214,7 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 /* Touch targets: last, so no component rule resets their height. */
 @media(any-pointer:coarse) {
   button.pill, button.pill.sm, .thread-link, .thread-back, .jump-latest, .step-chip, #catalog-controls button,
-  #operator-alerts .operator-notice > button, #operator-chat .operator-thread-back, #conversations .operator-thread-back,
+  #operator-alerts .operator-notice-actions > button, #operator-chat .operator-thread-back, #conversations .operator-thread-back,
   #operator-compose button[type=submit], #operator-chat .operator-inline button[type=submit],
   #operator-chat .operator-actions button, #operator-destination select { min-height:44px; }
   #thread-pane .tool-batch > summary, .stage-line .stage-step { min-height:44px; }
@@ -1538,6 +1536,7 @@ function optimizationView() {
 if (!history.state?.crew) history.replaceState({...history.state,crew:{back:0}},'');
 let wayBack = history.state?.crew ?? {back:0};   // of the entry on screen: the one a new navigation leaves behind
 let leaving, arrive, due;                        // set while the browser goes back to the list `due`
+let operatorClosing = false;                     // the conversation being closed is closed by the operator
 const hashOf = url => new URLSearchParams(new URL(url).hash.slice(1));
 /** The way back of a conversation entry just added after `prior`, whose own way back was `known`. */
 function wayToList(prior, known, ticket) {
@@ -2025,7 +2024,7 @@ async function setArchived(session, value) {
     await sessionRequest('session-archive/' + (value ? 'archive' : 'restore'), {session});
     if (value) {
       sessionFeedback.textContent = session + ' archivada. Podés restaurarla desde «Archivadas».';
-      if (selected === session) { selectTicket(''); saveSelection(); }
+      if (selected === session) { operatorTicketArchived(); selectTicket(''); saveSelection(); }
     } else sessionFeedback.textContent = session + ' restaurada.';
     await reload();
   } catch (error) { sessionFeedback.textContent = error.message; render(); }
@@ -2040,7 +2039,7 @@ async function bulkUuid(action, count) {
     if (action === 'archive') {
       const skipped = result.skipped?.length ? ' ' + result.skipped.length + ' no se archivaron (en curso o archivo lleno).' : '';
       sessionFeedback.textContent = result.archived + ' sesiones UUID archivadas.' + skipped;
-      if (uuidName.test(selected)) { selectTicket(''); saveSelection(); }
+      if (uuidName.test(selected)) { operatorTicketArchived(); selectTicket(''); saveSelection(); }
     } else sessionFeedback.textContent = result.restored + ' sesiones UUID restauradas.';
     await reload();
   } catch (error) { sessionFeedback.textContent = error.message; render(); }
@@ -3721,7 +3720,7 @@ let taskRequireEvidence = [], taskRoles = {}, taskHistory = {};
 let taskTransitions = {}, taskWorkflowError = null, savingStatus = false;
 let taskRetry = null, sessionGroups = {}, taskStatuses = {}, taskKeys = {}, taskStatusLabels = {};
 const devVersion = document.documentElement.dataset.devVersion;
-let operatorEditing = () => false, operatorSelectionChanged = () => {}, operatorTicketOpened = () => {};
+let operatorEditing = () => false, operatorSelectionChanged = () => {}, operatorTicketOpened = () => {}, operatorTicketArchived = () => {};
 let operatorActivity = () => {}, operatorInView = () => {};
 const devBadge = devVersion && element('span','DEV','pill soft');
 if (devBadge) connection.before(devBadge);
@@ -5665,6 +5664,9 @@ function closeInPlace(list = selected) {
 }
 
 function focusNarrative(id) {
+  // The operator's close takes the focus from nowhere or from the conversation it closes, never from elsewhere.
+  const held = document.activeElement;
+  if (operatorClosing && held && held !== document.body && !threadPane.contains(held)) return;
   const trigger = [...document.querySelectorAll('#thread-list [data-thread]')].find(link => link.dataset.thread === id);
   // A row of the closed history cannot take the focus until it is shown.
   const folded = trigger?.closest?.('details:not([open])');
@@ -5818,9 +5820,19 @@ if (document.documentElement.dataset.operator) {
   const drafts = new Map();
   // The open thread the server dropped while there was text for it: it stays the destination until the person leaves it.
   let lost = '';
-  // The chat of a ticket that data closed or regrouped can no longer be reached: a notice hands its drafts over.
-  const stranded = key => key.startsWith('task:') && (closedTickets.has(key.slice(5)) || taskKey(key.slice(5)) !== key.slice(5));
-  const retired = new Set();
+  // What happened to the ticket of a chat: regrouped, closed in the review queue, archived, or nothing ('').
+  const ticketState = key => {
+    if (!key.startsWith('task:')) return '';
+    const ticket = key.slice(5);
+    return taskKey(ticket) !== ticket ? 'movido' : closedTickets.has(ticket) ? 'cerrado' : hiddenSession(ticket) ? 'archivado' : '';
+  };
+  // In view: the chat the next message goes to, and the open ticket's, a click away.
+  const inView = key => key === target || key === 'task:' + openTicket;
+  // Out of view with its ticket gone, a chat cannot be reached: a notice hands its drafts over.
+  const stranded = key => !inView(key) && !!ticketState(key);
+  const retired = new Set(), handovers = new Map();
+  // The state of the destination at the last paint: if it changed, the page moved the box, not the person.
+  let targetState = '';
   // What arrived while the panel was out of sight (a closed drawer), and what the button that opens it says.
   const missed = new Set();
   let outOfSight = false;
@@ -5863,15 +5875,18 @@ if (document.documentElement.dataset.operator) {
     paneWidth = entry.contentRect.width;
     fitAlerts();
   }).observe(operatorPane);
+  const dismiss = line => { line.remove(); fitAlerts(); paintActivity(); };
   const note = (text,action) => {
-    const line = element('div',undefined,'operator-notice');
+    const line = element('div',undefined,'operator-notice'), actions = element('div',undefined,'operator-notice-actions');
     line.append(element('span',text));
-    if (action) line.append(action);
-    line.append(actionButton('Cerrar',() => { line.remove(); fitAlerts(); paintActivity(); }));
+    if (action) actions.append(action);
+    actions.append(actionButton('Cerrar',() => dismiss(line)));
+    line.append(actions);
     alerts.append(line);
     paintActivity();
     fitAlerts();
     alerts.scrollTop = alerts.scrollHeight;
+    return line;
   };
   // Text the page could not leave in a box: it stays readable in its notice until the person closes it.
   const showText = (button,text) => {
@@ -5879,8 +5894,9 @@ if (document.documentElement.dataset.operator) {
     copy.readOnly = true;
     copy.value = text;
     copy.dataset.unsent = 'true';
-    button.replaceWith(copy);
-    const line = copy.parentElement;
+    const line = button.closest('.operator-notice');
+    button.remove();
+    line.append(copy);
     alerts.style.maxHeight = line.offsetHeight + 'px';
     line.scrollIntoView({block:'nearest'});
     copy.select();
@@ -5952,11 +5968,13 @@ if (document.documentElement.dataset.operator) {
     if (openTicket && openTicket !== ticketSeen) { ticketSeen = openTicket; choice = ''; }
     if (choice && choice !== 'global' && !panels.has(choice)) choice = '';
     target = openTicket ? (choice === 'global' || held === openTicket ? 'global' : 'task:' + openTicket) : choice || 'global';
-    retireTickets(before);
+    const refocus = retireTickets(before);
+    targetState = ticketState(target);
     control.dataset.value = target;
     chatPanel(target).unread = false;
-    const thread = target !== 'global' ? '' : openThread ? ' · hilo #' + openThread.slice(0,8) : ' · hilo nuevo';
-    setText(recipient,'Para: ' + destinationName(target) + thread);
+    // The thread of the global box, or what a ticket opened on purpose has become.
+    const detail = target === 'global' ? openThread ? 'hilo #' + openThread.slice(0,8) : 'hilo nuevo' : targetState;
+    setText(recipient,'Para: ' + destinationName(target) + (detail && ' · ' + detail));
     const news = panel => panel.unread ? ' · sin leer' : panel.draft.value || (panel.key === 'global' && drafts.size) ? ' · borrador' : '';
     for (const [button,key,name] of [[toTicket,'task:' + openTicket,'Ticket'],[toGlobal,'global','Global']]) {
       const panel = panels.get(key);
@@ -5999,36 +6017,63 @@ if (document.documentElement.dataset.operator) {
     paintReplyBar();
     updateJump();
     paintActivity();
+    refocus?.();
   }
-  // Data closed or regrouped a ticket with a chat here: say so, and keep its drafts within reach.
+  // The global box moves to a new message; the open thread keeps its draft.
+  const newMessage = () => {
+    if (!openThread) return;
+    setThread('');
+    activePanel().place = null;
+    paintThreadView();
+  };
+  // The person archived the ticket on screen: a box that was writing to it must not land on a thread left open.
+  operatorTicketArchived = () => { if (target.startsWith('task:')) newMessage(); };
+  // A ticket chat that data closed, archived or regrouped out of view: say so, and keep its drafts within reach.
+  // Returns what puts the focus back into a draft that was carried to another box.
   function retireTickets(before) {
+    const forced = ticketState(before) !== targetState;
+    let refocus;
     for (const [key,panel] of panels) {
       if (!key.startsWith('task:')) continue;
-      if (!stranded(key)) { retired.delete(key); continue; }
+      const state = ticketState(key);
+      // Back in view, so is its draft: what the notice said no longer holds.
+      if (inView(key) && handovers.has(key)) { dismiss(handovers.get(key)); handovers.delete(key); }
+      if (inView(key) || !state) { retired.delete(key); continue; }
       if (retired.has(key)) continue;
       retired.add(key);
-      const ticket = key.slice(5), now = taskKey(ticket), closed = closedTickets.has(ticket);
+      const ticket = key.slice(5), now = taskKey(ticket), nextKey = 'task:' + now;
+      const blocked = state === 'movido' && !inView(nextKey) ? ticketState(nextKey) : '';
       const texts = [...replies.values()].filter(reply => reply.key === key && reply.draft.value).map(reply => reply.draft.value);
       let carried = false;
-      if (!closed && panel.draft.value) {
-        const next = chatPanel('task:' + now);
-        if (next.draft.value) texts.unshift(panel.draft.value);
-        else { next.draft.value = panel.draft.value; panel.draft.value = ''; carried = true; }
-      } else if (panel.draft.value) texts.unshift(panel.draft.value);
-      let message = '';
-      if (before === key) {
-        message = closed ? ticket + ' se cerró. Ahora escribís al operador global.'
-          : ticket + ' ahora es parte de ' + now + '. Ahora escribís a ' + destinationName(target) + '.';
-        // Land on a new message, never on a thread that was left open.
-        if (closed && target === 'global' && openThread) {
-          setThread('');
-          activePanel().place = null;
-          paintThreadView();
+      if (panel.draft.value) {
+        const next = state === 'movido' && !blocked ? chatPanel(nextKey) : null;
+        if (!next || next.draft.value) texts.unshift(panel.draft.value);
+        else {
+          const box = panel.draft, held = document.activeElement === box;
+          const {selectionStart,selectionEnd,selectionDirection} = box;
+          next.draft.value = box.value;
+          box.value = '';
+          carried = true;
+          if (held) refocus = () => {
+            next.draft.focus({preventScroll:true});
+            next.draft.setSelectionRange(selectionStart,selectionEnd,selectionDirection);
+          };
         }
+      }
+      const why = state === 'movido' ? ' ahora es parte de ' + now + (blocked && ', que está ' + blocked)
+        : state === 'cerrado' ? ' se cerró' : ' se archivó';
+      let message = '';
+      if (forced && before === key) {
+        message = ticket + why + '. Ahora escribís ' + (target === 'global' ? 'al operador global.' : 'a ' + destinationName(target) + '.');
+        // Never on a thread that was left open.
+        if (target === 'global') newMessage();
       } else if (carried) message = 'El borrador de ' + ticket + ' pasó a ' + now + '.';
-      else if (texts.length) message = closed ? ticket + ' se cerró.' : ticket + ' ahora es parte de ' + now + '.';
-      if (message) note(message,texts.length ? draftButton(texts.join('\n')) : undefined);
+      else if (texts.length) message = ticket + why + '.';
+      if (!message) continue;
+      if (handovers.has(key)) dismiss(handovers.get(key));
+      handovers.set(key,note(message,texts.length ? draftButton(texts.join('\n')) : undefined));
     }
+    return refocus;
   }
   // Who receives the next message. A ticket, or a thread without one, that is not on screen is opened first.
   function setDestination(key) {
@@ -6400,7 +6445,7 @@ if (document.documentElement.dataset.operator) {
       // With text for it the thread stays; an empty box moves to a new message, and says so.
       if (draft.value) lost = openThread;
       else {
-        if (loaded) note('El hilo ya no está disponible. Ahora escribís un mensaje nuevo.');
+        if (loaded) note('El hilo ya no está disponible.' + (target === 'global' ? ' Ahora escribís un mensaje nuevo.' : ''));
         setThread('');
       }
     }
@@ -6622,7 +6667,7 @@ if (document.documentElement.dataset.operator) {
         if (key === 'global' && !panel.replying) threadOf.has(parentId) ? openThreadView(threadOf.get(parentId)) : closeThreadView();
         const restored = panel.replying ? replyTo(jobs.get(parentId)).draft : chatPanel(key).draft;
         restored.value = [restored.value,text].filter(Boolean).join('\n');
-        restore.parentElement.remove();
+        dismiss(restore.closest('.operator-notice'));
       });
       restore.dataset.unsent = 'true';
       note('Envío sin confirmar (' + destinationName(key) + '). Revisá el hilo antes de reenviar. ' + failure.message,restore);
@@ -6742,12 +6787,12 @@ if (document.documentElement.dataset.operator) {
     if (!response.ok) throw Error();
     const {actions = []} = await response.json();
     for (const action of actions.slice(0,8)) {
-      const focused = document.activeElement;
-      if (!acks.some(ack => ack.id === action.id)) acks.push(apply(action));
-      // A conversation left by going back is closed only once the browser arrives.
-      await leaving;
-      // Closing a conversation focuses its row; asked by the operator, the person's focus stays.
-      if (focused && focused !== document.body && focused !== document.activeElement) focused.focus({preventScroll:true});
+      operatorClosing = true;
+      try {
+        if (!acks.some(ack => ack.id === action.id)) acks.push(apply(action));
+        // A conversation left by going back is closed only once the browser arrives.
+        await leaving;
+      } finally { operatorClosing = false; }
     }
     acks.splice(0,Math.max(0,acks.length - 10));
     scheduleState();
@@ -7225,6 +7270,13 @@ function renderRunnerVersion(info) {
   ].filter(Boolean).join(' ');
 }
 let etag = '';
+// Data closed tickets. The one on screen is left when that is news (or a regroup put it into a closed one),
+// not when the person opened it afterwards: the server still takes messages for it.
+function closeTickets(closed) {
+  const before = closedTickets, key = taskKey(selected);
+  closedTickets = closed;
+  if (closed.has(key) && (key !== selected || !before.has(key))) selectTicket('');
+}
 async function load() {
     const res = await fetch('events', {cache:'no-store', headers: etag ? {'If-None-Match':etag} : {}});
     const version = devVersion && res.headers.get('X-Crew-Dev');
@@ -7245,12 +7297,12 @@ async function load() {
       ({events:all, taskRetry = null, flowPolicy = {}, flowOwned = {}, sessionGroups = {}, completionRoles = null, flowAfter = {}, flows = [], flowTemplates = {}, flowVersions = {}, schedulerControl = null, schedulePreview = [], boardMonitor = null, humanActions = null, taskRequireEvidence = [], taskRoles = {}, taskHistory = {}, taskTransitions = {}, taskWorkflowError = null, taskStatuses = {}, taskStatusLabels = {}, taskKeys = {}, progress:progressData = [], queue:reviewQueue = [], queueControl = null, usage, optimization = {reports:[]}, limits = [], changes = [], instructions = {}, files = {purpose:null, roles:{}}, operatorReady = null, worktreeReady = null, placements = {}, taskLocks = [], archived = []} = payload);
       const activeApprovals = new Set((flows ?? []).filter(run => run.status === 'approval').map(run => run.approval?.requestId));
       for (const map of [approvalDrafts,approvalFeedback]) for (const key of map.keys()) if (flows && !activeApprovals.has(key)) map.delete(key);
-      const closed = closedTickets = new Set(reviewQueue.filter(task => task.status === 'archived').map(task => task.ticket));
+      const closed = new Set(reviewQueue.filter(task => task.status === 'archived').map(task => task.ticket));
       reviewQueue = reviewQueue.filter(task => !closed.has(task.ticket));
       all = all.filter(event => !closed.has(event.session));
       progressData = progressData.filter(ticket => !closed.has(ticket.session));
       optimization.reports = optimization.reports.filter(report => !closed.has(report.ticket));
-      if (closed.has(selected)) selectTicket('');
+      closeTickets(closed);
       threadSummaries = payload.threadSummaries ?? {};
       etag = res.headers.get('ETag') ?? '';
       hasLoaded = true;

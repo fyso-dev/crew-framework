@@ -228,6 +228,7 @@ class Node {
   get shown() { return !this._hidden && (!this.parent || this.parent.shown) }
   get offsetTop() { return this.parent ? this.parent.children.indexOf(this) * 44 : 0 }
   select() { this.selected = true }
+  setSelectionRange(start, end, direction = 'none') { Object.assign(this, {selectionStart:start, selectionEnd:end, selectionDirection:direction}) }
   get textContent() { return this.text + this.children.map(child => child.textContent).join('') }
   set textContent(value) { this.text = String(value); for (const child of this.children) child.parent = null; this.children = []; this.writes++ }
   get classList() {
@@ -325,6 +326,11 @@ function parse(markup, doc) {
 }
 
 const operatorChat = await import('./operator-chat.mjs')
+const pageFunction = (page, name) => {
+  const from = page.indexOf('\nfunction ' + name + '(')
+  assert.ok(from > 0, name)
+  return page.slice(from, page.indexOf('\n}\n', from) + 3)
+}
 const settle = () => new Promise(setImmediate)
 
 async function operatorPage({ticket = 'DEMO-1', jobs = [], tickets = ['DEMO-1', 'DEMO-2', 'DEMO-3'], thread = null} = {}) {
@@ -371,7 +377,7 @@ async function operatorPage({ticket = 'DEMO-1', jobs = [], tickets = ['DEMO-1', 
     scrollToEnd:node => { node.scrollTop = node.scrollHeight }, relativeStamp:() => '', plainText:text => text,
     messageBody:text => element('div', text), mascot:() => element('svg'), roleLabel:name => name,
     toolGroupTitle() {}, toolCard:() => element('details'),
-    closeThread() {}, showThread() {}, closedTickets:new Set(), history:{state:null},
+    closeThread() {}, showThread() {}, closedTickets:new Set(), history:{state:null}, hiddenSession:() => false,
     // The hook of the drawer button, which lives outside the operator script.
     operatorActivity:counts => { ctx.pending = {...counts} },
   }
@@ -381,6 +387,8 @@ async function operatorPage({ticket = 'DEMO-1', jobs = [], tickets = ['DEMO-1', 
   for (const [name, view] of [['humanActionView', 'actions'], ['flowsView', 'flows'], ['improvementView', 'improve'],
     ['progressView', 'progress'], ['optimizationView', 'token-saver'], ['catalogView', 'crew']]) ctx[name] = () => ctx.view === view
   runInNewContext(body + '\nthis.setDestination = setDestination', ctx)
+  // What load() does with the closed tickets of a read, taken from the page.
+  runInNewContext(pageFunction(page, 'closeTickets'), ctx)
   const $ = selector => root.querySelector(selector)
   let cursor = 0
   const api = {
@@ -395,6 +403,8 @@ async function operatorPage({ticket = 'DEMO-1', jobs = [], tickets = ['DEMO-1', 
     back() { $('.operator-thread-back').onclick() },
     button(scope, name) { return scope.querySelectorAll('button').find(button => button.textContent === name) },
     close(tickets) { ctx.closedTickets = new Set(tickets); ctx.selected = ''; ctx.operatorSelectionChanged() },
+    // A read of the feed that names these tickets as closed.
+    read(tickets) { ctx.closeTickets(new Set(tickets)); ctx.operatorSelectionChanged() },
     regroup(from, to) { ctx.taskKey = key => key === from ? to : key; ctx.selected = to; ctx.operatorSelectionChanged() },
     async poll(update) {
       next = {cursor:String(++cursor), ...update}
@@ -844,14 +854,27 @@ test('a returning request opens its thread without taking the focus from another
 })
 
 test('the operator closing a conversation does not take the focus either', async () => {
-  const page = await operatorPage()
-  let away
-  page.ctx.history = {state:{crew:{back:1}}}
-  page.ctx.closeThread = () => away.focus()
-  away = page.elsewhere()
-  const typing = page.elsewhere()
-  await page.act({type:'select_session', ticket:'DEMO-1', sessionId:''})
-  assert.equal(page.ctx.document.activeElement, typing)
+  const source = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+  for (const person of ['was already elsewhere', 'moves during the wait', 'is nowhere']) {
+    const page = await operatorPage()
+    const row = page.ctx.document.createElement('a')
+    let arrive
+    const query = page.ctx.document.querySelector
+    Object.assign(page.ctx, {history:{state:{crew:{back:1}}}, threadPane:{contains:() => false}, openSupervisor:{hidden:true}})
+    page.ctx.document.querySelector = selector => selector === '#narrative-heading' ? row : query(selector)
+    runInNewContext(pageFunction(source, 'focusNarrative'), page.ctx)
+    // Like history.go: the page closes the conversation, and focuses its row, only once the browser arrives.
+    page.ctx.closeThread = () => {
+      page.ctx.leaving = new Promise(resolve => { arrive = () => { page.ctx.focusNarrative('s'); page.ctx.leaving = null; resolve() } })
+    }
+    let typing = person === 'was already elsewhere' ? page.elsewhere() : null
+    const acting = page.act({type:'select_session', ticket:'DEMO-1', sessionId:''})
+    await settle()
+    if (person === 'moves during the wait') typing = page.elsewhere()
+    arrive()
+    await acting
+    assert.equal(page.ctx.document.activeElement, typing ?? row, person)
+  }
 })
 
 test('data that closes the open ticket says so, lands on a new message and hands over the ticket draft', async () => {
@@ -975,4 +998,224 @@ test('notices keep their buttons together and the list ends on whole notices', a
   alerts.clientHeight = 101
   for (let index = 0; index < 4; index++) await page.act({type:'set_live', enabled:true})
   assert.equal(alerts.style.maxHeight, '84px', 'two whole notices, not two and a half')
+})
+
+// A ticket left open over the global thread, then closed by a read of the feed.
+async function closedOverThread(jobs = twoThreads()) {
+  const page = await operatorPage({jobs})
+  page.toGlobal.onclick()
+  page.thread(0)
+  page.toTicket.onclick()
+  page.read(['DEMO-1'])
+  return page
+}
+const closedNotice = page => page.notices.filter(notice => /DEMO-1 se cerró/.test(notice.textContent))
+
+test('a closed ticket the person opens again keeps the box, and the draft stays in view', async () => {
+  const ways = {
+    'a notice Ver':async page => {
+      await page.poll({jobs:[taskJob('DEMO-1', 'late')]})
+      page.button(page.notices.at(-1), 'Ver').onclick()
+    },
+    // The hashchange of Back selects the ticket and renders.
+    'browser Back':async page => page.open('DEMO-1'),
+  }
+  for (const [way, reopen] of Object.entries(ways)) {
+    const page = await closedOverThread()
+    assert.equal(page.label, 'Para: Operador global · hilo nuevo', way)
+    await reopen(page)
+    assert.equal(page.label, 'Para: Ticket DEMO-1 · cerrado', way)
+    assert.equal(closedNotice(page).length, 0, 'the notice that said the box had moved is gone: ' + way)
+    page.draft.value = 'sigo acá'
+    page.draft.focus()
+    const box = page.draft
+    assert.equal(page.ctx.operatorEditing(), true, way)
+    page.read(['DEMO-1'])
+    assert.equal(page.label, 'Para: Ticket DEMO-1 · cerrado', way)
+    assert.equal(page.draft, box, way)
+    assert.equal(page.draft.value, 'sigo acá', way)
+    assert.equal(page.ctx.document.activeElement, box, way)
+
+    // Leaving is the person's move: the draft is handed over, and nothing says the page moved the box.
+    page.open('')
+    assert.equal(closedNotice(page).length, 1, way)
+    assert.doesNotMatch(closedNotice(page)[0].textContent, /Ahora escribís/, way)
+    page.button(closedNotice(page)[0], 'Ver borrador').onclick()
+    assert.equal(closedNotice(page)[0].querySelector('textarea').value, 'sigo acá', way)
+  }
+})
+
+test('a ticket reopened by the data and closed again moves the box out loud, on a new message', async () => {
+  const page = await closedOverThread()
+  page.open('DEMO-1')
+  page.toGlobal.onclick()
+  page.thread(0)
+  page.toTicket.onclick()
+  page.draft.value = 'primero'
+  page.read([])
+  assert.equal(page.label, 'Para: Ticket DEMO-1')
+  assert.equal(page.draft.value, 'primero')
+  page.read(['DEMO-1'])
+  assert.equal(page.label, 'Para: Operador global · hilo nuevo')
+  assert.equal(closedNotice(page).length, 1, 'one notice, not one per close')
+  assert.match(closedNotice(page)[0].textContent, /DEMO-1 se cerró\. Ahora escribís al operador global\./)
+  page.button(closedNotice(page)[0], 'Ver borrador').onclick()
+  assert.equal(closedNotice(page)[0].querySelector('textarea').value, 'primero')
+})
+
+test('opening a closed ticket that had no chat yet says nothing false, and can be recovered into', async () => {
+  const page = await operatorPage({ticket:''})
+  page.read(['DEMO-1'])
+  page.open('DEMO-1')
+  page.repaint()
+  page.repaint()
+  assert.equal(page.label, 'Para: Ticket DEMO-1 · cerrado')
+  assert.equal(page.notices.length, 0)
+  const sent = page.send('todavía sirve')
+  assert.deepEqual(page.requests[0].body, {text:'todavía sirve', scope:'thread', task:'DEMO-1'})
+  page.requests[0].fail()
+  await sent
+  page.button(page.notices[0], 'Recuperar texto').onclick()
+  assert.equal(page.draft.value, 'todavía sirve', 'the box is on screen, so the text goes back to it')
+  assert.equal(page.notices.length, 0)
+})
+
+test('the box leaves a ticket that is closed only when the close is news', async () => {
+  const page = await operatorPage()
+  page.read(['DEMO-1'])
+  assert.equal(page.ctx.selected, '')
+  page.open('DEMO-1')
+  page.read(['DEMO-1', 'DEMO-2'])
+  assert.equal(page.ctx.selected, 'DEMO-1')
+  const source = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+  assert.match(source, /closeTickets\(closed\);/)
+})
+
+test('a regroup into a closed ticket lands on a new message and keeps the draft in the notice', async () => {
+  for (const [name, prepare] of Object.entries({
+    'the new key never had a chat':async () => {},
+    'the new key was already retired':async page => {
+      page.open('DEMO-2')
+      page.draft.value = ''
+      page.open('DEMO-1')
+    },
+  })) {
+    const page = await operatorPage({jobs:[...twoThreads(), taskJob('DEMO-2', 'two', {threadId:uuid('e')})]})
+    page.read(['DEMO-2'])
+    await prepare(page)
+    page.toGlobal.onclick()
+    page.thread(0)
+    page.toTicket.onclick()
+    page.draft.value = 'uno'
+    page.ctx.taskKey = key => key === 'DEMO-1' ? 'DEMO-2' : key
+    page.read(['DEMO-2'])
+    assert.equal(page.label, 'Para: Operador global · hilo nuevo', name)
+    const notice = page.notices.find(item => /DEMO-1 ahora/.test(item.textContent))
+    assert.match(notice.textContent, /DEMO-1 ahora es parte de DEMO-2, que está cerrado\. Ahora escribís al operador global\./, name)
+    page.button(notice, 'Ver borrador').onclick()
+    assert.equal(notice.querySelector('textarea').value, 'uno', name)
+    page.open('DEMO-2')
+    assert.equal(page.draft.value, '', 'nothing was carried into the closed chat: ' + name)
+  }
+})
+
+test('a draft carried by a regroup takes the focus, caret and selection with it, only if they were there', async () => {
+  const page = await operatorPage()
+  page.draft.value = 'uno dos'
+  page.draft.focus()
+  page.draft.setSelectionRange(1, 4, 'backward')
+  const old = page.draft
+  page.regroup('DEMO-1', 'DEMO-2')
+  assert.notEqual(page.draft, old)
+  assert.equal(page.ctx.document.activeElement, page.draft)
+  assert.deepEqual([page.draft.selectionStart, page.draft.selectionEnd, page.draft.selectionDirection], [1, 4, 'backward'])
+
+  const away = await operatorPage()
+  away.draft.value = 'uno dos'
+  const other = away.elsewhere()
+  away.regroup('DEMO-1', 'DEMO-2')
+  assert.equal(away.ctx.document.activeElement, other)
+})
+
+test('archiving the ticket from its menu lands on a new message, and the draft is handed over', async () => {
+  const page = await operatorPage({jobs:twoThreads()})
+  page.toGlobal.onclick()
+  page.thread(0)
+  page.toTicket.onclick()
+  page.draft.value = 'antes de archivar'
+  // setArchived: before it leaves the ticket, then again when the list arrives.
+  page.ctx.operatorTicketArchived()
+  page.open('')
+  assert.equal(page.label, 'Para: Operador global · hilo nuevo')
+  page.ctx.hiddenSession = key => key === 'DEMO-1'
+  page.repaint()
+  assert.match(page.notices[0].textContent, /DEMO-1 se archivó\./)
+  assert.equal(page.ctx.operatorEditing(), true)
+  page.button(page.notices[0], 'Cerrar').onclick()
+  assert.equal(page.ctx.operatorEditing(), false, 'an archived draft nobody sees does not hold the reload')
+
+  const global = await operatorPage({jobs:twoThreads()})
+  global.toGlobal.onclick()
+  global.thread(0)
+  global.ctx.operatorTicketArchived()
+  assert.equal(global.label, 'Para: Operador global · hilo #aaaaaaaa', 'a box already on global keeps its thread')
+
+  const source = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+  assert.equal(source.match(/operatorTicketArchived\(\); selectTicket\(''\)/g)?.length, 2)
+})
+
+test('a ticket archived elsewhere keeps the box while it is on screen, and hands the draft over when left', async () => {
+  const page = await operatorPage()
+  page.draft.value = 'pendiente'
+  page.ctx.hiddenSession = key => key === 'DEMO-1'
+  page.repaint()
+  assert.equal(page.label, 'Para: Ticket DEMO-1 · archivado')
+  assert.equal(page.draft.value, 'pendiente')
+  assert.equal(page.notices.length, 0)
+  assert.equal(page.ctx.operatorEditing(), true)
+  page.open('DEMO-2')
+  assert.match(page.notices[0].textContent, /DEMO-1 se archivó\./)
+  assert.doesNotMatch(page.notices[0].textContent, /Ahora escribís/)
+  // Restored: the chat is reachable again and the notice goes once it is on screen.
+  page.ctx.hiddenSession = () => false
+  page.open('DEMO-1')
+  assert.equal(page.label, 'Para: Ticket DEMO-1')
+  assert.equal(page.draft.value, 'pendiente')
+  assert.equal(page.notices.length, 0)
+})
+
+test('a thread dropped while writing to a ticket is named without claiming a new message', async () => {
+  const page = await operatorPage({jobs:twoThreads()})
+  page.toGlobal.onclick()
+  page.thread(0)
+  page.toTicket.onclick()
+  await page.poll({removed:['root']})
+  assert.match(page.notices[0].textContent, /El hilo ya no está disponible\./)
+  assert.doesNotMatch(page.notices[0].textContent, /mensaje nuevo/)
+})
+
+test('text that compose cannot reach stays in the notice', async () => {
+  const page = await operatorPage()
+  const sent = page.send('para el uno')
+  page.open('DEMO-2')
+  page.requests[0].fail()
+  await sent
+  // A screen that does not move to the ticket: its box stays hidden.
+  page.ctx.selectTicket = () => {}
+  const notice = page.notices[0]
+  page.button(notice, 'Recuperar texto').onclick()
+  assert.equal(notice.querySelector('textarea').value, 'para el uno')
+  assert.ok(page.notices.includes(notice))
+})
+
+test('the buttons of a notice stay in one group that does not wrap', async () => {
+  const page = await operatorPage()
+  const sent = page.send('algo')
+  page.requests[0].fail()
+  await sent
+  const group = page.notices[0].querySelector('.operator-notice-actions')
+  assert.deepEqual(group.querySelectorAll('button').map(button => button.textContent), ['Recuperar texto', 'Cerrar'])
+  const source = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+  assert.match(source, /#operator-alerts \.operator-notice-actions \{ flex:none; display:flex; flex-wrap:nowrap;/)
+  assert.doesNotMatch(source, /\.operator-notice > button/)
 })

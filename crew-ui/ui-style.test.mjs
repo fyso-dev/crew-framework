@@ -140,7 +140,7 @@ test('touch targets keep 44 px against every later or stronger rule', () => {
     archivedToggle:{tag:'summary', is:['#archived-summary'], within:['#project-nav', '#archived-sessions']},
     taskFilter:{tag:'select', is:['#task-filter'], within:['#project-nav']},
     compact:button(['.pill', '.line', '.sm'], ['#personal-note']),
-    notice:button([], ['#operator-alerts', '.operator-notice', '#operator-chat']),
+    notice:button([], ['#operator-alerts', '.operator-notice', '.operator-notice-actions', '#operator-chat']),
     step:button(['.step-chip'], ['.flow-stepper', '#task-pipeline']),
     back:button(['.operator-thread-back'], ['#operator-chat']),
     conversationBack:button(['.operator-thread-back'], ['#conversations']),
