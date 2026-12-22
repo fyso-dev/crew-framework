@@ -28,6 +28,62 @@ const contrast = (one, two) => {
 /** Declarations of the rules naming the selector exactly, optionally inside one at-rule. */
 const declared = (selector, text = css) => rules(text)
   .filter(rule => rule.selector.split(/,(?![^(]*\))/).some(part => part.trim() === selector)).map(rule => rule.body).join(';')
+/** Selector lists split on top-level commas and compounds on top-level combinators. */
+const split = (text, separator) => {
+  const parts = []
+  let depth = 0, from = 0
+  for (let at = 0; at < text.length; at++) {
+    if ('(['.includes(text[at])) depth++
+    else if (')]'.includes(text[at])) depth--
+    else if (!depth && separator.test(text[at])) { parts.push(text.slice(from, at)); from = at + 1 }
+  }
+  return [...parts, text.slice(from)].map(part => part.trim()).filter(Boolean)
+}
+const compare = (one, two) => one[0] - two[0] || one[1] - two[1] || one[2] - two[2]
+const specificity = selector => {
+  const total = [0, 0, 0]
+  const add = other => other.forEach((value, at) => { total[at] += value })
+  let rest = selector.replace(/:(is|not|has|where)\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)/g, (_, name, list) => {
+    if (name !== 'where') add(split(list, /,/).map(specificity).sort(compare).at(-1))
+    return '*'
+  })
+  const take = (pattern, at) => { rest = rest.replace(pattern, () => { total[at]++; return '*' }) }
+  take(/\[[^\]]*\]/g, 1)
+  take(/::[\w-]+/g, 2)
+  take(/:[\w-]+(\([^)]*\))?/g, 1)
+  take(/#[\w-]+/g, 0)
+  take(/\.[\w-]+/g, 1)
+  take(/(?<![\w*-])[a-z][\w-]*/gi, 2)
+  return total
+}
+/** Every selector of the style block on its own, in source order. */
+const flat = rules(css).flatMap(({selector, body}, order) => split(selector, /,/).map(part => ({part, body, order})))
+const compounds = part => split(part.replace(/\s*([>+~])\s*/g, ' '), /\s/)
+/** Whether the compound can select the element; states such as :hover are conditions, not identity. */
+const fits = (compound, element) => {
+  if (compound.includes('::')) return false
+  let rest = compound
+  const lists = []
+  rest = rest.replace(/:(is|where)\(((?:[^()]|\([^()]*\))*)\)/g, (_, name, list) => { lists.push(split(list, /,/)); return '' })
+  rest = rest.replace(/:(not|has)\((?:[^()]|\([^()]*\))*\)/g, '').replace(/:[\w-]+(\([^)]*\))?/g, '')
+  const tag = rest.match(/^[a-z][\w-]*/i)?.[0]
+  return (!tag || tag === element.tag) &&
+    [...rest.matchAll(/[#.][\w-]+|\[[^\]]*\]/g)].every(([token]) => element.is.includes(token.replace(/["']/g, ''))) &&
+    lists.every(list => list.some(option => fits(option, element)))
+}
+/** The rule subject is the element and each ancestor compound names something around it. */
+const matches = (part, element) => {
+  const chain = compounds(part)
+  return fits(chain.at(-1), element) && chain.slice(0, -1).every(ancestor =>
+    (ancestor.match(/:is\(([^)]*)\)/)?.[1].split(',') ?? [ancestor])
+      .some(option => [...option.matchAll(/[#.][\w-]+/g)].every(([token]) => element.within.includes(token))))
+}
+/** The declaration that wins the cascade for the element, as if every media query applied. */
+const winner = (element, property) => flat
+  .filter(rule => values(rule.body, property).length && matches(rule.part, element))
+  .sort((one, two) => compare(specificity(one.part), specificity(two.part)) || one.order - two.order)
+  .map(rule => values(rule.body, property).at(-1)).at(-1)
+const button = (is, within = []) => ({tag:'button', is, within})
 const touch = css.match(/@media\s*\(any-pointer:coarse\)\s*\{((?:[^{}]*\{[^{}]*\})*)[^{}]*\}/g)?.join('\n') ?? ''
 
 test('text is at least 12 px, except counters at 11 px', () => {
@@ -72,13 +128,60 @@ test('buttons are 32 px, 28 px compact and 44 px on touch', () => {
   }
 })
 
+test('touch targets keep 44 px against every later or stronger rule', () => {
+  const submit = '[type=submit]'
+  const targets = {
+    pill:button(['.pill', '.soft']),
+    compact:button(['.pill', '.line', '.sm'], ['#personal-note']),
+    notice:button([], ['#operator-alerts', '.operator-notice', '#operator-chat']),
+    taskNotice:button([], ['#operator-alerts', '.operator-notice', '#task-chat']),
+    step:button(['.step-chip'], ['.flow-stepper', '#task-pipeline']),
+    back:button(['.operator-thread-back'], ['#operator-chat']),
+    conversationBack:button(['.operator-thread-back'], ['#conversations']),
+    jump:button(['.jump-latest'], ['#operator-widget']),
+    send:button(['.pill', '.soft', submit], ['#operator-compose', '#operator-chat']),
+    taskSend:button(['.pill', '.soft', submit], ['#task-chat']),
+    reply:button([submit], ['#operator-chat', '.operator-job', '.operator-inline']),
+    taskReply:button([submit], ['#task-chat', '.operator-job', '.operator-inline']),
+    respond:button(['.operator-reply'], ['#operator-chat', '.operator-job', '.operator-actions']),
+    taskRespond:button(['.operator-reply'], ['#task-chat', '.operator-job', '.operator-actions']),
+    catalog:button([], ['#catalog-controls']),
+  }
+  assert.deepEqual(Object.entries(targets).map(([name, element]) => [name, winner(element, 'min-height')])
+    .filter(([, height]) => !(Number.parseFloat(height) >= 44)), [])
+})
+
+test('no rule outranks the disabled field colors', () => {
+  const disabled = flat.find(rule => rule.part === ':is(input,select,textarea):disabled')
+  const ids = [...html.matchAll(/<(?:input|select|textarea)\b[^>]*\bid="([^"]+)"/g)].map(([, id]) => '#' + id)
+  const field = compound => !compound.includes('::') && !compound.includes(':disabled') &&
+    (/(^|[(,])(input|select|textarea)(?![\w-])/.test(compound.replace(/:(not|has)\([^)]*\)/g, '')) ||
+      ids.some(id => new RegExp(id + '(?![\\w-])').test(compound)))
+  const painted = flat.filter(rule => field(compounds(rule.part).at(-1)) &&
+    ['color', 'background', 'background-color'].some(property => values(rule.body, property).length))
+  assert.ok(painted.length)
+  assert.deepEqual(painted.filter(({part, order}) => {
+    const rank = compare(specificity(part), specificity(disabled.part))
+    return rank > 0 || (rank === 0 && order > disabled.order)
+  }).map(rule => rule.part), [])
+})
+
 test('disclosures outside cards share one chevron', () => {
   for (const scope of ['.task-header','#narrative-pane','#thread-pane','#operator-chat','#review-queue','#archived-sessions']) {
     const hidden = rules(css).filter(rule => /summary::-webkit-details-marker$/.test(rule.selector) && rule.selector.includes(scope))
     assert.ok(hidden.some(rule => /display:none/.test(rule.body)), scope + ' native marker')
     const chevron = rules(css).filter(rule => /summary::before$/.test(rule.selector) && rule.selector.includes(scope))
     assert.equal(chevron.filter(rule => /border-width:0 1\.5px 1\.5px 0/.test(rule.body)).length, 1, scope + ' chevron')
+    // It turns when open, also where the container is the <details> itself.
+    const own = new RegExp('<details id="' + scope.slice(1) + '"').test(html)
+    assert.ok(flat.some(({part, body}) => /rotate\(45deg\)/.test(body) && (own
+      ? part === scope + '[open] > summary::before'
+      : part.includes(scope) && part.endsWith(' details[open] > summary::before'))), scope + ' open chevron')
   }
+})
+
+test('an interrupted Gantt span is amber, like its label', () => {
+  assert.match(declared('.gantt-piece[data-tone=interrupted]'), /background:var\(--fy-warn\)/)
 })
 
 test('drop shadows are only on menus, dialogs and the floating button', () => {

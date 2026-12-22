@@ -431,6 +431,7 @@ test('the page shows one status per ticket and closes a finished run with its st
   assert.equal(interrupted.length,1)
   assert.match(body(interrupted[0]),/Interrumpido/)
   assert.doesNotMatch(body(interrupted[0]),/La ejecución falló/)
+  assert.deepEqual(classed(interrupted[0],'gantt-piece').map(piece => piece.dataset.tone),['interrupted'])
 
   location.hash = 'view=progress&ticket=PROBABLE'
   hashchange()
@@ -440,6 +441,23 @@ test('the page shows one status per ticket and closes a finished run with its st
   hashchange()
   assert.deepEqual(all('#progress',node => /Estado sin confirmar/.test(node.textContent ?? '') && /pill/.test(node.className ?? ''))
     .map(node => node.className.trim()),['pill','pill sm'])
+})
+
+test('the merge action replaces Iniciar, so the header never has two primary buttons', async () => {
+  const {html,data} = ticketChatFixture()
+  const merged = {task:'ONE',flow:'demo',status:'completed',step:1,steps:[{status:'qa',agent:'developer'}],session:'ONE',reason:'',
+    after:[],completionJobs:[],attemptId:'job',board:{type:'PullRequest',status:'synced',ref:'org/repo#1'},
+    timeline:[{event:'completed',step:1,jobId:'job',session:'ONE',at:new Date(Date.UTC(2026,0,1)).toISOString()}]}
+  const fixture = roleUi(html,{...data,flowPolicy:{strict:true,allowStandalone:true},flowOwned:{ONE:true},flows:[merged],
+    taskStatuses:{ONE:'qa'},taskStatusLabels:{qa:'En QA',done:'Listo'},taskTransitions:{qa:['done']}},{hash:'ticket=ONE'})
+  fixture.document.documentElement.dataset.operator = 'true'
+  await fixture.ui.refresh()
+  const merge = fixture.select('#verify-merge'), start = fixture.select('#open-start-session')
+  assert.equal(merge.hidden,false)
+  assert.equal(start.hidden,true)
+  fixture.click(fixture.select('#sessions').children.find(button => button.dataset.ticket === 'TWO'))
+  assert.equal(merge.hidden,true)
+  assert.equal(start.hidden,false)
 })
 
 test('project refresh keeps notes local to each task and updates runner warnings', async () => {
