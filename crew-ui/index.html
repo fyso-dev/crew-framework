@@ -525,9 +525,25 @@ details[open] > summary .more::before { content:"Ocultar"; }
 #schedule-jobs li small { display:block; }
 #schedule-jobs code { font:12px var(--fy-mono); }
 #flows .flow-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px; justify-content:space-between; }
+/* What stops the ticket, and the next action. */
+#ticket-notice { display:grid; justify-items:start; gap:8px; padding:12px 16px; border-radius:var(--fy-r4); overflow-wrap:anywhere; }
+#ticket-notice[data-tone=down] { background:var(--fy-down-bg); }
+#ticket-notice[data-tone=warn] { background:var(--fy-warn-bg); }
+#ticket-notice[data-tone=quiet] { position:relative; padding-block:0; color:var(--fy-mute); font-size:13px; }
+#ticket-notice :is(p,ul) { margin:0; }
+#ticket-notice .notice-title { font-size:15px; font-weight:600; line-height:20px; }
+#ticket-notice[data-tone=down] .notice-title { color:var(--fy-down); }
+#ticket-notice[data-tone=warn] .notice-title { color:var(--fy-warn); }
+/* The pill already names a quiet state: the title is only announced. */
+#ticket-notice[data-tone=quiet] .notice-title { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+#ticket-notice :is(.notice-body,.notice-details) { max-width:80ch; white-space:pre-wrap; }
+#ticket-notice .notice-details { display:grid; gap:4px; padding:0; list-style:none; font-size:13px; }
+#ticket-notice .notice-actions { display:flex; flex-wrap:wrap; gap:8px; }
+#ticket-notice .notice-feedback { font-size:13px; }
+#ticket-notice .notice-approval { justify-self:stretch; max-width:80ch; }
+#ticket-notice .flow-approval { margin:0; padding:0; background:none; }
 #task-gantt { background:var(--fy-surface); border:1px solid var(--fy-line); border-radius:var(--fy-r4); padding:8px; }
-#task-gantt > :not(.gantt,.flow-approval) { padding-inline:8px; }
-#task-gantt > .flow-approval { margin-inline:8px; }
+#task-gantt > :not(.gantt) { padding-inline:8px; }
 #task-gantt > strong { display:block; font-size:15px; line-height:20px; }
 #task-gantt .gantt { max-height:22dvh; overflow:auto; }
 @media(min-width:851px) {
@@ -1091,7 +1107,7 @@ main:has(> #conversations:not([hidden])) > #conversations { flex:1 1 auto; min-h
 main:has(> #conversations:not([hidden])) > .task-header { flex-direction:row; flex-wrap:wrap; justify-content:flex-start; align-items:center; gap:8px 12px; padding:0 16px; }
 main:has(> #conversations:not([hidden])) > .task-header::after { content:""; order:2; flex:0 0 100%; height:0; margin-top:-8px; }
 main:has(> #conversations:not([hidden])) .task-header-copy { display:contents; }
-main:has(> #conversations:not([hidden])) h1 { order:1; }
+main:has(> #conversations:not([hidden])) :is(h1,#ticket-state) { order:1; }
 main:has(> #conversations:not([hidden])) #lead { order:1; flex:1 1 0; min-width:120px; margin:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; line-height:16px; color:var(--fy-mute); }
 main:has(> #conversations:not([hidden])) #personal-note { order:1; flex:none; margin:0; }
 main:has(> #conversations:not([hidden])) #personal-note[open] { flex:1 1 100%; }
@@ -1187,7 +1203,7 @@ main:has(> #conversations:not([hidden])) :is(#task-chat,#task-handoff) > summary
 <details id="archived-sessions" hidden><summary id="archived-summary"></summary><button type="button" class="pill line" id="restore-uuid-sessions" hidden>Restaurar sesiones UUID</button><ul id="archived-list"></ul></details></aside>
 <div id="nav-resizer" role="separator" aria-orientation="vertical" aria-controls="project-nav" aria-label="Ancho de navegación" tabindex="0" title="Arrastrá para ajustar el ancho. Doble clic o Enter para restablecer"></div>
 <main>
-<div class="page-head task-header"><div class="task-header-copy"><h1 id="heading">Tu equipo está en marcha</h1><p class="lead" id="lead"></p><details id="personal-note" hidden>
+<div class="page-head task-header"><div class="task-header-copy"><h1 id="heading">Tu equipo está en marcha</h1><span id="ticket-state" class="pill" hidden></span><p class="lead" id="lead"></p><details id="personal-note" hidden>
 <summary>Nota personal</summary>
 <textarea rows="4" aria-label="Nota personal de la tarea" aria-describedby="note-scope" autocomplete="off" spellcheck="false"></textarea>
 <div class="note-meta"><span id="note-scope">Solo en este navegador</span><span role="status"></span>
@@ -1198,6 +1214,7 @@ main:has(> #conversations:not([hidden])) :is(#task-chat,#task-handoff) > summary
 <div id="operator-destination"><select aria-label="Hilos sin tarea"></select></div>
 </details>
 <details id="task-handoff" class="panel" hidden><summary>Última entrega</summary><div></div></details></div>
+<section id="ticket-notice" hidden></section>
 <section id="task-gantt" hidden></section>
 <section id="crew-strip" aria-label="Quién está trabajando" hidden></section>
 <div id="conversations" class="split">
@@ -1631,7 +1648,7 @@ function renderTicketPlacement() {
   const outside = Object.entries(placements).filter(([, place]) => place.ticket === selected && place.state === 'outside');
   const unknown = Object.values(placements).filter(place => place.ticket === selected && place.state === 'unknown').length;
   const missing = etendo && /^ETP-\d+$/.test(selected) && Array.isArray(worktreeReady) && !worktreeReady.includes(selected);
-  const locks = etendo && selected ? taskLocks.filter(lock => lock.ticket === selected && lock.state !== 'alive') : [];
+  const locks = etendo && selected ? taskLocks.filter(lock => lock.ticket === selected && lock.state === 'stale') : [];
   const signature = JSON.stringify([etendo, selected, missing, outside, unknown, locks, ticketFeedback[selected]]);
   if (signature === ticketPanelSignature) return;
   ticketPanelSignature = signature;
@@ -1657,10 +1674,9 @@ function renderTicketPlacement() {
     row.append(create);
     panel.append(row);
   }
-  const staleLocks = locks.filter(lock => lock.state === 'stale');
   const taskName = {session:'La sesión', create_worktree:'La creación del worktree', relocate:'El traslado'};
   const causeText = {pid_not_found:'su proceso (pid ' , pid_reused:'su pid ya pertenece a otro proceso (pid '};
-  for (const lock of staleLocks) {
+  for (const lock of locks) {
     const row = element('div', undefined, 'wt-row bad');
     row.append(element('span', 'Obsoleta', 'placement-flag stale-badge'),
       element('span', (taskName[lock.kind] ?? 'La tarea') + (lock.sessionId ? ' ' + lock.sessionId.slice(0, 8) : '') + ' ya no está en ejecución: ' + (causeText[lock.cause] ?? '') + (lock.pid ?? '') + (lock.cause === 'pid_not_found' ? ') ya no existe.' : ').') + ' Sigue bloqueando el ticket hasta que se libere.'));
@@ -1674,12 +1690,6 @@ function renderTicketPlacement() {
       } catch (error) { report(error.message, 'bad'); }
     };
     row.append(release);
-    row.title = row.textContent;
-    panel.append(row);
-  }
-  for (const lock of locks.filter(lock => lock.state === 'unknown')) {
-    const row = element('div', undefined, 'wt-row warn');
-    row.append(element('span', 'Estado incierto', 'placement-flag'), element('span', 'No se puede comprobar si la tarea ' + (lock.sessionId ? lock.sessionId.slice(0, 8) + ' ' : '') + 'sigue en ejecución (' + lock.cause + '). No se libera sola.'));
     row.title = row.textContent;
     panel.append(row);
   }
@@ -2721,6 +2731,7 @@ function flowAgo(value) {
   return ago(Math.floor(days / 365),'año','años');
 }
 const flowOpen = new Map(), flowStepChoice = new Map();
+let flowReveal = '';   // run to scroll to when Flujos is opened from a ticket
 function flowToggle(label) {
   const button = element('button',undefined,'flow-toggle');
   button.type = 'button';
@@ -2863,9 +2874,11 @@ async function retryFlowStep(item) {
     : '¿Relanzar el paso ' + item.step + ' de ' + item.task + ' con ' + item.steps[item.step - 1].agent +
     '? Se encolará otro intento de la misma versión.' + (devVersion && !schedulerControl?.running ? ' El programador de DEV no figura activo.' : '');
   if (!window.confirm(message)) return;
+  // The retry can be started from the ticket or from Flujos.
+  const show = () => { renderProjectFlows(); renderTicketNotice(ticketNoticeVisible); };
   retryingFlows.add(item.task);
   flowFeedback.set(item.task,item.recoverExit ? 'Revalidando…' : 'Encolando…');
-  renderProjectFlows();
+  show();
   try {
     await sessionRequest('flow-retry',{task:item.task,attemptId:item.attemptId});
     flowFeedback.set(item.task,item.recoverExit ? 'Se revisó la salida original.' : 'Se solicitó un nuevo intento.');
@@ -2874,7 +2887,7 @@ async function retryFlowStep(item) {
     flowFeedback.set(item.task,flowReason(error.message));
   } finally {
     retryingFlows.delete(item.task);
-    if (flowsView()) renderProjectFlows();
+    show();
   }
 }
 const ganttClock = new Intl.DateTimeFormat('es-AR',{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
@@ -3053,14 +3066,18 @@ function boardSync(board) {
   return panel;
 }
 const approvalDrafts = new Map(), deciding = new Set(), approvalFeedback = new Map();
-function approvalCard(item) {
+// Inside the ticket notice, its title and its "Ver flujo" button replace the card's heading and link.
+function approvalCard(item,inNotice = false) {
   const {task,approval} = item;
   const {requestId,attemptId,action,target,commit,summary,risk} = approval;
   const box = element('section',undefined,'flow-approval');
   const fields = element('dl');
-  const destination = element('a',flowsView() ? 'Ver tarea · ' + task : 'Ver flujos','session-link');
-  destination.href = flowsView() ? '#' + new URLSearchParams({ticket:task}) : '#view=flows';
-  box.append(element('h4','Por aprobar · ' + action),destination,fields);
+  if (!inNotice) {
+    const destination = element('a',flowsView() ? 'Ver tarea · ' + task : 'Ver flujos','session-link');
+    destination.href = flowsView() ? '#' + new URLSearchParams({ticket:task}) : '#view=flows';
+    box.append(element('h4','Por aprobar · ' + action),destination);
+  }
+  box.append(fields);
   for (const [label,value] of [['Acción',action],['Destino',target],['Commit',commit],['Resumen',summary],['Riesgo',risk]]) {
     const field = element('dd');
     if (label === 'Destino' && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:pull|issues)\/\d+\/?$/.test(value)) {
@@ -3131,18 +3148,111 @@ function renderTaskGantt(visible) {
   const chart = flowGantt(item,known,true);
   panel.replaceChildren(element('strong',item.flow + ' · Paso ' + item.step + ' de ' + item.steps.length),chart);
   if (item.dagu) panel.append(element('small',daguRunDetails(item.dagu),'muted'));
-  if (item.status === 'approval' && item.approval) panel.append(approvalCard(item));
-  if (item.status === 'waiting-ci' && item.ciWait) panel.append(element('p',flowCiNotice(item.ciWait),'muted'));
-  if (Object.hasOwn(daguReasons,item.reason)) panel.append(element('p',flowReason(item.reason),'flow-reason'));
-  else if (item.reason === 'Approval HEAD changed or target ambiguous') panel.append(element('p',
-    'El commit cambió o el destino es ambiguo. No se autorizó la acción.', 'flow-reason'));
-  else if (item.status === 'blocked') panel.append(element('p',item.returnLimitReached
-    ? 'Flujo bloqueado por límite de devoluciones. Revisá la autorización del supervisor en Flujos.'
-    : 'Flujo bloqueado. Revisá el motivo en Flujos.', 'flow-reason'));
   if (item.board) panel.append(boardSync(item.board));
   chart.scrollTop = scroll;
   taskGanttSignature = signature;
 }
+// ticket-notice:start
+function ticketInput(key,flow) {
+  return {flow, locks:taskLocks.filter(lock => lock.ticket === key), queue:reviewQueue.find(item => item.ticket === key),
+    taskStatus:taskStatus(key), taskLabel:taskStatusLabels[taskStatus(key)],
+    steps:progressData.filter(ticket => taskKey(ticket.session) === key).flatMap(ticket => ticket.steps)};
+}
+/** The latest execution with a conversation to read: the flow's own stage runs come first. */
+function latestExecution(ticket) {
+  const readable = new Map();
+  for (const event of all) {
+    if (!event.sessionId || event.type === 'activity' || taskKey(event.session) !== ticket) continue;
+    readable.set(event.sessionId,Math.max(readable.get(event.sessionId) ?? 0,Date.parse(event.time) || 0));
+  }
+  const timeline = flows?.find(run => run.task === ticket)?.timeline ?? [];
+  return timeline.findLast(event => readable.has(event.sessionId))?.sessionId ??
+    [...readable].sort((a,b) => a[1] - b[1]).at(-1)?.[0] ?? '';
+}
+function openExecution(ticket,session) {
+  const hash = new URLSearchParams({ticket,session}).toString();
+  if (location.hash.slice(1) !== hash) { location.hash = hash; return; }
+  // Already open: the address does not change, so move there.
+  threadPane.scrollIntoView({block:'nearest'});
+  threadBack.focus();
+}
+function showFlowRun(task) {
+  flowOpen.set('r:' + task,true);
+  flowReveal = task;
+  runSignature = undefined;
+  location.hash = 'view=flows';
+}
+let ticketNoticeNodes, ticketNoticeVisible = false;
+// Built once and updated in place: a poll must not move focus or announce the same notice again.
+function noticeNodes(panel) {
+  if (ticketNoticeNodes) return ticketNoticeNodes;
+  const title = element('strong',undefined,'notice-title');
+  title.setAttribute('role','status');
+  const body = element('p',undefined,'notice-body'), approval = element('div',undefined,'notice-approval'), details = element('ul',undefined,'notice-details');
+  const actions = element('div',undefined,'notice-actions'), feedback = element('p',undefined,'notice-feedback');
+  const retry = element('button',undefined,'pill soft'), thread = element('button','Ver conversación','pill line'), run = element('button','Ver flujo','pill line');
+  for (const button of [retry,thread,run]) button.type = 'button';
+  actions.append(retry,thread,run);
+  panel.append(title,body,approval,details,actions,feedback);
+  return ticketNoticeNodes = {title,body,approval,details,actions,feedback,retry,thread,run,shown:{}};
+}
+function setText(node,text) {
+  if (node.textContent !== text) node.textContent = text;
+  node.hidden = !text;
+}
+function renderTicketNotice(visible) {
+  ticketNoticeVisible = visible;
+  const key = visible && selected ? taskKey(selected) : '';
+  const flow = key ? flows?.find(run => run.task === key) : undefined;
+  const input = key && ticketInput(key,flow);
+  const status = input && ticketStatus(input);
+  // Seguimiento is not titled with the ticket, so its status would have nothing to qualify.
+  const pill = document.querySelector('#ticket-state');
+  setText(pill,status && !progressView() ? status.label : '');
+  pill.className = 'pill' + (status?.tone ? ' ' + (status.tone === 'live' ? 'soft' : status.tone) : '');
+  const stage = flow?.steps?.[flow.step - 1];
+  // Stage labels such as "En revisión" already carry the preposition of the title.
+  const notice = input ? ticketNotice({...input, stageName:stage ? flowStageName(stage.status).replace(/^En /,'') : ''}) : null;
+  const panel = document.querySelector('#ticket-notice');
+  panel.hidden = !notice;
+  if (!notice) return;
+  const nodes = noticeNodes(panel);
+  const {shown} = nodes;
+  panel.dataset.tone = notice.tone;
+  setText(nodes.title,notice.title);
+  setText(nodes.body,notice.body);
+
+  const approval = flow?.status === 'approval' && flow.approval ? JSON.stringify([key,flow.step,flow.approval]) : '';
+  if (approval !== shown.approval) {
+    shown.approval = approval;
+    nodes.approval.replaceChildren(...approval ? [approvalCard(flow,true)] : []);
+  }
+  nodes.approval.hidden = !approval;
+
+  const details = JSON.stringify(notice.details);
+  if (details !== shown.details) {
+    shown.details = details;
+    nodes.details.replaceChildren(...notice.details.map(({title,body}) => {
+      const item = element('li');
+      item.append(element('strong',title),body ? ' · ' + body : '');
+      return item;
+    }));
+  }
+  nodes.details.hidden = !notice.details.length;
+
+  const quiet = notice.tone === 'quiet';
+  setText(nodes.retry,notice.retry?.label ?? '');
+  nodes.retry.disabled = retryingFlows.has(key);
+  nodes.retry.onclick = () => retryFlowStep(flow);
+  const session = latestExecution(key);
+  nodes.thread.hidden = !session;
+  nodes.thread.onclick = () => openExecution(key,session);
+  nodes.run.hidden = !flow;
+  nodes.run.onclick = () => showFlowRun(key);
+  nodes.actions.hidden = quiet;
+  setText(nodes.feedback,flow && !quiet ? flowFeedback.get(key) ?? '' : '');
+}
+// ticket-notice:end
 function flowAudit(item) {
   const details = element('details');
   details.dataset.step = JSON.stringify(['audit',item.task]);
@@ -3177,6 +3287,7 @@ function flowRunRow(item,serial,known) {
   const total = item.steps.length;
   const card = element('article',undefined,'card flow-compact flow-run');
   card.dataset.status = item.status;
+  card.dataset.task = item.task;
   const bodyId = 'flow-run-body-' + serial;
   const head = element('div',undefined,'run-head');
   const toggle = flowToggle('Detalle de ' + item.task);
@@ -3313,6 +3424,12 @@ function renderProjectFlows() {
     ? 'Todavía no se inició ningún flujo.' : 'No se pudieron leer las ejecuciones.','muted'));
   restore(runs,openRuns);
   runSignature = current;
+  if (flowReveal && flowsView()) {
+    const card = [...runs.children].find(node => node.dataset.task === flowReveal);
+    card?.scrollIntoView({block:'nearest'});
+    card?.querySelector('button')?.focus({preventScroll:true});
+    flowReveal = '';
+  }
 }
 let flowPolicy = {}, flowOwned = {};
 const isFlowOwned = key => !!key && Object.hasOwn(flowOwned,taskKey(key)) && flowOwned[taskKey(key)] === true;
@@ -3670,9 +3787,7 @@ function render(force = false) {
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   const flowByTask = new Map((flows ?? []).map(run => [run.task,run]));
-  const sidebarStatus = key => ticketStatus({flow:flowByTask.get(key), locks:taskLocks.filter(lock => lock.ticket === key),
-    queue:reviewQueue.find(item => item.ticket === key), taskStatus:taskStatus(key), taskLabel:taskStatusLabels[taskStatus(key)],
-    steps:progressData.filter(ticket => taskKey(ticket.session) === key).flatMap(ticket => ticket.steps)});
+  const sidebarStatus = key => ticketStatus(ticketInput(key,flowByTask.get(key)));
   const focusedTicket = document.activeElement?.dataset.ticket;
   sessions.replaceChildren(...['', ...filterSessions(keys)].map(key => {
     const button = element('button', undefined, 'navitem');
@@ -3749,6 +3864,7 @@ function render(force = false) {
   document.querySelector('#sessions-nav').setAttribute('aria-current', showSessions ? 'page' : 'false');
   renderSessionControls(showSessions, keys);
   renderNote(showSessions);
+  renderTicketNotice(showSessions || showProgress);
   renderTaskGantt(showSessions || showProgress);
   const improveCount = document.querySelector('#improve-count');
   improveCount.textContent = String((optimization.improvements ?? []).length);

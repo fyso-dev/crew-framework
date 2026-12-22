@@ -1,0 +1,280 @@
+import assert from 'node:assert/strict'
+import {readFile} from 'node:fs/promises'
+import {test} from 'node:test'
+import {runInNewContext} from 'node:vm'
+
+import {flowReason, flowStates, retryAction, ticketNotice, ticketStatus} from './ticket-status.mjs'
+
+const html = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+const section = (start, end) => {
+  const from = html.indexOf(start), to = html.indexOf(end)
+  assert.ok(from >= 0 && to > from, start + ' … ' + end)
+  return html.slice(from, to)
+}
+const source = [
+  section('const ticketFeedback', 'let queueSignature;'),
+  section('const retryingFlows', 'function flowVersionLabel'),
+  section('async function retryFlowStep', 'const ganttClock'),
+  section('const approvalDrafts', 'function flowAudit'),
+].join('\n') + '\nthis.state = {approvalDrafts, retryingFlows, flowFeedback}'
+
+class FakeNode {
+  children = []
+  dataset = {}
+  style = {}
+  hidden = false
+  disabled = false
+  writes = 0
+  constructor(tag, text = '') { this.tag = tag; this.text = text }
+  get textContent() { return this.text + this.children.map(child => child.textContent).join('') }
+  set textContent(value) { this.children = []; this.text = String(value); this.writes++ }
+  get childElementCount() { return this.children.length }
+  append(...items) { this.children.push(...items.map(item => item instanceof FakeNode ? item : new FakeNode('#text', String(item)))) }
+  replaceChildren(...items) { this.children = []; this.text = ''; this.append(...items) }
+  setAttribute(name, value) { this[name] = value }
+  all() { return [this, ...this.children.flatMap(child => child.all())] }
+  querySelector(selector) { return this.all().find(node => node.tag === selector) }
+  /** Text and controls a person can reach: hidden branches are skipped. */
+  shown() { return this.hidden ? [] : [this, ...this.children.flatMap(child => child.shown())] }
+}
+
+const ticket = 'ETP-123'
+const stageSession = '12345678-abcd-4321-abcd-123456789000'
+const steps = ['context', 'dev', 'review', 'qa', 'push'].map(status => ({status, agent:status}))
+const flow = extra => ({task:ticket, flow:'demo', status:'blocked', step:5, steps, reason:'CREW_RESULT: BLOCKED',
+  attemptId:'attempt-1', canRetry:true, timeline:[{event:'blocked', step:5, sessionId:stageSession}], ...extra})
+const approval = {requestId:'request-1', attemptId:'attempt-1', action:'push', target:'example/demo:feature',
+  commit:'0123abc', summary:'Fixture', risk:'External change'}
+const message = (sessionId, time) => ({session:ticket, sessionId, time, type:'message', text:'hola'})
+
+function fixture(run = flow(), {view = ''} = {}) {
+  const nodes = new Map(['ticket-notice', 'ticket-state', 'ticket-worktree', 'task-gantt'].map(id => [id, new FakeNode('section')]))
+  const calls = {projects:0, requests:[], reloads:0, confirmed:true}
+  const ctx = {
+    document:{querySelector:selector => nodes.get(selector.slice(1)), querySelectorAll:() => [], activeElement:null},
+    window:{confirm:() => calls.confirmed}, location:{hash:'#ticket=' + ticket}, URLSearchParams, Date, JSON,
+    element:(tag, text, className) => Object.assign(new FakeNode(tag, text ?? ''), className && {className}),
+    ticketStatus, ticketNotice, retryAction, flowReason, flowStates, taskKey:key => key,
+    taskStatus:() => 'push', taskStatusLabels:{push:'Publicación'}, flowStageName:code => code === 'push' ? 'Publicación' : code,
+    selected:ticket, flows:run ? [run] : [], all:[message(stageSession, '2026-12-22T10:00:00Z')], progressData:[],
+    taskLocks:[], reviewQueue:[], placements:{}, etendo:true, worktreeReady:[ticket],
+    flowOpen:new Map(), runSignature:'built', flowReveal:'',
+    flowsView:() => view === 'flows', progressView:() => view === 'progress',
+    renderProjectFlows:() => calls.projects++,
+    sessionRequest:async (path, body) => { calls.requests.push([path, body]) },
+    reload:async () => { calls.reloads++ },
+    threadBack:{focus:() => {}}, threadPane:{scrollIntoView:() => {}},
+    flowGantt:() => new FakeNode('div'), relatedExecutions:() => [], boardSync:() => new FakeNode('div'),
+    daguRunDetails:() => '', devVersion:undefined, schedulerControl:null,
+  }
+  runInNewContext(source, ctx)
+  const notice = nodes.get('ticket-notice')
+  return {
+    ctx, calls, notice, pill:nodes.get('ticket-state'), node:id => nodes.get(id),
+    render:(visible = true) => ctx.renderTicketNotice(visible),
+    buttons:() => notice.shown().filter(node => node.tag === 'button'),
+    labels() { return this.buttons().map(button => button.textContent) },
+    button(label) { return this.buttons().find(button => button.textContent === label) },
+    title:() => notice.all().find(node => node.role === 'status' && node.className === 'notice-title'),
+    text:() => notice.shown().map(node => node.text).join('\n'),
+  }
+}
+
+test('a blocked ticket shows its status, its cause and the next actions', () => {
+  const page = fixture()
+  page.render()
+  assert.equal(page.notice.hidden, false)
+  assert.equal(page.notice.dataset.tone, 'down')
+  assert.equal(page.pill.hidden, false)
+  assert.equal(page.pill.textContent, 'Bloqueado')
+  assert.equal(page.pill.className, 'pill down')
+  assert.equal(page.title().textContent, 'Bloqueado en Publicación')
+  assert.match(page.text(), /El agente se detuvo\. Leé su último mensaje\./)
+  assert.deepEqual(page.labels(), ['Relanzar paso 5', 'Ver conversación', 'Ver flujo'])
+  assert.deepEqual(page.buttons().map(button => button.className), ['pill soft', 'pill line', 'pill line'])
+  assert.deepEqual(page.notice.all().filter(node => node.role === 'status').map(node => node.className), ['notice-title'])
+})
+
+test('the retry button follows the Flujos condition and wording', () => {
+  const without = fixture(flow({canRetry:false}))
+  without.render()
+  assert.deepEqual(without.labels(), ['Ver conversación', 'Ver flujo'])
+  const recover = fixture(flow({recoverExit:true}))
+  recover.render()
+  assert.equal(recover.labels()[0], 'Revalidar salida')
+})
+
+test('a stage named "En …" does not repeat the preposition', () => {
+  const page = fixture()
+  page.ctx.flowStageName = () => 'En revisión'
+  page.render()
+  assert.equal(page.title().textContent, 'Bloqueado en revisión')
+})
+
+test('without a readable conversation there is no link to one', () => {
+  const page = fixture()
+  page.ctx.all = [{session:ticket, sessionId:stageSession, type:'activity', action:'Sesión'}, message('other', '2026-12-22T11:00:00Z')]
+  page.ctx.all[1].session = 'ETP-999'
+  page.render()
+  assert.deepEqual(page.labels(), ['Relanzar paso 5', 'Ver flujo'])
+})
+
+test('the latest execution is the last flow stage with a conversation, else the newest one of the ticket', () => {
+  const page = fixture()
+  page.ctx.all = [message(stageSession, '2026-12-22T10:00:00Z'), message('newer', '2026-12-22T11:00:00Z')]
+  assert.equal(page.ctx.latestExecution(ticket), stageSession)
+  page.ctx.flows = []
+  assert.equal(page.ctx.latestExecution(ticket), 'newer')
+  page.ctx.all = []
+  assert.equal(page.ctx.latestExecution(ticket), '')
+})
+
+test('the links open the conversation and the expanded flow run', () => {
+  const page = fixture()
+  page.render()
+  page.button('Ver conversación').onclick()
+  assert.equal(page.ctx.location.hash, 'ticket=ETP-123&session=' + stageSession)
+  page.button('Ver flujo').onclick()
+  assert.equal(page.ctx.location.hash, 'view=flows')
+  assert.equal(page.ctx.flowOpen.get('r:' + ticket), true)
+  assert.equal(page.ctx.flowReveal, ticket)
+  assert.equal(page.ctx.runSignature, undefined)
+})
+
+test('a retry in progress disables the button and shows its feedback', () => {
+  const page = fixture()
+  page.ctx.state.retryingFlows.add(ticket)
+  page.ctx.state.flowFeedback.set(ticket, 'Encolando…')
+  page.render()
+  assert.equal(page.button('Relanzar paso 5').disabled, true)
+  assert.match(page.text(), /Encolando…/)
+})
+
+test('retrying sends the Flujos request and refreshes both views at start and end', async () => {
+  for (const failure of ['', 'No verified retryable result']) {
+    const page = fixture()
+    page.render()
+    let during
+    page.ctx.sessionRequest = async (path, body) => {
+      page.calls.requests.push([path, {...body}])
+      during = {disabled:page.button('Relanzar paso 5').disabled, text:page.text(), projects:page.calls.projects}
+      if (failure) throw Error(failure)
+    }
+    await page.button('Relanzar paso 5').onclick()
+    assert.deepEqual(page.calls.requests, [['flow-retry', {task:ticket, attemptId:'attempt-1'}]])
+    assert.equal(during.disabled, true)
+    assert.match(during.text, /Encolando…/)
+    assert.equal(during.projects, 1)
+    assert.equal(page.calls.projects, 2)
+    assert.equal(page.button('Relanzar paso 5').disabled, false)
+    assert.ok(page.text().includes(failure ? flowReason(failure) : 'Se solicitó un nuevo intento.'))
+  }
+})
+
+test('an approval keeps the whole card inside the notice, with the only primary button', () => {
+  const page = fixture(flow({status:'approval', reason:'', canRetry:false, approval}))
+  page.ctx.state.approvalDrafts.set('request-1', 'Borrador')
+  page.render()
+  assert.equal(page.notice.dataset.tone, 'warn')
+  assert.equal(page.title().textContent, 'Esperando tu autorización en Publicación')
+  for (const value of ['example/demo:feature', '0123abc', 'External change']) assert.ok(page.text().includes(value), value)
+  assert.equal(page.notice.querySelector('textarea').value, 'Borrador')
+  assert.equal(page.notice.querySelector('textarea').dataset.approval, 'request-1')
+  assert.deepEqual(page.labels(), ['Autorizar', 'Rechazar', 'Ver conversación', 'Ver flujo'])
+  assert.deepEqual(page.buttons().filter(button => button.className === 'pill soft').map(button => button.textContent), ['Autorizar'])
+  // The secondary "Ver flujo" replaces the card's own link and heading.
+  assert.equal(page.notice.querySelector('a'), undefined)
+  assert.equal(page.notice.querySelector('h4'), undefined)
+})
+
+test('a refresh with the same data rebuilds and announces nothing', () => {
+  const run = () => flow({status:'approval', reason:'', canRetry:false, approval:{...approval}})
+  const page = fixture(run())
+  page.render()
+  const before = page.notice.all()
+  const writes = page.title().writes
+  page.ctx.flows = [run()]
+  page.render()
+  assert.ok(page.notice.all().every((node, index) => node === before[index]))
+  assert.equal(page.notice.all().length, before.length)
+  assert.equal(page.title().writes, writes)
+  // A new request replaces the card.
+  page.ctx.flows = [flow({status:'approval', reason:'', canRetry:false, approval:{...approval, requestId:'request-2'}})]
+  page.render()
+  assert.equal(page.notice.querySelector('textarea').dataset.approval, 'request-2')
+})
+
+test('a changed notice keeps the same buttons, so their focus survives', () => {
+  const page = fixture()
+  page.render()
+  const before = page.buttons()
+  page.ctx.flows = [flow({reason:'Return limit reached'})]
+  page.render()
+  assert.ok(page.buttons().every((button, index) => button === before[index]))
+  assert.match(page.text(), /Se alcanzó el límite de retornos\./)
+})
+
+test('a completed flow hides the notice and keeps the status', () => {
+  const page = fixture()
+  page.render()
+  page.ctx.flows = [flow({status:'completed', reason:'', canRetry:false})]
+  page.render()
+  assert.equal(page.notice.hidden, true)
+  assert.equal(page.pill.textContent, 'Completado')
+  assert.equal(page.pill.className, 'pill ok')
+  assert.equal(page.notice.querySelector('textarea'), undefined)
+})
+
+test('a quiet notice is one line without actions', () => {
+  const page = fixture(flow({status:'waiting-ci', reason:'', canRetry:false, ciWait:{check:'build'}}))
+  page.render()
+  assert.equal(page.notice.dataset.tone, 'quiet')
+  assert.deepEqual(page.labels(), [])
+  assert.match(page.text(), /CI en espera · build · Reanudación automática/)
+})
+
+test('other causes are listed below the first one', () => {
+  const page = fixture()
+  page.ctx.taskLocks = [{ticket, state:'unknown', cause:'command_mismatch'}]
+  page.ctx.reviewQueue = [{ticket, status:'waiting', note:'Falta revisar'}]
+  page.render()
+  const items = page.notice.shown().filter(node => node.tag === 'li').map(node => node.textContent)
+  assert.equal(items.length, 2)
+  assert.match(items[0], /Estado incierto.*command_mismatch/)
+  assert.match(items[1], /Requiere intervención.*Falta revisar/)
+})
+
+test('an untrusted reason stays text', () => {
+  const reason = '<img src=x onerror=alert(1)>'
+  const page = fixture(flow({reason}))
+  page.render()
+  assert.ok(page.text().includes(reason))
+  assert.equal(page.notice.querySelector('img'), undefined)
+})
+
+test('the notice follows the view: none in other screens, no pill without the ticket title', () => {
+  const page = fixture()
+  page.render(false)
+  assert.equal(page.notice.hidden, true)
+  assert.equal(page.pill.hidden, true)
+  const progress = fixture(flow(), {view:'progress'})
+  progress.render()
+  assert.equal(progress.notice.hidden, false)
+  assert.equal(progress.pill.hidden, true)
+  page.ctx.selected = ''
+  page.render()
+  assert.equal(page.notice.hidden, true)
+  assert.equal(page.pill.hidden, true)
+})
+
+test('the stage timeline and the worktree panel no longer repeat what the notice says', () => {
+  const page = fixture(flow({status:'approval', approval, reason:'Dagu API connection is unavailable'}))
+  page.ctx.taskLocks = [{ticket, state:'unknown', cause:'command_mismatch'}]
+  page.ctx.renderTaskGantt(true)
+  page.ctx.renderTicketPlacement()
+  const timeline = page.node('task-gantt').textContent
+  assert.match(timeline, /demo · Paso 5 de 5/)
+  assert.doesNotMatch(timeline, /Dagu no está|Autorizar/)
+  assert.equal(page.node('ticket-worktree').hidden, true)
+  assert.doesNotMatch(html, /'Estado incierto', 'placement-flag'|Flujo bloqueado\. Revisá/)
+})

@@ -98,7 +98,7 @@ function flow(status, step, last, extra = {}) {
     retryReason:status === 'blocked' ? '' : 'Flow is not blocked', attemptId:jobId(step), ...extra}
 }
 
-function payload({reached, running = false, status, run = null, closing}) {
+function payload({reached, running = false, status, run = null, closing, taskLocks = [], queue = []}) {
   const conversations = stages.slice(0, reached).map((stage, index) => {
     const current = index === reached - 1
     return {number:index + 1, stage, running:current && running, closing:current ? closing : undefined}
@@ -122,8 +122,8 @@ function payload({reached, running = false, status, run = null, closing}) {
     usage:Object.fromEntries(conversations.map(({number}) => [uuid(number), {
       ...claudeUsage({input:1200 * number, cacheRead:48000 * number, cacheWrite:9000, output:3100 * number, thinking:400, counted:6, inherited:0},
         {counted:0, inherited:0}), firstObservedInput:11000, peakObservedInput:58000 * number}])),
-    files:{purpose:null, roles:{}}, optimization:{reports:[]}, limits:[], changes:[], archived:[], queue:[], queueControl:null,
-    schedulerControl:null, schedulePreview:[], boardMonitor:{enabled:false}, worktreeReady:[], placements:{}, taskLocks:[],
+    files:{purpose:null, roles:{}}, optimization:{reports:[]}, limits:[], changes:[], archived:[], queue, queueControl:null,
+    schedulerControl:null, schedulePreview:[], boardMonitor:{enabled:false}, worktreeReady:[], placements:{}, taskLocks,
     runnerVersion:{server:{}, runner:{}, different:[], unknown:[]},
   }))
 }
@@ -134,6 +134,8 @@ const approval = {requestId:'cd000005-0000-4000-8000-000000000005', attemptId:jo
 const ciWait = {repo:'demo-org/demo-app', pr:42, sha:approval.commit, check:'pruebas-de-muestra',
   deadlineMs:origin + 180 * 60000, nextCheckMs:origin + 58 * 60000}
 const redCheck = {closing:'## No pude cerrar la etapa\n\nEl check `pruebas-de-muestra` del PR de ejemplo quedó en rojo: una prueba de la exportación falla y está fuera del alcance de este cambio. No toqué ese módulo ni reintenté.\n\nCREW_RESULT: BLOCKED'}
+const uncertainLock = {ticket, state:'unknown', cause:'command_mismatch', kind:'session', sessionId:uuid(5)}
+const waitingReview = {ticket, status:'waiting', verdict:'unreviewed', note:'El PR de ejemplo necesita que alguien revise el check en rojo.'}
 const pendingCheck = {closing:summary + '\n\nLa rama ya está publicada y el check `pruebas-de-muestra` sigue corriendo.\n\nCREW_RESULT: WAIT_CI'}
 
 export const samples = {
@@ -142,6 +144,8 @@ export const samples = {
     run:flow('blocked', 5, [['blocked', 46]], {reason:'CREW_RESULT: BLOCKED', canRetry:true})}),
   'blocked-no-reason':payload({reached:4, status:'qa', ...redCheck,
     run:flow('blocked', 4, [['blocked', 38]], {retryReason:'No verified retryable result'})}),
+  combined:payload({reached:5, status:'push', ...redCheck, taskLocks:[uncertainLock], queue:[waitingReview],
+    run:flow('blocked', 5, [['blocked', 46]], {reason:'CREW_RESULT: BLOCKED', canRetry:true})}),
   approval:payload({reached:5, status:'push', run:flow('approval', 5, [['approval-requested', 46]], {approval})}),
   'waiting-ci':payload({reached:5, status:'push', ...pendingCheck, run:flow('waiting-ci', 5, [['waiting-ci', 46]], {ciWait})}),
   completed:payload({reached:5, status:'push', run:flow('completed', 5, [['succeeded', 46], ['completed', 46]])}),

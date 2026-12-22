@@ -29,6 +29,9 @@ test('samples cover the states they are named after', () => {
   assert.equal(samples['waiting-ci'].flows[0].status, 'waiting-ci')
   assert.equal(samples.running.flows[0].status, 'running')
   assert.equal(samples.completed.flows[0].status, 'completed')
+  // Several causes at once: the flow heads the notice and the rest are listed below it.
+  const {flows:[run], taskLocks:[lock], queue:[entry]} = samples.combined
+  assert.deepEqual([run.status, run.canRetry, lock.state, entry.status], ['blocked', true, 'unknown', 'waiting'])
   assert.ok(samples.running.progress.some(ticket => ticket.steps.some(step => step.live)))
   assert.deepEqual(samples['no-flow'].flows, [])
 })
