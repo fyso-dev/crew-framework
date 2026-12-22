@@ -109,23 +109,36 @@ export function issueOrigin(config, {run, fetch = globalThis.fetch, env = proces
   const distinct = labels => (labels ?? []).filter((label, index, all) => all.findIndex(other => foldLabel(other) === foldLabel(label)) === index)
   const labelSet = labels => JSON.stringify(distinct(labels).map(foldLabel).sort())
   const same = (field, a, b) => field === 'labels' ? labelSet(a) === labelSet(b) : comparable[field](a) === comparable[field](b)
-  const lostMarkers = () => issueError('changed', 'The plan section markers were lost from the issue, so publishing again could ' +
-    `copy the plan twice. Put ${markers[0]} and ${markers[1]} on their own lines around the plan in the issue, then retry`)
+  // Every refusal over an unmarked description ends the same way: the person marks where the plan goes.
+  const unmarked = reason => issueError('changed',
+    `${reason}. Put ${markers[0]} and ${markers[1]} on their own lines in the description, around any earlier copy of the plan, then retry`)
+  const lostMarkers = () => unmarked('The plan section markers were lost from the issue, so publishing again could copy the plan twice')
 
-  // `attempted` says an earlier publication of this run may have reached the tracker.
-  async function publish(key, {issue = {}, body, created = false, expected, attempted = false} = {}) {
+  // `attempted` says an earlier publication of this run may have reached the tracker, and `before` is the body as
+  // it was before the run first wrote to it. `expected` is what was shown to whoever approved.
+  async function publish(key, {issue = {}, body, created = false, expected, before, attempted = false} = {}) {
     const current = await provider.read(key)
     // An empty header field means "not decided", never "erase it".
     const target = Object.fromEntries(fields.filter(field => issue[field]?.length).map(field => [field, issue[field]]))
     if (target.labels) target.labels = distinct(target.labels)
     const text = provider.format(body)
     const section = sectionOf(current.body, markers)
-    // Without its markers an earlier publication cannot be replaced, only copied below itself. A tracker may rewrite
-    // the text too, so after an attempt only a body still exactly as shown proves that nothing landed.
+    // Without its markers an earlier publication cannot be replaced, only copied below itself.
     if (!section) {
       const plan = flat(neutralize(text, markers), markers)
-      const untouched = expected?.body !== undefined && same('body', current.body, expected.body)
-      if ((plan && flat(current.body, markers).includes(plan)) || (attempted && !untouched)) throw lostMarkers()
+      if (plan && flat(current.body, markers).includes(plan)) {
+        throw attempted ? lostMarkers() : unmarked('The description already contains the plan without its section markers, so publishing would copy it twice')
+      }
+      // A tracker may rewrite the text too, so after an attempt only the body from before the first write proves
+      // that nothing landed. What was shown cannot: a later approval may be showing the earlier plan.
+      const recorded = typeof before === 'string'
+      if (attempted && !(recorded && same('body', current.body, before))) {
+        if (expected?.body !== undefined && !same('body', current.body, expected.body)) {
+          throw unmarked('The description of the issue changed since it was read and has no plan section, so nothing was written')
+        }
+        if (!recorded) throw unmarked('Crew has no record of the description before its first write, so it cannot tell whether an earlier publication reached the issue')
+        throw lostMarkers()
+      }
     }
     // The first publication of an issue Crew created moves its body, the requirement, below the plan. From then on
     // it is an ordinary marked section, so publishing again never stacks a second copy.

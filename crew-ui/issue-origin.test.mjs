@@ -426,6 +426,13 @@ const reflowed = text => stripped(text).replace(/\n+/g,' ')
 const rewritten = text => reflowed(text).replace(/Limit/g,'Restrict')
 const planCopies = body => body.split('attempts.').length - 1
 const lostMarkers = error => { assert.match(error.message,/markers/); return code('changed')(error) }
+const saying = (pattern, lost = false) => error => {
+  assert.match(error.message,pattern)
+  assert.equal(/markers were lost/.test(error.message),lost,error.message)
+  return code('changed')(error)
+}
+const markersLost = saying(/markers were lost/,true)
+const changedSinceRead = saying(/changed since it was read/)
 
 async function trackers(context, mangle) {
   const made = []
@@ -445,11 +452,13 @@ async function trackers(context, mangle) {
 test('a tracker that loses the markers never gets a second copy of the plan', async context => {
   for (const [mangle,attempted] of [[stripped,false],[reflowed,false],[stripped,true],[reflowed,true],[rewritten,true]]) {
     for (const {name,origin,fake,key,created,body} of await trackers(context,mangle)) {
-      const request = {body:plan,created,expected:{body:'The requirement.'}}
-      await assert.rejects(origin.publish(key,request),lostMarkers,name)
+      const request = {body:plan,created,expected:{body:'The requirement.'},before:'The requirement.'}
+      await assert.rejects(origin.publish(key,request),markersLost,name)
       const kept = body()
       for (let retry = 0; retry < 2; retry++) {
-        await assert.rejects(origin.publish(key,attempted ? {...request,attempted} : {body:plan,created}),lostMarkers,name)
+        // A rewritten plan cannot be recognised: all Crew can tell is that the description is not the one it read.
+        await assert.rejects(origin.publish(key,attempted ? {...request,attempted} : {body:plan,created}),
+          mangle === rewritten ? changedSinceRead : lostMarkers,name)
       }
       assert.equal(fake.writes().length,1,name)
       assert.equal(body(),kept,name)
@@ -466,11 +475,14 @@ test('an attempted publication that never landed is published once', async conte
   const tracker = await jira(context,{'ETP-7':{summary:'T',description:'The requirement.',updated:'r1'}},
     {fail:method => { if (method !== 'PUT' || !first) return; first = false; throw new DOMException('timed out','TimeoutError') }})
   for (const [origin,fake,key,created] of [[gh.origin,gh.fake,'7',false],[tracker.origin,tracker.fake,'ETP-7',true]]) {
-    const request = {body:plan,created,expected:{body:'The requirement.'}}
+    const request = {body:plan,created,expected:{body:'The requirement.'},before:'The requirement.'}
     await assert.rejects(origin.publish(key,request),code('unknown_outcome'))
     assert.equal(fake.writes().length,1,'the write is not repeated by itself')
-    // Without the body as it was shown there is no telling whether that write landed.
-    await assert.rejects(origin.publish(key,{body:plan,created,attempted:true}),lostMarkers)
+    // Without the body from before the first write there is no telling whether that write landed, even though
+    // the description is still the one that was shown.
+    for (const before of [undefined,null]) {
+      await assert.rejects(origin.publish(key,{...request,before,attempted:true}),saying(/no record/))
+    }
     assert.equal(fake.writes().length,1)
     const published = await origin.publish(key,{...request,attempted:true})
     assert.equal(planCopies(published.body),1)
@@ -488,7 +500,7 @@ test('a retry after a failed read-back finds its own write', async context => {
       else if (written && broken) { broken = false; return true }
       return false
     }
-    const request = {body:plan,created,expected:{body:'The requirement.',title:'T'},issue:{title:'New'}}
+    const request = {body:plan,created,expected:{body:'The requirement.',title:'T'},before:'The requirement.',issue:{title:'New'}}
     const gh = github({7:{title:'T',body:'The requirement.'}},{fail:method => breakReadBack(method) && {stderr:'gh: Server Error (HTTP 502)'}})
     const tracker = await jira(context,{'ETP-7':{summary:'T',description:'The requirement.',updated:'r1'}},
       {fail:method => breakReadBack(method) && 502})
@@ -555,4 +567,60 @@ test('401 is a refused login, 403 a missing permission for the operation', async
   await assert.rejects(refused.origin.create({title:'T',body:'B'}),/refused the login/)
   const hidden = await jira(context,{},{fail:() => 403})
   await assert.rejects(hidden.origin.read('ETP-7'),/permission to read/)
+})
+
+const secondPlan = '## Goal\n\nThrottle instead.'
+
+test('a new approval never adds a second plan beside one whose markers were lost', async context => {
+  for (const mangle of [stripped,reflowed,rewritten]) {
+    for (const {name,origin,fake,key,created,body} of await trackers(context,mangle)) {
+      const before = 'The requirement.'
+      await assert.rejects(origin.publish(key,{body:plan,created,expected:{body:before},before}),markersLost,name)
+      // The person asks for changes and approves again: what is shown now already holds the first plan.
+      const kept = body()
+      for (let retry = 0; retry < 2; retry++) {
+        await assert.rejects(origin.publish(key,{body:secondPlan,created,attempted:true,before,expected:{body:kept}}),markersLost,name)
+      }
+      assert.equal(fake.writes().length,1,name)
+      assert.equal(body(),kept,name)
+    }
+  }
+})
+
+test('a new approval publishes when nothing had landed', async context => {
+  const failing = () => {
+    let first = true
+    return method => (method === 'PATCH' || method === 'PUT') && first && !(first = false)
+  }
+  const ghFails = failing()
+  const jiraFails = failing()
+  const gh = github({7:{title:'T',body:'The requirement.'}},{fail:method => ghFails(method) && {killed:true,code:null}})
+  const tracker = await jira(context,{'ETP-7':{summary:'T',description:'The requirement.',updated:'r1'}},
+    {fail:method => jiraFails(method) && 504})
+  for (const [origin,fake,key] of [[gh.origin,gh.fake,'7'],[tracker.origin,tracker.fake,'ETP-7']]) {
+    const before = 'The requirement.'
+    await assert.rejects(origin.publish(key,{body:plan,expected:{body:before},before}),code('unknown_outcome'))
+    const request = {body:secondPlan,attempted:true,before,expected:{body:before}}
+    const published = await origin.publish(key,request)
+    assert.match(published.body,/Throttle instead/)
+    assert.doesNotMatch(published.body,/attempts/)
+    assert.deepEqual(await origin.publish(key,request),published)
+    assert.equal(fake.writes().length,2)
+  }
+})
+
+test('a description that simply changed is not reported as lost markers', async () => {
+  const {origin,fake} = github({7:{title:'T',body:'Edited by a person.'}})
+  const before = 'The requirement.'
+  // Nothing was ever written by this run.
+  await assert.rejects(origin.publish('7',{body:plan,expected:{body:before},before}),saying(/changed after it was shown/))
+  // An attempt that did not land, then an edit.
+  await assert.rejects(origin.publish('7',{body:plan,expected:{body:before},before,attempted:true}),changedSinceRead)
+  // Still as before the first write, but not what this approval showed.
+  await assert.rejects(origin.publish('7',{body:plan,expected:{body:'Other.'},before:'Edited by a person.',attempted:true}),
+    saying(/changed after it was shown/))
+  // The plan was already in the description although this run never wrote it.
+  fake.issues[7].body = 'Edited by a person.\n\n' + plan
+  await assert.rejects(origin.publish('7',{body:plan}),saying(/already contains the plan/))
+  assert.equal(fake.writes().length,0)
 })
