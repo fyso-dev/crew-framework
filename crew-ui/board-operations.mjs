@@ -37,10 +37,99 @@ function evidenceText(row) {
   return `${safeLink(row.label, row.url)} (${escaped(details)})`
 }
 
+function cleanupProposal(item, config) {
+  const {prs, ticket, recommendation} = item
+  const owner = recommendation.owner
+  const proposal = (kind, action) => ({id:item.id, kind, action, owner})
+  if (item.delivered)
+    return proposal('delivery', 'Valida el merge y los checks antes de decidir el cierre del issue.')
+  if (recommendation.category === 'STALE')
+    return proposal('stale', recommendation.reason === 'datadog'
+      ? 'Revisa la ventana sin recurrencias y decide si corresponde cerrar o reclasificar.'
+      : 'Confirma si el issue sigue vigente con su responsable y decide cómo clasificarlo.')
+  if (prs.some(pr => !pr.linkVerified || !pr.repo || !pr.number))
+    return proposal('owner', 'Confirma qué PR corresponde al issue y completa el vínculo verificable.')
+  if (prs.some(pr => pr.state === 'CLOSED'))
+    return proposal('owner', 'Revisa los PR cerrados sin merge y define si queda trabajo pendiente.')
+  const open = prs.filter(pr => pr.state === 'OPEN')
+  if (open.some(pr => pr.mergeable === 'CONFLICTING'))
+    return proposal('pipeline', 'Revisa los conflictos del PR abierto con su responsable.')
+  if (open.some(pr => ['FAILURE', 'ERROR'].includes(pr.checks)))
+    return proposal('pipeline', 'Revisa los checks fallidos en el head del PR abierto.')
+  if (open.length)
+    return proposal('pipeline', 'Sigue el PR abierto y verifica su revisión, CI y merge.')
+  if (prs.length || item.evidence.some(row => row.kind === 'dagu'))
+    return proposal('owner', 'Completa la evidencia de entrega y confirma el resultado con su responsable.')
+  if (ticket)
+    return proposal('pipeline', `Revisa el estado de ${ticket} y vincula el PR correspondiente si existe.`)
+  return proposal('needs-ticket', config.ticketField || config.ticketPrefix
+    ? 'Busca y vincula el ticket existente. Si no aparece, confirma si corresponde crearlo.'
+    : 'Haz el triage del issue y define cómo registrar el seguimiento.')
+}
+
+function cleanupAudit(items, pending, config) {
+  const openIssues = items.filter(item => item.type === 'Issue' && item.state === 'OPEN')
+  const tickets = new Map(), pulls = new Map()
+  const prefix = config.ticketPrefix?.toUpperCase().replace(/-$/, '')
+  const refs = item => [
+    ...((config.ticketField || prefix) && item.ticket && (!prefix || item.ticket.startsWith(prefix + '-')) ? [[tickets, item.ticket]] : []),
+    ...item.prs.filter(pr => pr.linkVerified && pr.repo && pr.number).map(pr => [pulls, `${pr.repo.toLowerCase()}#${pr.number}`]),
+  ]
+  const issueKey = item => `${item.repo.toLowerCase()}#${item.number}`
+  for (const item of openIssues) {
+    if (!item.repo || !item.number || !item.url) continue
+    for (const [index, key] of refs(item)) {
+      if (!index.has(key)) index.set(key, new Map())
+      index.get(key).set(issueKey(item), {repo:item.repo, number:item.number, url:item.url})
+    }
+  }
+  const waiting = new Set(pending)
+  return openIssues.filter(item => waiting.has(item.id)).map(item => {
+    const self = item.repo && item.number ? issueKey(item) : null
+    const related = new Map()
+    for (const [index, key] of refs(item)) {
+      for (const [candidate, issue] of index.get(key) ?? []) {
+        if (related.size >= 6) break
+        if (candidate !== self) related.set(candidate, issue)
+      }
+    }
+    return {...cleanupProposal(item, config), related:[...related.values()]}
+  })
+}
+
+const auditLabels = {delivery:'Entrega verificada', stale:'Revisión de vigencia', 'needs-ticket':'Triage', pipeline:'Pipeline', owner:'Revisión del responsable'}
+
+function auditEvidence(item, kind) {
+  if (kind === 'stale') {
+    if (item.recommendation.reason === 'datadog') return item.evidence.filter(row => row.kind === 'datadog' && row.occurrences === 0).slice(-1)
+    return item.evidence.filter(row => row.kind === 'activity').sort((a, b) => a.at.localeCompare(b.at)).slice(-1)
+  }
+  const linked = item.evidence.filter(row => row.kind === 'pr' || row.kind === 'ticket' || row.kind === 'dagu')
+  return linked.length ? linked : item.evidence.slice(-1)
+}
+
+function renderAudit(audit, items) {
+  if (!audit.length) return []
+  const byId = new Map(items.map(item => [item.id, item]))
+  return ['', '## Propuestas de limpieza', '',
+    'Los issues relacionados comparten un ticket configurado o un vínculo verificado con el mismo PR.', '',
+    '| Issue | Propuesta | Evidencia | Fecha de evidencia | Issues relacionados | Responsable y acción |',
+    '| --- | --- | --- | --- | --- | --- |',
+    ...audit.map(({id, kind, action, owner, related}) => {
+      const item = byId.get(id)
+      const rows = auditEvidence(item, kind)
+      const proof = rows.slice(0, 2).map(row => safeLink(row.label, row.linkVerified === false ? null : row.url))
+      if (rows.length > 2) proof.push(`+${rows.length - 2} en el detalle`)
+      const date = rows.map(row => row.at).filter(Boolean).sort().at(-1)
+      const hints = related.map(issue => safeLink(itemRef(issue), issue.url)).join(' · ')
+      return `| ${safeLink(itemRef(item), item.url)} · ${escaped(id)} | ${auditLabels[kind]} | ${proof.join(' · ') || '—'} | ${escaped(date ?? '—')} | ${hints || '—'} | ${escaped(owner)} · ${escaped(action)} |`
+    })]
+}
+
 function renderAnnex(report) {
   if (!report.enabled) return ''
   if (!report.revision) return '# Board monitor\n\nNo verified snapshot yet.\n'
-  const {goal, counts, changes, items} = report
+  const {goal, counts, changes, items, audit} = report
   const changeGroup = (label, ids) => `- ${label} (${ids.length})${ids.length ? ' · ' + ids.map(escaped).join(', ') : ''}`
   const lines = [
     '# Board monitor', '', `Checked ${report.checkedAt} · Revision ${report.revision}`, '',
@@ -49,7 +138,8 @@ function renderAnnex(report) {
     '## Changes', '',
     ...(report.comparison === 'baseline-unavailable' ? ['Comparison baseline unavailable. Showing the current inventory.', ''] : []),
     changeGroup('Added', changes.added), changeGroup('Changed', changes.changed),
-    changeGroup('Removed', changes.removed), `- Unchanged (${changes.unchanged.length})`, '',
+    changeGroup('Removed', changes.removed), `- Unchanged (${changes.unchanged.length})`,
+    ...renderAudit(audit, items), '',
     '## Items and evidence',
   ]
   for (const item of items) {
@@ -99,7 +189,7 @@ function currentReport(config, snapshot = null, decisions = new Map(), sinceRevi
   const report = {
     enabled:Boolean(config), checkedAt:snapshot?.checkedAt ?? null, revision:snapshot?.revision ?? null,
     assignee:config?.assignee ?? null, counts, changes:snapshot?.changes ?? emptyChanges(), pending, items,
-    review:unresolvedReview(review, pending),
+    review:unresolvedReview(review, pending), audit:config ? cleanupAudit(items, pending, config) : [],
     goal:{...(config?.goal ?? {baseline:null, target:null, dueDate:null, openStatuses:[]}),
       openCount:counts.open, unresolvedCount:counts.unresolved, unevidencedCount:counts.unevidenced},
     ...(sinceRevision === undefined ? {} : compareRevision(snapshot, sinceRevision)),

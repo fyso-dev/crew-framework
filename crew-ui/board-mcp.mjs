@@ -120,7 +120,7 @@ function optionCursor(args) {
   return {viewKey, changesOnly, reviewOnly, sinceRevision, offset}
 }
 
-function boardRow(item, change) {
+function boardRow(item, change, audit) {
   const {id, number, type, ticket, open, decisionEligible, lastActivityAt, decision, recommendation, prs, evidence, assignees} = item
   const observations = evidence.filter(row => row.kind !== 'pr' && row.kind !== 'ticket')
   return {
@@ -129,6 +129,7 @@ function boardRow(item, change) {
     repo:clip(item.repo,140), url:clip(item.url,400), title:clip(item.title,240), status:clip(item.status,100),
     recommendation:{category:recommendation.category, reason:recommendation.reason,
       action:clip(recommendation.action,220), owner:clip(recommendation.owner,100)},
+    ...(audit ? {audit:{kind:audit.kind, owner:clip(audit.owner,100), action:clip(audit.action,220)}} : {}),
     decision:decision?.decision ?? null, prCount:prs.length,
     prs:prs.slice(0,evidenceLimit).map(pr => ({url:clip(pr.url,400), state:pr.state, head:pr.head, base:clip(pr.base,100),
       checks:pr.checks, reviewDecision:pr.reviewDecision, mergeable:pr.mergeable, mergedAt:pr.mergedAt,
@@ -160,6 +161,7 @@ export async function mcpBoardSnapshot({workspace,state,args,reviewBaseline}) {
   const {revision,checkedAt,counts,goal,changes,comparison,assignee} = report
   const changeById = new Map(pairs.flatMap(key => changes[key].map(id => [id,key])))
   const current = new Map(report.items.map(item => [item.id,item]))
+  const auditById = new Map(report.audit.map(proposal => [proposal.id,proposal]))
   const ids = [...new Set([...current.keys(), ...changes.removed])].sort()
     .filter(id => !changesOnly || ['added','changed','removed'].includes(changeById.get(id)))
     .filter(id => !reviewOnly || !current.has(id) || reviewCategories.has(current.get(id).recommendation.category))
@@ -170,7 +172,7 @@ export async function mcpBoardSnapshot({workspace,state,args,reviewBaseline}) {
   if (cursor && (cursor.viewKey !== viewKey || offset >= ids.length)) throw Error(snapshotChanged)
   const nextOffset = offset + pageSize
   const items = ids.slice(offset,nextOffset).map(id => current.has(id)
-    ? boardRow(current.get(id), changeById.get(id) ?? 'unchanged') : {id, change:'removed'})
+    ? boardRow(current.get(id), changeById.get(id) ?? 'unchanged', auditById.get(id)) : {id, change:'removed'})
   const nextCursor = nextOffset < ids.length
     ? Buffer.from(JSON.stringify([viewKey,changesOnly,reviewOnly,sinceRevision ?? null,nextOffset])).toString('base64url') : null
   const deterministic = {done:0,stale:0}

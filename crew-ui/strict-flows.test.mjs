@@ -7,6 +7,7 @@ import {test} from 'node:test'
 
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {advanceFlows, authorizeFlowRetry, flowViews, retryFlow, saveFlow, startFlow} from './flows.mjs'
+import {deliveryEvidence} from './delivery-evidence.mjs'
 import {writeLaunchRecord} from './operator.mjs'
 import {listJobs, runDue} from './scheduler.mjs'
 import {setTaskStatus, taskView} from './task-status.mjs'
@@ -14,6 +15,8 @@ import {setTaskStatus, taskView} from './task-status.mjs'
 const head = 'a'.repeat(40), changed = 'b'.repeat(40), merged = 'c'.repeat(40)
 const task = 'sample-48'
 const board = {ref:'example/repo#48',type:'PullRequest',itemId:'PVTI_sample'}
+const ref = {repo:'example/repo',number:48,key:board.ref}
+const otherRef = {repo:'example/repo',number:49,key:'example/repo#49'}
 const mapping = {dev:'Dev',review:'Review',qa:'QA',docs:'Doc'}
 const steps = [
   {status:'dev',agent:'developer'},
@@ -108,7 +111,15 @@ async function fixture(t, stages = steps, after = []) {
     await advanceFlows(state)
     return view()
   }
-  return {workspace,state,options,view,status,tick,calls,remote,update,save,dagu}
+  const delivery = async (reference = ref) => (await deliveryEvidence({workspace,state,task,
+    references:[ref,otherRef],repos:new Map()}))(reference)
+  const manual = async () => {
+    await mkdir(join(state,'delivery'),{recursive:true})
+    await save(`.crew/delivery/${task}.json`,{version:1,task,
+      pulls:[ref,otherRef].map(({repo,number}) => ({repo,number,
+        review:{verdict:'approved',sha:head}, qa:{verdict:'passed',sha:head}}))})
+  }
+  return {workspace,state,options,view,status,tick,calls,remote,update,save,dagu,delivery,manual}
 }
 
 test('strict launch requires an allowed full path and exact linked GitHub Projects identity', async t => {
@@ -120,6 +131,47 @@ test('strict launch requires an allowed full path and exact linked GitHub Projec
   assert.deepEqual(await listJobs(p.state),[])
   assert.equal(await p.status(),'unset')
   assert.deepEqual((await p.remote()).edits,[])
+})
+
+test('native delivery evidence stays bound to the verified stages and PR when the flow advances',async t => {
+  const p = await fixture(t)
+  await startFlow(p.options)
+  const review = {verdict:'approved',sha:head}, qa = {verdict:'passed',sha:head}
+  assert.deepEqual(await p.delivery(),{review:null,qa:null})
+  await p.tick()
+  await p.tick()
+  assert.deepEqual(await p.delivery(),{review,qa:null})
+  assert.deepEqual(await p.delivery(otherRef),{})
+  await p.tick()
+  const view = await p.tick()
+  assert.equal(view.status,'completed')
+  assert.deepEqual(await p.delivery(),{review,qa})
+  assert.equal(Object.hasOwn(view,'deliveryProofs'),false)
+
+  const file = `.crew/flows/${task}.json`
+  const legacy = JSON.parse(await readFile(join(p.workspace,file),'utf8'))
+  delete legacy.deliveryProofs
+  await p.save(file,legacy)
+  assert.deepEqual(await p.delivery(),{})
+  await p.manual()
+  assert.deepEqual(await p.delivery(),{review,qa})
+})
+
+test('a native QA rejection and a return to Dev supersede saved positives',async t => {
+  const stages = steps.map(step => step.status === 'qa' ? {...step,onRejected:'dev'} : step)
+  const p = await fixture(t,stages)
+  await p.manual()
+  const review = {verdict:'approved',sha:head}, qa = {verdict:'passed',sha:head}
+  await startFlow(p.options)
+  await p.tick()
+  await p.tick()
+  assert.deepEqual(await p.delivery(),{review,qa:null})
+  const returned = await p.tick(data => { data.tests = 'failed' },'REJECTED')
+  assert.equal(returned.step,1)
+  assert.deepEqual(await p.delivery(),{review:null,qa:null})
+  assert.deepEqual(await p.delivery(otherRef),{review,qa})
+  await p.tick()
+  assert.deepEqual(await p.delivery(),{review:null,qa:null})
 })
 
 test('only verified stages advance; closing requires the exact merged head and never edits the board', async t => {

@@ -14,6 +14,8 @@ class FakeNode {
   append(...items) { this.children.push(...items.map(item => item instanceof FakeNode ? item : new FakeNode('#text', String(item)))) }
   replaceChildren(...items) { this.own = ''; this.children = []; this.append(...items) }
   setAttribute(name, value) { this.attributes[name] = value }
+  focus() { this.focused = true }
+  select() { this.selectedText = this.value }
   all() { return [this, ...this.children.flatMap(child => child.all())] }
 }
 
@@ -24,7 +26,7 @@ function fixture(responses = []) {
     if (!nodes.has(id)) nodes.set(id, new FakeNode(id))
     return nodes.get(id)
   }}
-  const ctx = {document, Node:FakeNode, JSON, Date, Error, Promise, URLSearchParams, location:{hash:'#view=actions'},
+  const ctx = {document, Node:FakeNode, JSON, Date, Error, Promise, URLSearchParams, navigator:{}, location:{hash:'#view=actions'},
     element:(tag, text, css) => Object.assign(new FakeNode(tag, text ?? ''), css ? {className:css} : {}),
     flowDate:value => 'fecha:' + value, setTimeout:(callback, ms) => timers.push({callback, ms}),
     fetch:async (path, options) => {
@@ -42,8 +44,9 @@ function fixture(responses = []) {
       view: humanActionView, busy: () => humanActionBusy, loaded(revision) { humanActionAttempt = revision },
     };`, ctx)
   const node = id => document.querySelector('#' + id)
-  const buttons = () => node('actions-pending').all().filter(item => item.tag === 'button')
-  return {ctx, node, calls, timers, buttons, api:ctx.api}
+  const buttons = () => node('actions-pending').all().filter(item => item.tag === 'button' && item.own.startsWith('Abrir terminal'))
+  const copyButtons = () => node('actions-pending').all().filter(item => item.className?.includes('action-copy') && item.tag === 'button')
+  return {ctx, node, calls, timers, buttons, copyButtons, api:ctx.api}
 }
 
 const plain = value => JSON.parse(JSON.stringify(value))
@@ -52,9 +55,9 @@ const uuid = number => `00000000-0000-4000-8000-${String(number).padStart(12, '0
 const action = (number, extra = {}) => ({id:uuid(number), status:'proposed', task:'demo', title:'Check', why:'Because', kind:'command',
   createdAt:'2026-12-01T10:00:00Z', createdBy:{session:'dev-session', role:'developer'}, payload:{argv:['echo', 'ok'], cwd:'.'},
   preconditions:[], expectedProof:'Exit code 0', expiresAt:future, result:null, ...extra})
-const show = (page, actions, revision = 'r1') => {
+const show = (page, actions, revision = 'r1', cliPrefix) => {
   page.api.summary({pending:actions.length, total:actions.length, revision})
-  page.api.list({revision, actions})
+  page.api.list({revision, actions, cliPrefix})
   page.api.loaded(revision)
   page.api.show()
 }
@@ -162,6 +165,7 @@ test('every list of non-task views in the page, including the operator thread de
   for (const line of lists) assert.ok(line.includes('humanActionView()'), line.trim().slice(0, 120))
   assert.match(html, /<a class="navitem" id="actions-nav" href="#view=actions" hidden>/)
   assert.match(html, /<section id="actions" aria-label="Acciones propuestas" hidden>/)
+  assert.match(html, /Copiar un comando deja la propuesta pendiente\..*terminal del servidor, localmente o por SSH\./)
   assert.equal([...html.matchAll(/id="actions-nav"|id="actions"/g)].length, 2)
 })
 
@@ -272,7 +276,7 @@ test('only a trusted click hands the ID and decision to the terminal, once at a 
   assert.deepEqual(page.buttons().map(button => button.disabled), [false, false, true, true])
 })
 
-test('an action that expired on screen cannot be sent, and a failed handoff shows only a valid manual command', async () => {
+test('an action that expired on screen cannot be sent, and a failed handoff points to the copy controls', async () => {
   const page = fixture([[503, {error:'No se pudo abrir una terminal local.', manual:`crew actions run ${uuid(1)}`}],
     [503, {error:'No se pudo abrir una terminal local.', manual:'crew actions run x; rm -rf ~'}], 'offline', [429, {error:'Ya se pidió una terminal para esta acción.'}],
     [200, {unexpected:true}]])
@@ -280,16 +284,16 @@ test('an action that expired on screen cannot be sent, and a failed handoff show
   const [run] = page.buttons()
   await run.onclick({isTrusted:true})
   assert.equal(page.node('actions-feedback').textContent,
-    `No se pudo abrir una terminal local. No se ejecutó nada. Desde la carpeta del proyecto, ejecuta crew actions run ${uuid(1)}.`)
-  assert.ok(page.node('actions-feedback').all().some(item => item.tag === 'code' && item.own === `crew actions run ${uuid(1)}`))
+    'No se pudo abrir una terminal local. No se ejecutó nada. Usa «Copiar comando» en la tarjeta para continuar desde tu terminal.')
+  assert.equal(page.node('actions-feedback').all().some(item => item.tag === 'code'),false)
   // A failed handoff leaves the buttons usable but never retries by itself.
   assert.ok(page.buttons().every(button => !button.disabled))
   await page.buttons()[0].onclick({isTrusted:true})
-  assert.equal(page.node('actions-feedback').textContent, 'No se pudo abrir una terminal local. No se ejecutó nada.')
+  assert.doesNotMatch(page.node('actions-feedback').textContent, /rm -rf/)
   await page.buttons()[1].onclick({isTrusted:true})
-  assert.equal(page.node('actions-feedback').textContent, 'No se pudo pedir la terminal. No se ejecutó nada.')
+  assert.match(page.node('actions-feedback').textContent, /^No se pudo pedir la terminal\. No se ejecutó nada\./)
   await page.buttons()[0].onclick({isTrusted:true})
-  assert.equal(page.node('actions-feedback').textContent, 'Ya se pidió una terminal para esta acción. No se ejecutó nada.')
+  assert.match(page.node('actions-feedback').textContent, /^Ya se pidió una terminal para esta acción\. No se ejecutó nada\./)
   assert.equal(page.calls.length, 4)
   assert.equal(page.timers.length, 0)
   const stale = fixture()
@@ -299,6 +303,63 @@ test('an action that expired on screen cannot be sent, and a failed handoff show
   Date.now = () => original() + 3600000
   try { await button.onclick({isTrusted:true}) } finally { Date.now = original }
   assert.deepEqual(stale.calls, [])
+})
+
+test('copy uses the server CLI path, quotes each word and never sends the proposed command', async () => {
+  const actions = [action(1,{kind:'manual',payload:{instructions:'Touch nothing'}}),
+    action(2,{payload:{argv:['dangerous','shell'],cwd:'/wrong',cliPrefix:['/untrusted']}})]
+  const cliPrefix = ['/opt/team tools/node', '/srv/Crew $stable/crew.mjs', 'actions', '--state-root', "/work/O'Brien `erp`"]
+  const page = fixture([[200,{enabled:true,revision:'r1',actions,cliPrefix}]])
+  const copied = []
+  page.ctx.navigator.clipboard = {writeText:async text => copied.push(text)}
+  page.api.summary({pending:2,total:2,revision:'r1'})
+  await page.api.load()
+  assert.deepEqual(page.copyButtons().map(button => button.own),['Copiar para registrar como hecha','Copiar para rechazar',
+    'Copiar para ejecutar','Copiar para rechazar'])
+  await page.copyButtons()[0].onclick({isTrusted:false})
+  assert.deepEqual(copied,[])
+  for (const button of page.copyButtons()) await button.onclick({isTrusted:true})
+  const expected = "'/opt/team tools/node' '/srv/Crew $stable/crew.mjs' actions --state-root '/work/O'\\''Brien `erp`'"
+  assert.deepEqual(copied,[`${expected} run ${uuid(1)}`,`${expected} reject ${uuid(1)}`,
+    `${expected} run ${uuid(2)}`,`${expected} reject ${uuid(2)}`])
+  assert.deepEqual(page.calls.map(call => call.path),['human-actions'])
+  assert.equal(page.buttons().length,4)
+  assert.match(page.node('actions-pending').textContent,/Comando copiado/)
+})
+
+test('a browser without clipboard selects the readonly command and falls back to the project CLI', async () => {
+  const page = fixture()
+  show(page,[action(1)],'r1',['/unsafe\n/node','/work/crew.mjs','actions','--state-root','/work'])
+  // The browser may expose no Clipboard API at all over HTTP.
+  await page.copyButtons()[1].onclick({isTrusted:true})
+  const areas = page.node('actions-pending').all().filter(item => item.tag === 'textarea')
+  assert.equal(areas.length,2)
+  assert.equal(areas[0].readOnly,true)
+  assert.equal(areas[1].focused,true)
+  assert.equal(areas[1].selectedText,`crew actions reject ${uuid(1)}`)
+  assert.match(page.node('actions-pending').textContent,/Comando seleccionado/)
+  assert.deepEqual(page.calls,[])
+  page.ctx.navigator.clipboard = {writeText:async () => { throw new Error('Clipboard access denied') }}
+  await page.copyButtons()[0].onclick({isTrusted:true})
+  assert.equal(areas[0].selectedText,`crew actions run ${uuid(1)}`)
+})
+
+test('expired, invalid and replaced actions cannot copy', async () => {
+  const page = fixture()
+  show(page,[action(1,{expiresAt:new Date(Date.now()+60000).toISOString()}),action(2,{expiresAt:past}),
+    action(3,{id:uuid(3)+'\n'}),action(4,{status:'running'}),action(5,{status:'done'})])
+  assert.equal(page.copyButtons().length,2)
+  const [run,reject] = page.copyButtons()
+  const copied = []
+  page.ctx.navigator.clipboard = {writeText:async text => copied.push(text)}
+  const original = Date.now
+  Date.now = () => original() + 120000
+  try { await run.onclick({isTrusted:true}) } finally { Date.now = original }
+  page.api.summary({pending:0,total:1,revision:'r2'})
+  await reject.onclick({isTrusted:true})
+  assert.deepEqual(copied,[])
+  assert.deepEqual(page.calls,[])
+  assert.match(page.node('actions-pending').textContent,/ya no está vigente/)
 })
 
 test('the list loads once per revision from the count summary and never carries content on polling', async () => {

@@ -525,7 +525,6 @@ details[open] > summary .more::before { content:"Ocultar"; }
 .action-title { justify-content:space-between; }
 #actions-feedback:empty, #actions-pending:empty { display:none; }
 #actions-feedback:not(:empty) { padding:10px 12px; border-radius:var(--fy-r2); background:var(--fy-warn-bg); color:var(--fy-warn); }
-#actions-feedback code { font:12px var(--fy-mono); user-select:all; }
 #actions-pending, #actions-history-list { display:grid; gap:16px; }
 #actions-history-list { margin-top:12px; }
 .action-why { white-space:pre-wrap; }
@@ -549,6 +548,12 @@ details[open] > summary .more::before { content:"Ocultar"; }
 .action-text { margin:0; padding:8px 10px; background:var(--fy-bg); border-radius:var(--fy-r2); max-height:30dvh; overflow:auto; }
 .action-note { margin:0; font-size:12px; color:var(--fy-mute); }
 .action-warning { padding:8px 10px; border-radius:var(--fy-r2); background:var(--fy-warn-bg); color:var(--fy-warn); font-size:12px; }
+.action-commands > summary { width:fit-content; cursor:pointer; color:var(--fy-accent); font-size:13px; }
+.action-commands > :not(summary) { margin-top:8px; }
+.action-command { display:grid; gap:4px; min-width:0; }
+.action-command > div { display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px; }
+.action-command textarea { width:100%; min-width:0; resize:vertical; padding:7px 8px; border:1px solid var(--fy-line); border-radius:var(--fy-r2); background:var(--fy-bg); color:var(--fy-text); font:12px/1.5 var(--fy-mono); overflow-wrap:anywhere; }
+.action-copy-status:empty { display:none; }
 #actions-history summary { cursor:pointer; color:var(--fy-accent); }
 #scheduled-work { display:grid; gap:8px; }
 #schedule-jobs, #schedule-jobs ul { margin:0; padding:0; list-style:none; }
@@ -1186,6 +1191,18 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 #task-evidence { display:flex; flex-wrap:wrap; align-items:center; gap:4px 16px; min-width:0; font-size:13px; }
 #task-evidence:not(:has(> :not([hidden]))) { display:none; }
 #task-pull-requests { margin:0; min-width:0; overflow-wrap:anywhere; }
+#task-inspection { width:min(680px,calc(100vw - 32px)); max-height:calc(100dvh - 32px); padding:20px; border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-surface); color:var(--fy-text); }
+#task-inspection::backdrop { background:var(--fy-backdrop); }
+#task-inspection header, .inspection-row header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 12px; }
+#task-inspection h2, #task-inspection h3, #task-inspection p { margin:0; }
+#task-inspection h3 { font-size:14px; }
+#task-inspection-status { min-height:20px; margin-block:8px; color:var(--fy-mute); }
+#task-inspection-result { display:grid; gap:8px; }
+.inspection-row { display:grid; gap:8px; min-width:0; padding:12px; border:1px solid var(--fy-line); border-radius:var(--fy-r2); font-size:13px; overflow-wrap:anywhere; }
+.inspection-row dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:4px 12px; margin:0; }
+.inspection-row dt { color:var(--fy-mute); }
+.inspection-row dd, .inspection-row ul { margin:0; }
+.inspection-row ul { padding-inline-start:18px; }
 #crew-strip { display:none !important; }
 /* ===== Ticket view: one-line alerts ===== */
 #ticket-worktree .wt-row:not(:has(input,select,pre)) { min-width:0; min-height:28px; padding:4px 12px; gap:8px; font-size:12px; line-height:16px; }
@@ -1299,7 +1316,8 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
   #catalog-controls button { height:44px; }
   #task-status, #conversation-role { min-height:44px; }
   .gantt-row a.session-link, #task-pull-requests a { display:inline-flex; align-items:center; min-height:44px; }
-  #task-review-result summary, .thread-history > summary, .live-crew > summary { min-height:44px; padding-block:13px; }
+  #task-review-result summary, .thread-history > summary, .live-crew > summary, .action-commands > summary { min-height:44px; padding-block:13px; }
+  .inspection-row h3 a, #board-items a[data-audit-task] { display:inline-flex; align-items:center; min-height:44px; }
 }
 </style>
 <dialog id="start-session" aria-labelledby="start-title"><form id="start-form">
@@ -1352,10 +1370,10 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 <section id="review-queue" aria-label="Cola de revisión" hidden></section></aside>
 <div id="nav-resizer" role="separator" aria-orientation="vertical" aria-controls="project-nav" aria-label="Ancho de navegación" tabindex="0" title="Arrastra para ajustar el ancho. Doble clic o Enter para restablecer"></div>
 <main>
-<div class="page-head task-header"><div class="task-header-copy"><h1 id="heading">Tu equipo está en marcha</h1><span id="heading-detail" hidden></span><span id="ticket-state" class="pill" hidden></span><p class="lead" id="lead"></p><div id="task-evidence"><p id="task-pull-requests" hidden></p><div id="task-review-result" hidden></div></div><div id="ticket-worktree" hidden aria-live="polite"></div></div>
+<div class="page-head task-header"><div class="task-header-copy"><h1 id="heading">Tu equipo está en marcha</h1><span id="heading-detail" hidden></span><span id="ticket-state" class="pill" hidden></span><p class="lead" id="lead"></p><div id="task-evidence"><p id="task-pull-requests" hidden></p><button id="inspect-delivery" type="button" class="pill line sm" aria-haspopup="dialog" hidden>Revisar entrega</button><div id="task-review-result" hidden></div></div><div id="ticket-worktree" hidden aria-live="polite"></div></div>
 <div id="ticket-actions"><div id="ticket-controls"><button type="button" class="pill warn" id="note-warning" hidden>Nota sin guardar</button><div id="task-queue-controls" hidden></div><div id="session-controls" hidden><label id="task-editor" hidden><span id="task-key"></span> <select id="task-status"></select></label><button id="verify-merge" type="button" class="pill soft" hidden>Verificar merge y cerrar</button><small id="session-feedback" role="status"></small><button type="button" class="pill soft" id="open-start-session" aria-haspopup="dialog" hidden>Iniciar</button></div></div>
 <details id="ticket-menu" hidden><summary id="ticket-menu-button" aria-label="Más opciones del ticket" title="Más opciones del ticket">⋯</summary>
-<div id="ticket-menu-panel" class="ticket-menu-panel"><small id="flow-lock" hidden></small><details id="personal-note" hidden>
+<div id="ticket-menu-panel" class="ticket-menu-panel"><small id="flow-lock" hidden></small><button id="inspect-repositories" type="button" class="pill line sm" aria-haspopup="dialog" hidden>Ver plan de repositorios</button><details id="personal-note" hidden>
 <summary>Nota personal</summary>
 <textarea rows="4" aria-label="Nota personal de la tarea" aria-describedby="note-scope" autocomplete="off" spellcheck="false"></textarea>
 <div class="note-meta"><span id="note-scope">Solo en este navegador</span><span role="status"></span>
@@ -1429,7 +1447,7 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 </section>
 <div id="board-controls" class="board-toolbar" hidden>
   <div class="board-filters">
-    <label>Mostrar <select id="board-filter"><option value="focus">Novedades y pendientes</option><option value="goal">Del objetivo</option><option value="pending">Solo decisiones pendientes</option><option value="all">Todos los ítems</option><option value="unchanged">Sin cambios</option></select></label>
+    <label>Mostrar <select id="board-filter"><option value="focus">Novedades y pendientes</option><option value="goal">Del objetivo</option><option value="pending">Solo decisiones pendientes</option><option value="audit">Propuestas de limpieza</option><option value="all">Todos los ítems</option><option value="unchanged">Sin cambios</option></select></label>
     <label>Recomendación <select id="board-category"><option value="">Todas</option><option value="PIPELINE">Revisar PR</option><option value="OWNER">Revisión del responsable</option><option value="DONE">Entrega verificada</option><option value="STALE">Revisar vigencia</option></select></label>
     <small id="board-visible-count"></small>
   </div>
@@ -1440,13 +1458,14 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
     <button class="pill line" id="board-reject" type="button" hidden></button>
   </div>
 </div>
+<p id="board-audit-note" class="board-meta" hidden>Solo lectura. Las propuestas se basan en el último informe guardado.</p>
 <section id="board-items" aria-label="Ítems del tablero"></section>
 <button class="pill line" id="board-more" type="button" hidden>Ver más ítems</button>
 <details id="board-annex" class="card" hidden><summary>Anexo Markdown</summary><pre></pre></details>
 </section><section id="actions" aria-label="Acciones propuestas" hidden>
 <div class="card">
   <div><h2>Acciones propuestas</h2><small id="actions-summary"></small></div>
-  <p class="action-note">Una propuesta no otorga permisos ni reemplaza una prueba. Ejecutar o rechazar se confirma siempre en una terminal local, después de revisar la acción completa.</p>
+  <p class="action-note">Copiar un comando deja la propuesta pendiente. Revisa la acción completa y confirma la decisión en una terminal del servidor, localmente o por SSH.</p>
 </div>
 <p id="actions-feedback" role="status"></p>
 <div id="actions-pending"></div>
@@ -1500,6 +1519,11 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
     <button type="button" class="pill line" id="board-confirm-cancel" autofocus>Cancelar</button>
     <button type="button" class="pill soft" id="board-confirm-submit">Confirmar decisión</button>
   </div>
+</dialog>
+<dialog id="task-inspection" aria-labelledby="task-inspection-title">
+  <header><h2 id="task-inspection-title"></h2><div><button id="refresh-inspection" type="button" class="pill line sm">Actualizar</button> <button id="close-inspection" type="button" class="pill line sm" autofocus>Cerrar</button></div></header>
+  <div id="task-inspection-status" role="status"></div>
+  <div id="task-inspection-result"></div>
 </dialog>
 <!--__DEEP_CHAT__-->
 <script>
@@ -1797,7 +1821,7 @@ function sync(container, events, nodes, emptyText, draw = renderEvent, identify 
 function recordKey(e) {
   return JSON.stringify([e.type,e.session,e.sessionId,e.callId ?? (e.type === 'thread' ? null : e.time),e.agent,e.action]);
 }
-function renderTaskPullRequests(ticket) {
+function renderTaskPullRequests(ticket, inspectionUrls = []) {
   const panel = document.querySelector('#task-pull-requests');
   const links = {pull:new Map(), issues:new Map()};
   const add = (url, repository, type, number) => {
@@ -1812,7 +1836,7 @@ function renderTaskPullRequests(ticket) {
     }
   }
   const task = ticket && reviewQueue.find(item => item.ticket === ticket);
-  for (const [type, urls] of [['pull', task?.pullRequests], ['issues', task?.githubIssues]]) {
+  for (const [type, urls] of [['pull', task?.pullRequests], ['pull', inspectionUrls], ['issues', task?.githubIssues]]) {
     if (!Array.isArray(urls)) continue;
     for (const url of urls) {
       if (typeof url !== 'string') continue;
@@ -1820,6 +1844,9 @@ function renderTaskPullRequests(ticket) {
       if (match?.[0] === url && match[2] === type) add(url, match[1], type, match[3]);
     }
   }
+  const signature = JSON.stringify([...links.pull.keys(), ...links.issues.keys()]);
+  if (panel.dataset.signature === signature) return;
+  panel.dataset.signature = signature;
   const groups = [];
   for (const [label, group] of [['PR vinculados', links.pull], ['Issues de GitHub', links.issues]]) {
     if (!group.size) continue;
@@ -1845,19 +1872,19 @@ async function ticketAction(path, params) {
   if (!response.ok) throw Object.assign(Error(body.error || 'No se pudo completar la acción'), {body});
   return body;
 }
-function renderTicketPlacement() {
+function renderTicketPlacement(repositoryPlan = false) {
   const panel = document.querySelector('#ticket-worktree');
   const outside = Object.entries(placements).filter(([, place]) => place.ticket === selected && place.state === 'outside');
   const unknown = Object.values(placements).filter(place => place.ticket === selected && place.state === 'unknown').length;
   const missing = etendo && /^ETP-\d+$/.test(selected) && Array.isArray(worktreeReady) && !worktreeReady.includes(selected);
   const locks = etendo && selected ? taskLocks.filter(lock => lock.ticket === selected && lock.state === 'stale') : [];
-  const signature = JSON.stringify([etendo, selected, missing, outside, unknown, locks, ticketFeedback[selected]]);
+  const signature = JSON.stringify([etendo, selected, missing, outside, unknown, locks, ticketFeedback[selected], repositoryPlan]);
   if (signature === ticketPanelSignature) return;
   ticketPanelSignature = signature;
   panel.replaceChildren();
   panel.hidden = !etendo || !selected || !(missing || outside.length || locks.length || ticketFeedback[selected]);
   if (panel.hidden) return;
-  const report = (text, tone) => { ticketFeedback[selected] = {text, tone}; ticketPanelSignature = undefined; renderTicketPlacement(); };
+  const report = (text, tone) => { ticketFeedback[selected] = {text, tone}; ticketPanelSignature = undefined; renderTicketPlacement(repositoryPlan); };
   if (missing) {
     const row = element('div', undefined, 'wt-row bad');
     row.append(element('strong', 'Sin worktree'), element('span', selected + ' no tiene un worktree utilizable: no se puede iniciar una sesión hasta crearlo.'));
@@ -1873,6 +1900,13 @@ function renderTicketPlacement() {
         await reload().catch(() => {});
       } catch (error) { report(error.message, 'bad'); }
     };
+    if (repositoryPlan) {
+      const preview = element('button', 'Ver plan de repositorios', 'pill line');
+      preview.type = 'button';
+      preview.setAttribute('aria-haspopup','dialog');
+      preview.onclick = () => showTaskInspection('repositories');
+      row.append(preview);
+    }
     row.append(create);
     panel.append(row);
   }
@@ -2245,6 +2279,12 @@ const pendingBoardIds = () => new Set(Array.isArray(boardReport?.pending) ? boar
 const boardChangeIds = kind => new Set(Array.isArray(boardReport?.changes?.[kind]) ?
   boardReport.changes[kind].map(value => typeof value === 'string' ? value : value?.id).filter(Boolean) : []);
 const boardItemRef = item => [item.repo,item.number ? '#' + item.number : item.id].filter(Boolean).join(' ');
+const boardAuditView = () => boardNode('board-filter').value === 'audit';
+const boardAuditProposals = () => new Map((Array.isArray(boardReport?.audit) ? boardReport.audit : []).map(proposal => [proposal.id,proposal]));
+const boardAuditKinds = new Map([
+  ['delivery','Entrega registrada'], ['stale','Revisar vigencia'], ['needs-ticket','Falta ticket'],
+  ['pipeline','Revisar PR'], ['owner','Revisión del responsable'],
+]);
 /** The board item's title, only when a board report the page already loaded has it. */
 function boardItemTitle(task) {
   const link = flows?.find(run => run.task === task)?.board;
@@ -2264,10 +2304,17 @@ function boardLink(value, label) {
   } catch {}
   return element('span',label);
 }
+function updateBoardTaskLink(link) {
+  const ticket = link.dataset.auditTask;
+  link.hidden = !taskInspection || !Object.hasOwn(taskInspection,ticket);
+  if (link.hidden) link.removeAttribute('href');
+  else link.href = '#' + new URLSearchParams({ticket});
+}
 function filteredBoardItems() {
   const pending = pendingBoardIds(), added = boardChangeIds('added'), changed = boardChangeIds('changed'), unchanged = boardChangeIds('unchanged');
   const period = boardNode('board-filter').value;
   const category = boardNode('board-category').value;
+  const audit = period === 'audit' ? boardAuditProposals() : null;
   const priority = item => [
     item.open && item.unevidenced ? 0 : item.open && item.unresolved ? 1 : item.open ? 2 : 3,
     pending.has(item.id) ? 0 : 1,
@@ -2275,7 +2322,7 @@ function filteredBoardItems() {
   ];
   return boardItems().filter(item => (!category || item.recommendation?.category === category) && (period === 'all' ||
     (period === 'goal' && item.open) || (period === 'pending' && pending.has(item.id)) ||
-    (period === 'unchanged' && unchanged.has(item.id)) ||
+    (period === 'unchanged' && unchanged.has(item.id)) || (audit?.has(item.id) && pending.has(item.id)) ||
     (period === 'focus' && (item.open || pending.has(item.id) || added.has(item.id) || changed.has(item.id)))))
     .sort((a,b) => {
       const left = priority(a), right = priority(b);
@@ -2303,21 +2350,22 @@ function boardPrSummary(prs) {
 }
 function renderBoardControls() {
   const stale = Boolean(boardReport?.revision && boardMonitor?.revision && boardMonitor.revision !== boardReport.revision);
+  const audit = boardAuditView();
   const pending = pendingBoardIds(), count = boardSelected.size;
   const visiblePending = visibleBoardItems().some(item => pending.has(item.id) && !boardSelected.has(item.id));
-  boardNode('board-select').hidden = !visiblePending;
-  boardNode('board-clear').hidden = !count;
+  boardNode('board-select').hidden = audit || !visiblePending;
+  boardNode('board-clear').hidden = audit || !count;
   boardNode('board-refresh').disabled = boardBusy;
   boardNode('board-refresh').textContent = boardBusy ? 'Procesando…' : 'Actualizar tablero';
   for (const [id,label] of [['board-approve','Aprobar'],['board-reject','Rechazar']]) {
     const button = boardNode(id);
-    button.hidden = !count;
-    button.disabled = boardBusy || stale;
+    button.hidden = audit || !count;
+    button.disabled = audit || boardBusy || stale;
     button.textContent = label + ' ' + count;
   }
   for (const input of boardNode('board-items').querySelectorAll('input,button')) input.disabled = boardBusy || stale;
 }
-function renderBoardItem(item, pending) {
+function renderBoardItem(item, pending, proposal) {
   const row = element('article',undefined,'card');
   const head = element('div',undefined,'board-item-summary');
   const ref = boardItemRef(item);
@@ -2340,7 +2388,7 @@ function renderBoardItem(item, pending) {
   head.append(title);
   row.append(head);
   const added = boardChangeIds('added').has(item.id), changed = boardChangeIds('changed').has(item.id);
-  const state = [item.ticket,item.status,boardCategoryLabel(item),
+  const state = [item.ticket,item.status,proposal ? boardAuditKinds.get(proposal.kind) : boardCategoryLabel(item),
     added ? 'Nuevo' : changed ? 'Con cambios' : '',item.unevidenced ? 'Sin evidencia' : '',
     item.decision?.decision === 'approve' ? 'Aprobada' : item.decision?.decision === 'reject' ? 'Rechazada' : '']
     .filter(value => typeof value === 'string' && value).join(' · ');
@@ -2348,7 +2396,25 @@ function renderBoardItem(item, pending) {
   const prSummary = boardPrSummary(item.prs);
   if (prSummary) row.append(element('p',prSummary,'board-meta'));
   const recommendation = item.recommendation;
-  if (recommendation?.action) {
+  if (proposal) {
+    row.append(element('p',proposal.action));
+    if (proposal.owner) row.append(element('p','Responsable sugerido · ' + proposal.owner,'board-meta'));
+    if (typeof item.ticket === 'string' && /^[A-Z][A-Z0-9]{0,19}-[1-9]\d{0,14}$/.exec(item.ticket)?.[0] === item.ticket) {
+      const taskLink = element('a','Abrir tarea ' + item.ticket,'session-link');
+      taskLink.dataset.auditTask = item.ticket;
+      updateBoardTaskLink(taskLink);
+      row.append(taskLink);
+    }
+    if (proposal.related?.length) {
+      const hints = element('p','Posibles issues relacionados · ','board-meta');
+      for (const [index, issue] of proposal.related.entries()) {
+        if (index) hints.append(' · ');
+        const url = 'https://github.com/' + issue.repo + '/issues/' + issue.number;
+        hints.append(boardLink(issue.url === url ? url : null,boardItemRef(issue)));
+      }
+      row.append(hints);
+    }
+  } else if (recommendation?.action) {
     row.append(element('p',[boardActionLabel(item),recommendation.owner].filter(Boolean).join(' · '),'board-meta'));
   }
   const detail = element('details');
@@ -2401,12 +2467,14 @@ function renderBoardItem(item, pending) {
 function renderBoardItems() {
   const list = boardNode('board-items');
   const pending = pendingBoardIds();
+  const audit = boardAuditView() ? boardAuditProposals() : null;
   const matched = filteredBoardItems(), items = matched.slice(0,boardLimit);
-  list.replaceChildren(...items.map(item => renderBoardItem(item,pending.has(item.id))));
+  list.replaceChildren(...items.map(item => renderBoardItem(item,!audit && pending.has(item.id),audit?.get(item.id))));
+  boardNode('board-audit-note').hidden = !audit || !boardReport?.revision;
   boardNode('board-more').hidden = items.length >= matched.length;
   boardNode('board-visible-count').textContent = items.length + ' de ' + matched.length;
   if (boardReport?.revision && !items.length)
-    list.append(element('p','No hay ítems para este filtro.','muted'));
+    list.append(element('p',audit ? 'No hay propuestas de limpieza para este filtro.' : 'No hay ítems para este filtro.','muted'));
   renderBoardControls();
 }
 function renderBoardReview() {
@@ -2512,6 +2580,8 @@ function applyBoardReport(report) {
 const boardMonitorKey = () => JSON.stringify([boardMonitor?.revision,boardMonitor?.checkedAt,boardMonitor?.reviewAt]);
 function showBoardReport() {
   renderBoardReview();
+  // An archive or a new task can change the links without changing the board snapshot.
+  if (boardAuditView()) for (const link of boardNode('board-items').querySelectorAll('[data-audit-task]')) updateBoardTaskLink(link);
   const key = boardMonitorKey();
   if (boardBusy || loadingBoardReview || key === boardLoadKey || boardDialog.open) return;
   const sameRevision = Boolean(boardReport?.revision && boardMonitor?.revision === boardReport.revision);
@@ -2568,6 +2638,7 @@ for (const id of ['board-filter','board-category']) {
 }
 boardNode('board-more').onclick = () => { boardLimit += 12; renderBoardItems(); };
 boardNode('board-select').onclick = () => {
+  if (boardAuditView()) return;
   const pending = pendingBoardIds();
   for (const item of visibleBoardItems()) if (pending.has(item.id)) boardSelected.add(item.id);
   renderBoardItems();
@@ -2591,7 +2662,7 @@ boardNode('board-markdown').onclick = () => {
   if (boardReport?.revision && boardReport.markdown) downloadBoardFile(boardReport.markdown,'text/markdown;charset=utf-8','md');
 };
 function confirmBoardDecision(decision, ids) {
-  if (boardBusy || !boardReport?.revision || !ids.length || (boardMonitor?.revision && boardMonitor.revision !== boardReport.revision)) return;
+  if (boardAuditView() || boardBusy || !boardReport?.revision || !ids.length || (boardMonitor?.revision && boardMonitor.revision !== boardReport.revision)) return;
   const pending = pendingBoardIds(), targets = boardItems().filter(item => ids.includes(item.id) && pending.has(item.id));
   if (targets.length !== ids.length) return;
   boardConfirmation = {revision:boardReport.revision,ids,decision};
@@ -2609,7 +2680,7 @@ boardDialog.onclose = () => {
   if (boardView()) void showBoardReport();
 };
 boardNode('board-confirm-submit').onclick = async event => {
-  if (!event.isTrusted || boardBusy || !boardConfirmation || !boardDialog.open) return;
+  if (!event.isTrusted || boardAuditView() || boardBusy || !boardConfirmation || !boardDialog.open) return;
   const decision = boardConfirmation;
   boardBusy = true;
   boardDialog.close();
@@ -2657,6 +2728,71 @@ const quoteExact = value => JSON.stringify(String(value)).replace(hiddenCharacte
 const showExact = value => String(value).replace(/[\u0000-\u0008\u000b-\u001f]/g,hexEscape).replace(hiddenCharacters,hexEscape);
 const humanActionPending = (action, now = Date.now()) => action.status === 'proposed' && Date.parse(action.expiresAt) > now;
 const humanActionView = () => humanActions !== null && new URLSearchParams(location.hash.slice(1)).get('view') === 'actions';
+const humanActionId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const shellWord = word => /^[\w./-]+$/.test(word) ? word : "'" + word.replaceAll("'", "'\\''") + "'";
+
+function humanActionCliPrefix(value) {
+  if (!Array.isArray(value) || value.length !== 5 || value[2] !== 'actions' || value[3] !== '--state-root') return null;
+  const absolutePath = path => typeof path === 'string' && path.startsWith('/') && path.length <= 4096 &&
+    !/[\u0000-\u001f]/.test(path) && showExact(path) === path;
+  return [value[0],value[1],value[4]].every(absolutePath) ? value : null;
+}
+function humanActionCommand(action, decision) {
+  const id = action?.id;
+  if (typeof id !== 'string' || humanActionId.exec(id)?.[0] !== id || !['run','reject'].includes(decision) ||
+      humanActionList?.revision !== humanActions?.revision || !humanActionPending(action)) return null;
+  const recorded = humanActionList?.actions.find(item => item.id === id);
+  if (!recorded || !humanActionPending(recorded)) return null;
+  const prefix = humanActionCliPrefix(humanActionList.cliPrefix) ?? ['crew','actions'];
+  return [...prefix,decision,id].map(shellWord).join(' ');
+}
+function humanActionCommands(action) {
+  const run = humanActionCommand(action,'run'), reject = humanActionCommand(action,'reject');
+  if (!run || !reject) return null;
+  const details = element('details',undefined,'action-commands');
+  details.append(element('summary','Copiar comando'),element('p',humanActionCliPrefix(humanActionList.cliPrefix) ?
+    'Pega el comando en una terminal del servidor de este proyecto, localmente o por SSH.' :
+    'Pega el comando en una terminal abierta en la carpeta del proyecto y confirma allí.','action-note'));
+  const status = element('p',undefined,'action-note action-copy-status');
+  status.setAttribute('role','status');
+  for (const [decision,label,command] of [['run',action.kind === 'manual' ? 'Registrar como hecha' : 'Ejecutar',run],['reject','Rechazar',reject]]) {
+    const row = element('div',undefined,'action-command');
+    const text = element('textarea');
+    text.readOnly = true;
+    text.rows = 2;
+    text.spellcheck = false;
+    text.value = command;
+    text.setAttribute('aria-label','Comando para ' + label.toLowerCase());
+    const controls = element('div');
+    const button = element('button','Copiar para ' + label.toLowerCase(),'pill line sm action-copy');
+    button.type = 'button';
+    button.onclick = async event => {
+      if (!event.isTrusted) return;
+      const current = () => humanActionCommand(action,decision) === command;
+      if (!current()) {
+        status.textContent = 'La propuesta ya no está vigente o la cola cambió.';
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(command);
+        status.textContent = 'Comando copiado. Pégalo en tu terminal.';
+      } catch {
+        if (!current()) {
+          status.textContent = 'La propuesta ya no está vigente o la cola cambió.';
+          return;
+        }
+        text.focus();
+        text.select();
+        status.textContent = 'Comando seleccionado. Cópialo y pégalo en tu terminal.';
+      }
+    };
+    controls.append(button);
+    row.append(controls,text);
+    details.append(row);
+  }
+  details.append(status);
+  return details;
+}
 // Stored values keep their exact form (strings quoted, argv as one inline array); only our own labels are plain text.
 function actionValue(value) {
   if (Array.isArray(value) && value.every(item => typeof item === 'string')) return element('code','[' + value.map(quoteExact).join(', ') + ']');
@@ -2739,12 +2875,15 @@ function humanActionCard(action, pending, now) {
       buttons.append(button);
     }
     card.append(buttons);
+    const commands = humanActionCommands(action);
+    if (commands) card.append(commands);
   }
   return card;
 }
 function renderHumanActions() {
   const actions = humanActionList?.actions ?? [], now = Date.now();
-  const signature = JSON.stringify([humanActionList?.revision,actions.map(action => humanActionPending(action,now))]);
+  const signature = JSON.stringify([humanActions?.revision,humanActionList?.revision,humanActionList?.cliPrefix,
+    actions.map(action => humanActionPending(action,now))]);
   if (signature === humanActionSignature) return;
   humanActionSignature = signature;
   const pending = actions.filter(action => humanActionPending(action,now));
@@ -2779,7 +2918,8 @@ async function loadHumanActions() {
     const response = await fetch('human-actions',{cache:'no-store',headers:{'X-Crew-Request':'human-actions'}});
     const body = await response.json().catch(() => null);
     if (!response.ok || body?.enabled !== true || !Array.isArray(body.actions)) throw Error();
-    humanActionList = {revision:body.revision,actions:body.actions,omitted:Number.isInteger(body.omitted) ? body.omitted : 0};
+    humanActionList = {revision:body.revision,actions:body.actions,omitted:Number.isInteger(body.omitted) ? body.omitted : 0,
+      cliPrefix:humanActionCliPrefix(body.cliPrefix)};
     humanActionNode('actions-feedback').textContent = '';
   } catch {
     humanActionNode('actions-feedback').textContent = 'No se pudo leer la cola de acciones. Se reintentará.';
@@ -2812,16 +2952,14 @@ async function requestHumanTerminal(event, action, decision) {
     const response = await fetch('human-actions/terminal',{method:'POST',cache:'no-store',
       headers:{'Content-Type':'application/json','X-Crew-Request':'human-actions'},body:JSON.stringify({id:action.id,decision})});
     const body = await response.json().catch(() => null);
-    if (!response.ok) throw Object.assign(Error(),{shown:typeof body?.error === 'string' ? body.error : 'No se pudo abrir la terminal.',manual:body?.manual});
+    if (!response.ok) throw Object.assign(Error(),{shown:typeof body?.error === 'string' ? body.error : 'No se pudo abrir la terminal.'});
     humanActionOpened.set(action.id,Date.now());
     setTimeout(() => { humanActionOpened.delete(action.id); humanActionSignature = undefined; renderHumanActions(); },humanActionPause);
     feedback.textContent = 'Se abrió una terminal local. Revisa allí la acción completa y confirma o cancela; esta página no decide nada.';
   } catch (error) {
     // Whatever went wrong, nothing was run, approved or rejected from this page.
     feedback.textContent = (error.shown ?? 'No se pudo pedir la terminal.') + ' No se ejecutó nada.';
-    if (/^crew actions (?:run|reject) [0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(error.manual ?? '')) {
-      feedback.append(' Desde la carpeta del proyecto, ejecuta ',element('code',error.manual),'.');
-    }
+    if (humanActionCommand(action,decision)) feedback.append(' Usa «Copiar comando» en la tarjeta para continuar desde tu terminal.');
   } finally {
     humanActionBusy = false;
     humanActionSignature = undefined;
@@ -4289,12 +4427,167 @@ function renderSidebar(keys,flowByTask,counts,total) {
   }
 }
 
+// task-inspection:start
+let taskInspection = null, repoPlans = null, inspectionContext = null, openInspection = null;
+const inspectionDialog = document.querySelector('#task-inspection');
+const inspectDeliveryButton = document.querySelector('#inspect-delivery');
+const inspectRepositoriesButton = document.querySelector('#inspect-repositories');
+const inspectRefresh = document.querySelector('#refresh-inspection');
+const inspectStatus = document.querySelector('#task-inspection-status');
+const inspectResult = document.querySelector('#task-inspection-result');
+const inspectionTitles = {delivery:'Estado de entrega',repositories:'Plan de repositorios'};
+const inspectionLevels = new Map([
+  ['ready','Listo'], ['blocked','Bloqueado'], ['pending','Pendiente'], ['unknown','Sin verificar'],
+  ['merged','Fusionado'], ['closed','Cerrado'], ['missing','Falta preparar'],
+]);
+const inspectionChecks = new Map([['SUCCESS','Correcta'], ['PENDING','Pendiente'], ['EXPECTED','Esperada'], ['FAILURE','Fallida'], ['ERROR','Con error']]);
+const inspectionVerdicts = new Map([['approved','Aprobada'], ['passed','Aprobada'], ['changes-requested','Cambios solicitados'], ['failed','Fallida'], ['rejected','Rechazada']]);
+const inspectionLinkKey = links => JSON.stringify(links.map(url => url.toLowerCase()).sort());
+const inspectionSha = sha => sha ? element('code', sha) : 'Sin verificar';
+
+function inspectionRow(title, state, fields, next, reasons = []) {
+  const row = element('article',undefined,'inspection-row');
+  const header = element('header');
+  const heading = element('h3');
+  heading.append(title);
+  const status = element('span',inspectionLevels.get(state) ?? 'Sin verificar','pill ' +
+    (state === 'ready' || state === 'merged' ? 'ok' : state === 'blocked' ? 'down' : 'line'));
+  header.append(heading,status);
+  const list = element('dl');
+  for (const [label, ...values] of fields) {
+    const detail = element('dd');
+    detail.append(...values);
+    list.append(element('dt',label), detail);
+  }
+  row.append(header,list);
+  if (reasons.length) {
+    const evidence = element('ul');
+    evidence.append(...reasons.map(reason => element('li',reason)));
+    row.append(evidence);
+  }
+  if (next) {
+    const action = element('p');
+    action.append(element('strong','Próximo paso '),next);
+    row.append(action);
+  }
+  return row;
+}
+function renderInspectionPull(pull) {
+  const title = pull.repo + ' #' + pull.number;
+  let link = title;
+  if (/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/.test(pull.url ?? '')) {
+    link = element('a',title);
+    link.href = pull.url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+  }
+  const verdict = evidence => evidence ? [inspectionVerdicts.get(evidence.verdict) ?? evidence.verdict, ' · ',
+    inspectionSha(evidence.sha)] : ['Sin evidencia'];
+  return inspectionRow(link,pull.level,[
+    ['Head del PR',inspectionSha(pull.head)],
+    ['Base remota',pull.base ?? 'Sin verificar',' · ',inspectionSha(pull.baseOid)],
+    ['Respecto de la base',pull.upToDate === true ? 'Al día' : pull.upToDate === false ? 'Atrasado o divergente' : 'Sin verificar'],
+    ['CI',inspectionChecks.get(pull.checks) ?? 'Sin verificar'],
+    ['Revisión',...verdict(pull.review)],
+    ['QA',...verdict(pull.qa)],
+  ],[roleLabel(pull.owner),pull.action].filter(Boolean).join(' · '),pull.reasons ?? []);
+}
+function renderInspectionRepository(repo) {
+  return inspectionRow(repo.repo,repo.status,[
+    ['Directorio',repo.path ? element('code',repo.path) : 'Sin ruta'],
+    ['Base esperada',repo.base ?? 'Sin definir'],
+    ['Rama local',repo.branch ?? 'Sin verificar'],
+    ['HEAD local',inspectionSha(repo.head)],
+  ],repo.action,repo.reason ? [repo.reason] : []);
+}
+function resetInspection() {
+  openInspection?.controller?.abort();
+  openInspection = null;
+}
+function renderTaskInspection(ticket) {
+  const key = ticket && taskKey(ticket);
+  const known = taskInspection && key && Object.hasOwn(taskInspection,key);
+  const urls = known ? taskInspection[key] : [];
+  const plan = known && (etendo && /^ETP-[0-9]+$/.test(key) ? repoPlans?.etendo : repoPlans?.generic);
+  inspectDeliveryButton.hidden = !urls.length;
+  inspectRepositoriesButton.hidden = !plan;
+  inspectionContext = {task:key, signature:inspectionLinkKey(urls), urls, plan};
+  if (openInspection && (openInspection.task !== key || (openInspection.kind === 'repositories' && !plan))) {
+    resetInspection();
+    inspectionDialog.close();
+  } else if (openInspection?.kind === 'delivery' && openInspection.signature !== inspectionContext.signature) {
+    openInspection.controller?.abort();
+    openInspection = {...openInspection, controller:null, signature:inspectionContext.signature};
+    inspectResult.replaceChildren();
+    inspectStatus.textContent = 'Cambiaron los PR vinculados. Actualiza la consulta.';
+    inspectRefresh.disabled = !urls.length;
+  }
+  return urls;
+}
+async function refreshTaskInspection() {
+  const current = openInspection;
+  if (!current || current.controller) return;
+  const {task,kind,signature} = current;
+  const controller = current.controller = new AbortController();
+  inspectRefresh.disabled = true;
+  inspectStatus.textContent = kind === 'delivery' ? 'Consultando PR y CI en GitHub…' : 'Leyendo la configuración y los repositorios locales…';
+  inspectResult.replaceChildren();
+  try {
+    const response = await fetch('task-inspection/' + kind + '?task=' + encodeURIComponent(task), {
+      method:'POST', cache:'no-store', headers:{'X-Crew-Request':'task-inspection'},
+      signal:AbortSignal.any([controller.signal,AbortSignal.timeout(60000)]),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (openInspection !== current || !inspectionDialog.open) return;
+    if (!response.ok) throw Error(result.error || 'No se pudo completar la consulta.');
+    if (result.task !== task) throw Error('La consulta devolvió otra tarea.');
+    const isDelivery = kind === 'delivery';
+    if (isDelivery && inspectionLinkKey(result.links ?? []) !== signature) {
+      inspectStatus.textContent = 'Cambiaron los PR vinculados. Actualiza la consulta.';
+      return;
+    }
+    const rows = isDelivery ? result.pulls : result.repositories;
+    const time = new Date(result.checkedAt);
+    const stamp = element('time',time.toLocaleString('es-AR'));
+    stamp.dateTime = result.checkedAt;
+    inspectStatus.replaceChildren('Consulta del ',stamp);
+    inspectResult.append(...(rows.length ? rows.map(isDelivery ? renderInspectionPull : renderInspectionRepository) :
+      [element('p',isDelivery ? 'La tarea no tiene PR vinculados.' : 'El proyecto no tiene repositorios configurados para esta tarea.')]));
+  } catch (error) {
+    if (openInspection === current && inspectionDialog.open) inspectStatus.textContent =
+      error.name === 'TimeoutError' ? 'La consulta tardó demasiado. Vuelve a intentar.' : error.message || 'No se pudo completar la consulta.';
+  } finally {
+    if (openInspection === current) {
+      current.controller = null;
+      inspectRefresh.disabled = false;
+    }
+  }
+}
+function showTaskInspection(kind) {
+  const {task, signature, urls, plan} = inspectionContext ?? {};
+  if (!task || (kind === 'delivery' ? !urls?.length : !plan) || inspectionDialog.open) return;
+  openInspection = {task,kind,signature,controller:null};
+  document.querySelector('#task-inspection-title').textContent = inspectionTitles[kind] + ' · ' + task;
+  const fromMenu = ticketMenu.open;
+  if (fromMenu) {
+    ticketMenu.open = false;
+    ticketMenuButton.focus({preventScroll:true});
+  }
+  inspectionDialog.showModal();
+  refreshTaskInspection();
+}
+inspectDeliveryButton.onclick = () => showTaskInspection('delivery');
+inspectRepositoriesButton.onclick = () => showTaskInspection('repositories');
+inspectRefresh.onclick = refreshTaskInspection;
+document.querySelector('#close-inspection').onclick = () => inspectionDialog.close();
+inspectionDialog.onclose = () => { if (!inspectionDialog.open) resetInspection(); };
+// task-inspection:end
+
 function render(force = false) {
   followListPlace();
   normalizeSelection();
   operatorSelectionChanged();
   renderReviewQueue();
-  renderTicketPlacement();
   // While an agent conversation replaces the feed, it cannot be measured: use the state saved on opening.
   const pinned = force || (live.checked && (threadPane.hidden ? feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90 : feedWasPinned));
   const sessionEvents = all.filter(event => event.type !== 'activity' || isConversationActivity(event.action));
@@ -4379,7 +4672,9 @@ function render(force = false) {
   const improveCount = document.querySelector('#improve-count');
   improveCount.textContent = String((optimization.improvements ?? []).length);
   improveCount.hidden = !(optimization.improvements ?? []).length;
-  renderTaskPullRequests(showBoard || showActions || showFlows || showImprove || showProgress || showOptimization || showCatalog ? '' : selected);
+  const inspectionTask = showSessions ? selected : '';
+  renderTaskPullRequests(inspectionTask,renderTaskInspection(inspectionTask));
+  renderTicketPlacement(Boolean(inspectionContext.plan));
   document.querySelector('#heading').textContent = showBoard ? 'Tablero' : showActions ? 'Acciones' : showFlows ? 'Flujos' : showImprove ? 'Mejora continua' : showProgress ? 'Seguimiento' : showCatalog ? 'Mi Crew' : showOptimization ? 'Token Saver' : selected || 'Tu equipo está en marcha';
   const detail = document.querySelector('#heading-detail');
   detail.textContent = detail.title = showSessions && selected ? boardItemTitle(taskKey(selected)) : '';
@@ -7434,6 +7729,8 @@ async function load() {
       if (!res.ok) throw new Error();
       const payload = await res.json();
       renderRunnerVersion(payload.runnerVersion);
+      taskInspection = payload.taskInspection ?? null;
+      repoPlans = payload.repoPlans ?? null;
       ({events:all, taskRetry = null, flowPolicy = {}, flowOwned = {}, sessionGroups = {}, completionRoles = null, flowAfter = {}, flows = [], flowTemplates = {}, flowVersions = {}, schedulerControl = null, schedulePreview = [], boardMonitor = null, humanActions = null, taskRequireEvidence = [], taskRoles = {}, taskHistory = {}, taskTransitions = {}, taskWorkflowError = null, taskStatuses = {}, taskStatusLabels = {}, taskKeys = {}, progress:progressData = [], queue:reviewQueue = [], queueControl = null, usage, optimization = {reports:[]}, limits = [], changes = [], instructions = {}, files = {purpose:null, roles:{}}, operatorReady = null, worktreeReady = null, placements = {}, taskLocks = [], archived = []} = payload);
       const activeApprovals = new Set((flows ?? []).filter(run => run.status === 'approval').map(run => run.approval?.requestId));
       for (const map of [approvalDrafts,approvalFeedback]) for (const key of map.keys()) if (flows && !activeApprovals.has(key)) map.delete(key);

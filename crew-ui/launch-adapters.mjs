@@ -72,6 +72,9 @@ export const etendoAdapter = Object.freeze({
     const {worktree, cwd} = await launchTarget(workspace, scope)
     return {root:worktree, cwd, worktree}
   },
+  repositoryTarget({workspace, scope}) {
+    return {root:join(workspace, 'worktrees', scope), branch:'feature/' + scope}
+  },
   async resume({workspace, state, scope, sessionId, target, claudeRoot}) {
     const root = target.cwd
     // Claude resumes a session only from the directory it was created in. A session that ran elsewhere is never resumed
@@ -104,6 +107,7 @@ function checkAdapter(adapter) {
   for (const hook of adapterHooks) if (typeof adapter[hook] !== 'function') throw Error(`Adapter "${adapter.id}" is missing ${hook}()`)
   if (adapter.validateScope !== undefined && typeof adapter.validateScope !== 'function') throw Error(`Adapter "${adapter.id}" has an invalid validateScope`)
   if (adapter.preflight !== undefined && typeof adapter.preflight !== 'function') throw Error(`Adapter "${adapter.id}" has an invalid preflight`)
+  if (adapter.repositoryTarget !== undefined && typeof adapter.repositoryTarget !== 'function') throw Error(`Adapter "${adapter.id}" has an invalid repositoryTarget`)
 }
 
 /** Loads trusted adapter modules from absolute file paths (the CREW_LAUNCH_ADAPTERS list). Each module exports `adapter` or a default adapter. */

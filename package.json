@@ -26,6 +26,8 @@
     "templates/",
     "docs/board-operations.md",
     "docs/board-source.md",
+    "docs/delivery.md",
+    "docs/launch-adapters.md",
     "docs/scheduled-tasks.md",
     "docs/human-actions.md",
     "docs/flows.md",

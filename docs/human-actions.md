@@ -54,7 +54,7 @@ Use `crew actions list` and `crew actions show <id>` to inspect the project queu
 
 Use `crew actions list --task demo --status proposed` to filter by task and status. Use `crew actions show <id> --json` for the audit trail. Set `CREW_HUMAN_ACTION_TERMINAL=0` on the dashboard server to keep the buttons in manual CLI mode.
 
-The dashboard supports Terminal on macOS and a local graphical terminal on supported Linux systems. If the handoff is unavailable, use the displayed command in the correct project directory.
+The dashboard supports Terminal on macOS and a local graphical terminal on supported Linux systems. In **Acciones**, expand **Copiar comando** on a pending proposal to copy the command for execution, recording a manual task as done, or rejection. If the browser blocks clipboard access, the command stays visible and can be selected manually. Paste a command with absolute paths into a terminal on the dashboard server, for example over SSH. If the command starts with `crew actions`, use a terminal in the project's directory with Crew available on `PATH`. Copying leaves the proposal pending. The CLI presents the action for confirmation before accepting a decision.
 
 For a Crew session, the server records the launch adapter and working directory with the proposal. It includes them in the reviewed fingerprint. The agent cannot supply these fields. A different adapter or directory at launch stops the request. Inspect the proposed session name, role and directory before confirming.
 

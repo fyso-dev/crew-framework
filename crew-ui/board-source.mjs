@@ -133,11 +133,14 @@ function requestReader(workspace, runGraphql) {
   return async (query, variables) => {
     const timeout = Math.min(15_000, deadline - Date.now())
     requireThat(++requests <= maxRequests && timeout > 0, 'refresh exceeded its read budget')
-    const result = await runGraphql({workspace, query, variables, timeout})
-    requireThat(result?.data && (!Object.hasOwn(result, 'errors') ||
-      Array.isArray(result.errors) && result.errors.length === 0), 'GitHub returned incomplete GraphQL data')
-    return result.data
+    return graphqlData(await runGraphql({workspace, query, variables, timeout}))
   }
+}
+
+function graphqlData(result) {
+  requireThat(result?.data && (!Object.hasOwn(result, 'errors') ||
+    Array.isArray(result.errors) && result.errors.length === 0), 'GitHub returned incomplete GraphQL data')
+  return result.data
 }
 
 function repoIdentity(repo) {
@@ -148,7 +151,7 @@ function repoIdentity(repo) {
   return {owner, name}
 }
 
-function pullReference(value) {
+export function pullReference(value) {
   if (typeof value !== 'string') return null
   const match = /^https:\/\/github\.com\/([^/?#]+\/[^/?#]+)\/pull\/([1-9]\d{0,9})(?:[?#].*)?$/i.exec(value)
   if (!match || !repoIdentity(match[1]) || Number(match[2]) > 2147483647) return null
@@ -307,7 +310,7 @@ function normalizePullRequest(pr, expected) {
     mergeCommit:pr.mergeCommit?.oid ?? null, headCommittedAt:date(head.committedDate), draft:pr.isDraft}
 }
 
-async function pullRequests(refs, request) {
+async function pullRequests(refs, request, includeMergeState = false) {
   const result = new Map()
   for (let start = 0; start < refs.length; start += batchSize) {
     const batch = refs.slice(start, start + batchSize)
@@ -320,13 +323,27 @@ async function pullRequests(refs, request) {
       variables['number' + i] = ref.number
       params.push(`$owner${i}:String!, $name${i}:String!, $number${i}:Int!`)
       return `r${i}:repository(owner:$owner${i}, name:$name${i}) {
-        pullRequest(number:$number${i}) { ${pullRequestFields} }
+        pullRequest(number:$number${i}) { ${pullRequestFields} ${includeMergeState ? 'mergeStateStatus headRefName' : ''} }
       }`
     })
     const data = await request(`query CrewBoardPullRequests(${params.join(', ')}) { ${selections.join('\n')} }`, variables)
-    batch.forEach((ref, i) => result.set(ref.key, normalizePullRequest(data['r' + i]?.pullRequest, ref)))
+    batch.forEach((ref, i) => {
+      const raw = data['r' + i]?.pullRequest
+      const pr = normalizePullRequest(raw, ref)
+      if (includeMergeState) {
+        pr.mergeState = raw.mergeStateStatus ?? null
+        pr.headBranch = typeof raw.headRefName === 'string' ? raw.headRefName : null
+      }
+      result.set(ref.key, pr)
+    })
   }
   return result
+}
+
+// Use one GitHub request per PR so incomplete GraphQL data affects only that PR.
+export async function fetchDeliveryPullRequest({workspace, reference, timeout, runGraphql = ghGraphql}) {
+  const request = async (query, variables) => graphqlData(await runGraphql({workspace, query, variables, timeout}))
+  return (await pullRequests([reference], request, true)).get(reference.key)
 }
 
 export async function fetchBoardItems({workspace, config, runGraphql = ghGraphql}) {
