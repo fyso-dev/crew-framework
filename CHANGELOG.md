@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The dashboard shows one status per ticket, with the same label and color in every view. A blocked or failed state is red, waiting or approval is amber, running is purple and completed is green. A finished run says **Terminó**, adding **Etapa bloqueada** or **Etapa rechazada** only when the flow recorded it, and a failed one says **La ejecución falló**. In a conversation the author shows only when it changes, and a long opening request is collapsed behind **Ver encargo completo** / **Ver menos**. See the [dashboard guide](crew-ui/INDEX.md).
 - New project task flows run on Dagu. The enabled scheduler starts a private engine on demand, resumes the same run after an interruption and checks the waiting stage before launching an agent. Existing flows retain their original execution path. Install Dagu 2.25.2 on the server's `PATH`. See [setup and recovery](docs/dagu.md).
 
 - Add a project queue for human actions. Agents can propose a command, Crew session, flow or manual task. The owner can inspect one item in the dashboard or CLI and confirm it in a terminal. Crew rechecks the requirements and records the actor, time and result. The operator reports pending actions separately from verified outcomes.
