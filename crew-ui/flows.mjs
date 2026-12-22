@@ -1002,6 +1002,9 @@ async function resumeNeverStarted(state,run) {
 // Only a positive answer counts: a failing `ps` says nothing about whether the process is gone.
 async function processGone({pid,started}) {
   if (!Number.isSafeInteger(pid) || pid <= 1) return false
+  // The runner leads its own process group, and a background command it started can outlive it.
+  try { process.kill(-pid,0); return false }
+  catch (error) { if (error.code !== 'ESRCH') return false }
   try { process.kill(pid,0) }
   catch (error) { return error.code === 'ESRCH' }
   const live = await processIdentity(pid)
@@ -1204,9 +1207,12 @@ export async function answerDesign({state,task,attemptId,text,claudeRoot = claud
     // Once the answer is recorded, the fresh designer of a retry reads it, when the stage can still be retried.
     const kept = async stopped => {
       const {reason} = await stopped
-      const {eligible} = await retryProof(state,await read(file(state,task)))
-      refuse(followed(reason,eligible ? 'The answer was saved and retrying the stage delivers it.' :
-        'The answer was saved but not delivered.'))
+      const saved = await read(file(state,task))
+      const {eligible} = await retryProof(state,saved)
+      const current = (await taskView(state,[task])).taskStatuses[task]
+      // The condition retryFlow applies, so the message never offers a retry it would refuse.
+      refuse(followed(reason,retryProblem(saved,current,eligible) ? 'The answer was saved but not delivered.' :
+        'The answer was saved and retrying the stage delivers it.'))
     }
     // A retry opens a fresh designer, which continues from the record.
     if (!validHumanWait(run,attemptId)) return notSent(stop(state,run,invalidHumanWait,true))

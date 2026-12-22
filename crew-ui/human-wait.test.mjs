@@ -365,6 +365,36 @@ test('a failed resume is retried only with its failed exit, a gone process and a
   await proven()
 })
 
+const groupGone = pid => {
+  try { process.kill(-pid,0); return false }
+  catch (error) { return error.code === 'ESRCH' }
+}
+
+test('a command the failed runner left in its process group keeps the resume from being retried', async t => {
+  const {p,failed} = await failedResume(t)
+  assert.equal((await p.view()).canRetry,true)
+  // A group leader that exits and leaves a command behind, as a runner with a background command does.
+  const leader = spawn(process.execPath,['-e',
+    "require('child_process').spawn(process.execPath,['-e','setInterval(() => {},1000)'],{stdio:'ignore'}).unref()"],
+    {detached:true, stdio:'ignore'})
+  t.after(() => { try { process.kill(-leader.pid,'SIGKILL') } catch { /* already gone */ } })
+  await new Promise(resolve => leader.once('exit',resolve))
+  assert.equal(groupGone(leader.pid),false)
+
+  const {sessionId,attemptId} = failed
+  const record = await readLaunchRecord(p.state,task,sessionId)
+  await writeLaunchRecord(p.state,{...record,pid:leader.pid})
+  const done = join(p.state,'scheduler','done',attemptId+'.json')
+  const job = await json(done)
+  await writeFile(done,JSON.stringify({...job,result:{...job.result,pid:leader.pid}}))
+  assert.equal((await p.view()).canRetry,false)
+  await assert.rejects(retryFlow({state:p.state,task,attemptId,source:'ui'}),/No verified retryable result/)
+
+  process.kill(-leader.pid,'SIGKILL')
+  for (let i = 0; i < 200 && !groupGone(leader.pid); i++) await delay(25)
+  assert.equal((await p.view()).canRetry,true)
+})
+
 test('a new conversation that exits with an error keeps the existing retry rule', async t => {
   const {turn,failing} = await realLauncher(t)
   await failing(true)
@@ -454,6 +484,19 @@ for (const [fault,reason,strand] of [
   assert.match(await readFile(join(p.workspace,'.crew/design/sample-42/conversation.md'),'utf8'),/^> Answer 1$/m)
   assert.equal((await p.view()).humanWait.round,2)
   assert.equal(p.dagu.mutations.length,0)
+})
+
+test('an answer on a step without manual retry never promises that a retry delivers it', async t => {
+  const p = await waiting(t,1,{definition:{...designed, steps:{design:{retryable:false}}}})
+  const pending = join(p.state,'scheduler','pending')
+  await chmod(pending,0o500)
+  try {
+    await assert.rejects(p.answer('Answer 1'),error => error.status === 409 &&
+      /answer was saved but not delivered/.test(error.message))
+  } finally { await chmod(pending,0o700) }
+  const view = await p.view()
+  assert.equal(view.canRetry,false)
+  await assert.rejects(retryFlow({state:p.state,task,attemptId:view.attemptId,source:'ui'}),/Manual retry disabled/)
 })
 
 test('an answer for a fresh designer that could not be published is not reported as retryable', async t => {
