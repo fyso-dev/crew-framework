@@ -454,11 +454,18 @@ test('the operator tool starts the task through the project issue origin', async
   const response = await call(handle,{requirement})
   assert.equal(response.isError,true)
   assert.match(response.content[0].text,/JIRA_API_TOKEN/)
-  for (const args of [{requirement, requestId:'form-0001-abcd'},{requirement, origin:'x'},{},{requirement, continue:'0'.repeat(64)},
-    {continue:'0'.repeat(64), issue:'ETP-1', confirmedIssue:true}]) {
+  for (const args of [{requirement, requestId:'form-0001-abcd'},{requirement, origin:'x'},{},{requirement, continue:'0'.repeat(64)}]) {
     assert.equal((await call(handle,args)).isError,true,JSON.stringify(Object.keys(args)))
   }
   assert.deepEqual(await p.journals(),[])
+
+  // Only the page chooses another issue: the argument is refused here, even for a request that is waiting for one.
+  const id = await unresolved(p)
+  const before = await p.journals()
+  const forwarded = await call(handle,{continue:id, issue:'ETP-7001', confirmedIssue:true})
+  assert.deepEqual([forwarded.isError, forwarded.content[0].text],
+    [true,'Expected a requirement, or continue, and optionally issue, flow and model'])
+  assert.deepEqual(await p.journals(),before)
 })
 
 test('a project without an interactive template sees no new tool', async t => {
@@ -960,4 +967,59 @@ test('scheduled and delegated operator turns cannot start a task', async t => {
   const [sessionId] = await operatorJobSessions(state,workspace)
   nobody(await job({sessionId}),'a scheduled job')
   assert.deepEqual(await p.journals(),[])
+})
+
+// A request whose issue exists and whose task never started: the tracker did not answer the read after the create.
+const keyed = async (p, extra) => {
+  p.origin.control.read = () => issueError('unavailable','Jira did not answer')
+  await assert.rejects(p.start(extra),refused(/Jira did not answer.*ETP-7001 already exists/s))
+  delete p.origin.control.read
+  return (await open(p)).at(-1).requestId
+}
+const abandon = (p, requestId, issue = 'ETP-7001') => dismissNewTask({state:p.state,requestId,issue})
+
+test('a person abandons a request whose issue exists, and the issue is kept', async t => {
+  const p = await project(t)
+  const id = await keyed(p,{requestId:'form-0001-abcd'})
+  const before = await p.journals()
+  // The person names the issue they were shown, and saying nothing means there was none.
+  for (const issue of ['ETP-9', '', 7, null])
+    await assert.rejects(abandon(p,id,issue),refused(/Only an unfinished request can be abandoned/),String(issue))
+  await assert.rejects(dismissNewTask({state:p.state,requestId:id}),refused(/Only a request whose issue is unconfirmed/))
+  await assert.rejects(abandon(p,'form-9999-abcd'),error => error.status === 404)
+  assert.deepEqual(await p.journals(),before)
+
+  assert.deepEqual(await abandon(p,id),{requestId:id, step:'abandoned'})
+  assert.deepEqual(await abandon(p,id),{requestId:id, step:'abandoned'})
+  assert.deepEqual(await open(p),[])
+  const [journal] = await p.journals()
+  assert.deepEqual([journal.step, journal.key, journal.requirement],['abandoned','ETP-7001',requirement])
+  assert.ok(journal.abandonedAt)
+  await assert.rejects(dismissNewTask({state:p.state,requestId:id}),refused(/Only a request whose issue is unconfirmed/))
+
+  // Crew does not run it again, and the issue stays in the tracker.
+  for (const extra of [{}, {requestId:id}])
+    await assert.rejects(resume(p,id,extra),refused(/^This request was abandoned.*ETP-7001 is kept[^]*$/))
+  await assert.rejects(p.start({requestId:id}),refused(/This request was abandoned/))
+  assert.ok(p.origin.issues.has('ETP-7001'))
+  assert.deepEqual(await p.runs(),[])
+  // Nothing waits for it any more.
+  assert.equal((await p.start(reworded)).task,'ETP-7002')
+})
+
+test('a request with a flow is never abandoned, and abandoning does not race a continuation', async t => {
+  const p = await project(t)
+  const id = await keyed(p)
+  const both = await Promise.allSettled([resume(p,id), abandon(p,id)])
+  assert.equal(both.filter(result => result.status === 'fulfilled').length,1,
+    JSON.stringify(both.map(result => result.reason?.message)))
+  const [journal] = await p.journals()
+  assert.equal(journal.step === 'abandoned', (await p.runs()).length === 0, journal.step)
+
+  const other = await project(t)
+  const request = await keyed(other)
+  await startFlow({workspace:other.workspace,state:other.state,flow:'planned',task:'ETP-7001',prompt:'Started by hand'})
+  const before = await other.journals()
+  await assert.rejects(abandon(other,request),refused(/already has a flow and cannot be abandoned/))
+  assert.deepEqual(await other.journals(),before)
 })

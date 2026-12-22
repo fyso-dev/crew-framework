@@ -28,7 +28,7 @@ const maxDescription = 20000
 // In these steps Crew does not know whether the tracker has the issue.
 const unconfirmedSteps = ['creating','unknown']
 // A request in one of these is over. In any other it is open until its task has a flow.
-const closedSteps = ['started','dismissed']
+const closedSteps = ['started','dismissed','abandoned']
 const alreadyMade = 'This request was already made: Crew returned its existing task and created nothing'
 const trackerCodes = ['not_found','auth','unavailable','unknown_outcome','changed']
 // With these codes the tracker refused the request, so nothing was created.
@@ -166,19 +166,27 @@ export async function openRequests({state}) {
     title:redact(journal.title), step:journal.step, ...(journal.key ? {key:journal.key} : {}), at:journal.at}))
 }
 
-/** The person confirmed that a request with an unknown outcome created no issue. Only the page records that. */
-export async function dismissNewTask({state, requestId}) {
+/** The person closes a request that did not reach a flow. Only the page records that. Without `issue` they confirm
+    that no issue was created. With `issue`, the key they were shown, the issue stays in the tracker and Crew never
+    starts its task from this request. The claim is the one a continuation runs under, so the two cannot overlap. */
+export async function dismissNewTask({state, requestId, issue}) {
   checkId(requestId)
   const path = journalPath(state, requestId)
+  const step = issue === undefined ? 'dismissed' : 'abandoned'
   return claimRequest(state, requestId, async () => {
     const journal = await readRecord(path)
     if (!journal) refuse('No new task request has this id', 404)
-    if (journal.step !== 'dismissed') {
+    if (journal.step === step && (issue === undefined || journal.key === issue)) return {requestId, step}
+    if (issue === undefined) {
       if (journal.key || !unconfirmedSteps.includes(journal.step))
         refuse('Only a request whose issue is unconfirmed can be dismissed')
-      await writeJson(path, {...journal, step:'dismissed', dismissedAt:new Date().toISOString()})
+    } else {
+      if (!journal.key || journal.key !== issue || closedSteps.includes(journal.step))
+        refuse('Only an unfinished request can be abandoned, naming its issue')
+      if ((await flowTaskKeys(state)).has(journal.task)) refuse('This request already has a flow and cannot be abandoned')
     }
-    return {requestId, step:'dismissed'}
+    await writeJson(path, {...journal, step, [step + 'At']:new Date().toISOString()})
+    return {requestId, step}
   })
 }
 
@@ -244,6 +252,8 @@ async function runRequest({workspace, state, requirement, issue, flow, model, or
   } else if (journal && journal.digest !== digest) refuse('This request id was already used for a different requirement or issue')
   if (journal?.step === 'dismissed') refuse('This request was dismissed: the person confirmed that it created no issue, and ' +
     'Crew does not run it again. If the person still wants the task, they start it from the Crew page')
+  if (journal?.step === 'abandoned') refuse('This request was abandoned: the person closed it in the Crew page. The issue ' +
+    journal.key + ' is kept, and Crew does not start its task from this request')
   const title = journal?.title ?? provisionalTitle(requirement)
   const save = async change => {
     journal = {digest, at:new Date().toISOString(), ...journal, ...change}
