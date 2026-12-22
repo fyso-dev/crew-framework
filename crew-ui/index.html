@@ -1164,20 +1164,28 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
   #operator-chat[data-open] { transform:none; visibility:visible; transition:transform var(--fy-ease); }
   #operator-chat #operator-resizer { display:none; }
   #operator-chat button.drawer-close { display:inline-flex; }
+  /* One line of top bar, so activity never moves the page: the view switches and the total are in the sidebar. */
+  .nav-tools { display:flex; flex-direction:column; gap:8px; margin-top:16px; padding:12px 4px 0; border-top:1px solid var(--fy-line); font-size:13px; }
+  .nav-tools .seg { flex-direction:column; }
+  .nav-tools #total { max-width:none; white-space:normal; }
 }
 @media(max-width:850px) {
   /* Top bar: what does not fit moves into the menu, never off screen. */
   #open-nav { display:inline-flex; }
   .topbar { gap:8px; padding:8px 12px; }
+  /* The name of the workspace gives way before the operator button, however long its text, takes a second line. */
+  .brand { flex:1 1 0; min-width:28px; gap:8px; }
+  .brand:has(.project-picker) { min-width:72px; }
+  .brand > svg { flex:none; }
+  .brand small { display:block; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; line-height:24px; }
+  .brand .project-picker { flex:0 1 auto; }
+  .project-trigger span { max-width:100%; min-width:0; }
   .project-popover { position:fixed; top:auto; left:12px; right:12px; width:auto; margin-top:9px; }
   .shell { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr); padding:8px 12px; }
   #project-nav { position:fixed; z-index:30; top:0; left:0; width:min(320px,calc(100vw - 48px)); height:100dvh; overscroll-behavior:contain; padding:8px 12px 12px; background:var(--fy-bg); border-right:1px solid var(--fy-line-2); transform:translateX(-100%); visibility:hidden; transition:transform var(--fy-ease), visibility 0s var(--fy-ease); }
   #project-nav[data-open] { transform:none; visibility:visible; transition:transform var(--fy-ease); }
   #project-nav button.drawer-close { display:inline-flex; align-self:flex-end; }
   #nav-resizer, #conversation-resizer { display:none; }
-  .nav-tools { display:flex; flex-direction:column; gap:8px; margin-top:16px; padding:12px 4px 0; border-top:1px solid var(--fy-line); font-size:13px; }
-  .nav-tools .seg { flex-direction:column; }
-  .nav-tools #total { max-width:none; white-space:normal; }
   /* One scrolling column: the other views take their own height, a conversation takes what is left. */
   main { overflow-y:auto; }
   main > .split, main > #flows, main > #board, main > #actions, main > #progress, main > #improve, main > #optimization, main > #catalog { flex:none; min-height:auto; }
@@ -1199,17 +1207,16 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
   #operator-compose textarea { font-size:16px; }
   #operator-chat .operator-actions button { min-height:36px; }
 }
-/* Very narrow: the logo names the app and a dot says it is connected, so both drawer buttons fit on one line. */
-@media(max-width:520px) {
+/* Narrower, the logo names the app, a dot says it is connected and the number stands for its words. */
+@media(max-width:640px) {
   .brand > span { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
-  /* The name of the workspace gives way before the operator button, however long its text, takes a second line. */
-  .brand { flex:1 1 0; min-width:28px; gap:8px; }
-  .brand > svg { flex:none; }
-  .brand small { display:block; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; line-height:24px; }
-  .brand:has(.project-picker) { min-width:112px; }
-  .brand .project-picker { flex:0 1 auto; }
-  .project-trigger span { max-width:100%; min-width:0; }
+  #tickets-why { display:none; }
   #connection[data-state=ok] { gap:0; padding:0 8px; font-size:0; }
+}
+/* On a phone a project picker takes the room of the logo. */
+@media(max-width:520px) {
+  .brand:has(.project-picker) > svg { display:none; }
+  .project-trigger { padding-inline:8px; }
 }
 /* Touch targets: last, so no component rule resets their height. */
 @media(any-pointer:coarse) {
@@ -1239,7 +1246,7 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 <div class="dialog-actions"><button type="button" class="pill line" id="cancel-start">Cancelar</button><button type="submit" class="pill soft" id="submit-start">Iniciar</button></div>
 </form></dialog>
 <header class="topbar">
-<button type="button" class="pill line" id="open-nav" aria-controls="project-nav" aria-expanded="false">Tickets</button>
+<button type="button" class="pill line" id="open-nav" aria-controls="project-nav" aria-expanded="false"><span>Tickets<span id="tickets-count"></span><span id="tickets-why" hidden> por atender</span></span></button>
 <div class="brand"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="8" fill="#6e1fff"/><rect x="8" y="8" width="4" height="9" rx="2" fill="#fff"/><rect x="16" y="8" width="4" height="9" rx="2" fill="#fff"/><path d="M10.5 20.5q3.5 2.5 7 0" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg><span>Crew</span><small>Etendo AI</small></div>
 <div class="controls">
 <div class="seg" role="group" aria-label="Qué mostrar">
@@ -3721,7 +3728,7 @@ let taskTransitions = {}, taskWorkflowError = null, savingStatus = false;
 let taskRetry = null, sessionGroups = {}, taskStatuses = {}, taskKeys = {}, taskStatusLabels = {};
 const devVersion = document.documentElement.dataset.devVersion;
 let operatorEditing = () => false, operatorSelectionChanged = () => {}, operatorTicketOpened = () => {}, operatorTicketArchived = () => {};
-let operatorActivity = () => {}, operatorInView = () => {};
+let operatorActivity = () => {}, operatorInView = () => {}, ticketsWaiting = () => {};
 const devBadge = devVersion && element('span','DEV','pill soft');
 if (devBadge) connection.before(devBadge);
 const taskFilter = document.querySelector('#task-filter');
@@ -4186,6 +4193,7 @@ function renderSidebar(keys,flowByTask,counts,total) {
   sidebarSignature = signature;
   document.querySelector('#attention').hidden = !attention.length;
   document.querySelector('#attention-total').textContent = String(attention.length);
+  ticketsWaiting(attention.length);
   attentionAll.hidden = attention.length <= attentionShown;
   attentionAll.textContent = attentionOpen ? 'Ver menos' : 'Ver todos (' + attention.length + ')';
   attentionAll.setAttribute('aria-expanded',String(attentionOpen));
@@ -5838,8 +5846,11 @@ if (document.documentElement.dataset.operator) {
   let outOfSight = false;
   function paintActivity() {
     const count = status => [...jobs.values()].filter(job => job.status === status).length;
-    const unread = new Set([...missed,...[...panels.values()].filter(panel => panel.unread).map(panel => panel.key)]);
-    operatorActivity({unread:unread.size,running:count('running'),queued:count('queued'),notices:alerts.children.length});
+    // The chat of a ticket that is not open cannot be read from here, and one that data took away not at all.
+    const listed = panel => !panel.key.startsWith('task:') || panel.key === 'task:' + openTicket;
+    const news = [...missed,...[...panels.values()].filter(panel => panel.unread && listed(panel)).map(panel => panel.key)];
+    operatorActivity({unread:new Set(news.filter(key => !stranded(key))).size,running:count('running'),queued:count('queued'),
+      notices:alerts.children.length,failed:!error.hidden});
   }
   operatorInView = shown => {
     outOfSight = !shown;
@@ -6592,11 +6603,13 @@ if (document.documentElement.dataset.operator) {
       }
       error.hidden = true;
       readFailures = 0;
+      paintActivity();
     } catch {
       if (stale()) return;
       delay = Math.min(30000,1000 * 2 ** Math.min(5,readFailures++));
       error.hidden = false;
       error.textContent = 'No se pudo actualizar el operador. Reintentando…';
+      paintActivity();
     } finally {
       reading = null;
       scheduleUpdates(delay);
@@ -7338,9 +7351,9 @@ const narrowScreen = matchMedia('(max-width:850px)'), mediumScreen = matchMedia(
 const backdrop = document.querySelector('#drawer-backdrop');
 const drawers = {
   nav:{panel:document.querySelector('#project-nav'), opener:document.querySelector('#open-nav'), close:document.querySelector('#close-nav'),
-    column:() => !narrowScreen.matches},
+    first:document.querySelector('#sessions-nav'), column:() => !narrowScreen.matches},
   operator:{panel:document.querySelector('#operator-chat'), opener:document.querySelector('#open-operator'), close:document.querySelector('#close-operator'),
-    column:() => !mediumScreen.matches},
+    first:document.querySelector('#operator-details > summary'), column:() => !mediumScreen.matches},
 };
 // Everything else is out of reach while one is open. A modal dialog escapes `inert` by itself.
 const behindDrawer = ['.topbar','#project-nav','#nav-resizer','main','#operator-chat'].map(css => document.querySelector(css));
@@ -7389,9 +7402,9 @@ const controlsBar = document.querySelector('.topbar .controls'), navTools = docu
 const viewSwitches = [document.querySelector('.topbar .seg'),document.querySelector('#total')];
 let inMenu = false;
 // The operator button names what a closed drawer hides; its full name has all of it.
-operatorActivity = ({unread,running,queued,notices}) => {
+operatorActivity = ({unread,running,queued,notices,failed}) => {
   const {opener} = drawers.operator;
-  const parts = [unread && unread + ' sin leer',running && running + ' en curso',queued && queued + ' en cola',
+  const parts = [failed && 'con error',unread && unread + ' sin leer',running && running + ' en curso',queued && queued + ' en cola',
     notices && notices + (notices === 1 ? ' aviso' : ' avisos')].filter(Boolean);
   const text = ['Operador',parts[0]].filter(Boolean).join(', ');
   if (opener.textContent !== text) opener.textContent = text;
@@ -7399,17 +7412,35 @@ operatorActivity = ({unread,running,queued,notices}) => {
   else opener.removeAttribute('aria-label');
   opener.toggleAttribute('data-pending',parts.length > 0);
 };
+const ticketsCount = document.querySelector('#tickets-count'), ticketsWhy = document.querySelector('#tickets-why');
+let waiting = 0;
+// The "Requieren atención" total, on the button of the sidebar that has it.
+ticketsWaiting = total => {
+  if (total === waiting) return;
+  waiting = total;
+  ticketsCount.textContent = total ? ', ' + total : '';
+  ticketsWhy.hidden = !total;
+  if (total) drawers.nav.opener.setAttribute('aria-label','Tickets, ' + total + ' por atender');
+  else drawers.nav.opener.removeAttribute('aria-label');
+};
 function fitDrawers() {
   // Read before anything moves: a moved or hidden element drops the focus.
-  const held = Object.values(drawers).find(item => !item.column() && item.panel.contains(document.activeElement));
-  // The view switches and the token total live in the menu when the top bar has no room for them.
-  if (inMenu !== narrowScreen.matches) {
-    inMenu = narrowScreen.matches;
+  const active = document.activeElement;
+  const held = Object.values(drawers).find(item => !item.column() && item.panel.contains(active));
+  // A panel that became a column loses its "Cerrar" and its button: the focus on either goes into it.
+  const freed = Object.entries(drawers).find(([name,{close,opener,column}]) => column() &&
+    (active === close || active === opener || (name === drawer && active === document.body)))?.[1];
+  const moving = viewSwitches.some(node => node.contains(active));
+  // The view switches and the token total live in the sidebar when the top bar has no room for them on one line.
+  if (inMenu !== mediumScreen.matches) {
+    inMenu = mediumScreen.matches;
     if (inMenu) navTools.append(...viewSwitches);
     else controlsBar.prepend(...viewSwitches);
   }
   if (!drawer) held?.opener.focus({preventScroll:true});
   setDrawer('');
+  if (freed) freed.first.focus({preventScroll:true});
+  else if (moving) (drawers.nav.column() ? active : drawers.nav.opener).focus({preventScroll:true});
 }
 narrowScreen.onchange = mediumScreen.onchange = fitDrawers;
 fitDrawers();

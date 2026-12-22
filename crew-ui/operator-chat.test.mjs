@@ -136,6 +136,7 @@ test('operator long poll preserves jobs across deltas, consumes actions first an
     const paintHistory = thread => history.push(thread.session)
     const pull = async () => seen.push(cursor)
     const paintJobs = () => {}, paintDetails = () => {}, atBottom = () => false, scrollToEnd = () => {}, updateJump = () => {}
+    const paintActivity = () => {}
     let openThread = '', settleUntil = 0
     ${code}
     ;({sync,pauseUpdates,scheduleUpdates,write:()=>epoch++})
@@ -406,11 +407,15 @@ async function operatorPage({ticket = 'DEMO-1', jobs = [], tickets = ['DEMO-1', 
     // A read of the feed that names these tickets as closed.
     read(tickets) { ctx.closeTickets(new Set(tickets)); ctx.operatorSelectionChanged() },
     regroup(from, to) { ctx.taskKey = key => key === from ? to : key; ctx.selected = to; ctx.operatorSelectionChanged() },
-    async poll(update) {
-      next = {cursor:String(++cursor), ...update}
+    // The next scheduled read of the operator.
+    async sync() {
       const run = timers.findLast(timer => timer.name === 'sync')
       timers.splice(timers.indexOf(run), 1)
       await run()
+    },
+    async poll(update) {
+      next = {cursor:String(++cursor), ...update}
+      await api.sync()
       assert.equal(root.querySelector('#operator-error').textContent, '', 'the page applied the read')
     },
     async act(action) { actions.push({id:'a' + ++ids, project:'demo', ...action}); await api.poll({actionsPending:true}) },
@@ -719,7 +724,7 @@ test('in a drawer the panel is as tall as the screen and the log takes what is l
 
 test('what a closed drawer would hide is counted for the button that opens it', async () => {
   const page = await operatorPage({jobs:[globalJob('root'), taskJob('DEMO-1', 'mine')]})
-  const none = {unread:0, running:0, queued:0, notices:0}
+  const none = {unread:0, running:0, queued:0, notices:0, failed:false}
   assert.deepEqual(page.pending, none, 'history at first load is not news')
   page.ctx.operatorInView(false)
   await page.poll({jobs:[taskJob('DEMO-1', 'next', {status:'running', answer:undefined})]})
@@ -735,6 +740,45 @@ test('what a closed drawer would hide is counted for the button that opens it', 
   assert.deepEqual(page.pending, {...none, unread:1, queued:1, notices:1}, 'the other destination is still unread')
   page.toGlobal.onclick()
   assert.deepEqual(page.pending, {...none, queued:1, notices:1})
+})
+
+test('the button stops naming news the panel cannot show: the chat of a ticket that is not open', async () => {
+  const page = await operatorPage()
+  page.ctx.operatorInView(false)
+  await page.poll({jobs:[taskJob('DEMO-2', 'far', {status:'running', answer:undefined})]})
+  await page.poll({jobs:[taskJob('DEMO-2', 'far'), looseJob('aside')]})
+  assert.equal(page.pending.unread, 2, 'just arrived')
+  page.ctx.operatorInView(true)
+  // The other ticket keeps its notice, which says how to get there. The thread without a ticket still counts.
+  assert.equal(page.pending.unread, 1)
+  assert.equal(page.pending.notices, 2)
+  page.ctx.operatorInView(false)
+  assert.equal(page.pending.unread, 1)
+  // Opening that ticket shows its chat, with the news still to be read there.
+  page.open('DEMO-2')
+  assert.equal(page.label, 'Para: Ticket DEMO-2')
+})
+
+test('the button stops naming news of a ticket that was closed since', async () => {
+  const page = await operatorPage()
+  page.ctx.operatorInView(false)
+  await page.poll({jobs:[taskJob('DEMO-2', 'far')]})
+  assert.equal(page.pending.unread, 1)
+  page.read(['DEMO-2'])
+  assert.equal(page.pending.unread, 0)
+})
+
+test('a failed update is named for the button until a read works again', async () => {
+  const page = await operatorPage()
+  const {fetch} = page.ctx
+  page.ctx.operatorInView(false)
+  page.ctx.fetch = () => Promise.resolve({ok:false, status:500, json:async () => ({})})
+  await page.sync()
+  assert.equal(page.$('#operator-error').hidden, false)
+  assert.equal(page.pending.failed, true)
+  page.ctx.fetch = fetch
+  await page.sync()
+  assert.equal(page.pending.failed, false)
 })
 
 test('notices count as pending until the person closes them', async () => {

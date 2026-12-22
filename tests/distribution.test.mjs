@@ -488,6 +488,8 @@ test('the sidebar lists blocked tickets first, five at a time, whatever the filt
   await ui.refresh()
   assert.equal(select('#attention').hidden,false)
   assert.equal(select('#attention-total').textContent,'7')
+  // The button that opens the sidebar on a smaller screen names the same total.
+  assert.equal(select('#open-nav').attributes['aria-label'],'Tickets, 7 por atender')
   assert.deepEqual(list.attention(),held(7,6,5,4,3))
   assert.deepEqual(list.detail('HELD-7'),['Bloqueado 1/1 En QA'])
   assert.deepEqual(list.rest().filter(key => key.startsWith('HELD')),[])
@@ -551,6 +553,7 @@ test('the attention group is hidden when nothing needs attention', async () => {
   const fixture = roleUi(html,data)
   await fixture.ui.refresh()
   assert.equal(fixture.select('#attention').hidden,true)
+  assert.equal(fixture.select('#open-nav').attributes['aria-label'],undefined)
   assert.deepEqual(sidebar(fixture).attention(),[])
   assert.ok(sidebar(fixture).rest().includes('ONE'))
 })

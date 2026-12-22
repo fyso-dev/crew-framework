@@ -61,6 +61,9 @@ function page({width = 390, operator = true} = {}) {
   chat.hidden = !operator
   const navClose = node('#close-nav', 'button'), chatClose = node('#close-operator', 'button')
   const tools = node('#nav-tools')
+  const count = node('#tickets-count', 'span'), why = node('#tickets-why', 'span')
+  openNav.append(count, why)
+  const summary = node('#operator-details > summary', 'summary'), sessionsLink = node('#sessions-nav', 'a', {href:'#', css:'navitem'})
   const link = make('a', {href:'#view=flows', css:'navitem'}), row = make('button', {css:'ticket navitem'}), rowText = make('span'),
     filter = make('select'), outer = make('a', {href:'https://example.com/pull/1'}), threadLink = make('a', {href:'#ticket=DEMO-2'})
   row.append(rowText)
@@ -84,6 +87,7 @@ function page({width = 390, operator = true} = {}) {
     addEventListener:(type, handler) => { (listeners[type] ??= []).push(handler) },
     document:{
       get activeElement() { return doc.active },
+      body:make('body'),
       querySelector:selector => selector === 'dialog[open]' ? ctx.dialog ?? null : byCss.get(selector),
     },
   }
@@ -95,6 +99,7 @@ function page({width = 390, operator = true} = {}) {
     return seen
   }
   return {
+    count, why, summary, sessionsLink, viewInput:viewSwitch,
     ctx, doc, topbar, controls, openNav, openOperator, viewSwitch, total, connection, nav, resizer, main, chat, tools,
     navClose, chatClose, link, row, rowText, filter, outer, threadLink, composer, backdrop,
     emit,
@@ -119,7 +124,7 @@ function page({width = 390, operator = true} = {}) {
 
 test('the top bar has one button per drawer, each naming the panel it opens', () => {
   for (const [id, panel, label] of [['open-nav', 'project-nav', 'Tickets'], ['open-operator', 'operator-chat', 'Operador']]) {
-    const button = new RegExp('<button[^>]*id="' + id + '"[^>]*>' + label + '</button>').exec(html)?.[0]
+    const button = new RegExp('<button[^>]*id="' + id + '"[^>]*>(?:<span>)?' + label + '[<]').exec(html)?.[0]
     assert.ok(button, id)
     assert.match(button, new RegExp('aria-controls="' + panel + '"'))
     assert.match(button, /aria-expanded="false"/)
@@ -284,7 +289,7 @@ test('the operator hears whether its panel is in sight', () => {
 
 test('the operator button names pending activity as text', () => {
   const view = page()
-  const activity = counts => view.ctx.operatorActivity({unread:0, running:0, queued:0, notices:0, ...counts})
+  const activity = counts => view.ctx.operatorActivity({unread:0, running:0, queued:0, notices:0, failed:false, ...counts})
   activity({running:1})
   assert.equal(view.openOperator.textContent, 'Operador, 1 en curso')
   assert.equal(view.openOperator.attributes['aria-label'], undefined)
@@ -294,18 +299,66 @@ test('the operator button names pending activity as text', () => {
   assert.equal(view.openOperator.attributes['aria-label'], 'Operador, 2 sin leer, 1 en curso, 3 en cola, 1 aviso')
   activity({notices:2})
   assert.equal(view.openOperator.textContent, 'Operador, 2 avisos')
+  // A panel that stopped updating comes first: what it says may be out of date.
+  activity({failed:true, unread:1})
+  assert.equal(view.openOperator.textContent, 'Operador, con error')
+  assert.equal(view.openOperator.attributes['aria-label'], 'Operador, con error, 1 sin leer')
   activity({})
   assert.equal(view.openOperator.textContent, 'Operador')
   assert.equal(view.openOperator.attributes['aria-label'], undefined)
 })
 
-test('on a phone the view switches and the token total move into the menu, and back', () => {
+test('the Tickets button names how many need attention, updated in place', () => {
+  const view = page()
+  const {count, why, openNav} = view
+  view.ctx.ticketsWaiting(3)
+  assert.deepEqual([count.textContent, why.hidden], [', 3', false])
+  assert.equal(openNav.attributes['aria-label'], 'Tickets, 3 por atender')
+  assert.deepEqual(openNav.children, [count, why], 'the button is not rebuilt')
+  // The same number again changes nothing, so nothing is announced on each refresh.
+  let writes = 0
+  const set = openNav.setAttribute.bind(openNav)
+  openNav.setAttribute = (...args) => { writes++; set(...args) }
+  view.ctx.ticketsWaiting(3)
+  assert.equal(writes, 0)
+  view.ctx.ticketsWaiting(0)
+  assert.deepEqual([count.textContent, why.hidden], ['', true])
+  assert.equal(openNav.attributes['aria-label'], undefined)
+  assert.doesNotMatch(/<button[^>]*id="open-nav"[^>]*>/.exec(html)[0], /aria-live|role=/)
+  // The words give way to the number where one line has no room for them; the name keeps them.
+  assert.match(media('max-width:640px'), /#tickets-why \{ display:none; \}/)
+})
+
+test('below the third column the view switches and the token total move into the sidebar, and back', () => {
   const view = page()
   assert.deepEqual(view.tools.children, [view.viewSwitch, view.total])
   view.resize(1000)
-  assert.deepEqual(view.controls.children, [view.viewSwitch, view.total, view.openOperator, view.connection])
-  view.resize(390)
   assert.deepEqual(view.tools.children, [view.viewSwitch, view.total])
+  view.resize(1400)
+  assert.deepEqual(view.controls.children, [view.viewSwitch, view.total, view.openOperator, view.connection])
+  view.resize(900)
+  assert.deepEqual(view.tools.children, [view.viewSwitch, view.total])
+  assert.match(media('max-width:1100px'), /\.nav-tools \{ display:flex;/)
+})
+
+test('widening with the focus on Cerrar moves it to the first control of the panel that became a column', () => {
+  for (const [width, opener, first] of [[390, 'openNav', 'sessionsLink'], [390, 'openOperator', 'summary'], [1000, 'openOperator', 'summary']]) {
+    const view = page({width})
+    view.click(view[opener])
+    view.resize(1400)
+    assert.equal(view.focused, view[first], opener + ' from ' + width)
+  }
+  // The phone menu becomes the column from 851 px, with the operator still a drawer.
+  const view = page()
+  view.click(view.openNav)
+  view.resize(1000)
+  assert.equal(view.focused, view.sessionsLink)
+  // A browser that already moved the focus off the vanished button says so with the body.
+  const lost = page({width:1000})
+  lost.click(lost.openOperator)
+  lost.focus(lost.ctx.document.body)
+  lost.resize(1400)
+  assert.equal(lost.focused, lost.summary)
 })
 
 test('three columns above 1100 px, the operator as a drawer below, both below 850', () => {
