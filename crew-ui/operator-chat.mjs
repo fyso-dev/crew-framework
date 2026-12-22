@@ -41,18 +41,18 @@ export function chatStream(messages, pending = null) {
 // Everything the widget is configured with. Plain properties on the element: nothing is read from attributes,
 // so the component never builds code from strings and the CSP needs no 'unsafe-eval'.
 export function chatOptions() {
-  const bubble = extra => ({bubble:{maxWidth:'92%', padding:'6px 10px', borderRadius:'12px', fontSize:'13px', lineHeight:'1.45', ...extra}})
+  const bubble = extra => ({bubble:{maxWidth:'92%', padding:'6px 10px', borderRadius:'var(--fy-r4)', fontSize:'13px', lineHeight:'1.45', ...extra}})
   return {
-    chatStyle: {width:'100%', height:'100%', border:'1px solid var(--fy-line, #ddd)', borderRadius:'12px', backgroundColor:'var(--fy-surface, #fff)', fontFamily:'inherit'},
+    chatStyle: {width:'100%', height:'100%', border:'1px solid var(--fy-line)', borderRadius:'var(--fy-r4)', backgroundColor:'var(--fy-surface)', fontFamily:'inherit'},
     messageStyles: {default: {
-      user: bubble({backgroundColor:'var(--fy-accent, #5b3df5)', color:'#fff'}),
-      ai: bubble({backgroundColor:'var(--fy-accent-soft, #e0d0ff)', color:'inherit'}),
-      activity: bubble({backgroundColor:'transparent', color:'var(--fy-mute, #666)', fontSize:'11px', padding:'0 4px'}),
-      note: bubble({backgroundColor:'transparent', color:'var(--fy-mute, #666)', fontStyle:'italic', border:'1px dashed var(--fy-line, #ddd)', fontSize:'12px'}),
+      user: bubble({backgroundColor:'var(--fy-accent-fill)', color:'var(--fy-on-accent)'}),
+      ai: bubble({backgroundColor:'var(--fy-accent-soft)', color:'inherit'}),
+      activity: bubble({backgroundColor:'transparent', color:'var(--fy-mute)', fontSize:'11px', padding:'0 4px'}),
+      note: bubble({backgroundColor:'transparent', color:'var(--fy-mute)', fontStyle:'italic', border:'1px dashed var(--fy-line)', fontSize:'12px'}),
     }},
     textInput: {characterLimit:chatMaxLength, placeholder:{text:'Mensaje para Crew…'},
-      styles:{container:{borderRadius:'18px', border:'1px solid var(--fy-line, #ccc)', padding:'6px 12px', fontSize:'13px'}}},
-    inputAreaStyle: {padding:'8px', borderTop:'1px solid var(--fy-line, #ddd)'},
+      styles:{container:{borderRadius:'18px', border:'1px solid var(--fy-line)', padding:'6px 12px', fontSize:'13px'}}},
+    inputAreaStyle: {padding:'8px', borderTop:'1px solid var(--fy-line)'},
     displayLoadingBubble: true,
     scrollButton: true,
     remarkable: {html:false, breaks:true, linkTarget:'_blank'},
