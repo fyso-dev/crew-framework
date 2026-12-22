@@ -153,6 +153,8 @@ test('touch targets keep 44 px against every later or stronger rule', () => {
   }
   assert.deepEqual(Object.entries(targets).map(([name, element]) => [name, winner(element, 'min-height')])
     .filter(([, height]) => !(Number.parseFloat(height) >= 44)), [])
+  // On a narrow panel it is only a chevron: the height alone would leave it too thin.
+  assert.ok(Number.parseFloat(winner(targets.stageToggle, 'min-width')) >= 44)
 })
 
 test('no rule outranks the disabled field colors', () => {

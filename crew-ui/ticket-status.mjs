@@ -75,6 +75,21 @@ export const flowReasons = {
   'Task status changed':'Cambió el estado de la tarea.',
   'CREW_RESULT: BLOCKED':'El agente se detuvo. Leé su último mensaje.',
   'CREW_RESULT: REJECTED':'El agente rechazó el paso.',
+  'Flow history limit reached':'Se alcanzó el límite del historial del flujo.',
+  'Workflow redirected the stage':'El proyecto llevó la etapa a otro estado.',
+  'Could not publish the stage and its status':'No se pudo publicar la etapa con su estado.',
+  'Approval prompt too large. No grant issued.':'Las instrucciones con la autorización superan el tamaño permitido. No se autorizó.',
+  'Could not read the stage output':'No se pudo leer la salida del paso.',
+  'Fresh approval required':'Hace falta una nueva aprobación.',
+  'Invalid approval grant':'La autorización entregada al paso es inválida.',
+  'Could not verify stage or transition':'No se pudo verificar el paso ni la transición.',
+  'Dispatch uncertain. Verify manually.':'No se sabe si el paso se inició. Verificalo a mano.',
+  'Mismatched stage execution':'La ejecución no corresponde a este paso.',
+  'Role not configured':'El rol no está configurado.',
+  'Queue full':'La cola está llena.',
+  'Could not prepare job':'No se pudo preparar la ejecución.',
+  'Dispatch uncertain':'No se sabe si la ejecución se inició.',
+  'Dispatch did not succeed':'No se pudo iniciar la ejecución.',
 }
 // Reasons are untrusted text: an unknown one is returned as recorded, for the caller to render as text.
 export const flowReason = reason => Object.hasOwn(flowReasons,reason) ? flowReasons[reason] : reason

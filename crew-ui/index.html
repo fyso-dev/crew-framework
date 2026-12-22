@@ -559,16 +559,23 @@ a.stage-step:focus-visible { outline-offset:-2px; }
 .stage-line li[data-current] .stage-step { background:var(--fy-accent-tint); box-shadow:inset 3px 0 0 var(--fy-accent); }
 .stage-mark { width:12px; text-align:center; color:var(--fy-mute); }
 .stage-attempts { color:var(--fy-mute); font-variant-numeric:tabular-nums; }
+/* The state in words beside the current stage, where the dot alone would not tell it apart. */
+.stage-state { color:var(--fy-mute); font-size:12px; font-weight:400; }
+.stage-state::before { content:"· "; }
 .stage-line li[data-status=succeeded] .stage-mark { color:var(--fy-ok); }
-.stage-line li[data-status=running] .stage-mark { color:var(--fy-accent); }
+.stage-line li[data-status=running] :is(.stage-mark,.stage-state) { color:var(--fy-accent); }
 .stage-line li:is([data-status=blocked],[data-status=rejected],[data-status=failed]) :is(.stage-mark,.stage-name) { color:var(--fy-down); }
-.stage-line li:is([data-status=approval],[data-status=approval-requested],[data-status=waiting-ci],[data-status=interrupted]) :is(.stage-mark,.stage-name) { color:var(--fy-warn); }
+.stage-line li:is([data-status=approval],[data-status=approval-requested],[data-status=waiting-ci],[data-status=interrupted]) :is(.stage-mark,.stage-name,.stage-state) { color:var(--fy-warn); }
 .stage-line li[data-status=pending] .stage-step { color:var(--fy-mute); font-weight:400; }
 /* Read aloud with the stage name; the mark and color already show it. */
 .stage-said { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 .stage-toggle { flex:none; }
 .stage-toggle::after { content:""; width:6px; height:6px; margin:0 2px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:translateY(-2px) rotate(45deg); }
 .stage-toggle[aria-expanded=true]::after { transform:translateY(1px) rotate(-135deg); }
+/* Without room for it, the header pill already names the state. */
+@container stages (max-width:759px) {
+  .stage-state { display:none; }
+}
 @container stages (max-width:520px) {
   .stage-toggle-label { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 }
@@ -1194,6 +1201,7 @@ main:has(> #conversations:not([hidden])) :is(#task-chat,#task-handoff) > summary
   :is(#operator-compose,#task-chat) button[type=submit], :is(#operator-chat,#task-chat) .operator-inline button[type=submit],
   :is(#operator-chat,#task-chat) .operator-actions button { min-height:44px; }
   #thread-pane .tool-batch > summary, .stage-line .stage-step { min-height:44px; }
+  .stage-toggle { min-width:44px; }
   #catalog-controls button { height:44px; }
 }
 </style>
@@ -2698,7 +2706,7 @@ function completionSummary(jobs,known,after) {
       row.append(element('span',completionStates[job.status] ?? job.status,
         ['failed','unknown'].includes(job.status) ? 'flow-reason' : 'muted'));
       if (job.at) row.append(element('small',flowDate(job.at)));
-      if (job.reason) row.append(element('p',job.reason));
+      if (job.reason) row.append(element('p',flowReason(job.reason)));
       if (job.session && known.has(job.session)) {
         const link = element('a',job.session,'session-link');
         link.href = '#' + new URLSearchParams({ticket:job.session});
@@ -3190,7 +3198,11 @@ function approvalCard(item,inNotice = false) {
   return box;
 }
 const stageOpen = new Set();
-let stageNodes, stageLineSignature, taskGanttSignature, stageTicket;
+let stageNodes, stageLineSignature, taskGanttSignature;
+// The ticket and stage the line was last scrolled for, and where that left it.
+let stageTicket, stageShown, stageScroll = 0;
+// States that share the current stage's dot.
+const stageDotStates = ['running','approval','waiting-ci','queued'];
 // Built once: the line keeps its scroll and the toggle its focus across polls.
 function stagePanel(panel) {
   if (stageNodes) return stageNodes;
@@ -3217,7 +3229,8 @@ function stageItem(task,row) {
   entry.dataset.status = row.status;
   if (row.current) entry.dataset.current = 'true';
   const step = element(row.sessionId ? 'a' : 'span',undefined,'stage-step');
-  if (row.sessionId) step.href = '#' + new URLSearchParams({ticket:task,session:row.sessionId});
+  const hash = row.sessionId ? new URLSearchParams({ticket:task,session:row.sessionId}).toString() : '';
+  if (hash) step.href = '#' + hash;
   const label = ganttLabels[row.status] ?? row.status;
   const repeated = row.attempts > 1;
   step.title = row.name + ' · ' + label + (repeated ? ' · ' + row.attempts + ' intentos' : '');
@@ -3229,6 +3242,17 @@ function stageItem(task,row) {
     count.setAttribute('aria-hidden','true');
     step.append(count);
   }
+  if (row.current && stageDotStates.includes(row.status)) {
+    const state = element('span',label,'stage-state');
+    state.setAttribute('aria-hidden','true');
+    step.append(state);
+  }
+  // Following a link to the conversation already open changes no address: go to it instead.
+  if (hash) step.onclick = event => {
+    if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || location.hash.slice(1) !== hash) return;
+    event.preventDefault();
+    openExecution(task,row.sessionId);
+  };
   step.append(element('span',', ' + [label,repeated && row.attempts + ' intentos',row.current && 'etapa actual'].filter(Boolean).join(', '),'stage-said'));
   entry.append(step);
   return entry;
@@ -3238,7 +3262,7 @@ function replaceKeepingFocus(box,children,fallback) {
   const active = document.activeElement;
   const href = active && box.contains(active) ? active.href : undefined;
   box.replaceChildren(...children);
-  if (href) ([...box.querySelectorAll('a')].find(link => link.href === href) ?? fallback)?.focus();
+  if (href) ([...box.querySelectorAll('a')].find(link => link.href === href) ?? fallback)?.focus({preventScroll:true});
 }
 function renderTaskGantt(visible) {
   const panel = document.querySelector('#task-gantt');
@@ -3259,6 +3283,8 @@ function renderTaskGantt(visible) {
     renderTaskGantt(true);
   };
 
+  // Read before the line changes: a scroll or focus of the person's own is left alone.
+  const untouched = Math.abs(line.scrollLeft - stageScroll) <= 1 && !line.contains(document.activeElement);
   const stages = stageRows(item).filter(row => !row.outside);
   const lineSignature = JSON.stringify([item.task,item.flow,item.step,
     stages.map(({name,status,sessionId,attempts,current}) => [name,status,sessionId,attempts,current])]);
@@ -3270,14 +3296,20 @@ function renderTaskGantt(visible) {
     line.scrollLeft = scroll;
     stageLineSignature = lineSignature;
   }
-  // A newly shown line starts with its current stage, or the last one, in view.
+  // A newly shown line starts with its current stage, or the last one, in view, and follows it.
   const current = line.querySelector('li[data-current]') ?? line.lastElementChild;
-  if (item.task !== stageTicket && current && line.clientWidth) {
-    line.scrollLeft = Math.max(0,current.offsetLeft + current.offsetWidth - line.clientWidth);
+  if (compact) stageTicket = undefined;
+  else if (current && line.clientWidth) {
+    const shown = [...line.children].indexOf(current);
+    if (item.task !== stageTicket || (shown !== stageShown && untouched)) {
+      line.scrollLeft = Math.max(0,current.offsetLeft + current.offsetWidth - line.clientWidth);
+      stageScroll = line.scrollLeft;
+    }
     stageTicket = item.task;
+    stageShown = shown;
   }
 
-  board.hidden = !item.board || !(open || item.board.status === 'blocked' || item.board.reason);
+  board.hidden = !item.board || !(open || ['blocked','unknown'].includes(item.board.status) || item.board.reason);
   const known = new Set(all.map(event => event.session));
   const signature = JSON.stringify([compact,item,relatedExecutions(item),taskStatusLabels,known.has(item.session),item.timeline?.map(event => [known.has(event.session),!!event.sessionId && all.some(e => e.sessionId === event.sessionId)])]);
   if (signature === taskGanttSignature) return;

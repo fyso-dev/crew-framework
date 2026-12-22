@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 
@@ -150,4 +151,21 @@ test('the Flows list colors each status like the ticket', () => {
     const expected = tone === 'live' ? 'soft' : tone
     assert.equal(pill, expected ? 'pill ' + expected : 'pill', status)
   }
+})
+
+test('every reason the flow records for a person has a translation', async () => {
+  const source = await readFile(new URL('./flows.mjs', import.meta.url), 'utf8')
+  const literals = (pattern, text = source) => [...text.matchAll(pattern)].map(match => match[1])
+  const retry = source.slice(source.indexOf('function retryProblem'), source.indexOf('const daguKinds'))
+  const reasons = [
+    ...literals(/stop\(state,\s*run,\s*'([^']+)'/g),
+    ...literals(/deferDagu\(state,run,'([^']+)'/g),
+    ...literals(/\{error:'([^']+)'\}/g),
+    ...literals(/noteCompletion\(run,item,'[a-z]+','([^']+)'\)/g),
+    // A flow that is not blocked shows no reason for the missing retry.
+    ...literals(/return '([^']+)'/g, retry).filter(reason => reason !== 'Flow is not blocked'),
+  ]
+  assert.ok(reasons.length > 30, String(reasons.length))
+  assert.deepEqual([...new Set(reasons.filter(reason => !Object.hasOwn(flowReasons, reason)))], [])
+  assert.equal(flowReason('Flow history limit reached'), 'Se alcanzó el límite del historial del flujo.')
 })

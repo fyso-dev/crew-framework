@@ -15,6 +15,7 @@ const section = (start, end) => {
 const source = [
   section('const ticketFeedback', 'let queueSignature;'),
   section('let queueSignature;', 'function renderReviewQueue'),
+  section('function completionSummary', 'function flowDiagram'),
   section('const retryingFlows', 'function flowVersionLabel'),
   section('async function retryFlowStep', 'function flowAudit'),
   section('function flowRunRow', 'function flowsView'),
@@ -31,12 +32,22 @@ class FakeNode {
   get textContent() { return this.text + this.children.map(child => child.textContent).join('') }
   set textContent(value) { this.children = []; this.text = String(value); this.writes++ }
   get childElementCount() { return this.children.length }
-  append(...items) { this.children.push(...items.map(item => item instanceof FakeNode ? item : new FakeNode('#text', String(item)))) }
+  append(...items) {
+    const added = items.map(item => item instanceof FakeNode ? item : new FakeNode('#text', String(item)))
+    for (const node of added) node.parent = this
+    this.children.push(...added)
+  }
+  // Layout stands in for the browser: entries are 100px wide, and a width is only known where a test sets one.
+  clientWidth = 0
+  scrollLeft = 0
+  get offsetWidth() { return 100 }
+  get offsetLeft() { return (this.parent?.children.indexOf(this) ?? 0) * 100 }
+  get lastElementChild() { return this.children.at(-1) }
   replaceChildren(...items) { this.children = []; this.text = ''; this.append(...items) }
   isConnected = true
   setAttribute(name, value) { this[name] = value }
   contains(node) { return this.all().includes(node) }
-  focus() { FakeNode.active = this }
+  focus(options) { FakeNode.active = this; this.focusOptions = options }
   all() { return [this, ...this.children.flatMap(child => child.all())] }
   matches(selector) {
     const [, tag, css, data] = /^([a-z0-9]*)(?:\.([\w-]+))?(?:\[data-([\w-]+)\])?$/.exec(selector)
@@ -79,7 +90,7 @@ function fixture(run = flow(), {view = ''} = {}) {
     reload:async () => { calls.reloads++ },
     threadBack:{focus:() => {}}, threadPane:{scrollIntoView:() => {}},
     flowToggle:() => new FakeNode('button'), flowAgo:() => 'recién', flowDate:() => '22/12/26', flowTones:{}, flowVersions:{},
-    flowAfter:{}, completionNames:{}, flowVersionLabel:() => '', flowDiagram:() => new FakeNode('div'), flowAudit:() => new FakeNode('details'), flowCiNotice:() => '',
+    flowAfter:{}, completionRoles:[], completionNames:{}, completionStates:{}, flowVersionLabel:() => '', flowDiagram:() => new FakeNode('div'), flowAudit:() => new FakeNode('details'), flowCiNotice:() => '',
     daguRunDetails:() => '', devVersion:undefined, schedulerControl:null,
   }
   runInNewContext(source, ctx)
@@ -576,4 +587,89 @@ test('no second line when a retry is possible, no reason is given or the notice 
   page.ctx.flows = [flow()]
   page.render()
   assert.equal(note(page), '')
+})
+
+test('a kept focus does not move the page', () => {
+  const page = stagePage('blocked', {edit:sample => { sample.flows[0].board = {status:'blocked', url:'https://github.com/demo-org/demo-app/issues/1', ref:'demo-org/demo-app#1'} }})
+  page.toggle().onclick()
+  for (const box of ['stage-line', 'stage-timeline', 'stage-board']) {
+    const link = () => page.find(box).all().find(node => node.tag === 'a')
+    const before = link()
+    before.focus()
+    page.sample.flows[0].status = page.sample.flows[0].status === 'blocked' ? 'running' : 'blocked'
+    page.sample.flows[0].updatedAt = box
+    page.draw()
+    assert.notEqual(link(), before, box)
+    assert.equal(page.ctx.document.activeElement, link(), box)
+    assert.deepEqual({...link().focusOptions}, {preventScroll:true}, box)
+  }
+})
+
+test('a plain click on the stage already open goes to the conversation; other clicks keep the link', () => {
+  const page = stagePage('blocked')
+  const [first, second] = page.steps()
+  let moved = 0, prevented = 0
+  page.ctx.threadBack = {focus:() => { moved++ }}
+  const click = (step, extra) => step.onclick({button:0, preventDefault:() => { prevented++ }, ...extra})
+  page.ctx.location.hash = first.href
+  click(first)
+  assert.deepEqual([moved, prevented], [1, 1])
+  assert.equal(page.ctx.location.hash, first.href)
+  for (const extra of [{metaKey:true}, {ctrlKey:true}, {shiftKey:true}, {altKey:true}, {button:1}]) click(first, extra)
+  // Another stage changes the address by itself.
+  click(second)
+  assert.deepEqual([moved, prevented], [1, 1])
+  assert.equal(first.tag, 'a')
+})
+
+/** A line 150px wide, so it scrolls, with the run moved to another step on demand. */
+function narrowLine() {
+  const page = stagePage('blocked')
+  page.line().clientWidth = 150
+  page.draw()
+  return {...page, at(step) { page.sample.flows[0].step = step; page.draw(); return page.line().scrollLeft }}
+}
+
+test('the line follows the current stage when it changes', () => {
+  const page = narrowLine()
+  assert.equal(page.line().scrollLeft, 350)
+  assert.equal(page.at(4), 250)
+  assert.equal(page.at(2), 50)
+})
+
+test('the line does not move for a person who scrolled it or has focus in it', () => {
+  const scrolled = narrowLine()
+  scrolled.line().scrollLeft = 10
+  assert.equal(scrolled.at(4), 10)
+  assert.equal(scrolled.at(3), 10)
+  const focused = narrowLine()
+  focused.steps()[0].focus()
+  assert.equal(focused.at(2), 350)
+})
+
+test('the current stage names its state when the dot alone would not tell it apart', () => {
+  const said = step => step.children.find(child => child.className === 'stage-state')
+  for (const [status, label] of [['running', 'En curso'], ['approval', 'Por aprobar'], ['waiting-ci', 'Esperando CI'], ['queued', 'En cola']]) {
+    const page = stagePage('running', {edit:sample => { sample.flows[0].status = status }})
+    const current = page.steps()[4]
+    assert.equal(said(current)?.textContent, label, status)
+    assert.equal(said(current)['aria-hidden'], 'true')
+    assert.equal(spoken(current), 'Publicación, ' + label + ', etapa actual')
+    assert.ok(page.steps().slice(0, 4).every(step => !said(step)))
+  }
+  for (const name of ['blocked', 'completed']) assert.ok(stagePage(name).steps().every(step => !said(step)), name)
+  // On a narrow panel the header pill is enough.
+  assert.match(html, /@container stages \(max-width:759px\) \{\s*\.stage-state \{ display:none; \}/)
+})
+
+test('a board state that is unconfirmed stays in view while the timeline is collapsed', () => {
+  const page = stagePage('blocked', {edit:sample => { sample.flows[0].board = {status:'unknown', ref:'demo-org/demo-app#42'} }})
+  assert.match(page.visible(), /Sin confirmar/)
+  assert.doesNotMatch(page.visible(), /Estado · tiempo/)
+})
+
+test('a follow-up action shows its reason translated', () => {
+  const page = fixture()
+  const box = page.ctx.completionSummary([{agent:'token-saver', status:'failed', reason:'Could not prepare job'}], new Set())
+  assert.match(box.textContent, /No se pudo preparar la ejecución\./)
 })
