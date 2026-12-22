@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { createHandler } from './mcp-crew.mjs'
 import {
   acquireLock, consumeUiActions, pendingUiActions, readUiState, uiActionTtlMs, uiFreshMs, harnessEnv, queueUiAction, readProjectChat, readRegistry, recordSession, runOperatorChat, sanitizeUiState, ticketCodeDir,
-  ticketWorktree, readyTickets, workspaceId, writeUiState,
+  ticketWorktree, readyTickets, workspaceId, writeUiState, mcpServerConfig,
 } from './operator.mjs'
 
 const uuid = '11111111-2222-4333-8444-555555555555'
@@ -180,7 +180,7 @@ test('development launches need an explicit validated ticket and go through bin/
   try {
     const handle = createHandler({workspace, state, env, etendo:true})
     const names = (await rpc(handle, 'tools/list')).result.tools.map(tool => tool.name)
-    assert.deepEqual(names, ['crew_status', 'crew_start_flow', 'crew_retry_flow', 'crew_save_flow', 'ui_snapshot', 'ui_select_ticket', 'ui_select_session', 'ui_set_live', 'ui_set_task_status', 'human_action_propose', 'crew_start_session', 'crew_continue_session', 'crew_create_worktree', 'crew_relocate_session', 'crew_read_session', 'crew_clear_stale_task', 'crew_schedule_current', 'crew_schedule_new', 'crew_start_project_session', 'crew_continue_project_session'])
+    assert.deepEqual(names, ['crew_status', 'crew_start_flow', 'crew_retry_flow', 'crew_recover_flow', 'crew_save_flow', 'ui_snapshot', 'ui_select_ticket', 'ui_select_session', 'ui_set_live', 'ui_set_task_status', 'human_action_propose', 'crew_start_session', 'crew_continue_session', 'crew_create_worktree', 'crew_relocate_session', 'crew_read_session', 'crew_clear_stale_task', 'crew_schedule_current', 'crew_schedule_new', 'crew_start_project_session', 'crew_continue_project_session'])
     const start = (await rpc(handle, 'tools/list')).result.tools.find(tool => tool.name === 'crew_start_session')
     assert.deepEqual(start.inputSchema.properties.agent.enum, ['qa', 'schema-forge-developer'])
     assert.ok(start.inputSchema.required.includes('ticket'))
@@ -347,7 +347,7 @@ test('MCP stdio protocol round trip', async () => {
     child.stdin.write(JSON.stringify({jsonrpc:'2.0', id:2, method:'tools/list'}) + '\n')
     await until(() => output.length >= 2 && output)
     child.kill()
-    assert.equal(JSON.parse(output[1]).result.tools.length, 20)
+    assert.equal(JSON.parse(output[1]).result.tools.length, 21)
   } finally { await rm(root, {recursive:true, force:true}) }
 })
 
@@ -493,4 +493,11 @@ test('only the operator can update a known task and inspect its shared status', 
     payload(await call(handle, name, {session:'app-42-review', status:'unset'}))
     assert.equal(payload(await call(handle, 'ui_snapshot')).taskStatuses[args.session], 'unset')
   } finally { await rm(root, {recursive:true, force:true}) }
+})
+
+
+test('MCP subprocess receives only a valid explicit UI port', () => {
+  const config=env=>mcpServerConfig({workspace:'/tmp/p',state:'/tmp/p/.crew',env}).mcpServers.crew.env
+  assert.equal(config({CREW_UI_PORT:'55126'}).CREW_UI_PORT,'55126')
+  for (const value of ['0','65536','55126x','-1','']) assert.equal(config({CREW_UI_PORT:value}).CREW_UI_PORT,undefined)
 })

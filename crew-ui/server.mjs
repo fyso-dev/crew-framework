@@ -299,6 +299,10 @@ function uiPort() {
   return port
 }
 
+// The configured port may be unset or 0. Bind each operator to the server
+// that launched it, even when more than one server shares this process.
+const uiEnv = port => ({...process.env,CREW_UI_PORT:String(port)})
+
 const escapeHtml = text => text.replace(/[&<>"']/g, character => ({
   '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;',
 })[character])
@@ -332,6 +336,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
   // The operator is a project agent: Etendo projects and every project opened through the global picker in Claude mode.
   const operator = mode === '--claude' && (etendo || Boolean(navigation))
   const project = workspaceId(workspace)
+  const schedulerRunning = () => schedulerControl?.().running ?? (mode === '--claude' && process.env.CREW_SCHEDULER !== '0')
   const poll = operator && operatorUpdates({workspace,state})
   // Short descriptions of agent sessions (a cheap model, rate-limited). CREW_THREAD_SUMMARIES=0 turns it off.
   const agentSummaries = mode === '--claude' && process.env.CREW_THREAD_SUMMARIES !== '0' ? createAgentSummaries({state}) : null
@@ -588,6 +593,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       const body = Buffer.concat(chunks).toString('utf8')
       try {
         if (jobRoute) {
+          const env = uiEnv(req.socket.localPort)
           let request
           try { request = JSON.parse(body) } catch { return json(400, {error:'Invalid JSON'}) }
           if (!request || typeof request !== 'object' || Array.isArray(request))
@@ -601,10 +607,10 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
               text.trim() && (rootJob || followUp)) {
             if (Buffer.byteLength(text) > maxText) return json(413, {error:'Message too long'})
             const key = task === undefined ? undefined : await operatorTask(state,task,recentMarkers)
-            return json(200, {job:await submitJob({workspace,state,text,etendo,parentId,scope,task:key})})
+            return json(200, {job:await submitJob({workspace,state,text,etendo,parentId,scope,task:key,env})})
           }
           if (keys.length === 2 && uuid(id) && ['cancel','prioritize'].includes(action)) {
-            return json(200, {job:await controlJob({workspace,state,id,action,etendo})})
+            return json(200, {job:await controlJob({workspace,state,id,action,etendo,env})})
           }
           return json(400, {error:'Invalid operator job'})
         }
@@ -616,7 +622,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
             res.write(' ')
           }, operatorHeartbeatMs)
           let status = 200, answer
-          try { answer = await runOperatorChat({workspace, state, ticket, text:body, sessionId:session, etendo}) }
+          try { answer = await runOperatorChat({workspace, state, ticket, text:body, sessionId:session, etendo,env:uiEnv(req.socket.localPort)}) }
           catch (error) { status = error.status ?? 500; answer = {error:error.status ? error.message : 'Operator request failed'} }
           finally { clearInterval(beat) }
           return res.headersSent ? res.end(JSON.stringify(answer)) : json(status, answer)
@@ -624,8 +630,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         if (url.pathname.endsWith('/state')) {
           let parsed
           try { parsed = JSON.parse(body) } catch { return json(400, {error:'Invalid state'}) }
-          const scheduler = schedulerControl?.().running ?? (mode === '--claude' && process.env.CREW_SCHEDULER !== '0')
-          await writeUiState(state, project, {...sanitizeUiState(parsed, ticket), schedulerRunning:scheduler})
+          await writeUiState(state, project, {...sanitizeUiState(parsed, ticket), schedulerRunning:schedulerRunning()})
           return json(200, {chat:await chatSessions(state, workspace, ticket)})
         }
         return json(200, {actions:await consumeUiActions(state, project)})
@@ -633,13 +638,15 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     }
     // The project thread for a (re)loaded or new page: read only, never starts Claude. Same guards as the POST routes, no body, no query.
     const updates = /^\/operator-updates(?:\?|$)/.test(req.url)
-    if (operator && req.method === 'GET' && (req.url === '/operator-chat' || updates)) {
+    if (operator && req.method === 'GET' && (req.url === '/operator-chat' || req.url === '/operator-runtime' || updates)) {
       const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
       const site = req.headers['sec-fetch-site']
       if (req.headers['x-crew-request'] !== 'operator') return send(404, 'text/plain', 'Not found')
       if (req.socket.remoteAddress !== '127.0.0.1' && req.socket.remoteAddress !== '::ffff:127.0.0.1' ||
           req.headersDistinct.host?.length !== 1 || (site && site !== 'same-origin') || (req.headers.origin && req.headers.origin !== 'http://' + host)) return json(403, {error:'Forbidden'})
       try {
+        if (req.url === '/operator-runtime')
+          return json(200,{project,schedulerRunning:schedulerRunning(),runnerVersion:await runnerVersion()})
         if (updates) {
           const args = new URL(req.url,'http://'+host).searchParams
           if ([...args.keys()].some(key=>key!=='cursor') || args.getAll('cursor').length>1)
@@ -914,9 +921,9 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
 }
 
 /** Scheduled tasks start Claude, so only a Claude-mode server dispatches them. Any number of servers may share a project. */
-function projectScheduler({workspace, state, etendo, operator, mode}) {
+function projectScheduler({workspace, state, etendo, operator, mode, env}) {
   if (mode !== '--claude' || process.env.CREW_SCHEDULER === '0') return null
-  return startScheduler({state, dagu:projectDagu(workspace), dispatch:createDispatcher({workspace, state, etendo, operator})})
+  return startScheduler({state, dagu:projectDagu(workspace), dispatch:createDispatcher({workspace, state, etendo, operator, env})})
 }
 
 export async function startUi(logPath, options = {}) {
@@ -944,8 +951,9 @@ export async function startUi(logPath, options = {}) {
   let scheduler
   server.on('close', () => scheduler?.stop())
   server.listen(port, '127.0.0.1', async () => {
-    if (operator) server.once('close',operatorQueue({workspace,state,etendo}))
-    scheduler = projectScheduler({workspace, state, etendo, operator, mode})
+    const env = uiEnv(server.address().port)
+    if (operator) server.once('close',operatorQueue({workspace,state,etendo,env}))
+    scheduler = projectScheduler({workspace, state, etendo, operator, mode, env})
     startReviewLinkSync(server,{workspace,state,etendo,dev:options.dev || options.devVersion})
     const url = `http://127.0.0.1:${server.address().port}/`
     if (etendo) {
@@ -1014,7 +1022,7 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
     const available = listening && mode === '--claude' && process.env.CREW_SCHEDULER !== '0' && !stopping.has(path)
     if (enabled !== undefined && available && enabled !== schedulers.has(path)) {
       if (enabled) {
-        const scheduler = projectScheduler({workspace:path, state:resolve(path,'.crew'), etendo:path === etendo, operator:true, mode})
+        const scheduler = projectScheduler({workspace:path, state:resolve(path,'.crew'), etendo:path === etendo, operator:true, mode, env:uiEnv(server.address().port)})
         if (scheduler) schedulers.set(path, scheduler)
       } else stopScheduler(path)
       onDevScheduler?.(id, schedulers.has(path))
@@ -1025,10 +1033,11 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
     if (!listening || mode !== '--claude' || schedulers.has(path)) return
     const workspace = await projectPath(path).catch(() => null)
     if (!workspace || !listening || schedulers.has(path)) return
-    if (!queues.has(path)) queues.set(path,operatorQueue({workspace,state:resolve(workspace,'.crew'),etendo:path === etendo}))
+    const env = uiEnv(server.address().port)
+    if (!queues.has(path)) queues.set(path,operatorQueue({workspace,state:resolve(workspace,'.crew'),etendo:path === etendo,env}))
     if (dev && !devProjects.has(idFor(path))) return
     if (dev) return control(workspace,idFor(path),true)
-    const scheduler = projectScheduler({workspace, state:resolve(workspace,'.crew'), etendo:path === etendo, operator:true, mode})
+    const scheduler = projectScheduler({workspace, state:resolve(workspace,'.crew'), etendo:path === etendo, operator:true, mode, env})
     if (scheduler) schedulers.set(path, scheduler)
   }
 

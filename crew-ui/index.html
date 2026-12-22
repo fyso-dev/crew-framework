@@ -3255,7 +3255,8 @@ function flowAudit(item, reasons) {
   const list = element('ol',undefined,'flow-audit');
   const labels = {starting:'Iniciando','approval-requested':'Autorización solicitada','approval-authorized':'Autorizado','approval-rejected':'Autorización rechazada',queued:'En cola',running:'En curso',succeeded:'Paso completado',rejected:'Rechazado',blocked:'Bloqueado',
     'waiting-ci':'Esperando CI','ci-result':'Resultado de CI',
-    'exit-recovered':'Salida original revalidada','retry-authorized':'Reintento autorizado por el supervisor',retry:'Relanzamiento',returned:'Retorno a un paso previo',completed:'Flujo completado'};
+    'exit-recovered':'Salida original revalidada','record-published':'Publicación existente verificada','return-rejected':'Rechazo de QA recuperado',
+    'retry-authorized':'Reintento autorizado por el supervisor',retry:'Relanzamiento',returned:'Retorno a un paso previo',completed:'Flujo completado'};
   for (const event of events) {
     const row = element('li');
     const after = event.event.startsWith('completion-');

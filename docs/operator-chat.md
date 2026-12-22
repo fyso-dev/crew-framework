@@ -48,7 +48,10 @@ Ticket and session workers are unchanged: they keep `--permission-mode acceptEdi
 |---|---|---|
 | `crew_status` | all | no args: project status (Etendo: ready tickets, page state). `ticket` (Etendo only): that ticket's task, resumable sessions, `bin/crew status`; every session carries `lastState` and a one-line `lastError` (for registry-vouched sessions it includes the latest tool/permission error found in the recent transcript tail, even when the run completed; otherwise null) |
 | `crew_start_project_session` / `crew_continue_project_session` | all | explicit session, configured role, model and prompt; continuation needs a known session ID. Inspect it with `crew_status` using `session`, not `ticket`. |
-| `ui_snapshot` | all | selected ticket (empty on overview), conversation, live toggle, known tickets, Claude threads of the selected ticket, pending human actions |
+| `ui_snapshot` | all | Page selection, known tickets, conversations, pending actions and workflow state. Pass `{"view":"flows"}` and an optional `task` to inspect runs without conversation or task history. |
+| `crew_start_flow` | all | Reserve the authorized task and template once. Check its run ID and checkpoint in the flows view. |
+| `crew_retry_flow` | all | Retry a permitted stage on explicit instruction with its current attempt ID. |
+| `crew_recover_flow` | Etendo only | Preview verified [blocked flow recovery](flows.md#etendo-operator-recovery). Applying it requires a current authorized turn and the exact attempt and commit. |
 | `human_action_propose` | all | prepare an item in the [human actions queue](human-actions.md) for the owner to review |
 | `ui_select_ticket` | all | ask the page to open a known ticket, or `none` for the overview |
 | `ui_select_session` | all | open a Claude thread of the ticket the page shows, or `none` |

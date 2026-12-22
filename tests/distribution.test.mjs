@@ -87,6 +87,9 @@ function installedCrew(t) {
       'crew-ui/dagu.mjs',
       'crew-ui/dagu-local.mjs',
       'crew-ui/dagu-service.mjs',
+      'crew-ui/operator-runtime.mjs',
+      'crew-ui/flow-recovery.mjs',
+      'crew-ui/etendo-flow-proof.mjs',
       'docs/dagu.md',
       'docs/flows.md',
     ]) assert.ok(packed.has(artifact), `npm package is missing ${artifact}`)
@@ -677,7 +680,10 @@ test('offline npm install serves Crew logs and only explicitly selected project 
   ]))
   mkdirSync(join(workspace,'.crew/operator-chat'),{recursive:true,mode:0o700})
   writeFileSync(join(workspace,'.crew/operator-chat/sessions.json'),JSON.stringify({'BOARD-003':{chat:[],dev:[threadId('1')]}}),{mode:0o600})
-  const options = {cwd:other,env:{...actor,CREW_UI_PORT:'0',CODEX_HOME:codex,CLAUDE_CONFIG_DIR:claude}}
+  // Transcript discovery must stay offline. A provider summarizing the
+  // synthetic threads can also outlive this fixture and recreate its files.
+  const options = {cwd:other,env:{...actor,CREW_UI_PORT:'0',CODEX_HOME:codex,
+    CLAUDE_CONFIG_DIR:claude,CREW_THREAD_SUMMARIES:'0',CREW_CLAUDE_BIN:join(root,'no-provider')}}
   const args = ['ui','--state-root',workspace]
   await openUi(cli,args,options,async request => {
     const page = await request()

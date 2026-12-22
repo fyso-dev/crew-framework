@@ -1,5 +1,7 @@
 // Project-local templates and private, immutable-at-launch step sequences.
 import { createHash, randomUUID } from 'node:crypto'
+import { isDeepStrictEqual as same } from 'node:util'
+import { checkRecoveryRoute, terminalEvidence, verifiedBounds } from './flow-recovery.mjs'
 import { constants } from 'node:fs'
 import { lstat, open, readFile, readdir, realpath } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -335,10 +337,12 @@ function stagePrompt(run,handoff = '',retry = false,grant = null,ciResume = null
     run.board && 'Crew manages ' + run.board.ref + '. Never change board status.',
     'Only perform ' + status + '. Do not schedule or delegate.' +
       (grant ? (grant.action === 'merge' ? ' Only the exact approved merge is allowed.' : ' Never merge. No publication beyond the exact grant.') : ' Do not merge or publish.'),
-    retry && !grant && 'Read recent owner decisions in .crew/knowledge/board-state.md if present. Apply only explicit documented acceptance for this exact task and head. Identify unperformed tests honestly. Never merge.',
+    retry && !grant && 'Read recent owner decisions in ' + (run.adapter === 'etendo' ? '.crew/board-state.md' : '.crew/knowledge/board-state.md') + ' if present. Apply only explicit documented acceptance for this exact task and head. Identify unperformed tests honestly. Never merge.',
     'Give a concise handoff. End with exactly one standalone CREW_RESULT: OK, CREW_RESULT: BLOCKED or CREW_RESULT: REJECTED.',
     ciResume && ciResumePrompt(run.ciWait),
-    run.policy?.strict && 'For OK/REJECTED use exactly these string fields (1-1000 chars). Use verified 40-character SHA for head/commit. For REJECTED use verdict="rejected" and actual tests="passed" or "failed" if requested. Missing evidence: BLOCKED.',
+    run.policy?.strict && 'For OK/REJECTED use exactly these string fields (1-1000 chars). Use verified 40-character SHA for head/commit. For REJECTED include only the fields shown below.' +
+      (evidenceFields(run).includes('verdict') ? ' Use verdict="rejected".' : ' Omit verdict.') +
+      (evidenceFields(run).includes('tests') ? ' Set tests to "passed" or "failed".' : '') + ' Missing evidence: BLOCKED.',
     run.policy?.strict && evidenceExample(run),
   ].filter(Boolean)
   const taskSections = [
@@ -694,7 +698,7 @@ async function stageReceipt(state,run,job) {
         binding.action !== launch.label || binding.provider !== 'claude'))
       return {error:'Unconfirmed launch identity'}
   }
-  return {launch,id,exit}
+  return {launch,id,exit,events}
 }
 
 const badResult = 'Missing or ambiguous result'
@@ -1331,4 +1335,84 @@ export async function enrichFlowHistory(state, history, views, messages) {
       if (full) entry.fullEvidence = full
     }
   }
+}
+
+async function recoverySnapshot(state,task,attemptId) {
+  const readJson = async path => JSON.parse(await localText(state,path,2097152))
+  const run = await readJson(join('flows',task+'.json'))
+  if (!run || run.task !== task || run.jobId !== attemptId) throw Error('Stale flow attempt')
+  if (run.status !== 'blocked') throw Error('Flow is not blocked')
+  const push = run.step === 5 && run.reason === unverifiedExit
+  if (!push && !(run.step === 4 && run.reason === badEvidence)) throw Error('Unsupported blocked stage')
+  const workflow = await taskView(state,[task])
+  const problem = retryProblem(run,workflow.taskStatuses[task],true)
+  if (problem) throw Error(problem)
+  const timeline = checkRecoveryRoute(run,workflow)
+  await validate(dirname(state), state, run.flow, run.steps)
+  const spec = (await definitionsFor(state))[run.flow]
+  if (!spec?.steps || templateVersion(spec.steps,spec.after) !== run.version) throw Error('Current flow template changed')
+  await requireIdle(state,run)
+  const sessions = sessionNames(run)
+  for (const {status} of run.steps) sessions.add(legacySession(task,status))
+  const attempts = new Set(run.timeline.map(e => e.jobId))
+  for (const directory of ['pending','claimed']) {
+    for (const name of await readdir(join(state,'scheduler',directory))) {
+      if (!name.endsWith('.json')) continue
+      const job = await readJson(join('scheduler',directory,name))
+      if (!job?.target || attempts.has(name.split('.')[0]) || sessions.has(job.target.session) ||
+          sessions.has(job.origin?.session)) throw Error('Pending or claimed task execution')
+    }
+  }
+  const commit = run.evidence?.commit
+  if (typeof commit !== 'string' || !/^[a-f0-9]{40}$/.test(commit)) throw Error('Missing pinned commit')
+  const stages = []
+  for (let step = 2; step <= run.step; step++) {
+    const {jobId,sessionId} = timeline[step*3-3]
+    const attempt = {...run,jobId,sessionId,step,timeline}
+    const job = await readJson(join('scheduler','done',jobId+'.json'))
+    const receipt = await stageReceipt(state,attempt,job)
+    const bounds = await verifiedBounds(state,attempt,job,receipt,step === 5,readJson)
+    const text = await localText(state,join('operator-chat',task+'-'+sessionId+'.log'),2097152)
+    if (!text) throw Error('Missing stage output')
+    const evidence = terminalEvidence(attempt,text,commit,parseEvidence)
+    stages.push({...bounds,evidence})
+  }
+  if (!same(run.evidence,stages.at(-2).evidence) || run.handoff !== run.evidence.summary)
+    throw Error('Prior stage handoff changed')
+  if (!push) stagePrompt({...run,step:1},stages.at(-1).evidence.summary)
+  await verifyFlowCheckpoint(state,run)
+  return {run,commit,stages,operation:push ? 'record-published' : 'return-rejected'}
+}
+
+export async function recoverFlow({state,task,attemptId,confirmed=false,commit,source='operator'}) {
+  if (!name(task) || !/^ETP-[1-9]\d*$/.test(task) || !uuidPattern.test(attemptId) ||
+      typeof confirmed !== 'boolean' || source !== 'operator') throw Error('Explicit Etendo task and operator attempt required')
+  return withTaskClaim(state,task,async () => {
+    const snapshot = async () => recoverySnapshot(state,task,attemptId).catch(error => {
+      if (error instanceof SyntaxError || error instanceof TypeError || error.path)
+        throw Error('Invalid or missing local stage proof')
+      throw error
+    })
+    const before = await snapshot()
+    const {run,operation,stages} = before
+    if ((confirmed || commit !== undefined) && commit !== before.commit) throw Error('Exact preview commit required')
+    const {startedAt,endedAt,execution,evidence} = stages.at(-1)
+    const {verifyEtendoFlowProof} = await import('./etendo-flow-proof.mjs')
+    const proof = await verifyEtendoFlowProof({state,run,commit:before.commit,startedAt,endedAt})
+    const published = operation === 'record-published'
+    if (!proof?.pr || !proof.target || !Array.isArray(proof.approvalRows) || !proof.approvalRows.length ||
+        proof.commit !== before.commit || (published && proof.ci !== 'passed'))
+      throw Error('Unverified publication or checkout')
+    const result = {operation,task,attemptId,commit:before.commit,pr:proof.pr,target:proof.target,approvalRows:proof.approvalRows,confirmed}
+    if (!confirmed) return result
+    // External proof can take time. Refuse changes even under the task claim.
+    if (!same(before,await snapshot())) throw Error('Recovery proof changed')
+    const summary = 'Verified existing publication '+proof.pr+' at '+commit+' with passing CI.'
+    run.evidence = published ? {summary,commit,pr:proof.pr,ci:'passed',handoff:'Published. No further action.'} : evidence
+    run.handoff = run.evidence.summary
+    const rows = ' rows='+proof.approvalRows.join(',')
+    record(run,operation,proof.pr+' '+commit+' execution='+execution+rows,source)
+    await finishStage(state,run,published ? 'CREW_RESULT: OK' : 'CREW_RESULT: REJECTED')
+    return {...result,flow:view(await read(file(state,task)))}
+  })
 }
