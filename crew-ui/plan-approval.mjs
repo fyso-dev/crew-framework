@@ -11,7 +11,9 @@ const maxHistory = 4194304
 const readFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
 // Fatal, keeping a byte order mark: the text shown encodes back to exactly the bytes that were hashed.
 const utf8 = new TextDecoder('utf-8', {fatal:true, ignoreBOM:true})
-const control = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/
+// Also bidirectional and zero-width characters: the person would read something else than what gets published.
+const control = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/
+const apostrophes = /(?<=[\p{L}\p{N}])'(?=[\p{L}\p{N}])/gu
 const recordFields = ['task', 'attemptId', 'sha256', 'at', 'by']
 
 const refuse = message => { throw Object.assign(Error(message), {status:409}) }
@@ -59,7 +61,6 @@ async function planBytes(root, path) {
   return bytes
 }
 
-const unquote = value => /^(["']).*\1$/.test(value) ? value.slice(1, -1) : value
 // Not a regular expression: a trailing-space pattern is quadratic on a padded line, and the agent writes the line.
 function unpad(value) {
   let start = 0, end = value.length
@@ -68,26 +69,62 @@ function unpad(value) {
   return value.slice(start, end)
 }
 
+const balanced = value => {
+  let open = 0
+  for (const char of value) {
+    if (char === '[') open++
+    else if (char === ']' && !open--) return false
+  }
+  return !open
+}
+
+// The text a value stands for. A quote or bracket left open means it was meant to be read some other way.
+function scalar(value, key) {
+  const invalid = () => refuse('Invalid plan header: ' + key)
+  // An apostrophe between letters is ordinary text and pairs with nothing.
+  const plain = value.replace(apostrophes, '')
+  const opening = /^["']/.exec(value)?.[0]
+  if (opening) {
+    if (value.length < 2 || !value.endsWith(opening) || plain.slice(1, -1).includes(opening)) invalid()
+    return value.slice(1, -1)
+  }
+  const closing = /["']$/.exec(value)?.[0]
+  if (closing && plain.split(closing).length % 2 === 0 || !balanced(value)) invalid()
+  return value
+}
+
 // Only `key: value` and `[a, b]`. Anything ambiguous is refused rather than shown as something it may not mean.
 function parsePlan(text) {
   const issue = {title:'', type:'', labels:[], parent:''}
   const header = /^\ufeff?---\r?\n((?:(?!---\r?(?:\n|$))[^\n]*\n)*)---\r?(?:\n|$)/.exec(text)
   if (!header) return {issue, body:text}
   const seen = new Set()
+  let last
   for (const line of header[1].split(/\r?\n/)) {
+    // `- item` lines under a known key are a block list, which would silently read as no value.
+    if (last && /^[ \t]*-/.test(line)) refuse('Invalid plan header: ' + last)
     const entry = /^(title|type|labels|parent):(.*)$/s.exec(line)
-    if (!entry) continue
+    if (!entry) {
+      if (/^[^ \t#][^:]*:/.test(line)) last = undefined
+      continue
+    }
     const [, key, raw] = entry
+    last = key
     const value = unpad(raw)
     if (control.test(value) || seen.has(key)) refuse('Invalid plan header: ' + key)
     seen.add(key)
     const list = /^\[(.*)\]$/.exec(value)
     if (key === 'labels') {
       if (value && !list) refuse('Invalid plan header: labels must be a [a, b] list')
-      issue.labels = (list?.[1] ?? '').split(',').map(item => unquote(item.trim())).filter(Boolean)
+      issue.labels = (list?.[1] ?? '').split(',').map(item => {
+        const label = item.trim()
+        // Unquoted, a bracket here is a nested or unfinished list, not part of a label.
+        if (!/^["']/.test(label) && /[[\]]/.test(label)) refuse('Invalid plan header: ' + key)
+        return scalar(label, key)
+      }).filter(Boolean)
     } else {
       if (list) refuse('Invalid plan header: ' + key)
-      issue[key] = unquote(value)
+      issue[key] = scalar(value, key)
     }
   }
   return {issue, body:text.slice(header[0].length)}
@@ -183,6 +220,10 @@ export async function restorePlan({state, root, path, approval}) {
   const file = await locate(root, path, {create:true})
   const current = await lstat(file).catch(error => { if (error.code !== 'ENOENT') throw error })
   if (current && !current.isFile() || await realpath(dirname(file)) !== dirname(file)) refuse('Unsafe plan path')
+  // A case-insensitive disk keeps the old spelling when renamed over, and the plan would never verify.
+  if (current && await realpath(file) !== file) await rm(file)
   // Renaming replaces whatever holds the name, so it never writes through a link.
   await writeAtomic(file, bytes, 0o644)
+  // Success means the next stage will accept the plan, not only that the write did not fail.
+  if (!await verifyApprovedPlan({state, root, path, approval})) refuse('Restored plan could not be verified')
 }

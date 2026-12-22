@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
-import {link, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile} from 'node:fs/promises'
+import {link, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {dirname, join} from 'node:path'
 import test from 'node:test'
@@ -265,4 +265,53 @@ test('a padded header value cannot stall the server', {timeout:10000}, async t =
   const plan = await readPlan({root, path})
   assert.ok(Date.now() - started < 2000, 'header parsing must stay linear')
   assert.equal(plan.issue.title, `a${' '.repeat(100000)}b`)
+})
+
+test('a header value with bidirectional or zero-width characters is refused', async t => {
+  const hidden = ['\u200b', '\u200c', '\u200d', '\u200e', '\u200f', '\u202a', '\u202e', '\u2066', '\u2069', '\ufeff']
+  for (const char of hidden) {
+    for (const header of [`title: a${char}b`, `labels: [Celula${char}A]`, `parent: ETP-1${char}`]) {
+      const {root} = await project(t, `---\n${header}\n---\nBody\n`)
+      await assert.rejects(readPlan({root, path}), refused, JSON.stringify(header))
+    }
+  }
+})
+
+test('a header with an open quote or bracket, or a block list, is refused', async t => {
+  const headers = ['labels: ["CelulaA, CelulaB"]', "labels: ['a, b']", 'labels: [CelulaA"]', 'labels: [[CelulaA], b]',
+    'labels: [a] [b]', 'labels: [CelulaA', 'type: [Story', 'type: Story]', 'title: a [b', 'title: "open', "title: 'open",
+    'title: open"', "parent: ETP-1'", 'title: "a" and "b"', "title: 'a' or 'b'", 'labels:\n  - CelulaA\n  - CelulaB',
+    'labels:\n- CelulaA', 'labels:\n\n# teams\n  - CelulaA', 'labels: [a]\n  - b', 'type:\n  - Story']
+  for (const header of headers) {
+    const {root} = await project(t, `---\n${header}\n---\n`)
+    await assert.rejects(readPlan({root, path}), refused, JSON.stringify(header))
+  }
+})
+
+test('apostrophes, quotes and brackets that are part of the text are kept', async t => {
+  const titles = [["Don't lose the user's limit", "Don't lose the user's limit"], ["'Don't stop'", "Don't stop"],
+    ["The users' limit", "The users' limit"], ['A 5" screen', 'A 5" screen'], ['Fix the "limit"', 'Fix the "limit"'],
+    ['[ETP] Fix the limit', '[ETP] Fix the limit'], ['"Open [ bracket"', 'Open [ bracket'], ["'Say \"hi\"'", 'Say "hi"']]
+  for (const [written, title] of titles) {
+    const {root} = await project(t, `---\ntitle: ${written}\nnotes:\n  - free text\n---\n`)
+    assert.equal((await readPlan({root, path})).issue.title, title, written)
+  }
+  const {root} = await project(t, '---\nlabels: ["Celula A", it\'s, "[x]"]\n---\n')
+  assert.deepEqual((await readPlan({root, path})).issue.labels, ['Celula A', "it's", '[x]'])
+})
+
+test('restoring a plan renamed only in letter case leaves it verifiable', async t => {
+  const {root, state, file, approval} = await approved(t)
+  await rename(file, join(dirname(file), 'Plan.md'))
+  await restorePlan({state, root, path, approval})
+  assert.equal(await verifyApprovedPlan({state, root, path, approval}), true)
+  assert.ok((await readdir(dirname(file))).includes('plan.md'))
+})
+
+test('restore never reports success for a plan that does not verify', async t => {
+  const {root, state, file, approval} = await approved(t)
+  await rename(dirname(file), join(root, '.crew/design/etp-7001'))
+  await restorePlan({state, root, path, approval}).then(
+    async () => assert.equal(await verifyApprovedPlan({state, root, path, approval}), true),
+    error => assert.equal(error.status, 409))
 })
