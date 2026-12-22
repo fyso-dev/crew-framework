@@ -526,20 +526,23 @@ details[open] > summary .more::before { content:"Ocultar"; }
 #schedule-jobs code { font:12px var(--fy-mono); }
 #flows .flow-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px; justify-content:space-between; }
 /* What stops the ticket, and the next action. */
-#ticket-notice { display:grid; justify-items:start; gap:8px; padding:12px 16px; border-radius:var(--fy-r4); overflow-wrap:anywhere; }
+#ticket-notice { position:relative; display:grid; justify-items:start; gap:8px; padding:12px 16px; border-radius:var(--fy-r4); overflow-wrap:anywhere; }
 #ticket-notice[data-tone=down] { background:var(--fy-down-bg); }
 #ticket-notice[data-tone=warn] { background:var(--fy-warn-bg); }
-#ticket-notice[data-tone=quiet] { position:relative; padding-block:0; color:var(--fy-mute); font-size:13px; }
+#ticket-notice[data-tone=quiet] { display:flex; flex-wrap:wrap; column-gap:8px; padding-block:0; color:var(--fy-mute); font-size:13px; }
 #ticket-notice :is(p,ul) { margin:0; }
 #ticket-notice .notice-title { font-size:15px; font-weight:600; line-height:20px; }
 #ticket-notice[data-tone=down] .notice-title { color:var(--fy-down); }
 #ticket-notice[data-tone=warn] .notice-title { color:var(--fy-warn); }
+#ticket-notice[data-tone=quiet] .notice-title { font-size:13px; }
 /* The pill already names a quiet state: the title is only announced. */
-#ticket-notice[data-tone=quiet] .notice-title { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+#ticket-notice[data-tone=quiet][data-pill=true] .notice-title { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 #ticket-notice :is(.notice-body,.notice-details) { max-width:80ch; white-space:pre-wrap; }
 #ticket-notice .notice-details { display:grid; gap:4px; padding:0; list-style:none; font-size:13px; }
 #ticket-notice .notice-actions { display:flex; flex-wrap:wrap; gap:8px; }
 #ticket-notice .notice-feedback { font-size:13px; }
+/* Empty, it takes no room but stays in the accessibility tree. */
+#ticket-notice .notice-feedback:empty { position:absolute; }
 #ticket-notice .notice-approval { justify-self:stretch; max-width:80ch; }
 #ticket-notice .flow-approval { margin:0; padding:0; background:none; }
 #task-gantt { background:var(--fy-surface); border:1px solid var(--fy-line); border-radius:var(--fy-r4); padding:8px; }
@@ -795,8 +798,8 @@ button.pill.ghost:hover:not(:disabled) { background:var(--fy-accent-tint); color
 button.pill.danger { border-color:var(--fy-line-2); background:var(--fy-surface); color:var(--fy-down); }
 button.pill.danger:hover:not(:disabled) { background:var(--fy-down-bg); border-color:var(--fy-down); }
 button.pill.soft { background:var(--fy-accent); border-color:var(--fy-accent); color:#fff; box-shadow:none; }
-button.pill.soft:hover:not(:disabled) { background:var(--fy-accent-hover); border-color:var(--fy-accent-hover); }
-button.pill:active:not(:disabled), button.thread-link:active:not(:disabled), button.thread-back:active { transform:translateY(1px); }
+button.pill.soft:hover:not(:disabled,[aria-disabled=true]) { background:var(--fy-accent-hover); border-color:var(--fy-accent-hover); }
+button.pill:active:not(:disabled,[aria-disabled=true]), button.thread-link:active:not(:disabled), button.thread-back:active { transform:translateY(1px); }
 button:disabled, button[aria-disabled="true"] { opacity:.5; cursor:not-allowed; }
 
 /* Top bar */
@@ -1765,7 +1768,7 @@ function renderReviewResult(task) {
   const detail = element('details');
   detail.open = Boolean(keepOpen);
   detail.append(element('summary','Ver conclusión completa'), element('p',task.note));
-  result.append(element('p',brief), detail);
+  result.append(element('p',brief,'review-brief'), detail);
 }
 function renderReviewQueue() {
   const panel = document.querySelector('#review-queue');
@@ -2616,7 +2619,12 @@ document.querySelector('#flows-help').onclick = event => {
   event.currentTarget.setAttribute('aria-expanded',String(!body.hidden));
 };
 const retryingFlows = new Set();
-const flowFeedback = new Map();
+const flowFeedback = new Map();   // task -> {attemptId, text}: the outcome of the last retry
+/** Feedback belongs to the attempt that was retried: a later attempt starts clean. */
+function retryFeedback({task,attemptId}) {
+  const saved = flowFeedback.get(task);
+  return saved && saved.attemptId === attemptId ? saved.text : '';
+}
 function flowVersionLabel(version) {
   return version ? version.slice(0,10) : 'sin versión registrada';
 }
@@ -2876,15 +2884,17 @@ async function retryFlowStep(item) {
   if (!window.confirm(message)) return;
   // The retry can be started from the ticket or from Flujos.
   const show = () => { renderProjectFlows(); renderTicketNotice(ticketNoticeVisible); };
+  const {attemptId} = item;
+  const report = text => flowFeedback.set(item.task,{attemptId,text});
   retryingFlows.add(item.task);
-  flowFeedback.set(item.task,item.recoverExit ? 'Revalidando…' : 'Encolando…');
+  report(item.recoverExit ? 'Revalidando…' : 'Encolando…');
   show();
   try {
     await sessionRequest('flow-retry',{task:item.task,attemptId:item.attemptId});
-    flowFeedback.set(item.task,item.recoverExit ? 'Se revisó la salida original.' : 'Se solicitó un nuevo intento.');
-    await reload().catch(() => flowFeedback.set(item.task,'Solicitud procesada. Falta actualizar la vista.'));
+    report(item.recoverExit ? 'Se revisó la salida original.' : 'Se solicitó un nuevo intento.');
+    await reload().catch(() => report('Solicitud procesada. Falta actualizar la vista.'));
   } catch (error) {
-    flowFeedback.set(item.task,flowReason(error.message));
+    report(flowReason(error.message));
   } finally {
     retryingFlows.delete(item.task);
     show();
@@ -3071,6 +3081,7 @@ function approvalCard(item,inNotice = false) {
   const {task,approval} = item;
   const {requestId,attemptId,action,target,commit,summary,risk} = approval;
   const box = element('section',undefined,'flow-approval');
+  box.dataset.request = requestId;
   const fields = element('dl');
   if (!inNotice) {
     const destination = element('a',flowsView() ? 'Ver tarea · ' + task : 'Ver flujos','session-link');
@@ -3108,6 +3119,8 @@ function approvalCard(item,inNotice = false) {
   const yes = element('button','Autorizar','pill soft'), no = element('button','Rechazar','pill line');
   const disable = pending => { input.disabled = yes.disabled = no.disabled = pending; };
   disable(deciding.has(requestId));
+  // Both views can be mounted: a card built while the other one was deciding must not stay locked.
+  box.fail = message => { disable(false); feedback.textContent = message; };
   for (const [button,decision] of [[yes,'authorize'],[no,'reject']]) {
     button.type = 'button';
     button.onclick = async event => {
@@ -3123,8 +3136,10 @@ function approvalCard(item,inNotice = false) {
         approvalFeedback.delete(requestId);
         feedback.textContent = 'Solicitud procesada. Consultá el estado actualizado.';
       } catch (error) {
-        feedback.textContent = flowReason(error.message);
-        approvalFeedback.set(requestId,feedback.textContent);
+        const message = flowReason(error.message);
+        approvalFeedback.set(requestId,message);
+        for (const card of document.querySelectorAll('section[data-request]'))
+          if (card.dataset.request === requestId) card.fail(message);
       } finally {
         deciding.delete(requestId);
         disable(false);
@@ -3190,6 +3205,8 @@ function noticeNodes(panel) {
   title.setAttribute('role','status');
   const body = element('p',undefined,'notice-body'), approval = element('div',undefined,'notice-approval'), details = element('ul',undefined,'notice-details');
   const actions = element('div',undefined,'notice-actions'), feedback = element('p',undefined,'notice-feedback');
+  // Never hidden: a status line must exist before its text changes to be announced.
+  feedback.setAttribute('role','status');
   const retry = element('button',undefined,'pill soft'), thread = element('button','Ver conversación','pill line'), run = element('button','Ver flujo','pill line');
   for (const button of [retry,thread,run]) button.type = 'button';
   actions.append(retry,thread,run);
@@ -3213,12 +3230,16 @@ function renderTicketNotice(visible) {
   const stage = flow?.steps?.[flow.step - 1];
   // Stage labels such as "En revisión" already carry the preposition of the title.
   const notice = input ? ticketNotice({...input, stageName:stage ? flowStageName(stage.status).replace(/^En /,'') : ''}) : null;
+  // The notice quotes the queue's note: the header keeps its verdict line and the full conclusion.
+  const excerpt = document.querySelector('#task-review-result').querySelector('.review-brief');
+  if (excerpt) excerpt.hidden = !!notice && input.queue?.status === 'waiting' && !!input.queue.note;
   const panel = document.querySelector('#ticket-notice');
   panel.hidden = !notice;
   if (!notice) return;
   const nodes = noticeNodes(panel);
   const {shown} = nodes;
   panel.dataset.tone = notice.tone;
+  panel.dataset.pill = String(!pill.hidden);
   setText(nodes.title,notice.title);
   setText(nodes.body,notice.body);
 
@@ -3242,7 +3263,8 @@ function renderTicketNotice(visible) {
 
   const quiet = notice.tone === 'quiet';
   setText(nodes.retry,notice.retry?.label ?? '');
-  nodes.retry.disabled = retryingFlows.has(key);
+  // Not `disabled`, which would drop the focus; retryFlowStep ignores repeated clicks.
+  nodes.retry.setAttribute('aria-disabled',String(retryingFlows.has(key)));
   nodes.retry.onclick = () => retryFlowStep(flow);
   const session = latestExecution(key);
   nodes.thread.hidden = !session;
@@ -3250,7 +3272,8 @@ function renderTicketNotice(visible) {
   nodes.run.hidden = !flow;
   nodes.run.onclick = () => showFlowRun(key);
   nodes.actions.hidden = quiet;
-  setText(nodes.feedback,flow && !quiet ? flowFeedback.get(key) ?? '' : '');
+  const outcome = flow && !quiet ? retryFeedback(flow) : '';
+  if (nodes.feedback.textContent !== outcome) nodes.feedback.textContent = outcome;
 }
 // ticket-notice:end
 function flowAudit(item) {
@@ -3333,7 +3356,7 @@ function flowRunRow(item,serial,known) {
     button.onclick = () => retryFlowStep(item);
     notice.append(button);
   } else if (item.status === 'blocked' && item.retryReason) notice.append(element('small',flowReason(item.retryReason)));
-  const feedback = element('p',flowFeedback.get(item.task) ?? '','flow-feedback');
+  const feedback = element('p',retryFeedback(item),'flow-feedback');
   feedback.setAttribute('role','status');
   notice.append(feedback);
   card.append(notice);

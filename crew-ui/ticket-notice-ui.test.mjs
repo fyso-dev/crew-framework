@@ -13,9 +13,11 @@ const section = (start, end) => {
 }
 const source = [
   section('const ticketFeedback', 'let queueSignature;'),
+  section('let queueSignature;', 'function renderReviewQueue'),
   section('const retryingFlows', 'function flowVersionLabel'),
   section('async function retryFlowStep', 'const ganttClock'),
   section('const approvalDrafts', 'function flowAudit'),
+  section('function flowRunRow', 'function flowsView'),
 ].join('\n') + '\nthis.state = {approvalDrafts, retryingFlows, flowFeedback}'
 
 class FakeNode {
@@ -31,9 +33,15 @@ class FakeNode {
   get childElementCount() { return this.children.length }
   append(...items) { this.children.push(...items.map(item => item instanceof FakeNode ? item : new FakeNode('#text', String(item)))) }
   replaceChildren(...items) { this.children = []; this.text = ''; this.append(...items) }
+  isConnected = true
   setAttribute(name, value) { this[name] = value }
   all() { return [this, ...this.children.flatMap(child => child.all())] }
-  querySelector(selector) { return this.all().find(node => node.tag === selector) }
+  matches(selector) {
+    const [, tag, css, data] = /^([a-z0-9]*)(?:\.([\w-]+))?(?:\[data-([\w-]+)\])?$/.exec(selector)
+    return (!tag || this.tag === tag) && (!css || this.className?.split(' ').includes(css)) && (!data || data in this.dataset)
+  }
+  querySelector(selector) { return this.all().find(item => item.matches(selector)) }
+  querySelectorAll(selector) { return this.all().filter(item => item.matches(selector)) }
   /** Text and controls a person can reach: hidden branches are skipped. */
   shown() { return this.hidden ? [] : [this, ...this.children.flatMap(child => child.shown())] }
 }
@@ -48,10 +56,12 @@ const approval = {requestId:'request-1', attemptId:'attempt-1', action:'push', t
 const message = (sessionId, time) => ({session:ticket, sessionId, time, type:'message', text:'hola'})
 
 function fixture(run = flow(), {view = ''} = {}) {
-  const nodes = new Map(['ticket-notice', 'ticket-state', 'ticket-worktree', 'task-gantt'].map(id => [id, new FakeNode('section')]))
+  const nodes = new Map(['ticket-notice', 'ticket-state', 'ticket-worktree', 'task-gantt', 'task-review-result', 'other-view']
+    .map(id => [id, new FakeNode('section')]))
   const calls = {projects:0, requests:[], reloads:0, confirmed:true}
   const ctx = {
-    document:{querySelector:selector => nodes.get(selector.slice(1)), querySelectorAll:() => [], activeElement:null},
+    document:{querySelector:selector => nodes.get(selector.slice(1)),
+      querySelectorAll:selector => [...nodes.values()].flatMap(root => root.querySelectorAll(selector)), activeElement:null},
     window:{confirm:() => calls.confirmed}, location:{hash:'#ticket=' + ticket}, URLSearchParams, Date, JSON,
     element:(tag, text, className) => Object.assign(new FakeNode(tag, text ?? ''), className && {className}),
     ticketStatus, ticketNotice, retryAction, flowReason, flowStates, taskKey:key => key,
@@ -65,6 +75,8 @@ function fixture(run = flow(), {view = ''} = {}) {
     reload:async () => { calls.reloads++ },
     threadBack:{focus:() => {}}, threadPane:{scrollIntoView:() => {}},
     flowGantt:() => new FakeNode('div'), relatedExecutions:() => [], boardSync:() => new FakeNode('div'),
+    flowToggle:() => new FakeNode('button'), flowAgo:() => 'recién', flowDate:() => '22/12/26', flowTones:{}, flowVersions:{},
+    flowAfter:{}, completionNames:{}, flowVersionLabel:() => '', flowDiagram:() => new FakeNode('div'), flowAudit:() => new FakeNode('details'), flowCiNotice:() => '',
     daguRunDetails:() => '', devVersion:undefined, schedulerControl:null,
   }
   runInNewContext(source, ctx)
@@ -92,7 +104,7 @@ test('a blocked ticket shows its status, its cause and the next actions', () => 
   assert.match(page.text(), /El agente se detuvo\. Leé su último mensaje\./)
   assert.deepEqual(page.labels(), ['Relanzar paso 5', 'Ver conversación', 'Ver flujo'])
   assert.deepEqual(page.buttons().map(button => button.className), ['pill soft', 'pill line', 'pill line'])
-  assert.deepEqual(page.notice.all().filter(node => node.role === 'status').map(node => node.className), ['notice-title'])
+  assert.deepEqual(page.notice.all().filter(node => node.role === 'status').map(node => node.className), ['notice-title', 'notice-feedback'])
 })
 
 test('the retry button follows the Flujos condition and wording', () => {
@@ -141,13 +153,96 @@ test('the links open the conversation and the expanded flow run', () => {
   assert.equal(page.ctx.runSignature, undefined)
 })
 
-test('a retry in progress disables the button and shows its feedback', () => {
+test('a retry in progress marks the button unavailable without removing it, and shows its feedback', () => {
   const page = fixture()
   page.ctx.state.retryingFlows.add(ticket)
-  page.ctx.state.flowFeedback.set(ticket, 'Encolando…')
+  page.ctx.state.flowFeedback.set(ticket, {attemptId:'attempt-1', text:'Encolando…'})
   page.render()
-  assert.equal(page.button('Relanzar paso 5').disabled, true)
+  const retry = page.button('Relanzar paso 5')
+  assert.equal(retry['aria-disabled'], 'true')
+  assert.equal(retry.disabled, false)
   assert.match(page.text(), /Encolando…/)
+  page.ctx.state.retryingFlows.delete(ticket)
+  page.render()
+  assert.equal(retry['aria-disabled'], 'false')
+})
+
+test('the feedback line is always there to announce, and changes only its text', () => {
+  const page = fixture()
+  page.render()
+  const line = page.notice.all().find(node => node.className === 'notice-feedback')
+  assert.equal(line.role, 'status')
+  assert.equal(line.hidden, false)
+  const writes = line.writes
+  page.render()
+  assert.equal(line.writes, writes)
+  page.ctx.state.flowFeedback.set(ticket, {attemptId:'attempt-1', text:'Encolando…'})
+  page.render()
+  assert.equal(line.textContent, 'Encolando…')
+  assert.equal(line.writes, writes + 1)
+})
+
+test('retry feedback belongs to the attempt that was retried', async () => {
+  const page = fixture()
+  const row = () => page.ctx.flowRunRow(page.ctx.flows[0], 0, new Set()).textContent
+  page.render()
+  page.ctx.sessionRequest = async () => { throw Error('No verified retryable result') }
+  await page.button('Relanzar paso 5').onclick()
+  const failure = flowReason('No verified retryable result')
+  page.render()
+  assert.ok(page.text().includes(failure))
+  assert.ok(row().includes(failure))
+  page.ctx.sessionRequest = async () => {}
+  await page.button('Relanzar paso 5').onclick()
+  assert.ok(row().includes('Se solicitó un nuevo intento.'))
+  page.ctx.flows = [flow({attemptId:'attempt-2'})]
+  page.render()
+  assert.doesNotMatch(page.text(), /Se solicitó/)
+  assert.doesNotMatch(row(), /Se solicitó/)
+  assert.ok(page.button('Relanzar paso 5'))
+})
+
+test('two clicks during one request send one request', async () => {
+  const page = fixture()
+  page.render()
+  let release
+  page.ctx.sessionRequest = (path, body) => { page.calls.requests.push([path, body]); return new Promise(done => { release = done }) }
+  const first = page.button('Relanzar paso 5').onclick()
+  const second = page.button('Relanzar paso 5').onclick()
+  release()
+  await Promise.all([first, second])
+  assert.equal(page.calls.requests.length, 1)
+})
+
+test('a cancelled confirmation sends nothing', async () => {
+  const page = fixture()
+  page.render()
+  page.calls.confirmed = false
+  await page.button('Relanzar paso 5').onclick()
+  assert.deepEqual(page.calls.requests, [])
+  assert.equal(page.button('Relanzar paso 5')['aria-disabled'], 'false')
+  assert.doesNotMatch(page.text(), /Encolando/)
+})
+
+test('a failed decision re-enables every mounted card of the request and shows why', async () => {
+  const run = flow({status:'approval', reason:'', canRetry:false, approval})
+  const page = fixture(run)
+  // The Flujos card decides; the ticket card is first built while that request is in flight.
+  const other = page.ctx.approvalCard(run)
+  page.node('other-view').append(other)
+  let fail
+  page.ctx.sessionRequest = () => new Promise((_, reject) => { fail = reject })
+  page.ctx.reload = async () => {}
+  const decision = other.querySelectorAll('button')[0].onclick({isTrusted:true})
+  page.render()
+  const controls = () => [page.notice.querySelector('textarea'), ...page.buttons().slice(0, 2)].map(node => node.disabled)
+  assert.deepEqual(controls(), [true, true, true])
+  fail(Error('Approval HEAD changed or target ambiguous'))
+  await decision
+  assert.deepEqual(controls(), [false, false, false])
+  const message = flowReason('Approval HEAD changed or target ambiguous')
+  assert.ok(page.text().includes(message))
+  assert.ok(other.textContent.includes(message))
 })
 
 test('retrying sends the Flujos request and refreshes both views at start and end', async () => {
@@ -157,16 +252,16 @@ test('retrying sends the Flujos request and refreshes both views at start and en
     let during
     page.ctx.sessionRequest = async (path, body) => {
       page.calls.requests.push([path, {...body}])
-      during = {disabled:page.button('Relanzar paso 5').disabled, text:page.text(), projects:page.calls.projects}
+      during = {disabled:page.button('Relanzar paso 5')['aria-disabled'], text:page.text(), projects:page.calls.projects}
       if (failure) throw Error(failure)
     }
     await page.button('Relanzar paso 5').onclick()
     assert.deepEqual(page.calls.requests, [['flow-retry', {task:ticket, attemptId:'attempt-1'}]])
-    assert.equal(during.disabled, true)
+    assert.equal(during.disabled, 'true')
     assert.match(during.text, /Encolando…/)
     assert.equal(during.projects, 1)
     assert.equal(page.calls.projects, 2)
-    assert.equal(page.button('Relanzar paso 5').disabled, false)
+    assert.equal(page.button('Relanzar paso 5')['aria-disabled'], 'false')
     assert.ok(page.text().includes(failure ? flowReason(failure) : 'Se solicitó un nuevo intento.'))
   }
 })
@@ -231,6 +326,34 @@ test('a quiet notice is one line without actions', () => {
   assert.equal(page.notice.dataset.tone, 'quiet')
   assert.deepEqual(page.labels(), [])
   assert.match(page.text(), /CI en espera · build · Reanudación automática/)
+})
+
+test('the header does not repeat the queue note that the notice shows', () => {
+  const entry = {ticket, status:'waiting', note:'Falta revisar. Hay detalles.'}
+  const page = fixture()
+  page.ctx.reviewQueue = [entry]
+  page.ctx.renderReviewResult(entry)
+  const result = page.node('task-review-result')
+  const excerpt = () => result.querySelector('.review-brief')
+  page.render()
+  assert.equal(excerpt().hidden, true)
+  assert.deepEqual(result.shown().filter(node => ['strong', 'summary'].includes(node.tag)).map(node => node.textContent),
+    ['Revisión local · Requiere intervención', 'Ver conclusión completa'])
+  page.render(false)
+  assert.equal(excerpt().hidden, false)
+  page.ctx.reviewQueue = [{...entry, status:'done'}]
+  page.render()
+  assert.equal(excerpt().hidden, false)
+})
+
+test('in Seguimiento a quiet notice keeps its title, since no pill names the state', () => {
+  const run = flow({status:'waiting-ci', reason:'', canRetry:false, ciWait:{check:'build'}})
+  for (const [view, pill] of [['', 'true'], ['progress', 'false']]) {
+    const page = fixture(run, {view})
+    page.render()
+    assert.equal(page.notice.dataset.pill, pill)
+  }
+  assert.match(html, /#ticket-notice\[data-tone=quiet\]\[data-pill=true\] \.notice-title \{ position:absolute/)
 })
 
 test('other causes are listed below the first one', () => {
