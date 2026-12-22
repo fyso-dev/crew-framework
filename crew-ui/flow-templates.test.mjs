@@ -1,19 +1,23 @@
 import assert from 'node:assert/strict'
+import {execFileSync} from 'node:child_process'
+import {randomUUID} from 'node:crypto'
 import {existsSync} from 'node:fs'
-import {mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises'
+import {appendFile, cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
 import {setTimeout as delay} from 'node:timers/promises'
-import {fileURLToPath} from 'node:url'
+import {fileURLToPath, pathToFileURL} from 'node:url'
 
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 
 import {builtinTemplates, resolveTemplate} from './flow-templates.mjs'
-import {flowAfter, flowSpec, flowTemplates, flowViews, saveFlow, setFlowAfter, startFlow, templateVersion} from './flows.mjs'
+import {advanceCiWaits, advanceFlows, decideApproval, flowAfter, flowSpec, flowTemplates, flowViews, retryFlow, saveFlow,
+  setFlowAfter, startFlow, templateVersion} from './flows.mjs'
 import {genericAdapter} from './launch-adapters.mjs'
 import {launch} from './launch.mjs'
-import {developmentRoles, flowCatalog, rolePath} from './operator.mjs'
+import {developmentRoles, flowCatalog, rolePath, writeLaunchRecord} from './operator.mjs'
+import {runDue} from './scheduler.mjs'
 import {readWorkflow, taskView} from './task-status.mjs'
 
 const crewRole = fileURLToPath(new URL('../core/roles/designer.md', import.meta.url))
@@ -44,6 +48,28 @@ async function project(t, definitions, {roles = ['developer','reviewer','qa'], w
   if (workflow) await writeFile(join(state,'workflow.json'),JSON.stringify(workflow))
   const raw = async () => JSON.parse(await readFile(join(state,'flows.json'),'utf8'))
   return {workspace, state, save, raw}
+}
+
+// Real claims, verification, queue and receipts. Only the provider boundary is replaced.
+function engine(p) {
+  const jobs = []
+  const tick = async (text = 'Handoff\nCREW_RESULT: OK\n') => {
+    await runDue({state:p.state, now:() => Date.now()+5000, identity:async () => ({started:'fixture'}), dispatch:async job => {
+      jobs.push(job)
+      const {agent, session} = job.target
+      const sessionId = job.nativeId ?? randomUUID(), pid = 2147483647-jobs.length
+      const label = 'claude-'+sessionId.slice(0,8)
+      await writeLaunchRecord(p.state,{ticket:session, agent, sessionId, pid, label, resume:false, flowJobId:job.id})
+      const row = [new Date().toISOString(),session,'requested_by='+agent,label].join('  ')+'  '
+      const end = ' executor=process execution='+randomUUID()+'\n'
+      await appendFile(join(p.state,'live.log'),row+'START'+end+row+'END exit=0'+end)
+      await writeFile(join(p.state,'operator-chat',session+'-'+sessionId+'.log'),text)
+      return {session, sessionId, pid}
+    }})
+    await advanceFlows(p.state)
+  }
+  const view = async task => (await flowViews(p.state)).find(run => run.task === task)
+  return {jobs, tick, view}
 }
 
 test('extends resolves to design, dev, review, qa', () => {
@@ -239,8 +265,15 @@ test('a launch carries the Crew designer text only when the project has no file'
   assert.match(supplied,/I never edit product code/)
   assert.doesNotMatch(supplied,/^name: designer$/m)
   assert.doesNotMatch(await appended('developer'),/CREW_PLAN_READY|# Project developer/)
-  await writeFile(join(p.state,'agents','designer.md'),'# Project designer')
-  assert.doesNotMatch(await appended('designer'),/CREW_PLAN_READY|# Project designer/)
+  // A replaced instruction cannot lose the project's role: the launcher points at the file, never quotes it.
+  await p.save({designed:{...base, steps:{design:{instruction:'Only ask about money.'}}}})
+  const own = join(p.state,'agents','designer.md')
+  await writeFile(own,'# Project designer')
+  const pointed = await appended('designer')
+  assert.ok(pointed.split('\n').includes('Before anything else, read and follow your role file: '+own))
+  assert.doesNotMatch(pointed,/CREW_PLAN_READY|# Project designer/)
+  assert.doesNotMatch(await appended('developer'),/read and follow your role file/)
+  assert.doesNotMatch(builtinTemplates().design.steps[0].instruction,/\.crew\//)
 })
 
 test('a project without extends sees no new label, role or template', async t => {
@@ -325,4 +358,139 @@ test('a combination that cannot fit the stage prompt is refused at launch', asyn
   await mockDagu(t,p.state)
   await assert.rejects(startFlow({...p, flow:'designed', task:'sample-9', prompt:'x'.repeat(1800)}),/Flow prompt too large/)
   assert.ok(!existsSync(join(p.state,'flows','sample-9.json')))
+})
+
+test('a borderline extended template is refused at launch, counting what a retry adds', async t => {
+  const long = '€'.repeat(500)
+  const p = await project(t,{designed:{...base, steps:{design:{instruction:long, append:long}}}})
+  await mockDagu(t,p.state)
+  const launchWith = (task, size) => startFlow({...p, flow:'designed', task, prompt:'x'.repeat(size)})
+  // The first prompt fits, but the same stage could not be retried with its handoff.
+  await assert.rejects(launchWith('sample-1',600),/Flow prompt too large/)
+  assert.ok(!existsSync(join(p.state,'flows','sample-1.json')))
+  assert.equal((await launchWith('sample-2',100)).status,'queued')
+})
+
+test('a flat template keeps the launch-time size check of its first stage only', async t => {
+  const long = '€'.repeat(500)
+  const p = await project(t,{flat:[{status:'dev', agent:'developer'}, {status:'review', agent:'reviewer', instruction:long}]})
+  await mockDagu(t,p.state)
+  // 1800 bytes of prompt plus 1500 of instruction: unchanged behaviour.
+  assert.equal((await startFlow({...p, flow:'flat', task:'sample-3', prompt:'x'.repeat(1800)})).status,'queued')
+})
+
+const namesDesign = {
+  'a transition source':{transitions:{design:['dev']}},
+  'a transition target':{transitions:{unset:['design','dev']}},
+  'a role':{roles:{design:'designer'}},
+  'the retry rule':{retry:{from:['review'], to:'design', limit:2, escalate:'blocked'}},
+  'required evidence':{requireEvidence:['design']},
+  'policy evidence':{flowPolicy:{requiredEvidence:{design:['summary']}}},
+  'an allowed path':{flowPolicy:{allowedPaths:[['design','dev']]}},
+}
+
+test('workflow.json that names design stays valid when flows.json is broken', async t => {
+  const p = await project(t)
+  const write = value => writeFile(join(p.state,'workflow.json'),JSON.stringify(value))
+  await writeFile(join(p.state,'flows.json'),'{ not json')
+  for (const [where, config] of Object.entries(namesDesign)) {
+    for (const labels of [undefined, {dev:'Dev', review:'Review', blocked:'Bloqueada'}]) {
+      await write({...config, ...(labels ? {labels} : {})})
+      const {taskWorkflowError, taskStatusLabels} = await readWorkflow(p.state)
+      assert.equal(taskWorkflowError,null,where)
+      assert.equal(taskStatusLabels.design,'Diseño',where)
+    }
+  }
+  // Neither an extension nor a reference: nothing changes.
+  await write({transitions:{unset:['dev']}})
+  assert.ok(!('design' in (await readWorkflow(p.state)).taskStatusLabels))
+})
+
+for (const [kind, broken] of [
+  ['a syntax error', () => '{ not json'],
+  ['a typo in one extension', definitions => JSON.stringify({...definitions, designed:{extends:'desing'}})],
+]) test('a flat run validates and advances with '+kind+' in flows.json', async t => {
+  const flat = [{status:'dev', agent:'developer'}, {status:'review', agent:'reviewer'}]
+  const definitions = {flat:{steps:flat, after:[]}, designed:base}
+  const workflow = {transitions:{unset:['design','dev'], design:['dev'], dev:['review']}}
+  const p = await project(t,definitions,{workflow})
+  await mockDagu(t,p.state)
+  const {tick, view, jobs} = engine(p)
+  await startFlow({...p, flow:'flat', task:'sample-4', prompt:'Unit fixture'})
+  await writeFile(join(p.state,'flows.json'),broken(definitions))
+  assert.equal((await readWorkflow(p.state)).taskWorkflowError,null)
+  await tick()
+  await tick()
+  assert.equal((await view('sample-4')).status,'completed')
+  assert.deepEqual(jobs.map(job => job.target.agent),['developer','reviewer'])
+  // Reading templates still reports the broken file.
+  await assert.rejects(flowTemplates(p.state))
+})
+
+test('an extended run keeps its version past queuing', async t => {
+  const p = await project(t,{designed:{...base, after:[]}},{workflow:{flowPolicy:{approvalActions:['publish']}}})
+  const git = (...args) => execFileSync('git',args,{cwd:p.workspace, encoding:'utf8',
+    env:{PATH:process.env.PATH, GIT_CONFIG_GLOBAL:'/dev/null', GIT_CONFIG_NOSYSTEM:'1'}}).trim()
+  git('init','-q')
+  git('-c','user.name=fixture','-c','user.email=test@example.invalid','commit','--allow-empty','-qm','fixture')
+  const commit = git('rev-parse','HEAD')
+  await mockDagu(t,p.state)
+  const {tick, view, jobs} = engine(p)
+  const task = 'sample-5'
+  const state = async () => {
+    const run = await view(task)
+    return [run.step, run.status, run.reason]
+  }
+  await startFlow({...p, flow:'designed', task, prompt:'Unit fixture'})
+  const {version} = await view(task)
+  // Verified before launch, checked and advanced after it. The designer's OK is faked until approval exists.
+  await tick()
+  assert.deepEqual(await state(),[2,'queued',''])
+  await tick('Stuck\nCREW_RESULT: BLOCKED\n')
+  await retryFlow({state:p.state, task, attemptId:(await view(task)).attemptId, source:'ui'})
+  await tick('CREW_APPROVAL_REQUEST: '+JSON.stringify({action:'publish', target:task, commit,
+    summary:'Publish this revision', risk:'Visible externally'})+'\nCREW_RESULT: BLOCKED\n')
+  const waiting = await view(task)
+  assert.equal(waiting.status,'approval')
+  await decideApproval({state:p.state, task, requestId:waiting.approval.requestId, attemptId:waiting.attemptId, decision:'authorize'})
+  await tick()
+  assert.deepEqual(await state(),[3,'queued',''])
+  await tick('CREW_WAIT_CI: '+JSON.stringify({repo:'team/tool', pr:42, sha:commit, check:'Tests', minutes:30})+
+    '\nCREW_RESULT: WAIT_CI\n')
+  // Before the first poll is due, the scheduler only validates the wait.
+  await advanceCiWaits(p.state,{now:() => 0})
+  assert.deepEqual(await state(),[3,'waiting-ci',''])
+  assert.equal((await view(task)).version,version)
+  assert.deepEqual(jobs.map(job => job.target.agent),['designer','developer','developer','developer','reviewer'])
+})
+
+test('a copy of Crew without templates/ still loads; only what extends a standard fails', async t => {
+  const root = fileURLToPath(new URL('..', import.meta.url))
+  const copy = await realpath(await mkdtemp(join(tmpdir(),'crew-copy-')))
+  t.after(() => rm(copy,{recursive:true, force:true}))
+  for (const entry of ['crew.mjs','VERSION','package.json','core','tools','crew-ui'])
+    await cp(join(root,entry),join(copy,entry),{recursive:true, filter:source => !source.endsWith('.test.mjs')})
+  const load = file => import(pathToFileURL(join(copy,'crew-ui',file)).href)
+  const api = await load('flows.mjs')
+  const flat = [{status:'dev', agent:'developer'}]
+  const p = await project(t,{flat})
+  assert.deepEqual(await api.flowTemplates(p.state),{flat})
+  await p.save({flat, designed:base})
+  assert.deepEqual(await api.flowTemplates(p.state),{flat})
+  assert.deepEqual(Object.keys(await api.flowAfter(p.state)),['flat'])
+  await assert.rejects(api.flowSpec(p.state,'designed'),/Crew template design is not available/)
+  await assert.rejects(api.startFlow({...p, flow:'designed', task:'sample-6', prompt:'x'}),/Crew template design is not available/)
+  // Saving a flat template keeps the extension as the project wrote it.
+  await api.saveFlow({...p, flow:'other', mode:'create', steps:flat})
+  assert.deepEqual((await p.raw()).designed,base)
+
+  // The role text is read when a designer is launched, and its absence is named.
+  await mkdir(join(copy,'templates','flows'),{recursive:true})
+  await cp(join(root,'templates','flows','design.json'),join(copy,'templates','flows','design.json'))
+  assert.equal((await api.flowSpec(p.state,'designed')).steps.length,4)
+  await rm(join(copy,'core','roles','designer.md'))
+  const {launch:copiedLaunch} = await load('launch.mjs')
+  const {genericAdapter:adapter} = await load('launch-adapters.mjs')
+  await assert.rejects(copiedLaunch({...p, ticket:'design-2', agent:'designer', model:'sonnet', prompt:'x', adapter,
+    chatIds:[], env:{...process.env, CREW_CLAUDE_BIN:process.execPath}}),/role definition of designer is not available/)
 })

@@ -4,11 +4,21 @@ import { readFileSync } from 'node:fs'
 import { lstat, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-const builtins = Object.freeze({
-  design:JSON.parse(readFileSync(new URL('../templates/flows/design.json', import.meta.url), 'utf8')),
-})
-export const builtinTemplates = () => structuredClone(builtins)
-export const defaultPlan = builtins.design.plan
+// A standard is read only when something extends it, so a copy of Crew without templates/ still runs flat flows.
+const standards = ['design'], cache = new Map()
+function builtin(name) {
+  if (!cache.has(name)) {
+    try { cache.set(name, JSON.parse(readFileSync(new URL('../templates/flows/' + name + '.json', import.meta.url), 'utf8'))) }
+    catch {
+      throw Object.assign(Error('Invalid flow extension: the Crew template ' + name + ' is not available in this installation'),
+        {code:'template_missing'})
+    }
+  }
+  return structuredClone(cache.get(name))
+}
+export const builtinTemplates = () => Object.fromEntries(standards.map(name => [name, builtin(name)]))
+/** Where an interactive flat template keeps its plan; the design standard names the same path. */
+export const defaultPlan = '.crew/design/{task}/plan.md'
 export const planFor = (pattern, task) => pattern.replaceAll('{task}', task)
 
 const plain = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
@@ -34,8 +44,8 @@ export function resolveTemplate(spec) {
   if (!plain(spec)) fail('expected an object')
   const unknown = Object.keys(spec).find(key => !options.includes(key))
   if (unknown !== undefined) fail('unknown option ' + unknown)
-  if (typeof spec.extends !== 'string' || !Object.hasOwn(builtins, spec.extends)) fail('unknown base template')
-  const base = builtinTemplates()[spec.extends]
+  if (!standards.includes(spec.extends)) fail('unknown base template')
+  const base = builtin(spec.extends)
   const changes = spec.steps === undefined ? {} : spec.steps
   if (!plain(changes)) fail('steps must map each stage to its changes')
   const standard = new Map(base.steps.map(step => [step.status, step]))

@@ -163,14 +163,24 @@ function specOf(definition) {
   return {steps, after:selection(after), ...(base ? {plan, extends:base} : {})}
 }
 
+function resolveAvailable(spec) {
+  try { return resolveTemplate(spec) }
+  catch (error) {
+    if (error.code !== 'template_missing') throw error
+    return null
+  }
+}
+
 async function definitionsFor(state) {
   const definitions = await read(templates(state)) ?? {}
   for (const [flow, spec] of Object.entries(definitions)) {
     if (Array.isArray(spec)) shape(flow, spec)
     else if (isExtension(spec)) {
-      const {steps, after} = resolveTemplate(spec)
-      shape(flow, steps, combinedInstruction)
-      selection(after)
+      // A standard this installation lacks fails where that flow is used, never the project's other templates.
+      const extended = resolveAvailable(spec)
+      if (!extended) continue
+      shape(flow, extended.steps, combinedInstruction)
+      selection(extended.after)
     } else {
       if (!spec || Object.keys(spec).some(k => !['steps','after'].includes(k))) throw Error('Invalid flow options')
       shape(flow, spec.steps)
@@ -180,7 +190,9 @@ async function definitionsFor(state) {
   return definitions
 }
 
-const specs = async state => Object.entries(await definitionsFor(state)).map(([key,spec]) => [key,specOf(spec)])
+// The templates that can be listed: an extension without its standard is left out.
+const specs = async state => Object.entries(await definitionsFor(state))
+  .filter(([,spec]) => !isExtension(spec) || resolveAvailable(spec)).map(([key,spec]) => [key,specOf(spec)])
 
 export async function flowSpec(state, flow) {
   const definitions = await definitionsFor(state)
@@ -506,8 +518,8 @@ export async function startFlow({workspace, state, flow, task, prompt, model = '
       if (policy.strict && board?.type === 'PullRequest') run.deliveryProofs = {review:null,qa:null}
       await requireIdle(state,run)
       stagePrompt(run)
-      // A standard instruction plus the project's own must fit at every stage, not only the first.
-      if (spec.extends) for (const index of steps.keys()) stagePrompt({...run,step:index+1})
+      // A standard instruction plus the project's own must fit every stage as a retry with its handoff would send it.
+      if (spec.extends) for (const index of steps.keys()) stagePrompt({...run,step:index+1},'handoff',true)
       run.dagu = {...newDaguRun(),pending:{kind:'start',expectedStatus:current}}
       record(run,'starting')
       await writeJson(file(state,task),run)

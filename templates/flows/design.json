@@ -2,7 +2,7 @@
   "plan": ".crew/design/{task}/plan.md",
   "steps": [
     {"status": "design", "agent": "designer", "interactive": true,
-      "instruction": "Agree on a plan with the person before any code exists. If the project has .crew/agents/designer.md, read and follow it; otherwise follow the Crew designer role. Never edit product code."},
+      "instruction": "Agree on a plan with the person before any code exists. Follow your designer role. Never edit product code."},
     {"status": "dev", "agent": "developer",
       "instruction": "Implement the approved plan. Report the changed files and the verification evidence."},
     {"status": "review", "agent": "reviewer", "onRejected": "dev",

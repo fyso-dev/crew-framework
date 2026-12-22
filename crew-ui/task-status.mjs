@@ -15,14 +15,26 @@ const pathFor = state => join(area(state), 'task-status.json')
 const valid = status => typeof status === 'string' && /^[a-z][a-z0-9_-]{0,39}$/.test(status) && !Object.hasOwn(Object.prototype, status)
 const record = value => value && typeof value === 'object' && !Array.isArray(value)
 
-// `design` is a status of a project only when one of its extended templates uses it.
-function workflow(config, error = null, design = false) {
+// Whether workflow.json itself names `design`. It then stays a status even if flows.json cannot be read.
+function namesDesign({transitions, roles, retry, requireEvidence, flowPolicy}) {
+  const keys = value => record(value) ? Object.keys(value) : []
+  const list = value => Array.isArray(value) ? value : []
+  return [
+    ...keys(transitions), ...keys(transitions).flatMap(code => list(transitions[code])), ...keys(roles),
+    ...list(retry?.from), retry?.to, retry?.escalate, ...list(requireEvidence),
+    ...keys(flowPolicy?.requiredEvidence), ...list(flowPolicy?.allowedPaths).flatMap(list),
+  ].includes('design')
+}
+
+// `design` is a status of a project only when one of its extended templates uses it or workflow.json names it.
+function workflow(config, error = null, extended = false) {
   const labels = config.labels ?? taskStatusLabels
   if (!record(config) || Object.keys(config).some(key => !['labels','transitions','roles','retry','requireEvidence','flowPolicy'].includes(key)) ||
       !record(labels) || config.labels === null || !Object.keys(labels).some(code => code !== 'unset') ||
       Object.entries(labels).some(([code,label]) => !valid(code) || typeof label !== 'string' || !label.trim() || label.length > 80))
     throw Error('Invalid workflow labels')
   const names = {unset:taskStatusLabels.unset, ...labels}
+  const design = extended || namesDesign(config)
   if (!design && config.labels === undefined) delete names.design
   if (design && !Object.hasOwn(names,'design')) names.design = taskStatusLabels.design
   const codes = Object.keys(names)

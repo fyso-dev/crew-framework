@@ -101,6 +101,7 @@ export async function developmentRoles(workspace) {
 }
 
 const suppliedRoles = new Set(['designer'])
+export const crewSupplies = role => suppliedRoles.has(role)
 /** Where a role is defined: the project's own file, or Crew's default for a role Crew supplies. */
 export function rolePath(workspace, role) {
   if (typeof role !== 'string' || !identityPattern.test(role)) throw Error('Invalid role')

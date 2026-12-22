@@ -8,6 +8,7 @@ import {listJobs,submitJob,waitForOperatorJobs} from './operator-jobs.mjs'
 import {approvalRows,etendoProofFixture} from '../tests/fixtures/etendo-flow-proof.mjs'
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {newDaguRun,syncDagu} from './dagu.mjs'
+import {resolveTemplate} from './flow-templates.mjs'
 import {recoverFlow,templateVersion} from './flows.mjs'
 import {callerDirectory,runOperatorChat,writeLaunchRecord} from './operator.mjs'
 
@@ -15,11 +16,12 @@ const json = (file, value) => writeFile(file,JSON.stringify(value),{mode:0o600})
 const load = async file => JSON.parse(await readFile(file,'utf8'))
 const dns = "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)\n"
 
-async function blocked(t, push=false) {
+async function blocked(t, push=false, extension) {
   const p = await etendoProofFixture(t)
   const {state,ticket:task,worktree,prompt,commit} = p
   const roles = {context:'context',dev:'developer',review:'alex',qa:'qa',push:'shipper'}
-  const steps = Object.entries(roles).map(([status,agent],i) =>
+  const extended = extension && resolveTemplate(extension)
+  const steps = extended?.steps ?? Object.entries(roles).map(([status,agent],i) =>
     ({status,agent,...(i<2 ? {} : {onRejected:'context',maxReturns:2})}))
   const flow = p.flow
   const returnRule = {from:['review','qa','push'],to:'context',limit:3,escalate:'blocked',globalFlowLimit:true}
@@ -33,7 +35,7 @@ async function blocked(t, push=false) {
   for (const dir of ['flows','agents','scheduler/pending','scheduler/claimed','scheduler/done','optimization/launches'])
     await mkdir(join(state,dir),{recursive:true})
   for (const role of Object.values(roles)) await writeFile(join(state,'agents',role+'.md'),'# Fixture')
-  await json(join(state,'flows.json'),{[flow]:{steps,after:[]}})
+  await json(join(state,'flows.json'),{[flow]:extension ?? {steps,after:[]}})
   await json(join(state,'workflow.json'),{roles,labels:{...roles,blocked:'Blocked'},flowPolicy:policy,retry:returnRule})
   let evidence
   for (let step=1;step<=current;step++) {
@@ -64,7 +66,8 @@ async function blocked(t, push=false) {
   const {jobId,sessionId,status}=timeline.at(-1)
   const taskFile=join(state,'operator-chat','task-status.json')
   await json(taskFile,{version:1,tasks:{[task]:status}})
-  const run={task,flow,adapter,model,prompt,steps,step:current,after:[],version:templateVersion(steps,[]),policy,returnRule,
+  const run={task,flow,adapter,model,prompt,steps,step:current,after:[],version:templateVersion(steps,[],extended?.plan),policy,returnRule,
+    ...(extended ? {planPattern:extended.plan,plan:extended.plan.replaceAll('{task}',task)} : {}),
     status:'blocked',reason,session:task,sessionId,jobId,timeline,retryAllowed:false,evidence,handoff:evidence.summary,
     createdAt:timeline[0].at,updatedAt:timeline.at(-1).at}
   await json(file,run)
@@ -102,6 +105,20 @@ test('only a redundant rejected verdict can return failed QA to context, once',a
   assert.equal((await load(p.taskFile)).tasks[p.ticket],'context')
   await assert.rejects(p.apply(),/Stale/)
   assert.equal((await readdir(join(p.state,'scheduler','pending'))).length,1)
+})
+
+test('recovery compares an extended run with its resolved template and plan path',async t=>{
+  const back={onRejected:'context',maxReturns:2}
+  const extension={extends:'design',stages:['context','dev','review','qa','push'],after:[],steps:{
+    context:{agent:'context'},review:{agent:'alex',...back},qa:back,push:{agent:'shipper',...back}}}
+  const p=await blocked(t,false,extension)
+  const flows=join(p.state,'flows.json')
+  await json(flows,{[p.run.flow]:{...extension,plan:'notes/{task}.md'}})
+  await assert.rejects(p.recover(),/template changed/)
+  await json(flows,{[p.run.flow]:extension})
+  assert.equal((await p.recover()).operation,'return-rejected')
+  assert.equal((await p.apply()).flow.status,'queued')
+  assert.equal((await load(p.file)).version,p.run.version)
 })
 
 test('record published uses exact receipts without re-pushing or starting completion jobs',async t=>{
