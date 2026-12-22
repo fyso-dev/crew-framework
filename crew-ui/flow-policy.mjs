@@ -3,6 +3,7 @@ import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { join } from 'node:path'
 import { validDaguIdentity, verifyDagu } from './dagu.mjs'
+import { uuidPattern } from './operator.mjs'
 import { acquireLock } from './task-locks.mjs'
 
 export const canonicalTask = session => session.replace(/^(.+-\d+)-(dev|review|qa|doc)$/i, '$1')
@@ -17,6 +18,14 @@ export async function withTaskClaim(state, task, fn) {
 
 const record = value => value && typeof value === 'object' && !Array.isArray(value)
 const deny = message => { throw Object.assign(Error(message), {status:409}) }
+
+export const validCiResume = value => record(value) && Object.keys(value).length === 2 &&
+  value.sessionId !== value.previousJobId &&
+  ['sessionId','previousJobId'].every(key => Object.hasOwn(value,key) &&
+    typeof value[key] === 'string' && uuidPattern.test(value[key]))
+
+const sameCiResume = (left,right) => validCiResume(left) && validCiResume(right) &&
+  left.sessionId === right.sessionId && left.previousJobId === right.previousJobId
 
 export function parseFlowPolicy(value = {}, codes) {
   const {strict = false, requireBoard = false, allowStandalone = true, requiredEvidence = {}, approvalActions = [], allowedPaths} = value
@@ -148,8 +157,11 @@ export async function verifyReservedJob(state, job, {checkpoint = true} = {}) {
   const policy = await policyFor(state)
   const run = await reservation(state,job.origin?.session)
   const requiresNativeId = usesDagu(run) || policy.strict || policy.approvalActions.length || gated(run) || job.prompt?.includes('CREW_APPROVAL_GRANT:')
-  const {kind,agent,session,model} = job.target
-  if (!job.id || kind !== 'new-session' || (policy.requireBoard && !run.board)) deny('Invalid flow job')
+  const {kind,agent,session,model,sessionId} = job.target
+  const resuming = Object.hasOwn(job,'ciResume')
+  if (!job.id || kind !== (resuming ? 'claude-session' : 'new-session') || (policy.requireBoard && !run.board)) deny('Invalid flow job')
+  if (resuming && (job.flow !== true || Object.hasOwn(job,'completion') || Object.hasOwn(job,'recurrence') ||
+      Object.hasOwn(job,'onlyIfBoardChanged'))) deny('Invalid reserved CI continuation')
   if (job.completion === true && !job.flow && run.status === 'completed' && daguComplete(run) && model === 'sonnet' &&
       run.completionJobs?.some(item => item.jobId === job.id && item.agent === agent && item.session === session &&
         ['pending','queued'].includes(item.status))) return
@@ -157,11 +169,37 @@ export async function verifyReservedJob(state, job, {checkpoint = true} = {}) {
       (requiresNativeId && !job.nativeId) || (job.nativeId !== undefined && run.sessionId !== job.nativeId) ||
       run.model !== model || run.steps[run.step-1]?.agent !== agent)
     deny('Flow reservation changed')
+  if (resuming) {
+    if (!sameCiResume(job.ciResume,run.ciResume) || !uuidPattern.test(job.id) ||
+        job.id === job.ciResume.previousJobId || job.id === job.nativeId || job.nativeId !== sessionId || job.nativeId !== job.ciResume.sessionId ||
+        !waitingDagu(run) || run.grant || run.approval || job.prompt?.includes('CREW_APPROVAL_GRANT:') || agent === 'supervisor')
+      deny('Invalid reserved CI continuation')
+    if (!checkpoint) return
+    const {verifyCiResume} = await import('./flows.mjs')
+    const priorLaunch = await verifyCiResume(state,run,job)
+    await verifyFlowCheckpoint(state, run)
+    return priorLaunch
+  }
+  if (Object.hasOwn(run,'ciResume')) deny('Flow reservation changed')
   if (run.grant || job.prompt?.includes('CREW_APPROVAL_GRANT:')) {
     const {verifyApprovalGrant} = await import('./approvals.mjs')
     await verifyApprovalGrant(state,run,job)
   }
   if (checkpoint) await verifyFlowCheckpoint(state, run)
+}
+
+// A continuation may start only from the scheduler's active claim. Matching
+// the flow snapshot alone cannot authorize an independently supplied prompt.
+export async function verifyClaimedCiJob(state,job) {
+  if (!uuidPattern.test(job.id ?? '')) deny('Missing matching scheduler claim for CI continuation')
+  const {claimPath} = await import('./scheduler.mjs')
+  const path = await claimPath(state,job.id)
+  const claim = await privateJson(path).catch(error => { if (error.code === 'ENOENT') return null; throw error })
+  if (!claim?.dispatchStartedAt || claim.id !== job.id || claim.flow !== true ||
+      claim.origin?.session !== job.origin?.session || claim.nativeId !== job.nativeId || claim.prompt !== job.prompt ||
+      !sameCiResume(claim.ciResume,job.ciResume) ||
+      ['kind','agent','model','adapter','session','sessionId'].some(key => claim.target?.[key] !== job.target[key]))
+    deny('Missing matching scheduler claim for CI continuation')
 }
 
 // Only the authenticated worker for the dispatched native session may see its grant.

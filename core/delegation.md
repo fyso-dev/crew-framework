@@ -35,6 +35,11 @@ The session displays the supervisor's Spanish delegation notice, the worker's Sp
 
 ### Waiting for CI
 
+In a managed stage, use the [flow CI wait contract](../docs/flows.md#waiting-for-a-pull-request-check).
+End the successful turn with the structured request followed by `CREW_RESULT: WAIT_CI`.
+The scheduler polls on behalf of the stage and resumes its conversation with the observed outcome.
+The worker supplies the usual stage result and evidence after resuming.
+
 When a verified PR requires a CI result, the supervisor can schedule a local
 background check from the assigned session.
 

@@ -3,7 +3,7 @@ import {execFileSync,spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {createServer} from 'node:net'
 import {randomUUID} from 'node:crypto'
-import {appendFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises'
+import {appendFile, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
@@ -12,7 +12,7 @@ import {fileURLToPath} from 'node:url'
 
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 
-import {advanceFlows, flowAfter, flowTemplates, flowViews, retryFlow, saveFlow, startFlow, templateVersion} from './flows.mjs'
+import {advanceCiWaits, advanceFlows, flowAfter, flowTemplates, flowViews, retryFlow, saveFlow, startFlow, templateVersion} from './flows.mjs'
 import {createHandler} from './mcp-crew.mjs'
 import {writeLaunchRecord} from './operator.mjs'
 import {listJobs, maxPendingJobs, runDue, startScheduler} from './scheduler.mjs'
@@ -39,7 +39,7 @@ async function project(t, steps = [dev], after = [], native = false) {
   const retry = attemptId => retryFlow({state,task,attemptId,source:'ui'})
 
   // Keep real claims, queue and evidence checks. Only the provider boundary is replaced.
-  const tick = (result = 'OK', exit = 0, at) => runDue({
+  const tick = (result = 'OK', exit = 0, at, {events = true,output = true} = {}) => runDue({
     state, now:() => at ?? Date.now()+1000, identity:async () => ({started:'fixture'}),
     dispatch:async job => {
       dispatched.push(job)
@@ -49,12 +49,15 @@ async function project(t, steps = [dev], after = [], native = false) {
       const pid = 2147483647 - dispatched.length
       if (job.flow) {
         const label = 'claude-' + sessionId.slice(0,8)
-        await writeLaunchRecord(state,{ticket:session,agent,sessionId,pid,label,resume:false})
+        const resume = job.target.kind === 'claude-session'
+        const live = join(state,'live.log'), log = join(state,'operator-chat',session+'-'+sessionId+'.log')
+        const offsets = resume ? {outputOffset:(await stat(log)).size,liveLogOffset:(await stat(live)).size} : {}
+        await writeLaunchRecord(state,{ticket:session,agent,sessionId,pid,label,resume,flowJobId:job.id,...offsets})
         const row = [new Date().toISOString(),session,'requested_by='+agent,label].join('  ') + '  '
         const suffix = ' executor=process model=sonnet execution=' + randomUUID() + '\n'
-        await appendFile(join(state,'live.log'),row+'START'+suffix+row+(exit ? 'FAIL' : 'END')+' exit='+exit+suffix)
-        await writeFile(join(state,'operator-chat',session+'-'+sessionId+'.log'),
-          'Handoff from '+agent+'\nCREW_RESULT: '+result+'\n')
+        if (events) await appendFile(live,row+'START'+suffix+row+(exit ? 'FAIL' : 'END')+' exit='+exit+suffix)
+        if (output) await (resume ? appendFile : writeFile)(log,
+          typeof result === 'function' ? result(job) : 'Handoff from '+agent+'\nCREW_RESULT: '+result+'\n')
       }
       return {session,sessionId,pid}
     },
@@ -297,6 +300,153 @@ async function strictOutput(t, steps = [dev,review]) {
 
 const devRecord = 'CREW_EVIDENCE: '+JSON.stringify({summary:'Checked locally',commit:'a'.repeat(40),tests:'passed'})
 const devOK = devRecord+'\nCREW_RESULT: OK'
+
+const waitRequest = {repo:'example/repo',pr:42,sha:'a'.repeat(40),check:'Tests',minutes:1}
+const waitOutput = 'CI is running.\nCREW_WAIT_CI: '+JSON.stringify(waitRequest)+'\nCREW_RESULT: WAIT_CI\n'
+
+async function waitingForCi(t,{strict = false} = {}) {
+  const p = await project(t,[dev,review])
+  const workspace = p.options.workspace
+  const path = process.env.PATH
+  process.env.PATH = workspace + ':' + path
+  t.after(() => { process.env.PATH = path })
+  await writeFile(join(workspace,'gh'),`#!${process.execPath}
+const {readFileSync} = require('node:fs')
+const args = process.argv.slice(2)
+if (args.slice(0,5).join(' ') !== 'pr view 42 --repo example/repo') process.exit(2)
+console.log(readFileSync(__dirname+'/pull.json','utf8'))
+`,{mode:0o700})
+  const remote = ({state = 'OPEN',headRefOid = waitRequest.sha,conclusion = 'SUCCESS',status = 'COMPLETED'} = {}) =>
+    writeFile(join(workspace,'pull.json'),JSON.stringify({state,headRefOid,
+      statusCheckRollup:[{name:waitRequest.check,status,conclusion}]}))
+  if (strict) await writeFile(join(p.state,'workflow.json'),JSON.stringify({flowPolicy:{strict:true,
+    requiredEvidence:{dev:['commit','tests']}}}))
+  await startFlow(p.options)
+  await p.tick(() => waitOutput)
+  await advanceFlows(p.state)
+  const initial = await p.view()
+  assert.equal(initial.status,'waiting-ci')
+  assert.equal(initial.canRetry,false)
+  assert.equal(initial.ciWait.check,waitRequest.check)
+  assert.equal(initial.dagu.stepId,'stage_1')
+  assert.equal(p.dagu.mutations.length,0)
+  assert.equal((await taskView(p.state,[task])).taskStatuses[task],dev.status)
+  await assert.rejects(p.retry(initial.attemptId),/not blocked/)
+  const poll = (now = Date.now) => advanceCiWaits(p.state,{now})
+  return {...p,initial,remote,poll}
+}
+
+test('a green named CI check resumes the same stage and native conversation only once',async t => {
+  const p = await waitingForCi(t,{strict:true})
+  await p.remote({status:'IN_PROGRESS'})
+  await p.poll()
+  const pending = await p.view()
+  assert.equal(pending.status,'waiting-ci')
+  assert.ok(pending.ciWait.nextCheckMs > p.initial.ciWait.nextCheckMs)
+  await p.remote()
+  await Promise.all(Array.from({length:3},() => p.poll(() => pending.ciWait.nextCheckMs)))
+  const resume = await p.view()
+  assert.equal(resume.status,'queued')
+  assert.notEqual(resume.attemptId,p.initial.attemptId)
+  assert.equal(resume.sessionId,p.initial.sessionId)
+  assert.deepEqual(resume.dagu,p.initial.dagu)
+  assert.equal(p.dagu.mutations.length,0)
+  assert.equal((await taskView(p.state,[task])).taskStatuses[task],dev.status)
+  await p.tick(() => devOK+'\n')
+  assert.equal(p.dispatched[1].target.kind,'claude-session')
+  assert.match(p.dispatched[1].prompt,/"status":"passed"/)
+  assert.deepEqual(p.dispatched[1].ciResume,{sessionId:resume.sessionId,previousJobId:p.initial.attemptId})
+  await advanceFlows(p.state)
+  assert.equal((await p.view()).step,2)
+  assert.equal(p.dagu.mutations.length,1)
+})
+
+test('a saved CI result survives Dagu downtime and queue contention',async t => {
+  const p = await waitingForCi(t)
+  await p.remote()
+  p.dagu.offline = true
+  await p.poll()
+  const recorded = await p.view()
+  assert.equal(recorded.status,'waiting-ci')
+  assert.equal(recorded.timeline.at(-1).reason,'passed')
+  assert.equal(recorded.attemptId,p.initial.attemptId)
+  p.dagu.offline = false
+  const fillers = Array.from({length:maxPendingJobs},(_,i) => join(p.state,'scheduler','pending','padding-'+i+'.json'))
+  await Promise.all(fillers.map(path => writeFile(path,'{}')))
+  await p.poll()
+  assert.equal((await p.view()).attemptId,p.initial.attemptId)
+  assert.equal(p.dagu.mutations.length,0)
+  await Promise.all(fillers.map(path => rm(path)))
+  await Promise.all([p.poll(),p.poll()])
+  const resumed = await p.view()
+  assert.equal(resumed.status,'queued')
+  assert.equal(resumed.sessionId,p.initial.sessionId)
+  assert.notEqual(resumed.attemptId,p.initial.attemptId)
+  assert.deepEqual(resumed.dagu,p.initial.dagu)
+  assert.equal(resumed.timeline.filter(event => event.event === 'ci-result').length,1)
+})
+
+for (const outcome of ['failed','timeout']) test('CI '+outcome+' resumes without mutating the waiting checkpoint',async t => {
+  const p = await waitingForCi(t)
+  if (outcome === 'failed') await p.remote({conclusion:'FAILURE'})
+  await p.poll(outcome === 'timeout' ? () => p.initial.ciWait.deadlineMs : undefined)
+  assert.equal((await p.view()).timeline.at(-2).reason,outcome)
+  await p.tick('BLOCKED')
+  assert.match(p.dispatched[1].prompt,new RegExp('"status":"'+outcome+'"'))
+  await advanceFlows(p.state)
+  assert.equal((await p.view()).status,'blocked')
+  assert.equal((await p.view()).reason,'CREW_RESULT: BLOCKED')
+  assert.equal(p.dagu.mutations.length,0)
+})
+
+for (const fault of ['stale head','closed pull request','head changed after queue']) test('CI resume refuses '+fault,async t => {
+  const p = await waitingForCi(t)
+  if (fault === 'head changed after queue') {
+    await p.remote()
+    await p.poll()
+    assert.equal((await p.view()).status,'queued')
+  }
+  if (fault === 'closed pull request') await p.remote({state:'CLOSED'})
+  else await p.remote({headRefOid:'b'.repeat(40)})
+  await p.poll()
+  await p.tick()
+  await advanceFlows(p.state)
+  const blocked = await p.view()
+  assert.equal(blocked.status,'blocked')
+  assert.match(blocked.reason,/head changed|pull request closed/)
+  assert.equal(blocked.canRetry,false)
+  assert.equal(p.dispatched.length,1)
+  assert.equal(p.dagu.mutations.length,0)
+})
+
+for (const [fault,options] of [['old output',{output:false}],['old events',{events:false}],['second wait',{}]]) {
+  test('CI continuation cannot be completed using '+fault,async t => {
+    const p = await waitingForCi(t)
+    await p.remote()
+    await p.poll()
+    await p.tick(() => waitOutput,0,undefined,options)
+    assert.equal(p.dispatched.length,2)
+    await advanceFlows(p.state)
+    const blocked = await p.view()
+    assert.equal(blocked.status,'blocked')
+    assert.equal(blocked.canRetry,fault === 'old output')
+    assert.equal(p.dagu.mutations.length,0)
+  })
+}
+
+for (const [fault,text,exit] of [
+  ['mixed approval','CREW_APPROVAL_REQUEST: {}\n'+waitOutput,0],
+  ['mixed evidence',devRecord+'\n'+waitOutput,0],
+  ['missing successful exit',waitOutput,1],
+]) test('a CI wait refuses '+fault,async t => {
+  const p = await project(t)
+  await startFlow(p.options)
+  await p.tick(() => text,exit)
+  await advanceFlows(p.state)
+  assert.equal((await p.view()).status,'blocked')
+  assert.equal((await p.view()).canRetry,false)
+  assert.equal(p.dagu.mutations.length,0)
+})
 
 test('blank lines between standalone records are harmless and the prompt shows the exact stage fields',async t => {
   const p = await strictOutput(t)

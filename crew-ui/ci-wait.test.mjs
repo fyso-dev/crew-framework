@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { isCiWait, parseCiWait, pollCiWait, verifyCiHead } from './ci-wait.mjs'
+
+const now = 1_000_000
+const sha = 'a'.repeat(40)
+const otherSha = 'b'.repeat(40)
+const request = {repo:'Team/tool',pr:42,sha,check:'Tests',minutes:1}
+const marker = request => 'CREW_WAIT_CI: ' + JSON.stringify(request)
+const wait = {...request,deadlineMs:now + 60_000,nextCheckMs:now}
+const board = {type:'PullRequest',ref:'team/Tool#42',head:sha}
+const success = {__typename:'CheckRun',name:'Tests',status:'COMPLETED',conclusion:'SUCCESS'}
+const open = {state:'OPEN',headRefOid:sha,statusCheckRollup:[success]}
+const reply = data => async () => ({stdout:JSON.stringify(data)})
+
+test('parses one final wait request and binds it to the PR when present', () => {
+  assert.deepEqual(parseCiWait(['CI is in progress.',marker(request)],board,now),wait)
+  assert.deepEqual(parseCiWait([marker(request)],undefined,now),wait)
+  assert.deepEqual(parseCiWait([marker(request)],{type:'Issue',ref:'team/tool#19'},now),wait)
+  const escaped = {...request,check:'Tests: "Linux"'}
+  assert.equal(parseCiWait([marker(escaped)],board,now).check,escaped.check)
+  for (const mismatch of [{ref:'other/tool#42'},{ref:'team/tool#19'},{head:otherSha},{head:undefined}]) {
+    assert.throws(() => parseCiWait([marker(request)],{...board,...mismatch},now),/Invalid CI wait request/)
+  }
+  assert.equal(parseCiWait([marker(request)],{...board,head:otherSha},now,{allowHeadChange:true}).sha,sha)
+  assert.throws(() => parseCiWait([marker(request)],{...board,ref:'other/tool#42'},now,{allowHeadChange:true}))
+})
+
+test('rejects ambiguous output, unsupported fields and malformed wait targets', () => {
+  const record = marker(request)
+  const records = [
+    [], [record,record], [record,''], [record,'CREW_RESULT: WAIT_CI'],
+    ['CREW_EVIDENCE: {}',record], ['CREW_APPROVAL_REQUEST: {}',record],
+    ['  crew_wait_ci : {}',record], ['CREW_WAIT_CI:{}'], ['  '+record],
+    [record.replace('"pr":42','"pr":42,"\\u0070r":42')],
+    [record.replace('{','{'+' '.repeat(4096))],
+    ...[
+      {repo:'https://github.com/team/tool'}, {repo:'--flag/tool'}, {repo:'team/..'}, {repo:'team/tool\n'},
+      {pr:'42'}, {pr:0}, {pr:42.5}, {pr:2_147_483_648},
+      {sha:sha.toUpperCase()}, {sha:sha+'\n'}, {sha:'abc'},
+      {check:''}, {check:' Tests'}, {check:'a'.repeat(151)}, {check:'Tests\u0000'},
+      {minutes:0}, {minutes:181}, {minutes:1.5}, {minutes:'1'},
+      {minutes:{}}, {minutes:undefined}, {session:'other'}, {role:'supervisor'},
+    ].map(fields => [marker({...request,...fields})]),
+  ]
+  for (const lines of records) {
+    assert.throws(() => parseCiWait(lines,undefined,now),/Invalid CI wait request/,JSON.stringify(lines).slice(0,250))
+  }
+  assert.throws(() => parseCiWait([record],undefined,Number.MAX_SAFE_INTEGER),/Invalid CI wait request/)
+})
+
+test('validates persisted targets and timing before polling', async () => {
+  let calls = 0
+  const read = async () => { calls++; return reply(open)() }
+  assert.equal(isCiWait({...wait,attemptId:'internal'},board),true)
+  assert.equal(isCiWait(wait,{...board,head:otherSha}),false)
+  for (const values of [{nextCheckMs:now-1},{nextCheckMs:wait.deadlineMs+1},{deadlineMs:Infinity},{repo:'-unsafe'}]) {
+    const invalid = {...wait,...values}
+    assert.equal(isCiWait(invalid),false)
+    await assert.rejects(pollCiWait(invalid,now,read),/Invalid stored CI wait/)
+  }
+  assert.deepEqual(await pollCiWait({...wait,nextCheckMs:now+30_000},now,read),
+    {status:'pending',nextCheckMs:now+30_000})
+  assert.deepEqual(await pollCiWait(wait,wait.deadlineMs,read),{status:'timeout',conclusion:'DEADLINE_EXCEEDED'})
+  assert.equal(calls,0)
+})
+
+test('reads the explicit PR with bounded async options and passes only a successful named check', async () => {
+  let invocation
+  const read = async (...args) => {
+    invocation = args
+    return reply(open)()
+  }
+  assert.deepEqual(await pollCiWait(wait,now,read),{status:'passed',conclusion:'SUCCESS'})
+  const [program,args,options] = invocation
+  assert.equal(program,'gh')
+  assert.deepEqual(args,['pr','view','42','--repo','Team/tool','--json','headRefOid,state,statusCheckRollup'])
+  assert.equal(options.timeout,15_000)
+  assert.equal(options.env.GH_HOST,'github.com')
+  assert.equal(options.env.GH_PROMPT_DISABLED,'1')
+  assert.deepEqual(await pollCiWait(wait,now,reply({...open,statusCheckRollup:[
+    {__typename:'StatusContext',context:'Tests',state:'SUCCESS'}
+  ]})),{status:'passed',conclusion:'SUCCESS'})
+})
+
+test('reports only whitelisted outcomes and classifies stale or closed PRs', async () => {
+  const outcomes = [
+    [{...open,statusCheckRollup:[{...success,conclusion:'FAILURE'}]},'failed','FAILURE'],
+    [{...open,statusCheckRollup:[{context:'Tests',state:'ERROR'}]},'failed','ERROR'],
+    [{...open,headRefOid:otherSha},'stale','HEAD_CHANGED'],
+    [{...open,state:'CLOSED'},'closed','CLOSED'],
+    [{...open,state:'MERGED'},'closed','MERGED'],
+  ]
+  for (const [data,status,conclusion] of outcomes) {
+    assert.deepEqual(await pollCiWait(wait,now,reply(data)),{status,conclusion})
+  }
+})
+
+test('keeps missing, ambiguous, malformed, and unavailable evidence pending', async () => {
+  const unavailable = async () => { throw Error('GitHub rate limited credentials') }
+  const checks = [
+    null, [], [{...success,name:'Unrelated'}], [{...success,name:'tests'}],
+    [{...success,status:'IN_PROGRESS'}], [{...success,conclusion:'UNKNOWN'}],
+    [success,{...success,workflowName:'Other workflow'}],
+    [success,{context:'Tests',state:'SUCCESS'}],
+    [success,null], [{...success,context:'Tests'}],
+  ]
+  for (const read of [
+    ...checks.map(statusCheckRollup => reply({...open,statusCheckRollup})),
+    reply({...open,state:'UNKNOWN'}), reply({...open,headRefOid:'unknown'}),
+    async () => ({stdout:'bad JSON'}), unavailable,
+  ]) {
+    assert.deepEqual(await pollCiWait(wait,now,read),{status:'pending',nextCheckMs:now+30_000})
+  }
+  assert.deepEqual(await pollCiWait(wait,wait.deadlineMs-5_000,unavailable),
+    {status:'pending',nextCheckMs:wait.deadlineMs})
+})
+
+test('rechecks the exact open PR head at dispatch without reading checks', async () => {
+  let args
+  const read = async (_,query) => {
+    args = query
+    return reply({state:'OPEN',headRefOid:sha})()
+  }
+  assert.equal(await verifyCiHead(wait,read),'current')
+  assert.deepEqual(args,['pr','view','42','--repo','Team/tool','--json','headRefOid,state'])
+  assert.equal(await verifyCiHead(wait,reply({...open,headRefOid:otherSha})),'stale')
+  assert.equal(await verifyCiHead(wait,reply({state:'MERGED'})),'closed')
+  assert.equal(await verifyCiHead(wait,reply({state:'OPEN'})),'unknown')
+  args = undefined
+  assert.equal(await verifyCiHead({...wait,pr:0},read),'unknown')
+  assert.equal(args,undefined)
+})

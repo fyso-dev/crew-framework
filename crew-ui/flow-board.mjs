@@ -74,12 +74,12 @@ async function gh(args) {
   return stdout
 }
 
-async function inspect(config, board, verifyChecks = false, closing = false) {
-  const checks = !closing && (verifyChecks || (config.requireGreenReview && board.target === config.mapping.review))
+async function inspect(config, board, {verifyChecks = false, closing = false, sameStage = false} = {}) {
+  const checks = !closing && !sameStage && (verifyChecks || (config.requireGreenReview && board.target === config.mapping.review))
   let data
   try {
     data = JSON.parse(await gh(['api','graphql','--hostname','github.com','-f','query='+itemQuery,'-f','item='+board.itemId,'-F','checks='+checks]))
-  } catch { throw Error('No se pudo leer el ítem de GitHub Projects.') }
+  } catch { throw Object.assign(Error('No se pudo leer el ítem de GitHub Projects.'),{code:'board_unavailable'}) }
   const item = data?.data?.node
   const project = item?.project
   const content = item?.content
@@ -154,7 +154,7 @@ export async function verifyMergedFlow(state,run) {
     run.timeline?.some(e => e.event === 'completed' && e.step === run.step && e.jobId === run.jobId),
     'Se requiere un flujo completo con PR y revisión verificada.')
   const config = await pinned(state,b)
-  const proof = await inspect(config,b,false,true)
+  const proof = await inspect(config,b,{closing:true})
   await pinned(state,b)
   return {...proof,url:b.url,verifiedAt:new Date().toISOString()}
 }
@@ -168,7 +168,7 @@ export async function verifyBoardExit(state, run, evidence, accepted) {
   const pr = board.type === 'PullRequest'
   const stage = run.steps[run.step-1].status
   requireThat(config.mapping[stage] === board.target && board.status === 'synced', 'Stage was not synchronized')
-  const remote = await inspect(config, board, pr && accepted)
+  const remote = await inspect(config, board, {verifyChecks:pr && accepted})
   board.current = remote.current
   board.checkedAt = new Date().toISOString()
   requireThat(remote.current === board.target, 'Board status changed during the stage')
@@ -177,6 +177,22 @@ export async function verifyBoardExit(state, run, evidence, accepted) {
       (stage === 'dev' || board.head === remote.head), 'The reported head is not the verified PR revision')
     board.head = remote.head
   }
+}
+
+// A CI result can reopen the same stage even if its check failed. Recheck this
+// exact item without moving it. Normal stage exit still verifies the rollup.
+export async function verifyBoardCiWait(state,run,wait) {
+  const board = run.board
+  if (!board) return
+  const config = await pinned(state,board)
+  const stage = run.steps[run.step-1].status
+  requireThat(config.mapping[stage] === board.target && board.status === 'synced', 'Stage was not synchronized')
+  const remote = await inspect(config,board,{sameStage:true})
+  requireThat(remote.current === board.target, 'Board status changed during the stage')
+  if (board.type === 'PullRequest')
+    requireThat(remote.head === wait.sha && (stage === 'dev' || board.head === remote.head),
+      'The requested head is not the verified PR revision')
+  await pinned(state,board)
 }
 
 // Called while the durable scheduler owns the claim, before launching a worker.
@@ -189,7 +205,7 @@ export async function syncBoard(state,run,save) {
     const stage = run.steps[run.step-1].status
     requireThat(Object.hasOwn(config.mapping,stage) && b.target === config.mapping[stage])
     const checkCI = run.policy?.strict && b.type === 'PullRequest' && stage !== 'dev'
-    let remote = await inspect(config,b,checkCI)
+    let remote = await inspect(config,b,{verifyChecks:checkCI})
     b.current = remote.current
     const previous = run.timeline.findLast(e => ['succeeded','returned'].includes(e.event))
     // Strict Dev already pinned the validated head on exit.
@@ -212,7 +228,7 @@ export async function syncBoard(state,run,save) {
           '--field-id',remote.fieldId,'--single-select-option-id',remote.optionId])
       } catch { /* Always reconcile on GitHub, even if the client timed out. */ }
       const before = remote
-      remote = await inspect(config,b,checkCI)
+      remote = await inspect(config,b,{verifyChecks:checkCI})
       b.current = remote.current
       requireThat(before.head === remote.head && before.fieldId === remote.fieldId && before.optionId === remote.optionId, 'El PR o el campo cambió durante la actualización.')
       requireThat(b.current === b.target, 'GitHub no confirmó el estado solicitado.')

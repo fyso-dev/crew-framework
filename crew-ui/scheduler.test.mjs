@@ -15,7 +15,7 @@ import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import { launchProjectSession } from './launch.mjs'
 import { createAdapterRegistry } from './launch-adapters.mjs'
 import { createHandler } from './mcp-crew.mjs'
-import { acquireLock, writeLaunchRecord } from './operator.mjs'
+import { acquireLock, readFlowLaunchRecord, readLaunchRecord, writeLaunchRecord } from './operator.mjs'
 import { processIdentity } from './processes.mjs'
 import {
   cancelJob, createDispatcher, listJobs, maxPendingJobs, parseDueTime, publishCompletion, resolveCaller, runDue, scheduleCurrent, scheduleNew, schedulePreview, startScheduler,
@@ -562,6 +562,102 @@ test('an orphaned flow job cannot launch after archival and replacement', async 
   await runDue({state:p.state,now:later(),dispatch:recorder(calls)})
   assert.deepEqual(calls,[replacement.id])
   assert.deepEqual(Object.fromEntries((await listJobs(p.state)).map(job => [job.id,job.status])),{[old.id]:'failed',[replacement.id]:'dispatched'})
+})
+
+test('a CI reservation resumes the same Claude session with a fresh launch and receipt boundaries', async t => {
+  const p = await project()
+  const dagu = await mockDagu(t,p.state)
+  const {advanceCiWaits,advanceFlows,flowViews,saveFlow,startFlow} = await import('./flows.mjs')
+  const {verifyReservedJob} = await import('./flow-policy.mjs')
+  const task = 'ci-resume-42'
+  const request = {repo:'team/tool',pr:42,sha:'a'.repeat(40),check:'Tests',minutes:30}
+  const options = {...p,task,flow:'test-flow',prompt:'fixture'}
+  const bin = join(p.root,'bin')
+  const fake = join(bin,'claude'), gate = join(p.root,'gate'), calls = join(p.root,'calls.jsonl')
+  const oldPath = process.env.PATH
+  t.after(async () => {
+    process.env.PATH = oldPath
+    await writeFile(gate,'')
+    await waitForLaunchCleanup(p.state)
+    await p.close()
+  })
+  await mkdir(bin)
+  await writeFile(join(bin,'gh'), `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args.slice(0,5).join(' ') !== 'pr view 42 --repo team/tool') process.exit(1);
+console.log(JSON.stringify(${JSON.stringify({state:'OPEN',headRefOid:request.sha,statusCheckRollup:[{name:'Tests',status:'COMPLETED',conclusion:'SUCCESS'}]})}));
+`, {mode:0o755})
+  await writeFile(fake, `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+process.stdin.resume().on('end', async () => {
+  fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
+  if (!args.includes('--resume')) {
+    console.log('évidence\\nCREW_WAIT_CI: ' + JSON.stringify(${JSON.stringify(request)}) + '\\nCREW_RESULT: WAIT_CI');
+    return;
+  }
+  while (!fs.existsSync(${JSON.stringify(gate)})) await new Promise(done => setTimeout(done, 20));
+  console.log('CREW_RESULT: OK');
+});
+`, {mode:0o755})
+  process.env.PATH = bin + ':' + oldPath
+  const env = cleanEnv({CREW_CLAUDE_BIN:fake,CLAUDE_CONFIG_DIR:join(p.root,'claude-config')})
+  let overrideCalls = 0
+  const dispatch = createDispatcher({...p,env,kinds:{'claude-session':() => { overrideCalls++ }}})
+  const tick = () => runDue({state:p.state,dispatch,now:() => Date.now()+1000})
+  const view = async () => (await flowViews(p.state))[0]
+  const launches = async () => (await readFile(calls,'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+  await saveFlow({...options,mode:'create',steps:[{status:'dev',agent:'developer'}],after:[]})
+  await startFlow(options)
+  const [original] = await listJobs(p.state)
+  await tick()
+  await until(launches)
+  await waitForLaunchCleanup(p.state)
+  const originalLaunch = await readLaunchRecord(p.state,task,original.nativeId)
+  const liveLog = join(p.state,'live.log')
+  const outputLog = join(p.state,'operator-chat',task+'-'+original.nativeId+'.log')
+  const outputOffset = (await stat(outputLog)).size
+  const liveLogOffset = (await stat(liveLog)).size
+
+  await advanceFlows(p.state)
+  assert.equal((await view()).status,'waiting-ci')
+  assert.equal(dagu.mutations.length,0)
+  await advanceCiWaits(p.state,{now:Date.now})
+  const resume = (await listJobs(p.state)).find(job => job.id !== original.id)
+  assert.ok(resume)
+  assert.equal(resume.nativeId,original.nativeId)
+  assert.deepEqual(resume.ciResume,{sessionId:original.nativeId,previousJobId:original.id})
+  assert.equal(resume.target.kind,'claude-session')
+  assert.equal(resume.target.sessionId,original.nativeId)
+  await assert.rejects(newJob(p,{session:task,ciResume:resume.ciResume}),/Only a reserved stage/)
+  await assert.rejects(launchProjectSession({...p,adapters:createAdapterRegistry(),session:task,sessionId:resume.nativeId,
+    agent:'developer',model:'sonnet',env,chatIds:[],resume:true,prompt:'independent resume'}),/requiere una ejecución de flujo/)
+  await assert.rejects(dispatch(resume),/matching scheduler claim/)
+  await assert.rejects(verifyReservedJob(p.state,{...resume,completion:true},{checkpoint:false}),/Invalid reserved CI continuation/)
+  await assert.rejects(verifyReservedJob(p.state,{...resume,onlyIfBoardChanged:true},{checkpoint:false}),/Invalid reserved CI continuation/)
+  await assert.rejects(verifyReservedJob(p.state,{...resume,ciResume:{...resume.ciResume,previousJobId:uuid}},{checkpoint:false}),/Invalid reserved CI continuation/)
+  await assert.rejects(verifyReservedJob(p.state,{...resume,target:{...resume.target,agent:'reviewer'}},{checkpoint:false}),/Flow reservation changed/)
+  await tick()
+  const resumedArgs = await until(async () => (await launches())[1])
+  const [originalArgs] = await launches()
+  assert.equal(originalArgs[originalArgs.indexOf('--session-id')+1],original.nativeId)
+  assert.equal(resumedArgs[resumedArgs.indexOf('--resume')+1],original.nativeId)
+  assert.equal(resumedArgs.includes('--session-id'),false)
+  const tools = args => args.slice(args.indexOf('--allowedTools')+1,args.indexOf('--append-system-prompt'))
+  assert.deepEqual(tools(resumedArgs),tools(originalArgs))
+  assert.equal(overrideCalls,0)
+  assert.deepEqual(await readFlowLaunchRecord(p.state,task,original.id),originalLaunch)
+  const current = await readLaunchRecord(p.state,task,resume.nativeId)
+  assert.equal(current.flowJobId,resume.id)
+  assert.deepEqual([current.outputOffset,current.liveLogOffset],[outputOffset,liveLogOffset])
+  await tick()
+  assert.equal((await view()).status,'running')
+  assert.equal(dagu.mutations.length,0)
+  await writeFile(gate,'')
+  await waitForLaunchCleanup(p.state)
+  await tick()
+  assert.equal((await view()).status,'completed')
+  assert.equal(dagu.mutations.length,1)
 })
 
 const schedulerModule = new URL('./scheduler.mjs', import.meta.url).href
