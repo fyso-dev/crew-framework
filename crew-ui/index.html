@@ -1574,6 +1574,16 @@ function saveSelection({push = false} = {}) {
   history[push ? 'pushState' : 'replaceState']({...history.state,crew:wayBack},'',url);
   operatorSelectionChanged();
 }
+/** Data took the ticket on screen away: its address goes too, so that nothing but the person's Back leads to it. */
+function forgetTicket(closed) {
+  // A way back under way writes its list on arrival: all tasks, not the closed ticket.
+  if (leaving) { if (closed.has(taskKey(due))) due = ''; return; }
+  const hash = hashOf(location.href);
+  hash.delete('ticket');
+  hash.delete('session');
+  wayBack = {back:0};
+  history.replaceState({...history.state,crew:wayBack},'','#' + hash);
+}
 // conversation-history:end
 function rememberThread() {
   if (etendo || !selected || !chosenSession || lastThreads.get(selected) === chosenSession) return;
@@ -5169,7 +5179,7 @@ function renderNarrative(view) {
     return anchor || replies.length ? [{...group, anchor:anchor && staged(anchor), replies,
       key:group.anchor ? recordKey(group.anchor) : group.session}] : [];
   });
-  sync(timeline, groups, cache.timeline, 'Todavía no hay mensajes ni actividad para mostrar.', renderNarrativeGroup, group => group.key);
+  sync(timeline, groups, cache.timeline, emptyColumn('Todavía no hay mensajes ni actividad para mostrar.'), renderNarrativeGroup, group => group.key);
   const evidence = activity.checked ? view.evidence.filter(shown) : [];
   document.querySelector('#log-evidence').hidden = !evidence.length;
   sync(document.querySelector('#log-events'), evidence, cache.evidence, '', renderLogEvidence);
@@ -5503,6 +5513,10 @@ function updateNativeJump() {
 }
 nativeFeed.addEventListener('scroll',updateNativeJump,{passive:true});
 const threadRows = new Map(), historyView = {};
+// The middle column of a closed ticket has nothing left to show: say why, not that nothing happened yet.
+function emptyColumn(text) {
+  return closedTickets.has(taskKey(selected)) ? 'Ticket cerrado: su actividad ya no se muestra acá.' : text;
+}
 // Level 1 of the ticket view: one row per agent run (plus the supervisor), newest last.
 function renderThreadList(threads) {
   const list = document.querySelector('#thread-list');
@@ -5631,7 +5645,7 @@ function renderThreadList(threads) {
     }));
   }
   const showHistory = history.length > 0 || !evidence.hidden;
-  if (!wanted.length && !showHistory) wanted.push(element('p',!hasLoaded ? 'Buscando conversaciones…' : 'Todavía no hay conversaciones de agentes para mostrar.','empty'));
+  if (!wanted.length && !showHistory) wanted.push(element('p',!hasLoaded ? 'Buscando conversaciones…' : emptyColumn('Todavía no hay conversaciones de agentes para mostrar.'),'empty'));
   // The node always stays in the document (it hosts #log-evidence, which renderNarrative looks up); it is just hidden when empty.
   historyView.node.hidden = !showHistory;
   wanted.push(historyView.node);
@@ -5652,7 +5666,7 @@ function closeThread() {
     window.addEventListener('popstate',() => {
       if (location.href !== from) return;
       arrive();
-      closeInPlace(list);
+      closeInPlace(due);
     },{once:true});
     history.go(-back);
     return;
@@ -6047,8 +6061,10 @@ if (document.documentElement.dataset.operator) {
     for (const [key,panel] of panels) {
       if (!key.startsWith('task:')) continue;
       const state = ticketState(key);
-      // Back in view, so is its draft: what the notice said no longer holds.
-      if (inView(key) && handovers.has(key)) { dismiss(handovers.get(key)); handovers.delete(key); }
+      // Back in view, so is its draft: what the notice said no longer holds. But one being read is not taken away
+      // unless the box now writes there.
+      const line = handovers.get(key);
+      if (line && inView(key) && (key === target || !line.contains(document.activeElement))) { dismiss(line); handovers.delete(key); }
       if (inView(key) || !state) { retired.delete(key); continue; }
       if (retired.has(key)) continue;
       retired.add(key);
@@ -7283,12 +7299,14 @@ function renderRunnerVersion(info) {
   ].filter(Boolean).join(' ');
 }
 let etag = '';
-// Data closed tickets. The one on screen is left when that is news (or a regroup put it into a closed one),
-// not when the person opened it afterwards: the server still takes messages for it.
+// Data closed tickets. The one on screen is left when that is news (or a regroup put it into a closed one). It is
+// no news in the first read, after a link or a reload, or once the person opened it: the server still takes messages.
 function closeTickets(closed) {
   const before = closedTickets, key = taskKey(selected);
   closedTickets = closed;
-  if (closed.has(key) && (key !== selected || !before.has(key))) selectTicket('');
+  if (!hasLoaded || !closed.has(key) || (key === selected && before.has(key))) return;
+  selectTicket('');
+  forgetTicket(closed);
 }
 async function load() {
     const res = await fetch('events', {cache:'no-store', headers: etag ? {'If-None-Match':etag} : {}});

@@ -22,6 +22,7 @@ const source = [
   section('  button.onclick = () => {\n    roleChoice', '  return button;'),
   'button.onclick(); };',
   section('function closeThread()', 'const operatorPane'),
+  section('function closeTickets(', 'async function load()'),
   section('  function apply(action) {', '  // Update local elapsed labels'),
   // The handlers, the hashchange listener and the first render of the page.
   section('threadBack.onclick', 'function renderRunnerVersion'),
@@ -149,7 +150,7 @@ function open(hash = list, {nav = browser(hash), loaded = true, live = true, cou
       querySelector:selector => byId(selector.slice(1)), querySelectorAll:() => rows},
     element:(tag, text, className) => Object.assign(new FakeNode(doc, tag, text ?? ''), className && {className}),
     requestAnimationFrame:run => run(), setTimeout:() => {},
-    etendo:false, selected:'', chosenSession:'', followThread:false, roleChoice:'', hasLoaded:loaded,
+    etendo:false, selected:'', chosenSession:'', followThread:false, roleChoice:'', hasLoaded:loaded, closedTickets:new Set(),
     taskKey:key => key, supervisorMessages:[], usage:{}, placements:{}, cache:{native:new Map()},
     threadPane, threadBack, nativeHeading:byId('native-heading'), feed, nativeFeed, nativeTimeline:node(), openSupervisor:node('button'), switchSupervisor:node('button'),
     supervisorForm, supervisorDraft, live:{checked:live}, activity:{checked:true}, conversationRole:{value:''},
@@ -199,6 +200,8 @@ function open(hash = list, {nav = browser(hash), loaded = true, live = true, cou
       return prevented
     },
     refresh() { ctx.render() },
+    /** A read of the feed that names these tickets as closed, and what load() draws then. */
+    close(...tickets) { ctx.closeTickets(new Set(tickets)); ctx.render() },
     add(n, type = 'message') {
       const events = threads[0].events
       for (let i = 0; i < n; i++) events.push({...message(S1, events.length), type})
@@ -585,4 +588,86 @@ test('the way out and the follow switch say where they lead', () => {
   assert.match(html, /<h2 id="native-heading" tabindex="-1">/)
   assert.match(html, /<input type="checkbox" id="live" checked> Seguir mensajes nuevos<\/label>/)
   assert.doesNotMatch(html, /En vivo|Vista en vivo|'← Volver';/)
+})
+
+// The operator closes the conversation it was asked to, with the ticket the page says it has on screen.
+async function operatorCloses(page) {
+  const actions = [{id:'1', project:'demo', ticket:page.ctx.selected, type:'select_session', sessionId:''}]
+  page.ctx.call = async () => ({ok:true, json:async () => ({actions})})
+  const pulling = page.ctx.pull()
+  await new Promise(setImmediate)
+  page.nav.settle()
+  await pulling
+}
+const place = page => [page.ctx.selected, page.nav.hash, page.threadPane.hidden]
+const overview = ['', '', true]
+
+test('a ticket data closed is left behind: the operator closing the conversation does not lead back to it', async () => {
+  const page = open()
+  page.open()
+  page.close('DEMO-1')
+  assert.deepEqual(place(page), overview)
+  assert.equal(page.nav.history.state.crew.back, 0)
+  await operatorCloses(page)
+  assert.deepEqual(place(page), overview)
+  assert.deepEqual([page.nav.at, page.nav.entries.length], [1, 2])
+})
+
+test('after data closed a ticket, Back from a conversation opened from the overview leads to the overview', () => {
+  const page = open()
+  page.open()
+  page.close('DEMO-1')
+  page.open(S2, 'DEMO-2')
+  page.nav.back()
+  assert.deepEqual(place(page), overview)
+})
+
+test('the person may still reach a closed ticket with Back, and Forward leads out of it again', () => {
+  const page = open()
+  page.open()
+  page.close('DEMO-1')
+  page.nav.back()
+  assert.deepEqual(place(page), ['DEMO-1', list, true])
+  page.close('DEMO-1')
+  assert.deepEqual(place(page), ['DEMO-1', list, true], 'opened on purpose, the next read does not take it away')
+  page.nav.forward()
+  assert.deepEqual(place(page), overview)
+})
+
+test('a view open over the ticket data closed stays, without the ticket in its address', () => {
+  const page = open('#view=progress&ticket=DEMO-1&live=0')
+  page.close('DEMO-1')
+  assert.deepEqual([page.ctx.selected, page.nav.hash, page.nav.entries.length], ['', '#view=progress&live=0', 1])
+})
+
+test('data closing the ticket while the way back to its list is under way lands on the overview', () => {
+  for (const sameAddress of [false, true]) {
+    const page = open()
+    page.open()
+    // The list entry behind may have been written over with this very conversation.
+    if (sameAddress) page.nav.entries[0].url = page.nav.entries[1].url
+    page.ctx.threadBack.onclick()
+    page.close('DEMO-1')
+    page.nav.settle()
+    assert.deepEqual(place(page), overview, 'same address ' + sameAddress)
+    page.open(S2, 'DEMO-2')
+    page.back()
+    assert.deepEqual(place(page), overview, 'Volver still works')
+  }
+})
+
+test('a reload or a shared link to a closed ticket stays on it: the first read is not news', () => {
+  for (const hash of [list, conversation()]) {
+    const page = open(hash, {loaded:false})
+    page.close('DEMO-1')
+    assert.deepEqual([page.ctx.selected, page.nav.hash], ['DEMO-1', hash])
+  }
+})
+
+test('the operator closing the conversation that has the focus takes it to its row', async () => {
+  const page = open()
+  page.open()
+  assert.equal(page.focused, page.heading())
+  await operatorCloses(page)
+  assert.equal(page.focused, page.rows[0])
 })

@@ -379,6 +379,7 @@ async function operatorPage({ticket = 'DEMO-1', jobs = [], tickets = ['DEMO-1', 
     messageBody:text => element('div', text), mascot:() => element('svg'), roleLabel:name => name,
     toolGroupTitle() {}, toolCard:() => element('details'),
     closeThread() {}, showThread() {}, closedTickets:new Set(), history:{state:null}, hiddenSession:() => false,
+    hasLoaded:true, forgetTicket() {},
     // The hook of the drawer button, which lives outside the operator script.
     operatorActivity:counts => { ctx.pending = {...counts} },
   }
@@ -899,12 +900,15 @@ test('a returning request opens its thread without taking the focus from another
 
 test('the operator closing a conversation does not take the focus either', async () => {
   const source = await readFile(new URL('./index.html', import.meta.url), 'utf8')
-  for (const person of ['was already elsewhere', 'moves during the wait', 'is nowhere']) {
+  for (const person of ['was already elsewhere', 'moves during the wait', 'is nowhere', 'is in the conversation']) {
     const page = await operatorPage()
     const row = page.ctx.document.createElement('a')
     let arrive
     const query = page.ctx.document.querySelector
-    Object.assign(page.ctx, {history:{state:{crew:{back:1}}}, threadPane:{contains:() => false}, openSupervisor:{hidden:true}})
+    const pane = page.ctx.document.createElement('div'), reading = page.ctx.document.createElement('textarea')
+    pane.append(reading)
+    page.root.append(pane)
+    Object.assign(page.ctx, {history:{state:{crew:{back:1}}}, threadPane:pane, openSupervisor:{hidden:true}})
     page.ctx.document.querySelector = selector => selector === '#narrative-heading' ? row : query(selector)
     runInNewContext(pageFunction(source, 'focusNarrative'), page.ctx)
     // Like history.go: the page closes the conversation, and focuses its row, only once the browser arrives.
@@ -912,6 +916,7 @@ test('the operator closing a conversation does not take the focus either', async
       page.ctx.leaving = new Promise(resolve => { arrive = () => { page.ctx.focusNarrative('s'); page.ctx.leaving = null; resolve() } })
     }
     let typing = person === 'was already elsewhere' ? page.elsewhere() : null
+    if (person === 'is in the conversation') reading.focus()
     const acting = page.act({type:'select_session', ticket:'DEMO-1', sessionId:''})
     await settle()
     if (person === 'moves during the wait') typing = page.elsewhere()
@@ -958,6 +963,34 @@ test('data that closes the open ticket says so, lands on a new message and hands
   assert.match(global.notices[0].textContent, /DEMO-1 se cerró\./)
   assert.doesNotMatch(global.notices[0].textContent, /Ahora escribís/)
   assert.ok(global.button(global.notices[0], 'Ver borrador'))
+})
+
+test('the first read is not news: a closed ticket stays on screen and the remembered thread is kept', async () => {
+  const page = await operatorPage({jobs:twoThreads(), thread:uuid('a')})
+  page.ctx.hasLoaded = false
+  page.read(['DEMO-1'])
+  assert.equal(page.label, 'Para: Ticket DEMO-1 · cerrado')
+  assert.equal(page.notices.length, 0)
+  page.toGlobal.onclick()
+  assert.equal(page.label, 'Para: Operador global · hilo #aaaaaaaa')
+})
+
+test('the notice being read stays when its ticket is opened, until the box writes to it or the focus leaves', async () => {
+  for (const [name, leave] of Object.entries({'the focus leaves':page => { page.elsewhere(); page.repaint() },
+    'the box goes to the ticket':page => page.toTicket.onclick()})) {
+    const page = await operatorPage()
+    page.draft.value = 'para el ticket'
+    page.toGlobal.onclick()
+    page.close(['DEMO-1'])
+    const notice = page.notices[0]
+    page.button(notice, 'Ver borrador').onclick()
+    notice.querySelector('textarea').focus()
+    page.open('DEMO-1')
+    assert.equal(page.destination, 'global', name)
+    assert.ok(page.notices.includes(notice), name)
+    leave(page)
+    assert.equal(page.notices.length, 0, name)
+  }
 })
 
 test('a regrouped ticket keeps the choice of the person and takes its draft along', async () => {
