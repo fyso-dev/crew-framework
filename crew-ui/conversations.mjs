@@ -23,6 +23,21 @@ export function excerpt(text, limit = 180) {
   return (word > limit * .75 ? head.slice(0,word) : head) + '…'
 }
 
+// What a conversation says once: the author while it keeps talking, and a long opening request.
+export function presentMessages(records) {
+  let previous
+  return records.map((record,index) => {
+    const copy = {...record}
+    if (record.type === 'tool-batch') return copy
+    if (record.type === 'message') {
+      if (previous?.type === 'message' && previous.agent === record.agent) copy.continued = true
+      if (!index && record.agent === 'Usuario' && (record.text.length > 400 || record.text.trim().split('\n').length > 6)) copy.assignment = true
+    }
+    previous = record
+    return copy
+  })
+}
+
 const keyFor = (...parts) => JSON.stringify(parts)
 const byTime = (a,b) => String(a.time).localeCompare(String(b.time))
 

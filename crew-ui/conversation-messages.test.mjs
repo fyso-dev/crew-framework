@@ -1,0 +1,122 @@
+// How the agent conversation presents its messages.
+import assert from 'node:assert/strict'
+import {readFile} from 'node:fs/promises'
+import {test} from 'node:test'
+import {runInNewContext} from 'node:vm'
+
+import {excerpt, isAutopilot, isSupervisor, presentMessages} from './conversations.mjs'
+import {parseMarkdown} from './markdown.mjs'
+
+const msg = (agent, text = 'x') => ({type:'message', agent, text}), tools = {type:'tool-batch', calls:[]}
+const flags = list => presentMessages(list).map(r => [!!r.assignment, !!r.continued])
+
+test('marks the author only when it changes', () => {
+  assert.deepEqual(flags([msg('qa'), tools, msg('qa'), msg('Usuario'), msg('qa')]),
+    [[false,false],[false,false],[false,true],[false,false],[false,false]])
+})
+
+test('any record other than a tool batch brings the author back', () => {
+  assert.deepEqual(flags([msg('qa'), {type:'activity', agent:'qa', text:'x'}, msg('qa')]),
+    [[false,false],[false,false],[false,false]])
+})
+
+test('only a long opening request is an assignment', () => {
+  assert.deepEqual(flags([msg('Usuario', 'x'.repeat(401))]), [[true,false]])
+  assert.deepEqual(flags([msg('Usuario', 'a\n'.repeat(7))]), [[true,false]])
+  assert.deepEqual(flags([msg('Usuario', 'corto')]), [[false,false]])
+  assert.deepEqual(flags([msg('qa'), msg('Usuario', 'x'.repeat(401))]), [[false,false],[false,false]])
+})
+
+test('leaves the source records untouched', () => {
+  const list = [msg('qa'), msg('qa')]; presentMessages(list)
+  assert.equal('continued' in list[1], false)
+})
+
+const html = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+const section = (start, end) => {
+  const from = html.indexOf(start), to = html.indexOf(end, from)
+  assert.ok(from >= 0 && to > from, start)
+  return html.slice(from, to)
+}
+
+test('the agent thread presents its messages and the supervisor chat does not', () => {
+  assert.match(section('function renderNative(threads', '// Floating jump'),
+    /supervisor \? bundleTools\(events\) : presentMessages\(bundleTools\(events\)\)/)
+})
+
+class FakeNode {
+  children = []
+  constructor(tag, text = '') { this.tag = tag; this.text = text }
+  get textContent() { return this.text + this.children.map(child => child.textContent).join('') }
+  set textContent(value) { this.text = value; this.children = [] }
+  append(...items) { this.children.push(...items.map(item => item instanceof FakeNode ? item : new FakeNode('#text', String(item)))) }
+  replaceChildren(...items) { this.children = []; this.text = ''; this.append(...items) }
+  setAttribute(name, value) { this[name] = value }
+  all() { return [this, ...this.children.flatMap(child => child.all())] }
+  find(tag) { return this.all().find(node => node.tag === tag) }
+  named(className) { return this.all().find(node => node.className?.split(' ').includes(className)) }
+}
+
+function page() {
+  const context = {
+    document:{createElement:tag => new FakeNode(tag), createTextNode:text => new FakeNode('#text', text)},
+    element:(tag, text, className) => Object.assign(new FakeNode(tag, text), className && {className}),
+    excerpt, isAutopilot, isSupervisor, parseMarkdown,
+    formatTime:() => '10:00', roleLabel:name => name, sharedTask:() => false, selected:'DEMO-1',
+    mascot:() => new FakeNode('svg'), threadBack:{}, renderTool:() => {}, renderLogEvidence:() => {},
+  }
+  runInNewContext([
+    section('function recordKey(', 'function renderTaskPullRequests'),
+    section('// Plain one-line text for list rows', 'let feedScroll'),
+    section('function buildMarkdown(', 'const statusLabels'),
+    section('function messageBody(', 'threadBack.onclick'),
+  ].join('\n'), context)
+  return context.renderEvent
+}
+
+const request = {type:'message', agent:'Usuario', session:'DEMO-1', sessionId:'s1', time:'2026-01-01T10:00:00Z',
+  text:'## Encargo\n\n' + 'Agregá el filtro por fecha a la lista de pedidos. '.repeat(12) + '\n\nÚltimo criterio.'}
+
+test('the assignment starts collapsed, expands on request and stays expanded', () => {
+  const renderEvent = page()
+  const [record] = presentMessages([request])
+  const node = renderEvent(record)
+  const toggle = node.find('button')
+  const body = () => node.named('bubble').children[1]
+  assert.equal(toggle.textContent, 'Ver encargo completo')
+  assert.equal(toggle['aria-expanded'], 'false')
+  assert.equal(toggle.type, 'button')
+  assert.match(toggle.className, /\bpill sm ghost\b/)
+  assert.ok(body().textContent.length <= 321)
+  assert.match(body().textContent, /^Encargo Agregá .*…$/)
+
+  toggle.onclick()
+  assert.equal(toggle.textContent, 'Ver menos')
+  assert.equal(toggle['aria-expanded'], 'true')
+  assert.match(body().textContent, /Último criterio\./)
+  assert.ok(body().find('h4') || body().find('h2') || body().find('h3'))
+
+  const again = renderEvent(presentMessages([request])[0])
+  assert.equal(again.find('button').textContent, 'Ver menos')
+  assert.equal(again.find('button')['aria-expanded'], 'true')
+  assert.match(again.textContent, /Último criterio\./)
+
+  toggle.onclick()
+  assert.equal(toggle.textContent, 'Ver encargo completo')
+  assert.doesNotMatch(body().textContent, /Último criterio\./)
+  assert.equal(renderEvent(record).find('button')['aria-expanded'], 'false')
+})
+
+test('a continued message keeps its time and drops the author', () => {
+  const renderEvent = page()
+  const [first, second] = presentMessages([{...request, agent:'qa', text:'Primero'}, {...request, agent:'qa', text:'Segundo'}])
+  assert.equal(renderEvent(first).find('svg').tag, 'svg')
+  assert.equal(renderEvent(first).find('strong').textContent, 'qa')
+  const node = renderEvent(second)
+  assert.match(node.className, /\bcontinued\b/)
+  assert.equal(node.find('svg'), undefined)
+  assert.equal(node.find('strong'), undefined)
+  assert.equal(node.find('small').textContent, '10:00')
+  assert.match(node.textContent, /Segundo/)
+  assert.equal(node.find('button'), undefined)
+})

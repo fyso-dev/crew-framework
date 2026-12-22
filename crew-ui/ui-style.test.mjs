@@ -146,6 +146,8 @@ test('touch targets keep 44 px against every later or stronger rule', () => {
     respond:button(['.operator-reply'], ['#operator-chat', '.operator-job', '.operator-actions']),
     taskRespond:button(['.operator-reply'], ['#task-chat', '.operator-job', '.operator-actions']),
     catalog:button([], ['#catalog-controls']),
+    assignment:button(['.pill', '.sm', '.ghost'], ['#thread-pane']),
+    toolRow:{tag:'summary', is:[], within:['#thread-pane', '.tool-batch']},
   }
   assert.deepEqual(Object.entries(targets).map(([name, element]) => [name, winner(element, 'min-height')])
     .filter(([, height]) => !(Number.parseFloat(height) >= 44)), [])

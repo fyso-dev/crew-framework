@@ -209,9 +209,7 @@ span.pill.line, a.pill { border-radius:var(--fy-r1); }
 .reply-copy details pre { margin:6px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; }
 .context-heading { margin:0 0 4px; color:var(--fy-mute); font-size:13px; }
 #log-evidence { margin-top:14px; color:var(--fy-mute); font-size:13px; }
-#log-evidence > summary,.tool-batch > summary { margin-bottom:8px; }
-.tool-batch { margin:0 0 14px 42px; color:var(--fy-mute); font-size:12px; }
-.tool-batch .activity { margin-left:0; }
+#log-evidence > summary { margin-bottom:8px; }
 .feed { overflow:auto; min-height:0; background:var(--fy-surface); padding:16px; scroll-padding-block:8px; }
 .timeline { max-width:880px; margin:0 auto; }
 #usage,#instructions { font-size:13px; }
@@ -755,7 +753,6 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
 .activity.tool .tool-source { color:var(--fy-accent-hover); }
 .operator-activity dl { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:2px 4px; }
 .operator-activity dd { text-align:right; }
-@media(max-width:550px) { .tool-batch { margin-left:0; } }
 /* ===== UI polish layer (visual only; overrides above) ===== */
 :root { --fy-ease:140ms cubic-bezier(.2,0,0,1); }
 html { scrollbar-width:thin; scrollbar-color:var(--fy-line-2) transparent; }
@@ -994,7 +991,6 @@ pre, table { max-width:100%; }
 #feed .activity:not(.failed):not(.error):not(.running) { border:0; border-bottom:1px solid var(--fy-line); border-radius:0; background:transparent; padding-inline:0; margin-bottom:0; }
 #feed .activity.tool.crew { background:var(--fy-accent-tint); border-radius:var(--fy-r2); padding-inline:8px; border-bottom-color:transparent; }
 #feed .tool-group { background:transparent; border-radius:0; padding:0; }
-#feed .tool-batch { margin-bottom:8px; }
 /* ===== Refinement pass 4: two-level threads (list, then thread) ===== */
 #operator-global[data-thread=open] > :not(.operator-thread-view) { display:none; }
 .operator-thread-view[hidden], .operator-replying[hidden] { display:none; }
@@ -1070,6 +1066,24 @@ html #conversations.with-thread { grid-template-columns:minmax(0,1fr); grid-temp
 #thread-pane :is(#usage,#instructions) > details > summary { display:flex; align-items:center; padding:4px 0; font-size:12px; line-height:20px; font-weight:500; color:var(--fy-mute); }
 #thread-pane :is(#usage,#instructions) > details > summary:hover { color:var(--fy-accent-hover); }
 #thread-pane :is(#usage,#instructions) > details[open] { padding-bottom:8px; }
+/* Agent conversation: one reading column whose text and tool rows share a left edge, 32px of mascot plus 8px. */
+#thread-pane .timeline { max-width:760px; }
+#thread-pane .message { gap:8px; margin:24px 0 0; }
+#thread-pane .message.continued { margin-top:8px; }
+#thread-pane .message.continued:not(.user) { padding-left:40px; }
+#thread-pane .message:not(.user) .bubble { padding:0; border-radius:0; background:transparent; }
+#thread-pane .message:not(.user) .bubble pre { background:var(--fy-bg); }
+#thread-pane .message.user .bubble { padding:8px 12px; border-radius:var(--fy-r4); background:var(--fy-accent-tint); }
+#thread-pane .bubble > button { margin:4px 0 0 -8px; }
+#thread-pane .system-row { margin:24px 0 0; padding-left:8px; gap:12px; }
+#thread-pane .timeline > .activity { margin:8px 0 0 40px; }
+#thread-pane .tool-batch { margin:8px 0 0 40px; padding:0; background:transparent; color:var(--fy-mute); }
+#thread-pane .tool-batch > summary { display:flex; align-items:center; min-height:28px; margin:0; padding:0; color:var(--fy-mute); white-space:nowrap; }
+#thread-pane .tool-batch > summary:hover { color:var(--fy-accent-hover); }
+#thread-pane .tool-batch > summary > strong { flex:none; font-weight:500; }
+#thread-pane .tool-batch > summary > .tool-stats { min-width:0; overflow:hidden; text-overflow:ellipsis; color:inherit; }
+#thread-pane .tool-batch > summary > .tool-errors { flex:none; }
+#thread-pane .timeline > :is(.message,.system-row,.tool-batch,.activity):first-child { margin-top:0; }
 /* ===== Ticket view: compact chrome so the conversation gets the height ===== */
 main:has(> #conversations:not([hidden])) { overflow-y:auto; gap:8px; }
 main:has(> #conversations:not([hidden])) > #conversations { flex:1 1 auto; min-height:max(55dvh,360px); }
@@ -1127,6 +1141,7 @@ main:has(> #conversations:not([hidden])) :is(#task-chat,#task-handoff) > summary
   #operator-alerts .operator-notice > button, #operator-chat .operator-thread-back, #conversations .operator-thread-back,
   :is(#operator-compose,#task-chat) button[type=submit], :is(#operator-chat,#task-chat) .operator-inline button[type=submit],
   :is(#operator-chat,#task-chat) .operator-actions button { min-height:44px; }
+  #thread-pane .tool-batch > summary { min-height:44px; }
   #catalog-controls button { height:44px; }
 }
 </style>
@@ -4915,7 +4930,7 @@ function renderNative(threads, force = false) {
   threadBack.textContent = '← Volver';
   const events = supervisor ? supervisorMessages : active?.events.filter(event => activity.checked || event.type === 'message').map(event =>
     event.agent === 'Usuario' ? event : {...event,agent:active.agent}) ?? [];
-  sync(nativeTimeline, bundleTools(events), cache.native, supervisor ? 'Todavía no hay mensajes del supervisor en este ticket.'
+  sync(nativeTimeline, supervisor ? bundleTools(events) : presentMessages(bundleTools(events)), cache.native, supervisor ? 'Todavía no hay mensajes del supervisor en este ticket.'
     : active ? 'Esta ejecución todavía no tiene mensajes para mostrar.'
     : !hasLoaded ? 'Buscando la conversación…' : 'Esta conversación no está disponible en el registro reciente.', renderNativeRecord);
   renderUsage(active?.sessionId, threads.map(thread => ({id:thread.sessionId})));
@@ -6308,19 +6323,43 @@ function renderSystemRow(event) {
   return row;
 }
 
+// Open assignments live outside the nodes, so a redraw keeps them open.
+const expandedAssignments = new Set();
+function assignmentParts(event) {
+  const key = recordKey(event);
+  const body = element('div',undefined,'markdown');
+  const toggle = element('button',undefined,'pill sm ghost');
+  toggle.type = 'button';
+  const paint = () => {
+    const open = expandedAssignments.has(key);
+    toggle.textContent = open ? 'Ver menos' : 'Ver encargo completo';
+    toggle.setAttribute('aria-expanded',String(open));
+    body.replaceChildren(...(open ? parseMarkdown(event.text).map(buildMarkdown) : [element('p',excerpt(plainText(event.text),320))]));
+  };
+  toggle.onclick = () => {
+    const closing = expandedAssignments.delete(key);
+    if (!closing) expandedAssignments.add(key);
+    paint();
+    // Collapsing a long text would otherwise leave the reader far below it.
+    if (closing) toggle.scrollIntoView?.({block:'nearest'});
+  };
+  paint();
+  return [body,toggle];
+}
+
 function renderEvent(event) {
   const when = formatTime(event.time);
   if (event.type === 'tool') return renderTool(event,when);
   if (event.type !== 'message') return renderLogEvidence(event);
   if (isAutopilot(event.agent)) return renderSystemRow(event);
   const user = event.agent === 'Usuario';
-  const entry = element('article',undefined,'message' + (user ? ' user' : isSupervisor(event.agent) ? ' lead-message' : ''));
+  const entry = element('article',undefined,'message' + (user ? ' user' : isSupervisor(event.agent) ? ' lead-message' : '') + (event.continued ? ' continued' : ''));
   const bubble = element('div',undefined,'bubble');
   const meta = element('div',undefined,'meta');
-  meta.append(element('strong',roleLabel(event.agent)),
-    element('small',[(!selected || sharedTask(selected)) && event.session,when].filter(Boolean).join(' · ')));
-  bubble.append(meta,messageBody(event.text));
-  entry.append(...(user ? [bubble] : [mascot(event.agent,32),bubble]));
+  if (!event.continued) meta.append(element('strong',roleLabel(event.agent)));
+  meta.append(element('small',[(!selected || sharedTask(selected)) && event.session,when].filter(Boolean).join(' · ')));
+  bubble.append(meta,...(event.assignment ? assignmentParts(event) : [messageBody(event.text)]));
+  entry.append(...(user || event.continued ? [bubble] : [mascot(event.agent,32),bubble]));
   return entry;
 }
 
