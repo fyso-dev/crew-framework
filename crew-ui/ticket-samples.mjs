@@ -98,7 +98,7 @@ function flow(status, step, last, extra = {}) {
     retryReason:status === 'blocked' ? '' : 'Flow is not blocked', attemptId:jobId(step), ...extra}
 }
 
-function payload({reached, running = false, status, run = null, closing, taskLocks = [], queue = []}) {
+function payload({reached, running = false, status, run = null, closing, taskLocks = [], queue = [], queueControl = null, taskHistory = {}}) {
   const conversations = stages.slice(0, reached).map((stage, index) => {
     const current = index === reached - 1
     return {number:index + 1, stage, running:current && running, closing:current ? closing : undefined}
@@ -116,13 +116,13 @@ function payload({reached, running = false, status, run = null, closing, taskLoc
     progress:progress(liveLog, {etendo:false}),
     taskStatuses:{[ticket]:status, ...Object.fromEntries(others.map(other => [other.session, other.status]))},
     taskStatusLabels:labels, taskTransitions:Object.fromEntries(codes.map(code => [code, codes])),
-    taskKeys:{}, sessionGroups:{}, taskRoles:{}, taskHistory:{}, taskRequireEvidence:[], taskRetry:null, taskWorkflowError:null,
+    taskKeys:{}, sessionGroups:{}, taskRoles:{}, taskHistory, taskRequireEvidence:[], taskRetry:null, taskWorkflowError:null,
     instructions:Object.fromEntries(conversations.map(({number, stage}) =>
       [uuid(number), {recorded:{time:at(stage.start), text:assignment(stage.goal)}, role:stage.agent}])),
     usage:Object.fromEntries(conversations.map(({number}) => [uuid(number), {
       ...claudeUsage({input:1200 * number, cacheRead:48000 * number, cacheWrite:9000, output:3100 * number, thinking:400, counted:6, inherited:0},
         {counted:0, inherited:0}), firstObservedInput:11000, peakObservedInput:58000 * number}])),
-    files:{purpose:null, roles:{}}, optimization:{reports:[]}, limits:[], changes:[], archived:[], queue, queueControl:null,
+    files:{purpose:null, roles:{}}, optimization:{reports:[]}, limits:[], changes:[], archived:[], queue, queueControl,
     schedulerControl:null, schedulePreview:[], boardMonitor:{enabled:false}, worktreeReady:[], placements:{}, taskLocks,
     runnerVersion:{server:{}, runner:{}, different:[], unknown:[]},
   }))
@@ -138,8 +138,19 @@ const uncertainLock = {ticket, state:'unknown', cause:'command_mismatch', kind:'
 const waitingReview = {ticket, status:'waiting', verdict:'unreviewed', note:'El PR de ejemplo necesita que alguien revise el check en rojo.'}
 const pendingCheck = {closing:summary + '\n\nLa rama ya está publicada y el check `pruebas-de-muestra` sigue corriendo.\n\nCREW_RESULT: WAIT_CI'}
 
+const repository = 'https://github.com/demo-org/demo-app'
+const review = {ticket, status:'paused', verdict:'changes-requested', pullRequests:[repository + '/pull/42', repository + '/pull/43'],
+  githubIssues:[repository + '/issues/7'],
+  note:'El filtro funciona, pero el aviso del rango invertido no se anuncia a lectores de pantalla. Falta además una prueba del extremo abierto y revisar el texto de la lista vacía.'}
+const delivery = (minutes, status, role, summary) => ({at:at(minutes), status, role, session:uuid(3), summary,
+  evidence:'Pruebas de la lista: 6 correctas.', next:'Corregir el aviso y volver a revisar.'})
+const history = {[ticket]:[delivery(20, 'dev', 'developer', 'Filtro por fecha implementado.'),
+  delivery(27, 'review', 'reviewer', 'Revisión con cambios pedidos.')]}
+const staleLock = {ticket, state:'stale', cause:'pid_not_found', kind:'session', sessionId:uuid(4), pid:4242}
+const daguRun = {runId:'ef000005-0000-4000-8000-000000000005', status:'waiting', stepId:'stage_5', iteration:1}
+
 export const samples = {
-  running:payload({reached:5, running:true, status:'push', run:flow('running', 5, [])}),
+  running:payload({reached:5, running:true, status:'push', run:flow('running', 5, [], {dagu:daguRun})}),
   blocked:payload({reached:5, status:'push', ...redCheck,
     run:flow('blocked', 5, [['blocked', 46]], {reason:'CREW_RESULT: BLOCKED', canRetry:true})}),
   'blocked-no-reason':payload({reached:4, status:'qa', ...redCheck,
@@ -150,4 +161,5 @@ export const samples = {
   'waiting-ci':payload({reached:5, status:'push', ...pendingCheck, run:flow('waiting-ci', 5, [['waiting-ci', 46]], {ciWait})}),
   completed:payload({reached:5, status:'push', run:flow('completed', 5, [['succeeded', 46], ['completed', 46]])}),
   'no-flow':payload({reached:4, status:'qa'}),
+  review:payload({reached:4, status:'qa', queue:[review], queueControl:{paused:false}, taskHistory:history, taskLocks:[staleLock]}),
 }

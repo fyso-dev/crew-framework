@@ -112,13 +112,7 @@ nav { display:flex; flex-direction:column; gap:2px; }
 #task-handoff { display:block; font-size:13px; overflow-wrap:anywhere; }
 #task-handoff > div, #task-handoff > div > details, #task-handoff details > div, #task-handoff .handoff-field { margin-top:8px; }
 #task-handoff .markdown pre { max-height:none; white-space:pre-wrap; overflow-wrap:anywhere; }
-@media(min-width:851px) {
-  main:has(> #task-handoff[open]:not([hidden])) { overflow-y:auto; }
-  main:has(> #task-handoff[open]:not([hidden])) > :is(#conversations,#progress) { min-height:clamp(400px,65dvh,900px); }
-  main:has(> #task-handoff[open]:not([hidden])) > #conversations.stacked.with-thread { min-height:900px; }
-}
 #task-handoff p { margin:4px 0; white-space:pre-wrap; }
-#task-handoff summary { cursor:pointer; color:var(--fy-accent); }
 #sessions .label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font:500 13px/18px var(--fy-font); font-variant-numeric:tabular-nums; }
 .dot { flex:none; width:8px; height:8px; border-radius:var(--fy-pill); background:#8e8d98; }
 .dot.ok { background:var(--fy-ok); } .dot.warn { background:#c26a00; } .dot.down { background:var(--fy-down); }
@@ -128,6 +122,7 @@ main > .split, main > #flows, main > #board, main > #actions, main > #progress, 
 .page-head { padding:0 4px; }
 h1 { font:600 20px/28px var(--fy-display); letter-spacing:-.015em; overflow-wrap:anywhere; }
 .lead { margin:4px 0 0; color:var(--fy-mute); }
+.lead:empty { display:none; }
 
 /* Pills, buttons, cards */
 .pill { display:inline-flex; align-items:center; gap:4px; height:24px; padding:0 8px; border-radius:var(--fy-pill); background:rgba(38,37,45,.07); color:var(--fy-body); font-size:12px; line-height:16px; font-weight:500; white-space:nowrap; }
@@ -163,7 +158,7 @@ span.pill.line, a.pill { border-radius:var(--fy-r1); }
 }
 .split:not(.with-thread) { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr); }
 .pane { min-width:0; min-height:0; display:grid; grid-template-rows:auto minmax(0,1fr); background:var(--fy-surface); border:1px solid var(--fy-line); border-radius:var(--fy-r4); overflow:hidden; }
-.pane.native { grid-template-rows:auto auto minmax(0,1fr) auto; }
+.pane.native { grid-template-rows:auto minmax(0,1fr) auto; }
 .pane-bar { min-height:44px; padding:8px 16px; display:flex; align-items:center; gap:12px; border-bottom:1px solid var(--fy-line); }
 .pane-bar:has(#open-supervisor:not([hidden])) { flex-wrap:wrap; }
 .pane-bar h2 { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -654,13 +649,16 @@ a.stage-step:focus-visible { outline-offset:-2px; }
 #ticket-worktree input, #ticket-worktree select { font:inherit; font-size:13px; padding:4px 6px; }
 .placement-flag { display:inline-block; padding:2px 8px; border-radius:var(--fy-pill); background:var(--fy-down-bg); color:var(--fy-down); font-size:12px; font-weight:600; overflow-wrap:anywhere; }
 .placement-unknown { color:var(--fy-mute); font-size:12px; }
+#task-queue-controls small:empty { display:none; }
 #task-queue-controls { display:flex; align-items:center; justify-content:flex-end; gap:8px; margin-left:auto; }
 #task-queue-controls[hidden] { display:none; }
 #task-queue-controls button { gap:8px; white-space:nowrap; }
 #task-queue-controls .control-icon { font-size:13px; line-height:1; }
-#task-review-result { font-size:13px; color:var(--fy-mute); overflow-wrap:anywhere; }
+#task-review-result { flex:1 1 260px; min-width:0; display:flex; flex-wrap:wrap; align-items:center; gap:0 8px; font-size:13px; color:var(--fy-mute); overflow-wrap:anywhere; }
 #task-review-result summary { cursor:pointer; }
 #task-review-result p { margin:4px 0; white-space:pre-wrap; }
+#task-review-result .review-brief { flex:1 1 0; min-width:120px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#task-review-result details[open] { flex:1 1 100%; }
 #session-controls { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-start; gap:8px 12px; }
 #session-controls[hidden], #session-controls button[hidden] { display:none; }
 #session-feedback:empty { display:none; }
@@ -681,11 +679,6 @@ a.stage-step:focus-visible { outline-offset:-2px; }
 #archived-sessions li span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:var(--fy-mono); }
 .task-header { display:flex; flex-direction:column; align-items:stretch; justify-content:space-between; gap:12px; }
 .task-header-copy { flex:0 0 auto; min-width:0; }
-#personal-note { margin-top:8px; font-size:13px; }
-#personal-note textarea { display:block; width:100%; margin:8px 0; padding:8px; resize:vertical; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); }
-#personal-note .note-meta { display:flex; align-items:center; flex-wrap:wrap; gap:8px; color:var(--fy-mute); }
-main:has(#personal-note[open]:not([hidden])) { overflow-y:auto; }
-main:has(#personal-note[open]:not([hidden])) > #conversations { min-height:340px; }
 @keyframes queue-motion { to { transform:rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { #review-queue .queue-motion { animation:none; } }
 html[data-operator] .shell:has(#operator-chat:not([hidden])) { grid-template-columns:var(--nav-w,220px) minmax(0,1fr) var(--operator-w,300px); }
@@ -876,6 +869,25 @@ summary:focus-visible { border-radius:var(--fy-r1); }
 :is(.task-header,#narrative-pane,#thread-pane,#operator-chat,#review-queue,#archived-sessions) summary::before { content:""; display:inline-block; flex:none; width:6px; height:6px; margin-right:8px; vertical-align:middle; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:translateY(-1px) rotate(-45deg); transition:transform var(--fy-ease); }
 :is(.task-header,#narrative-pane,#thread-pane,#operator-chat,#review-queue,#archived-sessions) details[open] > summary::before,
 #archived-sessions[open] > summary::before { transform:translateY(-2px) rotate(45deg); }
+/* Secondary ticket details: one menu. The panel is fixed and placed by script, so no scrolling ancestor cuts it. */
+#ticket-menu[hidden] { display:none; }
+#ticket-menu > summary { display:flex; align-items:center; justify-content:center; width:32px; height:32px; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); background:var(--fy-surface); font-size:16px; line-height:1; font-weight:600; }
+#ticket-menu > summary::before { content:none; }
+#ticket-menu[open] > summary { background:var(--fy-accent-soft); border-color:transparent; color:var(--fy-accent-hover); }
+.ticket-menu-panel { position:fixed; z-index:20; width:min(360px,calc(100vw - 32px)); max-height:calc(100dvh - 32px); overflow:auto; overscroll-behavior:contain; display:flex; flex-direction:column; gap:8px; padding:12px; background:var(--fy-surface); border:1px solid var(--fy-line-2); border-radius:var(--fy-r4); box-shadow:0 12px 34px rgba(27,19,49,.15); font-size:13px; line-height:20px; overflow-wrap:anywhere; }
+.ticket-menu-panel > * { flex:none; min-width:0; }
+.ticket-menu-panel > :not([hidden]) ~ :not([hidden]) { border-top:1px solid var(--fy-line); padding-top:8px; }
+#ticket-menu details > summary { display:flex; align-items:center; min-height:28px; font-size:13px; line-height:20px; font-weight:500; color:var(--fy-text); }
+#ticket-menu details > summary:hover { color:var(--fy-accent-hover); }
+#ticket-menu .disclosure-title { flex:none; margin-right:8px; }
+#flow-lock, #menu-dagu, .info-hint { color:var(--fy-mute); font-size:12px; line-height:16px; }
+#personal-note textarea { display:block; width:100%; margin:8px 0; padding:8px; resize:vertical; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); }
+#personal-note .note-meta { display:flex; align-items:center; flex-wrap:wrap; gap:8px; color:var(--fy-mute); }
+#info:not(:has(details)) { display:none; }
+#info:has(details) ~ .info-hint { display:none; }
+.ticket-menu-footer { display:flex; flex-wrap:wrap; gap:8px; }
+.ticket-menu-footer:not(:has(button:not([hidden]))) { display:none; }
+
 .crew-card:hover { border-color:var(--fy-line-2); }
 .crew-card > summary { cursor:pointer; border-radius:var(--fy-r2); }
 /* Closed <details> as a flex column added an empty gap row below the summary. */
@@ -998,7 +1010,7 @@ pre, table { max-width:100%; }
 .flow-run { border-left-width:3px; }
 .flow-run[data-status=blocked] { border-left-color:var(--fy-down); background:var(--fy-down-bg); }
 .flow-run[data-status=approval] { border-left-color:var(--fy-warn); }
-.run-head { display:grid; grid-template-columns:28px 104px minmax(0,1fr) minmax(170px,1.3fr) 96px 96px; grid-template-areas:'tog id tpl prog status when'; gap:4px 12px; align-items:center; }
+.run-head { display:grid; grid-template-columns:var(--run-tog,28px) 104px minmax(0,1fr) minmax(170px,1.3fr) 96px 96px; grid-template-areas:'tog id tpl prog status when'; gap:4px 12px; align-items:center; }
 .run-head .flow-toggle { grid-area:tog; }
 .run-id { grid-area:id; font-size:14px; font-weight:600; overflow-wrap:anywhere; }
 .run-tpl { grid-area:tpl; color:var(--fy-mute); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -1022,7 +1034,7 @@ pre, table { max-width:100%; }
 .run-body[hidden] { display:none; }
 .run-body > * { margin:0; }
 @container (max-width:620px) {
-  .run-head { grid-template-columns:28px minmax(0,1fr) auto; grid-template-areas:'tog id status' 'tog tpl when' 'prog prog prog'; }
+  .run-head { grid-template-columns:var(--run-tog,28px) minmax(0,1fr) auto; grid-template-areas:'tog id status' 'tog tpl when' 'prog prog prog'; }
   .run-alert, .run-body { padding-left:0; }
   .tpl-meta.when { margin-left:0; }
 }
@@ -1033,15 +1045,13 @@ pre, table { max-width:100%; }
 #task-editor { display:inline-flex; flex:none; align-items:center; gap:8px; color:var(--fy-mute); font-size:12px; overflow-wrap:anywhere; }
 #task-key { color:var(--fy-text); font-weight:600; }
 #task-status { min-width:140px; }
-#flow-lock { flex:1 1 240px; min-width:0; color:var(--fy-mute); font-size:12px; line-height:16px; }
-#personal-note > summary { display:flex; align-items:center; width:fit-content; font-size:13px; line-height:20px; font-weight:500; color:var(--fy-mute); transition:color var(--fy-ease); }
-#personal-note > summary:hover { color:var(--fy-text); }
+@media(max-width:850px) { #task-status { width:120px; min-width:0; } }
 
 /* Compact disclosure rows */
-:is(#task-chat,#task-handoff) { background:var(--fy-surface); border:1px solid var(--fy-line); border-radius:var(--fy-r2); padding:0 12px; font-size:13px; }
-:is(#task-chat,#task-handoff)[open] { border-radius:var(--fy-r4); padding-bottom:12px; }
-:is(#task-chat,#task-handoff) > summary { display:flex; align-items:center; padding:4px 0; font-size:13px; line-height:22px; font-weight:500; color:var(--fy-text); }
-:is(#task-chat,#task-handoff) > summary:hover { color:var(--fy-accent-hover); }
+#task-chat { background:var(--fy-surface); border:1px solid var(--fy-line); border-radius:var(--fy-r2); padding:0 12px; font-size:13px; }
+#task-chat[open] { border-radius:var(--fy-r4); padding-bottom:12px; }
+#task-chat > summary { display:flex; align-items:center; padding:4px 0; font-size:13px; line-height:22px; font-weight:500; color:var(--fy-text); }
+#task-chat > summary:hover { color:var(--fy-accent-hover); }
 .disclosure-title { font-weight:500; }
 .disclosure-meta { color:var(--fy-mute); font-size:12px; }
 
@@ -1121,9 +1131,6 @@ html #conversations.with-thread { grid-template-columns:minmax(0,1fr); grid-temp
   #thread-pane .pane-bar > div:not(.thread-actions) { grid-template-columns:auto minmax(0,1fr); grid-template-areas:"title status" "sub sub"; }
 }
 #native-mascot { flex:none; display:inline-flex; }
-#thread-pane :is(#usage,#instructions) > details > summary { display:flex; align-items:center; padding:4px 0; font-size:12px; line-height:20px; font-weight:500; color:var(--fy-mute); }
-#thread-pane :is(#usage,#instructions) > details > summary:hover { color:var(--fy-accent-hover); }
-#thread-pane :is(#usage,#instructions) > details[open] { padding-bottom:8px; }
 /* Agent conversation: one reading column whose text and tool rows share a left edge, 32px of mascot plus 8px. */
 #thread-pane .timeline { max-width:760px; }
 #thread-pane .message { gap:8px; margin:24px 0 0; }
@@ -1147,30 +1154,27 @@ html #conversations.with-thread { grid-template-columns:minmax(0,1fr); grid-temp
 main:has(> #conversations:not([hidden])) { overflow-y:auto; gap:8px; }
 main:has(> #conversations:not([hidden])) > #conversations { flex:1 1 auto; min-height:max(55dvh,360px); }
 main:has(> #conversations:not([hidden])) > .task-header { flex-direction:row; flex-wrap:wrap; justify-content:flex-start; align-items:center; gap:8px 12px; padding:0 16px; }
-main:has(> #conversations:not([hidden])) > .task-header::after { content:""; order:2; flex:0 0 100%; height:0; margin-top:-8px; }
 main:has(> #conversations:not([hidden])) .task-header-copy { display:contents; }
-main:has(> #conversations:not([hidden])) :is(h1,#ticket-state) { order:1; }
-main:has(> #conversations:not([hidden])) #lead { order:1; flex:1 1 0; min-width:120px; margin:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; line-height:16px; color:var(--fy-mute); }
-main:has(> #conversations:not([hidden])) #personal-note { order:1; flex:none; margin:0; }
-main:has(> #conversations:not([hidden])) #personal-note[open] { flex:1 1 100%; }
-main:has(> #conversations:not([hidden])) :is(#task-pull-requests,#task-review-result,#ticket-worktree) { order:2; flex:1 1 100%; margin:0; }
-main:has(> #conversations:not([hidden])) :is(#session-controls,#task-queue-controls,#task-chat,#task-handoff) { order:3; flex:0 1 auto; margin:0; }
-main:has(> #conversations:not([hidden])) :is(#task-chat,#task-handoff)[open] { order:4; flex:1 1 100%; }
+main:has(> #conversations:not([hidden])) :is(h1,#heading-detail,#ticket-state,#lead) { order:1; }
+main:has(> #conversations:not([hidden])) h1 { min-width:0; }
+main:has(> #conversations:not([hidden])) #lead { flex:1 1 0; min-width:120px; margin:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; line-height:16px; color:var(--fy-mute); }
+main:has(> #conversations:not([hidden])) :is(#task-chat,#ticket-actions) { order:2; margin-block:0; }
+main:has(> #conversations:not([hidden])) :is(#task-evidence,#ticket-worktree) { order:3; flex:1 1 100%; margin:0; }
+main:has(> #conversations:not([hidden])) #task-chat:not([open]) { flex:1 1 0; min-width:160px; }
+main:has(> #conversations:not([hidden])) #task-chat[open] { order:4; flex:1 1 100%; }
+main:has(> #conversations:not([hidden])) #task-chat > summary { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#heading-detail { min-width:0; max-width:40ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; line-height:20px; color:var(--fy-mute); }
+#heading-detail::before { content:"· "; }
+/* The controls wrap beside the menu button, which never drops to a line of its own. */
+#ticket-actions { display:flex; justify-content:flex-end; align-items:flex-start; gap:8px; min-width:0; margin-left:auto; }
+#ticket-actions:not(:has(> #ticket-controls > :not([hidden]), > #ticket-menu:not([hidden]))) { display:none; }
+#ticket-controls { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:8px; min-width:0; }
+#ticket-menu { flex:none; }
+#task-evidence { display:flex; flex-wrap:wrap; align-items:center; gap:4px 16px; min-width:0; font-size:13px; }
+#task-evidence:not(:has(> :not([hidden]))) { display:none; }
+#task-pull-requests { margin:0; min-width:0; overflow-wrap:anywhere; }
 #crew-strip { display:none !important; }
-/* Thread pane header: one line, info as a compact row */
-#thread-pane #info { display:flex; flex-wrap:wrap; align-items:flex-start; gap:0 16px; min-width:0; max-height:30dvh; overflow:auto; padding:0 16px; border-bottom:1px solid var(--fy-line); }
-#thread-pane #info:not(:has(details)) { display:none; }
-#thread-pane #info > div { min-width:0; flex:0 1 auto; }
-#thread-pane #info > div:has(details[open]) { flex:1 1 100%; }
-#thread-pane #info > div[hidden] { display:none; }
-/* ===== Ticket view: single-row toolbar, one-line alerts ===== */
-main:has(> #conversations:not([hidden])) #session-controls { flex-wrap:nowrap; flex:0 0 auto; }
-main:has(> #conversations:not([hidden])) #flow-lock:not([hidden]) { flex:none; display:inline-grid; place-items:center; max-width:none; width:16px; height:16px; font-size:0; cursor:help; }
-main:has(> #conversations:not([hidden])) #flow-lock:not([hidden])::before { content:"ⓘ"; font-size:15px; line-height:1; color:var(--fy-mute); }
-main:has(> #conversations:not([hidden])) #flow-lock:not([hidden]):hover::before { color:var(--fy-accent); }
-main:has(> #conversations:not([hidden])) :is(#task-chat,#task-handoff):not([open]) { flex:1 1 0; min-width:0; }
-main:has(> #conversations:not([hidden])) :is(#task-chat,#task-handoff) > summary { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-main:has(> #conversations:not([hidden])) :is(#task-chat,#task-handoff) > summary > .disclosure-title { margin-right:8px; }
+/* ===== Ticket view: one-line alerts ===== */
 #ticket-worktree .wt-row:not(:has(input,select,pre)) { flex-wrap:nowrap; min-width:0; min-height:28px; padding:4px 12px; gap:8px; font-size:12px; line-height:16px; }
 #ticket-worktree .wt-row:not(:has(input,select,pre)) > :not(.placement-flag):not(button):not(code) { min-width:0; flex:1 1 0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 #ticket-worktree .wt-row:not(:has(input,select,pre)) > :is(.placement-flag,button) { flex:none; white-space:nowrap; }
@@ -1201,7 +1205,10 @@ main:has(> #conversations:not([hidden])) :is(#task-chat,#task-handoff) > summary
   :is(#operator-compose,#task-chat) button[type=submit], :is(#operator-chat,#task-chat) .operator-inline button[type=submit],
   :is(#operator-chat,#task-chat) .operator-actions button { min-height:44px; }
   #thread-pane .tool-batch > summary, .stage-line .stage-step { min-height:44px; }
-  .stage-toggle { min-width:44px; }
+  .stage-toggle, #thread-new-tab, .flow-strip .flow-help { min-width:44px; }
+  button.flow-toggle, #operator-chat .operator-replying button, #ticket-menu > summary { min-width:44px; min-height:44px; }
+  .flow-run { --run-tog:44px; }
+  #ticket-menu details > summary { min-height:44px; }
   #catalog-controls button { height:44px; }
 }
 </style>
@@ -1246,17 +1253,20 @@ main:has(> #conversations:not([hidden])) :is(#task-chat,#task-handoff) > summary
 <details id="archived-sessions" hidden><summary id="archived-summary"></summary><button type="button" class="pill line" id="restore-uuid-sessions" hidden>Restaurar sesiones UUID</button><ul id="archived-list"></ul></details></aside>
 <div id="nav-resizer" role="separator" aria-orientation="vertical" aria-controls="project-nav" aria-label="Ancho de navegación" tabindex="0" title="Arrastrá para ajustar el ancho. Doble clic o Enter para restablecer"></div>
 <main>
-<div class="page-head task-header"><div class="task-header-copy"><h1 id="heading">Tu equipo está en marcha</h1><span id="ticket-state" class="pill" hidden></span><p class="lead" id="lead"></p><details id="personal-note" hidden>
+<div class="page-head task-header"><div class="task-header-copy"><h1 id="heading">Tu equipo está en marcha</h1><span id="heading-detail" hidden></span><span id="ticket-state" class="pill" hidden></span><p class="lead" id="lead"></p><div id="task-evidence"><p id="task-pull-requests" hidden></p><div id="task-review-result" hidden></div></div><div id="ticket-worktree" hidden aria-live="polite"></div></div>
+<details id="task-chat" class="panel" hidden><summary></summary>
+<div id="operator-destination"><select aria-label="Hilos sin tarea"></select></div>
+</details>
+<div id="ticket-actions"><div id="ticket-controls"><button type="button" class="pill warn" id="note-warning" hidden>Nota sin guardar</button><div id="task-queue-controls" hidden></div><div id="session-controls" hidden><label id="task-editor" hidden><span id="task-key"></span> <select id="task-status"></select></label><button id="verify-merge" type="button" class="pill soft" hidden>Verificar merge y cerrar</button><small id="session-feedback" role="status"></small><button type="button" class="pill soft" id="open-start-session" aria-haspopup="dialog" hidden>Iniciar</button></div></div>
+<details id="ticket-menu" hidden><summary id="ticket-menu-button" aria-label="Más opciones del ticket" title="Más opciones del ticket">⋯</summary>
+<div id="ticket-menu-panel" class="ticket-menu-panel"><small id="flow-lock" hidden></small><details id="personal-note" hidden>
 <summary>Nota personal</summary>
 <textarea rows="4" aria-label="Nota personal de la tarea" aria-describedby="note-scope" autocomplete="off" spellcheck="false"></textarea>
 <div class="note-meta"><span id="note-scope">Solo en este navegador</span><span role="status"></span>
 <button class="pill line sm" type="button" id="note-retry" hidden>Reintentar</button>
 <button class="pill line sm" type="button" id="note-delete">Borrar nota</button></div>
-</details><p id="task-pull-requests" hidden></p><div id="task-review-result" hidden></div><div id="ticket-worktree" hidden aria-live="polite"></div></div><div id="task-queue-controls" hidden></div><div id="session-controls" hidden><label id="task-editor" hidden><span id="task-key"></span> <select id="task-status"></select></label><small id="flow-lock" hidden></small><button id="verify-merge" type="button" class="pill soft" hidden>Verificar merge y cerrar</button><small id="session-feedback" role="status"></small><button type="button" class="pill line" id="archive-session" hidden>Archivar</button><button type="button" class="pill soft" id="open-start-session" aria-haspopup="dialog" hidden>Iniciar</button></div>
-<details id="task-chat" class="panel" hidden><summary></summary>
-<div id="operator-destination"><select aria-label="Hilos sin tarea"></select></div>
-</details>
-<details id="task-handoff" class="panel" hidden><summary>Última entrega</summary><div></div></details></div>
+</details><details id="task-handoff" hidden><summary>Última entrega</summary><div></div></details><div id="info"><div id="instructions"></div><div id="usage"></div></div><small class="info-hint">Los tokens y las instrucciones aparecen al abrir la conversación de un agente.</small><small id="menu-dagu" hidden></small><div class="ticket-menu-footer"><button type="button" class="pill line" id="archive-session" hidden>Archivar</button><div id="task-queue-archive" hidden></div></div></div>
+</details></div></div>
 <section id="ticket-notice" hidden></section>
 <section id="task-gantt" hidden></section>
 <section id="crew-strip" aria-label="Quién está trabajando" hidden></section>
@@ -1276,7 +1286,6 @@ main:has(> #conversations:not([hidden])) :is(#task-chat,#task-handoff) > summary
 <div class="thread-actions"><button class="thread-link" id="switch-supervisor" type="button" hidden>Chat del supervisor</button>
 <a class="thread-link" id="thread-new-tab" target="_blank" rel="noopener noreferrer" aria-label="Abrir conversación en otra pestaña" title="Abrir en otra pestaña" hidden>↗</a>
 <button class="thread-back" id="thread-back" type="button">Volver</button></div></div>
-<div id="info"><div id="instructions"></div><div id="usage"></div></div>
 <div class="feed" id="native-feed"><div class="timeline" id="native-timeline"></div></div>
 <form class="supervisor-form" id="supervisor-form" hidden>
 <ul id="supervisor-questions" aria-label="Preguntas al supervisor" hidden></ul>
@@ -1871,6 +1880,10 @@ function renderReviewQueue() {
   }
   const taskControls = document.querySelector('#task-queue-controls');
   taskControls.replaceChildren();
+  const menuArchive = document.querySelector('#task-queue-archive');
+  const archiveFocused = !!document.activeElement && menuArchive.querySelector('button') === document.activeElement;
+  menuArchive.replaceChildren();
+  menuArchive.hidden = true;
   const task = taskView ? reviewQueue.find(row => row.ticket === selected) : undefined;
   renderReviewResult(task);
   taskControls.hidden = !queueControl || !task;
@@ -1882,7 +1895,7 @@ function renderReviewQueue() {
     icon.setAttribute('aria-hidden','true');
     button.append(icon, element('span', continuing ? 'Continuar' : 'Detener'));
     button.type = 'button';
-    const feedback = element('small', taskFeedback[task.ticket] || task.ticket);
+    const feedback = element('small', taskFeedback[task.ticket] || '');
     feedback.setAttribute('role','status');
     button.onclick = async () => {
       button.disabled = true;
@@ -1914,7 +1927,9 @@ function renderReviewQueue() {
         taskControls.append(element('small', 'No se pudo archivar la tarea.'));
       } finally { archive.disabled = false; }
     };
-    taskControls.append(archive);
+    menuArchive.hidden = false;
+    menuArchive.append(archive);
+    if (archiveFocused) archive.focus({preventScroll:true});
   }
   if (paused.length) {
     const group = element('details');
@@ -2074,6 +2089,12 @@ const pendingBoardIds = () => new Set(Array.isArray(boardReport?.pending) ? boar
 const boardChangeIds = kind => new Set(Array.isArray(boardReport?.changes?.[kind]) ?
   boardReport.changes[kind].map(value => typeof value === 'string' ? value : value?.id).filter(Boolean) : []);
 const boardItemRef = item => [item.repo,item.number ? '#' + item.number : item.id].filter(Boolean).join(' ');
+/** The board item's title, only when a board report the page already loaded has it. */
+function boardItemTitle(task) {
+  const link = flows?.find(run => run.task === task)?.board;
+  const item = link && boardItems().find(entry => entry.id === link.itemId);
+  return typeof item?.title === 'string' ? item.title : '';
+}
 function boardLink(value, label) {
   try {
     const url = new URL(value);
@@ -3199,8 +3220,10 @@ function approvalCard(item,inNotice = false) {
 }
 const stageOpen = new Set();
 let stageNodes, stageLineSignature, taskGanttSignature;
-// The ticket and stage the line was last scrolled for, and where that left it.
-let stageTicket, stageShown, stageScroll = 0;
+// The ticket, stage and width the line was last scrolled for, and where that left it.
+let stageTicket, stageShown, stageWidth, stageScroll = 0;
+// Set by the person's own scrolling only: a resize also moves the line, and must not stop it from following.
+let stageScrolled = false;
 // States that share the current stage's dot.
 const stageDotStates = ['running','approval','waiting-ci','queued'];
 // Built once: the line keeps its scroll and the toggle its focus across polls.
@@ -3208,6 +3231,11 @@ function stagePanel(panel) {
   if (stageNodes) return stageNodes;
   const bar = element('div',undefined,'stage-bar');
   const line = element('ol',undefined,'stage-line');
+  const scrolled = () => { stageScrolled = true; };
+  line.addEventListener('wheel',event => { if (event.deltaX || event.shiftKey) scrolled(); },{passive:true});
+  line.addEventListener('touchmove',scrolled,{passive:true});
+  // On the line itself is its scrollbar; on a stage it is a click.
+  line.addEventListener('pointerdown',event => { if (event.target === line) scrolled(); });
   const toggle = element('button',undefined,'pill line sm stage-toggle');
   toggle.type = 'button';
   toggle.setAttribute('aria-controls','stage-timeline');
@@ -3268,6 +3296,9 @@ function renderTaskGantt(visible) {
   const panel = document.querySelector('#task-gantt');
   const item = visible && selected && flows?.find(run => run.task === taskKey(selected));
   panel.hidden = !item;
+  const dagu = document.querySelector('#menu-dagu');
+  dagu.textContent = item && !progressView() && item.dagu ? daguRunDetails(item.dagu) : '';
+  dagu.hidden = !dagu.textContent;
   if (!item) { stageTicket = undefined; return; }
   const {bar,line,toggle,timeline,board} = stagePanel(panel);
   // Seguimiento keeps its compact timeline; the ticket shows one line, with the full timeline behind the toggle.
@@ -3284,7 +3315,7 @@ function renderTaskGantt(visible) {
   };
 
   // Read before the line changes: a scroll or focus of the person's own is left alone.
-  const untouched = Math.abs(line.scrollLeft - stageScroll) <= 1 && !line.contains(document.activeElement);
+  const untouched = (!stageScrolled || Math.abs(line.scrollLeft - stageScroll) <= 1) && !line.contains(document.activeElement);
   const stages = stageRows(item).filter(row => !row.outside);
   const lineSignature = JSON.stringify([item.task,item.flow,item.step,
     stages.map(({name,status,sessionId,attempts,current}) => [name,status,sessionId,attempts,current])]);
@@ -3301,9 +3332,11 @@ function renderTaskGantt(visible) {
   if (compact) stageTicket = undefined;
   else if (current && line.clientWidth) {
     const shown = [...line.children].indexOf(current);
-    if (item.task !== stageTicket || (shown !== stageShown && untouched)) {
+    if (item.task !== stageTicket || ((shown !== stageShown || line.clientWidth !== stageWidth) && untouched)) {
       line.scrollLeft = Math.max(0,current.offsetLeft + current.offsetWidth - line.clientWidth);
       stageScroll = line.scrollLeft;
+      stageWidth = line.clientWidth;
+      stageScrolled = false;
     }
     stageTicket = item.task;
     stageShown = shown;
@@ -3316,7 +3349,7 @@ function renderTaskGantt(visible) {
   const scroll = timeline.querySelector('.gantt')?.scrollTop ?? 0;
   const chart = flowGantt(item,known,compact);
   replaceKeepingFocus(timeline,[element('strong',item.flow + ' · Paso ' + item.step + ' de ' + item.steps.length),chart,
-    ...item.dagu ? [element('small',daguRunDetails(item.dagu),'muted')] : []],toggle);
+    ...compact && item.dagu ? [element('small',daguRunDetails(item.dagu),'muted')] : []],toggle);
   replaceKeepingFocus(board,item.board ? [boardSync(item.board)] : [],toggle);
   chart.scrollTop = scroll;
   taskGanttSignature = signature;
@@ -3632,14 +3665,25 @@ const noteInput = personalNote.querySelector('textarea');
 const noteFeedback = personalNote.querySelector('[role=status]');
 const noteDelete = document.querySelector('#note-delete');
 const noteRetry = document.querySelector('#note-retry');
+const noteWarning = document.querySelector('#note-warning');
 const noteDrafts = new Map();
-let noteKey;
+let noteKey, noteFailed = false;
+// The note is in the menu: a failure is also said outside it.
+function showNoteWarning() { noteWarning.hidden = personalNote.hidden || !noteFailed; }
+noteWarning.onclick = () => {
+  ticketMenu.open = personalNote.open = true;
+  placeTicketMenu();
+  (noteInput.disabled ? noteRetry : noteInput).focus();
+};
 function noteState(message, failed = false) {
   noteFeedback.textContent = message;
   noteRetry.hidden = !failed;
   noteDelete.disabled = !noteInput.value;
   personalNote.querySelector('summary').textContent = 'Nota personal' +
     (failed ? ' · Sin guardar' : noteInput.value ? ' · Ver nota' : '');
+  noteFailed = failed;
+  noteWarning.textContent = noteInput.disabled ? 'Nota no disponible' : 'Nota sin guardar';
+  showNoteWarning();
 }
 function saveNote() {
   if (!noteKey) return;
@@ -3680,6 +3724,7 @@ window.addEventListener('beforeunload',event => {
 });
 function renderNote(visible) {
   personalNote.hidden = !visible || !selected || !hasLoaded;
+  showNoteWarning();
   if (personalNote.hidden) return;
   const project = document.documentElement.dataset.project || location.pathname;
   const key = 'crew.personal-note.' + JSON.stringify([project,taskKey(selected)]);
@@ -3778,6 +3823,58 @@ function filterSessions(keys) {
   if (taskFilter.value === ':open') return keys.filter(key => filterStatus(key) !== 'done');
   return keys.filter(key => taskFilter.value === ':all' || filterStatus(key) === taskFilter.value);
 }
+// ticket-menu:start
+// Secondary ticket details, in one floating panel.
+const ticketMenu = document.querySelector('#ticket-menu');
+const ticketMenuButton = document.querySelector('#ticket-menu-button');
+const ticketMenuPanel = document.querySelector('#ticket-menu-panel');
+/** Under its button, or above it without room below; always inside the viewport. */
+function placeTicketMenu() {
+  if (!ticketMenu.open) return;
+  const button = ticketMenuButton.getBoundingClientRect();
+  const gap = 4, edge = 16, content = ticketMenuPanel.scrollHeight + 2;
+  const below = innerHeight - edge - button.bottom - gap, above = button.top - gap - edge;
+  const top = Math.max(edge, below >= Math.min(content,320) || below >= above ? button.bottom + gap : button.top - gap - Math.min(content,above));
+  const width = ticketMenuPanel.offsetWidth;
+  ticketMenuPanel.style.left = Math.max(edge, Math.min(button.right - width, document.documentElement.clientWidth - edge - width)) + 'px';
+  ticketMenuPanel.style.top = top + 'px';
+  ticketMenuPanel.style.maxHeight = (innerHeight - edge - top) + 'px';
+}
+/** The menu belongs to one ticket: it leaves with it, and stays as it is while the page refreshes. */
+function showTicketMenu(visible, key) {
+  ticketMenu.hidden = !visible;
+  if (!visible || ticketMenu.dataset.ticket !== key) ticketMenu.open = false;
+  ticketMenu.dataset.ticket = key;
+}
+/** Rebuilds a part of the menu without closing what was opened in it or dropping the focus. */
+function rebuildMenuBox(box, build) {
+  const all = css => [...box.querySelectorAll(css)];
+  const open = all('details').map(details => details.open);
+  const at = all('summary,a').indexOf(document.activeElement);
+  build();
+  all('details').forEach((details,index) => { if (open[index] !== undefined) details.open = open[index]; });
+  if (at >= 0) all('summary,a')[at]?.focus({preventScroll:true});
+}
+ticketMenu.ontoggle = placeTicketMenu;
+// Captured first: Escape closes the menu, not also the conversation behind it.
+addEventListener('keydown',event => {
+  if (!ticketMenu.open || event.key !== 'Escape' || event.isComposing) return;
+  event.preventDefault();
+  event.stopPropagation();
+  ticketMenu.open = false;
+  ticketMenuButton.focus();
+},true);
+addEventListener('pointerdown',event => {
+  if (!ticketMenu.open || ticketMenu.contains(event.target)) return;
+  ticketMenu.open = false;
+  // After the press has moved the focus: only one on nothing focusable sends it back to the button.
+  setTimeout(() => {
+    if (!document.activeElement || document.activeElement === document.body) ticketMenuButton.focus({preventScroll:true});
+  });
+},true);
+addEventListener('resize',placeTicketMenu);
+addEventListener('scroll',event => { if (!ticketMenu.contains(event.target)) placeTicketMenu(); },true);
+// ticket-menu:end
 function renderHandoff() {
   const panel = document.querySelector('#task-handoff');
   const key = taskKey(selected);
@@ -3800,6 +3897,7 @@ function renderHandoff() {
   const summary = panel.firstElementChild;
   const body = panel.lastElementChild;
   const historyOpen = !changed && !!body.querySelector('details[open]');
+  const focused = body.contains(document.activeElement) && document.activeElement.tagName === 'SUMMARY';
   summary.replaceChildren(element('span','Entrega','disclosure-title'),
     element('span',[taskStatusLabels[status] ?? status,latest?.role || role,
       latest?.at && flowDate(latest.at)].filter(Boolean).join(' · '),'disclosure-meta'));
@@ -3831,6 +3929,7 @@ function renderHandoff() {
       details.append(block);
     }
     body.append(details);
+    if (focused) details.querySelector('summary').focus({preventScroll:true});
   }
 }
 function renderSessionControls(showSessions, keys = []) {
@@ -3843,16 +3942,18 @@ function renderSessionControls(showSessions, keys = []) {
   const operator = Boolean(document.documentElement.dataset.operator);
   // Etendo tickets are archived from the review queue; every other session from here.
   const generic = showSessions && !!selected && !(etendo && /^ETP-\d+$/.test(selected));
-  document.querySelector('#task-editor').hidden = !showSessions || !selected || taskFilter.hidden;
   const stored = generic && archived.some(item => item.session === selected);
   const archive = document.querySelector('#archive-session');
   const managed = isFlowOwned(selected);
   const lock = document.querySelector('#flow-lock');
   verifyMerge.hidden = !showSessions || !eligibleMerge();
-  lock.hidden = !managed && !standaloneDenied();
-  lock.textContent = managed ? 'El flujo controla esta tarea. No se permiten cambios manuales de etapa.' : 'El proyecto requiere un flujo para iniciar tareas.';
-  lock.title = lock.textContent;
-  lock.setAttribute('aria-label',lock.textContent);
+  // The stage selector is offered only when it can change something; otherwise the menu says why not.
+  const locked = managed ? 'El flujo controla esta tarea. No se permiten cambios manuales de etapa.'
+    : standaloneDenied() ? 'El proyecto requiere un flujo para iniciar tareas.' : taskWorkflowError;
+  document.querySelector('#task-editor').hidden = !showSessions || !selected || taskFilter.hidden || !!locked;
+  lock.hidden = !locked;
+  lock.textContent = locked || '';
+  showTicketMenu(showSessions && !!(selected || chosenSession || locked), selected);
   archive.hidden = !generic || sharedTask(selected) || managed;
   archive.textContent = stored ? 'Restaurar' : 'Archivar';
   archive.onclick = managed || sharedTask(selected) ? null : () => setArchived(selected, !stored);
@@ -4049,11 +4150,14 @@ function render(force = false) {
   improveCount.hidden = !(optimization.improvements ?? []).length;
   renderTaskPullRequests(showBoard || showActions || showFlows || showImprove || showProgress || showOptimization || showCatalog ? '' : selected);
   document.querySelector('#heading').textContent = showBoard ? 'Tablero' : showActions ? 'Acciones' : showFlows ? 'Flujos' : showImprove ? 'Mejora continua' : showProgress ? 'Seguimiento' : showCatalog ? 'Mi Crew' : showOptimization ? 'Token Saver' : selected || 'Tu equipo está en marcha';
+  const detail = document.querySelector('#heading-detail');
+  detail.textContent = detail.title = showSessions && selected ? boardItemTitle(taskKey(selected)) : '';
+  detail.hidden = !detail.textContent;
   document.querySelector('#lead').textContent = showBoard || showActions ? '' : showFlows ? 'Cada plantilla define los pasos y los roles. El operador puede crearla, editarla o iniciar una ejecución.' : showImprove ? 'Crew aprende de cada ticket: detecta lo que costó de más, propone un cambio chico y comprueba si ayudó.'
     : showProgress ? 'Cómo avanza cada ticket, paso a paso, y quién del equipo se encargó.'
     : showCatalog ? 'Tu equipo: agentes, skills, herramientas y conocimiento, con lo que hizo cada uno.'
     : showOptimization ? 'Reviso cuánto contexto lee tu equipo y te propongo un ahorro concreto, sin aflojar ningún control de entrega.'
-    : selected ? 'Conversaciones y actividad de la tarea.' : 'Elegí una sesión para ver qué hizo cada agente.';
+    : selected ? '' : 'Elegí una sesión para ver qué hizo cada agente.';
   if (!showSessions) {
     document.querySelector('#crew-strip').hidden = true;
     renderQuestions('');
@@ -5132,6 +5236,8 @@ let threadSummaries = {};
 let supervisorMessages = [];
 function showThread() {
   renderNative(visibleThreads);
+  // Without a ticket nothing else renders the header, and the conversation's details are in its menu.
+  if (!selected) showTicketMenu(!!chosenSession || standaloneDenied(), '');
 }
 
 function renderNative(threads, force = false) {
@@ -6380,7 +6486,9 @@ function renderUsage(activeId, ordered) {
   const signature = JSON.stringify([activeId, current, list, selected, limits]);
   if (signature === usageSignature) return;
   usageSignature = signature;
-  const open = box.querySelector('details')?.open ?? false;
+  rebuildMenuBox(box, () => buildUsage(box, current, list));
+}
+function buildUsage(box, current, list) {
   box.hidden = !current && !limits.length;
   box.replaceChildren();
   if (!current && !limits.length) return;
@@ -6399,7 +6507,6 @@ function renderUsage(activeId, ordered) {
   }
   if (!current) return;
   const details = element('details');
-  details.open = open;
   details.append(element('summary', 'Tokens · ' + current.provider + ' · total de la conversación: ' + tokens(current.total)));
   details.append(table([['Concepto','Conversación'], ...columns.map(([key,label]) =>
     [key === 'input' && current.provider === 'Codex' ? 'Entrada (incluye caché)' : key === 'input' ? 'Entrada (sin caché)' : label, tokens(current[key])])]));
@@ -6427,12 +6534,13 @@ function renderInstructions(active) {
   const signature = JSON.stringify([active?.id, info, roleFile, files.purpose]);
   if (signature === instructionsSignature) return;
   instructionsSignature = signature;
-  const open = box.querySelector('details')?.open ?? false;
+  rebuildMenuBox(box, () => buildInstructions(box, active, info, role, roleFile));
+}
+function buildInstructions(box, active, info, role, roleFile) {
   box.hidden = !active;
   box.replaceChildren();
   if (!active) return;
   const details = element('details');
-  details.open = open;
   details.append(element('summary', 'Instrucciones de Crew · ' + (role ? 'rol ' + roleLabel(role) : 'sin rol identificado')));
   const block = (title, note, text) => {
     details.append(element('h3', title), element('p', note));

@@ -150,11 +150,21 @@ test('touch targets keep 44 px against every later or stronger rule', () => {
     toolRow:{tag:'summary', is:[], within:['#thread-pane', '.tool-batch']},
     stageLink:{tag:'a', is:['.stage-step'], within:['.stage-line', '#task-gantt']},
     stageToggle:button(['.pill', '.line', '.sm', '.stage-toggle'], ['#task-gantt']),
+    newTab:{tag:'a', is:['.thread-link', '#thread-new-tab'], within:['#thread-pane']},
+    flowsHelp:button(['.pill', '.line', '.sm', '.flow-help', '#flows-help'], ['#flows', '.flow-strip']),
+    runToggle:button(['.flow-toggle'], ['#flows', '.flow-run', '.run-head']),
+    replyClose:button([], ['#operator-chat', '#operator-compose', '.operator-replying']),
+    menuButton:{tag:'summary', is:['#ticket-menu-button'], within:['.task-header', '#ticket-menu']},
+    menuRow:{tag:'summary', is:[], within:['.task-header', '#ticket-menu', '#personal-note', 'details']},
   }
   assert.deepEqual(Object.entries(targets).map(([name, element]) => [name, winner(element, 'min-height')])
     .filter(([, height]) => !(Number.parseFloat(height) >= 44)), [])
-  // On a narrow panel it is only a chevron: the height alone would leave it too thin.
-  assert.ok(Number.parseFloat(winner(targets.stageToggle, 'min-width')) >= 44)
+  // Icon buttons, and the toggle that is only a chevron on a narrow panel: the height alone would leave them too thin.
+  for (const name of ['stageToggle', 'newTab', 'flowsHelp', 'runToggle', 'replyClose', 'menuButton'])
+    assert.ok(Number.parseFloat(winner(targets[name], 'min-width')) >= 44, name + ' width')
+  // The wider toggle gets its own grid column, so it does not cover the run name beside it.
+  assert.match(declared('.flow-run', touch), /--run-tog:44px/)
+  for (const columns of values(declared('.run-head'), 'grid-template-columns')) assert.match(columns, /^var\(--run-tog,28px\) /)
 })
 
 test('no rule outranks the disabled field colors', () => {
@@ -194,6 +204,6 @@ test('drop shadows are only on menus, dialogs and the floating button', () => {
   for (const {selector, body} of rules(css)) for (const shadow of values(body, 'box-shadow')) {
     // Rings and side bars have no offset-and-blur; they are not elevation.
     if (shadow === 'none' || /^(inset |0 0 0 )/.test(shadow)) continue
-    assert.match(selector, /\.project-popover|#start-session|#board-confirm|\.jump-latest/, shadow)
+    assert.match(selector, /\.project-popover|\.ticket-menu-panel|#start-session|#board-confirm|\.jump-latest/, shadow)
   }
 })

@@ -64,7 +64,9 @@ test('a task without a conversation shows its verdict, short summary and full pl
   assert.equal(detail.open, false)
   assert.equal(detail.querySelector('p').textContent, note)
   assert.equal(detail.querySelector('em'), undefined)
-  assert.equal(node('task-queue-controls').querySelector('button').textContent, 'Archivar')
+  // Archiving is in the ticket menu; continuing and stopping stay in the header.
+  assert.equal(node('task-queue-archive').querySelector('button').textContent, 'Archivar')
+  assert.equal(node('task-queue-controls').querySelector('button'), undefined)
   assert.equal(node('review-queue').querySelector('button').textContent, 'Detener cola')
   assert.equal(node('review-queue').querySelector('button').className, 'pill danger')
 
@@ -80,6 +82,7 @@ test('a task without a conversation shows its verdict, short summary and full pl
   render(row)
   assert.equal(result.hidden, true)
   assert.equal(node('task-queue-controls').hidden, true)
+  assert.equal(node('task-queue-archive').hidden, true)
 })
 
 test('queue links work without a conversation and accept only canonical GitHub PR and issue URLs', () => {

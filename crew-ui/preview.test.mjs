@@ -34,6 +34,14 @@ test('samples cover the states they are named after', () => {
   assert.deepEqual([run.status, run.canRetry, lock.state, entry.status], ['blocked', true, 'unknown', 'waiting'])
   assert.ok(samples.running.progress.some(ticket => ticket.steps.some(step => step.live)))
   assert.deepEqual(samples['no-flow'].flows, [])
+  // What the header and the ticket menu hold besides the flow: links, a review, a last delivery and the queue controls.
+  const {flows, queue:[review], queueControl, taskHistory, taskLocks:[stale]} = samples.review
+  assert.deepEqual(flows, [])
+  assert.ok(review.pullRequests.length && review.githubIssues.length && review.note && queueControl)
+  assert.equal(review.verdict, 'changes-requested')
+  assert.ok(taskHistory['DEMO-1'].length > 1)
+  assert.equal(stale.state, 'stale')
+  assert.ok(samples.running.flows[0].dagu)
 })
 test('stage executions match their conversations', () => {
   for (const [name, sample] of Object.entries(samples)) {

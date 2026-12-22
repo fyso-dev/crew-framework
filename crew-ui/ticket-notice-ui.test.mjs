@@ -40,6 +40,9 @@ class FakeNode {
   // Layout stands in for the browser: entries are 100px wide, and a width is only known where a test sets one.
   clientWidth = 0
   scrollLeft = 0
+  listeners = {}
+  addEventListener(type, handler) { (this.listeners[type] ??= []).push(handler) }
+  emit(type, event) { for (const handler of this.listeners[type] ?? []) handler({target:this, ...event}) }
   get offsetWidth() { return 100 }
   get offsetLeft() { return (this.parent?.children.indexOf(this) ?? 0) * 100 }
   get lastElementChild() { return this.children.at(-1) }
@@ -70,7 +73,7 @@ const approval = {requestId:'request-1', attemptId:'attempt-1', action:'push', t
 const message = (sessionId, time) => ({session:ticket, sessionId, time, type:'message', text:'hola'})
 
 function fixture(run = flow(), {view = ''} = {}) {
-  const nodes = new Map(['ticket-notice', 'ticket-state', 'ticket-worktree', 'task-gantt', 'task-review-result', 'other-view']
+  const nodes = new Map(['ticket-notice', 'ticket-state', 'ticket-worktree', 'task-gantt', 'task-review-result', 'menu-dagu', 'other-view']
     .map(id => [id, new FakeNode('section')]))
   const calls = {projects:0, requests:[], reloads:0, confirmed:true}
   const ctx = {
@@ -637,14 +640,41 @@ test('the line follows the current stage when it changes', () => {
   assert.equal(page.at(2), 50)
 })
 
+/** The scroll inputs of a person, as the line hears them. */
+const scrollBy = {
+  'a sideways wheel':line => line.emit('wheel', {deltaX:-40, deltaY:0}),
+  'a shifted wheel':line => line.emit('wheel', {deltaX:0, deltaY:-40, shiftKey:true}),
+  'a finger':line => line.emit('touchmove'),
+  'the scrollbar':line => line.emit('pointerdown', {target:line}),
+}
+
 test('the line does not move for a person who scrolled it or has focus in it', () => {
-  const scrolled = narrowLine()
-  scrolled.line().scrollLeft = 10
-  assert.equal(scrolled.at(4), 10)
-  assert.equal(scrolled.at(3), 10)
+  for (const [name, act] of Object.entries(scrollBy)) {
+    const scrolled = narrowLine()
+    act(scrolled.line())
+    scrolled.line().scrollLeft = 10
+    assert.equal(scrolled.at(4), 10, name)
+    assert.equal(scrolled.at(3), 10, name)
+  }
   const focused = narrowLine()
   focused.steps()[0].focus()
   assert.equal(focused.at(2), 350)
+})
+
+test('a scroll the person did not make does not stop the line from following', () => {
+  const page = narrowLine()
+  // A window wide enough for the whole line resets its scroll; a click on a stage or a page scroll over it is no sideways scroll.
+  page.line().emit('pointerdown', {target:page.steps()[1]})
+  page.line().emit('wheel', {deltaX:0, deltaY:120})
+  page.line().scrollLeft = 0
+  assert.equal(page.at(4), 250)
+  // The same width again brings the current stage back into view without waiting for the stage to change.
+  page.line().clientWidth = 600
+  page.line().scrollLeft = 0
+  page.draw()
+  page.line().clientWidth = 150
+  page.draw()
+  assert.equal(page.line().scrollLeft, 250)
 })
 
 test('the current stage names its state when the dot alone would not tell it apart', () => {
@@ -672,4 +702,294 @@ test('a follow-up action shows its reason translated', () => {
   const page = fixture()
   const box = page.ctx.completionSummary([{agent:'token-saver', status:'failed', reason:'Could not prepare job'}], new Set())
   assert.match(box.textContent, /No se pudo preparar la ejecución\./)
+})
+
+// The ticket menu.
+
+const menuSource = () => section('// ticket-menu:start', '// ticket-menu:end')
+
+/** The menu code over a button at a given place of a viewport of the given size. */
+function menuPage({width = 1600, height = 1000, button = {top:80, bottom:112, right:1570}, content = 500, extra = '', globals = {}} = {}) {
+  const listeners = {}, timers = [], nodes = new Map()
+  const node = id => {
+    if (!nodes.has(id)) nodes.set(id, new FakeNode('div'))
+    return nodes.get(id)
+  }
+  const menu = node('ticket-menu'), summary = node('ticket-menu-button'), panel = node('ticket-menu-panel'), body = new FakeNode('body')
+  menu.open = false
+  panel.append(node('inside'))
+  menu.append(summary, panel)
+  summary.getBoundingClientRect = () => button
+  Object.defineProperty(panel, 'offsetWidth', {get:() => Math.min(360, width - 32)})
+  panel.scrollHeight = content
+  FakeNode.active = body
+  const ctx = {
+    document:{querySelector:selector => node(selector.slice(1)), documentElement:{clientWidth:width}, body,
+      get activeElement() { return FakeNode.active }},
+    innerHeight:height, setTimeout:run => timers.push(run),
+    addEventListener:(type, handler, capture) => { (listeners[type] ??= []).push({handler, capture}) },
+    ...globals,
+  }
+  runInNewContext(menuSource() + extra, ctx)
+  const emit = (type, event = {}) => {
+    const seen = {prevented:false, stopped:false}
+    for (const {handler} of listeners[type] ?? [])
+      handler({preventDefault:() => { seen.prevented = true }, stopPropagation:() => { seen.stopped = true }, ...event})
+    timers.splice(0).forEach(run => run())
+    return seen
+  }
+  return {ctx, menu, summary, panel, body, node, emit, listeners,
+    open() { menu.open = true; menu.ontoggle?.() }}
+}
+
+test('Escape closes the menu, goes back to its button and reaches nothing else', () => {
+  const page = menuPage()
+  page.open()
+  const seen = page.emit('keydown', {key:'Escape'})
+  assert.equal(page.menu.open, false)
+  assert.equal(FakeNode.active, page.summary)
+  assert.deepEqual(seen, {prevented:true, stopped:true})
+  assert.equal(page.listeners.keydown[0].capture, true)
+  // Closed, or with another key or while composing, Escape is left to whoever has it.
+  assert.deepEqual(page.emit('keydown', {key:'Escape'}), {prevented:false, stopped:false})
+  page.open()
+  assert.deepEqual(page.emit('keydown', {key:'Enter'}), {prevented:false, stopped:false})
+  assert.deepEqual(page.emit('keydown', {key:'Escape', isComposing:true}), {prevented:false, stopped:false})
+  assert.equal(page.menu.open, true)
+})
+
+test('an outside press closes the menu and sends the focus back only when it went nowhere', () => {
+  const page = menuPage()
+  page.open()
+  page.emit('pointerdown', {target:page.node('inside')})
+  assert.equal(page.menu.open, true)
+  page.emit('pointerdown', {target:page.body})
+  assert.equal(page.menu.open, false)
+  assert.equal(FakeNode.active, page.summary)
+  assert.deepEqual({...page.summary.focusOptions}, {preventScroll:true})
+  // A press on another control keeps the focus there.
+  const other = page.node('elsewhere')
+  page.open()
+  FakeNode.active = other
+  page.emit('pointerdown', {target:other})
+  assert.equal(page.menu.open, false)
+  assert.equal(FakeNode.active, other)
+})
+
+test('the panel stays inside the viewport: under its button, or above it without room below', () => {
+  const px = value => Number.parseFloat(value)
+  const wide = menuPage()
+  wide.open()
+  assert.deepEqual([px(wide.panel.style.left), px(wide.panel.style.top), px(wide.panel.style.maxHeight)], [1210, 116, 868])
+  // A phone: the button can be anywhere, even past the left edge once the panel is 358 px wide.
+  const phone = menuPage({width:390, height:844, button:{top:400, bottom:444, right:80}})
+  phone.open()
+  assert.deepEqual([px(phone.panel.style.left), px(phone.panel.style.top), px(phone.panel.style.maxHeight)], [16, 448, 380])
+  const low = menuPage({width:390, height:844, button:{top:760, bottom:804, right:374}})
+  low.open()
+  const top = px(low.panel.style.top), height = px(low.panel.style.maxHeight)
+  assert.ok(top >= 16 && top + Math.min(500 + 2, height) <= 760, String(top))
+  assert.ok(top + height <= 844 - 16)
+  // It follows its button when the page scrolls or the window changes, not when the panel itself scrolls.
+  wide.summary.getBoundingClientRect = () => ({top:40, bottom:72, right:1570})
+  wide.emit('scroll', {target:wide.panel})
+  assert.equal(px(wide.panel.style.top), 116)
+  wide.emit('scroll', {target:wide.body})
+  assert.equal(px(wide.panel.style.top), 76)
+  wide.summary.getBoundingClientRect = () => ({top:80, bottom:112, right:1570})
+  wide.emit('resize')
+  assert.equal(px(wide.panel.style.top), 116)
+})
+
+test('rebuilding a part of the menu keeps what was open in it and the focus', () => {
+  const page = menuPage()
+  const box = new FakeNode('div')
+  const build = () => {
+    const details = new FakeNode('details'), summary = new FakeNode('summary')
+    details.open = false
+    details.append(summary)
+    box.replaceChildren(details)
+  }
+  box.querySelectorAll = selector => box.all().filter(node => selector.split(',').includes(node.tag))
+  build()
+  box.children[0].open = true
+  const before = box.children[0].children[0]
+  before.focus()
+  page.ctx.rebuildMenuBox(box, build)
+  assert.equal(box.children[0].open, true)
+  assert.notEqual(box.children[0].children[0], before)
+  assert.equal(FakeNode.active, box.children[0].children[0])
+})
+
+/** The header controls of one ticket, rendered by the page's own function. */
+function controlsPage({owned = false, strict = false, workflowError = null, ticketKey = 'ETP-123'} = {}) {
+  const globals = {
+    renderHandoff:() => {}, isFlowOwned:() => owned, standaloneDenied:() => strict, taskWorkflowError:workflowError,
+    selected:ticketKey, chosenSession:'', uuidName:/^[0-9a-f-]{36}$/, uuidCount:0, archived:[], archivedSignature:'[]',
+    etendo:true, sharedTask:() => false, eligibleMerge:() => null, verifyMerge:new FakeNode('button'), taskFilter:{hidden:false},
+    setArchived:() => {},
+  }
+  const page = menuPage({extra:section('function renderSessionControls', 'const startDialog'), globals})
+  page.ctx.document.documentElement.dataset = {operator:'1'}
+  page.render = (visible = true) => page.ctx.renderSessionControls(visible, [])
+  return page
+}
+
+test('a flow-owned ticket hides the stage selector and the menu says why it is locked', () => {
+  const page = controlsPage({owned:true})
+  page.render()
+  assert.equal(page.node('task-editor').hidden, true)
+  assert.equal(page.node('flow-lock').hidden, false)
+  assert.equal(page.node('flow-lock').textContent, 'El flujo controla esta tarea. No se permiten cambios manuales de etapa.')
+  assert.equal(page.menu.hidden, false)
+  assert.equal(page.node('open-start-session').hidden, true)
+})
+
+test('an unlocked ticket keeps the stage selector in view, and a strict or broken project locks it', () => {
+  const free = controlsPage()
+  free.render()
+  assert.equal(free.node('task-editor').hidden, false)
+  assert.equal(free.node('flow-lock').hidden, true)
+  assert.equal(free.node('open-start-session').hidden, false)
+  assert.equal(free.node('open-start-session').textContent, 'Iniciar')
+  const strict = controlsPage({strict:true})
+  strict.render()
+  assert.equal(strict.node('task-editor').hidden, true)
+  assert.equal(strict.node('flow-lock').textContent, 'El proyecto requiere un flujo para iniciar tareas.')
+  assert.equal(strict.node('open-start-session').textContent, 'Iniciar supervisor')
+  const broken = controlsPage({workflowError:'No se pudo leer el flujo de tareas.'})
+  broken.render()
+  assert.equal(broken.node('task-editor').hidden, true)
+  assert.equal(broken.node('flow-lock').textContent, 'No se pudo leer el flujo de tareas.')
+  // Without a ticket the menu has nothing of its own, unless it has to explain a lock.
+  const none = controlsPage({ticketKey:''})
+  none.render()
+  assert.equal(none.menu.hidden, true)
+  const noneStrict = controlsPage({ticketKey:'', strict:true})
+  noneStrict.render()
+  assert.equal(noneStrict.menu.hidden, false)
+})
+
+test('a refresh leaves the menu open; another ticket or another view closes it', () => {
+  const page = controlsPage()
+  page.render()
+  page.open()
+  page.render()
+  assert.equal(page.menu.open, true)
+  page.ctx.selected = 'ETP-456'
+  page.render()
+  assert.equal(page.menu.open, false)
+  page.open()
+  page.render(false)
+  assert.equal(page.menu.hidden, true)
+  assert.equal(page.menu.open, false)
+})
+
+/** The personal note code over a browser storage that can be told to fail. */
+function notePage() {
+  const nodes = new Map()
+  const node = id => {
+    if (!nodes.has(id)) nodes.set(id, new FakeNode('div'))
+    return nodes.get(id)
+  }
+  const note = node('personal-note'), parts = {textarea:new FakeNode('textarea'), '[role=status]':new FakeNode('span'), summary:new FakeNode('summary')}
+  parts.textarea.value = ''
+  note.querySelector = selector => parts[selector]
+  const storage = {failing:false, broken:false}
+  const menu = node('ticket-menu')
+  menu.open = false
+  let placed = 0
+  const ctx = {
+    document:{querySelector:selector => node(selector.slice(1)), documentElement:{dataset:{project:'demo'}}},
+    window:{addEventListener:() => {}}, location:{pathname:'/'}, selected:'ETP-123', hasLoaded:true, taskKey:key => key,
+    ticketMenu:menu, placeTicketMenu:() => { placed++ },
+    localStorage:{
+      getItem:() => { if (storage.broken) throw Error('blocked'); return null },
+      setItem:() => { if (storage.failing) throw Error('full') },
+      removeItem:() => {},
+    },
+  }
+  runInNewContext(section('const personalNote = ', 'function normalizeSelection'), ctx)
+  return {ctx, node, menu, note, storage, input:parts.textarea, warning:node('note-warning'), placed:() => placed,
+    render:(visible = true) => ctx.renderNote(visible),
+    type(text) { parts.textarea.value = text; parts.textarea.oninput() }}
+}
+
+test('a note that failed to save says so outside the menu, and leads back to it', () => {
+  const page = notePage()
+  page.render()
+  assert.equal(page.warning.hidden, true)
+  page.storage.failing = true
+  page.type('recordar')
+  assert.equal(page.warning.hidden, false)
+  assert.equal(page.warning.textContent, 'Nota sin guardar')
+  page.render()
+  assert.equal(page.warning.hidden, false)
+  page.render(false)
+  assert.equal(page.warning.hidden, true)
+  page.render()
+  assert.equal(page.warning.hidden, false)
+  page.warning.onclick()
+  assert.deepEqual([page.menu.open, page.note.open, page.placed()], [true, true, 1])
+  assert.equal(FakeNode.active, page.input)
+  page.storage.failing = false
+  page.type('recordar esto')
+  assert.equal(page.warning.hidden, true)
+})
+
+test('notes the browser cannot read are named as unavailable, not as unsaved', () => {
+  const page = notePage()
+  page.storage.broken = true
+  page.render()
+  assert.equal(page.warning.hidden, false)
+  assert.equal(page.warning.textContent, 'Nota no disponible')
+  page.warning.onclick()
+  assert.equal(FakeNode.active, page.node('note-retry'))
+})
+
+test('the Dagu details of a ticket are in the menu, and stay in the Seguimiento timeline', () => {
+  const edit = sample => { sample.flows[0].dagu = {status:'waiting'} }
+  const ticketView = stagePage('blocked', {edit})
+  ticketView.ctx.daguRunDetails = () => 'Dagu · Esperando resultado'
+  ticketView.sample.flows[0].updatedAt = 'again'
+  ticketView.draw()
+  ticketView.toggle().onclick()
+  assert.equal(ticketView.node('menu-dagu').hidden, false)
+  assert.equal(ticketView.node('menu-dagu').textContent, 'Dagu · Esperando resultado')
+  assert.doesNotMatch(ticketView.visible(), /Dagu ·/)
+  const tracking = stagePage('blocked', {edit, view:'progress'})
+  tracking.ctx.daguRunDetails = () => 'Dagu · Esperando resultado'
+  tracking.sample.flows[0].updatedAt = 'again'
+  tracking.draw()
+  assert.match(tracking.visible(), /Dagu · Esperando resultado/)
+  assert.equal(tracking.node('menu-dagu').hidden, true)
+  const without = stagePage('no-flow')
+  assert.equal(without.node('menu-dagu').hidden, true)
+})
+
+test('the title adds the board item title only when the page already has the board report', () => {
+  const items = []
+  const ctx = {flows:[{task:'ETP-1', board:{itemId:'PVTI_1'}}], boardItems:() => items}
+  runInNewContext(section('function boardItemTitle', 'function boardLink'), ctx)
+  assert.equal(ctx.boardItemTitle('ETP-1'), '')
+  items.push({id:'PVTI_2', title:'Otro'}, {id:'PVTI_1', title:'Filtro por fecha'})
+  assert.equal(ctx.boardItemTitle('ETP-1'), 'Filtro por fecha')
+  assert.equal(ctx.boardItemTitle('ETP-9'), '')
+  // The generic text under the title is only for the page without a ticket.
+  assert.doesNotMatch(html, /Conversaciones y actividad de la tarea/)
+})
+
+test('a conversation opened without a ticket brings its tokens and instructions within reach', () => {
+  const shown = []
+  const ctx = {selected:'', chosenSession:'', visibleThreads:[], renderNative:() => {},
+    standaloneDenied:() => false, showTicketMenu:(...args) => shown.push(args)}
+  runInNewContext(section('function showThread', 'function renderNative'), ctx)
+  // Only the conversation pane is rendered again here: the menu they moved to has to follow.
+  ctx.chosenSession = 'de000001'; ctx.showThread()
+  assert.deepEqual([...shown.pop()], [true,''])
+  ctx.chosenSession = ''; ctx.showThread()
+  assert.deepEqual([...shown.pop()], [false,''])
+  // With a ticket the header render decides, and an open menu is left alone.
+  ctx.selected = 'ETP-1'; ctx.chosenSession = 'de000001'; ctx.showThread()
+  assert.deepEqual(shown, [])
 })
