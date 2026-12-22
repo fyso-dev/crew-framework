@@ -43,7 +43,7 @@ import { projectDagu } from './dagu-service.mjs'
 import { validId as validBoardItem } from './board-policy.mjs'
 import * as humanActionStore from './human-actions.mjs'
 import { actionable, idPattern as humanActionId, publicAction, publicQueue, summarize as summarizeHumanActions } from './human-action-view.mjs'
-import { manualCommand, openHumanActionTerminal, TerminalUnavailable } from './human-action-terminal.mjs'
+import { copyCliPrefix, manualCommand, openHumanActionTerminal, TerminalUnavailable } from './human-action-terminal.mjs'
 
 // The Markdown module is inlined so the page stays a single script under the CSP.
 const markdown = (await readFile(new URL('./markdown.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
@@ -429,9 +429,13 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       req.resume(); return json(403, {error:'Forbidden'})
     }
     if (req.method !== (post ? 'POST' : 'GET')) { req.resume(); return json(405, {error:'Method not allowed'}) }
-    const queue = post ? null : await humanActionQueue({fresh:true})
-    if (!post) return queue ? json(200, {enabled:true, ...summarizeHumanActions(queue), omitted:queue.omitted, actions:queue.actions})
-      : json(503, {error:'No se pudo leer la cola de acciones.'})
+    if (!post) {
+      const queue = await humanActionQueue({fresh:true})
+      if (!queue) return json(503, {error:'No se pudo leer la cola de acciones.'})
+      const summary = summarizeHumanActions(queue)
+      const cliPrefix = summary.pending ? await copyCliPrefix(workspace) : undefined
+      return json(200, {enabled:true, ...summary, omitted:queue.omitted, actions:queue.actions, cliPrefix})
+    }
     const chunks = []; let size = 0
     for await (const chunk of req) {
       size += chunk.length

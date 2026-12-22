@@ -1,7 +1,7 @@
 import { spawn as spawnProcess } from 'node:child_process'
 import { constants } from 'node:fs'
 import { access, stat } from 'node:fs/promises'
-import { isAbsolute } from 'node:path'
+import { isAbsolute, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 // Hands one reviewed action ID to the owner's own interactive terminal. The terminal runs
@@ -60,6 +60,20 @@ function cleanEnvironment(env) {
 }
 
 const plain = value => typeof value === 'string' && value.length > 0 && value.length < 4096 && !/[\u0000-\u001f\u007f]/.test(value)
+
+/** Copyable arguments for a POSIX shell on the project host, independent of any terminal app. */
+export async function copyCliPrefix(workspace, {platform = process.platform, nodePath = process.execPath, crewPath = crewScript} = {}) {
+  const unsafe = /[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/u
+  const paths = [nodePath, crewPath, workspace]
+  if (platform === 'win32' || !paths.every(path => plain(path) && posix.isAbsolute(path) &&
+      !unsafe.test(path.replaceAll(' ', '')))) return undefined
+  try {
+    const [node, crew, project] = await Promise.all(paths.map(path => stat(path)))
+    if (!node.isFile() || !crew.isFile() || !project.isDirectory()) return undefined
+    await Promise.all([access(nodePath, constants.X_OK), access(crewPath, constants.R_OK)])
+    return cliArguments(workspace, [], {nodePath, crewPath})
+  } catch { return undefined }
+}
 
 /**
  * The process to start, as a program and an argument array. Throws TerminalUnavailable when this

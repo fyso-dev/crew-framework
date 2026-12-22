@@ -484,7 +484,6 @@ details[open] > summary .more::before { content:"Ocultar"; }
 .action-title { justify-content:space-between; }
 #actions-feedback:empty, #actions-pending:empty { display:none; }
 #actions-feedback:not(:empty) { padding:10px 12px; border-radius:var(--fy-r2); background:var(--fy-warn-bg); color:var(--fy-warn); }
-#actions-feedback code { font:12px var(--fy-mono); user-select:all; }
 #actions-pending, #actions-history-list { display:grid; gap:16px; }
 #actions-history-list { margin-top:12px; }
 .action-why { white-space:pre-wrap; }
@@ -508,6 +507,12 @@ details[open] > summary .more::before { content:"Ocultar"; }
 .action-text { margin:0; padding:8px 10px; background:var(--fy-bg); border-radius:var(--fy-r2); max-height:30dvh; overflow:auto; }
 .action-note { margin:0; font-size:12px; color:var(--fy-mute); }
 .action-warning { padding:8px 10px; border-radius:var(--fy-r2); background:var(--fy-warn-bg); color:var(--fy-warn); font-size:12px; }
+.action-commands > summary { width:fit-content; cursor:pointer; color:var(--fy-accent); font-size:13px; }
+.action-commands > :not(summary) { margin-top:8px; }
+.action-command { display:grid; gap:4px; min-width:0; }
+.action-command > div { display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px; }
+.action-command textarea { width:100%; min-width:0; resize:vertical; padding:7px 8px; border:1px solid var(--fy-line); border-radius:var(--fy-r2); background:var(--fy-bg); color:var(--fy-text); font:12px/1.5 var(--fy-mono); overflow-wrap:anywhere; }
+.action-copy-status:empty { display:none; }
 #actions-history summary { cursor:pointer; color:var(--fy-accent); }
 @media(max-width:850px) {
   #actions .card { padding:12px; }
@@ -1367,7 +1372,7 @@ main:has(> #progress:not([hidden])) #task-chat { grid-column:1 / -1; }
 </section><section id="actions" aria-label="Acciones propuestas" hidden>
 <div class="card">
   <div><h2>Acciones propuestas</h2><small id="actions-summary"></small></div>
-  <p class="action-note">Una propuesta no otorga permisos ni reemplaza una prueba. Ejecutar o rechazar se confirma siempre en una terminal local, después de revisar la acción completa.</p>
+  <p class="action-note">Copiar un comando deja la propuesta pendiente. Revisá la acción completa y confirmá la decisión en una terminal del servidor, localmente o por SSH.</p>
 </div>
 <p id="actions-feedback" role="status"></p>
 <div id="actions-pending"></div>
@@ -2605,6 +2610,71 @@ const quoteExact = value => JSON.stringify(String(value)).replace(hiddenCharacte
 const showExact = value => String(value).replace(/[\u0000-\u0008\u000b-\u001f]/g,hexEscape).replace(hiddenCharacters,hexEscape);
 const humanActionPending = (action, now = Date.now()) => action.status === 'proposed' && Date.parse(action.expiresAt) > now;
 const humanActionView = () => humanActions !== null && new URLSearchParams(location.hash.slice(1)).get('view') === 'actions';
+const humanActionId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const shellWord = word => /^[\w./-]+$/.test(word) ? word : "'" + word.replaceAll("'", "'\\''") + "'";
+
+function humanActionCliPrefix(value) {
+  if (!Array.isArray(value) || value.length !== 5 || value[2] !== 'actions' || value[3] !== '--state-root') return null;
+  const absolutePath = path => typeof path === 'string' && path.startsWith('/') && path.length <= 4096 &&
+    !/[\u0000-\u001f]/.test(path) && showExact(path) === path;
+  return [value[0],value[1],value[4]].every(absolutePath) ? value : null;
+}
+function humanActionCommand(action, decision) {
+  const id = action?.id;
+  if (typeof id !== 'string' || humanActionId.exec(id)?.[0] !== id || !['run','reject'].includes(decision) ||
+      humanActionList?.revision !== humanActions?.revision || !humanActionPending(action)) return null;
+  const recorded = humanActionList?.actions.find(item => item.id === id);
+  if (!recorded || !humanActionPending(recorded)) return null;
+  const prefix = humanActionCliPrefix(humanActionList.cliPrefix) ?? ['crew','actions'];
+  return [...prefix,decision,id].map(shellWord).join(' ');
+}
+function humanActionCommands(action) {
+  const run = humanActionCommand(action,'run'), reject = humanActionCommand(action,'reject');
+  if (!run || !reject) return null;
+  const details = element('details',undefined,'action-commands');
+  details.append(element('summary','Copiar comando'),element('p',humanActionCliPrefix(humanActionList.cliPrefix) ?
+    'Pegá el comando en una terminal del servidor de este proyecto, localmente o por SSH.' :
+    'Pegá el comando en una terminal abierta en la carpeta del proyecto y confirmá allí.','action-note'));
+  const status = element('p',undefined,'action-note action-copy-status');
+  status.setAttribute('role','status');
+  for (const [decision,label,command] of [['run',action.kind === 'manual' ? 'Registrar como hecha' : 'Ejecutar',run],['reject','Rechazar',reject]]) {
+    const row = element('div',undefined,'action-command');
+    const text = element('textarea');
+    text.readOnly = true;
+    text.rows = 2;
+    text.spellcheck = false;
+    text.value = command;
+    text.setAttribute('aria-label','Comando para ' + label.toLowerCase());
+    const controls = element('div');
+    const button = element('button','Copiar para ' + label.toLowerCase(),'pill line sm action-copy');
+    button.type = 'button';
+    button.onclick = async event => {
+      if (!event.isTrusted) return;
+      const current = () => humanActionCommand(action,decision) === command;
+      if (!current()) {
+        status.textContent = 'La propuesta ya no está vigente o la cola cambió.';
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(command);
+        status.textContent = 'Comando copiado. Pegalo en tu terminal.';
+      } catch {
+        if (!current()) {
+          status.textContent = 'La propuesta ya no está vigente o la cola cambió.';
+          return;
+        }
+        text.focus();
+        text.select();
+        status.textContent = 'Comando seleccionado. Copialo y pegalo en tu terminal.';
+      }
+    };
+    controls.append(button);
+    row.append(controls,text);
+    details.append(row);
+  }
+  details.append(status);
+  return details;
+}
 // Stored values keep their exact form (strings quoted, argv as one inline array); only our own labels are plain text.
 function actionValue(value) {
   if (Array.isArray(value) && value.every(item => typeof item === 'string')) return element('code','[' + value.map(quoteExact).join(', ') + ']');
@@ -2687,12 +2757,15 @@ function humanActionCard(action, pending, now) {
       buttons.append(button);
     }
     card.append(buttons);
+    const commands = humanActionCommands(action);
+    if (commands) card.append(commands);
   }
   return card;
 }
 function renderHumanActions() {
   const actions = humanActionList?.actions ?? [], now = Date.now();
-  const signature = JSON.stringify([humanActionList?.revision,actions.map(action => humanActionPending(action,now))]);
+  const signature = JSON.stringify([humanActions?.revision,humanActionList?.revision,humanActionList?.cliPrefix,
+    actions.map(action => humanActionPending(action,now))]);
   if (signature === humanActionSignature) return;
   humanActionSignature = signature;
   const pending = actions.filter(action => humanActionPending(action,now));
@@ -2727,7 +2800,8 @@ async function loadHumanActions() {
     const response = await fetch('human-actions',{cache:'no-store',headers:{'X-Crew-Request':'human-actions'}});
     const body = await response.json().catch(() => null);
     if (!response.ok || body?.enabled !== true || !Array.isArray(body.actions)) throw Error();
-    humanActionList = {revision:body.revision,actions:body.actions,omitted:Number.isInteger(body.omitted) ? body.omitted : 0};
+    humanActionList = {revision:body.revision,actions:body.actions,omitted:Number.isInteger(body.omitted) ? body.omitted : 0,
+      cliPrefix:humanActionCliPrefix(body.cliPrefix)};
     humanActionNode('actions-feedback').textContent = '';
   } catch {
     humanActionNode('actions-feedback').textContent = 'No se pudo leer la cola de acciones. Se reintentará.';
@@ -2760,16 +2834,14 @@ async function requestHumanTerminal(event, action, decision) {
     const response = await fetch('human-actions/terminal',{method:'POST',cache:'no-store',
       headers:{'Content-Type':'application/json','X-Crew-Request':'human-actions'},body:JSON.stringify({id:action.id,decision})});
     const body = await response.json().catch(() => null);
-    if (!response.ok) throw Object.assign(Error(),{shown:typeof body?.error === 'string' ? body.error : 'No se pudo abrir la terminal.',manual:body?.manual});
+    if (!response.ok) throw Object.assign(Error(),{shown:typeof body?.error === 'string' ? body.error : 'No se pudo abrir la terminal.'});
     humanActionOpened.set(action.id,Date.now());
     setTimeout(() => { humanActionOpened.delete(action.id); humanActionSignature = undefined; renderHumanActions(); },humanActionPause);
     feedback.textContent = 'Se abrió una terminal local. Revisá allí la acción completa y confirmá o cancelá; esta página no decide nada.';
   } catch (error) {
     // Whatever went wrong, nothing was run, approved or rejected from this page.
     feedback.textContent = (error.shown ?? 'No se pudo pedir la terminal.') + ' No se ejecutó nada.';
-    if (/^crew actions (?:run|reject) [0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(error.manual ?? '')) {
-      feedback.append(' Desde la carpeta del proyecto, ejecutá ',element('code',error.manual),'.');
-    }
+    if (humanActionCommand(action,decision)) feedback.append(' Usá «Copiar comando» en la tarjeta para continuar desde tu terminal.');
   } finally {
     humanActionBusy = false;
     humanActionSignature = undefined;

@@ -331,7 +331,11 @@ test('stdout is mirrored to the owner and kept redacted; a failing command is re
 test('anything but the exact typed confirmation leaves the action untouched', {skip}, async () => {
   const p = project()
   const record = await propose(p)
-  for (const answer of ['yes\n', '\n', 'y\n', `run ${short(record.id).toUpperCase()}\n`, `run ${short(record.id)} extra\n`, 'reject ' + short(record.id) + '\n', '\u0004']) {
+  const token = short(record.id)
+  const uppercaseToken = token.toUpperCase()
+  const wrongCase = uppercaseToken === token ? `RUN ${token}\n` : `run ${uppercaseToken}\n`
+  const invalidAnswers = ['yes\n', '\n', 'y\n', wrongCase, `run ${token} extra\n`, `reject ${token}\n`, '\u0004']
+  for (const answer of invalidAnswers) {
     const result = await human(p, ['actions', 'run', record.id], [{expect: 'Type "run', send: answer}])
     assert.equal(result.exit, 2, `${JSON.stringify(answer)}: ${result.output}`)
     assert.match(result.output, /Nothing was changed/)

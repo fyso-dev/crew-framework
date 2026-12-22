@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
 import {startGlobalUi} from './server.mjs'
-import {TerminalUnavailable} from './human-action-terminal.mjs'
+import {crewScript, TerminalUnavailable} from './human-action-terminal.mjs'
 
 // The queue reader and the terminal opener are recording stubs: no real store is read and no terminal is ever opened.
 const future = '2030-01-01T00:00:00Z'
@@ -18,7 +18,7 @@ const record = (number, extra = {}) => ({
   expectedProof:'Exit code 0', expiresAt:future, status:'proposed', result:null, ...extra,
 })
 
-async function fixture(t, {records, failList = false, open} = {}) {
+async function fixture(t, {records, failList = false, open, projectNames = []} = {}) {
   const workspace = await realpath(await mkdtemp(join(tmpdir(), 'crew-human-http-')))
   const state = join(workspace, '.crew')
   const previous = Object.fromEntries(['CREW_UI_PORT', 'CREW_SCHEDULER', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME'].map(key => [key, process.env[key]]))
@@ -31,6 +31,12 @@ async function fixture(t, {records, failList = false, open} = {}) {
   await mkdir(join(state, 'agents'), {recursive:true})
   await writeFile(join(state, 'agents', 'developer.md'), '# Developer\n')
   await writeFile(join(state, 'live.log'), '')
+  const projects = projectNames.map(name => join(workspace,name))
+  for (const project of projects) {
+    await mkdir(join(project,'.crew'),{recursive:true})
+    await writeFile(join(project,'.crew','live.log'),'')
+  }
+  if (projects.length) await writeFile(join(state,'global-projects.json'),JSON.stringify(projects),{mode:0o600})
   Object.assign(process.env, {CREW_UI_PORT:'0', CREW_SCHEDULER:'0', CLAUDE_CONFIG_DIR:join(workspace, 'claude'), CODEX_HOME:join(workspace, 'codex')})
   const store = records ?? []
   const reads = [], opened = []
@@ -44,11 +50,12 @@ async function fixture(t, {records, failList = false, open} = {}) {
   }
   server = await startGlobalUi(workspace, {dev:true, mode:'--claude', humanActionServices:{actions, openTerminal}})
   const origin = 'http://127.0.0.1:' + server.address().port
-  const link = origin + '/projects/' + createHash('sha256').update(workspace).digest('hex').slice(0, 16) + '/'
-  const call = (path, {method = 'GET', headers = {}, body} = {}) => new Promise((resolve, reject) => {
+  const projectLink = project => origin + '/projects/' + createHash('sha256').update(project).digest('hex').slice(0,16) + '/'
+  const link = projectLink(workspace)
+  const call = (path, {method = 'GET', headers = {}, body, project = workspace} = {}) => new Promise((resolve, reject) => {
     const sent = {origin, 'x-crew-request':'human-actions', 'sec-fetch-site':'same-origin', ...(method === 'POST' ? {'content-type':'application/json'} : {}), ...headers}
     for (const key of Object.keys(sent)) if (sent[key] === undefined) delete sent[key]
-    const req = httpRequest(new URL(link + path), {method, headers:sent}, res => {
+    const req = httpRequest(new URL(projectLink(project) + path), {method, headers:sent}, res => {
       const chunks = []
       res.on('data', chunk => chunks.push(chunk))
       res.on('end', () => {
@@ -60,7 +67,7 @@ async function fixture(t, {records, failList = false, open} = {}) {
     req.end(body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body))
   })
   const post = (body, headers) => call('human-actions/terminal', {method:'POST', body, headers})
-  return {workspace, state, store, reads, opened, call, post, link}
+  return {workspace, state, store, reads, opened, call, post, link, projects}
 }
 
 test('events carry only counts; the list is read on demand and keeps only known fields', async t => {
@@ -75,6 +82,7 @@ test('events carry only counts; the list is read on demand and keeps only known 
   assert.equal(body.humanActions.pending, 1)
   assert.equal(body.humanActions.total, 2)
   assert.doesNotMatch(events.text, /SECRET|hunter2/)
+  assert.doesNotMatch(events.text, /cliPrefix/)
 
   const list = await call('human-actions')
   assert.equal(list.status, 200)
@@ -88,6 +96,32 @@ test('events carry only counts; the list is read on demand and keeps only known 
   assert.deepEqual(queue.actions[1].result, {exitCode:0, actor:{user:'owner', uid:501}, at:'2026-12-02T10:00:00Z', stdoutTail:'password=[oculto]\nok',
     sessionId:'session:abc-1', note:'Checked by hand'})
   assert.ok(reads.every(([, args]) => args.workspace === workspace && args.state === state))
+})
+
+test('the protected list supplies only trusted copy arguments for the selected project', {skip:process.platform === 'win32'}, async t => {
+  const proposed = record(1, {title:'$(untrusted)', payload:{argv:['/untrusted/node','run','another-action'],cwd:'/untrusted/workspace'},
+    cliPrefix:['/untrusted/node','/untrusted/script','actions','--state-root','/untrusted/workspace']})
+  const {call, projects:[project, invisible], workspace, store, reads, opened} = await fixture(t, {
+    records:[proposed], projectNames:["Crew owner's other project",'hidden\u200bpath']
+  })
+  const before = JSON.stringify(store)
+  const selected = await call('human-actions',{project})
+  assert.equal(selected.status,200)
+  assert.deepEqual(selected.json().cliPrefix,[process.execPath,crewScript,'actions','--state-root',project])
+  assert.deepEqual((await call('human-actions')).json().cliPrefix,[process.execPath,crewScript,'actions','--state-root',workspace])
+  assert.equal((await call('human-actions',{project:invisible})).json().cliPrefix,undefined)
+  const refused = await call('human-actions',{project,headers:{'sec-fetch-site':'cross-site'}})
+  assert.equal(refused.status,403)
+  assert.equal(refused.json().cliPrefix,undefined)
+  assert.ok(reads.every(([operation]) => operation === 'list'))
+  assert.deepEqual(opened,[])
+  assert.equal(JSON.stringify(store),before)
+
+  proposed.expiresAt = past
+  const expired = (await call('human-actions',{project})).json()
+  assert.equal(expired.pending,0)
+  assert.equal(expired.actions.length,1)
+  assert.equal(expired.cliPrefix,undefined)
 })
 
 test('a crew-session keeps only a well-formed pinned target from the record; other kinds and payload look-alikes never pass', async t => {
