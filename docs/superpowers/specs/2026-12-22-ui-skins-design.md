@@ -56,7 +56,7 @@ Corners 2, 3 and 4 px; pills 3 px. Controls 28 px and compact controls 24 px. Fo
 
 ## Constraints
 
-- Text and status pairs reach 4.5:1 in every skin; control borders and focus rings reach 3:1 in VS Code. Status is never color alone.
+- Text and status pairs reach 4.5:1 in every skin; focus rings reach 3:1. Control borders stand out at least as much as in Crew (about 1.6:1; VS Code's `line-2` gives 1.7:1). Status is never color alone.
 - Touch controls stay 44 px in every skin. Text stays at 12 px or more.
 - UI text in Spanish with voseo. No new dependency, no `!important`, no network request.
 
