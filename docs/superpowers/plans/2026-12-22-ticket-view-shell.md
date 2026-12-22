@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- UI text is Spanish with voseo. Code, commits and docs are English.
+- UI text is neutral Spanish, without voseo. Code, commits and docs are English.
 - No framework, build step, endpoint, permission or stored-data change.
 - Consolidate the rules of each component touched. Add no override pass and no `!important`.
 - Ticket, global and task-less threads keep separate messages and drafts. A message never goes to a destination other than the one shown.

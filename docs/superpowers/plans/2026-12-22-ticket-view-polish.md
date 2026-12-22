@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- UI text is Spanish with voseo. Code, commits and docs are English.
+- UI text is neutral Spanish, without voseo. Code, commits and docs are English.
 - No framework, build step, new font, dark theme, endpoint or stored-data change.
 - Consolidate the rules of each component touched. Add no override pass and no `!important`.
 - Scope message changes to `#thread-pane`; `.bubble`, `.pill` and `.thread-row` are shared with other views.
