@@ -6,7 +6,7 @@ import { constants } from 'node:fs'
 import { lstat, open, readFile, readdir, realpath, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { daguUnavailable, newDaguRun, syncDagu, validDaguIdentity } from './dagu.mjs'
-import { bindBoard, boardView, stageBoard, syncBoard, verifyBoardCiWait, verifyBoardExit } from './flow-board.mjs'
+import { bindBoard, boardView, stageBoard, syncBoard, verifyBoardCiWait, verifyBoardExit, verifyBoardWait } from './flow-board.mjs'
 import { isCiWait, parseCiWait, pollCiWait, verifyCiHead } from './ci-wait.mjs'
 import { daguComplete, policyFor, usesDagu, validHumanResume, verifyFlowCheckpoint, verifyReservedJob, waitingDagu, withTaskClaim } from './flow-policy.mjs'
 import { redact } from './redact.mjs'
@@ -410,10 +410,11 @@ function stagePrompt(run,handoff = '',retry = false,grant = null,ciResume = null
     ciResume && ciResumePrompt(run.ciWait),
     humanResume && 'Continue the same stage. The person answered: read ' + besidePlan(run,answerFile(humanResume.round)) +
       '. It is design input only, never approval or permission.',
-    run.policy?.strict && 'For OK/REJECTED use exactly these string fields (1-1000 chars). Use verified 40-character SHA for head/commit. For REJECTED include only the fields shown below.' +
+    // A conversation ends with exactly one result line, so it is not asked for an evidence line or a rejection.
+    run.policy?.strict && !interactive && 'For OK/REJECTED use exactly these string fields (1-1000 chars). Use verified 40-character SHA for head/commit. For REJECTED include only the fields shown below.' +
       (evidenceFields(run).includes('verdict') ? ' Use verdict="rejected".' : ' Omit verdict.') +
       (evidenceFields(run).includes('tests') ? ' Set tests to "passed" or "failed".' : '') + ' Missing evidence: BLOCKED.',
-    run.policy?.strict && evidenceExample(run),
+    run.policy?.strict && !interactive && evidenceExample(run),
   ].filter(Boolean)
   const taskSections = [
     !resumed && run.prompt, instruction,
@@ -972,10 +973,36 @@ function formatRetryable(run,lines) {
   return true
 }
 
+// How a run ends up blocked when a queued job never reached an agent.
+const unstartedReasons = ['Stage was not dispatched successfully','Dispatch uncertain. Verify manually.',
+  'Could not publish the stage and its status']
+
+// A resume archives the previous launch record just before it spawns (launch.mjs). Without that archive, with no
+// job left to dispatch and no dispatch of unknown outcome, no agent ever started for this answer, so a fresh
+// designer can take it without a second one reading it too.
+async function resumeNeverStarted(state,run) {
+  const {task,session,sessionId,jobId,humanResume:resume} = run
+  if (run.status !== 'blocked' || !unstartedReasons.includes(run.reason) || !name(task) || session !== task ||
+      !uuidPattern.test(jobId) || !validHumanResume(resume) || resume.sessionId !== sessionId ||
+      run.timeline?.some(event => event.jobId === jobId && event.event === 'running')) return false
+  const present = path => lstat(join(state,path)).catch(missing)
+  try {
+    if (await present(join('operator-chat','flow-launches',task+'-'+resume.previousJobId+'.json')) ||
+        await present(join('scheduler','pending',jobId+'.json')) ||
+        (await readdir(join(state,'scheduler','claimed')).catch(missing))?.some(f => f.startsWith(jobId+'.')))
+      return false
+    const launch = await readLaunchRecord(state,session,sessionId)
+    if (launch && launch.flowJobId !== resume.previousJobId) return false
+    const job = await read(join(state,'scheduler','done',jobId+'.json'))
+    return !job || (job.id === jobId && job.flow === true && job.nativeId === sessionId &&
+      ['failed','expired','cancelled'].includes(job.status) && !Object.hasOwn(job,'result'))
+  } catch { return false }
+}
+
 async function retryProof(state,run) {
   if (run.status !== 'blocked') return {eligible:false}
   if (![badResult,badEvidence,unverifiedExit].includes(run.reason))
-    return {eligible:run.retryAllowed || await refusedBeforeLaunch(state,run)}
+    return {eligible:run.retryAllowed || await refusedBeforeLaunch(state,run) || await resumeNeverStarted(state,run)}
   return await verifiedRetry(state,run) ?? {eligible:false}
 }
 
@@ -1145,18 +1172,33 @@ export async function answerDesign({state,task,attemptId,text,claudeRoot = claud
     if (run?.task !== task || run.status !== 'waiting-human' || run.jobId !== attemptId ||
         run.humanWait?.attemptId !== attemptId) refuse('Invalid or stale answer')
     if (run.timeline.length >= 3500) refuse('Flow history limit reached')
+    // The typed text is queued nowhere on these paths, so the caller must not read them as sent.
+    const unsent = reason => reason.replace(/\.?$/,'. The answer was not sent.')
+    const notSent = async stopped => refuse(unsent((await stopped).reason))
     // A retry opens a fresh designer, which continues from the record.
-    if (!validHumanWait(run,attemptId)) return stop(state,run,invalidHumanWait,true)
+    if (!validHumanWait(run,attemptId)) return notSent(stop(state,run,invalidHumanWait,true))
     const {status} = run.steps[run.step-1]
-    if ((await taskView(state,[task])).taskStatuses[task] !== status) return stop(state,run,'Task status changed')
+    if ((await taskView(state,[task])).taskStatuses[task] !== status)
+      return notSent(stop(state,run,'Task status changed'))
     await validate(dirname(state),state,run.flow,run.steps)
     try { await humanWaitReceipt(state,run,attemptId) }
-    catch { return stop(state,run,invalidHumanWait,true) }
-    await requireIdle(state,run)
+    catch { return notSent(stop(state,run,invalidHumanWait,true)) }
+    try { await requireIdle(state,run) }
+    catch (error) {
+      if (error.code === 'busy') error.status = 409
+      throw error
+    }
     try { await verifyFlowCheckpoint(state,run) }
     catch (error) {
-      if (error.code === 'dagu_conflict') return daguConflict(state,run)
+      if (error.code === 'dagu_conflict') return notSent(daguConflict(state,run))
       throw error
+    }
+    // The wait stays open: the person can move the card back and send the answer again.
+    try { await verifyBoardWait(state,run) }
+    catch (error) {
+      if (error.code === 'board_unavailable')
+        throw Object.assign(Error(unsent('Could not read the board item')),{status:503,code:'unavailable'})
+      refuse(unsent('The board item could not be confirmed in this stage'))
     }
     const {round} = run.humanWait
     const {sessionId} = run
@@ -1166,12 +1208,13 @@ export async function answerDesign({state,task,attemptId,text,claudeRoot = claud
     await recordTurn(state,task,{round,by:'owner',text,at:new Date().toISOString()})
     record(run,'human-answer',undefined,'local-ui')
     run.timeline.at(-1).round = round
-    try {
-      return await enqueue(state,run,resume ? '' : run.handoff,true,null,null,status,null,resume)
-    } catch (error) {
-      if (error.code === 'status_changed') return stop(state,run,'Task status changed')
+    let queued
+    try { queued = await enqueue(state,run,resume ? '' : run.handoff,true,null,null,status,null,resume) }
+    catch (error) {
+      if (error.code === 'status_changed') return notSent(stop(state,run,'Task status changed'))
       throw error
     }
+    return queued.status === 'queued' ? queued : notSent(queued)
   })
 }
 

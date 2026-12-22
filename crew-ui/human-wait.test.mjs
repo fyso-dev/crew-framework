@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {existsSync} from 'node:fs'
-import {appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile} from 'node:fs/promises'
+import {appendFile, chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
@@ -17,9 +17,10 @@ import {checkRecoveryRoute} from './flow-recovery.mjs'
 import {advanceCiWaits, advanceFlows, answerDesign, flowViews, retryFlow, saveFlow, startFlow} from './flows.mjs'
 import {parseHumanWait} from './human-wait.mjs'
 import {archiveFlowLaunchRecord, readLaunchRecord, writeLaunchRecord} from './operator.mjs'
-import {approvePlan, readPlan} from './plan-approval.mjs'
-import {createDispatcher, listJobs, runDue} from './scheduler.mjs'
-import {taskView} from './task-status.mjs'
+import {approvePlan, readPlan, writeBesidePlan} from './plan-approval.mjs'
+import {cancelJob, createDispatcher, listJobs, runDue} from './scheduler.mjs'
+import {acquireLock} from './task-locks.mjs'
+import {setTaskStatus, taskView} from './task-status.mjs'
 
 const task = 'sample-42'
 const crewCli = fileURLToPath(new URL('../crew.mjs', import.meta.url))
@@ -29,7 +30,35 @@ const question = text => () => text + '\nCREW_RESULT: WAIT_HUMAN\n'
 const planReady = 'The plan is complete.\nCREW_PLAN_READY: {"summary":"Limit per company"}\nCREW_RESULT: WAIT_HUMAN\n'
 const json = async path => JSON.parse(await readFile(path,'utf8'))
 
-async function project(t, {definition = designed, native = false} = {}) {
+const card = {ref:'example/repo#48', type:'Issue', itemId:'PVTI_sample'}
+const columns = {design:'Design', dev:'In progress'}
+
+// A local GitHub Projects item behind a fake `gh`, which is first on PATH. Nothing reaches GitHub.
+async function fakeBoard(t, workspace, state) {
+  const remote = join(workspace,'remote.json'), calls = join(workspace,'gh-calls')
+  const path = process.env.PATH
+  process.env.PATH = workspace+':'+path
+  t.after(() => { process.env.PATH = path })
+  await writeFile(join(workspace,'gh'),`#!${process.execPath}
+const fs = require('fs')
+fs.appendFileSync(${JSON.stringify(calls)},'call\\n')
+process.stdout.write(fs.readFileSync(${JSON.stringify(remote)},'utf8'))
+`,{mode:0o700})
+  const statuses = [...Object.values(columns),'Merged']
+  const move = column => writeFile(remote,JSON.stringify({data:{node:{
+    id:card.itemId, isArchived:false, project:{id:'PVT_test',number:2,closed:false,owner:{login:'example'}},
+    content:{__typename:card.type,number:48,repository:{nameWithOwner:'example/repo'},closed:false},
+    fieldValueByName:{name:column,field:{id:'field',options:statuses.map(name => ({id:'id-'+name,name}))}},
+  }}}))
+  await move(columns.design)
+  await mkdir(state,{recursive:true})
+  await writeFile(join(state,'github-project.json'),JSON.stringify({owner:'example',number:2,projectId:'PVT_test',
+    completedStatus:'Merged',statuses,flowSync:{enabled:true,mapping:columns}}))
+  return {move, break:() => writeFile(remote,'not json'), calls:async () =>
+    (await readFile(calls,'utf8').catch(() => '')).split('\n').filter(Boolean).length}
+}
+
+async function project(t, {definition = designed, native = false, board = false, workflow} = {}) {
   const workspace = await realpath(await mkdtemp(join(tmpdir(),'crew-human-')))
   t.after(() => rm(workspace,{recursive:true, force:true}))
   const state = join(workspace,'.crew')
@@ -37,6 +66,8 @@ async function project(t, {definition = designed, native = false} = {}) {
   await mkdir(join(state,'agents'),{recursive:true})
   for (const role of ['developer','reviewer','qa']) await writeFile(join(state,'agents',role+'.md'),'# Fixture')
   const dagu = await mockDagu(t,state)
+  if (workflow) await writeFile(join(state,'workflow.json'),JSON.stringify(workflow))
+  const github = board ? await fakeBoard(t,workspace,state) : null
   const claudeRoot = join(workspace,'claude-projects')
   await mkdir(join(claudeRoot,'fixture'),{recursive:true})
   const flow = 'planned'
@@ -44,7 +75,7 @@ async function project(t, {definition = designed, native = false} = {}) {
   else await writeFile(join(state,'flows.json'),JSON.stringify({[flow]:definition}))
   const transcript = sessionId => join(claudeRoot,'fixture',sessionId+'.jsonl')
   const dispatched = []
-  const start = () => startFlow({workspace,state,flow,task,prompt:'Private requirement'})
+  const start = () => startFlow({workspace,state,flow,task,prompt:'Private requirement', ...(board ? {board:card} : {})})
   const view = async () => (await flowViews(state))[0]
   const run = () => json(join(state,'flows',task+'.json'))
   const record = () => json(join(state,'flows','design',task+'.json'))
@@ -76,7 +107,7 @@ async function project(t, {definition = designed, native = false} = {}) {
   }
   const answer = async (text, attemptId) =>
     answerDesign({state,task,claudeRoot,text,attemptId:attemptId ?? (await run()).jobId})
-  return {workspace,state,dagu,claudeRoot,transcript,dispatched,start,view,run,record,tick,answer}
+  return {workspace,state,dagu,github,claudeRoot,transcript,dispatched,start,view,run,record,tick,answer}
 }
 
 async function waiting(t, rounds = 1, options) {
@@ -226,7 +257,8 @@ test('each resume must name the previous launch, and a skipped or repeated link 
   await verifyReservedJob(p.state,job)
 })
 
-test('the real launcher resumes a conversation that was already resumed', async t => {
+// The launcher itself, with a fake Claude CLI that records what each process received.
+async function realLauncher(t) {
   const p = await project(t,{native:true})
   const script = join(p.workspace,'fake-claude')
   const turns = join(p.workspace,'turns.jsonl'), reply = join(p.workspace,'reply.txt')
@@ -235,9 +267,9 @@ const fs = require('fs')
 const args = process.argv.slice(2)
 const resume = args.indexOf('--resume')
 const id = args[(resume < 0 ? args.indexOf('--session-id') : resume) + 1]
-fs.readFileSync(0)
+const prompt = fs.readFileSync(0,'utf8')
 fs.writeFileSync(${JSON.stringify(join(p.claudeRoot,'fixture'))} + '/' + id + '.jsonl','{}\\n')
-fs.appendFileSync(${JSON.stringify(turns)},JSON.stringify({id,resume:resume >= 0}) + '\\n')
+fs.appendFileSync(${JSON.stringify(turns)},JSON.stringify({id,resume:resume >= 0,prompt}) + '\\n')
 process.stdout.write(fs.readFileSync(${JSON.stringify(reply)},'utf8'))
 `,{mode:0o700})
   const dispatch = createDispatcher({workspace:p.workspace,state:p.state,
@@ -252,18 +284,188 @@ process.stdout.write(fs.readFileSync(${JSON.stringify(reply)},'utf8'))
     await advanceFlows(p.state)
     return p.view()
   }
+  const launched = async () => (await readFile(turns,'utf8')).trim().split('\n').map(JSON.parse)
+  return {p,turn,launched}
+}
+
+test('the real launcher resumes a conversation that was already resumed', async t => {
+  const {p,turn,launched:read} = await realLauncher(t)
   for (const round of [1,2,3]) {
     const view = await turn('Question '+round+'?')
     assert.equal(view.status,'waiting-human',view.reason)
     assert.equal(view.humanWait.round,round)
     if (round < 3) await p.answer('Answer '+round)
   }
-  const launched = (await readFile(turns,'utf8')).trim().split('\n').map(JSON.parse)
+  const launched = await read()
   assert.deepEqual(launched.map(entry => entry.resume),[false,true,true])
   assert.equal(new Set(launched.map(entry => entry.id)).size,1)
   assert.equal(p.dagu.mutations.length,0)
   const jobs = await listJobs(p.state)
   assert.ok(jobs.every(job => job.status === 'dispatched'),JSON.stringify(jobs.map(job => job.error)))
+})
+
+test('a resume the real launcher refuses starts a fresh designer with the last answer on retry', async t => {
+  const {p,turn,launched} = await realLauncher(t)
+  assert.equal((await turn('Question 1?')).status,'waiting-human')
+  const {sessionId} = await p.view()
+  // The launch root changed, so the launcher no longer knows this conversation and never spawns it.
+  const record = await readLaunchRecord(p.state,task,sessionId)
+  await writeLaunchRecord(p.state,{...record,root:p.claudeRoot})
+  await p.answer('Answer 1')
+  const refused = await turn('Never printed')
+  assert.deepEqual([refused.status,refused.reason],['blocked','Stage was not dispatched successfully'])
+  assert.match((await listJobs(p.state)).find(job => job.status === 'failed').error,/Unknown Claude session/)
+  assert.equal((await launched()).length,1)
+  assert.equal(refused.canRetry,true)
+
+  await retryFlow({state:p.state,task,attemptId:refused.attemptId,source:'ui'})
+  const view = await turn('Question 2?')
+  assert.deepEqual([view.status,view.humanWait.round],['waiting-human',2])
+  const [first,fresh] = await launched()
+  assert.equal(fresh.resume,false)
+  assert.notEqual(fresh.id,first.id)
+  assert.match(fresh.prompt,/\.crew\/design\/sample-42\/conversation\.md/)
+  assert.match(fresh.prompt,/\.crew\/design\/sample-42\/plan\.md/)
+  assert.match(await readFile(join(p.workspace,'.crew/design/sample-42/conversation.md'),'utf8'),/^> Answer 1$/m)
+})
+
+const pendingOf = async p => (await listJobs(p.state)).filter(job => job.status === 'pending')
+const pendingFile = (p,id) => join(p.state,'scheduler','pending',id+'.json')
+
+for (const [fault,reason,strand] of [
+  ['a crash between queued and pending','Dispatch uncertain. Verify manually.',async p => {
+    await p.answer('Answer 1')
+    // What a crash after the run is written, and before the job is, leaves on disk.
+    await rm(pendingFile(p,(await p.run()).jobId))
+  }],
+  ['a cancelled job','Stage was not dispatched successfully',async p => {
+    await p.answer('Answer 1')
+    await cancelJob(p.state,(await p.run()).jobId)
+  }],
+  ['a job that could not be written','Could not publish the stage and its status',async p => {
+    const pending = join(p.state,'scheduler','pending')
+    await chmod(pending,0o500)
+    try { await assert.rejects(p.answer('Answer 1'),error => error.status === 409 && /not sent/.test(error.message)) }
+    finally { await chmod(pending,0o700) }
+  }],
+]) test('an answer that never launched is retried by a fresh designer: '+fault, async t => {
+  const p = await waiting(t)
+  await strand(p)
+  await advanceFlows(p.state)
+  const view = await p.view()
+  assert.deepEqual([view.status,view.reason],['blocked',reason])
+  assert.equal(view.canRetry,true)
+  await retryFlow({state:p.state,task,attemptId:view.attemptId,source:'ui'})
+  await p.tick(question('Question 2?'))
+  assert.equal(p.dispatched.length,2)
+  const [a,b] = p.dispatched
+  assert.equal(b.target.kind,'new-session')
+  assert.ok(!('humanResume' in b))
+  assert.notEqual(b.nativeId,a.nativeId)
+  assert.match(b.prompt,/\.crew\/design\/sample-42\/conversation\.md/)
+  assert.match(b.prompt,/\.crew\/design\/sample-42\/plan\.md/)
+  assert.match(await readFile(join(p.workspace,'.crew/design/sample-42/conversation.md'),'utf8'),/^> Answer 1$/m)
+  assert.equal((await p.view()).humanWait.round,2)
+  assert.equal(p.dagu.mutations.length,0)
+})
+
+for (const [fault,reason,lose] of [
+  ['the scheduler stopped during dispatch','Dispatch uncertain. Verify manually.',async p => {
+    const [{status:_, ...job}] = await pendingOf(p)
+    await rm(pendingFile(p,job.id))
+    await mkdir(join(p.state,'scheduler','done'),{recursive:true})
+    await writeFile(join(p.state,'scheduler','done',job.id+'.json'),JSON.stringify({...job,status:'unknown'}))
+  }],
+  ['the launcher failed after it reached the spawn','Stage was not dispatched successfully',async p => {
+    await runDue({state:p.state, now:() => Date.now()+5000, dispatch:async job => {
+      // launch.mjs archives the previous record just before it spawns.
+      await archiveFlowLaunchRecord(p.state,job.humanResume.previousJobId,
+        await readLaunchRecord(p.state,task,job.nativeId))
+      throw Error('The launch record could not be written')
+    }})
+  }],
+]) test('an answer that may have launched stays blocked: '+fault, async t => {
+  const p = await waiting(t)
+  await p.answer('Answer 1')
+  await lose(p)
+  await advanceFlows(p.state)
+  const view = await p.view()
+  assert.deepEqual([view.status,view.reason],['blocked',reason])
+  assert.equal(view.canRetry,false)
+  await assert.rejects(retryFlow({state:p.state,task,attemptId:view.attemptId,source:'ui'}),/No verified retryable result/)
+  assert.equal((await pendingOf(p)).length,0)
+})
+
+test('an answer for a busy task session is refused as a conflict', async t => {
+  const p = await waiting(t)
+  const lock = await acquireLock(p.state,task,process.pid,'session-'+task)
+  t.after(() => lock.release())
+  await assert.rejects(p.answer('Answer'),error => error.status === 409 && error.code === 'busy')
+  assert.deepEqual((await p.record()).map(entry => entry.by),['agent'])
+  assert.equal((await p.view()).status,'waiting-human')
+})
+
+test('an answer after the task left the design status says it was not sent', async t => {
+  const p = await waiting(t)
+  await setTaskStatus(p.state,task,'dev',{role:'developer'})
+  await assert.rejects(p.answer('Answer'),
+    error => error.status === 409 && /Task status changed.*not sent/.test(error.message))
+  assert.deepEqual([(await p.view()).status,(await p.view()).reason],['blocked','Task status changed'])
+  assert.equal((await pendingOf(p)).length,0)
+})
+
+test('a card that left the design column during the wait refuses the answer and records nothing', async t => {
+  const p = await waiting(t,1,{board:true})
+  const before = await p.run()
+  await p.github.move(columns.dev)
+  await assert.rejects(p.answer('Answer'),error => error.status === 409 && /not sent/.test(error.message))
+  await p.github.break()
+  await assert.rejects(p.answer('Answer'),error => error.code === 'unavailable' && /not sent/.test(error.message))
+  assert.deepEqual(await p.run(),before)
+  assert.deepEqual((await p.record()).map(entry => entry.by),['agent'])
+  assert.ok(!existsSync(join(p.workspace,'.crew/design/sample-42/answer-1.md')))
+  assert.equal((await pendingOf(p)).length,0)
+
+  await p.github.move(columns.design)
+  assert.equal((await p.answer('Answer')).status,'queued')
+  await p.tick(question('Question 2?'))
+  assert.equal((await p.view()).humanWait.round,2)
+})
+
+test('a project without a board never asks GitHub for an answer', async t => {
+  const p = await project(t)
+  const github = await fakeBoard(t,p.workspace,join(p.workspace,'unused'))
+  await p.start()
+  await p.tick(question('Question 1?'))
+  assert.equal((await p.answer('Answer')).status,'queued')
+  assert.equal(await github.calls(),0)
+})
+
+test('a strict policy asks an interactive step for its result line only', async t => {
+  const p = await project(t,{workflow:{flowPolicy:{strict:true}}})
+  await p.start()
+  await p.tick(question('Question 1?'))
+  await p.answer('Answer 1')
+  await p.tick(question('Question 2?'))
+  assert.equal(p.dispatched.length,2)
+  for (const {prompt} of p.dispatched) assert.doesNotMatch(prompt,/CREW_EVIDENCE|REJECTED|evidence:|For OK/)
+})
+
+test('a strict policy still asks a flat step for its evidence', async t => {
+  const p = await project(t,{definition:flat,workflow:{flowPolicy:{strict:true}}})
+  await p.start()
+  await p.tick()
+  const [{prompt}] = p.dispatched
+  assert.ok(prompt.includes('For OK/REJECTED use exactly these string fields (1-1000 chars). Use verified 40-character SHA for head/commit. For REJECTED include only the fields shown below. Omit verdict. Missing evidence: BLOCKED.\n' +
+    'Final two lines for OK (replace all placeholders):\nCREW_EVIDENCE: {"summary":"<summary>"}\nCREW_RESULT: OK\n'),prompt)
+})
+
+test('a file beside the plan never replaces a plan of the same name in another case', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(),'crew-beside-')))
+  t.after(() => rm(root,{recursive:true, force:true}))
+  await writeFile(join(root,'Conversation.md'),'The plan')
+  await assert.rejects(writeBesidePlan({root,path:'Conversation.md',name:'conversation.md',text:'Lost'}),/Unsafe plan path/)
+  assert.equal(await readFile(join(root,'Conversation.md'),'utf8'),'The plan')
 })
 
 for (const [fault,output] of [['a question','Which one?'],['a ready plan','CREW_PLAN_READY: {"summary":"x"}']]) {
@@ -446,7 +648,9 @@ test('a changed question after the wait stops the flow instead of resuming', asy
   const p = await waiting(t)
   const {sessionId} = await p.view()
   await writeFile(join(p.state,'operator-chat',task+'-'+sessionId+'.log'),'Another question?\nCREW_RESULT: WAIT_HUMAN\n')
-  const view = await p.answer('Answer')
+  await assert.rejects(p.answer('Answer'),
+    error => error.status === 409 && /Invalid human wait request.*not sent/.test(error.message))
+  const view = await p.view()
   assert.deepEqual([view.status,view.reason],['blocked','Invalid human wait request'])
   assert.equal(view.canRetry,true)
   assert.equal((await listJobs(p.state)).filter(job => job.status === 'pending').length,0)

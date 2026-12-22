@@ -176,7 +176,7 @@ async function writeAtomic(file, bytes, mode) {
 
 // Crew's own files beside the plan (answers, the recorded conversation), under the same path rules.
 export async function writeBesidePlan({root, path, name, text}) {
-  if (typeof path !== 'string' || basename(path) === name) refuse('Unsafe plan path')
+  if (typeof path !== 'string' || basename(path).toLowerCase() === name.toLowerCase()) refuse('Unsafe plan path')
   const file = await locate(root, posix.join(posix.dirname(path), name), {create:true})
   const current = await lstat(file).catch(error => { if (error.code !== 'ENOENT') throw error })
   if (current && !current.isFile() || await realpath(dirname(file)) !== dirname(file)) refuse('Unsafe plan path')
