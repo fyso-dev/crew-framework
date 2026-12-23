@@ -65,6 +65,8 @@ crew dagu --use-private
 
 **Changing services.** Each new run records whether an external or the private service owns it, without URL or credentials. A run is never looked up or recreated on the other kind. A private run in a project that now uses an external service stops as `blocked` and says why. An open external run in a project that returned to the private service is kept as it is, with the reason, and continues when a server has the settings again. Runs without this record belong to the private service. Two external services are not told apart: if the URL changes to a different one, open runs are missing there and block.
 
+**Designs.** A stage that waits for a person parks and resumes on an external Dagu as on the private one. Only a server with the settings can answer, approve, publish or discard such a design; another one says so and changes nothing. A blocked design that the private service left behind can still be discarded, without asking the external one about it.
+
 ## Lifecycle and recovery
 
 Every stage is a `human.task` checkpoint for an external result. Crew automatically sends the verified job ID as its receipt. Only a project approval rule needs a person's decision. The graph contains generated stage IDs, dependencies, receipt schemas and permitted rewind targets. Worker prompts, role instructions, handoffs, board links and approval grants stay in Crew.

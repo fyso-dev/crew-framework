@@ -1354,8 +1354,17 @@ async function waitingRun(state,task,attemptId,invalid) {
   return run
 }
 
+// Moving or ending a run takes its Dagu. A server that cannot reach it refuses before it changes anything.
+function requireService(state,run) {
+  if (!usesDagu(run)) return
+  if (delegated(state)) refuse('This server does not hold the external Dagu settings. Use the Crew server that has them.')
+  const problem = daguServiceProblem(state,run.dagu)
+  if (problem) refuse(problem)
+}
+
 // Everything that must still hold before the person acts on a waiting design. The caller holds the task claim.
 async function confirmWait(state,run,attemptId,outcome) {
+  requireService(state,run)
   const {task} = run
   const unsent = reason => followed(reason,outcome)
   const notSent = async stopped => refuse(unsent((await stopped).reason))
@@ -1667,7 +1676,9 @@ export async function restoreDesign({state,task,attemptId,person}) {
       refuse('There is no approved plan to restore.')
     const {status} = run.steps[run.step-1]
     if (run.timeline.length >= 3500) refuse('Flow history limit reached')
+    // Only a restore that continues the stage takes Dagu.
     if (stopped) {
+      requireService(state,run)
       if ((await taskView(state,[task])).taskStatuses[task] !== status) refuse('Task status changed')
       await validate(dirname(state),state,run.flow,run.steps)
     }
@@ -1721,6 +1732,8 @@ export async function discardDesign({state,task,attemptId,person}) {
     if (run?.task !== task || (run.jobId ?? null) !== (attemptId ?? null)) refuse(invalid)
     if (!(run.status === 'waiting-human' || (run.status === 'blocked' && run.steps[run.step-1].interactive)))
       refuse('Only a design that is waiting or stopped can be discarded.')
+    // A run that the private service left behind has nothing to run it, so it can end anywhere.
+    if (run.dagu?.service === 'external' || delegated(state)) requireService(state,run)
     await requireStopped(state,run)
     // new-task.mjs imports this module.
     const {settleDiscarded} = await import('./new-task.mjs')

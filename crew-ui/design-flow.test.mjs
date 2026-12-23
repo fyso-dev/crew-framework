@@ -15,6 +15,7 @@ import {fileURLToPath} from 'node:url'
 
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 
+import {declareDaguService} from './dagu-external.mjs'
 import {daguConnection} from './dagu-local.mjs'
 import {advanceCiWaits, advanceFlows, answerDesign, approveDesign, checkStart, designView, discardDesign, flowViews,
   publishDesign, restoreDesign, retryFlow, startFlow} from './flows.mjs'
@@ -1394,4 +1395,58 @@ test('native Dagu: an approval advances, and a discard after a return ends the w
   const second = (await p.run()).dagu
   await p.discard()
   assert.equal(await daguStatus(p.state,second),'removed')
+})
+
+test('a server that cannot reach the Dagu of a design changes nothing', async t => {
+  const p = await offered(t)
+  const {plan} = await p.show()
+  const run = await p.run()
+  await p.save({dagu:{...run.dagu, service:'external'}})
+  const before = await p.run()
+  const untouched = async refusal => {
+    for (const act of [() => p.answer('Five'), () => p.approve(plan.sha256), p.discard])
+      await assert.rejects(act(),refused(refusal))
+    assert.deepEqual(await p.run(),before)
+    assert.equal(await readFile(p.planFile,'utf8'),planText)
+    assert.equal(p.jira.writes().length,0)
+  }
+  // Another server with the settings declared the external service.
+  await writeFile(join(p.state,'scheduler','engine.json'),'{"kind":"external"}')
+  await untouched(/This server does not hold the external Dagu settings/)
+  // The project returned to the private service: the run waits until a server has the settings again.
+  await rm(join(p.state,'scheduler','engine.json'))
+  await untouched(/This run belongs to an external Dagu/)
+})
+
+// Keep last: the settings of an external Dagu stay for the rest of the process.
+test('a design waits, is answered, approved and discarded on an external Dagu', async t => {
+  const p = await offered(t)
+  // A run of the private service is left behind by the change: nothing runs it, so discarding asks nothing of Dagu.
+  const home = join(p.state,'scheduler','dagu')
+  const {port,password} = await json(join(home,'connection.json'))
+  await rm(home,{recursive:true})
+  Object.assign(process.env,{CREW_DAGU_URL:'http://127.0.0.1:'+port,CREW_DAGU_USERNAME:'crew',CREW_DAGU_PASSWORD:password})
+  declareDaguService(p.state)
+  const asked = []
+  const simulated = globalThis.fetch
+  globalThis.fetch = (url,options) => { asked.push(String(url.url ?? url)); return simulated(url,options) }
+  assert.equal((await p.discard()).status,'discarded')
+  assert.deepEqual(asked,[])
+
+  const question = () => 'How many attempts?\nCREW_RESULT: WAIT_HUMAN\n'
+  await p.start()
+  assert.equal((await p.run()).dagu.service,'external')
+  await p.tick(question)
+  assert.equal((await p.view()).status,'waiting-human')
+  assert.equal((await p.discard()).status,'discarded')
+
+  await p.start()
+  await p.tick(question)
+  assert.equal((await p.answer('Five')).status,'queued')
+  await p.writePlan()
+  await p.tick(() => offer)
+  assert.equal((await p.view()).status,'waiting-human')
+  const view = await p.approve()
+  assert.deepEqual([view.status,view.step],['queued',2])
+  assert.deepEqual(p.dagu.errors,[])
 })

@@ -295,6 +295,12 @@ const openRuns = new Set(['not_started', 'queued', 'running', 'waiting'])
 export async function endDagu(state, run) {
   const {dagu} = run
   if (!validDaguIdentity(dagu)) throw conflict('Invalid Dagu run identity')
+  const problem = daguServiceProblem(state, dagu)
+  if (problem) {
+    // A private run never moves to another service, and nothing runs it there: there is nothing to end.
+    if ((dagu.service ?? 'private') === 'private') return
+    throw unavailable(problem)
+  }
   const connection = await daguConnection(state)
   const path = `/dag-runs/${dagu.name}/${dagu.runId}`
   const receipt = run.jobId ?? dagu.runId

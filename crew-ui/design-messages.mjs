@@ -15,6 +15,8 @@ const messages = {
   'Flow history limit reached':'Se alcanzó el límite del historial del flujo.',
   'Task status changed':'Cambió el estado de la tarea.',
   'The reviewed flow version changed':'El flujo cambió después de revisarlo. Revísalo de nuevo.',
+  'This server does not hold the external Dagu settings. Use the Crew server that has them.':
+    'Este servidor no tiene los datos del Dagu externo. Usa el servidor de Crew que los tiene.',
   'Task ownership busy':'La tarea se está procesando. Vuelve a intentar en un momento.',
   'The designer has not offered a plan for approval.':'El diseñador todavía no ofreció un plan para aprobar.',
   'The plan changed. Review the new version before approving it.':'El plan cambió. Revisa la versión nueva antes de aprobarla.',
