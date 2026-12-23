@@ -1,6 +1,6 @@
 {
   "name": "@fyso-dev/crew-framework",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Portable instructions and local evidence for agent teams",
   "type": "module",
   "engines": {
