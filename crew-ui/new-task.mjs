@@ -174,6 +174,22 @@ async function openJournals(state) {
     .sort((a, b) => String(a.journal.at).localeCompare(String(b.journal.at)))
 }
 
+/** What the person asked for, as Crew recorded it: the copy beside the plan can be written by any agent of the task. */
+export async function requirementOf({state, task, key}) {
+  const folder = join(state, 'new-tasks')
+  const names = await readdir(folder).catch(error => { if (error.code !== 'ENOENT') throw error; return [] })
+  let last
+  for (const name of names) {
+    if (!name.endsWith('.json') || !requestPattern.test(name.slice(0, -5))) continue
+    // Another request's damaged journal is no reason to hide this one.
+    const journal = await readRecord(join(folder, name)).catch(() => null)
+    if (journal?.task === task && journal.key === key && journal.provisionedAt &&
+        !(last?.provisionedAt >= journal.provisionedAt)) last = journal
+  }
+  return typeof last?.requirement === 'string'
+    ? {text:redact(last.requirement), at:last.at, source:last.source === 'operator' ? 'operator' : 'page'} : undefined
+}
+
 /** `running` says somebody holds the request now, so it is not one to continue or close. */
 export async function openRequests({state}) {
   return Promise.all((await openJournals(state)).map(async ({id, journal}) => ({requestId:id, source:journal.source,

@@ -44,21 +44,25 @@ A [designed flow](flows.md#approving-a-design) asks a person before any code exi
 
 **Unfinished requests.** A request that did not reach a flow is listed in the form, and the sidebar counts them. **Continuar** resumes it. When Crew cannot tell whether the ticket was created, the card says where to look and takes the ticket key; **No se creó el ticket** closes the request. **Abandonar** closes one whose ticket exists and keeps the ticket. Both ask for confirmation and name the request. A request that is being processed is listed as in progress, with nothing to press. A ticket that does not look like the one Crew created is shown before it is used.
 
-**Diseño panel.** A ticket in a design shows it above the stages. While it is **Espera tu respuesta**, the ticket is listed under **Requieren atención**.
+**Design conversation.** While a ticket is in a design, its main window is the conversation with the designer: it fills the column below the stages, where the list of agent conversations is for other tickets. While it is **Espera tu respuesta**, the ticket is listed under **Requieren atención**, and a note beside the operator box says that answers to the designer go in the conversation. The operator box keeps sending to the operator.
 
-- The conversation and the plan are shown with the dashboard's Markdown rules. **Tu respuesta** takes up to 4000 bytes; **Enviar** or Ctrl/Cmd+Enter sends it. The text stays in the box until the answer is accepted.
+- It reads as a chat: the designer on the left with its mascot, you on the right, starting with your requirement when Crew created the design from one. Messages use the dashboard's Markdown rules.
+- The list scrolls; the box stays at the bottom. **Enter** or **Enviar** sends, **Shift+Enter** adds a line and Ctrl/Cmd+Enter also sends. An answer takes up to 4000 bytes. While it is on its way it shows as your message with **Enviando…**, and it stays in the box until it is accepted. While the designer works, the last item says so.
+- A new message shows its end next to the box, or its first line when it is longer than the list. If you scrolled up to read, you are not moved: **↓ Último mensaje** takes you down. Opening a waiting ticket puts you in the box, unless you are somewhere else or on a small or touch screen.
+- The plan is a card after the conversation, with **Ver plan**, **Aprobar plan**, why it cannot be approved, publication errors and their actions.
+- **Otras conversaciones** shows the ticket's other agent conversations, and **← Diseño** comes back. The designer's row there opens the design conversation. **Ver actividad completa** opens the designer's read-only transcript.
 - **Ver plan** shows the plan and, for an issue, the current and new value of each field. **Ver texto original** switches to the exact text of the plan file, which is what gets approved. The dialog always says that the formatted view can hide symbols, and adds a notice when it finds that part of the text is left out, such as the target of a link; no such check is complete. Both views are the same version. **Aprobar plan** is available when the designer has offered a complete plan and the ticket could be read. It approves exactly what is on screen; if something changed, Crew refuses and shows the new version.
 - **Reintentar publicación** repeats a failed publication. If the ticket changed, review it and approve again.
 - **Restaurar plan aprobado** writes back the approved plan when a later stage found it changed.
-- **Descartar** ends a waiting or stopped design, after confirmation.
+- **Descartar**, in the header of the conversation, ends a waiting or stopped design, after confirmation.
 - When an action is refused, the message names what is missing and the file to fix, or the next step. The engine's own text is never shown.
-- **Actualizar** reads the design and the ticket again. The panel reads them when it opens and after each action, not with every refresh of the page.
+- **Actualizar**, also in the header, reads the design and the ticket again. The conversation reads them when it opens and after each action, not with every refresh of the page.
 
 **Routes.** Only the page uses them; no MCP tool approves, answers as the owner, restores, discards or closes a request.
 
 | Route | Body |
 | --- | --- |
-| `GET /flow-design?task=<id>` | |
+| `GET /flow-design?task=<id>` | Includes `requirement` (`text`, `at`, `source`) from Crew's own record of the request, not from the copy in the workspace. |
 | `POST /flow-design-decision` | `{task, attemptId, action}` with `answer` (`text`), `approve` (`sha256`, `issueDigest`), `publish`, `restore` or `discard` |
 | `POST /new-task` | `{requestId, requirement, issue?, flow?}`, or `{requestId, continue: true, issue?, confirmedIssue?}` |
 | `POST /new-task-dismiss` | `{requestId, issue?}` |

@@ -18,6 +18,8 @@ export async function startPreview({port = 0} = {}) {
         'Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'", ...headers})
       res.end(body)
     }
+    // Held without an answer, to show an answer on its way. Nothing is read or stored.
+    if (req.method === 'POST' && req.url === '/design-sending/flow-design-decision') return void req.resume()
     if (req.method !== 'GET') return send(403, 'text/plain', 'Forbidden')
     const [path, query] = req.url.split('?')
     const [, name, feed] = /^\/([a-z-]+)\/(events|operator-updates|flow-design)?$/.exec(path) ?? []

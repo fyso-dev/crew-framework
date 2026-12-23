@@ -833,8 +833,8 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
 .operator-thread-label { margin-bottom:6px; font-size:12px; font-weight:600; color:var(--fy-mute); }
 .operator-job[data-selected] { border-color:var(--fy-accent); }
 .operator-job[data-selected] .operator-thread-label { color:var(--fy-accent-hover); }
-#operator-compose textarea { width:100%; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); padding:8px 12px; font-size:13px; resize:vertical; min-height:54px; max-height:18vh; }
-#operator-compose button[type=submit] { min-height:var(--fy-control); padding:4px 12px; border:1px solid transparent; border-radius:var(--fy-r2); background:var(--fy-accent-fill); color:var(--fy-on-accent); font-size:13px; line-height:20px; font-weight:500; cursor:pointer; }
+#operator-compose textarea, #design-answer textarea { width:100%; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); padding:8px 12px; font-size:13px; resize:vertical; min-height:54px; max-height:18vh; }
+#operator-compose button[type=submit], #design-send { min-height:var(--fy-control); padding:4px 12px; border:1px solid transparent; border-radius:var(--fy-r2); background:var(--fy-accent-fill); color:var(--fy-on-accent); font-size:13px; line-height:20px; font-weight:500; cursor:pointer; }
 #operator-compose footer { display:flex; align-items:center; justify-content:space-between; gap:6px; }
 #operator-alerts { max-height:12vh; overflow:auto; }
 .operator-notice { background:var(--fy-bg); border-radius:var(--fy-r1); padding:4px 8px; font-size:12px; overflow-wrap:anywhere; }
@@ -987,9 +987,9 @@ summary:focus-visible { border-radius:var(--fy-r1); }
 #operator-chat :is(.operator-job,.operator-notice) button { border-radius:var(--fy-r1); transition:background-color var(--fy-ease), color var(--fy-ease); }
 #operator-chat :is(.operator-job,.operator-notice) button:hover:not(:disabled) { background:var(--fy-accent-soft); color:var(--fy-accent-hover); text-decoration:none; }
 #operator-chat button:hover { text-decoration:none; }
-#operator-compose button[type=submit] { transition:background-color var(--fy-ease); }
-#operator-compose button[type=submit]:hover:not(:disabled) { background:var(--fy-accent-fill-hover); }
-#operator-compose button[type=submit]:disabled { opacity:.5; cursor:not-allowed; }
+#operator-compose button[type=submit], #design-send { transition:background-color var(--fy-ease); }
+#operator-compose button[type=submit]:hover:not(:disabled), #design-send:hover:not(:disabled) { background:var(--fy-accent-fill-hover); }
+#operator-compose button[type=submit]:disabled, #design-send:disabled, #design-send[aria-disabled=true] { opacity:.5; cursor:not-allowed; }
 .operator-job { transition:background-color var(--fy-ease); }
 
 /* Start-session dialog */
@@ -1271,23 +1271,59 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
   html[data-operator] .shell:has(#operator-chat:not([hidden])) { grid-template-columns:var(--nav-w,220px) minmax(0,1fr) var(--operator-w,300px); }
 }
 /* Design: the conversation with the designer, the plan and the new task. The panel scrolls, so the log keeps its room. */
-#design-panel { display:grid; gap:8px; padding:12px 16px; max-height:min(64%,640px); overflow:auto; border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-surface); overflow-wrap:anywhere; }
+/* The design conversation is the main window of its ticket: a chat whose list scrolls above a composer that stays. */
+#design-panel { display:flex; flex-direction:column; min-height:0; height:min(520px,60dvh); background:var(--fy-surface); border:1px solid var(--fy-line); border-radius:var(--fy-r4); overflow:hidden; overflow-wrap:anywhere; }
+main:has(> #conversations:not([hidden])) > #design-panel { flex:1 1 0; height:auto; min-height:360px; }
+/* It takes the place of the list of conversations. An agent's conversation, or the others when asked, take its place. */
+main:has(> #design-panel:not([hidden]):not([data-others])) > #conversations:not(.with-thread):not([hidden]) { display:none; }
+main:has(> #conversations.with-thread:not([hidden])) > #design-panel, main:has(> #conversations:not([hidden])) > #design-panel[data-others] { display:none; }
+#design-back { display:none; margin-left:auto; flex:none; }
+main:has(> #design-panel[data-others]:not([hidden])) #design-back { display:inline-flex; }
+main:has(> #design-panel[data-others]:not([hidden])) #narrative-pane .pane-bar { flex-wrap:wrap; }
+/* Seguimiento has no conversations to go to. */
+main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { display:none; }
 #design-panel p { margin:0; }
-.design-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
-.design-head button { margin-left:auto; }
-#design-message { max-width:80ch; font-size:13px; white-space:pre-wrap; color:var(--fy-warn); }
-#design-conversation { position:relative; display:grid; align-content:start; gap:8px; min-height:96px; max-height:min(36dvh,400px); overflow:auto; padding:2px; }
-.design-turn { max-width:80ch; padding:8px 12px; border-radius:var(--fy-r2); background:var(--fy-bg); }
-.design-turn[data-by=owner] { background:var(--fy-accent-tint); }
+.design-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px; min-height:44px; padding:6px 16px; border-bottom:1px solid var(--fy-line); }
+.design-tools { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:4px 8px; margin-left:auto; }
+.design-head .thread-link { min-height:var(--fy-control-sm); padding:2px 8px; border-color:transparent; }
+.design-head #design-discard { color:var(--fy-down); }
+.design-head #design-discard:hover { background:var(--fy-down-bg); border-color:var(--fy-down); }
+.design-list { position:relative; flex:1 1 0; min-height:0; display:flex; flex-direction:column; }
+#design-conversation { position:relative; flex:1 1 0; min-height:0; display:flex; flex-direction:column; overflow-y:auto; overscroll-behavior:contain; padding:16px; }
+/* A short conversation sits on the composer, not at the top of an empty pane. */
+#design-conversation > * { flex:none; }
+#design-turns { margin-top:auto; }
+.design-turn { justify-content:flex-start; }
+.design-turn > .mascot { flex:none; }
+.design-turn .bubble { flex:0 1 auto; max-width:min(80ch,100% - 36px); }
+.design-turn[data-by=owner] .bubble { max-width:min(72ch,100% - 36px); }
 .design-turn[data-by=owner] .design-body { white-space:pre-wrap; }
-#design-panel .design-by { margin-bottom:4px; color:var(--fy-mute); font-size:12px; }
-#design-answer { display:grid; gap:4px; max-width:80ch; justify-items:start; font-size:13px; font-weight:500; }
-#design-answer textarea { justify-self:stretch; min-width:0; resize:vertical; padding:6px 12px; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); font-weight:400; }
+.design-turn .meta small { font-size:12px; }
+.design-body table { display:block; max-width:100%; overflow-x:auto; border-collapse:collapse; font-size:13px; line-height:20px; }
+.design-body :is(th,td) { padding:4px 8px; border:1px solid var(--fy-line-2); text-align:left; vertical-align:top; overflow-wrap:normal; }
+.design-body pre { overflow:auto; background:var(--fy-surface); }
+.design-card { display:grid; gap:8px; justify-items:start; margin:0 0 14px 36px; max-width:80ch; padding:12px; border:1px solid var(--fy-accent-soft); border-radius:var(--fy-r4); }
+.design-card strong { flex-basis:100%; }
+#design-plan-message, #design-message { color:var(--fy-warn); font-size:13px; white-space:pre-wrap; }
+#design-message { flex:none; padding:8px 16px 0; }
+#design-answer { flex:none; display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:4px 8px; padding:8px 16px 10px; border-top:1px solid var(--fy-line); }
+#design-answer > label { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+#design-answer textarea { min-width:0; }
+#design-answer small { color:var(--fy-mute); font-size:12px; }
+#design-answer .design-why { grid-column:1 / -1; }
+/* The text stays in the box until it is accepted: the bubble is the one to read. */
+#design-answer[data-sending] textarea { opacity:.6; }
+.design-working::after { content:""; display:inline-block; width:6px; height:6px; margin-left:8px; border-radius:50%; background:currentColor; vertical-align:middle; animation:design-pulse 1.2s ease-in-out infinite; }
+#design-panel #design-working { margin:0 0 14px 36px; width:fit-content; padding:8px 12px; border-radius:4px var(--fy-r4) var(--fy-r4) var(--fy-r4); background:var(--fy-bg); color:var(--fy-mute); font-size:13px; }
+@keyframes design-pulse { 50% { opacity:.2; } }
+@media(prefers-reduced-motion:reduce) { .design-working::after { animation:none; } }
+.design-operator-note { margin:0; color:var(--fy-mute); font-size:12px; line-height:16px; }
 .design-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .design-actions:not(:has(> :not([hidden]))) { display:none; }
 #design-panel .design-why { flex-basis:100%; color:var(--fy-mute); font-size:13px; }
+#design-panel #design-progress { padding:0; }
 /* Live regions stay in the page while empty, so that what is written in them later is announced. */
-.design-said, :is(#design-message,#design-progress,#new-task-progress):empty { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+.design-said, :is(#design-message,#design-plan-message,#design-progress,#design-working,#new-task-progress):empty { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
 .design-dialog { width:min(720px,calc(100vw - 32px)); max-height:calc(100dvh - 32px); padding:24px; border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-surface); color:var(--fy-text); overflow:auto; overflow-wrap:anywhere; }
 .design-dialog::backdrop { background:var(--fy-backdrop); }
 #design-confirm { width:min(440px,calc(100vw - 32px)); }
@@ -1365,11 +1401,18 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
   .action-buttons .action-secondary { flex:1 1 auto; }
   :is(#action-decision,#action-question) button { min-height:44px; }
   #operator-compose textarea { font-size:16px; }
-  /* One scrolling column: the design takes its own height, and nothing zooms the page on focus. */
-  #design-panel { max-height:none; overflow:visible; padding:8px 12px; }
+  /* The keyboard shrinks the page, so the chat may get shorter than on a wide screen; nothing zooms on focus. */
+  main:has(> #conversations:not([hidden])) > #design-panel { min-height:240px; }
+  .design-head, #design-answer { padding-inline:12px; }
+  #design-conversation { padding:12px; }
+  #design-answer small { display:none; }
   #design-answer textarea, .design-dialog :is(input,select,textarea) { font-size:16px; }
   .design-dialog { padding:16px; }
   #operator-chat .operator-actions button { min-height:36px; }
+}
+/* With the keyboard up there is little room: while typing, the header of the chat leaves it to the messages. */
+@media(max-height:560px) and (max-width:850px) {
+  #design-panel:has(#design-text:focus) .design-head { display:none; }
 }
 /* Narrower, the logo names the app, a dot says it is connected and the number stands for its words. */
 @media(max-width:640px) {
@@ -1379,6 +1422,14 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 }
 /* On a phone a project picker takes the room of the logo. */
 @media(max-width:520px) {
+  /* Two rows in the design header: the title with what acts on the design, then where else to go. */
+  .design-head { gap:0 4px; padding-block:2px; }
+  .design-tools { display:contents; }
+  #design-refresh { order:1; margin-left:auto; }
+  #design-discard { order:2; }
+  .design-head::after { content:""; order:3; flex-basis:100%; }
+  :is(#design-activity,#design-others) { order:4; }
+  .design-card, #design-panel #design-working { margin-left:0; }
   .brand:has(.project-picker) > svg { display:none; }
   .project-trigger { padding-inline:8px; }
 }
@@ -1386,7 +1437,7 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 @media(any-pointer:coarse) {
   button.pill, button.pill.sm, .thread-link, .thread-back, .jump-latest, .step-chip, #catalog-controls button,
   #operator-alerts .operator-notice-actions > button, #operator-chat .operator-thread-back, #conversations .operator-thread-back,
-  #operator-compose button[type=submit], #operator-chat .operator-inline button[type=submit],
+  #operator-compose button[type=submit], #design-send, #operator-chat .operator-inline button[type=submit],
   #operator-chat .operator-actions button, #operator-destination select, .skin-choice select { min-height:44px; }
   #thread-pane .tool-batch > summary, .stage-line .stage-step { min-height:44px; }
   .stage-toggle, #thread-new-tab, .flow-strip .flow-help, button.drawer-close { min-width:44px; }
@@ -1491,22 +1542,30 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 </details><details id="task-handoff" hidden><summary>Última entrega</summary><div></div></details><div id="info"><div id="instructions"></div><div id="usage"></div></div><small class="info-hint" id="info-hint">Los tokens y las instrucciones aparecen al abrir la conversación de un agente.</small><small id="menu-dagu" hidden></small><div class="ticket-menu-footer"><button type="button" class="pill line" id="archive-session" hidden>Archivar</button><div id="task-queue-archive" hidden></div></div></div>
 </details></div></div>
 <section id="ticket-notice" hidden></section>
-<section id="design-panel" hidden aria-labelledby="design-title">
-<header class="design-head"><h2 id="design-title" tabindex="-1">Diseño</h2><span id="design-status" class="pill sm warn"></span><button type="button" id="design-refresh" class="pill line sm">Actualizar</button></header>
-<p id="design-message" role="status"></p>
-<p id="design-progress" class="design-why" role="status"></p>
-<p id="design-said" class="design-said" role="status"></p>
-<div id="design-conversation" role="group" tabindex="0" aria-label="Conversación con el diseñador" hidden></div>
-<form id="design-answer" novalidate><label for="design-text">Tu respuesta</label><textarea id="design-text" rows="2"></textarea><button type="submit" id="design-send" class="pill soft sm" title="Ctrl+Enter" aria-describedby="design-send-why">Enviar</button><p id="design-send-why" class="design-why" hidden></p></form>
-<div id="design-plan-row" class="design-actions" hidden><strong>Plan</strong><button type="button" id="design-open-plan" class="pill line sm">Ver plan</button><button type="button" id="design-approve" class="pill soft sm" aria-describedby="design-approve-why">Aprobar plan</button><p id="design-approve-why" class="design-why" hidden></p></div>
-<div class="design-actions"><button type="button" id="design-publish" class="pill soft sm" hidden>Reintentar publicación</button><button type="button" id="design-restore" class="pill line sm" hidden>Restaurar plan aprobado</button><button type="button" id="design-discard" class="pill danger sm" hidden>Descartar</button></div>
-</section>
 <section id="task-gantt" hidden></section>
+<p id="design-said" class="design-said" role="status"></p>
+<section id="design-panel" hidden aria-labelledby="design-title">
+<header class="design-head"><h2 id="design-title" tabindex="-1">Diseño</h2>
+<div class="design-tools"><button type="button" id="design-activity" class="thread-link" hidden>Ver actividad completa</button><button type="button" id="design-others" class="thread-link">Otras conversaciones</button><button type="button" id="design-refresh" class="thread-link">Actualizar</button><button type="button" id="design-discard" class="thread-link" hidden>Descartar</button></div></header>
+<div class="design-list"><div id="design-conversation" role="group" tabindex="0" aria-label="Conversación con el diseñador">
+<div id="design-turns"></div>
+<div id="design-card">
+<div id="design-plan-row" class="design-actions" hidden><strong id="design-plan-name">Plan</strong><button type="button" id="design-open-plan" class="pill line sm">Ver plan</button><button type="button" id="design-approve" class="pill soft sm" aria-describedby="design-approve-why">Aprobar plan</button><p id="design-approve-why" class="design-why" hidden></p></div>
+<p id="design-plan-message" role="status"></p>
+<div class="design-actions"><button type="button" id="design-publish" class="pill soft sm" hidden>Reintentar publicación</button><button type="button" id="design-restore" class="pill line sm" hidden>Restaurar plan aprobado</button></div>
+<p id="design-progress" class="design-why" role="status"></p>
+</div>
+<div id="design-pending"></div>
+<p id="design-working" role="status"></p>
+</div><button type="button" id="design-jump" class="jump-latest" hidden>↓ Último mensaje</button></div>
+<p id="design-message" role="status"></p>
+<form id="design-answer" novalidate><label for="design-text">Tu respuesta</label><textarea id="design-text" rows="2" placeholder="Responde al diseñador…"></textarea><button type="submit" id="design-send" class="pill soft" title="Enter o Ctrl+Enter" aria-describedby="design-send-why">Enviar</button><small>Mayús + Enter para otra línea</small><p id="design-send-why" class="design-why" hidden></p></form>
+</section>
 <section id="crew-strip" aria-label="Quién está trabajando" hidden></section>
 <div id="conversations" class="split">
 <section class="pane" id="narrative-pane" aria-labelledby="narrative-heading"><div><div class="pane-bar"><h2 id="narrative-heading" tabindex="-1">Conversación de Crew</h2>
 <select id="conversation-role" aria-label="Filtrar conversación por rol" hidden></select>
-<button class="thread-link" id="open-supervisor" type="button" aria-controls="thread-pane" hidden>Abrir chat del supervisor</button></div>
+<button class="thread-link" id="open-supervisor" type="button" aria-controls="thread-pane" hidden>Abrir chat del supervisor</button><button class="thread-link" id="design-back" type="button">← Diseño</button></div>
 <details class="live-crew"><summary id="crew-label">Recursos usados (.crew)</summary><ul id="crew-events"></ul></details>
 </div>
 <div class="feed" id="feed"><section id="task-decisions" aria-labelledby="task-decisions-heading" hidden><h3 id="task-decisions-heading">Decisiones registradas</h3><div id="task-decision-list"></div><details id="task-decision-history" hidden><summary id="task-decision-summary">Ver decisiones anteriores</summary><div id="task-decision-older"></div></details></section><div class="thread-list" id="thread-list"></div>
@@ -1617,6 +1676,7 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 <div id="operator-compose">
 <div id="operator-alerts" role="status"></div>
 <span id="operator-ticket">Para: Operador global</span>
+<p id="design-operator-note" class="design-operator-note" hidden>Las respuestas al diseñador van en la conversación del diseño.</p>
 <form>
 <textarea rows="2" aria-label="Mensaje para el operador global" placeholder="Nuevo hilo para el operador global…" required></textarea>
 <footer><small>Mayús + Enter para otra línea</small><button type="submit" class="pill soft">Enviar</button></footer>
@@ -5390,7 +5450,8 @@ function render(force = false) {
       ...(ticket.conversations ?? []).map(conversation => conversation.id),
     ]));
     const remembered = rememberedThread(selected);
-    chosenSession = (view.threads.some(thread => thread.sessionId === remembered) && remembered) ||
+    chosenSession = flows?.some(run => run.task === selected && hasDesign(run)) ? '' :
+      (view.threads.some(thread => thread.sessionId === remembered) && remembered) ||
       view.threads.findLast(thread => exact.has(thread.sessionId))?.sessionId || 'supervisor';
     followThread = false;
     saveSelection();
@@ -6592,6 +6653,8 @@ function renderThreadList(threads) {
   const openRow = (event,item) => {
     if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
+    // The designer's own run is the design conversation, not its transcript.
+    if (globalThis.crewDesignOpens?.(item)) return;
     if (item.id === 'supervisor') {
       if (etendo || !selected) return;
       chosenSession = 'supervisor';
@@ -6702,6 +6765,7 @@ function renderThreadList(threads) {
   wanted.push(historyView.node);
   wanted.forEach((node,index) => { if (list.children[index] !== node) list.insertBefore(node,list.children[index] ?? null); });
   while (list.children.length > wanted.length) list.lastElementChild.remove();
+  globalThis.crewDesignThreads?.(entries,threads);
 }
 
 /** Volver and Escape: back to the list the way the browser goes, or in place when no entry leads there. */
@@ -6737,6 +6801,8 @@ function closeInPlace(list = selected) {
 }
 
 function focusNarrative(id) {
+  // The design conversation stands where the list was: there is no row to go back to.
+  if (globalThis.crewDesignFocus?.()) return;
   // The operator's close takes the focus from nowhere or from the conversation it closes, never from elsewhere.
   const held = document.activeElement;
   if (operatorClosing && held && held !== document.body && !threadPane.contains(held)) return;
@@ -8633,6 +8699,8 @@ const newTaskFlow = document.querySelector('#new-task-flow');
 const designDrafts = new Map(), designMessages = new Map(), issueDrafts = new Map(), requestMessages = new Map();
 // What is running now, by task, by request id or ':new', with what to say about it.
 const designBusy = new Map();
+// The answer on its way, by task, shown as a bubble until the conversation has it.
+const designSending = new Map();
 // Answers sent whose reply never came, and the last designer message seen of each task.
 const lostAnswers = new Map(), heard = new Map();
 const progressOf = {answer:'Enviando…', approve:'Aprobando…', publish:'Publicando…', restore:'Restaurando…', discard:'Descartando…'};
@@ -8686,7 +8754,15 @@ async function readDesign(task, key, sequence) {
 function renderDesignPanel(visible) {
   const run = visible ? designRun() : undefined;
   if (!hasDesign(run)) {
+    // The control that had the focus goes with the chat: the title of the ticket takes it.
+    const held = visible && !designPanel.hidden && designPanel.contains(document.activeElement);
     designPanel.hidden = true;
+    document.querySelector('#design-operator-note').hidden = true;
+    delete designPanel.dataset.others;
+    delete designPanel.dataset.task;
+    designPlace = {task:'', top:0, follow:true};
+    composerDue = '';
+    if (held) document.querySelector('#heading').focus();
     if (planShown) planDialog.close();
     designShown = {}; designSequence++;
     return;
@@ -8694,6 +8770,14 @@ function renderDesignPanel(visible) {
   const switched = designPanel.dataset.task !== run.task;
   if (switched) {
     designPanel.dataset.task = run.task;
+    delete designPanel.dataset.others;
+    composerDue = run.task;
+    designPlace = {task:'', top:0, follow:true};
+    // Nothing of the ticket before this one stays on screen while its design is read.
+    for (const id of ['#design-turns', '#design-pending']) {
+      const box = document.querySelector(id);
+      box.replaceChildren(); delete box.dataset.signature; delete box.dataset.text;
+    }
     planDialog.close(); confirmDialog.close();
     tell(document.querySelector('#design-said'), '');
   }
@@ -8717,16 +8801,51 @@ function approvable(run, view) {
   return '';
 }
 
-function turn(entry, unsent) {
-  const item = element('article', undefined, 'design-turn');
+// Who designs, for the mascot of the thread list and for finding its runs among the others.
+const designerOf = run => run?.steps?.find(step => step.interactive)?.agent ?? 'designer';
+
+function turn(entry, {agent, unsent, sending, who} = {}) {
+  const mine = entry.by === 'owner';
+  const item = element('article', undefined, 'design-turn message' + (mine ? ' user' : ''));
   item.dataset.by = entry.by;
-  item.append(element('p', (entry.by === 'owner' ? 'Tú' : 'Diseñador') + ' · ' + flowDate(entry.at) +
-    (unsent ? ' · No enviada' : ''), 'design-by'));
+  if (!mine) item.append(mascot(agent, 26));
+  const bubble = element('div', undefined, 'bubble'), meta = element('div', undefined, 'meta');
+  meta.append(element('strong', who ?? (mine ? 'Tú' : 'Diseñador')), element('small',
+    sending ? 'Enviando…' : relativeStamp(entry.at) + (unsent ? ' · No enviada' : '')));
   const body = element('div', undefined, 'design-body markdown');
-  if (entry.by === 'owner') body.textContent = entry.text;
+  if (mine) body.textContent = entry.text;
   else body.append(...parseMarkdown(entry.text).map(buildMarkdown));
-  item.append(body);
+  bubble.append(meta, body);
+  item.append(bubble);
   return item;
+}
+
+// Where the reader is in the list: at its end, or where the page last put them, they are following it.
+let designPlace = {task:'', top:0, follow:true}, designPlaced = -1;
+const designList = () => document.querySelector('#design-conversation');
+const fromEnd = list => list.scrollHeight - list.scrollTop - list.clientHeight;
+const newestTurn = () => document.querySelector('#design-pending').lastElementChild ??
+  document.querySelector('#design-turns').lastElementChild;
+
+/** The end of the newest message next to the composer or, when it is longer than the list, its first line. */
+function showNewest() {
+  const list = designList(), last = newestTurn();
+  // A hidden list has no height: it is placed when it shows.
+  if (!list.clientHeight) { designPlaced = -1; designPlace.follow = true; return; }
+  list.scrollTop = last && list.scrollHeight - last.offsetTop > list.clientHeight ? last.offsetTop : list.scrollHeight;
+  designPlaced = designPlace.top = list.scrollTop;
+  designPlace.follow = true;
+}
+function paintDesignJump() {
+  const list = designList();
+  document.querySelector('#design-jump').hidden = !list.clientHeight || fromEnd(list) < 120;
+}
+function designScrolled() {
+  const list = designList();
+  if (!list.clientHeight) return;
+  designPlace.top = list.scrollTop;
+  designPlace.follow = fromEnd(list) < 120 || Math.abs(list.scrollTop - designPlaced) < 2;
+  paintDesignJump();
 }
 
 function paintDesign() {
@@ -8735,9 +8854,6 @@ function paintDesign() {
   const view = designShown.task === run.task ? designShown.view : undefined;
   const waiting = run.status === 'waiting-human', busy = designBusy.has(run.task);
   const interactive = Boolean(run.steps?.[run.step - 1]?.interactive);
-  const status = document.querySelector('#design-status');
-  status.textContent = flowStates[run.status] ?? run.status;
-  status.className = 'pill sm ' + (flowTones[run.status] ?? '');
   // An answer whose reply was lost did arrive if the conversation has it and its question is no longer open.
   const lost = lostAnswers.get(run.task);
   if (lost && view?.conversation?.some(entry => entry.by === 'owner' && entry.round === lost.round && entry.text === lost.text) &&
@@ -8747,23 +8863,53 @@ function paintDesign() {
   let message = designMessages.get(run.task);
   // A later question makes an earlier failure old news.
   if (message && run.humanWait?.round > message.round) { designMessages.delete(run.task); message = undefined; }
-  tell(document.querySelector('#design-message'), message?.text ?? designShown.error ??
-    (!view ? 'Cargando el diseño…' : view.publishError?.message ?? view.issueError ?? view.planError));
-  tell(document.querySelector('#design-progress'), designBusy.get(run.task));
+  // What is about the plan is said in its card, what is about the answer next to the box.
+  const aboutPlan = ['approve', 'publish', 'restore'].includes(message?.action);
+  tell(document.querySelector('#design-message'), (aboutPlan ? undefined : message?.text) ?? designShown.error ??
+    (view ? undefined : 'Cargando el diseño…'));
+  tell(document.querySelector('#design-plan-message'), (aboutPlan ? message.text : undefined) ??
+    view?.publishError?.message ?? view?.issueError ?? view?.planError);
+  const progress = document.querySelector('#design-progress'), sending = designSending.get(run.task);
+  tell(progress, designBusy.get(run.task));
+  // The bubble already shows it: the region only says it.
+  progress.className = 'design-why' + (sending ? ' design-said' : '');
   if (view) announce(run.task, view.conversation);
 
-  const conversation = document.querySelector('#design-conversation');
-  const signature = JSON.stringify([run.task, view?.conversation, waiting && run.humanWait?.round]);
-  const changed = conversation.dataset.signature !== signature;
-  if (changed) {
-    conversation.dataset.signature = signature;
-    conversation.replaceChildren(...(view?.conversation ?? []).map(entry =>
-      turn(entry, entry.by === 'owner' && waiting && entry.round === run.humanWait?.round)));
-    conversation.hidden = !view?.conversation?.length;
+  const list = designList();
+  const following = designPlace.follow, atEnd = list.clientHeight > 0 && fromEnd(list) < 2;
+  const turns = document.querySelector('#design-turns'), agent = designerOf(run);
+  // What was just sent is the person's bubble at once, with "Enviando…" until Crew answers. A failed one that is sent
+  // again is already in the conversation.
+  const isSent = entry => Boolean(sending) && entry.by === 'owner' && entry.round === sending.round && entry.text === sending.text;
+  const resent = view?.conversation?.some(isSent);
+  const signature = JSON.stringify([run.task, agent, view?.requirement, view?.conversation, waiting && run.humanWait?.round,
+    resent && sending]);
+  let news = false;
+  if (turns.dataset.signature !== signature) {
+    turns.dataset.signature = signature;
+    news = true;
+    const asked = view?.requirement;
+    turns.replaceChildren(...(asked ? [turn({by:'owner', text:asked.text, at:asked.at},
+      asked.source === 'operator' ? {who:'Tú, por el operador'} : {})] : []),
+      ...(view?.conversation ?? []).map(entry => {
+        const open = entry.by === 'owner' && waiting && entry.round === run.humanWait?.round;
+        return turn(entry, {agent, sending:open && isSent(entry), unsent:open});
+      }));
   }
+  const pending = document.querySelector('#design-pending'), pendingText = sending && !resent ? sending.text : '';
+  const sent = (pending.dataset.text ?? '') !== pendingText;
+  if (sent) {
+    pending.dataset.text = pendingText;
+    pending.replaceChildren(...(pendingText ? [turn({by:'owner', text:pendingText}, {sending:true})] : []));
+  }
+  tell(document.querySelector('#design-working'),
+    interactive && (run.status === 'running' || run.status === 'queued') ? 'El diseñador está trabajando…' : '');
 
   // A draft stays on screen even when the design stopped waiting for it.
-  document.querySelector('#design-answer').hidden = !waiting && !interactive && !designDrafts.get(run.task);
+  const form = document.querySelector('#design-answer');
+  form.hidden = !waiting && !interactive && !designDrafts.get(run.task);
+  if (sending && designText.value === sending.text) form.dataset.sending = 'true';
+  else delete form.dataset.sending;
   const send = document.querySelector('#design-send');
   send.disabled = !waiting || !view || designOff;
   designText.readOnly = designOff;
@@ -8772,18 +8918,45 @@ function paintDesign() {
 
   const plan = document.querySelector('#design-plan-row');
   plan.hidden = !view?.plan;
+  document.querySelector('#design-plan-name').textContent = view?.approved ? 'Plan aprobado'
+    : run.canRestorePlan ? 'Plan' : waiting && view?.planReady ? 'Plan listo para revisar' : 'Borrador del plan';
   const why = view?.plan ? approvable(run, view) : '';
   const approve = document.querySelector('#design-approve');
   approve.hidden = designOff || !waiting || Boolean(view?.publishError?.canRetry);
   approve.disabled = Boolean(why);
   say(document.querySelector('#design-approve-why'), approve.hidden ? '' : why);
 
-  document.querySelector('#design-publish').hidden = designOff || !(waiting && view?.publishError?.canRetry);
-  document.querySelector('#design-restore').hidden = designOff || !(run.canRestorePlan ||
+  const publish = document.querySelector('#design-publish'), restore = document.querySelector('#design-restore');
+  publish.hidden = designOff || !(waiting && view?.publishError?.canRetry);
+  restore.hidden = designOff || !(run.canRestorePlan ||
     (waiting && view?.publishError && !view.publishError.canRetry && !view.approved));
   document.querySelector('#design-discard').hidden = designOff || !(waiting || (run.status === 'blocked' && interactive));
-  // Once everything has its height: the newest message, from its first line.
-  if (changed) conversation.scrollTop = conversation.lastElementChild?.offsetTop ?? 0;
+  document.querySelector('#design-card').className = !plan.hidden || !publish.hidden || !restore.hidden ||
+    document.querySelector('#design-plan-message').textContent ? 'design-card' : '';
+  document.querySelector('#design-operator-note').hidden = designOff || !waiting;
+
+  // Once everything has its height. A person who scrolled up to read is not moved.
+  if (designPlace.task !== run.task) {
+    if (view) { designPlace.task = run.task; showNewest(); }
+  } else if ((sent && pendingText) || (following && (news || sent))) showNewest();
+  // A card or the working bubble that grows the list keeps a reader who was at its end there.
+  else if (atEnd) list.scrollTop = list.scrollHeight;
+  paintDesignJump();
+  focusComposer(run, view);
+}
+
+/** Opening a ticket that waits for the person puts them in the box, unless they are somewhere else or on a small screen. */
+let composerDue = '';
+function focusComposer(run, view) {
+  if (composerDue !== run.task || !view) return;
+  composerDue = '';
+  const active = document.activeElement;
+  const elsewhere = active && active !== document.body && !['heading', 'design-title'].includes(active.id) &&
+    !active.closest?.('.ticket-list');
+  if (run.status !== 'waiting-human' || designOff || elsewhere || designPanel.dataset.others ||
+      globalThis.matchMedia?.('(max-width:850px), (any-pointer:coarse)').matches ||
+      document.querySelector('#design-plan').open || document.querySelector('#design-confirm').open) return;
+  designText.focus({preventScroll:true});
 }
 
 function dropDraft(task, text) {
@@ -8804,14 +8977,15 @@ function announce(task, conversation) {
 
 function whyNoAnswer(run, view) {
   if (!view) return designShown.error ? 'No se pudo leer el diseño. Usa «Actualizar».' : '';
-  if (run.status === 'queued' || run.status === 'running') return 'El diseñador está trabajando. Podrás enviar cuando pregunte.';
+  if (run.status === 'queued' || run.status === 'running') return 'Podrás enviar cuando el diseñador pregunte.';
   return run.status === 'blocked' ? 'El diseño está detenido.' : 'El diseño no está esperando una respuesta.';
 }
 
 // After an action its control may be gone. Focus moves only if the person has not gone somewhere else meanwhile.
 function restoreFocus(task) {
   const active = document.activeElement;
-  if (selected !== task || (active === designText && designText.value.trim())) return;
+  const inBox = !designPanel.hidden && !document.querySelector('#design-answer').hidden;
+  if (selected !== task || (active === designText && (inBox || designText.value.trim()))) return;
   if (active && active !== document.body && ![designPanel, planDialog, confirmDialog].some(area => area.contains(active))) return;
   document.querySelector(designPanel.hidden ? '#heading' : '#design-title').focus();
 }
@@ -8823,7 +8997,9 @@ async function decide(action, extra = {}) {
   const task = run.task, view = designShown.task === task ? designShown.view : undefined;
   const attemptId = extra.attemptId ?? view?.attemptId ?? run.attemptId ?? null;
   const round = run.humanWait?.round;
-  designBusy.set(task, progressOf[action]); designMessages.delete(task); paintDesign(); paintPlanDialog();
+  designBusy.set(task, progressOf[action]); designMessages.delete(task);
+  if (action === 'answer') designSending.set(task, {text:extra.text, round});
+  paintDesign(); paintPlanDialog();
   let result, failure;
   try {
     result = await designRequest('flow-design-decision', {task, attemptId, action, ...extra});
@@ -8834,13 +9010,15 @@ async function decide(action, extra = {}) {
     if (!error.status && action === 'answer') lostAnswers.set(task, {text:extra.text, round});
   }
   designBusy.delete(task);
-  if (failure) designMessages.set(task, {text:failure, round});
+  // Refused or lost, the answer is in the box, not in a bubble.
+  if (failure) { designSending.delete(task); designMessages.set(task, {text:failure, round, action}); }
   // Read it again, keeping what is on screen until the answer arrives. The reload may start that read itself. The read
   // of another ticket, if one is on its way, is left alone.
   if (designShown.task === task) { designShown = {task, view:designShown.view}; designSequence++; }
   await reload().catch(() => {});
   const current = designRun();
   if (current?.task === task && !designPanel.hidden) await (designShown.read ?? (hasDesign(current) ? loadDesign(current) : undefined));
+  designSending.delete(task);
   paintDesign();
   paintPlanDialog();
   return {result, failure, task};
@@ -8863,8 +9041,10 @@ async function sendAnswer() {
 }
 
 designText.addEventListener('input', () => { designDrafts.set(designText.dataset.task, designText.value); });
+// As in the operator chat: Enter sends and Shift+Enter is a new line. Never while an input method is composing.
 designText.addEventListener('keydown', event => {
-  if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) { event.preventDefault(); sendAnswer(); }
+  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+  if (!event.shiftKey || event.ctrlKey || event.metaKey) { event.preventDefault(); sendAnswer(); }
 });
 document.querySelector('#design-answer').addEventListener('submit', event => { event.preventDefault(); sendAnswer(); });
 document.querySelector('#design-refresh').addEventListener('click', () => {
@@ -8873,6 +9053,70 @@ document.querySelector('#design-refresh').addEventListener('click', () => {
   designMessages.delete(run.task);
   loadDesign(run);
 });
+
+designList().addEventListener('scroll', designScrolled, {passive:true});
+document.querySelector('#design-jump').addEventListener('click', () => {
+  const list = designList();
+  list.scrollTop = list.scrollHeight;
+  designScrolled();
+  list.focus({preventScroll:true});
+});
+// The keyboard, the composer's note or coming back to the chat change its height: the reader keeps their place.
+if (typeof ResizeObserver === 'function') new ResizeObserver(() => {
+  const list = designList();
+  if (!list.clientHeight || designPanel.hidden) return;
+  if (!designPlace.follow) list.scrollTop = designPlace.top;
+  else if (designPlaced < 0) showNewest();
+  else list.scrollTop = designPlaced >= list.scrollHeight - list.clientHeight - 2 ? list.scrollHeight : designPlaced;
+  paintDesignJump();
+}).observe(designList());
+
+// The other conversations of the ticket, the designer's transcript and the way back.
+let designTranscript = null;
+function showOthers(shown) {
+  if (shown) designPanel.dataset.others = 'true';
+  else delete designPanel.dataset.others;
+}
+function openDesignChat() {
+  showOthers(false);
+  document.querySelector('#design-title').focus();
+}
+document.querySelector('#design-others').addEventListener('click', () => {
+  showOthers(true);
+  document.querySelector('#narrative-heading').focus();
+});
+document.querySelector('#design-back').addEventListener('click', openDesignChat);
+document.querySelector('#design-activity').addEventListener('click', () => {
+  if (!designTranscript) return;
+  chosenSession = designTranscript.sessionId;
+  followThread = false;
+  saveSelection({push:true});
+  showThread();
+  document.querySelector('#native-heading').focus();
+});
+const ofDesigner = (item, run) => item.agent === designerOf(run) && (!item.session || taskKey(item.session) === taskKey(run.task));
+// Called by the list of conversations: it counts the others and finds the designer's transcript.
+globalThis.crewDesignThreads = (entries, threads) => {
+  const run = designPanel.hidden ? undefined : designRun();
+  const others = run ? entries.filter(item => !ofDesigner(item, run)).length : 0;
+  document.querySelector('#design-others').textContent = 'Otras conversaciones' + (others ? ' (' + others + ')' : '');
+  designTranscript = run ? threads.filter(thread => ofDesigner(thread, run)).at(-1) ?? null : null;
+  document.querySelector('#design-activity').hidden = !designTranscript;
+  document.querySelector('#thread-back').textContent = run && !designPanel.dataset.others ? '← Diseño' : '← Conversaciones';
+};
+// A click on the designer's run in the list. Its older runs, in the history, still open their transcript.
+globalThis.crewDesignOpens = item => {
+  const run = designPanel.hidden ? undefined : designRun();
+  if (!run || !item.label || !ofDesigner(item, run)) return false;
+  openDesignChat();
+  return true;
+};
+/** Where focus lands when a conversation closes onto the design chat. */
+globalThis.crewDesignFocus = () => {
+  if (designPanel.hidden || designPanel.dataset.others) return false;
+  document.querySelector('#design-title').focus();
+  return true;
+};
 
 const wordsOf = text => text.match(/[\p{L}\p{N}]+/gu) ?? [];
 const leaves = node => typeof node === 'string' ? [node] : node[2].flatMap(leaves);
