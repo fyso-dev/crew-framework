@@ -546,6 +546,17 @@ test('behind the login proxy a request is closed or confirmed only with this per
     assert.equal((await journal('form-0002-abcd')).person,'alice')
   })
 
+test('a page that can decide, refused because of a hosted server of the project, says so and how to undo it', async t => {
+  const p = await fixture(t,{started:false})
+  // A hosted server without browser approvals started after this one.
+  await recordBrowserDecisions(p.state,false)
+  const refused = await p.post('new-task',{requestId:'form-0001-abcd', requirement:'Limit attempts per company'})
+  assert.equal(refused.status,409,refused.text)
+  assert.match(refused.body.error,/Un servidor alojado de este proyecto desactivó.*Reinicia este servidor/)
+  assert.doesNotMatch(refused.body.error,/en este servidor|CREW_UI_APPROVALS/)
+  assert.equal(p.origin.calls.create.length,0)
+})
+
 // The page shows this as it is, so none of it may be the engine's English or say "issue".
 const spanish = result => {
   assert.ok(result.body.error, result.text)

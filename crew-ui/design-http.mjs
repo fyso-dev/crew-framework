@@ -17,6 +17,10 @@ const fields = {answer:['text'], approve:['sha256','issueDigest'], publish:[], r
 // A reload drops what was typed and not sent. Loading the project in another tab renews the session too.
 const expired = 'Recarga la página del proyecto para decidir desde Crew. Si tienes texto sin enviar, cópialo antes, ' +
   'o abre el proyecto en otra pestaña y vuelve a intentar aquí.'
+// A request only gets as far as the engine on a server that takes decisions, so there what refuses it is the record a
+// hosted server of the project left. Starting this server removes that record.
+const turnedOff = 'Un servidor alojado de este proyecto desactivó las decisiones desde el navegador, así que no se puede ' +
+  'empezar un diseño. Reinicia este servidor para volver a habilitarlas.'
 // There is no terminal command for a design, unlike the other decisions.
 const approvalsOff = 'Las decisiones desde el navegador están desactivadas en este servidor, y un diseño solo se decide ' +
   'desde la página.'
@@ -183,7 +187,8 @@ export function createDesignRoutes({workspace, state, adapters, services = {}}) 
     } catch (error) {
       // Worded with or without a status: a plain Error of the engine carries the reason too. Unknown text is never shown.
       return json(error.status ?? 500, {...error.detail,
-        error:word(error.message, post ? post.failed : 'No se pudo leer el diseño. Vuelve a intentar.')})
+        error:word(error.message, post ? post.failed : 'No se pudo leer el diseño. Vuelve a intentar.')
+          .replace(word(flowApi.undecidable), turnedOff)})
     }
   }
   return {handle, openTasks}
