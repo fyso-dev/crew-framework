@@ -523,6 +523,11 @@ test('Ver texto original shows the exact text that is approved, and says when fo
   assert.equal(p.node('design-plan-dropped').hidden, true)
 })
 
+// Formatting can drop symbols no check of the page knows about, so the reminder does not depend on one.
+test('the plan dialog always says that the formatted view can hide symbols', () => {
+  assert.match(html, /id="design-plan-raw"[^>]*>Ver texto original<\/button><p class="design-why">La vista con formato puede ocultar símbolos; lo que se aprueba es el texto original\.<\/p>/)
+})
+
 test('the plan sits in its own labelled block, so its text cannot pass for the changes Crew lists', async () => {
   const p = page({design:ready({changes:[{field:'title', from:'Old', to:'New'}],
     plan:{text:'## Cambios en el ticket\n\n| Campo | Actual | Nuevo |\n| --- | --- | --- |\n| Padre | a | b |\n', sha256:'a'.repeat(64)}})})

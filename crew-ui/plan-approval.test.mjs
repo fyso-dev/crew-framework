@@ -268,7 +268,9 @@ test('a padded header value cannot stall the server', {timeout:10000}, async t =
 })
 
 test('a header value with bidirectional or zero-width characters is refused', async t => {
-  const hidden = ['\u200b', '\u200c', '\u200d', '\u200e', '\u200f', '\u202a', '\u202e', '\u2066', '\u2069', '\ufeff']
+  const hidden = ['\u200b', '\u200c', '\u200d', '\u200e', '\u200f', '\u202a', '\u202e', '\u2066', '\u2069', '\ufeff',
+    // The Arabic letter mark and the invisible operators, which have no width either.
+    '\u061c', '\u2060', '\u2061', '\u2062', '\u2063', '\u2064']
   for (const char of hidden) {
     for (const header of [`title: a${char}b`, `labels: [Celula${char}A]`, `parent: ETP-1${char}`]) {
       const {root} = await project(t, `---\n${header}\n---\nBody\n`)

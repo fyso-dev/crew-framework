@@ -11,8 +11,8 @@ const maxHistory = 4194304
 const readFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
 // Fatal, keeping a byte order mark: the text shown encodes back to exactly the bytes that were hashed.
 const utf8 = new TextDecoder('utf-8', {fatal:true, ignoreBOM:true})
-// Also bidirectional and zero-width characters: the person would read something else than what gets published.
-const control = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/
+// Also bidirectional and invisible characters: the person would read something else than what gets published.
+const control = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/
 const apostrophes = /(?<=[\p{L}\p{N}])'(?=[\p{L}\p{N}])/gu
 const recordFields = ['task', 'attemptId', 'sha256', 'at', 'by']
 
