@@ -1435,6 +1435,7 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 </dialog>
 <dialog id="new-task" class="design-dialog" aria-labelledby="new-task-title">
 <h2 id="new-task-title">Nueva tarea</h2>
+<p id="new-task-off" class="design-why" hidden></p>
 <div id="new-task-open" hidden></div>
 <form id="new-task-form" novalidate>
 <label>Requerimiento<textarea id="new-task-text" rows="6" required></textarea></label>
@@ -2306,7 +2307,7 @@ document.querySelector('#archive-uuid-sessions').onclick = () => bulkUuid('archi
 document.querySelector('#restore-uuid-sessions').onclick = () => bulkUuid('restore', 0);
 let archivedSignature = '';
 let completionRoles = null, flowAfter = {};
-let newTasks, flows = [], flowTemplates = {}, flowVersions = {}, templateSignature, runSignature;
+let newTasks, designOff = false, flows = [], flowTemplates = {}, flowVersions = {}, templateSignature, runSignature;
 let stageIndex = {};
 let schedulerControl = null, changingScheduler = false;
 const schedulerToggle = document.querySelector('#scheduler-toggle');
@@ -8468,6 +8469,7 @@ async function load() {
       taskInspection = payload.taskInspection ?? null;
       repoPlans = payload.repoPlans ?? null;
       newTasks = payload.newTasks;
+      designOff = payload.designOff === true;
       ({events:all, taskRetry = null, flowPolicy = {}, flowOwned = {}, sessionGroups = {}, completionRoles = null, flowAfter = {}, flows = [], flowTemplates = {}, flowVersions = {}, schedulerControl = null, schedulePreview = [], boardMonitor = null, humanActions = null, taskRequireEvidence = [], taskRoles = {}, taskHistory = {}, taskTransitions = {}, taskWorkflowError = null, taskStatuses = {}, taskStatusLabels = {}, taskKeys = {}, progress:progressData = [], queue:reviewQueue = [], queueControl = null, usage, optimization = {reports:[]}, limits = [], changes = [], instructions = {}, files = {purpose:null, roles:{}}, operatorReady = null, worktreeReady = null, placements = {}, taskLocks = [], archived = []} = payload);
       const activeApprovals = new Set((flows ?? []).filter(run => run.status === 'approval').map(run => run.approval?.requestId));
       for (const map of [approvalDrafts,approvalFeedback]) for (const key of map.keys()) if (flows && !activeApprovals.has(key)) map.delete(key);
@@ -8636,6 +8638,9 @@ const lostAnswers = new Map(), heard = new Map();
 const progressOf = {answer:'Enviando…', approve:'Aprobando…', publish:'Publicando…', restore:'Restaurando…', discard:'Descartando…'};
 const fieldNames = {title:'Título', type:'Tipo', labels:'Etiquetas', parent:'Padre'};
 let designShown = {}, designSequence = 0, planShown = null, confirmed = null;
+// A design is decided only in the browser, so a server that takes no decisions there starts none.
+const designOffText = 'Las decisiones desde el navegador están desactivadas en este servidor, así que aquí no se puede ' +
+  'empezar ni decidir un diseño. Quien administra el servidor puede habilitarlas con CREW_UI_APPROVALS=1.';
 
 async function designRequest(path, body) {
   const response = await fetch(path, {cache:'no-store', method:body ? 'POST' : 'GET',
@@ -8702,6 +8707,7 @@ function renderDesignPanel(visible) {
 }
 
 function approvable(run, view) {
+  if (designOff) return designOffText;
   if (run?.status !== 'waiting-human' || !view?.plan || !view.planReady) return 'El diseñador todavía no ofreció un plan completo.';
   if (view.planError) return view.planError;
   if (view.missing?.length) return 'Faltan campos obligatorios en el plan: ' + view.missing.join(', ') + '.';
@@ -8759,22 +8765,23 @@ function paintDesign() {
   // A draft stays on screen even when the design stopped waiting for it.
   document.querySelector('#design-answer').hidden = !waiting && !interactive && !designDrafts.get(run.task);
   const send = document.querySelector('#design-send');
-  send.disabled = !waiting || !view;
+  send.disabled = !waiting || !view || designOff;
+  designText.readOnly = designOff;
   send.setAttribute('aria-disabled', String(busy));
-  say(document.querySelector('#design-send-why'), send.disabled ? whyNoAnswer(run, view) : '');
+  say(document.querySelector('#design-send-why'), designOff ? designOffText : send.disabled ? whyNoAnswer(run, view) : '');
 
   const plan = document.querySelector('#design-plan-row');
   plan.hidden = !view?.plan;
   const why = view?.plan ? approvable(run, view) : '';
   const approve = document.querySelector('#design-approve');
-  approve.hidden = !waiting || Boolean(view?.publishError?.canRetry);
+  approve.hidden = designOff || !waiting || Boolean(view?.publishError?.canRetry);
   approve.disabled = Boolean(why);
   say(document.querySelector('#design-approve-why'), approve.hidden ? '' : why);
 
-  document.querySelector('#design-publish').hidden = !(waiting && view?.publishError?.canRetry);
-  document.querySelector('#design-restore').hidden = !(run.canRestorePlan ||
+  document.querySelector('#design-publish').hidden = designOff || !(waiting && view?.publishError?.canRetry);
+  document.querySelector('#design-restore').hidden = designOff || !(run.canRestorePlan ||
     (waiting && view?.publishError && !view.publishError.canRetry && !view.approved));
-  document.querySelector('#design-discard').hidden = !(waiting || (run.status === 'blocked' && interactive));
+  document.querySelector('#design-discard').hidden = designOff || !(waiting || (run.status === 'blocked' && interactive));
   // Once everything has its height: the newest message, from its first line.
   if (changed) conversation.scrollTop = conversation.lastElementChild?.offsetTop ?? 0;
 }
@@ -8841,7 +8848,7 @@ async function decide(action, extra = {}) {
 
 async function sendAnswer() {
   const run = designRun(), text = designText.value;
-  if (!run || run.status !== 'waiting-human' || designBusy.has(run.task) || designShown.task !== run.task || !designShown.view) return;
+  if (designOff || !run || run.status !== 'waiting-human' || designBusy.has(run.task) || designShown.task !== run.task || !designShown.view) return;
   if (!text.trim() || new TextEncoder().encode(text).length > 4000) {
     designMessages.set(run.task, {text:text.trim() ? 'La respuesta supera los 4000 bytes. Acórtala.' : 'Escribe una respuesta.',
       round:run.humanWait?.round});
@@ -9051,7 +9058,7 @@ function requestCard(request) {
     card.first ??= control;
     return control;
   };
-  if (!request.key) {
+  if (!request.key && !designOff) {
     const label = element('label', 'Clave del ticket, si existe');
     key = focusable(element('input'), 'key');
     key.value = issueDrafts.get(id) ?? '';
@@ -9059,6 +9066,8 @@ function requestCard(request) {
     label.append(key);
     card.append(label);
   }
+  // Without browser decisions neither action is accepted.
+  if (designOff) return card;
   const actions = element('div', undefined, 'design-actions');
   const button = (text, css, action) => {
     const control = focusable(element('button', text, css), action.name);
@@ -9085,7 +9094,8 @@ function paintNewTask() {
   if (newTaskBlocked && requestOf(newTaskBlocked.requestId)) newTaskBlocked = {...requestOf(newTaskBlocked.requestId), seen:true};
   const requests = [...openTasks.requests];
   if (newTaskBlocked && !newTaskBlocked.seen) requests.push(newTaskBlocked);
-  const signature = JSON.stringify([requests.map(item => [item.requestId, item.step, item.key, item.running]), [...requestMessages]]);
+  const signature = JSON.stringify([designOff, requests.map(item => [item.requestId, item.step, item.key, item.running]),
+    [...requestMessages]]);
   if (signature !== requestSignature) {
     requestSignature = signature;
     const list = document.querySelector('#new-task-open'), held = document.activeElement?.dataset?.focus;
@@ -9103,7 +9113,10 @@ function paintNewTask() {
     newTaskFlow.value = names.includes(chosen) ? chosen : names[0] ?? '';
   }
   const submit = document.querySelector('#new-task-submit');
-  submit.hidden = Boolean(newTaskBlocked) || !names.length;
+  submit.hidden = designOff || Boolean(newTaskBlocked) || !names.length;
+  say(document.querySelector('#new-task-off'), designOff ? designOffText : '');
+  // Read only, not disabled: what was already typed can still be selected and copied.
+  newTaskText.readOnly = newTaskIssue.readOnly = designOff;
   submit.setAttribute('aria-disabled', String(designBusy.has(':new')));
   tell(document.querySelector('#new-task-progress'),
     designBusy.get(':new') ?? requests.map(item => designBusy.get(item.requestId)).find(Boolean));
@@ -9118,7 +9131,7 @@ function openNewTask(pending) {
   paintNewTask();
   newTaskDialog.showModal();
   const first = pending && Array.from(document.querySelector('#new-task-open').children).find(card => card.first)?.first;
-  (first || newTaskText).focus();
+  (first || (designOff ? document.querySelector('#new-task-close') : newTaskText)).focus();
 }
 document.querySelector('#new-task-button').addEventListener('click', () => openNewTask(false));
 document.querySelector('#new-task-pending').addEventListener('click', () => openNewTask(true));
@@ -9144,7 +9157,7 @@ async function postNewTask(body) {
 }
 
 async function createTask() {
-  if (designBusy.has(':new') || newTaskBlocked) return;
+  if (designOff || designBusy.has(':new') || newTaskBlocked) return;
   const requirement = newTaskText.value, issue = newTaskIssue.value.trim(), message = document.querySelector('#new-task-message');
   const refused = !requirement.trim() ? 'Escribe el requerimiento.'
     : requirement.length > 20000 ? 'El requerimiento supera los 20000 caracteres. Acórtalo.' : '';

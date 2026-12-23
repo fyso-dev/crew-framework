@@ -109,7 +109,7 @@ const ready = extra => view({planReady:true, plan:{text:planText, sha256:'a'.rep
 
 const settle = () => new Promise(resolve => setImmediate(resolve))
 
-function page({flow = run(), design = view(), templates = {planned:steps}} = {}) {
+function page({flow = run(), design = view(), templates = {planned:steps}, off = false} = {}) {
   const doc = {activeElement:null}
   const byId = new Map()
   for (const id of roots) markup(doc, byId, id)
@@ -135,7 +135,7 @@ function page({flow = run(), design = view(), templates = {planned:steps}} = {})
     },
     element:(tag, text, css) => Object.assign(new Node(doc, tag), text === undefined ? {} : {text:String(text)}, css ? {className:css} : {}),
     parseMarkdown, flowStates, flowTones, flowDate:() => '22/12/26', flowReason:reason => reason,
-    flows:flow ? [flow] : [], flowTemplates:templates, selected:task,
+    flows:flow ? [flow] : [], flowTemplates:templates, selected:task, designOff:off,
     reload:async () => { calls.push({path:'reload'}) }, setDrawer:() => {},
   }
   runInNewContext(source + '\nthis.api = {renderDesignPanel, renderNewTask}', ctx)
@@ -459,6 +459,32 @@ test('an unfinished request with its ticket can be continued or abandoned', asyn
   await settle(); await settle()
   assert.equal(p.posts().length, 1)
   assert.deepEqual(p.posts()[0].body, {requestId:'form-0009-abcd', continue:true})
+})
+
+test('without browser approvals the form and the panel say so before anything is typed', async () => {
+  const p = page({design:ready(), off:true})
+  await p.render()
+  const panel = p.text('design-panel')
+  assert.match(panel, /desactivadas en este servidor.*CREW_UI_APPROVALS=1/)
+  assert.equal(p.node('design-send').disabled, true)
+  assert.equal(p.node('design-text').readOnly, true)
+  for (const id of ['design-approve', 'design-publish', 'design-restore', 'design-discard'])
+    assert.equal(p.node(id).hidden, true, id)
+  // The plan can still be read, and not approved.
+  await p.click('design-open-plan')
+  assert.equal(p.node('design-plan-approve').disabled, true)
+
+  p.ctx.api.renderNewTask({requests:[{requestId:'form-9999-abcd', title:'Old request', step:'unknown'}]})
+  await p.click('new-task-button')
+  assert.match(p.text('new-task'), /desactivadas en este servidor.*CREW_UI_APPROVALS=1/)
+  assert.equal(p.node('new-task-text').readOnly, true)
+  assert.equal(p.node('new-task-issue').readOnly, true)
+  assert.equal(p.node('new-task-submit').hidden, true)
+  assert.match(p.text('new-task'), /Old request/)
+  assert.doesNotMatch(p.text('new-task'), /Continuar\n|No se creó el ticket/)
+  assert.equal(p.doc.activeElement, p.node('new-task-close'))
+  await p.submit('new-task-form')
+  assert.equal(p.posts().length, 0)
 })
 
 test('the panel, the dialogs and the form are reachable by keyboard', () => {

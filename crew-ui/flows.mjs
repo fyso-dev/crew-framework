@@ -549,6 +549,22 @@ function validIssue(issue) {
     ['requirement','supplied'].every(field => issue[field] === undefined || typeof issue[field] === 'string')
 }
 
+// A design is decided only in the browser. A hosted server that takes no decisions there records it for the processes of
+// the project that never see its settings, and no design starts until a server that does take them starts.
+const undecidedMark = state => join(state,'scheduler','browser-decisions-off.json')
+export const undecidable = 'No design can start here: this Crew server does not accept decisions from the browser, ' +
+  'and a design is decided only there. Whoever runs the server can allow them with CREW_UI_APPROVALS=1'
+
+export async function recordBrowserDecisions(state, allowed) {
+  if (allowed) return rm(undecidedMark(state),{force:true})
+  await writeJson(undecidedMark(state),{})
+}
+
+export async function requireDecidableDesigns(state) {
+  const mark = await lstat(undecidedMark(state)).catch(error => { if (error.code !== 'ENOENT') throw error })
+  if (mark) refuse(undecidable)
+}
+
 // What a launch is checked for before anything is written. These only read, so Crew can also run them before the
 // task exists: see checkStart.
 async function launchable(workspace, state, {flow, task, prompt, model, issue, expectedVersion}) {
@@ -562,6 +578,7 @@ async function launchable(workspace, state, {flow, task, prompt, model, issue, e
   if (!name(task) || /^.+-\d+-(dev|review|qa|doc)$/i.test(task) || defaults.includes(task) ||
       typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > 1800 ||
       typeof model !== 'string' || !modelPattern.test(model)) throw Error('Invalid flow launch')
+  if (steps.some(step => step.interactive)) await requireDecidableDesigns(state)
   // Without its issue the approval would publish nothing and leave no issue.md, and nobody would be told.
   if (issue === undefined && steps.some(step => step.interactive) && await issueConfig(state))
     refuse('A design of this project is published to its issue, so this flow starts from a requirement: ' +

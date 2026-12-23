@@ -145,6 +145,11 @@ export function createDesignRoutes({workspace, state, adapters, services = {}}) 
     if (req.method !== (post ? 'POST' : 'GET')) { req.resume(); return json(405, {error:'Method not allowed'}) }
     // As a flow approval: in hosted mode a design decision also needs the browser session of the same person.
     const person = identityOf(req)
+    // A server that takes no decisions from the browser could never decide the design, so none is requested.
+    if (path === '/new-task' && person && !person.approvals) {
+      req.resume()
+      return json(403, {error:word(flowApi.undecidable)})
+    }
     if (post?.signed && person && !authenticateHumanBrowser({workspace, state, origin:originFor(req, host), req})) {
       req.resume()
       return json(403, {error:person.approvals ? 'Recarga la página del proyecto para decidir desde Crew.' : approvalsOff})

@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import {daguChildEnv, mockDagu} from '../tests/fixtures/dagu.mjs'
 import { waitForLaunchCleanup } from '../tests/fixtures/launch-drain.mjs'
-import { saveFlow } from './flows.mjs'
+import { recordBrowserDecisions, saveFlow } from './flows.mjs'
 import * as launcher from './human-action-launch.mjs'
 import { listHumanActions } from './human-actions.mjs'
 import { launchProjectSession } from './launch.mjs'
@@ -253,6 +253,20 @@ test('a confirmed crew-flow queues exactly what the MCP tool queues and launches
     assert.equal(refused.result, undefined, JSON.stringify(bad))
   }
   assert.equal((await listJobs(p.state)).length, before)
+})
+
+test('on a server that takes no decisions an approved crew-flow starts no design', async t => {
+  const p = await project()
+  t.after(p.close)
+  await mockDagu(t,p.state)
+  p.env = daguChildEnv(p.env)
+  await writeFile(join(p.state, 'flows.json'), JSON.stringify({planned:{extends:'design', stages:['design', 'dev'], after:[]}}))
+  await recordBrowserDecisions(p.state, false)
+  const {result, error} = await launchAs(p, {workspace:p.workspace, state:p.state, kind:'crew-flow',
+    payload:{flow:'planned', task:'wf-1', prompt:'Design it'}})
+  assert.equal(result, undefined)
+  assert.match(error, /CREW_UI_APPROVALS=1/)
+  assert.deepEqual(await readdir(join(p.state, 'flows')).catch(() => []), [])
 })
 
 // --- Proposed through the MCP tool, run through the real `crew actions run`, typed at the owner's terminal -----------------

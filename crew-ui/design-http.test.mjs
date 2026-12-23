@@ -12,11 +12,13 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 
 import {designMessage} from './design-messages.mjs'
-import {advanceFlows, startFlow} from './flows.mjs'
+import {advanceFlows, recordBrowserDecisions, startFlow} from './flows.mjs'
 import {markersPresent} from './human-action-guard.mjs'
 import {issueError} from './issue-origin.mjs'
 import {archiveFlowLaunchRecord, readLaunchRecord, writeLaunchRecord} from './operator.mjs'
 import {listJobs, runDue} from './scheduler.mjs'
+import {newTask} from './new-task.mjs'
+import {createAdapterRegistry} from './launch-adapters.mjs'
 import {startGlobalUi} from './server.mjs'
 
 // The Dagu fixture replaces the global fetch; the page's requests use the real one.
@@ -63,7 +65,8 @@ function fakeOrigin(project = 'ETP') {
 }
 
 // `hosted` serves on a private socket behind a login proxy, with its CREW_UI_APPROVALS value.
-async function fixture(t, {started = true, adapter, hosted} = {}) {
+// `declared` leaves on record that an earlier server took no decisions.
+async function fixture(t, {started = true, adapter, hosted, declared} = {}) {
   // A socket path has room for few characters.
   const workspace = await realpath(await mkdtemp(join(tmpdir(),hosted === undefined ? 'crew-design-http-' : 'cd-')))
   const state = join(workspace,'.crew')
@@ -130,6 +133,10 @@ async function fixture(t, {started = true, adapter, hosted} = {}) {
     await startFlow({workspace,state,flow:'planned',task,prompt:'Private requirement',issue})
     await tick()
   }
+  if (declared) await recordBrowserDecisions(state,false)
+  server = await startGlobalUi(workspace,{dev:true,mode:'--claude',designServices:{origin}})
+  const host = hosted === undefined ? 'http://127.0.0.1:'+server.address().port : 'http://'+publicHost
+  const url = host+'/projects/'+createHash('sha256').update(workspace).digest('hex').slice(0,16)+'/'
   const planFile = join(state,'design',task,'plan.md')
   const writePlan = async (text = plan) => {
     await mkdir(join(state,'design',task),{recursive:true})
@@ -138,9 +145,6 @@ async function fixture(t, {started = true, adapter, hosted} = {}) {
   const run = () => json(join(state,'flows',task+'.json'))
   const jobs = async () => (await listJobs(state)).filter(job => job.status === 'pending')
 
-  server = await startGlobalUi(workspace,{dev:true,mode:'--claude',designServices:{origin}})
-  const host = hosted === undefined ? 'http://127.0.0.1:'+server.address().port : 'http://'+publicHost
-  const url = host+'/projects/'+createHash('sha256').update(workspace).digest('hex').slice(0,16)+'/'
   // A request as the gateway forwards it to the socket. An undefined header is not sent.
   const proxied = (path, {method = 'GET', headers = {}, body} = {}) => new Promise((resolve, reject) => {
     const sent = {host:publicHost, 'remote-user':'alice', 'x-forwarded-for':'10.0.0.1', 'x-forwarded-host':publicHost,
@@ -188,7 +192,7 @@ async function fixture(t, {started = true, adapter, hosted} = {}) {
   return {dagu,workspace,state,url,host,origin,post,get,decide,tick,writePlan,planFile,run,jobs,server,proxied,session}
 }
 
-test('behind the login proxy a design is read and requested, and decided only with browser approvals enabled',
+test('behind the login proxy without browser approvals a design is read, and none is decided or requested',
   {skip:process.platform === 'win32'}, async t => {
     const p = await fixture(t,{hosted:'0'})
     const read = await p.proxied('/flow-design?task='+task)
@@ -203,15 +207,22 @@ test('behind the login proxy a design is read and requested, and decided only wi
       assert.match(refused.body.error,/desactivadas en este servidor/,action)
     }
     assert.deepEqual(await p.run(),before)
-    // A request starts work but decides nothing, like a session started from the page.
-    await p.origin.create({title:'The issue of the waiting design', body:''})
-    const requested = await p.proxied('/new-task',{method:'POST',
-      body:{requestId:'form-0001-abcd', requirement:'Another limit'}})
-    assert.equal(requested.status,200,requested.text)
-    for (const headers of [{'x-forwarded-user':'alice'},{forwarded:'for=10.0.0.1'},{'x-crew-agent':'designer'},
-      {'sec-fetch-site':'cross-site'},{origin:'http://evil.localhost:8080'},{'remote-user':undefined}])
-      assert.equal((await p.proxied('/new-task',{method:'POST', headers,
-        body:{requestId:'form-0002-abcd', requirement:'A third limit'}})).status,403,JSON.stringify(headers))
+
+    // A design nobody can decide is not started: by the page, by the operator's tool or directly.
+    assert.equal((await p.proxied('/events')).body.designOff,true)
+    for (const body of [{requestId:'form-0001-abcd', requirement:'Another limit'}, {requestId:'form-0001-abcd', continue:true}]) {
+      const refused = await p.proxied('/new-task',{method:'POST', body})
+      assert.equal(refused.status,403,refused.text)
+      assert.match(refused.body.error,/desactivadas en este servidor.*CREW_UI_APPROVALS=1/)
+    }
+    const adapters = createAdapterRegistry({etendo:false})
+    await assert.rejects(newTask({workspace:p.workspace,state:p.state,requirement:'Another limit',origin:p.origin,adapters}),
+      /CREW_UI_APPROVALS=1/)
+    await assert.rejects(startFlow({workspace:p.workspace,state:p.state,flow:'planned',task:'ETP-7002',prompt:'Design it',
+      issue:{key:'ETP-7002', url:'https://jira.example.test/browse/ETP-7002', created:false}}),/CREW_UI_APPROVALS=1/)
+    assert.equal(p.origin.calls.create.length,0)
+    assert.deepEqual(await readdir(join(p.state,'new-tasks')).catch(() => []),[])
+    assert.deepEqual((await readdir(join(p.state,'flows'))).filter(name => name.endsWith('.json')),[task+'.json'])
   })
 
 test('a hosted design decision needs this person’s session and records the person',
@@ -241,6 +252,29 @@ test('a hosted design decision needs this person’s session and records the per
     const [record] = await json(join(p.state,'approvals','plans',task,'approvals.json'))
     assert.deepEqual([record.by,record.person],['local-ui','alice'])
   })
+
+test('with browser approvals a request starts a design, from the login proxy only', {skip:process.platform === 'win32'},
+  async t => {
+    const p = await fixture(t,{hosted:'1'})
+    assert.equal((await p.proxied('/events')).body.designOff,undefined)
+    // A request starts work but decides nothing, like a session started from the page: it needs no session.
+    await p.origin.create({title:'The issue of the waiting design', body:''})
+    const requested = await p.proxied('/new-task',{method:'POST',
+      body:{requestId:'form-0001-abcd', requirement:'Another limit'}})
+    assert.equal(requested.status,200,requested.text)
+    for (const headers of [{'x-forwarded-user':'alice'},{forwarded:'for=10.0.0.1'},{'x-crew-agent':'designer'},
+      {'sec-fetch-site':'cross-site'},{origin:'http://evil.localhost:8080'},{'remote-user':undefined}])
+      assert.equal((await p.proxied('/new-task',{method:'POST', headers,
+        body:{requestId:'form-0002-abcd', requirement:'A third limit'}})).status,403,JSON.stringify(headers))
+  })
+
+test('a server that takes decisions clears what an earlier one without them recorded', async t => {
+  const p = await fixture(t,{declared:true})
+  assert.equal((await p.get('events')).body.designOff,undefined)
+  const started = await startFlow({workspace:p.workspace,state:p.state,flow:'planned',task:'ETP-7002',prompt:'Design it',
+    issue:{key:'ETP-7002', url:'https://jira.example.test/browse/ETP-7002', created:false}})
+  assert.equal(started.status,'queued')
+})
 
 // Each value replaces the header the page sends; undefined removes it.
 const hostile = [

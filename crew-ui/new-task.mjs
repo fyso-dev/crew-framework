@@ -8,7 +8,7 @@ import {join, posix} from 'node:path'
 
 import {defaultPlan, planFor} from './flow-templates.mjs'
 import {claimHeld, policyFor, withTaskClaim} from './flow-policy.mjs'
-import {checkStart, flowSpec, flowTaskKeys, flowTemplates, startFlow} from './flows.mjs'
+import {checkStart, flowSpec, flowTaskKeys, flowTemplates, requireDecidableDesigns, startFlow} from './flows.mjs'
 import {quoted, taskRoot} from './human-wait.mjs'
 import {issueConfig, issueOrigin} from './issue-origin.mjs'
 import {contained} from './launch-adapters.mjs'
@@ -346,6 +346,7 @@ async function runRequest({workspace, state, requirement, issue, flow, model, or
   if (key && await owned(journal.task)) taken(journal.task)
 
   // Everything that can refuse, before the tracker is written to.
+  await requireDecidableDesigns(state)
   const {config, tracker} = await connect()
   if (!key && issue !== undefined) {
     item = await read(tracker, issue)

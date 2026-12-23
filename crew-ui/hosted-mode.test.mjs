@@ -11,7 +11,7 @@ import {createInterface} from 'node:readline'
 import {fileURLToPath} from 'node:url'
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {waitForLaunchCleanup} from '../tests/fixtures/launch-drain.mjs'
-import {flowViews,saveFlow,templateVersion} from './flows.mjs'
+import {flowViews,requireDecidableDesigns,saveFlow,templateVersion} from './flows.mjs'
 import {markersPresent} from './human-action-guard.mjs'
 import {getHumanAction,proposeHumanAction} from './human-actions.mjs'
 import {hostedConfig,listenHosted,safeSocketParent} from './request-boundary.mjs'
@@ -169,6 +169,19 @@ test('a listed user is admitted with or without groups, and others still need th
     for (const headers of admitted) assert.equal((await call('/events',{headers})).status,200,JSON.stringify(headers))
     for (const headers of refused) assert.equal((await call('/events',{headers})).status,403,JSON.stringify(headers))
   })
+})
+
+// The processes that start a design outside the server never see its settings: they read what it recorded.
+test('a hosted server records for the project whether it takes browser decisions',{skip},async t => {
+  const closed = await single(t,{CREW_UI_APPROVALS:'0'})
+  await assert.rejects(requireDecidableDesigns(closed.state),/CREW_UI_APPROVALS=1/)
+  await new Promise(done => closed.server.close(done))
+  closed.servers.length = 0
+  // It outlives the server: until one that takes decisions starts, nobody could decide a design.
+  await assert.rejects(requireDecidableDesigns(closed.state),/CREW_UI_APPROVALS=1/)
+  hostedEnv(closed.socket,{CREW_UI_APPROVALS:'1'})
+  closed.servers.push(await startUi(join(closed.state,'live.log'),{mode:'--claude'}))
+  await requireDecidableDesigns(closed.state)
 })
 
 test('the socket is private, replaces only its own stale file and refuses unsafe places',{skip},async t => {

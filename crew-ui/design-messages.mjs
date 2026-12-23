@@ -70,6 +70,9 @@ const messages = {
   'The marked plan section of the issue is damaged':
     'La sección marcada del plan en el ticket está dañada. Corrige sus marcadores y vuelve a intentar.',
   // A new task.
+  'No design can start here: this Crew server does not accept decisions from the browser, and a design is decided only there. Whoever runs the server can allow them with CREW_UI_APPROVALS=1':
+    'Las decisiones desde el navegador están desactivadas en este servidor y un diseño solo se decide desde la página, ' +
+    'así que no se puede empezar uno. Quien administra el servidor puede habilitarlas con CREW_UI_APPROVALS=1.',
   'Invalid request id':'El identificador del pedido no es válido.',
   'The issue must be a key or a number of the project tracker':'El ticket debe ser una clave o un número del proyecto.',
   'The requirement has no text':'El requerimiento no tiene texto.',

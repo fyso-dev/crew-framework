@@ -13,7 +13,7 @@ import {fileURLToPath} from 'node:url'
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 
 import {withTaskClaim} from './flow-policy.mjs'
-import {discardDesign, flowViews, startFlow} from './flows.mjs'
+import {discardDesign, flowViews, recordBrowserDecisions, startFlow} from './flows.mjs'
 import {issueError, issueOrigin} from './issue-origin.mjs'
 import {createAdapterRegistry} from './launch-adapters.mjs'
 import {createHandler} from './mcp-crew.mjs'
@@ -513,6 +513,23 @@ test('the operator tool starts the task through the project issue origin', async
   assert.deepEqual([forwarded.isError, forwarded.content[0].text],
     [true,'Expected a requirement, or continue, and optionally issue, flow and model'])
   assert.deepEqual(await p.journals(),before)
+})
+
+test('on a server that takes no decisions the operator tool creates nothing and names the setting', async t => {
+  const p = await project(t)
+  await recordBrowserDecisions(p.state,false)
+  const handle = createHandler({workspace:p.workspace,state:p.state,env:{PATH:process.env.PATH, HOME:p.workspace},
+    chatSession:await talking(p)})
+  const response = await call(handle,{requirement})
+  assert.equal(response.isError,true)
+  assert.match(response.content[0].text,/CREW_UI_APPROVALS=1/)
+  // Refused before the tracker is even checked.
+  await assert.rejects(p.start(),refused(/CREW_UI_APPROVALS=1/))
+  assert.equal(p.origin.calls.check,0)
+  await untouched(p)
+
+  await recordBrowserDecisions(p.state,true)
+  assert.equal((await p.start()).task,'ETP-7001')
 })
 
 test('a project without an interactive template sees no new tool', async t => {

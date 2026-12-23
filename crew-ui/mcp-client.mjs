@@ -39,6 +39,7 @@ const refusals = [
   /^(Rejection transition|Transition) not allowed$/,
   /^Transición no permitida por el proyecto(: [\w-]+ → [\w-]+)?\.$/,
   /^A design of this project is published to its issue, so this flow starts from a requirement: use Nueva tarea on the Crew page or crew_new_task$/,
+  /^No design can start here: this Crew server does not accept decisions from the browser, and a design is decided only there\. Whoever runs the server can allow them with CREW_UI_APPROVALS=1$/,
   /^Esta etapa requiere evidencia mediante el operador\.$/,
   /^Flow prompt too large$/,
 ]

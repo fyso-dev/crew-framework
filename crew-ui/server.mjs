@@ -322,6 +322,10 @@ function takeHostedConfig() {
   return config
 }
 
+// A design is decided only in the browser: each project records whether its latest server takes decisions there.
+const recordDecisions = (state, hosted) => flowApi.recordBrowserDecisions(state, !hosted || hosted.approvals)
+  .catch(() => console.error('Crew: could not record whether this server takes browser decisions'))
+
 const forbidden = (req,res) => { req.resume(); res.writeHead(403,{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}).end() }
 const approvalsOff = 'Las decisiones desde el navegador están desactivadas en este servidor. Usa la terminal del propietario.'
 
@@ -342,7 +346,7 @@ function operatorQueue(options) {
 }
 
 // Service overrides are in-process fixtures only. HTTP requests cannot select them.
-async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots = [], navigation = '', devVersion, drainSignal, schedulerControl, operatorHeartbeatMs = 60000, humanActionServices, inspectionServices, designServices} = {}) {
+async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots = [], navigation = '', devVersion, drainSignal, schedulerControl, operatorHeartbeatMs = 60000, humanActionServices, inspectionServices, designServices, designOff} = {}) {
   const log = resolve(logPath)
   const state = dirname(log)
   const workspace = await realpath(resolve(state,'..'))
@@ -724,7 +728,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     const humanQueue = await humanActionQueue()
     const newTasks = await design.openTasks().catch(() => undefined)
     const body = JSON.stringify({...flowData, ...taskData, runnerVersion:await runnerVersion(),
-      boardMonitor, schedulePreview:scheduled, taskInspection, repoPlans, ...(humanQueue ? {humanActions:summarizeHumanActions(humanQueue)} : {}), ...(newTasks ? {newTasks} : {}),
+      boardMonitor, schedulePreview:scheduled, taskInspection, repoPlans, ...(humanQueue ? {humanActions:summarizeHumanActions(humanQueue)} : {}), ...(newTasks ? {newTasks} : {}), ...(designOff ? {designOff} : {}),
       events:events.map(({executionId,live,lastActivity,...event}) => event),
       progress:progress(progressEvents,{etendo}), queue, queueControl:etendo ? await reviewQueueControl(state) : null, ...(operator ? {operatorReady:await readyLaunchTickets(workspace)} : {}), ...(etendo ? {...await placementReport(), taskLocks:await lockReport()} : {}), usage:{...codex.usage, ...claude.usage}, instructions, ...(agentSummaries ? {threadSummaries:agentSummaries.snapshot()} : {}),
       limits:codex.limits ?? [], optimization:etendo ? await optimizationReports(log) : await projectOptimization(state,allCrew), archived, changes:await scanChanges(),
@@ -1162,7 +1166,8 @@ export async function startUi(logPath, options = {}) {
   const {etendo, mode} = options
   externalDagu() // Partial or unsafe settings refuse to start.
   const hosted = takeHostedConfig()
-  const {handler, identity, state, workspace, operator} = await createProjectUi(logPath, options)
+  const {handler, identity, state, workspace, operator} = await createProjectUi(logPath,
+    {...options, designOff:Boolean(hosted && !hosted.approvals)})
   const port = hosted ? null : uiPort()
   const server = createServer((req,res) => {
     if (hosted) return admit(hosted,req) ? handler(req,res,hosted.host) : forbidden(req,res)
@@ -1189,6 +1194,7 @@ export async function startUi(logPath, options = {}) {
   let scheduler
   server.on('close', () => scheduler?.stop())
   const started = async () => {
+    await recordDecisions(state, hosted)
     const env = uiEnv(server.address().port)
     if (operator) server.once('close',operatorQueue({workspace,state,etendo,env}))
     const stopDagu = serveExternalDagu(workspace, state)
@@ -1283,6 +1289,7 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
     if (!listening || schedulers.has(path)) return
     const workspace = await projectPath(path).catch(() => null)
     if (!workspace || !listening || schedulers.has(path)) return
+    await recordDecisions(resolve(workspace,'.crew'), hosted)
     // Every mode serves the external Dagu; only a Claude-mode server dispatches and runs operator jobs.
     if (!daguServers.has(path)) {
       const stopDagu = serveExternalDagu(workspace,resolve(workspace,'.crew'))
@@ -1388,7 +1395,8 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
     if (!active.has(id)) {
       active.set(id, projectPath(workspace).then(path => createProjectUi(resolve(path,'.crew','live.log'),
         {etendo:path === etendo, mode, devVersion, drainSignal:drain?.signal, schedulerControl:dev ? enabled => control(path,id,enabled) : undefined,
-          navigation:() => navigation(id), humanActionServices, inspectionServices, designServices})).catch(error => {
+          navigation:() => navigation(id), humanActionServices, inspectionServices, designServices,
+          designOff:Boolean(hosted && !hosted.approvals)})).catch(error => {
         active.delete(id)
         throw error
       }))

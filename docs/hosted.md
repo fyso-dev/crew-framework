@@ -64,7 +64,11 @@ http://crew.localhost:8080 {
 
 ## Browser decisions
 
-The socket keeps out other system users. It does not keep out a process of the same user, including an agent that Crew launched: such a process can open the socket and send any identity. Crew has no secret that the proxy could add and such a process could not read, so browser decisions are **disabled by default** in hosted mode: flow approvals, board decisions, running or rejecting a human action, and answering, approving, restoring or discarding a design. Decide in the owner's terminal instead (see [human actions](human-actions.md)). A design has no terminal command: without this setting it can be read and a task can be requested, but the design waits until a server that allows browser decisions handles it.
+The socket keeps out other system users. It does not keep out a process of the same user, including an agent that Crew launched: such a process can open the socket and send any identity. Crew has no secret that the proxy could add and such a process could not read, so browser decisions are **disabled by default** in hosted mode: flow approvals, board decisions, running or rejecting a human action, and answering, approving, restoring or discarding a design. Decide in the owner's terminal instead (see [human actions](human-actions.md)).
+
+A design has no terminal command, so without this setting none starts. **Nueva tarea**, `crew_new_task` and any direct start of a flow with an interactive stage (`crew_start_flow` from the operator or an outside agent, and an approved `crew-flow` action) are refused before an issue is created or a task is reserved, and the page says so before anything is typed. A design that already exists can be read, and waits.
+
+The processes that do not see the server's settings read `.crew/scheduler/browser-decisions-off.json`, which the hosted server writes. It stays after that server stops, until a server that takes browser decisions (loopback, or hosted with `CREW_UI_APPROVALS=1`) starts for the project.
 
 Set `CREW_UI_APPROVALS=1` only if every process of the Crew user is trusted with the owner's decisions, for example when the proxy and Crew run under a user that runs no agents and Crew does not launch any. Then:
 

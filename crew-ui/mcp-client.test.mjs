@@ -11,7 +11,7 @@ import {fileURLToPath} from 'node:url'
 
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {declareDaguService} from './dagu-external.mjs'
-import {advanceFlows,flowViews,saveFlow,startFlow} from './flows.mjs'
+import {advanceFlows,flowViews,recordBrowserDecisions,saveFlow,startFlow} from './flows.mjs'
 import {createHandler} from './mcp-crew.mjs'
 
 const cli = fileURLToPath(new URL('../crew.mjs',import.meta.url))
@@ -240,6 +240,18 @@ test('an outside agent cannot start a design that needs its issue, and is told h
   assert.equal(refused.error,'A design of this project is published to its issue, so this flow starts from a requirement: ' +
     'use Nueva tarea on the Crew page or crew_new_task')
   assert.deepEqual(await flowFiles(p),[])
+})
+
+test('on a server that takes no decisions an outside agent starts no design, and still starts other flows',async t => {
+  const p = await project(t)
+  await writeFile(join(p.state,'flows.json'),JSON.stringify({planned:{extends:'design',stages:['design','dev'],after:[]},
+    delivery:[{status:'dev',agent:'developer'},{status:'review',agent:'reviewer',onRejected:'dev'}]}))
+  await recordBrowserDecisions(p.state,false)
+  const client = await connect(t,p)
+  const refused = await client.call('crew_start_flow',{flow:'planned',task:'sample-1',prompt:'Design it'})
+  assert.match(refused.error,/does not accept decisions from the browser.*CREW_UI_APPROVALS=1/)
+  assert.deepEqual(await flowFiles(p),[])
+  assert.equal((await start(client,'sample-2')).error,undefined)
 })
 
 test('an outside agent sees a waiting design and cannot answer, approve or discard it',async t => {
