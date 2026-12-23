@@ -27,6 +27,28 @@ Inspect `ui_snapshot.flows` for the task, pinned stage list, one-based step, ses
 
 Launch with the canonical task key. Existing published jobs keep their original Crew name and provider identity. Historical names such as `app-42-qa` resolve to the same task alongside recorded custom aliases. The next stage always uses `app-42`. Live or uncertain locks prevent overlapping work. Planned steps never create placeholder sessions.
 
+## Commands a stage may run
+
+A stage agent runs headless: it can edit files in its directory, and a command that needs approval is refused because nobody is there to give it. `flowPolicy.agentCommands` in `.crew/workflow.json` lists command prefixes that stage agents may run without approval:
+
+```json
+{
+  "flowPolicy": {
+    "agentCommands": ["node --test", "npm test"]
+  }
+}
+```
+
+The default is an empty list. It takes at most 20 unique entries of up to 100 characters, each made of plain words separated by single spaces (letters, digits and `. _ / : = @ + -`). Quotes, wildcards, parentheses, commas and shell operators are refused. So is a shell, interpreter or wrapper that stands alone, also by path, such as `bash`, `node`, `python3`, `env`, `sudo` or `npx`, because it runs any program. This is not a safety check of the rest: an entry such as `node -e` or `sh -c` is accepted and allows any code.
+
+Each entry becomes the Claude Code rule `Bash(<prefix>:*)`, the prefix followed by any arguments, and the agent is told which ones it has. Only the agent of a flow stage gets them. Supervisor and steward roles, a stage marked `interactive`, completion analyses, the board reviewer and sessions started outside a flow do not. The list adds to what Claude Code already permits from its own settings. It removes nothing.
+
+The run pins the list with the rest of its policy when it starts. Retries, returns, check waits and recovery use the pinned list, so editing the file changes later runs only. A run started before the setting existed has none.
+
+**What this permits.** A test command runs code that the agent has just written, such as the test files or the `test` script of `package.json`. That code can do whatever the user account running Crew can do: read and write any of its files, reach the network and use its credentials. Add a command only for a project where you accept that.
+
+With a non-empty list, Crew also forbids the agent's file editing tools from changing the project's `.crew/workflow.json`, `.crew/flows.json` and `.crew/flows/`, so an edit cannot widen the list. A task whose work is to change those files cannot do it in such a run. These rules bind the file tools only. They are not a barrier against a command, which can write those files or any other.
+
 ## Waiting for a pull request check
 
 A stage can finish its turn while a named check runs on GitHub. Use the exact repository, PR number, current PR head and check name. End the successful turn with exactly these two standalone lines, replacing the example values with the actual check details. Approval and stage evidence are supplied in separate turns.

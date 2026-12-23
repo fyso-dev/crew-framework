@@ -1,0 +1,226 @@
+// flowPolicy.agentCommands: the command prefixes a flow stage agent may run without approval. Real flows, scheduler,
+// launcher and `crew run`; only Dagu's API and the Claude binary are fixtures.
+import assert from 'node:assert/strict'
+import {execFileSync} from 'node:child_process'
+import {chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {test} from 'node:test'
+import {fileURLToPath} from 'node:url'
+
+import {mockDagu} from '../tests/fixtures/dagu.mjs'
+import {waitForLaunchCleanup} from '../tests/fixtures/launch-drain.mjs'
+
+import {parseFlowPolicy} from './flow-policy.mjs'
+import {advanceFlows, flowViews, recordBrowserDecisions, retryFlow, startFlow} from './flows.mjs'
+import {createAdapterRegistry} from './launch-adapters.mjs'
+import {launchProjectSession} from './launch.mjs'
+import {createDispatcher, runDue} from './scheduler.mjs'
+import {readWorkflow} from './task-status.mjs'
+
+const crewCli = fileURLToPath(new URL('../crew.mjs', import.meta.url))
+const codes = ['dev','review','design']
+const task = 'sample-42'
+const commands = ['node --test','npm test']
+
+test('agentCommands defaults to nothing and leaves a policy without it as it was', () => {
+  assert.equal(Object.hasOwn(parseFlowPolicy({},codes),'agentCommands'),false)
+  assert.equal(Object.hasOwn(parseFlowPolicy({agentCommands:[]},codes),'agentCommands'),false)
+  assert.deepEqual(parseFlowPolicy({agentCommands:commands},codes).agentCommands,commands)
+  const many = Array.from({length:20},(_,i) => 'make t' + i)
+  for (const accepted of [many,['x'.repeat(100)],['npm run test:unit','python3 -m pytest','./bin/check --ci=1','go test ./...']])
+    assert.deepEqual(parseFlowPolicy({agentCommands:accepted},codes).agentCommands,accepted)
+})
+
+test('agentCommands holds only plain unique words', () => {
+  const invalid = ['node --test',null,{},[1],[''],['x'.repeat(101)],['npm test','npm test'],
+    Array.from({length:21},(_,i) => 'make t' + i),['npm  test'],[' npm test'],['npm test '],['npm test\n'],['npm\ttest'],
+    ['npm "test"'],["npm 'test'"],['npm *'],['node test?'],['npm (test)'],['npm,test'],['npm test && rm -rf x'],
+    ['npm test; ls'],['npm test | tee'],['npm test > out'],['echo $HOME'],['echo `id`'],['npm test\\'],['npm [test]'],['~/bin/x']]
+  for (const agentCommands of invalid)
+    assert.throws(() => parseFlowPolicy({agentCommands},codes),/flow policy/i,JSON.stringify(agentCommands))
+})
+
+test('agentCommands refuses a program that runs anything when it stands alone', () => {
+  for (const name of ['sh','bash','zsh','fish','node','python','python3','python3.12','ruby','perl','env','sudo','xargs',
+    'npx','bunx','eval','exec','/bin/sh','/usr/bin/env','./node'])
+    assert.throws(() => parseFlowPolicy({agentCommands:[name]},codes),error => error.message.includes(name) &&
+      /any program/.test(error.message),name)
+})
+
+test('a refused command is named where the person reads the workflow error', async t => {
+  const state = await mkdtemp(join(tmpdir(),'crew-commands-'))
+  t.after(() => rm(state,{recursive:true,force:true}))
+  await writeFile(join(state,'workflow.json'),JSON.stringify({flowPolicy:{agentCommands:['bash']}}))
+  assert.match((await readWorkflow(state)).taskWorkflowError,/agentCommands.*bash/)
+})
+
+async function project(t, {steps = [{status:'dev',agent:'developer'}], agentCommands, interactive = false, name = 'ws'} = {}) {
+  const root = await realpath(await mkdtemp(join(tmpdir(),'crew-commands-')))
+  const workspace = join(root,name)
+  await mkdir(workspace)
+  execFileSync(process.execPath,[crewCli,'init','--state-root',workspace],{cwd:workspace,stdio:'pipe'})
+  const state = join(workspace,'.crew')
+  await mkdir(join(state,'agents'),{recursive:true})
+  for (const role of ['developer','reviewer','designer','supervisor','crew-steward','token-saver','mejora-continua'])
+    await writeFile(join(state,'agents',role + '.md'),'# Fixture')
+  await mockDagu(t,state)
+  const policy = value => writeFile(join(state,'workflow.json'),JSON.stringify({...(interactive ? {roles:{design:'designer'}} : {}),
+    flowPolicy:value ? {agentCommands:value} : {}}))
+  await policy(agentCommands)
+  if (interactive) await recordBrowserDecisions(state,true)
+  await writeFile(join(state,'flows.json'),JSON.stringify({delivery:{steps}}))
+
+  const log = join(root,'claude.log'), fake = join(root,'claude-bin')
+  await writeFile(fake,`#!${process.execPath}
+let input = ''
+process.stdin.on('data',chunk => input += chunk).on('end',() => {
+  require('fs').appendFileSync(${JSON.stringify(log)},JSON.stringify({argv:process.argv.slice(2),stdin:input})+'\\n')
+  console.log('Cannot verify.\\nCREW_RESULT: BLOCKED')
+})
+`,{mode:0o755})
+  await chmod(fake,0o755)
+  const env = {...process.env,CREW_CLAUDE_BIN:fake,CLAUDE_CONFIG_DIR:join(root,'claude-config')}
+  delete env.CREW_LAUNCH_ADAPTERS
+  t.after(async () => {
+    await waitForLaunchCleanup(state)
+    await rm(root,{recursive:true,force:true})
+  })
+
+  const calls = async () => (await readFile(log,'utf8').catch(() => '')).split('\n').filter(Boolean).map(JSON.parse)
+  const drain = () => waitForLaunchCleanup(state)
+  const dispatch = async () => {
+    const errors = []
+    const actual = createDispatcher({workspace,state,env})
+    await runDue({state,workspace,now:() => Date.now()+1000,
+      dispatch:job => actual(job).catch(error => { errors.push(error); throw error })})
+    assert.deepEqual(errors.map(error => error.message),[])
+    await drain()
+  }
+  const view = async () => (await flowViews(state))[0]
+  const start = () => startFlow({workspace,state,flow:'delivery',task,prompt:'Private task description'})
+  const session = async (name, agent, extra = {}) => {
+    await launchProjectSession({adapters:createAdapterRegistry({etendo:false,adapters:[]}),workspace,state,session:name,
+      agent,model:'sonnet',prompt:'Look around',env,chatIds:[],...extra})
+    await drain()
+  }
+  return {workspace,state,policy,calls,dispatch,start,view,session}
+}
+
+// Values of a variadic flag: everything up to the next flag.
+const values = (argv, flag) => {
+  const start = argv.indexOf(flag)
+  if (start < 0) return []
+  const rest = argv.slice(start+1), end = rest.findIndex(item => item.startsWith('--'))
+  return rest.slice(0,end < 0 ? rest.length : end)
+}
+const shell = call => values(call.argv,'--allowedTools').filter(rule => rule.startsWith('Bash'))
+const denied = call => values(call.argv,'--disallowedTools')
+const instructions = call => values(call.argv,'--append-system-prompt')[0]
+const prefixes = ['Bash(node --test:*)','Bash(npm test:*)']
+const stateRules = state => ['workflow.json','flows.json','flows/**'].map(name => 'Edit(/' + join(state,name) + ')')
+const bypass = call => {
+  assert.equal(values(call.argv,'--permission-mode')[0],'acceptEdits')
+  assert.doesNotMatch(call.argv.join(' '),/bypassPermissions|dangerously-skip-permissions/)
+}
+
+test('a stage runs the commands the run pinned, and a retry keeps them after the file changes', async t => {
+  const p = await project(t,{agentCommands:commands})
+  await p.start()
+  await p.policy(['make check'])
+  await p.dispatch()
+  await advanceFlows(p.state)
+  const blocked = await p.view()
+  assert.equal(blocked.status,'blocked')
+  await retryFlow({state:p.state,task,attemptId:blocked.attemptId,source:'ui'})
+  await p.policy()
+  await p.dispatch()
+
+  const calls = await p.calls()
+  assert.equal(calls.length,2)
+  for (const call of calls) {
+    bypass(call)
+    assert.deepEqual(shell(call),prefixes)
+    assert.ok(values(call.argv,'--allowedTools').includes('mcp__crew__crew_status'))
+    assert.deepEqual(denied(call),stateRules(p.state))
+    assert.match(instructions(call),/node --test/)
+    assert.match(instructions(call),/npm test/)
+    // Neither list swallows what follows it.
+    assert.match(values(call.argv,'--session-id')[0],/^[0-9a-f-]{36}$/)
+    assert.match(call.stdin,/Private task description/)
+  }
+})
+
+test('the file rules stay whole for a project path with parentheses and pattern characters', async t => {
+  const p = await project(t,{agentCommands:commands,name:'my app (v2) [old]'})
+  await p.start()
+  await p.dispatch()
+  const [call] = await p.calls()
+  // The real CLI splits the list after a ")" inside a rule and drops it, so none may hold one.
+  const literal = p.state.replace('(v2) [old]','?v2? \\[old\\]')
+  assert.deepEqual(denied(call),stateRules(literal))
+})
+
+test('a run pinned without the list gets none, whatever the file says later', async t => {
+  const p = await project(t)
+  await p.start()
+  assert.equal(Object.hasOwn(JSON.parse(await readFile(join(p.state,'flows',task+'.json'),'utf8')).policy,'agentCommands'),false)
+  await p.policy(commands)
+  await p.dispatch()
+  const [call] = await p.calls()
+  assert.deepEqual(shell(call),[])
+  assert.equal(call.argv.includes('--disallowedTools'),false)
+  assert.doesNotMatch(instructions(call),/node --test/)
+})
+
+test('a supervisor stage gets no commands', async t => {
+  const p = await project(t,{steps:[{status:'dev',agent:'supervisor'}],agentCommands:commands})
+  await p.start()
+  await p.dispatch()
+  const [call] = await p.calls()
+  assert.deepEqual(shell(call),[])
+  assert.equal(call.argv.includes('--disallowedTools'),false)
+})
+
+test('an interactive design stage gets no commands', async t => {
+  const p = await project(t,{steps:[{status:'design',agent:'designer',interactive:true},{status:'dev',agent:'developer'}],
+    agentCommands:commands,interactive:true})
+  await p.start()
+  await p.dispatch()
+  const [call] = await p.calls()
+  assert.deepEqual(shell(call),[])
+  assert.equal(call.argv.includes('--disallowedTools'),false)
+})
+
+test('sessions outside a flow stage get no commands', async t => {
+  const p = await project(t,{agentCommands:commands})
+  await p.session('notes-1','developer')
+  await p.session('review-room','supervisor',{trustedSupervisor:true})
+  await p.session('crew-steward','crew-steward')
+  // A caller cannot hand the launcher a list of its own.
+  await p.session('notes-2','developer',{agentCommands:commands})
+  const calls = await p.calls()
+  assert.equal(calls.length,4)
+  for (const call of calls) {
+    bypass(call)
+    assert.equal(call.argv.join('\n').includes('npm test'),false)
+    assert.equal(call.argv.includes('--disallowedTools'),false)
+  }
+})
+
+test('a completion job of a flow gets no commands', async t => {
+  const p = await project(t,{agentCommands:commands})
+  await writeFile(join(p.state,'flows.json'),JSON.stringify({delivery:{steps:[{status:'dev',agent:'developer'}],after:['token-saver']}}))
+  await p.start()
+  await p.dispatch()
+  const file = join(p.state,'flows',task+'.json')
+  const run = JSON.parse(await readFile(file,'utf8'))
+  await writeFile(file,JSON.stringify({...run,status:'completed',dagu:{...run.dagu,status:'succeeded',stepId:null},
+    completionJobs:[{agent:'token-saver',session:'token-saver',status:'pending'}]}))
+  await advanceFlows(p.state)
+  await p.dispatch()
+  const calls = await p.calls()
+  assert.equal(calls.length,2)
+  assert.deepEqual(shell(calls[1]),[])
+  assert.equal(calls[1].argv.includes('--disallowedTools'),false)
+})

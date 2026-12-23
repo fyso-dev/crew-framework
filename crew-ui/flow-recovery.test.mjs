@@ -168,6 +168,13 @@ test('unverified output, incomplete receipts and live jobs fail closed after pre
   assert.deepEqual(await load(p.file),p.run)
 })
 
+test('a command list added after the run was pinned does not stop its recovery',async t=>{
+  const p=await blocked(t)
+  const workflow=await load(join(p.state,'workflow.json'))
+  await json(join(p.state,'workflow.json'),{...workflow,flowPolicy:{...workflow.flowPolicy,agentCommands:['node --test']}})
+  await p.recover()
+})
+
 test('rejected recovery excludes ambiguity, changed policies, approvals and exhausted returns',async t=>{
   const p=await blocked(t)
   const output=await readFile(p.logs.qa,'utf8')

@@ -644,6 +644,8 @@ test('verified scheduled board PM submits one advisory via its own MCP even when
     const startAt = Date.parse('2030-03-12T08:00:00Z')
     const session = 'board-review'
     await writeFile(join(state,'agents','board-pm.md'),'# Board PM\n')
+    // The isolated reviewer is not a flow stage: the project's command list never reaches it.
+    await writeFile(join(state,'workflow.json'),JSON.stringify({flowPolicy:{agentCommands:['node --test']}}))
     await writeFile(join(state,'board-monitor.json'),JSON.stringify({owner:'example',number:3,assignee:'owner'}))
     const job = await scheduleNew({workspace,state,session,agent:'board-pm',model:'sonnet',prompt:'Review the board.',
       at:new Date(startAt).toISOString(),now:startAt-500,onlyIfBoardChanged:true})
@@ -673,6 +675,7 @@ test('verified scheduled board PM submits one advisory via its own MCP even when
     assert.equal(review.agent,'board-pm')
     const [claude] = await p.claude()
     assert.equal(argAfter(claude.argv,'--tools')[0],'')
+    assert.equal(claude.argv.includes('--disallowedTools'),false)
     assert.equal(claude.argv.includes('--strict-mcp-config'),true)
     assert.deepEqual(allowedTools(claude.argv),['mcp__crew__crew_board_snapshot','mcp__crew__crew_board_submit_review','mcp__crew__human_action_propose'])
     assert.match(argAfter(claude.argv,'--append-system-prompt')[0],/Submit the advisory with crew_board_submit_review once/)

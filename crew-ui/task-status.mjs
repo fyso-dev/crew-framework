@@ -68,7 +68,8 @@ export async function readWorkflow(state) {
     if (!info.isFile() || info.size > 65536) throw Error('Invalid workflow file')
     return workflow(JSON.parse(await file.readFile('utf8')), null, design)
   } catch (error) {
-    return workflow({}, error.code === 'ENOENT' ? null : 'Revisa .crew/workflow.json. La edición de estados está deshabilitada.', design)
+    return workflow({}, error.code === 'ENOENT' ? null :
+      ['Revisa .crew/workflow.json.',error.detail,'La edición de estados está deshabilitada.'].filter(Boolean).join(' '), design)
   } finally { await file?.close() }
 }
 

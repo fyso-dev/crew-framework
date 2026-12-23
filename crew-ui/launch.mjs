@@ -6,9 +6,9 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { mkdir, open, readFile, realpath, rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
-import { assertStandalone, guardsSession, policyFor, verifyClaimedResume, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
+import { assertStandalone, guardsSession, policyFor, stageCommands, verifyClaimedResume, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
 import { capacity, wipConfig } from '../tools/wip.mjs'
 import { agentContext } from '../tools/agent-context.mjs'
 import { goalHeader, goalInput, projectGoal } from '../tools/project-goal.mjs'
@@ -72,7 +72,8 @@ export async function launch(options) {
   const {state, ticket, flow, flowJob, agent, model, resume, newSessionId} = options
   const policy = await policyFor(state)
   const trustedSupervisor = options.trustedSupervisor === true && agent === 'supervisor' && !flow && !resume && options.adapter?.id === 'generic'
-  const start = priorLaunch => launchSession({...options,trustedSupervisor,priorLaunch})
+  // Only a reserved flow stage sets agentCommands: what a caller passes is replaced.
+  const start = (priorLaunch, agentCommands = []) => launchSession({...options,trustedSupervisor,priorLaunch,agentCommands})
   if (!flow && !await guardsSession(state,ticket,policy)) return start()
   if (typeof ticket !== 'string' || !identityPattern.test(ticket)) throw Error('Invalid session')
   return withTaskClaim(state, ticket, async () => {
@@ -84,7 +85,7 @@ export async function launch(options) {
         throw Error('Expected the exact reserved flow attempt')
       if (resume) await verifyClaimedResume(state,flowJob)
       const priorLaunch = await verifyReservedJob(state,flowJob)
-      return start(priorLaunch)
+      return start(priorLaunch, await stageCommands(state,flowJob))
     } else {
       await assertStandalone(state,ticket,agent,trustedSupervisor)
       if (resume && uuidPattern.test(options.sessionId ?? '') && (await readLaunchRecord(state,ticket,options.sessionId))?.trustedSupervisor)
@@ -107,6 +108,17 @@ async function liveLogSize(state) {
   try { return await fileSize(handle) } finally { await handle.close() }
 }
 
+// File tool rules for the files that decide what a stage may run, so an agent cannot widen its own list with them.
+// They do not bind a command, which can write anywhere the user account can.
+async function protectedRules(state) {
+  const real = await realpath(state)
+  // Rules are gitignore patterns, so a pattern character of the project's path is escaped. Parentheses cannot be: the CLI
+  // splits the list after a ")" inside a path, even an escaped one, and drops the rule. Each becomes "?", any one character.
+  const literal = path => path.replace(/[\\*?[\]]/g,'\\$&').replace(/[()]/g,'?')
+  return [...new Set([resolve(state),real])].flatMap(root => ['workflow.json','flows.json','flows/**'].map(name =>
+    'Edit(/' + join(literal(root),name) + ')'))
+}
+
 async function crewRole(workspace, agent) {
   const role = rolePath(workspace, agent)
   // The project's own file is pointed at only while an extension, or an open run of one, uses the role.
@@ -120,7 +132,7 @@ async function crewRole(workspace, agent) {
     text.replace(/^---\n[\s\S]*?\n---\n/, '').trim()
 }
 
-async function launchSession({workspace, state, project, ticket, trustedSupervisor, flow = false, flowJob, priorLaunch, adapter = etendoAdapter, etendoProject = adapter.id === 'etendo', prompt, agent, model, sessionId, resume, env, chatIds, newSessionId, expectedTarget, claudeRoot = claudeProjectsRoot(env)}) {
+async function launchSession({workspace, state, project, ticket, trustedSupervisor, flow = false, flowJob, priorLaunch, adapter = etendoAdapter, etendoProject = adapter.id === 'etendo', prompt, agent, model, sessionId, resume, env, chatIds, newSessionId, expectedTarget, agentCommands, claudeRoot = claudeProjectsRoot(env)}) {
   const scope = ticket
   ;(adapter.validateScope ?? genericAdapter.validateScope)(scope)
   if (typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > maxText) throw Error('Invalid prompt')
@@ -225,6 +237,9 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
       agentContext(supervisor ? 'session-supervisor' : 'session'),
       'Assigned project role (identifier only): ' + agent + '. Crew MCP: ' + sessionTools.join(', ') + '.',
       roleLines,
+      agentCommands.length && 'You may run these shell commands, each with any further arguments: ' +
+        agentCommands.map(command => '`' + command + '`').join(', ') + '. Run one per call. Nobody can approve any other ' +
+        'command in this session: if the stage cannot be verified without one, report it as blocked.',
       'human_action_propose only queues a request for the project owner. It grants nothing, runs nothing and never counts as done; only the owner decides, outside this session.',
       goal && goalHeader(goal),
       supervisor && !goal && 'This scoped session has no attached project Goal. Obtain an approved criterion before steering.',
@@ -238,10 +253,11 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
     const config = reviewConfig ?? (steward ? await stewardMcpConfig({workspace, state, etendo:etendoProject, env}) :
       await readonlyMcpConfig({workspace, state, flow, supervisor, canAuthorizeRetry, ticket:scope, etendo:adapter.id === 'etendo', env}))
     const label = 'claude-' + id.slice(0, 8)
-    const allowed = sessionTools
+    const allowed = [...sessionTools,...agentCommands.map(command => 'Bash(' + command + ':*)')]
+    const denied = agentCommands.length ? await protectedRules(state) : []
     // Stewards also carry a fixed read-only command allow list; acceptEdits stays, nothing is bypassed.
     const claude = [claudeBinary(env), '-p', '--model', model, '--permission-mode', 'acceptEdits', '--mcp-config', config,
-      ...(boardReview ? ['--tools', '', '--strict-mcp-config'] : []), '--allowedTools', ...allowed, ...(steward ? ['--settings', JSON.stringify(stewardSettings())] : []), ...(prepared?.flags ?? []), ...(resume ? ['--resume', id] : ['--session-id', id])]
+      ...(boardReview ? ['--tools', '', '--strict-mcp-config'] : []), '--allowedTools', ...allowed, ...(denied.length ? ['--disallowedTools', ...denied] : []), ...(steward ? ['--settings', JSON.stringify(stewardSettings())] : []), ...(prepared?.flags ?? []), ...(resume ? ['--resume', id] : ['--session-id', id])]
     const run = adapter.invocation({workspace, scope, label, claude, target:{...target, cwd}, env})
     const flowJobId = flow && flowJob?.flow === true ? flowJob.id : undefined
     if (priorLaunch) await archiveFlowLaunchRecord(state,previousJobId,previousLaunch)

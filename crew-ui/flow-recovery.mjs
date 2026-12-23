@@ -12,6 +12,9 @@ const fields = {dev:['commit','tests','handoff'],review:['commit','verdict','han
 const failure = "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)"
 const validTime = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value
 
+// The command list only adds permissions to a launch, and recovery launches with the pinned one: it is not compared.
+const withoutCommands = ({agentCommands,...policy}) => policy
+
 export function checkRecoveryRoute(run, workflow) {
   const {task,step,steps,policy,returnRule:rule} = run
   if (Object.hasOwn(run,'ciWait') || Object.hasOwn(run,'ciResume'))
@@ -22,7 +25,7 @@ export function checkRecoveryRoute(run, workflow) {
       !same(steps.map(s => s.status),path) || !same(run.after,[]) ||
       ['board','approval','grant','needsApproval','ownerFeedback','retryAuthorization','completionJobs'].some(k => Object.hasOwn(run,k)) ||
       !policy?.strict || policy.requireBoard || !same(policy.approvalActions,[]) ||
-      !same(policy,workflow.flowPolicy) || !policy.allowedPaths?.some(route => same(route,path)) ||
+      !same(withoutCommands(policy),withoutCommands(workflow.flowPolicy)) || !policy.allowedPaths?.some(route => same(route,path)) ||
       Object.entries(fields).some(([key,list]) => !same(policy.requiredEvidence[key],list)) ||
       !rule?.globalFlowLimit || !same(rule,workflow.taskRetry) || rule.to !== 'context' ||
       !rule.from.includes('qa') || steps[3].onRejected !== rule.to ||

@@ -70,7 +70,7 @@ A design has no terminal command, so without this setting none starts. **Nueva t
 
 The processes that do not see the server's settings read `.crew/scheduler/browser-decisions-off.json`, which the hosted server writes. It stays after that server stops, until a server that takes browser decisions (loopback, or hosted with `CREW_UI_APPROVALS=1`) starts for the project.
 
-Set `CREW_UI_APPROVALS=1` only if every process of the Crew user is trusted with the owner's decisions, for example when the proxy and Crew run under a user that runs no agents and Crew does not launch any. Then:
+Set `CREW_UI_APPROVALS=1` only if every process of the Crew user is trusted with the owner's decisions, for example when the proxy and Crew run under a user that runs no agents and Crew does not launch any. Commands listed in [`flowPolicy.agentCommands`](flows.md#commands-a-stage-may-run) run code an agent wrote as the Crew user, so such a list counts as running an agent with that access. Then:
 
 - A decision needs the session cookie from loading the page as that person. Another person's session and a repeated request are refused.
 - The record keeps the authenticated `Remote-User`: the actor of a human action, `person` in the flow approval history, in the design's approval, answers and history and in a closed new-task request, `confirmedBy` in a request whose issue was confirmed, and `by` in the board decision. Publishing a design again records no person of its own: the approval it retries has one.
