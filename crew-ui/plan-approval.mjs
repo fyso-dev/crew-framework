@@ -225,7 +225,7 @@ const issueCopyPath = (state, task, sha256) => join(folder(state, task), 'issue-
 
 // What was published to the issue is kept beside the approval copy, so the file later stages read can be written back.
 export async function keepIssueText({state, task, text}) {
-  if (!validTask(task)) refuse('Invalid published issue')
+  if (!validTask(task)) refuse('Invalid plan approval')
   const bytes = Buffer.from(text, 'utf8')
   const sha256 = digest(bytes)
   await mkdir(folder(state, task), {recursive:true, mode:0o700})
