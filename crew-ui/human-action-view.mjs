@@ -22,9 +22,9 @@ export function actionable(action, now = Date.now()) {
 
 /** The store records who decided as {user, uid}; the page shows exactly that and nothing else. */
 function publicActor(actor) {
-  if (typeof actor === 'string') return {user: actor.slice(0, 64), uid: null}
+  if (typeof actor === 'string') return {user: actor.slice(0, 254), uid: null}
   if (!actor || typeof actor !== 'object') return null
-  return {user: text(actor.user, 64), uid: Number.isSafeInteger(actor.uid) && actor.uid >= 0 ? actor.uid : null}
+  return {user: text(actor.user, 254),uid: Number.isSafeInteger(actor.uid) && actor.uid >= 0 ? actor.uid : null}
 }
 
 /** Known result fields only, each checked for type and masked again whatever the store kept. */

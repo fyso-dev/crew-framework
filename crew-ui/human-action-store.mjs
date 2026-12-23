@@ -94,7 +94,8 @@ function withLock(root, work) {
 const actorShape = value => {
   closedObject(value, 'actor', ['user', 'uid'])
   if (!(value.uid === null || (Number.isSafeInteger(value.uid) && value.uid >= 0))) invalid('actor.uid is invalid')
-  return {user: text(value.user, 'actor.user', {max: 64}), uid: value.uid}
+  // Hosted decisions store the identity of the login proxy, which is longer than a system user name.
+  return {user: text(value.user, 'actor.user', {max: 254}), uid: value.uid}
 }
 
 /** Redacts, makes control characters visible and keeps the end of the text. Used for everything that reaches the audit. */
@@ -300,7 +301,7 @@ export async function createEntry({workspace, state, createdBy, args, sessionTar
  */
 async function transition(scope, file, allowed, build, {contested = false, authority} = {}) {
   const {workspace, state, id, digest} = scope
-  await assertHumanActionStep(scope,{'decision.json':'decision','running.json':'start','final.json':'finish'}[file],authority)
+  const granted = await assertHumanActionStep(scope,{'decision.json':'decision','running.json':'start','final.json':'finish'}[file],authority)
   const root = storeRoot(workspace, state)
   const entry = readEntry({workspace, state, id})
   if (entry.digest !== digest) invalid('The action changed after it was reviewed')
@@ -309,7 +310,7 @@ async function transition(scope, file, allowed, build, {contested = false, autho
     if (contested) return false
     invalid(`The action is ${entry.record.status} and cannot take this step`)
   }
-  return createOnce(join(root, id, file), {version: 1, ...build(entry), actor: currentActor(), at: new Date().toISOString(), digest})
+  return createOnce(join(root, id, file), {version: 1, ...build(entry), actor: granted?.actor ?? currentActor(), at: new Date().toISOString(), digest})
 }
 
 // The outcome cannot carry an actor or a time: both come from this process.

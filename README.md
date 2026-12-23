@@ -175,6 +175,8 @@ In global mode, use the project picker in the top bar to open a saved workspace 
 
 Open [http://127.0.0.1:55124/](http://127.0.0.1:55124/) and stop the server with Ctrl+C. The dashboard listens on IPv4 loopback. Set `CREW_UI_PORT` when you need a separate local instance. From this source checkout, use `node crew.mjs ui` with the same options.
 
+To serve one project behind a login proxy, over a private Unix socket and a public origin, see [hosted mode](docs/hosted.md).
+
 The dashboard shows recent Crew messages, run results, agent activity, and improvement proposals backed by repeated observations. Token Saver shows reported completed-turn token counts from `crew listen` and Context Optimizer measurements when available. Missing measurements are shown explicitly.
 
 Provider transcripts are off by default. With `--codex`, Crew opens recent Codex transcripts that match an exact thread ID recorded by `crew listen` with an assigned `CREW_SESSION` and `CREW_AGENT`. When listening from a repository that shares state, pass the same `--state-root` to `listen` and `ui`. The transcript's canonical working directory must be within the state root or a directory explicitly approved with the repeatable `--transcript-root` option. Project state does not grant access to additional roots. Codex reads `~/.codex/sessions` or `$CODEX_HOME/sessions`.

@@ -77,6 +77,8 @@ function installedCrew(t) {
       'docs/launch-adapters.md',
       'docs/scheduled-tasks.md',
       'docs/human-actions.md',
+      'docs/hosted.md',
+      'crew-ui/request-boundary.mjs',
       ...['', '-cli', '-guard', '-launch', '-mcp', '-paths', '-preview', '-schema', '-store', '-terminal', '-view']
         .map(part => `crew-ui/human-action${part || 's'}.mjs`),
       'crew-ui/board-operations.mjs',

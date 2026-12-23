@@ -4,6 +4,7 @@ import {authenticateHumanBrowser} from './human-action-browser.mjs'
 import {executeApprovedAction} from './human-action-execute.mjs'
 import {actionRoleVersion,targetsOf} from './human-action-paths.mjs'
 import {parseTime} from './human-action-schema.mjs'
+import {identityOf} from './request-boundary.mjs'
 import {decideAction, readEntry} from './human-action-store.mjs'
 import {publicAction} from './human-action-view.mjs'
 import {resolveProjectAdapter,reservedAdapters} from './launch.mjs'
@@ -91,7 +92,8 @@ export async function decideHumanActionInBrowser(context,{id,decision,token,note
   const {record} = entry
   const base = {workspace:context.workspace,state:context.state,id,digest:entry.digest}
   const approvedDecision = decision === 'run' ? 'approved' : 'rejected'
-  authorities.set(authority,{...base,decision:approvedDecision,targets,record,etendo:context.etendo,
+  const person = identityOf(context.req)?.user
+  authorities.set(authority,{...base,decision:approvedDecision,targets,record,etendo:context.etendo,person,
     env:context.env,phase:'decision',expiresAt:review.expiresAt})
   if (!await decideAction({...base,decision:approvedDecision,reason:decision === 'reject' ? note : undefined},authority)) throw stale()
   if (decision === 'reject') return {status:200,action:publicAction(readEntry(base).record)}
@@ -116,6 +118,8 @@ export function useBrowserActionAuthority(authority, scope, step) {
     if (grant.phase !== 'decision' || grant.decision !== scope.decision || grant.expiresAt <= Date.now()) throw unauthorized()
     if (grant.decision === 'approved') grant.phase = 'prepare'
     else authorities.delete(authority)
+    // A hosted decision is recorded under the authenticated person, who has no local user id.
+    if (grant.person) return {actor:{user:grant.person,uid:null}}
   } else if (step === 'prepare') {
     if (grant.phase !== 'prepare' || !equal(grant.targets,scope.targets)) throw unauthorized()
     grant.phase = 'start'

@@ -525,7 +525,7 @@ export async function retryFlow({state, task, attemptId, source}) {
 // Only the same-origin local UI route calls this function. A decision never
 // substitutes for a stage result. It either reserves a fresh attempt or takes
 // the existing bounded rejection edge, under the same task claim as dispatch.
-export async function decideApproval({state,task,requestId,attemptId,decision,comment = ''}) {
+export async function decideApproval({state,task,requestId,attemptId,decision,comment = '',person}) {
   const conflict = () => { throw Object.assign(Error('Invalid or stale approval'),{status:409}) }
   if (!name(task) || !uuidPattern.test(requestId) || !uuidPattern.test(attemptId) ||
       !['authorize','reject'].includes(decision) || typeof comment !== 'string' ||
@@ -557,7 +557,7 @@ export async function decideApproval({state,task,requestId,attemptId,decision,co
         return stop(state,run,'Approval prompt too large. No grant issued.')
       }
     }
-    const entry = await auditDecision(state,run,decision,comment.trim())
+    const entry = await auditDecision(state,run,decision,comment.trim(),person)
     delete run.approval
     record(run,decision === 'authorize' ? 'approval-authorized' : 'approval-rejected',entry.comment || action,'local-ui')
     if (decision === 'authorize') return enqueue(state,run,run.handoff,true,null,grant)

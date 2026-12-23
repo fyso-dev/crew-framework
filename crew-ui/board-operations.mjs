@@ -368,11 +368,11 @@ export async function submitBoardReview({workspace, state, context, args, now}) 
 const stateColumns = '| # | Item | Category | Approved action | Evidence | Owner | State |'
 const stateDivider = '|---|---|---|---|---|---|---|'
 
-function decisionSection(config, items, entries, decision, at, revision) {
+function decisionSection(config, items, entries, decision, at, revision, person) {
   const action = decision === 'approve' ? 'approval' : 'rejection'
   const lines = [
     `## Board monitor ${action} batch · ${at}`, '',
-    `- Confirmation · Operator UI · ${at}`,
+    `- Confirmation · Operator UI · ${at}${person ? ' · ' + escaped(person) : ''}`,
     `- Evidence revision · ${revision}`, '',
   ]
   if (decision === 'approve' && config.rules.boardStateFormat === 'etendo') {
@@ -396,7 +396,7 @@ function staleReport(report) {
   return Object.assign(statusError('Board evidence changed. Review the refreshed report before deciding.', 409), {report})
 }
 
-export async function decideBoardItems({workspace, state, revision, ids, decision, human, fetchItems = fetchBoardItems, now} = {}) {
+export async function decideBoardItems({workspace, state, revision, ids, decision, human, person, fetchItems = fetchBoardItems, now} = {}) {
   if (human !== true) throw statusError('Board decisions require manual confirmation in the operator UI', 403)
   if (typeof revision !== 'string' || !revisionPattern.test(revision) || !Array.isArray(ids) || !ids.length ||
       !ids.every(validId) || new Set(ids).size !== ids.length || !['approve', 'reject'].includes(decision))
@@ -421,10 +421,10 @@ export async function decideBoardItems({workspace, state, revision, ids, decisio
     if (prior.every(row => row?.decision === decision)) return currentReport(config, snapshot, recorded, undefined, review)
     if (prior.some(Boolean)) throw statusError('A decision already exists for one or more selected items', 409)
     const at = snapshot.checkedAt
-    const entries = items.map(({id, basis}) => ({id, basis, revision, decision, at}))
+    const entries = items.map(({id, basis}) => ({id, basis, revision, decision, at, ...(person ? {by:person} : {})}))
     const before = file?.text || ''
     const separator = before ? (before.endsWith('\n') ? '\n' : '\n\n') : '# Board state\n\n'
-    const text = before + separator + decisionSection(config, items, entries, decision, at, revision)
+    const text = before + separator + decisionSection(config, items, entries, decision, at, revision, person)
     await replaceBoardFile(paths.decisions, text, file?.stat ?? null)
     return currentReport(config, snapshot, recordedDecisions({text}), undefined, review)
   })

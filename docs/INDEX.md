@@ -1,6 +1,6 @@
 # Documentation
 
-[Human actions](human-actions.md) explains agent proposals, owner decisions and verification of outcomes.
+[Human actions](human-actions.md) explains agent proposals, owner decisions and verification of outcomes. [Hosted mode](hosted.md) covers serving the dashboard behind a login proxy.
 
 [Self-management and learning](self-management.md) traces decisions from planning to review, recovery and lesson retirement. It includes setup instructions and a reproducible comparison of five reuse policies.
 
