@@ -10,6 +10,7 @@ import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from 'n
 import { fileURLToPath } from 'node:url'
 
 import { daguSettings } from './dagu-external.mjs'
+import { withoutIssueToken } from './issue-origin.mjs'
 import { processIdentity } from './processes.mjs'
 import { extensionUse } from './flow-templates.mjs'
 import { bounded, describeInput, hiddenOutput, readsSecrets, redact } from './redact.mjs'
@@ -949,6 +950,8 @@ export async function runOperatorJobTurn({workspace,state,job,context,env=proces
   let caller, registration
   try {
     await writeJson(config,actionHelp ? {mcpServers:{}} : mcpServerConfig({workspace,state,chatSession:id,scope,etendo,env}))
+    // The help only explains a proposal: it has no tool that could need the Jira token.
+    if (actionHelp) env = await withoutIssueToken(state,env)
     const reader = await runTurn({args,cwd:workspace,workspace,state,etendo:!actionHelp && etendo,env,text,
       limits:operatorLimits(env),publish:actionHelp ? undefined : publish,onSpawn:child => registration = (async()=>{
         if (!child.pid) throw fail('Claude CLI unavailable',503)

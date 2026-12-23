@@ -6,6 +6,7 @@ import { targetsOf } from './human-action-paths.mjs'
 import { quote } from './human-action-preview.mjs'
 import { parseTime } from './human-action-schema.mjs'
 import { auditText, finishAction, readEntry, startAction } from './human-action-store.mjs'
+import { withoutIssueToken } from './issue-origin.mjs'
 
 const checkTimeoutMs = 30000
 const outputBuffer = 65536
@@ -42,7 +43,8 @@ async function checkPrecondition(check, target, env) {
   const git = check.kind === 'git-head'
   const args = git ? ['rev-parse','--verify','HEAD'] : check.argv.slice(1)
   const result = await captureCheck(target.program,args,{cwd:target.cwd,argv0:git ? 'git' : check.argv[0],
-    env:git ? Object.fromEntries(Object.entries(env).filter(([name]) => !gitEnvironment(name))) : env})
+    // The configuration of the checkout can name a program that git runs, so git never gets the Jira token.
+    env:git ? Object.fromEntries(Object.entries(env).filter(([name]) => !gitEnvironment(name) && name !== 'JIRA_API_TOKEN')) : env})
   if (git) {
     const head = result.status === 0 ? result.stdout.trim() : null
     if (head === null) return `could not read the git commit in ${quote(check.cwd)}`
@@ -126,6 +128,8 @@ export async function executeApprovedAction(context, entry, reviewed, {terminal 
   const release = () => { for (const [signal, handler] of handlers) process.off(signal, handler) }
   for (const [signal, handler] of handlers) process.on(signal, handler)
   try {
+    // A check and the action are programs an agent proposed: they get what Crew gives the other project commands.
+    env = await withoutIssueToken(state, env)
     const changed = 'The reviewed directories or programs changed after approval'
     for (const [index, check] of record.preconditions.entries()) {
       if (expiredAt(record)) return await stop('expired', 'Expired while the preconditions were being checked')

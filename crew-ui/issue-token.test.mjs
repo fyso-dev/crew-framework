@@ -2,6 +2,7 @@
 // started without it. These tests read the environment each real child process received. The value is a dummy.
 import assert from 'node:assert/strict'
 import {execFile, execFileSync} from 'node:child_process'
+import {randomUUID} from 'node:crypto'
 import {existsSync} from 'node:fs'
 import {chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
@@ -21,7 +22,7 @@ import {advanceFlows, startFlow} from './flows.mjs'
 import {issueConfig, withoutIssueToken} from './issue-origin.mjs'
 import {launchProjectSession, reservedAdapters} from './launch.mjs'
 import {createHandler} from './mcp-crew.mjs'
-import {runOperatorChat, workspaceId} from './operator.mjs'
+import {runOperatorChat, runOperatorJobTurn, workspaceId} from './operator.mjs'
 import {createSummarizer} from './operator-summary.mjs'
 import {git} from './placement.mjs'
 import {createDispatcher, runDue} from './scheduler.mjs'
@@ -119,6 +120,19 @@ test('the summary model of a Jira project gets no token', async t => {
   await p.received(1)
   await createSummarizer({state:p.state,env:p.env})([{id:'job-1',threadId:'thread-1',text:'Fix it',status:'done',at:1}])
   assert.deepEqual((await p.received(2)).map(entry => entry.token),[null,null])
+})
+
+// The help about one human action reads a proposal an agent wrote, and runs nothing.
+test('the action help turn of a Jira project gets no token', async t => {
+  for (const [issues, token] of [[jira,null], [undefined,dummy]]) {
+    const p = await project(t,issues)
+    const job = {id:randomUUID(), sessionId:randomUUID(), actionId:randomUUID(), scope:'thread', etendo:false,
+      text:'What does it do?', resume:false}
+    await mkdir(join(p.state,'operator-chat'),{recursive:true})
+    await runOperatorJobTurn({workspace:p.workspace,state:p.state,job,context:[{action:{title:'Fixture'}}],env:p.env,
+      publish:() => {}, onSpawn:async () => {}})
+    assert.equal((await p.received(1))[0].token,token)
+  }
 })
 
 async function etendo(t, issues) {
