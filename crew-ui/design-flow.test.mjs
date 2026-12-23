@@ -1106,6 +1106,73 @@ test('discard moves only the plan out of a folder that tasks share', async t => 
   assert.deepEqual(await readdir(join(p.state,'flows','discarded',task+'-'+dagu.runId+'.files')),[task+'.md'])
 })
 
+// Etendo's plan folder is not named after the task: the worktree it is in already belongs to one.
+const inWorktree = {...designed, plan:'.crew-ticket/plan.md'}
+const worktreeOf = async (p, name) => {
+  const root = join(p.workspace,'worktrees',name)
+  await mkdir(join(root,'.crew-ticket'),{recursive:true})
+  execFileSync('git',['init','-q'],{cwd:root})
+  return join(root,'.crew-ticket')
+}
+// A designer that asked, got an answer and offered its plan, with everything a run leaves beside it.
+async function leftBeside(p, folder, extra) {
+  await p.start(extra)
+  await p.tick(() => 'Which limit?\nCREW_RESULT: WAIT_HUMAN\n')
+  await p.answer('Per company')
+  await p.tick(() => 'Still thinking.\nCREW_RESULT: WAIT_HUMAN\n')
+  for (const name of ['plan.md','conversation.md','issue.md','notes.md']) await writeFile(join(folder,name),'Text')
+}
+const archived = async (p, run) => (await readdir(join(p.state,'flows','discarded',run.task+'-'+run.dagu.runId+'.files'))).sort()
+
+test('discard moves everything from the plan folder of a task that has its own worktree', async t => {
+  const p = await project(t,{definition:inWorktree})
+  const folder = await worktreeOf(p,task)
+  await leftBeside(p,folder,{etendo:true})
+  const run = await p.run()
+  await p.discard()
+  assert.deepEqual(await readdir(folder),['notes.md'])
+  assert.deepEqual(await archived(p,run),['answer-1.md','conversation.md','issue.md','plan.md'])
+})
+
+// Only a launch adapter installed by the owner can send two tasks to one worktree. The built-in Etendo adapter refuses
+// an aliased worktree (ticketWorktree, launchTarget).
+test('a worktree that two tasks share gives up only the plan', async t => {
+  const p = await project(t,{definition:inWorktree})
+  const folder = await worktreeOf(p,task)
+  const adapter = join(p.workspace,'shared-adapter.mjs'), other = 'ETP-7002'
+  await writeFile(adapter,`import {realpath} from 'node:fs/promises'
+import {join} from 'node:path'
+export default {id:'shared', claims:scope => scope.startsWith('ETP-'),
+  async target({workspace}) {
+    const root = join(await realpath(workspace),'worktrees','${task}')
+    return {root, cwd:root}
+  },
+  async resume({target}) { return {cwd:target.cwd} },
+  async prepare() { return {flags:[]} },
+  invocation() { throw Error('never launched') }}
+`)
+  const before = process.env.CREW_LAUNCH_ADAPTERS
+  process.env.CREW_LAUNCH_ADAPTERS = adapter
+  t.after(() => { if (before === undefined) delete process.env.CREW_LAUNCH_ADAPTERS; else process.env.CREW_LAUNCH_ADAPTERS = before })
+
+  await leftBeside(p,folder)
+  await p.start({task:other, issue:{key:other, url:'https://jira.example.test/browse/'+other, created:true}})
+  const neighbours = ['answer-1.md','conversation.md','issue.md','notes.md']
+  const first = await p.run()
+  await p.discard()
+  assert.deepEqual((await readdir(folder)).sort(),neighbours)
+  assert.deepEqual(await archived(p,first),['plan.md'])
+
+  // The other task is now alone there, in a worktree that is not its own.
+  await writeFile(join(folder,'plan.md'),'Text')
+  const path = join(p.state,'flows',other+'.json')
+  const second = {...await json(path), status:'waiting-human'}
+  await writeFile(path,JSON.stringify(second))
+  await discardDesign({state:p.state,task:other,attemptId:second.jobId})
+  assert.deepEqual((await readdir(folder)).sort(),neighbours)
+  assert.deepEqual(await archived(p,second),['plan.md'])
+})
+
 test('discard follows no link while it moves the plan aside', async t => {
   const outside = async p => {
     const folder = join(p.workspace,'elsewhere')

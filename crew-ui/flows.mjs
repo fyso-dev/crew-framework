@@ -1672,6 +1672,19 @@ async function requireStopped(state,run) {
     refuse('An agent process of this task may still be running (process group ' + launch.pid + '). Stop it before discarding.')
 }
 
+// Whether a run's task root is its own worktree: the task's folder under worktrees/, as the engine resolves those, with
+// no other flow resolving to it. A launch adapter can send several tasks to one directory, so both are asked, and what
+// cannot be determined is not its own.
+async function ownWorktree(state, run, root) {
+  try {
+    if (root !== join(await realpath(join(dirname(state),'worktrees')),run.task)) return false
+    // A run whose root does not resolve is in no directory.
+    for (const other of await runs(state))
+      if (other.task !== run.task && await taskRoot(state,other).catch(() => null) === root) return false
+    return true
+  } catch { return false }
+}
+
 // Ends a design that nobody will approve. The run file goes last: until then the task key stays taken.
 export async function discardDesign({state,task,attemptId}) {
   const invalid = 'Invalid or stale discard'
@@ -1705,7 +1718,11 @@ export async function discardDesign({state,task,attemptId}) {
     await rename(recordPath(state,task),stem + '.design.json').catch(missing)
     // A workspace that is gone left nothing behind.
     const root = run.plan && await taskRoot(state,run).catch(() => null)
-    if (root) await moveBesidePlan({root,path:run.plan,pattern:run.planPattern ?? defaultPlan,destination:stem + '.files'})
+    if (root) {
+      // The neighbours of the plan go too when no other task can own files under those names.
+      const alone = posix.dirname(run.planPattern ?? defaultPlan).includes('{task}') || await ownWorktree(state,run,root)
+      await moveBesidePlan({root,path:run.plan,alone,destination:stem + '.files'})
+    }
     await rm(shownPath(state,task),{force:true})
     await rm(file(state,task))
     // A mark without a run is ignored.

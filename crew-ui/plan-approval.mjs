@@ -196,9 +196,9 @@ export async function checkBesidePlan({root, path, name}) {
 const leftBeside = /^(?:answer-\d+|conversation|issue)\.md$/i
 
 /** Moves the plan of a discarded run into `destination`, so the next run of the task does not read it. Its neighbours go
- *  with it when the folder of `pattern` is the task's own; a shared folder holds other tasks' files under those names.
+ *  with it when the task is `alone` in that folder; a shared folder holds other tasks' files under those names.
  *  Nothing is deleted and no link is followed; a plan folder that cannot be used safely is left as it is. */
-export async function moveBesidePlan({root, path, pattern, destination}) {
+export async function moveBesidePlan({root, path, alone, destination}) {
   let folder
   try {
     folder = dirname(await locate(root, path))
@@ -207,9 +207,9 @@ export async function moveBesidePlan({root, path, pattern, destination}) {
     if (error.status === 409 || error.code === 'ENOENT' || error.code === 'ENOTDIR') return
     throw error
   }
-  const plan = basename(path).toLowerCase(), own = posix.dirname(pattern).includes('{task}')
+  const plan = basename(path).toLowerCase()
   for (const name of await readdir(folder)) {
-    if (name.toLowerCase() !== plan && !(own && leftBeside.test(name))) continue
+    if (name.toLowerCase() !== plan && !(alone && leftBeside.test(name))) continue
     await mkdir(destination, {recursive:true, mode:0o700})
     // A repeated discard never writes over what an earlier one moved.
     let target = join(destination, name)
