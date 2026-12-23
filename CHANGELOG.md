@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 - Add `crew mcp --state-root <path>`, a stdio MCP server for agents Crew did not launch. It only offers `crew_flows`, a bounded status, and `crew_start_flow`, which reserves a saved flow for the project scheduler to start. Such runs are marked `outside-agent` in their timeline, and a project accepts at most 3 unfinished ones. See [MCP for outside agents](docs/mcp-client.md).
 - Add `crew roles import <file.json|->`: role definitions from a JSON document become `.crew/agents` files. Importing again updates and removes only the files it generated; a manual or edited file, a role of another source and a removed role that a flow uses are reported as conflicts. See [imported roles](docs/roles.md).
