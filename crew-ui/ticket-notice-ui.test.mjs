@@ -298,6 +298,40 @@ test('retrying sends the Flujos request and refreshes both views at start and en
   }
 })
 
+test('a blocked flow is discarded from the ticket and from Flujos, only after confirming in the page', async () => {
+  for (const draw of ['notice','row']) {
+    const page = fixture(flow({canDiscard:true}))
+    const asked = []
+    let answer = false
+    page.ctx.confirmInPage = async question => { asked.push(question); return answer }
+    let button
+    const render = () => {
+      if (draw === 'notice') { page.render(); button = page.button('Descartar flujo') }
+      else button = page.ctx.flowRunRow(page.ctx.flows[0],1,new Set()).all().find(node => node.textContent === 'Descartar flujo' && node.tag === 'button')
+    }
+    render()
+    await button.onclick()
+    assert.deepEqual(page.calls.requests,[])
+    assert.equal(asked[0].accept,'Descartar flujo')
+    assert.match(asked[0].text,/archivos de la tarea se quedan/)
+    assert.match(asked[0].text,/nombre queda libre/)
+    answer = true
+    await button.onclick()
+    assert.deepEqual(page.calls.requests.map(([path,body]) => [path,{...body}]),
+      [['flow-discard',{task:ticket, attemptId:'attempt-1'}]])
+    assert.equal(page.calls.reloads,1)
+  }
+})
+
+test('discarding is offered without a retry, and never without the flag', () => {
+  const stuck = fixture(flow({canDiscard:true, canRetry:false}))
+  stuck.render()
+  assert.deepEqual(stuck.labels(),['Descartar flujo','Ver conversación','Ver flujo'])
+  const running = fixture(flow({status:'running', canDiscard:false, reason:''}))
+  running.render()
+  assert.equal(running.button('Descartar flujo'),undefined)
+})
+
 test('an approval keeps the whole card inside the notice, with the only primary button', () => {
   const page = fixture(flow({status:'approval', reason:'', canRetry:false, approval}))
   page.ctx.state.approvalDrafts.set('request-1', 'Borrador')

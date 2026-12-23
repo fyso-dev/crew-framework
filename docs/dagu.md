@@ -80,13 +80,13 @@ Every stage is a `human.task` checkpoint for an external result. Crew automatica
 | `advancing` | Crew has saved the verified result. A scheduler pass completes the current node or requests a native push-back and checks the next waiting step. A full queue defers publication. |
 | `blocked` | Check the recorded reason. A permitted manual retry uses the same checkpoint and a fresh worker. A conflicting run, changed graph or uncertain launch needs investigation. |
 | `completed` | Crew has confirmed all nodes succeeded. Independent completion jobs may now run. Project closure and publishing retain their own checks. |
-| `discarded` | The person dropped the design. Crew ended the Dagu run and archived its own record. |
+| `discarded` | The person dropped a design or a blocked flow. Crew ended the Dagu run and archived its own record. |
 
 A rejected result follows only the configured `onRejected` route, within the project's return budget. Dagu advances the iteration of the affected steps together. A late result for a previous iteration cannot authorize a new attempt.
 
 After a service outage, restore Dagu and resume the scheduler against the same project. Crew retries the saved intent with the original run ID and receipt. Check `dagu version`, the service owner's directory permissions and loopback access if the run stays pending. The automatic launcher backs off for one minute after failure. Avoid manually completing nodes, deleting private state or submitting the task again. A missing established run or an inconsistent checkpoint blocks progress. Crew never recreates a dispatched worker to infer its result.
 
-### Ending a discarded design
+### Ending a discarded run
 
 Dagu 2.25.2 cannot stop, delete or reject a run that is waiting at a human task. To end one, Crew completes the open checkpoint, which queues the run, and takes it off the queue. A run that Dagu dispatched first waits at its next checkpoint, where Crew does the same. Every stage is a human task, so completing one starts no work. Crew archives its record only after Dagu reports that nothing is left to run. A run ended this way stays in Dagu's history, is shown with an earlier attempt's state or disappears, depending on how far it got. Crew never reads it again.
 

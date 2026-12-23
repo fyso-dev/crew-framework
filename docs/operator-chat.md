@@ -93,6 +93,8 @@ To add another format, add one entry to `planExporters` in `crew-ui/index.html`:
 | `POST /new-task` | `{requestId, requirement, issue?, flow?}`, or `{requestId, continue: true, issue?, confirmedIssue?}` |
 | `POST /new-task-dismiss` | `{requestId, issue?}` |
 
+A blocked flow that is not in design is discarded with `POST /flow-discard` (`{task, attemptId}`), under the checks of a manual retry. See [discarding a blocked flow](flows.md#discarding-a-blocked-flow).
+
 They take `X-Crew-Request: approval` from a browser on the loopback address and the same origin: a `GET` proves it with `Sec-Fetch-Site: same-origin`, a `POST` with `Origin` and `Content-Type: application/json`. This keeps out agents that use Crew's normal channels. It is not authentication against a process with shell access on the same machine. The page's event feed adds `newTasks` while a request is unfinished.
 
 ## Concurrent threads

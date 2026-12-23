@@ -17,7 +17,7 @@ The operator reads `ui_snapshot.flowTemplates` and uses `crew_save_flow` with an
 
 Use 1–12 distinct stages. Each step has a configured project development role, workflow status and optional instruction of 1–500 characters. Instructions are worker context, never shell commands interpreted by the flow engine. Roles and transitions must match the project workflow. The first transition is checked against the task at launch. Only explicit rejection routes may go backwards. The flow grants no new permissions and has no merge step.
 
-Use `crew_start_flow` with `flow`, an explicit task key such as `app-42`, a prompt of up to 1800 bytes and optional `model` (default `sonnet`). Crew pins the template and reserves the Dagu run ID under `.crew/flows/` before contacting Dagu. A stage can specify its own `model`, including in an extended template override. Crew pins that choice with the stage, including for retries and continuations. Stages without a model use the flow launch model. One run per task key is retained, including terminal outcomes. Reusing a key is refused. Only [discarding a design](#approving-a-design) frees it. While the run is `starting`, the scheduler locates or creates the reserved DAG run. Only the waiting checkpoint can receive a job.
+Use `crew_start_flow` with `flow`, an explicit task key such as `app-42`, a prompt of up to 1800 bytes and optional `model` (default `sonnet`). Crew pins the template and reserves the Dagu run ID under `.crew/flows/` before contacting Dagu. A stage can specify its own `model`, including in an extended template override. Crew pins that choice with the stage, including for retries and continuations. Stages without a model use the flow launch model. One run per task key is retained, including terminal outcomes. Reusing a key is refused. Only discarding frees it: [a design](#approving-a-design) or [a blocked flow](#discarding-a-blocked-flow). While the run is `starting`, the scheduler locates or creates the reserved DAG run. Only the waiting checkpoint can receive a job.
 
 The scheduler must be running for dispatch. Each pass uses Crew's durable jobs, atomic claims, capacity checks and busy retry policy. Every stage, manual retry and rejection return keeps the same Crew session (`CREW_SESSION=app-42`). Ordinary stage jobs start a fresh Claude conversation. Its UUID is reserved alongside the job ID and stays fixed while waiting for capacity. A check wait resumes the same conversation. The worker receives only its assigned context and bounded handoff.
 
@@ -109,6 +109,16 @@ flowchart LR
 Every step can stop. A verified `CREW_RESULT: REJECTED` triggers Dagu's native push-back to the earlier status named by `onRejected` only if the handoff contains evidence and workflow policy permits the transition. Each rejection edge may be taken `maxReturns` times across the entire run (1–3, default 1). A manual retry stays on the open checkpoint and preserves the counter. Missing routes, missing evidence, exhausted returns and workflow escalations stop the flow.
 
 Only an explicit, unambiguous BLOCKED or REJECTED result from a successfully exited worker permits a manual retry. Set `retryable: false` to disable it. A configured rejection route is a separate transition to another stage. Retry only after a user requests it, with the current task and attempt ID. The operator calls `crew_retry_flow` with `confirmed: true`. The engine rechecks the frozen step, project policy and task status under the run lock, then issues a fresh job ID. Uncertain dispatch, failed launches and missing or conflicting result lines never authorize a retry.
+
+## Discarding a blocked flow
+
+A blocked flow, whether or not it can be retried, can be ended with **Descartar flujo** on the Crew page, after a confirmation. No MCP tool does it. The request carries the current attempt ID, and Crew refuses it while an agent process of the task may still be alive or the stage is being dispatched. It cancels a job still pending, ends the Dagu run and moves its record to `.crew/flows/discarded/`, with the hosted person when there is one. The task key is then free, and the flow no longer counts against the [limit of outside agents](mcp-client.md#limit).
+
+The files the agents made in the workspace stay, as do the task status, the history and a linked board item. A project whose workflow cannot enter the first stage from the current status moves the task before starting again.
+
+Crew does not take an unreachable Dagu as proof that the run is gone: the discard is refused until Dagu answers. A run Dagu no longer has, or has already finished, is discarded. Flows that are running, waiting or completed cannot be discarded. A flow stopped in its design stage is discarded [from the design](#approving-a-design), with that section's rules.
+
+The route has the same same-origin check as a manual retry, so it keeps out agents that use Crew's normal channels and is not authentication against a process with shell access on the same machine.
 
 ## Etendo operator recovery
 

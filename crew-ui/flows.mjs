@@ -153,7 +153,7 @@ function view(run, current = run.steps[run.step-1].status, eligible = run.retryA
     canAuthorizeRetry:exhausted(run) && run.retryAuthorization?.attemptId !== run.jobId &&
       !retryProblem(run,current,run.retryAllowed,true),
     after:selection(run.after), completionJobs:(run.completionJobs ?? []).map(({agent,session,status,reason,at}) => ({agent,session,status,reason,at})),
-    sessionId:run.sessionId, version:run.version ?? runVersion(run), timeline, canRetry:!retryReason, retryReason, attemptId:run.jobId ?? null,
+    sessionId:run.sessionId, version:run.version ?? runVersion(run), timeline, canRetry:!retryReason, retryReason, attemptId:run.jobId ?? null, canDiscard:flowDiscardable(run),
     ...(usesDagu(run) ? {dagu:daguView(run.engine === 'dagu' ? run.dagu : null)} : {})}
 }
 
@@ -654,7 +654,7 @@ export async function startFlow({workspace, state, flow, task, prompt, model = '
       // Counted inside the reservation claim: two starts cannot both take the last place.
       if (outside && (await runs(state)).filter(r => r.source === outsideSource && r.status !== 'completed').length >= outsideLimit)
         throw Error('This project already has ' + outsideLimit + ' unfinished flows started by outside agents. Nothing was started. ' +
-          'A new one is accepted when one of them completes.')
+          'A new one is accepted when one of them completes, or when a person discards a blocked one on the Crew page.')
       if (board && (await runs(state)).some(r => r.board?.itemId === board.itemId && r.status !== 'completed'))
         throw Error('Board item already linked to another flow')
       const {run, current} = await draftRun(state, {spec, steps, after, policy, board}, {flow, task, prompt, model, etendo, issue, outside})
@@ -1742,15 +1742,13 @@ async function ownWorktree(state, run, root) {
   } catch { return false }
 }
 
-// Ends a design that nobody will approve. The run file goes last: until then the task key stays taken.
-export async function discardDesign({state,task,attemptId,person}) {
-  const invalid = 'Invalid or stale discard'
+// Ends a run that nobody will finish: `accepts` says which. The run file goes last: until then the task key stays taken.
+async function discardRun({state,task,attemptId,person},{invalid,accepts,refusal,moveFiles}) {
   if (!name(task) || (attemptId != null && !uuidPattern.test(attemptId))) refuse(invalid)
   return withTaskClaim(state,task,async () => {
     const run = await read(file(state,task))
     if (run?.task !== task || (run.jobId ?? null) !== (attemptId ?? null)) refuse(invalid)
-    if (!(run.status === 'waiting-human' || (run.status === 'blocked' && run.steps[run.step-1].interactive)))
-      refuse('Only a design that is waiting or stopped can be discarded.')
+    if (!accepts(run)) refuse(refusal)
     // A run that the private service left behind has nothing to run it, so it can end anywhere.
     if (run.dagu?.service === 'external' || delegated(state)) requireService(state,run)
     await requireStopped(state,run)
@@ -1773,11 +1771,11 @@ export async function discardDesign({state,task,attemptId,person}) {
     Object.assign(run,{status:'discarded',reason:''})
     delete run.publishError
     const archive = join(folder(state),'discarded')
-    const stem = join(archive,task + '-' + (run.dagu?.runId ?? run.jobId))
+    const stem = join(archive,task + '-' + (run.dagu?.runId ?? run.jobId ?? Date.parse(run.createdAt)))
     await writeJson(stem + '.json',run)
     await rename(recordPath(state,task),stem + '.design.json').catch(missing)
     // A workspace that is gone left nothing behind.
-    const root = run.plan && await taskRoot(state,run).catch(() => null)
+    const root = moveFiles && run.plan && await taskRoot(state,run).catch(() => null)
     if (root) {
       // The neighbours of the plan go too when no other task can own files under those names.
       const alone = posix.dirname(run.planPattern ?? defaultPlan).includes('{task}') || await ownWorktree(state,run,root)
@@ -1790,6 +1788,19 @@ export async function discardDesign({state,task,attemptId,person}) {
     return view(run)
   })
 }
+
+// A design waits for a person or stopped with one. Its plan moves aside, so the next design of the task does not read it.
+export const discardDesign = options => discardRun(options,{
+  invalid:'Invalid or stale discard', refusal:'Only a design that is waiting or stopped can be discarded.', moveFiles:true,
+  accepts:run => run.status === 'waiting-human' || (run.status === 'blocked' && run.steps[run.step-1].interactive),
+})
+
+// Any other blocked flow. What its agents left in the workspace is the task's, and stays.
+const flowDiscardable = run => run.status === 'blocked' && !run.steps[run.step-1].interactive
+export const discardFlow = options => discardRun(options,{
+  invalid:'Invalid or stale flow discard', refusal:'Only a blocked flow can be discarded.', moveFiles:false,
+  accepts:flowDiscardable,
+})
 
 async function finishStage(state,run,last,ownerRejected = false) {
   const {task,steps,step} = run
@@ -2110,10 +2121,9 @@ export async function advanceFlows(state, ensureDagu) {
     }
     // After a restart even an approval or a manual retry needs the original
     // Dagu run. Templates, historical runs and independent timers do not.
+    // A blocked run can be retried or discarded, and discarding it has to end its Dagu run, whatever state that is in.
     if (ensureDagu && snapshot?.engine === 'dagu' && validDaguIdentity(snapshot.dagu) &&
-        (active(snapshot) || transitioning(snapshot) || ['approval','waiting-human'].includes(snapshot.status) ||
-          // A stopped design can be discarded, and that has to end its Dagu run.
-          (snapshot.status === 'blocked' && (waitingDagu(snapshot) || snapshot.steps[snapshot.step-1].interactive)))) {
+        (active(snapshot) || transitioning(snapshot) || ['approval','waiting-human','blocked'].includes(snapshot.status))) {
       await ensureDagu()
       ensureDagu = undefined
     }

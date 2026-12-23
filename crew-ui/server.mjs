@@ -28,6 +28,7 @@ import { createSummarizer } from './operator-summary.mjs'
 import { chatSessions, groupedTaskView, flowCatalog, consumeUiActions, developmentRoles, identityPattern, maxText, ownedSessions, readRegistry, readUiState, runOperatorChat, sanitizeUiState, ticketPattern, uiThreads, uuidPattern, workspaceId, writeUiState } from './operator.mjs'
 import { claudeProjectsRoot, readRunCwds, readyLaunchTickets, sessionPlacement, within } from './placement.mjs'
 import { createDesignRoutes, designPath } from './design-http.mjs'
+import { designMessage } from './design-messages.mjs'
 import { relocateSession } from './recovery.mjs'
 import { createAgentSummaries } from './agent-summary.mjs'
 import { createTicketWorktree } from './worktree-action.mjs'
@@ -958,7 +959,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     const boardDecision = req.url === '/board-decision'
     const boardRefresh = req.url === '/board-refresh'
     const humanDecision = approval || boardDecision
-    if (humanDecision || boardRefresh || req.url === '/scheduler-control' || req.url === '/flow-retry' || req.url === '/task-status' || req.url === '/project-sessions' || req.url === '/project-sessions/start' || req.url === '/session-archive/archive' || req.url === '/session-archive/restore' ||
+    if (humanDecision || boardRefresh || req.url === '/scheduler-control' || req.url === '/flow-retry' || req.url === '/flow-discard' || req.url === '/task-status' || req.url === '/project-sessions' || req.url === '/project-sessions/start' || req.url === '/session-archive/archive' || req.url === '/session-archive/restore' ||
         req.url === '/session-archive/archive-uuid' || req.url === '/session-archive/restore-uuid') {
       const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
       const origin = originFor(req,host)
@@ -1056,6 +1057,22 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
             return json(400, {error:'Tarea o intento inválido.'})
           try { return json(200, await flowApi.retryFlow({state,task:body.task,attemptId:body.attemptId,source:'ui'})) }
           catch { return json(409, {error:'No se pudo reintentar. Revisa el intento actual y las condiciones del flujo.'}) }
+        }
+        // A person ends a blocked flow nobody will finish. Same gate as a retry, and no MCP tool offers it.
+        if (req.url === '/flow-discard') {
+          if (!body || typeof body !== 'object' || Array.isArray(body) ||
+              Object.keys(body).some(key => !['task','attemptId'].includes(key)) ||
+              typeof body.task !== 'string' || !identityPattern.test(body.task) ||
+              // Null names a flow that stopped before its first attempt.
+              !(body.attemptId === null || (typeof body.attemptId === 'string' && uuidPattern.test(body.attemptId))))
+            return json(400, {error:'Tarea o intento inválido.'})
+          try {
+            const {status} = await flowApi.discardFlow({state,task:body.task,attemptId:body.attemptId,person:person?.user})
+            return json(200, {task:body.task,status})
+          } catch (error) {
+            return json(error.status ?? 409, {error:designMessage(error.message,
+              'No se pudo descartar el flujo. Actualiza y vuelve a intentar.')})
+          }
         }
         // Bulk archive of the sessions named by a bare UUID: the body is an empty object.
         if (req.url.endsWith('-uuid')) {
