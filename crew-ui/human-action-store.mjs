@@ -310,10 +310,11 @@ async function transition(scope, file, allowed, build, {contested = false, autho
     if (contested) return false
     invalid(`The action is ${entry.record.status} and cannot take this step`)
   }
-  return createOnce(join(root, id, file), {version: 1, ...build(entry), actor: granted?.actor ?? currentActor(), at: new Date().toISOString(), digest})
+  const actor = granted?.actor ?? currentActor()
+  return createOnce(join(root, id, file), {version: 1, ...build(entry, actor), actor, at: new Date().toISOString(), digest})
 }
 
-// The outcome cannot carry an actor or a time: both come from this process.
+// The outcome cannot carry an actor or a time: the actor is the one of the transition and the time is this process's.
 const pick = ({exitCode, stdout, reason, sessionId, note}) => ({exitCode, stdout, reason, sessionId, note})
 const mine = entry => entry.steps.decision?.pid === process.pid && (!entry.steps.running || entry.steps.running.pid === process.pid)
 
@@ -333,7 +334,7 @@ export async function finishAction({workspace, state, id, digest, status, outcom
   if (!['done', 'failed', 'expired'].includes(status)) invalid('status is invalid')
   return transition({workspace, state, id, digest}, 'final.json',
     entry => mine(entry) && (entry.record.status === 'running' || (status !== 'done' && entry.record.status === 'approved')),
-    () => ({status, result: resultShape(buildResult(pick(outcome)))}), {authority})
+    (entry, actor) => ({status, result: resultShape(buildResult({...pick(outcome), actor}))}), {authority})
 }
 
 /** Chronological audit trail for the owner's `show` view. */

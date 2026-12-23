@@ -118,8 +118,6 @@ export function useBrowserActionAuthority(authority, scope, step) {
     if (grant.phase !== 'decision' || grant.decision !== scope.decision || grant.expiresAt <= Date.now()) throw unauthorized()
     if (grant.decision === 'approved') grant.phase = 'prepare'
     else authorities.delete(authority)
-    // A hosted decision is recorded under the authenticated person, who has no local user id.
-    if (grant.person) return {actor:{user:grant.person,uid:null}}
   } else if (step === 'prepare') {
     if (grant.phase !== 'prepare' || !equal(grant.targets,scope.targets)) throw unauthorized()
     grant.phase = 'start'
@@ -130,6 +128,8 @@ export function useBrowserActionAuthority(authority, scope, step) {
     if (!['start','launch','finish'].includes(grant.phase)) throw unauthorized()
     authorities.delete(authority)
   } else throw unauthorized()
+  // Every record of a hosted decision names the authenticated person, who has no local user id.
+  if (grant.person) return {actor:{user:grant.person,uid:null}}
 }
 
 export async function checkBrowserActionDestination(context,record,targets) {

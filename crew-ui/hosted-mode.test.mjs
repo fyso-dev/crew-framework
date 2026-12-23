@@ -282,6 +282,41 @@ test('an enabled decision records the person and refuses another person and a re
   assert.equal(history.json().decisions[0].actor.user,user)
 })
 
+test('an approved action records the person in every record and in its result',{skip},async t => {
+  const {workspace,state,call} = await single(t,{CREW_UI_APPROVALS:'1'})
+  const user = 'biz|sub-alice'
+  const cookie = (await call('/',{headers:{...navigate,'remote-user':user}})).headers['set-cookie'][0].split(';')[0]
+  const headers = human(cookie,user)
+  const command = program => ({kind:'command',payload:{argv:[program],cwd:'.'}})
+  for (const [name,args,status] of [
+    ['manual',{kind:'manual',payload:{instructions:'Read the fixture.'}},'done'],
+    ['command',command('true'),'done'],
+    ['failed command',command('false'),'failed'],
+  ]) {
+    const {id} = await proposeHumanAction({workspace,state,createdBy:{session:'demo',role:'developer'},
+      args:{task:'demo',title:name,why:'Verify a fixture.',expectedProof:'Seen.',expiresAt:'2030-01-01T00:00:00Z',...args}})
+    const {revision} = (await call('/human-actions',{headers})).json()
+    const reviewed = await call('/human-actions/review',{method:'POST',body:{id,decision:'run',revision},headers})
+    assert.equal(reviewed.status,200,reviewed.text)
+    const note = name === 'manual' ? {note:'Read.'} : {}
+    const decided = await call('/human-actions/decide',{method:'POST',body:{id,decision:'run',token:reviewed.json().token,...note},headers})
+    assert.equal(decided.status,202,decided.text)
+    let stored = await getHumanAction({workspace,state,id})
+    for (let attempt = 0; attempt < 500 && ['approved','running'].includes(stored.status); attempt++) {
+      await new Promise(done => setTimeout(done,10))
+      stored = await getHumanAction({workspace,state,id})
+    }
+    assert.equal(stored.status,status,name + ' ' + JSON.stringify(stored.result))
+    const person = {user,uid:null}
+    for (const file of ['decision','running','final']) {
+      const record = JSON.parse(await readFile(join(state,'human-actions',id,file + '.json'),'utf8'))
+      assert.deepEqual(record.actor,person,name + ' ' + file)
+      if (file === 'final') assert.deepEqual(record.result.actor,person,name + ' result')
+    }
+    assert.deepEqual(stored.result.actor,person,name)
+  }
+})
+
 test('an https origin marks the decision cookie Secure',{skip},async t => {
   const {call} = await single(t,{CREW_UI_APPROVALS:'1',CREW_UI_ORIGIN:'https://crew.example.test'})
   const page = await call('/',{headers:{...navigate,host:'crew.example.test'}})
