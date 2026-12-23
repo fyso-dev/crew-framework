@@ -234,7 +234,8 @@ test('a hosted design decision needs this person’s session and records the per
     for (const headers of [{}, {cookie, 'remote-user':'bob'}, {cookie:await p.session('bob')}]) {
       const refused = await decide('answer',{text:'Five'},headers)
       assert.equal(refused.status,403,refused.text)
-      assert.match(refused.body.error,/Recarga la página/)
+      // Reloading loses what was typed, so the refusal says what to do with it first.
+      assert.match(refused.body.error,/Recarga la página.*cópialo antes.*otra pestaña/)
     }
     const answered = await decide('answer',{text:'Five'})
     assert.equal(answered.status,200,answered.text)

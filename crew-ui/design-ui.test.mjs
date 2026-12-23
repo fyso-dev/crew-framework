@@ -120,10 +120,11 @@ function page({flow = run(), design = view(), templates = {planned:steps}, off =
   }
   doc.createElement = tag => new Node(doc, tag)
   doc.createTextNode = text => new Node(doc, '#text', String(text))
-  const calls = [], server = {design, reply:null}
+  const calls = [], server = {design, reply:null}, leaving = []
   let uuid = 0
   const ctx = {
-    document:doc, location:{hash:'#ticket=' + task}, window:{confirm:() => assert.fail('window.confirm')},
+    document:doc, location:{hash:'#ticket=' + task},
+    window:{confirm:() => assert.fail('window.confirm'), addEventListener:(type, handler) => { if (type === 'beforeunload') leaving.push(handler) }},
     JSON, Map, Set, Date, TextEncoder, Promise, URLSearchParams,
     crypto:{randomUUID:() => 'form-' + String(++uuid).padStart(4, '0') + '-abcd'},
     fetch:async (path, options = {}) => {
@@ -142,6 +143,13 @@ function page({flow = run(), design = view(), templates = {planned:steps}, off =
   const node = id => doc.querySelector('#' + id)
   const api = {
     ctx, calls, server, node, doc,
+    // Whether the browser would ask before reloading or closing the page.
+    warns() {
+      let prevented = false
+      const event = {preventDefault:() => { prevented = true }}
+      for (const handler of leaving) handler(event)
+      return prevented && event.returnValue === true
+    },
     render:async () => { ctx.api.renderDesignPanel(true); await settle(); await settle() },
     text:id => node(id).shown().map(item => item.text).join('\n'),
     posts:() => calls.filter(call => call.method === 'POST'),
@@ -485,6 +493,37 @@ test('without browser approvals the form and the panel say so before anything is
   assert.equal(p.doc.activeElement, p.node('new-task-close'))
   await p.submit('new-task-form')
   assert.equal(p.posts().length, 0)
+})
+
+test('leaving the page warns while an answer or a requirement is unsent', async () => {
+  const p = page()
+  await p.render()
+  assert.equal(p.warns(), false)
+  p.type('design-text', 'Five')
+  assert.equal(p.warns(), true)
+  p.type('design-text', '  ')
+  assert.equal(p.warns(), false)
+  p.type('design-text', 'Five')
+  await p.submit('design-answer')
+  assert.equal(p.posts().length, 1)
+  assert.equal(p.warns(), false)
+
+  // An expired session: the refusal keeps the text, and the page still warns.
+  p.server.reply = (path, body) => body && Response.json({error:'Recarga la página.'}, {status:403})
+  p.type('design-text', 'Six')
+  await p.submit('design-answer')
+  assert.equal(p.node('design-text').value, 'Six')
+  assert.equal(p.warns(), true)
+  p.type('design-text', '')
+
+  p.ctx.api.renderNewTask()
+  await p.click('new-task-button')
+  p.node('new-task-text').value = 'Another limit'
+  await p.click('new-task-close')
+  assert.equal(p.warns(), true)
+  p.node('new-task-text').value = ''
+  p.node('new-task-issue').value = 'ETP-7001'
+  assert.equal(p.warns(), true)
 })
 
 test('the panel, the dialogs and the form are reachable by keyboard', () => {

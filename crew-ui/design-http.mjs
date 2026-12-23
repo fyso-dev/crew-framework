@@ -14,6 +14,9 @@ import {flowReason} from './ticket-status.mjs'
 export const designPath = /^\/(?:flow-design(?:\?|$)|flow-design-decision$|new-task$|new-task-dismiss$)/
 
 const fields = {answer:['text'], approve:['sha256','issueDigest'], publish:[], restore:[], discard:[]}
+// A reload drops what was typed and not sent. Loading the project in another tab renews the session too.
+const expired = 'Recarga la página del proyecto para decidir desde Crew. Si tienes texto sin enviar, cópialo antes, ' +
+  'o abre el proyecto en otra pestaña y vuelve a intentar aquí.'
 // There is no terminal command for a design, unlike the other decisions.
 const approvalsOff = 'Las decisiones desde el navegador están desactivadas en este servidor, y un diseño solo se decide ' +
   'desde la página.'
@@ -152,7 +155,7 @@ export function createDesignRoutes({workspace, state, adapters, services = {}}) 
     }
     if (post?.signed && person && !authenticateHumanBrowser({workspace, state, origin:originFor(req, host), req})) {
       req.resume()
-      return json(403, {error:person.approvals ? 'Recarga la página del proyecto para decidir desde Crew.' : approvalsOff})
+      return json(403, {error:person.approvals ? expired : approvalsOff})
     }
     try {
       if (!post) {

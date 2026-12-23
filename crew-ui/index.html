@@ -9019,6 +9019,9 @@ const requestControls = new Map();
 
 /** Text a person typed and Crew has not taken: a reload of the page would lose it. */
 function unsentDesignText() { return [...designDrafts.values(), newTaskText.value, newTaskIssue.value].some(text => text.trim()); }
+window.addEventListener('beforeunload', event => {
+  if (unsentDesignText()) { event.preventDefault(); event.returnValue = true; }
+});
 
 const interactiveFlows = () => Object.entries(flowTemplates ?? {})
   .filter(([, steps]) => steps.some(step => step.interactive)).map(([name]) => name);
