@@ -107,6 +107,31 @@ test('a change of letter case replaces the role in one import', t => {
   assert.match(p.read('builder'), /Do the work of builder/)
 })
 
+test('an interrupted change of letter case repeats without a conflict', t => {
+  for (const [label, next, flows] of [['same document', 'New.', '{}'], ['newer document', 'Newer.', '{}'],
+    ['used by a flow', 'New.', JSON.stringify({delivery:{steps:[{status:'dev', agent:'builder'}], after:[]}})],
+    ['dropped from the document', null, '{}']]) {
+    const p = project(t)
+    p.apply([role('Builder')])
+    const old = p.read('Builder')
+    p.apply([role('builder', 'New.')])
+    // Stopped after writing builder.md and before the last save of the record: both names are on it.
+    writeFileSync(p.recordFile, JSON.stringify({version:1, sources:{team:{Builder:{sha256:sha(old)}, builder:{sha256:sha(p.read('builder'))}}}}))
+    writeFileSync(join(p.state, 'flows.json'), flows)
+    const result = p.run(documentOf(next ? [role('builder', next)] : []))
+    assert.equal(result.status, 0, label + ': ' + result.stdout)
+    assert.deepEqual(result.report.conflicts, [], label)
+    const sources = JSON.parse(readFileSync(p.recordFile, 'utf8')).sources
+    if (next) {
+      assert.match(p.read('builder'), new RegExp(next.replace('.', '\\.')), label)
+      assert.deepEqual(sources.team, {builder:{sha256:sha(p.read('builder'))}}, label)
+    } else {
+      assert.ok(!existsSync(p.path('builder')), label)
+      assert.equal(sources.team, undefined, label)
+    }
+  }
+})
+
 test('a removed role used by a flow is a conflict, not a removal', t => {
   const p = project(t)
   p.apply([role('developer'), role('qa'), role('closer'), role('spare')])

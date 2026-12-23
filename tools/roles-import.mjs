@@ -130,10 +130,19 @@ function plan(state, agents, record, {source, roles}) {
   const wanted = new Set(roles.map(role => role.name))
   const used = flowRoles(state)
 
+  // A change of letter case that stopped before its last save leaves both names on record. Where case is ignored, the old
+  // one then finds the new file: only its entry is left to drop.
+  const renamed = (role, file) => !readdirSync(agents).includes(role + '.md') && [...owned].some(([other, entry]) =>
+    other !== role && other.toLowerCase() === role.toLowerCase() && files.get(other)?.id === file.id && matches(entry, file))
+
   for (const [role, entry] of owned) {
     if (wanted.has(role)) continue
     const file = files.get(role)
-    if (file && !matches(entry, file)) conflict(role, 'edited after the import')
+    if (file && renamed(role, file)) {
+      final.delete(role)
+      report.removed.push(role)
+    }
+    else if (file && !matches(entry, file)) conflict(role, 'edited after the import')
     else if (file && !used) conflict(role, 'flows.json cannot be read, so its use by a flow is unknown')
     else if (file && used.has(role.toLowerCase())) conflict(role, 'used by a flow in flows.json')
     else {
