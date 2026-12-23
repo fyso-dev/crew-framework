@@ -20,7 +20,7 @@ import { answerFile, besidePlan, conversationFile, hasApprovedPlan, humanRecord,
   readConversation, recordPath, recordTurn, taskRoot, validAnswer, writeConversationCopy,
   writeTaskFile } from './human-wait.mjs'
 import { issueConfig, issueOrigin } from './issue-origin.mjs'
-import { approvePlan, keepIssueText, keptIssueText, missingFields, readPlan, restorePlan } from './plan-approval.mjs'
+import { approvePlan, keepIssueText, keptIssueText, missingFields, moveBesidePlan, readPlan, restorePlan } from './plan-approval.mjs'
 import { defaultPlan, interactiveProblem, isExtension, planFor, resolveTemplate, pinnedMark } from './flow-templates.mjs'
 import { latestRun, matchesRunLabel } from './run-label.mjs'
 import { processIdentity } from './processes.mjs'
@@ -1698,6 +1698,9 @@ export async function discardDesign({state,task,attemptId}) {
     const stem = join(archive,task + '-' + (run.dagu?.runId ?? run.jobId))
     await writeJson(stem + '.json',run)
     await rename(recordPath(state,task),stem + '.design.json').catch(missing)
+    // A workspace that is gone left nothing behind.
+    const root = run.plan && await taskRoot(state,run).catch(() => null)
+    if (root) await moveBesidePlan({root,path:run.plan,destination:stem + '.files'})
     await rm(shownPath(state,task),{force:true})
     await rm(file(state,task))
     // A mark without a run is ignored.

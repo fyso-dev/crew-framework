@@ -2,7 +2,7 @@
 // exact bytes the person saw, and Crew keeps its own record and copy of them outside the task root.
 import {createHash, randomUUID} from 'node:crypto'
 import {constants} from 'node:fs'
-import {lstat, mkdir, open, realpath, rename, rm, writeFile} from 'node:fs/promises'
+import {lstat, mkdir, open, readdir, realpath, rename, rm, writeFile} from 'node:fs/promises'
 import {basename, dirname, isAbsolute, join, posix} from 'node:path'
 import {identityPattern, writeJson} from './operator.mjs'
 
@@ -190,6 +190,32 @@ export async function checkBesidePlan({root, path, name}) {
   const file = await locate(root, posix.join(posix.dirname(path), name)).catch(missing)
   const current = file && await lstat(file).catch(missing)
   if (current && !current.isFile()) refuse('Unsafe plan path')
+}
+
+// Besides the plan itself, what a run leaves there for its own agents to read.
+const leftBeside = /^(?:answer-\d+|conversation|issue)\.md$/i
+
+/** Moves the plan of a discarded run and what goes with it into `destination`, so the next run of the task does not read
+ *  them. Nothing is deleted and no link is followed; a plan folder that cannot be used safely is left as it is. */
+export async function moveBesidePlan({root, path, destination}) {
+  let folder
+  try {
+    folder = dirname(await locate(root, path))
+    if (await realpath(folder) !== folder) return
+  } catch (error) {
+    if (error.status === 409 || error.code === 'ENOENT' || error.code === 'ENOTDIR') return
+    throw error
+  }
+  const plan = basename(path).toLowerCase()
+  for (const name of await readdir(folder)) {
+    if (name.toLowerCase() !== plan && !leftBeside.test(name)) continue
+    await mkdir(destination, {recursive:true, mode:0o700})
+    // A repeated discard never writes over what an earlier one moved.
+    let target = join(destination, name)
+    for (let n = 1; await lstat(target).catch(error => { if (error.code !== 'ENOENT') throw error }); n++)
+      target = join(destination, n + '-' + name)
+    await rename(join(folder, name), target)
+  }
 }
 
 // Caller holds the task claim. `plan` is read again when the person confirms; `shownSha256` is what they saw.

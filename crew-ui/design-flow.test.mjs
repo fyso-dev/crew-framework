@@ -1024,7 +1024,7 @@ test('discard ends the Dagu run, keeps the issue and history, and the same key s
   const stem = join(p.state,'flows','discarded',task+'-'+before.dagu.runId)
   assert.equal((await json(stem+'.json')).status,'discarded')
   assert.deepEqual((await json(stem+'.design.json')).map(entry => entry.by),['agent'])
-  assert.equal(await readFile(p.planFile,'utf8'),planText)
+  assert.equal(await readFile(join(stem+'.files','plan.md'),'utf8'),planText)
   assert.deepEqual((await taskView(p.state,[task])).taskHistory,history)
   assert.equal(p.jira.writes().length,0)
   // Dagu has no stop for a waiting run: every open checkpoint is closed.
@@ -1038,6 +1038,55 @@ test('discard ends the Dagu run, keeps the issue and history, and the same key s
   assert.deepEqual([next.status,next.humanWait.round],['waiting-human',1])
   assert.notEqual(next.dagu.runId,before.dagu.runId)
   assert.deepEqual((await p.show()).conversation.map(entry => entry.text),['Again?'])
+})
+
+// A new run of the same task would otherwise find the plan and the answers of the discarded one.
+test('discard moves the plan and the answers aside with the run', async t => {
+  const p = await project(t)
+  await p.start()
+  await p.tick(() => 'Which limit?\nCREW_RESULT: WAIT_HUMAN\n')
+  await p.answer('Per company')
+  await p.writePlan()
+  await p.tick(() => offer)
+  const folder = join(p.state,'design',task)
+  // What a fresh designer and a publication leave beside the plan.
+  for (const name of ['conversation.md','issue.md','notes.md']) await writeFile(join(folder,name),'Mine')
+  const {dagu} = await p.run()
+  await p.discard()
+  assert.deepEqual((await readdir(folder)).sort(),['notes.md'])
+  const archive = join(p.state,'flows','discarded',task+'-'+dagu.runId+'.files')
+  assert.deepEqual((await readdir(archive)).sort(),['answer-1.md','conversation.md','issue.md','plan.md'])
+  assert.equal(await readFile(join(archive,'plan.md'),'utf8'),planText)
+  assert.equal(await readFile(join(archive,'answer-1.md'),'utf8'),'Per company')
+
+  await p.start()
+  await p.tick(() => 'Again?\nCREW_RESULT: WAIT_HUMAN\n')
+  assert.equal((await p.show()).plan,null)
+})
+
+test('discard follows no link while it moves the plan aside', async t => {
+  const outside = async p => {
+    const folder = join(p.workspace,'elsewhere')
+    await mkdir(folder)
+    await writeFile(join(folder,'plan.md'),'Keep')
+    return folder
+  }
+  // The plan is a link: the link moves and its target stays.
+  const file = await offered(t)
+  const target = join(await outside(file),'plan.md')
+  await rm(file.planFile)
+  await symlink(target,file.planFile)
+  await file.discard()
+  assert.ok(!existsSync(file.planFile))
+  assert.equal(await readFile(target,'utf8'),'Keep')
+
+  // The folder is a link: nothing behind it is touched, and the design is still discarded.
+  const folder = await offered(t)
+  const behind = await outside(folder)
+  await rm(join(folder.state,'design',task),{recursive:true})
+  await symlink(behind,join(folder.state,'design',task))
+  assert.equal((await folder.discard()).status,'discarded')
+  assert.equal(await readFile(join(behind,'plan.md'),'utf8'),'Keep')
 })
 
 test('discard takes a resumed run off the Dagu queue', async t => {
@@ -1143,7 +1192,8 @@ test('a discard that stopped halfway can be repeated', async t => {
   // Nothing moves a run whose checkpoint is gone.
   await rm(join(p.state,'flows','discarded'))
   assert.equal((await p.discard()).status,'discarded')
-  assert.equal((await readdir(join(p.state,'flows','discarded'))).length,2)
+  // The run, its conversation and the folder with its plan.
+  assert.equal((await readdir(join(p.state,'flows','discarded'))).length,3)
   await p.start()
 })
 
