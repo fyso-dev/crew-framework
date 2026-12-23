@@ -44,6 +44,8 @@ A linked pull request requires the same repository and number. In Dev, the stage
 
 A stage marked `interactive` talks with a person before any code exists. While it is `waiting-human`, only the local page acts on it: it answers, approves the plan, retries a publication, restores an approved plan or discards the design. No MCP tool does any of this.
 
+In a project with an `issues` block, such a flow starts only from a requirement, with **Nueva tarea** or `crew_new_task`: a start without an issue is refused, because its approval would publish nothing. Without the block it starts with no issue.
+
 At most one stage is interactive, and it must come before development. Only the `dev` status counts as a stage that changes code in that check. A project with its own code-changing stages must place them after the design.
 
 **Approval** names the exact text and the issue values on that page. The page sends the plan hash and, for an issue, the `issueDigest` of what it displayed. Crew reads the plan again when the person confirms. It refuses when the plan changed since it was shown, when another display showed different issue values or could not read the issue, when the designer has not offered the plan, or when a field the project requires is missing. A title longer than 120 characters is refused too. The approval records the task, attempt, SHA-256, time and source, and Crew keeps a private copy of the text. Answering again at the same wait withdraws an approval that has not moved the stage on.

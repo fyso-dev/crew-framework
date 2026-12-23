@@ -539,7 +539,7 @@ function validIssue(issue) {
 
 // What a launch is checked for before anything is written. These only read, so Crew can also run them before the
 // task exists: see checkStart.
-async function launchable(workspace, state, {flow, task, prompt, model}) {
+async function launchable(workspace, state, {flow, task, prompt, model, issue}) {
   const definitions = await definitionsFor(state)
   const spec = Object.hasOwn(definitions, flow) ? specOf(definitions[flow]) : undefined
   const steps = spec?.steps
@@ -548,6 +548,10 @@ async function launchable(workspace, state, {flow, task, prompt, model}) {
   if (!name(task) || /^.+-\d+-(dev|review|qa|doc)$/i.test(task) || defaults.includes(task) ||
       typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > 1800 ||
       typeof model !== 'string' || !modelPattern.test(model)) throw Error('Invalid flow launch')
+  // Without its issue the approval would publish nothing and leave no issue.md, and nobody would be told.
+  if (issue === undefined && steps.some(step => step.interactive) && await issueConfig(state))
+    refuse('A design of this project is published to its issue, so this flow starts from a requirement: ' +
+      'use Nueva tarea on the Crew page or crew_new_task')
   return {spec, steps, after}
 }
 
@@ -604,7 +608,7 @@ export async function checkStart({workspace, state, flow, task, prompt, model = 
 
 export async function startFlow({workspace, state, flow, task, prompt, model = 'sonnet', board:binding, etendo = false, issue}) {
   if (issue !== undefined && !validIssue(issue)) throw Error('Invalid flow issue')
-  const {spec, steps, after} = await launchable(workspace, state, {flow, task, prompt, model})
+  const {spec, steps, after} = await launchable(workspace, state, {flow, task, prompt, model, issue})
   if (etendo) await launchTarget(workspace,task)
   const policy = await launchPolicy(state, steps, binding)
   const board = await bindBoard(state,binding,steps)

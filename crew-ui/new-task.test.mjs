@@ -132,6 +132,10 @@ const refusals = [
   ['a plan named like the supplied issue',{definition:{...designed, plan:'.crew/design/{task}/supplied-issue.md'}},/plan path/i],
 ]
 
+// A flow someone else started for this task. A design of a project with issues is published to one, so it names it.
+const byHand = (p, task) => startFlow({workspace:p.workspace,state:p.state,flow:'planned',task,prompt:'Started by hand',
+  issue:{key:task, url:'https://jira.example.test/browse/'+task, created:false}})
+
 test('missing role, stage, transition, provider login or requireBoard is refused before create is called', async t => {
   for (const [name,options,pattern] of refusals) {
     await t.test(name, async t => {
@@ -666,7 +670,7 @@ test('a key Crew cannot recognise is not tied to the request', async t => {
   assert.deepEqual(await p.runs(),[])
 
   // Its task has a flow: not even a person's word closes the request with it.
-  await startFlow({workspace:p.workspace,state:p.state,flow:'planned',task:'ETP-9',prompt:'Started by hand'})
+  await byHand(p,'ETP-9')
   for (const extra of [{},{confirmedIssue:true}])
     await assert.rejects(resume(p,id,{issue:'ETP-9', ...extra}),refused(/ETP-9 already has a flow.*stays unfinished/))
   assert.deepEqual(await p.journals(),before)
@@ -694,7 +698,7 @@ test('an issue with the title of the request is its own, whatever its body says 
   const p = await project(t)
   const id = await unresolved(p)
   p.origin.issues.set('ETP-7001',{title:' Limit attempts per company ', body:'Rewritten'})
-  await startFlow({workspace:p.workspace,state:p.state,flow:'planned',task:'ETP-7001',prompt:'Started by hand'})
+  await byHand(p,'ETP-7001')
   await assert.rejects(resume(p,id,{issue:'ETP-7001'}),refused(/ETP-7001 already has a flow.*recorded/))
   assert.deepEqual(await open(p),[])
   assert.deepEqual((await p.journals()).map(({key,created}) => [key,created]),[['ETP-7001',false]])
@@ -1018,7 +1022,7 @@ test('a request with a flow is never abandoned, and abandoning does not race a c
 
   const other = await project(t)
   const request = await keyed(other)
-  await startFlow({workspace:other.workspace,state:other.state,flow:'planned',task:'ETP-7001',prompt:'Started by hand'})
+  await byHand(other,'ETP-7001')
   const before = await other.journals()
   await assert.rejects(abandon(other,request),refused(/already has a flow and cannot be abandoned/))
   assert.deepEqual(await other.journals(),before)

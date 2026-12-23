@@ -16,8 +16,8 @@ import {fileURLToPath} from 'node:url'
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 
 import {daguConnection} from './dagu-local.mjs'
-import {advanceCiWaits, advanceFlows, answerDesign, approveDesign, designView, discardDesign, flowViews, publishDesign,
-  restoreDesign, retryFlow, startFlow} from './flows.mjs'
+import {advanceCiWaits, advanceFlows, answerDesign, approveDesign, checkStart, designView, discardDesign, flowViews,
+  publishDesign, restoreDesign, retryFlow, startFlow} from './flows.mjs'
 import {issueOrigin} from './issue-origin.mjs'
 import {archiveFlowLaunchRecord, readLaunchRecord, writeLaunchRecord} from './operator.mjs'
 import {processIdentity} from './processes.mjs'
@@ -446,6 +446,30 @@ test('a run without an issue origin advances without publishing', async t => {
   assert.equal(p.jira.calls.length,0)
   assert.ok(!existsSync(join(p.state,'design',task,'issue.md')))
   assert.equal((await p.run()).evidence.sha256,digest(planText))
+})
+
+test('a project with an issue origin starts an interactive flow only from a requirement', async t => {
+  const p = await project(t)
+  const input = {workspace:p.workspace, state:p.state, flow:'planned', task, prompt:'Private requirement'}
+  const before = await taskView(p.state,[task])
+  // Its approval would publish nothing and leave no issue.md, without saying so.
+  for (const call of [() => p.start({issue:undefined}), () => checkStart(input)])
+    await assert.rejects(call(),refused(/starts from a requirement: use Nueva tarea on the Crew page or crew_new_task/))
+  assert.ok(!existsSync(join(p.state,'flows')))
+  assert.deepEqual((await taskView(p.state,[task])).taskStatuses,before.taskStatuses)
+  assert.deepEqual(await listJobs(p.state),[])
+  // With an issue it starts, and a flat template never needed one.
+  await checkStart({...input, issue:p.issue})
+  await writeFile(join(p.state,'flows.json'),JSON.stringify({planned:designed, flat:[{agent:'developer',status:'dev'}]}))
+  assert.equal((await startFlow({...input, flow:'flat'})).status,'queued')
+})
+
+test('a run already in progress keeps going when its project gains an issue origin', async t => {
+  const p = await offered(t,{withIssue:false})
+  await writeFile(join(p.state,'config.json'),JSON.stringify({issues}))
+  const view = await p.approve()
+  assert.deepEqual([view.status,view.step],['queued',2])
+  assert.equal(p.jira.calls.length,0)
 })
 
 test('startFlow refuses a malformed issue', async t => {
