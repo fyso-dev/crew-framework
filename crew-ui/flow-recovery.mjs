@@ -3,6 +3,7 @@
 import {isDeepStrictEqual as same} from 'node:util'
 import {join} from 'node:path'
 import {uuidPattern} from './operator.mjs'
+import {stageModel} from './flow-policy.mjs'
 import {processIdentity} from './processes.mjs'
 
 const path = ['context','dev','review','qa','push']
@@ -58,7 +59,8 @@ export function checkRecoveryRoute(run, workflow) {
 }
 
 export async function verifiedBounds(state, attempt, job, receipt, interrupted, readJson) {
-  const {task,sessionId,step,model,timeline} = attempt
+  const {task,sessionId,step,timeline} = attempt
+  const model = stageModel(attempt)
   const {exit,launch,events} = receipt
   const cwd = join(state,'..','worktrees',task)
   if (!exit || job.flow !== true || job.error || job.completion || job.nativeId !== sessionId ||

@@ -15,7 +15,7 @@ import { withoutIssueToken } from './issue-origin.mjs'
 import { isStewardSession, stewardSessionNames } from './steward-sessions.mjs'
 
 import {
-  boardToolEnabled, designToolEnabled, chatSessions, groupedTaskView, projectSessionNames, completionAgents, flowCatalog, developmentRoles, harnessEnv, identityPattern, maxText, queueUiAction, readLaunchRecord, readRegistry, readUiState, stewardToolList,
+  boardToolEnabled, designToolEnabled, chatSessions, groupedTaskView, projectSessionNames, completionAgents, flowCatalog, developmentRoles, harnessEnv, identityPattern, maxText, modelPattern, queueUiAction, readLaunchRecord, readRegistry, readUiState, stewardToolList,
   ticketPattern, uiThreads, uuidPattern, workspaceId,
   readProjectChat,
 } from './operator.mjs'
@@ -81,6 +81,7 @@ const projectTools = (taskStatusLabels,policy,etendo) => [
       after:{...afterSchema,
         description:'Completion roles. Omit for both on creation or to preserve the selection on update. Use [] to disable both.'},
       steps:{type:'array',minItems:1,maxItems:12,items:object({status:{type:'string'},agent:{type:'string'},instruction:{type:'string',minLength:1,maxLength:500},
+        model:{type:'string',pattern:modelPattern.source,description:'Optional Claude model override for this stage'},
         retryable:{type:'boolean'},onRejected:{type:'string',description:'Status of an earlier step'},maxReturns:{type:'integer',minimum:1,maximum:3}},['status','agent'])}}, ['flow','mode','steps'])},
   {name:'ui_snapshot', description:'Default returns the full page and project snapshot. For Etendo flow launch or recovery use {view:\'flows\',task?} for a compact flow-only snapshot with engine, scheduler, approvals and current stages. Pending approvals require the user to decide in the UI. Only point to its button.', inputSchema:object({view:{type:'string',enum:['flows']},task:taskProperty})},
   {name:'ui_select_ticket', description:'Ask the open Crew page to show a ticket of this project, or "none" for the project overview.',

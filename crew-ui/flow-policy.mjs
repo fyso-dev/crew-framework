@@ -10,6 +10,8 @@ import { acquireLock, classifyLock } from './task-locks.mjs'
 
 export const canonicalTask = session => session.replace(/^(.+-\d+)-(dev|review|qa|doc)$/i, '$1')
 
+export const stageModel = run => run.steps[run.step - 1]?.model ?? run.model
+
 const claimName = task => 'flow-claim-' + createHash('sha256').update(canonicalTask(task)).digest('hex')
 
 /** Whether a live process holds the claim. It only reads, so it never makes a holder's turn fail. */
@@ -185,7 +187,7 @@ export async function verifyReservedJob(state, job, {checkpoint = true} = {}) {
         ['pending','queued'].includes(item.status))) return
   if (job.flow !== true || job.completion || run.adapter !== job.target.adapter || run.status !== 'queued' || run.jobId !== job.id || run.session !== session ||
       (requiresNativeId && !job.nativeId) || (job.nativeId !== undefined && run.sessionId !== job.nativeId) ||
-      run.model !== model || run.steps[run.step-1]?.agent !== agent)
+      stageModel(run) !== model || run.steps[run.step-1]?.agent !== agent)
     deny('Flow reservation changed')
   if (resuming) {
     const [kind,other,sameResume] = human ? ['humanResume','ciResume',sameHumanResume] : ['ciResume','humanResume',sameCiResume]
