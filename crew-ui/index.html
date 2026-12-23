@@ -609,6 +609,9 @@ details[open] > summary .more::before { content:"Ocultar"; }
 #ticket-notice .notice-note { font-size:13px; color:var(--fy-body); }
 #ticket-notice .notice-details { display:grid; gap:4px; padding:0; list-style:none; font-size:13px; }
 #ticket-notice .notice-actions { display:flex; flex-wrap:wrap; gap:8px; }
+/* Only where a transcript covers the design: on screen, the button would lead nowhere. */
+#ticket-notice .notice-design { display:none; }
+main:has(> #conversations.with-thread:not([hidden])) #ticket-notice .notice-design:not([hidden]) { display:inline-flex; }
 #ticket-notice .notice-feedback { font-size:13px; }
 /* Empty, it takes no room but stays in the accessibility tree. */
 #ticket-notice .notice-feedback:empty { position:absolute; }
@@ -1323,7 +1326,12 @@ main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { displa
 #design-panel .design-why { flex-basis:100%; color:var(--fy-mute); font-size:13px; }
 #design-panel #design-progress { padding:0; }
 /* Live regions stay in the page while empty, so that what is written in them later is announced. */
-.design-said, :is(#design-message,#design-plan-message,#design-progress,#design-working,#new-task-progress):empty { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+#design-leftover { flex:none; display:grid; grid-template-columns:minmax(0,1fr); justify-items:start; gap:8px; padding:12px 16px; border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-surface); }
+#design-leftover h2 { font-size:15px; line-height:20px; }
+#design-leftover p { margin:0; font-size:13px; }
+#design-leftover-why { color:var(--fy-mute); }
+#design-leftover-text { justify-self:stretch; max-height:9em; overflow:auto; padding:8px 12px; border-radius:var(--fy-r2); background:var(--fy-bg); white-space:pre-wrap; overflow-wrap:anywhere; }
+.design-said, :is(#design-message,#design-plan-message,#design-progress,#design-working,#design-leftover-said,#new-task-progress):empty { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
 .design-dialog { width:min(720px,calc(100vw - 32px)); max-height:calc(100dvh - 32px); padding:24px; border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-surface); color:var(--fy-text); overflow:auto; overflow-wrap:anywhere; }
 .design-dialog::backdrop { background:var(--fy-backdrop); }
 #design-confirm { width:min(440px,calc(100vw - 32px)); }
@@ -1409,6 +1417,10 @@ main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { displa
   #design-answer textarea, .design-dialog :is(input,select,textarea) { font-size:16px; }
   .design-dialog { padding:16px; }
   #operator-chat .operator-actions button { min-height:36px; }
+}
+/* On a short screen, such as a phone lying down, the chat takes less so that its box is in reach. */
+@media(max-height:560px) {
+  main:has(> #conversations:not([hidden])) > #design-panel { min-height:200px; }
 }
 /* With the keyboard up there is little room: while typing, the header of the chat leaves it to the messages. */
 @media(max-height:560px) and (max-width:850px) {
@@ -1544,6 +1556,13 @@ main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { displa
 <section id="ticket-notice" hidden></section>
 <section id="task-gantt" hidden></section>
 <p id="design-said" class="design-said" role="status"></p>
+<section id="design-leftover" hidden aria-labelledby="design-leftover-title">
+<h2 id="design-leftover-title">Respuesta al diseñador sin enviar</h2>
+<p id="design-leftover-why"></p>
+<p id="design-leftover-text"></p>
+<div class="design-actions"><button type="button" id="design-leftover-copy" class="pill line sm">Copiar</button><button type="button" id="design-leftover-drop" class="pill danger sm">Descartar borrador</button></div>
+<p id="design-leftover-said" role="status"></p>
+</section>
 <section id="design-panel" hidden aria-labelledby="design-title">
 <header class="design-head"><h2 id="design-title" tabindex="-1">Diseño</h2>
 <div class="design-tools"><button type="button" id="design-activity" class="thread-link" hidden>Ver actividad completa</button><button type="button" id="design-others" class="thread-link">Otras conversaciones</button><button type="button" id="design-refresh" class="thread-link">Actualizar</button><button type="button" id="design-discard" class="thread-link" hidden>Descartar</button></div></header>
@@ -1798,6 +1817,8 @@ const lastThreads = new Map();
 const sessionStarts = new Map();
 let sessionStartsKey = '', sessionStartsDirty = false;
 let followThread = false;
+// The conversation the page picked by itself for that ticket, until the person makes it theirs.
+let pickedThread = '';
 let roleChoice = '', roleOptions = '', hasLoaded = false;
 live.checked = new URLSearchParams(location.hash.slice(1)).get('live') !== '0';
 let progressData = [];
@@ -1848,6 +1869,8 @@ function writeList(list) {
   history.replaceState(history.state,'','#' + (list ? new URLSearchParams({ticket:list}) : ''));
 }
 function saveSelection({push = false} = {}) {
+  // Every conversation the person opens is pushed: from then on the choice is theirs.
+  if (push) pickedThread = '';
   const url = new URL(location.href);
   const prior = hashOf(url);
   const hash = new URLSearchParams();
@@ -1892,6 +1915,7 @@ function selectTicket(ticket, session = '') {
   if (ticket !== selected) roleChoice = '';
   selected = ticket;
   chosenSession = session;
+  pickedThread = '';
 }
 function element(tag, text, css) {
   const node = document.createElement(tag);
@@ -4420,10 +4444,11 @@ function noticeNodes(panel) {
   // Never hidden: a status line must exist before its text changes to be announced.
   feedback.setAttribute('role','status');
   const retry = element('button',undefined,'pill soft'), thread = element('button','Ver conversación','pill line'), run = element('button','Ver flujo','pill line');
-  for (const button of [retry,thread,run]) button.type = 'button';
-  actions.append(retry,thread,run);
+  const design = element('button','Ir al diseño','pill line notice-design');
+  for (const button of [retry,design,thread,run]) button.type = 'button';
+  actions.append(retry,design,thread,run);
   panel.append(title,body,note,approval,details,actions,feedback);
-  return ticketNoticeNodes = {title,body,note,approval,details,actions,feedback,retry,thread,run,shown:{}};
+  return ticketNoticeNodes = {title,body,note,approval,details,actions,feedback,retry,design,thread,run,shown:{}};
 }
 function setText(node,text) {
   if (node.textContent !== text) node.textContent = text;
@@ -4479,6 +4504,8 @@ function renderTicketNotice(visible) {
   // Not `disabled`, which would drop the focus; retryFlowStep ignores repeated clicks.
   nodes.retry.setAttribute('aria-disabled',String(retryingFlows.has(key)));
   nodes.retry.onclick = () => retryFlowStep(flow);
+  nodes.design.hidden = !flow?.canRestorePlan;
+  nodes.design.onclick = () => globalThis.crewDesignShow?.();
   const session = latestExecution(key);
   nodes.thread.hidden = !session;
   nodes.thread.onclick = () => openExecution(key,session);
@@ -5453,8 +5480,15 @@ function render(force = false) {
     chosenSession = flows?.some(run => run.task === selected && hasDesign(run)) ? '' :
       (view.threads.some(thread => thread.sessionId === remembered) && remembered) ||
       view.threads.findLast(thread => exact.has(thread.sessionId))?.sessionId || 'supervisor';
+    pickedThread = chosenSession;
     followThread = false;
     saveSelection();
+  } else if (pickedThread && pickedThread === chosenSession &&
+      flows?.some(run => run.task === selected && hasDesign(run) && !run.canRestorePlan)) {
+    // The page picked it before it knew of the design, and it would hide it: the design takes its place.
+    chosenSession = pickedThread = '';
+    saveSelection();
+    if (threadPane.contains(document.activeElement)) document.querySelector('#heading').focus();
   }
   supervisorMessages = selected ? view.groups.map(group => group.anchor)
     .filter(event => event?.type === 'message' && sessionMatches(event.session) && (isSupervisor(event.agent) || isAutopilot(event.agent))) : [];
@@ -8434,6 +8468,7 @@ function renderEvent(event) {
 }
 
 threadBack.onclick = closeThread;
+threadPane.oninput = () => { pickedThread = ''; };
 openSupervisor.onclick = switchSupervisor.onclick = () => {
   if (etendo || !selected) return;
   chosenSession = 'supervisor';
@@ -8734,7 +8769,9 @@ const designKey = run => JSON.stringify([run.task, run.status, run.attemptId, ru
 
 function loadDesign(run) {
   const task = run.task, key = designKey(run);
-  designShown = {task, key, view:designShown.task === task ? designShown.view : undefined};
+  const before = designShown.task === task ? designShown : {};
+  // An earlier failure stands until a read succeeds.
+  designShown = {task, key, view:before.view, error:before.error};
   paintDesign();
   designShown.read = readDesign(task, key, ++designSequence);
   return designShown.read;
@@ -8745,13 +8782,38 @@ async function readDesign(task, key, sequence) {
   catch (error) { next = {task, key, error:failureText(error)}; }
   // A newer read, or another ticket, has taken its place.
   if (sequence !== designSequence) return;
+  // What was read before stays to be read; nothing is answered or approved on it.
+  if (next.error) next.view = designShown.view;
   designShown = next;
   paintDesign();
   paintPlanDialog();
 }
 
+// An answer typed for a design that no longer waits for one stays in its ticket, to be copied or dropped.
+const designLeftover = document.querySelector('#design-leftover');
+let designVisible = false;
+function paintLeftover() {
+  const task = designVisible && designPanel.hidden ? selected : '';
+  const text = designDrafts.get(task) ?? '';
+  // One still on its way is not left behind yet.
+  designLeftover.hidden = !text.trim() || designSending.has(task);
+  const shown = designLeftover.hidden ? '' : JSON.stringify([task, text]);
+  if (designLeftover.dataset.shown !== shown) tell(document.querySelector('#design-leftover-said'), '');
+  designLeftover.dataset.shown = shown;
+  if (designLeftover.hidden) return;
+  document.querySelector('#design-leftover-why').textContent = lostAnswers.has(task)
+    ? 'No se recibió respuesta de Crew al enviarla: puede que haya llegado.'
+    : 'El diseño ya no espera una respuesta, así que no se envió.';
+  document.querySelector('#design-leftover-text').textContent = text;
+}
+function forgetDraft(task) {
+  designDrafts.delete(task); lostAnswers.delete(task);
+  if (designText.dataset.task === task) designText.value = '';
+}
+
 /** Called by every render of the page. It reads only when the panel opens or the run moved. */
 function renderDesignPanel(visible) {
+  designVisible = visible;
   const run = visible ? designRun() : undefined;
   if (!hasDesign(run)) {
     // The control that had the focus goes with the chat: the title of the ticket takes it.
@@ -8760,11 +8822,12 @@ function renderDesignPanel(visible) {
     document.querySelector('#design-operator-note').hidden = true;
     delete designPanel.dataset.others;
     delete designPanel.dataset.task;
-    designPlace = {task:'', top:0, follow:true};
+    designPlace = {task:'', top:0, end:true, follow:true};
     composerDue = '';
     if (held) document.querySelector('#heading').focus();
     if (planShown) planDialog.close();
     designShown = {}; designSequence++;
+    paintLeftover();
     return;
   }
   const switched = designPanel.dataset.task !== run.task;
@@ -8772,7 +8835,7 @@ function renderDesignPanel(visible) {
     designPanel.dataset.task = run.task;
     delete designPanel.dataset.others;
     composerDue = run.task;
-    designPlace = {task:'', top:0, follow:true};
+    designPlace = {task:'', top:0, end:true, follow:true};
     // Nothing of the ticket before this one stays on screen while its design is read.
     for (const id of ['#design-turns', '#design-pending']) {
       const box = document.querySelector(id);
@@ -8786,6 +8849,7 @@ function renderDesignPanel(visible) {
     designText.value = designDrafts.get(run.task) ?? '';
   }
   designPanel.hidden = false;
+  paintLeftover();
   if (designShown.task !== run.task || designShown.key !== designKey(run)) loadDesign(run);
   else paintDesign();
 }
@@ -8820,8 +8884,8 @@ function turn(entry, {agent, unsent, sending, who} = {}) {
   return item;
 }
 
-// Where the reader is in the list: at its end, or where the page last put them, they are following it.
-let designPlace = {task:'', top:0, follow:true}, designPlaced = -1;
+// Where the reader is in the list. `end`: at its end or near it. `follow`: there, or where the page last put them.
+let designPlace = {task:'', top:0, end:true, follow:true}, designPlaced = -1;
 const designList = () => document.querySelector('#design-conversation');
 const fromEnd = list => list.scrollHeight - list.scrollTop - list.clientHeight;
 const newestTurn = () => document.querySelector('#design-pending').lastElementChild ??
@@ -8831,9 +8895,11 @@ const newestTurn = () => document.querySelector('#design-pending').lastElementCh
 function showNewest() {
   const list = designList(), last = newestTurn();
   // A hidden list has no height: it is placed when it shows.
-  if (!list.clientHeight) { designPlaced = -1; designPlace.follow = true; return; }
+  if (!list.clientHeight) { designPlaced = -1; designPlace.end = designPlace.follow = true; return; }
   list.scrollTop = last && list.scrollHeight - last.offsetTop > list.clientHeight ? last.offsetTop : list.scrollHeight;
   designPlaced = designPlace.top = list.scrollTop;
+  // The first line of a long message is not its end, however little is left below.
+  designPlace.end = fromEnd(list) < 2;
   designPlace.follow = true;
 }
 function paintDesignJump() {
@@ -8843,8 +8909,11 @@ function paintDesignJump() {
 function designScrolled() {
   const list = designList();
   if (!list.clientHeight) return;
+  const moved = Math.abs(list.scrollTop - designPlaced) >= 2;
   designPlace.top = list.scrollTop;
-  designPlace.follow = fromEnd(list) < 120 || Math.abs(list.scrollTop - designPlaced) < 2;
+  // Near the end is at the end, except where the page itself put them, a little above it.
+  designPlace.end = fromEnd(list) < (moved ? 120 : 2);
+  designPlace.follow = !moved || fromEnd(list) < 120;
   paintDesignJump();
 }
 
@@ -8852,6 +8921,7 @@ function paintDesign() {
   const run = designRun();
   if (designPanel.hidden || !run) return;
   const view = designShown.task === run.task ? designShown.view : undefined;
+  const stale = Boolean(designShown.task === run.task && designShown.error);
   const waiting = run.status === 'waiting-human', busy = designBusy.has(run.task);
   const interactive = Boolean(run.steps?.[run.step - 1]?.interactive);
   // An answer whose reply was lost did arrive if the conversation has it and its question is no longer open.
@@ -8911,7 +8981,7 @@ function paintDesign() {
   if (sending && designText.value === sending.text) form.dataset.sending = 'true';
   else delete form.dataset.sending;
   const send = document.querySelector('#design-send');
-  send.disabled = !waiting || !view || designOff;
+  send.disabled = !waiting || !view || stale || designOff;
   designText.readOnly = designOff;
   send.setAttribute('aria-disabled', String(busy));
   say(document.querySelector('#design-send-why'), designOff ? designOffText : send.disabled ? whyNoAnswer(run, view) : '');
@@ -8920,7 +8990,7 @@ function paintDesign() {
   plan.hidden = !view?.plan;
   document.querySelector('#design-plan-name').textContent = view?.approved ? 'Plan aprobado'
     : run.canRestorePlan ? 'Plan' : waiting && view?.planReady ? 'Plan listo para revisar' : 'Borrador del plan';
-  const why = view?.plan ? approvable(run, view) : '';
+  const why = !view?.plan ? '' : stale ? 'Usa «Actualizar» para poder aprobar.' : approvable(run, view);
   const approve = document.querySelector('#design-approve');
   approve.hidden = designOff || !waiting || Boolean(view?.publishError?.canRetry);
   approve.disabled = Boolean(why);
@@ -8928,6 +8998,7 @@ function paintDesign() {
 
   const publish = document.querySelector('#design-publish'), restore = document.querySelector('#design-restore');
   publish.hidden = designOff || !(waiting && view?.publishError?.canRetry);
+  publish.disabled = stale;
   restore.hidden = designOff || !(run.canRestorePlan ||
     (waiting && view?.publishError && !view.publishError.canRetry && !view.approved));
   document.querySelector('#design-discard').hidden = designOff || !(waiting || (run.status === 'blocked' && interactive));
@@ -8938,9 +9009,10 @@ function paintDesign() {
   // Once everything has its height. A person who scrolled up to read is not moved.
   if (designPlace.task !== run.task) {
     if (view) { designPlace.task = run.task; showNewest(); }
-  } else if ((sent && pendingText) || (following && (news || sent))) showNewest();
-  // A card or the working bubble that grows the list keeps a reader who was at its end there.
-  else if (atEnd) list.scrollTop = list.scrollHeight;
+  } else if ((sent && pendingText) || (following && news)) showNewest();
+  // A card or the working bubble that grows the list, or a refused bubble that leaves it, keeps a reader who was at its
+  // end there.
+  else if (atEnd || (sent && designPlace.end)) list.scrollTop = list.scrollHeight;
   paintDesignJump();
   focusComposer(run, view);
 }
@@ -8964,6 +9036,7 @@ function dropDraft(task, text) {
   if (designDrafts.get(task) !== text) return;
   designDrafts.delete(task);
   if (designText.dataset.task === task) designText.value = '';
+  paintLeftover();
 }
 
 // The first read of a conversation is not news; what the designer adds afterwards is.
@@ -8977,6 +9050,7 @@ function announce(task, conversation) {
 
 function whyNoAnswer(run, view) {
   if (!view) return designShown.error ? 'No se pudo leer el diseño. Usa «Actualizar».' : '';
+  if (designShown.error) return 'Usa «Actualizar» para poder enviar.';
   if (run.status === 'queued' || run.status === 'running') return 'Podrás enviar cuando el diseñador pregunte.';
   return run.status === 'blocked' ? 'El diseño está detenido.' : 'El diseño no está esperando una respuesta.';
 }
@@ -8994,7 +9068,8 @@ function restoreFocus(task) {
 async function decide(action, extra = {}) {
   const run = designRun();
   if (!run || designBusy.has(run.task)) return;
-  const task = run.task, view = designShown.task === task ? designShown.view : undefined;
+  // What could not be read again does not name the attempt.
+  const task = run.task, view = designShown.task === task && !designShown.error ? designShown.view : undefined;
   const attemptId = extra.attemptId ?? view?.attemptId ?? run.attemptId ?? null;
   const round = run.humanWait?.round;
   designBusy.set(task, progressOf[action]); designMessages.delete(task);
@@ -9010,23 +9085,26 @@ async function decide(action, extra = {}) {
     if (!error.status && action === 'answer') lostAnswers.set(task, {text:extra.text, round});
   }
   designBusy.delete(task);
+  // The person was told that discarding the design takes the unsent answer with it.
+  if (!failure && action === 'discard') forgetDraft(task);
   // Refused or lost, the answer is in the box, not in a bubble.
   if (failure) { designSending.delete(task); designMessages.set(task, {text:failure, round, action}); }
   // Read it again, keeping what is on screen until the answer arrives. The reload may start that read itself. The read
   // of another ticket, if one is on its way, is left alone.
-  if (designShown.task === task) { designShown = {task, view:designShown.view}; designSequence++; }
+  if (designShown.task === task) { designShown = {task, view:designShown.view, error:designShown.error}; designSequence++; }
   await reload().catch(() => {});
   const current = designRun();
   if (current?.task === task && !designPanel.hidden) await (designShown.read ?? (hasDesign(current) ? loadDesign(current) : undefined));
   designSending.delete(task);
   paintDesign();
   paintPlanDialog();
+  paintLeftover();
   return {result, failure, task};
 }
 
 async function sendAnswer() {
   const run = designRun(), text = designText.value;
-  if (designOff || !run || run.status !== 'waiting-human' || designBusy.has(run.task) || designShown.task !== run.task || !designShown.view) return;
+  if (designOff || !run || run.status !== 'waiting-human' || designBusy.has(run.task) || designShown.task !== run.task || !designShown.view || designShown.error) return;
   if (!text.trim() || new TextEncoder().encode(text).length > 4000) {
     designMessages.set(run.task, {text:text.trim() ? 'La respuesta supera los 4000 bytes. Acórtala.' : 'Escribe una respuesta.',
       round:run.humanWait?.round});
@@ -9058,16 +9136,17 @@ designList().addEventListener('scroll', designScrolled, {passive:true});
 document.querySelector('#design-jump').addEventListener('click', () => {
   const list = designList();
   list.scrollTop = list.scrollHeight;
+  designPlaced = list.scrollTop;
   designScrolled();
   list.focus({preventScroll:true});
 });
-// The keyboard, the composer's note or coming back to the chat change its height: the reader keeps their place.
+// The keyboard, the composer's note or a resize change its height: a reader at the end stays there, and anyone else
+// stays where they are.
 if (typeof ResizeObserver === 'function') new ResizeObserver(() => {
   const list = designList();
   if (!list.clientHeight || designPanel.hidden) return;
-  if (!designPlace.follow) list.scrollTop = designPlace.top;
-  else if (designPlaced < 0) showNewest();
-  else list.scrollTop = designPlaced >= list.scrollHeight - list.clientHeight - 2 ? list.scrollHeight : designPlaced;
+  if (designPlaced < 0 && designPlace.follow) showNewest();
+  else list.scrollTop = designPlace.end ? list.scrollHeight : designPlace.top;
   paintDesignJump();
 }).observe(designList());
 
@@ -9110,6 +9189,14 @@ globalThis.crewDesignOpens = item => {
   if (!run || !item.label || !ofDesigner(item, run)) return false;
   openDesignChat();
   return true;
+};
+// From the ticket notice, when a transcript covers the design.
+globalThis.crewDesignShow = () => {
+  chosenSession = '';
+  followThread = false;
+  saveSelection({push:true});
+  showThread();
+  openDesignChat();
 };
 /** Where focus lands when a conversation closes onto the design chat. */
 globalThis.crewDesignFocus = () => {
@@ -9181,7 +9268,7 @@ function paintPlanDialog() {
   const run = designRun(), view = designShown.task === planShown.task ? designShown.view : undefined;
   const newer = Boolean(view?.plan) && (view.plan.sha256 !== planShown.sha256 || view.attemptId !== planShown.attemptId ||
     view.issueDigest !== planShown.issueDigest);
-  const unread = !view && designShown.task === planShown.task && designShown.error;
+  const unread = designShown.task === planShown.task && designShown.error;
   const why = newer ? 'Hay una versión más nueva del plan o del ticket.'
     : unread ? unread + ' Cierra este diálogo y usa «Actualizar».' : approvable(run, view ?? planShown.view);
   // What is true now outranks the reason an earlier click was refused.
@@ -9245,14 +9332,25 @@ async function act(action, extra) {
   const done = await decide(action, extra);
   if (done && !done.failure) restoreFocus(done.task);
 }
+document.querySelector('#design-leftover-copy').addEventListener('click', async () => {
+  const said = document.querySelector('#design-leftover-said');
+  try { await navigator.clipboard.writeText(designDrafts.get(selected) ?? ''); tell(said, 'Copiado.'); }
+  catch { tell(said, 'No se pudo copiar. Selecciona el texto.'); }
+});
+document.querySelector('#design-leftover-drop').addEventListener('click', () => {
+  forgetDraft(selected);
+  paintLeftover();
+  document.querySelector('#heading').focus();
+});
 document.querySelector('#design-publish').addEventListener('click', event => { if (event.isTrusted) act('publish'); });
 document.querySelector('#design-restore').addEventListener('click', event => { if (event.isTrusted) act('restore'); });
 document.querySelector('#design-discard').addEventListener('click', async event => {
   const run = designRun();
   if (!event.isTrusted || !run) return;
-  const attemptId = designShown.view?.attemptId ?? run.attemptId ?? null;
+  const attemptId = (designShown.error ? undefined : designShown.view?.attemptId) ?? run.attemptId ?? null;
   if (!await confirmInPage({title:'Descartar el diseño de ' + run.task,
-    text:'La tarea deja de esperar tu respuesta. El ticket, el espacio de trabajo y el historial se conservan.',
+    text:'La tarea deja de esperar tu respuesta. El ticket, el espacio de trabajo y el historial se conservan.' +
+      (designDrafts.get(run.task)?.trim() ? ' La respuesta sin enviar también se borra.' : ''),
     accept:'Descartar'}) || designRun()?.task !== run.task) return;
   await act('discard', {attemptId});
 });

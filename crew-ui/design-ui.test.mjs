@@ -70,7 +70,7 @@ class Node {
 }
 
 const roots = ['design-panel', 'design-plan', 'design-confirm', 'new-task', 'new-task-button', 'new-task-pending', 'heading',
-  'design-said', 'design-operator-note', 'design-back', 'narrative-heading', 'thread-back', 'native-heading']
+  'design-said', 'design-operator-note', 'design-leftover', 'design-back', 'narrative-heading', 'thread-back', 'native-heading']
 
 /** The elements of the page under `id`, built from its own markup so a missing id or label fails here. */
 function markup(doc, byId, id) {
@@ -124,7 +124,7 @@ function page({flow = run(), design = view(), templates = {planned:steps}, off =
   }
   doc.createElement = tag => new Node(doc, tag)
   doc.createTextNode = text => new Node(doc, '#text', String(text))
-  const calls = [], server = {design, reply:null}, leaving = []
+  const calls = [], server = {design, reply:null}, leaving = [], resizes = [], copied = []
   let uuid = 0
   const ctx = {
     document:doc, location:{hash:'#ticket=' + task},
@@ -142,13 +142,17 @@ function page({flow = run(), design = view(), templates = {planned:steps}, off =
     parseMarkdown, flowStates, flowTones, flowDate:() => '22/12/26', flowReason:reason => reason,
     relativeStamp:() => '10:00', mascot:agent => new Node(doc, 'svg', ''), taskKey:session => session,
     matchMedia:query => ({matches:small && query.includes('max-width:850px')}),
+    ResizeObserver:class { constructor(changed) { resizes.push(changed) } observe() {} },
+    navigator:{clipboard:{writeText:async text => { copied.push(text) }}},
     flows:flow ? [flow] : [], flowTemplates:templates, selected:task, designOff:off,
     reload:async () => { calls.push({path:'reload'}) }, setDrawer:() => {},
   }
   runInNewContext(source + '\nthis.api = {renderDesignPanel, renderNewTask}', ctx)
   const node = id => doc.querySelector('#' + id)
   const api = {
-    ctx, calls, server, node, doc,
+    ctx, calls, server, node, doc, copied,
+    /** The browser says that the list changed its size. */
+    resize() { for (const changed of resizes) changed() },
     // Whether the browser would ask before reloading or closing the page.
     warns() {
       let prevented = false
@@ -1090,4 +1094,259 @@ test('when the design ends, the focus it held goes to the title and the draft is
   p.ctx.flows = [run()]
   await p.render()
   assert.equal(p.node('design-text').value, 'Half an answer')
+})
+
+/** The list as a browser keeps it: a position never passes the end of what there is to scroll. */
+function scroller(list, sizes) {
+  let top = 0
+  const within = value => Math.max(0, Math.min(value, list.scrollHeight - list.clientHeight))
+  Object.defineProperty(list, 'scrollTop', {get:() => within(top), set:value => { top = within(value) }})
+  Object.assign(list, sizes)
+  return {
+    /** The reader scrolls: the page hears it. */
+    scroll(value) { list.scrollTop = value; list.emit('scroll') },
+  }
+}
+
+test('a change of the list\'s height keeps a reader at the end there, and everyone else where they are', async () => {
+  const p = page()
+  const list = p.node('design-conversation'), reader = scroller(list, {clientHeight:400, scrollHeight:1200})
+  // A long last message: the page shows it from its first line.
+  p.doc.tops = node => node === p.node('design-turns').lastElementChild ? 500 : 0
+  await p.render()
+  const height = (value, message) => { list.clientHeight = value; p.resize(); return message }
+  assert.equal(list.scrollTop, 500)
+  // The browser tells of the position the page chose too.
+  list.emit('scroll')
+  height(250)
+  assert.equal(list.scrollTop, 500, 'not moved: the page\'s place')
+  height(400)
+  assert.equal(list.scrollTop, 500)
+
+  // To the end by hand, then the keyboard of a phone opens.
+  reader.scroll(800)
+  height(200)
+  assert.equal(list.scrollTop, 1000)
+  height(400)
+  assert.equal(list.scrollTop, 800)
+  // Near the end counts as the end.
+  reader.scroll(720)
+  height(250)
+  assert.equal(list.scrollTop, 950)
+
+  // Through "↓ Último mensaje", even before the browser tells of the scroll.
+  height(400)
+  reader.scroll(100)
+  await p.click('design-jump')
+  height(200)
+  assert.equal(list.scrollTop, 1000)
+
+  // A reader higher up keeps their own place, whatever the list does.
+  height(400)
+  reader.scroll(40)
+  height(200)
+  assert.equal(list.scrollTop, 40)
+  height(400)
+  assert.equal(list.scrollTop, 40)
+})
+
+test('a refused answer leaves a reader who was at the end there, not at the start of the last long message', async () => {
+  const p = page()
+  const list = p.node('design-conversation'), reader = scroller(list, {clientHeight:400, scrollHeight:1200})
+  p.doc.tops = node => node === p.node('design-turns').lastElementChild ? 500 : 1150
+  await p.render()
+  reader.scroll(800)
+  let release
+  p.server.reply = (path, body) => body && new Promise(resolve => { release = resolve })
+  p.type('design-text', 'Five')
+  await p.submit('design-answer')
+  release(Response.json({error:'La respuesta no llegó.'}, {status:409}))
+  await settle(); await settle(); await settle()
+  assert.equal(p.node('design-pending').children.length, 0)
+  assert.equal(list.scrollTop, 800)
+})
+
+test('a page position that is nearly the end is still the page\'s while the reader has not moved', async () => {
+  const p = page()
+  const list = p.node('design-conversation')
+  scroller(list, {clientHeight:400, scrollHeight:1200})
+  p.doc.tops = node => node === p.node('design-turns').lastElementChild ? 750 : 0
+  await p.render()
+  assert.equal(list.scrollTop, 750)
+  list.emit('scroll')
+  list.clientHeight = 200
+  p.resize()
+  assert.equal(list.scrollTop, 750)
+})
+
+const ended = () => [run({status:'queued', step:2, humanWait:undefined})]
+
+test('a draft left when the design ends is shown in its ticket, to copy or discard', async () => {
+  const p = page()
+  await p.render()
+  const note = p.node('design-leftover')
+  p.type('design-text', 'Half <b>an</b> answer')
+  assert.equal(note.hidden, true, 'the box still shows it')
+  p.ctx.flows = [...ended(), run({task:'ETP-2'})]
+  await p.render()
+  assert.equal(p.node('design-panel').hidden, true)
+  assert.equal(note.hidden, false)
+  assert.match(p.text('design-leftover'), /sin enviar[^]*Half <b>an<\/b> answer[^]*Copiar[^]*Descartar borrador/)
+  assert.equal(p.warns(), true)
+  await p.click('design-leftover-copy')
+  assert.deepEqual(p.copied, ['Half <b>an</b> answer'])
+  assert.match(p.text('design-leftover'), /Copiado/)
+
+  // It belongs to its ticket: another one does not show it.
+  p.ctx.selected = 'ETP-2'
+  await p.render()
+  assert.equal(note.hidden, true)
+  p.ctx.selected = 'ETP-3'
+  await p.render()
+  assert.equal(note.hidden, true)
+  // Nor a screen that is not about a ticket.
+  p.ctx.selected = task
+  p.ctx.api.renderDesignPanel(false)
+  assert.equal(note.hidden, true)
+
+  // A ticket that left the list of flows keeps it too.
+  p.ctx.flows = []
+  await p.render()
+  assert.equal(note.hidden, false)
+  await p.click('design-leftover-drop')
+  assert.equal(note.hidden, true)
+  assert.equal(p.warns(), false)
+  assert.equal(p.doc.activeElement, p.node('heading'))
+  p.ctx.flows = [run()]
+  await p.render()
+  assert.equal(p.node('design-text').value, '')
+})
+
+test('an answer on its way, or accepted, is not a draft left behind', async () => {
+  const p = page()
+  await p.render()
+  const note = p.node('design-leftover')
+  p.type('design-text', 'Five')
+  let release
+  p.server.reply = (path, body) => body && new Promise(resolve => { release = resolve })
+  await p.submit('design-answer')
+  p.ctx.flows = ended()
+  await p.render()
+  assert.equal(note.hidden, true)
+  p.ctx.reload = async () => { p.ctx.api.renderDesignPanel(true) }
+  release(Response.json({task, status:'queued'}))
+  await settle(); await settle(); await settle()
+  assert.equal(note.hidden, true)
+  assert.equal(p.warns(), false)
+
+  // A refused one stays, and the design that ended meanwhile leaves it in the note.
+  const q = page()
+  await q.render()
+  q.type('design-text', 'Six')
+  q.server.reply = (path, body) => body && Response.json({error:'Tarde.'}, {status:409})
+  q.ctx.reload = async () => { q.ctx.flows = ended(); q.ctx.api.renderDesignPanel(true) }
+  await q.submit('design-answer')
+  assert.equal(q.node('design-leftover').hidden, false)
+  assert.match(q.text('design-leftover'), /Six/)
+})
+
+test('Descartar says that the unsent answer goes too, and deletes it only once the design is discarded', async () => {
+  const p = page()
+  await p.render()
+  await p.click('design-discard')
+  assert.doesNotMatch(p.text('design-confirm'), /sin enviar/)
+  await p.click('design-confirm-cancel')
+  p.type('design-text', 'Half an answer')
+  await p.click('design-discard')
+  assert.match(p.text('design-confirm'), /La respuesta sin enviar también se borra\./)
+  p.server.reply = (path, body) => body && Response.json({error:'No se pudo descartar.'}, {status:409})
+  await p.click('design-confirm-accept')
+  assert.equal(p.node('design-text').value, 'Half an answer')
+  assert.equal(p.warns(), true)
+
+  p.server.reply = null
+  p.ctx.reload = async () => { p.ctx.flows = []; p.ctx.api.renderDesignPanel(true) }
+  await p.click('design-discard')
+  await p.click('design-confirm-accept')
+  assert.equal(p.node('design-panel').hidden, true)
+  assert.equal(p.node('design-leftover').hidden, true)
+  assert.equal(p.warns(), false)
+})
+
+test('a failed read keeps the conversation and the reader\'s place, and nothing is sent or approved until one succeeds', async () => {
+  const p = page({design:ready({publishError:{message:'x', canRetry:false}})})
+  const list = p.node('design-conversation'), reader = scroller(list, {clientHeight:400, scrollHeight:1200})
+  await p.render()
+  reader.scroll(100)
+  p.type('design-text', 'Five')
+  const fails = (path, body) => !body && Response.json({error:'No se pudo leer el diseño.'}, {status:500})
+  p.server.reply = fails
+  await p.click('design-refresh')
+  assert.match(p.text('design-turns'), /How many/)
+  assert.match(p.node('design-message').textContent, /No se pudo leer el diseño\./)
+  assert.equal(list.scrollTop, 100)
+  assert.equal(p.node('design-send').disabled, true)
+  assert.match(p.node('design-send-why').textContent, /Usa «Actualizar»/)
+  assert.equal(p.node('design-approve').disabled, true)
+  p.node('design-text').emit('keydown', {key:'Enter'})
+  await p.submit('design-answer')
+  assert.equal(p.posts().length, 0)
+  await p.click('design-open-plan')
+  assert.equal(p.node('design-plan-approve').disabled, true)
+  await p.click('design-plan-close')
+
+  // While it is read again it stays that way.
+  let release
+  p.server.reply = (path, body) => !body && new Promise(resolve => { release = resolve })
+  await p.click('design-refresh')
+  assert.equal(p.node('design-send').disabled, true)
+  assert.equal(p.node('design-approve').disabled, true)
+  release(Response.json(ready()))
+  await settle(); await settle(); await settle()
+  assert.equal(p.node('design-send').disabled, false)
+  assert.equal(p.node('design-approve').disabled, false)
+  assert.equal(p.node('design-message').textContent, '')
+  assert.equal(list.scrollTop, 100)
+
+  // Discarding does not wait for a read: it names the attempt of the run, not of what was last read.
+  p.server.reply = fails
+  await p.click('design-refresh')
+  p.ctx.flows = [run({attemptId:'attempt-9'})]
+  await p.render()
+  await p.click('design-discard')
+  await p.click('design-confirm-accept')
+  assert.equal(p.posts()[0].body.attemptId, 'attempt-9')
+
+  const first = page()
+  first.server.reply = fails
+  await first.render()
+  assert.equal(first.node('design-turns').children.length, 0)
+  assert.match(first.node('design-message').textContent, /No se pudo leer el diseño\./)
+  assert.equal(first.node('design-refresh').hidden, false)
+  assert.equal(first.node('design-send').disabled, true)
+})
+
+test('the notice behind a transcript leads back to the design', async () => {
+  const p = page({flow:run({status:'blocked', step:2, humanWait:undefined, canRestorePlan:true})})
+  await p.render()
+  const opened = []
+  Object.assign(p.ctx, {chosenSession:'dev-1', followThread:true, saveSelection:how => opened.push(how), showThread:() => {}})
+  p.node('design-panel').dataset.others = 'true'
+  p.ctx.crewDesignShow()
+  assert.equal(p.ctx.chosenSession, '')
+  assert.equal(p.ctx.followThread, false)
+  assert.equal(JSON.stringify(opened), '[{"push":true}]')
+  assert.equal(p.node('design-panel').dataset.others, undefined)
+  assert.equal(p.doc.activeElement, p.node('design-title'))
+  // Only there: with the design on screen the button would lead nowhere.
+  assert.match(rule('#ticket-notice .notice-design {'), /display:none/)
+  assert.match(rule('main:has(> #conversations.with-thread:not([hidden])) #ticket-notice .notice-design:not([hidden])'), /display:inline-flex/)
+})
+
+test('on a short screen the design leaves room for its box without scrolling the page', () => {
+  const short = /@media\(max-height:560px\) \{\s*main:has\(> #conversations:not\(\[hidden\]\)\) > #design-panel \{ min-height:(\d+)px; \}/.exec(html)
+  assert.ok(short)
+  assert.ok(Number(short[1]) <= 200, short[1])
+  // It outranks the phone height only by coming after it.
+  assert.ok(short.index > html.indexOf('@media(max-width:850px) {'))
 })
