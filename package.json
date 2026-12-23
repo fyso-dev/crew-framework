@@ -17,6 +17,7 @@
     "crew-ui/*.mjs",
     "!crew-ui/*.test.mjs",
     "crew-ui/*.py",
+    "crew-ui/insights-rules.json",
     "crew-ui/index.html",
     "crew-ui/OPENMAUSBOT-LICENSE",
     "crew-ui/vendor/",
@@ -35,6 +36,7 @@
     "docs/roles.md",
     "docs/dagu.md",
     "docs/mcp-client.md",
+    "docs/insights.md",
     "CHANGELOG.md"
   ],
   "scripts": {

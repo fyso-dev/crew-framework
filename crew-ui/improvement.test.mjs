@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { optimize, deliveryEvidence } from './improvement.mjs'
+import { optimize, deliveryEvidence, improvements } from './improvement.mjs'
+import { loadRules } from './insights.mjs'
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -56,4 +57,22 @@ test('delivery evidence pairs exact runs and separates prevented, failed and inc
   assert.deepEqual(publication.after,{started:3,passed:1,failed:1,incomplete:1,blocked:1})
   assert.equal(report.scopes.length,2)
   assert.doesNotMatch(JSON.stringify(report),/\/private\/path/)
+})
+
+test('insight plans and the existing rules are stored together and evolve independently', async t => {
+  const crew = await mkdtemp(join(tmpdir(),'crew-improvements-'))
+  t.after(()=>rm(crew,{recursive:true,force:true}))
+  await mkdir(join(crew,'optimization'))
+  await writeFile(join(crew,'live.log'),'')
+  const legacy = {id:'a',key:'workflow/claude-sonnet/review',kind:'retry',title:'t',action:'a',created:now,status:'review',before:{runs:4,hits:3},after:{runs:3,hits:1},tickets:['ETP-1']}
+  const trial = {id:'b',key:'fpy-low/dev/none',kind:'insight-fpy-low',title:'t',action:'a',created:now-1000,status:'trial',
+    criterion:{metric:'fpy',rulesVersion:loadRules().version,comparator:'gte',target:0.8,minN:3,baseline:0.5,stage:'dev',cause:null},before:{runs:5,hits:3},after:{runs:0,hits:0},tickets:['ETP-1']}
+  await writeFile(join(crew,'optimization','improvements.json'),JSON.stringify([legacy,trial]))
+  const attempts = ['ETP-10','ETP-11','ETP-12'].map((ticket,i)=>({attemptId:ticket,ticket,stage:'dev',outcome:'succeeded',tryIndex:0,
+    queuedAt:new Date(now+(i+1)*60000).toISOString(),runMin:1,queueMin:1,ownerWaitMin:null,retries:0}))
+  const plans = await improvements(crew,{insights:{recommendations:[],attempts},now:now+3600000})
+  assert.equal(plans.find(plan=>plan.id === 'a').status,'review')
+  const settled = plans.find(plan=>plan.id === 'b')
+  assert.deepEqual([settled.status,settled.after.runs,settled.after.value],['review',3,1])
+  assert.equal(plans.length,2)
 })

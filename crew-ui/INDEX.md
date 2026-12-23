@@ -6,6 +6,8 @@
 
 The [flow contract](../docs/flows.md) connects `flows.mjs`, `flow-policy.mjs`, board checks and human approvals. `ci-wait.mjs` validates stage wait requests and reads checks from GitHub. `dagu.mjs` builds and inspects the graph. `dagu-local.mjs` resolves the private project connection. `dagu-service.mjs` owns the [local Dagu service](../docs/dagu.md). `dagu-external.mjs` holds the settings of an [external Dagu](../docs/dagu.md#external-dagu) and keeps them out of child processes. `dagu-requests.mjs` is the private file queue through which processes without those settings ask the server. `scheduler.mjs` claims and dispatches authorized work through the launch adapters.
 
+`insights.mjs` computes the [usage insights](../docs/insights.md) behind `crew insights`, with rules in `insights-rules.json`; `improvement.mjs` and `token-background.mjs` use them for the improvement lifecycle.
+
 `ticket-status.mjs` decides the one status shown for a ticket and how a flow closed each stage run; the page inlines it.
 
 The first match wins:

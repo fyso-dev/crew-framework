@@ -339,6 +339,10 @@ if (command === 'ui') {
   if (args.length || options.size !== 1 || !options.has('--state-root')) throw Error('Usage: crew mcp --state-root <path>')
   const { serveClient } = await import('./crew-ui/mcp-client.mjs')
   await serveClient(stateRoot)
+} else if (command === 'insights') {
+  // Read-only report computed from flows and native transcripts; it writes only under .crew/optimization (or --out) and logs nothing.
+  const { insightsCli } = await import('./crew-ui/insights.mjs')
+  process.exitCode = insightsCli(stateRoot, args)
 } else if (command === 'show') {
   const { showContext } = await import('./crew-ui/context.mjs')
   await showContext(stateRoot, session, args)

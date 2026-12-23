@@ -90,12 +90,41 @@ Check the matching report in .crew/optimization. Verify savings on equivalent ru
   return analyzed
 }
 
+const insightsInterval = 10*60000
+
+/** Recomputes the deterministic insights only when their inputs changed, and at most every ten minutes. Never stops the scan. */
+async function refreshInsights() {
+  const stateFile = join(state,'insights-state.json')
+  const reportFile = join(state,'insights.json')
+  try {
+    const {computeInsights, fingerprint, writeInsights} = await import('./insights.mjs')
+    const prior = get(stateFile)
+    const stored = get(reportFile)
+    const current = fingerprint(crew)
+    if (stored && prior?.fingerprint === current) return stored
+    if (stored && prior && Date.now() - prior.computedAt < insightsInterval) return stored
+    const started = Date.now()
+    const insights = computeInsights(crew)
+    if (stored && stored.inputHash === insights.inputHash && stored.rulesVersion === insights.rulesVersion) {
+      save(stateFile,{fingerprint:current,inputHash:insights.inputHash,computedAt:started,durationMs:Date.now()-started})
+      return stored
+    }
+    writeInsights(state,insights)
+    save(stateFile,{fingerprint:current,inputHash:insights.inputHash,computedAt:started,durationMs:Date.now()-started})
+    return insights
+  } catch (error) {
+    save(join(state,'insights-error.json'),{error:String(error.message ?? error).slice(0,300)})
+    return get(reportFile)
+  }
+}
+
 if (!lstatSync(crew).isDirectory()) throw new Error('Expected the Etendo Crew state directory')
 mkdirSync(state,{recursive:true,mode:0o700})
 if (!lstatSync(state).isDirectory()) throw new Error('Expected the optimization directory')
 if (command === 'scan') {
   save(join(state,'delivery-report.json'),await deliveryEvidence(crew))
-  save(join(state,'improvements.json'),await improvements(crew))
+  const insights = await refreshInsights()
+  save(join(state,'improvements.json'),await improvements(crew,insights ? {insights} : {}))
   const updated = scan()
   save(join(state,'roles.json'),await refreshRoles(workspace,state))
   console.log(`Token Saver updated ${updated} reports in ${state}`)
