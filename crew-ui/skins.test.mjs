@@ -75,3 +75,89 @@ test('a change in another tab updates the page and the selector', () => {
   view.storage({key:null, newValue:null})
   assert.deepEqual([view.dataset.skin, view.select.value], ['crew', 'crew'], 'storage was cleared')
 })
+
+const zoomFrom = html.indexOf('// zoom:start'), zoomTo = html.indexOf('// zoom:end')
+
+/** Runs the zoom script over a page with the <html> style, the selector and one media rule. */
+function zoomed({stored = null, broken = false} = {}) {
+  const style = {}, listeners = {}, writes = [], resized = [], queries = []
+  const select = {options:[], value:'', onchange:null, append(option) { this.options.push(option) }}
+  const rule = {media:{mediaText:'(max-height:560px) and (max-width:850px)'}}
+  let present = false, width = 1000
+  const ctx = {
+    document:{
+      documentElement:{style:{setProperty:(name, value) => { style[name] = value }, removeProperty:name => { delete style[name] }}},
+      styleSheets:[{cssRules:[rule, {}]}], querySelector:selector => { assert.equal(selector, '#zoom'); return present ? select : null },
+    },
+    matchMedia:query => {
+      const list = {query, onchange:null, get matches() { return width <= Number(/max-width:([\d.]+)px/.exec(query)[1]) }}
+      queries.push(list)
+      return list
+    },
+    Option:class { constructor(text, value) { Object.assign(this, {text, value}) } },
+    Event:class { constructor(type) { this.type = type } },
+    addEventListener:(type, handler) => { listeners[type] = handler },
+    dispatchEvent:event => resized.push(event.type),
+  }
+  Object.defineProperty(ctx, 'localStorage', {get:() => ({
+    getItem:key => { if (broken) throw Error('denied'); return key === 'crew-zoom' ? stored : null },
+    setItem:(key, value) => { if (broken) throw Error('denied'); writes.push([key, value]) },
+  })})
+  runInNewContext(html.slice(zoomFrom, zoomTo), ctx)
+  present = true
+  ctx.mountZoom(select)
+  return {ctx, style, select, writes, rule, resized, queries, storage:event => listeners.storage(event),
+    choose(value) { select.value = value; select.onchange() }, resize(next) { width = next }}
+}
+
+test('the stored zoom is applied before the style block, and 100 sets nothing at all', () => {
+  assert.ok(zoomFrom > 0 && zoomTo > zoomFrom && zoomTo < html.indexOf('<style>'))
+  assert.deepEqual(zoomed({stored:'125'}).style, {zoom:1.25, '--ui-zoom':1.25})
+  for (const options of [{}, {stored:'100'}, {stored:'300'}, {stored:'80%'}, {stored:''}, {broken:true}]) {
+    const view = zoomed(options)
+    assert.deepEqual([view.style, view.select.value], [{}, '100'], JSON.stringify(options))
+    assert.equal(view.rule.media.mediaText, '(max-height:560px) and (max-width:850px)')
+  }
+})
+
+test('Zoom offers its levels beside Apariencia, and a choice is stored and applied', () => {
+  const view = zoomed()
+  assert.deepEqual(view.select.options.map(option => option.value), ['80', '90', '100', '110', '125', '150'])
+  assert.match(html, /<label class="skin-choice zoom-choice">Zoom <select id="zoom" autocomplete="off"><\/select><\/label>/)
+  view.choose('150')
+  assert.deepEqual([view.style.zoom, view.writes, view.resized], [1.5, [['crew-zoom', 150]], ['resize']])
+  view.choose('100')
+  assert.deepEqual(view.style, {})
+  const blocked = zoomed({broken:true})
+  blocked.choose('80')
+  assert.equal(blocked.style.zoom, 0.8, 'the change still applies where it cannot be remembered')
+})
+
+test('a change in another tab follows, and clearing the storage goes back to 100', () => {
+  const view = zoomed()
+  view.storage({key:'crew-zoom', newValue:'90'})
+  assert.deepEqual([view.style.zoom, view.select.value, view.writes], [0.9, '90', []])
+  view.storage({key:'crew-skin', newValue:'vscode'})
+  assert.equal(view.style.zoom, 0.9)
+  view.storage({key:null, newValue:null})
+  assert.deepEqual([view.style, view.select.value], [{}, '100'])
+})
+
+test('media queries count in page pixels, in the styles and for the script that listens', () => {
+  const view = zoomed(), screen = view.ctx.screenQuery('(max-width:850px)'), changes = []
+  screen.onchange = () => changes.push(screen.matches)
+  assert.equal(screen.matches, false)
+  view.choose('125')
+  assert.equal(view.rule.media.mediaText, '(max-height:700px) and (max-width:1062.5px)')
+  assert.deepEqual([screen.matches, changes], [true, [true]])
+  view.queries.at(-1).onchange()
+  assert.equal(changes.length, 2, 'the window still reaches the listener')
+  view.choose('100')
+  assert.equal(view.rule.media.mediaText, '(max-height:560px) and (max-width:850px)')
+  assert.equal(screen.matches, false)
+})
+
+test('no height or width of the window is used without dividing it by the zoom', () => {
+  const css = html.slice(html.indexOf('<style>'), html.indexOf('</style>'))
+  assert.deepEqual((css.match(/\b\d+(dvh|vh|vw)\b/g) ?? []).filter(value => !/^1(dvh|vh|vw)$/.test(value)), [])
+})

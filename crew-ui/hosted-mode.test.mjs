@@ -170,6 +170,9 @@ test('a listed user is admitted with or without groups, and others still need th
     assert.equal(process.env.CREW_UI_ADMIN_USERS,undefined)
     for (const headers of admitted) assert.equal((await call('/events',{headers})).status,200,JSON.stringify(headers))
     for (const headers of refused) assert.equal((await call('/events',{headers})).status,403,JSON.stringify(headers))
+    // The diagram library of a plan is a read like any other.
+    assert.equal((await call('/vendor/mermaid.min.js',{headers:admitted[0]})).status,200)
+    assert.equal((await call('/vendor/mermaid.min.js',{headers:refused[0]})).status,403)
   })
 })
 

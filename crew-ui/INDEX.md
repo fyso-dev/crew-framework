@@ -28,6 +28,14 @@ Visible labels: a finished run says **Terminó** (was **Finalizó** or **Ejecuci
 
 **Apariencia** chooses the skin: **Crew** (the default) or **VS Code** (dark). It is in the top bar, and at 1100 px and below in the sidebar with the other view controls. The choice stays in this browser (`localStorage['crew-skin']`) and reaches its other tabs; an unknown value or blocked storage means **Crew**. Changing it keeps drafts, focus, scroll and open panels.
 
+**Zoom**, beside it, scales the whole page: 80, 90, 100, 110, 125 or 150 %. The choice is applied before the first paint, stays in this browser (`localStorage['crew-zoom']`) and reaches its other tabs; anything else or blocked storage means 100 %, where the page is as without it.
+
+It is the CSS `zoom` property on the root, which current browsers also apply to viewport units, but not to media queries or to what the pointer and `getBoundingClientRect` report. So in `index.html`:
+
+- A size relative to the window is written as `calc(N * var(--dvh))`, `var(--vh)` or `var(--vw)`, never as a plain viewport unit.
+- A media query asked from a script goes through `screenQuery()` or `zoomedQuery()`, which scale its pixels. The queries of the style sheet are rewritten by `showZoom`.
+- A script that sets a style from `getBoundingClientRect`, `clientX`, `innerHeight` or the width of the window divides it by `pageZoom()`.
+
 To add a skin:
 
 1. Add its name and label to `crewSkins` in the script at the top of `index.html`.
@@ -64,4 +72,4 @@ The task's **Decisiones registradas** section shows the recorded decision, its o
 
 `preview.mjs` serves that page read only over the invented ticket states of `ticket-samples.mjs` (`node crew-ui/preview.mjs`, port `CREW_PREVIEW_PORT` or 55190), to check its look in every state. It prints one link per state.
 
-Tests live next to their modules. The `vendor/` directory contains dashboard assets.
+Tests live next to their modules. The `vendor/` directory contains dashboard assets: the operator chat component and the Mermaid build that `plan-diagrams.mjs` loads for [plan diagrams](../docs/operator-chat.md#plan-diagrams), each with its version, hash and licenses.

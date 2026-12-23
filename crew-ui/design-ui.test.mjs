@@ -6,6 +6,7 @@ import {test} from 'node:test'
 import {runInNewContext} from 'node:vm'
 
 import {parseMarkdown} from './markdown.mjs'
+import {diagramLimits} from './plan-diagrams.mjs'
 import {startPreview} from './preview.mjs'
 import {designSamples} from './ticket-samples.mjs'
 import {flowStates, flowTones, groupTickets, ticketNotice, ticketStatus} from './ticket-status.mjs'
@@ -42,6 +43,14 @@ class Node {
     }
   }
   replaceChildren(...items) { this.children = []; this.text = ''; this.append(...items) }
+  remove() { if (this.parent) this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = null }
+  cloneNode() {
+    const copy = Object.assign(new Node(this.doc, this.tag, this.text), this, {parent:null, children:[], listeners:{}})
+    copy.append(...this.children.map(child => child.cloneNode()))
+    return copy
+  }
+  querySelectorAll(tag) { return this.all().slice(1).filter(item => item.tag === tag) }
+  decode() { return Promise.resolve() }
   setAttribute(name, value) { this.attributes[name] = String(value) }
   removeAttribute(name) { delete this.attributes[name] }
   getAttribute(name) { return this.attributes[name] ?? null }
@@ -113,8 +122,9 @@ const ready = extra => view({planReady:true, plan:{text:planText, sha256:'a'.rep
 
 const settle = () => new Promise(resolve => setImmediate(resolve))
 
-function page({flow = run(), design = view(), templates = {planned:steps}, off = false, small = false} = {}) {
-  const doc = {activeElement:null}
+function page({flow = run(), design = view(), templates = {planned:steps}, off = false, small = false,
+  renderers = {mermaid:async source => source}} = {}) {
+  const doc = {activeElement:null, title:'Crew · Demo'}
   const byId = new Map()
   for (const id of roots) markup(doc, byId, id)
   doc.querySelector = selector => {
@@ -125,10 +135,19 @@ function page({flow = run(), design = view(), templates = {planned:steps}, off =
   doc.createElement = tag => new Node(doc, tag)
   doc.createTextNode = text => new Node(doc, '#text', String(text))
   const calls = [], server = {design, reply:null}, leaving = [], resizes = [], copied = []
+  const downloads = [], printed = [], drawn = []
+  let afterPrint = []
+  doc.body = new Node(doc, 'body')
   let uuid = 0
   const ctx = {
     document:doc, location:{hash:'#ticket=' + task},
-    window:{confirm:() => assert.fail('window.confirm'), addEventListener:(type, handler) => { if (type === 'beforeunload') leaving.push(handler) }},
+    window:{confirm:() => assert.fail('window.confirm'),
+      addEventListener:(type, handler) => { (type === 'beforeunload' ? leaving : type === 'afterprint' ? afterPrint : []).push(handler) },
+      // What the browser would print: the page at the moment of the call.
+      print:() => printed.push({title:doc.title, sheet:doc.body.children.at(-1)})},
+    zoomedQuery:query => query, downloadFile:(content, type, name) => downloads.push({content, type, name}),
+    diagramRenderers:renderers, diagramLimits,
+    drawDiagram:async (render, source) => { drawn.push(source); return {src:'data:image/svg+xml,' + await render(source), title:''} },
     JSON, Map, Set, Date, TextEncoder, Promise, URLSearchParams,
     crypto:{randomUUID:() => 'form-' + String(++uuid).padStart(4, '0') + '-abcd'},
     fetch:async (path, options = {}) => {
@@ -147,10 +166,15 @@ function page({flow = run(), design = view(), templates = {planned:steps}, off =
     flows:flow ? [flow] : [], flowTemplates:templates, selected:task, designOff:off,
     reload:async () => { calls.push({path:'reload'}) }, setDrawer:() => {},
   }
-  runInNewContext(source + '\nthis.api = {renderDesignPanel, renderNewTask}', ctx)
+  runInNewContext(source + '\nthis.api = {renderDesignPanel, renderNewTask, planFileName}', ctx)
   const node = id => doc.querySelector('#' + id)
   const api = {
-    ctx, calls, server, node, doc, copied,
+    ctx, calls, server, node, doc, copied, downloads, printed, drawn,
+    fileName:key => ctx.api.planFileName(key),
+    /** The buttons of the registry, by their label. */
+    exporter:label => node('design-plan-export').children.find(button => button.textContent === label),
+    /** The browser says that printing ended. */
+    donePrinting() { const handlers = afterPrint; afterPrint = []; for (const handler of handlers) handler() },
     /** The browser says that the list changed its size. */
     resize() { for (const changed of resizes) changed() },
     // Whether the browser would ask before reloading or closing the page.
@@ -1349,4 +1373,136 @@ test('on a short screen the design leaves room for its box without scrolling the
   assert.ok(Number(short[1]) <= 200, short[1])
   // It outranks the phone height only by coming after it.
   assert.ok(short.index > html.indexOf('@media(max-width:850px) {'))
+})
+
+const fence = (language, source) => '```' + language + '\n' + source + '\n```\n'
+const diagram = 'flowchart LR\n  A[Start] --> B[End]'
+const drawnPlan = (text, extra = {}) => ready({plan:{text, sha256:'c'.repeat(64)}, ...extra})
+const figures = p => p.node('design-plan-body').all().filter(item => item.tag === 'figure')
+const within = (node, tag) => node.all().filter(item => item.tag === tag)
+async function openPlanPage(options) {
+  const p = page(options)
+  await p.render()
+  await p.click('design-open-plan')
+  return p
+}
+
+test('a mermaid block of the plan is an image with a name, its code a click away, and nothing is said to be left out', async () => {
+  const text = '## Flow\n\n' + fence('mermaid', diagram) + '\n' + fence('', 'plain')
+  const p = await openPlanPage({design:drawnPlan(text)})
+  assert.equal(figures(p).length, 1)
+  const [picture] = within(figures(p)[0], 'img'), [details] = within(figures(p)[0], 'details')
+  assert.equal(picture.alt, 'Diagrama 1 del plan')
+  assert.match(picture.src, /^data:image\/svg\+xml,/)
+  assert.equal(within(details, 'summary')[0].textContent, 'Ver código')
+  assert.equal(within(details, 'code')[0].textContent, diagram)
+  assert.equal(p.node('design-plan-dropped').hidden, true)
+  // What is approved is still the text, verbatim, and its hash.
+  assert.equal(p.node('design-plan-body').all().find(item => item.className === 'design-raw').textContent, text)
+  await p.click('design-plan-approve')
+  assert.equal(p.posts()[0].body.sha256, 'c'.repeat(64))
+})
+
+test('a fence of another language stays code, and what its first line adds is still said to be left out', async () => {
+  const p = await openPlanPage({design:drawnPlan(fence('js', 'x()') + '\n' + fence('mermaid secretly', diagram))})
+  assert.equal(figures(p).length, 1)
+  assert.equal(p.node('design-plan-dropped').hidden, false)
+})
+
+test('a diagram that cannot be drawn shows its code with a note, and the plan can still be approved', async () => {
+  const p = await openPlanPage({design:drawnPlan(fence('mermaid', 'not a diagram')),
+    renderers:{mermaid:async () => { throw Error('Parse error') }}})
+  const [figure] = figures(p)
+  assert.equal(within(figure, 'img').length, 0)
+  assert.match(figure.textContent, /No se pudo dibujar el diagrama: se muestra su código\.not a diagram/)
+  assert.equal(p.node('design-plan-approve').disabled, false)
+})
+
+test('the number and the size of diagrams are bounded', async () => {
+  const text = fence('mermaid', 'flowchart LR\n' + 'x'.repeat(diagramLimits.source)) +
+    Array.from({length:diagramLimits.count}, () => fence('mermaid', diagram)).join('\n')
+  const p = await openPlanPage({design:drawnPlan(text)})
+  assert.equal(p.drawn.length, diagramLimits.count - 1)
+  assert.match(figures(p)[0].textContent, /demasiado largo/)
+  assert.match(figures(p).at(-1).textContent, /demasiados diagramas/)
+})
+
+test('a new renderer is one entry of the registry', async () => {
+  const p = await openPlanPage({design:drawnPlan(fence('dot', 'digraph {}')), renderers:{dot:async source => source}})
+  assert.equal(within(figures(p)[0], 'img').length, 1)
+})
+
+test('closing or replacing the dialog while a diagram is drawn stops the drawing of that version', async () => {
+  let finish
+  const renderers = {mermaid:source => new Promise(resolve => { finish = () => resolve(source) })}
+  const text = fence('mermaid', 'flowchart LR\n  one') + '\n' + fence('mermaid', 'flowchart LR\n  two')
+  const p = await openPlanPage({design:drawnPlan(text), renderers})
+  p.node('design-plan').close()
+  finish(); await settle()
+  assert.equal(p.drawn.length, 1)
+  await p.click('design-open-plan')
+  assert.equal(p.drawn.length, 2)
+  assert.equal(within(figures(p)[0], 'img').length, 0, 'the drawing of the closed version is not shown in this one')
+  finish(); await settle(); finish(); await settle()
+  assert.equal(p.drawn.length, 3)
+  assert.equal(figures(p).flatMap(figure => within(figure, 'img')).length, 2)
+})
+
+test('Exportar Markdown downloads the exact text shown, named from the ticket, and changes nothing', async () => {
+  const text = '---\r\ntitle: Límite\r\n---\r\n## Goal  \r\n\ttab, é and 😀'
+  const p = await openPlanPage({design:drawnPlan(text)})
+  p.exporter('Exportar Markdown').click()
+  assert.deepEqual(p.downloads, [{content:text, type:'text/markdown;charset=utf-8', name:task + '-plan.md'}])
+  assert.equal(p.posts().length, 0)
+  // A newer version does not change what the dialog shows, so it does not change what is exported.
+  p.server.design = drawnPlan('newer')
+  await p.click('design-refresh')
+  p.exporter('Exportar Markdown').click()
+  assert.equal(p.downloads[1].content, text)
+  // Whatever a ticket key holds, the name is one plain file name.
+  assert.equal(p.fileName('../../a b\\c?'), 'a-b-c-plan')
+  assert.equal(p.fileName('..'), 'tarea-plan')
+})
+
+test('Exportar PDF waits for the diagrams, prints a copy of the formatted plan and cleans up', async () => {
+  let finish
+  const renderers = {mermaid:source => new Promise(resolve => { finish = () => resolve(source) })}
+  const p = await openPlanPage({design:drawnPlan('---\ntitle: Limit\n---\n## Goal\n\n' + fence('mermaid', diagram)), renderers})
+  await p.click('design-plan-raw')
+  p.exporter('Exportar PDF').click()
+  await settle()
+  assert.equal(p.printed.length, 0, 'not before the diagram is drawn')
+  finish()
+  await settle(); await settle()
+  assert.equal(p.printed.length, 1)
+  const [{title, sheet}] = p.printed
+  assert.equal(title, task + '-plan')
+  assert.equal(sheet.id, 'plan-print')
+  const said = sheet.all().map(item => item.text).join('\n')
+  for (const part of ['Plan · ' + task, 'title: Limit', 'Goal']) assert.ok(said.includes(part), part)
+  assert.equal(within(sheet, 'img').length, 1)
+  assert.equal(within(sheet, 'button').length, 0)
+  // The formatted view, whatever the dialog shows.
+  assert.equal(sheet.children[1].hidden, false)
+  p.donePrinting()
+  assert.deepEqual([p.doc.body.children.length, p.doc.title, p.posts().length], [0, 'Crew · Demo', 0])
+})
+
+test('a PDF asked for a version that is closed before its diagrams are drawn prints nothing', async () => {
+  let finish
+  const p = await openPlanPage({design:drawnPlan(fence('mermaid', diagram)),
+    renderers:{mermaid:source => new Promise(resolve => { finish = () => resolve(source) })}})
+  p.exporter('Exportar PDF').click()
+  p.node('design-plan').close()
+  finish()
+  await settle(); await settle()
+  assert.deepEqual([p.printed.length, p.doc.body.children.length], [0, 0])
+})
+
+test('the print styles show the copy alone, and only while there is one', () => {
+  const print = /@media print \{([\s\S]*?)\n\}\n<\/style>/.exec(html)[1]
+  assert.match(print, /body:has\(> #plan-print\) > :not\(#plan-print\) \{ display:none !important; \}/)
+  assert.match(print, /zoom:1 !important/)
+  for (const line of print.trim().split('\n'))
+    assert.match(line.trim(), /^(:root:has|body:has|#plan-print|--|display:block)/, line)
 })

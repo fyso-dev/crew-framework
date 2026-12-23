@@ -257,6 +257,7 @@ test('touch targets keep 44 px against every later or stronger rule', () => {
     pill:button(['.pill', '.soft']),
     ticketRow:button(['.navitem'], ['#project-nav', '#attention-list', '.ticket-list']),
     skinChoice:{tag:'select', is:['#skin'], within:['#project-nav', '#nav-tools', '.nav-tools', '.skin-choice']},
+    zoomChoice:{tag:'select', is:['#zoom'], within:['#project-nav', '#nav-tools', '.nav-tools', '.skin-choice', '.zoom-choice']},
     attentionAll:button(['.pill', '.line', '#attention-all'], ['#project-nav', '#attention']),
     queueStop:button(['.pill', '.danger'], ['#project-nav', '#review-queue', '.queue-actions']),
     queueEntry:button(['.navitem'], ['#project-nav', '#review-queue']),

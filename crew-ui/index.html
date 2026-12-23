@@ -29,6 +29,66 @@ showSkin(storedSkin);
 // Another tab chose: follow it. A null key is storage being cleared.
 addEventListener('storage', event => { if (event.key === crewSkinKey || event.key === null) showSkin(event.newValue); });
 // skin:end
+// zoom:start
+// The page's own zoom, in percent. At 100 nothing is set, so the page is as it always was.
+const crewZooms = [80, 90, 100, 110, 125, 150], crewZoomKey = 'crew-zoom', zoomWatchers = [];
+let crewZoom = 1;
+function pageZoom() { return crewZoom; }
+// Media features see the window without the zoom: a query written in page pixels is scaled to match.
+function zoomedQuery(query) { return query.replace(/(\d+)px/g, (_, size) => Math.round(size * crewZoom * 100) / 100 + 'px'); }
+function zoomMediaRules() {
+  for (const sheet of document.styleSheets ?? []) for (const rule of sheet.cssRules) {
+    if (!rule.media) continue;
+    rule.crewQuery ??= rule.media.mediaText;
+    const query = zoomedQuery(rule.crewQuery);
+    if (rule.media.mediaText !== query) rule.media.mediaText = query;
+  }
+}
+/** matchMedia for a query in page pixels whose `onchange` follows both the window and the zoom. */
+function screenQuery(query) {
+  let list;
+  const screen = {onchange:null, get matches() { return list.matches; }};
+  const watch = () => {
+    const next = matchMedia(zoomedQuery(query)), changed = list && next.matches !== list.matches;
+    if (list) list.onchange = null;
+    list = next;
+    list.onchange = event => screen.onchange?.(event);
+    if (changed) screen.onchange?.();
+  };
+  watch();
+  zoomWatchers.push(watch);
+  return screen;
+}
+function showZoom(value) {
+  const percent = crewZooms.includes(Number(value)) ? Number(value) : 100;
+  const changed = percent / 100 !== crewZoom;
+  crewZoom = percent / 100;
+  const style = document.documentElement.style;
+  if (percent === 100) { style.removeProperty('zoom'); style.removeProperty('--ui-zoom'); }
+  else { style.setProperty('zoom', crewZoom); style.setProperty('--ui-zoom', crewZoom); }
+  const select = document.querySelector('#zoom');
+  if (select) select.value = String(percent);
+  if (!changed) return percent;
+  zoomMediaRules();
+  for (const watch of zoomWatchers) watch();
+  // What measures the window does it again.
+  globalThis.dispatchEvent?.(new Event('resize'));
+  return percent;
+}
+function setZoom(value) {
+  const percent = showZoom(value);
+  try { localStorage.setItem(crewZoomKey, percent); } catch { /* Not remembered: it still applies here. */ }
+}
+function mountZoom(select) {
+  for (const percent of crewZooms) select.append(new Option(percent + ' %', String(percent)));
+  select.value = String(Math.round(crewZoom * 100));
+  select.onchange = () => setZoom(select.value);
+}
+let storedZoom;
+try { storedZoom = localStorage.getItem(crewZoomKey); } catch { /* Blocked storage means the default. */ }
+showZoom(storedZoom);
+addEventListener('storage', event => { if (event.key === crewZoomKey || event.key === null) showZoom(event.newValue); });
+// zoom:end
 </script>
 <style>
 :root {
@@ -44,7 +104,11 @@ addEventListener('storage', event => { if (event.key === crewSkinKey || event.ke
   --fy-backdrop:rgba(10,10,15,.4); --fy-backdrop-board:#18152570;
   --fy-shadow:0 12px 34px rgba(27,19,49,.15); --fy-shadow-dialog:0 24px 64px -16px rgba(10,10,15,.35); --fy-shadow-float:0 4px 14px -4px rgba(10,10,15,.3);
   --fy-selected:var(--fy-surface); --fy-selected-line:var(--fy-line); --fy-tab-hover:transparent;
+  /* Paper: what is light in every skin, a diagram and a printed plan. */
+  --fy-paper:#fff; --fy-paper-shade:#f4f4f4; --fy-ink:#000; --fy-ink-line:#999;
   --fy-control:32px; --fy-control-sm:28px;
+  /* One hundredth of the window in page pixels, whatever the zoom. */
+  --ui-zoom:1; --dvh:calc(1dvh / var(--ui-zoom)); --vh:calc(1vh / var(--ui-zoom)); --vw:calc(1vw / var(--ui-zoom));
   --fy-r1:6px; --fy-r2:8px; --fy-r4:12px; --fy-r-grip:5px; --fy-pill:999px;
   --fy-font:Gilroy, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --fy-display:Demo, Gilroy, system-ui, sans-serif;
@@ -57,6 +121,7 @@ addEventListener('storage', event => { if (event.key === crewSkinKey || event.ke
   --fy-line:#2b2b2b; --fy-line-2:#454545; --fy-track:#2b2b2b;
   --fy-accent:#4daafc; --fy-accent-hover:#7cc4ff; --fy-accent-soft:#04395e;
   --fy-accent-tint:#1b2b3a; --fy-ok:#89d185; --fy-ok-bg:#1c2f1f; --fy-warn:#e2c08d; --fy-warn-bg:#352a14; --fy-down:#f88070; --fy-down-bg:#3a1d1d;
+  --fy-paper:#fff; --fy-paper-shade:#f4f4f4; --fy-ink:#000; --fy-ink-line:#999;
   --fy-accent-fill:#0078d4; --fy-accent-fill-hover:#026ec1; --fy-on-accent:#fff; --fy-down-fill:#c42b1c;
   --fy-hover:rgba(255,255,255,.06); --fy-hover-2:rgba(255,255,255,.07); --fy-press:rgba(255,255,255,.1); --fy-neutral:rgba(255,255,255,.08); --fy-accent-wash:rgba(77,170,252,.14);
   /* What is picked in a row of choices stands above its track, as a selected row does. */
@@ -77,7 +142,7 @@ addEventListener('storage', event => { if (event.key === crewSkinKey || event.ke
 ::backdrop { --fy-backdrop:rgba(10,10,15,.4); --fy-backdrop-board:#18152570; }
 :root[data-skin=vscode] ::backdrop { --fy-backdrop:rgba(0,0,0,.5); --fy-backdrop-board:rgba(0,0,0,.55); }
 * { box-sizing:border-box; }
-body { margin:0; height:100dvh; display:flex; flex-direction:column; overflow:hidden; background:var(--fy-bg); color:var(--fy-text); font:14px/1.45 var(--fy-font); }
+body { margin:0; height:calc(100 * var(--dvh)); display:flex; flex-direction:column; overflow:hidden; background:var(--fy-bg); color:var(--fy-text); font:14px/1.45 var(--fy-font); }
 button,select,input,textarea { font:inherit; color:inherit; }
 /* Resting field colors stay at type specificity so the :disabled rule outranks them. */
 select,input,textarea { font-size:13px; line-height:20px; color:var(--fy-text); background:var(--fy-surface); }
@@ -106,12 +171,12 @@ small { color:var(--fy-mute); font-size:12px; }
 .project-picker summary { list-style:none; cursor:pointer; }
 .project-picker summary::-webkit-details-marker { display:none; }
 .project-trigger { display:flex; align-items:center; gap:8px; min-height:var(--fy-control); padding:4px 12px; border:1px solid var(--fy-line); border-radius:var(--fy-r2); background:var(--fy-bg); color:var(--fy-text); font-size:13px; line-height:20px; font-weight:500; transition:background-color var(--fy-ease), border-color var(--fy-ease); }
-.project-trigger span { max-width:min(190px,40vw); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.project-trigger span { max-width:min(190px,calc(40 * var(--vw))); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .project-trigger::after { content:""; width:6px; height:6px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:translateY(-2px) rotate(45deg); }
 .project-picker[open] .project-trigger { background:var(--fy-surface); border-color:var(--fy-accent); }
-.project-popover { position:absolute; z-index:10; top:calc(100% + 9px); left:0; width:min(320px,calc(100vw - 118px)); padding:8px; border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-surface); box-shadow:var(--fy-shadow); font-weight:400; }
+.project-popover { position:absolute; z-index:10; top:calc(100% + 9px); left:0; width:min(320px,calc(calc(100 * var(--vw)) - 118px)); padding:8px; border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-surface); box-shadow:var(--fy-shadow); font-weight:400; }
 .project-popover h2 { padding:6px 9px; color:var(--fy-mute); font-size:12px; }
-.project-options { display:grid; gap:2px; max-height:min(250px,40vh); overflow:auto; }
+.project-options { display:grid; gap:2px; max-height:min(250px,calc(40 * var(--vh))); overflow:auto; }
 .project-option { display:flex; justify-content:space-between; gap:8px; padding:8px; border-radius:var(--fy-r2); color:var(--fy-text); font-size:13px; font-weight:500; text-decoration:none; transition:background-color var(--fy-ease); }
 .project-option span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .project-option:hover, .project-option[aria-current=page] { background:var(--fy-bg); color:var(--fy-text); }
@@ -241,7 +306,7 @@ span.pill.line, a.pill { border-radius:var(--fy-r1); }
 .supervisor-input { display:flex; align-items:flex-end; gap:8px; }
 .supervisor-input textarea { flex:1; min-width:0; height:48px; resize:none; padding:4px 8px; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); }
 .supervisor-input [aria-disabled="true"] { opacity:.55; cursor:default; }
-#supervisor-questions { max-height:clamp(32px,12dvh,100px); overflow:auto; margin:0; padding:0; list-style:none; font-size:12px; }
+#supervisor-questions { max-height:clamp(32px,calc(12 * var(--dvh)),100px); overflow:auto; margin:0; padding:0; list-style:none; font-size:12px; }
 #supervisor-questions li { padding:3px 0; white-space:pre-wrap; overflow-wrap:anywhere; }
 #supervisor-questions .pill { margin-right:6px; }
 #supervisor-feedback:empty { display:none; }
@@ -280,7 +345,7 @@ span.pill.line, a.pill { border-radius:var(--fy-r1); }
 summary { cursor:pointer; overflow-wrap:anywhere; }
 .live-crew { border-bottom:1px solid var(--fy-line); padding:0 16px 8px; font-size:13px; }
 .live-crew > summary { padding:8px 0; font-weight:500; }
-.live-crew > ul { max-height:min(200px,28dvh); overflow:auto; margin:0; padding:4px 0 4px 20px; overflow-wrap:anywhere; }
+.live-crew > ul { max-height:min(200px,calc(28 * var(--dvh))); overflow:auto; margin:0; padding:4px 0 4px 20px; overflow-wrap:anywhere; }
 .message { display:flex; gap:10px; align-items:flex-start; margin:0 0 14px; }
 .message.user { flex-direction:row-reverse; }
 .bubble { min-width:0; max-width:100%; background:var(--fy-bg); border-radius:4px var(--fy-r4) var(--fy-r4) var(--fy-r4); padding:10px 12px; flex:0 1 auto; font-size:14px; line-height:22px; }
@@ -496,7 +561,7 @@ details[open] > summary .more::before { content:"Ocultar"; }
 .board-counts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); margin:0; gap:8px; }
 .board-counts > div { padding:8px 10px; background:var(--fy-bg); border-radius:var(--fy-r2); }
 .board-counts dt { font-size:12px; color:var(--fy-mute); }
-.board-counts dd { margin:0; font-weight:600; font-size:clamp(16px,3vw,22px); font-variant-numeric:tabular-nums; }
+.board-counts dd { margin:0; font-weight:600; font-size:clamp(16px,calc(3 * var(--vw)),22px); font-variant-numeric:tabular-nums; }
 #board-items { display:grid; gap:12px; }
 #board-items .card { display:grid; gap:8px; min-width:0; }
 #board-items h3 { margin:0; }
@@ -516,9 +581,9 @@ details[open] > summary .more::before { content:"Ocultar"; }
 #board-feedback:not(:empty), #scheduler-warning { padding:10px 12px; border-radius:var(--fy-r2); background:var(--fy-warn-bg); color:var(--fy-warn); }
 #board-feedback:empty { display:none; }
 #board-confirm { color:var(--fy-text); background:var(--fy-surface); border:1px solid var(--fy-line-2); border-radius:var(--fy-r4);
-  width:min(560px, calc(100vw - 32px)); max-height:85dvh; padding:20px; }
+  width:min(560px, calc(calc(100 * var(--vw)) - 32px)); max-height:calc(85 * var(--dvh)); padding:20px; }
 #board-confirm::backdrop { background:var(--fy-backdrop-board); }
-#board-confirm-list { max-height:35dvh; overflow:auto; padding-inline-start:24px; overflow-wrap:anywhere; }
+#board-confirm-list { max-height:calc(35 * var(--dvh)); overflow:auto; padding-inline-start:24px; overflow-wrap:anywhere; }
 #actions { overflow-wrap:anywhere; align-content:start; }
 #actions > p { margin:0; }
 .action-title, .action-buttons, .action-links { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; }
@@ -547,7 +612,7 @@ details[open] > summary .more::before { content:"Ocultar"; }
   .action-fields dt { margin-top:0; }
 }
 .action-fields code, .action-text { font:12px/1.5 var(--fy-mono); white-space:pre-wrap; overflow-wrap:anywhere; }
-.action-text { margin:0; padding:8px 10px; background:var(--fy-bg); border-radius:var(--fy-r2); max-height:30dvh; overflow:auto; }
+.action-text { margin:0; padding:8px 10px; background:var(--fy-bg); border-radius:var(--fy-r2); max-height:calc(30 * var(--dvh)); overflow:auto; }
 .action-note { margin:0; font-size:12px; color:var(--fy-mute); }
 .action-warning { padding:8px 10px; border-radius:var(--fy-r2); background:var(--fy-warn-bg); color:var(--fy-warn); font-size:12px; }
 .action-card details > summary { width:fit-content; cursor:pointer; color:var(--fy-accent); font-size:13px; }
@@ -556,7 +621,7 @@ details[open] > summary .more::before { content:"Ocultar"; }
 .action-command > div { display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px; }
 .action-command textarea { width:100%; min-width:0; resize:vertical; padding:7px 8px; border:1px solid var(--fy-line); border-radius:var(--fy-r2); background:var(--fy-bg); color:var(--fy-text); font:12px/1.5 var(--fy-mono); overflow-wrap:anywhere; }
 .action-copy-status:empty { display:none; }
-:is(#action-decision,#action-question) { width:min(680px,calc(100vw - 24px)); max-height:calc(100dvh - 24px); padding:0;
+:is(#action-decision,#action-question) { width:min(680px,calc(calc(100 * var(--vw)) - 24px)); max-height:calc(calc(100 * var(--dvh)) - 24px); padding:0;
   border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-surface); color:var(--fy-text); }
 :is(#action-decision,#action-question)::backdrop { background:var(--fy-backdrop); }
 :is(#action-decision,#action-question) > :is(header,footer) { padding:14px 20px; }
@@ -654,9 +719,9 @@ a.stage-step:focus-visible { outline-offset:-2px; }
 .stage-bar:not([hidden]) + .stage-timeline:not([hidden]) { border-top:1px solid var(--fy-line); margin-top:4px; padding-top:8px; }
 .stage-timeline > :not(.gantt) { padding-inline:8px; }
 .stage-timeline > strong { display:block; font-size:15px; line-height:20px; }
-.stage-timeline .gantt { max-height:22dvh; overflow:auto; }
+.stage-timeline .gantt { max-height:calc(22 * var(--dvh)); overflow:auto; }
 /* Asked for, the full timeline gets more room than the one in Seguimiento. */
-.stage-bar:not([hidden]) + .stage-timeline .gantt { max-height:40dvh; }
+.stage-bar:not([hidden]) + .stage-timeline .gantt { max-height:calc(40 * var(--dvh)); }
 .stage-board .board-sync { border-top:1px solid var(--fy-line); padding:8px 8px 0; margin-top:4px; }
 @media(min-width:851px) {
   main:has(> #task-gantt:where([data-open=true]):not([hidden])) { overflow-y:auto; }
@@ -743,7 +808,7 @@ a.stage-step:focus-visible { outline-offset:-2px; }
 #session-controls { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-start; gap:8px 12px; }
 #session-controls[hidden], #session-controls button[hidden] { display:none; }
 #session-feedback:empty { display:none; }
-#start-session { width:min(520px,calc(100vw - 32px)); max-height:calc(100dvh - 32px); padding:24px; border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-surface); color:var(--fy-text); box-shadow:var(--fy-shadow-dialog); }
+#start-session { width:min(520px,calc(calc(100 * var(--vw)) - 32px)); max-height:calc(calc(100 * var(--dvh)) - 32px); padding:24px; border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-surface); color:var(--fy-text); box-shadow:var(--fy-shadow-dialog); }
 #start-session::backdrop { background:var(--fy-backdrop); }
 #start-session form { display:grid; gap:12px; }
 #start-session label { display:grid; gap:4px; font-size:13px; font-weight:500; }
@@ -762,7 +827,7 @@ a.stage-step:focus-visible { outline-offset:-2px; }
 .task-header-copy { flex:0 0 auto; min-width:0; }
 @keyframes queue-motion { to { transform:rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { #review-queue .queue-motion { animation:none; } }
-#operator-chat { position:relative; overflow:visible; min-width:0; display:grid; grid-template-rows:auto auto auto minmax(0,1fr) auto auto auto auto; gap:8px; align-self:start; height:calc(100dvh - 120px); min-height:360px; }
+#operator-chat { position:relative; overflow:visible; min-width:0; display:grid; grid-template-rows:auto auto auto minmax(0,1fr) auto auto auto auto; gap:8px; align-self:start; height:calc(calc(100 * var(--dvh)) - 120px); min-height:360px; }
 #project-nav { min-width:0; overflow-wrap:anywhere; }
 #project-nav > * { flex:none; min-width:0; }
 .shell > #nav-resizer { left:calc(24px + var(--nav-w,220px) + 7px); top:20px; bottom:20px; }
@@ -836,10 +901,10 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
 .operator-thread-label { margin-bottom:6px; font-size:12px; font-weight:600; color:var(--fy-mute); }
 .operator-job[data-selected] { border-color:var(--fy-accent); }
 .operator-job[data-selected] .operator-thread-label { color:var(--fy-accent-hover); }
-#operator-compose textarea, #design-answer textarea { width:100%; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); padding:8px 12px; font-size:13px; resize:vertical; min-height:54px; max-height:18vh; }
+#operator-compose textarea, #design-answer textarea { width:100%; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); padding:8px 12px; font-size:13px; resize:vertical; min-height:54px; max-height:calc(18 * var(--vh)); }
 #operator-compose button[type=submit], #design-send { min-height:var(--fy-control); padding:4px 12px; border:1px solid transparent; border-radius:var(--fy-r2); background:var(--fy-accent-fill); color:var(--fy-on-accent); font-size:13px; line-height:20px; font-weight:500; cursor:pointer; }
 #operator-compose footer { display:flex; align-items:center; justify-content:space-between; gap:6px; }
-#operator-alerts { max-height:12vh; overflow:auto; }
+#operator-alerts { max-height:calc(12 * var(--vh)); overflow:auto; }
 .operator-notice { background:var(--fy-bg); border-radius:var(--fy-r1); padding:4px 8px; font-size:12px; overflow-wrap:anywhere; }
 .operator-log pre { white-space:pre-wrap; }
 #operator-chat[hidden] { display:none; }
@@ -908,7 +973,7 @@ button.pill:active:not(:disabled,[aria-disabled=true]), button.thread-link:activ
 button:disabled, button[aria-disabled="true"] { opacity:.5; cursor:not-allowed; }
 
 /* Top bar */
-#total { max-width:min(420px,32vw); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--fy-mute); font-size:12px; font-weight:400; font-variant-numeric:tabular-nums; }
+#total { max-width:min(420px,calc(32 * var(--vw))); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--fy-mute); font-size:12px; font-weight:400; font-variant-numeric:tabular-nums; }
 .seg label:hover:not(:has(input:checked)) { color:var(--fy-text); }
 .project-trigger:hover { border-color:var(--fy-line-2); background:var(--fy-surface); }
 
@@ -946,7 +1011,7 @@ summary:focus-visible { border-radius:var(--fy-r1); }
 #ticket-menu > summary { display:flex; align-items:center; justify-content:center; width:var(--fy-control); height:var(--fy-control); border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); background:var(--fy-surface); font-size:16px; line-height:1; font-weight:600; }
 #ticket-menu > summary::before { content:none; }
 #ticket-menu[open] > summary { background:var(--fy-accent-soft); border-color:transparent; color:var(--fy-accent-hover); }
-.ticket-menu-panel { position:fixed; z-index:20; width:min(360px,calc(100vw - 32px)); max-height:calc(100dvh - 32px); overflow:auto; overscroll-behavior:contain; display:flex; flex-direction:column; gap:8px; padding:12px; background:var(--fy-surface); border:1px solid var(--fy-line-2); border-radius:var(--fy-r4); box-shadow:var(--fy-shadow); font-size:13px; line-height:20px; overflow-wrap:anywhere; }
+.ticket-menu-panel { position:fixed; z-index:20; width:min(360px,calc(calc(100 * var(--vw)) - 32px)); max-height:calc(calc(100 * var(--dvh)) - 32px); overflow:auto; overscroll-behavior:contain; display:flex; flex-direction:column; gap:8px; padding:12px; background:var(--fy-surface); border:1px solid var(--fy-line-2); border-radius:var(--fy-r4); box-shadow:var(--fy-shadow); font-size:13px; line-height:20px; overflow-wrap:anywhere; }
 .ticket-menu-panel > * { flex:none; min-width:0; }
 .ticket-menu-panel > :not([hidden]) ~ :not([hidden]) { border-top:1px solid var(--fy-line); padding-top:8px; }
 #ticket-menu details > summary { display:flex; align-items:center; min-height:var(--fy-control-sm); font-size:13px; line-height:20px; font-weight:500; color:var(--fy-text); }
@@ -966,7 +1031,7 @@ summary:focus-visible { border-radius:var(--fy-r1); }
 #operator-chat { gap:8px; }
 #operator-chat > .operator-head { position:relative; z-index:1; align-items:center; padding:0 0 8px; background:var(--fy-bg); border-bottom:1px solid var(--fy-line); }
 #operator-chat .operator-head .side-title { margin:0; padding:0; border-top:0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; color:var(--fy-text); }
-#operator-details { position:relative; z-index:1; background:var(--fy-bg); max-height:22dvh; overflow:auto; }
+#operator-details { position:relative; z-index:1; background:var(--fy-bg); max-height:calc(22 * var(--dvh)); overflow:auto; }
 #operator-widget { background:var(--fy-surface); border:1px solid var(--fy-line); border-radius:var(--fy-r4); overflow:hidden; gap:0; }
 #operator-widget .operator-log { padding:4px 12px 12px; scroll-padding-block:8px; }
 .operator-log .message { gap:0; margin:0 0 8px; width:100%; }
@@ -1205,7 +1270,7 @@ html #conversations.with-thread { grid-template-columns:minmax(0,1fr); grid-temp
 #thread-pane .timeline > :is(.message,.system-row,.tool-batch,.activity):first-child { margin-top:0; }
 /* ===== Ticket view: compact chrome so the conversation gets the height ===== */
 main:has(> #conversations:not([hidden])) { overflow-y:auto; gap:8px; }
-main:has(> #conversations:not([hidden])) > #conversations { flex:1 1 auto; min-height:max(55dvh,360px); }
+main:has(> #conversations:not([hidden])) > #conversations { flex:1 1 auto; min-height:max(calc(55 * var(--dvh)),360px); }
 main:has(> #conversations:not([hidden])) > .task-header { flex-direction:row; flex-wrap:wrap; justify-content:flex-start; align-items:center; gap:8px 12px; padding:0 16px; }
 main:has(> #conversations:not([hidden])) .task-header-copy { display:contents; }
 main:has(> #conversations:not([hidden])) :is(h1,#heading-detail,#ticket-state,#lead) { order:1; }
@@ -1226,7 +1291,7 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 #task-evidence { display:flex; flex-wrap:wrap; align-items:center; gap:4px 16px; min-width:0; font-size:13px; }
 #task-evidence:not(:has(> :not([hidden]))) { display:none; }
 #task-pull-requests { margin:0; min-width:0; overflow-wrap:anywhere; }
-#task-inspection { width:min(680px,calc(100vw - 32px)); max-height:calc(100dvh - 32px); padding:20px; border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-surface); color:var(--fy-text); }
+#task-inspection { width:min(680px,calc(calc(100 * var(--vw)) - 32px)); max-height:calc(calc(100 * var(--dvh)) - 32px); padding:20px; border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-surface); color:var(--fy-text); }
 #task-inspection::backdrop { background:var(--fy-backdrop); }
 #task-inspection header, .inspection-row header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 12px; }
 #task-inspection h2, #task-inspection h3, #task-inspection p { margin:0; }
@@ -1275,7 +1340,7 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 }
 /* Design: the conversation with the designer, the plan and the new task. The panel scrolls, so the log keeps its room. */
 /* The design conversation is the main window of its ticket: a chat whose list scrolls above a composer that stays. */
-#design-panel { display:flex; flex-direction:column; min-height:0; height:min(520px,60dvh); background:var(--fy-surface); border:1px solid var(--fy-line); border-radius:var(--fy-r4); overflow:hidden; overflow-wrap:anywhere; }
+#design-panel { display:flex; flex-direction:column; min-height:0; height:min(520px,calc(60 * var(--dvh))); background:var(--fy-surface); border:1px solid var(--fy-line); border-radius:var(--fy-r4); overflow:hidden; overflow-wrap:anywhere; }
 main:has(> #conversations:not([hidden])) > #design-panel { flex:1 1 0; height:auto; min-height:360px; }
 /* It takes the place of the list of conversations. An agent's conversation, or the others when asked, take its place. */
 main:has(> #design-panel:not([hidden]):not([data-others])) > #conversations:not(.with-thread):not([hidden]) { display:none; }
@@ -1332,9 +1397,9 @@ main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { displa
 #design-leftover-why { color:var(--fy-mute); }
 #design-leftover-text { justify-self:stretch; max-height:9em; overflow:auto; padding:8px 12px; border-radius:var(--fy-r2); background:var(--fy-bg); white-space:pre-wrap; overflow-wrap:anywhere; }
 .design-said, :is(#design-message,#design-plan-message,#design-progress,#design-working,#design-leftover-said,#new-task-progress):empty { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
-.design-dialog { width:min(720px,calc(100vw - 32px)); max-height:calc(100dvh - 32px); padding:24px; border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-surface); color:var(--fy-text); overflow:auto; overflow-wrap:anywhere; }
+.design-dialog { width:min(720px,calc(calc(100 * var(--vw)) - 32px)); max-height:calc(calc(100 * var(--dvh)) - 32px); padding:24px; border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-surface); color:var(--fy-text); overflow:auto; overflow-wrap:anywhere; }
 .design-dialog::backdrop { background:var(--fy-backdrop); }
-#design-confirm { width:min(440px,calc(100vw - 32px)); }
+#design-confirm { width:min(440px,calc(calc(100 * var(--vw)) - 32px)); }
 .design-dialog > * + *, .design-dialog form > * + * { margin-top:12px; }
 .design-dialog p { margin-bottom:0; font-size:13px; }
 .design-dialog label { display:grid; gap:4px; font-size:13px; font-weight:500; }
@@ -1343,6 +1408,14 @@ main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { displa
 .design-dialog .dialog-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; padding-top:4px; }
 #design-plan-note, #new-task-message, .design-dialog .design-note { color:var(--fy-down); white-space:pre-wrap; }
 #design-plan-body > * + *, .design-plan-block > * + *, .design-rendered > * + * { margin-top:12px; }
+#design-plan-export { margin-right:auto; }
+/* A diagram is light in every skin, on a sheet of its own. */
+.plan-diagram { margin:0; }
+.plan-diagram > * + * { margin-top:8px; }
+.plan-diagram img { display:block; max-width:100%; height:auto; margin-inline:auto; padding:8px; background:var(--fy-paper); border:1px solid var(--fy-line); border-radius:var(--fy-r2); }
+.plan-diagram summary { cursor:pointer; color:var(--fy-mute); font-size:12px; }
+.plan-diagram pre { margin-bottom:0; white-space:pre-wrap; overflow-wrap:anywhere; }
+.diagram-workbench { position:fixed; top:0; left:-20000px; width:800px; visibility:hidden; }
 .design-view { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .design-view p { margin:0; }
 .design-view button[aria-pressed=true] { background:var(--fy-accent-tint); }
@@ -1361,7 +1434,7 @@ main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { displa
 @media(max-width:1100px) {
   html[data-operator] #open-operator { display:inline-flex; }
   /* Closed, it keeps its layout, so the log keeps its place; hidden, nothing in it can take the focus. */
-  #operator-chat { position:fixed; z-index:30; top:0; right:0; width:min(400px,calc(100vw - 48px)); height:100dvh; min-height:0; overflow:auto; overscroll-behavior:contain; padding:8px 16px 12px; background:var(--fy-bg); border-left:1px solid var(--fy-line-2); grid-template-rows:auto auto auto minmax(120px,1fr) auto auto auto auto; transform:translateX(100%); visibility:hidden; transition:transform var(--fy-ease), visibility 0s var(--fy-ease); }
+  #operator-chat { position:fixed; z-index:30; top:0; right:0; width:min(400px,calc(calc(100 * var(--vw)) - 48px)); height:calc(100 * var(--dvh)); min-height:0; overflow:auto; overscroll-behavior:contain; padding:8px 16px 12px; background:var(--fy-bg); border-left:1px solid var(--fy-line-2); grid-template-rows:auto auto auto minmax(120px,1fr) auto auto auto auto; transform:translateX(100%); visibility:hidden; transition:transform var(--fy-ease), visibility 0s var(--fy-ease); }
   #operator-chat[data-open] { transform:none; visibility:visible; transition:transform var(--fy-ease); }
   #operator-chat #operator-resizer { display:none; }
   #operator-chat button.drawer-close { display:inline-flex; }
@@ -1384,7 +1457,7 @@ main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { displa
   .project-trigger span { max-width:100%; min-width:0; }
   .project-popover { position:fixed; top:auto; left:12px; right:12px; width:auto; margin-top:9px; }
   .shell { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr); padding:8px 12px; }
-  #project-nav { position:fixed; z-index:30; top:0; left:0; width:min(320px,calc(100vw - 48px)); height:100dvh; overscroll-behavior:contain; padding:8px 12px 12px; background:var(--fy-bg); border-right:1px solid var(--fy-line-2); transform:translateX(-100%); visibility:hidden; transition:transform var(--fy-ease), visibility 0s var(--fy-ease); }
+  #project-nav { position:fixed; z-index:30; top:0; left:0; width:min(320px,calc(calc(100 * var(--vw)) - 48px)); height:calc(100 * var(--dvh)); overscroll-behavior:contain; padding:8px 12px 12px; background:var(--fy-bg); border-right:1px solid var(--fy-line-2); transform:translateX(-100%); visibility:hidden; transition:transform var(--fy-ease), visibility 0s var(--fy-ease); }
   #project-nav[data-open] { transform:none; visibility:visible; transition:transform var(--fy-ease); }
   #project-nav button.drawer-close { display:inline-flex; align-self:flex-end; }
   #nav-resizer, #conversation-resizer { display:none; }
@@ -1464,7 +1537,31 @@ main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { displa
   #task-review-result summary, .thread-history > summary, .live-crew > summary, .action-commands > summary { min-height:44px; padding-block:13px; }
   .inspection-row h3 a, #board-items a[data-audit-task] { display:inline-flex; align-items:center; min-height:44px; }
 }
+/* "Exportar PDF": the copy of the plan is all that prints, dark on white whatever the skin or the zoom. While there is
+   no copy, printing the page is as it always was. */
+#plan-print { display:none; }
+@media print {
+  :root:has(> body > #plan-print) { zoom:1 !important; color-scheme:light !important; background:var(--fy-paper); }
+  body:has(> #plan-print) { display:block; height:auto; overflow:visible; background:var(--fy-paper); }
+  body:has(> #plan-print) > :not(#plan-print) { display:none !important; }
+  #plan-print { display:block; color:var(--fy-ink); font:11pt/1.45 system-ui,sans-serif; -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+  #plan-print * { color:var(--fy-ink); }
+  #plan-print h1 { margin:0 0 12px; }
+  #plan-print :is(ul,ol) { padding-left:3em; } /* room for the numbers, which hang outside the list */
+  #plan-print .design-rendered > * + * { margin-top:12px; }
+  #plan-print :is(pre,code) { background:var(--fy-paper-shade); }
+  #plan-print pre { max-height:none; overflow:visible; white-space:pre-wrap; overflow-wrap:anywhere; padding:8px; font-size:9pt; }
+  #plan-print pre code { background:none; }
+  #plan-print table { display:table; width:100%; border-collapse:collapse; }
+  #plan-print :is(th,td) { padding:4px 8px; border:1px solid var(--fy-ink-line); text-align:left; vertical-align:top; overflow-wrap:anywhere; }
+  #plan-print blockquote { border-left-color:var(--fy-ink-line); }
+  #plan-print :is(h1,h3,h4,h5,h6) { break-after:avoid; }
+  #plan-print :is(tr,.plan-diagram) { break-inside:avoid; }
+  #plan-print .plan-diagram img { width:auto; max-height:23cm; border:0; }
+  #plan-print .plan-diagram details { display:none; }
+}
 </style>
+<script id="zoom-media">zoomMediaRules();</script>
 <dialog id="start-session" aria-labelledby="start-title"><form id="start-form">
 <h2 id="start-title">Iniciar sesión</h2>
 <p class="muted">Se ejecuta con Claude en este proyecto y puede editar archivos.</p>
@@ -1481,7 +1578,8 @@ main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { displa
 <div class="brand"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="8" fill="#6e1fff"/><rect x="8" y="8" width="4" height="9" rx="2" fill="#fff"/><rect x="16" y="8" width="4" height="9" rx="2" fill="#fff"/><path d="M10.5 20.5q3.5 2.5 7 0" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg><span>Crew</span><small>Etendo AI</small></div>
 <div class="controls">
 <label class="skin-choice">Apariencia <select id="skin" autocomplete="off"></select></label>
-<script id="skin-mount">mountSkin(document.querySelector('#skin'));</script>
+<label class="skin-choice zoom-choice">Zoom <select id="zoom" autocomplete="off"></select></label>
+<script id="skin-mount">mountSkin(document.querySelector('#skin')); mountZoom(document.querySelector('#zoom'));</script>
 <div class="seg" role="group" aria-label="Qué mostrar">
 <label><input type="checkbox" id="activity" checked> Actividad de herramientas</label>
 <label title="Sigue los mensajes nuevos al final de la conversación"><input type="checkbox" id="live" checked> Seguir mensajes nuevos</label>
@@ -1494,7 +1592,7 @@ main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { displa
 <p id="design-plan-note" role="alert" hidden></p>
 <div class="design-view"><button type="button" id="design-plan-raw" class="pill line sm" aria-pressed="false">Ver texto original</button><p class="design-why">La vista con formato puede ocultar símbolos; lo que se aprueba es el texto original.</p><p id="design-plan-dropped" class="design-why" hidden></p></div>
 <div id="design-plan-body" tabindex="0" role="group" aria-label="Contenido a aprobar"></div>
-<div class="dialog-actions"><button type="button" id="design-plan-close" class="pill line">Cerrar</button><button type="button" id="design-plan-newer" class="pill line" hidden>Ver la versión nueva</button><button type="button" id="design-plan-approve" class="pill soft">Aprobar plan</button></div>
+<div class="dialog-actions"><div id="design-plan-export" class="design-actions"></div><button type="button" id="design-plan-close" class="pill line">Cerrar</button><button type="button" id="design-plan-newer" class="pill line" hidden>Ver la versión nueva</button><button type="button" id="design-plan-approve" class="pill soft">Aprobar plan</button></div>
 </dialog>
 <dialog id="new-task" class="design-dialog" aria-labelledby="new-task-title">
 <h2 id="new-task-title">Nueva tarea</h2>
@@ -1742,6 +1840,7 @@ main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { displa
 <!--__DEEP_CHAT__-->
 <script>
 /*__MARKDOWN__*/
+/*__PLAN_DIAGRAMS__*/
 /*__TICKET_STATUS__*/
 /*__CONVERSATIONS__*/
 /*__OPERATOR_CHAT__*/
@@ -2864,11 +2963,14 @@ boardNode('board-select').onclick = () => {
 };
 boardNode('board-clear').onclick = () => { boardSelected.clear(); renderBoardItems(); showBoardReport(); };
 function downloadBoardFile(content, type, extension) {
+  downloadFile(content, type, 'crew-tablero-' + (boardReport.checkedAt?.slice(0,10) ?? 'informe') + '.' + extension);
+}
+function downloadFile(content, type, name) {
   const file = new Blob([content],{type});
   const url = URL.createObjectURL(file);
   const link = element('a');
   link.href = url;
-  link.download = 'crew-tablero-' + (boardReport.checkedAt?.slice(0,10) ?? 'informe') + '.' + extension;
+  link.download = name;
   document.body.append(link);
   link.click();
   link.remove();
@@ -4896,14 +4998,16 @@ const ticketMenuPanel = document.querySelector('#ticket-menu-panel');
 /** Under its button, or above it without room below; always inside the viewport. */
 function placeTicketMenu() {
   if (!ticketMenu.open) return;
-  const button = ticketMenuButton.getBoundingClientRect();
+  // The rectangle and the window are in screen pixels; the panel is placed in page pixels, which the zoom scales.
+  const zoom = pageZoom(), rect = ticketMenuButton.getBoundingClientRect();
+  const button = {top:rect.top / zoom, bottom:rect.bottom / zoom, right:rect.right / zoom}, height = innerHeight / zoom;
   const gap = 4, edge = 16, content = ticketMenuPanel.scrollHeight + 2;
-  const below = innerHeight - edge - button.bottom - gap, above = button.top - gap - edge;
+  const below = height - edge - button.bottom - gap, above = button.top - gap - edge;
   const top = Math.max(edge, below >= Math.min(content,320) || below >= above ? button.bottom + gap : button.top - gap - Math.min(content,above));
   const width = ticketMenuPanel.offsetWidth;
-  ticketMenuPanel.style.left = Math.max(edge, Math.min(button.right - width, document.documentElement.clientWidth - edge - width)) + 'px';
+  ticketMenuPanel.style.left = Math.max(edge, Math.min(button.right - width, document.documentElement.clientWidth / zoom - edge - width)) + 'px';
   ticketMenuPanel.style.top = top + 'px';
-  ticketMenuPanel.style.maxHeight = (innerHeight - edge - top) + 'px';
+  ticketMenuPanel.style.maxHeight = (height - edge - top) + 'px';
 }
 /** Once the render under way is done: what it drew can move the button or make the panel taller. */
 function placeTicketMenuSoon() {
@@ -6868,7 +6972,7 @@ const operatorPane = document.querySelector('#operator-chat');
   }
   function layoutConversations() {
     const room = split.clientWidth - parseFloat(getComputedStyle(split).columnGap);
-    const stacked = room < 2 * conversation.min || matchMedia('(max-width:850px)').matches;
+    const stacked = room < 2 * conversation.min || matchMedia(zoomedQuery('(max-width:850px)')).matches;
     split.classList.toggle('stacked',stacked);
     if (stacked) return;
     conversation.room = room;
@@ -6885,9 +6989,9 @@ const operatorPane = document.querySelector('#operator-chat');
   }
   const clamp = (pane, value, limit) => Math.round(Math.max(pane.min, Math.min(value,pane.max,limit)));
   function layout() {
-    if (matchMedia('(max-width:850px)').matches) return;
+    if (matchMedia(zoomedQuery('(max-width:850px)')).matches) return;
     // The operator is a column above 1100px only; as a drawer it takes no room, and its saved width waits.
-    const docked = withChat && !matchMedia('(max-width:1100px)').matches;
+    const docked = withChat && !matchMedia(zoomedQuery('(max-width:1100px)')).matches;
     const shown = docked ? panes : [nav];
     const css = getComputedStyle(shell);
     const free = shell.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)
@@ -6920,7 +7024,7 @@ const operatorPane = document.querySelector('#operator-chat');
       document.body.classList.add('operator-resizing');
     });
     bar.addEventListener('pointermove',event => {
-      if (drag?.id === event.pointerId) set(drag.width + pane.direction * (event.clientX - drag.x),false);
+      if (drag?.id === event.pointerId) set(drag.width + pane.direction * (event.clientX - drag.x) / pageZoom(),false);
     });
     function finish(event) {
       if (drag?.id !== event.pointerId) return;
@@ -8303,7 +8407,10 @@ function buildInstructions(box, active, info, role, roleFile) {
   details.append(element('p', 'Los mensajes de sistema o del proveedor y el razonamiento nunca se muestran.'));
   box.append(details);
 }
-function buildMarkdown(node) {
+// `special` may give the element of a node that is shown another way.
+function buildMarkdown(node, special) {
+  const other = typeof special === 'function' ? special(node) : undefined;
+  if (other) return other;
   if (typeof node === 'string') return document.createTextNode(node);
   const [tag, attributes, children] = node;
   const result = document.createElement(tag);
@@ -8314,7 +8421,7 @@ function buildMarkdown(node) {
     result.rel = 'noopener noreferrer';
   }
   if (tag === 'ol' && attributes.start) result.start = Number(attributes.start);
-  result.append(...children.map(buildMarkdown));
+  result.append(...children.map(child => buildMarkdown(child, special)));
   return result;
 }
 const statusLabels = {ok:'Correcto', error:'Falló', pending:'Sin resultado todavía', running:'En ejecución', aborted:'Interrumpido', unknown:'Resultado sin estado'};
@@ -8612,7 +8719,7 @@ async function refresh() {
 }
 // drawer:start
 // Without room for a column, the sidebar and the operator open over the ticket. Only a click or a key moves them.
-const narrowScreen = matchMedia('(max-width:850px)'), mediumScreen = matchMedia('(max-width:1100px)');
+const narrowScreen = screenQuery('(max-width:850px)'), mediumScreen = screenQuery('(max-width:1100px)');
 const backdrop = document.querySelector('#drawer-backdrop');
 const drawers = {
   nav:{panel:document.querySelector('#project-nav'), opener:document.querySelector('#open-nav'), close:document.querySelector('#close-nav'),
@@ -8664,7 +8771,7 @@ addEventListener('keydown',event => {
 // The browser's own Back or Forward shows the page behind. A conversation the page is leaving by itself does not.
 addEventListener('popstate',() => { if (!leaving) setDrawer(''); });
 const controlsBar = document.querySelector('.topbar .controls'), navTools = document.querySelector('#nav-tools');
-const viewSwitches = ['.topbar .skin-choice','.topbar .seg','#total'].map(css => document.querySelector(css));
+const viewSwitches = ['.topbar .skin-choice','.topbar .zoom-choice','.topbar .seg','#total'].map(css => document.querySelector(css));
 const primaryNav = document.querySelector('#primary-nav'), queuePanel = document.querySelector('#review-queue');
 let inMenu = false;
 // The operator button names what a closed drawer hides; its full name has all of it.
@@ -9026,7 +9133,7 @@ function focusComposer(run, view) {
   const elsewhere = active && active !== document.body && !['heading', 'design-title'].includes(active.id) &&
     !active.closest?.('.ticket-list');
   if (run.status !== 'waiting-human' || designOff || elsewhere || designPanel.dataset.others ||
-      globalThis.matchMedia?.('(max-width:850px), (any-pointer:coarse)').matches ||
+      globalThis.matchMedia?.(zoomedQuery('(max-width:850px), (any-pointer:coarse)')).matches ||
       document.querySelector('#design-plan').open || document.querySelector('#design-confirm').open) return;
   designText.focus({preventScroll:true});
 }
@@ -9206,7 +9313,10 @@ globalThis.crewDesignFocus = () => {
 };
 
 const wordsOf = text => text.match(/[\p{L}\p{N}]+/gu) ?? [];
-const leaves = node => typeof node === 'string' ? [node] : node[2].flatMap(leaves);
+/** The fence language of a block that is shown as a diagram. */
+const diagramLanguage = node => node[0] === 'pre' && Object.hasOwn(diagramRenderers, node[1].lang ?? '') ? node[1].lang : undefined;
+// A diagram names its language by being one, and keeps its code a click away: nothing of it is left out.
+const leaves = node => typeof node === 'string' ? [node] : [...(diagramLanguage(node) ? [node[1].lang] : []), ...node[2].flatMap(leaves)];
 /** Whether the formatted view leaves out words of the source: the target of a link, what follows a code fence… */
 function dropsText(source) {
   const shown = new Map();
@@ -9218,6 +9328,88 @@ function dropsText(source) {
     return left < 1;
   });
 }
+
+/** A fenced block with a renderer for its language: its code until the diagram is drawn. */
+function planDiagram(node, diagrams) {
+  const language = diagramLanguage(node);
+  if (!language) return undefined;
+  const source = node[2][0][2][0], figure = element('figure', undefined, 'plan-diagram'), code = element('pre');
+  code.append(element('code', source));
+  figure.append(element('p', 'Dibujando el diagrama…', 'design-why'), code);
+  diagrams.push({figure, code, language, source});
+  return figure;
+}
+
+async function drawPlanDiagram({figure, code, language, source}, index) {
+  const name = 'Diagrama ' + (index + 1) + ' del plan';
+  const asCode = why => figure.replaceChildren(element('p', why, 'design-why'), code);
+  if (index >= diagramLimits.count) return asCode('Hay demasiados diagramas: este se muestra como código.');
+  if (source.length > diagramLimits.source) return asCode('El diagrama es demasiado largo: se muestra como código.');
+  try {
+    const image = await drawDiagram(diagramRenderers[language], source);
+    const picture = element('img');
+    picture.src = image.src;
+    picture.alt = image.title ? name + ': ' + image.title : name;
+    const details = element('details');
+    details.append(element('summary', 'Ver código'), code);
+    figure.replaceChildren(picture, details);
+  } catch { asCode('No se pudo dibujar el diagrama: se muestra su código.'); }
+}
+
+// One at a time, and only while their version of the plan is the one the dialog shows.
+async function drawPlanDiagrams(shown, diagrams) {
+  for (const [index, diagram] of diagrams.entries()) {
+    if (planShown !== shown) return;
+    await drawPlanDiagram(diagram, index);
+  }
+}
+
+const planFileName = task => (String(task).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[.-]+|[.-]+$/g, '').slice(0, 80) || 'tarea') + '-plan';
+
+let printedPlan, preparingPrint = false;
+function unprintPlan() {
+  if (!printedPlan) return;
+  printedPlan.sheet.remove();
+  document.title = printedPlan.title;
+  printedPlan = undefined;
+}
+// The browser's print dialog saves the PDF. It prints a copy of the formatted plan beside the page, which the print
+// styles show alone; the copy, and the title that names the file, go once printing ends.
+async function printPlan(shown) {
+  if (preparingPrint) return;
+  preparingPrint = true;
+  try {
+    await shown.drawn;
+    // Closed or replaced while the diagrams were drawn: this version is no longer the one on screen.
+    if (planShown !== shown) return;
+    unprintPlan();
+    const sheet = element('article', undefined, 'markdown'), copy = shown.rendered.cloneNode(true);
+    sheet.id = 'plan-print';
+    copy.hidden = false;
+    sheet.append(element('h1', 'Plan · ' + shown.task), copy);
+    document.body.append(sheet);
+    printedPlan = {sheet, title:document.title};
+    await Promise.all([...sheet.querySelectorAll('img')].map(picture => picture.decode().catch(() => {})));
+    if (planShown !== shown) return unprintPlan();
+    document.title = planFileName(shown.task);
+    window.addEventListener('afterprint', unprintPlan, {once:true});
+    window.print();
+  } finally { preparingPrint = false; }
+}
+
+// One entry per format. `run` gets the version the dialog shows, and only reads it.
+const planExporters = [
+  {id:'markdown', label:'Exportar Markdown',
+    run:shown => downloadFile(shown.view.plan.text, 'text/markdown;charset=utf-8', planFileName(shown.task) + '.md')},
+  {id:'pdf', label:'Exportar PDF', run:printPlan},
+];
+document.querySelector('#design-plan-export').append(...planExporters.map(({id, label, run}) => {
+  const button = element('button', label, 'pill line');
+  button.type = 'button';
+  button.dataset.exporter = id;
+  button.addEventListener('click', () => { if (planShown) run(planShown); });
+  return button;
+}));
 
 // The plan dialog shows one version and approves exactly that one.
 function showPlan(view, note = '') {
@@ -9245,10 +9437,10 @@ function showPlan(view, note = '') {
   title.id = 'design-plan-block-title';
   const block = element('section', undefined, 'design-plan-block');
   block.setAttribute('aria-labelledby', title.id);
-  const rendered = element('div', undefined, 'design-rendered');
+  const rendered = element('div', undefined, 'design-rendered'), diagrams = [];
   if (header) rendered.append(element('pre', header[1], 'design-header'));
   const text = element('div', undefined, 'design-body markdown');
-  text.append(...parseMarkdown(written).map(buildMarkdown));
+  text.append(...parseMarkdown(written).map(node => buildMarkdown(node, block => planDiagram(block, diagrams))));
   rendered.append(text);
   const raw = element('pre', view.plan.text, 'design-raw');
   raw.hidden = true;
@@ -9261,6 +9453,7 @@ function showPlan(view, note = '') {
     ? 'La vista con formato no muestra parte del texto (por ejemplo, el destino de un enlace). Revisa el texto original.' : '');
   paintPlanDialog();
   if (!planDialog.open) planDialog.showModal();
+  planShown.drawn = drawPlanDiagrams(planShown, diagrams);
 }
 
 function paintPlanDialog() {
@@ -9289,7 +9482,7 @@ function openPlan() {
 document.querySelector('#design-open-plan').addEventListener('click', openPlan);
 document.querySelector('#design-approve').addEventListener('click', openPlan);
 document.querySelector('#design-plan-close').addEventListener('click', () => planDialog.close());
-planDialog.addEventListener('close', () => { if (!planDialog.open) planShown = null; });
+planDialog.addEventListener('close', () => { if (!planDialog.open) { planShown = null; unprintPlan(); } });
 document.querySelector('#design-plan-raw').addEventListener('click', () => {
   if (!planShown) return;
   const button = document.querySelector('#design-plan-raw'), on = button.getAttribute('aria-pressed') !== 'true';

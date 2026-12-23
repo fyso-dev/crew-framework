@@ -779,7 +779,7 @@ function menuPage({width = 1600, height = 1000, button = {top:80, bottom:112, ri
   const ctx = {
     document:{querySelector:selector => node(selector.slice(1)), documentElement:{clientWidth:width}, body,
       get activeElement() { return FakeNode.active }},
-    innerHeight:height, setTimeout:run => timers.push(run),
+    innerHeight:height, setTimeout:run => timers.push(run), pageZoom:() => 1,
     addEventListener:(type, handler, capture) => { (listeners[type] ??= []).push({handler, capture}) },
     ...globals,
   }
@@ -843,6 +843,10 @@ test('the panel stays inside the viewport: under its button, or above it without
   const top = px(low.panel.style.top), height = px(low.panel.style.maxHeight)
   assert.ok(top >= 16 && top + Math.min(500 + 2, height) <= 760, String(top))
   assert.ok(top + height <= 844 - 16)
+  // Under a zoom the button and the window are measured in screen pixels and the panel is placed in page pixels.
+  const zoomedIn = menuPage({width:2000, height:1250, button:{top:100, bottom:140, right:1962.5}, globals:{pageZoom:() => 1.25}})
+  zoomedIn.open()
+  assert.deepEqual([px(zoomedIn.panel.style.left), px(zoomedIn.panel.style.top), px(zoomedIn.panel.style.maxHeight)], [1210, 116, 868])
   // It follows its button when the page scrolls or the window changes, not when the panel itself scrolls.
   wide.summary.getBoundingClientRect = () => ({top:40, bottom:72, right:1570})
   wide.emit('scroll', {target:wide.panel})

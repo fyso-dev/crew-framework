@@ -1,10 +1,10 @@
 // Serves the dashboard page over invented ticket states, read only.
 import { createHash } from 'node:crypto'
-import { realpath } from 'node:fs/promises'
+import { readFile, realpath } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { pathToFileURL } from 'node:url'
 
-import { template } from './server.mjs'
+import { contentSecurityPolicy, mermaidBundle, template } from './server.mjs'
 import { designSamples, operatorSample, samples } from './ticket-samples.mjs'
 
 const page = template.replace('<!--__DEEP_CHAT__-->', '')
@@ -12,16 +12,18 @@ const page = template.replace('<!--__DEEP_CHAT__-->', '')
 
 export async function startPreview({port = 0} = {}) {
   const waiting = new Set()
+  const library = await readFile(mermaidBundle)
   const server = createServer((req, res) => {
     const send = (status, type, body, headers = {}) => {
       res.writeHead(status, {'Content-Type':type, 'Cache-Control':'no-store', 'X-Content-Type-Options':'nosniff',
-        'Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'", ...headers})
+        'Content-Security-Policy':contentSecurityPolicy, ...headers})
       res.end(body)
     }
     // Held without an answer, to show an answer on its way. Nothing is read or stored.
     if (req.method === 'POST' && req.url === '/design-sending/flow-design-decision') return void req.resume()
     if (req.method !== 'GET') return send(403, 'text/plain', 'Forbidden')
     const [path, query] = req.url.split('?')
+    if (/^\/[a-z-]+\/vendor\/mermaid\.min\.js$/.test(path)) return send(200, 'text/javascript; charset=utf-8', library)
     const [, name, feed] = /^\/([a-z-]+)\/(events|operator-updates|flow-design)?$/.exec(path) ?? []
     const designed = name && Object.hasOwn(designSamples, name) ? designSamples[name] : undefined
     if (!name || !(designed || Object.hasOwn(samples, name)) || (feed === 'flow-design' && !designed))

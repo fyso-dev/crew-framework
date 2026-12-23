@@ -30,7 +30,9 @@ test('Markdown never produces unsafe elements or links', () => {
   const allowed = new Set(['p','a','code','pre','strong','em','del','table','thead','tbody','tr','th','td','ul','ol','li','blockquote','hr','h3','h4','h5','h6'])
   for (const [tag, attributes] of nodes) {
     assert.ok(allowed.has(tag), tag)
-    assert.deepEqual(Object.keys(attributes).filter(name => !['href','start'].includes(name)), [])
+    assert.deepEqual(Object.keys(attributes).filter(name => !['href','start','lang'].includes(name)), [])
+    // The language of a fence is one plain word, never set on an element as it is.
+    if (attributes.lang !== undefined) assert.match(attributes.lang, /^[\w+-]+$/)
     if (attributes.href) assert.match(attributes.href, /^https?:\/\//)
   }
   assert.ok(JSON.stringify(parseMarkdown('<script>x</script>')).includes('<script>x</script>'), 'kept as text')

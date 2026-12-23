@@ -26,6 +26,8 @@ parent: ABC-1
 
 Include a field only when the project uses it. Then write these sections: Goal; Approach and alternatives; Acceptance criteria; Steps; Tests; Risks; Out of scope; Decisions. Acceptance criteria must be observable. Record under Decisions what the person chose.
 
+When a flow, a state or a relation between data is clearer drawn, add a fenced `mermaid` block. Keep the text sufficient by itself: some trackers show only the source of the diagram.
+
 ## Ending a turn
 
 End every turn in exactly one of these four ways. The result line is the last line of the output and appears once.

@@ -718,7 +718,7 @@ test('the ticket chat lives in the operator panel, titled Operador with YOLO bes
 test('in a drawer the panel is as tall as the screen and the log takes what is left, never less than a few lines', async () => {
   const page = await readFile(new URL('./index.html', import.meta.url), 'utf8')
   const drawer = /@media\(max-width:1100px\) \{[\s\S]*?#operator-chat \{ ([^}]*)\}/.exec(page)?.[1]
-  assert.match(drawer, /height:100dvh/)
+  assert.match(drawer, /height:calc\(100 \* var\(--dvh\)\)/)
   assert.match(drawer, /grid-template-rows:auto auto auto minmax\(120px,1fr\) auto auto auto auto/)
   assert.match(drawer, /overflow:auto/)
 })
