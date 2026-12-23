@@ -319,6 +319,10 @@ if (command === 'ui') {
   const { startDagu } = await import('./crew-ui/dagu-service.mjs')
   const port = options.get('--port')
   process.exitCode = await startDagu(stateRoot,port === undefined ? args : ['--port',port,...args])
+} else if (command === 'insights') {
+  // Read-only report computed from flows and native transcripts; it writes only under .crew/optimization (or --out) and logs nothing.
+  const { insightsCli } = await import('./crew-ui/insights.mjs')
+  process.exitCode = insightsCli(stateRoot, args)
 } else if (command === 'show') {
   const { showContext } = await import('./crew-ui/context.mjs')
   await showContext(stateRoot, session, args)

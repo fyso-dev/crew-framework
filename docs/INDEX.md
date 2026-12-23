@@ -17,4 +17,6 @@
 
 [Task flows](flows.md) describes the operator contract. [Dagu](dagu.md) covers workflow orchestration and recovery.
 
+[Usage insights](insights.md) defines the deterministic metrics, rules file and `crew insights --ticket` fact sheet that feed token-saver and continuous improvement.
+
 [Delivery inspection](delivery.md) explains per-PR status and evidence. [Repository preview](launch-adapters.md#repository-preparation-preview) covers local readiness before preparing a checkout.
