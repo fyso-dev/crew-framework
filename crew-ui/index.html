@@ -1254,6 +1254,8 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 .design-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .design-actions:not(:has(> :not([hidden]))) { display:none; }
 #design-panel .design-why { flex-basis:100%; color:var(--fy-mute); font-size:13px; }
+/* Live regions stay in the page while empty, so that what is written in them later is announced. */
+.design-said, :is(#design-message,#design-progress,#new-task-progress):empty { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
 .design-dialog { width:min(720px,calc(100vw - 32px)); max-height:calc(100dvh - 32px); padding:24px; border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-surface); color:var(--fy-text); overflow:auto; overflow-wrap:anywhere; }
 .design-dialog::backdrop { background:var(--fy-backdrop); }
 #design-confirm { width:min(440px,calc(100vw - 32px)); }
@@ -1264,10 +1266,17 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 .design-dialog textarea { resize:vertical; }
 .design-dialog .dialog-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; padding-top:4px; }
 #design-plan-note, #new-task-message, .design-dialog .design-note { color:var(--fy-down); white-space:pre-wrap; }
-#design-plan-body > * + * { margin-top:12px; }
+#design-plan-body > * + *, .design-plan-block > * + *, .design-rendered > * + * { margin-top:12px; }
+.design-view { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.design-view button[aria-pressed=true] { background:var(--fy-accent-tint); }
+.design-dialog .design-why { color:var(--fy-mute); }
+.design-plan-block { padding:12px; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); }
+.design-plan-block > h3 { color:var(--fy-mute); font-size:12px; }
+.design-raw { white-space:pre-wrap; font-size:12px; }
 #design-plan-body .design-header { margin-bottom:0; padding:8px 12px; border-radius:var(--fy-r2); background:var(--fy-bg); white-space:pre-wrap; font-size:12px; }
 #design-plan-body table { width:100%; border-collapse:collapse; font-size:13px; }
 #design-plan-body :is(th,td) { padding:4px 8px; border:1px solid var(--fy-line); text-align:left; vertical-align:top; white-space:pre-wrap; }
+#design-plan-body .design-changes :is(th,td:first-child) { white-space:nowrap; overflow-wrap:normal; }
 #new-task-open { display:grid; gap:12px; }
 .request-card { display:grid; gap:8px; padding:12px; border-radius:var(--fy-r2); background:var(--fy-warn-bg); }
 .request-card :is(h3,p) { margin:0; }
@@ -1385,17 +1394,19 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 <dialog id="design-plan" class="design-dialog" aria-labelledby="design-plan-title">
 <h2 id="design-plan-title">Plan para aprobar</h2>
 <p id="design-plan-note" role="alert" hidden></p>
-<div id="design-plan-body" tabindex="0" role="group" aria-label="Texto del plan"></div>
+<div class="design-view"><button type="button" id="design-plan-raw" class="pill line sm" aria-pressed="false">Ver texto original</button><p id="design-plan-dropped" class="design-why" hidden></p></div>
+<div id="design-plan-body" tabindex="0" role="group" aria-label="Contenido a aprobar"></div>
 <div class="dialog-actions"><button type="button" id="design-plan-close" class="pill line">Cerrar</button><button type="button" id="design-plan-newer" class="pill line" hidden>Ver la versión nueva</button><button type="button" id="design-plan-approve" class="pill soft">Aprobar plan</button></div>
 </dialog>
 <dialog id="new-task" class="design-dialog" aria-labelledby="new-task-title">
 <h2 id="new-task-title">Nueva tarea</h2>
 <div id="new-task-open" hidden></div>
 <form id="new-task-form" novalidate>
-<label>Requerimiento<textarea id="new-task-text" rows="6" maxlength="20000" required></textarea></label>
-<label>Issue existente (opcional)<input id="new-task-issue" maxlength="200" autocomplete="off"></label>
+<label>Requerimiento<textarea id="new-task-text" rows="6" required></textarea></label>
+<label>Ticket existente (opcional)<input id="new-task-issue" maxlength="200" autocomplete="off"></label>
 <label id="new-task-flow-row" hidden>Flujo<select id="new-task-flow"></select></label>
 <p id="new-task-message" role="alert" hidden></p>
+<p id="new-task-progress" class="design-why" role="status"></p>
 <div class="dialog-actions"><button type="button" id="new-task-close" class="pill line">Cerrar</button><button type="submit" id="new-task-submit" class="pill soft">Crear tarea</button></div>
 </form>
 </dialog>
@@ -1432,7 +1443,7 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 <section id="review-queue" aria-label="Cola de revisión" hidden></section></aside>
 <div id="nav-resizer" role="separator" aria-orientation="vertical" aria-controls="project-nav" aria-label="Ancho de navegación" tabindex="0" title="Arrastra para ajustar el ancho. Doble clic o Enter para restablecer"></div>
 <main>
-<div class="page-head task-header"><div class="task-header-copy"><h1 id="heading">Tu equipo está en marcha</h1><span id="heading-detail" hidden></span><span id="ticket-state" class="pill" hidden></span><p class="lead" id="lead"></p><div id="task-evidence"><p id="task-pull-requests" hidden></p><button id="inspect-delivery" type="button" class="pill line sm" aria-haspopup="dialog" hidden>Revisar entrega</button><div id="task-review-result" hidden></div></div><div id="ticket-worktree" hidden aria-live="polite"></div></div>
+<div class="page-head task-header"><div class="task-header-copy"><h1 id="heading" tabindex="-1">Tu equipo está en marcha</h1><span id="heading-detail" hidden></span><span id="ticket-state" class="pill" hidden></span><p class="lead" id="lead"></p><div id="task-evidence"><p id="task-pull-requests" hidden></p><button id="inspect-delivery" type="button" class="pill line sm" aria-haspopup="dialog" hidden>Revisar entrega</button><div id="task-review-result" hidden></div></div><div id="ticket-worktree" hidden aria-live="polite"></div></div>
 <div id="ticket-actions"><div id="ticket-controls"><button type="button" class="pill warn" id="note-warning" hidden>Nota sin guardar</button><div id="task-queue-controls" hidden></div><div id="session-controls" hidden><label id="task-editor" hidden><span id="task-key"></span> <select id="task-status"></select></label><button id="verify-merge" type="button" class="pill soft" hidden>Verificar merge y cerrar</button><small id="session-feedback" role="status"></small><button type="button" class="pill soft" id="open-start-session" aria-haspopup="dialog" hidden>Iniciar</button></div></div>
 <details id="ticket-menu" hidden><summary id="ticket-menu-button" aria-label="Más opciones del ticket" title="Más opciones del ticket">⋯</summary>
 <div id="ticket-menu-panel" class="ticket-menu-panel"><small id="flow-lock" hidden></small><button id="inspect-repositories" type="button" class="pill line sm" aria-haspopup="dialog" hidden>Ver plan de repositorios</button><details id="personal-note" hidden>
@@ -1446,9 +1457,11 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 <section id="ticket-notice" hidden></section>
 <section id="design-panel" hidden aria-labelledby="design-title">
 <header class="design-head"><h2 id="design-title" tabindex="-1">Diseño</h2><span id="design-status" class="pill sm warn"></span><button type="button" id="design-refresh" class="pill line sm">Actualizar</button></header>
-<p id="design-message" role="status" hidden></p>
+<p id="design-message" role="status"></p>
+<p id="design-progress" class="design-why" role="status"></p>
+<p id="design-said" class="design-said" role="status"></p>
 <div id="design-conversation" role="group" tabindex="0" aria-label="Conversación con el diseñador" hidden></div>
-<form id="design-answer" novalidate><label for="design-text">Tu respuesta</label><textarea id="design-text" rows="2" maxlength="4000"></textarea><button type="submit" id="design-send" class="pill soft sm" title="Ctrl+Enter">Enviar</button></form>
+<form id="design-answer" novalidate><label for="design-text">Tu respuesta</label><textarea id="design-text" rows="2"></textarea><button type="submit" id="design-send" class="pill soft sm" title="Ctrl+Enter" aria-describedby="design-send-why">Enviar</button><p id="design-send-why" class="design-why" hidden></p></form>
 <div id="design-plan-row" class="design-actions" hidden><strong>Plan</strong><button type="button" id="design-open-plan" class="pill line sm">Ver plan</button><button type="button" id="design-approve" class="pill soft sm" aria-describedby="design-approve-why">Aprobar plan</button><p id="design-approve-why" class="design-why" hidden></p></div>
 <div class="design-actions"><button type="button" id="design-publish" class="pill soft sm" hidden>Reintentar publicación</button><button type="button" id="design-restore" class="pill line sm" hidden>Restaurar plan aprobado</button><button type="button" id="design-discard" class="pill danger sm" hidden>Descartar</button></div>
 </section>
@@ -7975,7 +7988,11 @@ const newTaskText = document.querySelector('#new-task-text');
 const newTaskIssue = document.querySelector('#new-task-issue');
 const newTaskFlow = document.querySelector('#new-task-flow');
 const designDrafts = new Map(), designMessages = new Map(), issueDrafts = new Map(), requestMessages = new Map();
-const designBusy = new Set();
+// What is running now, by task, by request id or ':new', with what to say about it.
+const designBusy = new Map();
+// Answers sent whose reply never came, and the last designer message seen of each task.
+const lostAnswers = new Map(), heard = new Map();
+const progressOf = {answer:'Enviando…', approve:'Aprobando…', publish:'Publicando…', restore:'Restaurando…', discard:'Descartando…'};
 const fieldNames = {title:'Título', type:'Tipo', labels:'Etiquetas', parent:'Padre'};
 let designShown = {}, designSequence = 0, planShown = null, confirmed = null;
 
@@ -7990,6 +8007,8 @@ async function designRequest(path, body) {
 // Without a reply nothing says whether the action happened.
 const failureText = error => error.status ? error.message : 'No se recibió respuesta de Crew. Revisa el estado antes de repetir.';
 const say = (node, text) => { node.textContent = text ?? ''; node.hidden = !text; };
+// A live region is written only when its text changes, or every repaint would read it out again.
+const tell = (node, text) => { if (node.textContent !== (text ?? '')) node.textContent = text ?? ''; };
 
 function designRun() { return (flows ?? []).find(run => run.task === selected); }
 function hasDesign(run) {
@@ -7997,7 +8016,7 @@ function hasDesign(run) {
   return run.status === 'waiting-human' || Boolean(run.canRestorePlan) || Boolean(run.steps?.[run.step - 1]?.interactive);
 }
 const designKey = run => JSON.stringify([run.task, run.status, run.attemptId, run.humanWait?.round, run.humanWait?.planReady,
-  Boolean(run.canRestorePlan)]);
+  Boolean(run.canRestorePlan), run.publishError]);
 
 function loadDesign(run) {
   const task = run.task, key = designKey(run);
@@ -8030,6 +8049,7 @@ function renderDesignPanel(visible) {
   if (switched) {
     designPanel.dataset.task = run.task;
     planDialog.close(); confirmDialog.close();
+    tell(document.querySelector('#design-said'), '');
   }
   if (switched || designText.dataset.task !== run.task) {
     designText.dataset.task = run.task;
@@ -8045,7 +8065,7 @@ function approvable(run, view) {
   if (view.planError) return view.planError;
   if (view.missing?.length) return 'Faltan campos obligatorios en el plan: ' + view.missing.join(', ') + '.';
   if (view.issueError) return view.issueError;
-  if (view.issue && !view.issueDigest) return 'No se pudo leer el issue. Actualiza para volver a intentar.';
+  if (view.issue && !view.issueDigest) return 'No se pudo leer el ticket. Actualiza para volver a intentar.';
   if (view.publishError?.canRetry) return 'El plan ya está aprobado.';
   return '';
 }
@@ -8071,9 +8091,19 @@ function paintDesign() {
   const status = document.querySelector('#design-status');
   status.textContent = flowStates[run.status] ?? run.status;
   status.className = 'pill sm ' + (flowTones[run.status] ?? '');
-  const message = designMessages.get(run.task);
-  say(document.querySelector('#design-message'), message ?? designShown.error ??
+  // An answer whose reply was lost did arrive if the conversation has it and its question is no longer open.
+  const lost = lostAnswers.get(run.task);
+  if (lost && view?.conversation?.some(entry => entry.by === 'owner' && entry.round === lost.round && entry.text === lost.text) &&
+      !(waiting && run.humanWait?.round === lost.round)) {
+    lostAnswers.delete(run.task); designMessages.delete(run.task); dropDraft(run.task, lost.text);
+  }
+  let message = designMessages.get(run.task);
+  // A later question makes an earlier failure old news.
+  if (message && run.humanWait?.round > message.round) { designMessages.delete(run.task); message = undefined; }
+  tell(document.querySelector('#design-message'), message?.text ?? designShown.error ??
     (!view ? 'Cargando el diseño…' : view.publishError?.message ?? view.issueError ?? view.planError));
+  tell(document.querySelector('#design-progress'), designBusy.get(run.task));
+  if (view) announce(run.task, view.conversation);
 
   const conversation = document.querySelector('#design-conversation');
   const signature = JSON.stringify([run.task, view?.conversation, waiting && run.humanWait?.round]);
@@ -8090,6 +8120,7 @@ function paintDesign() {
   const send = document.querySelector('#design-send');
   send.disabled = !waiting || !view;
   send.setAttribute('aria-disabled', String(busy));
+  say(document.querySelector('#design-send-why'), send.disabled ? whyNoAnswer(run, view) : '');
 
   const plan = document.querySelector('#design-plan-row');
   plan.hidden = !view?.plan;
@@ -8107,28 +8138,63 @@ function paintDesign() {
   if (changed) conversation.scrollTop = conversation.lastElementChild?.offsetTop ?? 0;
 }
 
+function dropDraft(task, text) {
+  // Only what was sent is cleared: whatever was typed meanwhile stays.
+  if (designDrafts.get(task) !== text) return;
+  designDrafts.delete(task);
+  if (designText.dataset.task === task) designText.value = '';
+}
+
+// The first read of a conversation is not news; what the designer adds afterwards is.
+function announce(task, conversation) {
+  const last = (conversation ?? []).filter(entry => entry.by !== 'owner').at(-1);
+  const mark = last ? last.round + ' ' + last.at : '', before = heard.get(task);
+  if (mark === before) return;
+  heard.set(task, mark);
+  if (before !== undefined && last) tell(document.querySelector('#design-said'), 'Nuevo mensaje del diseñador: ' + last.text.slice(0, 300));
+}
+
+function whyNoAnswer(run, view) {
+  if (!view) return designShown.error ? 'No se pudo leer el diseño. Usa «Actualizar».' : '';
+  if (run.status === 'queued' || run.status === 'running') return 'El diseñador está trabajando. Podrás enviar cuando pregunte.';
+  return run.status === 'blocked' ? 'El diseño está detenido.' : 'El diseño no está esperando una respuesta.';
+}
+
+// After an action its control may be gone. Focus moves only if the person has not gone somewhere else meanwhile.
+function restoreFocus(task) {
+  const active = document.activeElement;
+  if (selected !== task || (active === designText && designText.value.trim())) return;
+  if (active && active !== document.body && ![designPanel, planDialog, confirmDialog].some(area => area.contains(active))) return;
+  document.querySelector(designPanel.hidden ? '#heading' : '#design-title').focus();
+}
+
 // Every action is for what is on screen: the attempt that was shown, not the newest one of the feed.
 async function decide(action, extra = {}) {
   const run = designRun();
   if (!run || designBusy.has(run.task)) return;
   const task = run.task, view = designShown.task === task ? designShown.view : undefined;
   const attemptId = extra.attemptId ?? view?.attemptId ?? run.attemptId ?? null;
-  designBusy.add(task); designMessages.delete(task); paintDesign();
+  const round = run.humanWait?.round;
+  designBusy.set(task, progressOf[action]); designMessages.delete(task); paintDesign(); paintPlanDialog();
   let result, failure;
   try {
     result = await designRequest('flow-design-decision', {task, attemptId, action, ...extra});
     if (result.status === 'blocked') failure = result.reason || 'El flujo quedó bloqueado.';
     else if (result.publishError) failure = result.publishError.message;
-  } catch (error) { failure = failureText(error); }
+  } catch (error) {
+    failure = failureText(error);
+    if (!error.status && action === 'answer') lostAnswers.set(task, {text:extra.text, round});
+  }
   designBusy.delete(task);
-  if (failure) designMessages.set(task, failure);
-  // Read it again, keeping what is on screen until the answer arrives. The reload may start that read itself.
-  designShown = {task, view:designShown.task === task ? designShown.view : undefined};
-  designSequence++;
+  if (failure) designMessages.set(task, {text:failure, round});
+  // Read it again, keeping what is on screen until the answer arrives. The reload may start that read itself. The read
+  // of another ticket, if one is on its way, is left alone.
+  if (designShown.task === task) { designShown = {task, view:designShown.view}; designSequence++; }
   await reload().catch(() => {});
   const current = designRun();
   if (current?.task === task && !designPanel.hidden) await (designShown.read ?? (hasDesign(current) ? loadDesign(current) : undefined));
   paintDesign();
+  paintPlanDialog();
   return {result, failure, task};
 }
 
@@ -8136,18 +8202,16 @@ async function sendAnswer() {
   const run = designRun(), text = designText.value;
   if (!run || run.status !== 'waiting-human' || designBusy.has(run.task) || designShown.task !== run.task || !designShown.view) return;
   if (!text.trim() || new TextEncoder().encode(text).length > 4000) {
-    designMessages.set(run.task, text.trim() ? 'La respuesta supera los 4000 bytes. Acórtala.' : 'Escribe una respuesta.');
+    designMessages.set(run.task, {text:text.trim() ? 'La respuesta supera los 4000 bytes. Acórtala.' : 'Escribe una respuesta.',
+      round:run.humanWait?.round});
     paintDesign(); designText.focus();
     return;
   }
   const done = await decide('answer', {text});
   if (!done || done.failure) return;
-  // Only what was sent is cleared: whatever was typed meanwhile stays.
-  if (designDrafts.get(done.task) === text) {
-    designDrafts.delete(done.task);
-    if (designText.dataset.task === done.task) designText.value = '';
-  }
-  document.querySelector('#design-title').focus();
+  lostAnswers.delete(done.task);
+  dropDraft(done.task, text);
+  restoreFocus(done.task);
 }
 
 designText.addEventListener('input', () => { designDrafts.set(designText.dataset.task, designText.value); });
@@ -8162,6 +8226,20 @@ document.querySelector('#design-refresh').addEventListener('click', () => {
   loadDesign(run);
 });
 
+const wordsOf = text => text.match(/[\p{L}\p{N}]+/gu) ?? [];
+const leaves = node => typeof node === 'string' ? [node] : node[2].flatMap(leaves);
+/** Whether the formatted view leaves out words of the source: the target of a link, what follows a code fence… */
+function dropsText(source) {
+  const shown = new Map();
+  for (const word of wordsOf(parseMarkdown(source).flatMap(leaves).join(' '))) shown.set(word, (shown.get(word) ?? 0) + 1);
+  // The browser draws the number of a list item, so it is not among the text.
+  return wordsOf(source.replace(/^([ \t>]*)\d{1,9}[.)](?=\s)/gm, '$1')).some(word => {
+    const left = shown.get(word) ?? 0;
+    shown.set(word, left - 1);
+    return left < 1;
+  });
+}
+
 // The plan dialog shows one version and approves exactly that one.
 function showPlan(view, note = '') {
   const run = designRun();
@@ -8170,9 +8248,9 @@ function showPlan(view, note = '') {
   const parts = [];
   // The header is what the publication writes to the issue, so it is shown as written.
   const header = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(view.plan.text);
-  if (header) parts.push(element('pre', header[1], 'design-header'));
+  const written = header ? view.plan.text.slice(header[0].length) : view.plan.text;
   if (view.changes?.length) {
-    const table = element('table'), row = (cells, tag) => {
+    const table = element('table', undefined, 'design-changes'), row = (cells, tag) => {
       const line = element('tr');
       line.append(...cells.map(cell => element(tag, cell)));
       return line;
@@ -8180,13 +8258,28 @@ function showPlan(view, note = '') {
     const value = item => (Array.isArray(item) ? item.join(', ') : item) || '(vacío)';
     table.append(row(['Campo', 'Actual', 'Nuevo'], 'th'), ...view.changes.map(change =>
       row([fieldNames[change.field] ?? change.field, value(change.from), value(change.to)], 'td')));
-    parts.push(element('h3', 'Cambios en el issue'), table);
+    parts.push(element('h3', 'Cambios en el ticket'), table);
   }
   if (view.missing?.length) parts.push(element('p', 'Faltan campos obligatorios en el plan: ' + view.missing.join(', ') + '.'));
+  // The agent's text has a block of its own, so that nothing in it passes for what Crew says above.
+  const title = element('h3', 'Texto del plan');
+  title.id = 'design-plan-block-title';
+  const block = element('section', undefined, 'design-plan-block');
+  block.setAttribute('aria-labelledby', title.id);
+  const rendered = element('div', undefined, 'design-rendered');
+  if (header) rendered.append(element('pre', header[1], 'design-header'));
   const text = element('div', undefined, 'design-body markdown');
-  text.append(...parseMarkdown(header ? view.plan.text.slice(header[0].length) : view.plan.text).map(buildMarkdown));
-  parts.push(text);
+  text.append(...parseMarkdown(written).map(buildMarkdown));
+  rendered.append(text);
+  const raw = element('pre', view.plan.text, 'design-raw');
+  raw.hidden = true;
+  block.append(title, rendered, raw);
+  parts.push(block);
   body.replaceChildren(...parts);
+  Object.assign(planShown, {rendered, raw});
+  document.querySelector('#design-plan-raw').setAttribute('aria-pressed', 'false');
+  say(document.querySelector('#design-plan-dropped'), dropsText(written)
+    ? 'La vista con formato no muestra parte del texto (por ejemplo, el destino de un enlace). Revisa el texto original.' : '');
   paintPlanDialog();
   if (!planDialog.open) planDialog.showModal();
 }
@@ -8196,12 +8289,18 @@ function paintPlanDialog() {
   const run = designRun(), view = designShown.task === planShown.task ? designShown.view : undefined;
   const newer = Boolean(view?.plan) && (view.plan.sha256 !== planShown.sha256 || view.attemptId !== planShown.attemptId ||
     view.issueDigest !== planShown.issueDigest);
-  const why = newer ? 'Hay una versión más nueva del plan o del issue.' : approvable(run, view ?? planShown.view);
-  say(document.querySelector('#design-plan-note'), planShown.note || why);
-  document.querySelector('#design-plan-newer').hidden = !newer;
-  const approve = document.querySelector('#design-plan-approve');
+  const unread = !view && designShown.task === planShown.task && designShown.error;
+  const why = newer ? 'Hay una versión más nueva del plan o del ticket.'
+    : unread ? unread + ' Cierra este diálogo y usa «Actualizar».' : approvable(run, view ?? planShown.view);
+  // What is true now outranks the reason an earlier click was refused.
+  say(document.querySelector('#design-plan-note'), newer || unread ? why : planShown.note || why);
+  const later = document.querySelector('#design-plan-newer');
+  later.hidden = !newer;
+  if (!newer && document.activeElement === later) document.querySelector('#design-plan-body').focus();
+  const approve = document.querySelector('#design-plan-approve'), busy = designBusy.has(planShown.task);
+  approve.textContent = busy ? 'Aprobando…' : 'Aprobar plan';
   approve.disabled = Boolean(why) || !view;
-  approve.setAttribute('aria-disabled', String(designBusy.has(planShown.task)));
+  approve.setAttribute('aria-disabled', String(busy));
 }
 
 function openPlan() {
@@ -8212,13 +8311,22 @@ document.querySelector('#design-open-plan').addEventListener('click', openPlan);
 document.querySelector('#design-approve').addEventListener('click', openPlan);
 document.querySelector('#design-plan-close').addEventListener('click', () => planDialog.close());
 planDialog.addEventListener('close', () => { if (!planDialog.open) planShown = null; });
+document.querySelector('#design-plan-raw').addEventListener('click', () => {
+  if (!planShown) return;
+  const button = document.querySelector('#design-plan-raw'), on = button.getAttribute('aria-pressed') !== 'true';
+  button.setAttribute('aria-pressed', String(on));
+  planShown.raw.hidden = !on;
+  planShown.rendered.hidden = on;
+});
 document.querySelector('#design-plan-newer').addEventListener('click', () => { if (designShown.view?.plan) showPlan(designShown.view); });
 document.querySelector('#design-plan-approve').addEventListener('click', async event => {
   if (!event.isTrusted || !planShown || designRun()?.task !== planShown.task || designBusy.has(planShown.task)) return;
   const {attemptId, sha256, issueDigest} = planShown;
   const done = await decide('approve', {attemptId, sha256, ...(issueDigest ? {issueDigest} : {})});
-  if (!done || !planShown || planShown.task !== done.task) return;
-  if (!done.failure || done.result?.publishError) return planDialog.close();
+  if (!done) return;
+  // The render of the new state may have closed the dialog already.
+  if (!planShown || planShown.task !== done.task) return done.failure ? undefined : restoreFocus(done.task);
+  if (!done.failure || done.result?.publishError) { planDialog.close(); return restoreFocus(done.task); }
   // Refused: show what there is now, with the reason. Approving it takes another click.
   const view = designShown.task === done.task ? designShown.view : undefined;
   if (view?.plan) showPlan(view, done.failure);
@@ -8241,16 +8349,20 @@ document.querySelector('#design-confirm-cancel').addEventListener('click', () =>
 document.querySelector('#design-confirm-accept').addEventListener('click', event => { if (event.isTrusted) answerConfirm(true); });
 confirmDialog.addEventListener('close', () => { if (!confirmDialog.open) answerConfirm(false); });
 
-document.querySelector('#design-publish').addEventListener('click', event => { if (event.isTrusted) decide('publish'); });
-document.querySelector('#design-restore').addEventListener('click', event => { if (event.isTrusted) decide('restore'); });
+async function act(action, extra) {
+  const done = await decide(action, extra);
+  if (done && !done.failure) restoreFocus(done.task);
+}
+document.querySelector('#design-publish').addEventListener('click', event => { if (event.isTrusted) act('publish'); });
+document.querySelector('#design-restore').addEventListener('click', event => { if (event.isTrusted) act('restore'); });
 document.querySelector('#design-discard').addEventListener('click', async event => {
   const run = designRun();
   if (!event.isTrusted || !run) return;
   const attemptId = designShown.view?.attemptId ?? run.attemptId ?? null;
   if (!await confirmInPage({title:'Descartar el diseño de ' + run.task,
-    text:'La tarea deja de esperar tu respuesta. El issue, el espacio de trabajo y el historial se conservan.',
+    text:'La tarea deja de esperar tu respuesta. El ticket, el espacio de trabajo y el historial se conservan.',
     accept:'Descartar'}) || designRun()?.task !== run.task) return;
-  await decide('discard', {attemptId});
+  await act('discard', {attemptId});
 });
 
 // Nueva tarea. One id per opened form, reused on every retry, so no click or lost reply creates a second issue.
@@ -8269,16 +8381,25 @@ function renderNewTask(data) {
   document.querySelector('#new-task-button').hidden = !interactiveFlows().length && !count;
   const pending = document.querySelector('#new-task-pending');
   pending.hidden = !count;
-  pending.textContent = count === 1 ? '1 pedido sin terminar' : count + ' pedidos sin terminar';
+  const stopped = openTasks.requests.filter(item => !item.running).length;
+  pending.textContent = stopped ? (stopped === 1 ? '1 pedido sin terminar' : stopped + ' pedidos sin terminar')
+    : count === 1 ? '1 pedido en curso' : count + ' pedidos en curso';
   if (newTaskDialog.open) paintNewTask();
 }
 
 const requestOf = id => openTasks.requests.find(item => item.requestId === id);
-const trackerName = () => openTasks.tracker?.project ?? openTasks.tracker?.repo ?? 'el gestor de issues del proyecto';
+const trackerName = () => openTasks.tracker?.project ?? openTasks.tracker?.repo ?? 'el gestor de tickets del proyecto';
 
 function requestCard(request) {
   const id = request.requestId, card = element('section', undefined, 'request-card');
-  card.append(element('h3', request.title), element('p', request.key
+  const title = element('h3', request.title);
+  title.id = 'request-title-' + id;
+  card.append(title);
+  if (request.running) {
+    card.append(element('p', 'En curso: la tarea se está creando. Espera a que termine.'));
+    return card;
+  }
+  card.append(element('p', request.key
     ? 'El ticket ' + request.key + ' ya existe, pero la tarea no comenzó.'
     : 'No se sabe si el ticket se creó. Busca en ' + trackerName() + ' un ticket con este título antes de continuar.'));
   let key;
@@ -8301,6 +8422,7 @@ function requestCard(request) {
   const button = (text, css, action) => {
     const control = focusable(element('button', text, css), action.name);
     control.type = 'button';
+    control.setAttribute('aria-describedby', title.id);
     control.addEventListener('click', event => { if (event.isTrusted) action(); });
     actions.append(control);
   };
@@ -8322,7 +8444,7 @@ function paintNewTask() {
   if (newTaskBlocked && requestOf(newTaskBlocked.requestId)) newTaskBlocked = {...requestOf(newTaskBlocked.requestId), seen:true};
   const requests = [...openTasks.requests];
   if (newTaskBlocked && !newTaskBlocked.seen) requests.push(newTaskBlocked);
-  const signature = JSON.stringify([requests.map(item => [item.requestId, item.step, item.key]), [...requestMessages]]);
+  const signature = JSON.stringify([requests.map(item => [item.requestId, item.step, item.key, item.running]), [...requestMessages]]);
   if (signature !== requestSignature) {
     requestSignature = signature;
     const list = document.querySelector('#new-task-open'), held = document.activeElement?.dataset?.focus;
@@ -8342,6 +8464,8 @@ function paintNewTask() {
   const submit = document.querySelector('#new-task-submit');
   submit.hidden = Boolean(newTaskBlocked) || !names.length;
   submit.setAttribute('aria-disabled', String(designBusy.has(':new')));
+  tell(document.querySelector('#new-task-progress'),
+    designBusy.get(':new') ?? requests.map(item => designBusy.get(item.requestId)).find(Boolean));
 }
 
 /** `pending` opens it for the unfinished requests, so the keyboard starts there. */
@@ -8352,7 +8476,7 @@ function openNewTask(pending) {
   }
   paintNewTask();
   newTaskDialog.showModal();
-  const first = pending && document.querySelector('#new-task-open').children[0]?.first;
+  const first = pending && Array.from(document.querySelector('#new-task-open').children).find(card => card.first)?.first;
   (first || newTaskText).focus();
 }
 document.querySelector('#new-task-button').addEventListener('click', () => openNewTask(false));
@@ -8381,17 +8505,23 @@ async function postNewTask(body) {
 async function createTask() {
   if (designBusy.has(':new') || newTaskBlocked) return;
   const requirement = newTaskText.value, issue = newTaskIssue.value.trim(), message = document.querySelector('#new-task-message');
-  if (!requirement.trim()) { say(message, 'Escribe el requerimiento.'); newTaskText.focus(); return; }
-  designBusy.add(':new'); say(message, ''); paintNewTask();
+  const refused = !requirement.trim() ? 'Escribe el requerimiento.'
+    : requirement.length > 20000 ? 'El requerimiento supera los 20000 caracteres. Acórtalo.' : '';
+  if (refused) { say(message, refused); newTaskText.focus(); return; }
+  designBusy.set(':new', 'Creando la tarea…'); say(message, ''); paintNewTask();
   try {
     const result = await postNewTask({requestId:newTaskRequest, requirement, ...(issue ? {issue} : {}),
       ...(interactiveFlows().length > 1 ? {flow:newTaskFlow.value} : {})});
-    newTaskText.value = ''; newTaskIssue.value = '';
+    // What was typed while the request was on its way stays.
+    if (newTaskText.value === requirement) newTaskText.value = '';
+    if (newTaskIssue.value.trim() === issue) newTaskIssue.value = '';
     newTaskRequest = null; newTaskLost = false;
     await started(result.task);
   } catch (error) {
-    newTaskLost = !error.status;
-    newTaskBlocked = error.result?.request ?? null;
+    // A busy reply says nothing about the outcome either: the same id finds what that request did.
+    const busy = error.result?.code === 'busy';
+    newTaskLost = !error.status || busy;
+    newTaskBlocked = busy ? null : error.result?.request ?? null;
     if (error.result?.tracker) openTasks = {...openTasks, tracker:error.result.tracker};
     say(message, error.status ? error.message
       : 'No se recibió respuesta de Crew. Puedes volver a enviar: no se creará un segundo ticket.');
@@ -8404,12 +8534,16 @@ document.querySelector('#new-task-form').addEventListener('submit', event => { e
 
 async function continueRequest({requestId, key}) {
   if (designBusy.has(requestId)) return;
-  designBusy.add(requestId); requestMessages.delete(requestId);
-  const issue = key ? '' : (issueDrafts.get(requestId) ?? '').trim();
+  designBusy.set(requestId, 'Continuando…'); requestMessages.delete(requestId);
+  const issue = key ? '' : (issueDrafts.get(requestId) ?? '').trim(), typed = newTaskText.value;
+  paintNewTask();
   try {
     const result = await postNewTask({requestId, continue:true, ...(issue ? {issue} : {})});
     issueDrafts.delete(requestId);
-    if (requestId === newTaskRequest) { newTaskText.value = ''; newTaskRequest = null; newTaskBlocked = null; newTaskLost = false; }
+    if (requestId === newTaskRequest) {
+      if (newTaskText.value === typed) newTaskText.value = '';
+      newTaskRequest = null; newTaskBlocked = null; newTaskLost = false;
+    }
     designBusy.delete(requestId);
     await started(result.task);
   } catch (error) {
@@ -8420,14 +8554,15 @@ async function continueRequest({requestId, key}) {
   }
 }
 
-async function dismissRequest({requestId, key}) {
+async function dismissRequest({requestId, key, title}) {
   if (designBusy.has(requestId)) return;
   if (!await confirmInPage(key
-    ? {title:'Abandonar el pedido', text:'Crew no iniciará la tarea de ' + key + '. El ticket ' + key + ' se conserva.',
+    ? {title:'Abandonar el pedido', text:'Crew no iniciará la tarea de «' + title + '». El ticket ' + key + ' se conserva.',
       accept:'Abandonar'}
     : {title:'No se creó el ticket', text:'Confirma solo si revisaste ' + trackerName() +
-      ' y el ticket no existe. Crew cerrará este pedido.', accept:'No se creó el ticket'})) return;
-  designBusy.add(requestId); requestMessages.delete(requestId);
+      ' y no existe un ticket para «' + title + '». Crew cerrará este pedido.', accept:'No se creó el ticket'})) return;
+  designBusy.set(requestId, 'Cerrando el pedido…'); requestMessages.delete(requestId);
+  paintNewTask();
   try {
     await designRequest('new-task-dismiss', {requestId, ...(key ? {issue:key} : {})});
     openTasks = {...openTasks, requests:openTasks.requests.filter(item => item.requestId !== requestId)};

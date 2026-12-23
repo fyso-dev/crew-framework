@@ -17,9 +17,9 @@ const messages = {
   'Task ownership busy':'La tarea se está procesando. Vuelve a intentar en un momento.',
   'The designer has not offered a plan for approval.':'El diseñador todavía no ofreció un plan para aprobar.',
   'The plan changed. Review the new version before approving it.':'El plan cambió. Revisa la versión nueva antes de aprobarla.',
-  'Review the plan and the issue before approving.':'Revisa el plan y el issue antes de aprobar.',
+  'Review the plan and the issue before approving.':'Revisa el plan y el ticket antes de aprobar.',
   'There is no approved plan to publish.':'No hay un plan aprobado para publicar.',
-  'The issue changed. Approve the plan again.':'El issue cambió. Vuelve a aprobar el plan.',
+  'The issue changed. Approve the plan again.':'El ticket cambió. Vuelve a aprobar el plan.',
   'The plan changed since it was approved. Restore it or approve the new version.':
     'El plan cambió después de aprobarlo. Restáuralo o aprueba la versión nueva.',
   'The plan changed since it was approved':'El plan cambió después de aprobarlo.',
@@ -30,10 +30,10 @@ const messages = {
   'The plan is approved but the design has not moved on. Retry to continue.':
     'El plan está aprobado, pero el diseño todavía no avanzó. Reintenta para continuar.',
   'This project no longer declares an issue origin in .crew/config.json':
-    'El proyecto ya no declara un origen de issues en .crew/config.json.',
+    'El proyecto ya no declara su origen de tickets. Agrega «issues» a .crew/config.json.',
   'Crew could not read the plan':'No se pudo leer el plan.',
-  'Crew could not read the issue':'No se pudo leer el issue.',
-  'Crew could not read the issue configuration':'No se pudo leer la configuración de issues.',
+  'Crew could not read the issue':'No se pudo leer el ticket.',
+  'Crew could not read the issue configuration':'No se pudo leer la configuración «issues» de .crew/config.json.',
   'Crew could not publish the plan':'No se pudo publicar el plan.',
   // The plan file and its approval records.
   'Unsafe plan path':unsafePlan,
@@ -43,10 +43,10 @@ const messages = {
   'Invalid approval directory':unverified, 'Invalid plan approval':unverified,
   'Restored plan could not be verified':'No se pudo verificar el plan restaurado.',
   // The issue tracker.
-  'The Jira issue or project was not found':'No se encontró el issue o el proyecto en Jira.',
-  'The GitHub issue or repository was not found':'No se encontró el issue o el repositorio en GitHub.',
-  'Not a GitHub issue of this project':'No es un issue de GitHub de este proyecto.',
-  'That number is a pull request, not an issue':'Ese número es de un pull request, no de un issue.',
+  'The Jira issue or project was not found':'No se encontró el ticket o el proyecto en Jira.',
+  'The GitHub issue or repository was not found':'No se encontró el ticket o el repositorio en GitHub.',
+  'Not a GitHub issue of this project':'No es un ticket de GitHub de este proyecto.',
+  'That number is a pull request, not an issue':'Ese número es de un pull request, no de un ticket.',
   'JIRA_API_TOKEN is not set for Crew':'Crew no tiene definido JIRA_API_TOKEN.',
   'The jira CLI configuration cannot be read; run jira init':'No se puede leer la configuración de la CLI jira. Ejecuta jira init.',
   'The jira CLI configuration needs an https server':'La configuración de la CLI jira necesita un servidor https.',
@@ -55,7 +55,7 @@ const messages = {
   'Jira did not answer':'Jira no respondió.',
   'Jira did not confirm the change; check the project before trying again':
     'Jira no confirmó el cambio. Revisa el proyecto antes de volver a intentar.',
-  'Jira returned an unreadable issue':'Jira devolvió un issue ilegible.',
+  'Jira returned an unreadable issue':'Jira devolvió un ticket ilegible.',
   'Jira did not return the new issue key':'Jira no devolvió la clave del ticket nuevo.',
   'The gh CLI is not installed':'La CLI gh no está instalada.',
   'GitHub refused the gh login; run gh auth login':'GitHub rechazó el acceso de gh. Ejecuta gh auth login.',
@@ -63,12 +63,12 @@ const messages = {
     'GitHub no confirmó el cambio. Revisa el repositorio antes de volver a intentar.',
   'GitHub did not answer':'GitHub no respondió.',
   'GitHub returned an unreadable answer':'GitHub devolvió una respuesta ilegible.',
-  'GitHub did not return the new issue number':'GitHub no devolvió el número del issue nuevo.',
+  'GitHub did not return the new issue number':'GitHub no devolvió el número del ticket nuevo.',
   'The marked plan section of the issue is damaged':
-    'La sección marcada del plan en el issue está dañada. Corrige sus marcadores y vuelve a intentar.',
+    'La sección marcada del plan en el ticket está dañada. Corrige sus marcadores y vuelve a intentar.',
   // A new task.
   'Invalid request id':'El identificador del pedido no es válido.',
-  'The issue must be a key or a number of the project tracker':'El issue debe ser una clave o un número del proyecto.',
+  'The issue must be a key or a number of the project tracker':'El ticket debe ser una clave o un número del proyecto.',
   'The requirement has no text':'El requerimiento no tiene texto.',
   'This request is already being processed. Try again in a moment':'El pedido se está procesando. Vuelve a intentar en un momento.',
   'Another new task is being recorded. Try again in a moment':'Se está registrando otra tarea nueva. Vuelve a intentar en un momento.',
@@ -80,17 +80,148 @@ const messages = {
   'Only an unfinished request can be abandoned, naming its issue':'El pedido cambió. Revisa su estado antes de abandonarlo.',
   'This request already has a flow and cannot be abandoned':'El pedido ya tiene un flujo y no se puede abandonar.',
   'This project declares no issue origin. Add "issues" to .crew/config.json':
-    'El proyecto no declara un origen de issues. Agrega «issues» a .crew/config.json.',
-  'Unknown template':'No existe esa plantilla de flujo.',
+    'El proyecto no declara un origen de tickets. Agrega «issues» a .crew/config.json.',
+  'Unknown template':'No existe esa plantilla de flujo. Elige otra o agrégala en .crew/flows.json.',
   'Task or session already reserved by a flow':'La tarea ya está reservada por un flujo.',
   'Invalid flow name':'El nombre del flujo no es válido.',
   'Invalid model':'El modelo no es válido.',
   '"continue" uses the saved requirement, flow and model of the request: do not send any of them with it':
     'Para continuar un pedido no se envían requerimiento, flujo ni modelo.',
   '"confirmedIssue" is true or false, and only goes with "continue"':'Pedido inválido.',
+  'Crew could not check the issue tracker':
+    'No se pudo consultar el gestor de tickets. Revisa «issues» en .crew/config.json y vuelve a intentar.',
+  'Crew could not create the issue':'No se pudo crear el ticket. Revisa «issues» en .crew/config.json y vuelve a intentar.',
+  'The plan section markers were lost from the issue, so publishing again could copy the plan twice':
+    'El ticket perdió los marcadores del plan y publicar de nuevo podría copiarlo dos veces. Revisa su descripción.',
+  'The description already contains the plan without its section markers, so publishing would copy it twice':
+    'La descripción del ticket ya contiene el plan sin sus marcadores. Revisa la descripción antes de publicar.',
+  'The description of the issue changed since it was read and has no plan section, so nothing was written':
+    'La descripción del ticket cambió y no tiene la sección del plan, así que no se escribió nada. Vuelve a intentar.',
+  'Crew has no record of the description before its first write, so it cannot tell whether an earlier publication reached the issue':
+    'Crew no puede saber si una publicación anterior llegó al ticket. Revisa su descripción.',
+  // Flow definitions and the project workflow.
+  'Invalid flow file':'Un archivo de flujos en .crew (flows.json o flows/) no es válido. Revísalo y vuelve a intentar.',
+  'Invalid flow data':'Un archivo de flujos en .crew (flows.json o flows/) no es válido. Revísalo y vuelve a intentar.',
+  'Invalid flow options':'Una plantilla de .crew/flows.json tiene opciones desconocidas: solo admite «steps» y «after».',
+  'Invalid flow completion roles':'Revisa .crew/flows.json: «after» solo admite mejora-continua y token-saver, sin repetir.',
+  'Invalid flow definition':'La plantilla del flujo no es válida. Revisa su entrada en .crew/flows.json.',
+  'Invalid flow definition: only one interactive stage is allowed':
+    'El flujo solo admite una etapa de diseño. Revisa .crew/flows.json.',
+  'Invalid flow definition: the interactive stage must come before dev':
+    'La etapa de diseño debe ir antes de dev. Revisa .crew/flows.json.',
+  'Unknown or mismatched flow role or status':
+    'Un rol o un estado del flujo no existe o no corresponde. Revisa .crew/flows.json, .crew/agents/ y .crew/workflow.json.',
+  'Rejection must follow the project return path':
+    'El rechazo del flujo no respeta el retorno del proyecto. Revisa «onRejected» en .crew/flows.json y .crew/workflow.json.',
+  'Transition not allowed':'El proyecto no permite esa transición. Revisa .crew/workflow.json.',
+  'Stage sequence not permitted by this project':
+    'El proyecto no permite esa secuencia de etapas. Revisa «allowedPaths» en .crew/workflow.json.',
+  'Management roles cannot execute strict stages':'Un rol de gestión no puede ejecutar esta etapa. Asigna otro en .crew/flows.json.',
+  'Invalid flow policy':'La política de flujos del proyecto no es válida. Revisa .crew/workflow.json.',
+  'Flow policy changed':'Cambió la política de flujos del proyecto. Actualiza y vuelve a intentar.',
+  'Flow prompt too large':'La instrucción de la etapa supera el máximo. Acorta las instrucciones en .crew/flows.json.',
+  'This project requires a verified board item':'El proyecto exige un ítem del tablero verificado y esta tarea no lo tiene.',
+  'Board item already linked to another flow':'El ítem del tablero ya está vinculado a otro flujo.',
+  // The run of the flow.
+  'Invalid flow launch':'No se puede iniciar la etapa con esos datos. Actualiza y vuelve a intentar.',
+  'Invalid flow issue':'El ticket del flujo no es válido.',
+  'Invalid flow owner':'El flujo de esta tarea no es válido. Actualiza y vuelve a intentar.',
+  'Ambiguous flow session':'Dos flujos reclaman la misma sesión. Revisa .crew/flows/.',
+  'Invalid flow task':'El estado del flujo no es válido. Revisa .crew/flows/.',
+  'Flow task changed':'El flujo cambió mientras se procesaba. Actualiza y vuelve a intentar.',
+  'Invalid flow reservation':'La reserva del flujo no es válida. Actualiza y vuelve a intentar.',
+  'Flow reservation changed':'La reserva del flujo cambió. Actualiza y vuelve a intentar.',
+  'Invalid flow job':'El trabajo programado del flujo no es válido. Actualiza y vuelve a intentar.',
+  'Invalid answer resume reservation':'La respuesta no corresponde a la sesión reservada. Actualiza y vuelve a intentar.',
+  'Task status changed before launch':'El estado de la tarea cambió antes de iniciar la etapa. Vuelve a intentar.',
+  'Reserved flow adapter changed':'Cambió el adaptador de lanzamiento de la tarea. Revisa CREW_LAUNCH_ADAPTERS.',
+  'Invalid conversation record':'El registro de la conversación está dañado. Revisa .crew/flows/.',
+  // The task status file and the project workflow, some of them already in Spanish.
+  'Invalid workflow labels':'Revisa «labels» en .crew/workflow.json.',
+  'Invalid workflow transitions':'Revisa «transitions» en .crew/workflow.json.',
+  'Invalid workflow evidence requirements':'Revisa «requireEvidence» en .crew/workflow.json.',
+  'Invalid workflow roles':'Revisa «roles» en .crew/workflow.json.',
+  'Invalid workflow retry policy':'Revisa «retry» en .crew/workflow.json.',
+  'Invalid workflow file':'El archivo .crew/workflow.json no es válido.',
+  'Invalid task status file':'El archivo de estados de las tareas en .crew no es válido. Revísalo.',
+  'Invalid task history':'El historial de la tarea en .crew no es válido. Revísalo.',
+  // Launch adapters and the ticket worktree.
+  'The Crew CLI is not available next to the UI':'Falta la CLI de Crew junto a la interfaz. Reinstala Crew.',
+  'This project has no bin/crew adapter':'Falta bin/crew en el proyecto. Instálalo y vuelve a intentar.',
+  'An explicit ticket (ETP-n) is required':'Falta un ticket ETP-n.',
+  'This project has no executable bin/worktree':
+    'El proyecto no tiene un bin/worktree ejecutable. Agrégalo o dale permiso con chmod +x bin/worktree.',
+  'bin/worktree resolves outside the workspace':'bin/worktree apunta fuera del proyecto. Cámbialo por un archivo del proyecto.',
+  'Duplicate launch adapter id':'Hay dos adaptadores con el mismo identificador. Revisa CREW_LAUNCH_ADAPTERS.',
+  'A launch adapter needs an id':'Un adaptador no tiene identificador. Revisa CREW_LAUNCH_ADAPTERS.',
+  // Dagu.
+  'Dagu API connection is unavailable':'Dagu no está disponible. Comprueba que esté en ejecución y vuelve a intentar.',
+  'Dagu project connection is unavailable':'Dagu no está disponible. Comprueba que esté en ejecución y vuelve a intentar.',
+  'Dagu API is temporarily unavailable':'Dagu no está disponible por ahora. Vuelve a intentar en un momento.',
+  'Dagu API response could not be read completely':'Dagu no está disponible: su respuesta llegó incompleta. Vuelve a intentar.',
+  'Dagu has not reached the next checkpoint yet':'Dagu todavía no avanzó. Vuelve a intentar en un momento.',
+  'Dagu has not ended the run yet':'Dagu todavía no cerró la ejecución. Vuelve a intentar en un momento.',
+  'Dagu refused the workflow request':'Dagu rechazó el pedido del flujo. Revisa la ejecución en Dagu.',
+  'Unsafe Dagu project directory':'La carpeta de Dagu en .crew/scheduler no es segura. Revisa sus permisos.',
+  'Unsafe Dagu connection file':'El archivo de conexión de Dagu en .crew/scheduler no es seguro. Revisa sus permisos.',
+  'Invalid Dagu connection file':'El archivo de conexión de Dagu en .crew/scheduler no es válido. Revísalo.',
 }
 
+// The engine already writes these in Spanish.
+const spanish = new Set(['Esta etapa requiere evidencia mediante el operador.', 'Estado inválido.', 'Datos de entrega inválidos.',
+  'Sesión o estado inválido.', 'La finalización requiere verificación remota.', 'Transición no permitida por el proyecto.',
+  'GitHub no confirmó el merge del PR y la revisión del flujo completado.', 'El estado de esta tarea lo administra el flujo.',
+  'El flujo cambió durante la verificación del merge.', 'El intento no corresponde al paso reservado.',
+  'Solo se admite un supervisor iniciado explícitamente desde la interfaz.', 'La tarea requiere una ejecución de flujo.'])
+
+const issueFields = {title:'título', type:'tipo', labels:'etiquetas', parent:'padre', body:'descripción'}
+// Why issue-origin.mjs refused the «issues» block. A reason not listed here is left out, never shown as it is.
+const configReasons = {
+  'config.json is not valid JSON':'el archivo no es un JSON válido',
+  '"issues" must be an object':'«issues» debe ser un objeto',
+  'provider must be "jira" or "github"':'provider debe ser «jira» o «github»',
+  'defaults accepts type, parent and a list of labels':'defaults admite type, parent y una lista de labels',
+  'unknown required field':'required nombra un campo desconocido',
+  'language must be a text':'language debe ser un texto',
+}
+function configReason(reason) {
+  if (Object.hasOwn(configReasons, reason)) return configReasons[reason]
+  const unknown = /^unknown key (\w+)$/.exec(reason)
+  if (unknown) return 'clave desconocida «' + unknown[1] + '»'
+  const malformed = /^(project|repo) is missing or malformed$/.exec(reason)
+  if (malformed) return 'falta «' + malformed[1] + '» o está mal escrito'
+}
+
+const worktrees = {in_progress:'hay otra creación en curso', incomplete:'quedó incompleto', failed:'falló la creación',
+  dry_run:'solo se hizo una vista previa'}
+
 const patterns = [
+  [/^Invalid flow file: (.+) is not valid JSON$/, (_, path) => 'El archivo ' + path + ' no es un JSON válido. Corrígelo.'],
+  [/^Revisa \.crew\/workflow\.json\./, () => 'El archivo .crew/workflow.json no es válido. Corrígelo y vuelve a intentar.'],
+  [/^Rejection transition not allowed: (.+)$/,
+    (_, step) => 'El proyecto no permite volver por rechazo (' + step + '). Revisa las transiciones en .crew/workflow.json.'],
+  [/^Crew writes the evidence of the (\S+) stage:/,
+    (_, stage) => 'Crew escribe la evidencia de la etapa ' + stage + '. Revisa «requiredEvidence» en .crew/workflow.json.'],
+  [/^A design of this project is published to its issue/,
+    () => 'Los diseños de este proyecto se publican en su ticket: empieza con «Nueva tarea».'],
+  [/^Invalid new task record: (.+)$/, (_, path) => 'El registro del pedido está dañado: ' + path + '. Revísalo.'],
+  [/^The worktree of (\S+) is not ready \((\w+)\)\./, (_, task, status) => 'El worktree de ' + task + ' no está listo (' +
+    (worktrees[status] ?? 'no se pudo crear') + '). Revisa worktrees/' + task + ' y la salida de bin/worktree ' + task + '.'],
+  [/^Ticket (\S+) worktree entry is a symlink/,
+    (_, task) => 'worktrees/' + task + ' es un enlace o no es una carpeta. Corrígelo y vuelve a intentar.'],
+  [/^Ticket (\S+) has no worktree/, (_, task) => 'Falta el worktree de ' + task + '. Créalo con bin/worktree ' + task + '.'],
+  [/^Ticket (\S+) (?:worktree is not usable|directory)/,
+    (_, task) => 'El worktree de ' + task + ' no se puede usar. Revisa worktrees/' + task + '.'],
+  [/^Launch root (?:must be|is not|resolves)/, () => 'La carpeta de trabajo del adaptador no es válida. Revisa el proyecto.'],
+  [/^An explicit session name is required/, () => 'Falta el nombre de la sesión.'],
+  [/^Launch adapter path must be absolute/, () => 'CREW_LAUNCH_ADAPTERS necesita rutas absolutas.'],
+  [/^Launch adapter "(.+?)" /, (_, id) => 'El adaptador «' + id + '» rechazó la tarea. Revisa su configuración.'],
+  [/^Adapter (?:id )?"(.+?)" /, (_, id) => 'El adaptador «' + id + '» no es válido. Revisa CREW_LAUNCH_ADAPTERS.'],
+  [/^\S+ is claimed by several launch adapters/, () => 'Varios adaptadores reclaman la tarea. Revisa CREW_LAUNCH_ADAPTERS.'],
+  [/^Too many pending scheduled tasks/,
+    () => 'Hay demasiadas tareas programadas pendientes. Espera a que terminen y vuelve a intentar.'],
+  [/^(?:Invalid |The )?Dagu |^Crew does not have a valid Dagu checkpoint/,
+    () => 'La ejecución en Dagu no coincide con el flujo. Revísala en Dagu y vuelve a intentar.'],
   [/^An answer of 1 to (\d+) bytes is required$/, (_, max) => 'Escribe una respuesta de hasta ' + max + ' bytes.'],
   [/^A requirement of 1 to (\d+) characters is required$/, (_, max) => 'Escribe un requerimiento de hasta ' + max + ' caracteres.'],
   [/^The plan is missing required fields: (.+)\.$/, (_, fields) => 'Faltan campos obligatorios en el plan: ' + fields + '.'],
@@ -101,20 +232,23 @@ const patterns = [
     (_, pid) => 'Puede quedar un proceso del agente en ejecución (grupo ' + pid + '). Detenlo antes de descartar.'],
   [/^Crew could not end the Dagu run: /, () => 'No se pudo cerrar la ejecución en Dagu. Vuelve a intentar.'],
   [/^Task session busy: (.+)$/, (_, session) => 'La sesión ' + session + ' está ocupada. Vuelve a intentar cuando termine.'],
-  [/^Not an issue of (?:project )?(\S+)$/, (_, project) => 'El issue no pertenece a ' + project + '.'],
+  [/^Not an issue of (?:project )?(\S+)$/, (_, project) => 'El ticket no pertenece a ' + project + '.'],
   [/^The Jira account has no permission to \w+ issues of (\S+) \(HTTP 403\)$/,
     (_, project) => 'La cuenta de Jira no tiene permiso en ' + project + ' (HTTP 403).'],
   [/^Jira rejected the request \(HTTP (\d+)\)(?:: (.*))?$/,
     (_, status, fields) => 'Jira rechazó el pedido (HTTP ' + status + ')' + (fields ? ': ' + fields : '') + '.'],
   [/^GitHub request failed \(HTTP (\d+)\)$/, (_, status) => 'GitHub rechazó el pedido (HTTP ' + status + ').'],
-  [/^Issues are disabled in (.+)$/, (_, repo) => 'Los issues están deshabilitados en ' + repo + '.'],
-  [/^GitHub does not support the required fields: (.+)$/, (_, fields) => 'GitHub no admite estos campos obligatorios: ' + fields + '.'],
+  [/^Issues are disabled in (.+)$/, (_, repo) => 'Los tickets están deshabilitados en ' + repo + '.'],
+  [/^GitHub does not support the required fields: (.+)$/, (_, fields) => 'GitHub no admite estos campos obligatorios: ' + fields + '. Quítalos de «issues.required» en .crew/config.json.'],
   [/\. Put (.+?) and (.+?) on their own lines in the description, around any earlier copy of the plan, then retry$/,
-    (_, start, end) => 'La descripción del issue perdió los marcadores del plan. Pon ' + start + ' y ' + end +
+    (_, start, end) => 'La descripción del ticket perdió los marcadores del plan. Pon ' + start + ' y ' + end +
       ' en líneas propias, alrededor de la copia anterior del plan, y vuelve a intentar.'],
-  [/^The (\w+) of the issue changed after it was shown$/, (_, field) => 'El campo ' + field + ' del issue cambió después de mostrarse.'],
-  [/^The tracker did not keep the published (\w+)$/, (_, field) => 'El issue no conservó el campo publicado: ' + field + '.'],
-  [/^Invalid issues config: /, () => 'La configuración «issues» de .crew/config.json no es válida.'],
+  [/^The (\w+) of the issue changed after it was shown$/, (_, field) => 'El campo ' + (issueFields[field] ?? field) + ' del ticket cambió después de mostrarse.'],
+  [/^The tracker did not keep the published (\w+)$/, (_, field) => 'El ticket no conservó el campo publicado: ' + (issueFields[field] ?? field) + '.'],
+  [/^Invalid issues config: (.+)$/, (_, reason) => {
+    const why = configReason(reason)
+    return 'La configuración «issues» de .crew/config.json no es válida' + (why ? ': ' + why : '') + '.'
+  }],
   [/^Invalid flow extension: /, () => 'La extensión de la plantilla en .crew/flows.json no es válida.'],
   [/^No flow template of this project has an interactive stage/, () => 'Ninguna plantilla del proyecto tiene una etapa de diseño.'],
   [/^Several flow templates have an interactive stage; name one: (.+)$/, (_, names) => 'Elige el flujo: ' + names + '.'],
@@ -135,8 +269,8 @@ const patterns = [
   [/^Issue (\S+) does not look like the one this request created/,
     (_, key) => 'El ticket ' + key + ' no parece ser el de este pedido: ni su texto ni su título coinciden.'],
   [/^The task (\S+) already has a flow, and issue/, (_, task) => 'La tarea ' + task + ' ya tiene un flujo y el pedido sigue sin terminar.'],
-  [/^Transition not allowed: (.+)$/, (_, step) => 'El proyecto no permite la transición ' + step + '.'],
-  [/^Transición no permitida por el proyecto/, message => message],
+  [/^Transition not allowed: (.+)$/, (_, step) => 'El proyecto no permite la transición ' + step + '. Revisa .crew/workflow.json.'],
+  [/^Transición no permitida por el proyecto[^]*$/, message => message],
   [/^Crew could not confirm whether the issue was created/,
     () => 'No se pudo confirmar si se creó el ticket, y Crew no lo volverá a crear. Revisa el pedido sin terminar.'],
   [/^An earlier new task is not finished/,
@@ -158,6 +292,7 @@ const reasons = {
 }
 
 const known = text => {
+  if (spanish.has(text)) return text
   if (Object.hasOwn(messages, text)) return messages[text]
   for (const [pattern, word] of patterns) {
     const found = pattern.exec(text)

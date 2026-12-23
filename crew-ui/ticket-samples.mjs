@@ -283,5 +283,7 @@ export const designSamples = {
   'design-requests':{feed:designFeed({newTasks:{tracker:{provider:'jira', project:'DEMO'}, requests:[
     {requestId:'demo-request-0001', source:'page', title:'Exportar la lista de pedidos a una hoja de cálculo', step:'unknown', at:at(1)},
     {requestId:'demo-request-0002', source:'operator', title:'Avisar cuando un pedido queda sin fecha de entrega', step:'created',
-      key:'DEMO-12', at:at(2)}]}}), design:design()},
+      key:'DEMO-12', at:at(2)},
+    {requestId:'demo-request-0003', source:'page', title:'Recordar el último filtro usado', step:'creating', at:at(3),
+      running:true}]}}), design:design()},
 }

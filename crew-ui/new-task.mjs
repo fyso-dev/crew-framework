@@ -7,7 +7,7 @@ import {lstat, readFile, readdir, realpath, rm} from 'node:fs/promises'
 import {join, posix} from 'node:path'
 
 import {defaultPlan, planFor} from './flow-templates.mjs'
-import {policyFor, withTaskClaim} from './flow-policy.mjs'
+import {claimHeld, policyFor, withTaskClaim} from './flow-policy.mjs'
 import {checkStart, flowSpec, flowTaskKeys, flowTemplates, startFlow} from './flows.mjs'
 import {quoted, taskRoot} from './human-wait.mjs'
 import {issueConfig, issueOrigin} from './issue-origin.mjs'
@@ -141,29 +141,44 @@ function suppliedText({key, title, body}) {
 }
 
 const journalPath = (state, id) => join(state, 'new-tasks', id + '.json')
+const requestClaim = id => ':new-task:' + id
 const claimRequest = (state, id, work) =>
-  claim(state, ':new-task:' + id, 'This request is already being processed. Try again in a moment', work)
+  claim(state, requestClaim(id), 'This request is already being processed. Try again in a moment', work)
 // Two requirements that differ only in spaces and line breaks are one.
 const collapsed = text => String(text).replace(/\s+/g, ' ').trim()
+
+// A closed journal is read once: the page's feed asks on every build, for every project.
+const closedRead = new Map()
 
 // Requests whose issue may exist, or does, and whose task has no flow yet. The oldest first.
 async function openJournals(state) {
   const folder = join(state, 'new-tasks')
   const names = await readdir(folder).catch(error => { if (error.code !== 'ENOENT') throw error; return [] })
-  const owned = await flowTaskKeys(state)
-  const open = []
+  const pending = []
   for (const name of names) {
-    const id = name.slice(0, -5)
+    const id = name.slice(0, -5), path = join(folder, name)
     if (!name.endsWith('.json') || !requestPattern.test(id)) continue
-    const journal = await readRecord(join(folder, name))
-    if (journal && !closedSteps.includes(journal.step) && !(journal.task && owned.has(journal.task))) open.push({id, journal})
+    const info = await lstat(path).catch(error => { if (error.code !== 'ENOENT') throw error })
+    if (!info) continue
+    // A journal is replaced on every write, so any change moves this.
+    const stamp = [info.ino, info.mtimeMs, info.size].join(':')
+    if (closedRead.get(path) === stamp) continue
+    const journal = await readRecord(path)
+    if (journal && closedSteps.includes(journal.step)) closedRead.set(path, stamp)
+    else if (journal) pending.push({id, journal})
   }
-  return open.sort((a, b) => String(a.journal.at).localeCompare(String(b.journal.at)))
+  // Flow files are read only when some request may still be open.
+  if (!pending.length) return []
+  const owned = await flowTaskKeys(state)
+  return pending.filter(({journal}) => !(journal.task && owned.has(journal.task)))
+    .sort((a, b) => String(a.journal.at).localeCompare(String(b.journal.at)))
 }
 
+/** `running` says somebody holds the request now, so it is not one to continue or close. */
 export async function openRequests({state}) {
-  return (await openJournals(state)).map(({id, journal}) => ({requestId:id, source:journal.source,
-    title:redact(journal.title), step:journal.step, ...(journal.key ? {key:journal.key} : {}), at:journal.at}))
+  return Promise.all((await openJournals(state)).map(async ({id, journal}) => ({requestId:id, source:journal.source,
+    title:redact(journal.title), step:journal.step, ...(journal.key ? {key:journal.key} : {}), at:journal.at,
+    ...(await claimHeld(state, requestClaim(id)) ? {running:true} : {})})))
 }
 
 /** The person closes a request that did not reach a flow. Only the page records that. Without `issue` they confirm

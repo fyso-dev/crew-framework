@@ -12,6 +12,7 @@ import {flowReasons} from './ticket-status.mjs'
 export const designPath = /^\/(?:flow-design(?:\?|$)|flow-design-decision$|new-task$|new-task-dismiss$)/
 
 const fields = {answer:['text'], approve:['sha256','issueDigest'], publish:[], restore:[], discard:[]}
+const strings = (body, keys) => keys.every(key => body[key] === undefined || typeof body[key] === 'string')
 const hex = /^[a-f0-9]{64}$/
 const record = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 const only = (value, keys) => Object.keys(value).every(key => keys.includes(key))
@@ -56,7 +57,7 @@ export function createDesignRoutes({workspace, state, adapters, services = {}}) 
     return {...design,
       ...(publishError ? {publishError:{...publishError, message:word(publishError.message, 'No se pudo publicar el plan.')}} : {}),
       ...(planError ? {planError:word(planError, 'No se pudo leer el plan.')} : {}),
-      ...(issueError ? {issueError:word(issueError, 'No se pudo leer el issue.')} : {})}
+      ...(issueError ? {issueError:word(issueError, 'No se pudo leer el ticket.')} : {})}
   }
 
   async function decide({task, attemptId, action, text, sha256, issueDigest}) {
@@ -77,7 +78,9 @@ export function createDesignRoutes({workspace, state, adapters, services = {}}) 
   }
 
   function decision(body) {
-    if (!record(body) || !Object.hasOwn(fields, body.action) || !only(body, ['task','attemptId','action', ...fields[body.action]]))
+    // hasOwn alone would take ['answer'] for "answer", and then skip the checks of that action.
+    if (!record(body) || typeof body.action !== 'string' || !Object.hasOwn(fields, body.action) ||
+        !only(body, ['task','attemptId','action', ...fields[body.action]]))
       return 403
     const {task, attemptId, action, text, sha256, issueDigest} = body
     // Only a discard may name no attempt: a design can stop before it ever ran.
@@ -90,9 +93,9 @@ export function createDesignRoutes({workspace, state, adapters, services = {}}) 
 
   function request(body) {
     if (!record(body) || !only(body, ['requestId','requirement','issue','flow','continue','confirmedIssue'])) return 403
-    const {requestId, issue, flow, confirmedIssue} = body
+    const {requestId, confirmedIssue} = body
     // Without an id the engine would take this for the operator.
-    if (typeof requestId !== 'string' || [issue, flow].some(value => value !== undefined && typeof value !== 'string') ||
+    if (typeof requestId !== 'string' || !strings(body, ['requirement','issue','flow']) ||
         ![undefined, true].includes(body.continue) || ![undefined, true, false].includes(confirmedIssue))
       return 'Pedido inválido.'
   }
@@ -113,12 +116,15 @@ export function createDesignRoutes({workspace, state, adapters, services = {}}) 
     }
   }
 
+  // `failed` is what a route says when the engine's reason has no wording of its own.
   const posts = {
     '/flow-design-decision':{limit:32768, check:decision, run:decide},
-    '/new-task':{limit:131072, check:request, run:start},
-    '/new-task-dismiss':{limit:4096, run:({requestId, issue}) => dismissNewTask({state, requestId, issue}), check:body => {
+    '/new-task':{limit:131072, check:request, run:start, failed:'No se pudo crear la tarea. Revisa la configuración del ' +
+      'proyecto en .crew y los pedidos sin terminar antes de volver a intentar.'},
+    '/new-task-dismiss':{limit:4096, failed:'No se pudo cerrar el pedido. Actualiza la página y vuelve a intentar.',
+      run:({requestId, issue}) => dismissNewTask({state, requestId, issue}), check:body => {
       if (!record(body) || !only(body, ['requestId','issue'])) return 403
-      if (typeof body.requestId !== 'string' || (body.issue !== undefined && typeof body.issue !== 'string'))
+      if (typeof body.requestId !== 'string' || !strings(body, ['issue']))
         return 'Pedido inválido.'
     }},
   }
@@ -149,8 +155,9 @@ export function createDesignRoutes({workspace, state, adapters, services = {}}) 
       if (refused) return refused === 403 ? json(403, {error:'Forbidden'}) : json(400, {error:refused})
       return json(200, await post.run(body))
     } catch (error) {
+      // Worded with or without a status: a plain Error of the engine carries the reason too. Unknown text is never shown.
       return json(error.status ?? 500, {...error.detail,
-        error:error.status ? word(error.message) : 'No se pudo completar la acción.'})
+        error:word(error.message, post ? post.failed : 'No se pudo leer el diseño. Vuelve a intentar.')})
     }
   }
   return {handle, openTasks}

@@ -2,7 +2,7 @@
 // only dispatch is the fake one in this file, so no test reaches Jira, GitHub or a model.
 import assert from 'node:assert/strict'
 import {createHash, randomUUID} from 'node:crypto'
-import {appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile} from 'node:fs/promises'
+import {appendFile, chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile} from 'node:fs/promises'
 import {request} from 'node:http'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -11,6 +11,7 @@ import {setTimeout as delay} from 'node:timers/promises'
 
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 
+import {designMessage} from './design-messages.mjs'
 import {advanceFlows, startFlow} from './flows.mjs'
 import {issueError} from './issue-origin.mjs'
 import {archiveFlowLaunchRecord, readLaunchRecord, writeLaunchRecord} from './operator.mjs'
@@ -60,7 +61,7 @@ function fakeOrigin(project = 'ETP') {
   }
 }
 
-async function fixture(t, {started = true} = {}) {
+async function fixture(t, {started = true, adapter} = {}) {
   const workspace = await realpath(await mkdtemp(join(tmpdir(),'crew-design-http-')))
   const state = join(workspace,'.crew')
   const previous = {...process.env}
@@ -76,7 +77,12 @@ async function fixture(t, {started = true} = {}) {
   })
   for (const folder of ['agents','operator-chat']) await mkdir(join(state,folder),{recursive:true})
   for (const role of ['developer','reviewer','qa']) await writeFile(join(state,'agents',role+'.md'),'# Fixture')
-  await mockDagu(t,state)
+  const dagu = await mockDagu(t,state)
+  if (adapter) {
+    const module = join(workspace,'adapter.mjs')
+    await writeFile(module,adapter)
+    process.env.CREW_LAUNCH_ADAPTERS = module
+  }
   const config = join(state,'config.json')
   const current = await json(config).catch(() => ({}))
   await writeFile(config,JSON.stringify({...current, issues:{provider:'jira',project:'ETP'}}))
@@ -144,7 +150,7 @@ async function fixture(t, {started = true} = {}) {
   }
   const decide = async (action, extra = {}, more) => post('flow-design-decision',
     {task, attemptId:(await run()).jobId, action, ...extra}, more)
-  return {workspace,state,url,host,origin,post,get,decide,tick,writePlan,planFile,run,jobs,server}
+  return {dagu,workspace,state,url,host,origin,post,get,decide,tick,writePlan,planFile,run,jobs,server}
 }
 
 // Each value replaces the header the page sends; undefined removes it.
@@ -381,6 +387,144 @@ test('the page continues or closes an unfinished request, and another issue take
   const abandoned = await p.post('new-task-dismiss',{requestId:'form-0002-abcd', issue:'ETP-7002'})
   assert.deepEqual([abandoned.status, abandoned.body.step],[200,'abandoned'],abandoned.text)
   assert.ok(p.origin.issues.has('ETP-7002'))
+})
+
+// The page shows this as it is, so none of it may be the engine's English or say "issue".
+const spanish = result => {
+  assert.ok(result.body.error, result.text)
+  assert.doesNotMatch(result.body.error.replaceAll('«issues»',''),
+    /\b(?:Invalid|the|is|not|Error|ENOENT|unavailable|issues?)\b/i, result.body.error)
+}
+
+test('a field that must be a string is refused in any other shape', async t => {
+  const p = await fixture(t)
+  await p.writePlan()
+  const before = await p.run()
+  for (const action of [['answer'], ['approve'], ['discard'], 7, null])
+    assert.equal((await p.decide('answer',{action, text:'Five'})).status,403,JSON.stringify(action))
+  for (const [action, extra] of [['approve',{sha256:['a'.repeat(64)]}], ['approve',{sha256:'a'.repeat(64), issueDigest:['b']}],
+    ['publish',{task:[task]}], ['restore',{attemptId:[before.jobId]}], ['answer',{text:['Five']}]])
+    assert.equal((await p.decide(action,extra)).status,400,action+' '+JSON.stringify(extra).slice(0,60))
+  for (const extra of [{requirement:['A limit']}, {issue:['ETP-1']}, {flow:{}}, {requestId:['form-0001-abcd']}])
+    assert.equal((await p.post('new-task',{requestId:'form-0001-abcd', requirement:'A limit', ...extra})).status,400,
+      JSON.stringify(extra))
+  assert.deepEqual(await p.run(),before)
+  assert.deepEqual(await p.jobs(),[])
+  assert.equal(p.origin.calls.create.length,0)
+})
+
+test('a configuration error names the file to fix', async t => {
+  const p = await fixture(t)
+  await writeFile(join(p.state,'workflow.json'),JSON.stringify({roles:{dev:'qa'}}))
+  const mismatched = await p.decide('answer',{text:'Five'})
+  assert.match(mismatched.body.error,/\.crew\/flows\.json.*\.crew\/workflow\.json/,mismatched.text)
+  spanish(mismatched)
+  await rm(join(p.state,'workflow.json'))
+
+  const config = await readFile(join(p.state,'config.json'),'utf8')
+  await writeFile(join(p.state,'config.json'),JSON.stringify({issues:{provider:'gitlab'}}))
+  const provider = await p.post('new-task',{requestId:'form-0001-abcd', requirement:'Another limit'})
+  assert.match(provider.body.error,/«issues» de \.crew\/config\.json.*provider debe ser «jira» o «github»/,provider.text)
+  spanish(provider)
+
+  await writeFile(join(p.state,'config.json'),config)
+  await writeFile(join(p.state,'flows.json'),'{"planned":')
+  const broken = await p.post('new-task',{requestId:'form-0002-abcd', requirement:'Another limit'})
+  assert.match(broken.body.error,/\.crew\/flows\.json/,broken.text)
+  spanish(broken)
+  assert.equal(p.origin.calls.create.length,0)
+})
+
+test('what Crew cannot word gets the text of its own route', async t => {
+  const p = await fixture(t,{started:false})
+  p.origin.control.check = () => Error('boom at /tmp/secret token=abc123')
+  const created = await p.post('new-task',{requestId:'form-0001-abcd', requirement:'Another limit'})
+  assert.ok(!created.text.includes('abc123') && !created.text.includes('boom'), created.text)
+  assert.match(created.body.error,/gestor de tickets/)
+  delete p.origin.control.check
+  // A file the engine cannot open: its error has a path and no wording.
+  await chmod(join(p.state,'config.json'),0)
+  t.after(() => chmod(join(p.state,'config.json'),0o600).catch(() => {}))
+  const unknown = await p.post('new-task',{requestId:'form-0002-abcd', requirement:'Another limit'})
+  assert.ok(!unknown.text.includes('EACCES') && !unknown.text.includes(p.workspace), unknown.text)
+  assert.match(unknown.body.error,/tarea.*pedidos sin terminar/,unknown.text)
+  assert.doesNotMatch(unknown.body.error,/diseño/)
+})
+
+// The real Etendo provisioning, under another id: the reserved one is only offered to an Etendo project.
+const tickets = 'import {etendoAdapter as etendo} from ' +
+  JSON.stringify(new URL('./launch-adapters.mjs', import.meta.url).href) + '\n' +
+  'export const adapter = {...etendo, id:"tickets", preflight:async () => {},\n' +
+  '  preflightProvision:input => etendo.preflightProvision.call({preflight:async () => {}}, input),\n' +
+  '  provision:input => etendo.provision(input)}\n'
+
+test('a worktree failure says what to do', async t => {
+  const p = await fixture(t,{started:false, adapter:tickets})
+  p.origin.issues.clear()
+  const missing = await p.post('new-task',{requestId:'form-0001-abcd', requirement:'Limit attempts per company'})
+  assert.match(missing.body.error,/bin\/worktree/,missing.text)
+  spanish(missing)
+  assert.equal(p.origin.calls.create.length,0)
+
+  await mkdir(join(p.workspace,'bin'))
+  await writeFile(join(p.workspace,'bin','worktree'),'#!/bin/sh\nexit 1\n',{mode:0o755})
+  const failed = await p.post('new-task',{requestId:'form-0002-abcd', requirement:'Another limit'})
+  assert.match(failed.body.error,/worktree de ETP-7001.*worktrees\/ETP-7001.*«Continuar»/,failed.text)
+  spanish(failed)
+  assert.equal(failed.body.request.key,'ETP-7001')
+})
+
+test('Dagu down is said as such', async t => {
+  const p = await fixture(t)
+  p.dagu.offline = true
+  const result = await p.decide('answer',{text:'Five'})
+  assert.ok(result.status >= 400, result.text)
+  assert.match(result.body.error,/Dagu no está disponible/,result.text)
+  spanish(result)
+})
+
+// Every message the engine raises as one constant text must have its own wording, or be listed here as raised only on
+// paths these routes never take. A new refusal fails this until somebody decides which of the two it is.
+const elsewhere = new Set([
+  // Editing templates, and authorizing or retrying a stage.
+  'Explicit template and role list required', 'Expected explicit create or update mode matching the template',
+  'Flow definitions too large', 'A supervisor and a reason are required', 'No eligible exhausted attempt',
+  'Explicit task and attempt required', 'Stale flow attempt',
+  // What a stage returns, and the CI check, read by the scheduler.
+  'Missing or ambiguous evidence', 'Missing required evidence', 'Inconsistent review verdict', 'Inconsistent test outcome',
+  'Invalid head format', 'Inconsistent commit', 'Unexpected request', 'Invalid human wait request',
+  'Could not recheck the CI pull request', 'Invalid CI resume reservation',
+  // Recovery of a blocked stage, started by the operator.
+  'Flow is not blocked', 'Unsupported blocked stage', 'Current flow template changed', 'Pending or claimed task execution',
+  'Missing pinned commit', 'Missing stage output', 'Prior stage handoff changed',
+  'Explicit Etendo task and operator attempt required', 'Invalid or missing local stage proof',
+  'Exact preview commit required', 'Unverified publication or checkout', 'Recovery proof changed',
+  // Programming errors and checks caught where they are raised.
+  'The launch adapters of the project are required', 'Unexpected shape', 'Unsupported file',
+])
+const raisers = ['flows','new-task','plan-approval','issue-origin','issue-jira','issue-github','launch-adapters',
+  'worktree-action','flow-policy','flow-templates','task-status','dagu','dagu-local','human-wait','placement']
+const raised = /\b(?:Error|refuse|fail|deny|unavailable|conflict|issueError|unmarked)\(\s*(?:'[a-z_]+',\s*)?'((?:[^'\\\n]|\\.)*)'\s*[),]/g
+
+test('every constant refusal of the engine has a wording on the page', async () => {
+  const unworded = [], seen = new Set()
+  for (const name of raisers) {
+    const code = await readFile(new URL('./'+name+'.mjs', import.meta.url),'utf8')
+    for (const [, literal] of code.matchAll(raised)) {
+      // flow-templates raises the reason alone and adds the prefix on the way out.
+      // issueError('changed', `…`) with a template text leaves only its code.
+      if (/^[a-z_]+$/.test(literal)) continue
+      const reason = literal.replaceAll("\\'","'")
+      const message = name === 'flow-templates' && /^[a-z]/.test(reason) ? 'Invalid flow extension: '+reason : reason
+      seen.add(message)
+      const word = designMessage(message,'')
+      if (!word && !elsewhere.has(message)) unworded.push(name+': '+message)
+      assert.doesNotMatch(word.replaceAll('«issues»',''),/\bissues?\b/i, message)
+    }
+  }
+  assert.deepEqual(unworded,[])
+  assert.ok(seen.size > 80, String(seen.size))
+  assert.deepEqual([...elsewhere].filter(message => !seen.has(message)),[])
 })
 
 test('no MCP tool answers, approves, restores, discards or dismisses', async () => {

@@ -35,7 +35,9 @@ const read = async path => {
   const info = await lstat(path).catch(missing)
   if (!info) return null
   if (!info.isFile() || info.size > (path.endsWith('/flows.json') ? 262144 : 2097152)) throw Error('Invalid flow file')
-  const data = JSON.parse(await readFile(path, 'utf8'))
+  const text = await readFile(path, 'utf8')
+  let data
+  try { data = JSON.parse(text) } catch { throw Error('Invalid flow file: ' + path + ' is not valid JSON') }
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('Invalid flow data')
   return data
 }

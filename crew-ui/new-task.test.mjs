@@ -12,6 +12,7 @@ import {fileURLToPath} from 'node:url'
 
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 
+import {withTaskClaim} from './flow-policy.mjs'
 import {flowViews, startFlow} from './flows.mjs'
 import {issueError, issueOrigin} from './issue-origin.mjs'
 import {createAdapterRegistry} from './launch-adapters.mjs'
@@ -1027,3 +1028,33 @@ test('a request with a flow is never abandoned, and abandoning does not race a c
   await assert.rejects(abandon(other,request),refused(/already has a flow and cannot be abandoned/))
   assert.deepEqual(await other.journals(),before)
 })
+
+test('the feed reads no flow file and no closed request while nothing is open', async t => {
+  const p = await project(t)
+  const id = await unresolved(p)
+  await dismissNewTask({state:p.state, requestId:id})
+  assert.deepEqual(await open(p),[])
+  await mkdir(join(p.state,'flows'),{recursive:true})
+  await writeFile(join(p.state,'flows','ETP-1.json'),'not json')
+  assert.deepEqual(await open(p),[])
+  // Closed and unchanged since it was read: it is not opened again.
+  const path = join(p.state,'new-tasks',id+'.json')
+  await chmod(path,0)
+  t.after(() => chmod(path,0o600).catch(() => {}))
+  assert.deepEqual(await open(p),[])
+  // Written again, it is read again.
+  await rm(join(p.state,'flows','ETP-1.json'))
+  await chmod(path,0o600)
+  const journal = JSON.parse(await readFile(path,'utf8'))
+  await writeFile(path,JSON.stringify({...journal, step:'unknown', reopened:true}))
+  assert.deepEqual((await open(p)).map(item => item.requestId),[id])
+})
+
+test('a creation that is still running is listed as running', async t => {
+  const p = await project(t)
+  const id = await unresolved(p)
+  assert.equal((await open(p))[0].running,undefined)
+  await withTaskClaim(p.state, ':new-task:'+id, async () => assert.equal((await open(p))[0].running,true))
+  assert.equal((await open(p))[0].running,undefined)
+})
+

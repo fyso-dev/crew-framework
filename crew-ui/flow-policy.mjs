@@ -4,13 +4,19 @@ import { open } from 'node:fs/promises'
 import { join } from 'node:path'
 import { validDaguIdentity, verifyDagu } from './dagu.mjs'
 import { uuidPattern } from './operator.mjs'
-import { acquireLock } from './task-locks.mjs'
+import { acquireLock, classifyLock } from './task-locks.mjs'
 
 export const canonicalTask = session => session.replace(/^(.+-\d+)-(dev|review|qa|doc)$/i, '$1')
 
+const claimName = task => 'flow-claim-' + createHash('sha256').update(canonicalTask(task)).digest('hex')
+
+/** Whether a live process holds the claim. It only reads, so it never makes a holder's turn fail. */
+export async function claimHeld(state, task) {
+  return (await classifyLock(state, claimName(task)))?.state === 'alive'
+}
+
 export async function withTaskClaim(state, task, fn) {
-  const key = createHash('sha256').update(canonicalTask(task)).digest('hex')
-  const lock = await acquireLock(state, 'flow-claim-' + key)
+  const lock = await acquireLock(state, claimName(task))
   if (!lock) throw Object.assign(Error('Task ownership busy'), {code:'busy',status:409})
   try { return await fn() } finally { await lock.release() }
 }

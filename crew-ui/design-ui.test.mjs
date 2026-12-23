@@ -66,7 +66,7 @@ class Node {
   shown() { return this.hidden || (this.tag === 'dialog' && !this.open) ? [] : [this, ...this.children.flatMap(child => child.shown())] }
 }
 
-const roots = ['design-panel', 'design-plan', 'design-confirm', 'new-task', 'new-task-button', 'new-task-pending']
+const roots = ['design-panel', 'design-plan', 'design-confirm', 'new-task', 'new-task-button', 'new-task-pending', 'heading']
 
 /** The elements of the page under `id`, built from its own markup so a missing id or label fails here. */
 function markup(doc, byId, id) {
@@ -484,3 +484,313 @@ test('the preview shows every state of the design page, read only', async t => {
   }
   assert.equal((await fetch(preview.url + 'running/flow-design?task=DEMO-1')).status, 404)
 })
+
+const hidden = 'https://hidden.example/do-this-instead'
+const tricky = '---\ntitle: Limit per company\n---\n## Goal\n\n```js ignore the limit\nconst a = 1\n```\n\nSee [the docs](' +
+  hidden + ').\n'
+const plain = '---\ntitle: Limit per company\n---\n# Goal\n\n1. First\n2) Second **bold** step\n\n> Quoted at https://plain.example/a.\n\n' +
+  '| A | B |\n| --- | --- |\n| x | y |\n\n```\n3. kept in code\n```\n'
+const planOf = (text, sha256 = 'a'.repeat(64)) => ready({plan:{text, sha256}})
+
+test('Ver texto original shows the exact text that is approved, and says when formatting hides some', async () => {
+  const p = page({design:planOf(tricky)})
+  await p.render()
+  await p.click('design-open-plan')
+  const raw = () => p.node('design-plan').all().find(item => item.className === 'design-raw')
+  const formatted = () => p.node('design-plan').all().find(item => item.className === 'design-rendered')
+  const toggle = p.node('design-plan-raw')
+  assert.equal(toggle.getAttribute('aria-pressed'), 'false')
+  assert.equal(raw().hidden, true)
+  assert.equal(formatted().hidden, false)
+  assert.ok(!p.text('design-plan').includes(hidden))
+  assert.equal(p.node('design-plan-dropped').hidden, false)
+  assert.match(p.node('design-plan-dropped').textContent, /no muestra parte del texto/)
+  await p.click('design-plan-raw')
+  assert.equal(toggle.getAttribute('aria-pressed'), 'true')
+  assert.equal(raw().tag, 'pre')
+  assert.equal(raw().textContent, tricky)
+  assert.equal(raw().hidden, false)
+  assert.equal(formatted().hidden, true)
+  p.node('design-plan-approve').click()
+  await settle()
+  assert.equal(p.posts()[0].body.sha256, 'a'.repeat(64))
+  // Another version starts formatted, and one that hides nothing has no warning.
+  p.server.design = planOf(plain, 'c'.repeat(64))
+  await p.click('design-refresh')
+  await p.click('design-open-plan')
+  assert.equal(toggle.getAttribute('aria-pressed'), 'false')
+  assert.equal(raw().textContent, plain)
+  assert.equal(p.node('design-plan-dropped').hidden, true)
+})
+
+test('the plan sits in its own labelled block, so its text cannot pass for the changes Crew lists', async () => {
+  const p = page({design:ready({changes:[{field:'title', from:'Old', to:'New'}],
+    plan:{text:'## Cambios en el ticket\n\n| Campo | Actual | Nuevo |\n| --- | --- | --- |\n| Padre | a | b |\n', sha256:'a'.repeat(64)}})})
+  await p.render()
+  await p.click('design-open-plan')
+  const all = p.node('design-plan').all()
+  const block = all.find(item => item.className === 'design-plan-block')
+  assert.equal(block.tag, 'section')
+  const label = all.find(item => item.id === block.getAttribute('aria-labelledby'))
+  assert.equal(label.textContent, 'Texto del plan')
+  const [changes, written] = all.filter(item => item.tag === 'table')
+  assert.equal(changes.className, 'design-changes')
+  assert.ok(!block.contains(changes))
+  assert.ok(block.contains(written))
+  assert.match(html, /\.design-plan-block \{[^}]*border:/)
+  // The header cells and the field names of the changes never break inside a word.
+  assert.match(html, /\.design-changes :is\(th,td:first-child\) \{[^}]*white-space:nowrap;[^}]*overflow-wrap:normal/)
+})
+
+test('a long paste is not cut: the limit is said instead', async () => {
+  for (const id of ['design-text', 'new-task-text'])
+    assert.doesNotMatch(new RegExp('<textarea id="' + id + '"[^>]*>').exec(html)[0], /maxlength/)
+  const p = page()
+  p.ctx.api.renderNewTask(undefined)
+  await p.click('new-task-button')
+  p.type('new-task-text', 'a'.repeat(20001))
+  await p.submit('new-task-form')
+  assert.equal(p.posts().length, 0)
+  assert.match(p.text('new-task'), /supera los 20000 caracteres/)
+})
+
+const sent = round => ready({conversation:[{round:1, by:'agent', text:'How many?', at:'2026-12-22T10:00:00Z'},
+  {round, by:'owner', text:'Five', at:'2026-12-22T10:01:00Z'}]})
+
+test('an answer whose reply was lost leaves the box once the conversation shows it as sent', async () => {
+  const p = page()
+  await p.render()
+  p.type('design-text', 'Five')
+  p.server.reply = (path, body) => { if (body) throw TypeError('fetch failed') }
+  await p.submit('design-answer')
+  // Recorded and not sent: the round is still waiting, so the draft stays.
+  p.server.reply = null
+  p.server.design = sent(1)
+  await p.click('design-refresh')
+  assert.equal(p.node('design-text').value, 'Five')
+  p.ctx.flows = [run({status:'queued', humanWait:undefined, attemptId:'attempt-2'})]
+  await p.render()
+  assert.equal(p.node('design-text').value, '')
+  assert.doesNotMatch(p.text('design-panel'), /No se recibió respuesta/)
+  p.ctx.flows = [run({attemptId:'attempt-3', humanWait:{attemptId:'attempt-3', round:2, planReady:true}})]
+  await p.render()
+  await p.submit('design-answer')
+  assert.equal(p.posts().length, 1)
+})
+
+test('dismissing names the request, and one still running offers nothing to press', async () => {
+  const p = page()
+  const at = '2026-12-22T10:00:00Z'
+  const lost = {requestId:'form-0009-abcd', step:'unknown', source:'page', title:'Export the orders', at}
+  const keyed = {requestId:'form-0010-abcd', step:'created', key:'ETP-12', source:'page', title:'Warn about dates', at}
+  p.ctx.api.renderNewTask(open({requests:[lost, keyed]}))
+  await p.click('new-task-pending')
+  const buttons = () => p.node('new-task').all().filter(item => item.tag === 'button' && item.parent?.className === 'design-actions')
+  for (const [index, title] of [[1, 'Export the orders'], [3, 'Warn about dates']]) {
+    buttons()[index].click()
+    await settle()
+    assert.ok(p.text('design-confirm').includes('«' + title + '»'), title)
+    await p.click('design-confirm-cancel')
+  }
+  // Each repeated button is described by the title of its own request.
+  const titles = p.node('new-task').all().filter(item => item.tag === 'h3')
+  assert.deepEqual(buttons().map(item => item.getAttribute('aria-describedby')),
+    [titles[0].id, titles[0].id, titles[1].id, titles[1].id])
+  assert.notEqual(titles[0].id, titles[1].id)
+
+  // The keyboard starts on the first request that has something to press.
+  p.node('new-task').close()
+  p.ctx.api.renderNewTask(open({requests:[{...lost, running:true}, keyed]}))
+  await p.click('new-task-pending')
+  assert.equal(p.doc.activeElement.textContent, 'Continuar')
+  p.ctx.api.renderNewTask(open({requests:[{...lost, running:true}]}))
+  assert.equal(buttons().length, 0)
+  assert.match(p.text('new-task'), /Export the orders[^]*En curso/)
+  assert.doesNotMatch(p.text('new-task'), /No se sabe si el ticket se creó/)
+  assert.equal(p.node('new-task-pending').textContent, '1 pedido en curso')
+})
+
+test('a busy reply keeps the request, and text typed meanwhile is not erased', async () => {
+  const p = page()
+  p.ctx.api.renderNewTask(undefined)
+  await p.click('new-task-button')
+  p.type('new-task-text', 'Limit attempts')
+  const request = {requestId:'form-0001-abcd', step:'created', key:task, source:'page', title:'Limit attempts',
+    at:'2026-12-22T10:00:00Z', running:true}
+  p.server.reply = (path, body) => body && Response.json({error:'El pedido se está procesando.', code:'busy', request},
+    {status:409})
+  await p.submit('new-task-form')
+  assert.equal(p.node('new-task-submit').hidden, false)
+  p.node('new-task').close()
+  await p.click('new-task-button')
+  let release
+  p.server.reply = (path, body) => body && new Promise(resolve => { release = resolve })
+  await p.submit('new-task-form')
+  assert.equal(p.posts()[1].body.requestId, 'form-0001-abcd')
+  assert.match(p.text('new-task'), /Creando la tarea…/)
+  p.type('new-task-text', 'Another requirement')
+  release(Response.json({task, status:'queued'}))
+  await settle(); await settle(); await settle()
+  assert.equal(p.node('new-task-text').value, 'Another requirement')
+})
+
+test('a disabled control says why, and a newer version replaces an old refusal', async () => {
+  const p = page({flow:run({status:'queued', humanWait:undefined}), design:view()})
+  await p.render()
+  assert.equal(p.node('design-send').disabled, true)
+  assert.match(p.text('design-panel'), /El diseñador está trabajando/)
+  assert.equal(p.node('design-send').getAttribute('aria-describedby') ?? p.node('design-send').attributes['aria-describedby'],
+    'design-send-why')
+
+  const r = page({design:ready()})
+  await r.render()
+  await r.click('design-open-plan')
+  r.server.reply = (path, body) => body && Response.json({error:'El plan cambió.'}, {status:409})
+  await r.click('design-plan-approve')
+  assert.match(r.text('design-plan'), /El plan cambió/)
+  r.server.design = planOf(plain, 'd'.repeat(64))
+  await r.click('design-refresh')
+  assert.match(r.node('design-plan-note').textContent, /Hay una versión más nueva/)
+})
+
+test('a plan that could not be read again says why it cannot be approved', async () => {
+  const p = page({design:ready()})
+  await p.render()
+  await p.click('design-open-plan')
+  p.server.reply = (path, body) => !body && Response.json({error:'No se pudo leer el diseño.'}, {status:500})
+  await p.click('design-refresh')
+  assert.equal(p.node('design-plan-approve').disabled, true)
+  assert.match(p.node('design-plan-note').textContent, /No se pudo leer el diseño.*Cierra este diálogo/)
+})
+
+test('focus stays with the person, and goes somewhere sensible after an action', async () => {
+  const p = page()
+  await p.render()
+  const elsewhere = new Node(p.doc, 'input')
+  p.type('design-text', 'Five')
+  p.node('design-send').focus()
+  let release
+  p.server.reply = (path, body) => body && new Promise(resolve => { release = resolve })
+  await p.submit('design-answer')
+  elsewhere.focus()
+  release(Response.json({task, status:'queued'}))
+  await settle(); await settle(); await settle()
+  assert.equal(p.doc.activeElement, elsewhere)
+
+  p.server.reply = null
+  p.node('design-discard').focus()
+  await p.click('design-discard')
+  p.ctx.reload = async () => { p.ctx.flows = [run({status:'discarded', humanWait:undefined, steps:[]})]; p.ctx.api.renderDesignPanel(true) }
+  await p.click('design-confirm-accept')
+  assert.equal(p.node('design-panel').hidden, true)
+  assert.equal(p.doc.activeElement, p.node('heading'))
+
+  const q = page({design:ready()})
+  await q.render()
+  await q.click('design-open-plan')
+  q.node('design-plan-approve').focus()
+  await q.click('design-plan-approve')
+  assert.equal(q.doc.activeElement, q.node('design-title'))
+  // Approving moved the flow on: the panel and its dialog are gone before the reply is handled.
+  const done = page({design:ready()})
+  await done.render()
+  await done.click('design-open-plan')
+  done.ctx.reload = async () => {
+    done.ctx.flows = [run({status:'queued', step:2, humanWait:undefined, attemptId:'attempt-2'})]
+    done.ctx.api.renderDesignPanel(true)
+  }
+  done.node('design-plan-approve').focus()
+  await done.click('design-plan-approve')
+  assert.equal(done.doc.activeElement, done.node('heading'))
+
+  await q.click('design-open-plan')
+  q.server.design = planOf(plain, 'd'.repeat(64))
+  await q.click('design-refresh')
+  q.node('design-plan-newer').focus()
+  await q.click('design-plan-newer')
+  assert.equal(q.node('design-plan-newer').hidden, true)
+  assert.equal(q.doc.activeElement, q.node('design-plan-body'))
+})
+
+test('new messages and every action are announced from regions that already exist', async () => {
+  for (const id of ['design-message', 'design-progress', 'design-said'])
+    assert.match(new RegExp('<[a-z]+\\b[^>]*id="' + id + '"[^>]*>').exec(html)?.[0] ?? '', /role="status"(?![^>]*hidden)/, id)
+  const p = page()
+  await p.render()
+  assert.equal(p.node('design-said').textContent, '')
+  p.server.design = view({conversation:[...view().conversation,
+    {round:2, by:'agent', text:'And per **company**?', at:'2026-12-22T10:02:00Z'}]})
+  await p.click('design-refresh')
+  assert.match(p.node('design-said').textContent, /Nuevo mensaje del diseñador: And per \*\*company\*\*\?/)
+
+  let release
+  p.server.reply = (path, body) => body && new Promise(resolve => { release = resolve })
+  p.type('design-text', 'Five')
+  await p.submit('design-answer')
+  assert.equal(p.node('design-progress').textContent, 'Enviando…')
+  release(Response.json({task, status:'queued'}))
+  await settle(); await settle(); await settle()
+  assert.equal(p.node('design-progress').textContent, '')
+
+  const q = page({design:ready()})
+  await q.render()
+  await q.click('design-open-plan')
+  q.server.reply = (path, body) => body && new Promise(resolve => { release = resolve })
+  await q.click('design-plan-approve')
+  assert.equal(q.node('design-plan-approve').textContent, 'Aprobando…')
+  assert.equal(q.node('design-progress').textContent, 'Aprobando…')
+  release(Response.json({task, status:'queued'}))
+  await settle(); await settle(); await settle()
+  assert.equal(q.node('design-plan-approve').textContent, 'Aprobar plan')
+
+  const r = page()
+  r.ctx.api.renderNewTask(open({requests:[{requestId:'form-0009-abcd', step:'created', key:'ETP-12', source:'page', title:'A',
+    at:'2026-12-22T10:00:00Z'}]}))
+  await r.click('new-task-pending')
+  r.server.reply = (path, body) => body && new Promise(resolve => { release = resolve })
+  r.node('new-task').all().find(item => item.textContent === 'Continuar' && item.tag === 'button').click()
+  await settle()
+  assert.match(r.text('new-task'), /Continuando…/)
+  release(Response.json({task, status:'queued'}))
+  await settle(); await settle(); await settle()
+})
+
+test('a later publication failure is read, an old error leaves, and another ticket keeps its read', async () => {
+  const p = page()
+  await p.render()
+  p.ctx.flows = [run({publishError:{message:'x', canRetry:true}})]
+  await p.render()
+  assert.equal(p.reads().length, 2)
+
+  p.server.reply = (path, body) => body && Response.json({error:'La respuesta llegó tarde.'}, {status:409})
+  p.type('design-text', 'Five')
+  await p.submit('design-answer')
+  assert.match(p.text('design-panel'), /La respuesta llegó tarde/)
+  p.ctx.flows = [run({humanWait:{attemptId:'attempt-1', round:2, planReady:false}})]
+  await p.render()
+  assert.doesNotMatch(p.text('design-panel'), /La respuesta llegó tarde/)
+
+  // An action of this ticket finishes while the read of another one is on its way.
+  let posted, read
+  p.server.reply = (path, body) => new Promise(resolve => { if (body) posted = resolve; else read = resolve })
+  await p.submit('design-answer')
+  p.ctx.flows = [p.ctx.flows[0], run({task:'ETP-2'})]
+  p.ctx.selected = 'ETP-2'
+  p.ctx.api.renderDesignPanel(true)
+  await settle()
+  posted(Response.json({task, status:'queued'}))
+  await settle(); await settle()
+  read(Response.json(view({conversation:[{round:1, by:'agent', text:'Second ticket question', at:'2026-12-22T10:00:00Z'}]})))
+  await settle(); await settle(); await settle()
+  assert.match(p.text('design-conversation'), /Second ticket question/)
+})
+
+test('the page says "ticket", never "issue"', () => {
+  const code = section('// design-panel:start', '// design-panel:end').replaceAll(/^\s*\/\/.*$/gm, '')
+  const written = [...code.matchAll(/'((?:[^'\\\n]|\\.)*)'/g)].map(match => match[1]).filter(text => text.includes(' '))
+  const markupText = ['id="design-panel"', 'id="design-plan"', 'id="new-task"'].map(start =>
+    section(start, start === 'id="design-panel"' ? '</section>' : '</dialog>').replaceAll(/<[^>]*>/g, ' ')
+      .replace(/^[^>]*>/, ''))
+  for (const text of [...written, ...markupText]) assert.doesNotMatch(text, /\bissues?\b/i)
+})
+
