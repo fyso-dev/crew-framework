@@ -17,6 +17,7 @@ import {daguConnection} from './dagu-local.mjs'
 import {askServer,serveDaguRequests} from './dagu-requests.mjs'
 import {processIdentity} from './processes.mjs'
 import {projectDagu} from './dagu-service.mjs'
+import {startGlobalUi} from './server.mjs'
 import {advanceFlows,decideApproval,flowViews,saveFlow,startFlow} from './flows.mjs'
 import {writeLaunchRecord} from './operator.mjs'
 import {runDue} from './scheduler.mjs'
@@ -639,3 +640,55 @@ test('a real external Dagu starts, advances, returns, survives a restart and com
   await notCreated(join(p.state,'scheduler','dagu'))
   await assertNoSecret(p.state)
 })
+
+const unavailable = (req,res) => res.writeHead(503).end()
+const declared = async p => JSON.parse(await readFile(join(p.state,'scheduler','engine.json'),'utf8')).kind
+
+for (const flags of [['--global'],['--global','--codex'],['--global','--claude']]) {
+  test('ui '+flags.join(' ')+' declares and serves the external Dagu until it stops',{timeout:30000},async t => {
+    const p = await project(t)
+    const engine = await listen(t,unavailable)
+    const ui = spawn(process.execPath,[cli,'ui',...flags],{
+      cwd:p.workspace,stdio:['ignore','pipe','pipe'],
+      env:{...cleanEnv,...settings(engine.url),CREW_UI_PORT:String(await freePort()),CREW_SCHEDULER:'0',CREW_THREAD_SUMMARIES:'0'},
+    })
+    let logs = ''
+    ui.stdout.setEncoding('utf8').on('data',chunk => { logs += chunk })
+    ui.stderr.setEncoding('utf8').on('data',chunk => { logs += chunk })
+    t.after(() => ui.kill('SIGKILL'))
+    for (let wait = 0; wait < 100 && !logs.includes('proyectos guardados'); wait++) await delay(100)
+    assert.match(logs,/proyectos guardados/)
+    assert.equal(await declared(p),'external')
+    // A process without the settings is answered by this server: an unknown ticket has no grant.
+    const answer = withoutSettings(`crew => import(${JSON.stringify(new URL('./dagu-requests.mjs',import.meta.url).href)})
+      .then(requests => requests.askServer(${JSON.stringify(p.state)},'grant',{ticket:'unknown'},{timeout:5000}))`)
+    assert.deepEqual(answer,{value:null})
+    ui.kill('SIGTERM')
+    await once(ui,'close')
+    await assert.rejects(askServer(p.state,'grant',{ticket:'unknown'}),/No Crew server.*Nothing was granted/)
+    assert.ok(!logs.includes(sentinel) && !logs.includes(basic))
+  })
+}
+
+for (const mode of [undefined,'--codex','--claude']) {
+  test('closing a global UI ('+(mode ?? 'log only')+') stops answering Dagu requests',{timeout:30000},async t => {
+    const p = await project(t)
+    const engine = await listen(t,unavailable)
+    const changed = {...settings(engine.url),CREW_UI_PORT:String(await freePort()),CREW_SCHEDULER:'0',CREW_THREAD_SUMMARIES:'0'}
+    const before = Object.keys(changed).map(name => [name,process.env[name]])
+    Object.assign(process.env,changed)
+    t.after(() => {
+      for (const [name,value] of before)
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+    })
+    const server = await startGlobalUi(p.workspace,{mode})
+    t.after(() => { server.closeAllConnections(); server.close() })
+    const ask = () => askServer(p.state,'grant',{ticket:'unknown'},{timeout:2000})
+    assert.equal(await ask(),null)
+    server.closeAllConnections()
+    await new Promise(done => server.close(done))
+    // The declaring process still runs, so the request waits and nothing answers it.
+    await assert.rejects(ask(),/did not answer in time/)
+  })
+}

@@ -1275,13 +1275,15 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
     return {available:available && !stopping.has(path), running:schedulers.has(path)}
   }
   async function schedule(path) {
-    if (!listening || mode !== '--claude' || schedulers.has(path)) return
+    if (!listening || schedulers.has(path)) return
     const workspace = await projectPath(path).catch(() => null)
     if (!workspace || !listening || schedulers.has(path)) return
+    // Every mode serves the external Dagu; only a Claude-mode server dispatches and runs operator jobs.
     if (!daguServers.has(path)) {
       const stopDagu = serveExternalDagu(workspace,resolve(workspace,'.crew'))
       if (stopDagu) daguServers.set(path,stopDagu)
     }
+    if (mode !== '--claude') return
     const env = uiEnv(server.address().port)
     if (!queues.has(path)) queues.set(path,operatorQueue({workspace,state:resolve(workspace,'.crew'),etendo:path === etendo,env}))
     if (dev && !devProjects.has(idFor(path))) return

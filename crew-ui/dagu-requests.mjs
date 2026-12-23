@@ -1,6 +1,7 @@
 // Only a UI server holding the external Dagu settings calls that service. The other processes of the project
-// ask it through private files. A request is not proof of anything: the server verifies the calling process
-// and repeats every check itself. See docs/dagu.md.
+// ask it through private files. The server checks the pid a request names against Crew's launch records
+// and repeats every check itself. This catches mistakes. It does not stop a hostile process of the same
+// user, which can name another pid: the pid is not proof of identity. See docs/dagu.md.
 import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { mkdir, open, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
@@ -75,7 +76,8 @@ async function operatorCaller(state, workspace, pid) {
   return caller
 }
 
-// Each operation runs the same function a server-side caller would, with the caller Crew's own records prove.
+// Each operation runs the same function a server-side caller would, with the caller that Crew's records
+// give for the pid the request names. That prevents mistakes; it is not a boundary against the same user.
 const operations = {
   async grant({state, pid, args}) {
     const {resolveCaller} = await import('./scheduler.mjs')
