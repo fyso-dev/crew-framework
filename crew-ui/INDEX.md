@@ -1,8 +1,10 @@
 # Crew UI and task execution
 
-`server.mjs` serves the project dashboard in `index.html`. `dev.mjs` reloads local source changes. `mcp-crew.mjs` exposes project operations to authorized agents.
+`server.mjs` serves the project dashboard in `index.html`. `dev.mjs` reloads local source changes. `mcp-crew.mjs` exposes project operations to authorized agents. `mcp-client.mjs` is its bounded mode for [agents Crew did not launch](../docs/mcp-client.md).
 
-The [flow contract](../docs/flows.md) connects `flows.mjs`, `flow-policy.mjs`, board checks and human approvals. `ci-wait.mjs` validates stage wait requests and reads checks from GitHub. `dagu.mjs` builds and inspects the graph. `dagu-local.mjs` resolves the private project connection. `dagu-service.mjs` owns the [local Dagu service](../docs/dagu.md). `scheduler.mjs` claims and dispatches authorized work through the launch adapters.
+`request-boundary.mjs` decides which requests reach the dashboard and from which origin, both on loopback and in [hosted mode](../docs/hosted.md).
+
+The [flow contract](../docs/flows.md) connects `flows.mjs`, `flow-policy.mjs`, board checks and human approvals. `ci-wait.mjs` validates stage wait requests and reads checks from GitHub. `dagu.mjs` builds and inspects the graph. `dagu-local.mjs` resolves the private project connection. `dagu-service.mjs` owns the [local Dagu service](../docs/dagu.md). `dagu-external.mjs` holds the settings of an [external Dagu](../docs/dagu.md#external-dagu) and keeps them out of child processes. `dagu-requests.mjs` is the private file queue through which processes without those settings ask the server. `scheduler.mjs` claims and dispatches authorized work through the launch adapters.
 
 `insights.mjs` computes the [usage insights](../docs/insights.md) behind `crew insights`, with rules in `insights-rules.json`; `improvement.mjs` and `token-background.mjs` use them for the improvement lifecycle.
 
@@ -52,7 +54,9 @@ Outside the menu: the stage selector when it can change something, **Iniciar** o
 
 The board filter **Propuestas de limpieza** shows advisory actions and potential related issues from the stored board report. **Abrir tarea** opens the project ticket when it is visible in Crew. Board selections are still available when returning to the ordinary filters.
 
-In **Acciones**, **Copiar comando** reveals the terminal commands for a pending proposal, including recording a manual task as done or rejecting the proposal. The command can be selected manually if clipboard access is unavailable. The owner confirms the decision in their terminal.
+In **Acciones**, the owner reviews a proposal and confirms the decision with its button. A manual task with no preconditions is recorded in one click. **Añadir nota** opens an optional observation, and rejection accepts an optional reason. A recorded launch links to the resulting session or flow when available. The proposal links to its originating conversation when Crew can verify it. Help opens a conversation scoped to the action and starts a turn when the owner sends a question. `operator-jobs.mjs` keeps the action conversation separate, and `human-action-help.mjs` supplies its abbreviated proposal context. **Copiar comando** reveals the alternative terminal commands, which stay selectable if clipboard access is unavailable.
+
+The task's **Decisiones registradas** section shows the recorded decision, its owner and time, and any observation or rejection reason. Crew also shows the notice in the verified conversation that filed the proposal. [Decision history in tasks and conversations](../docs/human-actions.md#decision-history-in-tasks-and-conversations) covers how Crew verifies the origin and shows older records.
 
 **Conversations.** **← Conversaciones** returns to the list the conversation was opened from, the ticket's or all tasks, keeping its role filter, scroll and focus. Without one behind, it shows the ticket's list. A reload keeps the way back, but not the filter or the scroll. With the focus in the conversation, Escape returns the same way, unless the supervisor question has unsent text. With **Seguir mensajes nuevos** on, the conversation follows new messages while you are near its end. Scrolled up, a button reads **↓ Último mensaje**, or counts what arrived (**2 mensajes nuevos ↓**), and takes you to the end.
 

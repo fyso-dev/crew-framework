@@ -9,6 +9,7 @@ import { realpath } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
+import { clientHandler } from './mcp-client.mjs'
 import { handleProposal, humanActionDefinition, humanActionSummary, sessionTargetFor } from './human-action-mcp.mjs'
 import { isStewardSession, stewardSessionNames } from './steward-sessions.mjs'
 
@@ -18,7 +19,7 @@ import {
   readProjectChat,
 } from './operator.mjs'
 import { operatorTask } from './operator-task.mjs'
-import { currentGrant } from './flow-policy.mjs'
+import { currentGrant, recoveryCallerProblem } from './flow-policy.mjs'
 import { handoffLimits, readWorkflow, setTaskStatus } from './task-status.mjs'
 import { classifyLock, clearStaleTask, staleRecords, taskLocks } from './task-locks.mjs'
 import { launch, launchProjectSession, resolveProjectAdapter, scopeLock } from './launch.mjs'
@@ -165,6 +166,8 @@ async function taskSessionStatus(options) {
 
 // `customAdapters` tells a restricted session (which never loads adapter modules) that this project has some installed.
 export function createHandler({workspace, state, ticket = '', env = process.env, mode = 'operator', chatSession = '', reviewSession = '', etendo = false, adapters: extensions = [], customAdapters = false}) {
+  // Mode "client" (`crew mcp`) is for agents Crew did not launch. Decided before anything else: nothing here reaches it.
+  if (mode === 'client') return clientHandler({workspace:realpathSync(workspace), state})
   const boardReview = mode === 'board-review'
   const supervisor = mode === 'supervisor'
   const readonly = mode === 'readonly' || mode === 'flow' || supervisor
@@ -223,11 +226,14 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
     if (mode === 'operator') {
       if (caller?.kind !== 'claude-operator' || !chatSession || caller.sessionId !== chatSession) return null
       // Same rule as currentCaller: a queued or global operator job session must be proven as one, and a project chat must not claim to be one.
-      const {operatorJobSession} = await import('./operator-jobs.mjs')
-      return Boolean(caller.jobThread) === await operatorJobSession(state, workspace, chatSession) ? {session:chatSession, role:'operator'} : null
+      const {operatorJobSession, verifiedOperatorJob} = await import('./operator-jobs.mjs')
+      if (Boolean(caller.jobThread) !== await operatorJobSession(state, workspace, chatSession)) return null
+      const job = caller.jobThread ? await verifiedOperatorJob({workspace,state,sessionId:chatSession,pid:caller.pid}) : null
+      return {session:chatSession, role:'operator', sessionId:chatSession, ...(job?.threadId ? {threadId:job.threadId} : {})}
     }
     if (caller?.kind !== 'claude-session' || !identityPattern.test(caller.agent ?? '')) return null
-    if (steward) return isStewardSession(await stewardSessionNames(state), caller.session) ? {session:caller.session, role:caller.agent} : null
+    if (steward && !isStewardSession(await stewardSessionNames(state), caller.session)) return null
+    if (steward) return {session:caller.session, role:caller.agent, sessionId:caller.sessionId}
     return caller.session === ticket ? {session:caller.session, role:caller.agent, sessionId:caller.sessionId} : null
   }
   // Every session that is bound to one task (ordinary, flow, supervisor, board review) proposes only for that task or its group.
@@ -241,12 +247,12 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
     if (!who) throw Error('A verified Crew session is required to propose a human action')
     const root = join(workspaceReal, '.crew')
     if (await realpath(state) !== root) throw Error('Human actions need the project state of this workspace')
-    const {sessionId, ...createdBy} = who
+    const {sessionId} = who
     // Restricted sessions never load adapter modules: when the project has custom adapters they can only vouch for their own name.
     const restricted = mode !== 'operator' && !steward
     const resolveTarget = async session => sessionTargetFor({adapters, workspace:workspaceReal, state:root, session, unverifiedAdapters:restricted && customAdapters,
-      ownRecord:restricted && sessionId ? await readLaunchRecord(state, createdBy.session, sessionId) : null})
-    return handleProposal({workspace:workspaceReal, state:root, createdBy, args, resolveTarget, tasks:mode === 'operator' || steward ? null : await ownTasks()})
+      ownRecord:restricted && sessionId ? await readLaunchRecord(state, who.session, sessionId) : null})
+    return handleProposal({workspace:workspaceReal, state:root, createdBy:who, args, resolveTarget, tasks:mode === 'operator' || steward ? null : await ownTasks()})
   }
   // The queue summary is for the operator only, scoped to the tasks being read. Absent when there is nothing to show.
   const queueField = async tasks => {
@@ -334,7 +340,9 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           return value
         }
         if (name === 'crew_status') {
-          const permissions = mode === 'flow' ? {grant:await currentGrant(state,ticket,currentCaller)} : {}
+          // Only an external Dagu can leave a grant unanswered: report why instead of failing the whole status.
+          const permissions = mode !== 'flow' ? {} : await currentGrant(state,ticket,currentCaller)
+            .then(grant => ({grant}), error => ({grant:null, grantProblem:error.message}))
           if (args.session !== undefined && args.ticket !== undefined) throw Error('Pass either ticket or session, not both')
           // A generic session (not an Etendo ticket) reports from Crew's own records only.
           // Read-only sessions are classified by how Crew configured them (Etendo flag), never by what the name looks like.
@@ -453,22 +461,9 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
               (args.confirmed !== undefined && typeof args.confirmed !== 'boolean') ||
               (args.commit !== undefined && (typeof args.commit !== 'string' || !/^[0-9a-f]{40}$/.test(args.commit))))
             return fail('Invalid flow recovery request')
-          const caller=await resolveCaller({state})
-          if (caller?.kind !== 'claude-operator' || caller.sessionId !== chatSession ||
-              (caller.ticket && caller.ticket !== args.task)) return fail('Verified project caller required')
-          if (caller.jobThread) {
-            const {operatorJobSession,verifiedOperatorJob}=await import('./operator-jobs.mjs')
-            if (!await operatorJobSession(state,workspace,chatSession)) return fail('Verified operator job required')
-            const job=await verifiedOperatorJob({workspace,state,sessionId:chatSession,pid:caller.pid,task:args.task,scope:caller.scope})
-            if (!job || (args.confirmed===true && (job.scheduled || job.delegated)))
-              return fail('Active eligible operator job required')
-          }
-          if (args.confirmed === true) {
-            if (caller.scheduled) return fail('Scheduled turns cannot confirm flow recovery')
-            if (!args.commit) return fail('Confirmed recovery requires the exact preview commit')
-            if (caller.jobThread && caller.scope!=='thread' && caller.scope!=='global')
-              return fail('Verified operator instruction for this task required')
-          }
+          const problem = await recoveryCallerProblem({state,workspace,caller:await resolveCaller({state}),sessionId:chatSession,
+            task:args.task,confirmed:args.confirmed === true,commit:args.commit})
+          if (problem) return fail(problem)
           const {recoverFlow} = await import('./flows.mjs')
           return text(await recoverFlow({state,task:args.task,attemptId:args.attemptId,confirmed:args.confirmed === true,commit:args.commit,source:'operator'}))
         }

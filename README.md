@@ -6,7 +6,7 @@ Node.js 22 or later is required. From a source checkout, create and install a pa
 
 ```sh
 npm pack
-npm install --global ./fyso-dev-crew-framework-0.4.0.tgz
+npm install --global ./fyso-dev-crew-framework-0.5.0.tgz
 ```
 
 The package includes the CLI, versioned core, dashboard, skills, tools, templates, and changelog. It excludes `.crew/` project data and runtime logs.
@@ -25,9 +25,15 @@ New [task flows](docs/flows.md) require the [Dagu 2.25.2 binary](https://github.
 
 The enabled scheduler starts a private Dagu service when a workflow needs it. Dagu holds the graph and releases each stage. Crew verifies evidence and project permissions, runs agents and records decisions. Inspect **Flujos** for the run ID, active stage and any pending transition. See [Dagu setup and recovery](docs/dagu.md) for manual startup, authentication and restarts.
 
+## Import roles
+
+`crew roles import roles.json` creates `.crew/agents` files from a JSON list and keeps them in step on later runs, without touching roles a person wrote or edited. Preview it with `--dry-run`. See [imported roles](docs/roles.md).
+
 ## Review human actions
 
 Agents use `human_action_propose` to prepare a command, a new Crew session, a flow or a manual task. Inspect the [human actions queue](docs/human-actions.md) in the project dashboard or run `crew actions list`. Review the complete proposal with `crew actions show <id>`. From your own terminal, use `crew actions run <id>` or `crew actions reject <id>` and confirm one decision. Check the recorded result against the expected proof.
+
+In **Acciones**, review the proposal and use its confirmation button. A manual task with no preconditions can be recorded in one click. Add an optional observation or rejection reason if useful. Open the resulting session or flow from the recorded launch. To ask an agent for help, open the conversation for that action and send a question. [Dashboard decisions and agent help](docs/human-actions.md#dashboard-decisions-and-agent-help)
 
 ## Review a project board
 
@@ -172,6 +178,8 @@ In global mode, use the project picker in the top bar to open a saved workspace 
 
 
 Open [http://127.0.0.1:55124/](http://127.0.0.1:55124/) and stop the server with Ctrl+C. The dashboard listens on IPv4 loopback. Set `CREW_UI_PORT` when you need a separate local instance. From this source checkout, use `node crew.mjs ui` with the same options.
+
+To serve one project behind a login proxy, over a private Unix socket and a public origin, see [hosted mode](docs/hosted.md).
 
 The dashboard shows recent Crew messages, run results, agent activity, and improvement proposals backed by repeated observations. Token Saver shows reported completed-turn token counts from `crew listen` and Context Optimizer measurements when available. Missing measurements are shown explicitly.
 

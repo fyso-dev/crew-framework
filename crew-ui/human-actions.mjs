@@ -1,4 +1,4 @@
-// Human action queue: agents propose, only the project owner decides, in an interactive terminal (see human-action-cli.mjs).
+// Human action queue: agents propose and the project owner decides.
 // This module exposes proposing and reading. It has no operation that approves, rejects or runs an action.
 import { createEntry, readEntries, readEntry } from './human-action-store.mjs'
 import { validName } from './human-action-schema.mjs'

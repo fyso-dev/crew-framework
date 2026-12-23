@@ -2,7 +2,7 @@
 // except the role and flow lookups that reuse the launchers' own validation for crew-session and crew-flow payloads.
 import { createHash } from 'node:crypto'
 import { basename, resolve } from 'node:path'
-import { identityPattern, maxText, modelPattern } from './operator.mjs'
+import { identityPattern, maxText, modelPattern, uuidPattern } from './operator.mjs'
 import { redact } from './redact.mjs'
 
 export const kinds = Object.freeze(['command', 'crew-session', 'crew-flow', 'manual'])
@@ -258,7 +258,13 @@ export function validSessionTarget(value, label = 'sessionTarget') {
 
 export const validName = name
 export const validCreatedBy = value => {
-  own(value, 'createdBy', ['session', 'role'])
-  return {session: name(value.session, 'createdBy.session'), role: name(value.role, 'createdBy.role')}
+  own(value, 'createdBy', ['session', 'role', 'sessionId', 'threadId'], ['session', 'role'])
+  const author = {session: name(value.session, 'createdBy.session'), role: name(value.role, 'createdBy.role')}
+  for (const field of ['sessionId', 'threadId']) if (Object.hasOwn(value, field)) {
+    if (typeof value[field] !== 'string' || !uuidPattern.test(value[field])) fail(`createdBy.${field} must be a UUID`)
+    author[field] = value[field]
+  }
+  if (author.threadId && (author.role !== 'operator' || !author.sessionId)) fail('A thread requires a verified operator session')
+  return author
 }
 export {own as closedObject, fail as invalid}

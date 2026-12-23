@@ -39,11 +39,17 @@ import { setTaskStatus } from './task-status.mjs'
 import { inspectionBindingChanges, inspectionEventLinks, inspectionRegistryOwners, taskInspectionInputs, taskInspectionRequest } from './task-inspection.mjs'
 import { archiveSession, archiveSessions, archiveView, restoreSession, restoreSessions } from './session-archive.mjs'
 import { createDispatcher, schedulePreview, startScheduler } from './scheduler.mjs'
+import { declareDaguService, delegated, externalDagu } from './dagu-external.mjs'
+import { serveDaguRequests } from './dagu-requests.mjs'
 import { projectDagu } from './dagu-service.mjs'
 import { validId as validBoardItem } from './board-policy.mjs'
 import * as humanActionStore from './human-actions.mjs'
 import { actionable, idPattern as humanActionId, publicAction, publicQueue, summarize as summarizeHumanActions } from './human-action-view.mjs'
 import { copyCliPrefix, manualCommand, openHumanActionTerminal, TerminalUnavailable } from './human-action-terminal.mjs'
+import { decideHumanActionInBrowser, reviewHumanAction } from './human-action-web.mjs'
+import { authenticateHumanBrowser, issueHumanBrowserSession } from './human-action-browser.mjs'
+import { decisionListPath, decisionListSelector, listHumanActionDecisions } from './human-action-decisions.mjs'
+import { admit, hostedConfig, hostedSettings, identityOf, listenHosted, localPeer, originFor } from './request-boundary.mjs'
 
 // The Markdown module is inlined so the page stays a single script under the CSP.
 const markdown = (await readFile(new URL('./markdown.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
@@ -304,7 +310,18 @@ function uiPort() {
 
 // The configured port may be unset or 0. Bind each operator to the server
 // that launched it, even when more than one server shares this process.
-const uiEnv = port => ({...process.env,CREW_UI_PORT:String(port)})
+// A hosted server has no TCP port, so the processes it spawns get none and cannot call back.
+const uiEnv = port => port ? {...process.env,CREW_UI_PORT:String(port)} : {...process.env}
+
+// Hosted settings are read once. Removing them keeps the socket path and origin out of every process Crew starts.
+function takeHostedConfig() {
+  const config = hostedConfig(process.env)
+  if (config) for (const key of hostedSettings) delete process.env[key]
+  return config
+}
+
+const forbidden = (req,res) => { req.resume(); res.writeHead(403,{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}).end() }
+const approvalsOff = 'Las decisiones desde el navegador están desactivadas en este servidor. Usa la terminal del propietario.'
 
 const escapeHtml = text => text.replace(/[&<>"']/g, character => ({
   '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;',
@@ -402,7 +419,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     if (Date.now() - locksCache.at > 2000) locksCache = {at:Date.now(), value:(await taskLocks(state).catch(() => [])).map(({name, kind, ticket, state:lock, cause, pid, sessionId, agent, cwd, lockedAt}) => ({name, kind, ticket, state:lock, cause, pid, sessionId, agent, cwd, lockedAt}))}
     return locksCache.value
   }
-  // Human action queue: the page reads it and asks for a terminal, but never runs, approves or rejects anything itself.
+  // The page uses a scoped review before it can record a decision or request a fallback terminal.
   // The store module is part of core and imported statically: a broken install fails loudly instead of hiding the panel.
   const humanActions = humanActionServices?.actions ?? humanActionStore
   const openTerminal = humanActionServices?.openTerminal ?? openHumanActionTerminal
@@ -417,37 +434,77 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
   const handoffs = new Map()
   let handingOff = false
   async function humanActionRoute(req, send, host) {
-    const origin = 'http://' + host
+    const origin = originFor(req,host)
     const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
-    const post = req.url === '/human-actions/terminal'
+    const history = req.url.split('?',1)[0] === decisionListPath
+    const post = req.url !== '/human-actions' && !history
+    const webReview = req.url === '/human-actions/review'
+    const webDecision = req.url === '/human-actions/decide'
     const single = name => req.headersDistinct[name]?.length === 1
-    // A browser-origin boundary, not authentication: the decision itself is always taken in the owner's terminal.
-    if (!['127.0.0.1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress) || !single('host') || !single('x-crew-request') ||
+    // Loopback and origin are request boundaries in addition to browser session and review checks on web decisions.
+    if (!localPeer(req) || !single('host') || !single('x-crew-request') ||
         req.headers['x-crew-request'] !== 'human-actions' || req.headers['sec-fetch-site'] !== 'same-origin' ||
         (req.headers.origin !== undefined ? !single('origin') || req.headers.origin !== origin : post) ||
         (post && (!single('content-type') || String(req.headers['content-type']).split(';')[0].trim() !== 'application/json'))) {
       req.resume(); return json(403, {error:'Forbidden'})
     }
     if (req.method !== (post ? 'POST' : 'GET')) { req.resume(); return json(405, {error:'Method not allowed'}) }
+    if (history) {
+      req.resume()
+      const selector = decisionListSelector(req.url)
+      if (!selector) return json(400,{error:'Indica una tarea o conversación para leer sus decisiones.'})
+      try { return json(200,{decisions:await listHumanActionDecisions({workspace,state},selector)}) }
+      catch { return json(503,{error:'No se pudo leer el historial de decisiones.'}) }
+    }
     if (!post) {
       const queue = await humanActionQueue({fresh:true})
       if (!queue) return json(503, {error:'No se pudo leer la cola de acciones.'})
       const summary = summarizeHumanActions(queue)
       const cliPrefix = summary.pending ? await copyCliPrefix(workspace) : undefined
-      return json(200, {enabled:true, ...summary, omitted:queue.omitted, actions:queue.actions, cliPrefix})
+      return json(200, {enabled:true,...summary,omitted:queue.omitted,actions:queue.actions,cliPrefix,
+        decisionAvailable:Boolean(authenticateHumanBrowser({workspace,state,origin,req})),helpAvailable:operator})
     }
+    const limit = webDecision ? 4096 : 1024
     const chunks = []; let size = 0
     for await (const chunk of req) {
       size += chunk.length
-      if (size <= 1024) chunks.push(chunk)
+      if (size <= limit) chunks.push(chunk)
       else if (size > 64 * 1024) { req.destroy(); return }
     }
-    if (size > 1024) return json(413, {error:'El pedido es demasiado largo.'})
+    if (size > limit) return json(413, {error:'El pedido es demasiado largo.'})
     let body
     try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return json(400, {error:'Pedido inválido.'}) }
-    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).sort().join() !== 'decision,id' ||
+    if (!body || typeof body !== 'object' || Array.isArray(body) ||
         typeof body.id !== 'string' || !humanActionId.test(body.id) || !['run', 'reject'].includes(body.decision))
       return json(400, {error:'Pedido inválido.'})
+    const fields = Object.keys(body).sort().join()
+    if (webReview || webDecision) {
+      if (identityOf(req)?.approvals === false) return json(403,{error:approvalsOff})
+      if (webReview ? fields !== 'decision,id,revision' || typeof body.revision !== 'string' || !/^[\w-]{22}$/.test(body.revision) :
+        !['decision,id,token','decision,id,note,token'].includes(fields) || typeof body.token !== 'string' || !/^[\w-]{43}$/.test(body.token) ||
+        (body.note !== undefined && (typeof body.note !== 'string' || body.note.length > 500 || body.note.includes('\0'))))
+        return json(400,{error:'Pedido inválido.'})
+      const context = {workspace,state,origin,etendo,env:uiEnv(req.socket.localPort),req}
+      try {
+        if (webReview) {
+          const queue = await humanActionQueue({fresh:true})
+          if (!queue) return json(503,{error:'No se pudo leer la cola de acciones.'})
+          if (summarizeHumanActions(queue).revision !== body.revision) return json(409,{error:'La cola cambió. Revisa la acción actual.'})
+          return json(200,await reviewHumanAction({...context,listedDigest:queue.digests.get(body.id)},body))
+        }
+        const {status,action,run} = await decideHumanActionInBrowser(context,body)
+        humanQueueCache.at = 0
+        json(status,{action})
+        // The response is complete, but the enclosing DEV handler remains tracked until execution finishes.
+        await run?.().catch(() => {})
+        humanQueueCache.at = 0
+        return
+      } catch (error) {
+        if ([403,409,429].includes(error.status)) return json(error.status,{error:error.message})
+        return json(503,{error:'No se pudo completar la decisión.'})
+      }
+    }
+    if (fields !== 'decision,id') return json(400,{error:'Pedido inválido.'})
     const {id, decision} = body
     // The record is read fresh from this project's store by ID, so an action of another project or a stale list cannot match.
     let action
@@ -693,7 +750,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     if (inspection) return inspectTask(req,send,host,inspection[1])
     const taskAction = /^\/review-queue\/(pause-task|continue-task|archive-task)\/(ETP-[0-9]+)$/.exec(req.url ?? '');
     if (etendo && (taskAction || ['/review-queue/pause','/review-queue/continue'].includes(req.url))) {
-      if (req.method !== 'POST' || req.headers.origin !== 'http://' + host ||
+      if (req.method !== 'POST' || req.headers.origin !== originFor(req,host) ||
           req.headers['x-crew-request'] !== 'review-queue' ||
           (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) {
         return send(403, 'text/plain', 'Forbidden');
@@ -707,7 +764,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       } catch { return send(500, 'text/plain', 'Queue update failed'); }
     }
     if (!etendo && (req.url === '/questions' || req.url?.startsWith('/questions?'))) {
-      const origin = 'http://' + host
+      const origin = originFor(req,host)
       const site = req.headers['sec-fetch-site']
       const post = req.method === 'POST'
       const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
@@ -747,10 +804,10 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     // Explicit Etendo ticket actions (create the worktree, relocate a mislocated session). Same-origin, local, POST only;
     // the ticket and session come from validated query parameters and the actions are the same functions the MCP calls.
     if (etendo && req.method === 'POST' && /^\/ticket-actions\/(?:worktree|relocate|clear-stale)(?:\?|$)/.test(req.url ?? '')) {
-      const origin = 'http://' + host
+      const origin = originFor(req,host)
       const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
       const site = req.headers['sec-fetch-site']
-      if (req.socket.remoteAddress !== '127.0.0.1' && req.socket.remoteAddress !== '::ffff:127.0.0.1' ||
+      if (!localPeer(req) ||
           req.headersDistinct.host?.length !== 1 || (site && site !== 'same-origin') ||
           req.headers.origin !== origin || req.headers['x-crew-request'] !== 'ticket-action') {
         req.resume(); return json(403, {error:'Forbidden'})
@@ -775,12 +832,12 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       } catch (error) { return json(error.status ?? 500, {error:error.code ? error.message : 'Ticket action failed', code:error.code, ...(error.recovery ? {recovery:error.recovery} : {})}) }
     }
     if (operator && req.method === 'POST' && /^\/operator-(?:chat|job|ui\/(?:state|actions))(?:\?|$)/.test(req.url ?? '')) {
-      const origin = 'http://' + host
+      const origin = originFor(req,host)
       const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
       const site = req.headers['sec-fetch-site']
       const type = String(req.headers['content-type'] ?? '').split(';')[0].trim()
       const jobRoute = /^\/operator-job(?:\?|$)/.test(req.url)
-      if (req.socket.remoteAddress !== '127.0.0.1' && req.socket.remoteAddress !== '::ffff:127.0.0.1' ||
+      if (!localPeer(req) ||
           req.headersDistinct.host?.length !== 1 || (site && site !== 'same-origin') ||
           req.headers.origin !== origin || req.headers['x-crew-request'] !== 'operator' ||
           req.headersDistinct['content-type']?.length !== 1 || type !== (jobRoute ? 'application/json' : 'text/plain')) {
@@ -810,9 +867,14 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
           try { request = JSON.parse(body) } catch { return json(400, {error:'Invalid JSON'}) }
           if (!request || typeof request !== 'object' || Array.isArray(request))
             return json(400, {error:'Invalid operator job'})
-          const {text,parentId,id,action,scope,task} = request
+          const {text,parentId,id,action,scope,task,actionId} = request
           const uuid = value => typeof value === 'string' && uuidPattern.test(value)
           const keys = Object.keys(request)
+          if (keys.sort().join() === 'actionId,scope,text' && scope === 'thread' && uuid(actionId) &&
+              typeof text === 'string' && text.trim()) {
+            if (Buffer.byteLength(text) > maxText) return json(413,{error:'Message too long'})
+            return json(200,{job:await submitJob({workspace,state,env,etendo,scope:'thread',actionId,text})})
+          }
           const rootJob = parentId === undefined && (scope === 'thread' || (task === undefined && (scope === undefined || scope === 'global')))
           const followUp = uuid(parentId) && scope === undefined && task === undefined
           if (keys.every(key => ['text','parentId','scope','task'].includes(key)) && typeof text === 'string' &&
@@ -854,8 +916,8 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
       const site = req.headers['sec-fetch-site']
       if (req.headers['x-crew-request'] !== 'operator') return send(404, 'text/plain', 'Not found')
-      if (req.socket.remoteAddress !== '127.0.0.1' && req.socket.remoteAddress !== '::ffff:127.0.0.1' ||
-          req.headersDistinct.host?.length !== 1 || (site && site !== 'same-origin') || (req.headers.origin && req.headers.origin !== 'http://' + host)) return json(403, {error:'Forbidden'})
+      if (!localPeer(req) ||
+          req.headersDistinct.host?.length !== 1 || (site && site !== 'same-origin') || (req.headers.origin && req.headers.origin !== originFor(req,host))) return json(403, {error:'Forbidden'})
       try {
         if (req.url === '/operator-runtime')
           return json(200,{project,schedulerRunning:schedulerRunning(),runnerVersion:await runnerVersion()})
@@ -885,18 +947,21 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     if (humanDecision || boardRefresh || req.url === '/scheduler-control' || req.url === '/flow-retry' || req.url === '/task-status' || req.url === '/project-sessions' || req.url === '/project-sessions/start' || req.url === '/session-archive/archive' || req.url === '/session-archive/restore' ||
         req.url === '/session-archive/archive-uuid' || req.url === '/session-archive/restore-uuid') {
       const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
-      const origin = 'http://' + host
+      const origin = originFor(req,host)
+      const person = identityOf(req)
       const site = req.headers['sec-fetch-site']
       const post = req.url !== '/project-sessions'
       // Separate human decisions from the operator and all agent routes.
       // This is a browser-origin boundary, not authentication against a local shell.
       if (humanDecision && (req.method !== 'POST' || req.headersDistinct.origin?.length !== 1 ||
           req.headersDistinct['content-type']?.length !== 1 || req.headersDistinct['x-crew-request']?.length !== 1 ||
-          Object.keys(req.headers).some(key => key !== 'x-crew-request' && /^(?:x-|mcp-|authorization$|forwarded$)/.test(key)) ||
+          Object.keys(req.headers).some(key => key !== 'x-crew-request' && /^(?:x-|mcp-|authorization$|forwarded$)/.test(key) &&
+            // The login proxy of hosted mode adds these three.
+            !(person && /^x-forwarded-(?:for|host|proto)$/.test(key))) ||
           /(?:mcp|codex|claude|crew-agent|openai)/i.test(req.headers['user-agent'] ?? ''))) {
         req.resume(); return json(403, {error:'Forbidden'})
       }
-      if (req.socket.remoteAddress !== '127.0.0.1' && req.socket.remoteAddress !== '::ffff:127.0.0.1' ||
+      if (!localPeer(req) ||
           req.headersDistinct.host?.length !== 1 || (site && site !== 'same-origin') ||
           (req.headers.origin !== undefined && req.headers.origin !== origin) || req.headers['x-crew-request'] !== (humanDecision ? 'approval' : 'project-session') ||
           (post && (req.headers.origin !== origin || String(req.headers['content-type'] ?? '').split(';')[0].trim() !== 'application/json'))) {
@@ -905,6 +970,11 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       const launching = req.url.startsWith('/project-sessions')
       if (launching && !operator) { req.resume(); return json(404, {error:'El inicio de sesiones no está disponible en este modo.'}) }
       if (req.method !== (post ? 'POST' : 'GET')) { req.resume(); return json(405, {error:'Method not allowed'}) }
+      // In hosted mode a decision also needs the browser session of the same person.
+      if (humanDecision && person && !authenticateHumanBrowser({workspace,state,origin,req})) {
+        req.resume()
+        return json(403, {error:person.approvals ? 'Recarga la página del proyecto para decidir desde Crew.' : approvalsOff})
+      }
       try {
         if (!post) return json(200, {roles:await developmentRoles(workspace)})
         const chunks = []; let size = 0
@@ -930,7 +1000,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
           try {
             const {decideBoardItems, refreshBoardReport} = await import('./board-operations.mjs')
             return json(200, boardDecision
-              ? await decideBoardItems({workspace,state,revision,ids,decision,human:true})
+              ? await decideBoardItems({workspace,state,revision,ids,decision,human:true,person:person?.user})
               : await refreshBoardReport({workspace,state}))
           } catch (error) {
             const status = error.statusCode ?? error.status
@@ -958,7 +1028,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
               !['authorize','reject'].includes(decision) || typeof comment !== 'string' || comment.length > 500)
             return json(400,{error:'Solicitud, intento, comentario o decisión inválidos.'})
           try {
-            const result = await flowApi.decideApproval({state,task,requestId,attemptId,decision,comment:comment.trim()})
+            const result = await flowApi.decideApproval({state,task,requestId,attemptId,decision,comment:comment.trim(),person:person?.user})
             return json(200,{task,status:result.status})
           } catch {
             return json(409,{error:'No se pudo registrar la decisión. Revisa si cambió la solicitud, la etapa, la política o el commit.'})
@@ -1013,11 +1083,18 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         return json(200, {session, archived:true})
       } catch (error) { return json(error.status ?? 500, {error:error.status ? error.message : 'No se pudo completar la acción.'}) }
     }
-    if (req.url === '/human-actions' || req.url === '/human-actions/terminal') return humanActionRoute(req, send, host)
+    if (['/human-actions','/human-actions/terminal','/human-actions/review','/human-actions/decide'].includes(req.url) ||
+        req.url.split('?',1)[0] === decisionListPath)
+      return humanActionRoute(req,send,host)
     if (req.method !== 'GET') return send(403, 'text/plain', 'Forbidden')
-    if (req.url === '/') return send(200, 'text/html; charset=utf-8',
-      page.replace('<!-- crew-projects -->', () => typeof navigation === 'function' ? navigation() :
+    if (req.url === '/') {
+      const route = typeof navigation === 'function' ? '/projects/' + createHash('sha256').update(workspace).digest('hex').slice(0,16) : ''
+      // A hosted session also covers flow and board decisions, so its cookie spans the whole project.
+      const cookie = await issueHumanBrowserSession({workspace,state,origin:originFor(req,host),req},route + (identityOf(req) ? '/' : '/human-actions'))
+      if (cookie) res.setHeader('Set-Cookie',cookie)
+      return send(200,'text/html; charset=utf-8',page.replace('<!-- crew-projects -->',() => typeof navigation === 'function' ? navigation() :
         '<small>' + escapeHtml(etendo ? 'Etendo AI' : basename(workspace)) + '</small>'))
+    }
     if (req.url !== '/events' && req.url !== '/catalog' && req.url !== '/board-report') return send(404, 'text/plain', 'Not found')
     const fetchSite = req.headers['sec-fetch-site']
     if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
@@ -1025,7 +1102,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     }
     if (req.url === '/board-report') {
       if (req.headersDistinct.host?.length !== 1 ||
-          (req.headers.origin !== undefined && req.headers.origin !== 'http://' + host)) {
+          (req.headers.origin !== undefined && req.headers.origin !== originFor(req,host))) {
         return send(403, 'text/plain', 'Forbidden')
       }
       try {
@@ -1057,20 +1134,39 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
   return {handler, identity, state, workspace, operator}
 }
 
+/** A server holding the external Dagu settings declares it and answers the project's other processes. */
+function serveExternalDagu(workspace, state) {
+  if (!externalDagu()) return
+  try { declareDaguService(state) }
+  catch { console.error('Crew: could not record which Dagu this project uses') }
+  return serveDaguRequests({workspace,state})
+}
+
 /** Scheduled tasks start Claude, so only a Claude-mode server dispatches them. Any number of servers may share a project. */
 function projectScheduler({workspace, state, etendo, operator, mode, env}) {
   if (mode !== '--claude' || process.env.CREW_SCHEDULER === '0') return null
+  if (delegated(state)) {
+    console.error('Crew: no scheduler for this project. It uses an external Dagu and this server has no CREW_DAGU_* settings. ' +
+      'Start the server with them, or run "crew dagu --use-private" once the server that had them has stopped.')
+    return null
+  }
   return startScheduler({state, dagu:projectDagu(workspace), dispatch:createDispatcher({workspace, state, etendo, operator, env})})
 }
 
 export async function startUi(logPath, options = {}) {
   const {etendo, mode} = options
+  externalDagu() // Partial or unsafe settings refuse to start.
+  const hosted = takeHostedConfig()
   const {handler, identity, state, workspace, operator} = await createProjectUi(logPath, options)
-  const port = uiPort()
-  const server = createServer((req, res) => handler(req, res, `127.0.0.1:${server.address().port}`))
+  const port = hosted ? null : uiPort()
+  const server = createServer((req,res) => {
+    if (hosted) return admit(hosted,req) ? handler(req,res,hosted.host) : forbidden(req,res)
+    if (!req.socket.localPort) return res.writeHead(503).end()
+    return handler(req,res,`127.0.0.1:${req.socket.localPort}`)
+  })
 
   // A second launch reports the URL only if it matches this project and mode.
-  server.on('error', async error => {
+  if (!hosted) server.on('error', async error => {
     if (error.code !== 'EADDRINUSE') throw error
     const url = `http://127.0.0.1:${port}/`
     try {
@@ -1087,12 +1183,14 @@ export async function startUi(logPath, options = {}) {
 
   let scheduler
   server.on('close', () => scheduler?.stop())
-  server.listen(port, '127.0.0.1', async () => {
+  const started = async () => {
     const env = uiEnv(server.address().port)
     if (operator) server.once('close',operatorQueue({workspace,state,etendo,env}))
+    const stopDagu = serveExternalDagu(workspace, state)
+    if (stopDagu) server.once('close',stopDagu)
     scheduler = projectScheduler({workspace, state, etendo, operator, mode, env})
     startReviewLinkSync(server,{workspace,state,etendo,dev:options.dev || options.devVersion})
-    const url = `http://127.0.0.1:${server.address().port}/`
+    const url = hosted ? hosted.origin + '/' : `http://127.0.0.1:${server.address().port}/`
     if (etendo) {
       const stateFile = resolve(state,'crew-ui.json')
       try {
@@ -1107,7 +1205,11 @@ export async function startUi(logPath, options = {}) {
       } catch (error) { console.error(`No se pudo guardar ${stateFile}: ${error.message}`) }
     }
     console.log(`Crew en vivo · ${url}`)
-  })
+  }
+  if (hosted) {
+    await listenHosted(server,hosted)
+    await started()
+  } else server.listen(port, '127.0.0.1', started)
   return server
 }
 
@@ -1131,6 +1233,8 @@ async function readProjectRegistry(file) {
 }
 
 export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode, dev = false, devProjects = new Set(), onDevScheduler, humanActionServices, inspectionServices} = {}) {
+  externalDagu()
+  const hosted = takeHostedConfig()
   const devVersion = dev ? randomUUID() : undefined
   const writes = new Set()
   const drain = dev ? new AbortController() : undefined
@@ -1140,13 +1244,17 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
   const idFor = path => createHash('sha256').update(path).digest('hex').slice(0,16)
   const defaultId = idFor(initial)
   const href = id => '/projects/' + id + '/'
-  const entries = new Map([initial, ...await readProjectRegistry(registry)].map(path => [idFor(path), path]))
+  // Hosted mode serves only the project it was started for: the saved registry is never read.
+  const entries = new Map([initial, ...hosted ? [] : await readProjectRegistry(registry)].map(path => [idFor(path), path]))
   const active = new Map()
   let pendingSave = Promise.resolve()
   // One scheduler per saved project, started with the server: a restart picks up due tasks without anybody opening the page.
   const schedulers = new Map()
   const queues = new Map()
+  const daguServers = new Map()
   let listening = false
+  let draining = false
+  let closing = false
   const stopping = new Map()
   function stopScheduler(path) {
     const scheduler = schedulers.get(path)
@@ -1167,9 +1275,15 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
     return {available:available && !stopping.has(path), running:schedulers.has(path)}
   }
   async function schedule(path) {
-    if (!listening || mode !== '--claude' || schedulers.has(path)) return
+    if (!listening || schedulers.has(path)) return
     const workspace = await projectPath(path).catch(() => null)
     if (!workspace || !listening || schedulers.has(path)) return
+    // Every mode serves the external Dagu; only a Claude-mode server dispatches and runs operator jobs.
+    if (!daguServers.has(path)) {
+      const stopDagu = serveExternalDagu(workspace,resolve(workspace,'.crew'))
+      if (stopDagu) daguServers.set(path,stopDagu)
+    }
+    if (mode !== '--claude') return
     const env = uiEnv(server.address().port)
     if (!queues.has(path)) queues.set(path,operatorQueue({workspace,state:resolve(workspace,'.crew'),etendo:path === etendo,env}))
     if (dev && !devProjects.has(idFor(path))) return
@@ -1204,6 +1318,7 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
 
   function navigation(current) {
     const label = path => escapeHtml(path === etendo ? 'Etendo AI' : basename(path))
+    if (hosted) return '<small>' + label(entries.get(current)) + '</small>'
     return '<details class="project-picker"><summary class="project-trigger" aria-label="Cambiar proyecto"><span>' +
       label(entries.get(current)) + '</span></summary><div class="project-popover"><h2>Proyectos guardados</h2><div class="project-options">' +
       [...entries].map(([id,path]) => '<a class="project-option" href="' + href(id) + '" title="' + escapeHtml(path) + '"' +
@@ -1215,7 +1330,11 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
   }
 
   const server = createServer(async (req, res) => {
-    const host = `127.0.0.1:${server.address().port}`
+    if (hosted && !admit(hosted,req)) return forbidden(req,res)
+    if ((!hosted && !req.socket.localPort) || closing || (draining && req.method === 'POST')) {
+      req.resume(); return res.writeHead(503,{Connection:'close'}).end()
+    }
+    const host = hosted ? hosted.host : `127.0.0.1:${req.socket.localPort}`
     if (req.headers.host !== host) {
       res.writeHead(403).end()
       return
@@ -1228,7 +1347,7 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
       const json = (status, body) => res.writeHead(status, {
         'Content-Type':'application/json; charset=utf-8', 'Cache-Control':'no-store', 'X-Content-Type-Options':'nosniff',
       }).end(JSON.stringify(body))
-      if (req.headers.origin !== 'http://' + host || req.headers['x-crew-request'] !== 'add-project') {
+      if (hosted || req.headers.origin !== 'http://' + host || req.headers['x-crew-request'] !== 'add-project') {
         req.resume()
         return json(403, {error:'Solicitud no autorizada.'})
       }
@@ -1276,6 +1395,7 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
         '<p>La carpeta del proyecto guardado no está disponible.</p><a href="/">Volver a Crew</a>')
       return
     }
+    if (closing || (draining && req.method === 'POST')) { req.resume(); return res.writeHead(503,{Connection:'close'}).end() }
     req.url = route[2]
     const result = project.handler(req,res,host)
     if (!dev || req.method !== 'POST') return result
@@ -1283,7 +1403,8 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
     writes.add(result)
     try { return await result } finally { writes.delete(result) }
   })
-  await new Promise((ready, fail) => {
+  if (hosted) await listenHosted(server,hosted)
+  else await new Promise((ready, fail) => {
     server.once('error', fail)
     server.listen(uiPort(), '127.0.0.1', () => {
       server.off('error', fail)
@@ -1291,26 +1412,30 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
     })
   })
   if (dev) server.drain = async () => {
+    draining = true
     listening = false
     for (const path of schedulers.keys()) stopScheduler(path)
-    await Promise.allSettled([...stopping.values(), ...[...queues.values()].map(stop => stop())])
+    await Promise.allSettled([...stopping.values(), ...[...queues.values(), ...daguServers.values()].map(stop => stop())])
     queues.clear()
+    daguServers.clear()
     if (mode === '--claude') await waitForOperatorJobs()
     while (writes.size) await Promise.allSettled(writes)
+    closing = true
     drain.abort()
     await new Promise(done => server.close(done))
     await Promise.allSettled([...writes, pendingSave])
   }
   listening = true
   server.on('close', () => {
-    for (const stop of queues.values()) stop()
+    for (const stop of [...queues.values(), ...daguServers.values()]) stop()
     queues.clear()
+    daguServers.clear()
     listening = false
     for (const path of schedulers.keys()) stopScheduler(path)
   })
   if (etendo) startReviewLinkSync(server,{workspace:etendo,state:resolve(etendo,'.crew'),etendo:true,dev})
   for (const path of entries.values()) await schedule(path)
-  console.log(`Crew · ${entries.size} proyectos guardados · http://127.0.0.1:${server.address().port}/`)
+  console.log(`Crew · ${entries.size} proyectos guardados · ${hosted ? hosted.origin : 'http://127.0.0.1:' + server.address().port}/`)
   return server
 }
 

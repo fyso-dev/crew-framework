@@ -1,6 +1,7 @@
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, realpath } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
+import { daguKind, externalDagu } from './dagu-external.mjs'
 
 const unavailable = message => Object.assign(Error(message), {code:'unavailable'})
 const validPort = port => Number.isInteger(port) && port >= 1 && port <= 65535
@@ -25,6 +26,9 @@ export async function daguHome(state, create = false) {
 
 export async function daguConnection(state) {
   try {
+    const external = externalDagu()
+    if (external) return external
+    if (daguKind(state) === 'external') throw Error('The external Dagu settings are not available here')
     const home = await daguHome(state)
     const file = await open(join(home, 'connection.json'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     try {

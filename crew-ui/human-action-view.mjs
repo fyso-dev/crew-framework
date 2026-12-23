@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import { bounded } from './redact.mjs'
+import { digestOf } from './human-action-schema.mjs'
 
 // What the dashboard may learn about the human action queue. The records come from the private
 // store; this keeps only the known fields, so the page never receives an unexpected property.
@@ -21,9 +22,9 @@ export function actionable(action, now = Date.now()) {
 
 /** The store records who decided as {user, uid}; the page shows exactly that and nothing else. */
 function publicActor(actor) {
-  if (typeof actor === 'string') return {user: actor.slice(0, 64), uid: null}
+  if (typeof actor === 'string') return {user: actor.slice(0, 254), uid: null}
   if (!actor || typeof actor !== 'object') return null
-  return {user: text(actor.user, 64), uid: Number.isSafeInteger(actor.uid) && actor.uid >= 0 ? actor.uid : null}
+  return {user: text(actor.user, 254),uid: Number.isSafeInteger(actor.uid) && actor.uid >= 0 ? actor.uid : null}
 }
 
 /** Known result fields only, each checked for type and masked again whatever the store kept. */
@@ -52,13 +53,20 @@ function publicTarget(record) {
   return {adapter: target.adapter, cwd: target.cwd}
 }
 
+export function publicCreatedBy(createdBy) {
+  const {sessionId,threadId} = createdBy ?? {}
+  return {session:text(createdBy?.session,120),role:text(createdBy?.role,80),
+    ...(typeof sessionId === 'string' && idPattern.test(sessionId) ? {sessionId} : {}),
+    ...(typeof threadId === 'string' && idPattern.test(threadId) ? {threadId} : {})}
+}
+
 export function publicAction(record) {
   if (!record || typeof record !== 'object' || !idPattern.test(record.id) || !statuses.has(record.status)) return null
   const sessionTarget = publicTarget(record)
   return {
     ...(sessionTarget ? {sessionTarget} : {}),
     id: record.id, status: record.status, createdAt: text(record.createdAt, 40),
-    createdBy: {session: text(record.createdBy?.session, 120), role: text(record.createdBy?.role, 80)},
+    createdBy:publicCreatedBy(record.createdBy),
     task: text(record.task, 120), title: text(record.title, 500), why: text(record.why, 8000), kind: text(record.kind, 40),
     payload: plain(record.payload) ?? null, preconditions: Array.isArray(record.preconditions) ? plain(record.preconditions) : [],
     expectedProof: text(record.expectedProof, 4000), expiresAt: text(record.expiresAt, 40), result: publicResult(record.result),
@@ -71,16 +79,24 @@ export function publicAction(record) {
  */
 export function publicQueue(records) {
   if (!Array.isArray(records)) throw new TypeError('Expected a list of human actions')
-  const valid = records.map(publicAction).filter(Boolean)
+  const digests = new Map()
+  const valid = records.flatMap(record => {
+    const action = publicAction(record)
+    if (!action) return []
+    const {status,result,...proposal} = record
+    digests.set(action.id,digestOf(proposal))
+    return [action]
+  })
   let finished = 0
   const actions = valid.filter(action => openStatuses.has(action.status) || ++finished <= historyLimit)
-  return {actions, omitted: valid.length - actions.length}
+  const revision = digestOf(valid.map(({id,status,result}) => [id,status,result?.at,result?.actor,result?.note,result?.reason,digests.get(id)]))
+  return {actions,omitted:valid.length - actions.length,digests,revision}
 }
 
 /** Counts and a revision, with no proposal content: the page polls this and loads the list only when it changes. */
-export function summarize({actions, omitted}, now = Date.now()) {
+export function summarize({actions,omitted,revision:recordsRevision}, now = Date.now()) {
   const pending = actions.filter(action => actionable(action, now)).length
-  const revision = createHash('sha256').update(JSON.stringify([pending, omitted, actions.map(action => [action.id, action.status, action.result?.at ?? null])]))
+  const revision = createHash('sha256').update(JSON.stringify([pending,omitted,recordsRevision]))
     .digest('base64url').slice(0, 22)
   return {pending, total: actions.length, revision}
 }

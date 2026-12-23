@@ -7,6 +7,10 @@ import {join} from 'node:path'
 import {test} from 'node:test'
 import {startGlobalUi} from './server.mjs'
 import {crewScript, TerminalUnavailable} from './human-action-terminal.mjs'
+import {getHumanAction,proposeHumanAction} from './human-actions.mjs'
+import {markersPresent} from './human-action-guard.mjs'
+import {digestOf,proposalFields,validateStoredProposal} from './human-action-schema.mjs'
+import {saveFlow} from './flows.mjs'
 
 // The queue reader and the terminal opener are recording stubs: no real store is read and no terminal is ever opened.
 const future = '2030-01-01T00:00:00Z'
@@ -18,7 +22,7 @@ const record = (number, extra = {}) => ({
   expectedProof:'Exit code 0', expiresAt:future, status:'proposed', result:null, ...extra,
 })
 
-async function fixture(t, {records, failList = false, open, projectNames = []} = {}) {
+async function fixture(t, {records, failList = false, open, projectNames = [], realStore = false} = {}) {
   const workspace = await realpath(await mkdtemp(join(tmpdir(), 'crew-human-http-')))
   const state = join(workspace, '.crew')
   const previous = Object.fromEntries(['CREW_UI_PORT', 'CREW_SCHEDULER', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME'].map(key => [key, process.env[key]]))
@@ -48,7 +52,7 @@ async function fixture(t, {records, failList = false, open, projectNames = []} =
     opened.push(handoff)
     return open ? open(handoff) : {opened:true}
   }
-  server = await startGlobalUi(workspace, {dev:true, mode:'--claude', humanActionServices:{actions, openTerminal}})
+  server = await startGlobalUi(workspace,{dev:true,mode:'--claude',humanActionServices:{actions:realStore ? undefined : actions,openTerminal}})
   const origin = 'http://127.0.0.1:' + server.address().port
   const projectLink = project => origin + '/projects/' + createHash('sha256').update(project).digest('hex').slice(0,16) + '/'
   const link = projectLink(workspace)
@@ -60,15 +64,119 @@ async function fixture(t, {records, failList = false, open, projectNames = []} =
       res.on('data', chunk => chunks.push(chunk))
       res.on('end', () => {
         const text = Buffer.concat(chunks).toString('utf8')
-        resolve({status:res.statusCode, text, json:() => JSON.parse(text)})
+        resolve({status:res.statusCode,headers:res.headers,text,json:() => JSON.parse(text)})
       })
     })
     req.on('error', reject)
     req.end(body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body))
   })
   const post = (body, headers) => call('human-actions/terminal', {method:'POST', body, headers})
-  return {workspace, state, store, reads, opened, call, post, link, projects}
+  return {workspace,state,store,reads,opened,call,post,link,projects,drain:() => server.drain()}
 }
+
+const decidedAt = day => `2026-12-${String(day).padStart(2,'0')}T10:00:00Z`
+const owner = {user:'Owner',uid:501}
+
+async function actionAudit(state,number,{proposal = {},decision = 'approved',day = 3,reason,status,note} = {}) {
+  const action = record(number,proposal)
+  const {id,createdAt,createdBy} = action
+  const fields = {id,createdAt,createdBy,...validateStoredProposal(Object.fromEntries(proposalFields.map(key => [key,action[key]])))}
+  const digest = digestOf(fields)
+  const dir = join(state,'human-actions',id)
+  await mkdir(dir,{recursive:true,mode:0o700})
+  const write = (file,value) => writeFile(join(dir,file),JSON.stringify(value),{mode:0o600})
+  await write('proposal.json',{version:1,...fields,digest})
+  if (!decision) return id
+  await write('decision.json',{version:1,decision,at:decidedAt(day),actor:owner,digest,
+    ...(decision === 'approved' ? {pid:process.pid} : {}),...(reason ? {reason} : {})})
+  if (status) {
+    const actor = {user:'Executor',uid:502}
+    await write('running.json',{version:1,at:decidedAt(day),actor,digest,pid:process.pid})
+    await write('final.json',{version:1,status,at:decidedAt(day+1),actor,digest,
+      result:{exitCode:status === 'failed' ? 1 : 0,stdoutTail:'PRIVATE OUTPUT',at:decidedAt(day+1),actor,
+        sessionId:uuid(95),...(note ? {note} : {})}})
+  }
+  return id
+}
+
+test('decision history filters actual owner decisions by grouped task and exact origin',async t => {
+  const p = await fixture(t,{realStore:true,projectNames:['Other project']})
+  const sessionId = uuid(90), threadId = uuid(91), nativeId = uuid(92)
+  const createdBy = {session:sessionId,role:'operator',sessionId,threadId}
+  const done = await actionAudit(p.state,1,{day:5,status:'done',note:'Observed password=do-not-display',
+    proposal:{task:'ETP-91-dev',kind:'manual',payload:{instructions:'PRIVATE INSTRUCTIONS'},createdBy}})
+  const rejected = await actionAudit(p.state,2,{day:3,decision:'rejected',reason:'Owner declined',proposal:{task:'ETP-91-qa',createdBy}})
+  const native = {session:'ETP-91-dev',role:'developer',sessionId:nativeId}
+  const failed = await actionAudit(p.state,3,{day:4,status:'failed',proposal:{task:'ETP-91-dev',createdBy:native}})
+  await actionAudit(p.state,4,{decision:null,proposal:{task:'ETP-91',expiresAt:past}})
+  await actionAudit(p.state,5,{decision:'rejected',proposal:{task:'Other'}})
+  const noReason = await actionAudit(p.state,6,{decision:'rejected',day:6,proposal:{task:'ETP-91'}})
+  const request = query => p.call('human-actions/decisions?'+query)
+  const task = await request('task=ETP-91')
+  assert.equal(task.status,200)
+  const rows = task.json().decisions
+  assert.deepEqual(rows.map(item => item.id),[rejected,failed,done,noReason])
+  assert.deepEqual(rows[1],{id:failed,task:'ETP-91-dev',title:'Check the console',kind:'command',
+    createdBy:native,decision:'approved',actor:owner,at:decidedAt(4),status:'failed',finishedAt:decidedAt(5)})
+  assert.equal(rows[0].reason,'Owner declined')
+  assert.equal(rows[2].note,'Observed password=[oculto]')
+  assert.equal(rows[3].reason,undefined)
+  assert.doesNotMatch(task.text,/PRIVATE|do-not-display|Executor|stdout|payload/)
+  for (const query of ['session='+sessionId,'thread='+threadId]) {
+    assert.deepEqual((await request(query)).json().decisions.map(item => item.id),[rejected,done])
+  }
+  assert.deepEqual((await request('session='+uuid(95))).json(),{decisions:[]})
+  assert.deepEqual((await request('session='+nativeId)).json().decisions.map(item => item.id),[failed])
+  assert.deepEqual((await p.call('human-actions/decisions?task=ETP-91',{project:p.projects[0]})).json(),{decisions:[]})
+  for (const query of ['', 'task=', 'thread=demo','session=demo','task=ETP-91&task=ETP-91','task=ETP-91&session='+sessionId,'id='+sessionId])
+    assert.equal((await request(query)).status,400,query)
+  assert.equal((await p.call('human-actions/decisions?task=ETP-91',{headers:{'sec-fetch-site':'cross-site'}})).status,403)
+  assert.equal((await p.call('human-actions/decisions?task=ETP-91',{method:'POST'})).status,405)
+  assert.deepEqual(p.opened,[])
+})
+
+test('legacy operator thread origins require a unique project job binding outside action help',async t => {
+  const p = await fixture(t,{realStore:true})
+  const legacy = uuid(20), ambiguous = uuid(21), help = uuid(22), thread = uuid(23), other = uuid(24), helpThread = uuid(25)
+  const job = (n,sessionId,thread) => ({id:uuid(n),sessionId,thread})
+  const writeJobIndex = async workspace => {
+    await mkdir(join(p.state,'operator-chat'),{recursive:true})
+    await writeFile(join(p.state,'operator-chat','jobs.json'),JSON.stringify({workspace,sessions:[legacy,ambiguous,help],jobs:[
+      job(26,legacy,thread),job(27,ambiguous,thread),job(28,ambiguous,other),{...job(29,help,helpThread),scope:'thread',actionId:uuid(30)}
+    ],actionThreads:{[uuid(30)]:{thread:helpThread,sessionId:help}}}),{mode:0o600})
+  }
+  const approvals = await Promise.all([legacy,ambiguous,help].map((session,index) =>
+    actionAudit(p.state,80+index,{proposal:{createdBy:{session,role:'operator'}}})))
+  await writeJobIndex(p.workspace)
+  const history = async query => (await p.call('human-actions/decisions?'+query)).json().decisions.map(row => row.id)
+  assert.deepEqual(await history('thread='+thread),[approvals[0]])
+  assert.deepEqual(await history('thread='+other),[])
+  assert.deepEqual(await history('thread='+helpThread),[])
+  assert.deepEqual(await history('session='+legacy),[])
+  await writeJobIndex('/other/project')
+  assert.deepEqual(await history('thread='+thread),[])
+  assert.deepEqual(await history('task=demo'),approvals)
+})
+
+test('decision history and polling revision cover actions beyond the queue history limit',async t => {
+  const p = await fixture(t,{realStore:true})
+  await Promise.all(Array.from({length:102},(_,index) => actionAudit(p.state,index+1,{
+    decision:'rejected',proposal:{createdAt:index === 0 ? '2026-11-30T10:00:00Z' : '2026-12-01T10:00:00Z'}
+  })))
+  const first = (await p.call('human-actions')).json()
+  assert.equal(first.actions.length,100)
+  assert.equal(first.actions.some(action => action.id === uuid(1)),false)
+  const history = (await p.call('human-actions/decisions?task=demo')).json().decisions
+  assert.equal(history.length,102)
+  assert.equal(history[0].id,uuid(1))
+  await actionAudit(p.state,1,{decision:'rejected',reason:'New audited reason',proposal:{createdAt:'2026-11-30T10:00:00Z'}})
+  const changed = (await p.call('human-actions')).json()
+  assert.deepEqual(changed.actions,first.actions)
+  assert.notEqual(changed.revision,first.revision)
+  const feed = await p.call('events')
+  assert.deepEqual(feed.json().humanActions,{pending:0,total:100,revision:changed.revision})
+  assert.doesNotMatch(feed.text,/New audited reason/)
+})
 
 test('events carry only counts; the list is read on demand and keeps only known fields', async t => {
   const secret = record(1, {why:'SECRET REASON', payload:{argv:['echo', 'SECRET ARGUMENT'], cwd:'.'}, extra:'dropped', internal:{path:'/private'}})
@@ -122,6 +230,118 @@ test('the protected list supplies only trusted copy arguments for the selected p
   assert.equal(expired.pending,0)
   assert.equal(expired.actions.length,1)
   assert.equal(expired.cliPrefix,undefined)
+})
+
+async function ownerBrowser(t, options = {}) {
+  const saved = Object.fromEntries(markersPresent().map(name => [name,process.env[name]]))
+  for (const name of Object.keys(saved)) delete process.env[name]
+  t.after(() => Object.assign(process.env,saved))
+  const fixtureData = await fixture(t,{realStore:true,...options})
+  const {workspace,state,call} = fixtureData
+  const plain = await call('')
+  assert.equal(plain.headers['set-cookie'],undefined)
+  const page = await call('',{headers:{origin:undefined,'x-crew-request':undefined,
+    'sec-fetch-site':'none','sec-fetch-mode':'navigate','sec-fetch-dest':'document',accept:'text/html'}})
+  const cookie = page.headers['set-cookie'][0]
+  assert.match(cookie,/; Path=\/projects\/[a-f\d]{16}\/human-actions; HttpOnly; SameSite=Strict$/)
+  const headers = {'sec-fetch-mode':'cors','sec-fetch-dest':'empty',cookie:cookie.split(';')[0]}
+  const propose = async extra => proposeHumanAction({workspace,state,createdBy:{session:'demo',role:'developer'},
+    args:{task:'demo',title:'Action',why:'Verify a fixture.',kind:'manual',payload:{instructions:'Read the fixture.'},expectedProof:'Seen.',expiresAt:future,...extra}})
+  const list = () => call('human-actions',{headers})
+  const read = id => getHumanAction({workspace,state,id})
+  const web = (which,body,extras = {}) => call('human-actions/'+which,{method:'POST',body,headers,...extras})
+  const review = async (id,decision) => web('review',{id,decision,revision:(await list()).json().revision})
+  return {...fixtureData,headers,list,propose,read,review,web}
+}
+
+test('the browser authority requires a project document session and consumes one exact review', {skip:process.platform === 'win32'}, async t => {
+  const p = await ownerBrowser(t,{projectNames:['other']})
+  const {id} = await p.propose()
+  const queue = (await p.list()).json()
+  assert.equal(queue.decisionAvailable,true)
+  assert.equal(queue.helpAvailable,true)
+  assert.equal(queue.cliPrefix[2],'actions')
+  const {revision} = queue
+  const body = {id,decision:'run',revision}
+  assert.equal((await p.web('review',body,{headers:{}})).status,403)
+  const other = await p.call('human-actions',{project:p.projects[0],headers:p.headers})
+  assert.equal(other.json().decisionAvailable,false)
+  const reviewed = await p.web('review',body)
+  assert.equal(reviewed.status,200)
+  const {action,targets,token} = reviewed.json()
+  assert.equal(action.id,id)
+  assert.deepEqual(targets,{action:null,checks:[]})
+  assert.equal((await p.read(id)).status,'proposed')
+  assert.equal((await p.web('decide',{id,decision:'reject',token})).status,409)
+  const confirmed = {id,decision:'run',token,note:'Seen.'}
+  const [first,second] = await Promise.all([p.web('decide',confirmed),p.web('decide',confirmed)])
+  assert.deepEqual([first.status,second.status].sort(),[202,409])
+  assert.deepEqual(p.opened,[])
+  await p.drain()
+  const result = await p.read(id)
+  assert.equal(result.status,'done')
+  assert.equal(result.result.note,'Seen.')
+})
+
+test('a changed proposal fails review and a browser can reject without executing checks', {skip:process.platform === 'win32'}, async t => {
+  const p = await ownerBrowser(t)
+  const {id} = await p.propose({preconditions:[{kind:'command',cwd:'.',argv:['does-not-exist']}]})
+  const revision = (await p.list()).json().revision
+  await p.propose()
+  assert.equal((await p.web('review',{id,decision:'reject',revision})).status,409)
+  const review = await p.review(id,'reject')
+  assert.equal(review.status,200)
+  assert.equal(typeof review.json().targets.checks[0].error,'string')
+  const response = await p.web('decide',{id,decision:'reject',token:review.json().token,note:'Declined.'})
+  assert.equal(response.status,200)
+  assert.equal(response.json().action.status,'rejected')
+  assert.equal((await p.read(id)).result.reason,'Declined.')
+  assert.equal((await p.web('decide',{id,decision:'reject',token:review.json().token})).status,409)
+})
+
+test('browser review pins the development role and the flow template before approving', {skip:process.platform === 'win32'}, async t => {
+  const p = await ownerBrowser(t)
+  const session = await p.propose({kind:'crew-session',payload:{session:'review-session',agent:'developer',model:'sonnet',prompt:'Review this fixture.'}})
+  const review = await p.review(session.id,'run')
+  assert.equal(review.status,200)
+  assert.equal(review.json().targets.action.cwd,p.workspace)
+  assert.match(review.json().targets.action.roleVersion,/^[a-f\d]{64}$/)
+  await writeFile(join(p.state,'agents','developer.md'),'Updated role\n')
+  assert.equal((await p.web('decide',{id:session.id,decision:'run',token:review.json().token})).status,409)
+  assert.equal((await p.read(session.id)).status,'proposed')
+
+  const config = {workspace:p.workspace,state:p.state,flow:'deliver',after:[],steps:[{status:'dev',agent:'developer'}]}
+  await saveFlow({...config,mode:'create'})
+  const flow = await p.propose({kind:'crew-flow',payload:{flow:'deliver',task:'prepare-fixture',prompt:'Prepare fixture.'}})
+  const reviewedFlow = await p.review(flow.id,'run')
+  assert.equal(reviewedFlow.status,200)
+  assert.match(reviewedFlow.json().targets.action.flowVersion,/^[a-f\d]{64}$/)
+  await saveFlow({...config,mode:'update',steps:[{...config.steps[0],instruction:'Use the updated fixture.'}]})
+  assert.equal((await p.web('decide',{id:flow.id,decision:'run',token:reviewedFlow.json().token})).status,409)
+  assert.equal((await p.read(flow.id)).status,'proposed')
+  assert.deepEqual(p.opened,[])
+})
+
+test('DEV drain preserves in-flight writes and keeps reads until the listener closes',async t => {
+  let release, started
+  const waiting = new Promise(resolve => { release = resolve })
+  const entered = new Promise(resolve => { started = resolve })
+  const p = await fixture(t,{records:[record(1)],open:async () => {
+    started()
+    return waiting
+  }})
+  const previous = p.post({id:uuid(1),decision:'run'})
+  await entered
+  const drain = p.drain()
+  try {
+    const [read,write] = await Promise.all([p.call('events'),p.post({id:uuid(1),decision:'reject'})])
+    assert.equal(read.status,200)
+    assert.equal(write.status,503)
+    assert.equal(write.headers.connection,'close')
+  } finally { release({opened:true}) }
+  assert.equal((await previous).status,200)
+  await drain
+  await assert.rejects(p.call('events'))
 })
 
 test('a crew-session keeps only a well-formed pinned target from the record; other kinds and payload look-alikes never pass', async t => {
@@ -262,7 +482,7 @@ test('a repeated or concurrent handoff is refused and a failure gives the manual
   assert.equal((await post({id:uuid(3), decision:'reject'})).status, 200)
 })
 
-test('the page ships the click-only terminal flow and no direct decision route', async t => {
+test('the page uses guarded review and decision routes and keeps the terminal fallback', async t => {
   const {link} = await fixture(t)
   const html = await (await fetch(link)).text()
   assert.match(html, /async function requestHumanTerminal\(event, action, decision\) \{\s*if \(!event\.isTrusted/)
@@ -270,5 +490,6 @@ test('the page ships the click-only terminal flow and no direct decision route',
   const block = html.slice(html.indexOf('// human-actions:start'), html.indexOf('// human-actions:end'))
   assert.ok(block.length > 1000)
   assert.doesNotMatch(block, /innerHTML|insertAdjacentHTML|outerHTML|document\.write|eval\(|new Function/)
-  assert.deepEqual([...block.matchAll(/fetch\('([^']+)'/g)].map(match => match[1]).sort(), ['human-actions', 'human-actions/terminal'])
+  assert.deepEqual([...block.matchAll(/fetch\('([^']+)'/g)].map(match => match[1]).sort(), ['human-actions','human-actions/','human-actions/terminal'])
+  assert.deepEqual([...new Set([...block.matchAll(/requestHumanAction\('([^']+)'/g)].map(match => match[1]))].sort(), ['decide','review'])
 })

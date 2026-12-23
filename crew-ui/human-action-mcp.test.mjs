@@ -124,12 +124,12 @@ test('the proposer is the verified Crew session of the calling process, whatever
     const receipt = data(made)
     assert.deepEqual([receipt.queued, receipt.status], [true, 'proposed'])
     const stored = (await p.queue()).find(record => record.id === receipt.id)
-    assert.deepEqual(stored.createdBy, {session, role}, label)
+    assert.deepEqual(stored.createdBy, {session, role, sessionId:uuid}, label)
   }
   await p.operator()
   const asOperator = await call(p.handler({mode:'operator', chatSession:uuid}), 'human_action_propose', proposal())
   assert.equal(asOperator.isError, undefined, asOperator.content[0].text)
-  assert.deepEqual((await p.queue()).find(record => record.id === data(asOperator).id).createdBy, {session:uuid, role:'operator'})
+  assert.deepEqual((await p.queue()).find(record => record.id === data(asOperator).id).createdBy, {session:uuid, role:'operator', sessionId:uuid})
 })
 
 test('a caller that cannot be verified, or that does not match how the server was configured, cannot propose', async t => {
@@ -174,7 +174,7 @@ test('a queued or global operator thread proposes only as a proven job session, 
   await p.operator(uuid, jobCaller)
   const proven = await attempt('proven job thread')
   assert.equal(proven.queued, true)
-  assert.deepEqual((await p.queue())[0].createdBy, {session:uuid, role:'operator'})
+  assert.deepEqual((await p.queue())[0].createdBy, {session:uuid, role:'operator', sessionId:uuid})
   await p.operator(uuid)
   assert.match(await attempt('plain record claiming a job session'), /verified Crew session/)
   await p.operatorJobs(null)
@@ -219,7 +219,7 @@ test('the isolated board reviewer may propose, as the verified review session an
   assert.match(elsewhere.content[0].text, /its own task/, 'the reviewer is bound to its own session task')
   const made = await call(reviewer, 'human_action_propose', proposal({task:'board-review'}))
   assert.equal(made.isError, undefined, made.content[0].text)
-  assert.deepEqual((await p.queue())[0].createdBy, {session:'board-review', role:'board-pm'})
+  assert.deepEqual((await p.queue())[0].createdBy, {session:'board-review', role:'board-pm', sessionId:uuid})
   assert.equal((await call(reviewer, 'crew_start_project_session', {})).isError, true, 'the reviewer keeps its isolation')
   const stranger = p.handler({mode:'board-review', ticket:'board-review', reviewSession:other})
   assert.deepEqual(await names(stranger), [])

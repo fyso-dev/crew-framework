@@ -54,9 +54,10 @@ async function ledger(state,task) {
 
 // Caller holds the task claim. Persist the decision before publishing a job.
 // A failed publication may resume only that same decision, never replace it.
-export async function auditDecision(state,run,decision,comment) {
+export async function auditDecision(state,run,decision,comment,person) {
   const {requestId,attemptId,action,target,commit} = run.approval
-  const entry = {requestId,attemptId,action,target,commit,decision,comment:redact(comment),by:'local-ui'}
+  const entry = {requestId,attemptId,action,target,commit,decision,comment:redact(comment),by:'local-ui',
+    ...(person ? {person} : {})}
   const history = await ledger(state,run.task)
   const matches = history.filter(e => e.requestId === requestId || e.attemptId === attemptId)
   if (matches.length) {

@@ -5,6 +5,7 @@ import {lstat,realpath,unlink} from 'node:fs/promises'
 import {createServer} from 'node:net'
 import {join} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
+import {daguKind,usePrivateDagu} from './dagu-external.mjs'
 import {daguHome,requireDaguDirectory} from './dagu-local.mjs'
 import {area,writeJson} from './operator.mjs'
 import {acquireLock} from './task-locks.mjs'
@@ -40,11 +41,20 @@ const occupied = message => Object.assign(Error(message),{code:'dagu_owned'})
 
 export async function startDagu(workspace,args) {
   let port = 55127
+  if (args.length === 1 && args[0] === '--use-private') {
+    usePrivateDagu(join(await realpath(workspace),'.crew'))
+    console.log('This project uses the private Dagu service again. Open external runs wait until the external one returns.')
+    return 0
+  }
   if (args.length) {
     if (args.length !== 2 || args[0] !== '--port' || !/^[1-9][0-9]{0,4}$/.test(args[1]) || Number(args[1]) > 65535)
-      throw Error('Usage: crew dagu [--state-root <path>] [--port <1-65535>]')
+      throw Error('Usage: crew dagu [--state-root <path>] [--port <1-65535> | --use-private]')
     port = Number(args[1])
   }
+
+  if (daguKind(join(await realpath(workspace),'.crew')) === 'external')
+    throw Error('This project uses an external Dagu (CREW_DAGU_URL). Crew does not start or stop it. ' +
+      'After its server stops, "crew dagu --use-private" returns to the private service.')
 
   const controller = new AbortController()
   const interrupt = () => controller.abort('SIGINT')
@@ -168,7 +178,7 @@ export function projectDagu(workspace) {
   let startup,controller,lastFailure,nextStart = 0
   return {
     ensure() {
-      if (terminating || startup || Date.now() < nextStart) return
+      if (terminating || startup || Date.now() < nextStart || daguKind(join(workspace,'.crew')) === 'external') return
       controller = new AbortController()
       const owner = controller
       const {signal} = owner

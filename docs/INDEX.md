@@ -1,6 +1,6 @@
 # Documentation
 
-[Human actions](human-actions.md) explains agent proposals, owner decisions and verification of outcomes.
+[Human actions](human-actions.md) explains agent proposals, owner decisions and verification of outcomes. [Hosted mode](hosted.md) covers serving the dashboard behind a login proxy.
 
 [Self-management and learning](self-management.md) traces decisions from planning to review, recovery and lesson retirement. It includes setup instructions and a reproducible comparison of five reuse policies.
 
@@ -15,7 +15,11 @@
 - [Scheduled tasks](scheduled-tasks.md) covers single runs, recurring checks, cancellation and recovery.
 - [Board PM template](../templates/board-pm.md) gives a project role a read-only reporting contract.
 
-[Task flows](flows.md) describes the operator contract. [Dagu](dagu.md) covers workflow orchestration and recovery.
+[MCP for outside agents](mcp-client.md) describes `crew mcp`, which lets an agent that Crew did not launch read flow status and start a saved flow.
+
+[Imported roles](roles.md) describes `crew roles import`, which keeps generated role files in step with an external list.
+
+[Task flows](flows.md) describes the operator contract. [Dagu](dagu.md) covers workflow orchestration, recovery and using an [external service](dagu.md#external-dagu).
 
 [Usage insights](insights.md) defines the deterministic metrics, rules file and `crew insights --ticket` fact sheet that feed token-saver and continuous improvement.
 

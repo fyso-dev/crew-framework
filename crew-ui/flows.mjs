@@ -5,7 +5,9 @@ import { checkRecoveryRoute, terminalEvidence, verifiedBounds } from './flow-rec
 import { constants } from 'node:fs'
 import { lstat, open, readFile, readdir, realpath } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { daguUnavailable, newDaguRun, syncDagu, validDaguIdentity } from './dagu.mjs'
+import { daguServiceProblem, daguUnavailable, newDaguRun, syncDagu, validDaguIdentity } from './dagu.mjs'
+import { daguKind, delegated } from './dagu-external.mjs'
+import { askServer } from './dagu-requests.mjs'
 import { bindBoard, boardView, stageBoard, syncBoard, verifyBoardCiWait, verifyBoardExit } from './flow-board.mjs'
 import { isCiWait, parseCiWait, pollCiWait, verifyCiHead } from './ci-wait.mjs'
 import { daguComplete, policyFor, usesDagu, verifyFlowCheckpoint, verifyReservedJob, waitingDagu, withTaskClaim } from './flow-policy.mjs'
@@ -36,7 +38,8 @@ const read = async path => {
 const publicStep = ({status, agent, retryable = true, onRejected, maxReturns = 1}) =>
   ({status, agent, retryable, ...(onRejected ? {onRejected} : {}), maxReturns})
 
-const defaults = ['mejora-continua', 'token-saver']
+// A flow that names no completion roles runs these, so it uses them.
+export const defaults = ['mejora-continua', 'token-saver']
 function selection(after = defaults) {
   if (!Array.isArray(after) || after.some(agent => !defaults.includes(agent)) || new Set(after).size !== after.length)
     throw Error('Invalid flow completion roles')
@@ -201,8 +204,9 @@ export async function setFlowAfter({state, flow, after}) {
 }
 
 export async function saveFlow({workspace, state, flow, steps, mode, after}) {
-  await validate(workspace, state, flow, steps)
   return withTaskClaim(state, ':templates', async () => {
+    // Inside the claim, which a role import also takes: a checked role cannot be removed before the flow is stored.
+    await validate(workspace, state, flow, steps)
     const definitions = await definitionsFor(state)
     if (mode !== (Object.hasOwn(definitions, flow) ? 'update' : 'create')) throw Error('Expected explicit create or update mode matching the template')
     const roles = selection(after === undefined ? definitions[flow]?.after : after)
@@ -424,10 +428,18 @@ async function enqueue(state,run,handoff = '',retry = false,returningFrom = null
   return view(run)
 }
 
-export async function startFlow({workspace, state, flow, task, prompt, model = 'sonnet', board:binding, etendo = false}) {
+// Flows that agents Crew did not launch may leave unfinished in one project, through `crew mcp`.
+export const outsideSource = 'outside-agent'
+export const outsideLimit = 3
+// Such a start only reserves the run. Its process may not know which Dagu the project uses: the scheduler says.
+const unassigned = 'unassigned'
+
+export async function startFlow({workspace, state, flow, task, prompt, model = 'sonnet', board:binding, etendo = false, expectedVersion, outside = false}) {
   const spec = (await definitionsFor(state))[flow]
   const steps = spec?.steps ?? spec
   const after = selection(spec?.after)
+  if (expectedVersion !== undefined && (!steps || templateVersion(steps,after) !== expectedVersion))
+    throw Error('The reviewed flow version changed')
   await validate(workspace, state, flow, steps)
   if (!name(task) || /^.+-\d+-(dev|review|qa|doc)$/i.test(task) || defaults.includes(task) ||
       typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > 1800 ||
@@ -445,6 +457,10 @@ export async function startFlow({workspace, state, flow, task, prompt, model = '
     const run = await withTaskClaim(state, ':reserve', async () => {
       const reserved = await flowTaskKeys(state)
       if (reserved.has(task)) throw Error('Task or session already reserved by a flow')
+      // Counted inside the reservation claim: two starts cannot both take the last place.
+      if (outside && (await runs(state)).filter(r => r.source === outsideSource && r.status !== 'completed').length >= outsideLimit)
+        throw Error('This project already has ' + outsideLimit + ' unfinished flows started by outside agents. Nothing was started. ' +
+          'A new one is accepted when one of them completes.')
       if (board && (await runs(state)).some(r => r.board?.itemId === board.itemId && r.status !== 'completed'))
         throw Error('Board item already linked to another flow')
       const {taskRetry,taskStatuses,taskTransitions,taskRequireEvidence} = await taskView(state,[task])
@@ -456,16 +472,17 @@ export async function startFlow({workspace, state, flow, task, prompt, model = '
         throw Error('Esta etapa requiere evidencia mediante el operador.')
       const run = {task, flow, board, policy, steps, after, model, prompt, step:1, session:task, status:'starting',engine:'dagu',
         ...(etendo ? {adapter:'etendo'} : {}),
+        ...(outside ? {source:outsideSource} : {}),
         ...(taskRetry?.globalFlowLimit ? {returnRule:taskRetry} : {})}
       if (policy.strict && board?.type === 'PullRequest') run.deliveryProofs = {review:null,qa:null}
       await requireIdle(state,run)
       stagePrompt(run)
-      run.dagu = {...newDaguRun(),pending:{kind:'start',expectedStatus:current}}
-      record(run,'starting')
+      run.dagu = {...newDaguRun(),service:outside ? unassigned : daguKind(state),pending:{kind:'start',expectedStatus:current}}
+      record(run,'starting',undefined,run.source)
       await writeJson(file(state,task),run)
       return run
     })
-    return reconcileDagu(state, run)
+    return outside ? view(run) : reconcileDagu(state, run)
   })
 }
 
@@ -475,6 +492,7 @@ export async function authorizeFlowRetry({state,task,attemptId,source,supervisor
   if (source !== 'supervisor' || !name(supervisor) || !name(task) || !uuidPattern.test(attemptId) ||
       typeof reason !== 'string' || reason.trim().length < 10 || reason.length > 500)
     throw Error('A supervisor and a reason are required')
+  if (delegated(state)) return askServer(state,'authorize',{task,attemptId,reason})
   return withTaskClaim(state,task,async () => {
     const run = await read(file(state,task))
     if (!run || run.task !== task || run.jobId !== attemptId || !exhausted(run) ||
@@ -494,6 +512,11 @@ export async function authorizeFlowRetry({state,task,attemptId,source,supervisor
 
 export async function retryFlow({state, task, attemptId, source}) {
   if (!name(task) || !name(attemptId)) throw Error('Explicit task and attempt required')
+  if (delegated(state)) {
+    if (source !== 'operator')
+      throw Error('This server does not hold the external Dagu settings. Retry from the Crew server that has them.')
+    return askServer(state,'retry',{task,attemptId})
+  }
   return withTaskClaim(state, task, async () => {
     const run = await read(file(state,task))
     if (!run || run.task !== task || run.jobId !== attemptId) throw Error('Stale flow attempt')
@@ -523,7 +546,7 @@ export async function retryFlow({state, task, attemptId, source}) {
 // Only the same-origin local UI route calls this function. A decision never
 // substitutes for a stage result. It either reserves a fresh attempt or takes
 // the existing bounded rejection edge, under the same task claim as dispatch.
-export async function decideApproval({state,task,requestId,attemptId,decision,comment = ''}) {
+export async function decideApproval({state,task,requestId,attemptId,decision,comment = '',person}) {
   const conflict = () => { throw Object.assign(Error('Invalid or stale approval'),{status:409}) }
   if (!name(task) || !uuidPattern.test(requestId) || !uuidPattern.test(attemptId) ||
       !['authorize','reject'].includes(decision) || typeof comment !== 'string' ||
@@ -555,7 +578,7 @@ export async function decideApproval({state,task,requestId,attemptId,decision,co
         return stop(state,run,'Approval prompt too large. No grant issued.')
       }
     }
-    const entry = await auditDecision(state,run,decision,comment.trim())
+    const entry = await auditDecision(state,run,decision,comment.trim(),person)
     delete run.approval
     record(run,decision === 'authorize' ? 'approval-authorized' : 'approval-rejected',entry.comment || action,'local-ui')
     if (decision === 'authorize') return enqueue(state,run,run.handoff,true,null,grant)
@@ -1011,6 +1034,7 @@ async function reconcileDagu(state,run,{freshEvidence = false} = {}) {
   let remote
   try { remote = await syncDagu(state,run) }
   catch (error) {
+    if (error.code === 'dagu_service') return stop(state,run,error.message)
     if (error.code === 'unavailable') return deferDagu(state,run,error.pending ?
       'Dagu is reaching the next checkpoint.' : daguUnavailable)
     return daguConflict(state,run)
@@ -1203,8 +1227,34 @@ export async function advanceFlows(state, ensureDagu) {
   const active = run => ['queued','running'].includes(run?.status)
   const transitioning = run => ['starting','advancing'].includes(run?.status)
   const following = run => run?.status === 'completed' && daguComplete(run) && run.completionJobs?.some(waiting)
+  // Every unfinished state: a run of the other kind of service is set aside before anything looks it up.
+  const unfinished = run => run?.engine === 'dagu' && (active(run) || transitioning(run) ||
+    ['approval','waiting-ci'].includes(run.status))
+  const foreign = run => unfinished(run) && daguServiceProblem(state,run.dagu)
+  const resumed = run => unfinished(run) && !foreign(run) && run.reason?.startsWith('This run belongs to ')
   for (const task of await tasks(state)) {
-    const snapshot = await read(file(state,task))
+    let snapshot = await read(file(state,task))
+    if (snapshot?.dagu?.service === unassigned) {
+      await withTaskClaim(state, task, async () => {
+        const run = await read(file(state,task))
+        if (run?.dagu?.service !== unassigned) return
+        run.dagu.service = daguKind(state)
+        await writeJson(file(state,task),run)
+      }).catch(error => { if (error.code !== 'busy') throw error })
+      snapshot = await read(file(state,task))
+      // Still claimed elsewhere: the next pass assigns it, before anything judges which service it belongs to.
+      if (snapshot?.dagu?.service === unassigned) continue
+    }
+    if (foreign(snapshot) || resumed(snapshot)) {
+      await withTaskClaim(state, task, async () => {
+        const run = await read(file(state,task))
+        const problem = foreign(run)
+        // An open external run is kept until a server has its settings again. A private run never changes service.
+        if (problem) await (run.dagu.service === 'external' ? deferDagu : stop)(state,run,problem)
+        else if (resumed(run)) await deferDagu(state,run,'')
+      }).catch(error => { if (error.code !== 'busy') throw error })
+      if (foreign(snapshot)) continue
+    }
     // After a restart even an approval or a manual retry needs the original
     // Dagu run. Templates, historical runs and independent timers do not.
     if (ensureDagu && snapshot?.engine === 'dagu' && validDaguIdentity(snapshot.dagu) &&
@@ -1390,6 +1440,7 @@ async function recoverySnapshot(state,task,attemptId) {
 export async function recoverFlow({state,task,attemptId,confirmed=false,commit,source='operator'}) {
   if (!name(task) || !/^ETP-[1-9]\d*$/.test(task) || !uuidPattern.test(attemptId) ||
       typeof confirmed !== 'boolean' || source !== 'operator') throw Error('Explicit Etendo task and operator attempt required')
+  if (delegated(state)) return askServer(state,'recover',{task,attemptId,confirmed,commit})
   return withTaskClaim(state,task,async () => {
     const snapshot = async () => recoverySnapshot(state,task,attemptId).catch(error => {
       if (error instanceof SyntaxError || error instanceof TypeError || error.path)

@@ -77,6 +77,8 @@ function installedCrew(t) {
       'docs/launch-adapters.md',
       'docs/scheduled-tasks.md',
       'docs/human-actions.md',
+      'docs/hosted.md',
+      'crew-ui/request-boundary.mjs',
       ...['', '-cli', '-guard', '-launch', '-mcp', '-paths', '-preview', '-schema', '-store', '-terminal', '-view']
         .map(part => `crew-ui/human-action${part || 's'}.mjs`),
       'crew-ui/board-operations.mjs',
@@ -92,12 +94,16 @@ function installedCrew(t) {
       'crew-ui/schedule-recurrence.mjs',
       'crew-ui/dagu.mjs',
       'crew-ui/dagu-local.mjs',
+      'crew-ui/dagu-external.mjs',
+      'crew-ui/dagu-requests.mjs',
       'crew-ui/dagu-service.mjs',
       'crew-ui/operator-runtime.mjs',
       'crew-ui/flow-recovery.mjs',
       'crew-ui/etendo-flow-proof.mjs',
       'docs/dagu.md',
       'docs/flows.md',
+      'docs/roles.md',
+      'tools/roles-import.mjs',
     ]) assert.ok(packed.has(artifact), `npm package is missing ${artifact}`)
     const tarball = join(root, pack.filename)
     npm(root, 'install', '--global', '--prefix', prefix, tarball)

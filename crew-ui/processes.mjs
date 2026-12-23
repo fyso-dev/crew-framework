@@ -2,6 +2,7 @@
 // A signal is only sent while the live process still matches the pid, start time and session id Crew recorded at launch.
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import './dagu-external.mjs' // Before psEnv: it takes the Dagu credentials out of the environment.
 
 const run = promisify(execFile)
 const psEnv = {...process.env, LC_ALL:'C', LANG:'C'}

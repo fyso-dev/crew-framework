@@ -1,6 +1,6 @@
 {
   "name": "@fyso-dev/crew-framework",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Portable instructions and local evidence for agent teams",
   "type": "module",
   "engines": {
@@ -31,8 +31,11 @@
     "docs/launch-adapters.md",
     "docs/scheduled-tasks.md",
     "docs/human-actions.md",
+    "docs/hosted.md",
     "docs/flows.md",
+    "docs/roles.md",
     "docs/dagu.md",
+    "docs/mcp-client.md",
     "docs/insights.md",
     "CHANGELOG.md"
   ],
