@@ -237,8 +237,10 @@ test('an outside agent cannot start a design that needs its issue, and is told h
   await writeFile(config,JSON.stringify({...current,issues:{provider:'github',repo:'acme/app'}}))
   const client = await connect(t,p)
   const refused = await client.call('crew_start_flow',{flow:'planned',task:'sample-1',prompt:'Design it'})
-  assert.equal(refused.error,'A design of this project is published to its issue, so this flow starts from a requirement: ' +
-    'use Nueva tarea on the Crew page or crew_new_task')
+  assert.equal(refused.error,'A design of this project is published to its issue, so it starts from a requirement: ' +
+    'ask the project owner to use Nueva tarea on the Crew page')
+  // crew_new_task is the operator's: this server does not have it.
+  assert.doesNotMatch(refused.error,/crew_new_task/)
   assert.deepEqual(await flowFiles(p),[])
 })
 
