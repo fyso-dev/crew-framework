@@ -39,7 +39,13 @@ A stage agent runs headless: it can edit files in its directory, and a command t
 }
 ```
 
-The default is an empty list. It takes at most 20 unique entries of up to 100 characters, each made of plain words separated by single spaces (letters, digits and `. _ / : = @ + -`). Quotes, wildcards, parentheses, commas and shell operators are refused. So is a shell, interpreter or wrapper that stands alone, also by path, such as `bash`, `node`, `python3`, `env`, `sudo` or `npx`, because it runs any program. This is not a safety check of the rest: an entry such as `node -e` or `sh -c` is accepted and allows any code.
+The default is an empty list. It takes at most 20 unique entries of up to 100 characters, each made of plain words separated by single spaces (letters, digits and `. _ / : = @ + -`). Quotes, wildcards, parentheses, commas and shell operators are refused. So are the entries that leave the program open, also by path:
+
+- `sudo`, `env`, `xargs`, `eval` or `exec` as the first word, with or without arguments, and a leading assignment such as `CI=1`.
+- A shell or interpreter (`sh`, `bash`, `zsh`, `fish`, `node`, `python`, `ruby`, `perl`) that does not name what it runs right after its own name. A script path, `python3 -m <module>` and `node --test` are accepted. A lone interpreter, inline code (`bash -lc`, `node -e`, `python3 -c`, `-`) and an entry that starts with another option (`bash -l`, `node --no-warnings`) are refused. So is inline code after `node --test`.
+- `npx` or `bunx` that does not name a tool. Before the tool only `--yes`, `-y`, `--no` and `--no-install` may come.
+
+This catches mistakes. It is not a safety barrier: many accepted entries, such as a script, a test runner or a tool run through `npx`, run whatever code they are given.
 
 Each entry becomes the Claude Code rule `Bash(<prefix>:*)`, the prefix followed by any arguments, and the agent is told which ones it has. Only the agent of a flow stage gets them. Supervisor and steward roles, a stage marked `interactive`, completion analyses, the board reviewer and sessions started outside a flow do not. The list adds to what Claude Code already permits from its own settings. It removes nothing.
 

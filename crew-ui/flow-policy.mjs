@@ -48,7 +48,24 @@ const sameHumanResume = (left,right) => validHumanResume(left) && validHumanResu
 // Each prefix is later written into a Claude Code Bash(<prefix>:*) rule, so it holds plain words only: nothing a rule or
 // a shell would read as a quote, wildcard, list or operator.
 const commandWords = /^[A-Za-z0-9._\/:=@+-]+(?: [A-Za-z0-9._\/:=@+-]+)*$/
-const anyProgram = /^(?:sh|bash|zsh|fish|node|python[0-9.]*|ruby|perl|env|sudo|xargs|npx|bunx|eval|exec)$/
+const wrappers = /^(?:sudo|env|xargs|eval|exec)$/
+const interpreters = /^(?:sh|bash|zsh|fish|node|python[0-9.]*|ruby|perl)$/
+const runners = /^(?:npx|bunx)$/
+const named = word => word !== undefined && !word.startsWith('-')
+
+// Whether the words after the prefix are free to choose what runs. An interpreter or runner entry therefore names it right
+// after its own name, which leaves no place for inline code or for an option that still waits for a program.
+function runsAnyProgram(command) {
+  const [first,...args] = command.split(' '), name = basename(first)
+  // A leading assignment does what env does.
+  if (first.includes('=') || wrappers.test(name)) return true
+  if (runners.test(name)) return !named(args.find(word => !['--no','--no-install','--yes','-y'].includes(word)))
+  if (!interpreters.test(name)) return false
+  // Node's test runner runs the project's test files, so it is one program; inline code beside it is not.
+  if (name === 'node' && args[0] === '--test') return args.some(word => /^(?:-[ep]+|--(?:eval|print)(?:=.*)?)$/.test(word))
+  if (name.startsWith('python') && args[0] === '-m') return !named(args[1])
+  return !named(args[0])
+}
 
 function parseAgentCommands(value = []) {
   // `detail` is the same reason for the page, which words workflow errors in Spanish.
@@ -59,9 +76,10 @@ function parseAgentCommands(value = []) {
     if (typeof command !== 'string' || command.length > 100 || !commandWords.test(command))
       invalid('takes plain words separated by single spaces, up to 100 characters: ' + JSON.stringify(command),
         'flowPolicy.agentCommands admite palabras simples separadas por un espacio, hasta 100 caracteres: ' + JSON.stringify(command) + '.')
-    if (!command.includes(' ') && anyProgram.test(basename(command)))
-      invalid('cannot allow "' + command + '" alone, it runs any program',
-        'flowPolicy.agentCommands no admite «' + command + '» sin argumentos: ejecuta cualquier programa.')
+    if (runsAnyProgram(command))
+      invalid('cannot allow "' + command + '", it runs any program',
+        'flowPolicy.agentCommands no admite «' + command + '»: permite ejecutar cualquier programa. Nombra qué se ejecuta, ' +
+        'por ejemplo «node --test», «python3 -m pytest» o «bash scripts/test.sh».')
   }
   return value
 }

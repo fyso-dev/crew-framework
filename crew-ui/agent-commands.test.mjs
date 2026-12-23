@@ -28,7 +28,7 @@ test('agentCommands defaults to nothing and leaves a policy without it as it was
   assert.equal(Object.hasOwn(parseFlowPolicy({agentCommands:[]},codes),'agentCommands'),false)
   assert.deepEqual(parseFlowPolicy({agentCommands:commands},codes).agentCommands,commands)
   const many = Array.from({length:20},(_,i) => 'make t' + i)
-  for (const accepted of [many,['x'.repeat(100)],['npm run test:unit','python3 -m pytest','./bin/check --ci=1','go test ./...']])
+  for (const accepted of [many,['x'.repeat(100)],['npm run test:unit','./bin/check --ci=1','go test ./...']])
     assert.deepEqual(parseFlowPolicy({agentCommands:accepted},codes).agentCommands,accepted)
 })
 
@@ -41,11 +41,35 @@ test('agentCommands holds only plain unique words', () => {
     assert.throws(() => parseFlowPolicy({agentCommands},codes),/flow policy/i,JSON.stringify(agentCommands))
 })
 
-test('agentCommands refuses a program that runs anything when it stands alone', () => {
-  for (const name of ['sh','bash','zsh','fish','node','python','python3','python3.12','ruby','perl','env','sudo','xargs',
-    'npx','bunx','eval','exec','/bin/sh','/usr/bin/env','./node'])
-    assert.throws(() => parseFlowPolicy({agentCommands:[name]},codes),error => error.message.includes(name) &&
-      /any program/.test(error.message),name)
+const refusedAs = command => assert.throws(() => parseFlowPolicy({agentCommands:[command]},codes),
+  error => error.message.includes(command) && /any program/.test(error.message) && error.detail.includes(command),command)
+const accepted = command => assert.deepEqual(parseFlowPolicy({agentCommands:[command]},codes).agentCommands,[command],command)
+
+test('agentCommands always refuses a wrapper as the first word, also by path', () => {
+  for (const name of ['sudo','env','xargs','eval','exec'])
+    for (const command of [name,'/usr/bin/' + name,name + ' npm test','./' + name + ' -i make']) refusedAs(command)
+  // An assignment in front does what env does.
+  for (const command of ['CI=1 npm test','X=1 bash -c ls']) refusedAs(command)
+})
+
+test('an interpreter entry names what it runs right after the interpreter', () => {
+  for (const name of ['sh','bash','zsh','fish','node','python','python3','python3.12','ruby','perl'])
+    for (const command of [name,'/bin/' + name]) refusedAs(command)
+  for (const command of ['sh -c','bash -lc','zsh -c ls','fish --command ls','node -e','node -pe','node -p 1','node --eval x',
+    'node --eval=x','node --print x','python3 -c pass','ruby -e x','perl -E x','python3 -','bash - x','bash -l',
+    'node --no-warnings','python3 -m','bash -o pipefail','node -r ./hook.js','python3 -W ignore','node --test -e x',
+    'node --test --print x','node --test --eval=x','node --no-warnings --test'])
+    refusedAs(command)
+  for (const command of ['node --test','node --test test/unit.test.mjs','node --test --test-concurrency=4',
+    'node scripts/check.mjs -p','python3 -m pytest','python3 -m pytest -c pytest.ini','python -m unittest',
+    'bash scripts/test.sh','bash scripts/test.sh -e','sh ./run.sh','ruby test/all.rb','perl t/run.pl'])
+    accepted(command)
+})
+
+test('npx and bunx are accepted with a named tool only', () => {
+  for (const command of ['npx','bunx','/usr/bin/npx','npx -c ls','npx --yes','npx --no-install','npx -p x','bunx -y'])
+    refusedAs(command)
+  for (const command of ['npx vitest','bunx eslint .','npx --no-install tsc --noEmit','npx -y vitest run']) accepted(command)
 })
 
 test('a refused command is named where the person reads the workflow error', async t => {
