@@ -1416,6 +1416,13 @@ test('a server that cannot reach the Dagu of a design changes nothing', async t 
   // The project returned to the private service: the run waits until a server has the settings again.
   await rm(join(p.state,'scheduler','engine.json'))
   await untouched(/This run belongs to an external Dagu/)
+  // The scheduler keeps it waiting and says why, and drops the reason when its service is back.
+  await advanceFlows(p.state)
+  assert.deepEqual([(await p.run()).status, (await p.run()).reason],['waiting-human',
+    'This run belongs to an external Dagu, but the project now uses the private Dagu service. It cannot continue.'])
+  await p.save({dagu:{...run.dagu, service:'private'}})
+  await advanceFlows(p.state)
+  assert.deepEqual([(await p.run()).status, (await p.run()).reason],['waiting-human',''])
 })
 
 // Keep last: the settings of an external Dagu stay for the rest of the process.

@@ -182,9 +182,12 @@ export function buildAttempts(flows, window, rules) {
     // The last terminal event wins: a later block overrides an earlier success, and a CI result settles a waiting attempt.
     const ended = attempt.events.map(e => ({e, outcome: endOutcome(e)})).filter(item => item.outcome).at(-1)
     const waiting = attempt.events.find(e => e.event === 'waiting-ci')
+    // A design hands each turn to a person: the agent stops there, and an answer starts a new attempt.
+    const handed = attempt.events.find(e => e.event === 'waiting-human')
+    const answered = attempt.events.find(e => e.event === 'human-answer')
     const end = ended?.e ?? null
-    const outcome = ended ? ended.outcome : waiting ? 'waiting-ci' : 'open'
-    const stop = end ?? waiting ?? null
+    const outcome = ended ? ended.outcome : waiting ? 'waiting-ci' : answered ? 'answered' : handed ? 'waiting-human' : 'open'
+    const stop = end ?? waiting ?? answered ?? handed ?? null
     const startedAt = queued?.at ?? first.at
     const invalidTime = ms(startedAt) === null || (stop?.at !== undefined && ms(stop.at) === null)
     const row = {
@@ -192,6 +195,7 @@ export function buildAttempts(flows, window, rules) {
       sessionId: attempt.sessionId, queuedAt: queued?.at ?? null, runningAt: running?.at ?? null, endedAt: stop?.at ?? null,
       outcome, reason: boundedReason(stop?.reason, rules),
       retries: attempt.events.filter(e => e.event === 'retry').length,
+      ...(handed ? {handedAt: handed.at} : {}),
       source: {file: stop?.file ?? attempt.file, index: stop?.index ?? first.index},
       startMs: ms(startedAt) ?? 0, invalidTime,
     }
@@ -215,7 +219,8 @@ export function buildAttempts(flows, window, rules) {
   for (const row of attempts) {
     const minutes = (from, to) => ms(from) === null || ms(to) === null ? null : Math.max(0, (ms(to) - ms(from)) / 60000)
     row.queueMin = row.queuedAt && row.runningAt ? minutes(row.queuedAt, row.runningAt) : null
-    row.runMin = row.runningAt && row.endedAt && TERMINAL.has(row.outcome) ? minutes(row.runningAt, row.endedAt) : null
+    const agentEnd = row.handedAt ?? (TERMINAL.has(row.outcome) ? row.endedAt : null)
+    row.runMin = row.runningAt && agentEnd ? minutes(row.runningAt, agentEnd) : null
     row.ownerWaitMin = null
     if (row.invalidTime || !['blocked', 'rejected'].includes(row.outcome) || !row.endedAt) continue
     const end = ms(row.endedAt)

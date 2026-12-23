@@ -219,6 +219,17 @@ test('CI settles a waiting attempt, the last terminal event wins, and a retry is
   assert.equal(build(fixture(t)).attempts.find(row => row.attemptId === 'a-push-1').outcome, 'blocked')
 })
 
+test('an attempt that waits for a person is not open or failed, and the wait is not agent time', () => {
+  const event = (minute, name, attemptId) => ({at: `2026-12-24T10:${minute}:00.000Z`, event: name, attemptId, status: 'design'})
+  const rows = (...timeline) => Object.fromEntries(buildInsights({rules: relaxed(), window: parseWindow(), files: [{path: 'flows/ETP-9.json',
+    raw: Buffer.from(JSON.stringify({session: 'ETP-9', timeline}))}]}).attempts.map(row => [row.attemptId, [row.outcome, row.runMin]]))
+  const first = [event('00', 'queued', 'a'), event('01', 'running', 'a'), event('05', 'waiting-human', 'a')]
+  assert.deepEqual(rows(...first), {a: ['waiting-human', 4]})
+  assert.deepEqual(rows(...first, event('35', 'human-answer', 'a'), event('36', 'queued', 'b'), event('37', 'running', 'b'),
+    event('39', 'waiting-human', 'b'), event('55', 'plan-approved', 'b'), event('56', 'succeeded', 'b')),
+  {a: ['answered', 4], b: ['succeeded', 2]})
+})
+
 test('first-pass yield counts only the attempt that opened the stage, also inside a window', t => {
   const paths = fixture(t)
   const since = parseWindow({since: '2026-12-23T09:00:00Z'})

@@ -2063,7 +2063,7 @@ export async function advanceFlows(state, ensureDagu) {
   const following = run => run?.status === 'completed' && daguComplete(run) && run.completionJobs?.some(waiting)
   // Every unfinished state: a run of the other kind of service is set aside before anything looks it up.
   const unfinished = run => run?.engine === 'dagu' && (active(run) || transitioning(run) ||
-    ['approval','waiting-ci'].includes(run.status))
+    ['approval','waiting-ci','waiting-human'].includes(run.status))
   const foreign = run => unfinished(run) && daguServiceProblem(state,run.dagu)
   const resumed = run => unfinished(run) && !foreign(run) && run.reason?.startsWith('This run belongs to ')
   for (const task of await tasks(state)) {
