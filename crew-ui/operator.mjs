@@ -9,6 +9,7 @@ import { homedir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { daguSettings } from './dagu-external.mjs'
 import { processIdentity } from './processes.mjs'
 import { bounded, describeInput, hiddenOutput, readsSecrets, redact } from './redact.mjs'
 import { contentText } from './tools.mjs'
@@ -635,7 +636,7 @@ export async function consumeUiActions(state, project) {
 /** The CLI uses its own configured login: API credentials from the server environment are never forwarded. */
 export function harnessEnv(env = process.env, extra = {}) {
   const clean = {...env, ...extra}
-  for (const name of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN']) delete clean[name]
+  for (const name of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', ...daguSettings]) delete clean[name]
   return clean
 }
 

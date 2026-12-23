@@ -39,6 +39,8 @@ import { setTaskStatus } from './task-status.mjs'
 import { inspectionBindingChanges, inspectionEventLinks, inspectionRegistryOwners, taskInspectionInputs, taskInspectionRequest } from './task-inspection.mjs'
 import { archiveSession, archiveSessions, archiveView, restoreSession, restoreSessions } from './session-archive.mjs'
 import { createDispatcher, schedulePreview, startScheduler } from './scheduler.mjs'
+import { declareDaguService, delegated, externalDagu } from './dagu-external.mjs'
+import { serveDaguRequests } from './dagu-requests.mjs'
 import { projectDagu } from './dagu-service.mjs'
 import { validId as validBoardItem } from './board-policy.mjs'
 import * as humanActionStore from './human-actions.mjs'
@@ -1132,14 +1134,28 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
   return {handler, identity, state, workspace, operator}
 }
 
+/** A server holding the external Dagu settings declares it and answers the project's other processes. */
+function serveExternalDagu(workspace, state) {
+  if (!externalDagu()) return
+  try { declareDaguService(state) }
+  catch { console.error('Crew: could not record which Dagu this project uses') }
+  return serveDaguRequests({workspace,state})
+}
+
 /** Scheduled tasks start Claude, so only a Claude-mode server dispatches them. Any number of servers may share a project. */
 function projectScheduler({workspace, state, etendo, operator, mode, env}) {
   if (mode !== '--claude' || process.env.CREW_SCHEDULER === '0') return null
+  if (delegated(state)) {
+    console.error('Crew: no scheduler for this project. It uses an external Dagu and this server has no CREW_DAGU_* settings. ' +
+      'Start the server with them, or run "crew dagu --use-private" once the server that had them has stopped.')
+    return null
+  }
   return startScheduler({state, dagu:projectDagu(workspace), dispatch:createDispatcher({workspace, state, etendo, operator, env})})
 }
 
 export async function startUi(logPath, options = {}) {
   const {etendo, mode} = options
+  externalDagu() // Partial or unsafe settings refuse to start.
   const hosted = takeHostedConfig()
   const {handler, identity, state, workspace, operator} = await createProjectUi(logPath, options)
   const port = hosted ? null : uiPort()
@@ -1170,6 +1186,8 @@ export async function startUi(logPath, options = {}) {
   const started = async () => {
     const env = uiEnv(server.address().port)
     if (operator) server.once('close',operatorQueue({workspace,state,etendo,env}))
+    const stopDagu = serveExternalDagu(workspace, state)
+    if (stopDagu) server.once('close',stopDagu)
     scheduler = projectScheduler({workspace, state, etendo, operator, mode, env})
     startReviewLinkSync(server,{workspace,state,etendo,dev:options.dev || options.devVersion})
     const url = hosted ? hosted.origin + '/' : `http://127.0.0.1:${server.address().port}/`
@@ -1215,6 +1233,7 @@ async function readProjectRegistry(file) {
 }
 
 export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode, dev = false, devProjects = new Set(), onDevScheduler, humanActionServices, inspectionServices} = {}) {
+  externalDagu()
   const hosted = takeHostedConfig()
   const devVersion = dev ? randomUUID() : undefined
   const writes = new Set()
@@ -1232,6 +1251,7 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
   // One scheduler per saved project, started with the server: a restart picks up due tasks without anybody opening the page.
   const schedulers = new Map()
   const queues = new Map()
+  const daguServers = new Map()
   let listening = false
   let draining = false
   let closing = false
@@ -1258,6 +1278,10 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
     if (!listening || mode !== '--claude' || schedulers.has(path)) return
     const workspace = await projectPath(path).catch(() => null)
     if (!workspace || !listening || schedulers.has(path)) return
+    if (!daguServers.has(path)) {
+      const stopDagu = serveExternalDagu(workspace,resolve(workspace,'.crew'))
+      if (stopDagu) daguServers.set(path,stopDagu)
+    }
     const env = uiEnv(server.address().port)
     if (!queues.has(path)) queues.set(path,operatorQueue({workspace,state:resolve(workspace,'.crew'),etendo:path === etendo,env}))
     if (dev && !devProjects.has(idFor(path))) return
@@ -1389,8 +1413,9 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
     draining = true
     listening = false
     for (const path of schedulers.keys()) stopScheduler(path)
-    await Promise.allSettled([...stopping.values(), ...[...queues.values()].map(stop => stop())])
+    await Promise.allSettled([...stopping.values(), ...[...queues.values(), ...daguServers.values()].map(stop => stop())])
     queues.clear()
+    daguServers.clear()
     if (mode === '--claude') await waitForOperatorJobs()
     while (writes.size) await Promise.allSettled(writes)
     closing = true
@@ -1400,8 +1425,9 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
   }
   listening = true
   server.on('close', () => {
-    for (const stop of queues.values()) stop()
+    for (const stop of [...queues.values(), ...daguServers.values()]) stop()
     queues.clear()
+    daguServers.clear()
     listening = false
     for (const path of schedulers.keys()) stopScheduler(path)
   })

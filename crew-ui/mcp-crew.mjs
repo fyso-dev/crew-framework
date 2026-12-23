@@ -18,7 +18,7 @@ import {
   readProjectChat,
 } from './operator.mjs'
 import { operatorTask } from './operator-task.mjs'
-import { currentGrant } from './flow-policy.mjs'
+import { currentGrant, recoveryCallerProblem } from './flow-policy.mjs'
 import { handoffLimits, readWorkflow, setTaskStatus } from './task-status.mjs'
 import { classifyLock, clearStaleTask, staleRecords, taskLocks } from './task-locks.mjs'
 import { launch, launchProjectSession, resolveProjectAdapter, scopeLock } from './launch.mjs'
@@ -337,7 +337,9 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           return value
         }
         if (name === 'crew_status') {
-          const permissions = mode === 'flow' ? {grant:await currentGrant(state,ticket,currentCaller)} : {}
+          // Only an external Dagu can leave a grant unanswered: report why instead of failing the whole status.
+          const permissions = mode !== 'flow' ? {} : await currentGrant(state,ticket,currentCaller)
+            .then(grant => ({grant}), error => ({grant:null, grantProblem:error.message}))
           if (args.session !== undefined && args.ticket !== undefined) throw Error('Pass either ticket or session, not both')
           // A generic session (not an Etendo ticket) reports from Crew's own records only.
           // Read-only sessions are classified by how Crew configured them (Etendo flag), never by what the name looks like.
@@ -456,22 +458,9 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
               (args.confirmed !== undefined && typeof args.confirmed !== 'boolean') ||
               (args.commit !== undefined && (typeof args.commit !== 'string' || !/^[0-9a-f]{40}$/.test(args.commit))))
             return fail('Invalid flow recovery request')
-          const caller=await resolveCaller({state})
-          if (caller?.kind !== 'claude-operator' || caller.sessionId !== chatSession ||
-              (caller.ticket && caller.ticket !== args.task)) return fail('Verified project caller required')
-          if (caller.jobThread) {
-            const {operatorJobSession,verifiedOperatorJob}=await import('./operator-jobs.mjs')
-            if (!await operatorJobSession(state,workspace,chatSession)) return fail('Verified operator job required')
-            const job=await verifiedOperatorJob({workspace,state,sessionId:chatSession,pid:caller.pid,task:args.task,scope:caller.scope})
-            if (!job || (args.confirmed===true && (job.scheduled || job.delegated)))
-              return fail('Active eligible operator job required')
-          }
-          if (args.confirmed === true) {
-            if (caller.scheduled) return fail('Scheduled turns cannot confirm flow recovery')
-            if (!args.commit) return fail('Confirmed recovery requires the exact preview commit')
-            if (caller.jobThread && caller.scope!=='thread' && caller.scope!=='global')
-              return fail('Verified operator instruction for this task required')
-          }
+          const problem = await recoveryCallerProblem({state,workspace,caller:await resolveCaller({state}),sessionId:chatSession,
+            task:args.task,confirmed:args.confirmed === true,commit:args.commit})
+          if (problem) return fail(problem)
           const {recoverFlow} = await import('./flows.mjs')
           return text(await recoverFlow({state,task:args.task,attemptId:args.attemptId,confirmed:args.confirmed === true,commit:args.commit,source:'operator'}))
         }

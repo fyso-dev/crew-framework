@@ -34,6 +34,35 @@ DAGU_HOME="$PWD/.crew/scheduler/dagu" dagu history "$DAG_NAME"
 
 Each project has its own `.crew/scheduler/dagu/` directory (mode 0700). Crew starts `dagu start-all` on `127.0.0.1` with fresh Basic credentials, checks anonymous refusal and authenticated access, then publishes a private `connection.json` (mode 0600). The service removes the connection on shutdown and retains the run data. Keep this directory, `.crew/flows/` and `.crew/approvals/` private. Run `crew init` or a compatible `crew update` to add local Git exclusions to an existing project. Check for previously tracked files separately.
 
+## External Dagu
+
+A project that already runs Dagu can hand it to Crew. Set all three variables in the environment of the Crew server:
+
+```sh
+CREW_DAGU_URL=http://127.0.0.1:8080   # or http://[::1]:<port>
+CREW_DAGU_USERNAME=<user>
+CREW_DAGU_PASSWORD=<password>
+crew ui --claude
+```
+
+The URL is exactly a loopback address and a port: no host name, credentials, path, query or trailing slash. Crew appends `/api/v1` and uses Basic authentication. A partial or unsafe set refuses to start the UI, and redirects are never followed.
+
+With these settings Crew only calls the API. It does not start, stop or lock a Dagu service, does not create `.crew/scheduler/dagu/`, does not read `connection.json`, and `crew dagu` refuses to run. Definitions are sent inline with `crew-` run names, so nothing is written to the service's DAGs directory. While the service is unreachable, runs stay pending and Crew never falls back to a private one. Running, restarting and upgrading Dagu 2.25.2 is its owner's job.
+
+**Credentials.** Crew reads them once and removes them from its environment before it starts workers, MCP servers, operator chats, board helpers or `crew run`. They are not written to `.crew/`, logs, errors or responses. A process of the same user can still inspect the server's original environment, so this is not a boundary against that user's other processes.
+
+**Processes without the settings.** A server that holds them writes `.crew/scheduler/engine.json`, which only says that the project uses an external service, and registers its process under `.crew/scheduler/external-servers/`. MCP servers and terminals read it: a flow they start stays `starting` until the server picks it up.
+
+Only that server calls Dagu. For an approval grant, a retry authorization, a retry or a recovery, the other process writes a request under `.crew/scheduler/dagu-requests/` (mode 0600, single use, expiring, at most 32 waiting) and waits for the answer. The request is not trusted: the server verifies the calling process from Crew's launch records and repeats every check on the task, attempt, commit, policy and supervisor itself. Without a running server, or without an answer in time, nothing is granted and the message says so. A change that the server had already started may still complete, so check the flow before asking again. Like the rest of `.crew/`, these files are not protected against other processes of the same user.
+
+A server started without the settings starts no scheduler for such a project and says why. This also holds after the declaring server has stopped. To return to the private service, stop that server and run:
+
+```sh
+crew dagu --use-private
+```
+
+**Changing services.** Each new run records whether an external or the private service owns it, without URL or credentials. A run is never looked up or recreated on the other kind. A private run in a project that now uses an external service stops as `blocked` and says why. An open external run in a project that returned to the private service is kept as it is, with the reason, and continues when a server has the settings again. Runs without this record belong to the private service. Two external services are not told apart: if the URL changes to a different one, open runs are missing there and block.
+
 ## Lifecycle and recovery
 
 Every stage is a `human.task` checkpoint for an external result. Crew automatically sends the verified job ID as its receipt. Only a project approval rule needs a person's decision. The graph contains generated stage IDs, dependencies, receipt schemas and permitted rewind targets. Worker prompts, role instructions, handoffs, board links and approval grants stay in Crew.
@@ -54,6 +83,8 @@ After a service outage, restore Dagu and resume the scheduler against the same p
 Existing records without engine metadata continue under the original execution rules. No migration is required. A workflow cannot change engines during a run.
 
 ## Verify from source
+
+`crew-ui/dagu-external.test.mjs` covers the external service. With `CREW_TEST_DAGU=1` it also starts an isolated `dagu start-all` with its own home and Basic authentication, and drives a flow through a return, a service restart and completion.
 
 ```sh
 node crew.mjs run tests node --test crew-ui/dagu-local.test.mjs crew-ui/flows.test.mjs crew-ui/strict-flows.test.mjs crew-ui/approval-flows.test.mjs

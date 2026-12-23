@@ -74,6 +74,8 @@ async function run() {
     remote ||= ghOptions.find(arg => /^https:\/\/[^/]+\/[^/]+\/[^/]+\/pull\/\d+\/?$/.test(arg)) ?? ''
   }
   if (link || operation) {
+    // These helpers only lead to "crew run", which never receives the Dagu credentials.
+    for (const name of ['CREW_DAGU_URL','CREW_DAGU_USERNAME','CREW_DAGU_PASSWORD']) delete process.env[name]
     if (link) process.env.CREW_OPERATION = family(label)
     const helper = name => fileURLToPath(new URL(name, import.meta.url))
     const launch = link ? ['python3',helper('launch.py'),root,ticket,String(index),operation || '',cli,...args] : [cli,command,...args]

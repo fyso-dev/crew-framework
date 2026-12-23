@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { join } from 'node:path'
+import { delegated } from './dagu-external.mjs'
+import { askServer } from './dagu-requests.mjs'
 import { validDaguIdentity, verifyDagu } from './dagu.mjs'
 import { uuidPattern } from './operator.mjs'
 import { acquireLock } from './task-locks.mjs'
@@ -205,6 +207,7 @@ export async function verifyClaimedCiJob(state,job) {
 // Only the authenticated worker for the dispatched native session may see its grant.
 // A scheduler receipt proves dispatch, not continuing authority after the flow moved on.
 export async function currentGrant(state, ticket, currentCaller) {
+  if (delegated(state)) return delegatedGrant(state,ticket,currentCaller)
   try {
     const run = await reservation(state,ticket)
     if (!run.grant || !['queued','running'].includes(run.status) || run.session !== ticket ||
@@ -227,4 +230,36 @@ export async function currentGrant(state, ticket, currentCaller) {
     const {requestId,task,action,target,commit,jobId} = run.grant
     return {requestId,task,action,target,commit,jobId}
   } catch { return null }
+}
+
+// Without the external Dagu settings only the server can confirm the checkpoint behind a grant.
+async function delegatedGrant(state, ticket, currentCaller) {
+  let run, caller
+  try {
+    run = await reservation(state,ticket)
+    if (!run.grant || !['queued','running'].includes(run.status)) return null
+    caller = await currentCaller()
+  } catch { return null }
+  if (caller?.kind !== 'claude-session' || caller.session !== ticket || caller.sessionId !== run.sessionId) return null
+  const grant = await askServer(state,'grant',{ticket})
+  if (!grant) throw Error('The Crew server did not confirm this approval grant. Nothing was granted.')
+  return grant
+}
+
+/** Why the caller of a flow recovery cannot make it, or ''. */
+export async function recoveryCallerProblem({state, workspace, caller, sessionId = caller?.sessionId, task, confirmed, commit}) {
+  if (caller?.kind !== 'claude-operator' || caller.sessionId !== sessionId ||
+      (caller.ticket && caller.ticket !== task)) return 'Verified project caller required'
+  if (caller.jobThread) {
+    const {operatorJobSession,verifiedOperatorJob} = await import('./operator-jobs.mjs')
+    if (!await operatorJobSession(state,workspace,sessionId)) return 'Verified operator job required'
+    const job = await verifiedOperatorJob({workspace,state,sessionId,pid:caller.pid,task,scope:caller.scope})
+    if (!job || (confirmed === true && (job.scheduled || job.delegated))) return 'Active eligible operator job required'
+  }
+  if (confirmed !== true) return ''
+  if (caller.scheduled) return 'Scheduled turns cannot confirm flow recovery'
+  if (!commit) return 'Confirmed recovery requires the exact preview commit'
+  if (caller.jobThread && caller.scope !== 'thread' && caller.scope !== 'global')
+    return 'Verified operator instruction for this task required'
+  return ''
 }

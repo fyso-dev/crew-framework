@@ -13,6 +13,10 @@ import { fileURLToPath } from 'node:url'
 import { createInterface } from 'node:readline'
 
 const [command, ...args] = process.argv.slice(2)
+// The external Dagu credentials leave the environment before this process starts anything. Only the commands that
+// call Dagu keep them, in that module's memory; a source checkout without crew-ui still runs every other command.
+if (['ui', 'dagu', 'actions'].includes(command)) await import('./crew-ui/dagu-external.mjs')
+else for (const name of ['CREW_DAGU_URL', 'CREW_DAGU_USERNAME', 'CREW_DAGU_PASSWORD']) delete process.env[name]
 const options = new Map()
 const transcriptRoots = []
 let uiMode
@@ -265,7 +269,7 @@ async function execute(config, started, output) {
     }
     return 0
   }
-  else throw Error('Expected init, ui [--state-root <path>] [--claude|--codex], dagu [--state-root <path>] [--port <number>], evolve [--supervise <turns>] [--queue <id> | --contribute <summary-file>], plan NAME [revise REASON | report | pilot], status, update, contribute <id> <summary-file>, report, recall <keywords>, schedule <current|new|list|cancel>, actions <list|show|run|reject>, tool <make|revise|test|approve|evaluate|rollback|run|list|show|disable>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
+  else throw Error('Expected init, ui [--state-root <path>] [--claude|--codex], dagu [--state-root <path>] [--port <number> | --use-private], evolve [--supervise <turns>] [--queue <id> | --contribute <summary-file>], plan NAME [revise REASON | report | pilot], status, update, contribute <id> <summary-file>, report, recall <keywords>, schedule <current|new|list|cancel>, actions <list|show|run|reject>, tool <make|revise|test|approve|evaluate|rollback|run|list|show|disable>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
   const [program, ...parameters] = invocation
   const isGitCommit = isRun && basename(program) === 'git' && parameters[0] === 'commit'
   const previousHead = isGitCommit ? headSha(codeCwd) : null

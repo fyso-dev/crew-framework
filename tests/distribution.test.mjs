@@ -94,6 +94,8 @@ function installedCrew(t) {
       'crew-ui/schedule-recurrence.mjs',
       'crew-ui/dagu.mjs',
       'crew-ui/dagu-local.mjs',
+      'crew-ui/dagu-external.mjs',
+      'crew-ui/dagu-requests.mjs',
       'crew-ui/dagu-service.mjs',
       'crew-ui/operator-runtime.mjs',
       'crew-ui/flow-recovery.mjs',
