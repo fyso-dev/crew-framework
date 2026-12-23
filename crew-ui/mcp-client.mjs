@@ -37,7 +37,8 @@ const refusals = [
   /^Unknown or mismatched flow role or status$/,
   /^Rejection must follow the project return path$/,
   /^(Rejection transition|Transition) not allowed$/,
-  /^Transición no permitida por el proyecto\.$/,
+  /^Transición no permitida por el proyecto(: [\w-]+ → [\w-]+)?\.$/,
+  /^A design of this project is published to its issue, so this flow starts from a requirement: use Nueva tarea on the Crew page or crew_new_task$/,
   /^Esta etapa requiere evidencia mediante el operador\.$/,
   /^Flow prompt too large$/,
 ]
