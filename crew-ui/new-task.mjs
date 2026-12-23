@@ -207,7 +207,7 @@ export async function settleDiscarded({state, run}) {
 /** The person closes a request that did not reach a flow. Only the page records that. Without `issue` they confirm
     that no issue was created. With `issue`, the key they were shown, the issue stays in the tracker and Crew never
     starts its task from this request. The claim is the one a continuation runs under, so the two cannot overlap. */
-export async function dismissNewTask({state, requestId, issue}) {
+export async function dismissNewTask({state, requestId, issue, person}) {
   checkId(requestId)
   const path = journalPath(state, requestId)
   const step = issue === undefined ? 'dismissed' : 'abandoned'
@@ -223,7 +223,8 @@ export async function dismissNewTask({state, requestId, issue}) {
         refuse('Only an unfinished request can be abandoned, naming its issue')
       if ((await flowTaskKeys(state)).has(journal.task)) refuse('This request already has a flow and cannot be abandoned')
     }
-    await writeJson(path, {...journal, step, [step + 'At']:new Date().toISOString()})
+    // `person` is the signed-in user of hosted mode, as in the other decisions.
+    await writeJson(path, {...journal, step, [step + 'At']:new Date().toISOString(), ...(person ? {person} : {})})
     return {requestId, step}
   })
 }
@@ -256,7 +257,7 @@ async function where(state) {
 const longestKey = ({provider, project}) => provider === 'jira' ? project + '-9999999999' : '9999999999'
 
 export async function newTask({workspace, state, requirement, issue, flow, model, origin, adapters, requestId,
-  continue:resume, confirmedIssue, env = process.env}) {
+  continue:resume, confirmedIssue, person, env = process.env}) {
   if (!adapters?.resolve) throw Error('The launch adapters of the project are required')
   checkInput({requirement, issue, flow, model, resume, confirmedIssue})
   // A caller with an id of its own is the page. The operator has none: its requirement and issue name the request.
@@ -269,7 +270,7 @@ export async function newTask({workspace, state, requirement, issue, flow, model
   return claimRequest(state, id, async () => {
     try {
       return await runRequest({workspace, state, requirement, issue, flow, model, origin, adapters, env, digest, id, path,
-        operator, resume:resume !== undefined, confirmedIssue})
+        operator, resume:resume !== undefined, confirmedIssue, person})
     } catch (error) {
       // Say what already exists, so nobody words the requirement again to get around it.
       const saved = await readRecord(path).catch(() => null)
@@ -282,7 +283,7 @@ export async function newTask({workspace, state, requirement, issue, flow, model
 }
 
 async function runRequest({workspace, state, requirement, issue, flow, model, origin, adapters, env, digest, id, path,
-  operator, resume, confirmedIssue}) {
+  operator, resume, confirmedIssue, person}) {
   let journal = await readRecord(path)
   if (resume) {
     if (!journal?.requirement) refuse('No new task request has this id', 404)
@@ -429,7 +430,9 @@ async function runRequest({workspace, state, requirement, issue, flow, model, or
     const {plan, prompt} = layout
     const adapter = await resolveProjectAdapter({adapters, state, session:task})
     // Every check has passed: from here the request is tied to this issue. A stop before this write changed nothing.
-    if (recovering) await save({step:'created', key, task, created, url:item.url})
+    // An unrecognised issue got here because the person confirmed it, and the record says so.
+    if (recovering) await save({step:'created', key, task, created, url:item.url,
+      ...(recognised ? {} : {confirmedAt:new Date().toISOString(), ...(person ? {confirmedBy:person} : {})})})
     // An adapter with nothing to prepare runs where it already runs.
     const provision = adapter.provision ?? adapter.target
     const prepared = await provision.call(adapter, {workspace, state, scope:task, env})

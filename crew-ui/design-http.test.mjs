@@ -513,6 +513,39 @@ test('the page continues or closes an unfinished request, and another issue take
   assert.ok(p.origin.issues.has('ETP-7002'))
 })
 
+// Closing a request and tying it to another issue are decisions of a person, as the design ones are.
+test('behind the login proxy a request is closed or confirmed only with this person’s session, and records them',
+  {skip:process.platform === 'win32'}, async t => {
+    const p = await fixture(t,{hosted:'1', started:false})
+    p.origin.issues.clear()
+    p.origin.issues.set('ETP-9',{title:'Some other work', body:'Nothing to do with it'})
+    const send = (path, body, headers = {}) => p.proxied(path,{method:'POST', headers, body})
+    p.origin.control.lose = () => issueError('unknown_outcome','Jira did not confirm the change')
+    for (const [requestId, requirement] of [['form-0001-abcd','Limit attempts'], ['form-0002-abcd','Another limit']])
+      assert.equal((await send('/new-task',{requestId, requirement})).status,409)
+    delete p.origin.control.lose
+    const journal = id => json(join(p.state,'new-tasks',id+'.json'))
+    const confirm = {requestId:'form-0001-abcd', continue:true, issue:'ETP-9', confirmedIssue:true}
+    const dismiss = {requestId:'form-0002-abcd'}
+
+    const before = [await journal('form-0001-abcd'), await journal('form-0002-abcd')]
+    const cookie = await p.session()
+    for (const headers of [{}, {cookie, 'remote-user':'bob'}, {cookie:await p.session('bob')}])
+      for (const [path, body] of [['/new-task',confirm], ['/new-task-dismiss',dismiss]]) {
+        const refused = await send(path,body,headers)
+        assert.equal(refused.status,403,path+' '+refused.text)
+        assert.match(refused.body.error,/Recarga la página/,path)
+      }
+    assert.deepEqual([await journal('form-0001-abcd'), await journal('form-0002-abcd')],before)
+
+    const confirmed = await send('/new-task',confirm,{cookie})
+    assert.equal(confirmed.status,200,confirmed.text)
+    assert.equal((await journal('form-0001-abcd')).confirmedBy,'alice')
+    const dismissed = await send('/new-task-dismiss',dismiss,{cookie})
+    assert.equal(dismissed.status,200,dismissed.text)
+    assert.equal((await journal('form-0002-abcd')).person,'alice')
+  })
+
 // The page shows this as it is, so none of it may be the engine's English or say "issue".
 const spanish = result => {
   assert.ok(result.body.error, result.text)

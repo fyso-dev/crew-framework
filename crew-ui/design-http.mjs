@@ -111,10 +111,10 @@ export function createDesignRoutes({workspace, state, adapters, services = {}}) 
       return 'Pedido inválido.'
   }
 
-  async function start({requestId, requirement, issue, flow, continue:resume, confirmedIssue}) {
+  async function start({requestId, requirement, issue, flow, continue:resume, confirmedIssue}, person) {
     try {
       const {note, ...result} = await newTask({workspace, state, requirement, issue, flow, requestId, confirmedIssue, origin,
-        adapters:await adapters(), env:process.env, ...(resume ? {continue:requestId} : {})})
+        adapters:await adapters(), person, env:process.env, ...(resume ? {continue:requestId} : {})})
       return result
     } catch (error) {
       // What the request left behind, so the page can offer the ways to finish it.
@@ -132,8 +132,8 @@ export function createDesignRoutes({workspace, state, adapters, services = {}}) 
     '/flow-design-decision':{limit:32768, check:decision, run:decide, signed:true},
     '/new-task':{limit:131072, check:request, run:start, failed:'No se pudo crear la tarea. Revisa la configuración del ' +
       'proyecto en .crew y los pedidos sin terminar antes de volver a intentar.'},
-    '/new-task-dismiss':{limit:4096, failed:'No se pudo cerrar el pedido. Actualiza la página y vuelve a intentar.',
-      run:({requestId, issue}) => dismissNewTask({state, requestId, issue}), check:body => {
+    '/new-task-dismiss':{signed:true, limit:4096, failed:'No se pudo cerrar el pedido. Actualiza la página y vuelve a intentar.',
+      run:({requestId, issue}, person) => dismissNewTask({state, requestId, issue, person}), check:body => {
       if (!record(body) || !only(body, ['requestId','issue'])) return 403
       if (typeof body.requestId !== 'string' || !strings(body, ['issue']))
         return 'Pedido inválido.'
@@ -153,9 +153,11 @@ export function createDesignRoutes({workspace, state, adapters, services = {}}) 
       req.resume()
       return json(403, {error:word(flowApi.undecidable)})
     }
-    if (post?.signed && person && !authenticateHumanBrowser({workspace, state, origin:originFor(req, host), req})) {
+    const unsigned = () => person && !authenticateHumanBrowser({workspace, state, origin:originFor(req, host), req})
+    const refuseUnsigned = () => json(403, {error:person.approvals ? expired : approvalsOff})
+    if (post?.signed && unsigned()) {
       req.resume()
-      return json(403, {error:person.approvals ? expired : approvalsOff})
+      return refuseUnsigned()
     }
     try {
       if (!post) {
@@ -175,6 +177,8 @@ export function createDesignRoutes({workspace, state, adapters, services = {}}) 
       try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return json(400, {error:'Pedido inválido.'}) }
       const refused = post.check(body)
       if (refused) return refused === 403 ? json(403, {error:'Forbidden'}) : json(400, {error:refused})
+      // Tying a request to an issue that does not look like its own is a decision too.
+      if (body.confirmedIssue && unsigned()) return refuseUnsigned()
       return json(200, await post.run(body, person?.user))
     } catch (error) {
       // Worded with or without a status: a plain Error of the engine carries the reason too. Unknown text is never shown.
