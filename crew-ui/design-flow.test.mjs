@@ -396,6 +396,39 @@ test('a second approval keeps the body captured before the first write', async t
   assert.equal((await p.run()).issue.before,requirement)
 })
 
+// A retry would be refused, so the page has to offer the approval and the restore instead.
+test('no retry is offered once the plan of a failed publication was edited', async t => {
+  for (const failure of ['the tracker failed', 'the advance stopped']) {
+    const p = await offered(t)
+    const role = join(p.state,'agents','reviewer.md')
+    // Either the tracker refuses the write, or the project breaks during it and the stage cannot advance.
+    p.jira.control.fail = method => {
+      if (method !== 'PUT') return 0
+      if (failure === 'the tracker failed') return 500
+      rmSync(role)
+      return 0
+    }
+    await p.approve().catch(() => {})
+    p.jira.control.fail = undefined
+    await writeFile(role,'# Fixture')
+    assert.equal((await p.view()).status,'waiting-human')
+    assert.equal((await p.show()).publishError.canRetry,true,failure)
+
+    await appendFile(p.planFile,'Changed.\n')
+    let shown = await p.show()
+    assert.deepEqual([shown.publishError.canRetry,shown.approved],[false,false],failure)
+    assert.ok(shown.publishError.message)
+    await assert.rejects(p.publish(),refused())
+
+    await rm(p.planFile)
+    assert.equal((await p.show()).publishError.canRetry,false,failure)
+
+    await p.restore()
+    shown = await p.show()
+    assert.deepEqual([shown.publishError.canRetry,shown.approved],[true,true],failure)
+  }
+})
+
 test('answering after a failed publication withdraws the approval', async t => {
   const p = await offered(t)
   p.jira.control.fail = method => method === 'PUT' ? 500 : 0

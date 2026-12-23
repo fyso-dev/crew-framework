@@ -1403,6 +1403,7 @@ const issueFile = 'issue.md'
 const maxTitle = 120
 const longTitle = 'The plan title must have at most ' + maxTitle + ' characters.'
 const unpublished = 'The plan is approved but the design has not moved on. Retry to continue.'
+const editedSinceApproval = 'The plan changed since it was approved. Restore it or approve the new version.'
 
 // What a page displayed last for one wait and one plan text. An approval must name the same issue values, and the
 // publication overwrites the issue only where it still has them.
@@ -1484,8 +1485,11 @@ export async function designView(state,task,{origin} = {}) {
     if (shown) await writeJson(shownPath(state,task),shown)
     else await rm(shownPath(state,task),{force:true})
   }
-  const publishError = !wait ? undefined : run.publishError ? publishFailure(run) :
+  let publishError = !wait ? undefined : run.publishError ? publishFailure(run) :
     run.planApproval?.attemptId === run.jobId ? {message:unpublished,canRetry:true} : undefined
+  // A retry publishes the approved text only. With the plan changed or gone, what helps is restoring or approving.
+  if (publishError && run.planApproval?.attemptId === run.jobId && parsed?.sha256 !== run.planApproval.sha256)
+    publishError = {message:run.publishError ? publishError.message : editedSinceApproval, canRetry:false}
   return {attemptId:run.jobId ?? null, round:wait?.round ?? turns.at(-1)?.round ?? 0,
     message:wait ? redact(wait.message) : '', planReady:Boolean(wait?.planReady),
     ...(wait?.planReady ? {summary:redact(wait.summary)} : {}),
@@ -1602,7 +1606,7 @@ export async function publishDesign({state,task,attemptId,origin}) {
     if (run.publishError?.code === 'changed') refuse('The issue changed. Approve the plan again.')
     await confirmWait(state,run,attemptId,'The plan was not published.')
     if (!await hasApprovedPlan(state,run))
-      refuse('The plan changed since it was approved. Restore it or approve the new version.')
+      refuse(editedSinceApproval)
     return advanceApproved(state,run,origin)
   })
 }
