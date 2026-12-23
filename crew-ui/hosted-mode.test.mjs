@@ -7,7 +7,11 @@ import {connect,createServer as createSocketServer} from 'node:net'
 import {tmpdir,userInfo} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
-import {templateVersion} from './flows.mjs'
+import {createInterface} from 'node:readline'
+import {fileURLToPath} from 'node:url'
+import {mockDagu} from '../tests/fixtures/dagu.mjs'
+import {waitForLaunchCleanup} from '../tests/fixtures/launch-drain.mjs'
+import {flowViews,saveFlow,templateVersion} from './flows.mjs'
 import {markersPresent} from './human-action-guard.mjs'
 import {getHumanAction,proposeHumanAction} from './human-actions.mjs'
 import {hostedConfig,listenHosted,safeSocketParent} from './request-boundary.mjs'
@@ -645,4 +649,54 @@ test('identity headers sent over TCP change nothing',{skip},async t => {
     body:{id,decision:'reject',token:reviewed.json().token}})
   assert.equal(decided.status,200,decided.text)
   assert.equal((await getHumanAction({workspace,state,id})).result.actor.user,userInfo().username.slice(0,64))
+})
+
+test('a run reserved through crew mcp is started by the hosted server scheduler',{skip,timeout:90000},async t => {
+  const p = await project(t)
+  const {workspace,state} = p
+  const cli = fileURLToPath(new URL('../crew.mjs',import.meta.url))
+  const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('CREW_')))
+  execFileSync(process.execPath,[cli,'init'],{cwd:workspace,env:cleanEnv,stdio:'pipe'})
+  await saveFlow({workspace,state,flow:'delivery',mode:'create',after:[],steps:[{status:'dev',agent:'developer'}]})
+  const engine = await mockDagu(t,state)
+  // A stub worker that records its launch and stays alive until the gate appears.
+  const fake = join(workspace,'claude-stub'), log = join(workspace,'claude.log'), gate = join(workspace,'gate')
+  await writeFile(fake,`#!${process.execPath}
+const fs = require('fs')
+fs.appendFileSync(${JSON.stringify(log)},JSON.stringify({session:process.env.CREW_SESSION,agent:process.env.CREW_AGENT})+'\\n')
+process.stdin.resume()
+setInterval(() => { if (fs.existsSync(${JSON.stringify(gate)})) process.exit(0) },25)
+`,{mode:0o755})
+  // The mock stands in for an external Dagu, whose settings only the UI process has.
+  const home = join(state,'scheduler','dagu')
+  const {port,password} = JSON.parse(await readFile(join(home,'connection.json'),'utf8'))
+  await rm(home,{recursive:true})
+  Object.assign(process.env,{CREW_SCHEDULER:'1',CREW_CLAUDE_BIN:fake,
+    CREW_DAGU_URL:'http://127.0.0.1:'+port,CREW_DAGU_USERNAME:'crew',CREW_DAGU_PASSWORD:password})
+  hostedEnv(p.socket)
+  p.servers.push(await startUi(join(state,'live.log'),{mode:'--claude'}))
+  const client = spawn(process.execPath,[cli,'mcp','--state-root',workspace],{env:cleanEnv,stdio:['pipe','pipe','inherit']})
+  try {
+    const replies = createInterface({input:client.stdout})[Symbol.asyncIterator]()
+    client.stdin.write(JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',
+      params:{name:'crew_start_flow',arguments:{flow:'delivery',task:'sample-1',prompt:'Do it'}}})+'\n')
+    const {result} = JSON.parse((await replies.next()).value)
+    assert.equal(result.isError,undefined,result.content[0].text)
+    assert.equal(JSON.parse(result.content[0].text).status,'starting')
+
+    // Nothing in this test advances the flow: only the server's own scheduler can.
+    let launched = ''
+    for (const deadline = Date.now() + 45000; !launched.includes('\n') && Date.now() < deadline;
+      await new Promise(done => setTimeout(done,100))) launched = await readFile(log,'utf8').catch(() => '')
+    assert.ok(launched,'the scheduler launched no worker')
+    assert.deepEqual(JSON.parse(launched.split('\n')[0]),{session:'sample-1',agent:'developer'})
+    assert.equal(engine.starts.length,1)
+    const [view] = await flowViews(state)
+    assert.notEqual(view.status,'starting')
+    assert.equal(view.timeline[0].source,'outside-agent')
+  } finally {
+    client.kill('SIGKILL')
+    await writeFile(gate,'')
+    await waitForLaunchCleanup(state)
+  }
 })
