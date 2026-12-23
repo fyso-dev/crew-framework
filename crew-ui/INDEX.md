@@ -8,6 +8,8 @@ The [flow contract](../docs/flows.md) connects `flows.mjs`, `flow-policy.mjs`, b
 
 `insights.mjs` computes the [usage insights](../docs/insights.md) behind `crew insights`, with rules in `insights-rules.json`; `improvement.mjs` and `token-background.mjs` use them for the improvement lifecycle.
 
+**Designed flows.** A flow can start from a requirement and talk with a person before any code exists. `flow-templates.mjs` holds the templates Crew ships and how a project extends them. `human-wait.mjs` records the questions and answers of an interactive stage, and `plan-approval.mjs` holds the plan file, its header and its approval. `issue-origin.mjs` reads the `issues` settings and publishes the plan through `issue-jira.mjs` or `issue-github.mjs`. `new-task.mjs` turns a requirement into an issue, a workspace and a design run, with a journal per request. `design-http.mjs` serves the page's routes for all of it and `design-messages.mjs` words their errors in Spanish. See [approving a design](../docs/flows.md#approving-a-design), [new tasks](../docs/launch-adapters.md#new-tasks) and the [dashboard guide](../docs/operator-chat.md#designs-and-new-tasks).
+
 `ticket-status.mjs` decides the one status shown for a ticket and how a flow closed each stage run; the page inlines it.
 
 The first match wins:

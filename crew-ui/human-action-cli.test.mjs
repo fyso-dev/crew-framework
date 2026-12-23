@@ -254,6 +254,31 @@ test('list, show and blocked decisions leave no session or live-log entries', {s
   assert.deepEqual(snapshot(), before)
 })
 
+// The owner's terminal can hold the token, and both a check and the command are programs an agent proposed.
+test('an approved command of a Jira project gets no Jira token, and neither does a git check', {skip}, async () => {
+  const p = project()
+  const seen = join(p.workspace, 'token.txt')
+  const script = (name, body) => writeFileSync(join(p.workspace, 'scripts', name), '#!/bin/sh\n' + body, {mode: 0o755})
+  script('token.sh', `printf '%s %s\\n' "$1" "\${JIRA_API_TOKEN-unset}" >> "${seen}"\n`)
+  // Stands for git, which reads configuration that the checkout controls.
+  script('git', `printf 'git %s\\n' "\${JIRA_API_TOKEN-unset}" >> "${seen}"\nprintf '%s\\n' ${head(p.workspace)}\n`)
+  const env = cleanEnv({JIRA_API_TOKEN: 'fixture-token', PATH: `${join(p.workspace, 'scripts')}:${cleanEnv().PATH}`})
+  const run = async task => {
+    const record = await propose(p, {task, payload: {argv: ['scripts/token.sh', 'command'], cwd: '.'},
+      preconditions: [{kind: 'command', argv: ['scripts/token.sh', 'check'], cwd: '.'},
+        {kind: 'git-head', cwd: '.', sha: head(p.workspace)}]})
+    const done = await human(p, ['actions', 'run', record.id], typed(p, record.id), {env})
+    assert.equal(done.exit, 0, done.output)
+    const lines = readFileSync(seen, 'utf8').split('\n').filter(Boolean)
+    rmSync(seen)
+    return lines
+  }
+  assert.deepEqual(await run('plain'), ['check fixture-token', 'git unset', 'command fixture-token'])
+  const config = join(p.state, 'config.json')
+  writeFileSync(config, JSON.stringify({...JSON.parse(readFileSync(config, 'utf8')), issues: {provider: 'jira', project: 'ETP'}}))
+  assert.deepEqual(await run('jira'), ['check unset', 'git unset', 'command unset'])
+})
+
 test('run refuses when a Claude or Codex process is an ancestor', {skip}, async () => {
   const p = project()
   const record = await propose(p)

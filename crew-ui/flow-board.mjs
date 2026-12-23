@@ -179,9 +179,8 @@ export async function verifyBoardExit(state, run, evidence, accepted) {
   }
 }
 
-// A CI result can reopen the same stage even if its check failed. Recheck this
-// exact item without moving it. Normal stage exit still verifies the rollup.
-export async function verifyBoardCiWait(state,run,wait) {
+// A waiting stage keeps its card where it is. Recheck this exact item without moving it.
+export async function verifyBoardWait(state,run) {
   const board = run.board
   if (!board) return
   const config = await pinned(state,board)
@@ -189,10 +188,16 @@ export async function verifyBoardCiWait(state,run,wait) {
   requireThat(config.mapping[stage] === board.target && board.status === 'synced', 'Stage was not synchronized')
   const remote = await inspect(config,board,{sameStage:true})
   requireThat(remote.current === board.target, 'Board status changed during the stage')
-  if (board.type === 'PullRequest')
-    requireThat(remote.head === wait.sha && (stage === 'dev' || board.head === remote.head),
-      'The requested head is not the verified PR revision')
   await pinned(state,board)
+  return remote
+}
+
+// A CI result can reopen the same stage even if its check failed. Normal stage exit still verifies the rollup.
+export async function verifyBoardCiWait(state,run,wait) {
+  const remote = await verifyBoardWait(state,run)
+  if (remote && run.board.type === 'PullRequest')
+    requireThat(remote.head === wait.sha && (run.steps[run.step-1].status === 'dev' || run.board.head === remote.head),
+      'The requested head is not the verified PR revision')
 }
 
 // Called while the durable scheduler owns the claim, before launching a worker.

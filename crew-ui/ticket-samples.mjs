@@ -228,3 +228,62 @@ export const operatorSample = {reset:true, cursor:'demo-1',
     ...operatorThread(71, 1, 120, {text:'Prueba de nuevo la exportación de ejemplo, sin ticket', status:'failed'}),
   ],
 }
+
+// The design page: the feed of a flow with its design stage, and what GET /flow-design answers for it.
+const designSteps = [{status:'design', agent:'designer', instruction:'Acordar el plan', interactive:true}, ...steps.slice(1, 3)]
+const planText = ['---', 'title: Filtro por fecha en la lista de pedidos', 'type: Story', 'labels: [CelulaDemo, Pedidos]',
+  'parent: DEMO-100', '---', '## Objetivo', '', 'Acotar la lista de pedidos de ejemplo por un rango de fechas.', '',
+  '## Alcance', '', '- Fecha desde y fecha hasta, ambas **opcionales**.', '- El filtro se conserva al volver desde el detalle.', '',
+  '## Criterios de aceptación', '', '1. El rango incluye ambos extremos.', '2. Un rango invertido muestra un aviso y no consulta.', ''].join('\n')
+const asked = 'Antes de armar el plan necesito una decisión:\n\n- ¿El rango usa la fecha de **creación** o la de entrega del pedido?\n- ¿Qué pasa si solo se completa un extremo?\n\nHoy la consulta está en `src/orders/order-list.js`.'
+const offered = 'El plan está completo. Quedó en `.crew/design/DEMO-1/plan.md`; revísalo y apruébalo, o indica qué cambiar.'
+const turns = [
+  {round:1, by:'agent', text:asked, at:at(3)},
+  {round:1, by:'owner', text:'Usa la fecha de creación.\nSi falta un extremo, queda abierto.', at:at(9)},
+  {round:2, by:'agent', text:offered, at:at(14)},
+]
+const issue = {key:ticket, url:'https://jira.example.test/browse/' + ticket}
+// Round trip, as payload(): a sample is exactly what travels.
+const design = extra => JSON.parse(JSON.stringify({attemptId:jobId(1), round:2, message:offered, planReady:true,
+  summary:'Filtro por fecha', plan:{text:planText, sha256:'a'.repeat(64)}, changes:[], missing:[], approved:false,
+  conversation:turns, issue, issueDigest:'b'.repeat(64), ...extra}))
+
+/** A ticket in its design stage. `run` changes the flow the feed lists. */
+function designFeed({run = {}, round = 2, planReady = true, newTasks} = {}) {
+  const base = payload({reached:0, status:'design'})
+  return JSON.parse(JSON.stringify({...base,
+    flowTemplates:{diseno:designSteps}, flowNames:['diseno'], flowVersions:{diseno:'demo-version-1'}, flowAfter:{diseno:[]},
+    taskStatusLabels:{...base.taskStatusLabels, design:'Diseño'},
+    flowOwned:{[ticket]:true},
+    flows:[{task:ticket, flow:'diseno', status:'waiting-human', step:1, steps:designSteps, session:ticket, reason:'',
+      createdAt:at(-1), updatedAt:at(14), timeline:[{at:at(14), event:'waiting-human', session:ticket, step:1, agent:'designer'}],
+      canRetry:false, retryReason:'', attemptId:jobId(1), humanWait:{attemptId:jobId(1), round, planReady, at:at(14)},
+      issue:{...issue, created:true}, ...run}],
+    ...(newTasks ? {newTasks} : {})}))
+}
+
+const stopped = reason => ({status:'blocked', reason, humanWait:undefined, retryReason:'No verified retryable result'})
+
+export const designSamples = {
+  'design-question':{feed:designFeed({round:1, planReady:false}),
+    design:design({round:1, planReady:false, summary:undefined, plan:null, issueDigest:undefined, message:asked,
+      conversation:turns.slice(0, 1)})},
+  'design-plan':{feed:designFeed(), design:design()},
+  'design-missing':{feed:designFeed(), design:design({missing:['type', 'parent', 'labels:Celula*']})},
+  'design-changes':{feed:designFeed(), design:design({changes:[
+    {field:'title', from:'Filtrar pedidos', to:'Filtro por fecha en la lista de pedidos'},
+    {field:'type', from:'Task', to:'Story'}, {field:'labels', from:[], to:['CelulaDemo', 'Pedidos']},
+    {field:'parent', from:null, to:'DEMO-100'}]})},
+  'design-publish-error':{feed:designFeed(), design:design({approved:true,
+    publishError:{message:'Jira no respondió.', canRetry:true}})},
+  'design-edited':{feed:designFeed({run:{...stopped('The approved plan changed'), step:2, canRestorePlan:true}}),
+    design:design({planReady:false, issueDigest:undefined})},
+  'design-blocked':{feed:designFeed({run:stopped('CREW_RESULT: BLOCKED'), planReady:false}),
+    design:design({planReady:false, plan:null, issueDigest:undefined, conversation:turns.slice(0, 2)})},
+  'design-requests':{feed:designFeed({newTasks:{tracker:{provider:'jira', project:'DEMO'}, requests:[
+    {requestId:'demo-request-0001', source:'page', title:'Exportar la lista de pedidos a una hoja de cálculo', step:'unknown', at:at(1)},
+    {requestId:'demo-request-0002', source:'operator', title:'Avisar cuando un pedido queda sin fecha de entrega', step:'created',
+      key:'DEMO-12', at:at(2)},
+    {requestId:'demo-request-0003', source:'page', title:'Recordar el último filtro usado', step:'creating', at:at(3),
+      running:true}]}}), design:design()},
+}

@@ -23,6 +23,8 @@ Answers never include prompts, handoffs, evidence, instructions, logs, session i
 
 The start is validated like the operator's [`crew_start_flow`](flows.md): the same template, role, task key, prompt size, model and project policy checks. There is no `board` argument, so a project whose policy requires a board item refuses it. In an Etendo workspace the ticket's worktree is checked too. A refusal that could name a path or file content is answered with a general message.
 
+A flow with an interactive stage is a design, and two refusals apply to it. In a project with an `issues` block it starts from a requirement, so the agent is told to ask the project owner to use **Nueva tarea** on the Crew page. Where the project's [hosted](hosted.md#browser-decisions) server takes no decisions from the browser, no design starts, and the refusal names `CREW_UI_APPROVALS`. Neither refusal writes anything. This server has no tool to answer, approve or discard a design.
+
 This server only reserves the run. It answers `starting` and never calls Dagu or reads its credentials. The project scheduler of a running `crew ui --claude` server records which Dagu the project uses, starts the run there and queues the first stage. Without that server the run stays `starting`. This is the same with [hosted mode](hosted.md) and with an [external Dagu](dagu.md#external-dagu) configured only in the UI process.
 
 The run records `source: outside-agent`, and the first event of its timeline shows it.

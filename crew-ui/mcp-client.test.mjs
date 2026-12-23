@@ -11,7 +11,7 @@ import {fileURLToPath} from 'node:url'
 
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {declareDaguService} from './dagu-external.mjs'
-import {advanceFlows,flowViews,saveFlow,startFlow} from './flows.mjs'
+import {advanceFlows,flowViews,recordBrowserDecisions,saveFlow,startFlow} from './flows.mjs'
 import {createHandler} from './mcp-crew.mjs'
 
 const cli = fileURLToPath(new URL('../crew.mjs',import.meta.url))
@@ -227,6 +227,61 @@ test('crew_start_flow validates as the operator does, and refuses without privat
   const generic = 'Crew could not complete the request. Check the Crew page or ask the project owner.'
   assert.equal((await start(client,'sample-3')).error,generic)
   assert.equal((await client.call('crew_flows',{})).error,generic)
+})
+
+test('an outside agent cannot start a design that needs its issue, and is told how one starts',async t => {
+  const p = await project(t)
+  await writeFile(join(p.state,'flows.json'),JSON.stringify({planned:{extends:'design',stages:['design','dev'],after:[]}}))
+  const config = join(p.state,'config.json')
+  const current = JSON.parse(await readFile(config,'utf8').catch(() => '{}'))
+  await writeFile(config,JSON.stringify({...current,issues:{provider:'github',repo:'acme/app'}}))
+  const client = await connect(t,p)
+  const refused = await client.call('crew_start_flow',{flow:'planned',task:'sample-1',prompt:'Design it'})
+  assert.equal(refused.error,'A design of this project is published to its issue, so it starts from a requirement: ' +
+    'ask the project owner to use Nueva tarea on the Crew page')
+  // crew_new_task is the operator's: this server does not have it.
+  assert.doesNotMatch(refused.error,/crew_new_task/)
+  assert.deepEqual(await flowFiles(p),[])
+})
+
+test('on a server that takes no decisions an outside agent starts no design, and still starts other flows',async t => {
+  const p = await project(t)
+  await writeFile(join(p.state,'flows.json'),JSON.stringify({planned:{extends:'design',stages:['design','dev'],after:[]},
+    delivery:[{status:'dev',agent:'developer'},{status:'review',agent:'reviewer',onRejected:'dev'}]}))
+  await recordBrowserDecisions(p.state,false)
+  const client = await connect(t,p)
+  const refused = await client.call('crew_start_flow',{flow:'planned',task:'sample-1',prompt:'Design it'})
+  assert.match(refused.error,/does not accept decisions from the browser.*CREW_UI_APPROVALS=1/)
+  assert.deepEqual(await flowFiles(p),[])
+  assert.equal((await start(client,'sample-2')).error,undefined)
+})
+
+test('an outside agent sees a waiting design and cannot answer, approve or discard it',async t => {
+  const p = await project(t)
+  await writeFile(join(p.state,'flows.json'),JSON.stringify({planned:{extends:'design',stages:['design','dev'],after:[]}}))
+  const client = await connect(t,p)
+  assert.equal((await client.call('crew_start_flow',{flow:'planned',task:'sample-1',prompt:'Design it'})).error,undefined)
+  await p.edit('sample-1',{status:'waiting-human',humanWait:{planReady:true,message:sentinel,summary:sentinel}})
+  const before = await p.record('sample-1')
+  const {value,text} = await client.call('crew_flows',{task:'sample-1'})
+  assert.equal(value.runs[0].status,'waiting-human')
+  assert.ok(!text.includes(sentinel))
+  for (const name of ['crew_answer','crew_answer_design','crew_approve','crew_approve_plan','crew_publish_design',
+    'crew_restore_design','crew_discard','crew_discard_design','crew_new_task']) {
+    const reply = await client.call(name,{task:'sample-1',action:'approve',confirmed:true})
+    assert.equal(reply.error,'Unknown tool. This server only has crew_flows and crew_start_flow.',name)
+  }
+  assert.deepEqual(await p.record('sample-1'),before)
+})
+
+test('the refusal of a status the design cannot start from reaches the outside agent',async t => {
+  const p = await project(t)
+  await writeFile(join(p.state,'flows.json'),JSON.stringify({planned:{extends:'design',stages:['design','dev'],after:[]}}))
+  await writeFile(join(p.state,'workflow.json'),JSON.stringify({transitions:{unset:['dev'],design:['dev']}}))
+  const client = await connect(t,p)
+  const refused = await client.call('crew_start_flow',{flow:'planned',task:'sample-1',prompt:'Design it'})
+  assert.match(refused.error,/^Transición no permitida por el proyecto: \S+ → design\.$/)
+  assert.deepEqual(await flowFiles(p),[])
 })
 
 test('an Etendo project keeps the worktree check of its operator',async t => {

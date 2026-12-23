@@ -2,9 +2,9 @@
 // server.mjs inlines this module next to conversations.mjs and drops the import line: the page shares one script scope.
 import { isConversationActivity } from './conversations.mjs'
 
-export const flowStates = {starting:'Iniciando',advancing:'Avanzando',approval:'Por aprobar',queued:'En cola',
-  running:'En curso','waiting-ci':'Esperando CI',blocked:'Bloqueado',completed:'Completado'}
-const flowTones = {approval:'warn','waiting-ci':'warn',blocked:'down',running:'live',completed:'ok'}
+export const flowStates = {starting:'Iniciando',advancing:'Avanzando',approval:'Por aprobar','waiting-human':'Espera tu respuesta',
+  queued:'En cola',running:'En curso','waiting-ci':'Esperando CI',blocked:'Bloqueado',completed:'Completado'}
+export const flowTones = {approval:'warn','waiting-human':'warn','waiting-ci':'warn',blocked:'down',running:'live',completed:'ok'}
 
 const statusOf = (code, label, tone = '', attention = false) => ({code, label, tone, attention})
 const namedStatus = (code, attention = false) => statusOf(code,
@@ -22,7 +22,7 @@ export const stageResult = (timeline, sessionId) => stageResults(timeline).get(s
 
 /** What needs the person wins over the flow, and the flow over the local task and its processes. */
 export function ticketStatus({flow, locks = [], queue, taskStatus, taskLabel, steps = []}) {
-  if (flow?.status === 'blocked' || flow?.status === 'approval') return namedStatus(flow.status,true)
+  if (['blocked','approval','waiting-human'].includes(flow?.status)) return namedStatus(flow.status,true)
   if (locks.some(lock => lock.state === 'unknown')) return statusOf('uncertain','Estado incierto','warn',true)
   if (queue?.status === 'waiting') return statusOf('queue-waiting','Requiere intervención','warn',true)
   if (flow) return namedStatus(flow.status)
@@ -62,6 +62,13 @@ const daguReasons = {
   'CI wait stopped because the pull request head changed':'La espera de CI se detuvo porque cambió el commit del PR.',
   'CI wait stopped because the pull request closed':'La espera de CI se detuvo porque el PR se cerró.',
 };
+// Why a design stopped a flow.
+const designReasons = {
+  'Invalid human wait request':'La pregunta del diseñador no es válida.',
+  'The plan has no valid approval':'El plan no tiene una aprobación válida.',
+  'The approved plan changed':'El plan aprobado cambió. Restáuralo para continuar.',
+  'issue.md beside the plan cannot be written':'No se puede escribir issue.md junto al plan. Quita el enlace o la carpeta que ocupa ese nombre y relanza el paso.',
+}
 // What a GitHub Projects sync records in English; its other reasons are already in Spanish.
 const boardReasons = {
   'Invalid GitHub Projects flow configuration':'La configuración de GitHub Projects del flujo es inválida.',
@@ -74,6 +81,7 @@ const boardReasons = {
 export const flowReasons = {
   ...daguReasons,
   ...boardReasons,
+  ...designReasons,
   'Approval rejected':'Solicitud rechazada por el usuario.',
   'Invalid approval request':'Solicitud de autorización inválida.',
   'Approval HEAD changed or target ambiguous':'El commit cambió o el destino es ambiguo. Revisa el destino y solicita una nueva aprobación.',
@@ -110,10 +118,16 @@ export const flowReasons = {
   'Dispatch did not succeed':'No se pudo iniciar la ejecución.',
 }
 // Reasons are untrusted text: an unknown one is returned as recorded, for the caller to render as text.
-export const flowReason = reason => Object.hasOwn(flowReasons,reason) ? flowReasons[reason] : reason
+export function flowReason(reason) {
+  if (Object.hasOwn(flowReasons,reason)) return flowReasons[reason]
+  // The one reason that names a file.
+  const lost = /^The saved copy of the published issue is missing or damaged\. Restore ([^\n]+)$/.exec(reason)
+  return lost ? 'Falta la copia del ticket publicado que guarda Crew, o está dañada, y issue.md ya no conserva ese texto. Restaura ' +
+    lost[1] + ' con el texto publicado y relanza el paso.' : reason
+}
 
 export function retryAction(flow) {
-  if (!flow?.canRetry || !flow.attemptId || flow.status === 'approval' || flow.status === 'waiting-ci') return null
+  if (!flow?.canRetry || !flow.attemptId || ['approval','waiting-ci','waiting-human'].includes(flow.status)) return null
   return {label:flow.recoverExit ? 'Revalidar salida' : 'Relanzar paso ' + flow.step}
 }
 
@@ -158,7 +172,8 @@ export function ticketNotice({flow, locks = [], queue, taskStatus, stageName}) {
   }
   if (queue?.status === 'waiting') add('warn', 'Requiere intervención', queue.note || noReason)
   if (!flow && needsPerson(taskStatus)) stopped(taskStatus, flowCause({status:taskStatus}))
-  if (flow && !needsPerson(flow.status)) {
+  // A waiting design has its own panel with the question.
+  if (flow && !needsPerson(flow.status) && flow.status !== 'waiting-human') {
     const title = Object.hasOwn(flowStates,flow.status) ? flowStates[flow.status] : flow.status
     if (flow.reason) add('quiet', title, flowReason(flow.reason))
     else if (flow.status === 'waiting-ci') add('quiet', title,

@@ -149,6 +149,18 @@ test('a removed role used by a flow is a conflict, not a removal', t => {
   assert.deepEqual(p.apply([]).report.removed, ['closer','developer','qa'])
 })
 
+test('an extended flow uses the roles of its resolved stages, not only those it names', t => {
+  const p = project(t)
+  p.apply([role('designer'), role('developer'), role('builder'), role('spare')])
+  writeFileSync(join(p.state, 'flows.json'), JSON.stringify({
+    planned:{extends:'design', stages:['design','dev'], steps:{dev:{agent:'builder'}}, after:[]},
+  }))
+  const result = p.run(documentOf([]))
+  assert.equal(result.status, 3, result.stderr)
+  assert.deepEqual(names(result.report).sort(), ['builder','designer'])
+  assert.deepEqual(result.report.removed, ['developer','spare'])
+})
+
 test('a flow that names no completion roles uses the default ones', t => {
   const p = project(t)
   p.apply([role('developer'), role('mejora-continua'), role('token-saver')])

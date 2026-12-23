@@ -42,8 +42,14 @@ function simulator({port,password}) {
   const mutations = []
   const runs = new Map()
   const errors = []
+  const removed = []
   const control = {
-    starts, mutations, errors,
+    starts, mutations, errors, removed,
+    // When each human task completion was requested, and how many of the next ones Dagu refuses.
+    attempts:[],
+    refusals:0,
+    // Real Dagu queues a resumed run before its next checkpoint opens. A queued run can be taken off the queue.
+    queueCompletions:false,
     offline:false,
     loseStartResponse:false,
     loseMutationResponse:false,
@@ -85,6 +91,14 @@ function simulator({port,password}) {
         assert.equal(url.search,'')
         return Response.json({dagRunDetails:control.inspect(structuredClone(run))})
       }
+      if (subresource === 'dequeue') {
+        assert.equal(request.method,'GET')
+        assert.equal(url.search,'')
+        if (run.statusLabel !== 'queued') return failure(400,'DAGRun status is not queued')
+        runs.delete(name+'/'+id)
+        removed.push(id)
+        return new Response('')
+      }
       assert.equal(subresource,'human-tasks')
       assert.equal(request.method,'POST')
       assert.ok(['complete','push-back'].includes(verb))
@@ -93,6 +107,13 @@ function simulator({port,password}) {
       const body = await request.json()
       assert.deepEqual(Object.keys(body),['receipt'])
       assert.match(body.receipt,/^[a-zA-Z0-9_-]+$/)
+      if (verb === 'complete') {
+        control.attempts.push({nodeId,at:Date.now()})
+        if (control.refusals) {
+          control.refusals--
+          return failure(409,'Human task is not waiting')
+        }
+      }
       const iteration = node.approvalIteration
       const expectedIteration = url.searchParams.get('expectedIteration')
       const response = {dagName:name,dagRunId:id,stepId:nodeId}
@@ -115,7 +136,8 @@ function simulator({port,password}) {
         node.statusLabel = 'succeeded'
         node.approvalInputs = body
         const next = run.nodes[run.nodes.indexOf(node)+1]
-        if (next) next.statusLabel = 'waiting'
+        if (control.queueCompletions) run.statusLabel = 'queued'
+        else if (next) next.statusLabel = 'waiting'
         else run.statusLabel = 'succeeded'
       } else {
         if (Number(expectedIteration) !== iteration) return failure(409,'Iteration changed')
@@ -155,14 +177,22 @@ export async function mockDagu(t,state) {
   return mockDaguConnection(t,connection)
 }
 
+// What each test replaced, and its simulators. Its hooks run in the order they were registered, so one hook per
+// simulator, each putting back what it replaced, would leave the first simulator behind.
+const mocked = new WeakMap()
+
 function mockDaguConnection(t,connection) {
   const {control,fetch} = simulator(connection)
-  const originalFetch = globalThis.fetch
+  let test = mocked.get(t)
+  if (!test) {
+    mocked.set(t,test = {originalFetch:globalThis.fetch, controls:[]})
+    t.after(() => {
+      globalThis.fetch = test.originalFetch
+      for (const {errors} of test.controls) assert.deepEqual(errors,[])
+    })
+  }
+  test.controls.push(control)
   globalThis.fetch = fetch
-  t.after(() => {
-    globalThis.fetch = originalFetch
-    assert.deepEqual(control.errors,[])
-  })
   return control
 }
 

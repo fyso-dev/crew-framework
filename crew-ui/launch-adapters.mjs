@@ -11,10 +11,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { identityPattern, ticketPattern } from './operator.mjs'
 import { launchTarget, sessionPlacement, within } from './placement.mjs'
 import { ensureTicketSettings, legacyClaudeFlags } from './ticket-settings.mjs'
+import { createTicketWorktree, requireWorktreeCommand } from './worktree-action.mjs'
 
 export const crewScript = fileURLToPath(new URL('../crew.mjs', import.meta.url))
 export const reservedAdapterIds = ['generic', 'etendo']
 const adapterHooks = ['claims', 'target', 'resume', 'prepare', 'invocation']
+const optionalHooks = ['validateScope', 'preflight', 'repositoryTarget', 'preflightProvision', 'provision']
 const fail = (message, code, status = 409) => Object.assign(Error(message), {code, status})
 
 /** Realpath of a directory that must stay inside the workspace. This is the check every adapter result goes through. */
@@ -56,6 +58,11 @@ export const genericAdapter = Object.freeze({
   async preflight() {
     if (!(await stat(crewScript).catch(() => null))?.isFile()) throw Error('The Crew CLI is not available next to the UI')
   },
+  // A new task needs no workspace of its own: it runs from the project root.
+  async provision({workspace}) {
+    const root = await realpath(workspace)
+    return {root, cwd:root}
+  },
   async prepare() { return {flags:[]} },
   invocation({workspace, scope, label, claude, target}) {
     // The core CLI, selected by this module (never by the caller): state root = project, directory guard = project root.
@@ -91,6 +98,18 @@ export const etendoAdapter = Object.freeze({
   async preflight({workspace}) {
     if (!(await stat(join(workspace, 'bin', 'crew')).catch(() => null))?.isFile()) throw Error('This project has no bin/crew adapter')
   },
+  // Asked before a new issue is created. `scope` is unknown until then; an existing worktree needs no creation command.
+  async preflightProvision({workspace, scope}) {
+    await this.preflight({workspace})
+    const ready = scope && await launchTarget(workspace, scope).catch(error => { if (error.code !== 'no_worktree') throw error })
+    if (!ready) await requireWorktreeCommand(workspace)
+  },
+  async provision({workspace, state, scope, env}) {
+    const result = await createTicketWorktree({workspace, state, ticket:scope, env})
+    if (!['exists', 'created'].includes(result.status))
+      throw fail(`The worktree of ${scope} is not ready (${result.status}). ${result.note}`, 'provision_failed')
+    return {root:result.worktree, cwd:result.cwd}
+  },
   async prepare({target, exception}) {
     // One shared permission file for every role; created or merged (never narrowed) at each launch.
     const settings = await ensureTicketSettings(target.worktree)
@@ -105,9 +124,7 @@ function checkAdapter(adapter) {
   if (!adapter || typeof adapter !== 'object' || typeof adapter.id !== 'string' || !identityPattern.test(adapter.id)) throw Error('A launch adapter needs an id')
   if (reservedAdapterIds.includes(adapter.id)) throw Error(`Adapter id "${adapter.id}" is reserved`)
   for (const hook of adapterHooks) if (typeof adapter[hook] !== 'function') throw Error(`Adapter "${adapter.id}" is missing ${hook}()`)
-  if (adapter.validateScope !== undefined && typeof adapter.validateScope !== 'function') throw Error(`Adapter "${adapter.id}" has an invalid validateScope`)
-  if (adapter.preflight !== undefined && typeof adapter.preflight !== 'function') throw Error(`Adapter "${adapter.id}" has an invalid preflight`)
-  if (adapter.repositoryTarget !== undefined && typeof adapter.repositoryTarget !== 'function') throw Error(`Adapter "${adapter.id}" has an invalid repositoryTarget`)
+  for (const hook of optionalHooks) if (adapter[hook] !== undefined && typeof adapter[hook] !== 'function') throw Error(`Adapter "${adapter.id}" has an invalid ${hook}`)
 }
 
 /** Loads trusted adapter modules from absolute file paths (the CREW_LAUNCH_ADAPTERS list). Each module exports `adapter` or a default adapter. */

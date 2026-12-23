@@ -49,7 +49,7 @@ The proxy must run as the Crew user, or it cannot open the socket. For every req
 
 A request with a missing or empty `Remote-User`, a repeated identity header, a person who is not an administrator, another `Host`, or a write with another `Origin`, gets `403`. This includes the page and event streams. The same-origin, `X-Crew-Request`, content type and body checks of each route also apply.
 
-The proxy may add `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host`, as Caddy does by default. Crew never reads them. Flow and board decisions refuse other `X-` headers and `Forwarded`, so the proxy must not add them.
+The proxy may add `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host`, as Caddy does by default. Crew never reads them. Flow and board decisions and the design routes refuse other `X-` headers and `Forwarded`, so the proxy must not add them.
 
 A minimal Caddy site that signs every visitor in as one user, only to show the shape; a real gateway sets the headers from its login:
 
@@ -64,12 +64,16 @@ http://crew.localhost:8080 {
 
 ## Browser decisions
 
-The socket keeps out other system users. It does not keep out a process of the same user, including an agent that Crew launched: such a process can open the socket and send any identity. Crew has no secret that the proxy could add and such a process could not read, so browser decisions are **disabled by default** in hosted mode: flow approvals, board decisions and running or rejecting a human action. Decide in the owner's terminal instead (see [human actions](human-actions.md)).
+The socket keeps out other system users. It does not keep out a process of the same user, including an agent that Crew launched: such a process can open the socket and send any identity. Crew has no secret that the proxy could add and such a process could not read, so browser decisions are **disabled by default** in hosted mode: flow approvals, board decisions, running or rejecting a human action, answering, approving, publishing, restoring or discarding a design, and closing an unfinished new-task request or confirming the issue it takes. Decide in the owner's terminal instead (see [human actions](human-actions.md)).
+
+A design has no terminal command, so without this setting none starts. **Nueva tarea**, `crew_new_task` and any direct start of a flow with an interactive stage (`crew_start_flow` from the operator or an outside agent, and an approved `crew-flow` action) are refused before an issue is created or a task is reserved, and the page says so before anything is typed. An agent cannot propose such a `crew-flow` action either. A design that already exists can be read, and waits.
+
+The processes that do not see the server's settings read `.crew/scheduler/browser-decisions-off.json`, which the hosted server writes. It stays after that server stops, until a server that takes browser decisions (loopback, or hosted with `CREW_UI_APPROVALS=1`) starts for the project.
 
 Set `CREW_UI_APPROVALS=1` only if every process of the Crew user is trusted with the owner's decisions, for example when the proxy and Crew run under a user that runs no agents and Crew does not launch any. Then:
 
 - A decision needs the session cookie from loading the page as that person. Another person's session and a repeated request are refused.
-- The record keeps the authenticated `Remote-User`: the actor of a human action, `person` in the flow approval history, and `by` in the board decision.
+- The record keeps the authenticated `Remote-User`: the actor of a human action, `person` in the flow approval history, in the design's approval, answers and history and in a closed new-task request, `confirmedBy` in a request whose issue was confirmed, and `by` in the board decision. Publishing a design again records no person of its own: the approval it retries has one.
 - A server started from an agent session still refuses browser decisions.
 
 ## Differences from the loopback dashboard

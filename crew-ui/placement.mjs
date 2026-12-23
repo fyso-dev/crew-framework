@@ -17,6 +17,8 @@ const readFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLO
 const clean = (env = process.env) => {
   const result = {...env, GIT_OPTIONAL_LOCKS:'0', GIT_TERMINAL_PROMPT:'0', LC_ALL:'C'}
   for (const name of Object.keys(result)) if (/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY)$/.test(name)) delete result[name]
+  // A checkout's configuration can name a program that git runs, and no git command needs the tracker's token.
+  delete result.JIRA_API_TOKEN
   return result
 }
 

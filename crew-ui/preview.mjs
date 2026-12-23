@@ -5,7 +5,7 @@ import { createServer } from 'node:http'
 import { pathToFileURL } from 'node:url'
 
 import { template } from './server.mjs'
-import { operatorSample, samples } from './ticket-samples.mjs'
+import { designSamples, operatorSample, samples } from './ticket-samples.mjs'
 
 const page = template.replace('<!--__DEEP_CHAT__-->', '')
   .replace('<html lang="es">', '<html lang="es" data-ui="etendo" data-operator="1" data-project="0123456789abcdef">')
@@ -20,8 +20,10 @@ export async function startPreview({port = 0} = {}) {
     }
     if (req.method !== 'GET') return send(403, 'text/plain', 'Forbidden')
     const [path, query] = req.url.split('?')
-    const [, name, feed] = /^\/([a-z-]+)\/(events|operator-updates)?$/.exec(path) ?? []
-    if (!name || !Object.hasOwn(samples, name)) return send(404, 'text/plain', 'Not found')
+    const [, name, feed] = /^\/([a-z-]+)\/(events|operator-updates|flow-design)?$/.exec(path) ?? []
+    const designed = name && Object.hasOwn(designSamples, name) ? designSamples[name] : undefined
+    if (!name || !(designed || Object.hasOwn(samples, name)) || (feed === 'flow-design' && !designed))
+      return send(404, 'text/plain', 'Not found')
     if (!feed) return send(200, 'text/html; charset=utf-8', page)
     if (feed === 'operator-updates') {
       if (!query) return send(200, 'application/json; charset=utf-8', JSON.stringify(operatorSample))
@@ -30,7 +32,8 @@ export async function startPreview({port = 0} = {}) {
       waiting.add(timer)
       return res.on('close', () => { clearTimeout(timer); waiting.delete(timer) })
     }
-    const body = JSON.stringify(samples[name])
+    if (feed === 'flow-design') return send(200, 'application/json; charset=utf-8', JSON.stringify(designed.design))
+    const body = JSON.stringify(designed?.feed ?? samples[name])
     const ETag = '"' + createHash('sha256').update(body).digest('base64url') + '"'
     if (req.headers['if-none-match'] === ETag) return send(304, 'application/json; charset=utf-8', undefined, {ETag})
     send(200, 'application/json; charset=utf-8', body, {ETag})
@@ -46,8 +49,9 @@ export async function startPreview({port = 0} = {}) {
 }
 
 /** One link per sample, opened on the conversation of its last stage. */
-export const previewLinks = url => Object.entries(samples).map(([name, sample]) =>
-  url + name + '/#ticket=DEMO-1&session=' + Object.keys(sample.instructions).at(-1))
+export const previewLinks = url => [...Object.entries(samples).map(([name, sample]) =>
+  url + name + '/#ticket=DEMO-1&session=' + Object.keys(sample.instructions).at(-1)),
+  ...Object.keys(designSamples).map(name => url + name + '/#ticket=DEMO-1')]
 
 const entry = process.argv[1] && await realpath(process.argv[1]).catch(() => null)
 if (entry && import.meta.url === pathToFileURL(entry).href) {

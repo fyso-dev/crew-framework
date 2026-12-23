@@ -37,11 +37,17 @@ const refusals = [
   /^Unknown or mismatched flow role or status$/,
   /^Rejection must follow the project return path$/,
   /^(Rejection transition|Transition) not allowed$/,
-  /^Transición no permitida por el proyecto\.$/,
+  /^Transición no permitida por el proyecto(: [\w-]+ → [\w-]+)?\.$/,
+  /^No design can start here: this Crew server does not accept decisions from the browser, and a design is decided only there\. Whoever runs the server can allow them with CREW_UI_APPROVALS=1$/,
   /^Esta etapa requiere evidencia mediante el operador\.$/,
   /^Flow prompt too large$/,
 ]
 const generic = 'Crew could not complete the request. Check the Crew page or ask the project owner.'
+// Where the engine names a tool that only the operator has, what an outside agent is told instead.
+const reworded = new Map([['A design of this project is published to its issue, so this flow starts from a requirement: ' +
+  'use Nueva tarea on the Crew page or crew_new_task',
+  'A design of this project is published to its issue, so it starts from a requirement: ' +
+  'ask the project owner to use Nueva tarea on the Crew page']])
 
 function argumentsOf(name, value, required) {
   const {properties} = tools.find(tool => tool.name === name).inputSchema
@@ -105,7 +111,7 @@ export function clientHandler({workspace, state}) {
       return content('Unknown tool. This server only has crew_flows and crew_start_flow.',true)
     } catch (error) {
       const message = String(error.message)
-      return content(refusals.some(pattern => pattern.test(message)) ? message : generic,true)
+      return content(reworded.get(message) ?? (refusals.some(pattern => pattern.test(message)) ? message : generic),true)
     }
   }
 }

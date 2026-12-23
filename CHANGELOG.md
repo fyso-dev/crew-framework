@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A task can start from a requirement and be designed with you before any code is written. **Nueva tarea** in the dashboard, or a request to the project operator, creates the issue when you give none, prepares the workspace and starts a designer. When it has a question or a plan, the ticket shows **Espera tu respuesta** under **Requieren atención**, and you answer or approve in the **Diseño** panel. After your approval Crew writes the plan to the issue and development starts. Only you can approve, from the page. A plan changed afterwards stops the flow until you restore it, and a design you no longer want can be discarded. A project opts in with `extends: "design"` in `.crew/flows.json` and names its Jira or GitHub tracker in the `issues` block of `.crew/config.json`. See the [dashboard guide](docs/operator-chat.md#designs-and-new-tasks), [approving a design](docs/flows.md#approving-a-design) and [new tasks](docs/launch-adapters.md#new-tasks).
+
 ## 0.5.0
 
 - Add `crew mcp --state-root <path>`, a stdio MCP server for agents Crew did not launch. It only offers `crew_flows`, a bounded status, and `crew_start_flow`, which reserves a saved flow for the project scheduler to start. Such runs are marked `outside-agent` in their timeline, and a project accepts at most 3 unfinished ones. See [MCP for outside agents](docs/mcp-client.md).

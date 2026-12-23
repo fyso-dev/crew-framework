@@ -62,7 +62,7 @@ export function daguSpec(run) {
 
 const serialize = definition => JSON.stringify(definition, null, 2) + '\n'
 
-async function request(connection, path, {body, allow = []} = {}) {
+async function request(connection, path, {body, allow = [], empty = false} = {}) {
   const headers = {Accept:'application/json', Authorization:connection.authorization}
   if (body !== undefined) headers['Content-Type'] = 'application/json'
   let response
@@ -87,6 +87,7 @@ async function request(connection, path, {body, allow = []} = {}) {
   } catch {
     throw unavailable('Dagu API response could not be read completely')
   }
+  if (empty && !content) return null
   try {
     return JSON.parse(content)
   } catch {
@@ -283,4 +284,43 @@ export async function syncDagu(state, run) {
     case 'push-back': return transition(context, intent)
     default: throw conflict('Invalid Dagu workflow intent')
   }
+}
+
+const openRuns = new Set(['not_started', 'queued', 'running', 'waiting'])
+
+// Ends a run that a person discarded, and returns only once Dagu has nothing left of it to run. Dagu stops what is
+// running and dequeues what is queued, and offers neither for a waiting run. So the open checkpoint is completed, which
+// queues the run, and the run is taken off the queue. One that Dagu dispatched first waits at its next checkpoint,
+// where the same applies. Every checkpoint is a human task, so completing one executes nothing. Safe to repeat.
+export async function endDagu(state, run) {
+  const {dagu} = run
+  if (!validDaguIdentity(dagu)) throw conflict('Invalid Dagu run identity')
+  const problem = daguServiceProblem(state, dagu)
+  if (problem) {
+    // A private run never moves to another service, and nothing runs it there: there is nothing to end.
+    if ((dagu.service ?? 'private') === 'private') return
+    throw unavailable(problem)
+  }
+  const connection = await daguConnection(state)
+  const path = `/dag-runs/${dagu.name}/${dagu.runId}`
+  const receipt = run.jobId ?? dagu.runId
+  const dequeue = () => request(connection, `${path}/dequeue`, {allow:[400, 404, 409], empty:true})
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const response = await request(connection, path, {allow:[404]})
+    if (response === allowedError) return
+    const details = response?.dagRunDetails
+    if (details?.name !== dagu.name || details?.dagRunId !== dagu.runId)
+      throw conflict('Dagu run identity does not match')
+    const {statusLabel:status, nodes} = details
+    if (!openRuns.has(status)) return
+    const open = status === 'waiting' && Array.isArray(nodes) && nodes.find(node => node?.statusLabel === 'waiting')
+    if (open) {
+      if (!/^stage_([1-9]|1[0-2])$/.test(open.step?.id)) throw conflict('Dagu returned an invalid graph checkpoint')
+      await request(connection, `${path}/human-tasks/${open.step.id}/complete`, {body:{receipt}, allow:[400, 409]})
+      await dequeue()
+    } else if (status === 'queued') await dequeue()
+    else if (status === 'running') await request(connection, `${path}/stop`, {body:{}, allow:[400, 404, 409], empty:true})
+    await delay(250)
+  }
+  throw unavailable('Dagu has not ended the run yet')
 }

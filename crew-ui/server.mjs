@@ -27,6 +27,7 @@ import { operatorUpdates, operatorThread } from './operator-updates.mjs'
 import { createSummarizer } from './operator-summary.mjs'
 import { chatSessions, groupedTaskView, flowCatalog, consumeUiActions, developmentRoles, identityPattern, maxText, ownedSessions, readRegistry, readUiState, runOperatorChat, sanitizeUiState, ticketPattern, uiThreads, uuidPattern, workspaceId, writeUiState } from './operator.mjs'
 import { claudeProjectsRoot, readRunCwds, readyLaunchTickets, sessionPlacement, within } from './placement.mjs'
+import { createDesignRoutes, designPath } from './design-http.mjs'
 import { relocateSession } from './recovery.mjs'
 import { createAgentSummaries } from './agent-summary.mjs'
 import { createTicketWorktree } from './worktree-action.mjs'
@@ -42,6 +43,7 @@ import { createDispatcher, schedulePreview, startScheduler } from './scheduler.m
 import { declareDaguService, delegated, externalDagu } from './dagu-external.mjs'
 import { serveDaguRequests } from './dagu-requests.mjs'
 import { projectDagu } from './dagu-service.mjs'
+import { withoutIssueToken } from './issue-origin.mjs'
 import { validId as validBoardItem } from './board-policy.mjs'
 import * as humanActionStore from './human-actions.mjs'
 import { actionable, idPattern as humanActionId, publicAction, publicQueue, summarize as summarizeHumanActions } from './human-action-view.mjs'
@@ -289,7 +291,7 @@ function startReviewLinkSync(server, {workspace, state, etendo, dev}) {
             trusted(script,false), trusted(file,false)])).every(Boolean) ||
           !await reviewQueueControl(state) || lifecycle.signal.aborted) return
       await runFile('python3',[script,'sync-links'],
-        {cwd:workspace,timeout:55000,maxBuffer:4096,signal:lifecycle.signal})
+        {cwd:workspace,env:await withoutIssueToken(state,process.env),timeout:55000,maxBuffer:4096,signal:lifecycle.signal})
     } catch { /* Keep previously synchronized links if the adapter is unavailable. */ }
     finally { reviewLinkSyncs.delete(workspace) }
   }
@@ -320,6 +322,10 @@ function takeHostedConfig() {
   return config
 }
 
+// A design is decided only in the browser: each project records whether its latest server takes decisions there.
+const recordDecisions = (state, hosted) => flowApi.recordBrowserDecisions(state, !hosted || hosted.approvals)
+  .catch(() => console.error('Crew: could not record whether this server takes browser decisions'))
+
 const forbidden = (req,res) => { req.resume(); res.writeHead(403,{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}).end() }
 const approvalsOff = 'Las decisiones desde el navegador están desactivadas en este servidor. Usa la terminal del propietario.'
 
@@ -340,7 +346,7 @@ function operatorQueue(options) {
 }
 
 // Service overrides are in-process fixtures only. HTTP requests cannot select them.
-async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots = [], navigation = '', devVersion, drainSignal, schedulerControl, operatorHeartbeatMs = 60000, humanActionServices, inspectionServices} = {}) {
+async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots = [], navigation = '', devVersion, drainSignal, schedulerControl, operatorHeartbeatMs = 60000, humanActionServices, inspectionServices, designServices, designOff} = {}) {
   const log = resolve(logPath)
   const state = dirname(log)
   const workspace = await realpath(resolve(state,'..'))
@@ -431,6 +437,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     humanQueueCache = {at:Date.now(), value}
     return value
   }
+  const design = createDesignRoutes({workspace, state, adapters:launchAdapters, services:designServices})
   const handoffs = new Map()
   let handingOff = false
   async function humanActionRoute(req, send, host) {
@@ -719,8 +726,9 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     const taskInspection = await inspectionTargets({...feed, events:feed.localEvents, nativeLinks:feed.inspection.nativeLinks},boardMonitor)
     // Counts only: the proposals themselves are loaded by the page on demand.
     const humanQueue = await humanActionQueue()
+    const newTasks = await design.openTasks().catch(() => undefined)
     const body = JSON.stringify({...flowData, ...taskData, runnerVersion:await runnerVersion(),
-      boardMonitor, schedulePreview:scheduled, taskInspection, repoPlans, ...(humanQueue ? {humanActions:summarizeHumanActions(humanQueue)} : {}),
+      boardMonitor, schedulePreview:scheduled, taskInspection, repoPlans, ...(humanQueue ? {humanActions:summarizeHumanActions(humanQueue)} : {}), ...(newTasks ? {newTasks} : {}), ...(designOff ? {designOff} : {}),
       events:events.map(({executionId,live,lastActivity,...event}) => event),
       progress:progress(progressEvents,{etendo}), queue, queueControl:etendo ? await reviewQueueControl(state) : null, ...(operator ? {operatorReady:await readyLaunchTickets(workspace)} : {}), ...(etendo ? {...await placementReport(), taskLocks:await lockReport()} : {}), usage:{...codex.usage, ...claude.usage}, instructions, ...(agentSummaries ? {threadSummaries:agentSummaries.snapshot()} : {}),
       limits:codex.limits ?? [], optimization:etendo ? await optimizationReports(log) : await projectOptimization(state,allCrew), archived, changes:await scanChanges(),
@@ -759,7 +767,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       try {
         req.resume();
         await runFile('python3', [resolve(state,'tools','review-queue.py'), ...(taskAction ? [taskAction[1], taskAction[2]] : [req.url.split('/').at(-1)])],
-          {cwd:workspace,timeout:10000,maxBuffer:4096});
+          {cwd:workspace,env:await withoutIssueToken(state,process.env),timeout:10000,maxBuffer:4096});
         return send(200, 'application/json', JSON.stringify(await reviewQueueControl(state)));
       } catch { return send(500, 'text/plain', 'Queue update failed'); }
     }
@@ -1086,6 +1094,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     if (['/human-actions','/human-actions/terminal','/human-actions/review','/human-actions/decide'].includes(req.url) ||
         req.url.split('?',1)[0] === decisionListPath)
       return humanActionRoute(req,send,host)
+    if (designPath.test(req.url)) return design.handle(req, send, host)
     if (req.method !== 'GET') return send(403, 'text/plain', 'Forbidden')
     if (req.url === '/') {
       const route = typeof navigation === 'function' ? '/projects/' + createHash('sha256').update(workspace).digest('hex').slice(0,16) : ''
@@ -1157,7 +1166,8 @@ export async function startUi(logPath, options = {}) {
   const {etendo, mode} = options
   externalDagu() // Partial or unsafe settings refuse to start.
   const hosted = takeHostedConfig()
-  const {handler, identity, state, workspace, operator} = await createProjectUi(logPath, options)
+  const {handler, identity, state, workspace, operator} = await createProjectUi(logPath,
+    {...options, designOff:Boolean(hosted && !hosted.approvals)})
   const port = hosted ? null : uiPort()
   const server = createServer((req,res) => {
     if (hosted) return admit(hosted,req) ? handler(req,res,hosted.host) : forbidden(req,res)
@@ -1208,8 +1218,14 @@ export async function startUi(logPath, options = {}) {
   }
   if (hosted) {
     await listenHosted(server,hosted)
+    // Nobody has the server yet, so it cannot be closed during this wait. A socket in use records nothing.
+    await recordDecisions(state, hosted)
     await started()
-  } else server.listen(port, '127.0.0.1', started)
+  } else {
+    // Before listening: a server closed right after it listens must not find the start half done.
+    await recordDecisions(state, hosted)
+    server.listen(port, '127.0.0.1', started)
+  }
   return server
 }
 
@@ -1232,7 +1248,7 @@ async function readProjectRegistry(file) {
   } finally { await handle?.close() }
 }
 
-export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode, dev = false, devProjects = new Set(), onDevScheduler, humanActionServices, inspectionServices} = {}) {
+export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode, dev = false, devProjects = new Set(), onDevScheduler, humanActionServices, inspectionServices, designServices} = {}) {
   externalDagu()
   const hosted = takeHostedConfig()
   const devVersion = dev ? randomUUID() : undefined
@@ -1277,7 +1293,10 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
   async function schedule(path) {
     if (!listening || schedulers.has(path)) return
     const workspace = await projectPath(path).catch(() => null)
-    if (!workspace || !listening || schedulers.has(path)) return
+    if (!workspace) return
+    await recordDecisions(resolve(workspace,'.crew'), hosted)
+    // Nothing waits from this check to the scheduler's entry, so two overlapping calls start only one.
+    if (!listening || schedulers.has(path)) return
     // Every mode serves the external Dagu; only a Claude-mode server dispatches and runs operator jobs.
     if (!daguServers.has(path)) {
       const stopDagu = serveExternalDagu(workspace,resolve(workspace,'.crew'))
@@ -1383,7 +1402,8 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
     if (!active.has(id)) {
       active.set(id, projectPath(workspace).then(path => createProjectUi(resolve(path,'.crew','live.log'),
         {etendo:path === etendo, mode, devVersion, drainSignal:drain?.signal, schedulerControl:dev ? enabled => control(path,id,enabled) : undefined,
-          navigation:() => navigation(id), humanActionServices, inspectionServices})).catch(error => {
+          navigation:() => navigation(id), humanActionServices, inspectionServices, designServices,
+          designOff:Boolean(hosted && !hosted.approvals)})).catch(error => {
         active.delete(id)
         throw error
       }))

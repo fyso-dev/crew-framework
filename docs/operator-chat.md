@@ -36,6 +36,35 @@ One panel, **Operador**, holds every conversation, and **Para: …** beside the 
 
 The message box above the iPhone keyboard has not been tested on a device.
 
+## Designs and new tasks
+
+A [designed flow](flows.md#approving-a-design) asks a person before any code exists. All of it happens in the dashboard, with or without the operator.
+
+**Nueva tarea.** The sidebar button appears when a flow template of the project has an interactive stage. The form takes the requirement, an existing ticket if there is one, and the template when there are several. Repeating a click or resending after a lost reply uses the same request, so it creates no second ticket. A requirement over 20000 characters or an answer over 4000 bytes is kept and refused with that reason, never cut.
+
+**Unfinished requests.** A request that did not reach a flow is listed in the form, and the sidebar counts them. **Continuar** resumes it. When Crew cannot tell whether the ticket was created, the card says where to look and takes the ticket key; **No se creó el ticket** closes the request. **Abandonar** closes one whose ticket exists and keeps the ticket. Both ask for confirmation and name the request. A request that is being processed is listed as in progress, with nothing to press. A ticket that does not look like the one Crew created is shown before it is used.
+
+**Diseño panel.** A ticket in a design shows it above the stages. While it is **Espera tu respuesta**, the ticket is listed under **Requieren atención**.
+
+- The conversation and the plan are shown with the dashboard's Markdown rules. **Tu respuesta** takes up to 4000 bytes; **Enviar** or Ctrl/Cmd+Enter sends it. The text stays in the box until the answer is accepted.
+- **Ver plan** shows the plan and, for an issue, the current and new value of each field. **Ver texto original** switches to the exact text of the plan file, which is what gets approved. The dialog always says that the formatted view can hide symbols, and adds a notice when it finds that part of the text is left out, such as the target of a link; no such check is complete. Both views are the same version. **Aprobar plan** is available when the designer has offered a complete plan and the ticket could be read. It approves exactly what is on screen; if something changed, Crew refuses and shows the new version.
+- **Reintentar publicación** repeats a failed publication. If the ticket changed, review it and approve again.
+- **Restaurar plan aprobado** writes back the approved plan when a later stage found it changed.
+- **Descartar** ends a waiting or stopped design, after confirmation.
+- When an action is refused, the message names what is missing and the file to fix, or the next step. The engine's own text is never shown.
+- **Actualizar** reads the design and the ticket again. The panel reads them when it opens and after each action, not with every refresh of the page.
+
+**Routes.** Only the page uses them; no MCP tool approves, answers as the owner, restores, discards or closes a request.
+
+| Route | Body |
+| --- | --- |
+| `GET /flow-design?task=<id>` | |
+| `POST /flow-design-decision` | `{task, attemptId, action}` with `answer` (`text`), `approve` (`sha256`, `issueDigest`), `publish`, `restore` or `discard` |
+| `POST /new-task` | `{requestId, requirement, issue?, flow?}`, or `{requestId, continue: true, issue?, confirmedIssue?}` |
+| `POST /new-task-dismiss` | `{requestId, issue?}` |
+
+They take `X-Crew-Request: approval` from a browser on the loopback address and the same origin: a `GET` proves it with `Sec-Fetch-Site: same-origin`, a `POST` with `Origin` and `Content-Type: application/json`. This keeps out agents that use Crew's normal channels. It is not authentication against a process with shell access on the same machine. The page's event feed adds `newTasks` while a request is unfinished.
+
 ## Concurrent threads
 
 Send `POST /operator-job` under the project URL with the same origin, `X-Crew-Request: operator` and `Content-Type: application/json`. The endpoint returns `{job}` immediately.

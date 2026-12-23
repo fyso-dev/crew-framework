@@ -65,6 +65,8 @@ crew dagu --use-private
 
 **Changing services.** Each new run records whether an external or the private service owns it, without URL or credentials. A run is never looked up or recreated on the other kind. A private run in a project that now uses an external service stops as `blocked` and says why. An open external run in a project that returned to the private service is kept as it is, with the reason, and continues when a server has the settings again. Runs without this record belong to the private service. Two external services are not told apart: if the URL changes to a different one, open runs are missing there and block.
 
+**Designs.** A stage that waits for a person parks and resumes on an external Dagu as on the private one. Only a server with the settings can answer, approve, publish or discard such a design; another one says so and changes nothing. A blocked design that the private service left behind can still be discarded, without asking the external one about it. The opposite is refused: after `crew dagu --use-private`, a design that ran on the external Dagu cannot be discarded, and its task key stays taken, until a server has the external settings again.
+
 ## Lifecycle and recovery
 
 Every stage is a `human.task` checkpoint for an external result. Crew automatically sends the verified job ID as its receipt. Only a project approval rule needs a person's decision. The graph contains generated stage IDs, dependencies, receipt schemas and permitted rewind targets. Worker prompts, role instructions, handoffs, board links and approval grants stay in Crew.
@@ -73,14 +75,20 @@ Every stage is a `human.task` checkpoint for an external result. Crew automatica
 | --- | --- |
 | `starting` | The run ID and template are stored before the first API call. Crew locates that same run or creates it with the reserved ID. |
 | `queued` or `running` | Crew checks the exact graph, waiting stage and iteration before dispatch. Each attempt retains its job ID while waiting for capacity. |
+| `waiting-human` | Dagu keeps the design checkpoint open while the person answers or reviews the plan. No agent runs. |
 | `approval` | Dagu keeps the current checkpoint open. Only the owner's decision in Crew can grant the requested action for a new attempt. |
 | `advancing` | Crew has saved the verified result. A scheduler pass completes the current node or requests a native push-back and checks the next waiting step. A full queue defers publication. |
 | `blocked` | Check the recorded reason. A permitted manual retry uses the same checkpoint and a fresh worker. A conflicting run, changed graph or uncertain launch needs investigation. |
 | `completed` | Crew has confirmed all nodes succeeded. Independent completion jobs may now run. Project closure and publishing retain their own checks. |
+| `discarded` | The person dropped the design. Crew ended the Dagu run and archived its own record. |
 
 A rejected result follows only the configured `onRejected` route, within the project's return budget. Dagu advances the iteration of the affected steps together. A late result for a previous iteration cannot authorize a new attempt.
 
 After a service outage, restore Dagu and resume the scheduler against the same project. Crew retries the saved intent with the original run ID and receipt. Check `dagu version`, the service owner's directory permissions and loopback access if the run stays pending. The automatic launcher backs off for one minute after failure. Avoid manually completing nodes, deleting private state or submitting the task again. A missing established run or an inconsistent checkpoint blocks progress. Crew never recreates a dispatched worker to infer its result.
+
+### Ending a discarded design
+
+Dagu 2.25.2 cannot stop, delete or reject a run that is waiting at a human task. To end one, Crew completes the open checkpoint, which queues the run, and takes it off the queue. A run that Dagu dispatched first waits at its next checkpoint, where Crew does the same. Every stage is a human task, so completing one starts no work. Crew archives its record only after Dagu reports that nothing is left to run. A run ended this way stays in Dagu's history, is shown with an earlier attempt's state or disappears, depending on how far it got. Crew never reads it again.
 
 Existing records without engine metadata continue under the original execution rules. No migration is required. A workflow cannot change engines during a run.
 
@@ -90,7 +98,7 @@ Existing records without engine metadata continue under the original execution r
 
 ```sh
 node crew.mjs run tests node --test crew-ui/dagu-local.test.mjs crew-ui/flows.test.mjs crew-ui/strict-flows.test.mjs crew-ui/approval-flows.test.mjs
-CREW_TEST_DAGU=1 node crew.mjs run tests node --test crew-ui/dagu-spec.test.mjs crew-ui/flows.test.mjs
+CREW_TEST_DAGU=1 node crew.mjs run tests node --test crew-ui/dagu-spec.test.mjs crew-ui/flows.test.mjs crew-ui/design-flow.test.mjs
 ```
 
-The first command uses isolated API fixtures. The second also validates the generated name and graph with the Dagu CLI and runs an isolated native service through a rejection and return. It needs loopback and local socket access. Both exercise Crew without contacting an agent provider.
+The first command uses isolated API fixtures. The second also validates the generated name and graph with the Dagu CLI and runs an isolated native service through a rejection, a return and a discard. It needs loopback and local socket access. Both exercise Crew without contacting an agent provider.

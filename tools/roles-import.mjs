@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path'
 import { ensureLocalIgnore, loadProjectConfig } from './project.mjs'
 import { stateDirectory } from './state-root.mjs'
 import { withTaskClaim } from '../crew-ui/flow-policy.mjs'
+import { isExtension, resolveTemplate } from '../crew-ui/flow-templates.mjs'
 import { defaults as defaultCompletionRoles } from '../crew-ui/flows.mjs'
 import { identityPattern } from '../crew-ui/operator.mjs'
 import { defaultStewardSessions } from '../crew-ui/steward-sessions.mjs'
@@ -111,8 +112,10 @@ function flowRoles(state) {
     const found = readPlain(join(state, 'flows.json'))
     if (!found) return new Set()
     return new Set(Object.values(JSON.parse(found.content)).flatMap(spec => {
-      const steps = Array.isArray(spec) ? spec : spec.steps
-      return [...steps.map(step => step.agent), ...spec.after ?? defaultCompletionRoles].map(agent => String(agent).toLowerCase())
+      // An extended template lists only its changes: the roles are those of the resolved stages.
+      const flow = isExtension(spec) ? resolveTemplate(spec) : spec
+      const steps = Array.isArray(flow) ? flow : flow.steps
+      return [...steps.map(step => step.agent), ...flow.after ?? defaultCompletionRoles].map(agent => String(agent).toLowerCase())
     }))
   } catch { return null }
 }

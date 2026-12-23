@@ -15,6 +15,8 @@ export function checkRecoveryRoute(run, workflow) {
   const {task,step,steps,policy,returnRule:rule} = run
   if (Object.hasOwn(run,'ciWait') || Object.hasOwn(run,'ciResume'))
     throw Error('Cannot recover a CI wait or its resumed attempt')
+  if (Object.hasOwn(run,'humanWait') || Object.hasOwn(run,'humanResume'))
+    throw Error('Cannot recover a wait for a person or its resumed attempt')
   if (run.adapter !== 'etendo' || run.session !== task || run.retryAllowed !== false ||
       !same(steps.map(s => s.status),path) || !same(run.after,[]) ||
       ['board','approval','grant','needsApproval','ownerFeedback','retryAuthorization','completionJobs'].some(k => Object.hasOwn(run,k)) ||
