@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import {execFileSync, spawn} from 'node:child_process'
 import {createHash, randomUUID} from 'node:crypto'
 import {once} from 'node:events'
-import {existsSync, rmSync} from 'node:fs'
+import {existsSync, readFileSync, rmSync} from 'node:fs'
 import {appendFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile} from 'node:fs/promises'
 import {createServer} from 'node:net'
 import {tmpdir} from 'node:os'
@@ -24,6 +24,7 @@ import {processIdentity} from './processes.mjs'
 import {cancelJob, listJobs, maxPendingJobs, runDue} from './scheduler.mjs'
 import {acquireLock} from './task-locks.mjs'
 import {setTaskStatus, taskView} from './task-status.mjs'
+import {flowReason} from './ticket-status.mjs'
 
 const task = 'ETP-7001'
 const crewCli = fileURLToPath(new URL('../crew.mjs', import.meta.url))
@@ -567,6 +568,98 @@ process.stdout.write(JSON.stringify({state:'OPEN',headRefOid:'${sha}',
 test('restore is refused without a stopped or pending approval', async t => {
   const p = await offered(t)
   await assert.rejects(p.restore(),refused())
+})
+
+// issue.md is what review and QA judge against, and every agent of the task can write beside the plan.
+const issueText = p => join(p.state,'design',task,'issue.md')
+const copies = async p => (await readdir(join(p.state,'approvals','plans',task))).filter(name => name.startsWith('issue-'))
+// Runs one stage and returns what issue.md held when its agent started.
+async function judged(p, output = 'Handoff\nCREW_RESULT: OK\n') {
+  let seen
+  const before = p.dispatched.length
+  await p.tick(() => { seen = readFileSync(issueText(p),'utf8'); return output })
+  return p.dispatched.length > before ? seen : undefined
+}
+async function reviewing(t, options) {
+  const p = await offered(t,options)
+  await p.approve()
+  const published = await readFile(issueText(p),'utf8')
+  assert.equal(await judged(p),published)
+  return {...p,published}
+}
+
+test('every later stage starts with issue.md as it was published, whatever was done to it', async t => {
+  const altered = await reviewing(t)
+  await writeFile(issueText(altered),'# Limit\n\n## Acceptance criteria\n\n- Anything goes.\n')
+  assert.equal(await judged(altered),altered.published)
+  assert.equal((await altered.view()).status,'completed')
+
+  const deleted = await reviewing(t)
+  await rm(issueText(deleted))
+  assert.equal(await judged(deleted),deleted.published)
+  assert.equal(await readFile(issueText(deleted),'utf8'),deleted.published)
+})
+
+test('issue.md replaced by a link stops the flow, writes through nothing and can be retried', async t => {
+  const p = await reviewing(t)
+  const outside = join(p.workspace,'outside.md')
+  await writeFile(outside,'Keep')
+  await rm(issueText(p))
+  await symlink(outside,issueText(p))
+  assert.equal(await judged(p),undefined)
+  let view = await p.view()
+  assert.deepEqual([view.status,view.reason,view.step,view.canRetry],
+    ['blocked','issue.md beside the plan cannot be written',3,true])
+  assert.equal(await readFile(outside,'utf8'),'Keep')
+  assert.equal(flowReason(view.reason),'No se puede escribir issue.md junto al plan. Quita el enlace o la carpeta que ocupa ese nombre y relanza el paso.')
+
+  await rm(issueText(p))
+  await retryFlow({state:p.state,task,attemptId:view.attemptId,source:'ui'})
+  assert.equal(await judged(p),p.published)
+  assert.equal((await p.view()).status,'completed')
+})
+
+test('a lost or altered copy of the published issue stops the flow', async t => {
+  for (const damage of [path => rm(path), path => writeFile(path,'# Weaker criteria\n')]) {
+    const p = await reviewing(t)
+    const [copy] = await copies(p)
+    const path = join(p.state,'approvals','plans',task,copy)
+    assert.equal(await readFile(path,'utf8'),p.published)
+    await damage(path)
+    assert.equal(await judged(p),undefined)
+    const view = await p.view()
+    assert.deepEqual([view.status,view.reason,view.step],
+      ['blocked','The saved copy of the published issue is missing or damaged',3])
+    assert.equal(flowReason(view.reason),'Falta la copia del ticket publicado que guarda Crew, o está dañada. No se puede continuar sin ella.')
+  }
+})
+
+test('a second approval replaces the text later stages are given', async t => {
+  const p = await offered(t,{definition:returning})
+  await p.approve()
+  const first = await readFile(issueText(p),'utf8')
+  await p.tick()
+  await p.tick(reject)
+  await p.writePlan(planText+'\nAlso per user.\n')
+  await p.tick(() => offer)
+  await p.approve()
+  const second = await readFile(issueText(p),'utf8')
+  assert.notEqual(second,first)
+  await writeFile(issueText(p),first)
+  assert.equal(await judged(p),second)
+})
+
+// Runs in progress when this changed have no copy: nothing can be restored, and they must not stop.
+test('a run published without a copy of the issue text continues with the file it has', async t => {
+  const p = await reviewing(t)
+  const {issue} = await p.run()
+  const {textSha256,...earlier} = issue
+  assert.match(textSha256,/^[a-f0-9]{64}$/)
+  await p.save({issue:earlier})
+  for (const copy of await copies(p)) await rm(join(p.state,'approvals','plans',task,copy))
+  await writeFile(issueText(p),'Edited\n')
+  assert.equal(await judged(p),'Edited\n')
+  assert.equal((await p.view()).status,'completed')
 })
 
 const findings = 'Missing the limit per user.'

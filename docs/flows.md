@@ -56,6 +56,8 @@ The approval then completes the stage with no further agent turn. Crew writes th
 
 A designer that returns after a rejection can finish with `CREW_RESULT: OK` only while the plan still matches an approval that is in the issue. A changed plan has to be offered and approved again.
 
+**issue.md is Crew's.** Crew keeps the exact published text with its private copy of the approval and writes `issue.md` from it again before each later stage starts, so a stage that changes the file does not change what the next one is judged against. A new approval replaces the text. A link or a directory under that name, or a copy of Crew's that is missing or altered, blocks the flow before the stage starts; retry the stage once it is fixed. A run published before Crew kept the copy continues with the file it has.
+
 **Restore.** Before each later stage starts, Crew checks that the plan still matches the approved hash. If it does not, the flow is `blocked` with `The approved plan changed`. Restoring writes Crew's copy back and queues the same stage again. Crew does not replace a symlink or a directory: it names the path to remove first.
 
 **Discard** ends a design that is waiting, or stopped in the design stage, and frees the task key. Crew refuses while an agent process of the run may still be alive, and while Dagu cannot confirm that the run ended. The run and its conversation move to `.crew/flows/discarded/`. The issue, the workspace and the task history stay. The task status is not changed, so a project whose workflow cannot enter the first stage from it moves the task before starting again.

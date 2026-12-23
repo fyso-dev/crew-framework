@@ -221,6 +221,31 @@ async function approvedBytes(state, approval) {
   return bytes
 }
 
+const issueCopyPath = (state, task, sha256) => join(folder(state, task), 'issue-' + sha256 + '.md')
+
+// What was published to the issue is kept beside the approval copy, so the file later stages read can be written back.
+export async function keepIssueText({state, task, text}) {
+  if (!validTask(task)) refuse('Invalid published issue')
+  const bytes = Buffer.from(text, 'utf8')
+  const sha256 = digest(bytes)
+  await mkdir(folder(state, task), {recursive:true, mode:0o700})
+  if (!(await lstat(folder(state, task))).isDirectory()) refuse('Invalid approval directory')
+  await writeAtomic(issueCopyPath(state, task, sha256), bytes, 0o600)
+  return sha256
+}
+
+/** The kept text, or null when its copy is missing or is not the one that was recorded. */
+export async function keptIssueText({state, task, sha256}) {
+  if (!validTask(task) || !/^[a-f0-9]{64}$/.test(sha256)) return null
+  try {
+    const {bytes} = await readRegular(issueCopyPath(state, task, sha256), maxHistory)
+    return digest(bytes) === sha256 ? utf8.decode(bytes) : null
+  } catch (error) {
+    if (error.status === 409 || error.code === 'ENOENT' || error.code === 'ENOTDIR') return null
+    throw error
+  }
+}
+
 /** False for anything that is not the approved plan; unexpected I/O failures still throw. */
 export async function verifyApprovedPlan({state, root, path, approval}) {
   try {

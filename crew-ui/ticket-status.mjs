@@ -67,6 +67,8 @@ const designReasons = {
   'Invalid human wait request':'La pregunta del diseñador no es válida.',
   'The plan has no valid approval':'El plan no tiene una aprobación válida.',
   'The approved plan changed':'El plan aprobado cambió. Restáuralo para continuar.',
+  'The saved copy of the published issue is missing or damaged':'Falta la copia del ticket publicado que guarda Crew, o está dañada. No se puede continuar sin ella.',
+  'issue.md beside the plan cannot be written':'No se puede escribir issue.md junto al plan. Quita el enlace o la carpeta que ocupa ese nombre y relanza el paso.',
 }
 // What a GitHub Projects sync records in English; its other reasons are already in Spanish.
 const boardReasons = {
