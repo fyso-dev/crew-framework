@@ -177,14 +177,22 @@ export async function mockDagu(t,state) {
   return mockDaguConnection(t,connection)
 }
 
+// What each test replaced, and its simulators. Its hooks run in the order they were registered, so one hook per
+// simulator, each putting back what it replaced, would leave the first simulator behind.
+const mocked = new WeakMap()
+
 function mockDaguConnection(t,connection) {
   const {control,fetch} = simulator(connection)
-  const originalFetch = globalThis.fetch
+  let test = mocked.get(t)
+  if (!test) {
+    mocked.set(t,test = {originalFetch:globalThis.fetch, controls:[]})
+    t.after(() => {
+      globalThis.fetch = test.originalFetch
+      for (const {errors} of test.controls) assert.deepEqual(errors,[])
+    })
+  }
+  test.controls.push(control)
   globalThis.fetch = fetch
-  t.after(() => {
-    globalThis.fetch = originalFetch
-    assert.deepEqual(control.errors,[])
-  })
   return control
 }
 
