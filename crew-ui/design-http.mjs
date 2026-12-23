@@ -3,15 +3,20 @@
 // closes a request. Every reply is worded in Spanish (design-messages.mjs), never with the engine's own text.
 import {designMessage} from './design-messages.mjs'
 import * as flowApi from './flows.mjs'
+import {authenticateHumanBrowser} from './human-action-browser.mjs'
 import {validAnswer} from './human-wait.mjs'
 import {issueConfig} from './issue-origin.mjs'
 import {dismissNewTask, newTask, openRequests} from './new-task.mjs'
 import {identityPattern, uuidPattern} from './operator.mjs'
+import {identityOf, localPeer, originFor} from './request-boundary.mjs'
 import {flowReason} from './ticket-status.mjs'
 
 export const designPath = /^\/(?:flow-design(?:\?|$)|flow-design-decision$|new-task$|new-task-dismiss$)/
 
 const fields = {answer:['text'], approve:['sha256','issueDigest'], publish:[], restore:[], discard:[]}
+// There is no terminal command for a design, unlike the other decisions.
+const approvalsOff = 'Las decisiones desde el navegador están desactivadas en este servidor, y un diseño solo se decide ' +
+  'desde la página.'
 const strings = (body, keys) => keys.every(key => body[key] === undefined || typeof body[key] === 'string')
 const hex = /^[a-f0-9]{64}$/
 const record = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
@@ -20,13 +25,15 @@ const only = (value, keys) => Object.keys(value).every(key => keys.includes(key)
 // The rules of /flow-approval, and a browser on top: an agent's or a script's request is refused. This is a
 // browser-origin boundary, not authentication against a local shell.
 function fromThePage(req, host, post) {
-  const origin = 'http://' + host
+  const origin = originFor(req, host)
   const site = req.headers['sec-fetch-site']
   const agent = req.headers['user-agent'] ?? ''
   const single = name => req.headersDistinct[name]?.length === 1
-  if (!['127.0.0.1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress) || !single('host') ||
+  if (!localPeer(req) || !single('host') ||
       !single('x-crew-request') || req.headers['x-crew-request'] !== 'approval') return false
-  if (Object.keys(req.headers).some(key => key !== 'x-crew-request' && /^(?:x-|mcp-|authorization$|forwarded$)/.test(key)))
+  if (Object.keys(req.headers).some(key => key !== 'x-crew-request' && /^(?:x-|mcp-|authorization$|forwarded$)/.test(key) &&
+      // The login proxy of hosted mode adds these three.
+      !(identityOf(req) && /^x-forwarded-(?:for|host|proto)$/.test(key))))
     return false
   if (!agent.startsWith('Mozilla/') || /(?:mcp|codex|claude|crew-agent|openai)/i.test(agent)) return false
   if (req.headers.origin !== undefined && (!single('origin') || req.headers.origin !== origin)) return false
@@ -60,13 +67,14 @@ export function createDesignRoutes({workspace, state, adapters, services = {}}) 
       ...(issueError ? {issueError:word(issueError, 'No se pudo leer el ticket.')} : {})}
   }
 
-  async function decide({task, attemptId, action, text, sha256, issueDigest}) {
+  // `person` is who the login proxy of hosted mode signed in, recorded with what they decided.
+  async function decide({task, attemptId, action, text, sha256, issueDigest}, person) {
     const run = await ({
-      answer:() => flowApi.answerDesign({state, task, attemptId, text}),
-      approve:() => flowApi.approveDesign({state, task, attemptId, sha256, issueDigest, origin}),
+      answer:() => flowApi.answerDesign({state, task, attemptId, text, person}),
+      approve:() => flowApi.approveDesign({state, task, attemptId, sha256, issueDigest, origin, person}),
       publish:() => flowApi.publishDesign({state, task, attemptId, origin}),
-      restore:() => flowApi.restoreDesign({state, task, attemptId}),
-      discard:() => flowApi.discardDesign({state, task, attemptId}),
+      restore:() => flowApi.restoreDesign({state, task, attemptId, person}),
+      discard:() => flowApi.discardDesign({state, task, attemptId, person}),
     })[action]()
     const {status, reason, publishError} = run
     // Blocked, or still in design with the plan unpublished, is not a success. The page is told which.
@@ -118,7 +126,7 @@ export function createDesignRoutes({workspace, state, adapters, services = {}}) 
 
   // `failed` is what a route says when the engine's reason has no wording of its own.
   const posts = {
-    '/flow-design-decision':{limit:32768, check:decision, run:decide},
+    '/flow-design-decision':{limit:32768, check:decision, run:decide, signed:true},
     '/new-task':{limit:131072, check:request, run:start, failed:'No se pudo crear la tarea. Revisa la configuración del ' +
       'proyecto en .crew y los pedidos sin terminar antes de volver a intentar.'},
     '/new-task-dismiss':{limit:4096, failed:'No se pudo cerrar el pedido. Actualiza la página y vuelve a intentar.',
@@ -135,6 +143,12 @@ export function createDesignRoutes({workspace, state, adapters, services = {}}) 
     const post = posts[path]
     if (!fromThePage(req, host, Boolean(post))) { req.resume(); return json(403, {error:'Forbidden'}) }
     if (req.method !== (post ? 'POST' : 'GET')) { req.resume(); return json(405, {error:'Method not allowed'}) }
+    // As a flow approval: in hosted mode a design decision also needs the browser session of the same person.
+    const person = identityOf(req)
+    if (post?.signed && person && !authenticateHumanBrowser({workspace, state, origin:originFor(req, host), req})) {
+      req.resume()
+      return json(403, {error:person.approvals ? 'Recarga la página del proyecto para decidir desde Crew.' : approvalsOff})
+    }
     try {
       if (!post) {
         const query = new URLSearchParams(req.url.slice(path.length))
@@ -153,7 +167,7 @@ export function createDesignRoutes({workspace, state, adapters, services = {}}) 
       try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return json(400, {error:'Pedido inválido.'}) }
       const refused = post.check(body)
       if (refused) return refused === 403 ? json(403, {error:'Forbidden'}) : json(400, {error:refused})
-      return json(200, await post.run(body))
+      return json(200, await post.run(body, person?.user))
     } catch (error) {
       // Worded with or without a status: a plain Error of the engine carries the reason too. Unknown text is never shown.
       return json(error.status ?? 500, {...error.detail,

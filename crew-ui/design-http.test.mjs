@@ -13,6 +13,7 @@ import {mockDagu} from '../tests/fixtures/dagu.mjs'
 
 import {designMessage} from './design-messages.mjs'
 import {advanceFlows, startFlow} from './flows.mjs'
+import {markersPresent} from './human-action-guard.mjs'
 import {issueError} from './issue-origin.mjs'
 import {archiveFlowLaunchRecord, readLaunchRecord, writeLaunchRecord} from './operator.mjs'
 import {listJobs, runDue} from './scheduler.mjs'
@@ -61,13 +62,23 @@ function fakeOrigin(project = 'ETP') {
   }
 }
 
-async function fixture(t, {started = true, adapter} = {}) {
-  const workspace = await realpath(await mkdtemp(join(tmpdir(),'crew-design-http-')))
+// `hosted` serves on a private socket behind a login proxy, with its CREW_UI_APPROVALS value.
+async function fixture(t, {started = true, adapter, hosted} = {}) {
+  // A socket path has room for few characters.
+  const workspace = await realpath(await mkdtemp(join(tmpdir(),hosted === undefined ? 'crew-design-http-' : 'cd-')))
   const state = join(workspace,'.crew')
   const previous = {...process.env}
   Object.assign(process.env,{CREW_UI_PORT:'0',CREW_SCHEDULER:'0',HOME:workspace, GIT_CONFIG_NOSYSTEM:'1',
     CLAUDE_CONFIG_DIR:join(workspace,'claude'), CODEX_HOME:join(workspace,'codex')})
   delete process.env.CREW_LAUNCH_ADAPTERS
+  const publicHost = 'crew.localhost:8080'
+  const socket = join(workspace,'ui.sock')
+  if (hosted !== undefined) {
+    // The real hosted server runs without agent markers, and listens only on its socket.
+    for (const name of [...markersPresent(),'CREW_UI_PORT']) delete process.env[name]
+    Object.assign(process.env,{CREW_UI_SOCKET:socket, CREW_UI_ORIGIN:'http://'+publicHost,
+      CREW_UI_ADMIN_USERS:'alice,bob', CREW_UI_APPROVALS:hosted})
+  }
   let server
   t.after(async () => {
     if (server) await server.drain()
@@ -128,8 +139,32 @@ async function fixture(t, {started = true, adapter} = {}) {
   const jobs = async () => (await listJobs(state)).filter(job => job.status === 'pending')
 
   server = await startGlobalUi(workspace,{dev:true,mode:'--claude',designServices:{origin}})
-  const host = 'http://127.0.0.1:'+server.address().port
+  const host = hosted === undefined ? 'http://127.0.0.1:'+server.address().port : 'http://'+publicHost
   const url = host+'/projects/'+createHash('sha256').update(workspace).digest('hex').slice(0,16)+'/'
+  // A request as the gateway forwards it to the socket. An undefined header is not sent.
+  const proxied = (path, {method = 'GET', headers = {}, body} = {}) => new Promise((resolve, reject) => {
+    const sent = {host:publicHost, 'remote-user':'alice', 'x-forwarded-for':'10.0.0.1', 'x-forwarded-host':publicHost,
+      'x-forwarded-proto':'http', 'user-agent':browser, 'sec-fetch-site':'same-origin', 'sec-fetch-mode':'cors',
+      'sec-fetch-dest':'empty', 'x-crew-request':'approval',
+      ...(method === 'GET' ? {} : {origin:'http://'+publicHost, 'content-type':'application/json'}), ...headers}
+    for (const key of Object.keys(sent)) if (sent[key] === undefined) delete sent[key]
+    const call = request({socketPath:socket, path:new URL(url).pathname+path.slice(1), method, headers:sent},response => {
+      const chunks = []
+      response.on('data',chunk => chunks.push(chunk))
+      response.on('end',() => {
+        const text = Buffer.concat(chunks).toString('utf8')
+        let parsed
+        try { parsed = JSON.parse(text) } catch { parsed = text }
+        resolve({status:response.statusCode, headers:response.headers, body:parsed, text})
+      })
+    })
+    call.on('error',reject)
+    call.end(body === undefined ? undefined : JSON.stringify(body))
+  })
+  // The session cookie a person gets by loading the page.
+  const session = async (user = 'alice') => (await proxied('/',{headers:{'remote-user':user, 'sec-fetch-site':'none',
+    'sec-fetch-mode':'navigate', 'sec-fetch-dest':'document', accept:'text/html', 'x-crew-request':undefined}}))
+    .headers['set-cookie']?.[0].split(';')[0]
   const headers = {origin:host,'content-type':'application/json','x-crew-request':'approval','user-agent':browser,
     'sec-fetch-site':'same-origin'}
   const post = async (route, data, extra = {}) => {
@@ -150,14 +185,68 @@ async function fixture(t, {started = true, adapter} = {}) {
   }
   const decide = async (action, extra = {}, more) => post('flow-design-decision',
     {task, attemptId:(await run()).jobId, action, ...extra}, more)
-  return {dagu,workspace,state,url,host,origin,post,get,decide,tick,writePlan,planFile,run,jobs,server}
+  return {dagu,workspace,state,url,host,origin,post,get,decide,tick,writePlan,planFile,run,jobs,server,proxied,session}
 }
+
+test('behind the login proxy a design is read and requested, and decided only with browser approvals enabled',
+  {skip:process.platform === 'win32'}, async t => {
+    const p = await fixture(t,{hosted:'0'})
+    const read = await p.proxied('/flow-design?task='+task)
+    assert.equal(read.status,200,read.text)
+    assert.equal(read.body.message,'How many attempts are allowed?')
+    const before = await p.run()
+    for (const action of ['answer','approve','publish','restore','discard']) {
+      const refused = await p.proxied('/flow-design-decision',{method:'POST',headers:{cookie:await p.session()},
+        body:{task, attemptId:before.jobId, action, ...(action === 'answer' ? {text:'Five'} : {}),
+          ...(action === 'approve' ? {sha256:'0'.repeat(64)} : {})}})
+      assert.equal(refused.status,403,action+' '+refused.text)
+      assert.match(refused.body.error,/desactivadas en este servidor/,action)
+    }
+    assert.deepEqual(await p.run(),before)
+    // A request starts work but decides nothing, like a session started from the page.
+    await p.origin.create({title:'The issue of the waiting design', body:''})
+    const requested = await p.proxied('/new-task',{method:'POST',
+      body:{requestId:'form-0001-abcd', requirement:'Another limit'}})
+    assert.equal(requested.status,200,requested.text)
+    for (const headers of [{'x-forwarded-user':'alice'},{forwarded:'for=10.0.0.1'},{'x-crew-agent':'designer'},
+      {'sec-fetch-site':'cross-site'},{origin:'http://evil.localhost:8080'},{'remote-user':undefined}])
+      assert.equal((await p.proxied('/new-task',{method:'POST', headers,
+        body:{requestId:'form-0002-abcd', requirement:'A third limit'}})).status,403,JSON.stringify(headers))
+  })
+
+test('a hosted design decision needs this person’s session and records the person',
+  {skip:process.platform === 'win32'}, async t => {
+    const p = await fixture(t,{hosted:'1'})
+    const cookie = await p.session()
+    const decide = async (action, extra = {}, headers = {cookie}) => p.proxied('/flow-design-decision',
+      {method:'POST', headers, body:{task, attemptId:(await p.run()).jobId, action, ...extra}})
+    for (const headers of [{}, {cookie, 'remote-user':'bob'}, {cookie:await p.session('bob')}]) {
+      const refused = await decide('answer',{text:'Five'},headers)
+      assert.equal(refused.status,403,refused.text)
+      assert.match(refused.body.error,/Recarga la página/)
+    }
+    const answered = await decide('answer',{text:'Five'})
+    assert.equal(answered.status,200,answered.text)
+    const event = async name => (await p.run()).timeline.findLast(item => item.event === name)
+    assert.equal((await event('human-answer')).person,'alice')
+    const conversation = await json(join(p.state,'flows','design',task+'.json'))
+    assert.equal(conversation.find(turn => turn.by === 'owner').person,'alice')
+
+    await p.writePlan()
+    await p.tick(offer)
+    const shown = (await p.proxied('/flow-design?task='+task)).body
+    const approved = await decide('approve',{sha256:shown.plan.sha256, issueDigest:shown.issueDigest})
+    assert.equal(approved.status,200,approved.text)
+    assert.equal((await event('plan-approved')).person,'alice')
+    const [record] = await json(join(p.state,'approvals','plans',task,'approvals.json'))
+    assert.deepEqual([record.by,record.person],['local-ui','alice'])
+  })
 
 // Each value replaces the header the page sends; undefined removes it.
 const hostile = [
   {'x-crew-request':undefined}, {'x-crew-request':'project-session'},
   {origin:'https://example.invalid'}, {'sec-fetch-site':'cross-site'}, {'sec-fetch-site':'same-site'},
-  {'x-crew-agent':'designer'}, {'mcp-session-id':'fixture'}, {authorization:'Bearer fixture'}, {forwarded:'for=1.2.3.4'},
+  {'x-crew-agent':'designer'}, {'x-forwarded-for':'127.0.0.1'}, {'mcp-session-id':'fixture'}, {authorization:'Bearer fixture'}, {forwarded:'for=1.2.3.4'},
   {'user-agent':'node'}, {'user-agent':'curl/8.0'}, {'user-agent':'Mozilla/5.0 claude-code'},
   {'user-agent':'Mozilla/5.0 (crew-agent)'},
 ]

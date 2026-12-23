@@ -220,7 +220,7 @@ export async function moveBesidePlan({root, path, alone, destination}) {
 }
 
 // Caller holds the task claim. `plan` is read again when the person confirms; `shownSha256` is what they saw.
-export async function approvePlan({state, task, attemptId, plan, shownSha256}) {
+export async function approvePlan({state, task, attemptId, plan, shownSha256, person}) {
   if (!validTask(task) || typeof attemptId !== 'string' || !attemptId) refuse('Invalid plan approval')
   const bytes = Buffer.from(plan.text, 'utf8')
   const sha256 = digest(bytes)
@@ -231,9 +231,10 @@ export async function approvePlan({state, task, attemptId, plan, shownSha256}) {
   // The copy goes first, so a recorded approval always has one.
   await writeAtomic(copyPath(state, task, sha256), bytes, 0o600)
   const entries = await history(state, task)
-  const previous = entries.find(entry => entry.attemptId === attemptId && entry.sha256 === sha256)
+  const previous = entries.find(entry => entry.attemptId === attemptId && entry.sha256 === sha256 && entry.person === person)
   if (previous) return previous
-  const record = {task, attemptId, sha256, at:new Date().toISOString(), by:'local-ui'}
+  // `person` is the signed-in user of hosted mode, as in the history of flow approvals.
+  const record = {task, attemptId, sha256, at:new Date().toISOString(), by:'local-ui', ...(person ? {person} : {})}
   await writeJson(historyPath(state, task), [...entries, record])
   return record
 }

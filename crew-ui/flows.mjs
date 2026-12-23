@@ -1341,6 +1341,8 @@ async function registerHumanWait(state,run,output,last,launch,exit) {
 }
 
 const refuse = (message,status = 409) => { throw Object.assign(Error(message),{status}) }
+// Who the login proxy of hosted mode signed in. On the loopback page there is nobody to name.
+const signedBy = person => person ? {person} : {}
 // Nothing moves on these paths, so the caller must not read the action as done.
 const followed = (reason,outcome) => reason.replace(/\.?$/,'. ' + outcome)
 
@@ -1382,7 +1384,7 @@ async function confirmWait(state,run,attemptId,outcome) {
 
 // Called by the local page only. An answer is owner input for the design: it resumes the same conversation
 // and is read from a file, so nothing in it can approve, authorize or end a stage.
-export async function answerDesign({state,task,attemptId,text,claudeRoot = claudeProjectsRoot()}) {
+export async function answerDesign({state,task,attemptId,text,person,claudeRoot = claudeProjectsRoot()}) {
   if (!name(task) || !uuidPattern.test(attemptId)) refuse('Invalid or stale answer')
   if (!validAnswer(text)) refuse('An answer of 1 to ' + maxText + ' bytes is required',400)
   return withTaskClaim(state,task,async () => {
@@ -1411,9 +1413,9 @@ export async function answerDesign({state,task,attemptId,text,claudeRoot = claud
       await writeJson(file(state,task),run)
     }
     await writeTaskFile(state,run,answerFile(round),text)
-    await recordTurn(state,task,{round,by:'owner',text,at:new Date().toISOString()})
+    await recordTurn(state,task,{round,by:'owner',text,at:new Date().toISOString(),...signedBy(person)})
     record(run,'human-answer',undefined,'local-ui')
-    run.timeline.at(-1).round = round
+    Object.assign(run.timeline.at(-1),{round},signedBy(person))
     let queued
     try { queued = await enqueue(state,run,resume ? '' : run.handoff,true,null,null,status,null,resume) }
     catch (error) {
@@ -1585,7 +1587,7 @@ async function advanceApproved(state,run,origin) {
 const notApproved = 'The plan was not approved.'
 
 // `issueDigest` is the one `designView` returned with what the person is looking at. A run without an issue has none.
-export async function approveDesign({state,task,attemptId,sha256,issueDigest,origin}) {
+export async function approveDesign({state,task,attemptId,sha256,issueDigest,origin,person}) {
   const invalid = 'Invalid or stale approval'
   if (!name(task) || !uuidPattern.test(attemptId) || !hashPattern.test(sha256)) refuse(invalid)
   return withTaskClaim(state,task,async () => {
@@ -1609,7 +1611,7 @@ export async function approveDesign({state,task,attemptId,sha256,issueDigest,ori
         (run.issue && (!shown.issue || digestOf(shown.issue) !== issueDigest)))
       refuse('Review the plan and the issue before approving.')
     // The approval is on record before anything is published.
-    run.planApproval = await approvePlan({state,task,attemptId,plan,shownSha256:sha256})
+    run.planApproval = await approvePlan({state,task,attemptId,plan,shownSha256:sha256,person})
     run.planSummary = run.humanWait.summary
     // Each approval publishes again, so the changes it was shown are applied. Publishing twice writes nothing new.
     if (run.issue) {
@@ -1618,7 +1620,7 @@ export async function approveDesign({state,task,attemptId,sha256,issueDigest,ori
     }
     delete run.publishError
     record(run,'plan-approved',undefined,'local-ui')
-    run.timeline.at(-1).sha256 = sha256
+    Object.assign(run.timeline.at(-1),{sha256},signedBy(person))
     await writeJson(file(state,task),run)
     return advanceApproved(state,run,origin)
   })
@@ -1654,7 +1656,7 @@ async function blockingPath(root,path) {
 }
 
 // Writes back Crew's copy of the approved plan, and continues a stage that was stopped because of it.
-export async function restoreDesign({state,task,attemptId}) {
+export async function restoreDesign({state,task,attemptId,person}) {
   const invalid = 'Invalid or stale restore'
   if (!name(task) || !uuidPattern.test(attemptId)) refuse(invalid)
   return withTaskClaim(state,task,async () => {
@@ -1679,6 +1681,7 @@ export async function restoreDesign({state,task,attemptId}) {
       throw error
     }
     record(run,'plan-restored',undefined,'local-ui')
+    Object.assign(run.timeline.at(-1),signedBy(person))
     if (stopped) return enqueue(state,run,run.handoff,true,null,null,status)
     await writeJson(file(state,task),run)
     return view(run)
@@ -1710,7 +1713,7 @@ async function ownWorktree(state, run, root) {
 }
 
 // Ends a design that nobody will approve. The run file goes last: until then the task key stays taken.
-export async function discardDesign({state,task,attemptId}) {
+export async function discardDesign({state,task,attemptId,person}) {
   const invalid = 'Invalid or stale discard'
   if (!name(task) || (attemptId != null && !uuidPattern.test(attemptId))) refuse(invalid)
   return withTaskClaim(state,task,async () => {
@@ -1734,6 +1737,7 @@ export async function discardDesign({state,task,attemptId}) {
       }
     }
     record(run,'discarded',undefined,'local-ui')
+    Object.assign(run.timeline.at(-1),signedBy(person))
     Object.assign(run,{status:'discarded',reason:''})
     delete run.publishError
     const archive = join(folder(state),'discarded')
