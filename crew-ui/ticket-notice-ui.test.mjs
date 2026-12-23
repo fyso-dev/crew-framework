@@ -127,6 +127,18 @@ test('a blocked ticket shows its status, its cause and the next actions', () => 
   assert.deepEqual(page.notice.all().filter(node => node.role === 'status').map(node => node.className), ['notice-title', 'notice-feedback'])
 })
 
+test('a ticket whose approved plan changed offers the way to its design', () => {
+  const page = fixture(flow({canRestorePlan:true}))
+  let shown = 0
+  page.ctx.crewDesignShow = () => shown++
+  page.render()
+  page.button('Ir al diseño').onclick()
+  assert.equal(shown, 1)
+  const other = fixture()
+  other.render()
+  assert.equal(other.button('Ir al diseño'), undefined)
+})
+
 test('the retry button follows the Flujos condition and wording', () => {
   const without = fixture(flow({canRetry:false}))
   without.render()

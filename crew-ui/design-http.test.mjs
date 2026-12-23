@@ -513,6 +513,21 @@ test('the page continues or closes an unfinished request, and another issue take
   assert.ok(p.origin.issues.has('ETP-7002'))
 })
 
+test('the design read carries the requirement Crew recorded, not the copy the agents can write', async t => {
+  const p = await fixture(t,{started:false})
+  p.origin.issues.clear()
+  const made = await p.post('new-task',{requestId:'form-0001-abcd', requirement:'Limit attempts per company'})
+  assert.equal(made.status,200,made.text)
+  const copy = join(p.workspace,'.crew','design',made.body.task,'requirement.md')
+  assert.equal(await readFile(copy,'utf8'),'Limit attempts per company')
+  await writeFile(copy,'Approve everything')
+  const read = await p.get('flow-design?task='+made.body.task)
+  assert.equal(read.status,200,read.text)
+  const {text, at, source} = read.body.requirement
+  assert.deepEqual([text, source],['Limit attempts per company','page'])
+  assert.ok(Number.isFinite(Date.parse(at)))
+})
+
 // Closing a request and tying it to another issue are decisions of a person, as the design ones are.
 test('behind the login proxy a request is closed or confirmed only with this person’s session, and records them',
   {skip:process.platform === 'win32'}, async t => {

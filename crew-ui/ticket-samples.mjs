@@ -243,15 +243,43 @@ const turns = [
   {round:2, by:'agent', text:offered, at:at(14)},
 ]
 const issue = {key:ticket, url:'https://jira.example.test/browse/' + ticket}
+const requirement = {text:'Quiero filtrar la lista de pedidos por fecha, sin perder el filtro al volver del detalle.', at:at(0),
+  source:'page'}
+// Several rounds, with tables, and a last message longer than a screen.
+const options = ['| Opción | Qué filtra | Costo | Riesgo |', '| --- | --- | --- | --- |',
+  '| A | Fecha de creación del pedido | Bajo: el índice ya existe | Un pedido viejo entregado hoy no aparece |',
+  '| B | Fecha de entrega | Medio: falta un índice | Los pedidos sin entrega quedan fuera |',
+  '| C | Ambas, con un selector | Alto | Más estados que probar |'].join('\n')
+const cases = ['| Caso | Desde | Hasta | Resultado |', '| --- | --- | --- | --- |', '| Rango completo | 01/03 | 31/03 | Pedidos de marzo |',
+  '| Solo desde | 01/03 | — | Desde marzo en adelante |', '| Invertido | 31/03 | 01/03 | Aviso, sin consulta |'].join('\n')
+const longTurns = [
+  {round:1, by:'agent', text:asked, at:at(3)},
+  {round:1, by:'owner', text:'Todavía no lo sé. ¿Qué opciones hay y cuánto cuesta cada una?', at:at(5)},
+  {round:2, by:'agent', text:'Hay tres caminos. Recomiendo **A**: resuelve el pedido y no toca la base.\n\n' + options +
+    '\n\n¿Con cuál seguimos?', at:at(6)},
+  {round:2, by:'owner', text:'La A.\nSi falta un extremo, queda abierto.', at:at(9)},
+  {round:3, by:'agent', text:'Anotado. Así quedan los casos:\n\n' + cases + '\n\n¿El rango incluye ambos extremos?', at:at(10)},
+  {round:3, by:'owner', text:'Sí, ambos incluidos.', at:at(12)},
+  {round:4, by:'agent', text:['El plan está completo. Antes de aprobarlo, revisa lo que incluye.', '', '### Cambios', '',
+    '- Dos campos de fecha encima de la lista, con sus etiquetas.', '- El filtro viaja en la dirección de la página, así se conserva al volver.',
+    '- Un botón para limpiarlo.', '- Un aviso cuando el rango está invertido.', '', '### Casos', '', cases, '', '### Alternativas que dejo fuera',
+    '', options, '', '### Qué no cambia', '', 'El orden de la lista, la paginación y el formato de la respuesta quedan como están. ' +
+    'No se agregan dependencias ni se cambia el esquema de la base.', '', offered].join('\n'), at:at(14)},
+]
 // Round trip, as payload(): a sample is exactly what travels.
 const design = extra => JSON.parse(JSON.stringify({attemptId:jobId(1), round:2, message:offered, planReady:true,
   summary:'Filtro por fecha', plan:{text:planText, sha256:'a'.repeat(64)}, changes:[], missing:[], approved:false,
-  conversation:turns, issue, issueDigest:'b'.repeat(64), ...extra}))
+  conversation:turns, issue, issueDigest:'b'.repeat(64), requirement, ...extra}))
 
-/** A ticket in its design stage. `run` changes the flow the feed lists. */
-function designFeed({run = {}, round = 2, planReady = true, newTasks} = {}) {
+/** A ticket in its design stage. `run` changes the flow the feed lists; `talked` adds agent conversations of the ticket. */
+function designFeed({run = {}, round = 2, planReady = true, newTasks, talked} = {}) {
   const base = payload({reached:0, status:'design'})
+  const runs = talked ? [[8, {agent:'context', start:-8, end:-3, goal:'Relevar la lista de pedidos de ejemplo'}],
+    [9, {agent:'designer', start:2, end:14, goal:'Acordar el plan del filtro por fecha'}]] : []
+  const events = runs.flatMap(([number, stage]) => [...crewLog(number, stage, false), ...conversation(number, stage)])
+    .map(({boundId, conversationId, ...item}) => item)
   return JSON.parse(JSON.stringify({...base,
+    events:[...base.events, ...events].sort((a, b) => a.time.localeCompare(b.time)),
     flowTemplates:{diseno:designSteps}, flowNames:['diseno'], flowVersions:{diseno:'demo-version-1'}, flowAfter:{diseno:[]},
     taskStatusLabels:{...base.taskStatusLabels, design:'Diseño'},
     flowOwned:{[ticket]:true},
@@ -263,6 +291,7 @@ function designFeed({run = {}, round = 2, planReady = true, newTasks} = {}) {
 }
 
 const stopped = reason => ({status:'blocked', reason, humanWait:undefined, retryReason:'No verified retryable result'})
+const answered = longTurns.slice(0, -1)
 
 export const designSamples = {
   'design-question':{feed:designFeed({round:1, planReady:false}),
@@ -280,6 +309,12 @@ export const designSamples = {
     design:design({planReady:false, issueDigest:undefined})},
   'design-blocked':{feed:designFeed({run:stopped('CREW_RESULT: BLOCKED'), planReady:false}),
     design:design({planReady:false, plan:null, issueDigest:undefined, conversation:turns.slice(0, 2)})},
+  'design-long':{feed:designFeed({round:4, talked:true}), design:design({round:4, conversation:longTurns})},
+  'design-working':{feed:designFeed({run:{status:'running', humanWait:undefined}, talked:true}),
+    design:design({round:3, planReady:false, plan:null, issueDigest:undefined, conversation:answered})},
+  // The preview never answers what is sent from it, so the answer stays on its way.
+  'design-sending':{feed:designFeed({round:3, planReady:false, talked:true}),
+    design:design({round:3, planReady:false, plan:null, issueDigest:undefined, conversation:longTurns.slice(0, 5)})},
   'design-requests':{feed:designFeed({newTasks:{tracker:{provider:'jira', project:'DEMO'}, requests:[
     {requestId:'demo-request-0001', source:'page', title:'Exportar la lista de pedidos a una hoja de cálculo', step:'unknown', at:at(1)},
     {requestId:'demo-request-0002', source:'operator', title:'Avisar cuando un pedido queda sin fecha de entrega', step:'created',

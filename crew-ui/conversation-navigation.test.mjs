@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
-import {runInNewContext} from 'node:vm'
+import {runInContext, runInNewContext} from 'node:vm'
 
 const html = await readFile(new URL('./index.html', import.meta.url), 'utf8')
 const section = (start, end) => {
@@ -27,6 +27,10 @@ const source = [
   // The handlers, the hashchange listener and the first render of the page.
   section('threadBack.onclick', 'function renderRunnerVersion'),
 ].join('\n')
+
+// What render() does about a ticket opened while a conversation was open, and whether the ticket has a design.
+const pick = section('  if (followThread && hasLoaded) {', '  supervisorMessages = selected')
+const picking = section('function rememberedThread(', 'function selectTicket(') + section('function hasDesign(run)', 'const designKey')
 
 const uuid = n => '0000000' + n + '-0000-4000-8000-00000000000' + n
 const S1 = uuid(1), S2 = uuid(2)
@@ -129,7 +133,7 @@ const message = (sessionId, n) => ({type:'message', agent:'qa', session:'DEMO-1'
 const thread = (sessionId, count) => ({sessionId, session:'DEMO-1', agent:'qa', run:1,
   events:Array.from({length:count}, (_, n) => message(sessionId, n)), step:{status:'Terminó'}})
 
-function open(hash = list, {nav = browser(hash), loaded = true, live = true, count = 10, ...globals} = {}) {
+function open(hash = list, {nav = browser(hash), loaded = true, live = true, count = 10, picks = false, ...globals} = {}) {
   nav.reset()
   const doc = {active:null}
   const node = (tag = 'div', css = '') => Object.assign(new FakeNode(doc, tag), css && {className:css})
@@ -152,7 +156,7 @@ function open(hash = list, {nav = browser(hash), loaded = true, live = true, cou
       querySelector:selector => byId(selector.slice(1)), querySelectorAll:() => rows},
     element:(tag, text, className) => Object.assign(new FakeNode(doc, tag, text ?? ''), className && {className}),
     requestAnimationFrame:run => run(), setTimeout:() => {},
-    etendo:false, selected:'', chosenSession:'', followThread:false, roleChoice:'', hasLoaded:loaded, closedTickets:new Set(),
+    etendo:false, selected:'', chosenSession:'', followThread:false, pickedThread:'', roleChoice:'', hasLoaded:loaded, closedTickets:new Set(),
     taskKey:key => key, supervisorMessages:[], usage:{}, placements:{}, cache:{native:new Map()},
     threadPane, threadBack, nativeHeading:byId('native-heading'), feed, nativeFeed, nativeTimeline:node(), openSupervisor:node('button'), switchSupervisor:node('button'),
     supervisorForm, supervisorDraft, live:{checked:live}, activity:{checked:true}, conversationRole:{value:''},
@@ -178,9 +182,13 @@ function open(hash = list, {nav = browser(hash), loaded = true, live = true, cou
     // Another ticket's list is another list: its scroll starts over.
     if (drawn !== ctx.selected) feed.scrollTop = 0
     drawn = ctx.selected
-    if (!new URLSearchParams(nav.hash.slice(1)).has('view')) ctx.renderNative(threads, force)
+    if (new URLSearchParams(nav.hash.slice(1)).has('view')) return
+    if (picks) runInContext(pick, ctx)
+    ctx.renderNative(threads, force)
   }
-  runInNewContext(source, ctx)
+  if (picks) Object.assign(ctx, {tickets:[], view:{threads}, lastThreads:new Map(), projectPath:'',
+    sessionStorage:{getItem:() => null, setItem() {}}})
+  runInNewContext(picks ? source + '\n' + picking : source, ctx)
   return {
     ctx, nav, threadPane, feed, nativeFeed, rows, threads, supervisorDraft, supervisorForm,
     node:byId,
@@ -706,4 +714,48 @@ test('data closing the ticket while Volver is under way takes the focus out of t
     page.nav.settle()
     assert.equal(page.focused, expected, where + ', after arriving')
   }
+})
+
+const designFlow = extra => ({task:'DEMO-1', status:'waiting-human', step:1, steps:[{status:'design', interactive:true}, {status:'dev'}], ...extra})
+/** "Nueva tarea" from an open conversation: the address moves to the ticket before the feed has its flow. */
+function newTask() {
+  const flows = []
+  const page = open('#ticket=DEMO-3&session=' + S1, {picks:true, flows})
+  page.nav.location.hash = 'ticket=DEMO-1'
+  page.nav.settle()
+  return {page, flows, arrive(flow = designFlow()) { flows.push(flow); page.refresh() }}
+}
+
+test('a conversation the page picked gives way to the design once the ticket turns out to have one', () => {
+  const {page, arrive} = newTask()
+  assert.equal(page.ctx.chosenSession, 'supervisor')
+  page.focus(page.heading())
+  arrive()
+  assert.equal(page.ctx.chosenSession, '')
+  assert.equal(page.nav.hash, list)
+  assert.equal(page.threadPane.hidden, true)
+  // The focus it held goes to the title of the ticket, from where the composer can take it.
+  assert.equal(page.focused, page.node('heading'))
+})
+
+test('a conversation the person chose, or wrote in, stays when the design appears', () => {
+  const chosen = {
+    'a row':page => page.open(S1),
+    'the supervisor button':page => page.ctx.openSupervisor.onclick(),
+    'typing':page => page.threadPane.oninput(),
+    'its link':page => { page.nav.location.hash = 'ticket=DEMO-1&session=' + S2; page.nav.settle() },
+  }
+  for (const [how, choose] of Object.entries(chosen)) {
+    const {page, arrive} = newTask()
+    choose(page)
+    const session = page.ctx.chosenSession
+    assert.ok(session, how)
+    arrive()
+    assert.equal(page.ctx.chosenSession, session, how)
+    assert.equal(page.threadPane.hidden, false, how)
+  }
+  // A later stage of a design, stopped because its plan changed, leaves the reader where they are.
+  const {page, arrive} = newTask()
+  arrive(designFlow({status:'blocked', step:2, canRestorePlan:true}))
+  assert.equal(page.ctx.chosenSession, 'supervisor')
 })

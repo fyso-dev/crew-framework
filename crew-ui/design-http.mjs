@@ -6,7 +6,7 @@ import * as flowApi from './flows.mjs'
 import {authenticateHumanBrowser} from './human-action-browser.mjs'
 import {validAnswer} from './human-wait.mjs'
 import {issueConfig} from './issue-origin.mjs'
-import {dismissNewTask, newTask, openRequests} from './new-task.mjs'
+import {dismissNewTask, newTask, openRequests, requirementOf} from './new-task.mjs'
 import {identityPattern, uuidPattern} from './operator.mjs'
 import {identityOf, localPeer, originFor} from './request-boundary.mjs'
 import {flowReason} from './ticket-status.mjs'
@@ -68,7 +68,9 @@ export function createDesignRoutes({workspace, state, adapters, services = {}}) 
   async function view(task) {
     const design = await flowApi.designView(state, task, origin ? {origin} : {})
     const {publishError, planError, issueError} = design
-    return {...design,
+    // Only to show it first in the conversation: without its record the design is read the same.
+    const requirement = design.issue && await requirementOf({state, task, key:design.issue.key}).catch(() => undefined)
+    return {...design, ...(requirement ? {requirement} : {}),
       ...(publishError ? {publishError:{...publishError, message:word(publishError.message, 'No se pudo publicar el plan.')}} : {}),
       ...(planError ? {planError:word(planError, 'No se pudo leer el plan.')} : {}),
       ...(issueError ? {issueError:word(issueError, 'No se pudo leer el ticket.')} : {})}
