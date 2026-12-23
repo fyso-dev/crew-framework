@@ -48,11 +48,9 @@ async function destination(context, record, decision) {
       targets.action = {cwd,adapter:adapter.id,agent,model,roleVersion:await actionRoleVersion(state,agent)}
     }
     if (decision === 'run' && record.kind === 'crew-flow') {
-      const {flowAfter,flowTemplates,templateVersion} = await import('./flows.mjs')
-      const {flow} = record.payload
-      const steps = (await flowTemplates(context.state))[flow]
-      if (!steps) throw stale()
-      targets.action = {cwd:context.workspace, flowVersion:templateVersion(steps,(await flowAfter(context.state))[flow])}
+      const {flowSpec,templateVersion} = await import('./flows.mjs')
+      const {steps,after,plan} = await flowSpec(context.state,record.payload.flow)
+      targets.action = {cwd:context.workspace, flowVersion:templateVersion(steps,after,plan)}
     }
     return targets
   } catch { throw stale() }

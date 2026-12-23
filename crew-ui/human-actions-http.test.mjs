@@ -11,6 +11,7 @@ import {getHumanAction,proposeHumanAction} from './human-actions.mjs'
 import {markersPresent} from './human-action-guard.mjs'
 import {digestOf,proposalFields,validateStoredProposal} from './human-action-schema.mjs'
 import {saveFlow} from './flows.mjs'
+import {mockDagu} from '../tests/fixtures/dagu.mjs'
 
 // The queue reader and the terminal opener are recording stubs: no real store is read and no terminal is ever opened.
 const future = '2030-01-01T00:00:00Z'
@@ -320,6 +321,21 @@ test('browser review pins the development role and the flow template before appr
   assert.equal((await p.web('decide',{id:flow.id,decision:'run',token:reviewedFlow.json().token})).status,409)
   assert.equal((await p.read(flow.id)).status,'proposed')
   assert.deepEqual(p.opened,[])
+})
+
+test('browser review pins the plan pattern of an extended flow, so the approved flow starts', {skip:process.platform === 'win32'}, async t => {
+  const p = await ownerBrowser(t)
+  await mockDagu(t,p.state)
+  await writeFile(join(p.state,'agents','reviewer.md'),'# Reviewer\n')
+  await writeFile(join(p.state,'flows.json'),JSON.stringify({planned:{extends:'design',stages:['dev','review'],
+    steps:{dev:{agent:'developer'},review:{agent:'reviewer'}},after:[]}}))
+  const flow = await p.propose({kind:'crew-flow',payload:{flow:'planned',task:'planned-fixture',prompt:'Prepare fixture.'}})
+  const review = await p.review(flow.id,'run')
+  assert.equal(review.status,200)
+  assert.equal((await p.web('decide',{id:flow.id,decision:'run',token:review.json().token})).status,202)
+  await p.drain()
+  const result = await p.read(flow.id)
+  assert.equal(result.status,'done',result.result?.reason)
 })
 
 test('DEV drain preserves in-flight writes and keeps reads until the listener closes',async t => {
