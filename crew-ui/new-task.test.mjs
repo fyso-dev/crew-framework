@@ -384,6 +384,14 @@ test('discarding closes no other request for the same issue', async t => {
   assert.deepEqual((await open(p)).map(item => item.requestId),['earlier-request'])
 })
 
+test('a journal that cannot be read blocks no discard', async t => {
+  const p = await project(t)
+  await p.start()
+  const [name] = await readdir(join(p.state,'new-tasks'))
+  await discardAfterStop(p,() => writeFile(join(p.state,'new-tasks','damaged-request.json'),'{"step":'))
+  assert.equal((await json(join(p.state,'new-tasks',name))).step,'started')
+})
+
 test('a discarded design starts again on the same issue', async t => {
   const p = await project(t)
   await p.start()

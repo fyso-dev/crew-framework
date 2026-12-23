@@ -67,7 +67,6 @@ const designReasons = {
   'Invalid human wait request':'La pregunta del diseñador no es válida.',
   'The plan has no valid approval':'El plan no tiene una aprobación válida.',
   'The approved plan changed':'El plan aprobado cambió. Restáuralo para continuar.',
-  'The saved copy of the published issue is missing or damaged':'Falta la copia del ticket publicado que guarda Crew, o está dañada. No se puede continuar sin ella.',
   'issue.md beside the plan cannot be written':'No se puede escribir issue.md junto al plan. Quita el enlace o la carpeta que ocupa ese nombre y relanza el paso.',
 }
 // What a GitHub Projects sync records in English; its other reasons are already in Spanish.
@@ -119,7 +118,13 @@ export const flowReasons = {
   'Dispatch did not succeed':'No se pudo iniciar la ejecución.',
 }
 // Reasons are untrusted text: an unknown one is returned as recorded, for the caller to render as text.
-export const flowReason = reason => Object.hasOwn(flowReasons,reason) ? flowReasons[reason] : reason
+export function flowReason(reason) {
+  if (Object.hasOwn(flowReasons,reason)) return flowReasons[reason]
+  // The one reason that names a file.
+  const lost = /^The saved copy of the published issue is missing or damaged\. Restore ([^\n]+)$/.exec(reason)
+  return lost ? 'Falta la copia del ticket publicado que guarda Crew, o está dañada, y issue.md ya no conserva ese texto. Restaura ' +
+    lost[1] + ' con el texto publicado y relanza el paso.' : reason
+}
 
 export function retryAction(flow) {
   if (!flow?.canRetry || !flow.attemptId || ['approval','waiting-ci','waiting-human'].includes(flow.status)) return null

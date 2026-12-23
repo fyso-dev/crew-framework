@@ -101,14 +101,15 @@ export async function issueConfig(state) {
   return config
 }
 
-/** The environment for a process that reads issue text or runs project commands. Crew writes the issues itself, so in a
- *  Jira project the token is left out. `role` is given for a flow stage only: one listed in "tokenRoles" keeps it.
- *  A configuration that cannot be read says nothing about the project, so the token is left out then too. */
+/** The environment for a process that reads issue text or runs project commands. Crew writes the issues itself, so the
+ *  token stays only in a project with no "issues" block or with GitHub as its provider; anything else counts as Jira,
+ *  so that a typing mistake or a configuration that cannot be read does not hand it out. `role` is given for a flow
+ *  stage only: one listed in "tokenRoles" keeps it. */
 export async function withoutIssueToken(state, env, role) {
   let issues
-  try { issues = await issuesBlock(state) } catch { issues = {provider:'jira'} }
-  if (issues?.provider !== 'jira') return env
-  if (role !== undefined && Array.isArray(issues.tokenRoles) && issues.tokenRoles.includes(role)) return env
+  try { issues = await issuesBlock(state) } catch { issues = null }
+  if (issues === undefined || issues?.provider === 'github') return env
+  if (role !== undefined && Array.isArray(issues?.tokenRoles) && issues.tokenRoles.includes(role)) return env
   const {JIRA_API_TOKEN, ...rest} = env
   return rest
 }

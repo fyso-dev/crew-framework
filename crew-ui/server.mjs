@@ -41,6 +41,7 @@ import { inspectionBindingChanges, inspectionEventLinks, inspectionRegistryOwner
 import { archiveSession, archiveSessions, archiveView, restoreSession, restoreSessions } from './session-archive.mjs'
 import { createDispatcher, schedulePreview, startScheduler } from './scheduler.mjs'
 import { projectDagu } from './dagu-service.mjs'
+import { withoutIssueToken } from './issue-origin.mjs'
 import { validId as validBoardItem } from './board-policy.mjs'
 import * as humanActionStore from './human-actions.mjs'
 import { actionable, idPattern as humanActionId, publicAction, publicQueue, summarize as summarizeHumanActions } from './human-action-view.mjs'
@@ -284,7 +285,7 @@ function startReviewLinkSync(server, {workspace, state, etendo, dev}) {
             trusted(script,false), trusted(file,false)])).every(Boolean) ||
           !await reviewQueueControl(state) || lifecycle.signal.aborted) return
       await runFile('python3',[script,'sync-links'],
-        {cwd:workspace,timeout:55000,maxBuffer:4096,signal:lifecycle.signal})
+        {cwd:workspace,env:await withoutIssueToken(state,process.env),timeout:55000,maxBuffer:4096,signal:lifecycle.signal})
     } catch { /* Keep previously synchronized links if the adapter is unavailable. */ }
     finally { reviewLinkSyncs.delete(workspace) }
   }
@@ -705,7 +706,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       try {
         req.resume();
         await runFile('python3', [resolve(state,'tools','review-queue.py'), ...(taskAction ? [taskAction[1], taskAction[2]] : [req.url.split('/').at(-1)])],
-          {cwd:workspace,timeout:10000,maxBuffer:4096});
+          {cwd:workspace,env:await withoutIssueToken(state,process.env),timeout:10000,maxBuffer:4096});
         return send(200, 'application/json', JSON.stringify(await reviewQueueControl(state)));
       } catch { return send(500, 'text/plain', 'Queue update failed'); }
     }

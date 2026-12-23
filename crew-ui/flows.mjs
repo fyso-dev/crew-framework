@@ -4,7 +4,7 @@ import { isDeepStrictEqual as same } from 'node:util'
 import { checkRecoveryRoute, terminalEvidence, verifiedBounds } from './flow-recovery.mjs'
 import { constants } from 'node:fs'
 import { lstat, open, readFile, readdir, realpath, rename, rm } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { dirname, join, posix, relative } from 'node:path'
 import { daguUnavailable, endDagu, newDaguRun, syncDagu, validDaguIdentity } from './dagu.mjs'
 import { bindBoard, boardView, stageBoard, syncBoard, verifyBoardCiWait, verifyBoardExit, verifyBoardWait } from './flow-board.mjs'
 import { isCiWait, parseCiWait, pollCiWait, verifyCiHead } from './ci-wait.mjs'
@@ -20,7 +20,7 @@ import { answerFile, besidePlan, conversationFile, hasApprovedPlan, humanRecord,
   readConversation, recordPath, recordTurn, taskRoot, validAnswer, writeConversationCopy,
   writeTaskFile } from './human-wait.mjs'
 import { issueConfig, issueOrigin } from './issue-origin.mjs'
-import { approvePlan, keepIssueText, keptIssueText, missingFields, moveBesidePlan, readPlan, restorePlan } from './plan-approval.mjs'
+import { approvePlan, keepIssueText, keptIssueText, missingFields, moveBesidePlan, readPlan, recoverIssueText, restorePlan } from './plan-approval.mjs'
 import { defaultPlan, interactiveProblem, isExtension, planFor, resolveTemplate, pinnedMark } from './flow-templates.mjs'
 import { latestRun, matchesRunLabel } from './run-label.mjs'
 import { processIdentity } from './processes.mjs'
@@ -799,8 +799,13 @@ async function verifyClaimedJob(state, job, snapshot) {
 async function writeIssueBack(state, run) {
   const sha256 = run.issue?.textSha256
   if (!sha256) return
-  const text = await keptIssueText({state,task:run.task,sha256})
-  if (text === null) throw Error(issueCopyLost)
+  let text = await keptIssueText({state,task:run.task,sha256})
+  if (text === null) {
+    const root = await taskRoot(state,run), path = posix.join(posix.dirname(run.plan),issueFile)
+    text = await recoverIssueText({state,task:run.task,sha256,root,path})
+    // The reason names the file that brings the run back.
+    if (text === null) throw Error(issueCopyLost + '. Restore ' + relative(await realpath(dirname(state)),join(root,path)))
+  }
   try { await writeTaskFile(state,run,issueFile,text) }
   catch (error) {
     if (error.status !== 409) throw error
@@ -824,7 +829,7 @@ async function check(state, run) {
     return stop(state,run,planChanged)
   // Nothing was launched. The person removes what is in the way, or puts the copy back, and retries the stage.
   if (job?.id === jobId && job.status === 'failed' && !Object.hasOwn(job,'result') &&
-      [issueCopyLost,issueUnwritable].includes(job.error)) return stop(state,run,job.error,true)
+      (job.error === issueUnwritable || job.error?.startsWith(issueCopyLost + '. Restore '))) return stop(state,run,job.error,true)
   if (run.ciResume && job?.id === jobId && job.status === 'failed' && !Object.hasOwn(job,'result') &&
       job.nativeId === run.sessionId && job.ciResume?.previousJobId === run.ciResume.previousJobId &&
       Object.values(ciStopReasons).includes(job.error)) return stop(state,run,job.error)
@@ -1700,7 +1705,7 @@ export async function discardDesign({state,task,attemptId}) {
     await rename(recordPath(state,task),stem + '.design.json').catch(missing)
     // A workspace that is gone left nothing behind.
     const root = run.plan && await taskRoot(state,run).catch(() => null)
-    if (root) await moveBesidePlan({root,path:run.plan,destination:stem + '.files'})
+    if (root) await moveBesidePlan({root,path:run.plan,pattern:run.planPattern ?? defaultPlan,destination:stem + '.files'})
     await rm(shownPath(state,task),{force:true})
     await rm(file(state,task))
     // A mark without a run is ignored.

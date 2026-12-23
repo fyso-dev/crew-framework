@@ -7,7 +7,7 @@ import {validAnswer} from './human-wait.mjs'
 import {issueConfig} from './issue-origin.mjs'
 import {dismissNewTask, newTask, openRequests} from './new-task.mjs'
 import {identityPattern, uuidPattern} from './operator.mjs'
-import {flowReasons} from './ticket-status.mjs'
+import {flowReason} from './ticket-status.mjs'
 
 export const designPath = /^\/(?:flow-design(?:\?|$)|flow-design-decision$|new-task$|new-task-dismiss$)/
 
@@ -71,7 +71,7 @@ export function createDesignRoutes({workspace, state, adapters, services = {}}) 
     const {status, reason, publishError} = run
     // Blocked, or still in design with the plan unpublished, is not a success. The page is told which.
     return {task, status,
-      ...(status === 'blocked' ? {reason:Object.hasOwn(flowReasons, reason) ? flowReasons[reason]
+      ...(status === 'blocked' ? {reason:flowReason(reason) !== reason ? flowReason(reason)
         : word(reason, 'El flujo quedó bloqueado.')} : {}),
       ...(status === 'waiting-human' && publishError ? {publishError:{...publishError,
         message:word(publishError.message, 'No se pudo publicar el plan.')}} : {})}

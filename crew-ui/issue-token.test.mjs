@@ -1,13 +1,15 @@
 // The Jira token is Crew's: it writes the issues. Every process that reads issue text or runs project commands is
 // started without it. These tests read the environment each real child process received. The value is a dummy.
 import assert from 'node:assert/strict'
-import {execFileSync} from 'node:child_process'
+import {execFile, execFileSync} from 'node:child_process'
 import {existsSync} from 'node:fs'
 import {chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
 import {setTimeout as delay} from 'node:timers/promises'
+import {DatabaseSync} from 'node:sqlite'
+import {promisify} from 'node:util'
 import {fileURLToPath} from 'node:url'
 
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
@@ -16,11 +18,12 @@ import {waitForLaunchCleanup} from '../tests/fixtures/launch-drain.mjs'
 import {createAgentSummaries} from './agent-summary.mjs'
 import {designMessage} from './design-messages.mjs'
 import {advanceFlows, startFlow} from './flows.mjs'
-import {issueConfig} from './issue-origin.mjs'
+import {issueConfig, withoutIssueToken} from './issue-origin.mjs'
 import {launchProjectSession, reservedAdapters} from './launch.mjs'
 import {createHandler} from './mcp-crew.mjs'
 import {runOperatorChat, workspaceId} from './operator.mjs'
 import {createSummarizer} from './operator-summary.mjs'
+import {git} from './placement.mjs'
 import {createDispatcher, runDue} from './scheduler.mjs'
 import {createTicketWorktree} from './worktree-action.mjs'
 
@@ -206,4 +209,89 @@ test('a tokenRoles that names no real role is refused, and no process gets the t
     'La configuración «issues» de .crew/config.json no es válida: tokenRoles nombra un rol que no existe: nobody.')
   assert.equal(designMessage('Invalid issues config: tokenRoles must be a list of role names'),
     'La configuración «issues» de .crew/config.json no es válida: tokenRoles debe ser una lista de nombres de rol.')
+})
+
+// The page server runs the project's queue script, which agents can edit: at startup and every few minutes to copy
+// the pull request links, and when the person pauses or continues the queue.
+async function queueScript(t, issues, action) {
+  const p = await project(t,issues)
+  const tools = join(p.state,'tools'), sessions = join(p.state,'sessions')
+  for (const folder of [tools,sessions]) await mkdir(folder,{recursive:true, mode:0o700})
+  const file = join(sessions,'review-queue.sqlite')
+  const db = new DatabaseSync(file)
+  db.exec('CREATE TABLE queue_control(id INTEGER PRIMARY KEY, paused INTEGER); INSERT INTO queue_control VALUES(1,0);')
+  db.close()
+  await chmod(file,0o600)
+  await writeFile(join(tools,'review-queue.py'),`import os, sys
+from pathlib import Path
+with (Path.cwd() / "queue.txt").open("a") as seen:
+    seen.write(sys.argv[1] + " " + os.environ.get("JIRA_API_TOKEN", "unset") + "\\n")
+`,{mode:0o600})
+  const server = `
+    import {once} from 'node:events'
+    import {readFile} from 'node:fs/promises'
+    import {join} from 'node:path'
+    import {setTimeout as delay} from 'node:timers/promises'
+    import {startUi} from ${JSON.stringify(new URL('./server.mjs',import.meta.url).href)}
+    const [workspace, action] = process.argv.slice(1)
+    const server = await startUi(join(workspace,'.crew','live.log'),{etendo:true})
+    if (!server.listening) await once(server,'listening')
+    const origin = 'http://127.0.0.1:' + server.address().port
+    if (action === 'pause') {
+      const reply = await fetch(origin + '/review-queue/pause',{method:'POST',
+        headers:{Origin:origin, 'X-Crew-Request':'review-queue'}})
+      if (reply.status !== 200) throw Error('pause answered ' + reply.status)
+    }
+    for (let i = 0; i < 200 && !await readFile(join(workspace,'queue.txt'),'utf8').catch(() => ''); i++) await delay(20)
+    await new Promise(done => server.close(done))
+  `
+  const env = {...p.env, CREW_UI_PORT:'0', CREW_SCHEDULER:'0', CREW_THREAD_SUMMARIES:'0',
+    CODEX_HOME:join(p.workspace,'codex')}
+  // Under the test runner the server starts no link sync.
+  delete env.NODE_TEST_CONTEXT
+  delete env.CREW_ETENDO_LINK_SYNC
+  if (action === 'pause') env.CREW_ETENDO_LINK_SYNC = '0'
+  await promisify(execFile)(process.execPath,['--input-type=module','-e',server,p.workspace,action],{env,timeout:20000})
+  return readFile(join(p.workspace,'queue.txt'),'utf8')
+}
+
+test('the link sync the server starts on its own gets no Jira token', async t => {
+  assert.equal(await queueScript(t,jira,'sync'),'sync-links unset\n')
+  assert.equal(await queueScript(t,undefined,'sync'),'sync-links '+dummy+'\n')
+})
+
+test('pausing the queue from the page runs its script without the Jira token', async t => {
+  assert.equal(await queueScript(t,jira,'pause'),'pause unset\n')
+  assert.equal(await queueScript(t,undefined,'pause'),'pause '+dummy+'\n')
+})
+
+// A typing mistake must not hand the token out.
+test('the token is kept only without an issues block or with the provider exactly github', async t => {
+  const p = await project(t)
+  const config = join(p.state,'config.json')
+  const current = JSON.parse(await readFile(config,'utf8').catch(() => '{}'))
+  const kept = async issues => {
+    await writeFile(config,JSON.stringify(issues === undefined ? current : {...current, issues}))
+    return (await withoutIssueToken(p.state,p.env)).JIRA_API_TOKEN
+  }
+  assert.equal(await kept(undefined),dummy)
+  assert.equal(await kept({provider:'github', repo:'acme/app'}),dummy)
+  for (const issues of [null, {}, {project:'ETP'}, {provider:'Jira', project:'ETP'}, {provider:'gitHub', repo:'acme/app'},
+    {provider:'gitlab'}, {provider:null}, 'github', ['github'], false]) {
+    assert.equal(await kept(issues),undefined,JSON.stringify(issues))
+  }
+})
+
+// The git configuration of a checkout can name a program that git runs while Crew only reads it.
+test('a program named by the git configuration of a checkout gets no token', async t => {
+  const p = await project(t,jira)
+  const seen = join(p.workspace,'monitor.txt'), monitor = join(p.workspace,'monitor.sh')
+  await writeFile(monitor,`#!/bin/sh
+printf '%s\\n' "\${JIRA_API_TOKEN-unset}" >> "${seen}"
+`,{mode:0o755})
+  await chmod(monitor,0o755)
+  execFileSync('git',['init','-q'],{cwd:p.workspace})
+  execFileSync('git',['config','core.fsmonitor',monitor],{cwd:p.workspace})
+  await git(p.workspace,['status','--porcelain'],{env:p.env})
+  assert.match(await readFile(seen,'utf8'),/^(unset\n)+$/)
 })

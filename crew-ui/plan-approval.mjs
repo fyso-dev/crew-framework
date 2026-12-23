@@ -53,9 +53,9 @@ async function readRegular(file, max = maxPlan) {
   } finally { await handle.close() }
 }
 
-async function planBytes(root, path) {
+async function planBytes(root, path, max) {
   const file = await locate(root, path)
-  const {bytes, info} = await readRegular(file)
+  const {bytes, info} = await readRegular(file, max)
   // A second name could expose a file from outside the root; a parent swapped after the walk would too.
   if (info.nlink !== 1 || await realpath(file) !== file) refuse('Unsafe plan path')
   return bytes
@@ -195,9 +195,10 @@ export async function checkBesidePlan({root, path, name}) {
 // Besides the plan itself, what a run leaves there for its own agents to read.
 const leftBeside = /^(?:answer-\d+|conversation|issue)\.md$/i
 
-/** Moves the plan of a discarded run and what goes with it into `destination`, so the next run of the task does not read
- *  them. Nothing is deleted and no link is followed; a plan folder that cannot be used safely is left as it is. */
-export async function moveBesidePlan({root, path, destination}) {
+/** Moves the plan of a discarded run into `destination`, so the next run of the task does not read it. Its neighbours go
+ *  with it when the folder of `pattern` is the task's own; a shared folder holds other tasks' files under those names.
+ *  Nothing is deleted and no link is followed; a plan folder that cannot be used safely is left as it is. */
+export async function moveBesidePlan({root, path, pattern, destination}) {
   let folder
   try {
     folder = dirname(await locate(root, path))
@@ -206,9 +207,9 @@ export async function moveBesidePlan({root, path, destination}) {
     if (error.status === 409 || error.code === 'ENOENT' || error.code === 'ENOTDIR') return
     throw error
   }
-  const plan = basename(path).toLowerCase()
+  const plan = basename(path).toLowerCase(), own = posix.dirname(pattern).includes('{task}')
   for (const name of await readdir(folder)) {
-    if (name.toLowerCase() !== plan && !leftBeside.test(name)) continue
+    if (name.toLowerCase() !== plan && !(own && leftBeside.test(name))) continue
     await mkdir(destination, {recursive:true, mode:0o700})
     // A repeated discard never writes over what an earlier one moved.
     let target = join(destination, name)
@@ -270,6 +271,20 @@ export async function keptIssueText({state, task, sha256}) {
     if (error.status === 409 || error.code === 'ENOENT' || error.code === 'ENOTDIR') return null
     throw error
   }
+}
+
+/** The file beside the plan stands in for a lost copy while it still holds the recorded text, which is then kept again.
+ *  Null when it does not. */
+export async function recoverIssueText({state, task, sha256, root, path}) {
+  let bytes
+  try { bytes = await planBytes(root, path, maxHistory) } catch (error) {
+    if (error.status === 409 || error.code === 'ENOENT' || error.code === 'ENOTDIR') return null
+    throw error
+  }
+  if (digest(bytes) !== sha256) return null
+  const text = utf8.decode(bytes)
+  await keepIssueText({state, task, text})
+  return text
 }
 
 /** False for anything that is not the approved plan; unexpected I/O failures still throw. */

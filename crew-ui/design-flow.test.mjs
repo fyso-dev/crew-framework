@@ -652,19 +652,46 @@ test('issue.md replaced by a link stops the flow, writes through nothing and can
   assert.equal((await p.view()).status,'completed')
 })
 
-test('a lost or altered copy of the published issue stops the flow', async t => {
+const lostCopy = async p => {
+  const [copy] = await copies(p)
+  return join(p.state,'approvals','plans',task,copy)
+}
+
+test('a lost or altered copy of the published issue is saved again from an intact issue.md', async t => {
   for (const damage of [path => rm(path), path => writeFile(path,'# Weaker criteria\n')]) {
     const p = await reviewing(t)
-    const [copy] = await copies(p)
-    const path = join(p.state,'approvals','plans',task,copy)
+    const path = await lostCopy(p)
     assert.equal(await readFile(path,'utf8'),p.published)
     await damage(path)
+    assert.equal(await judged(p),p.published)
+    assert.equal(await readFile(path,'utf8'),p.published)
+    assert.equal((await p.view()).status,'completed')
+  }
+})
+
+test('with the copy and issue.md both lost the flow stays blocked and names the file to restore', async t => {
+  const p = await reviewing(t)
+  const path = await lostCopy(p), file = '.crew/design/'+task+'/issue.md'
+  await rm(path)
+  // A link is not read, even to the right text.
+  const outside = join(p.workspace,'outside.md')
+  await writeFile(outside,p.published)
+  for (const damage of [() => writeFile(issueText(p),'# Weaker criteria\n'),
+    async () => { await rm(issueText(p)); await symlink(outside,issueText(p)) }, () => rm(issueText(p))]) {
+    await damage()
+    const before = await p.view()
+    if (before.status === 'blocked') await retryFlow({state:p.state,task,attemptId:before.attemptId,source:'ui'})
     assert.equal(await judged(p),undefined)
     const view = await p.view()
-    assert.deepEqual([view.status,view.reason,view.step],
-      ['blocked','The saved copy of the published issue is missing or damaged',3])
-    assert.equal(flowReason(view.reason),'Falta la copia del ticket publicado que guarda Crew, o está dañada. No se puede continuar sin ella.')
+    assert.deepEqual([view.status,view.step,view.canRetry,view.reason],
+      ['blocked',3,true,'The saved copy of the published issue is missing or damaged. Restore '+file])
+    assert.equal(flowReason(view.reason),'Falta la copia del ticket publicado que guarda Crew, o está dañada, y issue.md ya no conserva ese texto. Restaura '+file+' con el texto publicado y relanza el paso.')
   }
+  await writeFile(join(p.workspace,file),p.published)
+  await retryFlow({state:p.state,task,attemptId:(await p.view()).attemptId,source:'ui'})
+  assert.equal(await judged(p),p.published)
+  assert.equal(await readFile(path,'utf8'),p.published)
+  assert.equal((await p.view()).status,'completed')
 })
 
 test('a second approval replaces the text later stages are given', async t => {
@@ -1062,6 +1089,21 @@ test('discard moves the plan and the answers aside with the run', async t => {
   await p.start()
   await p.tick(() => 'Again?\nCREW_RESULT: WAIT_HUMAN\n')
   assert.equal((await p.show()).plan,null)
+})
+
+// A folder that several tasks share holds other tasks' files under the same names.
+test('discard moves only the plan out of a folder that tasks share', async t => {
+  const p = await project(t,{definition:{...designed, plan:'docs/{task}.md'}})
+  await p.start()
+  await p.tick(() => 'Which limit?\nCREW_RESULT: WAIT_HUMAN\n')
+  await p.answer('Per company')
+  const folder = join(p.workspace,'docs')
+  await p.tick(() => 'Still thinking.\nCREW_RESULT: WAIT_HUMAN\n')
+  for (const name of [task+'.md','conversation.md','issue.md']) await writeFile(join(folder,name),'Text')
+  const {dagu} = await p.run()
+  await p.discard()
+  assert.deepEqual((await readdir(folder)).sort(),['answer-1.md','conversation.md','issue.md'])
+  assert.deepEqual(await readdir(join(p.state,'flows','discarded',task+'-'+dagu.runId+'.files')),[task+'.md'])
 })
 
 test('discard follows no link while it moves the plan aside', async t => {

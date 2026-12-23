@@ -191,7 +191,8 @@ export async function settleDiscarded({state, run}) {
   for (const name of await readdir(join(state, 'new-tasks')).catch(error => { if (error.code !== 'ENOENT') throw error; return [] })) {
     const id = name.slice(0, -5)
     if (!name.endsWith('.json') || !requestPattern.test(id)) continue
-    const journal = await readRecord(join(state, 'new-tasks', name))
+    // Another request's damaged journal is no reason to refuse this discard.
+    const journal = await readRecord(join(state, 'new-tasks', name)).catch(() => null)
     if (journal?.task === run.task && journal.key === run.issue.key && journal.provisionedAt <= run.createdAt &&
         !(last?.journal.provisionedAt >= journal.provisionedAt)) last = {id, journal}
   }
