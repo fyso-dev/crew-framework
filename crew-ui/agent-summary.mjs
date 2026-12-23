@@ -43,7 +43,7 @@ export function createAgentSummaries({state,env = process.env,timing = agentSumm
         const hash = createHash('sha256').update(job.input).digest('base64url')
         const prior = cache[job.id]
         if (prior?.hash === hash) { cache[job.id] = {...prior,key:job.key}; continue } // input did not change: no call
-        const result = await runSummary({kind:'agent',id:job.id,input:job.input,env})
+        const result = await runSummary({kind:'agent',id:job.id,input:job.input,state,env})
         if (result?.capped) break
         skipped.add(job.id+':'+job.key)
         if (!result) continue

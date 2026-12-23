@@ -4,6 +4,7 @@ import {spawn} from 'node:child_process'
 import {mkdirSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {withoutIssueToken} from './issue-origin.mjs'
 import {claudeBinary,harnessEnv} from './operator.mjs'
 
 export const summaryModel = 'haiku'
@@ -75,13 +76,13 @@ function ask(input,env) {
 }
 
 /** Shared queue, concurrency 1. Resolves {title,summary,ms,cost?}, {capped:true} when the hourly cap is spent, or null on failure. */
-export function runSummary({kind,id,input,env = process.env}) {
+export function runSummary({kind,id,input,state,env = process.env}) {
   const turn = chain.then(async () => {
     const now = Date.now()
     while (calls.length && now-calls[0] > 3600000) calls.shift()
     if (calls.length >= summaryHourlyCap) { summaryStats.capped++; return {capped:true} }
     calls.push(now)
-    const {value,ms} = await ask(String(input).slice(0,summaryInputChars),env)
+    const {value,ms} = await ask(String(input).slice(0,summaryInputChars),await withoutIssueToken(state,env))
     console.error(`Crew summary [${kind} ${String(id).slice(0,8)}] ${value ? 'ok' : 'failed'} ${ms} ms${value?.cost !== undefined ? ' $' + value.cost.toFixed(5) : ''} (${calls.length}/${summaryHourlyCap} this hour)`)
     return value && {...value,ms}
   })

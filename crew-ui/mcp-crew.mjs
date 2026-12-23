@@ -10,6 +10,7 @@ import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { handleProposal, humanActionDefinition, humanActionSummary, sessionTargetFor } from './human-action-mcp.mjs'
+import { withoutIssueToken } from './issue-origin.mjs'
 import { isStewardSession, stewardSessionNames } from './steward-sessions.mjs'
 
 import {
@@ -402,7 +403,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
               outsideWorktree:sessions.filter(item => item.placement.state === 'outside').map(item => ({sessionId:item.sessionId, path:item.placement.path})),
               worktree:target.error ? {ready:false, error:target.error, code:target.code, create:'crew_create_worktree'} : {ready:true, path:target.worktree, cwd:target.cwd}}
             if (target.error) return text({...base, adapter:'No adapter status: the ticket has no usable worktree', creation:await readWorktreeJournal(state, at)})
-            return text({...base, adapter:await adapterStatus(workspace, at, target.cwd, env)})
+            return text({...base, adapter:await adapterStatus(workspace, at, target.cwd, await withoutIssueToken(state, env))})
           }
           const ui = await readUiState(state, project)
           return text({project:basename(workspace), workspace, etendo, launchAdapters:adapters.ids(), ...(etendo ? {readyTickets:await readyLaunchTickets(workspace), staleTasks:(await taskLocks(state)).filter(item => item.state === 'stale').map(({ticket:at, kind, cause, pid, sessionId}) => ({ticket:at, kind, cause, pid, sessionId})),

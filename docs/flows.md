@@ -62,6 +62,16 @@ A designer that returns after a rejection can finish with `CREW_RESULT: OK` only
 
 The security level of an approval is that of [action approvals](#human-approval-for-one-action): a same-origin check in the local page. It keeps out agents that use Crew's normal channels. It is not authentication against a process with shell access on the same machine.
 
+### The Jira token
+
+With `provider: jira`, Crew alone writes the issues, so it starts these processes without `JIRA_API_TOKEN` in their environment: flow stage agents, standalone sessions, the model that writes conversation summaries, the `bin/worktree` script and the `bin/crew <ticket> status` command. A project with no `issues` block, or with `provider: github`, passes the environment on as before. When `.crew/config.json` cannot be read, the token is left out.
+
+- A stage that has to read Jira itself, for example with the `jira` command, is listed in `issues.tokenRoles`: a list of role names whose flow stage agents keep the token. It is empty by default and accepts only configured roles. A standalone session of a listed role gets no token. The token is the same one Crew writes with, so a listed role can write too.
+- The operator turn keeps the token. Its Crew MCP process creates the issue for `crew_new_task`, and that process can only inherit what the turn has: passing it there alone would mean writing it to a file or an argument. The operator reads issue text, so this is a real limit.
+- A Crew server started from a session without the token cannot reach Jira. Start it from the owner's terminal.
+
+This removes the token from the environment and nothing else. It is not a boundary against a process running as the same user: that process can read the user's own configuration, such as the files of the `jira` tool, the shell profile or the keychain, and can edit `.crew/config.json`.
+
 ## Outcomes and manual retries
 
 ```mermaid

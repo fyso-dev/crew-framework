@@ -1,7 +1,7 @@
 // Where a task's issue lives. Crew calls the tracker itself, never an agent, so no worker needs write access to Jira or
 // GitHub. Whatever a tracker returns is untrusted data: it is handed back as values and never reaches a command line.
 import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { githubProvider } from './issue-github.mjs'
 import { jiraProvider } from './issue-jira.mjs'
@@ -61,9 +61,12 @@ function validConfig(issues) {
   if (!plain(issues)) throw invalid('"issues" must be an object')
   if (!Object.hasOwn(providers, issues.provider)) throw invalid('provider must be "jira" or "github"')
   const {own, pattern} = providers[issues.provider]
-  const unknown = Object.keys(issues).find(key => !['provider', own, 'defaults', 'required', 'language'].includes(key))
+  // Only Jira has a token to keep.
+  const allowed = ['provider', own, 'defaults', 'required', 'language', ...(issues.provider === 'jira' ? ['tokenRoles'] : [])]
+  const unknown = Object.keys(issues).find(key => !allowed.includes(key))
   if (unknown) throw invalid('unknown key ' + unknown)
-  const {provider, defaults = {}, required = [], language = 'es'} = issues
+  const {provider, defaults = {}, required = [], language = 'es', tokenRoles} = issues
+  if (tokenRoles !== undefined && !words(tokenRoles)) throw invalid('tokenRoles must be a list of role names')
   if (typeof issues[own] !== 'string' || !pattern.test(issues[own])) throw invalid(own + ' is missing or malformed')
   if (!plain(defaults) || Object.entries(defaults).some(([key, value]) =>
     key === 'labels' ? !words(value) : !['type', 'parent'].includes(key) || !word(value))) {
@@ -71,19 +74,43 @@ function validConfig(issues) {
   }
   if (!words(required) || !required.every(field => requiredField.test(field))) throw invalid('unknown required field')
   if (!word(language)) throw invalid('language must be a text')
-  return {provider, [own]:issues[own], defaults, required, language}
+  return {provider, [own]:issues[own], defaults, required, language, ...(tokenRoles ? {tokenRoles} : {})}
+}
+
+// The "issues" value of the project configuration, as written.
+async function issuesBlock(state) {
+  let text
+  try { text = await readFile(join(state, 'config.json'), 'utf8') } catch (error) {
+    if (error.code === 'ENOENT') return undefined
+    throw error
+  }
+  try { return JSON.parse(text)?.issues } catch { throw invalid('config.json is not valid JSON') }
 }
 
 /** The project's issue origin, or null when the project declares none. */
 export async function issueConfig(state) {
-  let text
-  try { text = await readFile(join(state, 'config.json'), 'utf8') } catch (error) {
-    if (error.code === 'ENOENT') return null
-    throw error
+  const issues = await issuesBlock(state)
+  if (issues === undefined) return null
+  const config = validConfig(issues)
+  if (config.tokenRoles?.length) {
+    const {developmentRoles} = await import('./operator.mjs')
+    const roles = await developmentRoles(dirname(state))
+    const unknown = config.tokenRoles.find(role => !roles.includes(role))
+    if (unknown !== undefined) throw invalid('tokenRoles names an unknown role: ' + unknown)
   }
+  return config
+}
+
+/** The environment for a process that reads issue text or runs project commands. Crew writes the issues itself, so in a
+ *  Jira project the token is left out. `role` is given for a flow stage only: one listed in "tokenRoles" keeps it.
+ *  A configuration that cannot be read says nothing about the project, so the token is left out then too. */
+export async function withoutIssueToken(state, env, role) {
   let issues
-  try { issues = JSON.parse(text)?.issues } catch { throw invalid('config.json is not valid JSON') }
-  return issues === undefined ? null : validConfig(issues)
+  try { issues = await issuesBlock(state) } catch { issues = {provider:'jira'} }
+  if (issues?.provider !== 'jira') return env
+  if (role !== undefined && Array.isArray(issues.tokenRoles) && issues.tokenRoles.includes(role)) return env
+  const {JIRA_API_TOKEN, ...rest} = env
+  return rest
 }
 
 // Trackers choose their own line endings and spacing; only the lines with content are compared.

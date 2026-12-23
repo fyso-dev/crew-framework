@@ -7,6 +7,7 @@ import { lstat, mkdir, readFile, realpath } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { join } from 'node:path'
 
+import { withoutIssueToken } from './issue-origin.mjs'
 import { acquireLock, area, harnessEnv, ticketPattern, writeJson } from './operator.mjs'
 import { launchTarget, within } from './placement.mjs'
 import { bounded } from './redact.mjs'
@@ -41,6 +42,7 @@ export async function createTicketWorktree({workspace, state, ticket, dryRun = f
   const ready = await launchTarget(workspace, ticket).catch(error => ({error}))
   if (!ready.error) return {ticket, status:'exists', created:false, worktree:ready.worktree, cwd:ready.cwd, note:'The worktree already exists and was kept unchanged.'}
   const {root, path} = await script(workspace)
+  const childEnv = await withoutIssueToken(state, harnessEnv(env))
   const target = join(root, 'worktrees', ticket)
   const present = await lstat(target).catch(() => null)
   const journal = await readWorktreeJournal(state, ticket)
@@ -55,7 +57,7 @@ export async function createTicketWorktree({workspace, state, ticket, dryRun = f
   }
   if (!['no_worktree'].includes(ready.error.code)) throw ready.error
   if (dryRun) {
-    const output = await execute(path, [ticket, '--dry-run'], {cwd:root, env, timeoutMs:120000})
+    const output = await execute(path, [ticket, '--dry-run'], {cwd:root, env:childEnv, timeoutMs:120000})
     return {ticket, status:'dry_run', created:false, exitCode:output.code, output:output.text, note:'Preview only: nothing was created.'}
   }
   const lock = await acquireLock(state, ticket, process.pid, 'worktree-' + ticket, {cwd:root})
@@ -64,7 +66,7 @@ export async function createTicketWorktree({workspace, state, ticket, dryRun = f
   try {
     await mkdir(area(state), {recursive:true, mode:0o700})
     await writeJson(journalPath(state, ticket), {ticket, status:'running', startedAt:new Date(started).toISOString(), by:process.pid})
-    const output = await execute(path, [ticket], {cwd:root, env, timeoutMs, onSpawn:pid => lock.set(pid).catch(() => {})})
+    const output = await execute(path, [ticket], {cwd:root, env:childEnv, timeoutMs, onSpawn:pid => lock.set(pid).catch(() => {})})
     const done = {ticket, startedAt:new Date(started).toISOString(), durationMs:Date.now() - started, exitCode:output.code, output:output.text}
     if (output.code !== 0) {
       await writeJson(journalPath(state, ticket), {...done, status:'failed'})
@@ -87,7 +89,7 @@ export async function createTicketWorktree({workspace, state, ticket, dryRun = f
 function execute(program, args, {cwd, env, timeoutMs, onSpawn}) {
   return new Promise(resolveRun => {
     // Own process group (detached): a Crew restart does not abort a creation half way, and a timeout stops the whole group.
-    const child = spawn(program, args, {cwd, env:harnessEnv(env), stdio:['ignore', 'pipe', 'pipe'], detached:true})
+    const child = spawn(program, args, {cwd, env, stdio:['ignore', 'pipe', 'pipe'], detached:true})
     onSpawn?.(child.pid)
     let text = '', timedOut = false
     const add = chunk => { text = (text + chunk).slice(-16000) }

@@ -19,6 +19,7 @@ import {
 import { contained, createAdapterRegistry, etendoAdapter, genericAdapter, loadAdapters } from './launch-adapters.mjs'
 import { extensionUse } from './flow-templates.mjs'
 import { claudeProjectsRoot, launchTarget } from './placement.mjs'
+import { withoutIssueToken } from './issue-origin.mjs'
 import { processIdentity } from './processes.mjs'
 import { restoreSession } from './session-archive.mjs'
 import { isStewardSession, stewardSessionNames, stewardSettings } from './steward-sessions.mjs'
@@ -245,11 +246,12 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
     const flowJobId = flow && flowJob?.flow === true ? flowJob.id : undefined
     if (priorLaunch) await archiveFlowLaunchRecord(state,previousJobId,previousLaunch)
     const outputFlags = flowJobId ? constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK : 'a'
+    const childEnv = await withoutIssueToken(state, harnessEnv(env, {...(run.env ?? {}), CREW_AGENT:agent, CREW_MODEL:model, CREW_REQUIRE_CWD_WITHIN:root}), flow ? agent : undefined)
     const log = await open(join(state, 'operator-chat', `${scope}-${id}.log`), outputFlags, 0o600)
     let offsets, child
     try {
       if (flowJobId) offsets = {outputOffset:await fileSize(log), liveLogOffset:await liveLogSize(state)}
-      child = spawn(run.program, run.args, {cwd, env:harnessEnv(env, {...(run.env ?? {}), CREW_AGENT:agent, CREW_MODEL:model, CREW_REQUIRE_CWD_WITHIN:root}), detached:true, stdio:['pipe', log.fd, log.fd]})
+      child = spawn(run.program, run.args, {cwd, env:childEnv, detached:true, stdio:['pipe', log.fd, log.fd]})
     } finally { await log.close() }
     child.on('error', () => lock.release())
     child.on('close', () => { void lock.release(); void removeReviewConfig() })

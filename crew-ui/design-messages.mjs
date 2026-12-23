@@ -183,11 +183,14 @@ const configReasons = {
   'defaults accepts type, parent and a list of labels':'defaults admite type, parent y una lista de labels',
   'unknown required field':'required nombra un campo desconocido',
   'language must be a text':'language debe ser un texto',
+  'tokenRoles must be a list of role names':'tokenRoles debe ser una lista de nombres de rol',
 }
 function configReason(reason) {
   if (Object.hasOwn(configReasons, reason)) return configReasons[reason]
   const unknown = /^unknown key (\w+)$/.exec(reason)
   if (unknown) return 'clave desconocida «' + unknown[1] + '»'
+  const role = /^tokenRoles names an unknown role: ([\w.-]+)$/.exec(reason)
+  if (role) return 'tokenRoles nombra un rol que no existe: ' + role[1]
   const malformed = /^(project|repo) is missing or malformed$/.exec(reason)
   if (malformed) return 'falta «' + malformed[1] + '» o está mal escrito'
 }
