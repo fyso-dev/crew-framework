@@ -65,7 +65,7 @@ crew dagu --use-private
 
 **Changing services.** Each new run records whether an external or the private service owns it, without URL or credentials. A run is never looked up or recreated on the other kind. A private run in a project that now uses an external service stops as `blocked` and says why. An open external run in a project that returned to the private service is kept as it is, with the reason, and continues when a server has the settings again. Runs without this record belong to the private service. Two external services are not told apart: if the URL changes to a different one, open runs are missing there and block.
 
-**Designs.** A stage that waits for a person parks and resumes on an external Dagu as on the private one. Only a server with the settings can answer, approve, publish or discard such a design; another one says so and changes nothing. A blocked design that the private service left behind can still be discarded, without asking the external one about it.
+**Designs.** A stage that waits for a person parks and resumes on an external Dagu as on the private one. Only a server with the settings can answer, approve, publish or discard such a design; another one says so and changes nothing. A blocked design that the private service left behind can still be discarded, without asking the external one about it. The opposite is refused: after `crew dagu --use-private`, a design that ran on the external Dagu cannot be discarded, and its task key stays taken, until a server has the external settings again.
 
 ## Lifecycle and recovery
 
