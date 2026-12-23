@@ -242,8 +242,13 @@ export async function validateProposal(args, {workspace, state, now = Date.now()
     if (!(await developmentRoles(workspace)).includes(clean.payload.agent)) fail('payload.agent must be a configured development role')
   }
   if (clean.kind === 'crew-flow') {
-    const {listFlows} = await import('./flows.mjs')
-    if (!(await listFlows(state).catch(() => [])).includes(clean.payload.flow)) fail('payload.flow is not a configured flow')
+    const {flowSpec,listFlows} = await import('./flows.mjs')
+    const {issueConfig} = await import('./issue-origin.mjs')
+    const {flow} = clean.payload
+    if (!(await listFlows(state).catch(() => [])).includes(flow)) fail('payload.flow is not a configured flow')
+    // A proposal carries no issue, so the start of this flow would be refused only after the owner approved it.
+    if ((await flowSpec(state, flow)).steps.some(step => step.interactive) && await issueConfig(state))
+      fail('payload.flow starts from a requirement in this project: use Nueva tarea on the Crew page or crew_new_task')
   }
   return clean
 }

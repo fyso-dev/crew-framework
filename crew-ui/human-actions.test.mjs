@@ -214,6 +214,19 @@ test('crew-session and crew-flow payloads reuse the launcher validation', () => 
   }
 }))
 
+test('an interactive template of a project with an issue origin is proposed from a requirement, not as a flow', () => withProject(async project => {
+  writeFileSync(join(project.state, 'agents', 'reviewer.md'), 'Reviewer\n')
+  writeFileSync(join(project.state, 'flows.json'), JSON.stringify({build: [{status: 'dev', agent: 'developer'}],
+    planned: {extends: 'design', stages: ['design', 'dev'], after: []}}))
+  const flow = {flow: 'planned', task: 'ticket-11', prompt: 'Build it.'}
+  const offer = () => proposal({kind: 'crew-flow', title: 'design it', payload: flow})
+  // Without an issue origin the design starts from the prompt, as any flow.
+  assert.deepEqual((await propose(project, offer())).payload, flow)
+  writeFileSync(join(project.state, 'config.json'), JSON.stringify({issues: {provider: 'github', repo: 'acme/app'}}))
+  await refuses(project, proposal({kind: 'crew-flow', title: 'design again', payload: {...flow, task: 'ticket-12'}}), /Nueva tarea.*crew_new_task/)
+  assert.ok((await propose(project, proposal({kind: 'crew-flow', title: 'build only', payload: {flow: 'build', task: 'ticket-13', prompt: 'Go.'}}))).id)
+}))
+
 test('manual payload carries only instructions', () => withProject(async project => {
   const record = await propose(project, proposal({kind: 'manual', payload: {instructions: 'Rotate the key in the vendor console.\nThen confirm.'}}))
   assert.equal(record.kind, 'manual')
