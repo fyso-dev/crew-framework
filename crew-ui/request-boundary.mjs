@@ -21,7 +21,7 @@ function bareOrigin(value) {
   return ['http:','https:'].includes(url.protocol) && url.origin === value ? url : null
 }
 
-/** Null without hosted settings. Partial or unsafe settings never fall back to the loopback server: they throw. */
+/** Null without a socket and an origin. With either one, partial or unsafe settings throw instead of falling back to loopback. */
 export function hostedConfig(env = process.env) {
   const {CREW_UI_SOCKET:socket, CREW_UI_ORIGIN:origin, CREW_UI_ADMIN_GROUP:adminGroup, CREW_UI_APPROVALS:approvals} = env
   if (socket === undefined && origin === undefined) return null

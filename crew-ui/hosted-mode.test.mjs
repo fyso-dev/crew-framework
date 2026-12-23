@@ -7,6 +7,7 @@ import {createServer as createSocketServer} from 'node:net'
 import {tmpdir,userInfo} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
+import {runInNewContext} from 'node:vm'
 import {templateVersion} from './flows.mjs'
 import {markersPresent} from './human-action-guard.mjs'
 import {getHumanAction,proposeHumanAction} from './human-actions.mjs'
@@ -204,6 +205,41 @@ test('an administrator loads the page, reads events and performs permitted write
   // The same-origin and request-marker checks stay in force.
   assert.equal((await call('/events',{headers:{'sec-fetch-site':'cross-site'}})).status,403)
   assert.equal((await call('/task-status',{method:'POST',body:{session:'demo',status:'review'},headers:json})).status,403)
+})
+
+// Browsers on a plain HTTP domain other than localhost send no Sec-Fetch-* headers and have no crypto.randomUUID.
+test('without fetch metadata or a secure context, the page, reads and permitted writes work; inspection and decisions do not',{skip},async t => {
+  const {workspace,state,call} = await single(t,{CREW_UI_APPROVALS:'1'})
+  await writeFile(join(state,'live.log'),new Date().toISOString() + '  demo  developer  say  MODEL sonnet MESSAGE fixture\n')
+  await chmod(join(state,'live.log'),0o600)
+  const page = await call('/',{headers:{accept:'text/html'}})
+  assert.equal(page.status,200)
+  assert.equal(page.headers['set-cookie'],undefined)
+  assert.equal((await call('/events')).status,200)
+  assert.equal((await call('/catalog')).status,200)
+  assert.equal((await call('/task-status',{method:'POST',body:{session:'demo',status:'review'},
+    headers:{...json,'x-crew-request':'project-session'}})).status,200)
+
+  // The page's own submit handler, in a browser that has crypto.getRandomValues but not randomUUID.
+  const script = page.text.slice(page.text.indexOf('supervisorForm.onsubmit'),page.text.indexOf('const number = new Intl'))
+  const sent = [], supervisorForm = {}, question = {draft:'Is it ready?',revision:0,retries:new Map()}
+  runInNewContext(script,{supervisorForm,questionTicket:'demo',questionsByTicket:new Map([['demo',question]]),
+    supervisorDraft:{value:question.draft},renderQuestions() {},crypto:{getRandomValues:array => crypto.getRandomValues(array)},
+    requestQuestions:async (path,{method,headers,body}) => {
+      const response = await call('/' + path,{method,body:JSON.parse(body),
+        headers:{'content-type':headers['Content-Type'],'x-crew-request':headers['X-Crew-Request']}})
+      sent.push(response)
+      if (response.status !== 200) throw Error(response.text)
+      return response.json().questions
+    }})
+  await supervisorForm.onsubmit({preventDefault() {}})
+  assert.equal(question.sendError,'')
+  assert.equal(sent[0]?.status,200)
+  assert.equal((await call('/questions?ticket=demo')).json().questions[0].text,'Is it ready?')
+
+  await manualAction({workspace,state})
+  assert.equal((await call('/human-actions',{headers:{'x-crew-request':'human-actions'}})).status,403)
+  assert.equal((await call('/task-inspection/delivery?task=demo',{method:'POST',headers:{'x-crew-request':'task-inspection'}})).status,403)
 })
 
 test('other projects cannot be added or opened in hosted mode',{skip},async t => {

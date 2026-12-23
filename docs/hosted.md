@@ -35,7 +35,14 @@ The proxy must run as the Crew user, or it cannot open the socket. For every req
 
 A request with a missing, repeated or empty identity header, without the admin group, with another `Host`, or a write with another `Origin`, gets `403`. This includes the page and event streams. The same-origin, `X-Crew-Request`, content type and body checks of each route also apply.
 
-Browsers send the `Sec-Fetch-*` headers that decisions require only over HTTPS or on `localhost` and `*.localhost` names. On another plain HTTP domain, browser decisions are refused.
+### Plain HTTP
+
+Browsers send `Sec-Fetch-*` headers only over HTTPS or on `localhost` and `*.localhost` names. On another plain HTTP domain, the page, the event stream, the catalog, task status changes and supervisor questions work. Features that require those headers are refused with `403`:
+
+- the list and history of human actions, and every browser decision;
+- task inspection.
+
+Use an HTTPS origin to get them.
 
 ## Browser decisions
 
