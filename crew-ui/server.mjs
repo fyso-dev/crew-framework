@@ -1194,7 +1194,6 @@ export async function startUi(logPath, options = {}) {
   let scheduler
   server.on('close', () => scheduler?.stop())
   const started = async () => {
-    await recordDecisions(state, hosted)
     const env = uiEnv(server.address().port)
     if (operator) server.once('close',operatorQueue({workspace,state,etendo,env}))
     const stopDagu = serveExternalDagu(workspace, state)
@@ -1219,8 +1218,14 @@ export async function startUi(logPath, options = {}) {
   }
   if (hosted) {
     await listenHosted(server,hosted)
+    // Nobody has the server yet, so it cannot be closed during this wait. A socket in use records nothing.
+    await recordDecisions(state, hosted)
     await started()
-  } else server.listen(port, '127.0.0.1', started)
+  } else {
+    // Before listening: a server closed right after it listens must not find the start half done.
+    await recordDecisions(state, hosted)
+    server.listen(port, '127.0.0.1', started)
+  }
   return server
 }
 
@@ -1288,8 +1293,10 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
   async function schedule(path) {
     if (!listening || schedulers.has(path)) return
     const workspace = await projectPath(path).catch(() => null)
-    if (!workspace || !listening || schedulers.has(path)) return
+    if (!workspace) return
     await recordDecisions(resolve(workspace,'.crew'), hosted)
+    // Nothing waits from this check to the scheduler's entry, so two overlapping calls start only one.
+    if (!listening || schedulers.has(path)) return
     // Every mode serves the external Dagu; only a Claude-mode server dispatches and runs operator jobs.
     if (!daguServers.has(path)) {
       const stopDagu = serveExternalDagu(workspace,resolve(workspace,'.crew'))

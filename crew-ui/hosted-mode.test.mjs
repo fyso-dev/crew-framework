@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import {execFileSync,spawn,spawnSync} from 'node:child_process'
 import {createHash,randomUUID} from 'node:crypto'
-import {appendFile,chmod,lstat,mkdir,mkdtemp,readFile,realpath,rm,stat,symlink,writeFile} from 'node:fs/promises'
+import fsPromises,{appendFile,chmod,lstat,mkdir,mkdtemp,readFile,realpath,rm,stat,symlink,writeFile} from 'node:fs/promises'
+import {syncBuiltinESMExports} from 'node:module'
 import {request as httpRequest} from 'node:http'
 import {connect,createServer as createSocketServer} from 'node:net'
+import {once} from 'node:events'
 import {tmpdir,userInfo} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
@@ -182,6 +184,60 @@ test('a hosted server records for the project whether it takes browser decisions
   hostedEnv(closed.socket,{CREW_UI_APPROVALS:'1'})
   closed.servers.push(await startUi(join(closed.state,'live.log'),{mode:'--claude'}))
   await requireDecidableDesigns(closed.state)
+})
+
+test('a server closed as soon as it listens leaves nothing of its start to fail',async t => {
+  const p = await project(t)
+  process.env.CREW_UI_PORT = '0'
+  const server = await startUi(join(p.state,'live.log'),{mode:'--claude'})
+  await once(server,'listening')
+  await new Promise(done => server.close(done))
+  // An unhandled failure of the rest of the start would fail this test.
+  await new Promise(done => setTimeout(done,200))
+})
+
+test('a project added while the server is still starting gets one scheduler',async t => {
+  const p = await project(t)
+  const other = join(p.workspace,'other')
+  await mkdir(join(other,'.crew'),{recursive:true})
+  const free = createSocketServer()
+  await new Promise(done => free.listen(0,'127.0.0.1',done))
+  const {port} = free.address()
+  await new Promise(done => free.close(done))
+  Object.assign(process.env,{CREW_UI_PORT:String(port), CREW_SCHEDULER:'1'})
+
+  // Each project's record of browser decisions waits to be let through, so two calls are certainly inside together.
+  const held = [], remove = fsPromises.rm
+  t.mock.method(fsPromises,'rm',(path,options) => String(path).endsWith('browser-decisions-off.json')
+    ? new Promise(done => held.push({path:String(path), done})).then(() => remove(path,options))
+    : remove(path,options))
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  const waiting = async count => {
+    for (const deadline = Date.now() + 10000; held.length < count && Date.now() < deadline;)
+      await new Promise(done => setTimeout(done,10))
+    assert.equal(held.length,count)
+  }
+  let schedulers = 0
+  const every = globalThis.setInterval
+  t.mock.method(globalThis,'setInterval',(work,ms,...rest) => {
+    if (ms === 5000 && work.name === 'tick') schedulers++
+    return every(work,ms,...rest)
+  })
+
+  const starting = startGlobalUi(p.workspace,{mode:'--claude'})
+  await waiting(1)
+  const local = '127.0.0.1:'+port
+  const added = send({port,host:'127.0.0.1',path:'/projects',method:'POST',headers:{host:local, origin:'http://'+local,
+    'x-crew-request':'add-project', 'content-type':'application/json'}},{path:other})
+  await waiting(2)
+  held[0].done()
+  // The start reaches the added project while the request that added it is still on it.
+  await waiting(3)
+  held[1].done(); held[2].done()
+  p.servers.push(await starting)
+  assert.equal((await added).status,200)
+  assert.equal(schedulers,2)
 })
 
 test('the socket is private, replaces only its own stale file and refuses unsafe places',{skip},async t => {
