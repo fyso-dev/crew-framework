@@ -10,7 +10,7 @@ import { daguKind, delegated } from './dagu-external.mjs'
 import { askServer } from './dagu-requests.mjs'
 import { bindBoard, boardView, stageBoard, syncBoard, verifyBoardCiWait, verifyBoardExit, verifyBoardWait } from './flow-board.mjs'
 import { isCiWait, parseCiWait, pollCiWait, verifyCiHead } from './ci-wait.mjs'
-import { daguComplete, policyFor, usesDagu, validHumanResume, verifyFlowCheckpoint, verifyReservedJob, waitingDagu, withTaskClaim } from './flow-policy.mjs'
+import { daguComplete, policyFor, stageModel, usesDagu, validHumanResume, verifyFlowCheckpoint, verifyReservedJob, waitingDagu, withTaskClaim } from './flow-policy.mjs'
 import { redact } from './redact.mjs'
 import { developmentRoles, uuidPattern, identityPattern, maxText, modelPattern, readFlowLaunchRecord, readLaunchRecord, writeJson } from './operator.mjs'
 import { readWorkflow, setTaskStatus, taskView } from './task-status.mjs'
@@ -43,8 +43,8 @@ const read = async path => {
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('Invalid flow data')
   return data
 }
-const publicStep = ({status, agent, retryable = true, onRejected, maxReturns = 1, interactive}) =>
-  ({status, agent, retryable, ...(onRejected ? {onRejected} : {}), maxReturns, ...(interactive ? {interactive:true} : {})})
+const publicStep = ({status, agent, retryable = true, onRejected, maxReturns = 1, interactive, model}) =>
+  ({status, agent, retryable, ...(onRejected ? {onRejected} : {}), maxReturns, ...(interactive ? {interactive:true} : {}), ...(model === undefined ? {} : {model})})
 // An instruction a project writes has at most 500 characters. An extension may add one to the standard one.
 const ownInstruction = 500, combinedInstruction = 1001
 
@@ -94,7 +94,7 @@ async function refusedBeforeLaunch(state, run) {
     const job = JSON.parse(await localText(state,join('scheduler','done',jobId + '.json'),65536))
     if (job?.id !== jobId || job.flow !== true || job.nativeId !== sessionId || job.origin?.session !== task ||
         job.target?.kind !== 'new-session' || job.target.session !== session || job.target.agent !== stage.agent ||
-        job.target.model !== run.model || job.status !== 'failed' ||
+        job.target.model !== stageModel(run) || job.status !== 'failed' ||
         !(job.error === 'Task status changed before launch' || (job.error === 'Board synchronization refused before launch' &&
           ['blocked','unknown'].includes(run.board?.status))) ||
         Object.hasOwn(job,'result')) return false
@@ -161,8 +161,9 @@ function shape(flow, steps, limit = ownInstruction) {
   if (!name(flow) || !Array.isArray(steps) || !steps.length || steps.length > 12 ||
       steps.some((s,i) => !s || typeof s !== 'object' || !name(s.agent) || !name(s.status) ||
         ['unset','done','merge','merged','blocked'].includes(s.status) ||
-        Object.keys(s).some(k => !['agent','status','instruction','retryable','onRejected','maxReturns','interactive'].includes(k)) ||
+        Object.keys(s).some(k => !['agent','status','instruction','retryable','onRejected','maxReturns','interactive','model'].includes(k)) ||
         (s.interactive !== undefined && typeof s.interactive !== 'boolean') ||
+        (s.model !== undefined && (typeof s.model !== 'string' || !modelPattern.test(s.model))) ||
         (s.retryable !== undefined && typeof s.retryable !== 'boolean') ||
         (s.maxReturns !== undefined && (!Number.isInteger(s.maxReturns) || s.maxReturns < 1 || s.maxReturns > 3)) ||
         (s.onRejected !== undefined && !steps.slice(0,i).some(previous => previous.status === s.onRejected)) ||
@@ -479,7 +480,8 @@ function ciResumePrompt(wait) {
 }
 
 async function enqueue(state,run,handoff = '',retry = false,returningFrom = null,grant = null,expectedStatus,ciResume = null,humanResume = null) {
-  const {task,step,steps,model} = run
+  const {task,step,steps} = run
+  const model = stageModel(run)
   const {agent,status} = steps[step-1]
   const session = task
   run.session = session
@@ -802,7 +804,7 @@ async function verifyClaimedJob(state, job, snapshot) {
   const task = job.origin?.session
   const run = name(task) && await read(file(state, task))
   if (!run || (run.version && run.version !== runVersion(run)) || run.status !== 'queued' || run.jobId !== job.id || run.task !== task ||
-      run.session !== job.target.session || run.model !== job.target.model || run.adapter !== job.target.adapter ||
+      run.session !== job.target.session || stageModel(run) !== job.target.model || run.adapter !== job.target.adapter ||
       !sessionNames(run).has(run.session) || job.target.kind !== (run.ciResume || run.humanResume ? 'claude-session' : 'new-session') ||
       (job.nativeId !== undefined && (!uuidPattern.test(job.nativeId) || job.nativeId !== run.sessionId)) ||
       run.steps[run.step-1].agent !== job.target.agent ||
@@ -911,7 +913,7 @@ async function stageReceipt(state,run,job) {
   const resume = run[kind]
   if (!uuidPattern.test(id) || (run.sessionId && run.sessionId !== id) || (job.nativeId && job.nativeId !== id) ||
       job.origin?.session !== task || job.target.adapter !== run.adapter || job.target.agent !== steps[step-1].agent ||
-      job.target.model !== run.model ||
+      job.target.model !== stageModel(run) ||
       (resume ? job.target.kind !== 'claude-session' || job.target.sessionId !== id || job.nativeId !== id ||
         run[other] || Object.hasOwn(job,other) || resume.sessionId !== id || resume.round !== job[kind]?.round ||
         resume.previousJobId !== job[kind]?.previousJobId || job[kind]?.sessionId !== id :
@@ -1006,7 +1008,7 @@ export async function verifyCiResume(state,run,job) {
       !uuidPattern.test(job.id) || job.id === prior || !validCiWait(run,prior) ||
       job.flow !== true || job.target?.kind !== 'claude-session' || job.target.session !== run.session ||
       job.target.adapter !== run.adapter || job.target.agent !== run.steps[run.step-1].agent ||
-      job.target.model !== run.model || job.nativeId !== run.sessionId ||
+      job.target.model !== stageModel(run) || job.nativeId !== run.sessionId ||
       job.target.sessionId !== run.sessionId || resume.sessionId !== run.sessionId ||
       job.ciResume?.sessionId !== resume.sessionId || job.ciResume?.previousJobId !== prior ||
       !ciResumeResults.includes(wait.result?.status) ||
@@ -1091,7 +1093,7 @@ export async function verifyHumanResume(state,run,job) {
       Object.hasOwn(job,'ciResume') || !uuidPattern.test(job.id) || job.id === prior || !validHumanWait(run,prior) ||
       job.flow !== true || job.target?.kind !== 'claude-session' || job.target.session !== run.session ||
       job.target.adapter !== run.adapter || job.target.agent !== run.steps[run.step-1].agent ||
-      job.target.model !== run.model || job.nativeId !== run.sessionId ||
+      job.target.model !== stageModel(run) || job.nativeId !== run.sessionId ||
       job.target.sessionId !== run.sessionId || resume.sessionId !== run.sessionId || resume.round !== wait.round ||
       !same(job.humanResume,resume) || job.prompt !== stagePrompt(run,'',false,null,null,resume) ||
       !roundEvent(run,'human-answer',prior,wait.round) || run.timeline.at(-2)?.event !== 'human-answer' ||
@@ -1194,7 +1196,7 @@ async function verifiedRetry(state,run) {
       last.agent !== run.steps[run.step-1].agent) return
   try {
     const job = await read(join(state,'scheduler','done',run.jobId+'.json'))
-    if (job?.nativeId !== run.sessionId || job.target?.model !== run.model) return
+    if (job?.nativeId !== run.sessionId || job.target?.model !== stageModel(run)) return
     const {exit,launch} = await stageReceipt(state,run,job)
     if (exit?.status !== 'success' || !(Date.parse(exit.endedAt) <= Date.parse(last.at))) return
     const text = await stageOutput(state,run,launch,true)

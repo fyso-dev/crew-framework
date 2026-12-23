@@ -3,6 +3,7 @@
 import { readFileSync } from 'node:fs'
 import { lstat, readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { modelPattern } from './operator.mjs'
 
 // A standard is read only when something extends it, so a copy of Crew without templates/ still runs flat flows.
 const standards = ['design'], cache = new Map()
@@ -42,7 +43,7 @@ export function interactiveProblem(steps) {
 }
 
 const options = ['extends', 'stages', 'steps', 'plan', 'after']
-const fields = ['agent', 'instruction', 'append', 'retryable', 'onRejected', 'maxReturns', 'interactive']
+const fields = ['agent', 'instruction', 'append', 'retryable', 'onRejected', 'maxReturns', 'interactive', 'model']
 
 const validPlan = plan => typeof plan === 'string' && plan.length <= 200 && !/[\u0000-\u001f\u007f\\]|^[A-Za-z]:/.test(plan) &&
   plan.split('/').every(part => part && part !== '.' && part !== '..') && !/[{}]/.test(plan.replaceAll('{task}', ''))
@@ -80,6 +81,8 @@ export function resolveTemplate(spec) {
     const {append, ...replaced} = change ?? {}
     const step = {...original, ...replaced, status}
     if (typeof step.agent !== 'string' || !step.agent) fail(status + ' needs an agent')
+    if (step.model !== undefined && (typeof step.model !== 'string' || !modelPattern.test(step.model)))
+      fail('invalid model of ' + status)
     if (step.interactive !== undefined && typeof step.interactive !== 'boolean') fail('interactive of ' + status + ' must be true or false')
     if (append !== undefined) {
       if (!step.instruction) fail('append of ' + status + ' needs an instruction to add to')

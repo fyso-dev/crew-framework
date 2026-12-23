@@ -54,7 +54,7 @@ async function project(t, steps = [dev], after = [], native = false) {
         const offsets = resume ? {outputOffset:(await stat(log)).size,liveLogOffset:(await stat(live)).size} : {}
         await writeLaunchRecord(state,{ticket:session,agent,sessionId,pid,label,resume,flowJobId:job.id,...offsets})
         const row = [new Date().toISOString(),session,'requested_by='+agent,label].join('  ') + '  '
-        const suffix = ' executor=process model=sonnet execution=' + randomUUID() + '\n'
+        const suffix = ' executor=process model=' + job.target.model + ' execution=' + randomUUID() + '\n'
         if (events) await appendFile(live,row+'START'+suffix+row+(exit ? 'FAIL' : 'END')+' exit='+exit+suffix)
         if (output) await (resume ? appendFile : writeFile)(log,
           typeof result === 'function' ? result(job) : 'Handoff from '+agent+'\nCREW_RESULT: '+result+'\n')
@@ -81,7 +81,8 @@ async function raceRecovery(p) {
 
 test('one Crew session, fresh native IDs, frozen steps and exactly one pair of completion jobs', async t => {
   const roles = ['mejora-continua','token-saver']
-  const p = await project(t,[dev,review],roles)
+  const stages = [{...dev, model:'haiku'},review]
+  const p = await project(t,stages,roles)
   const starts = await Promise.allSettled([startFlow(p.options),startFlow(p.options)])
   assert.equal(starts.filter(s => s.status === 'fulfilled').length,1)
   assert.equal(p.dagu.starts.length,1)
@@ -99,6 +100,7 @@ test('one Crew session, fresh native IDs, frozen steps and exactly one pair of c
   await p.tick()
   const [first,second] = p.dispatched
   assert.deepEqual(p.dispatched.map(job => job.target.session),[task,task])
+  assert.deepEqual(p.dispatched.map(job => job.target.model),['haiku','sonnet'])
   assert.deepEqual(p.dispatched.map(job => job.target.agent),['developer','reviewer'])
   assert.deepEqual(p.dagu.mutations,[{verb:'complete',nodeId:'stage_1',receipt:first.id,iteration:0}])
   assert.notEqual(first.nativeId,second.nativeId)
@@ -112,7 +114,8 @@ test('one Crew session, fresh native IDs, frozen steps and exactly one pair of c
   assert.deepEqual(p.dagu.mutations.map(({verb,nodeId}) => [verb,nodeId]),[
     ['complete','stage_1'],['complete','stage_2'],
   ])
-  assert.equal(run.version,templateVersion([dev,review],roles))
+  assert.equal(run.version,templateVersion(stages,roles))
+  assert.notEqual(run.version,templateVersion([dev,review],roles))
   assert.deepEqual(run.timeline.filter(e => e.event === 'succeeded').map(e => e.sessionId),[first.nativeId,second.nativeId])
   assert.doesNotMatch(JSON.stringify(run),/Private task description|Inspect the original change|Handoff from/)
   assert.deepEqual(run.completionJobs.map(e => e.status),['dispatched','dispatched'])
@@ -138,7 +141,7 @@ test('only the supervisor can select completion roles through the dedicated tool
 })
 
 test('rejection follows the configured return once, then stops until explicit retry', async t => {
-  const p = await project(t,[dev,{...review,onRejected:'dev',maxReturns:1}])
+  const p = await project(t,[{...dev,model:'haiku'},{...review,model:'opus',onRejected:'dev',maxReturns:1}])
   await startFlow(p.options)
   for (const outcome of ['OK','REJECTED','OK','REJECTED']) {
     await p.tick(outcome)
@@ -146,6 +149,7 @@ test('rejection follows the configured return once, then stops until explicit re
   }
   const run = await p.view()
   assert.deepEqual(p.dispatched.map(j => j.target.agent),['developer','reviewer','developer','reviewer'])
+  assert.deepEqual(p.dispatched.map(j => j.target.model),['haiku','opus','haiku','opus'])
   assert.match(p.dispatched[2].prompt,/Handoff from reviewer/)
   assert.equal(run.status,'blocked')
   assert.equal(run.canRetry,true)
@@ -305,7 +309,7 @@ const waitRequest = {repo:'example/repo',pr:42,sha:'a'.repeat(40),check:'Tests',
 const waitOutput = 'CI is running.\nCREW_WAIT_CI: '+JSON.stringify(waitRequest)+'\nCREW_RESULT: WAIT_CI\n'
 
 async function waitingForCi(t,{strict = false} = {}) {
-  const p = await project(t,[dev,review])
+  const p = await project(t,[{...dev,model:'haiku'},review])
   const workspace = p.options.workspace
   const path = process.env.PATH
   process.env.PATH = workspace + ':' + path
@@ -354,6 +358,7 @@ test('a green named CI check resumes the same stage and native conversation only
   assert.equal((await taskView(p.state,[task])).taskStatuses[task],dev.status)
   await p.tick(() => devOK+'\n')
   assert.equal(p.dispatched[1].target.kind,'claude-session')
+  assert.deepEqual(p.dispatched.slice(0,2).map(job => job.target.model),['haiku','haiku'])
   assert.match(p.dispatched[1].prompt,/"status":"passed"/)
   assert.deepEqual(p.dispatched[1].ciResume,{sessionId:resume.sessionId,previousJobId:p.initial.attemptId})
   await advanceFlows(p.state)

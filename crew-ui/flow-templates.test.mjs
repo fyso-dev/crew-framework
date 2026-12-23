@@ -111,6 +111,12 @@ test('stages reorders and adds fully defined stages', () => {
   assert.equal(step(resolved,'design').agent,'designer')
 })
 
+test('an extension accepts a stage model without changing inherited stages', () => {
+  const template = resolveTemplate({...base, steps:{dev:{model:'haiku'}}})
+  assert.equal(step(template,'dev').model,'haiku')
+  assert.equal(step(template,'design').model,undefined)
+})
+
 test('append joins the standard instruction with a newline', () => {
   const standard = step(resolveTemplate(base),'design').instruction
   const resolved = resolveTemplate({...base, steps:{design:{append:'Ask about permissions too.'}}})
@@ -144,7 +150,7 @@ test('unknown base, unknown stage, duplicate stage, two interactive steps, or an
   refused({...base, stages:'dev'},/stages/)
   refused({...base, steps:[]},/steps/)
   refused({...base, steps:{dev:'developer'}},/dev/)
-  refused({...base, steps:{dev:{model:'opus'}}},/unknown field model/)
+  refused({...base, steps:{dev:{model:'invalid'}}},/invalid model/)
   refused({...base, steps:{dev:{instruction:'x'.repeat(501)}}},/500/)
   refused({...base, steps:{dev:{append:'x'.repeat(501)}}},/500/)
   refused({...base, steps:{dev:{append:'  '}}},/500/)
