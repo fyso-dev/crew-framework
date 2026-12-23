@@ -1,23 +1,24 @@
 import assert from 'node:assert/strict'
-import {execFileSync} from 'node:child_process'
+import {execFileSync,spawn,spawnSync} from 'node:child_process'
 import {createHash,randomUUID} from 'node:crypto'
-import {chmod,lstat,mkdir,mkdtemp,readFile,realpath,rm,symlink,writeFile} from 'node:fs/promises'
+import {appendFile,chmod,lstat,mkdir,mkdtemp,readFile,realpath,rm,stat,symlink,writeFile} from 'node:fs/promises'
 import {request as httpRequest} from 'node:http'
-import {createServer as createSocketServer} from 'node:net'
+import {connect,createServer as createSocketServer} from 'node:net'
 import {tmpdir,userInfo} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
-import {runInNewContext} from 'node:vm'
 import {templateVersion} from './flows.mjs'
 import {markersPresent} from './human-action-guard.mjs'
 import {getHumanAction,proposeHumanAction} from './human-actions.mjs'
-import {hostedConfig,listenHosted} from './request-boundary.mjs'
+import {hostedConfig,listenHosted,safeSocketParent} from './request-boundary.mjs'
 import {startGlobalUi,startUi} from './server.mjs'
 
 const skip = process.platform === 'win32'
+// The fixtures replace HOME, which version-manager shims such as the one for caddy depend on.
+const ownerEnv = {...process.env}
 const host = 'crew.localhost:8080'
 const origin = 'http://' + host
-const hostedKeys = ['CREW_UI_SOCKET','CREW_UI_ORIGIN','CREW_UI_ADMIN_GROUP','CREW_UI_APPROVALS']
+const hostedKeys = ['CREW_UI_SOCKET','CREW_UI_ORIGIN','CREW_UI_ADMIN_GROUP','CREW_UI_ADMIN_USERS','CREW_UI_APPROVALS']
 const sha = text => createHash('sha256').update(text).digest('hex')
 
 /** A private project, with the environment restored afterwards and no agent markers, as the real hosted server runs. */
@@ -43,8 +44,11 @@ async function project(t) {
   return {workspace,state,servers,socket:join(workspace,'ui.sock')}
 }
 
-const hostedEnv = (socket,extra = {}) => Object.assign(process.env,
-  {CREW_UI_SOCKET:socket,CREW_UI_ORIGIN:origin,CREW_UI_ADMIN_GROUP:'crew-admins',...extra})
+const hostedEnv = (socket,extra = {}) => {
+  Object.assign(process.env,{CREW_UI_SOCKET:socket,CREW_UI_ORIGIN:origin,CREW_UI_ADMIN_GROUP:'crew-admins'})
+  // An undefined setting is left unset, not stored as the text "undefined".
+  for (const [key,value] of Object.entries(extra)) if (value === undefined) delete process.env[key]; else process.env[key] = value
+}
 
 /** Requests as the gateway forwards them. An undefined header is not sent; an array is sent repeated. */
 function caller(socketPath, defaults = {}) {
@@ -52,18 +56,22 @@ function caller(socketPath, defaults = {}) {
     const sent = {host,'remote-user':'alice','remote-groups':'org,crew-admins','x-forwarded-for':'127.0.0.1',
       'x-forwarded-host':host,'x-forwarded-proto':'http',...(method === 'GET' ? {} : {origin}),...defaults,...headers}
     for (const key of Object.keys(sent)) if (sent[key] === undefined) delete sent[key]
-    const req = httpRequest({socketPath,path,method,headers:sent},res => {
-      const chunks = []
-      res.on('data',chunk => chunks.push(chunk))
-      res.on('end',() => {
-        const text = Buffer.concat(chunks).toString('utf8')
-        resolve({status:res.statusCode,headers:res.headers,text,json:() => JSON.parse(text)})
-      })
-    })
-    req.on('error',reject)
-    req.end(body === undefined ? undefined : JSON.stringify(body))
+    send({socketPath,path,method,headers:sent},body).then(resolve,reject)
   })
 }
+
+const send = (options,body) => new Promise((resolve,reject) => {
+  const req = httpRequest(options,res => {
+    const chunks = []
+    res.on('data',chunk => chunks.push(chunk))
+    res.on('end',() => {
+      const text = Buffer.concat(chunks).toString('utf8')
+      resolve({status:res.statusCode,headers:res.headers,text,json:() => JSON.parse(text)})
+    })
+  })
+  req.on('error',reject)
+  req.end(body === undefined ? undefined : JSON.stringify(body))
+})
 
 async function single(t,env = {},options = {mode:'--claude'}) {
   const p = await project(t)
@@ -81,20 +89,86 @@ test('without hosted settings the server stays on loopback, and partial or unsaf
   const base = {CREW_UI_SOCKET:'/run/crew/ui.sock',CREW_UI_ORIGIN:origin,CREW_UI_ADMIN_GROUP:'crew-admins'}
   assert.equal(hostedConfig({}),null)
   assert.equal(hostedConfig({CREW_UI_PORT:'55124'}),null)
-  assert.deepEqual(hostedConfig(base),{socket:'/run/crew/ui.sock',origin,host,adminGroup:'crew-admins',approvals:false})
+  assert.deepEqual(hostedConfig(base),{socket:'/run/crew/ui.sock',origin,host,adminGroup:'crew-admins',adminUsers:[],approvals:false})
   assert.equal(hostedConfig({...base,CREW_UI_APPROVALS:'1'}).approvals,true)
   assert.equal(hostedConfig({...base,CREW_UI_APPROVALS:'0'}).approvals,false)
   for (const env of [
     {CREW_UI_SOCKET:base.CREW_UI_SOCKET},{CREW_UI_ORIGIN:origin},{...base,CREW_UI_SOCKET:''},{...base,CREW_UI_SOCKET:'ui.sock'},
     {...base,CREW_UI_PORT:'0'},{...base,CREW_UI_PORT:''},{...base,CREW_UI_ADMIN_GROUP:undefined},{...base,CREW_UI_ADMIN_GROUP:''},
     {...base,CREW_UI_ADMIN_GROUP:'a,b'},{...base,CREW_UI_APPROVALS:'yes'},
-    ...['crew.localhost',origin + '/',origin + '/crew',origin + '?a=1','ftp://crew.localhost','http://user@crew.localhost',
-      'http://crew.localhost:80','HTTP://CREW.localhost','null',''].map(value => ({...base,CREW_UI_ORIGIN:value})),
   ]) assert.throws(() => hostedConfig(env),JSON.stringify(env))
 })
 
+test('only an origin that browsers treat as a secure context is accepted',() => {
+  const base = {CREW_UI_SOCKET:'/run/crew/ui.sock',CREW_UI_ADMIN_GROUP:'crew-admins'}
+  for (const value of ['https://crew.example.test','https://crew.example.test:8443','https://192.0.2.1','https://localhost',
+    'http://localhost','http://localhost:8080','http://crew.localhost','http://a.crew.localhost:8080'])
+    assert.equal(hostedConfig({...base,CREW_UI_ORIGIN:value}).origin,value)
+  for (const value of ['http://crew.example.test','http://localhost.evil.test','http://evil-localhost','http://crewlocalhost',
+    'http://crew.localhost.','http://.localhost','http://127.0.0.1','http://127.0.0.1:8080','http://[::1]:8080','http://0.0.0.0',
+    'crew.localhost',origin + '/',origin + '/crew',origin + '?a=1','https://crew.example.test/','ftp://crew.localhost',
+    'ws://crew.localhost','http://crew.localhost:80','https://crew.example.test:443','HTTP://CREW.localhost',
+    'http://Crew.localhost','HTTPS://crew.example.test','null','',undefined])
+    assert.throws(() => hostedConfig({...base,CREW_UI_ORIGIN:value}),error => {
+      assert.ok(error.message.includes(JSON.stringify(value) ?? 'undefined'),error.message)
+      assert.match(error.message,/https:\/\/.*http:\/\/.*localhost/)
+      return true
+    },String(value))
+  // Credentials are refused, and the message names the origin without repeating them.
+  for (const value of ['http://owner:hunter2@crew.localhost','https://owner:hunter2@crew.example.test','http://hunter2@crew.localhost'])
+    assert.throws(() => hostedConfig({...base,CREW_UI_ORIGIN:value}),
+      error => !error.message.includes('hunter2') && /crew\.(localhost|example)/.test(error.message),value)
+})
+
+test('every partial hosted configuration refuses to start',() => {
+  const all = {CREW_UI_SOCKET:'/run/crew/ui.sock',CREW_UI_ORIGIN:origin,CREW_UI_ADMIN_GROUP:'crew-admins',
+    CREW_UI_ADMIN_USERS:'alice',CREW_UI_APPROVALS:'0'}
+  const names = Object.keys(all)
+  for (let mask = 1; mask < 1 << names.length; mask++) {
+    const env = Object.fromEntries(names.filter((_,index) => mask & 1 << index).map(name => [name,all[name]]))
+    if (env.CREW_UI_SOCKET && env.CREW_UI_ORIGIN && (env.CREW_UI_ADMIN_GROUP || env.CREW_UI_ADMIN_USERS))
+      assert.ok(hostedConfig(env),JSON.stringify(env))
+    else assert.throws(() => hostedConfig(env),JSON.stringify(env))
+  }
+  for (const name of names) assert.throws(() => hostedConfig({[name]:''}),name)
+})
+
+test('administrators are named by user, by group or both',() => {
+  const base = {CREW_UI_SOCKET:'/run/crew/ui.sock',CREW_UI_ORIGIN:origin}
+  assert.deepEqual(hostedConfig({...base,CREW_UI_ADMIN_USERS:'alice'}).adminUsers,['alice'])
+  assert.equal(hostedConfig({...base,CREW_UI_ADMIN_USERS:'alice'}).adminGroup,undefined)
+  assert.deepEqual(hostedConfig({...base,CREW_UI_ADMIN_USERS:'alice,biz|sub-1,Alice',CREW_UI_ADMIN_GROUP:'admins'}).adminUsers,
+    ['alice','biz|sub-1','Alice'])
+  for (const users of ['',',','alice,',',alice','alice,,bob','alice,alice','*','al*','alice,?','alice, bob',' alice','a'.repeat(255),'jos\u00e9'])
+    for (const extra of [{},{CREW_UI_ADMIN_GROUP:'admins'}])
+      assert.throws(() => hostedConfig({...base,...extra,CREW_UI_ADMIN_USERS:users}),/CREW_UI_ADMIN_USERS/,JSON.stringify(users))
+  assert.throws(() => hostedConfig({...base,CREW_UI_ADMIN_USERS:'alice',CREW_UI_ADMIN_GROUP:''}),/CREW_UI_ADMIN_GROUP/)
+  assert.throws(() => hostedConfig(base),/CREW_UI_ADMIN_USERS.*CREW_UI_ADMIN_GROUP/)
+})
+
+test('a listed user is admitted with or without groups, and others still need the group',{skip},async t => {
+  for (const [name,env,admitted,refused] of [
+    ['users only',{CREW_UI_ADMIN_USERS:'alice,carol',CREW_UI_ADMIN_GROUP:undefined},
+      [{'remote-groups':undefined},{'remote-groups':'org'},{'remote-user':'carol','remote-groups':undefined}],
+      [{'remote-user':'bob'},{'remote-user':'Alice'},{'remote-user':'alic'},{'remote-user':'alice,carol'},{'remote-user':undefined},
+        {'remote-user':['alice','alice']},{'remote-groups':['org','org']}]],
+    ['users and group',{CREW_UI_ADMIN_USERS:'carol'},
+      [{'remote-user':'carol','remote-groups':undefined},{'remote-user':'bob'}],
+      [{'remote-user':'bob','remote-groups':undefined},{'remote-user':'bob','remote-groups':'org'},
+        {'remote-user':'carol','remote-groups':['crew-admins','crew-admins']}]],
+  ]) await t.test(name,async t => {
+    const p = await project(t)
+    hostedEnv(p.socket,env)
+    p.servers.push(await startUi(join(p.state,'live.log'),{mode:'--claude'}))
+    const call = caller(p.socket)
+    assert.equal(process.env.CREW_UI_ADMIN_USERS,undefined)
+    for (const headers of admitted) assert.equal((await call('/events',{headers})).status,200,JSON.stringify(headers))
+    for (const headers of refused) assert.equal((await call('/events',{headers})).status,403,JSON.stringify(headers))
+  })
+})
+
 test('the socket is private, replaces only its own stale file and refuses unsafe places',{skip},async t => {
-  const {workspace,servers} = await project(t)
+  const {workspace} = await project(t)
   const listen = async path => {
     const server = createSocketServer()
     await listenHosted(server,{socket:path})
@@ -110,6 +184,12 @@ test('the socket is private, replaces only its own stale file and refuses unsafe
   await assert.rejects(lstat(path),{code:'ENOENT'})
 })
 
+/** A socket file that a killed process of this user left behind. */
+function leaveStaleSocket(path) {
+  assert.throws(() => execFileSync(process.execPath,['-e',
+    'process.umask(0o177);require("net").createServer().listen(process.argv[1],()=>process.kill(process.pid,"SIGKILL"))',path],{stdio:'ignore'}))
+}
+
 test('a stale socket is replaced, and a file or an unsafe parent is left alone',{skip},async t => {
   const {workspace} = await project(t)
   const listen = async path => {
@@ -118,8 +198,7 @@ test('a stale socket is replaced, and a file or an unsafe parent is left alone',
     await new Promise(done => server.close(done))
   }
   const path = join(workspace,'ui.sock')
-  assert.throws(() => execFileSync(process.execPath,['-e',
-    'process.umask(0o177);require("net").createServer().listen(process.argv[1],()=>process.kill(process.pid,"SIGKILL"))',path],{stdio:'ignore'}))
+  leaveStaleSocket(path)
   assert.equal((await lstat(path)).isSocket(),true)
   await listen(path)
 
@@ -134,10 +213,52 @@ test('a stale socket is replaced, and a file or an unsafe parent is left alone',
   await mkdir(open)
   await chmod(open,0o777)
   await assert.rejects(listen(join(open,'ui.sock')),/parent/)
+  // A sticky directory is shared safely only when root owns it, and a link of this user can be repointed.
+  await chmod(open,0o1777)
+  assert.equal((await stat(open)).mode & 0o1000,0o1000)
+  await assert.rejects(listen(join(open,'ui.sock')),/parent/)
   await symlink(workspace,join(workspace,'alias'))
   await assert.rejects(listen(join(workspace,'alias','other.sock')),/parent/)
+  await symlink('/tmp',join(workspace,'tmp-alias'))
+  await assert.rejects(listen(join(workspace,'tmp-alias','crew-test.sock')),/parent/)
   await assert.rejects(listen(join(workspace,'missing','ui.sock')),/parent/)
   await assert.rejects(listen(join(workspace,'x'.repeat(120))),/too long/)
+})
+
+test('the socket may sit directly in /tmp, the sticky directory of root',{skip},async t => {
+  const path = '/tmp/crew-test-' + randomUUID() + '.sock'
+  t.after(() => rm(path,{force:true}))
+  leaveStaleSocket(path)
+  const server = createSocketServer()
+  await listenHosted(server,{socket:path})
+  const found = await lstat(path)
+  assert.equal(found.isSocket(),true)
+  assert.equal(found.mode & 0o777,0o600)
+  await assert.rejects(listenHosted(createSocketServer(),{socket:path}),/in use/)
+  await new Promise(done => server.close(done))
+  await assert.rejects(lstat(path),{code:'ENOENT'})
+  await writeFile(path,'keep',{mode:0o600})
+  await assert.rejects(listenHosted(createSocketServer(),{socket:path}),/socket/)
+  assert.equal(await readFile(path,'utf8'),'keep')
+})
+
+// Owners other than this user need root to create, so the rule is checked on the metadata it reads.
+test('only a private directory of this user or a sticky directory of root may hold the socket',() => {
+  const entry = (kind,uid,mode) => ({uid,mode,isDirectory:() => kind === 'directory',isSymbolicLink:() => kind === 'link'})
+  const dir = (uid,mode) => entry('directory',uid,mode), link = uid => entry('link',uid,0o755)
+  const safe = (found,target) => safeSocketParent(found,target,501)
+  for (const [name,found,target = found] of [
+    ['own private',dir(501,0o700)],['own readable',dir(501,0o755)],['sticky root',dir(0,0o1777)],
+    ['root link to sticky root',link(0),dir(0,0o1777)],
+  ]) assert.equal(safe(found,target),true,name)
+  for (const [name,found,target = found] of [
+    ['world-writable without the sticky bit',dir(0,0o777)],['root directory without the sticky bit',dir(0,0o755)],
+    ['own directory others can write',dir(501,0o770)],['own sticky world-writable directory',dir(501,0o1777)],
+    ['another user',dir(502,0o700)],['sticky directory of another user',dir(502,0o1777)],
+    ['own link to a sticky root directory',link(501),dir(0,0o1777)],['link of another user',link(502),dir(0,0o1777)],
+    ['root link to a private directory',link(0),dir(501,0o700)],['root link to a plain root directory',link(0),dir(0,0o755)],
+    ['not a directory',entry('file',0,0o1777)],['missing',null],
+  ]) assert.equal(safe(found,target),false,name)
 })
 
 test('hosted mode serves only the socket, keeps its settings from child processes and removes it on close',{skip},async t => {
@@ -205,41 +326,6 @@ test('an administrator loads the page, reads events and performs permitted write
   // The same-origin and request-marker checks stay in force.
   assert.equal((await call('/events',{headers:{'sec-fetch-site':'cross-site'}})).status,403)
   assert.equal((await call('/task-status',{method:'POST',body:{session:'demo',status:'review'},headers:json})).status,403)
-})
-
-// Browsers on a plain HTTP domain other than localhost send no Sec-Fetch-* headers and have no crypto.randomUUID.
-test('without fetch metadata or a secure context, the page, reads and permitted writes work; inspection and decisions do not',{skip},async t => {
-  const {workspace,state,call} = await single(t,{CREW_UI_APPROVALS:'1'})
-  await writeFile(join(state,'live.log'),new Date().toISOString() + '  demo  developer  say  MODEL sonnet MESSAGE fixture\n')
-  await chmod(join(state,'live.log'),0o600)
-  const page = await call('/',{headers:{accept:'text/html'}})
-  assert.equal(page.status,200)
-  assert.equal(page.headers['set-cookie'],undefined)
-  assert.equal((await call('/events')).status,200)
-  assert.equal((await call('/catalog')).status,200)
-  assert.equal((await call('/task-status',{method:'POST',body:{session:'demo',status:'review'},
-    headers:{...json,'x-crew-request':'project-session'}})).status,200)
-
-  // The page's own submit handler, in a browser that has crypto.getRandomValues but not randomUUID.
-  const script = page.text.slice(page.text.indexOf('supervisorForm.onsubmit'),page.text.indexOf('const number = new Intl'))
-  const sent = [], supervisorForm = {}, question = {draft:'Is it ready?',revision:0,retries:new Map()}
-  runInNewContext(script,{supervisorForm,questionTicket:'demo',questionsByTicket:new Map([['demo',question]]),
-    supervisorDraft:{value:question.draft},renderQuestions() {},crypto:{getRandomValues:array => crypto.getRandomValues(array)},
-    requestQuestions:async (path,{method,headers,body}) => {
-      const response = await call('/' + path,{method,body:JSON.parse(body),
-        headers:{'content-type':headers['Content-Type'],'x-crew-request':headers['X-Crew-Request']}})
-      sent.push(response)
-      if (response.status !== 200) throw Error(response.text)
-      return response.json().questions
-    }})
-  await supervisorForm.onsubmit({preventDefault() {}})
-  assert.equal(question.sendError,'')
-  assert.equal(sent[0]?.status,200)
-  assert.equal((await call('/questions?ticket=demo')).json().questions[0].text,'Is it ready?')
-
-  await manualAction({workspace,state})
-  assert.equal((await call('/human-actions',{headers:{'x-crew-request':'human-actions'}})).status,403)
-  assert.equal((await call('/task-inspection/delivery?task=demo',{method:'POST',headers:{'x-crew-request':'task-inspection'}})).status,403)
 })
 
 test('other projects cannot be added or opened in hosted mode',{skip},async t => {
@@ -359,9 +445,8 @@ test('an https origin marks the decision cookie Secure',{skip},async t => {
   assert.match(page.headers['set-cookie'][0],/; HttpOnly; SameSite=Strict; Secure$/)
 })
 
-test('a flow approval needs this person’s session, records the person and cannot be replayed',{skip},async t => {
-  const p = await project(t)
-  const {workspace,state} = p
+/** A git project with one flow waiting for a person's approval. */
+async function approvalFixture({workspace,state}) {
   for (const name of ['GIT_DIR','GIT_WORK_TREE','GIT_INDEX_FILE','GIT_COMMON_DIR','GIT_OBJECT_DIRECTORY']) delete process.env[name]
   Object.assign(process.env,{HOME:workspace,GIT_CONFIG_NOSYSTEM:'1'})
   const git = (...args) => execFileSync('git',args,{cwd:workspace,encoding:'utf8'}).trim()
@@ -384,6 +469,13 @@ test('a flow approval needs this person’s session, records the person and cann
   await put('flows/' + task + '.json',{task,flow:'delivery',steps,after:[],version:templateVersion(steps,[]),policy,step:1,session:task,
     model:'sonnet',prompt:'Fixture only',sessionId:randomUUID(),jobId:attemptId,status:'approval',approval,
     createdAt:at,updatedAt:at,timeline:[{at,event:'approval-requested',session:task,step:1,agent:'reviewer',jobId:attemptId}]})
+  return {task,requestId,attemptId}
+}
+
+test('a flow approval needs this person’s session, records the person and cannot be replayed',{skip},async t => {
+  const p = await project(t)
+  const {workspace,state} = p
+  const {task,requestId,attemptId} = await approvalFixture(p)
   hostedEnv(p.socket,{CREW_UI_APPROVALS:'1'})
   p.servers.push(await startGlobalUi(workspace,{dev:true,mode:'--claude'}))
   const call = caller(p.socket)
@@ -391,14 +483,16 @@ test('a flow approval needs this person’s session, records the person and cann
   const set = (await call(route,{headers:navigate})).headers['set-cookie'][0]
   assert.match(set,new RegExp('; Path=' + route + '; HttpOnly'))
   const cookie = set.split(';')[0]
-  const send = headers => call(route + 'flow-approval',{method:'POST',body:{task,requestId,attemptId,decision:'authorize',comment:'ok'},
+  const approve = headers => call(route + 'flow-approval',{method:'POST',body:{task,requestId,attemptId,decision:'authorize',comment:'ok'},
     headers:{...json,...fetched,'x-crew-request':'approval',...headers}})
-  assert.equal((await send({})).status,403)
-  assert.equal((await send({cookie,'remote-user':'bob'})).status,403)
-  assert.equal((await send({cookie,'x-crew-agent':'reviewer'})).status,403)
-  const approved = await send({cookie})
+  assert.equal((await approve({})).status,403)
+  assert.equal((await approve({cookie,'remote-user':'bob'})).status,403)
+  assert.equal((await approve({cookie,'x-crew-agent':'reviewer'})).status,403)
+  assert.equal((await approve({cookie,'x-forwarded-user':'alice'})).status,403)
+  assert.equal((await approve({cookie,forwarded:'for=127.0.0.1'})).status,403)
+  const approved = await approve({cookie})
   assert.equal(approved.status,200,approved.text)
-  assert.equal((await send({cookie})).status,409)
+  assert.equal((await approve({cookie})).status,409)
   const [entry] = JSON.parse(await readFile(join(state,'approvals',task + '.json'),'utf8'))
   assert.equal(entry.person,'alice')
   assert.equal(entry.by,'local-ui')
@@ -439,6 +533,93 @@ process.stdout.write(require('node:fs').readFileSync(${JSON.stringify(fixtureFil
   assert.equal(JSON.parse(Buffer.from(marker,'base64url')).by,'alice')
 })
 
+// A version-manager shim with no caddy selected counts as absent too.
+const noCaddy = spawnSync('caddy',['version'],{env:ownerEnv}).status !== 0
+
+/** The real gateway with its default X-Forwarded-* headers, signing every request in as one user. */
+async function gateway({workspace,socket,servers}) {
+  const probe = createSocketServer()
+  await new Promise(done => probe.listen(0,'127.0.0.1',done))
+  const {port} = probe.address()
+  await new Promise(done => probe.close(done))
+  const config = join(workspace,'Caddyfile')
+  await writeFile(config,`{
+  admin off
+  auto_https off
+  persist_config off
+  storage file_system ${JSON.stringify(join(workspace,'caddy'))}
+}
+http://crew.localhost:${port} {
+  bind 127.0.0.1
+  reverse_proxy ${JSON.stringify('unix/' + socket)} {
+    header_up Remote-User alice
+    header_up -Remote-Groups
+  }
+}
+`)
+  const start = async () => {
+    const child = spawn('caddy',['run','--config',config,'--adapter','caddyfile'],{env:ownerEnv,stdio:['ignore','ignore','pipe']})
+    let log = '', exited = false
+    child.stderr.on('data',chunk => { log += chunk })
+    const exit = new Promise(done => child.once('close',() => { exited = true; done() }))
+    // First in line: the proxy stops before the server behind it closes and the workspace goes.
+    servers.unshift({drain:async () => { child.kill(); await exit }})
+    for (let attempt = 0; attempt < 200 && !exited; attempt++) {
+      if (await new Promise(done => {
+        const client = connect(port,'127.0.0.1')
+        client.once('connect',() => { client.destroy(); done(true) })
+        client.once('error',() => done(false))
+      })) return
+      await new Promise(done => setTimeout(done,50))
+    }
+    throw Error('Caddy did not start: ' + log)
+  }
+  return {port,start}
+}
+
+test('a real Caddy in front of the socket serves the page, reads, events, writes and enabled decisions',
+  {skip:skip || (noCaddy && 'caddy is not available')},async t => {
+    const p = await project(t)
+    const {workspace,state,socket} = p
+    const {task,requestId,attemptId} = await approvalFixture(p)
+    // A flow owns its task's status, so the permitted write uses a second, ordinary session.
+    await appendFile(join(state,'live.log'),new Date().toISOString() + '  demo  developer  say  MODEL sonnet MESSAGE fixture\n')
+    const {port,start} = await gateway(p)
+    const publicHost = 'crew.localhost:' + port, publicOrigin = 'http://' + publicHost
+    hostedEnv(socket,{CREW_UI_ORIGIN:publicOrigin,CREW_UI_ADMIN_USERS:'alice',CREW_UI_ADMIN_GROUP:undefined,CREW_UI_APPROVALS:'1'})
+    p.servers.push(await startGlobalUi(workspace,{dev:true,mode:'--claude'}))
+    await start()
+    // The browser sends no identity or forwarding header of its own: Caddy adds them.
+    const call = (path,{method = 'GET',headers = {},body} = {}) => send({host:'127.0.0.1',port,path,method,
+      headers:{host:publicHost,...(method === 'GET' ? {} : {origin:publicOrigin}),...headers}},body)
+    const route = '/projects/' + sha(workspace).slice(0,16) + '/'
+    const page = await call(route,{headers:navigate})
+    assert.equal(page.status,200,page.text)
+    assert.match(page.text,/<title>Crew/)
+    const cookie = page.headers['set-cookie'][0].split(';')[0]
+    assert.equal((await call(route + 'catalog')).status,200)
+    const events = await call(route + 'events',{headers:{'sec-fetch-site':'same-origin'}})
+    assert.equal(events.status,200)
+    assert.deepEqual(events.json().events.map(event => event.session).sort(),['demo',task])
+    const written = await call(route + 'task-status',{method:'POST',body:{session:'demo',status:'review'},
+      headers:{...json,...fetched,'x-crew-request':'project-session'}})
+    assert.equal(written.status,200,written.text)
+    const approved = await call(route + 'flow-approval',{method:'POST',body:{task,requestId,attemptId,decision:'authorize',comment:'ok'},
+      headers:{...json,...fetched,'x-crew-request':'approval',cookie}})
+    assert.equal(approved.status,200,approved.text)
+    const [entry] = JSON.parse(await readFile(join(state,'approvals',task + '.json'),'utf8'))
+    assert.equal(entry.person,'alice')
+    const {id} = await manualAction({workspace,state})
+    const headers = {...json,...fetched,'x-crew-request':'human-actions',origin:publicOrigin,cookie}
+    const list = (await call(route + 'human-actions',{headers})).json()
+    assert.equal(list.decisionAvailable,true)
+    const reviewed = await call(route + 'human-actions/review',{method:'POST',body:{id,decision:'reject',revision:list.revision},headers})
+    assert.equal(reviewed.status,200,reviewed.text)
+    const decided = await call(route + 'human-actions/decide',{method:'POST',body:{id,decision:'reject',token:reviewed.json().token},headers})
+    assert.equal(decided.status,200,decided.text)
+    assert.deepEqual((await getHumanAction({workspace,state,id})).result.actor,{user:'alice',uid:null})
+  })
+
 test('identity headers sent over TCP change nothing',{skip},async t => {
   const p = await project(t)
   const {workspace,state} = p
@@ -448,15 +629,8 @@ test('identity headers sent over TCP change nothing',{skip},async t => {
   await new Promise(done => server.listening ? done() : server.once('listening',done))
   const port = server.address().port
   const local = '127.0.0.1:' + port
-  const call = (path,{method = 'GET',headers = {},body} = {}) => new Promise((resolve,reject) => {
-    const req = httpRequest({host:'127.0.0.1',port,path,method,headers:{'remote-user':'mallory','remote-groups':'crew-admins',...headers}},res => {
-      const chunks = []
-      res.on('data',chunk => chunks.push(chunk))
-      res.on('end',() => resolve({status:res.statusCode,headers:res.headers,text:Buffer.concat(chunks).toString('utf8')}))
-    })
-    req.on('error',reject)
-    req.end(body === undefined ? undefined : JSON.stringify(body))
-  })
+  const call = (path,{method = 'GET',headers = {},body} = {}) => send({host:'127.0.0.1',port,path,method,
+    headers:{'remote-user':'mallory','remote-groups':'crew-admins',...headers}},body)
   assert.equal((await call('/',{headers:{host}})).status,403)
   const headers = {origin:'http://' + local,'x-crew-request':'human-actions',...json,...fetched}
   assert.equal((await call('/human-actions',{headers:{...headers,origin}})).status,403)
@@ -465,10 +639,10 @@ test('identity headers sent over TCP change nothing',{skip},async t => {
   const set = page.headers['set-cookie'][0]
   assert.match(set,/; Path=\/human-actions; HttpOnly; SameSite=Strict$/)
   const cookie = set.split(';')[0]
-  const list = JSON.parse((await call('/human-actions',{headers:{...headers,cookie}})).text)
+  const list = (await call('/human-actions',{headers:{...headers,cookie}})).json()
   const reviewed = await call('/human-actions/review',{method:'POST',body:{id,decision:'reject',revision:list.revision},headers:{...headers,cookie}})
   const decided = await call('/human-actions/decide',{method:'POST',headers:{...headers,cookie},
-    body:{id,decision:'reject',token:JSON.parse(reviewed.text).token}})
+    body:{id,decision:'reject',token:reviewed.json().token}})
   assert.equal(decided.status,200,decided.text)
   assert.equal((await getHumanAction({workspace,state,id})).result.actor.user,userInfo().username.slice(0,64))
 })

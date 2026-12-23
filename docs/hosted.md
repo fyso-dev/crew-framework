@@ -9,40 +9,58 @@ Crew reads them from the environment when `crew ui` starts, then removes them so
 | Variable | Value |
 |---|---|
 | `CREW_UI_SOCKET` | Absolute path of the Unix socket. |
-| `CREW_UI_ORIGIN` | The one public origin, such as `https://crew.example.test`: scheme, host and a non-default port, with no path or trailing slash. |
-| `CREW_UI_ADMIN_GROUP` | The group a person needs, one name. |
+| `CREW_UI_ORIGIN` | The one public origin: scheme, host and a non-default port, lower case, with no credentials, path or trailing slash. See [Public origin](#public-origin). |
+| `CREW_UI_ADMIN_USERS` | Administrators by exact `Remote-User`, comma-separated. Case matters. No spaces around commas, wildcards (`*`, `?`), duplicates or empty entries. |
+| `CREW_UI_ADMIN_GROUP` | Administrators by group, one name. |
 | `CREW_UI_APPROVALS` | `1` enables decisions in the browser. The default, `0`, disables them. Read [Browser decisions](#browser-decisions) first. |
 
+Set `CREW_UI_ADMIN_USERS`, `CREW_UI_ADMIN_GROUP` or both. A person in either is an administrator. A proxy that sends no groups needs the user list.
+
 ```sh
-CREW_UI_SOCKET=/path/to/private/crew.sock CREW_UI_ORIGIN=https://crew.example.test \
-CREW_UI_ADMIN_GROUP=admins crew ui --claude
+CREW_UI_SOCKET=/tmp/crew-example.sock CREW_UI_ORIGIN=https://crew.example.test \
+CREW_UI_ADMIN_USERS=alice crew ui --claude
 ```
 
-Crew refuses to start if only one of the socket and origin is set, if `CREW_UI_PORT` is set, if the origin is not a bare `http` or `https` origin, or if the socket is unsafe:
+If any of these variables is set, even to an empty value, Crew starts in hosted mode or not at all. It refuses to start if the socket or origin is missing, no administrator is configured, a value is invalid, `CREW_UI_PORT` is set, or the socket is unsafe:
 
-- The parent must be a real directory owned by the Crew user that the group and others cannot write to.
+- The parent must be either a directory owned by the Crew user that the group and others cannot write to, or a sticky directory owned by root, such as `/tmp`. A link to a directory is accepted only if root owns the link and it leads to a sticky directory of root, as `/tmp` does on macOS.
 - An existing file is replaced only if it is a private socket of the Crew user with no process listening. Anything else is left in place.
 - The path can be at most 103 bytes.
 
 The socket has mode `0600` and is removed when the server closes. Unix sockets are required, so native Windows is not supported.
 
+In a shared directory such as `/tmp`, another user can create the path first. Crew then refuses to start and leaves the file in place.
+
+## Public origin
+
+The origin must be one that browsers treat as a secure context, because they send the `Sec-Fetch-*` headers that Crew checks only there:
+
+- `https://`, with any host;
+- `http://`, only on `localhost` or a `*.localhost` name.
+
+Other plain HTTP origins, including IP addresses such as `http://127.0.0.1`, are refused at startup.
+
 ## The proxy
 
 The proxy must run as the Crew user, or it cannot open the socket. For every request it must:
 
-- Remove any `Remote-User` and `Remote-Groups` sent by the client, and set them from its own login. `Remote-User` is printable ASCII, up to 254 characters. `Remote-Groups` is a comma-separated list that includes the admin group.
+- Remove any `Remote-User` and `Remote-Groups` sent by the client, and set them from its own login. `Remote-User` is printable ASCII, up to 254 characters. `Remote-Groups` is a comma-separated list; it is needed only for people admitted by group.
 - Forward the public `Host` and the browser's `Origin`.
 
-A request with a missing, repeated or empty identity header, without the admin group, with another `Host`, or a write with another `Origin`, gets `403`. This includes the page and event streams. The same-origin, `X-Crew-Request`, content type and body checks of each route also apply.
+A request with a missing or empty `Remote-User`, a repeated identity header, a person who is not an administrator, another `Host`, or a write with another `Origin`, gets `403`. This includes the page and event streams. The same-origin, `X-Crew-Request`, content type and body checks of each route also apply.
 
-### Plain HTTP
+The proxy may add `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host`, as Caddy does by default. Crew never reads them. Flow and board decisions refuse other `X-` headers and `Forwarded`, so the proxy must not add them.
 
-Browsers send `Sec-Fetch-*` headers only over HTTPS or on `localhost` and `*.localhost` names. On another plain HTTP domain, the page, the event stream, the catalog, task status changes and supervisor questions work. Features that require those headers are refused with `403`:
+A minimal Caddy site that signs every visitor in as one user, only to show the shape; a real gateway sets the headers from its login:
 
-- the list and history of human actions, and every browser decision;
-- task inspection.
-
-Use an HTTPS origin to get them.
+```caddyfile
+http://crew.localhost:8080 {
+	reverse_proxy unix//tmp/crew-example.sock {
+		header_up Remote-User alice
+		header_up -Remote-Groups
+	}
+}
+```
 
 ## Browser decisions
 

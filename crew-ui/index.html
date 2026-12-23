@@ -7969,9 +7969,7 @@ supervisorForm.onsubmit = async event => {
   state.revision++;
   renderQuestions(ticket);
   try {
-    // randomUUID needs a secure context, which a plain HTTP hosted domain is not: build the same version 4 UUID there.
-    const id = state.retries.get(text) ?? crypto.randomUUID?.() ?? '10000000-1000-4000-8000-100000000000'.replace(/[018]/g,
-      digit => (digit ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> digit / 4).toString(16));
+    const id = state.retries.get(text) ?? crypto.randomUUID();
     state.retries.set(text,id);
     state.questions = await requestQuestions('questions',{
       method:'POST', headers:{'Content-Type':'application/json','X-Crew-Request':'supervisor'},
