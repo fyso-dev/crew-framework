@@ -104,6 +104,9 @@ function installedCrew(t) {
       'docs/flows.md',
       'docs/roles.md',
       'tools/roles-import.mjs',
+      'crew-ui/plan-diagrams.mjs',
+      'crew-ui/vendor/mermaid/mermaid.min.js',
+      'crew-ui/vendor/mermaid/THIRD-PARTY-LICENSES.txt',
     ]) assert.ok(packed.has(artifact), `npm package is missing ${artifact}`)
     const tarball = join(root, pack.filename)
     npm(root, 'install', '--global', '--prefix', prefix, tarball)
@@ -214,7 +217,7 @@ function roleUi(html, data, {hash = '',mode = 'project-transcripts',storage = ne
     },
     addEventListener() {}, ResizeObserver:class { observe() {} },
     getComputedStyle:() => ({columnGap:'12px', paddingLeft:'0px', paddingRight:'0px'}),
-    matchMedia:() => ({matches:false}),
+    matchMedia:() => ({matches:false}), screenQuery:() => ({matches:false}), zoomedQuery:query => query, pageZoom:() => 1,
     document, location, URL, URLSearchParams, AbortSignal, setInterval() {}, setTimeout() {}, requestAnimationFrame() {},
     Date:class extends Date { static now() { return super.now() + elapsed } },
     crypto:{randomUUID:() => '00000000-0000-4000-8000-' + String(++nextId).padStart(12,'0')},

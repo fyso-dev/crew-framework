@@ -56,9 +56,9 @@ function page({width = 390, operator = true} = {}) {
   const topbar = node('.topbar', 'header'), controls = node('.topbar .controls')
   const openNav = node('#open-nav', 'button'), openOperator = node('#open-operator', 'button')
   openNav.textContent = 'Tickets'; openOperator.textContent = 'Operador'
-  const skinChoice = node('.topbar .skin-choice', 'label')
+  const skinChoice = node('.topbar .skin-choice', 'label'), zoomChoice = node('.topbar .zoom-choice', 'label')
   const viewSwitch = node('.topbar .seg'), total = node('#total', 'span'), connection = node('#connection', 'span')
-  controls.append(skinChoice, viewSwitch, total, openOperator, connection)
+  controls.append(skinChoice, zoomChoice, viewSwitch, total, openOperator, connection)
   topbar.append(openNav, controls)
   const nav = node('#project-nav', 'aside'), resizer = node('#nav-resizer'), main = node('main', 'main')
   const chat = node('#operator-chat', 'aside')
@@ -87,7 +87,7 @@ function page({width = 390, operator = true} = {}) {
     return queries.get(query)
   }
   const ctx = {
-    matchMedia, leaving:undefined, ticketMenu:{open:false}, projectPicker:{open:false},
+    screenQuery:matchMedia, leaving:undefined, ticketMenu:{open:false}, projectPicker:{open:false},
     seen:[],
     addEventListener:(type, handler) => { (listeners[type] ??= []).push(handler) },
     document:{
@@ -105,7 +105,7 @@ function page({width = 390, operator = true} = {}) {
   }
   return {
     count, why, summary, sessionsLink, viewInput:viewSwitch,
-    ctx, doc, topbar, controls, openNav, openOperator, viewSwitch, total, skinChoice, connection, nav, resizer, main, chat, tools,
+    ctx, doc, topbar, controls, openNav, openOperator, viewSwitch, total, skinChoice, zoomChoice, connection, nav, resizer, main, chat, tools,
     primaryNav, queue, navClose, chatClose, link, row, rowText, filter, outer, threadLink, composer, backdrop,
     emit,
     key:(key = 'Escape', extra) => emit('keydown', {key, ...extra}),
@@ -335,15 +335,15 @@ test('the Tickets button names how many need attention, updated in place', () =>
   assert.match(media('max-width:640px'), /#tickets-why \{ display:none; \}/)
 })
 
-test('below the third column the skin selector, the view switches and the token total move into the sidebar, and back', () => {
+test('below the third column the skin and zoom selectors, the view switches and the token total move into the sidebar, and back', () => {
   const view = page()
-  assert.deepEqual(view.tools.children, [view.skinChoice, view.viewSwitch, view.total])
+  assert.deepEqual(view.tools.children, [view.skinChoice, view.zoomChoice, view.viewSwitch, view.total])
   view.resize(1000)
-  assert.deepEqual(view.tools.children, [view.skinChoice, view.viewSwitch, view.total])
+  assert.deepEqual(view.tools.children, [view.skinChoice, view.zoomChoice, view.viewSwitch, view.total])
   view.resize(1400)
-  assert.deepEqual(view.controls.children, [view.skinChoice, view.viewSwitch, view.total, view.openOperator, view.connection])
+  assert.deepEqual(view.controls.children, [view.skinChoice, view.zoomChoice, view.viewSwitch, view.total, view.openOperator, view.connection])
   view.resize(900)
-  assert.deepEqual(view.tools.children, [view.skinChoice, view.viewSwitch, view.total])
+  assert.deepEqual(view.tools.children, [view.skinChoice, view.zoomChoice, view.viewSwitch, view.total])
   assert.match(media('max-width:1100px'), /\.nav-tools \{ display:flex;/)
 })
 
@@ -394,12 +394,12 @@ test('three columns above 1100 px, the operator as a drawer below, both below 85
     const closed = new RegExp(id + ' \\{ ([^}]*position:fixed[^}]*)\\}').exec(text)?.[1]
     assert.ok(closed, id)
     assert.match(closed, width)
-    assert.match(closed, /height:100dvh/)
+    assert.match(closed, /height:calc\(100 \* var\(--dvh\)\)/)
     assert.match(closed, /visibility:hidden/)
     assert.match(text, new RegExp(id + '\\[data-open\\] \\{[^}]*visibility:visible'))
   }
-  drawer(medium, '#operator-chat', /width:min\(400px,calc\(100vw - 48px\)\)/)
-  drawer(narrow, '#project-nav', /width:min\(320px,calc\(100vw - 48px\)\)/)
+  drawer(medium, '#operator-chat', /width:min\(400px,calc\(calc\(100 \* var\(--vw\)\) - 48px\)\)/)
+  drawer(narrow, '#project-nav', /width:min\(320px,calc\(calc\(100 \* var\(--vw\)\) - 48px\)\)/)
   assert.doesNotMatch(medium, /#project-nav \{/)
   // The log takes what is left, so notices and a long draft never squeeze the message box off the screen.
   assert.match(medium, /grid-template-rows:auto auto auto minmax\(120px,1fr\) auto auto auto auto/)

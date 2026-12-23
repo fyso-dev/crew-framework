@@ -27,6 +27,8 @@ export function parseInline(text, depth = 0) {
 }
 
 const fence = /^\s{0,3}(`{3,}|~{3,})/
+// The first word after the fence names the language of the block.
+const fenceLanguage = /^\s{0,3}(?:`{3,}|~{3,})[ \t]*([\w+-]+)(?![^\s])/
 const heading = /^\s{0,3}(#{1,6})\s+(.*)$/
 const rule = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/
 const quote = /^\s{0,3}>\s?/
@@ -48,7 +50,8 @@ export function parseMarkdown(source, depth = 0) {
       const body = []
       for (i++; i < lines.length && !lines[i].trim().startsWith(match[1]); i++) body.push(lines[i])
       i++
-      blocks.push(['pre', {}, [['code', {}, [body.join('\n')]]]])
+      const lang = fenceLanguage.exec(line)?.[1]
+      blocks.push(['pre', lang ? {lang} : {}, [['code', {}, [body.join('\n')]]]])
     } else if ((match = heading.exec(line))) {
       blocks.push(['h' + Math.min(6, match[1].length + 2), {}, parseInline(match[2])])
       i++

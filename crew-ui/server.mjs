@@ -58,10 +58,16 @@ const markdown = (await readFile(new URL('./markdown.mjs', import.meta.url), 'ut
 const ticketStatus = (await readFile(new URL('./ticket-status.mjs', import.meta.url), 'utf8')).replace(/^(?:import .*\n|export )/gm, '')
 const conversations = (await readFile(new URL('./conversations.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
 const operatorChat = (await readFile(new URL('./operator-chat.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
+const planDiagrams = (await readFile(new URL('./plan-diagrams.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
+// The vendored diagram library is not inlined: the page reads it when a plan has a diagram (see vendor/mermaid/README.md).
+export const mermaidBundle = new URL('./vendor/mermaid/mermaid.min.js', import.meta.url)
+// Inline code only. Images only from data: URLs, which is how a diagram of a plan is shown.
+export const contentSecurityPolicy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
 // Vendored chat component (see vendor/deep-chat/README.md): inlined in its own IIFE-wrapped script, only for the operator page.
 const deepChat = '<script>(()=>{' + (await readFile(new URL('./vendor/deep-chat/deepChat.bundle.js', import.meta.url), 'utf8')).replace(/;?export\{[^}]*\};?\s*$/, ';') + '})()</script>'
 export const template = (await readFile(new URL('./index.html', import.meta.url), 'utf8'))
   .replace('/*__MARKDOWN__*/', () => markdown)
+  .replace('/*__PLAN_DIAGRAMS__*/', () => planDiagrams)
   .replace('/*__OPERATOR_CHAT__*/', () => operatorChat)
   .replace('/*__TICKET_STATUS__*/', () => ticketStatus)
   .replace('/*__CONVERSATIONS__*/', () => conversations)
@@ -745,7 +751,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       'X-Content-Type-Options': 'nosniff',
       'X-Crew-UI': identity,
       ...(devVersion && req.url === '/events' ? {'X-Crew-Dev':devVersion} : {}),
-      'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+      'Content-Security-Policy': contentSecurityPolicy,
     }
     const send = (status, type, body) => {
       res.writeHead(status, { ...headers, 'Content-Type': type })
@@ -1104,10 +1110,15 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       return send(200,'text/html; charset=utf-8',page.replace('<!-- crew-projects -->',() => typeof navigation === 'function' ? navigation() :
         '<small>' + escapeHtml(etendo ? 'Etendo AI' : basename(workspace)) + '</small>'))
     }
-    if (req.url !== '/events' && req.url !== '/catalog' && req.url !== '/board-report') return send(404, 'text/plain', 'Not found')
+    const diagramLibrary = req.url === '/vendor/mermaid.min.js'
+    if (req.url !== '/events' && req.url !== '/catalog' && req.url !== '/board-report' && !diagramLibrary) return send(404, 'text/plain', 'Not found')
     const fetchSite = req.headers['sec-fetch-site']
     if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
       return send(403, 'text/plain', 'Forbidden')
+    }
+    if (diagramLibrary) {
+      try { return send(200, 'text/javascript; charset=utf-8', await readFile(mermaidBundle)) }
+      catch { return send(404, 'text/plain', 'Not found') }
     }
     if (req.url === '/board-report') {
       if (req.headersDistinct.host?.length !== 1 ||

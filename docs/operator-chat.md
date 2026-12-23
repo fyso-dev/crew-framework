@@ -59,6 +59,31 @@ A [designed flow](flows.md#approving-a-design) asks a person before any code exi
 - When an action is refused, the message names what is missing and the file to fix, or the next step. The engine's own text is never shown.
 - **Actualizar**, also in the header, reads the design and the ticket again. The conversation reads them when it opens and after each action, not with every refresh of the page. When a read fails, what was read before stays on screen with the reason, and nothing can be sent, approved or published again until a read succeeds.
 
+### Plan diagrams
+
+In the formatted view of **Ver plan**, a fenced `mermaid` block is drawn as a diagram, fitted to the dialog, with its source under **Ver código**. **Ver texto original** shows the file unchanged, and approval covers that text, never the drawing. A block that does not parse, or a library that cannot be loaded, leaves the source with a short message. A plan draws at most 12 diagrams, each of at most 10000 characters and 300 edges.
+
+The plan is text written by an agent, so it is not trusted:
+
+- Mermaid runs with its strict security level and without HTML labels. `%%{…}%%` directives and front matter are removed before drawing, so a diagram cannot change its settings, theme or styles.
+- The page shows the result only as an image (a `data:` SVG), in which scripts, links and external loads do nothing and no style reaches the page.
+- The time limit of a diagram bounds the wait for it. It cannot interrupt a layout that keeps the browser busy.
+
+The library is `crew-ui/vendor/mermaid/mermaid.min.js`, fetched from the same server the first time a plan has a diagram, under the same host and login checks as the page.
+
+To add another kind of diagram, add one entry to `diagramRenderers` in `crew-ui/plan-diagrams.mjs`: its key is the language of the fence and its value a function that takes the source and returns (a promise of) SVG markup. The dialog needs no change. The source limits and the image isolation apply to it too.
+
+### Exporting a plan
+
+Both buttons of the dialog export the version on screen and change nothing.
+
+- **Exportar Markdown** downloads the text of the plan, byte for byte, as `<task>-plan.md`.
+- **Exportar PDF** opens the print dialog of the browser, where **Save as PDF** writes the file, with `<task>-plan` as the suggested name. Only the title and the formatted plan are printed, with its diagrams, dark on white whatever the skin and zoom.
+
+The dialog is open only while the design waits for the person, so an approved plan is exported from the issue it was written to or from its plan file.
+
+To add another format, add one entry to `planExporters` in `crew-ui/index.html`: `{id, label, run}`, where `run` receives the plan on screen (`task`, `text`, `rendered` and `drawn`, which resolves once its diagrams are drawn).
+
 **Routes.** Only the page uses them; no MCP tool approves, answers as the owner, restores, discards or closes a request.
 
 | Route | Body |
