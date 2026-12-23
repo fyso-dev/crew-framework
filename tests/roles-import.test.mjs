@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { withTaskClaim } from '../crew-ui/flow-policy.mjs'
+import { saveFlow } from '../crew-ui/flows.mjs'
 
 const cli = fileURLToPath(new URL('../crew.mjs', import.meta.url))
 const sha = text => createHash('sha256').update(text).digest('hex')
@@ -121,6 +122,29 @@ test('a removed role used by a flow is a conflict, not a removal', t => {
   // Once no flow uses them, the same document removes them.
   writeFileSync(join(p.state, 'flows.json'), '{}')
   assert.deepEqual(p.apply([]).report.removed, ['closer','developer','qa'])
+})
+
+test('a flow that names no completion roles uses the default ones', t => {
+  const p = project(t)
+  p.apply([role('developer'), role('mejora-continua'), role('token-saver')])
+  const steps = [{status:'dev', agent:'developer'}]
+  for (const flow of [steps, {steps}]) {
+    writeFileSync(join(p.state, 'flows.json'), JSON.stringify({delivery:flow}))
+    const result = p.run(documentOf([role('developer')]))
+    assert.equal(result.status, 3, result.stdout)
+    assert.deepEqual(names(result.report).sort(), ['mejora-continua','token-saver'])
+    assert.deepEqual(result.report.removed, [])
+    assert.ok(existsSync(p.path('mejora-continua')) && existsSync(p.path('token-saver')))
+  }
+  writeFileSync(join(p.state, 'flows.json'), JSON.stringify({delivery:{steps, after:[]}}))
+  assert.deepEqual(p.apply([role('developer')]).report.removed, ['mejora-continua','token-saver'])
+})
+
+test('saving a flow checks its roles only while no import can change them', async t => {
+  const p = project(t)
+  await withTaskClaim(p.state, ':templates', () => assert.rejects(
+    saveFlow({workspace:p.root, state:p.state, flow:'delivery', mode:'create', steps:[{status:'dev', agent:'absent'}]}),
+    {code:'busy'}))
 })
 
 test('an unreadable flows file removes nothing', t => {

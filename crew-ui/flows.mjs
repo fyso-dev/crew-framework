@@ -38,7 +38,8 @@ const read = async path => {
 const publicStep = ({status, agent, retryable = true, onRejected, maxReturns = 1}) =>
   ({status, agent, retryable, ...(onRejected ? {onRejected} : {}), maxReturns})
 
-const defaults = ['mejora-continua', 'token-saver']
+// A flow that names no completion roles runs these, so it uses them.
+export const defaults = ['mejora-continua', 'token-saver']
 function selection(after = defaults) {
   if (!Array.isArray(after) || after.some(agent => !defaults.includes(agent)) || new Set(after).size !== after.length)
     throw Error('Invalid flow completion roles')
@@ -203,8 +204,9 @@ export async function setFlowAfter({state, flow, after}) {
 }
 
 export async function saveFlow({workspace, state, flow, steps, mode, after}) {
-  await validate(workspace, state, flow, steps)
   return withTaskClaim(state, ':templates', async () => {
+    // Inside the claim, which a role import also takes: a checked role cannot be removed before the flow is stored.
+    await validate(workspace, state, flow, steps)
     const definitions = await definitionsFor(state)
     if (mode !== (Object.hasOwn(definitions, flow) ? 'update' : 'create')) throw Error('Expected explicit create or update mode matching the template')
     const roles = selection(after === undefined ? definitions[flow]?.after : after)

@@ -35,7 +35,7 @@ The command prints JSON with `created`, `updated`, `unchanged` and `removed` rol
 - a role file written by a person;
 - a generated file that was edited;
 - a role of another source;
-- a removed role that a flow in `.crew/flows.json` uses, as a step agent or a completion role. If `flows.json` cannot be read, nothing is removed.
+- a removed role that a flow in `.crew/flows.json` uses, as a step agent or a completion role. A flow that names no completion roles uses `mejora-continua` and `token-saver`; `"after": []` uses none. If `flows.json` cannot be read, nothing is removed.
 
 A generated file starts with a comment naming its source, followed by the description on one line and the instructions. A generated role that was deleted is created again while the source lists it. Without the record, for example in a fresh clone that has the role files, they count as written by a person.
 
