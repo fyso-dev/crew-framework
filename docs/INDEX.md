@@ -15,6 +15,8 @@
 - [Scheduled tasks](scheduled-tasks.md) covers single runs, recurring checks, cancellation and recovery.
 - [Board PM template](../templates/board-pm.md) gives a project role a read-only reporting contract.
 
+[Imported roles](roles.md) describes `crew roles import`, which keeps generated role files in step with an external list.
+
 [Task flows](flows.md) describes the operator contract. [Dagu](dagu.md) covers workflow orchestration, recovery and using an [external service](dagu.md#external-dagu).
 
 [Delivery inspection](delivery.md) explains per-PR status and evidence. [Repository preview](launch-adapters.md#repository-preparation-preview) covers local readiness before preparing a checkout.

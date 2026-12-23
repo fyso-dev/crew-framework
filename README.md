@@ -25,6 +25,10 @@ New [task flows](docs/flows.md) require the [Dagu 2.25.2 binary](https://github.
 
 The enabled scheduler starts a private Dagu service when a workflow needs it. Dagu holds the graph and releases each stage. Crew verifies evidence and project permissions, runs agents and records decisions. Inspect **Flujos** for the run ID, active stage and any pending transition. See [Dagu setup and recovery](docs/dagu.md) for manual startup, authentication and restarts.
 
+## Import roles
+
+`crew roles import roles.json` creates `.crew/agents` files from a JSON list and keeps them in step on later runs, without touching roles a person wrote or edited. Preview it with `--dry-run`. See [imported roles](docs/roles.md).
+
 ## Review human actions
 
 Agents use `human_action_propose` to prepare a command, a new Crew session, a flow or a manual task. Inspect the [human actions queue](docs/human-actions.md) in the project dashboard or run `crew actions list`. Review the complete proposal with `crew actions show <id>`. From your own terminal, use `crew actions run <id>` or `crew actions reject <id>` and confirm one decision. Check the recorded result against the expected proof.

@@ -52,6 +52,13 @@ while ((command === 'ui' && ['--claude', '--codex', '--global'].includes(args[0]
   options.set(name, value)
 }
 if (args[0] === '--') args.shift()
+// `roles import` also takes its state root after the document.
+if (command === 'roles' && args.includes('--state-root')) {
+  const [name, value] = args.splice(args.indexOf('--state-root'), 2)
+  if (!value?.trim() || value.startsWith('--')) throw Error(`Expected a path after ${name}`)
+  if (options.has(name)) throw Error(`Duplicate option: ${name}`)
+  options.set(name, value)
+}
 if (command === 'actions' && ['run', 'reject'].includes(args[0])) {
   // A human decision from a marked agent environment is refused first: before identity and role checks, with nothing read or written.
   const { markersPresent } = await import('./crew-ui/human-action-guard.mjs')
@@ -179,6 +186,10 @@ async function execute(config, started, output) {
     console.log(JSON.stringify({ ...status(version, stateRoot), stateRoot }, null, 2))
     return 0
   }
+  if (command === 'roles') {
+    const { rolesCommand } = await import('./tools/roles-import.mjs')
+    return rolesCommand(stateRoot, args, invocationCwd)
+  }
   if (command === 'tool') {
     const { localTool } = await import('./tools/local-tool.mjs')
     await localTool(stateRoot, args, {session,agent,model:process.env.CREW_MODEL ?? config.evolution?.model ?? 'gpt-6-luna'})
@@ -269,7 +280,7 @@ async function execute(config, started, output) {
     }
     return 0
   }
-  else throw Error('Expected init, ui [--state-root <path>] [--claude|--codex], dagu [--state-root <path>] [--port <number> | --use-private], evolve [--supervise <turns>] [--queue <id> | --contribute <summary-file>], plan NAME [revise REASON | report | pilot], status, update, contribute <id> <summary-file>, report, recall <keywords>, schedule <current|new|list|cancel>, actions <list|show|run|reject>, tool <make|revise|test|approve|evaluate|rollback|run|list|show|disable>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
+  else throw Error('Expected init, ui [--state-root <path>] [--claude|--codex], dagu [--state-root <path>] [--port <number> | --use-private], evolve [--supervise <turns>] [--queue <id> | --contribute <summary-file>], plan NAME [revise REASON | report | pilot], status, update, roles import <file.json|-> [--dry-run], contribute <id> <summary-file>, report, recall <keywords>, schedule <current|new|list|cancel>, actions <list|show|run|reject>, tool <make|revise|test|approve|evaluate|rollback|run|list|show|disable>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
   const [program, ...parameters] = invocation
   const isGitCommit = isRun && basename(program) === 'git' && parameters[0] === 'commit'
   const previousHead = isGitCommit ? headSha(codeCwd) : null

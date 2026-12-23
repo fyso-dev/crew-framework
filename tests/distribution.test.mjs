@@ -102,6 +102,8 @@ function installedCrew(t) {
       'crew-ui/etendo-flow-proof.mjs',
       'docs/dagu.md',
       'docs/flows.md',
+      'docs/roles.md',
+      'tools/roles-import.mjs',
     ]) assert.ok(packed.has(artifact), `npm package is missing ${artifact}`)
     const tarball = join(root, pack.filename)
     npm(root, 'install', '--global', '--prefix', prefix, tarball)

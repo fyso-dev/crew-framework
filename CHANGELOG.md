@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `crew roles import <file.json|->`: role definitions from a JSON document become `.crew/agents` files. Importing again updates and removes only the files it generated; a manual or edited file, a role of another source and a removed role that a flow uses are reported as conflicts. See [imported roles](docs/roles.md).
 - Task flows can run on an external Dagu: set `CREW_DAGU_URL` (a loopback address and port), `CREW_DAGU_USERNAME` and `CREW_DAGU_PASSWORD`. Crew then only calls its API, keeps the credentials away from every process it starts, and never falls back to the private service. A run stays with the kind of service that started it. Without these settings nothing changes. See [external Dagu](docs/dagu.md#external-dagu).
 - Add hosted mode: with `CREW_UI_SOCKET`, `CREW_UI_ORIGIN` (HTTPS, or HTTP on `localhost`) and `CREW_UI_ADMIN_USERS` or `CREW_UI_ADMIN_GROUP`, the dashboard serves one project behind a login proxy over a Unix socket, which may sit in `/tmp`, for those administrators. Browser decisions are disabled unless `CREW_UI_APPROVALS=1`, because a process of the same user could forge the identity. Without these settings the loopback dashboard is unchanged. See [hosted mode](docs/hosted.md).
 - The dashboard has two skins, chosen with **Apariencia**: **Crew**, unchanged and still the default, and **VS Code**, a dark one. The choice is remembered per browser. See the [dashboard guide](crew-ui/INDEX.md#appearance).
