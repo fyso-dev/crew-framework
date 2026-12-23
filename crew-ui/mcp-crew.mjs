@@ -9,6 +9,7 @@ import { realpath } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
+import { clientHandler } from './mcp-client.mjs'
 import { handleProposal, humanActionDefinition, humanActionSummary, sessionTargetFor } from './human-action-mcp.mjs'
 import { isStewardSession, stewardSessionNames } from './steward-sessions.mjs'
 
@@ -165,6 +166,8 @@ async function taskSessionStatus(options) {
 
 // `customAdapters` tells a restricted session (which never loads adapter modules) that this project has some installed.
 export function createHandler({workspace, state, ticket = '', env = process.env, mode = 'operator', chatSession = '', reviewSession = '', etendo = false, adapters: extensions = [], customAdapters = false}) {
+  // Mode "client" (`crew mcp`) is for agents Crew did not launch. Decided before anything else: nothing here reaches it.
+  if (mode === 'client') return clientHandler({workspace:realpathSync(workspace), state})
   const boardReview = mode === 'board-review'
   const supervisor = mode === 'supervisor'
   const readonly = mode === 'readonly' || mode === 'flow' || supervisor

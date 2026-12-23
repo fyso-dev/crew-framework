@@ -1,6 +1,6 @@
 # Crew UI and task execution
 
-`server.mjs` serves the project dashboard in `index.html`. `dev.mjs` reloads local source changes. `mcp-crew.mjs` exposes project operations to authorized agents.
+`server.mjs` serves the project dashboard in `index.html`. `dev.mjs` reloads local source changes. `mcp-crew.mjs` exposes project operations to authorized agents. `mcp-client.mjs` is its bounded mode for [agents Crew did not launch](../docs/mcp-client.md).
 
 `request-boundary.mjs` decides which requests reach the dashboard and from which origin, both on loopback and in [hosted mode](../docs/hosted.md).
 

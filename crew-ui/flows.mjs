@@ -428,7 +428,13 @@ async function enqueue(state,run,handoff = '',retry = false,returningFrom = null
   return view(run)
 }
 
-export async function startFlow({workspace, state, flow, task, prompt, model = 'sonnet', board:binding, etendo = false, expectedVersion}) {
+// Flows that agents Crew did not launch may leave unfinished in one project, through `crew mcp`.
+export const outsideSource = 'outside-agent'
+export const outsideLimit = 3
+// Such a start only reserves the run. Its process may not know which Dagu the project uses: the scheduler says.
+const unassigned = 'unassigned'
+
+export async function startFlow({workspace, state, flow, task, prompt, model = 'sonnet', board:binding, etendo = false, expectedVersion, outside = false}) {
   const spec = (await definitionsFor(state))[flow]
   const steps = spec?.steps ?? spec
   const after = selection(spec?.after)
@@ -451,6 +457,10 @@ export async function startFlow({workspace, state, flow, task, prompt, model = '
     const run = await withTaskClaim(state, ':reserve', async () => {
       const reserved = await flowTaskKeys(state)
       if (reserved.has(task)) throw Error('Task or session already reserved by a flow')
+      // Counted inside the reservation claim: two starts cannot both take the last place.
+      if (outside && (await runs(state)).filter(r => r.source === outsideSource && r.status !== 'completed').length >= outsideLimit)
+        throw Error('This project already has ' + outsideLimit + ' unfinished flows started by outside agents. Nothing was started. ' +
+          'A new one is accepted when one of them completes.')
       if (board && (await runs(state)).some(r => r.board?.itemId === board.itemId && r.status !== 'completed'))
         throw Error('Board item already linked to another flow')
       const {taskRetry,taskStatuses,taskTransitions,taskRequireEvidence} = await taskView(state,[task])
@@ -462,16 +472,17 @@ export async function startFlow({workspace, state, flow, task, prompt, model = '
         throw Error('Esta etapa requiere evidencia mediante el operador.')
       const run = {task, flow, board, policy, steps, after, model, prompt, step:1, session:task, status:'starting',engine:'dagu',
         ...(etendo ? {adapter:'etendo'} : {}),
+        ...(outside ? {source:outsideSource} : {}),
         ...(taskRetry?.globalFlowLimit ? {returnRule:taskRetry} : {})}
       if (policy.strict && board?.type === 'PullRequest') run.deliveryProofs = {review:null,qa:null}
       await requireIdle(state,run)
       stagePrompt(run)
-      run.dagu = {...newDaguRun(),service:daguKind(state),pending:{kind:'start',expectedStatus:current}}
-      record(run,'starting')
+      run.dagu = {...newDaguRun(),service:outside ? unassigned : daguKind(state),pending:{kind:'start',expectedStatus:current}}
+      record(run,'starting',undefined,run.source)
       await writeJson(file(state,task),run)
       return run
     })
-    return reconcileDagu(state, run)
+    return outside ? view(run) : reconcileDagu(state, run)
   })
 }
 
@@ -1222,7 +1233,18 @@ export async function advanceFlows(state, ensureDagu) {
   const foreign = run => unfinished(run) && daguServiceProblem(state,run.dagu)
   const resumed = run => unfinished(run) && !foreign(run) && run.reason?.startsWith('This run belongs to ')
   for (const task of await tasks(state)) {
-    const snapshot = await read(file(state,task))
+    let snapshot = await read(file(state,task))
+    if (snapshot?.dagu?.service === unassigned) {
+      await withTaskClaim(state, task, async () => {
+        const run = await read(file(state,task))
+        if (run?.dagu?.service !== unassigned) return
+        run.dagu.service = daguKind(state)
+        await writeJson(file(state,task),run)
+      }).catch(error => { if (error.code !== 'busy') throw error })
+      snapshot = await read(file(state,task))
+      // Still claimed elsewhere: the next pass assigns it, before anything judges which service it belongs to.
+      if (snapshot?.dagu?.service === unassigned) continue
+    }
     if (foreign(snapshot) || resumed(snapshot)) {
       await withTaskClaim(state, task, async () => {
         const run = await read(file(state,task))
