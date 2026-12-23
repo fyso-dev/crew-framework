@@ -13,7 +13,7 @@ import {fileURLToPath} from 'node:url'
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 
 import {withTaskClaim} from './flow-policy.mjs'
-import {flowViews, startFlow} from './flows.mjs'
+import {discardDesign, flowViews, startFlow} from './flows.mjs'
 import {issueError, issueOrigin} from './issue-origin.mjs'
 import {createAdapterRegistry} from './launch-adapters.mjs'
 import {createHandler} from './mcp-crew.mjs'
@@ -348,6 +348,40 @@ test('a crash after the flow started is recognised and nothing is started twice'
   assert.deepEqual(await p.start(),repeated(result))
   assert.equal((await p.journals())[0].step,'started')
   assert.deepEqual([p.origin.calls.create.length,(await p.runs()).length,(await p.pending()).length],[1,1,1])
+})
+
+// Crew can stop after the flow is saved and before the journal says "started". Discarding that design must not bring
+// the finished request back.
+async function discardAfterStop(p, journals = async () => {}) {
+  await rewrite(p,journal => ({...journal, step:'provisioned'}))
+  await journals()
+  const run = {...await p.run(), status:'waiting-human'}
+  await writeFile(join(p.state,'flows','ETP-7001.json'),JSON.stringify(run))
+  await discardDesign({state:p.state,task:run.task,attemptId:run.jobId})
+  assert.deepEqual(await p.runs(),[])
+}
+
+test('a discarded design does not bring back the request that started it', async t => {
+  const p = await project(t)
+  await p.start()
+  await discardAfterStop(p)
+  assert.deepEqual(await open(p),[])
+  assert.equal((await p.journals())[0].step,'started')
+  // Asking again still restarts the design on the saved issue, without creating another one.
+  assert.equal((await p.start()).task,'ETP-7001')
+  assert.deepEqual([p.origin.calls.create.length,(await p.runs()).length],[1,1])
+})
+
+test('discarding closes no other request for the same issue', async t => {
+  const p = await project(t)
+  await p.start()
+  // An earlier request for this issue got as far as the workspace and never started a flow.
+  await discardAfterStop(p,async () => {
+    const [journal] = await p.journals()
+    await writeFile(join(p.state,'new-tasks','earlier-request.json'),JSON.stringify(
+      {...journal, requirement:'Something else', provisionedAt:'2026-01-01T00:00:00.000Z'}))
+  })
+  assert.deepEqual((await open(p)).map(item => item.requestId),['earlier-request'])
 })
 
 test('a discarded design starts again on the same issue', async t => {

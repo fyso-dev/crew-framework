@@ -181,6 +181,28 @@ export async function openRequests({state}) {
     ...(await claimHeld(state, requestClaim(id)) ? {running:true} : {})})))
 }
 
+/** Called before the run of a discarded design goes away. Crew can have stopped before the request that started it was
+    recorded as started, and without its run that request would come back as unfinished. */
+export async function settleDiscarded({state, run}) {
+  if (!run.issue) return
+  // Provisioning and starting are one step under the task's claim, so the last request to provision before the run
+  // was created is the one that started it.
+  let last
+  for (const name of await readdir(join(state, 'new-tasks')).catch(error => { if (error.code !== 'ENOENT') throw error; return [] })) {
+    const id = name.slice(0, -5)
+    if (!name.endsWith('.json') || !requestPattern.test(id)) continue
+    const journal = await readRecord(join(state, 'new-tasks', name))
+    if (journal?.task === run.task && journal.key === run.issue.key && journal.provisionedAt <= run.createdAt &&
+        !(last?.journal.provisionedAt >= journal.provisionedAt)) last = {id, journal}
+  }
+  if (last?.journal.step !== 'provisioned') return
+  await claimRequest(state, last.id, async () => {
+    const path = journalPath(state, last.id)
+    const journal = await readRecord(path)
+    if (journal?.step === 'provisioned') await writeJson(path, {...journal, step:'started'})
+  })
+}
+
 /** The person closes a request that did not reach a flow. Only the page records that. Without `issue` they confirm
     that no issue was created. With `issue`, the key they were shown, the issue stays in the tracker and Crew never
     starts its task from this request. The claim is the one a continuation runs under, so the two cannot overlap. */
@@ -412,7 +434,7 @@ async function runRequest({workspace, state, requirement, issue, flow, model, or
     const root = await contained(await realpath(workspace), prepared.root, 'Launch root')
     await writeBesidePlan({root, path:plan, name:requirementFile, text:requirement})
     if (!created) await writeBesidePlan({root, path:plan, name:suppliedFile, text:suppliedText(item)})
-    await save({step:'provisioned', flow:template.flow, model:chosen})
+    await save({step:'provisioned', flow:template.flow, model:chosen, provisionedAt:new Date().toISOString()})
     const started = await startFlow({workspace, state, flow:template.flow, task, prompt, model:chosen, etendo:adapter.id === 'etendo',
       issue:runIssue(key, item.url, layout)})
     await save({step:'started'})

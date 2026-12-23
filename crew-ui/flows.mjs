@@ -1677,6 +1677,9 @@ export async function discardDesign({state,task,attemptId}) {
     if (!(run.status === 'waiting-human' || (run.status === 'blocked' && run.steps[run.step-1].interactive)))
       refuse('Only a design that is waiting or stopped can be discarded.')
     await requireStopped(state,run)
+    // new-task.mjs imports this module.
+    const {settleDiscarded} = await import('./new-task.mjs')
+    await settleDiscarded({state,run})
     if (run.jobId && await lstat(join(state,'scheduler','pending',run.jobId + '.json')).catch(missing)) {
       const {cancelJob} = await import('./scheduler.mjs')
       await cancelJob(state,run.jobId)
