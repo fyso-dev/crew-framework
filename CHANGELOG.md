@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.2
+
+- `flowPolicy.agentCommands` in `.crew/workflow.json` lists command prefixes, such as `node --test` or `npm test`, that flow stage agents may run without approval. It is empty by default and pinned when a run starts. A test command runs code the agent wrote, with everything the user account can do. See [commands a stage may run](docs/flows.md#commands-a-stage-may-run).
+- **Descartar flujo**, beside the retry of a blocked flow, ends it: Crew ends its Dagu run, archives it and frees the task key, which also frees a place of the outside-agent limit. The task's files stay. See [discarding a blocked flow](docs/flows.md#discarding-a-blocked-flow).
+
 ## 0.5.1
 
 - **Zoom**, beside **Apariencia**, scales the dashboard from 80 to 150 %. It is remembered per browser and reaches its other tabs. See the [dashboard guide](crew-ui/INDEX.md#appearance).
