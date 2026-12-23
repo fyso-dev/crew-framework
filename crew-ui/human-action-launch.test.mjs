@@ -128,12 +128,12 @@ const sessionInput = (p, session = 'hx-a', extra = {}, sessionTarget = {adapter:
 const profile = name => ['-p', '--model', 'opus', '--permission-mode', 'acceptEdits', '--mcp-config', name, '--allowedTools',
   'mcp__crew__crew_status', 'mcp__crew__human_action_propose', 'mcp__crew__crew_schedule_current', 'mcp__crew__crew_schedule_new', '--append-system-prompt']
 
-test('the module exports only the guarded launcher, and no live code path outside the CLI reaches it', async () => {
+test('the module exports only the guarded launcher and only the common executor reaches it', async () => {
   assert.deepEqual(Object.keys(launcher), ['launchHumanAction'])
   const importers = []
   for (const name of (await readdir(here)).filter(file => file.endsWith('.mjs') && !file.endsWith('.test.mjs')))
     if (/launchHumanAction|human-action-launch/.test(await readFile(join(here, name), 'utf8'))) importers.push(name)
-  assert.deepEqual(importers.sort(), ['human-action-cli.mjs', 'human-action-launch.mjs'], 'only the CLI reaches the launcher; not the MCP, the page, the scheduler or the launch paths')
+  assert.deepEqual(importers.sort(), ['human-action-execute.mjs','human-action-launch.mjs'])
 })
 
 test('direct use is denied without a person at a terminal: pipes, agent markers (even empty) and bad input start nothing', async t => {
@@ -281,7 +281,7 @@ test('the owner running a crew-session proposed through the MCP tool starts exac
   const operator = await asOperator(p)
   const made = await operator.propose('crew-session', {session:'hx-cli', agent:'developer', model:'sonnet', prompt})
   const stored = (await listHumanActions({workspace:p.workspace, state:p.state})).find(record => record.id === made.id)
-  assert.deepEqual(stored.createdBy, {session:uuid, role:'operator'})
+  assert.deepEqual(stored.createdBy, {session:uuid,role:'operator',sessionId:uuid})
   assert.deepEqual(await p.calls(), [], 'a proposal starts nothing')
   const before = operator.data(await operator.call('crew_status', {session:'hx-task'})).humanActions
   assert.deepEqual([before.pendingCount, before.pending[0].status, before.pending[0].id, before.recent.length], [1, 'proposed', made.id, 0])

@@ -1,6 +1,5 @@
-// The one gate in front of every human action decision and every state change it causes (approve, reject, start, finish, launch).
-// It refuses unless this process is the project owner at an interactive terminal. Detection is best effort and fails closed on
-// agent evidence; reasons name the marker or the kind of ancestor and never print command lines or values.
+// Shared guard for approve, reject, start, finish and launch. The CLI requires an interactive owner terminal.
+// The browser path presents its exact in-process authorization. Agent evidence names only markers and kinds of ancestors.
 import { spawnSync } from 'node:child_process'
 import { isatty } from 'node:tty'
 
@@ -52,7 +51,7 @@ export const agentEvidence = (env = process.env, ancestors = agentAncestors) =>
 /**
  * Throws (code 'human-terminal-required') unless the caller is a person at a terminal: no agent marker, no agent ancestor,
  * no verified Crew conversation among the ancestors, and an interactive terminal on stdin and stdout.
- * Every function that decides, starts, finishes or launches a human action calls this itself; there is no way around it.
+ * This is the required authority for every terminal decision and its execution steps.
  */
 export async function assertHumanTerminal(state) {
   if (typeof state !== 'string' || !state) throw refusal('A project state directory is required')
@@ -61,4 +60,11 @@ export async function assertHumanTerminal(state) {
   if (!isatty(0) || !isatty(1)) throw refusal("This is the project owner's decision: it needs an interactive terminal on stdin and stdout, with a person typing the confirmation")
   const {resolveCaller} = await import('./scheduler.mjs')
   if (await resolveCaller({state})) throw refusal('This process runs inside a verified Crew conversation, which cannot make a human decision')
+}
+
+/** Browser authority is an unforgeable in-process object scoped to this exact step. */
+export async function assertHumanActionStep(scope,step,authority) {
+  if (authority === undefined) return assertHumanTerminal(scope.state)
+  const {useBrowserActionAuthority} = await import('./human-action-web.mjs')
+  return useBrowserActionAuthority(authority,scope,step)
 }

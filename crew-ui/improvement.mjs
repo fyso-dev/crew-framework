@@ -282,16 +282,34 @@ export function projectImprovements(tickets, events, runs, previous = [], now = 
   }}
 }
 
-export async function improvements(crew) {
-  const prior = await readFile(join(crew,'optimization','improvements.json'),'utf8').then(JSON.parse).catch(error=>{
+const insightKind = plan => typeof plan?.kind === 'string' && plan.kind.startsWith('insight-')
+
+export async function improvements(crew, {insights, now = Date.now()} = {}) {
+  const all = await readFile(join(crew,'optimization','improvements.json'),'utf8').then(JSON.parse).catch(error=>{
     if (error.code !== 'ENOENT') throw error
     return []
   })
+  const prior = all.filter(plan=>!insightKind(plan))
+  const stored = insights ?? await readFile(join(crew,'optimization','insights.json'),'utf8').then(JSON.parse).catch(error=>{
+    if (error.code !== 'ENOENT') throw error
+    return null
+  })
+  // Loaded on demand: the ticket entry point imports this module for `family` and must not need the insights code.
+  const insightPrior = all.filter(insightKind)
+  let extra = insightPrior
+  if (stored) {
+    try {
+      const [{loadRules},{insightPlans}] = await Promise.all([import('./insights.mjs'),import('./insight-plans.mjs')])
+      extra = insightPlans(stored.recommendations ?? [],stored.attempts ?? [],insightPrior,now,loadRules())
+    } catch (error) {
+      if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error
+    }
+  }
   const log = await readFile(join(crew,'live.log'),'utf8')
   const events = log.split('\n').flatMap(line=>{
     const [time,session,actor,action,text] = line.split('  ')
     if (!text || !actor.startsWith('requested_by=') || !/^ETP-\d+$/.test(session)) return []
     return [{time,session,agent:actor.slice(13),action,text,type:'activity'}]
   })
-  return optimize(progress(await bindRuns(events,crew)),prior)
+  return [...optimize(progress(await bindRuns(events,crew)),prior),...extra]
 }

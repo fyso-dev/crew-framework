@@ -1,0 +1,87 @@
+{
+  "version": "1.0.0",
+  "causes": [
+    {"id": "push-authorization-mismatch", "re": "authoriz|autoriz|board-state row|push refused|rechazo|fila \\d+ del board"},
+    {"id": "ci-red", "re": "\\bci\\b.*(red|fail|rojo)|checks? .*fail|1 failed|failing|compilejava|sonar"},
+    {"id": "base-drift-conflict", "re": "conflict|behind|ancestor|origin/develop|moved|detr[aá]s|desactualiz"},
+    {"id": "tests-failed", "re": "tests? .*(fail|1 failing)|vitest|junit|\\d+ failed"},
+    {"id": "review-changes-requested", "re": "changes:|blocker|finding|rechaz"},
+    {"id": "workflow-redirected", "re": "workflow redirected the stage"},
+    {"id": "evidence-gap-structured", "re": "missing or invalid structured evidence|missing or ambiguous result|no verified successful stage exit"},
+    {"id": "missing-evidence-env", "re": "jira unreadable|no api token|not (listed|found)|no encuentra|missing|ausente|credential"},
+    {"id": "dagu-state-conflict", "re": "dagu"},
+    {"id": "pr-state-mismatch", "re": "pr #|pr is|pr head|otro ticket|already open"}
+  ],
+  "knownReasons": [
+    "CREW_RESULT: OK", "CREW_RESULT: BLOCKED", "CREW_RESULT: REJECTED",
+    "Missing or invalid structured evidence", "Missing or ambiguous result", "No verified successful stage exit",
+    "Workflow redirected the stage", "Dagu workflow state conflicts with Crew.",
+    "Return limit reached", "Missing rejection evidence", "Invalid return target", "Task status changed",
+    "passed", "failed", "timeout"
+  ],
+  "detectors": {
+    "fpy-low": {
+      "enabled": true,
+      "threshold": 0.8,
+      "minN": 5,
+      "weight": 1,
+      "lifecycle": true,
+      "success": {"metric": "fpy", "comparator": "gte", "target": 0.8, "minN": 3}
+    },
+    "owner-wait-share": {
+      "enabled": true,
+      "threshold": 0.3,
+      "minN": 3,
+      "weight": 0.5,
+      "lifecycle": true,
+      "success": {"metric": "ownerWaitShare", "comparator": "lte", "target": 0.25, "minN": 3}
+    },
+    "block-cause-dominant": {
+      "enabled": true,
+      "threshold": 0.25,
+      "minN": 3,
+      "weight": 1,
+      "lifecycle": true,
+      "success": {"metric": "causeRate", "comparator": "lte", "targetRatio": 0.5, "minN": 3}
+    },
+    "cache-write-high": {
+      "enabled": true,
+      "threshold": 0.2,
+      "minN": 5,
+      "weight": 0.6,
+      "lifecycle": true,
+      "success": {"metric": "cacheWriteShare", "comparator": "lte", "target": 0.15, "minN": 3}
+    },
+    "peak-input-over-cap": {
+      "enabled": true,
+      "capTokens": 200000,
+      "threshold": 0.2,
+      "minN": 5,
+      "weight": 0.7,
+      "lifecycle": true,
+      "success": {"metric": "overCapShare", "comparator": "lte", "target": 0.1, "minN": 3}
+    },
+    "ticket-token-outlier": {
+      "enabled": true,
+      "ratio": 3,
+      "minTickets": 5,
+      "weight": 0.5,
+      "lifecycle": false
+    },
+    "telemetry-gap": {
+      "enabled": true,
+      "threshold": 0.9,
+      "minN": 5,
+      "weight": 0.4,
+      "lifecycle": false
+    }
+  },
+  "trial": {
+    "windowDays": 30,
+    "cooldownDays": 7
+  },
+  "limits": {
+    "evidencePerRecommendation": 5,
+    "maxTranscriptBytes": 268435456
+  }
+}

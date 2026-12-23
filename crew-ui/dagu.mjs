@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
+import { daguKind } from './dagu-external.mjs'
 import { daguConnection } from './dagu-local.mjs'
 
 export const daguUnavailable = 'Dagu is unavailable. Workflow reconciliation will retry.'
@@ -46,6 +47,15 @@ export function validDaguIdentity(dagu) {
   return typeof dagu?.runId === 'string' && uuid.test(dagu.runId) && dagu.name === runName(dagu.runId)
 }
 
+/** Why this run cannot continue here, or ''. Records without the marker belong to the private service. */
+export function daguServiceProblem(state, dagu) {
+  const owner = dagu?.service ?? 'private'
+  const current = daguKind(state)
+  const label = kind => kind === 'private' ? 'the private Dagu service' : 'an external Dagu'
+  return owner === current ? '' :
+    `This run belongs to ${label(owner)}, but the project now uses ${label(current)}. It cannot continue.`
+}
+
 export function daguSpec(run) {
   return serialize(graph(run))
 }
@@ -89,6 +99,9 @@ async function readContext(state, run) {
   const {dagu, step} = run
   const definition = graph(run)
   if (!validDaguIdentity(dagu)) throw conflict('Invalid Dagu run identity')
+  const problem = daguServiceProblem(state, dagu)
+  // A run kept for an external service waits for its settings. A private run never moves to another service.
+  if (problem) throw Object.assign(Error(problem), {code:dagu.service === 'external' ? 'unavailable' : 'dagu_service'})
   const source = Number.isSafeInteger(step) && definition.steps[step - 1]
   if (!source) throw conflict('Invalid Dagu checkpoint index')
   const connection = await daguConnection(state)

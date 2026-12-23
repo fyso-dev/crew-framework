@@ -1,6 +1,6 @@
 {
   "name": "@fyso-dev/crew-framework",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Portable instructions and local evidence for agent teams",
   "type": "module",
   "engines": {
@@ -17,6 +17,7 @@
     "crew-ui/*.mjs",
     "!crew-ui/*.test.mjs",
     "crew-ui/*.py",
+    "crew-ui/insights-rules.json",
     "crew-ui/index.html",
     "crew-ui/OPENMAUSBOT-LICENSE",
     "crew-ui/vendor/",
@@ -30,8 +31,12 @@
     "docs/launch-adapters.md",
     "docs/scheduled-tasks.md",
     "docs/human-actions.md",
+    "docs/hosted.md",
     "docs/flows.md",
+    "docs/roles.md",
     "docs/dagu.md",
+    "docs/mcp-client.md",
+    "docs/insights.md",
     "CHANGELOG.md"
   ],
   "scripts": {

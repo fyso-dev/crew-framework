@@ -22,7 +22,8 @@ import { fileURLToPath } from 'node:url'
 const coreInstructionsPath = fileURLToPath(new URL('../core/AGENTS.md', import.meta.url))
 const privateIgnoreRules = ['/history/', '/debug/', '/live.log', '/sessions/', '/proposals/',
   '/operator-chat/', '/recovery/', '/optimization/', '/scheduler/', '/flows/', '/flows-archive/', '/approvals/', '/human-actions/', '/new-tasks/',
-  '/board-monitor.json', '/board-evidence.json', '/board-state.md', '/.board-state.md.*.tmp']
+  '/board-monitor.json', '/board-evidence.json', '/board-state.md', '/.board-state.md.*.tmp',
+  '/roles-imported.json', '/.roles-imported-*.tmp']
 
 function parseVersion(value) {
   if (typeof value !== 'string' || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(value)) {
@@ -323,4 +324,4 @@ function update(version, root = process.cwd()) {
   return status(version, root)
 }
 
-export { initialize, status, update }
+export { ensureLocalIgnore, initialize, status, update }

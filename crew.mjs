@@ -13,6 +13,10 @@ import { fileURLToPath } from 'node:url'
 import { createInterface } from 'node:readline'
 
 const [command, ...args] = process.argv.slice(2)
+// The external Dagu credentials leave the environment before this process starts anything. Only the commands that
+// call Dagu keep them, in that module's memory; a source checkout without crew-ui still runs every other command.
+if (['ui', 'dagu', 'actions'].includes(command)) await import('./crew-ui/dagu-external.mjs')
+else for (const name of ['CREW_DAGU_URL', 'CREW_DAGU_USERNAME', 'CREW_DAGU_PASSWORD']) delete process.env[name]
 const options = new Map()
 const transcriptRoots = []
 let uiMode
@@ -48,6 +52,13 @@ while ((command === 'ui' && ['--claude', '--codex', '--global'].includes(args[0]
   options.set(name, value)
 }
 if (args[0] === '--') args.shift()
+// `roles import` also takes its state root after the document.
+if (command === 'roles' && args.includes('--state-root')) {
+  const [name, value] = args.splice(args.indexOf('--state-root'), 2)
+  if (!value?.trim() || value.startsWith('--')) throw Error(`Expected a path after ${name}`)
+  if (options.has(name)) throw Error(`Duplicate option: ${name}`)
+  options.set(name, value)
+}
 if (command === 'actions' && ['run', 'reject'].includes(args[0])) {
   // A human decision from a marked agent environment is refused first: before identity and role checks, with nothing read or written.
   const { markersPresent } = await import('./crew-ui/human-action-guard.mjs')
@@ -175,6 +186,10 @@ async function execute(config, started, output) {
     console.log(JSON.stringify({ ...status(version, stateRoot), stateRoot }, null, 2))
     return 0
   }
+  if (command === 'roles') {
+    const { rolesCommand } = await import('./tools/roles-import.mjs')
+    return rolesCommand(stateRoot, args, invocationCwd)
+  }
   if (command === 'tool') {
     const { localTool } = await import('./tools/local-tool.mjs')
     await localTool(stateRoot, args, {session,agent,model:process.env.CREW_MODEL ?? config.evolution?.model ?? 'gpt-6-luna'})
@@ -265,7 +280,7 @@ async function execute(config, started, output) {
     }
     return 0
   }
-  else throw Error('Expected init, ui [--state-root <path>] [--claude|--codex], dagu [--state-root <path>] [--port <number>], evolve [--supervise <turns>] [--queue <id> | --contribute <summary-file>], plan NAME [revise REASON | report | pilot], status, update, contribute <id> <summary-file>, report, recall <keywords>, schedule <current|new|list|cancel>, actions <list|show|run|reject>, tool <make|revise|test|approve|evaluate|rollback|run|list|show|disable>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
+  else throw Error('Expected init, ui [--state-root <path>] [--claude|--codex], dagu [--state-root <path>] [--port <number> | --use-private], mcp --state-root <path>, evolve [--supervise <turns>] [--queue <id> | --contribute <summary-file>], plan NAME [revise REASON | report | pilot], status, update, roles import <file.json|-> [--dry-run], contribute <id> <summary-file>, report, recall <keywords>, schedule <current|new|list|cancel>, actions <list|show|run|reject>, tool <make|revise|test|approve|evaluate|rollback|run|list|show|disable>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
   const [program, ...parameters] = invocation
   const isGitCommit = isRun && basename(program) === 'git' && parameters[0] === 'commit'
   const previousHead = isGitCommit ? headSha(codeCwd) : null
@@ -319,6 +334,15 @@ if (command === 'ui') {
   const { startDagu } = await import('./crew-ui/dagu-service.mjs')
   const port = options.get('--port')
   process.exitCode = await startDagu(stateRoot,port === undefined ? args : ['--port',port,...args])
+} else if (command === 'mcp') {
+  // For agents Crew did not launch. Stdout belongs to the protocol, and no session or live-log entry is made.
+  if (args.length || options.size !== 1 || !options.has('--state-root')) throw Error('Usage: crew mcp --state-root <path>')
+  const { serveClient } = await import('./crew-ui/mcp-client.mjs')
+  await serveClient(stateRoot)
+} else if (command === 'insights') {
+  // Read-only report computed from flows and native transcripts; it writes only under .crew/optimization (or --out) and logs nothing.
+  const { insightsCli } = await import('./crew-ui/insights.mjs')
+  process.exitCode = insightsCli(stateRoot, args)
 } else if (command === 'show') {
   const { showContext } = await import('./crew-ui/context.mjs')
   await showContext(stateRoot, session, args)

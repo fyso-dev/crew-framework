@@ -1,5 +1,6 @@
 import { identityPattern, uuidPattern } from './operator.mjs'
 import { pullReference } from './board-source.mjs'
+import { localPeer, originFor } from './request-boundary.mjs'
 
 const messagePull = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*\b/gi
 const pullLimit = 30
@@ -89,9 +90,9 @@ export function taskInspectionInputs({events, nativeLinks = new Map(), taskKeys,
 
 export function taskInspectionRequest(req, host, kind) {
   const single = name => req.headersDistinct[name]?.length === 1
-  if (!['127.0.0.1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress) ||
+  if (!localPeer(req) ||
       !['host', 'origin', 'sec-fetch-site', 'x-crew-request'].every(single) ||
-      req.headers.origin !== 'http://' + host || req.headers['sec-fetch-site'] !== 'same-origin' ||
+      req.headers.origin !== originFor(req,host) || req.headers['sec-fetch-site'] !== 'same-origin' ||
       req.headers['x-crew-request'] !== 'task-inspection') return {status:403, error:'Solicitud no autorizada.'}
   if (req.method !== 'POST') return {status:405, error:'Método no permitido.'}
   const prefix = '/task-inspection/' + kind + '?task='

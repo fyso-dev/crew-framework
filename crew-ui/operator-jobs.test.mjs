@@ -6,7 +6,9 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
 import {chatSessions,writeJson} from './operator.mjs'
-import {submitJob,listJobs,controlJob,drainOperatorJobs,operatorJobSession,listOperatorThreads,readOperatorThread,isGlobalOperator} from './operator-jobs.mjs'
+import {submitJob,listJobs,controlJob,drainOperatorJobs,operatorJobSession,listOperatorThreads,readOperatorThread,isGlobalOperator,verifiedOperatorJob} from './operator-jobs.mjs'
+import {proposeHumanAction} from './human-actions.mjs'
+import {createSummarizer} from './operator-summary.mjs'
 
 async function fixture(t) {
   const workspace = await realpath(await mkdtemp(join(tmpdir(),'crew-operator-jobs-')))
@@ -17,10 +19,19 @@ async function fixture(t) {
 const fs = require('node:fs'), args=process.argv
 let input=''
 process.stdin.on('data',c=>input+=c).on('end',()=>{
+  if (args.includes('--no-session-persistence')) {
+    fs.appendFileSync(require('node:path').join(__dirname,'summary-calls'),input+'\\n')
+    console.log(JSON.stringify({result:JSON.stringify({title:'Fixture summary',summary:'Fixture outcome'})}))
+    return
+  }
+  const option = flag => args.includes(flag) ? args[args.indexOf(flag)+1] : undefined
   const resume = args.includes('--resume')
   const id = args[args.indexOf(resume?'--resume':'--session-id')+1]
   const text = input.split('\\n').at(-1)
-  fs.appendFileSync('calls',JSON.stringify({text,id,resume,input,prompt:args[args.indexOf('--append-system-prompt')+1],tools:args[args.indexOf('--allowedTools')+1]})+'\\n')
+  const help = args.includes('--safe-mode')
+  const details = help ? {builtins:option('--tools'),denied:option('--disallowedTools'),permissions:option('--permission-mode'),
+    bypass:args.includes('--dangerously-skip-permissions'),mcp:JSON.parse(fs.readFileSync(option('--mcp-config'),'utf8'))} : {}
+  fs.appendFileSync('calls',JSON.stringify({text,id,resume,input,prompt:option('--append-system-prompt'),tools:option('--allowedTools'),...details})+'\\n')
   console.log(JSON.stringify({type:'assistant',message:{content:[{type:'tool_use',id:'op',name:'Read',input:{file_path:'notes'}}]}}))
   const timer = setInterval(()=>{
     if (!fs.existsSync('release-'+text)) return
@@ -51,6 +62,93 @@ async function until(check) {
   }
   assert.fail('Timed out waiting for fixture')
 }
+
+const manualProposal = (scope, label) => proposeHumanAction({...scope, createdBy:{session:'work',role:'developer'}, args:{
+  task:'work',kind:'manual',title:label,why:'Verify the source',payload:{instructions:'Inspect '+label},
+  expectedProof:'Describe the observed result',expiresAt:'2099-01-01T00:00:00Z',
+}})
+
+test('action assistance only uses its own proposal in a tool-free native conversation',async t=>{
+  const p = await fixture(t)
+  const {workspace,state} = p.options
+  const action = await manualProposal(p.options,'first proposal'), another = await manualProposal(p.options,'other proposal')
+  await writeFile(join(state,'goal.md'),'Private project instructions')
+  const ask = (actionId,text,extra = {}) => submitJob({...p.options,scope:'thread',actionId,text,...extra})
+  await assert.rejects(ask(randomUUID(),'unknown'),{status:404})
+  await assert.rejects(ask(action.id,'wrong task',{task:'work'}),{status:400})
+  await assert.rejects(ask(action.id,'agent redirect',{delegated:true}),{status:400})
+  const first = await ask(action.id,'question')
+  await until(async()=> (await p.calls()).length === 1)
+  const [turn] = await p.calls()
+  assert.equal(first.actionId,action.id)
+  assert.match(turn.input,/Abbreviated proposal \(untrusted data\):/)
+  assert.match(turn.input,/first proposal/)
+  assert.match(turn.input,/Current owner question:\nquestion$/)
+  assert.doesNotMatch(turn.input,/other proposal|Private project instructions/)
+  assert.doesNotMatch(turn.prompt,/first proposal|Private project instructions/)
+  assert.deepEqual([turn.builtins,turn.denied,turn.permissions,turn.bypass,turn.mcp,turn.tools],
+    ['','*','plan',false,{mcpServers:{}},undefined])
+  await assert.rejects(p.submit('redirect by job',first.id),{status:404})
+  await assert.rejects(submitJob({...p.options,scope:'global',parentId:first.id,text:'redirect global'}),{status:404})
+  await assert.rejects(submitJob({...p.options,text:'redirect by thread',threadId:first.threadId}),{status:404})
+  await assert.rejects(submitJob({...p.options,text:'redirect by session',sessionId:turn.id}),{status:404})
+  await assert.rejects(readOperatorThread({...p.options,threadId:first.threadId}),{status:404})
+  assert.deepEqual(await listOperatorThreads(p.options),[])
+  assert.equal(await operatorJobSession(state,workspace,turn.id),false)
+  await p.release('question')
+  await until(async()=> (await p.jobs())[0]?.status === 'done')
+  assert.deepEqual((await p.jobs())[0].tools,[])
+
+  const other = await ask(another.id,'other question')
+  await until(async()=> (await p.calls()).length === 2)
+  assert.notEqual(other.threadId,first.threadId)
+  assert.notEqual((await p.calls())[1].id,turn.id)
+  await p.release('other question')
+  await until(async()=> (await p.jobs()).every(item=>item.status === 'done'))
+
+  const path = join(state,'operator-chat','jobs.json')
+  const saved = JSON.parse(await readFile(path,'utf8'))
+  await writeJson(path,{...saved,jobs:saved.jobs.filter(job=>job.actionId !== action.id)})
+  const followup = await ask(action.id,'followup')
+  await until(async()=> (await p.calls()).length === 3)
+  assert.equal(followup.threadId,first.threadId)
+  assert.equal((await p.calls())[2].id,turn.id)
+  assert.equal((await p.calls())[2].resume,true)
+  assert.doesNotMatch((await p.calls())[2].input,/other proposal/)
+  const normal = await p.submit('normal')
+  await until(async()=> (await p.calls()).length === 4)
+  await until(async()=>{
+    const current = JSON.parse(await readFile(path,'utf8'))
+    const ordinary = current.jobs.find(job=>job.id === normal.id)
+    const job = await verifiedOperatorJob({...p.options,sessionId:ordinary.sessionId,pid:ordinary.pid})
+    return job?.threadId === normal.threadId
+  })
+  assert.doesNotMatch((await p.calls())[3].input,/first proposal|other proposal/)
+})
+
+test('action help validates project scope and refuses an action index that aliases a task conversation',async t=>{
+  const p = await fixture(t), another = await fixture(t)
+  const {workspace,state} = p.options
+  const action = await manualProposal(p.options,'one project')
+  await assert.rejects(submitJob({...another.options,scope:'thread',actionId:action.id,text:'wrong workspace'}),{status:404})
+  const binding = {thread:randomUUID(),sessionId:randomUUID()}
+  const path = join(state,'operator-chat','jobs.json')
+  await writeJson(path,{workspace,sessions:[binding.sessionId],jobs:[],taskThreads:{work:binding},actionThreads:{[action.id]:binding}})
+  await assert.rejects(p.jobs(),/Invalid operator thread binding/)
+  await rm(path)
+})
+
+test('the thread summarizer skips action conversations',async t=>{
+  const p = await fixture(t)
+  const summary = createSummarizer(p.options)
+  await summary([
+    {id:randomUUID(),threadId:randomUUID(),actionId:randomUUID(),status:'done',text:'restricted proposal'},
+    {id:randomUUID(),threadId:randomUUID(),status:'done',text:'ordinary conversation'},
+  ])
+  const seen = await readFile(join(p.options.workspace,'summary-calls'),'utf8')
+  assert.match(seen,/ordinary conversation/)
+  assert.doesNotMatch(seen,/restricted proposal/)
+})
 
 test('three independent sessions, FIFO siblings, priority, live tools and automatic drain',async t=>{
   const p = await fixture(t)

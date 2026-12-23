@@ -42,7 +42,7 @@ export function createSummarizer({state,env = process.env}) {
     try {
       const groups = new Map()
       for (const job of jobs) {
-        if (!job?.threadId || typeof job.text !== 'string') continue
+        if (!job?.threadId || job.actionId || typeof job.text !== 'string') continue
         if (!groups.has(job.threadId)) groups.set(job.threadId,[])
         groups.get(job.threadId).push(job)
       }

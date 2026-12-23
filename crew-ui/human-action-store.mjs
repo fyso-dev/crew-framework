@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeSync } from 'node:fs'
 import { userInfo } from 'node:os'
 import { join, sep } from 'node:path'
-import { assertHumanTerminal } from './human-action-guard.mjs'
+import { assertHumanActionStep } from './human-action-guard.mjs'
 import { redact } from './redact.mjs'
 import { closedObject, digestOf, invalid, isoTime, parseTime, proposalFields, statuses, text, validCreatedBy, validSessionTarget, validateProposal, validateStoredProposal } from './human-action-schema.mjs'
 
@@ -94,7 +94,8 @@ function withLock(root, work) {
 const actorShape = value => {
   closedObject(value, 'actor', ['user', 'uid'])
   if (!(value.uid === null || (Number.isSafeInteger(value.uid) && value.uid >= 0))) invalid('actor.uid is invalid')
-  return {user: text(value.user, 'actor.user', {max: 64}), uid: value.uid}
+  // Hosted decisions store the identity of the login proxy, which is longer than a system user name.
+  return {user: text(value.user, 'actor.user', {max: 254}), uid: value.uid}
 }
 
 /** Redacts, makes control characters visible and keeps the end of the text. Used for everything that reaches the audit. */
@@ -294,12 +295,13 @@ export async function createEntry({workspace, state, createdBy, args, sessionTar
 }
 
 /**
- * Writes one transition file. The only way to change an action after proposing it, and always guarded: it needs a person at a
- * terminal (assertHumanTerminal), takes the actor from the operating system, re-reads the private directory and the reviewed
+ * Writes one transition file. The terminal guard or a scoped browser authority must grant this exact step. The actor comes
+ * from the operating system. The store re-reads the private directory and the reviewed
  * digest, and checks the transition against the derived status before creating the file. The first creator wins; others get false.
  */
-async function transition({workspace, state, id, digest}, file, allowed, build, {contested = false} = {}) {
-  await assertHumanTerminal(state)
+async function transition(scope, file, allowed, build, {contested = false, authority} = {}) {
+  const {workspace, state, id, digest} = scope
+  const granted = await assertHumanActionStep(scope,{'decision.json':'decision','running.json':'start','final.json':'finish'}[file],authority)
   const root = storeRoot(workspace, state)
   const entry = readEntry({workspace, state, id})
   if (entry.digest !== digest) invalid('The action changed after it was reviewed')
@@ -308,30 +310,31 @@ async function transition({workspace, state, id, digest}, file, allowed, build, 
     if (contested) return false
     invalid(`The action is ${entry.record.status} and cannot take this step`)
   }
-  return createOnce(join(root, id, file), {version: 1, ...build(entry), actor: currentActor(), at: new Date().toISOString(), digest})
+  const actor = granted?.actor ?? currentActor()
+  return createOnce(join(root, id, file), {version: 1, ...build(entry, actor), actor, at: new Date().toISOString(), digest})
 }
 
-// The outcome cannot carry an actor or a time: both come from this process.
+// The outcome cannot carry an actor or a time: the actor is the one of the transition and the time is this process's.
 const pick = ({exitCode, stdout, reason, sessionId, note}) => ({exitCode, stdout, reason, sessionId, note})
 const mine = entry => entry.steps.decision?.pid === process.pid && (!entry.steps.running || entry.steps.running.pid === process.pid)
 
 /** The owner approves or rejects one reviewed proposal. */
-export async function decideAction({workspace, state, id, digest, decision, reason}) {
+export async function decideAction({workspace, state, id, digest, decision, reason},authority) {
   if (!['approved', 'rejected'].includes(decision)) invalid('decision is invalid')
-  return transition({workspace, state, id, digest}, 'decision.json', entry => entry.record.status === 'proposed',
-    () => ({decision, ...(decision === 'approved' ? {pid: process.pid} : {}), ...(reason ? {reason: auditText(reason, 500)} : {})}), {contested: true})
+  return transition({workspace, state, id, digest, decision}, 'decision.json', entry => entry.record.status === 'proposed',
+    () => ({decision, ...(decision === 'approved' ? {pid: process.pid} : {}), ...(reason ? {reason: auditText(reason, 500)} : {})}), {contested: true,authority})
 }
 
 /** The approving process starts the action. */
-export const startAction = ({workspace, state, id, digest}) =>
-  transition({workspace, state, id, digest}, 'running.json', entry => entry.record.status === 'approved' && mine(entry), () => ({pid: process.pid}))
+export const startAction = ({workspace, state, id, digest},authority) =>
+  transition({workspace, state, id, digest}, 'running.json', entry => entry.record.status === 'approved' && mine(entry), () => ({pid: process.pid}), {authority})
 
 /** The running process records the outcome once. 'done' needs a started action; 'failed' and 'expired' may follow approval directly. */
-export async function finishAction({workspace, state, id, digest, status, outcome}) {
+export async function finishAction({workspace, state, id, digest, status, outcome},authority) {
   if (!['done', 'failed', 'expired'].includes(status)) invalid('status is invalid')
   return transition({workspace, state, id, digest}, 'final.json',
     entry => mine(entry) && (entry.record.status === 'running' || (status !== 'done' && entry.record.status === 'approved')),
-    () => ({status, result: resultShape(buildResult(pick(outcome)))}))
+    (entry, actor) => ({status, result: resultShape(buildResult({...pick(outcome), actor}))}), {authority})
 }
 
 /** Chronological audit trail for the owner's `show` view. */
