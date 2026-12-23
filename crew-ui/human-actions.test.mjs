@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import { recordBrowserDecisions } from './flows.mjs'
 import * as queue from './human-actions.mjs'
 import * as cli from './human-action-cli.mjs'
 import { agentEvidence, assertHumanTerminal, markersPresent } from './human-action-guard.mjs'
@@ -225,6 +226,19 @@ test('an interactive template of a project with an issue origin is proposed from
   writeFileSync(join(project.state, 'config.json'), JSON.stringify({issues: {provider: 'github', repo: 'acme/app'}}))
   await refuses(project, proposal({kind: 'crew-flow', title: 'design again', payload: {...flow, task: 'ticket-12'}}), /Nueva tarea.*crew_new_task/)
   assert.ok((await propose(project, proposal({kind: 'crew-flow', title: 'build only', payload: {flow: 'build', task: 'ticket-13', prompt: 'Go.'}}))).id)
+}))
+
+test('where browser decisions are off an interactive template is not proposed, with or without an issue origin', () => withProject(async project => {
+  writeFileSync(join(project.state, 'agents', 'reviewer.md'), 'Reviewer\n')
+  writeFileSync(join(project.state, 'flows.json'), JSON.stringify({build: [{status: 'dev', agent: 'developer'}],
+    planned: {extends: 'design', stages: ['design', 'dev'], after: []}}))
+  const offer = task => proposal({kind: 'crew-flow', title: 'design ' + task, payload: {flow: 'planned', task, prompt: 'Build it.'}})
+  await recordBrowserDecisions(project.state, false)
+  await refuses(project, offer('ticket-11'), /CREW_UI_APPROVALS=1/)
+  assert.ok((await propose(project, proposal({kind: 'crew-flow', title: 'build only', payload: {flow: 'build', task: 'ticket-12', prompt: 'Go.'}}))).id)
+  // With an issue origin, pointing to Nueva tarea would be wrong: it starts nothing either.
+  writeFileSync(join(project.state, 'config.json'), JSON.stringify({issues: {provider: 'github', repo: 'acme/app'}}))
+  await refuses(project, offer('ticket-13'), /CREW_UI_APPROVALS=1/)
 }))
 
 test('manual payload carries only instructions', () => withProject(async project => {
