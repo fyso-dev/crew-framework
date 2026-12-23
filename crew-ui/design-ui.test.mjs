@@ -78,7 +78,7 @@ class Node {
   shown() { return this.hidden || (this.tag === 'dialog' && !this.open) ? [] : [this, ...this.children.flatMap(child => child.shown())] }
 }
 
-const roots = ['design-panel', 'design-plan', 'design-confirm', 'new-task', 'new-task-button', 'new-task-pending', 'heading',
+const roots = ['design-history-plan', 'design-history-status', 'design-panel', 'design-plan', 'design-confirm', 'new-task', 'new-task-button', 'new-task-pending', 'heading',
   'design-said', 'design-operator-note', 'design-leftover', 'design-back', 'narrative-heading', 'thread-back', 'native-heading']
 
 /** The elements of the page under `id`, built from its own markup so a missing id or label fails here. */
@@ -330,6 +330,21 @@ test('an edited plan can be restored, and a blocked design discarded', async () 
   await blocked.render()
   assert.equal(blocked.node('design-discard').hidden, false)
   assert.equal(blocked.node('design-send').disabled, true)
+})
+
+test('a completed design plan reopens independently of the conversation in read-only mode', async () => {
+  const p = page({flow:run({status:'completed', step:2, humanWait:undefined}), design:ready({approved:true})})
+  await p.render()
+  assert.equal(p.node('design-panel').hidden, true)
+  assert.equal(p.node('design-history-plan').hidden, false)
+  await p.click('design-history-plan')
+  assert.equal(p.node('design-plan').open, true)
+  assert.equal(p.node('design-plan-approve').hidden, true)
+  assert.equal(p.node('design-plan-approve').disabled, true)
+  await p.render()
+  assert.equal(p.node('design-plan').open, true)
+  await p.click('design-plan-approve')
+  assert.deepEqual(p.posts(), [])
 })
 
 test('field changes show current and new value', async () => {

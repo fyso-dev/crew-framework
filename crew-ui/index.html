@@ -1643,7 +1643,7 @@ main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { displa
 <div class="page-head task-header"><div class="task-header-copy"><h1 id="heading" tabindex="-1">Tu equipo está en marcha</h1><span id="heading-detail" hidden></span><span id="ticket-state" class="pill" hidden></span><p class="lead" id="lead"></p><div id="task-evidence"><p id="task-pull-requests" hidden></p><button id="inspect-delivery" type="button" class="pill line sm" aria-haspopup="dialog" hidden>Revisar entrega</button><div id="task-review-result" hidden></div></div><div id="ticket-worktree" hidden aria-live="polite"></div></div>
 <div id="ticket-actions"><div id="ticket-controls"><button type="button" class="pill warn" id="note-warning" hidden>Nota sin guardar</button><div id="task-queue-controls" hidden></div><div id="session-controls" hidden><label id="task-editor" hidden><span id="task-key"></span> <select id="task-status"></select></label><button id="verify-merge" type="button" class="pill soft" hidden>Verificar merge y cerrar</button><small id="session-feedback" role="status"></small><button type="button" class="pill soft" id="open-start-session" aria-haspopup="dialog" hidden>Iniciar</button></div></div>
 <details id="ticket-menu" hidden><summary id="ticket-menu-button" aria-label="Más opciones del ticket" title="Más opciones del ticket">⋯</summary>
-<div id="ticket-menu-panel" class="ticket-menu-panel"><small id="flow-lock" hidden></small><button id="inspect-repositories" type="button" class="pill line sm" aria-haspopup="dialog" hidden>Ver plan de repositorios</button><details id="personal-note" hidden>
+<div id="ticket-menu-panel" class="ticket-menu-panel"><small id="flow-lock" hidden></small><button id="design-history-plan" type="button" class="pill line sm" aria-haspopup="dialog" hidden>Ver plan del diseñador</button><small id="design-history-status" role="status" hidden></small><button id="inspect-repositories" type="button" class="pill line sm" aria-haspopup="dialog" hidden>Ver plan de repositorios</button><details id="personal-note" hidden>
 <summary>Nota personal</summary>
 <textarea rows="4" aria-label="Nota personal de la tarea" aria-describedby="note-scope" autocomplete="off" spellcheck="false"></textarea>
 <div class="note-meta"><span id="note-scope">Solo en este navegador</span><span role="status"></span>
@@ -8922,6 +8922,8 @@ function forgetDraft(task) {
 function renderDesignPanel(visible) {
   designVisible = visible;
   const run = visible ? designRun() : undefined;
+  document.querySelector('#design-history-plan').hidden = !run?.steps?.some(step => step.interactive) || hasDesign(run);
+  if (designHistoryTask !== run?.task) say(document.querySelector('#design-history-status'), '');
   if (!hasDesign(run)) {
     // The control that had the focus goes with the chat: the title of the ticket takes it.
     const held = visible && !designPanel.hidden && designPanel.contains(document.activeElement);
@@ -8932,7 +8934,7 @@ function renderDesignPanel(visible) {
     designPlace = {task:'', top:0, end:true, follow:true};
     composerDue = '';
     if (held) document.querySelector('#heading').focus();
-    if (planShown) planDialog.close();
+    if (planShown && (!planShown.readOnly || planShown.task !== run?.task)) planDialog.close();
     designShown = {}; designSequence++;
     paintLeftover();
     return;
@@ -9412,9 +9414,9 @@ document.querySelector('#design-plan-export').append(...planExporters.map(({id, 
 }));
 
 // The plan dialog shows one version and approves exactly that one.
-function showPlan(view, note = '') {
+function showPlan(view, note = '', readOnly = false) {
   const run = designRun();
-  planShown = {task:run.task, attemptId:view.attemptId, sha256:view.plan.sha256, issueDigest:view.issueDigest, view, note};
+  planShown = {task:run.task, attemptId:view.attemptId, sha256:view.plan.sha256, issueDigest:view.issueDigest, view, note, readOnly};
   const body = document.querySelector('#design-plan-body');
   const parts = [];
   // The header is what the publication writes to the issue, so it is shown as written.
@@ -9462,16 +9464,17 @@ function paintPlanDialog() {
   const newer = Boolean(view?.plan) && (view.plan.sha256 !== planShown.sha256 || view.attemptId !== planShown.attemptId ||
     view.issueDigest !== planShown.issueDigest);
   const unread = designShown.task === planShown.task && designShown.error;
-  const why = newer ? 'Hay una versión más nueva del plan o del ticket.'
+  const why = planShown.readOnly ? '' : newer ? 'Hay una versión más nueva del plan o del ticket.'
     : unread ? unread + ' Cierra este diálogo y usa «Actualizar».' : approvable(run, view ?? planShown.view);
   // What is true now outranks the reason an earlier click was refused.
   say(document.querySelector('#design-plan-note'), newer || unread ? why : planShown.note || why);
   const later = document.querySelector('#design-plan-newer');
-  later.hidden = !newer;
+  later.hidden = planShown.readOnly || !newer;
   if (!newer && document.activeElement === later) document.querySelector('#design-plan-body').focus();
   const approve = document.querySelector('#design-plan-approve'), busy = designBusy.has(planShown.task);
+  approve.hidden = planShown.readOnly;
   approve.textContent = busy ? 'Aprobando…' : 'Aprobar plan';
-  approve.disabled = Boolean(why) || !view;
+  approve.disabled = planShown.readOnly || Boolean(why) || !view;
   approve.setAttribute('aria-disabled', String(busy));
 }
 
@@ -9479,6 +9482,25 @@ function openPlan() {
   const view = designShown.view;
   if (view?.plan) showPlan(view);
 }
+let designHistoryTask;
+const designHistoryPlan = document.querySelector('#design-history-plan');
+designHistoryPlan.addEventListener('click', async () => {
+  const task = designRun()?.task;
+  if (!task || designHistoryPlan.hidden) return;
+  designHistoryTask = task;
+  const status = document.querySelector('#design-history-status');
+  say(status, 'Cargando el plan…');
+  designHistoryPlan.disabled = true;
+  try {
+    const view = await designRequest('flow-design?task=' + encodeURIComponent(task));
+    if (designRun()?.task !== task || designHistoryPlan.hidden) return;
+    say(status, view.plan ? '' : view.planError || 'El diseñador todavía no tiene un plan disponible.');
+    if (view.plan) showPlan(view, '', true);
+  } catch (error) {
+    if (designRun()?.task === task && !designHistoryPlan.hidden) say(status, failureText(error));
+  } finally { designHistoryPlan.disabled = false; }
+});
+
 document.querySelector('#design-open-plan').addEventListener('click', openPlan);
 document.querySelector('#design-approve').addEventListener('click', openPlan);
 document.querySelector('#design-plan-close').addEventListener('click', () => planDialog.close());
@@ -9492,7 +9514,7 @@ document.querySelector('#design-plan-raw').addEventListener('click', () => {
 });
 document.querySelector('#design-plan-newer').addEventListener('click', () => { if (designShown.view?.plan) showPlan(designShown.view); });
 document.querySelector('#design-plan-approve').addEventListener('click', async event => {
-  if (!event.isTrusted || !planShown || designRun()?.task !== planShown.task || designBusy.has(planShown.task)) return;
+  if (!event.isTrusted || !planShown || planShown.readOnly || designRun()?.task !== planShown.task || designBusy.has(planShown.task)) return;
   const {attemptId, sha256, issueDigest} = planShown;
   const done = await decide('approve', {attemptId, sha256, ...(issueDigest ? {issueDigest} : {})});
   if (!done) return;
