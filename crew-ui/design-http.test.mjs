@@ -501,9 +501,23 @@ const elsewhere = new Set([
   'Exact preview commit required', 'Unverified publication or checkout', 'Recovery proof changed',
   // Programming errors and checks caught where they are raised.
   'The launch adapters of the project are required', 'Unexpected shape', 'Unsupported file',
+  'The external Dagu settings are not available here',
+  // An external Dagu: its settings are read when a process starts, and the rest answers a retry, a grant or a recovery.
+  'This server does not hold the external Dagu settings. Retry from the Crew server that has them.',
+  'The Crew server did not confirm this approval grant. Nothing was granted.',
+  'An external Dagu needs CREW_DAGU_URL, CREW_DAGU_USERNAME and CREW_DAGU_PASSWORD together',
+  'CREW_DAGU_URL must be exactly http://127.0.0.1:<port> or http://[::1]:<port>',
+  'CREW_DAGU_USERNAME cannot contain ":" or control characters',
+  'Remove the CREW_DAGU_* settings before returning to the private Dagu service',
+  'A Crew server with the external Dagu settings is still running. Stop it first.',
+  'No Crew server with the external Dagu settings is running. Nothing was granted or changed.',
+  'Too many requests are waiting for the Crew server. Nothing was granted or changed.',
+  'Invalid answer from the Crew server', 'Verified project caller required', 'Verified operator job required',
+  'A verified supervisor started manually from the project UI is required',
 ])
 const raisers = ['flows','new-task','plan-approval','issue-origin','issue-jira','issue-github','launch-adapters',
-  'worktree-action','flow-policy','flow-templates','task-status','dagu','dagu-local','human-wait','placement']
+  'worktree-action','flow-policy','flow-templates','task-status','dagu','dagu-local','dagu-external','dagu-requests','human-wait',
+  'placement']
 const raised = /\b(?:Error|refuse|fail|deny|unavailable|conflict|issueError|unmarked)\(\s*(?:'[a-z_]+',\s*)?'((?:[^'\\\n]|\\.)*)'\s*[),]/g
 
 test('every constant refusal of the engine has a wording on the page', async () => {
@@ -525,6 +539,13 @@ test('every constant refusal of the engine has a wording on the page', async () 
   assert.deepEqual(unworded,[])
   assert.ok(seen.size > 80, String(seen.size))
   assert.deepEqual([...elsewhere].filter(message => !seen.has(message)),[])
+})
+
+test('a run of the other Dagu service and an outdated reviewed flow are worded', () => {
+  assert.equal(designMessage('The reviewed flow version changed'),'El flujo cambió después de revisarlo. Revísalo de nuevo.')
+  for (const owner of ['the private Dagu service','an external Dagu'])
+    assert.equal(designMessage(`This run belongs to ${owner}, but the project now uses something else. It cannot continue.`),
+      'Esta ejecución pertenece a otro servicio de Dagu, así que no puede continuar en el que usa el proyecto.')
 })
 
 test('no MCP tool answers, approves, restores, discards or dismisses', async () => {
