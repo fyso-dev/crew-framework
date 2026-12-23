@@ -199,6 +199,34 @@ test('Dagu recovery requires the matching checkpoint and rewinds QA through push
   assert.equal(dagu.mutations.at(-1).verb,'push-back')
 })
 
+test('Dagu recovery accepts the outside-agent origin only when the run carries it too',async t=>{
+  const {state,run,file,recover,apply}=await blocked(t)
+  const dagu=await mockDagu(t,state)
+  const initial={at:run.createdAt,event:'starting',step:1,session:run.task,agent:run.steps[0].agent,status:'context'}
+  let engine=newDaguRun()
+  for (let step=1;step<=run.step;step++) {
+    const pending=step===1 ? {kind:'start'} : {kind:'complete',jobId:run.timeline[(step-2)*3].jobId}
+    const outcome=await syncDagu(state,{...run,engine:'dagu',step:Math.max(1,step-1),dagu:{...engine,pending}})
+    engine={...engine,status:outcome.status,iteration:outcome.iteration,stepId:outcome.stepId}
+  }
+  const source='outside-agent'
+  const marked={...initial,source}
+  const pinned={...run,engine:'dagu',dagu:engine,source,timeline:[marked,...run.timeline]}
+  for (const patch of [{source:undefined},{source:'operator'},{timeline:[initial,...run.timeline]},
+    {timeline:[{...marked,source:'operator'},...run.timeline]},{timeline:[{...marked,extra:true},...run.timeline]},
+    {source:'operator',timeline:[{...initial,source:'operator'},...run.timeline]}]) {
+    await json(file,{...pinned,...patch})
+    await assert.rejects(apply(),/Invalid Dagu recovery origin/)
+  }
+  await json(file,pinned)
+  await recover()
+  await apply()
+  const saved=await load(file)
+  assert.equal(saved.source,source)
+  assert.deepEqual(saved.timeline[0],marked)
+  assert.equal(dagu.mutations.at(-1).verb,'push-back')
+})
+
 test('confirmation rechecks permissions, identity, output and the latest terminal receipt',async t=>{
   const p=await blocked(t)
   await p.recover()
