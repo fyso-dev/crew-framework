@@ -15,6 +15,7 @@ class FakeNode {
   replaceChildren(...items) { this.own = ''; this.children = []; this.append(...items) }
   setAttribute(name, value) { this.attributes[name] = value }
   focus() { this.focused = true }
+  closest() { return null }
   select() { this.selectedText = this.value }
   showModal() { this.open = true }
   close() { this.open = false; this.onclose?.() }
@@ -27,7 +28,7 @@ function fixture(responses = []) {
     const id = selector.slice(1)
     if (!nodes.has(id)) nodes.set(id, new FakeNode(id))
     return nodes.get(id)
-  }}
+  },getElementById:id => [...nodes.values()].flatMap(node => node.all()).find(node => node.id === id)}
   const ctx = {document, Node:FakeNode, JSON, Date, Error, Promise, URLSearchParams, navigator:{}, location:{hash:'#view=actions'},
     taskKey:value => value, taskInspection:null, roleLabel:value => value, showFlowRun() {},
     element:(tag, text, css) => Object.assign(new FakeNode(tag, text ?? ''), css ? {className:css} : {}),
@@ -387,6 +388,16 @@ test('the list loads once per revision from the count summary and never carries 
   assert.equal(page.calls.length, 3)
   assert.equal(page.node('actions-feedback').textContent, '')
   assert.equal(page.node('actions-summary').textContent, '1 pendiente · 0 en el historial')
+})
+
+test('an action permalink focuses the requested card only', () => {
+  const page = fixture()
+  page.ctx.location.hash = '#view=actions&action=' + uuid(2)
+  show(page,[action(1),action(2)])
+  const card = id => page.ctx.document.getElementById('human-action-' + uuid(id))
+  assert.equal(card(1).focused,undefined)
+  assert.equal(card(2).focused,true)
+  assert.equal(card(2).tabIndex,-1)
 })
 
 test('the Acciones link appears only when the queue has records and counts what is pending', () => {

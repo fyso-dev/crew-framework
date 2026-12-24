@@ -45,6 +45,7 @@ import { declareDaguService, delegated, externalDagu } from './dagu-external.mjs
 import { serveDaguRequests } from './dagu-requests.mjs'
 import { projectDagu } from './dagu-service.mjs'
 import { withoutIssueToken } from './issue-origin.mjs'
+import { projectStatusUrl, readProjectStatus } from './project-status.mjs'
 import { validId as validBoardItem } from './board-policy.mjs'
 import * as humanActionStore from './human-actions.mjs'
 import { actionable, idPattern as humanActionId, publicAction, publicQueue, summarize as summarizeHumanActions } from './human-action-view.mjs'
@@ -323,7 +324,11 @@ function uiPort() {
 // The configured port may be unset or 0. Bind each operator to the server
 // that launched it, even when more than one server shares this process.
 // A hosted server has no TCP port, so the processes it spawns get none and cannot call back.
-const uiEnv = port => port ? {...process.env,CREW_UI_PORT:String(port)} : {...process.env}
+const uiEnv = (port, statusUrl) => ({
+  ...process.env,
+  ...(port ? {CREW_UI_PORT:String(port)} : {}),
+  ...(statusUrl ? {CREW_MCP_PROJECT_STATUS_URL:statusUrl} : {}),
+})
 
 // Hosted settings are read once. Removing them keeps the socket path and origin out of every process Crew starts.
 function takeHostedConfig() {
@@ -356,7 +361,7 @@ function operatorQueue(options) {
 }
 
 // Service overrides are in-process fixtures only. HTTP requests cannot select them.
-async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots = [], navigation = '', devVersion, drainSignal, schedulerControl, operatorHeartbeatMs = 60000, humanActionServices, inspectionServices, designServices, designOff} = {}) {
+async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots = [], navigation = '', projectMount = '', devVersion, drainSignal, schedulerControl, operatorHeartbeatMs = 60000, humanActionServices, inspectionServices, designServices, designOff} = {}) {
   const log = resolve(logPath)
   const state = dirname(log)
   const workspace = await realpath(resolve(state,'..'))
@@ -880,8 +885,8 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       if (size > limit) return json(413, {error:'Message too long'})
       const body = Buffer.concat(chunks).toString('utf8')
       try {
+        const env = uiEnv(req.socket.localPort,projectStatusUrl(origin,projectMount + '/'))
         if (jobRoute) {
-          const env = uiEnv(req.socket.localPort)
           let request
           try { request = JSON.parse(body) } catch { return json(400, {error:'Invalid JSON'}) }
           if (!request || typeof request !== 'object' || Array.isArray(request))
@@ -915,7 +920,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
             res.write(' ')
           }, operatorHeartbeatMs)
           let status = 200, answer
-          try { answer = await runOperatorChat({workspace, state, ticket, text:body, sessionId:session, etendo,env:uiEnv(req.socket.localPort)}) }
+          try { answer = await runOperatorChat({workspace, state, ticket, text:body, sessionId:session, etendo,env}) }
           catch (error) { status = error.status ?? 500; answer = {error:error.status ? error.message : 'Operator request failed'} }
           finally { clearInterval(beat) }
           return res.headersSent ? res.end(JSON.stringify(answer)) : json(status, answer)
@@ -1124,15 +1129,14 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     if (designPath.test(req.url)) return design.handle(req, send, host)
     if (req.method !== 'GET') return send(403, 'text/plain', 'Forbidden')
     if (req.url === '/') {
-      const route = typeof navigation === 'function' ? '/projects/' + createHash('sha256').update(workspace).digest('hex').slice(0,16) : ''
       // A hosted session also covers flow and board decisions, so its cookie spans the whole project.
-      const cookie = await issueHumanBrowserSession({workspace,state,origin:originFor(req,host),req},route + (identityOf(req) ? '/' : '/human-actions'))
+      const cookie = await issueHumanBrowserSession({workspace,state,origin:originFor(req,host),req},projectMount + (identityOf(req) ? '/' : '/human-actions'))
       if (cookie) res.setHeader('Set-Cookie',cookie)
       return send(200,'text/html; charset=utf-8',page.replace('<!-- crew-projects -->',() => typeof navigation === 'function' ? navigation() :
         '<small>' + escapeHtml(etendo ? 'Etendo AI' : basename(workspace)) + '</small>'))
     }
     const diagramLibrary = req.url === '/vendor/mermaid.min.js'
-    if (!['/events','/catalog','/board-report','/costs'].includes(req.url) && !diagramLibrary) return send(404, 'text/plain', 'Not found')
+    if (!['/events','/catalog','/board-report','/costs','/project-status'].includes(req.url) && !diagramLibrary) return send(404, 'text/plain', 'Not found')
     const fetchSite = req.headers['sec-fetch-site']
     if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
       return send(403, 'text/plain', 'Forbidden')
@@ -1141,10 +1145,14 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       try { return send(200, 'text/javascript; charset=utf-8', await readFile(mermaidBundle)) }
       catch { return send(404, 'text/plain', 'Not found') }
     }
-    if (req.url === '/board-report' || req.url === '/costs') {
+    if (['/board-report','/costs','/project-status'].includes(req.url)) {
       if (req.headersDistinct.host?.length !== 1 ||
           (req.headers.origin !== undefined && req.headers.origin !== originFor(req,host))) {
         return send(403, 'text/plain', 'Forbidden')
+      }
+      if (req.url === '/project-status') {
+        try { return send(200,'application/json; charset=utf-8',JSON.stringify(await readProjectStatus({workspace,state}))) }
+        catch { return send(503,'application/json; charset=utf-8',JSON.stringify({error:'No se pudo leer el estado del proyecto.'})) }
       }
       if (req.url === '/costs') {
         try { return send(200, 'application/json; charset=utf-8', await readCosts()) }
@@ -1230,7 +1238,8 @@ export async function startUi(logPath, options = {}) {
   let scheduler
   server.on('close', () => scheduler?.stop())
   const started = async () => {
-    const env = uiEnv(server.address().port)
+    const origin = hosted?.origin ?? `http://127.0.0.1:${server.address().port}`
+    const env = uiEnv(server.address().port,projectStatusUrl(origin))
     if (operator) server.once('close',operatorQueue({workspace,state,etendo,env}))
     const stopDagu = serveExternalDagu(workspace, state)
     if (stopDagu) server.once('close',stopDagu)
@@ -1308,6 +1317,10 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
   let draining = false
   let closing = false
   const stopping = new Map()
+  function projectEnv(id) {
+    const port = server.address().port
+    return uiEnv(port,projectStatusUrl(hosted?.origin ?? `http://127.0.0.1:${port}`,href(id)))
+  }
   function stopScheduler(path) {
     const scheduler = schedulers.get(path)
     if (!scheduler) return
@@ -1319,7 +1332,7 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
     const available = listening && mode === '--claude' && process.env.CREW_SCHEDULER !== '0' && !stopping.has(path)
     if (enabled !== undefined && available && enabled !== schedulers.has(path)) {
       if (enabled) {
-        const scheduler = projectScheduler({workspace:path, state:resolve(path,'.crew'), etendo:path === etendo, operator:true, mode, env:uiEnv(server.address().port)})
+        const scheduler = projectScheduler({workspace:path, state:resolve(path,'.crew'), etendo:path === etendo, operator:true, mode, env:projectEnv(id)})
         if (scheduler) schedulers.set(path, scheduler)
       } else stopScheduler(path)
       onDevScheduler?.(id, schedulers.has(path))
@@ -1339,7 +1352,7 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
       if (stopDagu) daguServers.set(path,stopDagu)
     }
     if (mode !== '--claude') return
-    const env = uiEnv(server.address().port)
+    const env = projectEnv(idFor(path))
     if (!queues.has(path)) queues.set(path,operatorQueue({workspace,state:resolve(workspace,'.crew'),etendo:path === etendo,env}))
     if (dev && !devProjects.has(idFor(path))) return
     if (dev) return control(workspace,idFor(path),true)
@@ -1438,7 +1451,7 @@ export async function startGlobalUi(stateRoot, {etendo: etendoMode = false, mode
     if (!active.has(id)) {
       active.set(id, projectPath(workspace).then(path => createProjectUi(resolve(path,'.crew','live.log'),
         {etendo:path === etendo, mode, devVersion, drainSignal:drain?.signal, schedulerControl:dev ? enabled => control(path,id,enabled) : undefined,
-          navigation:() => navigation(id), humanActionServices, inspectionServices, designServices,
+          navigation:() => navigation(id), projectMount:href(id).slice(0,-1), humanActionServices, inspectionServices, designServices,
           designOff:Boolean(hosted && !hosted.approvals)})).catch(error => {
         active.delete(id)
         throw error

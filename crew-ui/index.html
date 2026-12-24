@@ -251,7 +251,7 @@ nav { display:flex; flex-direction:column; gap:2px; }
 .dot.ok { background:var(--fy-ok); } .dot.warn { background:var(--fy-dot-warn); } .dot.down { background:var(--fy-down); }
 main { min-width:0; min-height:0; display:flex; flex-direction:column; gap:16px; }
 main > * { flex:none; }
-main > .split, main > #flows, main > #board, main > #actions, main > #progress, main > #improve, main > #optimization, main > #costs, main > #catalog { flex:1 1 0; min-height:0; }
+main > .split, main > #flows, main > #project-status, main > #board, main > #actions, main > #progress, main > #improve, main > #optimization, main > #costs, main > #catalog { flex:1 1 0; min-height:0; }
 .page-head { padding:0 4px; }
 h1 { font:600 20px/28px var(--fy-display); letter-spacing:-.015em; overflow-wrap:anywhere; }
 .lead { margin:4px 0 0; color:var(--fy-mute); }
@@ -605,6 +605,14 @@ details[open] > summary .more::before { content:"Ocultar"; }
 .board-sync[data-sync=blocked] strong,.board-sync .board-reason { color:var(--fy-down); }
 .board-sync[data-sync=synced] strong { color:var(--fy-ok); }
 .board-sync .board-reason { flex-basis:100%; }
+#project-status { display:grid; align-content:start; gap:12px; min-height:0; overflow:auto; }
+.project-status-toolbar { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px 12px; }
+#project-status-updated, #project-status-feedback { color:var(--fy-mute); }
+#project-status-feedback { margin:0; }
+#project-status-feedback:empty { display:none; }
+#project-status-document { min-width:0; overflow-wrap:anywhere; line-height:1.55; }
+#project-status-document > :first-child { margin-top:0; }
+#project-status-document > :last-child { margin-bottom:0; }
 #board { overflow:auto; min-height:0; display:grid; align-content:start; gap:16px; overflow-wrap:anywhere; }
 .board-toolbar, .board-actions, .schedule-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; }
 .board-toolbar, .schedule-head { justify-content:space-between; }
@@ -1516,8 +1524,8 @@ main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { displa
   #nav-resizer, #conversation-resizer { display:none; }
   /* One scrolling column: the other views take their own height, a conversation takes what is left. */
   main { overflow-y:auto; }
-  main > .split, main > #flows, main > #board, main > #actions, main > #progress, main > #improve, main > #optimization, main > #costs, main > #catalog { flex:none; min-height:auto; }
-  #flows,#board,#actions,#progress,#improve,#optimization,#costs,#catalog { overflow:visible; }
+  main > .split, main > #flows, main > #project-status, main > #board, main > #actions, main > #progress, main > #improve, main > #optimization, main > #costs, main > #catalog { flex:none; min-height:auto; }
+  #flows,#project-status,#board,#actions,#progress,#improve,#optimization,#costs,#catalog { overflow:visible; }
   main:has(> #conversations:not([hidden])) > #conversations { flex:1 1 auto; min-height:320px; }
   .stage-line li:not([data-current]), .stage-line li + li::before { display:none; }
   .stage-line:not(:has(li[data-current])) li:last-child { display:flex; }
@@ -1669,6 +1677,7 @@ main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { displa
 <aside id="project-nav" aria-label="Tickets y vistas"><button type="button" class="pill line sm drawer-close" id="close-nav">Cerrar</button>
 <nav aria-label="Crew" id="primary-nav">
 <a class="navitem" id="sessions-nav" href="#"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 5h16v11H8l-4 4z"/></svg>Sesiones</a>
+<a class="navitem" id="project-status-nav" href="#view=project-status"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>Estado</a>
 <a class="navitem" id="progress-nav" href="#view=progress"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/><path d="M7 12h3M14 12h3"/></svg>Seguimiento</a>
 <a class="navitem" id="flows-nav" href="#view=flows"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="6" rx="2"/><rect x="14" y="15" width="7" height="6" rx="2"/><path d="M6 9v6a3 3 0 0 0 3 3h5"/></svg>Flujos</a>
 <a class="navitem" id="board-nav" href="#view=board" hidden><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16"/></svg>Tablero<span class="count warn" id="board-nav-count" hidden></span></a>
@@ -1772,7 +1781,19 @@ main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { displa
 </section>
 <h2 class="sec-title">Plantillas<span class="sec-count" id="flow-templates-count"></span></h2><div class="flow-list" id="flow-templates"></div>
 <h2 class="sec-title">Ejecuciones<span class="sec-count" id="flow-runs-count"></span></h2><div class="flow-list" id="flow-runs"></div>
-</section><section id="board" aria-label="Tablero del proyecto" hidden>
+</section>
+<section id="project-status" aria-labelledby="heading" hidden>
+<div class="project-status-toolbar">
+  <small id="project-status-updated"></small>
+  <div class="board-actions">
+    <button class="pill line sm" id="project-status-refresh" type="button">Actualizar</button>
+    <button class="pill line sm" id="project-status-copy" type="button">Copiar enlace</button>
+  </div>
+</div>
+<p id="project-status-feedback" role="status"></p>
+<article id="project-status-document" class="card" hidden></article>
+</section>
+<section id="board" aria-label="Tablero del proyecto" hidden>
 <div class="card board-overview">
   <div class="board-toolbar">
     <div><h2>Seguimiento del tablero</h2><small id="board-checked"></small></div>
@@ -2019,6 +2040,51 @@ function progressView() {
 function catalogView() {
   return new URLSearchParams(location.hash.slice(1)).get('view') === 'crew';
 }
+function projectStatusView() {
+  return new URLSearchParams(location.hash.slice(1)).get('view') === 'project-status';
+}
+const projectStatusPane = document.querySelector('#project-status');
+const projectStatusDocument = document.querySelector('#project-status-document');
+const projectStatusFeedback = document.querySelector('#project-status-feedback');
+const projectStatusUpdated = document.querySelector('#project-status-updated');
+const projectStatusRefresh = document.querySelector('#project-status-refresh');
+
+async function loadProjectStatus() {
+  if (projectStatusRefresh.disabled) return;
+  projectStatusRefresh.disabled = true;
+  projectStatusFeedback.textContent = 'Cargando estado del proyecto…';
+  try {
+    const response = await fetch('project-status', {cache:'no-store'});
+    if (response.status === 401 || response.status === 403) {
+      projectStatusDocument.replaceChildren();
+      projectStatusDocument.hidden = true;
+      projectStatusUpdated.textContent = '';
+    }
+    if (!response.ok) throw Error();
+    const {markdown,updatedAt} = await response.json();
+    if (markdown !== null && typeof markdown !== 'string') throw Error();
+    projectStatusDocument.replaceChildren(...(markdown ? parseMarkdown(markdown).map(node => buildMarkdown(node)) : []));
+    projectStatusDocument.hidden = !markdown;
+    projectStatusUpdated.textContent = markdown && Number.isFinite(Date.parse(updatedAt)) ? 'Actualizado ' + flowDate(updatedAt) : '';
+    projectStatusFeedback.textContent = markdown ? '' : 'El operador todavía no publicó el estado del proyecto.';
+  } catch {
+    projectStatusFeedback.textContent = projectStatusDocument.hidden ? 'No se pudo cargar el estado del proyecto.'
+      : 'No se pudo actualizar. Se muestra la última versión cargada.';
+  } finally {
+    projectStatusRefresh.disabled = false;
+  }
+}
+projectStatusRefresh.onclick = loadProjectStatus;
+document.querySelector('#project-status-copy').onclick = async () => {
+  const link = new URL(location.pathname, location.origin);
+  link.hash = 'view=project-status';
+  try {
+    await navigator.clipboard.writeText(link.href);
+    projectStatusFeedback.textContent = 'Enlace copiado.';
+  } catch {
+    projectStatusFeedback.textContent = 'Copia el enlace desde la barra de direcciones.';
+  }
+};
 function boardView() {
   return boardMonitor?.enabled === true && new URLSearchParams(location.hash.slice(1)).get('view') === 'board';
 }
@@ -2410,7 +2476,7 @@ function labelQueueArchive() {
 }
 function renderReviewQueue() {
   const panel = document.querySelector('#review-queue');
-  const taskView = !boardView() && !humanActionView() && !flowsView() && !improvementView() && !progressView() && !optimizationView() && !costsView() && !catalogView();
+  const taskView = !projectStatusView() && !boardView() && !humanActionView() && !flowsView() && !improvementView() && !progressView() && !optimizationView() && !costsView() && !catalogView();
   const signature = JSON.stringify([selected,taskView,reviewQueue,queueControl,queueFeedback,taskFeedback]);
   if (signature === queueSignature) return;
   queueSignature = signature;
@@ -3139,6 +3205,7 @@ const showExact = value => String(value).replace(/[\u0000-\u0008\u000b-\u001f]/g
 const humanActionPending = (action, now = Date.now()) => action.status === 'proposed' && Date.parse(action.expiresAt) > now;
 const humanActionView = () => humanActions !== null && new URLSearchParams(location.hash.slice(1)).get('view') === 'actions';
 const humanActionId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+let focusedHumanAction = '';
 const humanActionScope = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/;
 const shellWord = word => /^[\w./-]+$/.test(word) ? word : "'" + word.replaceAll("'", "'\\''") + "'";
 const humanActionRecorded = id => humanActionList?.actions?.find(item => item.id === id);
@@ -3543,6 +3610,7 @@ humanActionNode('action-question-send').onclick = async event => {
 
 function humanActionCard(action, pending) {
   const card = element('article',undefined,'action-card');
+  if (humanActionId.test(action.id)) card.id = 'human-action-' + action.id;
   const state = pending ? 'proposed' : action.status === 'proposed' ? 'expired' : action.status;
   const [label,tone] = humanActionName(humanActionStatus,state) ?? [showExact(state),''];
   const started = state === 'done' && (action.kind === 'crew-session' ? 'Sesión iniciada' : action.kind === 'crew-flow' ? 'Flujo iniciado' : '');
@@ -3695,15 +3763,33 @@ async function loadHumanActions() {
   } finally {
     humanActionLoading = false;
     renderHumanActions();
+    focusLinkedHumanAction();
   }
 }
 function reloadHumanActions() {
   humanActionAttempt = undefined;
   return loadHumanActions();
 }
+function focusLinkedHumanAction() {
+  if (!humanActionView() || humanActionLoading) return;
+  const id = new URLSearchParams(location.hash.slice(1)).get('action') ?? '';
+  if (!humanActionId.test(id)) {
+    focusedHumanAction = '';
+    return;
+  }
+  if (focusedHumanAction === id) return;
+  const card = document.getElementById('human-action-' + id);
+  if (!card) return;
+  focusedHumanAction = id;
+  const history = card.closest('#actions-history');
+  if (history) history.open = true;
+  card.tabIndex = -1;
+  card.focus();
+}
 function showHumanActions() {
   void loadHumanActions();
   renderHumanActions();
+  focusLinkedHumanAction();
 }
 function renderHumanActionsNav(show) {
   const link = humanActionNode('actions-nav'), count = humanActionNode('actions-nav-count');
@@ -5190,7 +5276,7 @@ function renderHandoff() {
     delete panel.dataset.signature;
     panel.lastElementChild.replaceChildren();
   }
-  panel.hidden = boardView() || humanActionView() || flowsView() || improvementView() || optimizationView() || costsView() || catalogView() || !selected || (!role && !entries.length);
+  panel.hidden = projectStatusView() || boardView() || humanActionView() || flowsView() || improvementView() || optimizationView() || costsView() || catalogView() || !selected || (!role && !entries.length);
   if (panel.hidden) return;
   const signature = JSON.stringify([key,entries,status,role,taskStatusLabels]);
   if (panel.dataset.signature === signature) return;
@@ -5323,7 +5409,7 @@ const startDialog = document.querySelector('#start-session');
 /** One row as data, so the lists are only rebuilt when what they show changes. */
 function sidebarRow(key,status,run,count) {
   const title = key || (etendo ? 'Todas las sesiones' : 'Todas las tareas');
-  const current = key === selected && !boardView() && !humanActionView() && !flowsView() && !improvementView() &&
+  const current = key === selected && !projectStatusView() && !boardView() && !humanActionView() && !flowsView() && !improvementView() &&
     !progressView() && !optimizationView() && !costsView() && !catalogView();
   if (!key) return {key,title,count,current,hint:title};
   const task = !taskFilter.hidden ? taskStatus(key) : undefined;
@@ -5619,6 +5705,10 @@ function render(force = false) {
   const showImprove = improvementView();
   document.querySelector('#improve-nav').setAttribute('aria-current', showImprove ? 'page' : 'false');
   document.querySelector('#improve').hidden = !showImprove;
+  const showProjectStatus = projectStatusView();
+  const enteringProjectStatus = showProjectStatus && projectStatusPane.hidden;
+  projectStatusPane.hidden = !showProjectStatus;
+  document.querySelector('#project-status-nav').setAttribute('aria-current',showProjectStatus ? 'page' : 'false');
   const showBoard = boardView();
   const boardNav = document.querySelector('#board-nav');
   boardNav.hidden = boardMonitor?.enabled !== true;
@@ -5626,6 +5716,7 @@ function render(force = false) {
   document.querySelector('#board').hidden = !showBoard;
   const showActions = humanActionView();
   renderHumanActionsNav(showActions);
+  if (!showActions) focusedHumanAction = '';
   const showFlows = flowsView();
   document.querySelector('#flows-nav').setAttribute('aria-current', showFlows ? 'page' : 'false');
   document.querySelector('#flows').hidden = !showFlows;
@@ -5641,9 +5732,9 @@ function render(force = false) {
   const showCatalog = catalogView();
   document.querySelector('#catalog-nav').setAttribute('aria-current', showCatalog ? 'page' : 'false');
   document.querySelector('#catalog').hidden = !showCatalog;
-  document.querySelector('#conversations').hidden = showBoard || showActions || showFlows || showImprove || showProgress || showOptimization || showCosts || showCatalog;
+  const showSessions = !(showProjectStatus || showBoard || showActions || showFlows || showImprove || showProgress || showOptimization || showCosts || showCatalog);
+  document.querySelector('#conversations').hidden = !showSessions;
   document.querySelector('#optimization').hidden = !showOptimization;
-  const showSessions = !showBoard && !showActions && !showFlows && !showImprove && !showProgress && !showOptimization && !showCosts && !showCatalog;
   document.querySelector('#sessions-nav').setAttribute('aria-current', showSessions ? 'page' : 'false');
   renderSessionControls(showSessions, keys);
   renderNote(showSessions);
@@ -5663,11 +5754,11 @@ function render(force = false) {
   if (!showSessions) nativeDecisionNotices([],null,[]);
   syncOperatorDecisionRevision();
   renderTicketPlacement(Boolean(inspectionContext.plan));
-  document.querySelector('#heading').textContent = showBoard ? 'Tablero' : showActions ? 'Acciones' : showFlows ? 'Flujos' : showImprove ? 'Mejora continua' : showProgress ? 'Seguimiento' : showCatalog ? 'Mi Crew' : showOptimization ? 'Token Saver' : showCosts ? 'Costos' : selected || 'Tu equipo está en marcha';
+  document.querySelector('#heading').textContent = showProjectStatus ? 'Estado del proyecto' : showBoard ? 'Tablero' : showActions ? 'Acciones' : showFlows ? 'Flujos' : showImprove ? 'Mejora continua' : showProgress ? 'Seguimiento' : showCatalog ? 'Mi Crew' : showOptimization ? 'Token Saver' : showCosts ? 'Costos' : selected || 'Tu equipo está en marcha';
   const detail = document.querySelector('#heading-detail');
   detail.textContent = detail.title = showSessions && selected ? boardItemTitle(taskKey(selected)) : '';
   detail.hidden = !detail.textContent;
-  document.querySelector('#lead').textContent = showBoard || showActions ? '' : showFlows ? 'Cada plantilla define los pasos y los roles. El operador puede crearla, editarla o iniciar una ejecución.' : showImprove ? 'Crew aprende de cada ticket: detecta lo que costó de más, propone un cambio chico y comprueba si ayudó.'
+  document.querySelector('#lead').textContent = showProjectStatus || showBoard || showActions ? '' : showFlows ? 'Cada plantilla define los pasos y los roles. El operador puede crearla, editarla o iniciar una ejecución.' : showImprove ? 'Crew aprende de cada ticket: detecta lo que costó de más, propone un cambio chico y comprueba si ayudó.'
     : showProgress ? 'Cómo avanza cada ticket, paso a paso, y quién del equipo se encargó.'
     : showCatalog ? 'Tu equipo: agentes, skills, herramientas y conocimiento, con lo que hizo cada uno.'
     : showOptimization ? 'Reviso cuánto contexto lee tu equipo y te propongo un ahorro concreto, sin aflojar ningún control de entrega.'
@@ -5677,8 +5768,12 @@ function render(force = false) {
     document.querySelector('#crew-strip').hidden = true;
     renderQuestions('');
   }
-  for (const control of [activity, live]) control.closest('label').hidden = showBoard || showActions || showFlows || showImprove || showProgress || showOptimization || showCosts || showCatalog;
-  document.querySelector('#total').hidden = showBoard || showActions || showFlows || showImprove || showProgress || showOptimization || showCosts || showCatalog;
+  for (const control of [activity, live]) control.closest('label').hidden = !showSessions;
+  document.querySelector('#total').hidden = !showSessions;
+  if (showProjectStatus) {
+    if (enteringProjectStatus) void loadProjectStatus();
+    return;
+  }
   if (showBoard) { showBoardReport(); return; }
   if (showActions) { showHumanActions(); return; }
   if (showFlows) { renderProjectFlows(); return; }
