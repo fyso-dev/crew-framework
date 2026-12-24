@@ -922,7 +922,7 @@ function controlsPage({owned = false, strict = false, workflowError = null, tick
     renderHandoff:() => {}, isFlowOwned:() => owned, standaloneDenied:() => strict, taskWorkflowError:workflowError,
     selected:ticketKey, chosenSession:'', uuidName:/^[0-9a-f-]{36}$/, uuidCount:0, archived:[], archivedSignature:'[]',
     etendo:true, sharedTask:() => false, eligibleMerge:() => null, verifyMerge:new FakeNode('button'), taskFilter:{hidden:false},
-    setArchived:() => {}, progressView:() => false, element:(tag, text) => new FakeNode(tag, text),
+    setArchived:() => {}, progressView:() => false, projectStatusView:() => false, element:(tag, text) => new FakeNode(tag, text),
   }
   const page = menuPage({extra:headerSource(), globals})
   page.ctx.document.documentElement.dataset = {operator:'1'}
@@ -1104,7 +1104,7 @@ function deliveryPage({ticketKey = 'ETP-123', entries = [{summary:'Filtro listo.
     element:(tag, text, className) => Object.assign(new FakeNode(tag), text !== undefined && {text:String(text)}, className && {className}),
     messageBody:text => new FakeNode('div', text),
   }
-  const views = {boardView:false, humanActionView:false, flowsView:false, improvementView:false, optimizationView:false,
+  const views = {projectStatusView:false, boardView:false, humanActionView:false, flowsView:false, improvementView:false, optimizationView:false,
     costsView:false, catalogView:false, progressView:false}
   for (const name of Object.keys(views)) globals[name] = () => views[name]
   const page = menuPage({extra:section('function renderHandoff', 'function renderSessionControls') + headerSource(), globals})

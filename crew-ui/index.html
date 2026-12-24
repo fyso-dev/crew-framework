@@ -3760,7 +3760,7 @@ function reloadHumanActions() {
 }
 function focusLinkedHumanAction() {
   if (!humanActionView() || humanActionLoading) return;
-  const id = hashOf(location.href).get('action') ?? '';
+  const id = new URLSearchParams(location.hash.slice(1)).get('action') ?? '';
   if (!humanActionId.test(id)) {
     focusedHumanAction = '';
     return;
