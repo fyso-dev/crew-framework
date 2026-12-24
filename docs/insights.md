@@ -13,6 +13,10 @@ crew insights [--since ISO] [--until ISO] [--ticket ETP-n] [--json] [--out DIR] 
 
 The command is read-only apart from those two files. It logs nothing to the session log and makes no network or model calls.
 
+## Cost view
+
+The dashboard's **Costos** view shows the same costs by ticket, stage and attempt ([how it works](../crew-ui/INDEX.md#costs-view)). The cost is what Claude Code reports in the transcript, not a subscription invoice. It leaves out the operator chat and any session outside the flows, and Codex attempts have no cost. A period there filters whole tickets by their last activity, unlike `--since`, which selects attempts.
+
 ## Inputs
 
 | Input | Where |

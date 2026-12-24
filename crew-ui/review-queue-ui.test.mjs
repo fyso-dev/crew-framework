@@ -41,7 +41,7 @@ function fixture() {
     roleLabel:name => name, sharedTask:() => true, formatTime:() => '10:00', executionState:() => [],
     activityStamp:() => '', statusLabel:() => new FakeNode('span'), placements:{}, mascot:() => new FakeNode('svg'),
   }
-  for (const name of ['board', 'humanAction', 'flows', 'improvement', 'progress', 'optimization', 'catalog']) {
+  for (const name of ['board', 'humanAction', 'flows', 'improvement', 'progress', 'optimization', 'costs', 'catalog']) {
     ctx[name + 'View'] = () => false
   }
   runInNewContext(source, ctx)

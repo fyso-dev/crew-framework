@@ -1071,7 +1071,7 @@ function deliveryPage({ticketKey = 'ETP-123', entries = [{summary:'Filtro listo.
     messageBody:text => new FakeNode('div', text),
   }
   const views = {boardView:false, humanActionView:false, flowsView:false, improvementView:false, optimizationView:false,
-    catalogView:false, progressView:false}
+    costsView:false, catalogView:false, progressView:false}
   for (const name of Object.keys(views)) globals[name] = () => views[name]
   const page = menuPage({extra:section('function renderHandoff', 'function renderSessionControls') + headerSource(), globals})
   page.ctx.document.documentElement.dataset = {operator:'1'}

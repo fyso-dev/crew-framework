@@ -387,7 +387,7 @@ async function operatorPage({ticket = 'DEMO-1', jobs = [], tickets = ['DEMO-1', 
   ctx.saveSelection = () => ctx.operatorSelectionChanged()
   ctx.render = () => ctx.operatorSelectionChanged()
   for (const [name, view] of [['humanActionView', 'actions'], ['flowsView', 'flows'], ['improvementView', 'improve'],
-    ['progressView', 'progress'], ['optimizationView', 'token-saver'], ['catalogView', 'crew']]) ctx[name] = () => ctx.view === view
+    ['progressView', 'progress'], ['optimizationView', 'token-saver'], ['costsView', 'costs'], ['catalogView', 'crew']]) ctx[name] = () => ctx.view === view
   runInNewContext(body + '\nthis.setDestination = setDestination', ctx)
   // What load() does with the closed tickets of a read, taken from the page.
   runInNewContext(pageFunction(page, 'closeTickets'), ctx)

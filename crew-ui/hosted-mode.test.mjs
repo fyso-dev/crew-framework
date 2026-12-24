@@ -362,7 +362,7 @@ test('every route needs one admin identity, the public host and the public origi
   p.servers.push(await startGlobalUi(p.workspace,{dev:true,mode:'--claude'}))
   const call = caller(p.socket)
   const route = '/projects/' + sha(p.workspace).slice(0,16) + '/'
-  const reads = ['/',route,route + 'events',route + 'catalog',route + 'board-report',route + 'human-actions',
+  const reads = ['/',route,route + 'events',route + 'catalog',route + 'board-report',route + 'costs',route + 'human-actions',
     route + 'operator-updates',route + 'operator-chat','/unknown']
   const writes = ['/projects',...['human-actions/decide','human-actions/review','human-actions/terminal','flow-approval',
     'board-decision','operator-job','scheduler-control'].map(path => route + path)]
