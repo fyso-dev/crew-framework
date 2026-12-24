@@ -15,7 +15,7 @@ The command is read-only apart from those two files. It logs nothing to the sess
 
 ## Cost view
 
-The dashboard's **Costos** view shows the same costs by ticket, stage and attempt ([how it works](../crew-ui/INDEX.md#costs-view)). The cost is what Claude Code reports in the transcript, not a subscription invoice. It leaves out the operator chat and any session outside the flows, and Codex attempts have no cost. A period there filters whole tickets by their last activity, unlike `--since`, which selects attempts.
+The dashboard's **Costos** view shows the same costs by ticket, stage, model and attempt ([how it works](../crew-ui/INDEX.md#costs-view)). The cost is what Claude Code reports in the transcript, not a subscription invoice. It leaves out the operator chat and any session outside the flows, and Codex attempts have no cost. A period there selects attempts by when they ended, in calendar days of the browser, and a stage filter does the same by stage; `--since` compares the time an attempt was queued. With no filter its totals are those of `crew insights`.
 
 ## Inputs
 

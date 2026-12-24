@@ -659,14 +659,14 @@ export function detect({rows, stages, tickets, coverage, causes}, rules) {
 
 // ---------- assembly ----------
 
-const compact = row => {
+const compact = (row, sharedCost) => {
   const {startMs, inWindow, invalidTime, sessionCostUsd, ...rest} = row
-  return {...rest,
+  return {...rest, ...(sharedCost && row.costShared ? {sessionCostUsd} : {}),
     runMin: round(row.runMin, 2), queueMin: round(row.queueMin, 2), ownerWaitMin: round(row.ownerWaitMin, 2)}
 }
 
 /** Pure assembly: flows, transcripts index, rules and window in, insights object out. */
-export function buildInsights({files, index = null, rules, window = {since: null, until: null}}) {
+export function buildInsights({files, index = null, rules, window = {since: null, until: null}, sharedCost = false}) {
   const {flows, unreadable} = parseFlows(files)
   const {attempts: all, flowInfo, delivered} = buildAttempts(flows, window, rules)
   const enrichment = index ? enrichAttempts(all, index, {maxBytes: rules.limits.maxTranscriptBytes}) : {hashParts: [], skippedLarge: 0}
@@ -698,14 +698,15 @@ export function buildInsights({files, index = null, rules, window = {since: null
     coverage, stages, tickets, blockCauses: causes,
     perDeliveredTicket: {tickets: deliveredTickets.length, withTokens: measured.length, meanTokens: round(mean(measured), 0), medianTokens: median(measured), p90Tokens: percentile(measured, 0.9),
       withCost: costed.length, meanCostUsd: round(mean(costed), 6), totalCostUsd: round(sum(costed), 6)},
-    recommendations, attempts: rows.map(compact),
+    recommendations, attempts: rows.map(row => compact(row, sharedCost)),
   }
 }
 
-export function computeInsights(crew, {home = homedir(), since = null, until = null, rulesFile, transcripts = true} = {}) {
+/** `sharedCost` adds to each attempt of a shared session the cost of the whole session, which the cost view places. */
+export function computeInsights(crew, {home = homedir(), since = null, until = null, rulesFile, transcripts = true, sharedCost = false} = {}) {
   const rules = loadRules(rulesFile)
   const window = parseWindow({since, until})
-  return buildInsights({files: readFlowInputs(crew), index: transcripts ? indexTranscripts(home) : null, rules, window})
+  return buildInsights({files: readFlowInputs(crew), index: transcripts ? indexTranscripts(home) : null, rules, window, sharedCost})
 }
 
 /** Cheap change detector for background loops: flow contents plus the size and mtime of the transcripts they reference. */
