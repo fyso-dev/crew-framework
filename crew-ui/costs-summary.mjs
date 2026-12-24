@@ -5,9 +5,10 @@
 // A ticket comes with its attempts (`runs`) and the sessions several of them shared (`shared`). The cost of a shared
 // session cannot be split between its attempts. It belongs to a stage, or to a model, only when all of them agree.
 //
-// Two figures say where money may be going without a result: attempts that did not succeed, and attempts of a stage
-// that had already passed. An attempt can be both, so they are never added. An attempt that never ran costs nothing
-// and is not missing data.
+// Two figures say where money may be going without a result: attempts that did not succeed (blocked or failed), and
+// attempts of a stage that had already passed. An attempt can be both, so they are never added. Rejections are kept
+// apart: a review or QA that asks for changes did its job. An attempt that never ran costs nothing and is not missing
+// data.
 export const costRound = value => Math.round(value * 1e6) / 1e6
 const costSum = list => costRound(list.reduce((total, value) => total + value, 0))
 /** The sum of the known values, or null when none is known. */
@@ -15,7 +16,7 @@ const costKnown = list => {
   const known = list.filter(value => value !== null)
   return known.length ? costSum(known) : null
 }
-const costKinds = ['failed', 'repeated']
+const costKinds = ['failed', 'rejected', 'repeated']
 /** The sum over parts of one kind: zero without such attempts, unknown when none of them reports a cost. */
 const costOfKind = (parts, kind) => costKnown(parts.map(part => part[kind + 'Attempts'] ? part[kind + 'CostUsd'] : null)) ??
   (parts.some(part => part[kind + 'Attempts']) ? null : 0)
@@ -37,7 +38,8 @@ export const costRunAt = run => run.endedAt ?? run.runningAt ?? run.queuedAt
 export const costRunStart = run => run.runningAt ?? run.queuedAt ?? run.endedAt
 const passed = run => run.outcome === 'succeeded' || run.outcome === 'completed'
 export const costKindOf = {
-  failed:run => !run.notRun && ['blocked', 'rejected', 'failed'].includes(run.outcome),
+  failed:run => !run.notRun && (run.outcome === 'blocked' || run.outcome === 'failed'),
+  rejected:run => !run.notRun && run.outcome === 'rejected',
   repeated:run => !run.notRun && run.repeated === true,
 }
 /**
@@ -145,7 +147,7 @@ function costStages(runs, sessions) {
   }))
 }
 
-/** The two figures of a list of stages. */
+/** The figures of a list of stages. */
 const costFigures = parts => Object.fromEntries(costKinds.flatMap(kind => [[kind + 'CostUsd', costOfKind(parts, kind)],
   [kind + 'Attempts', costTotalOf(parts, kind + 'Attempts')], [kind + 'Unpriced', costTotalOf(parts, kind + 'Unpriced')]]))
 

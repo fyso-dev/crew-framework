@@ -36,7 +36,7 @@ function assertAgrees({tickets, totals, stages, models, mixedModelsUsd}) {
   assert.equal(sum([...column(stages, 'costUsd'), totals.unattributedCostUsd]), total)
   assert.equal(sum([...column(models, 'costUsd'), mixedModelsUsd]), total)
   assert.equal(sum(column(stages, 'attributedCostUsd')), totals.attributedCostUsd ?? 0)
-  for (const kind of ['failed', 'repeated']) {
+  for (const kind of ['failed', 'rejected', 'repeated']) {
     assert.equal(sum(column(stages, kind + 'CostUsd')), totals[kind + 'CostUsd'] ?? 0)
     assert.equal(sum(tickets.map(ticket => ticket[kind + 'CostUsd'])), totals[kind + 'CostUsd'] ?? 0)
     assert.equal(sum(column(stages, kind + 'Attempts')), totals[kind + 'Attempts'])
@@ -180,9 +180,11 @@ test('a shared session belongs to its stage when it has one, and is left out of 
   // D's session is qa and push: it is in no stage.
   assert.deepEqual([tickets.D.costUsd, tickets.D.unattributedCostUsd, tickets.D.stages.qa.costUsd], [7, 5, 2])
   assert.equal(all.totals.unattributedCostUsd, 5)
-  // A's retry followed a block, so it is no repeat; E's rejected retry of a passed stage is in both figures.
+  // A's retry followed a block, so it is no repeat. E's rejected retry of a passed stage is a repeat and a rejection,
+  // which is not an attempt without success.
   const {totals} = all
-  assert.deepEqual([totals.failedCostUsd, totals.failedAttempts, totals.failedUnpriced], [6.5, 3, 1])
+  assert.deepEqual([totals.failedCostUsd, totals.failedAttempts, totals.failedUnpriced], [6, 2, 1])
+  assert.deepEqual([totals.rejectedCostUsd, totals.rejectedAttempts, totals.rejectedUnpriced], [.5, 1, 0])
   assert.deepEqual([totals.repeatedCostUsd, totals.repeatedAttempts, totals.repeatedUnpriced], [2.5, 4, 2])
   assert.deepEqual([totals.undeliveredUsd, totals.undelivered], [7.75, 3])
   assert.equal(all.totals.attributedCostUsd, 13.75)
@@ -507,7 +509,8 @@ test('filters recompute the figures and say that they are a part', async t => {
 
   assert.match(view.text('#costs-kpis'), /Costo de los flujos US\$ 21,75 4 de 5 tickets con costo · 1 intento sin dato/)
   assert.match(view.text('#costs-kpis'), /Promedio por ticket entregado US\$ 7,00/)
-  assert.match(view.text('#costs-kpis'), /Intentos sin éxito US\$ 6,50 47 % del costo atribuido · 3 intentos · 1 sin costo propio, no suman/)
+  assert.match(view.text('#costs-kpis'), /Intentos sin éxito US\$ 6,00 44 % del costo atribuido · 2 intentos · 1 sin costo propio, no suman · aparte, rechazos: US\$ 0,50 \(1\)/)
+  assert.match(view.text('#costs-stages'), /context US\$ 0,75 2 intentos · rechazos US\$ 0,50 \(1\) · repetidas US\$ 0,50 \(1\)/)
   assert.match(view.text('#costs-kpis'), /Etapas repetidas tras aprobarse US\$ 2,50 18 % .* · 4 intentos · 2 sin costo propio/)
   assert.match(view.text('#costs-kpis'), /Sin entregar US\$ 7,75 3 tickets de 5, según su estado actual/)
   assert.doesNotMatch(view.text('#costs-content') + view.text('#costs-kpis'), /reintento/i)
@@ -646,6 +649,22 @@ test('an expensive ticket keeps its mark under any filter, and a stage that neve
   assert.match(textOf(view.ticket('a')), /qa 23\/12\/2026 10:00 Intento 1 Bloqueado — — — no se ejecutó/)
   view.choose('#costs-delivery', 'no')
   assert.match(view.text('#costs-tickets'), /No hay tickets sin entregar en este filtro\./)
+})
+
+test('a rejection is noted apart from the attempts without success, in the ticket and in its stage', async t => {
+  t.mock.timers.enable({apis:['Date'], now})
+  const view = page()
+  view.ctx.Date = Date
+  view.api.renderCosts()
+  await view.answer(costReport(insights()))
+  const ticket = view.ticket('E')
+  assert.match(textOf(ticket.children[0]), /· rechazos US\$ 0,50 \(1\) · repetidas/)
+  assert.doesNotMatch(textOf(ticket.children[0]), /sin éxito/)
+  all(ticket, item => item.className === 'cost-toggle')[0].onclick()
+  const [stage, first, second] = all(ticket, item => item.tag === 'tbody')[0].children
+  assert.equal(textOf(stage.children[5]), '— rechazos US$ 0,50 (1)')
+  assert.match(textOf(second.children[1]), /Rechazado/)
+  assert.deepEqual([first, second].map(row => textOf(row.children[5])), ['No', 'No'])
 })
 
 test('a page left open reads the new day as today', async t => {

@@ -6392,13 +6392,14 @@ function paintCostTotals(totals, range) {
       ? 'Mediana ' + formatUsd(totals.medianUsd) + ' · ' + countOf(totals.ticketsWithCost, 'ticket', 'tickets') : '')
     : tile(formatUsd(totals.meanDeliveredUsd), 'Promedio por ticket entregado', totals.deliveredWithCost
       ? 'Mediana ' + formatUsd(totals.medianDeliveredUsd) + ' · ' + countOf(totals.deliveredWithCost, 'ticket', 'tickets') : '');
-  const figure = (kind, label) => {
+  const figure = (kind, label, apart) => {
     const value = totals[kind + 'CostUsd'], attempts = totals[kind + 'Attempts'], unpriced = totals[kind + 'Unpriced'];
     return tile(formatUsd(value), label, [
       value !== null && totals.attributedCostUsd > 0
         ? Math.round(100 * value / totals.attributedCostUsd) + ' % del costo atribuido' : '',
       countOf(attempts, 'intento', 'intentos'),
       unpriced ? unpriced + ' sin costo propio, no suman' : '',
+      apart && totals[apart + 'Attempts'] ? 'aparte, ' + figureNames[apart] + ': ' + figureAmount(totals, apart) : '',
     ].filter(Boolean).join(' · '));
   };
   document.querySelector('#costs-kpis').replaceChildren(
@@ -6407,7 +6408,7 @@ function paintCostTotals(totals, range) {
       totals.missingAttempts ? countOf(totals.missingAttempts, 'intento sin dato', 'intentos sin dato') : '',
       totals.notRunAttempts ? countOf(totals.notRunAttempts, 'intento no se ejecutó', 'intentos no se ejecutaron') : '',
     ].filter(Boolean).join(' · ')),
-    figure('failed', 'Intentos sin éxito'),
+    figure('failed', 'Intentos sin éxito', 'rejected'),
     figure('repeated', 'Etapas repetidas tras aprobarse'),
     tile(formatUsd(totals.undeliveredUsd), 'Sin entregar',
       countOf(totals.undelivered, 'ticket', 'tickets') + ' de ' + totals.tickets + ', según su estado actual'),
@@ -6431,15 +6432,17 @@ function costBars(selector, rows) {
   }));
 }
 const byCost = ([, a], [, b]) => (b.costUsd ?? -1) - (a.costUsd ?? -1);
-/** One of the two figures of a stage or ticket, such as "sin éxito US$ 1,00 (2)"; nothing when no attempt is of the kind. */
-const figureText = (part, kind) => !part[kind + 'Attempts'] ? '' : (kind === 'failed' ? 'sin éxito ' : 'repetidas ') +
+const figureAmount = (part, kind) =>
   (part[kind + 'CostUsd'] === null ? 'sin costo propio' : formatUsd(part[kind + 'CostUsd'])) + ' (' + part[kind + 'Attempts'] + ')';
-const figureCell = (part, kind) => !part[kind + 'Attempts'] ? '—'
-  : (part[kind + 'CostUsd'] === null ? 'sin costo propio' : formatUsd(part[kind + 'CostUsd'])) + ' (' + part[kind + 'Attempts'] + ')';
+const figureNames = {failed:'sin éxito', rejected:'rechazos', repeated:'repetidas'};
+/** A figure of a stage or ticket, such as "sin éxito US$ 1,00 (2)"; nothing when no attempt is of the kind. */
+const figureText = (part, kind) => part[kind + 'Attempts'] ? figureNames[kind] + ' ' + figureAmount(part, kind) : '';
+const figureCell = (part, kind) => part[kind + 'Attempts'] ? figureAmount(part, kind) : '—';
 function paintCostStages(stages, shared) {
   const rows = Object.entries(stages).sort(byCost).map(([name, stage]) => ({name:flowStageName(name), costUsd:stage.costUsd,
     value:costLabel(stage.costUsd, stage.sharedAttempts, stage.missingAttempts), detail:[
-      countOf(stage.attempts, 'intento', 'intentos'), figureText(stage, 'failed'), figureText(stage, 'repeated'),
+      countOf(stage.attempts, 'intento', 'intentos'), figureText(stage, 'failed'), figureText(stage, 'rejected'),
+      figureText(stage, 'repeated'),
       stage.sharedCostUsd === null ? stage.sharedAttempts ? stage.sharedAttempts + ' en sesión compartida' : ''
         : 'incluye ' + formatUsd(stage.sharedCostUsd) + ' de sesiones compartidas',
       stage.missingAttempts ? stage.missingAttempts + ' sin dato' : '',
@@ -6484,6 +6487,7 @@ function costTicketRow(ticket, expensive, filtered) {
     ticket.returns === null ? '' : countOf(ticket.returns, 'devolución', 'devoluciones'),
     ticket.tokens ? formatTokenCount(ticket.tokens.total) + ' tokens' : 'tokens sin dato',
     figureText(ticket, 'failed'),
+    figureText(ticket, 'rejected'),
     figureText(ticket, 'repeated'),
     ticket.costUsd !== null && ticket.missing ? 'costo parcial: ' + ticket.missing + ' sin dato' : '',
     filtered && expensive?.costs.has(ticket.ticket) ? 'costo completo ' + formatUsd(expensive.costs.get(ticket.ticket)) : '',
@@ -6543,6 +6547,12 @@ function costStartCell(text, run) {
   if (start) cell.append(element('small', costTimeText(start), 'cost-when'));
   return cell;
 }
+/** The attempts without success of a stage, with its rejections noted apart. */
+function costFailedCell(stage) {
+  const cell = element('td', figureCell(stage, 'failed'));
+  if (stage.rejectedAttempts) cell.append(element('small', figureText(stage, 'rejected'), 'cost-when'));
+  return cell;
+}
 const costKindText = (run, kind) => costKindOf[kind](run) ? 'Sí' : 'No';
 function costStageTable(ticket) {
   const names = [...new Set(ticket.runs.map(run => run.stage))];
@@ -6568,7 +6578,7 @@ function costStageTable(ticket) {
     const first = element('td');
     first.append(toggle);
     return [costCells([first, String(stage.attempts), formatRunTime(stage.runMin), stage.models.map(modelText).join(', '),
-      costTokenCell(stage.tokens, ticket.ticket, name), figureCell(stage, 'failed'), figureCell(stage, 'repeated'),
+      costTokenCell(stage.tokens, ticket.ticket, name), costFailedCell(stage), figureCell(stage, 'repeated'),
       costLabel(stage.costUsd, stage.sharedAttempts, stage.missingAttempts)]), ...attempts];
   });
   // Sessions of one stage are in its row; the others get their own, so the column adds up.
