@@ -251,7 +251,7 @@ nav { display:flex; flex-direction:column; gap:2px; }
 .dot.ok { background:var(--fy-ok); } .dot.warn { background:var(--fy-dot-warn); } .dot.down { background:var(--fy-down); }
 main { min-width:0; min-height:0; display:flex; flex-direction:column; gap:16px; }
 main > * { flex:none; }
-main > .split, main > #flows, main > #board, main > #actions, main > #progress, main > #improve, main > #optimization, main > #catalog { flex:1 1 0; min-height:0; }
+main > .split, main > #flows, main > #board, main > #actions, main > #progress, main > #improve, main > #optimization, main > #costs, main > #catalog { flex:1 1 0; min-height:0; }
 .page-head { padding:0 4px; }
 h1 { font:600 20px/28px var(--fy-display); letter-spacing:-.015em; overflow-wrap:anywhere; }
 .lead { margin:4px 0 0; color:var(--fy-mute); }
@@ -385,8 +385,8 @@ th,td { border:1px solid var(--fy-line); padding:3px 8px; text-align:left; verti
 .optimization-context { color:var(--fy-mute); font-size:12px; }
 
 /* Scrolling views */
-#flows,#board,#actions,#progress,#improve,#optimization,#catalog { overflow:auto; display:flex; flex-direction:column; gap:16px; padding:2px 2px 8px; }
-#flows > *,#progress > *,#improve > *,#optimization > *,#catalog > * { flex:none; }
+#flows,#board,#actions,#progress,#improve,#optimization,#costs,#catalog { overflow:auto; display:flex; flex-direction:column; gap:16px; padding:2px 2px 8px; }
+#flows > *,#progress > *,#improve > *,#optimization > *,#costs > *,#catalog > * { flex:none; }
 .sec-title { font-size:15px; margin:4px 4px 0; }
 .big { font:600 26px/1.15 var(--fy-display); }
 .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; }
@@ -520,6 +520,38 @@ details[open] > summary .more::before { content:"Ocultar"; }
 #optimization-reports { display:flex; flex-direction:column; gap:16px; }
 #optimization-reports > * { flex:none; margin-top:0; margin-bottom:0; }
 #optimization-reports ul { padding-left:18px; margin:0; }
+
+/* Costos */
+.costs-bar, .costs-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; }
+.costs-bar > p { flex:1 1 180px; }
+.costs-head > h2 { flex:1 1 auto; }
+#costs .sec-title { margin:0; }
+.costs-actions { display:flex; align-items:center; gap:8px; margin-left:auto; }
+.costs-bar label, .costs-head label { display:inline-flex; align-items:center; gap:6px; color:var(--fy-mute); font-size:13px; }
+.costs-bar select, .costs-head select { min-height:var(--fy-control); padding:0 4px; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); }
+#costs-content, #costs-stages, #costs-tickets { display:flex; flex-direction:column; min-width:0; }
+#costs-content { gap:16px; }
+#costs-content .kpi small { display:block; margin-top:2px; }
+#costs-stages { gap:14px; }
+.cost-stage { display:flex; flex-direction:column; gap:4px; min-width:0; }
+.cost-line { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; min-width:0; overflow-wrap:anywhere; }
+.cost-usd { margin-left:auto; font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.cost-ticket { border-top:1px solid var(--fy-line); min-width:0; }
+.cost-ticket > summary { padding:10px 0; }
+.cost-ticket > summary > .cost-line { display:inline-flex; width:calc(100% - 20px); vertical-align:top; }
+.cost-ticket > summary > small { display:block; margin:2px 0 0 20px; }
+.cost-ticket > summary .tk { font:600 14px/20px var(--fy-mono); }
+.cost-body { display:flex; flex-direction:column; align-items:flex-start; gap:8px; padding:0 0 12px; min-width:0; }
+.cost-scroll { align-self:stretch; overflow-x:auto; min-width:0; }
+.cost-scroll table { display:table; width:100%; font-size:13px; }
+.cost-scroll :is(th,td) { white-space:nowrap; }
+.cost-scroll td:last-child { text-align:right; font-variant-numeric:tabular-nums; }
+/* The cost stays in sight while a narrow table scrolls under it. */
+.cost-scroll :is(th,td):last-child { position:sticky; right:0; background:var(--fy-surface); }
+.cost-scroll ul { list-style:none; margin:4px 0 0; padding:0; color:var(--fy-mute); font-size:12px; }
+@media(any-pointer:coarse) {
+  .costs-bar select, .costs-head select, .cost-ticket > summary, .cost-scroll summary { min-height:44px; }
+}
 
 #flows { overflow-wrap:anywhere; }
 #flows .card { min-width:0; container-type:inline-size; }
@@ -1464,8 +1496,8 @@ main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { displa
   #nav-resizer, #conversation-resizer { display:none; }
   /* One scrolling column: the other views take their own height, a conversation takes what is left. */
   main { overflow-y:auto; }
-  main > .split, main > #flows, main > #board, main > #actions, main > #progress, main > #improve, main > #optimization, main > #catalog { flex:none; min-height:auto; }
-  #flows,#board,#actions,#progress,#improve,#optimization,#catalog { overflow:visible; }
+  main > .split, main > #flows, main > #board, main > #actions, main > #progress, main > #improve, main > #optimization, main > #costs, main > #catalog { flex:none; min-height:auto; }
+  #flows,#board,#actions,#progress,#improve,#optimization,#costs,#catalog { overflow:visible; }
   main:has(> #conversations:not([hidden])) > #conversations { flex:1 1 auto; min-height:320px; }
   .stage-line li:not([data-current]), .stage-line li + li::before { display:none; }
   .stage-line:not(:has(li[data-current])) li:last-child { display:flex; }
@@ -1624,6 +1656,7 @@ main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { displa
 <a class="navitem" id="catalog-nav" href="#view=crew"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7"/><path d="M18 14a6 6 0 0 1 3.5 6"/></svg>Mi Crew</a>
 <a class="navitem" id="improve-nav" href="#view=improve"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 17l6-6 4 4 6-6"/><path d="M14 9h6v6"/></svg>Mejora continua<span class="count warn" id="improve-count" hidden></span></a>
 <a class="navitem" id="optimization-nav" href="#view=token-saver"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M13 3 5 14h6l-1 7 8-11h-6z"/></svg>Token Saver</a>
+<a class="navitem" id="costs-nav" href="#view=costs"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M15 9.5c-.5-1-1.7-1.5-3-1.5-1.7 0-3 .9-3 2s1.3 1.7 3 2 3 .9 3 2-1.3 2-3 2c-1.3 0-2.5-.5-3-1.5M12 6.5V8M12 16v1.5"/></svg>Costos</a>
 </nav>
 <div id="attention" hidden><h2 class="side-title" id="attention-heading">Requieren atención <span class="count" id="attention-total"></span></h2>
 <nav id="attention-list" class="ticket-list" aria-labelledby="attention-heading"></nav>
@@ -1763,7 +1796,20 @@ main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { displa
 <p id="actions-feedback" role="status"></p>
 <div id="actions-pending"></div>
 <details id="actions-history" class="card" hidden><summary id="actions-history-summary"></summary><div id="actions-history-list"></div></details>
-</section><section id="progress" hidden></section><section id="improve" hidden></section><section id="optimization" hidden><div id="optimization-hero" class="card hero" hidden></div><h2 id="optimization-label" class="sec-title"></h2><div id="optimization-reports"></div></section><section id="catalog" hidden>
+</section><section id="progress" hidden></section><section id="improve" hidden></section><section id="optimization" hidden><div id="optimization-hero" class="card hero" hidden></div><h2 id="optimization-label" class="sec-title"></h2><div id="optimization-reports"></div></section><section id="costs" aria-label="Costo por tarea" hidden>
+<div class="costs-bar"><p id="costs-status" class="muted" role="status"></p>
+<div class="costs-actions"><label>Período <select id="costs-period"><option value="0">Todo</option><option value="30">30 días</option><option value="7">7 días</option></select></label>
+<button type="button" class="pill line" id="costs-refresh">Actualizar</button></div></div>
+<p id="costs-empty" class="card muted" hidden></p>
+<div id="costs-content" hidden>
+<div id="costs-kpis" class="kpis"></div>
+<section class="card" aria-labelledby="costs-stages-title"><h2 id="costs-stages-title" class="sec-title">Por etapa</h2><div id="costs-stages"></div></section>
+<section class="card" aria-labelledby="costs-tickets-title"><div class="costs-head"><h2 id="costs-tickets-title" class="sec-title">Por ticket</h2>
+<label>Orden <select id="costs-order"><option value="cost">Mayor costo</option><option value="recent">Más reciente</option></select></label></div>
+<div id="costs-tickets"></div></section>
+</div>
+<p class="muted">Costo informado por Claude Code; no es la factura de una suscripción. No incluye el chat del operador ni sesiones fuera de los flujos.</p>
+</section><section id="catalog" hidden>
 <div id="catalog-purpose"></div>
 <div class="catalog-bar"><div id="catalog-controls" role="group" aria-label="Qué mirar"></div>
 <label class="search"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="catalog-search" type="search" placeholder="Busca un agente o una capacidad" aria-label="Buscar en Mi Crew"></label></div>
@@ -1843,6 +1889,7 @@ main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { displa
 /*__MARKDOWN__*/
 /*__PLAN_DIAGRAMS__*/
 /*__TICKET_STATUS__*/
+/*__COSTS_SUMMARY__*/
 /*__CONVERSATIONS__*/
 /*__OPERATOR_CHAT__*/
 const etendo = document.documentElement.dataset.ui === 'etendo';
@@ -1946,6 +1993,9 @@ function boardView() {
 }
 function optimizationView() {
   return new URLSearchParams(location.hash.slice(1)).get('view') === 'token-saver';
+}
+function costsView() {
+  return new URLSearchParams(location.hash.slice(1)).get('view') === 'costs';
 }
 // conversation-history:start
 // history.state.crew: `back`, how many entries behind a conversation's entry its list is (0 when there is none to go
@@ -2329,7 +2379,7 @@ function labelQueueArchive() {
 }
 function renderReviewQueue() {
   const panel = document.querySelector('#review-queue');
-  const taskView = !boardView() && !humanActionView() && !flowsView() && !improvementView() && !progressView() && !optimizationView() && !catalogView();
+  const taskView = !boardView() && !humanActionView() && !flowsView() && !improvementView() && !progressView() && !optimizationView() && !costsView() && !catalogView();
   const signature = JSON.stringify([selected,taskView,reviewQueue,queueControl,queueFeedback,taskFeedback]);
   if (signature === queueSignature) return;
   queueSignature = signature;
@@ -5109,7 +5159,7 @@ function renderHandoff() {
     delete panel.dataset.signature;
     panel.lastElementChild.replaceChildren();
   }
-  panel.hidden = boardView() || humanActionView() || flowsView() || improvementView() || optimizationView() || catalogView() || !selected || (!role && !entries.length);
+  panel.hidden = boardView() || humanActionView() || flowsView() || improvementView() || optimizationView() || costsView() || catalogView() || !selected || (!role && !entries.length);
   if (panel.hidden) return;
   const signature = JSON.stringify([key,entries,status,role,taskStatusLabels]);
   if (panel.dataset.signature === signature) return;
@@ -5243,7 +5293,7 @@ const startDialog = document.querySelector('#start-session');
 function sidebarRow(key,status,run,count) {
   const title = key || (etendo ? 'Todas las sesiones' : 'Todas las tareas');
   const current = key === selected && !boardView() && !humanActionView() && !flowsView() && !improvementView() &&
-    !progressView() && !optimizationView() && !catalogView();
+    !progressView() && !optimizationView() && !costsView() && !catalogView();
   if (!key) return {key,title,count,current,hint:title};
   const task = !taskFilter.hidden ? taskStatus(key) : undefined;
   const step = run?.steps?.[run.step - 1];
@@ -5553,12 +5603,16 @@ function render(force = false) {
   document.querySelector('#progress').hidden = !showProgress;
   const showOptimization = optimizationView();
   document.querySelector('#optimization-nav').setAttribute('aria-current', showOptimization ? 'page' : 'false');
+  const showCosts = costsView();
+  document.querySelector('#costs-nav').setAttribute('aria-current', showCosts ? 'page' : 'false');
+  document.querySelector('#costs').hidden = !showCosts;
+  if (!showCosts) closeCosts();
   const showCatalog = catalogView();
   document.querySelector('#catalog-nav').setAttribute('aria-current', showCatalog ? 'page' : 'false');
   document.querySelector('#catalog').hidden = !showCatalog;
-  document.querySelector('#conversations').hidden = showBoard || showActions || showFlows || showImprove || showProgress || showOptimization || showCatalog;
+  document.querySelector('#conversations').hidden = showBoard || showActions || showFlows || showImprove || showProgress || showOptimization || showCosts || showCatalog;
   document.querySelector('#optimization').hidden = !showOptimization;
-  const showSessions = !showBoard && !showActions && !showFlows && !showImprove && !showProgress && !showOptimization && !showCatalog;
+  const showSessions = !showBoard && !showActions && !showFlows && !showImprove && !showProgress && !showOptimization && !showCosts && !showCatalog;
   document.querySelector('#sessions-nav').setAttribute('aria-current', showSessions ? 'page' : 'false');
   renderSessionControls(showSessions, keys);
   renderNote(showSessions);
@@ -5578,7 +5632,7 @@ function render(force = false) {
   if (!showSessions) nativeDecisionNotices([],null,[]);
   syncOperatorDecisionRevision();
   renderTicketPlacement(Boolean(inspectionContext.plan));
-  document.querySelector('#heading').textContent = showBoard ? 'Tablero' : showActions ? 'Acciones' : showFlows ? 'Flujos' : showImprove ? 'Mejora continua' : showProgress ? 'Seguimiento' : showCatalog ? 'Mi Crew' : showOptimization ? 'Token Saver' : selected || 'Tu equipo está en marcha';
+  document.querySelector('#heading').textContent = showBoard ? 'Tablero' : showActions ? 'Acciones' : showFlows ? 'Flujos' : showImprove ? 'Mejora continua' : showProgress ? 'Seguimiento' : showCatalog ? 'Mi Crew' : showOptimization ? 'Token Saver' : showCosts ? 'Costos' : selected || 'Tu equipo está en marcha';
   const detail = document.querySelector('#heading-detail');
   detail.textContent = detail.title = showSessions && selected ? boardItemTitle(taskKey(selected)) : '';
   detail.hidden = !detail.textContent;
@@ -5586,19 +5640,21 @@ function render(force = false) {
     : showProgress ? 'Cómo avanza cada ticket, paso a paso, y quién del equipo se encargó.'
     : showCatalog ? 'Tu equipo: agentes, skills, herramientas y conocimiento, con lo que hizo cada uno.'
     : showOptimization ? 'Reviso cuánto contexto lee tu equipo y te propongo un ahorro concreto, sin aflojar ningún control de entrega.'
+    : showCosts ? 'Cuánto costó cada tarea, por etapa y por intento, para ver en qué se va el dinero.'
     : selected ? '' : 'Elige una sesión para ver qué hizo cada agente.';
   if (!showSessions) {
     document.querySelector('#crew-strip').hidden = true;
     renderQuestions('');
   }
-  for (const control of [activity, live]) control.closest('label').hidden = showBoard || showActions || showFlows || showImprove || showProgress || showOptimization || showCatalog;
-  document.querySelector('#total').hidden = showBoard || showActions || showFlows || showImprove || showProgress || showOptimization || showCatalog;
+  for (const control of [activity, live]) control.closest('label').hidden = showBoard || showActions || showFlows || showImprove || showProgress || showOptimization || showCosts || showCatalog;
+  document.querySelector('#total').hidden = showBoard || showActions || showFlows || showImprove || showProgress || showOptimization || showCosts || showCatalog;
   if (showBoard) { showBoardReport(); return; }
   if (showActions) { showHumanActions(); return; }
   if (showFlows) { renderProjectFlows(); return; }
   if (showImprove) { renderImprovements(); return; }
   if (showProgress) { renderProgress(); return; }
   if (showCatalog) { renderCatalog(); return; }
+  if (showCosts) { renderCosts(); return; }
   if (showOptimization) {
     if (etendo) renderOptimization();
     else renderProjectOptimization();
@@ -6151,6 +6207,186 @@ function renderCatalog() {
   }
   if (!catalogList.childElementCount) catalogList.append(element('p','No encontré nada con ese filtro.', 'muted'));
 }
+
+// costs:start
+// The report is read when the view opens and on "Actualizar", never by itself. An answer that arrives after the view
+// was left, or after a newer read started, is dropped.
+const costsState = {open:false, request:0, loading:false, failed:false, report:null, loadedAt:null, version:0, painted:'', expanded:new Set()};
+const costOutcomes = {succeeded:'Completado', completed:'Completado', blocked:'Bloqueado', rejected:'Rechazado', failed:'Falló',
+  'waiting-ci':'Esperando CI', 'waiting-human':'Espera tu respuesta', answered:'Respondido', open:'Sin cierre'};
+function formatUsd(value) {
+  if (value === null || value === undefined) return 'sin dato';
+  if (value > 0 && value < .01) return '< US$ 0,01';
+  return 'US$ ' + value.toLocaleString('es-AR', {minimumFractionDigits:2, maximumFractionDigits:2});
+}
+function formatTokenCount(value) {
+  return value.toLocaleString('es-AR', {notation:'compact', maximumFractionDigits:1});
+}
+function formatRunTime(minutes) {
+  if (minutes === null) return 'sin dato';
+  if (minutes < 1) return '< 1 min';
+  const whole = Math.round(minutes);
+  return whole < 60 ? whole + ' min' : Math.floor(whole / 60) + ' h ' + whole % 60 + ' min';
+}
+const countOf = (count, one, many) => count + ' ' + (count === 1 ? one : many);
+function closeCosts() {
+  if (!costsState.open) return;
+  costsState.open = costsState.loading = false;
+  costsState.request++;
+}
+function renderCosts() {
+  if (costsState.open) return paintCosts();
+  costsState.open = true;
+  void loadCosts();
+}
+async function loadCosts() {
+  const request = ++costsState.request;
+  const current = () => request === costsState.request && costsView();
+  costsState.loading = true;
+  costsState.failed = false;
+  paintCosts();
+  try {
+    const response = await fetch('costs', {cache:'no-store'});
+    if (!response.ok) throw new Error();
+    const report = await response.json();
+    if (!current()) return;
+    Object.assign(costsState, {report, loadedAt:new Date(), version:costsState.version + 1});
+  } catch {
+    if (!current()) return;
+    costsState.failed = true;
+  }
+  costsState.loading = false;
+  paintCosts();
+}
+function paintCosts() {
+  const {report, loading, failed, loadedAt} = costsState;
+  const status = loading ? (report ? 'Actualizando…' : 'Calculando costos…')
+    : failed ? (report ? 'No se pudo actualizar. Se muestran los datos anteriores.' : 'No se pudo calcular el costo de las tareas.')
+    : loadedAt ? 'Actualizado · ' + clock.format(loadedAt) : '';
+  const line = document.querySelector('#costs-status');
+  if (line.textContent !== status) line.textContent = status;
+  const button = document.querySelector('#costs-refresh');
+  button.disabled = loading;
+  button.textContent = failed ? 'Reintentar' : 'Actualizar';
+  const days = Number(document.querySelector('#costs-period').value);
+  const order = document.querySelector('#costs-order').value;
+  const signature = JSON.stringify([costsState.version, days, order]);
+  if (!report || signature === costsState.painted) return;
+  costsState.painted = signature;
+  const box = document.querySelector('#costs');
+  const top = box.scrollTop;
+  const empty = document.querySelector('#costs-empty');
+  const content = document.querySelector('#costs-content');
+  const tickets = sortCostTickets(costTicketsSince(report.tickets, days, Date.now()), order);
+  empty.hidden = tickets.length > 0;
+  empty.textContent = report.tickets.length ? 'No hay tareas con actividad en este período.'
+    : 'Todavía no hay tareas con flujo en este proyecto. Cuando el equipo ejecute un flujo, aquí aparece su costo.';
+  content.hidden = !tickets.length;
+  const {totals, stages} = summarizeCosts(tickets);
+  paintCostTotals(totals);
+  paintCostStages(stages, totals.unattributedCostUsd);
+  document.querySelector('#costs-tickets').replaceChildren(...tickets.map(costTicketRow));
+  box.scrollTop = top;
+}
+function paintCostTotals(totals) {
+  const tile = (value, label, detail) => {
+    const node = kpi(value, label);
+    if (detail) node.append(element('small', detail));
+    return node;
+  };
+  const share = totals.retryCostUsd !== null && totals.attributedCostUsd > 0
+    ? Math.round(100 * totals.retryCostUsd / totals.attributedCostUsd) + ' % del costo atribuido a intentos' : '';
+  document.querySelector('#costs-kpis').replaceChildren(
+    tile(formatUsd(totals.costUsd), 'Costo total', totals.missingAttempts
+      ? countOf(totals.missingAttempts, 'intento sin dato', 'intentos sin dato') : ''),
+    tile(formatUsd(totals.meanDeliveredUsd), 'Promedio por ticket entregado', totals.deliveredWithCost
+      ? 'Mediana ' + formatUsd(totals.medianDeliveredUsd) + ' · ' + countOf(totals.deliveredWithCost, 'ticket', 'tickets') : ''),
+    tile(formatUsd(totals.retryCostUsd), 'Gasto en reintentos', share),
+    tile(totals.ticketsWithCost + ' de ' + totals.tickets, 'Tickets con costo'));
+}
+function paintCostStages(stages, shared) {
+  const rows = Object.entries(stages).sort(([, a], [, b]) => (b.costUsd ?? -1) - (a.costUsd ?? -1))
+    .map(([name, stage]) => ({name:flowStageName(name), costUsd:stage.costUsd,
+      // A stage whose every attempt shared a session has its cost below, not an unknown one.
+      value:stage.costUsd === null && stage.sharedAttempts && !stage.missingAttempts ? 'compartido' : formatUsd(stage.costUsd), detail:[
+      countOf(stage.attempts, 'intento', 'intentos'),
+      !stage.retries ? 'sin reintentos' : stage.retryCostUsd === null ? countOf(stage.retries, 'reintento', 'reintentos') + ' sin costo propio'
+        : 'reintentos ' + formatUsd(stage.retryCostUsd) + ' (' + stage.retries + ')',
+      stage.sharedAttempts ? stage.sharedAttempts + ' en sesión compartida' : '',
+      stage.missingAttempts ? stage.missingAttempts + ' sin dato' : '',
+    ]}));
+  if (shared > 0) rows.push({name:'Sesiones compartidas', costUsd:shared, value:formatUsd(shared),
+    detail:['Costo de sesiones que usaron varios intentos: no se puede repartir entre etapas.']});
+  const largest = Math.max(0, ...rows.map(row => row.costUsd ?? 0));
+  document.querySelector('#costs-stages').replaceChildren(...rows.map(({name, costUsd, value, detail}) => {
+    const row = element('div', undefined, 'cost-stage');
+    const head = element('div', undefined, 'cost-line');
+    head.append(element('strong', name), element('span', value, 'cost-usd'));
+    const bar = element('div', undefined, 'bar');
+    bar.setAttribute('aria-hidden', 'true');
+    const fill = element('i');
+    fill.style.width = (largest ? 100 * (costUsd ?? 0) / largest : 0) + '%';
+    bar.append(fill);
+    row.append(head, bar, element('small', detail.filter(Boolean).join(' · ')));
+    return row;
+  }));
+}
+function costTicketRow(ticket) {
+  const row = element('details', undefined, 'cost-ticket');
+  row.dataset.ticket = ticket.ticket;
+  row.open = costsState.expanded.has(ticket.ticket);
+  row.ontoggle = () => costsState.expanded[row.open ? 'add' : 'delete'](ticket.ticket);
+  const summary = element('summary');
+  const head = element('span', undefined, 'cost-line');
+  head.append(element('span', ticket.ticket, 'tk'),
+    element('span', ticket.delivered ? 'Entregado' : 'Sin entregar', ticket.delivered ? 'pill ok' : 'pill'),
+    element('span', formatUsd(ticket.costUsd), 'cost-usd'));
+  summary.append(head, element('small', [
+    countOf(ticket.attempts, 'intento', 'intentos'),
+    countOf(ticket.returns, 'devolución', 'devoluciones'),
+    ticket.tokens ? formatTokenCount(ticket.tokens.total) + ' tokens' : 'tokens sin dato',
+    ticket.retryCostUsd === 0 ? '' : 'reintentos ' + formatUsd(ticket.retryCostUsd),
+    ticket.costUsd !== null && ticket.missing ? 'costo parcial: ' + ticket.missing + ' sin dato' : '',
+  ].filter(Boolean).join(' · ')));
+  const body = element('div', undefined, 'cost-body');
+  const link = element('a', 'Ver ticket', 'session-link');
+  link.href = '#' + new URLSearchParams({ticket:ticket.ticket});
+  const scroll = element('div', undefined, 'cost-scroll');
+  const table = element('table');
+  const header = element('tr');
+  for (const title of ['Etapa', 'Intento', 'Resultado', 'Modelo · effort', 'Duración', 'Tokens', 'Costo'])
+    header.append(element('th', title));
+  const columns = element('thead'), rows = element('tbody');
+  columns.append(header);
+  rows.append(...ticket.runs.map(costRunRow));
+  table.append(columns, rows);
+  scroll.append(table);
+  body.append(link, scroll);
+  row.append(summary, body);
+  return row;
+}
+function costRunRow(run) {
+  const row = element('tr');
+  const tokens = element('td', run.tokens ? undefined : 'sin dato');
+  if (run.tokens) {
+    const detail = element('details');
+    const list = element('ul');
+    for (const [label, key] of [['Entrada','input'], ['Caché leída','cacheRead'], ['Caché escrita','cacheWrite'], ['Salida','output']])
+      list.append(element('li', label + ': ' + run.tokens[key].toLocaleString('es-AR')));
+    detail.append(element('summary', formatTokenCount(run.tokens.total)), list);
+    tokens.append(detail);
+  }
+  row.append(element('td', flowStageName(run.stage)),
+    element('td', run.tryIndex === null ? 'sin dato' : 'Intento ' + (run.tryIndex + 1)),
+    element('td', costOutcomes[run.outcome] ?? run.outcome),
+    element('td', [run.model, run.effort].filter(Boolean).join(' · ') || 'sin dato'),
+    element('td', formatRunTime(run.runMin)), tokens,
+    element('td', run.costShared ? 'compartido' : formatUsd(run.costUsd)));
+  return row;
+}
+document.querySelector('#costs-refresh').onclick = () => void loadCosts();
+for (const id of ['#costs-period', '#costs-order']) document.querySelector(id).onchange = paintCosts;
+// costs:end
 
 let optimizationSignature = '';
 // Number tile used by the Token Saver summaries.
@@ -7304,7 +7540,7 @@ if (document.documentElement.dataset.operator) {
       if (!groups.has(key)) groups.set(key,[]);
       groups.get(key).push(job);
     }
-    const inTasks = !humanActionView() && !flowsView() && !improvementView() && !progressView() && !optimizationView() && !catalogView();
+    const inTasks = !humanActionView() && !flowsView() && !improvementView() && !progressView() && !optimizationView() && !costsView() && !catalogView();
     const before = target, left = openTicket && taskKey(openTicket);
     openTicket = inTasks && selected ? taskKey(selected) : '';
     // A regrouped ticket is the same ticket: what was chosen over it still holds.

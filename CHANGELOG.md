@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Costos**, a new dashboard view after **Token Saver**, shows what each task cost: total, average per delivered ticket, what retries cost, and a breakdown by stage, ticket and attempt, for all time or the last 30 or 7 days. It is what Claude Code reports, not a subscription invoice, and it does not count the operator chat or sessions outside the flows. See the [dashboard guide](crew-ui/INDEX.md#costs-view).
+
 ## 0.5.2
 
 - The designer's plan stays available after the design stage: **Ver plan del diseñador**, in the ticket's **⋯** menu, opens it read-only.

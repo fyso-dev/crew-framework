@@ -52,11 +52,13 @@ import { copyCliPrefix, manualCommand, openHumanActionTerminal, TerminalUnavaila
 import { decideHumanActionInBrowser, reviewHumanAction } from './human-action-web.mjs'
 import { authenticateHumanBrowser, issueHumanBrowserSession } from './human-action-browser.mjs'
 import { decisionListPath, decisionListSelector, listHumanActionDecisions } from './human-action-decisions.mjs'
+import { createCostsReader } from './costs-reader.mjs'
 import { admit, hostedConfig, hostedSettings, identityOf, listenHosted, localPeer, originFor } from './request-boundary.mjs'
 
 // The Markdown module is inlined so the page stays a single script under the CSP.
 const markdown = (await readFile(new URL('./markdown.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
 const ticketStatus = (await readFile(new URL('./ticket-status.mjs', import.meta.url), 'utf8')).replace(/^(?:import .*\n|export )/gm, '')
+const costsSummary = (await readFile(new URL('./costs-summary.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
 const conversations = (await readFile(new URL('./conversations.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
 const operatorChat = (await readFile(new URL('./operator-chat.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
 const planDiagrams = (await readFile(new URL('./plan-diagrams.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
@@ -71,6 +73,7 @@ export const template = (await readFile(new URL('./index.html', import.meta.url)
   .replace('/*__PLAN_DIAGRAMS__*/', () => planDiagrams)
   .replace('/*__OPERATOR_CHAT__*/', () => operatorChat)
   .replace('/*__TICKET_STATUS__*/', () => ticketStatus)
+  .replace('/*__COSTS_SUMMARY__*/', () => costsSummary)
   .replace('/*__CONVERSATIONS__*/', () => conversations)
 const message = /^MODEL (\S+) MESSAGE (.*)$/
 
@@ -365,6 +368,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
   }
   const runnerVersion = runnerMonitor(workspace,{etendo,dev:Boolean(devVersion)})
   const scanChanges = trackCrewChanges(state)
+  const readCosts = createCostsReader({state})
   const identity = createHash('sha256').update(JSON.stringify([workspace,etendo,mode,[...new Set(roots)].sort()])).digest('base64url')
   // The operator is a project agent: Etendo projects and every project opened through the global picker in Claude mode.
   const operator = mode === '--claude' && (etendo || Boolean(navigation))
@@ -1128,7 +1132,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         '<small>' + escapeHtml(etendo ? 'Etendo AI' : basename(workspace)) + '</small>'))
     }
     const diagramLibrary = req.url === '/vendor/mermaid.min.js'
-    if (req.url !== '/events' && req.url !== '/catalog' && req.url !== '/board-report' && !diagramLibrary) return send(404, 'text/plain', 'Not found')
+    if (!['/events','/catalog','/board-report','/costs'].includes(req.url) && !diagramLibrary) return send(404, 'text/plain', 'Not found')
     const fetchSite = req.headers['sec-fetch-site']
     if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
       return send(403, 'text/plain', 'Forbidden')
@@ -1137,10 +1141,14 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       try { return send(200, 'text/javascript; charset=utf-8', await readFile(mermaidBundle)) }
       catch { return send(404, 'text/plain', 'Not found') }
     }
-    if (req.url === '/board-report') {
+    if (req.url === '/board-report' || req.url === '/costs') {
       if (req.headersDistinct.host?.length !== 1 ||
           (req.headers.origin !== undefined && req.headers.origin !== originFor(req,host))) {
         return send(403, 'text/plain', 'Forbidden')
+      }
+      if (req.url === '/costs') {
+        try { return send(200, 'application/json; charset=utf-8', await readCosts()) }
+        catch { return send(503, 'application/json; charset=utf-8', JSON.stringify({error:'No se pudo calcular el costo de las tareas.'})) }
       }
       try {
         const {readBoardReport} = await import('./board-operations.mjs')

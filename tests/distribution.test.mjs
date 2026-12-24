@@ -375,6 +375,7 @@ function ticketChatFixture() {
     .replace('/*__OPERATOR_CHAT__*/',() => uiFile('operator-chat.mjs').replace(/^export /gm,''))
     .replace('/*__MARKDOWN__*/',() => uiFile('markdown.mjs').replace(/^export /gm,''))
     .replace('/*__TICKET_STATUS__*/',() => uiFile('ticket-status.mjs').replace(/^(?:import .*\n|export )/gm,''))
+    .replace('/*__COSTS_SUMMARY__*/',() => uiFile('costs-summary.mjs').replace(/^export /gm,''))
     .replace('/*__CONVERSATIONS__*/',() => uiFile('conversations.mjs').replace(/^export /gm,''))
   const thread = number => '00000000-0000-4000-8000-' + String(number).padStart(12,'0')
   const time = minute => new Date(Date.UTC(2026,0,1,0,minute)).toISOString()
