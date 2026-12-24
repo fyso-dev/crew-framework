@@ -526,13 +526,13 @@ details[open] > summary .more::before { content:"Ocultar"; }
 .costs-bar > p { flex:1 1 180px; }
 .costs-head > h2 { flex:1 1 auto; }
 #costs .sec-title { margin:0; }
-.costs-actions { display:flex; align-items:center; gap:8px; margin-left:auto; }
+.costs-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:8px; margin-left:auto; }
 .costs-bar label, .costs-head label { display:inline-flex; align-items:center; gap:6px; color:var(--fy-mute); font-size:13px; }
 .costs-bar select, .costs-head select { min-height:var(--fy-control); padding:0 4px; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); }
-#costs-content, #costs-stages, #costs-tickets { display:flex; flex-direction:column; min-width:0; }
+#costs-content, #costs-stages, #costs-models, #costs-tickets { display:flex; flex-direction:column; min-width:0; }
 #costs-content { gap:16px; }
 #costs-content .kpi small { display:block; margin-top:2px; }
-#costs-stages { gap:14px; }
+#costs-stages, #costs-models { gap:14px; }
 .cost-stage { display:flex; flex-direction:column; gap:4px; min-width:0; }
 .cost-line { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; min-width:0; overflow-wrap:anywhere; }
 .cost-usd { margin-left:auto; font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap; }
@@ -549,8 +549,13 @@ details[open] > summary .more::before { content:"Ocultar"; }
 /* The cost stays in sight while a narrow table scrolls under it. */
 .cost-scroll :is(th,td):last-child { position:sticky; right:0; background:var(--fy-surface); }
 .cost-scroll ul { list-style:none; margin:4px 0 0; padding:0; color:var(--fy-mute); font-size:12px; }
+.cost-toggle { display:inline-flex; align-items:center; gap:6px; min-height:var(--fy-control-sm); padding:0; border:0; background:transparent; font-weight:600; }
+.cost-toggle::before { content:'▸'; color:var(--fy-mute); }
+.cost-toggle[aria-expanded=true]::before { content:'▾'; }
+.cost-attempt td { color:var(--fy-body); }
+.cost-attempt td:first-child { padding-left:24px; }
 @media(any-pointer:coarse) {
-  .costs-bar select, .costs-head select, .cost-ticket > summary, .cost-scroll summary { min-height:44px; }
+  .costs-bar select, .costs-head select, .cost-ticket > summary, .cost-scroll summary, .cost-toggle { min-height:44px; }
 }
 
 #flows { overflow-wrap:anywhere; }
@@ -1798,13 +1803,17 @@ main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { displa
 <details id="actions-history" class="card" hidden><summary id="actions-history-summary"></summary><div id="actions-history-list"></div></details>
 </section><section id="progress" hidden></section><section id="improve" hidden></section><section id="optimization" hidden><div id="optimization-hero" class="card hero" hidden></div><h2 id="optimization-label" class="sec-title"></h2><div id="optimization-reports"></div></section><section id="costs" aria-label="Costo por tarea" hidden>
 <div class="costs-bar"><p id="costs-status" class="muted" role="status"></p>
-<div class="costs-actions"><label>Período <select id="costs-period"><option value="0">Todo</option><option value="30">30 días</option><option value="7">7 días</option></select></label>
+<div class="costs-actions"><label>Período <select id="costs-period"><option value="1">Hoy</option><option value="7">7 días</option><option value="30">30 días</option><option value="0" selected>Todo</option></select></label>
+<label>Etapa <select id="costs-stage"><option value="">Todas</option></select></label>
 <button type="button" class="pill line" id="costs-refresh">Actualizar</button></div></div>
+<p id="costs-note" class="muted" hidden></p>
 <p id="costs-empty" class="card muted" hidden></p>
 <div id="costs-content" hidden>
 <div id="costs-kpis" class="kpis"></div>
 <section class="card" aria-labelledby="costs-stages-title"><h2 id="costs-stages-title" class="sec-title">Por etapa</h2><div id="costs-stages"></div></section>
+<section class="card" aria-labelledby="costs-models-title"><h2 id="costs-models-title" class="sec-title">Por modelo</h2><div id="costs-models"></div></section>
 <section class="card" aria-labelledby="costs-tickets-title"><div class="costs-head"><h2 id="costs-tickets-title" class="sec-title">Por ticket</h2>
+<label>Ver <select id="costs-by"><option value="stage">Por etapa</option><option value="attempt">Por intento</option></select></label>
 <label>Orden <select id="costs-order"><option value="cost">Mayor costo</option><option value="recent">Más reciente</option></select></label></div>
 <div id="costs-tickets"></div></section>
 </div>
@@ -6211,7 +6220,9 @@ function renderCatalog() {
 // costs:start
 // The report is read when the view opens and on "Actualizar", never by itself. An answer that arrives after the view
 // was left, or after a newer read started, is dropped.
-const costsState = {open:false, request:0, loading:false, failed:false, report:null, loadedAt:null, version:0, painted:'', expanded:new Set()};
+// The choices and what is expanded last as long as the page does.
+const costsState = {open:false, request:0, loading:false, failed:false, report:null, loadedAt:null, version:0, painted:'',
+  period:0, stage:'', stageNames:'', order:'cost', by:'stage', expanded:new Set(), focusable:new Map()};
 const costOutcomes = {succeeded:'Completado', completed:'Completado', blocked:'Bloqueado', rejected:'Rechazado', failed:'Falló',
   'waiting-ci':'Esperando CI', 'waiting-human':'Espera tu respuesta', answered:'Respondido', open:'Sin cierre'};
 function formatUsd(value) {
@@ -6268,25 +6279,71 @@ function paintCosts() {
   const button = document.querySelector('#costs-refresh');
   button.disabled = loading;
   button.textContent = failed ? 'Reintentar' : 'Actualizar';
-  const days = Number(document.querySelector('#costs-period').value);
-  const order = document.querySelector('#costs-order').value;
-  const signature = JSON.stringify([costsState.version, days, order]);
-  if (!report || signature === costsState.painted) return;
+  paintCostReport();
+}
+const costFiltered = () => costsState.period || costsState.stage;
+/** A day change moves the start of a period, so it is part of what is on screen. */
+function paintCostReport() {
+  const {report, period, stage, order, by} = costsState;
+  if (!report) return;
+  const now = Date.now();
+  const signature = JSON.stringify([costsState.version, period, stage, order, by, costPeriodStart(period, now)]);
+  if (signature === costsState.painted) return;
   costsState.painted = signature;
   const box = document.querySelector('#costs');
   const top = box.scrollTop;
+  const focused = document.activeElement?.dataset?.focus;
+  paintCostStageChoice(report);
+  const view = costView(report.tickets, {days:period, stage, now});
+  const tickets = sortCostTickets(view.tickets, order);
   const empty = document.querySelector('#costs-empty');
   const content = document.querySelector('#costs-content');
-  const tickets = sortCostTickets(costTicketsSince(report.tickets, days, Date.now()), order);
   empty.hidden = tickets.length > 0;
-  empty.textContent = report.tickets.length ? 'No hay tareas con actividad en este período.'
-    : 'Todavía no hay tareas con flujo en este proyecto. Cuando el equipo ejecute un flujo, aquí aparece su costo.';
+  empty.textContent = tickets.length ? '' : costEmptyText(report);
   content.hidden = !tickets.length;
-  const {totals, stages} = summarizeCosts(tickets);
-  paintCostTotals(totals);
-  paintCostStages(stages, totals.unattributedCostUsd);
+  paintCostNote(view);
+  paintCostTotals(view.totals);
+  paintCostStages(view.stages, view.totals.unattributedCostUsd);
+  paintCostModels(view.models, view.mixedModelsUsd);
+  costsState.focusable.clear();
   document.querySelector('#costs-tickets').replaceChildren(...tickets.map(costTicketRow));
   box.scrollTop = top;
+  if (focused) costsState.focusable.get(focused)?.focus({preventScroll:true});
+}
+function paintCostStageChoice(report) {
+  const names = [...new Set(report.tickets.flatMap(ticket => ticket.runs.map(run => run.stage)))].sort();
+  if (!names.includes(costsState.stage)) costsState.stage = '';
+  const select = document.querySelector('#costs-stage');
+  // The options change only with the stages of the report, so an open list is left alone.
+  if (names.join('|') !== costsState.stageNames) select.replaceChildren(...['', ...names].map(name => {
+    const option = element('option', name ? flowStageName(name) : 'Todas');
+    option.value = name;
+    return option;
+  }));
+  costsState.stageNames = names.join('|');
+  select.value = costsState.stage;
+}
+function costEmptyText(report) {
+  if (!report.tickets.length) return 'Todavía no hay tareas con flujo en este proyecto. Cuando el equipo ejecute un flujo, aquí aparece su costo.';
+  const {period, stage} = costsState;
+  const last = Math.max(...report.tickets.map(ticket => Date.parse(ticket.lastAt) || 0));
+  return 'No hay intentos ' + (stage ? 'de ' + flowStageName(stage) + ' ' : '') +
+    (period === 1 ? 'hoy.' : period ? 'en los últimos ' + period + ' días.' : 'registrados.') +
+    (last ? ' Última actividad: ' + clock.format(new Date(last)) + '.' : '');
+}
+/** Says that the figures are a part, and what a filter could not place. */
+function paintCostNote(view) {
+  const {period, stage} = costsState;
+  const parts = [];
+  if (costFiltered()) parts.push('Las cifras son solo ' + [period ? 'del período elegido' : '', stage ? 'de la etapa ' + flowStageName(stage) : '']
+    .filter(Boolean).join(' y ') + ', no el costo completo de cada ticket.');
+  if (view.leftOutUsd !== null) parts.push('Quedan fuera ' + formatUsd(view.leftOutUsd) +
+    ' de sesiones compartidas con otras etapas, que no se pueden repartir.');
+  if (view.earlierSharedUsd !== null) parts.push('Incluye ' + formatUsd(view.earlierSharedUsd) +
+    ' de sesiones compartidas que empezaron antes del período: cuentan enteras en su última actividad.');
+  const note = document.querySelector('#costs-note');
+  note.hidden = !parts.length;
+  note.textContent = parts.join(' ');
 }
 function paintCostTotals(totals) {
   const tile = (value, label, detail) => {
@@ -6296,29 +6353,27 @@ function paintCostTotals(totals) {
   };
   const share = totals.retryCostUsd !== null && totals.attributedCostUsd > 0
     ? Math.round(100 * totals.retryCostUsd / totals.attributedCostUsd) + ' % del costo atribuido a intentos' : '';
+  const {period, stage} = costsState;
+  const total = !costFiltered() ? 'Costo total' : period && stage ? 'Costo de la etapa en el período'
+    : period ? 'Costo del período' : 'Costo de la etapa';
+  // A part of a ticket is not what a delivered ticket costs, so a filter shows the average of what it left.
+  const average = costFiltered()
+    ? tile(formatUsd(totals.meanUsd), 'Promedio por ticket en el filtro', totals.ticketsWithCost
+      ? 'Mediana ' + formatUsd(totals.medianUsd) + ' · ' + countOf(totals.ticketsWithCost, 'ticket', 'tickets') : '')
+    : tile(formatUsd(totals.meanDeliveredUsd), 'Promedio por ticket entregado', totals.deliveredWithCost
+      ? 'Mediana ' + formatUsd(totals.medianDeliveredUsd) + ' · ' + countOf(totals.deliveredWithCost, 'ticket', 'tickets') : '');
   document.querySelector('#costs-kpis').replaceChildren(
-    tile(formatUsd(totals.costUsd), 'Costo total', totals.missingAttempts
+    tile(formatUsd(totals.costUsd), total, totals.missingAttempts
       ? countOf(totals.missingAttempts, 'intento sin dato', 'intentos sin dato') : ''),
-    tile(formatUsd(totals.meanDeliveredUsd), 'Promedio por ticket entregado', totals.deliveredWithCost
-      ? 'Mediana ' + formatUsd(totals.medianDeliveredUsd) + ' · ' + countOf(totals.deliveredWithCost, 'ticket', 'tickets') : ''),
+    average,
     tile(formatUsd(totals.retryCostUsd), 'Gasto en reintentos', share),
     tile(totals.ticketsWithCost + ' de ' + totals.tickets, 'Tickets con costo'));
 }
-function paintCostStages(stages, shared) {
-  const rows = Object.entries(stages).sort(([, a], [, b]) => (b.costUsd ?? -1) - (a.costUsd ?? -1))
-    .map(([name, stage]) => ({name:flowStageName(name), costUsd:stage.costUsd,
-      // A stage whose every attempt shared a session has its cost below, not an unknown one.
-      value:stage.costUsd === null && stage.sharedAttempts && !stage.missingAttempts ? 'compartido' : formatUsd(stage.costUsd), detail:[
-      countOf(stage.attempts, 'intento', 'intentos'),
-      !stage.retries ? 'sin reintentos' : stage.retryCostUsd === null ? countOf(stage.retries, 'reintento', 'reintentos') + ' sin costo propio'
-        : 'reintentos ' + formatUsd(stage.retryCostUsd) + ' (' + stage.retries + ')',
-      stage.sharedAttempts ? stage.sharedAttempts + ' en sesión compartida' : '',
-      stage.missingAttempts ? stage.missingAttempts + ' sin dato' : '',
-    ]}));
-  if (shared > 0) rows.push({name:'Sesiones compartidas', costUsd:shared, value:formatUsd(shared),
-    detail:['Costo de sesiones que usaron varios intentos: no se puede repartir entre etapas.']});
+/** A cost that is unknown only because its sessions were shared says so. */
+const costLabel = (value, shared, missing) => value === null && shared && !missing ? 'compartido' : formatUsd(value);
+function costBars(selector, rows) {
   const largest = Math.max(0, ...rows.map(row => row.costUsd ?? 0));
-  document.querySelector('#costs-stages').replaceChildren(...rows.map(({name, costUsd, value, detail}) => {
+  document.querySelector(selector).replaceChildren(...rows.map(({name, costUsd, value, detail}) => {
     const row = element('div', undefined, 'cost-stage');
     const head = element('div', undefined, 'cost-line');
     head.append(element('strong', name), element('span', value, 'cost-usd'));
@@ -6331,61 +6386,149 @@ function paintCostStages(stages, shared) {
     return row;
   }));
 }
+const byCost = ([, a], [, b]) => (b.costUsd ?? -1) - (a.costUsd ?? -1);
+const retryText = stage => !stage.retries ? 'sin reintentos'
+  : stage.retryCostUsd === null ? countOf(stage.retries, 'reintento', 'reintentos') + ' sin costo propio'
+  : 'reintentos ' + formatUsd(stage.retryCostUsd) + ' (' + stage.retries + ')';
+function paintCostStages(stages, shared) {
+  const rows = Object.entries(stages).sort(byCost).map(([name, stage]) => ({name:flowStageName(name), costUsd:stage.costUsd,
+    value:costLabel(stage.costUsd, stage.sharedAttempts, stage.missingAttempts), detail:[
+      countOf(stage.attempts, 'intento', 'intentos'), retryText(stage),
+      stage.sharedCostUsd === null ? stage.sharedAttempts ? stage.sharedAttempts + ' en sesión compartida' : ''
+        : 'incluye ' + formatUsd(stage.sharedCostUsd) + ' de sesiones compartidas',
+      stage.missingAttempts ? stage.missingAttempts + ' sin dato' : '',
+    ]}));
+  if (shared > 0) rows.push({name:'Sesiones compartidas', costUsd:shared, value:formatUsd(shared),
+    detail:['Costo de sesiones que usaron varias etapas: no se puede repartir entre ellas.']});
+  costBars('#costs-stages', rows);
+}
+const modelText = name => name || 'sin dato';
+function paintCostModels(models, mixed) {
+  const rows = Object.entries(models).sort(byCost).map(([name, model]) => ({name:name || 'Modelo sin dato', costUsd:model.costUsd,
+    value:costLabel(model.costUsd, model.sharedAttempts, model.missingAttempts), detail:[
+      countOf(model.attempts, 'intento', 'intentos'),
+      name.includes(' + ') ? 'usaron varios modelos: cuentan una sola vez, juntos' : '',
+      model.missingAttempts ? model.missingAttempts + ' sin dato' : '',
+    ]}));
+  if (mixed !== null) rows.push({name:'Sesiones compartidas entre modelos', costUsd:mixed, value:formatUsd(mixed),
+    detail:['No se puede repartir entre los modelos que las usaron.']});
+  costBars('#costs-models', rows);
+}
+/** Remembers the element under a key, so a repaint can give it the focus back. */
+function costFocus(node, ...key) {
+  node.dataset.focus = key.join('|');
+  costsState.focusable.set(node.dataset.focus, node);
+  return node;
+}
 function costTicketRow(ticket) {
   const row = element('details', undefined, 'cost-ticket');
   row.dataset.ticket = ticket.ticket;
   row.open = costsState.expanded.has(ticket.ticket);
   row.ontoggle = () => costsState.expanded[row.open ? 'add' : 'delete'](ticket.ticket);
-  const summary = element('summary');
+  const summary = costFocus(element('summary'), ticket.ticket);
   const head = element('span', undefined, 'cost-line');
   head.append(element('span', ticket.ticket, 'tk'),
     element('span', ticket.delivered ? 'Entregado' : 'Sin entregar', ticket.delivered ? 'pill ok' : 'pill'),
-    element('span', formatUsd(ticket.costUsd), 'cost-usd'));
+    element('span', costLabel(ticket.costUsd, ticket.sharedAttempts, ticket.missing), 'cost-usd'));
   summary.append(head, element('small', [
     countOf(ticket.attempts, 'intento', 'intentos'),
-    countOf(ticket.returns, 'devolución', 'devoluciones'),
+    ticket.returns === null ? '' : countOf(ticket.returns, 'devolución', 'devoluciones'),
     ticket.tokens ? formatTokenCount(ticket.tokens.total) + ' tokens' : 'tokens sin dato',
-    ticket.retryCostUsd === 0 ? '' : 'reintentos ' + formatUsd(ticket.retryCostUsd),
+    ticket.retryCostUsd === 0 ? '' : retryText(ticket),
     ticket.costUsd !== null && ticket.missing ? 'costo parcial: ' + ticket.missing + ' sin dato' : '',
   ].filter(Boolean).join(' · ')));
   const body = element('div', undefined, 'cost-body');
-  const link = element('a', 'Ver ticket', 'session-link');
+  const link = costFocus(element('a', 'Ver ticket', 'session-link'), ticket.ticket, 'link');
   link.href = '#' + new URLSearchParams({ticket:ticket.ticket});
   const scroll = element('div', undefined, 'cost-scroll');
-  const table = element('table');
-  const header = element('tr');
-  for (const title of ['Etapa', 'Intento', 'Resultado', 'Modelo · effort', 'Duración', 'Tokens', 'Costo'])
-    header.append(element('th', title));
-  const columns = element('thead'), rows = element('tbody');
-  columns.append(header);
-  rows.append(...ticket.runs.map(costRunRow));
-  table.append(columns, rows);
-  scroll.append(table);
+  scroll.append(costsState.by === 'stage' ? costStageTable(ticket) : costAttemptTable(ticket));
   body.append(link, scroll);
   row.append(summary, body);
   return row;
 }
-function costRunRow(run) {
-  const row = element('tr');
-  const tokens = element('td', run.tokens ? undefined : 'sin dato');
-  if (run.tokens) {
-    const detail = element('details');
-    const list = element('ul');
-    for (const [label, key] of [['Entrada','input'], ['Caché leída','cacheRead'], ['Caché escrita','cacheWrite'], ['Salida','output']])
-      list.append(element('li', label + ': ' + run.tokens[key].toLocaleString('es-AR')));
-    detail.append(element('summary', formatTokenCount(run.tokens.total)), list);
-    tokens.append(detail);
-  }
-  row.append(element('td', flowStageName(run.stage)),
-    element('td', run.tryIndex === null ? 'sin dato' : 'Intento ' + (run.tryIndex + 1)),
-    element('td', costOutcomes[run.outcome] ?? run.outcome),
-    element('td', [run.model, run.effort].filter(Boolean).join(' · ') || 'sin dato'),
-    element('td', formatRunTime(run.runMin)), tokens,
-    element('td', run.costShared ? 'compartido' : formatUsd(run.costUsd)));
+function costTable(titles, rows) {
+  const table = element('table');
+  const header = element('tr');
+  for (const title of titles) header.append(element('th', title));
+  const columns = element('thead'), body = element('tbody');
+  columns.append(header);
+  body.append(...rows);
+  table.append(columns, body);
+  return table;
+}
+function costCells(cells, css) {
+  const row = element('tr', undefined, css);
+  row.append(...cells.map(cell => typeof cell === 'string' ? element('td', cell) : cell));
   return row;
 }
+/** A token total that expands to its parts. */
+function costTokenCell(tokens, ...key) {
+  if (!tokens) return element('td', 'sin dato');
+  const cell = element('td');
+  const detail = element('details');
+  const id = ['tokens', ...key].join('|');
+  detail.open = costsState.expanded.has(id);
+  detail.ontoggle = () => costsState.expanded[detail.open ? 'add' : 'delete'](id);
+  const list = element('ul');
+  for (const [label, part] of [['Entrada','input'], ['Caché leída','cacheRead'], ['Caché escrita','cacheWrite'], ['Salida','output']])
+    list.append(element('li', label + ': ' + tokens[part].toLocaleString('es-AR')));
+  detail.append(costFocus(element('summary', formatTokenCount(tokens.total)), id), list);
+  cell.append(detail);
+  return cell;
+}
+const costModelText = run => [modelText(costModelName(run)), run.effort].filter(Boolean).join(' · ');
+const costTryText = run => run.tryIndex === null ? 'sin dato' : 'Intento ' + (run.tryIndex + 1);
+const costRunUsd = run => run.costShared ? 'compartido' : formatUsd(run.costUsd);
+function costStageTable(ticket) {
+  const names = [...new Set(ticket.runs.map(run => run.stage))];
+  const rows = names.flatMap(name => {
+    const stage = ticket.stages[name];
+    const id = ticket.ticket + '|' + name;
+    const mine = ticket.runs.map((run, index) => [run, index]).filter(([run]) => run.stage === name);
+    const attempts = mine.map(([run, index]) => costCells([costTryText(run), costOutcomes[run.outcome] ?? run.outcome,
+      formatRunTime(run.runMin), costModelText(run), costTokenCell(run.tokens, ticket.ticket, index),
+      run.tryIndex > 0 ? 'Sí' : 'No', costRunUsd(run)], 'cost-attempt'));
+    const toggle = costFocus(element('button', flowStageName(name), 'cost-toggle'), id);
+    toggle.type = 'button';
+    const show = open => {
+      toggle.setAttribute('aria-expanded', String(open));
+      for (const attempt of attempts) attempt.hidden = !open;
+    };
+    show(costsState.expanded.has(id));
+    toggle.onclick = () => {
+      const open = !costsState.expanded.has(id);
+      costsState.expanded[open ? 'add' : 'delete'](id);
+      show(open);
+    };
+    const first = element('td');
+    first.append(toggle);
+    return [costCells([first, String(stage.attempts), formatRunTime(stage.runMin), stage.models.map(modelText).join(', '),
+      costTokenCell(stage.tokens, ticket.ticket, name), !stage.retries ? 'sin reintentos'
+        : stage.retryCostUsd === null ? stage.retries + ' sin costo propio' : formatUsd(stage.retryCostUsd) + ' (' + stage.retries + ')',
+      costLabel(stage.costUsd, stage.sharedAttempts, stage.missingAttempts)]), ...attempts];
+  });
+  // Sessions of one stage are in its row; the others get their own, so the column adds up.
+  rows.push(...ticket.shared.filter(session => session.stages.length > 1).map(session => costCells(['Sesión compartida: ' +
+    session.stages.map(flowStageName).join(', '), '', '', session.models.map(modelText).join(', '), '', '', formatUsd(session.costUsd)])));
+  return costTable(['Etapa', 'Intentos / resultado', 'Duración total', 'Modelos', 'Tokens', 'Reintentos', 'Costo'], rows);
+}
+function costAttemptTable(ticket) {
+  const rows = ticket.runs.map((run, index) => costCells([flowStageName(run.stage), costTryText(run),
+    costOutcomes[run.outcome] ?? run.outcome, costModelText(run), formatRunTime(run.runMin),
+    costTokenCell(run.tokens, ticket.ticket, index), costRunUsd(run)]));
+  rows.push(...ticket.shared.map(session => costCells([session.stages.map(flowStageName).join(', '),
+    countOf(session.attempts, 'intento', 'intentos'), 'Sesión compartida', session.models.map(modelText).join(', '), '', '',
+    formatUsd(session.costUsd)])));
+  return costTable(['Etapa', 'Intento', 'Resultado', 'Modelo · effort', 'Duración', 'Tokens', 'Costo'], rows);
+}
 document.querySelector('#costs-refresh').onclick = () => void loadCosts();
-for (const id of ['#costs-period', '#costs-order']) document.querySelector(id).onchange = paintCosts;
+for (const [id, key] of [['#costs-period','period'], ['#costs-stage','stage'], ['#costs-order','order'], ['#costs-by','by']])
+  document.querySelector(id).onchange = event => {
+    costsState[key] = key === 'period' ? Number(event.target.value) : event.target.value;
+    paintCosts();
+  };
+// The page renders when its data changes, so a day that turns over an idle page is noticed here.
+setInterval(() => { if (costsState.open) paintCostReport(); }, 60000);
 // costs:end
 
 let optimizationSignature = '';

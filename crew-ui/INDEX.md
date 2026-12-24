@@ -73,13 +73,17 @@ The task's **Decisiones registradas** section shows the recorded decision, its o
 
 ## Costs view
 
-**Costos** (`#view=costs`, in every project) shows what each task cost: totals, one row per stage and one per ticket with its attempts. It reads `GET /costs` when it opens and on **Actualizar**; it does not poll.
+**Costos** (`#view=costs`, in every project) shows what each task cost: totals, one row per stage, per model and per ticket with its attempts. It reads `GET /costs` when it opens and on **Actualizar**; it does not poll.
 
 - `costs.mjs` builds the report from `computeInsights`. It carries identifiers and numbers only: no session ids, paths or free text.
-- `costs-summary.mjs` holds the sums. The server builds the report with them and the page inlines the file and runs them again over the tickets of the chosen period (**Todo**, **30 días**, **7 días**, by last activity), so tiles, stages and list always agree.
+- `costs-summary.mjs` holds the sums, as pure functions that receive the current time. The server builds the report with them and the page inlines the file and runs them again for the chosen filters, so tiles, stages, models and list always agree.
 - `costs-reader.mjs` and `costs-worker.mjs` compute in a worker thread, one computation per project at a time, and keep the result until the flows or their transcripts change. It stops after 60 seconds. The route has the read guards of `/board-report`, never writes, and answers a failure without details.
 
-A cost that is not known is **sin dato**, never zero. Attempts that share a session show **compartido**: the ticket counts the session total once, and the stage list shows it as **Sesiones compartidas**, so the rows add up to the total. The retry share is over the cost attributed to attempts. See [what the cost covers](../docs/insights.md#cost-view).
+**Período** (**Hoy**, **7 días**, **30 días**, **Todo**) and **Etapa** select attempts, not whole tickets. An attempt belongs to a period by when it ended, else when it started, else when it was queued; periods are calendar days in the browser's time zone, so **Hoy** starts at local midnight and a page left open moves to the new day. A ticket is listed when it has an attempt in the filter, and its figures are those attempts' only. A retry stays a retry when the first attempt is outside. With a filter the view says the figures are a part, and the average is over the listed tickets instead of the delivered ones.
+
+An opened ticket is summed by stage (attempts, run time, models, tokens, retries, cost), each row expanding to its attempts; **Ver: Por intento** lists all of them in order. **Por modelo** counts an attempt that used several models once, under all their names together. Filters and choices last as long as the page.
+
+A cost that is not known is **sin dato**, never zero. Attempts that share a session show **compartido**, because its cost cannot be split between them. The session is counted once: in its stage when all of them are of one stage, otherwise as **Sesiones compartidas**, so the rows add up to the total. With **Etapa** chosen, a session shared across stages is left out and the view says how much. With a period, a shared session counts whole at its last activity, and the view says how much of that began earlier. A shared session is never counted as retry spend; the retry share is over the cost of single attempts. See [what the cost covers](../docs/insights.md#cost-view).
 
 `preview.mjs` serves that page read only over the invented ticket states of `ticket-samples.mjs` (`node crew-ui/preview.mjs`, port `CREW_PREVIEW_PORT` or 55190), to check its look in every state. It prints one link per state.
 

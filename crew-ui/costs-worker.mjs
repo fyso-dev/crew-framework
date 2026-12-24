@@ -9,5 +9,5 @@ try {
   // Taken before computing: a change made meanwhile is computed again on the next read.
   const current = fingerprint(crew, {home})
   parentPort.postMessage(current === known ? {fingerprint:current}
-    : {fingerprint:current, body:JSON.stringify(costReport(computeInsights(crew, {home})))})
+    : {fingerprint:current, body:JSON.stringify(costReport(computeInsights(crew, {home, sharedCost:true})))})
 } catch { parentPort.postMessage({failed:true}) } // The error may name paths: it stays here.

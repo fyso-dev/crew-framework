@@ -10,7 +10,7 @@ import {runInNewContext} from 'node:vm'
 
 import {sessions, writeFixture} from '../tests/fixtures/insights-fixture.mjs'
 import {createCostsReader} from './costs-reader.mjs'
-import {costTicketsSince, sortCostTickets, summarizeCosts} from './costs-summary.mjs'
+import {costPeriodStart, costView, sortCostTickets} from './costs-summary.mjs'
 import {costReport} from './costs.mjs'
 import {computeInsights} from './insights.mjs'
 import {startGlobalUi, template} from './server.mjs'
@@ -25,36 +25,61 @@ async function fixtureProject(t) {
 }
 const sum = values => Math.round(values.reduce((total, value) => total + (value ?? 0), 0) * 1e6) / 1e6
 const byId = report => Object.fromEntries(report.tickets.map(ticket => [ticket.ticket, ticket]))
+const column = (object, key) => Object.values(object).map(item => item[key])
 
-/** Every screen number comes from these equalities. */
-function assertAgrees(tickets, {totals, stages}) {
+/** Every number on screen comes from these equalities. */
+function assertAgrees({tickets, totals, stages, models, mixedModelsUsd}) {
+  const total = totals.costUsd ?? 0
   assert.equal(totals.tickets, tickets.length)
   assert.equal(totals.ticketsWithCost, tickets.filter(ticket => ticket.costUsd !== null).length)
-  assert.equal(totals.costUsd ?? 0, sum(tickets.map(ticket => ticket.costUsd)))
-  assert.equal(sum([...Object.values(stages).map(stage => stage.costUsd), totals.unattributedCostUsd]), totals.costUsd ?? 0)
-  assert.equal(sum(Object.values(stages).map(stage => stage.costUsd)), totals.attributedCostUsd ?? 0)
-  assert.equal(sum(Object.values(stages).map(stage => stage.retryCostUsd)), totals.retryCostUsd ?? 0)
-  assert.equal(sum(Object.values(stages).map(stage => stage.attempts)), sum(tickets.map(ticket => ticket.attempts)))
+  assert.equal(sum(tickets.map(ticket => ticket.costUsd)), total)
+  assert.equal(sum([...column(stages, 'costUsd'), totals.unattributedCostUsd]), total)
+  assert.equal(sum([...column(models, 'costUsd'), mixedModelsUsd]), total)
+  assert.equal(sum(column(stages, 'attributedCostUsd')), totals.attributedCostUsd ?? 0)
+  assert.equal(sum(column(stages, 'retryCostUsd')), totals.retryCostUsd ?? 0)
+  const attempts = sum(tickets.map(ticket => ticket.attempts))
+  assert.equal(sum(column(stages, 'attempts')), attempts)
+  assert.equal(sum(column(models, 'attempts')), attempts, 'an attempt of several models is counted once')
+  for (const ticket of tickets) {
+    assert.equal(ticket.attempts, ticket.runs.length)
+    assert.equal(sum([...column(ticket.stages, 'costUsd'), ticket.unattributedCostUsd]), ticket.costUsd ?? 0, ticket.ticket)
+    assert.equal(sum([...ticket.runs.map(run => run.costUsd), ...ticket.shared.map(session => session.costUsd)]), ticket.costUsd ?? 0)
+    assert.equal(sum(column(ticket.stages, 'attempts')), ticket.attempts)
+    assert.equal(ticket.tokens?.total ?? 0, sum(ticket.runs.map(run => run.tokens?.total)))
+  }
 }
 
-test('the report of the fixture: shared sessions, unknown costs and totals that agree', async t => {
+test('the report of the fixture: shared sessions, unknown costs and totals that agree with the insights', async t => {
   const {crew, home} = await fixtureProject(t)
-  const report = costReport(computeInsights(crew, {home}))
+  const insights = computeInsights(crew, {home, sharedCost:true})
+  const report = costReport(insights)
   const tickets = byId(report)
-  assertAgrees(report.tickets, report)
+  assertAgrees(report)
+  assert.equal(report.totals.costUsd, sum(column(insights.tickets, 'costUsd')))
+  for (const [name, data] of Object.entries(insights.tickets)) {
+    assert.equal(tickets[name].costUsd, data.costUsd, name)
+    assert.equal(tickets[name].returns, data.returns, name)
+    assert.equal(tickets[name].tokens?.total ?? 0, data.tokens.total, name)
+  }
+  // Only the cost view asks for the cost of shared sessions: the report of `crew insights` is as it was.
+  assert.ok(computeInsights(crew, {home}).attempts.every(row => !('sessionCostUsd' in row)))
 
-  // ETP-1: the context session is one attempt (0.5); two dev attempts share a session of 2.
+  // ETP-1: the context session is one attempt (0.5); two dev attempts share a session of 2, which is the cost of dev.
   const one = tickets['ETP-1']
   assert.equal(one.delivered, true)
   assert.equal(one.costUsd, 2.5)
-  assert.equal(one.unattributedCostUsd, 2)
+  assert.equal(one.unattributedCostUsd, 0)
   const dev = one.runs.filter(run => run.stage === 'dev')
   assert.deepEqual(dev.map(run => [run.tryIndex, run.costUsd, run.costShared]), [[0, null, true], [1, null, true]])
-  assert.deepEqual(one.stages.dev, {attempts:2, costUsd:null, retries:1, retryCostUsd:null, sharedAttempts:2, missingAttempts:0})
-  assert.deepEqual(one.stages.context, {attempts:1, costUsd:.5, retries:0, retryCostUsd:0, sharedAttempts:0, missingAttempts:0})
-  // Retries whose cost nobody reports are unknown, not free.
+  assert.deepEqual(one.shared.map(({costUsd, stages, attempts, models}) => ({costUsd, stages, attempts, models})),
+    [{costUsd:2, stages:['dev'], attempts:2, models:['claude-sonnet-5-6']}])
+  assert.equal(one.stages.dev.costUsd, 2)
+  assert.equal(one.stages.dev.sharedCostUsd, 2)
+  assert.equal(one.stages.context.costUsd, .5)
+  // The retry is inside a shared session: how much of it was the retry is unknown, not zero.
+  assert.equal(one.stages.dev.retryCostUsd, null)
   assert.equal(one.retryCostUsd, null)
-  assert.equal(one.stages.push.retryCostUsd, null)
+  assert.equal(report.totals.attributedCostUsd, .5, 'the retry share is over the cost of single attempts')
   assert.equal(one.missing, one.runs.filter(run => run.costUsd === null && !run.costShared).length)
   assert.equal(one.tokens.total, one.tokens.input + one.tokens.cacheRead + one.tokens.cacheWrite + one.tokens.output)
   assert.equal(one.lastAt, '2026-12-20T16:20:00.000Z')
@@ -67,7 +92,6 @@ test('the report of the fixture: shared sessions, unknown costs and totals that 
     assert.ok(tickets[name].runs.every(run => run.costUsd === null), name)
   }
   assert.equal(report.totals.costUsd, 2.5)
-  assert.equal(report.totals.delivered, report.tickets.filter(ticket => ticket.delivered).length)
   assert.equal(report.totals.deliveredWithCost, 1)
   assert.equal(report.totals.meanDeliveredUsd, 2.5)
   assert.equal(report.totals.medianDeliveredUsd, 2.5)
@@ -78,47 +102,122 @@ test('the report of the fixture: shared sessions, unknown costs and totals that 
     assert.ok(!text.includes(hidden), hidden)
 })
 
-/** Insights of three tickets, with a costed retry, a shared session and a ticket with nothing known. */
+/** A time of December 2026 in the zone of whoever runs the test: periods are calendar days there. */
+const at = (day, hour = 12, minute = 0, second = 0, ms = 0) => new Date(2026, 11, day, hour, minute, second, ms).toISOString()
+const now = Date.parse(at(23, 20))
+
+/**
+ * A: dev and a retry on the 20th, a review today. B: a dev attempt on the 1st and a dev session shared by two retries,
+ * yesterday and today. C: an attempt with no cost. D: a session shared by qa and push, yesterday and today, and a qa
+ * retry today. E: both sides of midnight, one attempt with two models.
+ */
 function insights() {
-  const attempt = (ticket, stage, tryIndex, costUsd, at, extra = {}) => ({ticket, stage, agent:stage, tryIndex, outcome:'succeeded',
-    costUsd, queuedAt:at, runningAt:at, endedAt:at, runMin:1, ...extra})
-  const ticket = (costUsd, attempts, delivered = true) => ({delivered, attempts, returns:0, models:[], costUsd, tokens:{attempts:0}})
+  const attempt = (ticket, stage, tryIndex, costUsd, end, extra = {}) => ({ticket, stage, agent:stage, tryIndex, returnIndex:0,
+    outcome:'succeeded', costUsd, queuedAt:end, runningAt:end, endedAt:end, runMin:1, models:['sonnet'], ...extra})
+  const shared = (session, sessionCostUsd) => ({costShared:true, sessionId:session, sessionCostUsd})
+  const ticket = delivered => ({delivered})
   return {
-    tickets:{A:ticket(10, 3), B:ticket(4, 3), C:ticket(null, 1, false)},
+    tickets:{A:ticket(true), B:ticket(true), C:ticket(false), D:ticket(false), E:ticket(false)},
     attempts:[
-      attempt('A', 'dev', 0, 6, '2026-12-20T00:00:00Z'),
-      attempt('A', 'dev', 1, 3, '2026-12-20T01:00:00Z'),
-      attempt('A', 'review', 0, 1, '2026-12-20T02:00:00Z'),
-      attempt('B', 'dev', 0, 1, '2026-12-01T00:00:00Z'),
-      attempt('B', 'dev', 1, null, '2026-12-01T01:00:00Z', {costShared:true}),
-      attempt('B', 'dev', 2, null, '2026-12-01T02:00:00Z', {costShared:true}),
-      attempt('C', 'qa', 0, null, '2026-12-22T00:00:00Z'),
+      attempt('A', 'dev', 0, 6, at(20)),
+      attempt('A', 'dev', 1, 3, at(20, 13)),
+      attempt('A', 'review', 0, 1, at(23, 9), {returnIndex:1, tokens:{total:10, input:1, cacheRead:2, cacheWrite:3, output:4}}),
+      attempt('B', 'dev', 0, 1, at(1)),
+      attempt('B', 'dev', 1, null, at(22), shared('one', 3)),
+      attempt('B', 'dev', 2, null, at(23, 10), shared('one', 3)),
+      attempt('C', 'qa', 0, null, at(23, 11), {models:[]}),
+      attempt('D', 'qa', 0, null, at(22), shared('two', 5)),
+      attempt('D', 'push', 0, null, at(23, 14), shared('two', 5)),
+      attempt('D', 'qa', 1, 2, at(23, 15), {models:['haiku'], returnIndex:1}),
+      attempt('E', 'context', 0, .25, at(22, 23, 59, 59, 999)),
+      attempt('E', 'context', 1, .5, at(23, 0, 0), {queuedAt:at(22, 23), runningAt:at(22, 23), models:['haiku', 'sonnet']}),
     ],
   }
 }
+const filtered = options => costView(costReport(insights()).tickets, {now, ...options})
+const runsOf = result => Object.fromEntries(result.tickets.map(ticket => [ticket.ticket, ticket.attempts]))
 
-test('retries add up, and a period recomputes the same sums over its tickets', () => {
-  const report = costReport(insights())
-  assertAgrees(report.tickets, report)
-  assert.equal(report.totals.retryCostUsd, 3)
-  assert.equal(report.totals.attributedCostUsd, 11)
-  assert.equal(report.totals.unattributedCostUsd, 3)
-  assert.equal(report.totals.medianDeliveredUsd, 4)
-  assert.equal(report.totals.meanDeliveredUsd, 7)
-  assert.deepEqual(report.stages.qa, {attempts:1, costUsd:null, retries:0, retryCostUsd:0, sharedAttempts:0, missingAttempts:1})
+test('a period selects attempts by when they ended, in calendar days of the reader', () => {
+  const today = filtered({days:1})
+  // E's first attempt ended a millisecond before midnight; the retry started before it and ended on it.
+  assert.deepEqual(runsOf(today), {A:1, B:1, C:1, D:2, E:1})
+  const tickets = byId(today)
+  assert.deepEqual([tickets.A.costUsd, tickets.A.retries, tickets.A.retryCostUsd, tickets.A.returns], [1, 0, 0, 1])
+  assert.equal(tickets.A.tokens.total, 10)
+  // A retry stays a retry although the first attempt is outside the period.
+  assert.deepEqual([tickets.E.runs[0].tryIndex, tickets.E.retries, tickets.E.retryCostUsd, tickets.E.costUsd], [1, 1, .5, .5])
+  assert.equal(tickets.C.costUsd, null)
 
-  const now = Date.parse('2026-12-23T00:00:00Z')
-  const week = costTicketsSince(report.tickets, 7, now)
-  assert.deepEqual(week.map(ticket => ticket.ticket), ['A', 'C'])
-  const summary = summarizeCosts(week)
-  assertAgrees(week, summary)
-  assert.equal(summary.totals.costUsd, 10)
-  assert.equal(summary.totals.unattributedCostUsd, 0)
-  assert.equal(costTicketsSince(report.tickets, 30, now).length, 3)
-  assert.equal(costTicketsSince(report.tickets, 0, now).length, 3)
-  assert.deepEqual(sortCostTickets(report.tickets, 'cost').map(ticket => ticket.ticket), ['A', 'B', 'C'])
-  assert.deepEqual(sortCostTickets(report.tickets, 'recent').map(ticket => ticket.ticket), ['C', 'A', 'B'])
-  assert.deepEqual(summarizeCosts([]).totals.costUsd, null)
+  assert.equal(costPeriodStart(1, now), Date.parse(at(23, 0)))
+  assert.equal(costPeriodStart(7, now), Date.parse(at(17, 0)))
+  assert.equal(costPeriodStart(0, now), null)
+  assert.deepEqual(runsOf(filtered({days:7})), {A:3, B:2, C:1, D:3, E:2})
+  assert.equal(filtered({days:30}).totals.costUsd, filtered({}).totals.costUsd)
+
+  // Without an end it counts at its start, and without that when it was queued.
+  const open = {tickets:{X:{delivered:false}}, attempts:[
+    {ticket:'X', stage:'dev', tryIndex:0, returnIndex:0, costUsd:1, queuedAt:at(20), runningAt:at(23, 1), endedAt:null},
+    {ticket:'X', stage:'dev', tryIndex:1, returnIndex:0, costUsd:2, queuedAt:at(23, 2), runningAt:null, endedAt:null},
+    {ticket:'X', stage:'dev', tryIndex:2, returnIndex:0, costUsd:4, queuedAt:at(23, 3), runningAt:at(22), endedAt:null},
+  ]}
+  assert.equal(costView(costReport(open).tickets, {days:1, now}).totals.costUsd, 3)
+})
+
+test('a shared session belongs to its stage when it has one, and is left out of a stage when it has several', () => {
+  const all = filtered({})
+  const tickets = byId(all)
+  // B's session is all dev: it is the cost of dev, and none of it counts as retry spend.
+  assert.deepEqual([tickets.B.stages.dev.costUsd, tickets.B.unattributedCostUsd, tickets.B.costUsd], [4, 0, 4])
+  assert.equal(tickets.B.retryCostUsd, null)
+  // D's session is qa and push: it is in no stage.
+  assert.deepEqual([tickets.D.costUsd, tickets.D.unattributedCostUsd, tickets.D.stages.qa.costUsd], [7, 5, 2])
+  assert.equal(all.totals.unattributedCostUsd, 5)
+  assert.equal(all.totals.retryCostUsd, 5.5)
+  assert.equal(all.totals.attributedCostUsd, 13.75)
+  assert.equal(all.leftOutUsd, null)
+  assert.equal(all.earlierSharedUsd, null)
+
+  const qa = filtered({stage:'qa'})
+  assert.deepEqual(Object.keys(qa.stages), ['qa'])
+  assert.deepEqual([qa.totals.costUsd, qa.leftOutUsd, qa.totals.unattributedCostUsd], [2, 5, 0])
+  assert.deepEqual(runsOf(qa), {C:1, D:2})
+  assert.equal(byId(qa).D.returns, null, 'returns are of the whole ticket')
+
+  // Placed by its last activity, whole: the one of B is today's although it began yesterday.
+  const today = filtered({days:1})
+  assert.equal(byId(today).B.costUsd, 3)
+  assert.equal(today.earlierSharedUsd, 8)
+  const devToday = filtered({days:1, stage:'dev'})
+  assert.deepEqual([devToday.totals.costUsd, devToday.earlierSharedUsd, devToday.leftOutUsd], [3, 3, null])
+  const pushToday = filtered({days:1, stage:'push'})
+  assert.deepEqual([pushToday.totals.costUsd, pushToday.totals.tickets, pushToday.leftOutUsd], [null, 1, 5])
+})
+
+test('the sums agree for every period and stage', () => {
+  for (const days of [0, 1, 7, 30]) for (const stage of ['', 'context', 'dev', 'review', 'qa', 'push', 'design']) assertAgrees(filtered({days, stage}))
+  assert.deepEqual(filtered({stage:'design'}).totals.costUsd, null)
+})
+
+test('models: an attempt of two is counted once, and a session of several belongs to none', () => {
+  const all = filtered({})
+  assert.deepEqual(Object.keys(all.models), ['', 'haiku', 'haiku + sonnet', 'sonnet'])
+  assert.deepEqual([all.models['haiku + sonnet'].attempts, all.models['haiku + sonnet'].costUsd], [1, .5])
+  assert.deepEqual([all.models.haiku.attempts, all.models.haiku.costUsd], [1, 2])
+  assert.equal(all.models[''].costUsd, null)
+  assert.equal(all.mixedModelsUsd, null)
+  const mixed = insights()
+  mixed.attempts.find(row => row.ticket === 'D' && row.stage === 'push').models = ['opus']
+  const result = costView(costReport(mixed).tickets)
+  assertAgrees(result)
+  assert.equal(result.mixedModelsUsd, 5)
+  assert.equal(result.models.opus.costUsd, null)
+})
+
+test('the order: by cost with the unknown last, or by last activity', () => {
+  const {tickets} = filtered({})
+  assert.deepEqual(sortCostTickets(tickets, 'cost').map(ticket => ticket.ticket), ['A', 'D', 'B', 'E', 'C'])
+  assert.deepEqual(sortCostTickets(tickets, 'recent').map(ticket => ticket.ticket), ['D', 'C', 'B', 'A', 'E'])
+  assert.equal(costView([]).totals.costUsd, null)
 })
 
 async function snapshot(dir) {
@@ -159,7 +258,7 @@ test('GET /costs answers the report, keeps the read guards and writes nothing', 
   assert.equal(response.headers.get('cache-control'), 'no-store')
   const report = await response.json()
   assert.deepEqual(await twin.json(), report)
-  assert.deepEqual(report, costReport(computeInsights(crew, {home})))
+  assert.deepEqual(report, costReport(computeInsights(crew, {home, sharedCost:true})))
   assert.deepEqual(await snapshot(crew), before)
 
   assert.equal((await fetch(link + 'costs', {headers:{origin:'https://example.invalid'}})).status, 403)
@@ -229,13 +328,15 @@ const script = (await readFile(new URL('./costs-summary.mjs', import.meta.url), 
   between('// costs:start', '// costs:end')
 
 function node(tag, text = '') {
-  return {tag, textContent:text, children:[], dataset:{}, style:{}, className:'', hidden:false, open:false, scrollTop:0, value:'',
+  return {tag, textContent:text, children:[], dataset:{}, style:{}, className:'', hidden:false, open:false, scrollTop:0, value:'', attributes:{},
     append(...items) { this.children.push(...items) },
     replaceChildren(...items) { this.children = items },
-    setAttribute() {},
+    setAttribute(name, value) { this.attributes[name] = value },
   }
 }
 const textOf = item => typeof item === 'string' ? item : [item.textContent, ...item.children.map(textOf)].filter(Boolean).join(' ')
+/** What is not hidden. */
+const shownText = item => item.hidden ? '' : [item.textContent, ...item.children.map(shownText)].filter(Boolean).join(' ')
 const all = (item, test) => [...test(item) ? [item] : [], ...item.children.flatMap(child => all(child, test))]
 
 function page() {
@@ -244,17 +345,23 @@ function page() {
     if (!nodes.has(selector)) nodes.set(selector, node(selector))
     return nodes.get(selector)
   }
-  $('#costs-period').value = '0'
-  $('#costs-order').value = 'cost'
-  const calls = []
-  const ctx = {document:{querySelector:$}, location:{hash:'#view=costs'}, URLSearchParams,
+  const document = {querySelector:$, activeElement:null}
+  const calls = [], timers = []
+  const ctx = {document, location:{hash:'#view=costs'}, URLSearchParams, Date, setInterval:(run, every) => timers.push({run, every}),
     flowStageName:stage => stage === 'dev' ? 'Desarrollo' : stage, clock:{format:() => '10:00'},
-    element:(tag, text, css) => Object.assign(node(tag, text), css ? {className:css} : {}),
+    element:(tag, text, css) => {
+      const made = Object.assign(node(tag, text), css ? {className:css} : {})
+      made.focus = () => { document.activeElement = made }
+      return made
+    },
     fetch:path => new Promise(resolve => calls.push({path, answer:value => resolve({ok:!!value, json:async () => value})}))}
   runInNewContext(script + '\nthis.api = {renderCosts, closeCosts, costsState, formatUsd}', ctx)
   const settle = () => new Promise(resolve => setImmediate(resolve))
-  return {ctx, $, calls, api:ctx.api, settle, text:selector => textOf($(selector)),
+  return {ctx, $, calls, timers, document, api:ctx.api, settle, text:selector => textOf($(selector)),
     tickets:() => $('#costs-tickets').children,
+    ids() { return this.tickets().map(row => row.dataset.ticket) },
+    ticket(name) { return this.tickets().find(row => row.dataset.ticket === name) },
+    choose(selector, value) { $(selector).value = value; $(selector).onchange({target:$(selector)}) },
     async answer(value) { calls.at(-1).answer(value); await settle() }}
 }
 
@@ -287,43 +394,51 @@ test('the view reads once when it opens and on Actualizar, and drops an answer t
   await view.answer(null)
   assert.equal(view.$('#costs-refresh').textContent, 'Reintentar')
   assert.match(view.$('#costs-status').textContent, /No se pudo actualizar/)
-  assert.equal(view.tickets().length, 3)
+  assert.equal(view.tickets().length, 5)
 })
 
-test('the view shows what is unknown as such, keeps open tickets and recomputes for a period', async t => {
-  t.mock.timers.enable({apis:['Date'], now:Date.parse('2026-12-23T00:00:00Z')})
+test('filters recompute the figures and say that they are a part', async t => {
+  t.mock.timers.enable({apis:['Date'], now})
   const view = page()
   view.ctx.Date = Date
   view.api.renderCosts()
   await view.answer(costReport(insights()))
 
-  assert.match(view.text('#costs-kpis'), /Costo total US\$ 14,00 1 intento sin dato/)
-  assert.match(view.text('#costs-kpis'), /Gasto en reintentos US\$ 3,00 27 % del costo atribuido/)
-  assert.match(view.text('#costs-kpis'), /Tickets con costo 2 de 3/)
-  assert.match(view.text('#costs-stages'), /Sesiones compartidas US\$ 3,00/)
-  assert.match(view.text('#costs-stages'), /Desarrollo US\$ 10,00/)
+  assert.match(view.text('#costs-kpis'), /Costo total US\$ 21,75 1 intento sin dato/)
+  assert.match(view.text('#costs-kpis'), /Promedio por ticket entregado US\$ 7,00/)
+  assert.match(view.text('#costs-kpis'), /Gasto en reintentos US\$ 5,50 40 % del costo atribuido/)
+  assert.match(view.text('#costs-kpis'), /Tickets con costo 4 de 5/)
+  assert.match(view.text('#costs-stages'), /Sesiones compartidas US\$ 5,00/)
+  assert.match(view.text('#costs-stages'), /Desarrollo US\$ 13,00 .*incluye US\$ 3,00 de sesiones compartidas/)
+  assert.match(view.text('#costs-models'), /haiku \+ sonnet US\$ 0,50 1 intento · usaron varios modelos/)
+  assert.match(view.text('#costs-models'), /Modelo sin dato sin dato/)
+  assert.equal(view.$('#costs-note').hidden, true)
+  assert.deepEqual(view.$('#costs-stage').children.map(option => [option.value, option.textContent]),
+    [['', 'Todas'], ['context', 'context'], ['dev', 'Desarrollo'], ['push', 'push'], ['qa', 'qa'], ['review', 'review']])
 
-  const [a, b, c] = view.tickets()
-  assert.deepEqual([a, b, c].map(row => row.dataset.ticket), ['A', 'B', 'C'])
-  assert.match(textOf(b), /compartido/)
-  assert.match(textOf(c.children[0]), /sin dato/)
-  assert.doesNotMatch(textOf(c), /US\$/)
-  assert.equal(all(a, item => item.tag === 'a')[0].href, '#ticket=A')
+  view.choose('#costs-period', '1')
+  assert.match(view.text('#costs-kpis'), /Costo del período US\$ 11,50/)
+  assert.match(view.text('#costs-kpis'), /Promedio por ticket en el filtro US\$ 2,88/)
+  assert.doesNotMatch(view.text('#costs-kpis'), /entregado/)
+  assert.match(view.$('#costs-note').textContent, /solo del período elegido, no el costo completo/)
+  assert.match(view.$('#costs-note').textContent, /Incluye US\$ 8,00 de sesiones compartidas que empezaron antes/)
 
-  b.open = true
-  b.ontoggle()
-  view.$('#costs').scrollTop = 120
-  view.$('#costs-order').value = 'recent'
-  view.$('#costs-order').onchange()
-  assert.deepEqual(view.tickets().map(row => [row.dataset.ticket, row.open]), [['C', false], ['A', false], ['B', true]])
-  assert.equal(view.$('#costs').scrollTop, 120)
+  view.choose('#costs-stage', 'qa')
+  assert.match(view.text('#costs-kpis'), /Costo de la etapa en el período US\$ 2,00/)
+  assert.match(view.$('#costs-note').textContent, /del período elegido y de la etapa qa/)
+  assert.match(view.$('#costs-note').textContent, /Quedan fuera US\$ 5,00/)
+  assert.deepEqual(view.ids(), ['D', 'C'])
+  assert.doesNotMatch(textOf(view.ticket('D')), /devolu/)
 
-  view.$('#costs-period').value = '7'
-  view.$('#costs-period').onchange()
-  assert.deepEqual(view.tickets().map(row => row.dataset.ticket), ['C', 'A'])
-  assert.match(view.text('#costs-kpis'), /Costo total US\$ 10,00/)
-  assert.doesNotMatch(view.text('#costs-stages'), /Sesiones compartidas/)
+  // The choices outlive the view: leaving and coming back keeps them.
+  view.api.closeCosts()
+  view.api.renderCosts()
+  await view.answer(costReport(insights()))
+  assert.deepEqual(view.ids(), ['D', 'C'])
 
+  view.choose('#costs-period', '0')
+  view.choose('#costs-stage', '')
+  assert.equal(view.ids().length, 5)
   assert.equal(view.api.formatUsd(.004), '< US$ 0,01')
   assert.equal(view.api.formatUsd(null), 'sin dato')
 
@@ -332,6 +447,70 @@ test('the view shows what is unknown as such, keeps open tickets and recomputes 
   await view.answer(costReport({tickets:{}, attempts:[]}))
   assert.equal(view.$('#costs-content').hidden, true)
   assert.match(view.$('#costs-empty').textContent, /Todavía no hay tareas con flujo/)
+})
+
+test('an open ticket is summed by stage, or lists its attempts, and what was open stays open', async t => {
+  t.mock.timers.enable({apis:['Date'], now})
+  const view = page()
+  view.ctx.Date = Date
+  view.api.renderCosts()
+  await view.answer(costReport(insights()))
+  const table = name => all(view.ticket(name), item => item.tag === 'table')[0]
+  const rows = name => table(name).children[1].children
+  const headers = name => table(name).children[0].children[0].children.map(cell => cell.textContent)
+
+  assert.deepEqual(headers('D'), ['Etapa', 'Intentos / resultado', 'Duración total', 'Modelos', 'Tokens', 'Reintentos', 'Costo'])
+  assert.match(shownText(table('D')), /qa 2 2 min haiku, sonnet sin dato US\$ 2,00 \(1\) US\$ 2,00 push/)
+  assert.match(shownText(table('D')), /Sesión compartida: push, qa sonnet US\$ 5,00/)
+  assert.doesNotMatch(shownText(table('D')), /Intento 1/)
+  assert.match(textOf(view.ticket('C').children[0]), /sin dato/)
+  assert.doesNotMatch(textOf(view.ticket('C')), /US\$/)
+  assert.equal(all(view.ticket('A'), item => item.tag === 'a')[0].href, '#ticket=A')
+
+  const toggle = () => all(view.ticket('D'), item => item.className === 'cost-toggle')[0]
+  assert.equal(toggle().attributes['aria-expanded'], 'false')
+  toggle().onclick()
+  assert.equal(toggle().attributes['aria-expanded'], 'true')
+  assert.match(shownText(table('D')), /Intento 1 Completado 1 min sonnet sin dato No compartido Intento 2 Completado 1 min haiku sin dato Sí US\$ 2,00/)
+
+  const open = view.ticket('D')
+  open.open = true
+  open.ontoggle()
+  toggle().focus()
+  view.$('#costs').scrollTop = 120
+  view.choose('#costs-order', 'recent')
+  assert.deepEqual(view.ids(), ['D', 'C', 'B', 'A', 'E'])
+  assert.equal(view.ticket('D').open, true)
+  assert.equal(toggle().attributes['aria-expanded'], 'true')
+  assert.equal(view.document.activeElement, toggle(), 'the focus goes to the new node of the same row')
+  assert.equal(view.$('#costs').scrollTop, 120)
+
+  view.choose('#costs-by', 'attempt')
+  assert.deepEqual(headers('D'), ['Etapa', 'Intento', 'Resultado', 'Modelo · effort', 'Duración', 'Tokens', 'Costo'])
+  assert.equal(view.ticket('D').open, true)
+  assert.deepEqual(rows('D').map(row => textOf(row.children.at(-1))), ['compartido', 'compartido', 'US$ 2,00', 'US$ 5,00'])
+  assert.equal(all(view.ticket('D'), item => item.className === 'cost-toggle').length, 0)
+})
+
+test('a page left open reads the new day as today', async t => {
+  t.mock.timers.enable({apis:['Date'], now})
+  const view = page()
+  view.ctx.Date = Date
+  view.api.renderCosts()
+  await view.answer(costReport(insights()))
+  view.choose('#costs-period', '1')
+  const before = view.tickets()
+  assert.equal(before.length, 5)
+  assert.equal(view.timers.length, 1)
+  view.timers[0].run()
+  assert.equal(view.tickets()[0], before[0], 'the same day repaints nothing')
+
+  t.mock.timers.tick(Date.parse(at(24, 0, 1)) - now)
+  view.timers[0].run()
+  assert.equal(view.$('#costs-content').hidden, true)
+  assert.equal(view.$('#costs-empty').textContent, 'No hay intentos hoy. Última actividad: 10:00.')
+  assert.match(view.$('#costs-note').textContent, /solo del período/)
+  assert.equal(view.calls.length, 1)
 })
 
 test('the view is wired wherever the views are listed', () => {
