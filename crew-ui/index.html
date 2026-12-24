@@ -1189,6 +1189,7 @@ pre, table { max-width:100%; }
 .run-alert { display:flex; flex-direction:column; align-items:flex-start; gap:4px; padding-left:40px; }
 .run-alert > * { margin:0; }
 .run-alert button.pill { align-self:flex-start; }
+.run-actions { display:flex; flex-wrap:wrap; gap:8px; }
 .run-body { container:flow-diagram / inline-size; display:flex; flex-direction:column; gap:8px; padding:8px 0 0 40px; border-top:1px solid var(--fy-line); }
 .run-body[hidden] { display:none; }
 .run-body > * { margin:0; }
@@ -4156,6 +4157,29 @@ async function retryFlowStep(item) {
     show();
   }
 }
+// Ends a blocked flow for good. It shares the busy set with the retry, so the two never overlap on one task.
+async function discardBlockedFlow(item) {
+  if (!item.canDiscard || retryingFlows.has(item.task)) return;
+  if (!await confirmInPage({title:'Descartar el flujo de ' + item.task,
+    text:'El flujo termina y no se puede relanzar. Los archivos de la tarea se quedan, el historial se conserva y su nombre queda libre.',
+    accept:'Descartar flujo'}) || retryingFlows.has(item.task)) return;
+  const show = () => { renderProjectFlows(); renderTicketNotice(ticketNoticeVisible); };
+  const {attemptId} = item;
+  const report = text => flowFeedback.set(item.task,{attemptId,text});
+  retryingFlows.add(item.task);
+  report('Descartando…');
+  show();
+  try {
+    await sessionRequest('flow-discard',{task:item.task,attemptId});
+    flowFeedback.delete(item.task);
+    await reload().catch(() => report('Flujo descartado. Falta actualizar la vista.'));
+  } catch (error) {
+    report(flowReason(error.message));
+  } finally {
+    retryingFlows.delete(item.task);
+    show();
+  }
+}
 const ganttClock = new Intl.DateTimeFormat('es-AR',{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
 const ganttLabels = {...flowStates,succeeded:'Completado',rejected:'Rechazado',pending:'Pendiente',
   failed:'La ejecución falló',interrupted:'Interrumpido',finished:'Terminó',unconfirmed:'Sin confirmar'};
@@ -4597,10 +4621,11 @@ function noticeNodes(panel) {
   feedback.setAttribute('role','status');
   const retry = element('button',undefined,'pill soft'), thread = element('button','Ver conversación','pill line'), run = element('button','Ver flujo','pill line');
   const design = element('button','Ir al diseño','pill line notice-design');
-  for (const button of [retry,design,thread,run]) button.type = 'button';
-  actions.append(retry,design,thread,run);
+  const discard = element('button','Descartar flujo','pill danger');
+  for (const button of [retry,discard,design,thread,run]) button.type = 'button';
+  actions.append(retry,discard,design,thread,run);
   panel.append(title,body,note,approval,details,actions,feedback);
-  return ticketNoticeNodes = {title,body,note,approval,details,actions,feedback,retry,design,thread,run,shown:{}};
+  return ticketNoticeNodes = {title,body,note,approval,details,actions,feedback,retry,discard,design,thread,run,shown:{}};
 }
 function setText(node,text) {
   if (node.textContent !== text) node.textContent = text;
@@ -4656,6 +4681,9 @@ function renderTicketNotice(visible) {
   // Not `disabled`, which would drop the focus; retryFlowStep ignores repeated clicks.
   nodes.retry.setAttribute('aria-disabled',String(retryingFlows.has(key)));
   nodes.retry.onclick = () => retryFlowStep(flow);
+  nodes.discard.hidden = !flow?.canDiscard;
+  nodes.discard.setAttribute('aria-disabled',String(retryingFlows.has(key)));
+  nodes.discard.onclick = () => discardBlockedFlow(flow);
   nodes.design.hidden = !flow?.canRestorePlan;
   nodes.design.onclick = () => globalThis.crewDesignShow?.();
   const session = latestExecution(key);
@@ -4742,13 +4770,18 @@ function flowRunRow(item,serial,known) {
       element('small','Intento · ' + item.attemptId));
   }
   const retry = retryAction(item);
-  if (retry) {
-    const button = element('button',retry.label,'pill soft');
+  const actions = element('div',undefined,'run-actions');
+  const action = (label,css,run) => {
+    const button = element('button',label,css);
     button.type = 'button';
     button.disabled = retryingFlows.has(item.task);
-    button.onclick = () => retryFlowStep(item);
-    notice.append(button);
-  } else if (retryBlocker(item)) notice.append(element('small',retryBlocker(item)));
+    button.onclick = () => run(item);
+    actions.append(button);
+  };
+  if (retry) action(retry.label,'pill soft',retryFlowStep);
+  else if (retryBlocker(item)) notice.append(element('small',retryBlocker(item)));
+  if (item.canDiscard) action('Descartar flujo','pill danger',discardBlockedFlow);
+  if (retry || item.canDiscard) notice.append(actions);
   const feedback = element('p',retryFeedback(item),'flow-feedback');
   feedback.setAttribute('role','status');
   notice.append(feedback);

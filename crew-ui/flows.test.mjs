@@ -12,7 +12,7 @@ import {fileURLToPath} from 'node:url'
 
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 
-import {advanceCiWaits, advanceFlows, flowAfter, flowTemplates, flowViews, retryFlow, saveFlow, startFlow, templateVersion} from './flows.mjs'
+import {advanceCiWaits, advanceFlows, discardFlow, flowAfter, flowTemplates, flowViews, retryFlow, saveFlow, startFlow, templateVersion} from './flows.mjs'
 import {createHandler} from './mcp-crew.mjs'
 import {writeLaunchRecord} from './operator.mjs'
 import {listJobs, maxPendingJobs, runDue, startScheduler} from './scheduler.mjs'
@@ -855,4 +855,34 @@ test('native Dagu executes one processless gate at a time, including a rewind', 
   assert.equal((await p.view()).timeline.filter(event => event.event === 'returned').length,1)
   assert.deepEqual(p.dispatched.map(job => job.target.agent),['developer','reviewer','developer','reviewer','token-saver'])
   assert.equal(new Set(p.dispatched.map(job => job.nativeId)).size,5)
+})
+
+test('native Dagu: discarding a blocked flow ends its waiting run and frees the task key', {
+  skip:process.env.CREW_TEST_DAGU !== '1' && 'Set CREW_TEST_DAGU=1 to start an isolated local Dagu',
+  timeout:60000,
+}, async t => {
+  const cleanup = []
+  t.after(async () => { for (const stop of cleanup) await stop() })
+  const p = await project(t,[dev,review],[],true)
+  await isolatedNativeDagu(cleanup,p.options.workspace)
+  await startFlow(p.options)
+  for (let wait = 0; wait < 100 && (await p.view()).status !== 'blocked'; wait++) {
+    await p.tick('BLOCKED')
+    await advanceFlows(p.state)
+    await delay(50)
+  }
+  const blocked = await p.view()
+  assert.equal(blocked.status,'blocked')
+  const {dagu} = JSON.parse(await readFile(join(p.state,'flows',task+'.json'),'utf8'))
+  const status = async () => {
+    const {port,password} = JSON.parse(await readFile(join(p.state,'scheduler','dagu','connection.json'),'utf8'))
+    const response = await fetch('http://127.0.0.1:'+port+'/api/v1/dag-runs/'+dagu.name+'/'+dagu.runId,
+      {headers:{authorization:'Basic '+Buffer.from('crew:'+password).toString('base64')}})
+    return response.status === 404 ? 'removed' : (await response.json()).dagRunDetails.statusLabel
+  }
+  assert.equal(await status(),'waiting')
+  assert.equal((await discardFlow({state:p.state,task,attemptId:blocked.attemptId})).status,'discarded')
+  const ended = await status()
+  assert.ok(!['waiting','queued','running','not_started'].includes(ended),ended)
+  assert.equal((await startFlow(p.options)).status,'queued')
 })

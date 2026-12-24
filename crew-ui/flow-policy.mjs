@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { delegated } from './dagu-external.mjs'
 import { askServer } from './dagu-requests.mjs'
 import { validDaguIdentity, verifyDagu } from './dagu.mjs'
@@ -45,9 +45,48 @@ export const validHumanResume = value => record(value) && Object.keys(value).len
 const sameHumanResume = (left,right) => validHumanResume(left) && validHumanResume(right) &&
   left.sessionId === right.sessionId && left.previousJobId === right.previousJobId && left.round === right.round
 
+// Each prefix is later written into a Claude Code Bash(<prefix>:*) rule, so it holds plain words only: nothing a rule or
+// a shell would read as a quote, wildcard, list or operator.
+const commandWords = /^[A-Za-z0-9._\/:=@+-]+(?: [A-Za-z0-9._\/:=@+-]+)*$/
+const wrappers = /^(?:sudo|env|xargs|eval|exec)$/
+const interpreters = /^(?:sh|bash|zsh|fish|node|python[0-9.]*|ruby|perl)$/
+const runners = /^(?:npx|bunx)$/
+const named = word => word !== undefined && !word.startsWith('-')
+
+// Whether the words after the prefix are free to choose what runs. An interpreter or runner entry therefore names it right
+// after its own name, which leaves no place for inline code or for an option that still waits for a program.
+function runsAnyProgram(command) {
+  const [first,...args] = command.split(' '), name = basename(first)
+  // A leading assignment does what env does.
+  if (first.includes('=') || wrappers.test(name)) return true
+  if (runners.test(name)) return !named(args.find(word => !['--no','--no-install','--yes','-y'].includes(word)))
+  if (!interpreters.test(name)) return false
+  // Node's test runner runs the project's test files, so it is one program; inline code beside it is not.
+  if (name === 'node' && args[0] === '--test') return args.some(word => /^(?:-[ep]+|--(?:eval|print)(?:=.*)?)$/.test(word))
+  if (name.startsWith('python') && args[0] === '-m') return !named(args[1])
+  return !named(args[0])
+}
+
+function parseAgentCommands(value = []) {
+  // `detail` is the same reason for the page, which words workflow errors in Spanish.
+  const invalid = (reason,detail) => { throw Object.assign(Error('Invalid flow policy: agentCommands ' + reason), {detail}) }
+  if (!Array.isArray(value) || value.length > 20 || new Set(value).size !== value.length)
+    invalid('takes at most 20 unique command prefixes','flowPolicy.agentCommands admite hasta 20 comandos sin repetir.')
+  for (const command of value) {
+    if (typeof command !== 'string' || command.length > 100 || !commandWords.test(command))
+      invalid('takes plain words separated by single spaces, up to 100 characters: ' + JSON.stringify(command),
+        'flowPolicy.agentCommands admite palabras simples separadas por un espacio, hasta 100 caracteres: ' + JSON.stringify(command) + '.')
+    if (runsAnyProgram(command))
+      invalid('cannot allow "' + command + '", it runs any program',
+        'flowPolicy.agentCommands no admite «' + command + '»: permite ejecutar cualquier programa. Nombra qué se ejecuta, ' +
+        'por ejemplo «node --test», «python3 -m pytest» o «bash scripts/test.sh».')
+  }
+  return value
+}
+
 export function parseFlowPolicy(value = {}, codes) {
-  const {strict = false, requireBoard = false, allowStandalone = true, requiredEvidence = {}, approvalActions = [], allowedPaths} = value
-  if (!record(value) || Object.keys(value).some(key => !['strict','requireBoard','allowStandalone','requiredEvidence','approvalActions','allowedPaths'].includes(key)) ||
+  const {strict = false, requireBoard = false, allowStandalone = true, requiredEvidence = {}, approvalActions = [], allowedPaths, agentCommands} = value
+  if (!record(value) || Object.keys(value).some(key => !['strict','requireBoard','allowStandalone','requiredEvidence','approvalActions','allowedPaths','agentCommands'].includes(key)) ||
       [strict,requireBoard,allowStandalone].some(flag => typeof flag !== 'boolean') ||
       !Array.isArray(approvalActions) || new Set(approvalActions).size !== approvalActions.length ||
       approvalActions.some(id => typeof id !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(id)) ||
@@ -56,7 +95,18 @@ export function parseFlowPolicy(value = {}, codes) {
       (allowedPaths !== undefined && (!Array.isArray(allowedPaths) || !allowedPaths.length || allowedPaths.some(path =>
         !Array.isArray(path) || !path.length || path.some(code => !codes.includes(code))))))
     throw Error('Invalid flow policy')
-  return {strict,requireBoard,allowStandalone,requiredEvidence,approvalActions,allowedPaths}
+  const commands = parseAgentCommands(agentCommands)
+  // Left out when empty, so a run pinned before this setting existed still equals the same policy read now.
+  return {strict,requireBoard,allowStandalone,requiredEvidence,approvalActions,allowedPaths,
+    ...(commands.length ? {agentCommands:commands} : {})}
+}
+
+/** The command prefixes the agent of this reserved stage may run, from the policy its run pinned when it started. Never
+ *  the current file. None for a completion job, a supervisor or steward stage, or a conversation with a person. */
+export async function stageCommands(state, job) {
+  if (job.flow !== true || job.completion || ['supervisor','operator','crew-steward'].includes(job.target.agent)) return []
+  const run = await reservation(state,job.origin?.session)
+  return run.steps[run.step-1].interactive ? [] : parseAgentCommands(run.policy?.agentCommands)
 }
 
 export async function policyFor(state) {

@@ -31,4 +31,4 @@ The run records `source: outside-agent`, and the first event of its timeline sho
 
 ## Limit
 
-A project has at most 3 unfinished flows started this way. Further starts are refused and nothing is written. Every status except `completed` counts, including `blocked`: a person has to resume a blocked run before it frees its place. Flows started by the operator or the page do not count.
+A project has at most 3 unfinished flows started this way. Further starts are refused and nothing is written. Every status except `completed` counts, including `blocked`: the place is freed when a person resumes the blocked run and it completes, or [discards it](flows.md#discarding-a-blocked-flow) on the Crew page. This server has no tool for either. Flows started by the operator or the page do not count.
