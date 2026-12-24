@@ -28,6 +28,7 @@ import { createAdapterRegistry, loadAdapters } from './launch-adapters.mjs'
 import { claudeProjectsRoot, launchTarget, readRunCwds, readyLaunchTickets, sessionPlacement } from './placement.mjs'
 import { relocateSession } from './recovery.mjs'
 import { resolveCaller, scheduleCurrent, scheduleNew, schedulePreview } from './scheduler.mjs'
+import { publishProjectStatus, publishProjectStatusDefinition } from './project-status.mjs'
 import { boardReviewContext, boardReviewSnapshotDefinition, boardSnapshotDefinition, boardSubmitReviewDefinition,
   mcpBoardSnapshot, mcpSubmitBoardReview } from './board-mcp.mjs'
 import { diagnoseSessions, readSession } from './session-read.mjs'
@@ -223,6 +224,19 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
     }
     return false
   }
+  const statusUrl = env.CREW_MCP_PROJECT_STATUS_URL
+  async function canPublishProjectStatus(discovery=false) {
+    if (!statusUrl || mode !== 'operator' || ticket || !uuidPattern.test(chatSession)) return false
+    if (env.CREW_MCP_OPERATOR_SCOPE) return globalOperator(discovery)
+    for (const wait of discovery ? [0,50,100,200,400,500,750] : [0]) {
+      if (wait) await delay(wait)
+      const caller = await resolveCaller({state})
+      if (!caller) continue
+      return caller.kind === 'claude-operator' && !caller.jobThread && !caller.ticket &&
+        caller.sessionId === chatSession && (await readProjectChat(state,workspace)).sessions.includes(chatSession)
+    }
+    return false
+  }
   // A new task creates an issue, so a person has to be asking for it now. The turn's own record says who started it:
   // `attended`, `unattended`, or `unproven` for anything that cannot show either. Null means no record yet.
   const turnOrigin = async () => {
@@ -314,7 +328,10 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
       const tickets = etendo ? [...taskTools(roles), ...worktreeTools, readSessionTool, clearStaleTool] : []
       const {taskStatusLabels,flowPolicy} = await readWorkflow(state)
       const all = [...projectTools(taskStatusLabels,flowPolicy,etendo), humanActionDefinition, ...tickets, ...scheduleTools(roles), ...projectSessionTools(roles), ...boardTools]
-      if (await globalOperator(true).catch(()=>false)) all.push(...threadTools)
+      const global = await globalOperator(true).catch(()=>false)
+      if (global) all.push(...threadTools)
+      if (statusUrl && (global || (!env.CREW_MCP_OPERATOR_SCOPE && await canPublishProjectStatus(true).catch(()=>false))))
+        all.push(publishProjectStatusDefinition)
       if (await listsNewTask()) all.push(newTaskTool)
       return reply({tools:steward ? all.filter(tool => stewardAllowed.has(tool.name)) : all})
     }
@@ -342,6 +359,10 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           return text(await mcpBoardSnapshot({workspace:workspaceReal,state,args:reviewArgs,reviewBaseline:context.sinceRevision}))
         }
         if (name === boardSubmitReviewDefinition.name) return fail('A verified scheduled board review is required')
+        if (name === publishProjectStatusDefinition.name) {
+          if (!await canPublishProjectStatus()) return fail('Requires an active project-wide operator')
+          return text(await publishProjectStatus({workspace:workspaceReal,state},args,statusUrl))
+        }
         const threadTool = threadTools.find(tool=>tool.name===name)
         if (threadTool) {
           if (!await globalOperator()) return fail('Requires an active global operator of this project')
