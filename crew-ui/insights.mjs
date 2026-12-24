@@ -265,13 +265,22 @@ const size = content => {
 }
 
 export function parseClaude(text, {subagent = false} = {}) {
-  const parsed = {provider: 'claude', rows: [], tools: [], outputs: [], compactions: [], cost: null}
+  const parsed = {provider: 'claude', rows: [], tools: [], outputs: [], compactions: [], cost: null,
+    // For the cost view: the total after each run, when each prompt came and when the session last moved.
+    costStates: [], prompts: [], lastAt: 0}
   const toolSeen = new Set()
   let ts = 0
   for (const row of lines(text)) {
     ts = ms(row.timestamp) ?? ts
     const message = row.message
-    if (row.type === 'cost-state' && !subagent) parsed.cost = {total: Number.isFinite(row.totalCostUSD) ? row.totalCostUSD : null, unknownModelCost: row.hasUnknownModelCost === true}
+    parsed.lastAt = Math.max(parsed.lastAt, ts)
+    if (row.type === 'cost-state' && !subagent) {
+      parsed.cost = {total: Number.isFinite(row.totalCostUSD) ? row.totalCostUSD : null, unknownModelCost: row.hasUnknownModelCost === true}
+      parsed.costStates.push({at: ts, total: parsed.cost.total, unknown: parsed.cost.unknownModelCost, start: row.startTime ?? null,
+        models: Object.fromEntries(Object.entries(row.modelUsage ?? {}).filter(([, use]) => Number.isFinite(use?.costUSD)).map(([name, use]) => [name, use.costUSD]))})
+    }
+    if (row.type === 'user' && !subagent && !row.isMeta && !row.isCompactSummary && !row.isSidechain && message &&
+        (typeof message.content === 'string' || Array.isArray(message.content) && !message.content.some(block => block?.type === 'tool_result'))) parsed.prompts.push(ts)
     if (!subagent && (row.isCompactSummary || row.subtype === 'compact_boundary')) parsed.compactions.push(ts)
     if (row.type === 'assistant' && message && typeof message === 'object') {
       parsed.rows.push({ts, message, effort: row.effort ?? null})
@@ -707,6 +716,12 @@ export function computeInsights(crew, {home = homedir(), since = null, until = n
   const rules = loadRules(rulesFile)
   const window = parseWindow({since, until})
   return buildInsights({files: readFlowInputs(crew), index: transcripts ? indexTranscripts(home) : null, rules, window, sharedCost})
+}
+
+/** Every session id any flow of the project used, archived flows included. */
+export function flowSessionIds(crew) {
+  const {flows} = parseFlows(readFlowInputs(crew))
+  return [...new Set(flows.flatMap(({doc}) => doc.timeline.map(event => event?.sessionId).filter(id => typeof id === 'string')))]
 }
 
 /** Cheap change detector for background loops: flow contents plus the size and mtime of the transcripts they reference. */
