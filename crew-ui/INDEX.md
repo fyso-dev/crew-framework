@@ -70,6 +70,16 @@ The task's **Decisiones registradas** section shows the recorded decision, its o
 
 **Conversations.** **← Conversaciones** returns to the list the conversation was opened from, the ticket's or all tasks, keeping its role filter, scroll and focus. Without one behind, it shows the ticket's list. A reload keeps the way back, but not the filter or the scroll. With the focus in the conversation, Escape returns the same way, unless the supervisor question has unsent text. With **Seguir mensajes nuevos** on, the conversation follows new messages while you are near its end. Scrolled up, a button reads **↓ Último mensaje**, or counts what arrived (**2 mensajes nuevos ↓**), and takes you to the end.
 
+## Costs view
+
+**Costos** (`#view=costs`, in every project) shows what each task cost: totals, one row per stage and one per ticket with its attempts. It reads `GET /costs` when it opens and on **Actualizar**; it does not poll.
+
+- `costs.mjs` builds the report from `computeInsights`. It carries identifiers and numbers only: no session ids, paths or free text.
+- `costs-summary.mjs` holds the sums. The server builds the report with them and the page inlines the file and runs them again over the tickets of the chosen period (**Todo**, **30 días**, **7 días**, by last activity), so tiles, stages and list always agree.
+- `costs-reader.mjs` and `costs-worker.mjs` compute in a worker thread, one computation per project at a time, and keep the result until the flows or their transcripts change. It stops after 60 seconds. The route has the read guards of `/board-report`, never writes, and answers a failure without details.
+
+A cost that is not known is **sin dato**, never zero. Attempts that share a session show **compartido**: the ticket counts the session total once, and the stage list shows it as **Sesiones compartidas**, so the rows add up to the total. The retry share is over the cost attributed to attempts. See [what the cost covers](../docs/insights.md#cost-view).
+
 `preview.mjs` serves that page read only over the invented ticket states of `ticket-samples.mjs` (`node crew-ui/preview.mjs`, port `CREW_PREVIEW_PORT` or 55190), to check its look in every state. It prints one link per state.
 
 Tests live next to their modules. The `vendor/` directory contains dashboard assets: the operator chat component and the Mermaid build that `plan-diagrams.mjs` loads for [plan diagrams](../docs/operator-chat.md#plan-diagrams), each with its version, hash and licenses.
