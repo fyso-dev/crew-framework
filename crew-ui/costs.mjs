@@ -1,6 +1,6 @@
 // What each task cost, per stage and per attempt, out of the usage insights. Only identifiers and numbers leave:
 // no session ids, paths or free text.
-import { costModelName, costRunAt, costView, sortCostTickets } from './costs-summary.mjs'
+import { costMarkRepeats, costModelName, costRunAt, costView, sortCostTickets } from './costs-summary.mjs'
 
 const tokensOf = tokens => tokens ? {total:tokens.total, input:tokens.input, cacheRead:tokens.cacheRead,
   cacheWrite:tokens.cacheWrite, output:tokens.output} : null
@@ -9,12 +9,14 @@ const attemptRow = row => ({
   stage:row.stage, agent:row.agent, tryIndex:row.tryIndex, returnIndex:row.returnIndex, outcome:row.outcome,
   model:row.model ?? null, models:row.models ?? [], effort:row.effort ?? null, tokens:tokensOf(row.tokens),
   costUsd:row.costUsd ?? null, costShared:row.costShared === true, sharedSession:null,
+  // Ended without ever running and without a transcript, such as a stage the project redirected before launch.
+  notRun:row.transcript !== true && !row.runningAt && !!row.endedAt,
   runMin:row.runMin ?? null, queuedAt:row.queuedAt, runningAt:row.runningAt ?? null, endedAt:row.endedAt,
 })
 
 /** One ticket as the view sums it: its attempts, and the cost of each session that several of them shared. */
 function ticketInput(ticket, delivered, rows) {
-  const runs = rows.map(attemptRow)
+  const runs = costMarkRepeats(rows.map(attemptRow))
   const sessions = new Map()
   rows.forEach((row, index) => {
     if (!row.costShared) return

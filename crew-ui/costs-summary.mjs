@@ -4,6 +4,10 @@
 //
 // A ticket comes with its attempts (`runs`) and the sessions several of them shared (`shared`). The cost of a shared
 // session cannot be split between its attempts. It belongs to a stage, or to a model, only when all of them agree.
+//
+// Two figures say where money may be going without a result: attempts that did not succeed, and attempts of a stage
+// that had already passed. An attempt can be both, so they are never added. An attempt that never ran costs nothing
+// and is not missing data.
 export const costRound = value => Math.round(value * 1e6) / 1e6
 const costSum = list => costRound(list.reduce((total, value) => total + value, 0))
 /** The sum of the known values, or null when none is known. */
@@ -11,9 +15,10 @@ const costKnown = list => {
   const known = list.filter(value => value !== null)
   return known.length ? costSum(known) : null
 }
-/** Without retries their cost is zero; retries of which none reports a cost have an unknown one. */
-const costOfRetries = parts => costKnown(parts.map(part => part.retries ? part.retryCostUsd : null)) ??
-  (parts.some(part => part.retries) ? null : 0)
+const costKinds = ['failed', 'repeated']
+/** The sum over parts of one kind: zero without such attempts, unknown when none of them reports a cost. */
+const costOfKind = (parts, kind) => costKnown(parts.map(part => part[kind + 'Attempts'] ? part[kind + 'CostUsd'] : null)) ??
+  (parts.some(part => part[kind + 'Attempts']) ? null : 0)
 const costCount = (list, test) => list.filter(test).length
 const costTotalOf = (list, key) => list.reduce((total, item) => total + item[key], 0)
 const costMinutes = list => {
@@ -30,6 +35,24 @@ const costTokens = list => {
 export const costRunAt = run => run.endedAt ?? run.runningAt ?? run.queuedAt
 /** When an attempt started, or was queued when it never did. */
 export const costRunStart = run => run.runningAt ?? run.queuedAt ?? run.endedAt
+const passed = run => run.outcome === 'succeeded' || run.outcome === 'completed'
+export const costKindOf = {
+  failed:run => !run.notRun && ['blocked', 'rejected', 'failed'].includes(run.outcome),
+  repeated:run => !run.notRun && run.repeated === true,
+}
+/**
+ * Marks the attempts of a stage that an earlier attempt of the ticket had already passed. It takes the whole history,
+ * so it must run before any filter.
+ */
+export function costMarkRepeats(runs) {
+  const done = new Set()
+  const at = run => Date.parse(run.queuedAt ?? costRunStart(run)) || 0
+  for (const run of [...runs].sort((a, b) => at(a) - at(b))) {
+    run.repeated = done.has(run.stage)
+    if (passed(run)) done.add(run.stage)
+  }
+  return runs
+}
 /** The models of one attempt as one name, so an attempt that used two of them is counted once. '' is unknown. */
 export const costModelName = run => run.models.join(' + ')
 
@@ -99,23 +122,32 @@ function costStages(runs, sessions) {
   return Object.fromEntries(names.map(name => {
     const mine = runs.filter(run => run.stage === name)
     const own = sessions.filter(session => session.stages.length === 1 && session.stages[0] === name)
-    const retries = mine.filter(run => run.tryIndex > 0)
+    const ran = mine.filter(run => !run.notRun)
+    const kinds = costKinds.flatMap(kind => {
+      const some = mine.filter(costKindOf[kind])
+      // A shared session cannot be split, so its attempts are counted apart and add nothing here.
+      return [[kind + 'CostUsd', some.length ? costKnown(some.map(run => run.costUsd)) : 0], [kind + 'Attempts', some.length],
+        [kind + 'Unpriced', costCount(some, run => run.costUsd === null)]]
+    })
     return [name, {
       attempts:mine.length,
       costUsd:costKnown([...mine.map(run => run.costUsd), ...own.map(session => session.costUsd)]),
       attributedCostUsd:costKnown(mine.map(run => run.costUsd)),
       sharedCostUsd:costKnown(own.map(session => session.costUsd)),
-      retries:retries.length,
-      // A shared session is not counted as retry spend: how much of it the retries used is not known.
-      retryCostUsd:retries.length ? costKnown(retries.map(run => run.costUsd)) : 0,
+      ...Object.fromEntries(kinds),
+      notRunAttempts:mine.length - ran.length,
       sharedAttempts:costCount(mine, run => run.costShared),
-      missingAttempts:costCount(mine, run => run.costUsd === null && !run.costShared),
+      missingAttempts:costCount(ran, run => run.costUsd === null && !run.costShared),
       runMin:costMinutes(mine.map(run => run.runMin)),
       tokens:costTokens(mine.map(run => run.tokens)),
-      models:[...new Set(mine.map(costModelName))].sort(),
+      models:[...new Set(ran.map(costModelName))].sort(),
     }]
   }))
 }
+
+/** The two figures of a list of stages. */
+const costFigures = parts => Object.fromEntries(costKinds.flatMap(kind => [[kind + 'CostUsd', costOfKind(parts, kind)],
+  [kind + 'Attempts', costTotalOf(parts, kind + 'Attempts')], [kind + 'Unpriced', costTotalOf(parts, kind + 'Unpriced')]]))
 
 /** One ticket over the attempts and shared sessions that are in view. */
 function costTicket(ticket, runs, sessions, returns) {
@@ -127,12 +159,11 @@ function costTicket(ticket, runs, sessions, returns) {
     ticket:ticket.ticket, delivered:ticket.delivered, costUsd,
     tokens:costTokens(runs.map(run => run.tokens)),
     attempts:runs.length, returns,
-    retries:costCount(runs, run => run.tryIndex > 0),
-    retryCostUsd:costOfRetries(Object.values(stages)),
+    ...costFigures(Object.values(stages)),
     // What no stage carries: sessions shared by attempts of several stages.
     unattributedCostUsd:costUsd === null ? null : costSum(sessions.filter(session => session.stages.length > 1).map(session => session.costUsd)),
     sharedAttempts:costCount(runs, run => run.costShared),
-    missing:costCount(runs, run => run.costUsd === null && !run.costShared),
+    missing:costCount(runs, run => run.costUsd === null && !run.costShared && !run.notRun),
     models:[...new Set(runs.flatMap(run => run.models))].sort(),
     firstAt:starts.length ? new Date(Math.min(...starts)).toISOString() : null,
     lastAt:ends.length ? new Date(Math.max(...ends)).toISOString() : null,
@@ -141,11 +172,11 @@ function costTicket(ticket, runs, sessions, returns) {
 }
 
 const costMerge = parts => ({
-  ...Object.fromEntries(['attempts', 'retries', 'sharedAttempts', 'missingAttempts'].map(key => [key, costTotalOf(parts, key)])),
+  ...Object.fromEntries(['attempts', 'notRunAttempts', 'sharedAttempts', 'missingAttempts'].map(key => [key, costTotalOf(parts, key)])),
   costUsd:costKnown(parts.map(part => part.costUsd)),
   attributedCostUsd:costKnown(parts.map(part => part.attributedCostUsd)),
   sharedCostUsd:costKnown(parts.map(part => part.sharedCostUsd)),
-  retryCostUsd:costOfRetries(parts),
+  ...costFigures(parts),
 })
 
 /** Attempts and cost per model. A shared session of several models belongs to none of them. */
@@ -156,7 +187,7 @@ function costModels(tickets) {
     return models.get(name)
   }
   for (const ticket of tickets) {
-    for (const run of ticket.runs) model(costModelName(run)).runs.push(run)
+    for (const run of ticket.runs) if (!run.notRun) model(costModelName(run)).runs.push(run)
     for (const session of ticket.shared) {
       if (session.models.length === 1) model(session.models[0]).sessions.push(session.costUsd)
       else mixed.push(session.costUsd)
@@ -190,16 +221,19 @@ export function summarizeCosts(tickets) {
   const [meanUsd, medianUsd] = spread(costed)
   const [meanDeliveredUsd, medianDeliveredUsd] = spread(delivered)
   const all = costMerge(Object.values(stages))
+  const undelivered = tickets.filter(ticket => !ticket.delivered)
   return {
     totals:{
       costUsd:costKnown(tickets.map(ticket => ticket.costUsd)),
       tickets:tickets.length, ticketsWithCost:costed.length, meanUsd, medianUsd,
       delivered:costCount(tickets, ticket => ticket.delivered), deliveredWithCost:delivered.length, meanDeliveredUsd, medianDeliveredUsd,
-      retryCostUsd:all.retryCostUsd,
-      // The cost of single attempts: the base of the retry share.
+      ...costFigures(Object.values(stages)),
+      // Delivered or not is what the ticket is now, not what it was in the period.
+      undelivered:undelivered.length, undeliveredUsd:undelivered.length ? costKnown(undelivered.map(ticket => ticket.costUsd)) : 0,
+      // The cost of single attempts: the base of the shares of the two figures.
       attributedCostUsd:all.attributedCostUsd,
       unattributedCostUsd:costKnown(tickets.map(ticket => ticket.unattributedCostUsd)),
-      sharedAttempts:all.sharedAttempts, missingAttempts:all.missingAttempts,
+      sharedAttempts:all.sharedAttempts, missingAttempts:all.missingAttempts, notRunAttempts:all.notRunAttempts,
     },
     stages,
     ...costModels(tickets),
@@ -241,6 +275,23 @@ export function costView(tickets, {period = '0', since = '', until = '', stage =
   })
   return {...summarizeCosts(shown), tickets:shown, range, leftOutUsd:costKnown(leftOut),
     earlierSharedUsd:costKnown(earlier), laterSharedUsd:costKnown(later)}
+}
+
+/** 'yes' keeps the delivered tickets and 'no' the others; anything else keeps them all. */
+export const costByDelivery = (tickets, delivery) =>
+  delivery ? tickets.filter(ticket => ticket.delivered === (delivery === 'yes')) : tickets
+
+/**
+ * The tickets that cost more than twice the median delivered one. It takes the report without filters, so the mark
+ * stays put when they change. Under five delivered tickets with a cost there is no median worth comparing with.
+ */
+export function costExpensive(tickets) {
+  const costs = tickets.filter(ticket => ticket.delivered && ticket.costUsd !== null).map(ticket => ticket.costUsd)
+    .sort((a, b) => a - b)
+  if (costs.length < 5) return null
+  const medianUsd = costs[Math.ceil(costs.length / 2) - 1], thresholdUsd = costRound(2 * medianUsd)
+  return {medianUsd, thresholdUsd,
+    costs:new Map(tickets.filter(ticket => ticket.costUsd > thresholdUsd).map(ticket => [ticket.ticket, ticket.costUsd]))}
 }
 
 /** 'recent' is by last activity; anything else is the most expensive first, unknown costs last. */
