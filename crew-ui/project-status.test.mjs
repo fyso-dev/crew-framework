@@ -1,0 +1,140 @@
+import assert from 'node:assert/strict'
+import {execFile} from 'node:child_process'
+import {createHash, randomUUID} from 'node:crypto'
+import {lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {dirname, join} from 'node:path'
+import {test} from 'node:test'
+import {fileURLToPath} from 'node:url'
+import {promisify} from 'node:util'
+import {runInNewContext} from 'node:vm'
+import {parseMarkdown} from './markdown.mjs'
+import {projectStatusUrl, publishProjectStatus, readProjectStatus} from './project-status.mjs'
+import {startGlobalUi} from './server.mjs'
+
+async function project(t) {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(),'crew-project-status-')))
+  const state = join(workspace,'.crew')
+  await mkdir(state)
+  t.after(() => rm(workspace,{recursive:true,force:true}))
+  return {workspace,state}
+}
+
+test('project status publishes to private state and serves the latest Markdown at the selected project mount', async t => {
+  const first = await project(t)
+  const second = await project(t)
+  await writeFile(join(first.state,'global-projects.json'),JSON.stringify([second.workspace]),{mode:0o600})
+  const port = process.env.CREW_UI_PORT
+  process.env.CREW_UI_PORT = '0'
+  const server = await startGlobalUi(first.workspace,{dev:true}).finally(() => {
+    if (port === undefined) delete process.env.CREW_UI_PORT
+    else process.env.CREW_UI_PORT = port
+  })
+  t.after(() => server.drain())
+  const origin = 'http://127.0.0.1:' + server.address().port
+  const mount = workspace => '/projects/' + createHash('sha256').update(workspace).digest('hex').slice(0,16) + '/'
+  const path = mount(first.workspace)
+  const endpoint = origin + path + 'project-status'
+  const url = projectStatusUrl(origin,path)
+  const empty = {markdown:null,updatedAt:null}
+  assert.deepEqual(await (await fetch(endpoint)).json(),empty)
+  assert.match(await (await fetch(url)).text(),/href="#view=project-status"/)
+
+  assert.deepEqual(await publishProjectStatus(first,{markdown:'# First'},url),{url})
+  const savedPath = join(first.state,'operator-chat','project-status.md')
+  assert.equal((await lstat(savedPath)).mode & 0o777,0o600)
+  const report = await (await fetch(endpoint)).json()
+  assert.equal(report.markdown,'# First')
+  assert.ok(Number.isFinite(Date.parse(report.updatedAt)))
+  await assert.rejects(publishProjectStatus(first,{markdown:'é'.repeat(64 * 1024)},url),/64 KiB/)
+  assert.deepEqual(await (await fetch(endpoint)).json(),report)
+
+  assert.deepEqual(await publishProjectStatus(first,{markdown:'# Latest'},url),{url})
+  assert.equal((await (await fetch(endpoint)).json()).markdown,'# Latest')
+  assert.deepEqual(await (await fetch(origin + mount(second.workspace) + 'project-status')).json(),empty)
+  assert.equal((await fetch(endpoint,{headers:{origin:'https://example.org'}})).status,403)
+  assert.equal((await fetch(endpoint,{method:'POST'})).status,403)
+  await assert.rejects(readProjectStatus({...first,state:second.state}),/Invalid Crew project state/)
+  await rm(savedPath)
+  await symlink(join(first.state,'global-projects.json'),savedPath)
+  assert.equal((await fetch(endpoint)).status,503)
+})
+
+test('publication MCP requires an active project-wide operator even when a caller knows the status URL', async t => {
+  const {workspace} = await project(t)
+  await promisify(execFile)(process.execPath,['--input-type=module','-e',`
+    import assert from 'node:assert/strict'
+    import {randomUUID} from 'node:crypto'
+    import {join} from 'node:path'
+    import {createHandler} from './mcp-crew.mjs'
+    import {area,callerDirectory,writeJson} from './operator.mjs'
+    import {processIdentity} from './processes.mjs'
+    import {readProjectStatus} from './project-status.mjs'
+
+    const [workspace,sessionId] = process.argv.slice(1)
+    const state = join(workspace,'.crew')
+    const pid = process.pid
+    const {started} = await processIdentity(pid)
+    const job = {id:randomUUID(),thread:randomUUID(),scope:'global',sessionId,pid,started,
+      status:'running',spawned:true,scheduled:true,at:Date.now(),text:'Publish report'}
+    const save = () => writeJson(join(area(state),'jobs.json'),{workspace,jobs:[job],sessions:[sessionId]})
+    const register = scope => writeJson(join(callerDirectory(state),pid+'.json'),
+      {kind:'operator',jobThread:true,pid,started,scope,sessionId,ticket:''})
+    const url = 'http://127.0.0.1:55124/projects/aabbcc1122334455/#view=project-status'
+    const env = {CREW_MCP_OPERATOR_SCOPE:'global',CREW_MCP_PROJECT_STATUS_URL:url}
+    const handler = createHandler({workspace,state,chatSession:sessionId,env})
+    const name = 'crew_publish_project_status'
+    const call = async (handler,markdown) => (await handler({id:1,method:'tools/call',
+      params:{name,arguments:{markdown}}})).result
+
+    await save()
+    await register('thread')
+    assert.equal((await call(handler,'# Thread')).isError,true)
+    await register('global')
+    const listed = (await handler({id:1,method:'tools/list'})).result.tools
+    assert.ok(listed.some(tool => tool.name === name))
+    const readonly = createHandler({workspace,state,mode:'readonly',ticket:'ticket-1',chatSession:sessionId,env})
+    assert.equal((await call(readonly,'# Readonly')).isError,true)
+    const published = await call(handler,'# Scheduled report')
+    assert.deepEqual(JSON.parse(published.content[0].text),{url})
+    job.status = 'done'
+    await save()
+    assert.equal((await call(handler,'# Inactive')).isError,true)
+    assert.equal((await readProjectStatus({workspace,state})).markdown,'# Scheduled report')
+  `,workspace,randomUUID()],{cwd:dirname(fileURLToPath(import.meta.url))})
+})
+
+test('status view builds a stable link and renders the latest report through the Markdown parser', async () => {
+  const html = await readFile(new URL('./index.html',import.meta.url),'utf8')
+  const start = html.indexOf('function projectStatusView()')
+  const end = html.indexOf('\n};',html.indexOf("#project-status-copy').onclick",start))
+  const source = html.slice(start,end+3)
+  const nodes = new Map()
+  const document = {querySelector(selector) {
+    if (!nodes.has(selector)) nodes.set(selector,{hidden:true,replaceChildren(...children) { this.children = children }})
+    return nodes.get(selector)
+  }}
+  const location = new URL('https://example.org/projects/aabbcc1122334455/#view=project-status')
+  let copied, status = 200
+  const context = {document,location,URL,URLSearchParams,parseMarkdown,buildMarkdown:node => node,flowDate:value => value,
+    navigator:{clipboard:{writeText:async url => { copied = url }}},
+    fetch:async path => {
+      assert.equal(path,'project-status')
+      return {ok:status === 200,status,json:async () => ({markdown:'# Ready',updatedAt:'2026-12-24T00:00:00.000Z'})}
+    }}
+  runInNewContext(source,context)
+  assert.equal(context.projectStatusView(),true)
+  await context.loadProjectStatus()
+  const report = document.querySelector('#project-status-document')
+  assert.deepEqual(report.children,parseMarkdown('# Ready'))
+  assert.equal(report.hidden,false)
+  await document.querySelector('#project-status-copy').onclick()
+  assert.equal(copied,location.href)
+  status = 503
+  await context.loadProjectStatus()
+  assert.equal(report.hidden,false)
+  status = 403
+  await context.loadProjectStatus()
+  assert.equal(report.hidden,true)
+  assert.equal(report.children.length,0)
+})

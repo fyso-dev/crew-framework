@@ -36,6 +36,12 @@ One panel, **Operador**, holds every conversation, and **Para: …** beside the 
 
 The message box above the iPhone keyboard has not been tested on a device.
 
+## Project status
+
+Open **Estado** from the selected project. The view renders the operator's latest Markdown report and shows its publication time. The project link opens the same view after a refresh, when shared in chat or when opened from a different project.
+
+Ask the project operator to publish a status report and share its link. For example, ask it to include decisions for you, work in progress, dependencies and recent completions. Ask it to link decisions to **Acciones**, link PRs to GitHub and give the verification date for any source it could not refresh. The operator decides when to revise the report. Opening the view reads the saved report at `<state>/operator-chat/project-status.md`.
+
 ## Designs and new tasks
 
 A [designed flow](flows.md#approving-a-design) asks a person before any code exists. All of it happens in the dashboard, with or without the operator.
