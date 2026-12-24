@@ -28,16 +28,69 @@ const costTokens = list => {
 
 /** When an attempt counts: at its end, else at its start, else when it was queued. */
 export const costRunAt = run => run.endedAt ?? run.runningAt ?? run.queuedAt
+/** When an attempt started, or was queued when it never did. */
+export const costRunStart = run => run.runningAt ?? run.queuedAt ?? run.endedAt
 /** The models of one attempt as one name, so an attempt that used two of them is counted once. '' is unknown. */
 export const costModelName = run => run.models.join(' + ')
 
-/** Start of a period in local time: 1 is today, 7 today and the six days before; 0 is no limit. */
-export function costPeriodStart(days, now) {
-  if (!days) return null
-  const start = new Date(now)
-  start.setHours(0, 0, 0, 0)
-  start.setDate(start.getDate() - (days - 1))
-  return start.getTime()
+/** Local midnight of a calendar date; a day past the end of its month rolls over. A day of 23 or 25 hours is one day. */
+function costMidnight(year, month, day) {
+  const date = new Date(0)
+  date.setFullYear(year, month, day)
+  date.setHours(0, 0, 0, 0)
+  return date.getTime()
+}
+const costDayFrom = (time, add = 0) => {
+  const date = new Date(time)
+  return costMidnight(date.getFullYear(), date.getMonth(), date.getDate() + add)
+}
+/** The value of a date input, or null when it is empty. */
+const costDate = text => {
+  const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text ?? '')
+  return parts ? costMidnight(Number(parts[1]), parts[2] - 1, Number(parts[3])) : null
+}
+
+/**
+ * The days a period covers in local time, as [from, to); null is no limit. `period` is '1' (today), 'ayer', '7' or
+ * '30' (today and the days before it), '0' (all) or 'range', which takes `since` and `until`, both days included.
+ */
+export function costRange({period = '0', since = '', until = '', now = 0} = {}) {
+  if (period === 'range') {
+    const from = costDate(since), last = costDate(until)
+    return {from, to:last === null ? null : costDayFrom(last, 1), invalid:from !== null && last !== null && from > last}
+  }
+  if (period === 'ayer') return {from:costDayFrom(now, -1), to:costDayFrom(now), invalid:false}
+  const days = Number(period)
+  return days ? {from:costDayFrom(now, 1 - days), to:costDayFrom(now, 1), invalid:false} : {from:null, to:null, invalid:false}
+}
+
+const costPad = value => String(value).padStart(2, '0')
+export function costDayText(time) {
+  const date = new Date(time)
+  return costPad(date.getDate()) + '/' + costPad(date.getMonth() + 1) + '/' + date.getFullYear()
+}
+export function costTimeText(time) {
+  const date = new Date(time)
+  return costDayText(time) + ' ' + costPad(date.getHours()) + ':' + costPad(date.getMinutes())
+}
+/** First and last activity in words; the second day is left out when it is the first. */
+export function costSpanText(first, last) {
+  if (!first || !last) return ''
+  const from = costTimeText(first), to = costTimeText(last)
+  if (from === to) return from
+  return from + ' a ' + (costDayText(first) === costDayText(last) ? to.slice(-5) : to)
+}
+/** The dates in effect. With no limits they are those of the activity in the data. */
+export function costRangeText({from, to, invalid}, tickets = []) {
+  if (invalid) return ''
+  const days = (first, last) => costDayText(first) === costDayText(last) ? costDayText(first)
+    : costDayText(first) + ' al ' + costDayText(last)
+  if (from !== null && to !== null) return days(from, costDayFrom(to, -1))
+  if (from !== null) return 'desde ' + costDayText(from)
+  if (to !== null) return 'hasta ' + costDayText(costDayFrom(to, -1))
+  const times = key => tickets.map(ticket => Date.parse(ticket[key])).filter(Number.isFinite)
+  const first = times('firstAt'), last = times('lastAt')
+  return first.length && last.length ? days(Math.min(...first), Math.max(...last)) : ''
 }
 
 /** Per stage totals of the attempts and shared sessions of one ticket. */
@@ -68,7 +121,8 @@ function costStages(runs, sessions) {
 function costTicket(ticket, runs, sessions, returns) {
   const stages = costStages(runs, sessions)
   const costUsd = costKnown([...runs.map(run => run.costUsd), ...sessions.map(session => session.costUsd)])
-  const times = runs.map(run => Date.parse(costRunAt(run))).filter(Number.isFinite)
+  const times = list => list.map(Date.parse).filter(Number.isFinite)
+  const starts = times(runs.map(costRunStart)), ends = times(runs.map(costRunAt))
   return {
     ticket:ticket.ticket, delivered:ticket.delivered, costUsd,
     tokens:costTokens(runs.map(run => run.tokens)),
@@ -80,7 +134,8 @@ function costTicket(ticket, runs, sessions, returns) {
     sharedAttempts:costCount(runs, run => run.costShared),
     missing:costCount(runs, run => run.costUsd === null && !run.costShared),
     models:[...new Set(runs.flatMap(run => run.models))].sort(),
-    lastAt:times.length ? new Date(Math.max(...times)).toISOString() : null,
+    firstAt:starts.length ? new Date(Math.min(...starts)).toISOString() : null,
+    lastAt:ends.length ? new Date(Math.max(...ends)).toISOString() : null,
     stages, runs, shared:sessions,
   }
 }
@@ -152,30 +207,40 @@ export function summarizeCosts(tickets) {
 }
 
 /**
- * What a period and a stage leave of the report. A shared session counts whole at its last activity; `earlierSharedUsd`
- * is what of those began before the period. With a stage, a session shared across stages is left out, in `leftOutUsd`.
+ * What a period and a stage leave of the report. A shared session counts whole at its last activity: `earlierSharedUsd`
+ * is what of those began before the period, and `laterSharedUsd` is that of the sessions of attempts in view that went
+ * on after it. With a stage, a session shared across stages is left out, in `leftOutUsd`.
  */
-export function costView(tickets, {days = 0, stage = '', now = 0} = {}) {
-  const from = costPeriodStart(days, now)
-  const inPeriod = at => from === null || Date.parse(at) >= from
-  const leftOut = [], earlier = []
-  const shown = tickets.flatMap(ticket => {
+export function costView(tickets, {period = '0', since = '', until = '', stage = '', now = 0} = {}) {
+  const range = costRange({period, since, until, now})
+  const {from, to} = range
+  const inPeriod = at => {
+    if (from === null && to === null) return true
+    const time = Date.parse(at)
+    return (from === null || time >= from) && (to === null || time < to)
+  }
+  const before = run => from !== null && Date.parse(costRunAt(run)) < from
+  const leftOut = [], earlier = [], later = []
+  const shown = range.invalid ? [] : tickets.flatMap(ticket => {
     const dated = ticket.runs.filter(run => inPeriod(costRunAt(run)))
     const runs = stage ? dated.filter(run => run.stage === stage) : dated
     const sessions = []
     ticket.shared.forEach((session, index) => {
-      if (!inPeriod(session.lastAt) || stage && !session.stages.includes(stage)) return
+      const seen = costCount(runs, run => run.sharedSession === index)
+      if (!inPeriod(session.lastAt)) return seen && later.push(session.costUsd)
+      if (stage && !session.stages.includes(stage)) return
       if (stage && session.stages.length > 1) return leftOut.push(session.costUsd)
       sessions.push(session)
-      if (costCount(runs, run => run.sharedSession === index) < session.attempts) earlier.push(session.costUsd)
+      if (seen < session.attempts) earlier.push(session.costUsd)
     })
     if (!runs.length) return []
     // Returns of the period: those the ticket reached in it, less the ones it already had.
     const reached = list => Math.max(0, ...list.map(run => run.returnIndex))
-    const returns = stage ? null : Math.max(0, reached(dated) - reached(ticket.runs.filter(run => !inPeriod(costRunAt(run)))))
+    const returns = stage ? null : Math.max(0, reached(dated) - reached(ticket.runs.filter(before)))
     return [costTicket(ticket, runs, sessions, returns)]
   })
-  return {...summarizeCosts(shown), tickets:shown, leftOutUsd:costKnown(leftOut), earlierSharedUsd:costKnown(earlier)}
+  return {...summarizeCosts(shown), tickets:shown, range, leftOutUsd:costKnown(leftOut),
+    earlierSharedUsd:costKnown(earlier), laterSharedUsd:costKnown(later)}
 }
 
 /** 'recent' is by last activity; anything else is the most expensive first, unknown costs last. */

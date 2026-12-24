@@ -39,5 +39,6 @@ export function costReport(insights) {
   }
   const report = costView(Object.entries(insights.tickets)
     .map(([ticket, data]) => ticketInput(ticket, data.delivered, rows.get(ticket) ?? [])))
-  return {...report, tickets:sortCostTickets(report.tickets, 'cost')}
+  const {range, leftOutUsd, earlierSharedUsd, laterSharedUsd, ...rest} = report
+  return {...rest, tickets:sortCostTickets(report.tickets, 'cost')}
 }

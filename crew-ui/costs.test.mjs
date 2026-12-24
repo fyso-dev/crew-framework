@@ -10,7 +10,7 @@ import {runInNewContext} from 'node:vm'
 
 import {sessions, writeFixture} from '../tests/fixtures/insights-fixture.mjs'
 import {createCostsReader} from './costs-reader.mjs'
-import {costPeriodStart, costView, sortCostTickets} from './costs-summary.mjs'
+import {costRange, costRangeText, costSpanText, costView, sortCostTickets} from './costs-summary.mjs'
 import {costReport} from './costs.mjs'
 import {computeInsights} from './insights.mjs'
 import {startGlobalUi, template} from './server.mjs'
@@ -138,7 +138,7 @@ const filtered = options => costView(costReport(insights()).tickets, {now, ...op
 const runsOf = result => Object.fromEntries(result.tickets.map(ticket => [ticket.ticket, ticket.attempts]))
 
 test('a period selects attempts by when they ended, in calendar days of the reader', () => {
-  const today = filtered({days:1})
+  const today = filtered({period:'1'})
   // E's first attempt ended a millisecond before midnight; the retry started before it and ended on it.
   assert.deepEqual(runsOf(today), {A:1, B:1, C:1, D:2, E:1})
   const tickets = byId(today)
@@ -148,11 +148,12 @@ test('a period selects attempts by when they ended, in calendar days of the read
   assert.deepEqual([tickets.E.runs[0].tryIndex, tickets.E.retries, tickets.E.retryCostUsd, tickets.E.costUsd], [1, 1, .5, .5])
   assert.equal(tickets.C.costUsd, null)
 
-  assert.equal(costPeriodStart(1, now), Date.parse(at(23, 0)))
-  assert.equal(costPeriodStart(7, now), Date.parse(at(17, 0)))
-  assert.equal(costPeriodStart(0, now), null)
-  assert.deepEqual(runsOf(filtered({days:7})), {A:3, B:2, C:1, D:3, E:2})
-  assert.equal(filtered({days:30}).totals.costUsd, filtered({}).totals.costUsd)
+  assert.deepEqual(costRange({period:'1', now}), {from:Date.parse(at(23, 0)), to:Date.parse(at(24, 0)), invalid:false})
+  assert.equal(costRange({period:'7', now}).from, Date.parse(at(17, 0)))
+  assert.equal(costRange({period:'30', now}).from, new Date(2026, 10, 24).getTime())
+  assert.deepEqual(costRange({period:'0', now}), {from:null, to:null, invalid:false})
+  assert.deepEqual(runsOf(filtered({period:'7'})), {A:3, B:2, C:1, D:3, E:2})
+  assert.equal(filtered({period:'30'}).totals.costUsd, filtered({}).totals.costUsd)
 
   // Without an end it counts at its start, and without that when it was queued.
   const open = {tickets:{X:{delivered:false}}, attempts:[
@@ -160,7 +161,7 @@ test('a period selects attempts by when they ended, in calendar days of the read
     {ticket:'X', stage:'dev', tryIndex:1, returnIndex:0, costUsd:2, queuedAt:at(23, 2), runningAt:null, endedAt:null},
     {ticket:'X', stage:'dev', tryIndex:2, returnIndex:0, costUsd:4, queuedAt:at(23, 3), runningAt:at(22), endedAt:null},
   ]}
-  assert.equal(costView(costReport(open).tickets, {days:1, now}).totals.costUsd, 3)
+  assert.equal(costView(costReport(open).tickets, {period:'1', now}).totals.costUsd, 3)
 })
 
 test('a shared session belongs to its stage when it has one, and is left out of a stage when it has several', () => {
@@ -184,17 +185,71 @@ test('a shared session belongs to its stage when it has one, and is left out of 
   assert.equal(byId(qa).D.returns, null, 'returns are of the whole ticket')
 
   // Placed by its last activity, whole: the one of B is today's although it began yesterday.
-  const today = filtered({days:1})
+  const today = filtered({period:'1'})
   assert.equal(byId(today).B.costUsd, 3)
   assert.equal(today.earlierSharedUsd, 8)
-  const devToday = filtered({days:1, stage:'dev'})
+  const devToday = filtered({period:'1', stage:'dev'})
   assert.deepEqual([devToday.totals.costUsd, devToday.earlierSharedUsd, devToday.leftOutUsd], [3, 3, null])
-  const pushToday = filtered({days:1, stage:'push'})
+  const pushToday = filtered({period:'1', stage:'push'})
   assert.deepEqual([pushToday.totals.costUsd, pushToday.totals.tickets, pushToday.leftOutUsd], [null, 1, 5])
 })
 
+test('yesterday and chosen dates: both days included, either end open, and an inverted range reported', () => {
+  const yesterday = filtered({period:'ayer'})
+  // B's attempt of yesterday belongs to a session that went on today, where it counts.
+  assert.deepEqual(runsOf(yesterday), {B:1, D:1, E:1})
+  assert.equal(yesterday.totals.costUsd, .25)
+  assert.deepEqual([yesterday.laterSharedUsd, yesterday.earlierSharedUsd], [8, null])
+  assert.equal(byId(yesterday).B.costUsd, null)
+
+  const range = (since, until) => filtered({period:'range', since, until})
+  // The end day is included up to its last millisecond.
+  assert.deepEqual(runsOf(range('2026-12-20', '2026-12-22')), {A:2, B:1, D:1, E:1})
+  assert.equal(range('2026-12-20', '2026-12-22').totals.costUsd, 9.25)
+  assert.deepEqual(runsOf(range('2026-12-23', '2026-12-23')), runsOf(filtered({period:'1'})))
+  assert.deepEqual(runsOf(range('', '2026-12-20')), {A:2, B:1})
+  assert.deepEqual(runsOf(range('2026-12-23', '')), runsOf(filtered({period:'1'})))
+  assert.deepEqual(runsOf(range('', '')), runsOf(filtered({})))
+  const inverted = range('2026-12-23', '2026-12-20')
+  assert.equal(inverted.range.invalid, true)
+  assert.deepEqual([inverted.tickets, inverted.totals.costUsd], [[], null])
+
+  // Returns reached after the dates are not taken from those reached within them.
+  assert.equal(byId(range('2026-12-20', '2026-12-20')).A.returns, 0)
+  assert.equal(byId(filtered({period:'1'})).A.returns, 1)
+
+  const words = choice => costRangeText(costRange({...choice, now}), filtered({}).tickets)
+  assert.equal(words({period:'1'}), '23/12/2026')
+  assert.equal(words({period:'7'}), '17/12/2026 al 23/12/2026')
+  assert.equal(words({period:'0'}), '01/12/2026 al 23/12/2026')
+  assert.equal(words({period:'range', since:'2026-12-20'}), 'desde 20/12/2026')
+  assert.equal(words({period:'range', until:'2026-12-22'}), 'hasta 22/12/2026')
+  assert.equal(words({period:'range', since:'2026-12-23', until:'2026-12-20'}), '')
+
+  // Each ticket carries its first and last activity within the filter.
+  const d = byId(filtered({period:'1'})).D
+  assert.equal(costSpanText(d.firstAt, d.lastAt), '23/12/2026 14:00 a 15:00')
+  assert.equal(costSpanText(at(22, 9), at(23, 10)), '22/12/2026 09:00 a 23/12/2026 10:00')
+})
+
+test('a day that changes its clock is one calendar day', t => {
+  const zone = process.env.TZ
+  process.env.TZ = 'America/New_York'
+  t.after(() => { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone })
+  const hours = ({from, to}) => (to - from) / 3600000
+  // Clocks go back on 1 November 2026 and forward on 8 March 2026.
+  assert.equal(hours(costRange({period:'range', since:'2026-11-01', until:'2026-11-01'})), 25)
+  assert.equal(hours(costRange({period:'range', since:'2026-03-08', until:'2026-03-08'})), 23)
+  const week = costRange({period:'7', now:new Date(2026, 10, 3, 12).getTime()})
+  assert.equal(week.from, new Date(2026, 9, 28).getTime())
+  assert.equal(hours(week), 7 * 24 + 1)
+  assert.equal(costRange({period:'ayer', now:new Date(2026, 2, 9, 0, 30).getTime()}).from, new Date(2026, 2, 8).getTime())
+})
+
 test('the sums agree for every period and stage', () => {
-  for (const days of [0, 1, 7, 30]) for (const stage of ['', 'context', 'dev', 'review', 'qa', 'push', 'design']) assertAgrees(filtered({days, stage}))
+  const periods = [{}, {period:'1'}, {period:'ayer'}, {period:'7'}, {period:'30'}, {period:'range', since:'2026-12-20', until:'2026-12-22'},
+    {period:'range', until:'2026-12-22'}, {period:'range', since:'2026-12-22'}]
+  for (const period of periods) for (const stage of ['', 'context', 'dev', 'review', 'qa', 'push', 'design']) assertAgrees(filtered({...period, stage}))
   assert.deepEqual(filtered({stage:'design'}).totals.costUsd, null)
 })
 
@@ -429,6 +484,8 @@ test('filters recompute the figures and say that they are a part', async t => {
   assert.match(view.$('#costs-note').textContent, /Quedan fuera US\$ 5,00/)
   assert.deepEqual(view.ids(), ['D', 'C'])
   assert.doesNotMatch(textOf(view.ticket('D')), /devolu/)
+  assert.equal(view.$('#costs-dates').textContent, 'Fechas: 23/12/2026')
+  assert.match(textOf(view.ticket('D').children[0]), /23\/12\/2026 15:00 · 1 intento/)
 
   // The choices outlive the view: leaving and coming back keeps them.
   view.api.closeCosts()
@@ -436,9 +493,27 @@ test('filters recompute the figures and say that they are a part', async t => {
   await view.answer(costReport(insights()))
   assert.deepEqual(view.ids(), ['D', 'C'])
 
-  view.choose('#costs-period', '0')
   view.choose('#costs-stage', '')
+  view.choose('#costs-period', 'ayer')
+  assert.match(view.$('#costs-note').textContent, /Quedan fuera US\$ 8,00 de sesiones compartidas que siguieron/)
+  assert.equal(view.$('#costs-dates').textContent, 'Fechas: 22/12/2026')
+
+  assert.equal(view.$('#costs-range').hidden, true)
+  view.choose('#costs-period', 'range')
+  assert.equal(view.$('#costs-range').hidden, false)
+  assert.match(view.text('#costs-kpis'), /Costo total US\$ 21,75/, 'no dates yet is no filter')
+  view.choose('#costs-since', '2026-12-20')
+  view.choose('#costs-until', '2026-12-22')
+  assert.match(view.text('#costs-kpis'), /Costo del período US\$ 9,25/)
+  assert.equal(view.$('#costs-dates').textContent, 'Fechas: 20/12/2026 al 22/12/2026')
+  view.choose('#costs-until', '2026-12-19')
+  assert.equal(view.$('#costs-content').hidden, true)
+  assert.equal(view.$('#costs-empty').textContent, 'La fecha «Desde» es posterior a «Hasta».')
+  assert.equal(view.$('#costs-note').hidden, true)
+
+  view.choose('#costs-period', '0')
   assert.equal(view.ids().length, 5)
+  assert.equal(view.$('#costs-dates').textContent, 'Fechas: 01/12/2026 al 23/12/2026')
   assert.equal(view.api.formatUsd(.004), '< US$ 0,01')
   assert.equal(view.api.formatUsd(null), 'sin dato')
 
@@ -471,7 +546,7 @@ test('an open ticket is summed by stage, or lists its attempts, and what was ope
   assert.equal(toggle().attributes['aria-expanded'], 'false')
   toggle().onclick()
   assert.equal(toggle().attributes['aria-expanded'], 'true')
-  assert.match(shownText(table('D')), /Intento 1 Completado 1 min sonnet sin dato No compartido Intento 2 Completado 1 min haiku sin dato Sí US\$ 2,00/)
+  assert.match(shownText(table('D')), /Intento 1 22\/12\/2026 12:00 Completado 1 min sonnet sin dato No compartido Intento 2 23\/12\/2026 15:00 Completado 1 min haiku sin dato Sí US\$ 2,00/)
 
   const open = view.ticket('D')
   open.open = true

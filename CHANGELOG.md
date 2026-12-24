@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Costos**, a new dashboard view after **Token Saver**, shows what each task cost: total, average per delivered ticket, what retries cost, and a breakdown by stage, model, ticket and attempt, for all time, today or the last 7 or 30 days, and for one stage or all. A period or a stage counts only its own attempts. It is what Claude Code reports, not a subscription invoice, and it does not count the operator chat or sessions outside the flows. See the [dashboard guide](crew-ui/INDEX.md#costs-view).
+- **Costos**, a new dashboard view after **Token Saver**, shows what each task cost: total, average per delivered ticket, what retries cost, and a breakdown by stage, model, ticket and attempt, for all time, today, yesterday, the last 7 or 30 days or chosen dates, and for one stage or all. A period or a stage counts only its own attempts. It is what Claude Code reports, not a subscription invoice, and it does not count the operator chat or sessions outside the flows. See the [dashboard guide](crew-ui/INDEX.md#costs-view).
 
 ## 0.5.2
 
