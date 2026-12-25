@@ -76,6 +76,7 @@ const codeCwd = resolve(invocationCwd, options.get('--cwd') ?? '.')
 let effectiveCwd = null // real run directory, set (and guarded) before START
 const allowLegacy = command === 'status' || command === 'update'
 const stateRoot = stateOption === undefined ? invocationCwd :
+  command === 'audit' ? stateDirectory(resolve(invocationCwd,stateOption)) :
   resolveStateRoot(stateOption, invocationCwd, { initialize: command === 'init', allowLegacy })
 
 const session = process.env.CREW_SESSION ?? randomUUID()
@@ -280,7 +281,7 @@ async function execute(config, started, output) {
     }
     return 0
   }
-  else throw Error('Expected init, ui [--state-root <path>] [--claude|--codex], dagu [--state-root <path>] [--port <number> | --use-private], mcp --state-root <path>, evolve [--supervise <turns>] [--queue <id> | --contribute <summary-file>], plan NAME [revise REASON | report | pilot], status, update, roles import <file.json|-> [--dry-run], contribute <id> <summary-file>, report, recall <keywords>, schedule <current|new|list|cancel>, actions <list|show|run|reject>, tool <make|revise|test|approve|evaluate|rollback|run|list|show|disable>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
+  else throw Error('Expected init, ui [--state-root <path>] [--claude|--codex], dagu [--state-root <path>] [--port <number> | --use-private], mcp --state-root <path>, evolve [--supervise <turns>] [--queue <id> | --contribute <summary-file>], plan NAME [revise REASON | report | pilot], status, audit [--json] [--record], update, roles import <file.json|-> [--dry-run], contribute <id> <summary-file>, report, recall <keywords>, schedule <current|new|list|cancel>, actions <list|show|run|reject>, tool <make|revise|test|approve|evaluate|rollback|run|list|show|disable>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
   const [program, ...parameters] = invocation
   const isGitCommit = isRun && basename(program) === 'git' && parameters[0] === 'commit'
   const previousHead = isGitCommit ? headSha(codeCwd) : null
@@ -315,7 +316,9 @@ async function execute(config, started, output) {
 let config
 if (command === 'init') {
   initialize(version, args[0] ?? '', stateRoot)
-} else {
+} else if (command !== 'audit') {
+  // Audit validates the config and exact framework pin from its bounded
+  // snapshot. Reading it here first could parse a dirty or oversized file.
   stateDirectory(join(stateRoot, '.crew'))
   config = loadProjectConfig(stateRoot, { allowLegacy })
   if (!allowLegacy && config.framework !== version) throw Error('Project and framework versions differ')
@@ -339,6 +342,10 @@ if (command === 'ui') {
   if (args.length || options.size !== 1 || !options.has('--state-root')) throw Error('Usage: crew mcp --state-root <path>')
   const { serveClient } = await import('./crew-ui/mcp-client.mjs')
   await serveClient(stateRoot)
+} else if (command === 'audit') {
+  // Default audit is read-only and never enters the session log.
+  const {auditCli} = await import('./crew-ui/audit.mjs')
+  process.exitCode = await auditCli(stateRoot,args)
 } else if (command === 'insights') {
   // Read-only report computed from flows and native transcripts; it writes only under .crew/optimization (or --out) and logs nothing.
   const { insightsCli } = await import('./crew-ui/insights.mjs')

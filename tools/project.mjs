@@ -65,7 +65,7 @@ function readJsonFile(path, { optional = false } = {}) {
   return value
 }
 
-function validateConfig(config, path) {
+export function validateConfig(config, path) {
   if (typeof config.name !== 'string' || !config.name.trim()) throw new Error(`Project config needs a name: ${path}`)
   parseVersion(config.framework)
   if (config.purpose !== undefined && typeof config.purpose !== 'string') throw new Error(`Project purpose must be text: ${path}`)

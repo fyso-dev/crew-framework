@@ -39,18 +39,8 @@ function linkedLog(history,stem,name) {
   const raw = readStateFile(cursorPath,{optional:true})
   const cursor = raw === null ? null : JSON.parse(raw)
   const events = records(path)
-  const mismatch = () => { throw Error('Invalid journal cursor') }
-  if (raw !== null && (!Number.isSafeInteger(cursor?.count) || cursor.count < 0 ||
-      cursor.count > events.length || events.length - cursor.count > 1)) mismatch()
-  let head = hash(name), linked = false
-  if (cursor?.count === 0 && cursor.head !== head) mismatch()
-  for (const [index,event] of events.entries()) {
-    // Old journals acquired a cursor only on their first subsequent append.
-    if (event.previous !== undefined) linked = true
-    if ((linked || (cursor && index >= cursor.count)) && (!cursor || event.previous !== head)) mismatch()
-    head = hash(head + JSON.stringify(event))
-    if (index + 1 === cursor?.count && cursor.head !== head) mismatch()
-  }
+  if (raw !== null && cursor === null) throw Error('Invalid journal cursor')
+  let head = verifyJournal(name,events,cursor)
 
   function seal() {
     const temporary = join(history,'.' + randomUUID() + '.tmp')
@@ -68,4 +58,21 @@ function linkedLog(history,stem,name) {
       seal()
     },
   }
+}
+
+// Replay a bounded, read-only copy without opening the journal for writes.
+export function verifyJournal(name,events,cursor) {
+  const mismatch = () => { throw Error('Invalid journal cursor') }
+  if (cursor !== null && (!Number.isSafeInteger(cursor?.count) || cursor.count < 0 ||
+      cursor.count > events.length || events.length - cursor.count > 1)) mismatch()
+  let head = hash(name), linked = false
+  if (cursor?.count === 0 && cursor.head !== head) mismatch()
+  for (const [index,event] of events.entries()) {
+    // Old journals acquired a cursor only on their first subsequent append.
+    if (event.previous !== undefined) linked = true
+    if ((linked || (cursor && index >= cursor.count)) && (!cursor || event.previous !== head)) mismatch()
+    head = hash(head + JSON.stringify(event))
+    if (index + 1 === cursor?.count && cursor.head !== head) mismatch()
+  }
+  return head
 }

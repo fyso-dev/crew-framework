@@ -604,6 +604,20 @@ details[open] > summary .more::before { content:"Ocultar"; }
 #project-status-document { min-width:0; overflow-wrap:anywhere; line-height:1.55; }
 #project-status-document > :first-child { margin-top:0; }
 #project-status-document > :last-child { margin-bottom:0; }
+#project-audit { gap:12px; overflow-wrap:anywhere; line-height:1.45; container-type:inline-size; }
+#project-audit summary { cursor:pointer; font-weight:600; color:var(--fy-accent); }
+#project-audit summary + * { margin-top:8px; }
+#project-audit .audit-gap { background:var(--fy-warn-bg); color:var(--fy-warn); border-radius:var(--fy-r2); padding:9px 12px; }
+#project-audit .audit-gap.urgent { color:var(--fy-down); background:var(--fy-down-bg); }
+#project-audit .audit-row { display:grid; grid-template-columns:150px minmax(0,1fr); gap:4px 14px; padding:10px 0; border-top:1px solid var(--fy-line); }
+#project-audit .audit-row > div { display:grid; justify-items:start; align-content:start; gap:4px; }
+#project-audit .audit-meta { color:var(--fy-mute); font-size:12px; font-variant-numeric:tabular-nums; }
+#project-audit .audit-plan { padding:10px 12px; border-radius:var(--fy-r2); background:var(--fy-bg); display:grid; gap:5px; }
+#project-audit .audit-plan + .audit-plan { margin-top:8px; }
+@container (max-width:500px) {
+  #project-audit .audit-row { grid-template-columns:1fr; }
+  #project-audit .audit-row > div:first-child { display:flex; align-items:center; gap:8px; }
+}
 #board { overflow:auto; min-height:0; display:grid; align-content:start; gap:16px; overflow-wrap:anywhere; }
 .board-toolbar, .board-actions, .schedule-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; }
 .board-toolbar, .schedule-head { justify-content:space-between; }
@@ -1782,6 +1796,7 @@ main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { displa
   </div>
 </div>
 <p id="project-status-feedback" role="status"></p>
+<section id="project-audit" aria-label="Salud del proyecto" class="card" hidden></section>
 <article id="project-status-document" class="card" hidden></article>
 </section>
 <section id="board" aria-label="Tablero del proyecto" hidden>
@@ -2037,6 +2052,100 @@ const projectStatusFeedback = document.querySelector('#project-status-feedback')
 const projectStatusUpdated = document.querySelector('#project-status-updated');
 const projectStatusRefresh = document.querySelector('#project-status-refresh');
 
+const projectAudit = document.querySelector('#project-audit');
+function renderProjectAudit(report) {
+  projectAudit.replaceChildren();
+  projectAudit.hidden = false;
+  const title = element('div', undefined, 'board-toolbar');
+  title.append(element('h2', 'Salud del proyecto'));
+  projectAudit.append(title);
+  if (!report || report.unavailable) {
+    projectAudit.append(element('p', report ? 'No se pudo verificar la auditoría guardada.'
+      : 'Sin auditoría registrada. Steward la guarda al iniciar una sesión con la copia limpia. También puedes usar crew audit --record.', 'muted'));
+    return;
+  }
+  const {snapshot,checkedAt,rows,proposals,batches,coverage,headMatches} = report;
+  const elapsed = Date.now() - Date.parse(checkedAt);
+  const age = elapsed < 0 ? 'fecha futura' : elapsed < 60000 ? 'hace menos de un minuto' : elapsed < 3600000
+    ? 'hace ' + Math.floor(elapsed/60000) + ' min' : elapsed < 86400000 ? 'hace ' + Math.floor(elapsed/3600000) + ' h'
+      : 'hace ' + Math.floor(elapsed/86400000) + ' d';
+  const revision = headMatches === null ? 'HEAD sin verificar' : headMatches ? 'Mismo HEAD' : 'HEAD cambió';
+  title.append(element('span', revision, headMatches ? 'pill' : 'pill warn'));
+  const info = element('p', 'Auditoría de Steward · ' + flowDate(checkedAt) + ' · ' + age + ' · ', 'muted');
+  const ref = element('code', snapshot.sha.slice(0,12));
+  ref.title = snapshot.sha;
+  info.append(ref);
+  projectAudit.append(info);
+  const where = f => (f.flow ? ' · Flujo ' + f.flow : '') + (f.step ? ' · Etapa ' + f.step : '') + (f.line ? ' · Línea ' + f.line : '');
+  const findings = row => [...row.findings, ...row.runtime.findings];
+  const gaps = rows.flatMap(r => findings(r).filter(f => f.level === 'gap')).sort((a,b) =>
+    a.priority.localeCompare(b.priority) || Number(b.id.startsWith('policy-')) - Number(a.id.startsWith('policy-')));
+  for (const f of gaps.slice(0,3)) {
+    const note = element('p', undefined, 'audit-gap' + (f.priority === 'P1' ? ' urgent' : ''));
+    note.append(element('strong', f.priority + ' · '), f.message + where(f));
+    projectAudit.append(note);
+  }
+  const detail = element('details');
+  const unknown = rows.filter(r => r.static === 'unknown').length;
+  detail.append(element('summary', 'Evidencia de los nueve aspectos · ' + gaps.length +
+    (gaps.length === 1 ? ' hallazgo' : ' hallazgos') + ' · ' + unknown + ' sin determinar'));
+  detail.append(element('p', 'El informe corresponde a la copia limpia de esa fecha. Una declaración o configuración por sí sola no demuestra ejecución.', 'muted'));
+  const states = {unknown:'Sin determinar',gap:'Pendiente',pass:'Evidencia estática'};
+  const outcomes = {approved:'Revisión independiente',passed:'QA aprobada',unverified:'Recibo sin verificar',
+    'different-head':'Otro HEAD','same-role':'Mismo rol','same-session':'Misma sesión'};
+  for (const row of rows) {
+    const entry = element('div', undefined, 'audit-row');
+    const label = element('div'), body = element('div');
+    label.append(element('strong', row.title), element('span', states[row.static], 'pill' + (row.static === 'gap' ? ' warn' : '')));
+    for (const f of findings(row)) body.append(element('span', f.message + where(f)));
+    const sources = [...new Set([...row.evidence.map(e => e.source + (e.line ? ':'+e.line : '')), ...findings(row).map(f => f.source)])];
+    if (sources.length) body.append(element('span', sources.join(' · '), 'audit-meta'));
+    const d = row.declaration;
+    if (d) body.append(element('span', d.state === 'invalid' ? 'Declaración inválida' :
+      (d.kind === 'skip' ? 'Excepción' : 'Declaración') + ' del propietario · ' + d.on + (d.state === 'expired' ? ' · vencida' : '')));
+    const receipts = row.runtime.receipts;
+    if (row.runtime.state === 'unknown') body.append(element('span', 'Ejecución sin comprobar', 'muted'));
+    for (const r of receipts) body.append(element('span', outcomes[r.outcome] + ' · ' + r.stage + ' · ' +
+      (r.attempt ?? r.task) + (r.at ? ' · ' + flowDate(r.at) : ''), 'audit-meta'));
+    entry.append(label,body);
+    detail.append(entry);
+  }
+  projectAudit.append(detail);
+  if (proposals.length) {
+    const list = element('details');
+    list.append(element('summary', 'Propuestas para revisión · ' + proposals.length));
+    for (const p of proposals) {
+      const plan = element('div', undefined, 'audit-plan');
+      plan.append(element('strong', p.priority + ' · ' + p.owner + where(p.finding)),
+        element('p', p.action), element('p', 'Criterio de aceptación · ' + p.check),
+        element('span', (p.current ? 'Pendiente de revisión' : 'Volver a comprobar') + ' · ' + p.finding.source + ' · ' +
+          p.evidence.map(e => e.sha.slice(0,12) + (e.attempt ? ' · Intento ' + e.attempt : '')).join(' → '), 'audit-meta'));
+      list.append(plan);
+    }
+    projectAudit.append(list);
+  }
+  if (!batches.length) projectAudit.append(element('p', 'Sin entregas aceptadas comparables para medir intervención, reintentos, tiempo y costo.', 'muted'));
+  else {
+    const format = (n,unit = '') => n === null ? 'sin dato' : n.toLocaleString('es-AR',{maximumFractionDigits:6})+unit;
+    const history = element('details');
+    history.append(element('summary', 'Mediciones históricas por entrega aceptada'));
+    for (const batch of batches) {
+      const m = batch.perAccepted, item = element('div', undefined, 'audit-plan');
+      item.append(element('strong', flowDate(batch.at) + ' · ' + batch.accepted +
+          (batch.accepted === 1 ? ' entrega aceptada' : ' entregas aceptadas')),
+        element('span', 'Por evaluación ' + batch.assessed + ' · Por referencia ' + (batch.accepted - batch.assessed), 'audit-meta'),
+        element('p', 'Intervenciones ' + format(m.interventions) + ' · Rescates ' + format(m.rescues) + ' · Reintentos ' + format(m.retries)),
+        element('p', 'Tiempo humano ' + format(m.humanSeconds,' s') + ' · Ejecución ' + format(m.executionMs,' ms') + ' · Costo ' + format(m.costUSD,' USD')),
+        element('small', 'Cola ' + batch.queue + ' · Plan ' + batch.plan + ' · Modelo ' + batch.model + ' · Último evento ' + batch.through, 'audit-meta'));
+      history.append(item);
+    }
+    projectAudit.append(history);
+  }
+  if (coverage.omitted || coverage.unreadable || coverage.incomparable || coverage.omittedFindings)
+    projectAudit.append(element('p', 'Registros omitidos ' + coverage.omitted + ' · Ilegibles ' + coverage.unreadable +
+      ' · Lotes sin evidencia comparable ' + coverage.incomparable + ' · Hallazgos adicionales ' + coverage.omittedFindings, 'audit-meta'));
+}
+
 async function loadProjectStatus() {
   if (projectStatusRefresh.disabled) return;
   projectStatusRefresh.disabled = true;
@@ -2044,17 +2153,20 @@ async function loadProjectStatus() {
   try {
     const response = await fetch('project-status', {cache:'no-store'});
     if (response.status === 401 || response.status === 403) {
+      projectAudit.replaceChildren();
+      projectAudit.hidden = true;
       projectStatusDocument.replaceChildren();
       projectStatusDocument.hidden = true;
       projectStatusUpdated.textContent = '';
     }
     if (!response.ok) throw Error();
-    const {markdown,updatedAt} = await response.json();
+    const {markdown,updatedAt,audit} = await response.json();
     if (markdown !== null && typeof markdown !== 'string') throw Error();
     projectStatusDocument.replaceChildren(...(markdown ? parseMarkdown(markdown).map(node => buildMarkdown(node)) : []));
     projectStatusDocument.hidden = !markdown;
     projectStatusUpdated.textContent = markdown && Number.isFinite(Date.parse(updatedAt)) ? 'Actualizado ' + flowDate(updatedAt) : '';
-    projectStatusFeedback.textContent = markdown ? '' : 'El operador todavía no publicó el estado del proyecto.';
+    projectStatusFeedback.textContent = markdown || audit ? '' : 'El operador todavía no publicó el estado del proyecto.';
+    renderProjectAudit(audit);
   } catch {
     projectStatusFeedback.textContent = projectStatusDocument.hidden ? 'No se pudo cargar el estado del proyecto.'
       : 'No se pudo actualizar. Se muestra la última versión cargada.';

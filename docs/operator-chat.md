@@ -40,6 +40,8 @@ The message box above the iPhone keyboard has not been tested on a device.
 
 Open **Estado** from the selected project. The view renders the operator's latest Markdown report and shows its publication time. The project link opens the same view after a refresh, when shared in chat or when opened from a different project.
 
+**Salud del proyecto** shows the [latest Steward audit](audit.md), its age and revision, pending findings and candidate checks. Expand the evidence to distinguish the project's settings, owner declarations and recorded execution. Refresh reads the local observation and compares HEAD. It never launches a session, records a new observation or approves a proposal.
+
 Ask the project operator to publish a status report and share its link. For example, ask it to include decisions for you, work in progress, dependencies and recent completions. Ask it to link decisions to **Acciones**, link PRs to GitHub and give the verification date for any source it could not refresh. The operator decides when to revise the report. Opening the view reads the saved report at `<state>/operator-chat/project-status.md`.
 
 ## Designs and new tasks

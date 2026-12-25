@@ -196,6 +196,8 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
     // A Crew process session (crew-steward, crew-improve) manages Crew: wider tools and read-only commands, only through the generic adapter.
     const steward = !flow && adapter.id === 'generic' && isStewardSession(await stewardSessionNames(state), scope)
     const gated = flowJob?.onlyIfBoardChanged === true
+    // Host work only. No new agent, command rule, prompt or scheduler job.
+    if (steward && !gated) await import('./steward-audit.mjs').then(m => m.refreshStewardAudit(workspaceReal)).catch(() => {})
     const previousRevision = flowJob?.boardRevision
     const checkedRevision = flowJob?.boardCheckedRevision
     const prior = typeof previousRevision === 'string' && /^[a-f0-9]{64}$/.test(previousRevision) ? previousRevision : null

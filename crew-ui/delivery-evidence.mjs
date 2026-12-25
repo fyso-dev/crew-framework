@@ -16,7 +16,7 @@ const etendoAliases = new Map(Object.entries({
   flags:'etendo-feature-flags', 'etendo-feature-flags':'etendo-feature-flags'
 }))
 
-async function readEvidenceFile(root, parts, limit = maxBytes) {
+export async function readEvidenceFile(root, parts, limit = maxBytes) {
   let handle
   try {
     let parent = await realpath(root)
@@ -128,7 +128,7 @@ function managedStage(run, stage, step) {
   return accepted ? undefined : null
 }
 
-function flowEvidence(source, task) {
+export function flowEvidence(source, task) {
   if (source === null) return null
   const run = JSON.parse(source)
   if (run?.task !== task) throw Error('Invalid flow identity')

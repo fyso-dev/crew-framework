@@ -124,6 +124,48 @@ test('one Crew session, fresh native IDs, frozen steps and exactly one pair of c
   assert.equal((await taskView(p.state,[task])).taskStatuses[task],'review')
 })
 
+// Exercise the real CLI reservation and scheduler. Dagu and the provider are
+// in-memory fixtures. Even a completed run with a verdict is not a product
+// grade or an independent review of a commit without a PR head binding.
+test('the CLI retains an ungraded flow through rejection, correction and completion',async t => {
+  const p = await project(t,[dev,{...review,onRejected:'dev'}])
+  const cwd = p.options.workspace
+  const cli = (args,input) => execFileSync(process.execPath,[crewCli,...args],{cwd,input,encoding:'utf8'})
+  cli(['init','Offline review handoff'])
+  const git = (...args) => execFileSync('git',['-c','user.name=t','-c','user.email=t@invalid',...args],{cwd,encoding:'utf8'}).trim()
+  await writeFile(join(p.state,'workflow.json'),JSON.stringify({flowPolicy:{strict:true,allowStandalone:false,requiredEvidence:{review:['verdict']}}}))
+  git('init','-q')
+  git('add','.')
+  git('commit','-qm','Offline pilot')
+  const sha = git('rev-parse','HEAD')
+  const observe = () => {
+    const report = JSON.parse(cli(['audit','--json']))
+    assert.deepEqual(report.snapshot,{sha,clean:true})
+    assert.equal(report.rows.find(r => r.id === 'second-review').static,'pass')
+    assert.ok(report.rows.every(r => r.runtime.state === 'unknown'))
+    assert.deepEqual(report.batches,[])
+  }
+  observe()
+  const input = JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',
+    params:{name:'crew_start_flow',arguments:{flow,task,prompt:'Check the sample text'}}})+'\n'
+  const reply = JSON.parse(cli(['mcp','--state-root',cwd],input))
+  assert.equal(JSON.parse(reply.result.content[0].text).status,'starting')
+  observe()
+  await advanceFlows(p.state)
+  for (const verdict of [null,'rejected',null,'approved']) {
+    const evidence = {summary:'Check the sample text',...(verdict ? {verdict} : {})}
+    await p.tick(() => 'CREW_EVIDENCE: '+JSON.stringify(evidence)+'\nCREW_RESULT: '+(verdict === 'rejected' ? 'REJECTED' : 'OK')+'\n')
+    await advanceFlows(p.state)
+  }
+  const run = await p.view()
+  assert.equal(run.status,'completed',run.reason)
+  assert.deepEqual(p.dispatched.map(job => job.target.agent),['developer','reviewer','developer','reviewer'])
+  assert.equal(new Set(p.dispatched.map(job => job.nativeId)).size,4)
+  assert.deepEqual(p.dagu.mutations.map(m => m.verb),['complete','push-back','complete','complete'])
+  assert.equal(git('status','--porcelain'),'')
+  observe()
+})
+
 test('only the supervisor can select completion roles through the dedicated tool', async t => {
   const {options,state} = await project(t)
   const call = (mode,extra={}) => createHandler({...options,mode,ticket:task})({

@@ -1,5 +1,7 @@
 # Usage insights
 
+Use the [Steward audit](audit.md#measurements-and-limits) for project health and measurements per accepted product in **Estado**. The flow-based delivery counts below measure operational throughput. A completed flow alone cannot establish product acceptance.
+
 `crew insights` turns flow timelines and native session transcripts into computed facts: yield, waiting, block causes, tokens and cost, and a ranked list of recommendations with evidence. No model reads the logs. The `token-saver` and `mejora-continua` roles start from these facts instead of re-reading history, and every claim points to a file and a timeline index or a session.
 
 ```

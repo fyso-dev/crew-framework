@@ -25,6 +25,7 @@
     "tools/",
     "!tools/*.test.cjs",
     "templates/",
+    "docs/audit.md",
     "docs/board-operations.md",
     "docs/board-source.md",
     "docs/delivery.md",

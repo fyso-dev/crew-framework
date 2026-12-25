@@ -21,15 +21,21 @@ export function projectGoal(state) {
     const after = fstatSync(fd)
     if (size !== stat.size || size !== after.size || stat.ctimeMs !== after.ctimeMs) return {status:'unstable'}
     const text = new TextDecoder('utf-8', {fatal:true, ignoreBOM:true}).decode(bytes.subarray(0, size))
-    if (!text.trim()) return {status:'empty'}
-    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(text) ||
-        redact(text) !== text || readsSecrets(text)) return {status:'withheld'}
-    return {status:'present', revision:revision(text), text}
+    return goalContent(text)
   } catch (error) {
     return {status:error.code === 'ENOENT' ? 'missing' : 'unsafe'}
   } finally {
     if (fd !== undefined) closeSync(fd)
   }
+}
+
+// Also check a Goal already read from a verified snapshot without reopening it.
+export function goalContent(text) {
+  if (Buffer.byteLength(text) > maxGoalBytes) return {status:'oversized'}
+  if (!text.trim()) return {status:'empty'}
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(text) ||
+      redact(text) !== text || readsSecrets(text)) return {status:'withheld'}
+  return {status:'present', revision:revision(text), text}
 }
 
 // Only a status and validated digests enter Claude's system argument, never

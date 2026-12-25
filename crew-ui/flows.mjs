@@ -188,21 +188,22 @@ function resolveAvailable(spec) {
   }
 }
 
+// The audit and the launcher interpret the same stored template, including extensions.
+export function flowDefinition(flow, spec, allowUnavailable = false) {
+  const extended = isExtension(spec)
+  if (!Array.isArray(spec) && !extended && (!spec || Object.keys(spec).some(k => !['steps','after'].includes(k))))
+    throw Error('Invalid flow options')
+  const definition = extended && allowUnavailable ? resolveAvailable(spec) : resolved(spec)
+  if (!definition) return null
+  shape(flow, definition.steps, extended ? combinedInstruction : ownInstruction)
+  return {...definition,after:selection(definition.after)}
+}
+
 async function definitionsFor(state) {
   const definitions = await read(templates(state)) ?? {}
   for (const [flow, spec] of Object.entries(definitions)) {
-    if (Array.isArray(spec)) shape(flow, spec)
-    else if (isExtension(spec)) {
-      // A standard this installation lacks fails where that flow is used, never the project's other templates.
-      const extended = resolveAvailable(spec)
-      if (!extended) continue
-      shape(flow, extended.steps, combinedInstruction)
-      selection(extended.after)
-    } else {
-      if (!spec || Object.keys(spec).some(k => !['steps','after'].includes(k))) throw Error('Invalid flow options')
-      shape(flow, spec.steps)
-      selection(spec.after)
-    }
+    // A standard this installation lacks fails where that flow is used, never the project's other templates.
+    flowDefinition(flow,spec,true)
   }
   return definitions
 }
@@ -236,6 +237,10 @@ async function validate(workspace, state, flow, steps, limit = combinedInstructi
   shape(flow, steps, limit)
   const roles = await developmentRoles(workspace)
   const policy = await readWorkflow(state)
+  validateFlowSteps(steps,roles,policy)
+}
+
+export function validateFlowSteps(steps, roles, policy) {
   if (policy.taskWorkflowError) throw Error(policy.taskWorkflowError)
   for (const [i, {agent, status, interactive}] of steps.entries()) {
     if (interactive && policy.flowPolicy?.requiredEvidence?.[status]?.some(field => !designFields.includes(field)))
@@ -591,12 +596,16 @@ async function launchable(workspace, state, {flow, task, prompt, model, issue, e
 async function launchPolicy(state, steps, binding) {
   const policy = await policyFor(state)
   if (policy.requireBoard && binding === undefined) throw Error('This project requires a verified board item')
+  validateFlowPath(steps,policy)
+  return policy
+}
+
+export function validateFlowPath(steps, policy) {
   if (policy.allowedPaths && !policy.allowedPaths.some(path =>
       path.length === steps.length && path.every((status,i) => status === steps[i].status)))
     throw Error('Stage sequence not permitted by this project')
   if (policy.strict && steps.some(s => ['supervisor','operator','crew-steward'].includes(s.agent)))
     throw Error('Management roles cannot execute strict stages')
-  return policy
 }
 
 // The run a launch would pin, once the task's current status allows its first stage.

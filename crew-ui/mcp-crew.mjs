@@ -12,6 +12,7 @@ import { pathToFileURL } from 'node:url'
 import { clientHandler } from './mcp-client.mjs'
 import { handleProposal, humanActionDefinition, humanActionSummary, sessionTargetFor } from './human-action-mcp.mjs'
 import { withoutIssueToken } from './issue-origin.mjs'
+import { readStewardAudit } from './steward-audit.mjs'
 import { isStewardSession, stewardSessionNames } from './steward-sessions.mjs'
 
 import {
@@ -60,7 +61,7 @@ const authorizeRetryTool = {name:'crew_authorize_flow_retry',
   description:'Authorize one manual retry of the rejected stage after its return limit. Requires the current blocked attempt, an explicit reason and a supervisor started from the project UI. Does not enqueue work, reset returns or bypass checks.',
   inputSchema:object({task:{type:'string'},attemptId:{type:'string'},reason:{type:'string',minLength:10,maxLength:500}},['task','attemptId','reason'])}
 const projectTools = (taskStatusLabels,policy,etendo) => [
-  {name:'crew_status', description:'Status of this project (no arguments). In Etendo projects, pass ticket (ETP-n) for that ticket: its running task, resumable sessions and bin/crew status. Pass session for a project task or historical session. Inspect members for exact session names and resumable IDs.', inputSchema:object({ticket:ticketProperty, session:sessionProperty})},
+  {name:'crew_status', description:'Status of this project and the last recorded Steward audit when available (no arguments). In Etendo projects, pass ticket (ETP-n) for that ticket: its running task, resumable sessions and bin/crew status. Pass session for a project task or historical session. Inspect members for exact session names and resumable IDs.', inputSchema:object({ticket:ticketProperty, session:sessionProperty})},
   {name:'crew_start_flow', description:'Start one durable Dagu run for an explicit task and a project template from ui_snapshot.flowTemplates. ' +
     'Crew saves the run identity before contacting Dagu. A starting or advancing flow is pending reconciliation. The running scheduler reconciles that same run when Dagu becomes available. ' +
     'Crew submits verified stage results to Dagu, queues work only at a confirmed checkpoint and completes the flow only after Dagu succeeds. Check ui_snapshot.flows for status, Dagu run ID and checkpoint. ' +
@@ -436,7 +437,10 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
             return text({...base, adapter:await adapterStatus(workspace, at, target.cwd, await withoutIssueToken(state, env))})
           }
           const ui = await readUiState(state, project)
-          return text({project:basename(workspace), workspace, etendo, launchAdapters:adapters.ids(), ...(etendo ? {readyTickets:await readyLaunchTickets(workspace), staleTasks:(await taskLocks(state)).filter(item => item.state === 'stale').map(({ticket:at, kind, cause, pid, sessionId}) => ({ticket:at, kind, cause, pid, sessionId})),
+          const projectWide = !ticket && (steward || (mode === 'operator' &&
+            (!env.CREW_MCP_OPERATOR_SCOPE || await globalOperator().catch(() => false))))
+          const audit = projectWide ? await readStewardAudit(workspaceReal) : null
+          return text({project:basename(workspace), workspace, etendo, ...(audit ? {audit} : {}), launchAdapters:adapters.ids(), ...(etendo ? {readyTickets:await readyLaunchTickets(workspace), staleTasks:(await taskLocks(state)).filter(item => item.state === 'stale').map(({ticket:at, kind, cause, pid, sessionId}) => ({ticket:at, kind, cause, pid, sessionId})),
               unacknowledgedStale:(await staleRecords(state)).map(({ticket:at, kind, cause, detectedAt}) => ({ticket:at, kind, cause, detectedAt}))} : {}),
             page:{connected:Boolean(ui?.fresh), selectedTicket:ui?.fresh ? ui.ticket : null, tickets:ui?.fresh ? ui.tickets : []}, ...await queueField(null)})
         }

@@ -110,17 +110,19 @@ test('status view builds a stable link and renders the latest report through the
   const end = html.indexOf('\n};',html.indexOf("#project-status-copy').onclick",start))
   const source = html.slice(start,end+3)
   const nodes = new Map()
+  const element = (tag,text,css) => ({tag,text,css,children:[],hidden:true,
+    replaceChildren(...children) { this.children = children },append(...children) { this.children.push(...children) }})
   const document = {querySelector(selector) {
-    if (!nodes.has(selector)) nodes.set(selector,{hidden:true,replaceChildren(...children) { this.children = children }})
+    if (!nodes.has(selector)) nodes.set(selector,element(selector))
     return nodes.get(selector)
   }}
   const location = new URL('https://example.org/projects/aabbcc1122334455/#view=project-status')
-  let copied, status = 200
-  const context = {document,location,URL,URLSearchParams,parseMarkdown,buildMarkdown:node => node,flowDate:value => value,
+  let copied, status = 200, audit
+  const context = {document,element,location,URL,URLSearchParams,parseMarkdown,buildMarkdown:node => node,flowDate:value => value,
     navigator:{clipboard:{writeText:async url => { copied = url }}},
     fetch:async path => {
       assert.equal(path,'project-status')
-      return {ok:status === 200,status,json:async () => ({markdown:'# Ready',updatedAt:'2026-12-24T00:00:00.000Z'})}
+      return {ok:status === 200,status,json:async () => ({markdown:'# Ready',updatedAt:'2026-12-24T00:00:00.000Z',audit})}
     }}
   runInNewContext(source,context)
   assert.equal(context.projectStatusView(),true)
@@ -128,6 +130,18 @@ test('status view builds a stable link and renders the latest report through the
   const report = document.querySelector('#project-status-document')
   assert.deepEqual(report.children,parseMarkdown('# Ready'))
   assert.equal(report.hidden,false)
+  const health = document.querySelector('#project-audit')
+  const rendered = () => JSON.stringify(health.children)
+  assert.match(rendered(),/Sin auditoría registrada/)
+  audit = {snapshot:{sha:'a'.repeat(40)},checkedAt:'2026-12-20T12:00:00.000Z',headMatches:false,
+    rows:[{title:'Seguridad',static:'gap',findings:[{id:'policy-empty',level:'gap',message:'PR #109',priority:'P1'}],
+      evidence:[],declaration:{kind:'skip',state:'current',on:'2026-12-20'},runtime:{state:'unknown',receipts:[],findings:[]}}],
+    proposals:[],coverage:{},batches:[{queue:'queue',plan:'plan',model:'model',through:'last',at:'2026-12-20T09:00:00.000Z',accepted:2,assessed:1,
+      perAccepted:{interventions:null,rescues:null,humanSeconds:null,retries:0.5,executionMs:47,costUSD:null}}]}
+  await context.loadProjectStatus()
+  for (const expected of ['HEAD cambió','PR #109','Excepción','Ejecución sin comprobar','Costo sin dato','Reintentos 0,5'])
+    assert.ok(rendered().includes(expected),expected)
+  assert.equal(document.querySelector('#project-status-feedback').textContent,'')
   await document.querySelector('#project-status-copy').onclick()
   assert.equal(copied,location.href)
   status = 503
@@ -137,4 +151,6 @@ test('status view builds a stable link and renders the latest report through the
   await context.loadProjectStatus()
   assert.equal(report.hidden,true)
   assert.equal(report.children.length,0)
+  assert.equal(health.hidden,true)
+  assert.equal(health.children.length,0)
 })

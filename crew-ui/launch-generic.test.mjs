@@ -494,6 +494,10 @@ test('an allow-listed session in an Etendo project runs from the root with manag
 test('outside Etendo a steward gets the project session tools only and its MCP does not offer ticket tools', async () => {
   const p = await project()
   try {
+    git(p.workspace,'init','-q')
+    git(p.workspace,'add','.')
+    git(p.workspace,'commit','-qm','Fixture')
+    const sha = git(p.workspace,'rev-parse','HEAD').toString().trim()
     const started = await start(p, {session:'crew-steward'})
     assert.equal(started.error, false, started.body)
     const [call] = await until(p.claude)
@@ -501,6 +505,12 @@ test('outside Etendo a steward gets the project session tools only and its MCP d
     assert.equal(JSON.parse(await readFile(join(p.state, 'operator-chat', 'mcp-steward.json'), 'utf8')).mcpServers.crew.env.CREW_MCP_ETENDO, undefined)
     const steward = createHandler({workspace:p.workspace, state:p.state, mode:'steward', etendo:false, env:process.env})
     assert.deepEqual((await steward({jsonrpc:'2.0', id:1, method:'tools/list'})).result.tools.map(tool => tool.name).sort(), [...stewardTools.plain].sort())
+    const response = (await steward({id:2,method:'tools/call',params:{name:'crew_status',arguments:{}}})).result
+    const {audit} = JSON.parse(response.content[0].text)
+    assert.deepEqual(audit.snapshot,{clean:true,sha})
+    assert.equal(audit.rows.length,9)
+    assert.deepEqual(audit.proposals,[])
+    assert.equal(git(p.workspace,'status','--porcelain').toString(),'')
     await p.release('start', 'crew-steward')
   } finally { await p.close() }
 })
