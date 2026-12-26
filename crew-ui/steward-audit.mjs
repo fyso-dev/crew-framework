@@ -1,6 +1,8 @@
 // A bounded, private record of observations. Only the host on a Steward
 // launch or an explicit CLI --record writes. UI and MCP reads never refresh it.
+import {spawn} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
+import {constants} from 'node:fs'
 import {lstat,mkdir,open,rename,unlink} from 'node:fs/promises'
 import {join} from 'node:path'
 import {readEvidenceFile} from './delivery-evidence.mjs'
@@ -11,7 +13,6 @@ import {explain,rows,rules,runtime} from './audit-rules.mjs'
 
 const historyName = 'steward-audit.json'
 const attemptName = 'steward-audit-attempt.json'
-const lockName = 'steward-audit.lock'
 const limit = 12
 const sha = revision
 const token = value => typeof value === 'string' && /^[a-f0-9]{16}$/.test(value)
@@ -226,24 +227,52 @@ async function permitted(ctx,report,name) {
     if (!await stillBound(ctx,report.snapshot.clean ? ctx.fingerprint : null)) return false
     return !report.snapshot.clean || (report.snapshot.sha === ctx.pin.sha && await auditHead(ctx.workspace) === ctx.pin.sha)
   }
-  return !!report.snapshot.sha && await mayRecord(ctx.workspace,report.snapshot.sha,[...new Set([name,attemptName,lockName])])
+  return !!report.snapshot.sha && await mayRecord(ctx.workspace,report.snapshot.sha,[...new Set([name,attemptName])])
 }
 
-async function atomic(ctx,report,name,value) {
+// Like Crew evolution, use a nonblocking OS lock. The system helper inherits
+// only this open directory as stdin. flock is held on the shared open file
+// description until the host closes it, including on abrupt process exit.
+// No pid files, time-based stealing, shell, project code or user environment.
+export async function withAuditLock(directory,work) {
+  await privateFolder(directory)
+  const lock = await open(directory,constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+  try {
+    const acquired = await new Promise(resolve => {
+      const script = 'use Fcntl qw(LOCK_EX LOCK_NB); exit(flock(STDIN, LOCK_EX | LOCK_NB) ? 0 : 1)'
+      const child = spawn('/usr/bin/perl',['-T','-e',script],{
+        cwd:'/',env:{PATH:'/usr/bin:/bin',LC_ALL:'C'},stdio:[lock.fd,'ignore','ignore'],timeout:1500,
+      })
+      child.once('error',() => resolve(false))
+      child.once('close',code => resolve(code === 0))
+    })
+    if (!acquired) return null
+    const held = await lock.stat()
+    const verify = async () => {
+      const current = await privateFolder(directory)
+      check(current.dev === held.dev && current.ino === held.ino)
+    }
+    await verify()
+    return await work(verify)
+  } finally { await lock.close() }
+}
+
+async function atomic(ctx,report,verify,name,value) {
   const directory = join(ctx.state,'optimization')
   const path = join(directory,name)
   const temporary = path+'.'+randomUUID()
   const payload = JSON.stringify(value)+'\n'
   check(Buffer.byteLength(payload) <= (name === historyName ? 262144 : 1024))
+  await verify()
   const handle = await open(temporary,'wx',0o600)
   try {
     try { await handle.writeFile(payload) } finally { await handle.close() }
     // Recheck the binding, revision and destination after the temporary write.
     if (!await permitted(ctx,report,name)) return null
-    await privateFolder(directory)
+    await verify()
     await rename(temporary,path)
     return value
-  } finally { await unlink(temporary).catch(() => {}) }
+  } finally { await verify().then(() => unlink(temporary)).catch(() => {}) }
 }
 
 export async function recordAudit({context:ctx},report,asOf) {
@@ -252,10 +281,7 @@ export async function recordAudit({context:ctx},report,asOf) {
   if (!await permitted(ctx,report,name)) return null
   const dir = join(ctx.state,'optimization')
   await mkdir(dir,{mode:0o700}).catch(e => { if (e.code !== 'EEXIST') throw e })
-  await privateFolder(dir)
-  const lockPath = join(dir,lockName)
-  const lock = await open(lockPath,'wx',0o600)
-  try {
+  return withAuditLock(dir,async verify => {
     // A later scan may have finished while this one read the checkout.
     // Compare receipt times with the clock after taking the lock.
     const now = asOf ?? Date.now()
@@ -265,16 +291,13 @@ export async function recordAudit({context:ctx},report,asOf) {
     const identity = {layout:ctx.layout,scope:ctx.key}
     const {checkedAt,sha,state,reason} = attempt(report.snapshot,report.checkedAt,now)
     const receipt = {version:1,...identity,checkedAt,sha,state,reason}
-    if (!report.snapshot.clean) return await atomic(ctx,report,attemptName,receipt)
+    if (!report.snapshot.clean) return await atomic(ctx,report,verify,attemptName,receipt)
     const previous = history?.report
     const prior = !history?.legacy && previous && Date.parse(previous.checkedAt) <= now ? previous : null
     const next = observe(prior,report)
-    if (!await atomic(ctx,report,historyName,{...next,...identity,fingerprint:ctx.fingerprint})) return null
-    return await atomic(ctx,report,attemptName,receipt) ? next : null
-  } finally {
-    await lock.close()
-    await unlink(lockPath).catch(() => {})
-  }
+    if (!await atomic(ctx,report,verify,historyName,{...next,...identity,fingerprint:ctx.fingerprint})) return null
+    return await atomic(ctx,report,verify,attemptName,receipt) ? next : null
+  })
 }
 
 // Only the launch path scans. Check for local edits even during the cooldown.

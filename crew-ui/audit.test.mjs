@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {execFile,execFileSync,spawnSync} from 'node:child_process'
+import {execFile,execFileSync,spawn,spawnSync} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {subscribe,unsubscribe} from 'node:diagnostics_channel'
 import {promisify} from 'node:util'
@@ -17,7 +17,7 @@ import {cooldownMs} from './audit-attempt.mjs'
 import {auditGraph} from './audit-graph.mjs'
 import {auditReceipts} from './audit-receipts.mjs'
 import {templateVersion} from './flows.mjs'
-import {readStewardAudit,recordAudit,refreshStewardAudit} from './steward-audit.mjs'
+import {readStewardAudit,recordAudit,refreshStewardAudit,withAuditLock} from './steward-audit.mjs'
 import {createHandler} from './mcp-crew.mjs'
 import {startGlobalUi} from './server.mjs'
 import {workspaceId} from './operator.mjs'
@@ -975,4 +975,79 @@ test('a missing pinned checkout yields an unavailable diagnostic without losing 
   assert.equal(existsSync(p.workspace),false)
   renameSync(renamed,p.workspace)
   assert.equal((await refreshStewardAudit(p.workspace,p.state)).state,'clean')
+})
+
+test('a live writer blocks competitors but an abrupt exit releases the audit lock without cleanup',async t => {
+  const p = separate(t)
+  const sha = p.commit()
+  p.pin(sha)
+  const initial = p.invoke(0,['--record'])
+  const previous = [read(p.history),read(p.failure)]
+  const directory = dirname(p.history)
+  // Simulate the empty marker left by an older build. A new writer neither
+  // relies on it nor removes arbitrary names in the state directory.
+  const abandoned = join(directory,'steward-audit.lock')
+  save(directory,'steward-audit.lock','')
+  const writer = spawn(process.execPath,['--input-type=module','-e',`
+    import {withAuditLock} from './steward-audit.mjs'
+    await withAuditLock(process.argv[1],async verify => {
+      await verify()
+      process.stdout.write('held')
+      // Immediate termination skips the finally block, as on a host crash.
+      process.stdin.once('data',() => process.exit(23))
+      await new Promise(() => {})
+    })
+  `,directory],{cwd:dirname(fileURLToPath(import.meta.url)),timeout:20000,stdio:['pipe','pipe','inherit']})
+  const finished = new Promise(resolve => writer.once('close',resolve))
+  try {
+    const ready = await writer.stdout[Symbol.asyncIterator]().next()
+    assert.equal(String(ready.value),'held')
+    assert.equal(await withAuditLock(directory,() => assert.fail('competing lock')),null)
+    const denied = p.invoke(2,['--record'])
+    assert.equal(denied.recorded,false)
+    assert.equal(denied.recordProblem,'not-recorded')
+    assert.deepEqual([read(p.history),read(p.failure)],previous)
+    assert.deepEqual((await readStewardAudit(p.base)).lastAttempt,initial.lastAttempt)
+  } finally {
+    writer.stdin.end('stop')
+    assert.equal(await finished,23)
+  }
+  const guide = read(join(p.workspace,'AGENTS.md'))
+  save(p.workspace,'AGENTS.md','Local changes')
+  const dirty = await refreshStewardAudit(p.workspace,p.state)
+  assert.equal(dirty.state,'dirty')
+  assert.deepEqual((await readStewardAudit(p.base)).lastAttempt,dirty)
+  assert.equal(read(p.history),previous[0])
+  save(p.workspace,'AGENTS.md',guide)
+  const next = p.invoke(0,['--record'])
+  assert.equal(next.recorded,true)
+  assert.deepEqual(next.snapshot,{clean:true,sha})
+  assert.deepEqual(next.proposals,[])
+  assert.equal(read(abandoned),'')
+  assert.deepEqual(readdirSync(directory).sort(),['steward-audit-attempt.json','steward-audit.json','steward-audit.lock'])
+})
+
+test('the lock helper ignores project search paths and detects replacement of the locked directory',async t => {
+  const p = fixture(t)
+  p.commit()
+  const directory = join(p.root,'.crew/optimization')
+  mkdirSync(directory,{mode:0o700})
+  const before = process.env.PERL5OPT
+  try {
+    process.env.PERL5OPT = '-MNotARealAuditModule'
+    await withAuditLock(directory,async verify => {
+      await verify()
+      renameSync(directory,directory+'.moved')
+      mkdirSync(directory,{mode:0o700})
+      await assert.rejects(verify)
+    })
+    assert.ok(existsSync(directory+'.moved'))
+    assert.equal(p.run('--record').recorded,true)
+    assert.deepEqual(readdirSync(directory+'.moved'),[])
+    assert.deepEqual(readdirSync(directory).sort(),['steward-audit-attempt.json','steward-audit.json'])
+    assert.equal(p.git('status','--porcelain'),'')
+  } finally {
+    if (before === undefined) delete process.env.PERL5OPT
+    else process.env.PERL5OPT = before
+  }
 })

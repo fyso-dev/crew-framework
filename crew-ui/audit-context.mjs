@@ -16,6 +16,7 @@ const owned = info => info?.uid === process.getuid?.() && !(info.mode & 0o022)
 export async function privateFolder(path) {
   const info = await stat(path)
   if (!info?.isDirectory() || !owned(info) || await realpath(path) !== path) stop('unsafe-state')
+  return info
 }
 
 async function canonical(path) {
