@@ -226,8 +226,8 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
     return false
   }
   const statusUrl = env.CREW_MCP_PROJECT_STATUS_URL
-  async function canPublishProjectStatus(discovery=false) {
-    if (!statusUrl || mode !== 'operator' || ticket || !uuidPattern.test(chatSession)) return false
+  async function projectOperator(discovery=false) {
+    if (mode !== 'operator' || ticket || !uuidPattern.test(chatSession)) return false
     if (env.CREW_MCP_OPERATOR_SCOPE) return globalOperator(discovery)
     for (const wait of discovery ? [0,50,100,200,400,500,750] : [0]) {
       if (wait) await delay(wait)
@@ -237,6 +237,17 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
         caller.sessionId === chatSession && (await readProjectChat(state,workspace)).sessions.includes(chatSession)
     }
     return false
+  }
+  const canPublishProjectStatus = async discovery => !!statusUrl && projectOperator(discovery)
+  async function auditReader() {
+    if (ticket) return false
+    if (!steward) return projectOperator()
+    const caller = await resolveCaller({state})
+    if (caller?.kind !== 'claude-session' || caller.adapter !== 'generic' ||
+        !isStewardSession(await stewardSessionNames(state),caller.session)) return false
+    const record = await readLaunchRecord(state,caller.session,caller.sessionId)
+    return record?.steward === true && !record.flowJobId && !record.boardReview &&
+      record.ticket === caller.session && record.sessionId === caller.sessionId && record.root === workspaceReal
   }
   // A new task creates an issue, so a person has to be asking for it now. The turn's own record says who started it:
   // `attended`, `unattended`, or `unproven` for anything that cannot show either. Null means no record yet.
@@ -437,9 +448,8 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
             return text({...base, adapter:await adapterStatus(workspace, at, target.cwd, await withoutIssueToken(state, env))})
           }
           const ui = await readUiState(state, project)
-          const projectWide = !ticket && (steward || (mode === 'operator' &&
-            (!env.CREW_MCP_OPERATOR_SCOPE || await globalOperator().catch(() => false))))
-          const audit = projectWide ? await readStewardAudit(workspaceReal) : null
+          const projectWide = !Object.keys(args).length && await auditReader().catch(() => false)
+          const audit = projectWide ? await readStewardAudit(workspaceReal,state) : null
           return text({project:basename(workspace), workspace, etendo, ...(audit ? {audit} : {}), launchAdapters:adapters.ids(), ...(etendo ? {readyTickets:await readyLaunchTickets(workspace), staleTasks:(await taskLocks(state)).filter(item => item.state === 'stale').map(({ticket:at, kind, cause, pid, sessionId}) => ({ticket:at, kind, cause, pid, sessionId})),
               unacknowledgedStale:(await staleRecords(state)).map(({ticket:at, kind, cause, detectedAt}) => ({ticket:at, kind, cause, detectedAt}))} : {}),
             page:{connected:Boolean(ui?.fresh), selectedTicket:ui?.fresh ? ui.ticket : null, tickets:ui?.fresh ? ui.tickets : []}, ...await queueField(null)})

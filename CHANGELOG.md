@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add the [Steward audit](docs/audit.md). `crew audit --json` inspects a clean revision. Steward sessions and `--record` save bounded local observations, recurring proposals and available measurements per accepted product for **Estado** and project-wide `crew_status`. Existing permissions and gates stay in force.
+- Add the [Steward audit](docs/audit.md). `crew audit --json` inspects a clean revision. Steward sessions and `--record` save bounded local observations, recurring proposals and available measurements per accepted product for **Estado** and project-wide `crew_status`. A separate private state root can be bound to an owner-selected checkout and exact revision. The UI and verified project-wide MCP report the last attempt separately from historical evidence, without running Git on reads. Existing permissions and gates stay in force.
 
 - **Costos**, a new dashboard view after **Token Saver**, shows what each task cost: total, average per delivered ticket, what blocked or failed attempts, rejections apart, stages repeated after passing and undelivered tickets cost, which tickets are unusually expensive, and a breakdown by stage, model, ticket and attempt, for all time, today, yesterday, the last 7 or 30 days or chosen dates, and for one stage or all. A period or a stage counts only its own attempts. It is what Claude Code reports, not a subscription invoice, and it does not count the operator chat or sessions outside the flows. See the [dashboard guide](crew-ui/INDEX.md#costs-view).
 

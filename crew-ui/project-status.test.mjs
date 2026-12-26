@@ -36,7 +36,7 @@ test('project status publishes to private state and serves the latest Markdown a
   const path = mount(first.workspace)
   const endpoint = origin + path + 'project-status'
   const url = projectStatusUrl(origin,path)
-  const empty = {markdown:null,updatedAt:null}
+  const empty = {markdown:null,updatedAt:null,audit:{layout:'unknown',lastAttempt:null,localChanges:'unchecked',reportExpired:null}}
   assert.deepEqual(await (await fetch(endpoint)).json(),empty)
   assert.match(await (await fetch(url)).text(),/href="#view=project-status"/)
 
@@ -133,14 +133,22 @@ test('status view builds a stable link and renders the latest report through the
   const health = document.querySelector('#project-audit')
   const rendered = () => JSON.stringify(health.children)
   assert.match(rendered(),/Sin auditoría registrada/)
-  audit = {snapshot:{sha:'a'.repeat(40)},checkedAt:'2026-12-20T12:00:00.000Z',headMatches:false,
+  audit = {snapshot:{sha:'a'.repeat(40)},checkedAt:'2026-12-20T12:00:00.000Z',layout:'separate',
+    lastAttempt:{checkedAt:'2026-12-20T12:12:00.000Z',state:'dirty',reason:'dirty',sha:'a'.repeat(40),expired:true,message:'Hay cambios sin confirmar.'},
     rows:[{title:'Seguridad',static:'gap',findings:[{id:'policy-empty',level:'gap',message:'PR #109',priority:'P1'}],
       evidence:[],declaration:{kind:'skip',state:'current',on:'2026-12-20'},runtime:{state:'unknown',receipts:[],findings:[]}}],
     proposals:[],coverage:{},batches:[{queue:'queue',plan:'plan',model:'model',through:'last',at:'2026-12-20T09:00:00.000Z',accepted:2,assessed:1,
       perAccepted:{interventions:null,rescues:null,humanSeconds:null,retries:0.5,executionMs:47,costUSD:null}}]}
   await context.loadProjectStatus()
-  for (const expected of ['HEAD cambió','PR #109','Excepción','Ejecución sin comprobar','Costo sin dato','Reintentos 0,5'])
+  for (const expected of ['Último intento','Hay cambios sin confirmar','Última auditoría completa','mismo commit',
+    'siguen sin verificar','estado privado vinculado','Requiere actualización','PR #109','Excepción','Ejecución sin comprobar','Costo sin dato','Reintentos 0,5'])
     assert.ok(rendered().includes(expected),expected)
+  assert.doesNotMatch(rendered(),/Mismo HEAD|HEAD cambió/)
+  audit = {lastAttempt:{state:'unsupported',reason:'linked-worktree',message:'Usa un clon regular.',checkedAt:'2026-12-20T12:15:00.000Z'}}
+  await context.loadProjectStatus()
+  assert.match(rendered(),/Usa un clon regular/)
+  assert.match(rendered(),/Sin informe completo/)
+  assert.doesNotMatch(rendered(),/PR #109|Reintentos 0,5/)
   assert.equal(document.querySelector('#project-status-feedback').textContent,'')
   await document.querySelector('#project-status-copy').onclick()
   assert.equal(copied,location.href)

@@ -54,7 +54,7 @@ Only the owner can run or reject a proposal. Do not launch the decision command,
 
 Use the live `tools/list` and the current human grant together. No listed Crew method merges a PR or writes an issue tracker or project board.
 
-For an audit, see the [supervisor procedure](../../docs/audit.md#steward-and-the-supervisor). Project-wide operators and Steward can inspect the optional `audit` field of `crew_status({})`. Confirm its revision, age and coverage, then check the original evidence. A bound development supervisor keeps its task scope. Leave a finding open until the relevant check and independent review have been verified on the new revision.
+For an audit, see the [supervisor procedure](../../docs/audit.md#steward-and-the-supervisor). Verified project-wide operators and Steward can inspect the optional `audit` field of `crew_status({})`. Read the latest attempt and its reason first. Confirm the last complete report's date, revision, coverage and source binding, then check the original evidence. A matching SHA alone leaves local edits unverified. A bound development supervisor keeps its task scope. Leave a finding open until the relevant check and independent review have been verified on the new revision.
 
 - **All roles** can use `human_action_propose`. No MCP tool accepts a decision on a human action.
 - **Operator, all projects** — `crew_status`, `ui_snapshot`, `ui_select_ticket`, `ui_select_session`, `ui_set_live`, `crew_start_project_session`, `crew_continue_project_session`. Page controls request a view change, not a workflow transition. Read the page back.

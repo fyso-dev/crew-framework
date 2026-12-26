@@ -605,6 +605,7 @@ details[open] > summary .more::before { content:"Ocultar"; }
 #project-status-document > :first-child { margin-top:0; }
 #project-status-document > :last-child { margin-bottom:0; }
 #project-audit { gap:12px; overflow-wrap:anywhere; line-height:1.45; container-type:inline-size; }
+#project-audit .board-toolbar .pill { white-space:normal; height:auto; min-height:24px; padding:4px 10px; }
 #project-audit summary { cursor:pointer; font-weight:600; color:var(--fy-accent); }
 #project-audit summary + * { margin-top:8px; }
 #project-audit .audit-gap { background:var(--fy-warn-bg); color:var(--fy-warn); border-radius:var(--fy-r2); padding:9px 12px; }
@@ -2059,23 +2060,48 @@ function renderProjectAudit(report) {
   const title = element('div', undefined, 'board-toolbar');
   title.append(element('h2', 'Salud del proyecto'));
   projectAudit.append(title);
-  if (!report || report.unavailable) {
-    projectAudit.append(element('p', report ? 'No se pudo verificar la auditoría guardada.'
-      : 'Sin auditoría registrada. Steward la guarda al iniciar una sesión con la copia limpia. También puedes usar crew audit --record.', 'muted'));
+  const last = report?.lastAttempt;
+  if (!last && !report?.snapshot) {
+    projectAudit.append(element('p', 'Sin auditoría registrada. Inicia Steward o ejecuta crew audit --record desde la copia de código.', 'muted'));
     return;
   }
-  const {snapshot,checkedAt,rows,proposals,batches,coverage,headMatches} = report;
-  const elapsed = Date.now() - Date.parse(checkedAt);
-  const age = elapsed < 0 ? 'fecha futura' : elapsed < 60000 ? 'hace menos de un minuto' : elapsed < 3600000
-    ? 'hace ' + Math.floor(elapsed/60000) + ' min' : elapsed < 86400000 ? 'hace ' + Math.floor(elapsed/3600000) + ' h'
-      : 'hace ' + Math.floor(elapsed/86400000) + ' d';
-  const revision = headMatches === null ? 'HEAD sin verificar' : headMatches ? 'Mismo HEAD' : 'HEAD cambió';
-  title.append(element('span', revision, headMatches ? 'pill' : 'pill warn'));
-  const info = element('p', 'Auditoría de Steward · ' + flowDate(checkedAt) + ' · ' + age + ' · ', 'muted');
-  const ref = element('code', snapshot.sha.slice(0,12));
-  ref.title = snapshot.sha;
-  info.append(ref);
-  projectAudit.append(info);
+  const age = at => {
+    const elapsed = Date.now() - Date.parse(at);
+    return elapsed < 0 ? 'fecha futura' : elapsed < 60000 ? 'hace menos de un minuto' : elapsed < 3600000
+      ? 'hace ' + Math.floor(elapsed/60000) + ' min' : elapsed < 86400000 ? 'hace ' + Math.floor(elapsed/3600000) + ' h'
+        : 'hace ' + Math.floor(elapsed/86400000) + ' d';
+  };
+  const stamp = (label,at,sha) => {
+    const info = element('p', label + (at ? ' · ' + flowDate(at) + ' · ' + age(at) : ''), 'audit-meta');
+    if (sha) {
+      const ref = element('code', sha.slice(0,12));
+      ref.title = sha;
+      info.append(' · ',ref);
+    }
+    projectAudit.append(info);
+  };
+  const states = {clean:'Copia limpia al comprobar',dirty:'Cambios locales',unsupported:'Sin cobertura',unavailable:'No disponible'};
+  if (last) {
+    const flag = last.expired && last.checkedAt ? ' · Requiere actualización' : '';
+    title.append(element('span', states[last.state]+flag, 'pill' + (last.expired || last.state !== 'clean' ? ' warn' : '')));
+    stamp('Último intento',last.checkedAt,last.sha);
+    if (last.reason) projectAudit.append(element('p', last.message, 'audit-gap'));
+  }
+  if (!report.snapshot) {
+    projectAudit.append(element('p', 'Sin informe completo para esta copia.', 'muted'));
+    return;
+  }
+  const {snapshot,checkedAt,rows,proposals,batches,coverage} = report;
+  const historical = last?.state !== 'clean' || last.checkedAt !== checkedAt || report.reportExpired;
+  if (historical && last?.state !== 'clean')
+    stamp('Última auditoría completa' + (report.reportExpired ? ' · Requiere actualización' : ''),checkedAt,snapshot.sha);
+  const same = last?.state !== 'clean' && last?.sha === snapshot.sha;
+  projectAudit.append(element('p', (same ? 'Ambos intentos corresponden al mismo commit. ' : '') +
+    'Los cambios locales posteriores a la comprobación siguen sin verificar. Actualizar solo vuelve a leer el registro.', 'muted'));
+  if (report.bindingChanged)
+    projectAudit.append(element('p', 'El commit configurado cambió desde este informe. Vuelve a comprobar la copia.', 'audit-gap'));
+  if (report.layout === 'separate')
+    projectAudit.append(element('p', 'Código versionado · Configuración, roles y recibos del estado privado vinculado.', 'audit-meta'));
   const where = f => (f.flow ? ' · Flujo ' + f.flow : '') + (f.step ? ' · Etapa ' + f.step : '') + (f.line ? ' · Línea ' + f.line : '');
   const findings = row => [...row.findings, ...row.runtime.findings];
   const gaps = rows.flatMap(r => findings(r).filter(f => f.level === 'gap')).sort((a,b) =>
@@ -2090,13 +2116,13 @@ function renderProjectAudit(report) {
   detail.append(element('summary', 'Evidencia de los nueve aspectos · ' + gaps.length +
     (gaps.length === 1 ? ' hallazgo' : ' hallazgos') + ' · ' + unknown + ' sin determinar'));
   detail.append(element('p', 'El informe corresponde a la copia limpia de esa fecha. Una declaración o configuración por sí sola no demuestra ejecución.', 'muted'));
-  const states = {unknown:'Sin determinar',gap:'Pendiente',pass:'Evidencia estática'};
+  const evidenceLabels = {unknown:'Sin determinar',gap:'Pendiente',pass:'Evidencia estática'};
   const outcomes = {approved:'Revisión independiente',passed:'QA aprobada',unverified:'Recibo sin verificar',
     'different-head':'Otro HEAD','same-role':'Mismo rol','same-session':'Misma sesión'};
   for (const row of rows) {
     const entry = element('div', undefined, 'audit-row');
     const label = element('div'), body = element('div');
-    label.append(element('strong', row.title), element('span', states[row.static], 'pill' + (row.static === 'gap' ? ' warn' : '')));
+    label.append(element('strong', row.title), element('span', evidenceLabels[row.static], 'pill' + (row.static === 'gap' ? ' warn' : '')));
     for (const f of findings(row)) body.append(element('span', f.message + where(f)));
     const sources = [...new Set([...row.evidence.map(e => e.source + (e.line ? ':'+e.line : '')), ...findings(row).map(f => f.source)])];
     if (sources.length) body.append(element('span', sources.join(' · '), 'audit-meta'));
@@ -2113,12 +2139,12 @@ function renderProjectAudit(report) {
   projectAudit.append(detail);
   if (proposals.length) {
     const list = element('details');
-    list.append(element('summary', 'Propuestas para revisión · ' + proposals.length));
+    list.append(element('summary', (historical ? 'Propuestas del informe anterior · ' : 'Propuestas para revisión · ') + proposals.length));
     for (const p of proposals) {
       const plan = element('div', undefined, 'audit-plan');
       plan.append(element('strong', p.priority + ' · ' + p.owner + where(p.finding)),
         element('p', p.action), element('p', 'Criterio de aceptación · ' + p.check),
-        element('span', (p.current ? 'Pendiente de revisión' : 'Volver a comprobar') + ' · ' + p.finding.source + ' · ' +
+        element('span', (p.current && !historical ? 'Pendiente de revisión' : 'Volver a comprobar') + ' · ' + p.finding.source + ' · ' +
           p.evidence.map(e => e.sha.slice(0,12) + (e.attempt ? ' · Intento ' + e.attempt : '')).join(' → '), 'audit-meta'));
       list.append(plan);
     }

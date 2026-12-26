@@ -1154,8 +1154,8 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       if (req.url === '/project-status') {
         try {
           const status = await readProjectStatus({workspace,state})
-          const audit = await readStewardAudit(workspace)
-          return send(200,'application/json; charset=utf-8',JSON.stringify({...status,...(audit ? {audit} : {})}))
+          const audit = await readStewardAudit(workspace,state)
+          return send(200,'application/json; charset=utf-8',JSON.stringify({...status,audit}))
         }
         catch { return send(503,'application/json; charset=utf-8',JSON.stringify({error:'No se pudo leer el estado del proyecto.'})) }
       }

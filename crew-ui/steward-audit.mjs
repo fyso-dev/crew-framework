@@ -1,17 +1,21 @@
 // A bounded, private record of observations. Only the host on a Steward
 // launch or an explicit CLI --record writes. UI and MCP reads never refresh it.
 import {randomUUID} from 'node:crypto'
-import {lstat,mkdir,open,realpath,rename,unlink} from 'node:fs/promises'
+import {lstat,mkdir,open,rename,unlink} from 'node:fs/promises'
 import {join} from 'node:path'
 import {readEvidenceFile} from './delivery-evidence.mjs'
-import {auditHead,mayRecord} from './audit-snapshot.mjs'
+import {auditHead,mayRecord,readSnapshot} from './audit-snapshot.mjs'
+import {auditState,diagnosticHome,privateFolder,readScope,revision,stillBound} from './audit-context.mjs'
+import {attempt,expired,provenance,validDate} from './audit-attempt.mjs'
 import {explain,rows,rules,runtime} from './audit-rules.mjs'
 
-const parts = ['.crew','optimization','steward-audit.json']
+const historyName = 'steward-audit.json'
+const attemptName = 'steward-audit-attempt.json'
+const lockName = 'steward-audit.lock'
 const limit = 12
-const sha = value => typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value)
+const sha = revision
 const token = value => typeof value === 'string' && /^[a-f0-9]{16}$/.test(value)
-const date = value => typeof value === 'string' && new Date(value).toISOString() === value
+const date = validDate
 const check = ok => { if (!ok) throw Error('Invalid local audit') }
 const sources = new Set(['AGENTS.md','.crew/goal.md','.crew/purpose.md','.crew/flows.json','.crew/workflow.json',
   'core/roles/system.md','core/roles/SOUL.md','core/constitution.md','core/delegation.md','.mcp.json','Git',
@@ -127,66 +131,171 @@ export function observe(previous,report) {
   return {...current,proposals}
 }
 
-async function stored(workspace) {
-  const raw = await readEvidenceFile(workspace,parts)
-  if (raw === null) return null
-  const file = await lstat(join(workspace,...parts))
-  check(file.isFile() && file.uid === process.getuid?.() && !(file.mode & 0o077))
-  const input = JSON.parse(raw)
+function historical(input) {
   const report = boundedReport(input)
   const current = new Set(gaps(report).map(key))
   const proposals = input.proposals.slice(0,limit).map(p => {
     const active = current.has(key(location(p.finding))) && p.evidence[1].sha === report.snapshot.sha
+    check(Date.parse(p.evidence[0].checkedAt) <= Date.parse(p.evidence[1].checkedAt) &&
+      Date.parse(p.evidence[1].checkedAt) <= Date.parse(report.checkedAt))
     return proposal(p.finding,p.evidence[0],p.evidence[1],active)
   })
   return {...report,proposals}
 }
 
-export async function readStewardAudit(workspace) {
+async function stored(ctx,name) {
+  const parts = ['.crew','optimization',name]
+  const raw = await readEvidenceFile(ctx.base,parts,name === historyName ? 262144 : 1024)
+  if (raw === null) return null
+  const file = await lstat(join(ctx.base,...parts))
+  check(file.isFile() && file.uid === process.getuid?.() && !(file.mode & 0o077))
+  await privateFolder(join(ctx.state,'optimization'))
+  const input = JSON.parse(raw)
+  const layout = input.layout ?? 'project'
+  // A deliberately re-bound project starts a fresh sequence. Never carry
+  // another checkout's history, proposals or cooldown into the new one.
+  if (ctx.key && ['unbound','separate'].includes(ctx.layout) && ['unbound','separate'].includes(layout) &&
+      typeof input.scope === 'string' && /^[a-f0-9]{64}$/.test(input.scope) && input.scope !== ctx.key) return null
+  const {key,expected} = await readScope(ctx,layout)
+  // A failed attempt in the new scope must remain visible even when an
+  // untouched last complete report belongs to the previous checkout.
+  if (layout === 'separate' && name === historyName && input.scope !== key &&
+      typeof input.scope === 'string' && /^[a-f0-9]{64}$/.test(input.scope)) return null
+  // Pre-diagnostic reports have no private workspace association.
+  const legacy = name === historyName && input.layout === undefined && input.scope === undefined
+  check(legacy || input.scope === key)
+  check(!ctx.key || key === ctx.key)
+  if (name === historyName) {
+    check(layout !== 'unbound')
+    const report = historical(input)
+    return {report,layout,expected,fingerprint:input.fingerprint,legacy}
+  }
+  check(input.version === 1 && date(input.checkedAt) && (input.sha === null || sha(input.sha)))
+  const diagnostic = attempt({sha:input.sha,clean:input.state === 'clean',reason:input.reason},input.checkedAt,Date.parse(input.checkedAt))
+  check(diagnostic.reason === input.reason && diagnostic.state === input.state)
+  return {diagnostic,layout}
+}
+
+// An unsuccessful check writes only the small diagnostic. If a successful
+// writer stops between the two atomic replacements, the newer report wins.
+async function latest(ctx,now) {
+  let receipt, invalidAttempt = false
+  try { receipt = await stored(ctx,attemptName) }
+  catch (error) {
+    if (ctx.key) throw error
+    invalidAttempt = true
+  }
+  // A private home without a source pin can expose only its diagnosis.
+  const history = receipt?.layout === 'unbound' ? null : await stored(ctx,historyName)
+  const report = history?.report
+  const seen = receipt?.diagnostic
+  const clean = report && attempt(report.snapshot,report.checkedAt,now)
+  let last = clean
+  if (seen && (!clean || seen.checkedAt >= clean.checkedAt)) {
+    if (seen.state === 'clean') check(seen.sha === clean?.sha && seen.checkedAt === clean.checkedAt)
+    else last = attempt(seen,seen.checkedAt,now)
+  }
+  if (invalidAttempt) last = attempt({reason:'invalid-record'},null,now)
+  const bindingChanged = history?.expected && history.expected !== report.snapshot.sha
+  const reportExpired = report ? !!bindingChanged || expired(report.checkedAt,now) : null
+  const view = {...report,layout:history?.layout ?? receipt?.layout ?? 'unknown',
+    lastAttempt:last ?? null,localChanges:'unchecked',reportExpired}
+  if (report) view.provenance = provenance(history.layout)
+  if (bindingChanged) view.bindingChanged = true
+  if (invalidAttempt) view.unavailable = true
+  if (report && (last.state !== 'clean' || reportExpired))
+    view.proposals = report.proposals.map(p => ({...p,current:false}))
+  return {history,view}
+}
+
+export async function readStewardAudit(workspace,state = join(workspace,'.crew'),now = Date.now()) {
   try {
-    const report = await stored(workspace)
-    if (!report) return null
-    const head = await auditHead(workspace)
-    if (head && !await mayRecord(workspace,head)) return {unavailable:true}
-    return {...report,headMatches:head ? head === report.snapshot.sha : null}
-  } catch { return {unavailable:true} }
+    const ctx = await auditState(workspace,state)
+    await privateFolder(ctx.state)
+    return (await latest(ctx,now)).view
+  } catch {
+    return {unavailable:true,layout:'unknown',lastAttempt:attempt({reason:'invalid-record'},null,now),
+      localChanges:'unchecked',reportExpired:null}
+  }
 }
 
-async function privateFolder(path) {
-  const info = await lstat(path)
-  check(info.isDirectory() && info.uid === process.getuid?.() && !(info.mode & 0o022))
+async function permitted(ctx,report,name) {
+  await privateFolder(ctx.state)
+  if (ctx.diagnosticOnly) return name === attemptName && !report.snapshot.clean && await stillBound(ctx)
+  if (ctx.layout === 'separate') {
+    if (!await stillBound(ctx,report.snapshot.clean ? ctx.fingerprint : null)) return false
+    return !report.snapshot.clean || (report.snapshot.sha === ctx.pin.sha && await auditHead(ctx.workspace) === ctx.pin.sha)
+  }
+  return !!report.snapshot.sha && await mayRecord(ctx.workspace,report.snapshot.sha,[...new Set([name,attemptName,lockName])])
 }
 
-export async function recordAudit(workspace,report) {
-  if (!report.snapshot.clean || !await mayRecord(workspace,report.snapshot.sha)) return null
-  const root = await realpath(workspace)
-  const path = join(root,...parts)
-  const dir = join(root,'.crew','optimization')
-  await privateFolder(join(root,'.crew'))
-  await mkdir(dir,{mode:0o700}).catch(e => { if (e.code !== 'EEXIST') throw e })
-  await privateFolder(dir)
-  const previous = await stored(root)
-  const next = observe(previous,report)
+async function atomic(ctx,report,name,value) {
+  const directory = join(ctx.state,'optimization')
+  const path = join(directory,name)
   const temporary = path+'.'+randomUUID()
-  const payload = JSON.stringify(next)+'\n'
-  check(Buffer.byteLength(payload) <= 262144)
+  const payload = JSON.stringify(value)+'\n'
+  check(Buffer.byteLength(payload) <= (name === historyName ? 262144 : 1024))
   const handle = await open(temporary,'wx',0o600)
   try {
     try { await handle.writeFile(payload) } finally { await handle.close() }
-    // The branch or ignore rule may have changed during the scan.
-    if (!await mayRecord(root,report.snapshot.sha)) return null
-    await privateFolder(dir)
+    // Recheck the binding, revision and destination after the temporary write.
+    if (!await permitted(ctx,report,name)) return null
+    await privateFolder(directory)
     await rename(temporary,path)
+    return value
   } finally { await unlink(temporary).catch(() => {}) }
-  return next
 }
 
-export async function refreshStewardAudit(workspace) {
-  // One observation per launch at most. Avoid polling the same revision
-  // inside the same ten-minute window, even across separate MCP processes.
-  const previous = await readStewardAudit(workspace)
-  const age = Date.now()-Date.parse(previous?.checkedAt)
-  if (previous?.headMatches && age >= 0 && age < 600000) return
-  const {audit} = await import('./audit.mjs')
-  await recordAudit(workspace,await audit(workspace))
+export async function recordAudit({context:ctx},report,asOf) {
+  if (!ctx || !date(report.checkedAt) || Date.parse(report.checkedAt) > (asOf ?? Date.now())) return null
+  const name = report.snapshot.clean ? historyName : attemptName
+  if (!await permitted(ctx,report,name)) return null
+  const dir = join(ctx.state,'optimization')
+  await mkdir(dir,{mode:0o700}).catch(e => { if (e.code !== 'EEXIST') throw e })
+  await privateFolder(dir)
+  const lockPath = join(dir,lockName)
+  const lock = await open(lockPath,'wx',0o600)
+  try {
+    // A later scan may have finished while this one read the checkout.
+    // Compare receipt times with the clock after taking the lock.
+    const now = asOf ?? Date.now()
+    const {history,view} = await latest(ctx,now)
+    const last = view.lastAttempt
+    if (last && last.checkedAt >= report.checkedAt && Date.parse(last.checkedAt) <= now) return null
+    const identity = {layout:ctx.layout,scope:ctx.key}
+    const {checkedAt,sha,state,reason} = attempt(report.snapshot,report.checkedAt,now)
+    const receipt = {version:1,...identity,checkedAt,sha,state,reason}
+    if (!report.snapshot.clean) return await atomic(ctx,report,attemptName,receipt)
+    const previous = history?.report
+    const prior = !history?.legacy && previous && Date.parse(previous.checkedAt) <= now ? previous : null
+    const next = observe(prior,report)
+    if (!await atomic(ctx,report,historyName,{...next,...identity,fingerprint:ctx.fingerprint})) return null
+    return await atomic(ctx,report,attemptName,receipt) ? next : null
+  } finally {
+    await lock.close()
+    await unlink(lockPath).catch(() => {})
+  }
+}
+
+// Only the launch path scans. Check for local edits even during the cooldown.
+// Reuse a recent complete result only for the same clean inputs, never after
+// an intervening failed attempt, a clock reversal or a changed private graph.
+export async function refreshStewardAudit(workspace,state = join(workspace,'.crew'),asOf) {
+  const now = asOf ?? Date.now()
+  const input = await readSnapshot(workspace,state)
+  try {
+    if (!input.context && input.snapshot.reason === 'binding-required')
+      input.context = await diagnosticHome(workspace,state).catch(() => null)
+    if (input.snapshot.clean) {
+      const {history,view} = await latest(input.context,now)
+      if (view.lastAttempt?.state === 'clean' && !view.reportExpired && !history.legacy &&
+          view.snapshot.sha === input.snapshot.sha && history.fingerprint === input.context.fingerprint)
+        return view.lastAttempt
+    }
+    const {auditSnapshot} = await import('./audit.mjs')
+    const report = await auditSnapshot(input,now)
+    if (await recordAudit(input,report,asOf)) return report.lastAttempt
+    if (!report.snapshot.clean) return report.lastAttempt
+  } catch { /* Non-blocking. Never include exception text or local paths. */ }
+  return attempt({reason:'not-recorded'},new Date(now).toISOString(),now)
 }

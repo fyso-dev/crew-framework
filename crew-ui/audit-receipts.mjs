@@ -12,6 +12,7 @@ import {templateVersion} from './flows.mjs'
 import {daguComplete} from './flow-policy.mjs'
 import {identityPattern,uuidPattern} from './operator.mjs'
 import {pointer} from './audit-graph.mjs'
+import {digest as workspaceDigest} from './audit-context.mjs'
 
 const lines = raw => raw.split('\n').filter(s => s.trim()).map(JSON.parse)
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
@@ -149,7 +150,8 @@ async function list(root,folder,suffix) {
   return names.sort()
 }
 
-export async function auditReceipts({root,files,snapshot}) {
+export async function auditReceipts({root:workspace,files,snapshot,context}) {
+  const root = context?.base ?? workspace
   const receipts = [], batches = []
   const coverage = {unreadable:0,omitted:0,incomparable:0,omittedFindings:0}
   let budget = 16*1024*1024
@@ -188,6 +190,10 @@ export async function auditReceipts({root,files,snapshot}) {
     outcomes ??= lines(await history('tasks.jsonl') ?? '')
     rejected ??= await vetoes()
     const events = lines(await history(name+'.events.jsonl'))
+    if (context?.layout === 'separate' && events[0]?.workspace !== workspaceDigest(workspace)) {
+      coverage.incomparable++
+      return
+    }
     const cursor = JSON.parse(await history(name+'.events.head'))
     const raw = await read('history',name+'.measurements.json',262144)
     const data = raw === null ? null : JSON.parse(raw)

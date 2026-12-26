@@ -8,6 +8,7 @@ import {access,lstat,open,opendir,realpath} from 'node:fs/promises'
 import {join, sep} from 'node:path'
 import {promisify} from 'node:util'
 import {readEvidenceFile} from './delivery-evidence.mjs'
+import {auditContext,checkSource,privateInputs} from './audit-context.mjs'
 
 const execute = promisify(execFile)
 const maxFiles = 10000, maxBytes = 128 * 1024 * 1024
@@ -21,7 +22,9 @@ const gitEnvironment = {
 }
 
 async function gitReader(root, deadline) {
-  if (!(await stat(join(root,'.git')))?.isDirectory()) stop('git-directory-required')
+  const metadata = await stat(join(root,'.git'))
+  if (metadata?.isFile()) stop('linked-worktree')
+  if (!metadata?.isDirectory()) stop('git-directory-required')
   for (const name of ['config','config.worktree','HEAD','index','objects','objects/info','objects/info/alternates',
     'commondir','refs','refs/heads','packed-refs','info','info/exclude']) {
     const info = await stat(join(root,'.git',name))
@@ -123,17 +126,22 @@ async function readBlob(root, file, mode, oid, budget) {
 
 // Only return content after the complete comparison. Unknown is different
 // from a dirty checkout, and neither provides a basis for findings.
-export async function readSnapshot(workspace) {
-  let sha = null
+export async function readSnapshot(workspace,state = join(workspace,'.crew')) {
+  let sha = null, context
   try {
-    const root = await realpath(workspace)
-    if (!(await stat(join(root,'.crew')))?.isDirectory()) stop('unsupported-state')
+    if (state === join(workspace,'.crew') && (await stat(join(workspace,'.git')))?.isFile())
+      stop('linked-worktree')
+    context = await auditContext(workspace,state)
+    const root = context.workspace
+    if (context.pin) await checkSource(root)
     const deadline = Date.now()+8000
     const git = await gitReader(root,deadline)
     const head = async () => (await git('rev-parse','--verify','HEAD^{commit}')).trim()
     const revision = await head()
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision)) stop('no-head')
     sha = revision
+    if (context.pin && context.pin.sha !== sha) stop('different-head')
+    if (context.layout === 'separate' && await stat(join(root,'.crew'))) stop('ambiguous-state')
     const tree = (await git('ls-tree','-rz',sha)).split('\0').filter(Boolean)
     if (tree.length > maxFiles) stop('limit')
     const entries = tree.map(row => {
@@ -153,7 +161,11 @@ export async function readSnapshot(workspace) {
       files.set(file,await readBlob(root,file,mode,oid,budget))
     }
     const remote = Boolean((await git('remote')).trim())
-    await checkConfiguration(root,files)
+    if (context.layout === 'separate') {
+      const privateState = await privateInputs(context)
+      context.fingerprint = privateState.fingerprint
+      for (const [file,content] of privateState.files) files.set(file,content)
+    } else await checkConfiguration(root,files)
     for (const [path,info] of budget.verified) {
       if (Date.now() >= deadline) stop('limit')
       const current = await stat(path)
@@ -161,17 +173,20 @@ export async function readSnapshot(workspace) {
     }
     await checkIndex()
     if (await head() !== sha) stop('changed')
-    return {snapshot:{sha,clean:true},files,remote,root}
+    return {snapshot:{sha,clean:true},files,remote,root,context}
   } catch (error) {
-    return {snapshot:{sha,clean:error.reason === 'dirty' ? false : null,reason:error.reason ?? 'unavailable'}}
+    return {snapshot:{sha,clean:error.reason === 'dirty' ? false : null,reason:error.reason ?? 'unavailable'},context}
   }
 }
 
 // A local observation must never turn into a tracked file or dirty a project.
-export async function mayRecord(workspace,sha) {
+export async function mayRecord(workspace,sha,names) {
   try {
     const git = await gitReader(await realpath(workspace),Date.now()+1500)
-    await git('check-ignore','-q','--','.crew/optimization/steward-audit.json')
+    const files = names.map(name => '.crew/optimization/'+name)
+    const ignored = new Set((await git('check-ignore','--',...files)).split('\n'))
+    if (!files.every(file => ignored.has(file))) return false
+    if (await git('ls-tree','-r','--name-only','HEAD','--',...files)) return false
     return (await git('rev-parse','--verify','HEAD^{commit}')).trim() === sha
   } catch { return false }
 }

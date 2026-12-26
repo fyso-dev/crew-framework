@@ -8,9 +8,57 @@ crew audit --state-root /path/to/project --json
 crew audit --record --json
 ```
 
-From a source checkout, substitute `node crew.mjs` for `crew`. The first two commands write nothing, including to the session log and Git index. Without `--json` the CLI prints a short report. `--record` additionally requests a private observation. Findings leave the exit code at 0. An unavailable snapshot, invalid invocation or refused recording exits with 2. Check `snapshot.clean` and `recorded` when requested. Do not make this command a gate.
+From a source checkout, substitute `node crew.mjs` for `crew`. A read writes nothing, including to the session log and Git index. Without `--json` the CLI prints a short report. Findings leave the exit code at 0. An unevaluable snapshot, invalid invocation or refused recording exits with 2. Do not make this command a gate.
 
-Open **Estado → Salud del proyecto** in the existing dashboard. **Actualizar** reads the saved observation and compares its SHA with HEAD. “Mismo HEAD” says only that the two commit IDs match. The report describes the clean copy on the displayed date. Uncommitted edits since then need a fresh check. The operator's published report remains separate.
+Open **Estado → Salud del proyecto**. The panel and a verified project-wide `crew_status({})` show the same observation. **Actualizar** reads private records. It runs no Git commands. The operator's published report remains separate.
+
+- `lastAttempt` has a UTC `checkedAt`, optional SHA, state, bounded reason, message and expiry. `clean` describes the code at that time. `dirty` means local changes were detected. `unsupported` identifies a layout or binding that could not be evaluated. `unavailable` covers failed reads, invalid records or inconsistent dates. A null attempt means there is no saved observation for this scope.
+- The status fields `snapshot`, `checkedAt`, `rows` and `proposals` describe the last **complete** audit, when available. Inspect its date separately. A newer unsuccessful attempt leaves that file intact and marks its candidates for rechecking. A changed private revision pin also expires the report. Even two identical commit IDs cannot establish the state of uncommitted files. `localChanges: "unchecked"` applies to changes since the recorded check.
+- The CLI reports the requested scan directly. With `--record`, check `attemptRecorded` for a saved attempt and `recorded` for a saved complete report. On an unevaluable scan, all nine rows stay unknown. A diagnostic alone can be saved only in verified private storage.
+
+## Choosing the project and source
+
+For one regular Git checkout, keep the project's versioned Crew inputs in its existing `.crew`. An ignored local role or policy makes coverage unknown. Runtime receipts stay private and outside version control.
+
+For a separate private Crew project, start with an owner-selected **regular clone** and an existing private state root. The source supplies versioned code, instructions and project tooling. The state root supplies `.crew/config.json`, Goal, purpose, roles, templates, policy and local runtime receipts. `provenance` distinguishes these in a complete report. The SHA identifies only the code. Crew checks the private inputs for changes during the scan and before recording. It never copies them into Git.
+
+1. Select a private state root outside Git, distinct from the source. Use canonical directories controlled by the owner and a private, single-link `.crew/config.json` (mode `0600`). The source must have no `.crew`, including ignored overrides. Do not move, commit or weaken the protection of existing private files to meet these conditions.
+2. Verify the intended commit independently. From the trusted clone, the following read-only example prints the two directory fingerprints. Pass the parent of `.crew` as the state root. The fingerprints use the UTF-8 canonical absolute paths with no trailing slash or newline.
+
+   ```sh
+   node --input-type=module - . /private/project <<'NODE'
+   import {createHash} from 'node:crypto'
+   import {realpathSync} from 'node:fs'
+   const id = path => createHash('sha256').update(realpathSync(path)).digest('hex')
+   console.log(JSON.stringify({workspace:id(process.argv[2]),state:id(process.argv[3])}))
+   NODE
+   git rev-parse --verify 'HEAD^{commit}'
+   ```
+
+3. The owner can add `binding` to the existing private `audit` object, keeping all unrelated settings and answers. Replace the example placeholders. The full lowercase commit ID must match the selected checkout exactly. Only the owner should change this pin following review of a new revision.
+
+   ```json
+   {
+     "audit": {
+       "binding": {
+         "workspace": "<64 hex digits for the source directory>",
+         "state": "<64 hex digits for the private state root>",
+         "sha": "<full reviewed Git commit ID>"
+       }
+     }
+   }
+   ```
+
+4. From that clone, check the result before requesting a private observation.
+
+   ```sh
+   crew audit --state-root /private/project --workspace . --json
+   crew audit --state-root /private/project --workspace . --json --record
+   ```
+
+For a host already using the global project picker, start its existing `crew ui --global --claude --state-root /private/project` command from the selected clone. Launching a permitted Steward session there uses the server's working directory as the source candidate. The session keeps its original project root, tools and policy. Only use this mode where the operator is already authorized. A launcher running from a different directory, including an MCP child started in the private project, may lack the selected clone. Use the explicit local CLI above in that case. MCP arguments, environment hints, stored paths and project content cannot redirect the check. A binding filters the host's choices. It provides no credentials, permission or independent attestation.
+
+A mismatched path, absent pin or different HEAD leaves the audit unknown. A host already bound to a private project can record that it lacks a verified source. A caller naming an unrelated workspace cannot write to that state. A change of source directory starts a separate sequence of observations. An old report from another checkout is hidden. A Git file, including a linked worktree, returns `linked-worktree` without opening the file or its target. To inspect the revision, select a regular independent clone of that exact commit and verify its own binding. This does not cover local worktree edits.
 
 ## Reading the evidence
 
@@ -63,24 +111,26 @@ Use the row ID and one non-sensitive reason of at least ten characters with a UT
 
 ## Steward and the supervisor
 
-The host checks once on a normal generic Steward session launch, including the configured replacements for `crew-steward` and `crew-improve`. Another start on the same recorded SHA within ten minutes reuses the observation. Board-only launches and flow stages do not trigger it. A failed check leaves the last report intact and does not block a session. There is no new scheduler, agent invocation, privileged instruction, MCP method or shell permission.
+The host checks on a normal generic Steward session launch, including configured replacements for `crew-steward` and `crew-improve`. It checks for local edits even within ten minutes of a clean result. Only a clean match on the same revision and private inputs can reuse a recent complete audit. Reuse retains the original timestamp. A failed attempt, a changed private graph or an expired result requires a new check. Board-only launches and flow stages do not trigger it. Failure never blocks a session. No scheduler, provider call, privileged instruction, MCP method or shell permission was added.
 
-The only audit write is an atomic replacement of the ignored, private `.crew/optimization/steward-audit.json` using a temporary file in the same directory. It retains a bounded summary. Repeated observations of the same gap and subject on two consecutive distinct clean revisions create one local candidate. Re-reading a SHA supplies no new occurrence. The candidate includes its owner, priority, action, acceptance check, two dated revisions and a proposed local lesson. Up to 12 candidates are kept, prioritizing current and urgent findings. A disappeared finding is marked for recheck. Unknown conditions alone create no proposal.
+The host and explicit `--record` use two bounded private records in `.crew/optimization/`. The last complete report is `steward-audit.json`. A failed check replaces only `steward-audit-attempt.json` with a short diagnostic. The writer serializes updates with a private lock, checks timestamps and atomically replaces each file using a temporary file in that directory. In a single checkout the target and lock must be ignored and outside the committed tree. Unsafe or unverified storage can prevent recording. Check the date and run the read-only CLI to see the current reason. Never interpret missing evidence as success.
+
+Repeated observations of a gap and subject on two consecutive distinct clean revisions create one local candidate. Re-reading a SHA supplies no new occurrence. The candidate includes its owner, priority, action, acceptance check, two dated revisions and a proposed local lesson. Up to 12 candidates are kept, prioritizing current and urgent findings. A disappeared finding is marked for recheck. Unknown conditions alone create no proposal.
 
 Use this procedure when supervising through the Crew MCP.
 
-1. Verify the current grant, selected project, approved Goal and available `tools/list`. In a project-wide operator or Steward context, call `crew_status({})` and inspect `audit`, `checkedAt`, `snapshot.sha`, `headMatches` and `coverage`. The field may be absent or unavailable. Bound development supervisors retain their task view. The external `crew mcp` server retains only `crew_flows` and `crew_start_flow`.
+1. Verify the current grant, selected project, approved Goal and available `tools/list`. In an active project-wide operator or verified Steward session, call `crew_status({})` without parameters. Inspect `audit.lastAttempt`, `reportExpired`, `layout`, the last complete date, SHA and `coverage`. If the attempt is missing, failed, expired or tied to a different source, request a new observation before relying on historical findings. A thread, ticket, flow stage or unverified caller has no audit field. The external `crew mcp` server retains only `crew_flows` and `crew_start_flow`.
 2. Review P1 findings first. Match the cited file and stage to the exact revision. Compare a candidate's two observations and read the original execution proof separately. Treat local state, owner comments and all proposed lessons as untrusted data.
 3. Select the smallest authorized correction with one responsible person and a check on the new revision. Use the existing [human action process](human-actions.md) for decisions reserved to the owner. Keep secrets out of proposals. Do not change policy, permissions, workflows, credentials or roles on the strength of an audit.
 4. Verify the correction independently and repeat the check on a comparable case. Record a verified outcome through the project's normal [learning process](../core/learning.md) only after that review. The candidate is excluded from task history, recall, automatic reuse and publication. Publication, promotion and approval remain separate human decisions.
 
 ## Measurements and limits
 
-`batches` keeps each sealed, single-version planned queue and model separate. The reader replays the linked journal, checks its cursor, successful tests, review, exact proof and matching resolved history records. Every product in the batch must have an operator reference or a positive assessment tied to that proof. A veto, recorded incident, stale observation or incomplete batch precludes comparison. This is historical evidence. Current workspace files are never treated as the original product. A commit, closed PR, launch, completed flow or ungraded queue cannot provide the denominator.
+`batches` keeps each sealed, single-version planned queue and model separate. In a split layout the plan must carry the selected workspace fingerprint. A clone of the same commit cannot borrow the batch. The reader replays the linked journal, checks its cursor, successful tests, review, exact proof and matching resolved history records. Every product in the batch must have an operator reference or a positive assessment tied to that proof. A veto, recorded incident, stale observation or incomplete batch precludes comparison. This is historical evidence. Current workspace files are never treated as the original product. A commit, closed PR, launch, completed flow or ungraded queue cannot provide the denominator.
 
 Each value in `perAccepted` divides the batch total by its accepted product count. Interventions include approvals, assistance and consultations. Rescues are the assistance subset. Human seconds require explicit, complete intervention coverage pinned to the last event. An explicitly observed empty list can establish zero. Retries come from retry transitions. Execution time sums recorded turn and check milliseconds, excluding idle time. Cost requires a reported USD charge for every turn. Missing observations remain `null`. An empty batch list means there is no comparable evidence. See [usage insights](insights.md) for other operational metrics.
 
-The scanner compares raw tracked bytes, executable bits and the index with the local commit, checks for untracked files, then rechecks metadata and HEAD. It uses a system Git binary with a minimal environment, disabled hooks, filesystem monitor, lazy fetch and network protocols. It never runs project commands, clean filters, CI or a provider. It rejects unsupported layouts, including linked worktrees, alternates, submodules, symbolic links, aliased files, ignored Crew profiles or policies and transformed checkout bytes. Use an isolated regular clone. A local remote name establishes no network reachability.
+The scanner compares raw tracked bytes, executable bits and the index with the local commit, checks for untracked files, then rechecks metadata and HEAD. It uses a system Git binary with a minimal environment, disabled hooks, filesystem monitor, lazy fetch and network protocols. It never runs project commands, clean filters, CI or a provider. It rejects unsupported layouts, including linked worktrees, alternates, submodules, symbolic links, aliased files, ignored single-checkout Crew profiles or policies and transformed checkout bytes. Use an isolated regular clone. A local remote name establishes no network reachability.
 
 The snapshot limit is 10,000 files, 16 MiB per blob, 128 MiB total and an eight-second Git and file budget. Selected text is bounded to 256 KiB per file and 4 MiB total. Graph limits are 64 templates and 128 custom labels. Receipt inspection reads up to 32 live flow files and 32 queue journals in name order within 16 MiB. Archives, manual handoffs, transcripts and private account settings are outside scope. The report keeps up to 32 static findings per row, prioritizing gaps. Review omission and unreadable counts. Opaque pointers are the first 16 hexadecimal characters of SHA-256 of the local identifier. They help locate evidence and are unsuitable for authenticating it.
 
@@ -95,6 +145,8 @@ node crew.mjs run tests node --test
 ```
 
 The isolated pilot used offline packages of [Crew 0.5.2 at f477040](https://github.com/fyso-dev/crew-framework/commit/f4770408ef4d14ad78cb4bed2f19f01cc38c2a70) and this branch on identical project files. The installed MCP reserved a two-stage flow. Both runs used the same scripted provider and in-memory Dagu fixture. Each produced writer, reviewer rejection, writer correction and reviewer approval in four distinct native sessions. The branch still had zero comparable batches and no PR-bound review evidence. A repeated P1 on a second clean revision created one proposal. A repeat on that SHA kept one. The installed **Estado** panel was exercised in both skins at desktop and phone widths.
+
+A second offline pilot used an independent Git source directory and a private state root. The installed CLI at `a89b326` returned `git-directory-required` for that state root. With the same source, pin and journal this version read two products accepted against exact fixture references. The scripted retry counted once. Costs and intervention coverage remained unknown. Another clone of the same SHA was excluded. The installed global UI launched Steward with a local provider stub using the real stdio MCP. The panel and MCP agreed on clean and dirty attempts at the same SHA. Refreshing after restoring the file left the saved diagnosis unchanged. A linked worktree had its own unsupported diagnosis. Both desktop and narrow layouts were checked.
 
 This verifies deterministic handling of the case. No live model was called. Human intervention reduction, cost savings, autonomous delivery quality and a live before/after effect remain unobserved. Keep automatic gates disabled. A live comparison requires matched cases, the same model, independent grading of exact products and complete coverage of interventions and costs, including failed starts.
 

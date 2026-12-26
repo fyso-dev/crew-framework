@@ -1,6 +1,7 @@
 // Advisory mapping of OpenFactory v1 to Crew. No project code, prompts,
 // transcripts, account lookups, provider calls or mutable policy here.
 import {readFileSync} from 'node:fs'
+import {join,resolve} from 'node:path'
 import {agentContext} from '../tools/agent-context.mjs'
 import {validateConfig} from '../tools/project.mjs'
 import {goalContent} from '../tools/project-goal.mjs'
@@ -8,6 +9,8 @@ import {auditGraph,pointer} from './audit-graph.mjs'
 import {auditReceipts} from './audit-receipts.mjs'
 import {explain,rows,rules,runtime} from './audit-rules.mjs'
 import {auditHead,readSnapshot} from './audit-snapshot.mjs'
+import {stillBound} from './audit-context.mjs'
+import {attempt,provenance} from './audit-attempt.mjs'
 import {redact} from './redact.mjs'
 
 const guide = 'AGENTS.md', config = '.crew/config.json', flows = '.crew/flows.json', policyFile = '.crew/workflow.json'
@@ -40,7 +43,7 @@ function documented(files,code,description,expression) {
   return null
 }
 
-function checkGuide(files,pkg,see,find) {
+function checkGuide(files,pkg,see,find,separate) {
   const text = files.get(guide) ?? ''
   if (!text.trim()) find('missing-guide')
   else {
@@ -49,7 +52,8 @@ function checkGuide(files,pkg,see,find) {
     if (claude !== undefined && !/^@(?:\.\/)?AGENTS\.md\s*$/m.test(claude) && claude !== text) find('contract-unknown')
     for (const [i,line] of text.split(/\r?\n/).entries()) {
       const imports = line.matchAll(/(?:^|\s)@(?:\.\/)?([\w./-]{1,180}\.(?:md|json|txt))\b/g)
-      for (const match of imports) if (!files.has(match[1])) find('broken-guide',{line:i+1,subject:pointer(match[1])})
+      for (const match of imports) if (!files.has(match[1]) || separate && match[1].startsWith('.crew/'))
+        find('broken-guide',{line:i+1,subject:pointer(match[1])})
       const commands = line.matchAll(/(?:^`?|`)(npm|pnpm|yarn|bun) (?:run ([\w.:-]+)|(test|start))\b/g)
       for (const [,tool,name,common] of commands) {
         if (!pkg || (tool === 'bun' && !name)) find('contract-unknown')
@@ -152,8 +156,22 @@ function checkPolicy(files,policy,see,find) {
   if (!ci || !comments || !(decision || actions.includes('merge'))) find('merge-unknown')
 }
 
-export async function audit(workspace,now = Date.now()) {
-  const input = await readSnapshot(workspace)
+export async function audit(workspace,now = Date.now(),state) {
+  return auditSnapshot(await readSnapshot(workspace,state),now)
+}
+
+export async function auditSnapshot(input,now = Date.now()) {
+  const report = await evaluate(input,now).catch(() =>
+    evaluate({snapshot:{sha:input.snapshot.sha,clean:null,reason:'unavailable'}},now))
+  report.layout = input.context?.layout ?? 'unknown'
+  if (report.snapshot.clean) report.provenance = provenance(report.layout)
+  report.lastAttempt = attempt(report.snapshot,report.checkedAt,now)
+  if (!report.snapshot.clean) report.snapshot.reason = report.lastAttempt.reason
+  report.localChanges = 'unchecked'
+  return report
+}
+
+async function evaluate(input,now) {
   const {snapshot,files,remote} = input
   const report = {version:1,checkedAt:new Date(now).toISOString(),snapshot,
     rows:rows.map(([station,id,title]) => ({station,id,title,static:'unknown',evidence:[],findings:[],declaration:null,
@@ -181,6 +199,8 @@ export async function audit(workspace,now = Date.now()) {
   try { validateConfig(project,config) } catch { return unknown('invalid-project') }
   if (project.framework !== framework) return unknown('framework-mismatch')
   const {receipts,batches,coverage} = await auditReceipts(input)
+  const separate = input.context?.layout === 'separate'
+  if (separate && !await stillBound(input.context,input.context.fingerprint)) return unknown('private-changed')
   if (await auditHead(input.root) !== snapshot.sha) return unknown('changed')
   const answers = project.audit?.answers
   const pkg = parse(files.get('package.json'))
@@ -189,7 +209,7 @@ export async function audit(workspace,now = Date.now()) {
   if (graph.length) see('second-review',flows)
   if (files.has(flows)) see('instructions',flows)
   if (files.has(policyFile)) see('instructions',policyFile)
-  checkGuide(files,pkg,see,find)
+  checkGuide(files,pkg,see,find,separate)
   checkTools(files,see,find)
   checkCi(files,pkg,remote,see,find)
   checkPolicy(files,policy,see,find)
@@ -209,23 +229,38 @@ export async function audit(workspace,now = Date.now()) {
   return report
 }
 
-export async function auditCli(workspace,args) {
-  if (new Set(args).size !== args.length || args.some(arg => !['--json','--record'].includes(arg))) {
-    console.error('Usage: crew audit [--state-root <path>] [--json] [--record]')
-    return 2
+// Parse both root selectors together. Invalid arguments must not echo a
+// private directory or escape through the normal project resolver's stack.
+export async function auditCli(cwd,args) {
+  const options = new Map()
+  for (let i=0; i<args.length; i++) {
+    const name = args[i]
+    const path = name === '--state-root' || name === '--workspace'
+    const value = path ? args[++i] : true
+    if (options.has(name) || (path ? !value?.trim() || value.startsWith('--') : !['--record','--json'].includes(name))) {
+      console.error('Usage: crew audit [--state-root <path>] [--workspace <source>] [--json] [--record]')
+      return 2
+    }
+    options.set(name,value)
   }
-  const report = await audit(workspace)
-  if (args.includes('--record')) {
+  const stateRoot = resolve(cwd,options.get('--state-root') ?? '.')
+  const workspace = resolve(cwd,options.get('--workspace') ?? stateRoot)
+  const now = Date.now()
+  const input = await readSnapshot(workspace,join(stateRoot,'.crew'))
+  const report = await auditSnapshot(input,now)
+  if (options.has('--record')) {
     const {recordAudit} = await import('./steward-audit.mjs')
-    const saved = await recordAudit(workspace,report).catch(() => null)
-    report.recorded = !!saved
-    if (saved) report.proposals = saved.proposals
-    else report.recordProblem = report.snapshot.reason ?? 'private-ignored-state-or-current-head-required'
+    const saved = await recordAudit(input,report).catch(() => null)
+    report.attemptRecorded = !!saved
+    report.recorded = !!saved && report.snapshot.clean === true
+    if (report.recorded) report.proposals = saved.proposals
+    else report.recordProblem = report.lastAttempt.reason ?? 'not-recorded'
   }
-  if (args.includes('--json')) console.log(JSON.stringify(report,null,2))
+  if (options.has('--json')) console.log(JSON.stringify(report,null,2))
   else {
     console.log('Crew audit · '+(report.snapshot.sha ?? 'sin SHA')+' · '+report.checkedAt)
-    if (report.snapshot.reason) console.log('Sin auditoría de la copia · '+report.snapshot.reason)
+    console.log(report.lastAttempt.state+' · '+report.lastAttempt.message+' · '+report.layout)
+    if (report.snapshot.reason) console.log('Sin auditoría de la copia · '+report.lastAttempt.reason)
     for (const row of report.rows) {
       console.log(row.title+'  '+row.static+' · ejecución '+row.runtime.state+
         (row.declaration ? ' · declaración '+(row.declaration.kind ?? '')+' '+row.declaration.state : ''))
@@ -235,7 +270,7 @@ export async function auditCli(workspace,args) {
     }
     if (report.recorded !== undefined) console.log(report.recorded
       ? 'Guardado en .crew/optimization/steward-audit.json'
-      : 'Sin guardar · '+report.recordProblem)
+      : (report.attemptRecorded ? 'Solo se guardó el diagnóstico · ' : 'Sin guardar · ')+report.recordProblem)
   }
   // A gap never fails a build. Distinguish an unavailable scan from findings.
   return report.snapshot.clean && report.recorded !== false ? 0 : 2

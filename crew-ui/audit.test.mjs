@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
-import {execFileSync,spawnSync} from 'node:child_process'
+import {execFile,execFileSync,spawnSync} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
-import {existsSync,lstatSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,realpathSync,rmSync,symlinkSync,writeFileSync} from 'node:fs'
+import {subscribe,unsubscribe} from 'node:diagnostics_channel'
+import {promisify} from 'node:util'
+import {chmodSync,existsSync,lstatSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,realpathSync,renameSync,rmSync,symlinkSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {dirname,join} from 'node:path'
 import test from 'node:test'
@@ -9,11 +11,13 @@ import {fileURLToPath} from 'node:url'
 
 import {planned,worker} from '../tests/fixtures/queue-plan.mjs'
 import {hash} from '../tools/queue-check.mjs'
-import {audit} from './audit.mjs'
+import {audit,auditSnapshot} from './audit.mjs'
+import {readSnapshot} from './audit-snapshot.mjs'
+import {cooldownMs} from './audit-attempt.mjs'
 import {auditGraph} from './audit-graph.mjs'
 import {auditReceipts} from './audit-receipts.mjs'
 import {templateVersion} from './flows.mjs'
-import {readStewardAudit,refreshStewardAudit} from './steward-audit.mjs'
+import {readStewardAudit,recordAudit,refreshStewardAudit} from './steward-audit.mjs'
 import {createHandler} from './mcp-crew.mjs'
 import {startGlobalUi} from './server.mjs'
 import {workspaceId} from './operator.mjs'
@@ -68,6 +72,7 @@ test('native CLI inspects only a clean SHA, resolves contracts, leaves project, 
   const before = bytes(), entries = tree()
   const report = p.run()
   assert.deepEqual(report.snapshot,{sha,clean:true})
+  assert.deepEqual(report.provenance,{source:'git',configuration:'git',receipts:'private'})
   assert.deepEqual(report.rows.map(r => r.id),['upkeep','tools','principles','instructions','safety','fresh-copy','self-check','second-review','merge'])
   assert.deepEqual(codes(report),['policy-empty'])
   assert.equal(report.rows.every(r => r.runtime.state === 'unknown'),true)
@@ -79,10 +84,12 @@ test('native CLI inspects only a clean SHA, resolves contracts, leaves project, 
   assert.equal(existsSync(join(p.root,'RAN')),false)
   assert.deepEqual(await audit(p.root,0),await audit(p.root,0))
   assert.equal(JSON.parse(command(process.cwd(),'audit','--state-root',p.root,'--json')).snapshot.sha,sha)
-  for (const bad of [['--check'],['--json','--json'],['--fix']]) {
+  for (const bad of [['--check'],['--json','--json'],['--fix'],['--workspace','--json'],
+    ['--state-root','PRIVATE_SENTINEL','--state-root','.'],['--workspace','PRIVATE_SENTINEL','--workspace','.']]) {
     const result = spawnSync(process.execPath,[cli,'audit',...bad],{cwd:p.root})
     assert.equal(result.status,2)
-    assert.match(String(result.stderr),/Usage/)
+    assert.match(String(result.stderr),/^Usage: crew audit [^\n]+\n$/)
+    assert.doesNotMatch(String(result.stderr),/PRIVATE_SENTINEL/)
   }
 })
 
@@ -148,6 +155,8 @@ test('dirty, staged, untracked and unsafe files withhold all receipts and never 
     assert.equal(result.status,2,result.stderr)
     const report = JSON.parse(result.stdout)
     assert.equal(report.recorded,false)
+    assert.equal(report.attemptRecorded,true)
+    assert.equal(report.lastAttempt.state,'dirty')
     assert.equal(report.rows.every(r => r.static === 'unknown' && r.runtime.state === 'unknown'),true)
     assert.equal(report.snapshot.sha,sha)
   }
@@ -158,9 +167,13 @@ test('dirty, staged, untracked and unsafe files withhold all receipts and never 
   check()
   p.git('add','AGENTS.md')
   check()
-  assert.equal((await readStewardAudit(p.root)).checkedAt,stored.checkedAt)
+  const dirty = await readStewardAudit(p.root)
+  assert.equal(dirty.checkedAt,stored.checkedAt)
+  assert.equal(dirty.lastAttempt.sha,sha)
+  assert.equal(dirty.lastAttempt.reason,'dirty')
   p.commit()
-  assert.equal((await readStewardAudit(p.root)).headMatches,false)
+  assert.deepEqual(await readStewardAudit(p.root),dirty,'status reads do not check out or inspect the new revision')
+  assert.equal(dirty.localChanges,'unchecked')
   rmSync(join(p.root,'AGENTS.md'))
   symlinkSync(join(p.root,'.crew/live.log'),join(p.root,'AGENTS.md'))
   p.commit()
@@ -300,7 +313,9 @@ test('Steward records recurring gaps once, keeps the proposal local, and never e
   const config = p.git('show','HEAD:.crew/workflow.json')
   await refreshStewardAudit(p.root)
   const stored = await readStewardAudit(p.root)
-  assert.equal(stored.headMatches,true)
+  assert.equal(stored.lastAttempt.sha,second)
+  assert.equal(stored.lastAttempt.state,'clean')
+  assert.equal(stored.localChanges,'unchecked')
   assert.equal(stored.proposals.length,2)
   const proposal = stored.proposals.find(p => p.finding.id === 'missing-role')
   assert.deepEqual(proposal.evidence.map(e => e.sha),[first,second])
@@ -311,8 +326,9 @@ test('Steward records recurring gaps once, keeps the proposal local, and never e
   assert.equal(p.run('--record').proposals.length,2)
   assert.deepEqual(await tools(steward),before)
   assert.equal((await call(steward,'crew_save_flow')).isError,true)
-  assert.equal(JSON.parse((await call(steward)).content[0].text).audit.snapshot.sha,second)
-  assert.equal(JSON.parse((await call(status('operator'))).content[0].text).audit.snapshot.sha,second)
+  // A mode name and an empty ticket alone do not prove a project-wide caller.
+  assert.equal(JSON.parse((await call(steward)).content[0].text).audit,undefined)
+  assert.equal(JSON.parse((await call(status('operator'))).content[0].text).audit,undefined)
   const thread = createHandler({workspace:p.root,state:join(p.root,'.crew'),mode:'operator',env:{CREW_MCP_OPERATOR_SCOPE:'thread'}})
   assert.equal(JSON.parse((await call(thread)).content[0].text).audit,undefined)
   for (const mode of ['flow','readonly','supervisor']) {
@@ -343,7 +359,7 @@ test('the existing project-status mount returns a bounded observation, without t
   t.after(() => server.drain())
   const url = 'http://127.0.0.1:'+server.address().port+'/projects/'+workspaceId(p.root)+'/project-status'
   const status = async () => (await fetch(url)).json()
-  assert.equal((await status()).audit,undefined)
+  assert.equal((await status()).audit.lastAttempt,null)
   assert.equal(p.run('--record').recorded,true)
   const path = join(p.root,'.crew/optimization/steward-audit.json')
   const raw = JSON.parse(read(path))
@@ -360,7 +376,7 @@ test('the existing project-status mount returns a bounded observation, without t
   assert.equal((await fetch(url,{method:'POST'})).status,403)
   rmSync(path)
   symlinkSync(join(p.root,'.crew/config.json'),path)
-  assert.deepEqual((await status()).audit,{unavailable:true})
+  assert.equal((await status()).audit.lastAttempt.reason,'invalid-record')
   const config = read(join(p.root,'.crew/config.json'))
   await refreshStewardAudit(p.root).catch(() => {})
   assert.equal(read(join(p.root,'.crew/config.json')),config)
@@ -374,6 +390,12 @@ test('an ignored project override, unreadable Git layout and malformed or mismat
   const snapshot = p.commit()
   assert.equal(p.git('status','--porcelain'),'')
   assert.deepEqual((await audit(p.root)).snapshot,{sha:snapshot,clean:null,reason:'unversioned-configuration'})
+  const blocked = await refreshStewardAudit(p.root)
+  assert.equal(blocked.reason,'unversioned-configuration')
+  const view = await readStewardAudit(p.root)
+  assert.deepEqual(view.lastAttempt,blocked)
+  assert.equal(view.snapshot,undefined)
+  assert.equal(view.proposals,undefined)
   p.git('add','-f',ignored)
   const configPath = '.crew/config.json'
   p.put(configPath,{name:'sample',framework:'0.0.1'})
@@ -487,7 +509,10 @@ test('a tracked observation or a writable alias cannot authorize a write, and th
   const before = read(path)
   p.git('add','-f',relative)
   p.commit()
-  assert.deepEqual(await readStewardAudit(p.root),{unavailable:true})
+  // A read only describes the previous check. Tracking is revalidated before any write.
+  const historical = await readStewardAudit(p.root)
+  assert.equal(historical.snapshot.sha,report.snapshot.sha)
+  assert.equal(historical.localChanges,'unchecked')
   const denied = spawnSync(process.execPath,[cli,'audit','--json','--record'],{cwd:p.root,encoding:'utf8'})
   assert.equal(denied.status,2)
   assert.equal(JSON.parse(denied.stdout).recorded,false)
@@ -514,4 +539,440 @@ test('placeholder references and unsupported settings leave live credentials and
   p.put('.mcp.json',{mcpServers:{app:{command:'fixture',disabled:true}}})
   p.commit()
   assert.equal(row(p.run(),'tools').static,'unknown')
+})
+
+function separate(t) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(),'audit-private-')))
+  t.after(() => rmSync(root,{recursive:true,force:true}))
+  const workspace = join(root,'source'), base = join(root,'state'), state = join(base,'.crew')
+  mkdirSync(workspace)
+  mkdirSync(base,{mode:0o700})
+  const git = (...args) => execFileSync('git',['-c','user.name=t','-c','user.email=t@invalid',...args],{cwd:workspace,encoding:'utf8'}).trim()
+  git('init','-q')
+  git('remote','add','origin','https://example.invalid/team/project.git')
+  command(workspace,'init','--state-root',base,'Separate audit fixture')
+  save(workspace,'AGENTS.md','# Design\nUse short labels.\n# Security\nAvoid credentials.\n# Ask first\nThe owner decides the merge.')
+  save(workspace,'package.json',{scripts:{test:'touch MUST_NOT_RUN'}})
+  save(state,'goal.md','Validate the private handoff')
+  save(state,'flows.json',{delivery:steps})
+  save(state,'workflow.json',{flowPolicy:policy})
+  for (const {agent} of steps) save(state,'agents/'+agent+'.md','PRIVATE_SENTINEL')
+  const config = JSON.parse(read(join(state,'config.json')))
+  const pin = (sha,source=workspace,home=base) => {
+    save(state,'config.json',{...config,audit:{binding:{workspace:hash(source),state:hash(home),sha},
+      answers:{safety:{on:'2020-01-01',skip:'PRIVATE_SENTINEL'}}}})
+  }
+  const commit = () => {
+    git('add','.')
+    git('commit','--allow-empty','-qm','Audit fixture')
+    return git('rev-parse','HEAD')
+  }
+  const invoke = (expected,extra=[],source=workspace) => {
+    const result = spawnSync(process.execPath,[cli,'audit','--state-root',base,'--workspace',source,'--json',...extra],
+      {cwd:root,encoding:'utf8'})
+    assert.equal(result.status,expected,result.stderr || result.stdout)
+    assert.equal(result.stderr,'')
+    assert.doesNotMatch(result.stdout,/PRIVATE_SENTINEL|MUST_NOT_RUN/)
+    assert.ok(!result.stdout.includes(root) && !result.stdout.includes(hash(source)))
+    return JSON.parse(result.stdout)
+  }
+  return {root,workspace,base,state,git,pin,commit,invoke,
+    history:join(state,'optimization/steward-audit.json'),failure:join(state,'optimization/steward-audit-attempt.json')}
+}
+
+test('the CLI binds the chosen source and exact HEAD to an external private project', async t => {
+  const p = separate(t)
+  const sha = p.commit()
+  save(p.state,'flows/task.json',completed('task',sha))
+  const files = () => [join(p.workspace,'.git/index'),...['workflow.json','flows.json','config.json','live.log','flows/task.json']
+    .map(file => join(p.state,file))].map(path => hash(readFileSync(path)))
+  const unbound = p.invoke(2,['--record'])
+  assert.equal(unbound.lastAttempt.reason,'binding-required')
+  assert.equal(unbound.attemptRecorded,false)
+  assert.ok(unbound.rows.every(r => r.static === 'unknown' && !r.runtime.receipts.length))
+  assert.ok(!existsSync(p.history) && !existsSync(p.failure))
+  p.pin(sha,p.workspace,join(p.root,'other'))
+  assert.equal(p.invoke(2).lastAttempt.reason,'binding-required')
+  p.pin(sha,join(p.root,'other'))
+  assert.equal(p.invoke(2).lastAttempt.reason,'binding-required')
+  p.pin(sha)
+  const before = files()
+  const report = p.invoke(0)
+  assert.equal(report.layout,'separate')
+  assert.deepEqual(report.provenance,{source:'git',configuration:'private',receipts:'private'})
+  assert.deepEqual(report.snapshot,{clean:true,sha})
+  assert.equal(report.lastAttempt.state,'clean')
+  assert.equal(row(report,'second-review').static,'pass')
+  assert.equal(row(report,'second-review').runtime.state,'observed')
+  assert.equal(row(report,'safety').declaration.kind,'skip')
+  assert.equal(row(report,'safety').static,'gap')
+  assert.equal(row(report,'safety').runtime.state,'unknown')
+  assert.equal(report.graph.length,1)
+  assert.equal(existsSync(p.history),false)
+  assert.equal(existsSync(join(p.workspace,'.crew')),false)
+  assert.equal(existsSync(join(p.workspace,'MUST_NOT_RUN')),false)
+  const implicit = JSON.parse(command(p.workspace,'audit','--state-root',p.base,'--json'))
+  assert.deepEqual(report.rows,implicit.rows)
+  const ordered = JSON.parse(command(p.root,'audit','--json','--workspace',p.workspace,'--state-root',p.base))
+  assert.deepEqual(report.rows,ordered.rows)
+  const saved = p.invoke(0,['--record'])
+  assert.equal(saved.recorded,true)
+  assert.deepEqual(files(),before)
+  const view = await readStewardAudit(p.workspace,p.state)
+  assert.equal(view.layout,'separate')
+  assert.deepEqual(view.provenance,report.provenance)
+  assert.equal(view.lastAttempt.sha,sha)
+  assert.deepEqual(view,await readStewardAudit(p.base,p.state))
+  assert.equal((await readStewardAudit(p.root,p.state)).unavailable,true)
+  assert.equal(JSON.stringify(view).includes(hash(p.workspace)),false)
+  assert.equal(read(p.history).includes(p.root),false)
+  assert.ok(!read(p.history).includes('PRIVATE_SENTINEL'))
+  assert.equal(lstatSync(p.history).mode & 0o777,0o600)
+  assert.equal(p.git('status','--porcelain'),'')
+  const original = read(p.history)
+  const next = p.commit()
+  const mismatch = p.invoke(2,['--record'])
+  assert.deepEqual(mismatch.snapshot,{sha:next,clean:null,reason:'different-head'})
+  assert.equal(mismatch.recorded,false)
+  assert.equal(mismatch.attemptRecorded,true)
+  assert.equal(read(p.history),original)
+  assert.ok(mismatch.rows.every(r => r.runtime.state === 'unknown'))
+  assert.equal((await readStewardAudit(p.base)).lastAttempt.reason,'different-head')
+  p.pin(next)
+  const updated = p.invoke(0,['--record'])
+  assert.equal(row(updated,'second-review').runtime.receipts[0].outcome,'different-head')
+  assert.equal(row(updated,'second-review').runtime.state,'unknown')
+  assert.ok(updated.proposals.every(p => p.finding.level === 'gap'))
+})
+
+test('separate sources reject mixed state, aliases, unsafe owner settings and changed bindings without mutating either tree',async t => {
+  const p = separate(t)
+  const sha = p.commit()
+  const missing = spawnSync(process.execPath,[cli,'audit','--state-root',join(p.root,'PRIVATE_SENTINEL'),'--json'],
+    {cwd:p.workspace,encoding:'utf8'})
+  assert.equal(missing.status,2)
+  assert.equal(missing.stderr,'')
+  assert.equal(JSON.parse(missing.stdout).lastAttempt.reason,'unsupported-state')
+  assert.doesNotMatch(missing.stdout,/PRIVATE_SENTINEL/)
+  const unsupported = spawnSync(process.execPath,[cli,'audit','--json','--record'],{cwd:p.workspace,encoding:'utf8'})
+  assert.equal(unsupported.status,2)
+  assert.equal(JSON.parse(unsupported.stdout).lastAttempt.reason,'unsupported-state')
+  assert.equal(existsSync(join(p.workspace,'.crew')),false)
+  p.pin(sha)
+  const link = join(p.root,'alias')
+  symlinkSync(p.workspace,link)
+  assert.equal(p.invoke(2,['--record'],link).attemptRecorded,false)
+  const config = join(p.state,'config.json')
+  chmodSync(config,0o644)
+  assert.equal(p.invoke(2,['--record']).lastAttempt.reason,'unsafe-state')
+  chmodSync(config,0o600)
+  const pending = await readSnapshot(p.workspace,p.state)
+  const result = await auditSnapshot(pending)
+  p.pin('1'.repeat(40))
+  assert.equal((await auditSnapshot(pending)).lastAttempt.reason,'private-changed')
+  assert.equal(await recordAudit(pending,result),null)
+  assert.ok(!existsSync(p.history) && !existsSync(p.failure))
+  p.pin(sha)
+  const stale = await readSnapshot(p.workspace,p.state)
+  save(p.state,'agents/reader.md','Changed privately')
+  assert.equal((await auditSnapshot(stale)).lastAttempt.reason,'private-changed')
+  mkdirSync(join(p.workspace,'.crew'))
+  assert.equal(p.invoke(2).lastAttempt.reason,'ambiguous-state')
+  rmSync(join(p.workspace,'.crew'),{recursive:true})
+  const profile = join(p.state,'agents/reader.md')
+  rmSync(profile)
+  symlinkSync(config,profile)
+  assert.equal(p.invoke(2).lastAttempt.reason,'unsafe-state')
+  assert.equal(existsSync(p.history),false)
+})
+
+test('a real linked worktree is explicitly unsupported and the common repository and private settings are untouched', async t => {
+  const p = separate(t)
+  const sha = p.commit()
+  p.pin(sha)
+  p.invoke(0,['--record'])
+  const saved = read(p.history)
+  const linked = join(p.root,'linked')
+  p.git('worktree','add','-q','--detach',linked,sha)
+  p.pin(sha,linked)
+  const paths = [join(linked,'.git'),join(p.workspace,'.git/index'),join(p.state,'config.json')]
+  const bytes = () => paths.map(f => hash(readFileSync(f)))
+  const before = bytes()
+  const blocked = p.invoke(2,['--record'],linked)
+  assert.equal(blocked.lastAttempt.state,'unsupported')
+  assert.equal(blocked.lastAttempt.reason,'linked-worktree')
+  assert.match(blocked.lastAttempt.message,/clon regular/)
+  assert.equal(blocked.attemptRecorded,true)
+  assert.equal(blocked.recorded,false)
+  assert.equal(blocked.snapshot.sha,null)
+  const page = await readStewardAudit(p.base)
+  assert.deepEqual(page.lastAttempt,blocked.lastAttempt)
+  assert.equal(page.snapshot,undefined)
+  assert.equal(page.proposals,undefined)
+  assert.equal(read(p.history),saved)
+  assert.deepEqual(bytes(),before)
+})
+
+test('cooldown never hides local edits or a failed attempt, and an older check cannot supersede newer evidence', async t => {
+  const p = fixture(t)
+  const sha = p.commit()
+  const state = join(p.root,'.crew')
+  const saved = join(state,'optimization/steward-audit.json')
+  const last = join(state,'optimization/steward-audit-attempt.json')
+  const start = Date.parse('2026-01-05T12:34:00.000Z')
+  const observe = elapsed => refreshStewardAudit(p.root,state,start+elapsed)
+  const readAt = elapsed => readStewardAudit(p.root,state,start+elapsed)
+  const first = await observe(0)
+  const prior = read(saved)
+  const late = await readSnapshot(p.root)
+  assert.deepEqual(await observe(5000),first)
+  assert.equal(read(saved),prior)
+  const policyBefore = read(join(state,'workflow.json'))
+  p.put('.crew/workflow.json','PRIVATE_SENTINEL')
+  const dirty = await observe(6000)
+  assert.equal(dirty.state,'dirty')
+  assert.equal(dirty.sha,sha)
+  assert.equal(read(saved),prior)
+  assert.ok(read(last).length < 1024)
+  assert.equal(lstatSync(last).mode & 0o777,0o600)
+  const rejected = await readAt(7000)
+  assert.deepEqual(rejected.lastAttempt,dirty)
+  assert.equal(rejected.checkedAt,first.checkedAt)
+  assert.equal(rejected.localChanges,'unchecked')
+  assert.ok(!JSON.stringify(rejected).includes('PRIVATE_SENTINEL'))
+  assert.deepEqual(rejected.proposals,[])
+  assert.equal(await recordAudit(late,await auditSnapshot(late,start+1000),start+8000),null)
+  assert.equal(read(saved),prior)
+  p.put('.crew/workflow.json',policyBefore)
+  const recovered = await observe(9000)
+  assert.equal(recovered.state,'clean')
+  assert.notEqual(recovered.checkedAt,first.checkedAt)
+  assert.deepEqual((await readAt(10000)).lastAttempt,recovered)
+  assert.equal((await readAt(8999+cooldownMs)).reportExpired,false)
+  assert.equal((await readAt(9000+cooldownMs)).lastAttempt.expired,true)
+  assert.equal((await readAt(9000+cooldownMs)).reportExpired,true)
+  const replaced = await observe(9000+cooldownMs)
+  assert.notEqual(replaced.checkedAt,recovered.checkedAt)
+  assert.equal((await readAt(8000)).lastAttempt.reason,'clock-skew')
+  assert.equal((await readAt(8000)).reportExpired,true)
+  assert.equal((await observe(8500)).state,'clean')
+  assert.equal((await readAt(8501)).lastAttempt.checkedAt,new Date(start+8500).toISOString())
+  assert.equal((await readAt(8501)).proposals.length,0)
+})
+
+test('the private status API and verified global MCP share the latest failure without running Git or changing the report', async t => {
+  const p = separate(t)
+  const sha = p.commit()
+  p.pin(sha)
+  const previous = p.invoke(0,['--record'])
+  const history = read(p.history)
+  save(p.workspace,'AGENTS.md','PRIVATE_SENTINEL')
+  const blocked = p.invoke(2,['--record'])
+  assert.equal(blocked.lastAttempt.state,'dirty')
+  const diagnostic = JSON.parse(read(p.failure))
+  save(p.state,'optimization/steward-audit-attempt.json',{...diagnostic,message:'PRIVATE_SENTINEL',details:p.root})
+  const saved = read(p.failure)
+  const port = process.env.CREW_UI_PORT
+  process.env.CREW_UI_PORT = '0'
+  const server = await startGlobalUi(p.base,{dev:true}).finally(() => {
+    if (port === undefined) delete process.env.CREW_UI_PORT
+    else process.env.CREW_UI_PORT = port
+  })
+  t.after(() => server.drain())
+  const url = 'http://127.0.0.1:'+server.address().port+'/projects/'+workspaceId(p.base)+'/project-status'
+  const ui = async () => (await (await fetch(url)).json()).audit
+  const processes = []
+  const watch = event => processes.push(event.process)
+  subscribe('child_process',watch)
+  const page = await ui().finally(() => unsubscribe('child_process',watch))
+  assert.ok(!processes.some(o => /(?:^|[/])git$/.test(o.spawnfile)))
+  assert.deepEqual(page.lastAttempt,blocked.lastAttempt)
+  assert.equal(page.checkedAt,previous.checkedAt)
+  assert.equal(page.snapshot.sha,sha)
+  assert.equal(JSON.stringify(page).includes(p.root),false)
+  // A live operator job needs its session ID in the actual process command.
+  await promisify(execFile)(process.execPath,['--input-type=module','-e',`
+    import assert from 'node:assert/strict'
+    import {randomUUID} from 'node:crypto'
+    import {subscribe,unsubscribe} from 'node:diagnostics_channel'
+    import {join} from 'node:path'
+    import {processIdentity} from './processes.mjs'
+    import {area,callerDirectory,writeJson} from './operator.mjs'
+    import {createHandler} from './mcp-crew.mjs'
+    const [workspace,sessionId] = process.argv.slice(1)
+    const state = join(workspace,'.crew')
+    const pid = process.pid
+    const {started} = await processIdentity(pid)
+    const job = {id:randomUUID(),thread:randomUUID(),scope:'global',sessionId,pid,started,status:'running',
+      spawned:true,at:Date.now(),text:'Observe test evidence'}
+    const jobFile = join(area(state),'jobs.json')
+    const caller = join(callerDirectory(state),pid+'.json')
+    const saveJob = () => writeJson(jobFile,{workspace,jobs:[job],sessions:[sessionId]})
+    const register = scope => writeJson(caller,{kind:'operator',jobThread:true,pid,started,scope,sessionId,ticket:''})
+    const handler = (mode='operator',ticket='') => createHandler({workspace,state,mode,ticket,chatSession:sessionId,
+      env:{CREW_MCP_OPERATOR_SCOPE:'global'}})
+    const status = async (handle,args={}) => {
+      const result = (await handle({id:1,method:'tools/call',params:{name:'crew_status',arguments:args}})).result
+      return result.isError ? null : JSON.parse(result.content[0].text).audit
+    }
+    await saveJob()
+    const operator = handler()
+    assert.equal(await status(operator),undefined)
+    await register('thread')
+    assert.equal(await status(operator),undefined)
+    await register('global')
+    const processes = []
+    const watch = event => processes.push(event.process)
+    subscribe('child_process',watch)
+    try {
+      const page = JSON.parse(process.argv[3])
+      assert.deepEqual(page,await status(operator))
+      assert.equal(page.localChanges,'unchecked')
+      assert.equal(page.headMatches,undefined)
+      assert.equal(page.proposals.length,0)
+      assert.doesNotMatch(JSON.stringify(page),/PRIVATE_SENTINEL/)
+      for (const mode of ['operator','readonly','flow','supervisor','steward'])
+        assert.ok(!await status(handler(mode,'case-1')))
+      assert.ok(!await status(operator,{session:'case-1'}))
+      assert.ok(!await status(operator,{ticket:'case-1'}))
+      assert.ok(!await status(operator,{workspace}))
+      job.status = 'done'
+      await saveJob()
+      assert.equal(await status(operator),undefined)
+    } finally { unsubscribe('child_process',watch) }
+    assert.ok(!processes.some(o => /(?:^|[/])git$/.test(o.spawnfile)))
+  `,p.base,randomUUID(),JSON.stringify(page)],{cwd:dirname(fileURLToPath(import.meta.url))})
+  assert.equal(read(p.history),history)
+  assert.equal(read(p.failure),saved)
+})
+
+test('a recorded unavailable snapshot keeps the old report and cannot be upgraded by an unknown reason or injected message', async t => {
+  const p = separate(t)
+  const sha = p.commit()
+  p.pin(sha)
+  const saved = p.invoke(0,['--record'])
+  const original = read(p.history)
+  const pending = await readSnapshot(p.workspace,p.state)
+  save(p.state,'goal.md','Goal modified during the audit')
+  const changed = await auditSnapshot(pending)
+  assert.equal(changed.lastAttempt.state,'unavailable')
+  assert.equal(changed.lastAttempt.reason,'private-changed')
+  assert.ok(await recordAudit(pending,changed))
+  const status = () => readStewardAudit(p.workspace,p.state)
+  assert.equal((await status()).checkedAt,saved.checkedAt)
+  assert.equal((await status()).lastAttempt.reason,'private-changed')
+  assert.equal(read(p.history),original)
+  const diagnostic = JSON.parse(read(p.failure))
+  save(p.state,'optimization/steward-audit-attempt.json',{...diagnostic,reason:'PRIVATE_SENTINEL'})
+  const invalid = await status()
+  assert.equal(invalid.lastAttempt.reason,'invalid-record')
+  assert.equal(invalid.checkedAt,saved.checkedAt)
+  assert.equal(invalid.proposals.length,0)
+  assert.doesNotMatch(JSON.stringify(invalid),/PRIVATE_SENTINEL/)
+  assert.equal(read(p.history),original)
+})
+
+test('a sealed reference batch in external state is counted only for its own source workspace',async t => {
+  const fx = planned(t)
+  worker(fx,'repair')
+  fx.setup({references:{batch:{'clean.txt':hash('mixed case\n'),'total.txt':hash('10\n')}}})
+  const result = fx.invoke('batch')
+  assert.equal(result.status,0,result.stderr)
+  const git = (...args) => execFileSync('git',['-c','user.name=t','-c','user.email=t@invalid',...args],{cwd:fx.work,encoding:'utf8'}).trim()
+  git('init','-q')
+  git('add','.')
+  git('commit','-qm','Reference fixture')
+  const sha = git('rev-parse','HEAD')
+  const config = JSON.parse(read(join(fx.state,'.crew/config.json')))
+  const pin = source => save(fx.state,'.crew/config.json',{...config,audit:{binding:{
+    workspace:hash(realpathSync(source)),state:hash(realpathSync(fx.state)),sha}}})
+  const check = source => JSON.parse(command(source,'audit','--state-root',realpathSync(fx.state),'--workspace',realpathSync(source),'--json'))
+  pin(fx.work)
+  const first = check(fx.work)
+  assert.equal(first.batches.length,1)
+  assert.equal(first.batches[0].accepted,2)
+  assert.equal(first.batches[0].perAccepted.costUSD,null)
+  const different = join(fx.root,'different')
+  git('clone','--no-local','-q',fx.work,different)
+  pin(different)
+  const other = check(different)
+  assert.equal(other.snapshot.sha,sha)
+  assert.equal(other.batches.length,0)
+  assert.equal(other.coverage.incomparable,1)
+})
+
+
+test('pin changes invalidate the old result and unbinding or switching sources cannot carry evidence across scopes',async t => {
+  const p = separate(t)
+  const config = read(join(p.state,'config.json'))
+  const first = p.commit()
+  p.pin(first)
+  p.invoke(0,['--record'])
+  const before = read(p.history)
+  const second = p.commit()
+  p.pin(second)
+  const changed = await readStewardAudit(p.base)
+  assert.equal(changed.lastAttempt.sha,first)
+  assert.equal(changed.bindingChanged,true)
+  assert.equal(changed.reportExpired,true)
+  assert.equal(read(p.history),before)
+  save(p.state,'config.json',config)
+  const diagnosis = await refreshStewardAudit(p.base,p.state)
+  const unbound = await readStewardAudit(p.base)
+  assert.equal(unbound.layout,'unbound')
+  assert.equal(unbound.lastAttempt.reason,'binding-required')
+  assert.deepEqual(unbound.lastAttempt,diagnosis)
+  assert.equal(unbound.snapshot,undefined)
+  assert.equal(unbound.proposals,undefined)
+  assert.equal(read(p.history),before)
+  const other = join(p.root,'other')
+  p.git('clone','-q','--no-local',p.workspace,other)
+  p.pin(second,other)
+  const saved = p.invoke(0,['--record'],other)
+  assert.deepEqual(saved.proposals,[])
+  assert.equal(saved.snapshot.sha,second)
+  assert.equal((await readStewardAudit(p.base)).snapshot.sha,second)
+  assert.equal((await readStewardAudit(p.workspace,p.state)).unavailable,true)
+  assert.equal(p.invoke(2,['--record']).attemptRecorded,false)
+  assert.deepEqual((await readStewardAudit(p.base)).proposals,[])
+})
+
+test('a changed private graph ends the cooldown even on the same clean source revision', async t => {
+  const p = separate(t)
+  const sha = p.commit()
+  p.pin(sha)
+  const now = Date.parse('2026-01-01T00:00:00.000Z')
+  const first = await refreshStewardAudit(p.workspace,p.state,now)
+  assert.equal(first.state,'clean')
+  assert.deepEqual(await refreshStewardAudit(p.workspace,p.state,now+1000),first)
+  rmSync(join(p.state,'agents','reader.md'))
+  const second = await refreshStewardAudit(p.workspace,p.state,now+2000)
+  assert.notEqual(first.checkedAt,second.checkedAt)
+  assert.equal(second.sha,sha)
+  const view = await readStewardAudit(p.base,p.state,now+3000)
+  assert.ok(codes(view).includes('missing-role'))
+  assert.deepEqual(view.proposals,[])
+  assert.equal(existsSync(join(p.state,'agents','reader.md')),false)
+})
+
+
+test('a missing pinned checkout yields an unavailable diagnostic without losing its previous report',async t => {
+  const p = separate(t)
+  p.pin(p.commit())
+  const first = p.invoke(0,['--record'])
+  const previous = read(p.history)
+  const renamed = join(p.root,'temporary')
+  renameSync(p.workspace,renamed)
+  const failed = p.invoke(2,['--record'])
+  assert.equal(failed.attemptRecorded,true)
+  assert.equal(failed.lastAttempt.state,'unavailable')
+  assert.equal(failed.lastAttempt.reason,'source-unavailable')
+  assert.equal(failed.lastAttempt.sha,null)
+  const recorded = await readStewardAudit(p.base)
+  assert.deepEqual(recorded.lastAttempt,failed.lastAttempt)
+  assert.equal(recorded.snapshot.sha,first.snapshot.sha)
+  assert.equal(read(p.history),previous)
+  assert.equal(existsSync(p.workspace),false)
+  renameSync(renamed,p.workspace)
+  assert.equal((await refreshStewardAudit(p.workspace,p.state)).state,'clean')
 })

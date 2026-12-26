@@ -1,6 +1,6 @@
 # Audit Crew operations
 
-On a normal Steward launch the host attempts a bounded [native audit](../docs/audit.md). Inspect `crew_status({}).audit` when available. Verify its SHA, age and coverage before using a finding. A missing report or a different HEAD leaves the current state open. A local observer can run `crew audit --json` on a clean revision. Keep the existing permission boundary.
+On a normal Steward launch the host attempts a bounded [native audit](../docs/audit.md). In a verified project-wide session, inspect `crew_status({}).audit`. Check `lastAttempt.state`, its time and reason, then the complete report's date, SHA, expiry, source layout and coverage. A shared SHA cannot rule out local edits. A missing, dirty, unsupported, unavailable or expired check leaves the current state open. Ask the local observer for a fresh `crew audit --json` if needed. For split projects, verify the [owner-selected binding](../docs/audit.md#choosing-the-project-and-source) and distinguish versioned code from private inputs. Never copy those inputs into Git. Keep the existing permission boundary.
 
 1. Read the current purpose, goal, workflow and role boundaries. Compare active sessions and scheduled jobs against assigned tasks, owners and capacity. Flag duplicates, overdue work and interrupted runs.
 2. Compare the authoritative tracker with handoffs, current PR revisions, checks and closure records. Distinguish a scheduled retry from a blocker requiring intervention.
