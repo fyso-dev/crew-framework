@@ -45,6 +45,7 @@ import { declareDaguService, delegated, externalDagu } from './dagu-external.mjs
 import { serveDaguRequests } from './dagu-requests.mjs'
 import { projectDagu } from './dagu-service.mjs'
 import { withoutIssueToken } from './issue-origin.mjs'
+import { readStewardAudit } from './steward-audit.mjs'
 import { projectStatusUrl, readProjectStatus } from './project-status.mjs'
 import { validId as validBoardItem } from './board-policy.mjs'
 import * as humanActionStore from './human-actions.mjs'
@@ -1151,7 +1152,11 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         return send(403, 'text/plain', 'Forbidden')
       }
       if (req.url === '/project-status') {
-        try { return send(200,'application/json; charset=utf-8',JSON.stringify(await readProjectStatus({workspace,state}))) }
+        try {
+          const status = await readProjectStatus({workspace,state})
+          const audit = await readStewardAudit(workspace,state)
+          return send(200,'application/json; charset=utf-8',JSON.stringify({...status,audit}))
+        }
         catch { return send(503,'application/json; charset=utf-8',JSON.stringify({error:'No se pudo leer el estado del proyecto.'})) }
       }
       if (req.url === '/costs') {

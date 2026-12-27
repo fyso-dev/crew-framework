@@ -27,7 +27,7 @@ function namesDesign({transitions, roles, retry, requireEvidence, flowPolicy}) {
 }
 
 // `design` is a status of a project only when one of its extended templates uses it or workflow.json names it.
-function workflow(config, error = null, extended = false) {
+export function workflow(config, error = null, extended = false) {
   const labels = config.labels ?? taskStatusLabels
   if (!record(config) || Object.keys(config).some(key => !['labels','transitions','roles','retry','requireEvidence','flowPolicy'].includes(key)) ||
       !record(labels) || config.labels === null || !Object.keys(labels).some(code => code !== 'unset') ||

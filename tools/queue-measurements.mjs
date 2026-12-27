@@ -45,10 +45,10 @@ export function feedbackVeto(history,name,events,index) {
 
 // Charges and human activity are external observations. Neither the model
 // nor the absence of a channel can establish zero cost or zero assistance.
-export function measurements(input,events) {
+export function measurements(input,events,load = readMeasurements) {
   const unknown = source => ({source,charges:new Map(),coverage:'unknown',interventions:[]})
   try {
-    const data = readMeasurements(input.history,input.name)
+    const data = load(input.history,input.name)
     if (!data) return unknown('unmeasured')
     const {plan,through,charges=[],coverage,interventions,assessments=[],incidents=[]} = data
     const costs = new Map()

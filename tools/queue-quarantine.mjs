@@ -8,9 +8,7 @@ const stamp = ({agent,session}) => ({id:randomUUID(),at:new Date().toISOString()
 
 // A decision is private, additive and bound to a specific reviewed delivery.
 // The operator supplies a grade, never the identity of a lesson to disable.
-function ledger(history) {
-  const log = quarantineJournal(history)
-  const reasons = new Map()
+function quarantineEntries(events) {
   const seen = new Set(), ids = new Set(), holds = new Map(), released = new Map()
   const invalid = () => { throw Error('Invalid quarantine record') }
   const active = () => [...holds.values()].filter(row=>!released.has(row.id))
@@ -33,7 +31,19 @@ function ledger(history) {
     seen.add(key)
     holds.set(row.id,row)
   }
-  log.events.forEach(include)
+  events.forEach(include)
+  return {include,active,holds,released,seen}
+}
+
+// A release can re-enable a lesson without erasing the delivery's veto.
+export function rejectedDeliveries(events) {
+  return new Set([...quarantineEntries(events).holds.values()].map(row => row.delivery))
+}
+
+function ledger(history) {
+  const log = quarantineJournal(history)
+  const reasons = new Map()
+  const {include,active,holds,released,seen} = quarantineEntries(log.events)
   for (const row of active()) reasons.set(row.source,row.reason)
   function save(row) {
     log.save(row)

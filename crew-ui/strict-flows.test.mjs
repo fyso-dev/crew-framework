@@ -8,6 +8,7 @@ import {test} from 'node:test'
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {advanceFlows, authorizeFlowRetry, flowViews, retryFlow, saveFlow, startFlow} from './flows.mjs'
 import {deliveryEvidence} from './delivery-evidence.mjs'
+import {stageReceipts} from './audit-receipts.mjs'
 import {writeLaunchRecord} from './operator.mjs'
 import {listJobs, runDue} from './scheduler.mjs'
 import {setTaskStatus, taskView} from './task-status.mjs'
@@ -155,6 +156,23 @@ test('native delivery evidence stays bound to the verified stages and PR when th
   assert.deepEqual(await p.delivery(),{})
   await p.manual()
   assert.deepEqual(await p.delivery(),{review,qa})
+})
+
+test('the audit can recognize an actual strict scheduler receipt only on its final PR head',async t => {
+  const stages = steps.slice(0,3)
+  const p = await fixture(t,stages)
+  const path = '.crew/workflow.json'
+  const config = JSON.parse(await readFile(join(p.workspace,path),'utf8'))
+  config.flowPolicy.allowedPaths = [stages.map(s => s.status)]
+  await p.save(path,config)
+  const receipt = async sha => stageReceipts(await readFile(join(p.state,'flows',task+'.json'),'utf8'),task,sha)
+  await startFlow(p.options)
+  await p.tick()
+  await p.tick()
+  assert.equal((await receipt(head))[0].outcome,'unverified')
+  assert.equal((await p.tick()).status,'completed')
+  assert.deepEqual((await receipt(head)).map(r => r.outcome),['approved','passed'])
+  assert.deepEqual((await receipt(changed)).map(r => r.outcome),['different-head','different-head'])
 })
 
 test('a native QA rejection and a return to Dev supersede saved positives',async t => {

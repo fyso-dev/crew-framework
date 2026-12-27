@@ -40,6 +40,8 @@ The message box above the iPhone keyboard has not been tested on a device.
 
 Open **Estado** from the selected project. The view renders the operator's latest Markdown report and shows its publication time. The project link opens the same view after a refresh, when shared in chat or when opened from a different project.
 
+**Salud del proyecto** shows the [latest Steward attempt](audit.md) and the last complete report with its date, source, revision and pending checks. A failed attempt can leave the earlier evidence visible. Recheck local edits even when both observations share a commit. Expand **Ver criterios y evidencia** to distinguish project settings, owner declarations and recorded execution. **Actividad del proyecto** separates live and archived flow counts. A blocked snapshot may already have been resolved outside the flow. Only comparable accepted batches support measurements per product. Refresh reads the saved records only. An active global operator can inspect the same data through `crew_status({})`. Ticket and thread calls stay scoped.
+
 Ask the project operator to publish a status report and share its link. For example, ask it to include decisions for you, work in progress, dependencies and recent completions. Ask it to link decisions to **Acciones**, link PRs to GitHub and give the verification date for any source it could not refresh. The operator decides when to revise the report. Opening the view reads the saved report at `<state>/operator-chat/project-status.md`.
 
 ## Designs and new tasks

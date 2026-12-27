@@ -48,7 +48,7 @@ case "$action" in
 esac
 `
 
-async function project({etendo = false, adapters = '', boardReview = false} = {}) {
+async function project({etendo = false, adapters = '', boardReview = false, audit = false, source} = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'launch-generic-')))
   const workspace = join(root, 'ws')
   await mkdir(join(workspace, '.crew', 'agents'), {recursive:true})
@@ -80,6 +80,14 @@ async function review(configPath, file) {
   const call = (name,args) => rpc('tools/call',{name,arguments:args})
   try {
     const tools = (await rpc('tools/list')).tools.map(tool => tool.name)
+    if (configPath.endsWith('mcp-steward.json')) {
+      for (let i=0;i<30;i++) {
+        const status = JSON.parse((await call('crew_status',{})).content[0].text)
+        if (status.audit) return fs.writeFileSync(file,JSON.stringify({tools,audit:status.audit}))
+        await new Promise(done => setTimeout(done,50))
+      }
+      throw Error('No verified Steward audit')
+    }
     fs.writeFileSync(file+'.listed','')
     const preview = await call('crew_board_snapshot',{})
     const snapshot = JSON.parse(preview.content[0].text)
@@ -107,6 +115,8 @@ process.stdin.on('data', chunk => input += chunk).on('end', async () => {
   fs.appendFileSync(log, JSON.stringify({argv:process.argv.slice(2), cwd:fs.realpathSync(process.cwd()), stdin:input, session:process.env.CREW_SESSION, agent:process.env.CREW_AGENT, model:process.env.CREW_MODEL,
     within:process.env.CREW_REQUIRE_CWD_WITHIN ?? null, key:process.env.ANTHROPIC_API_KEY ?? null}) + '\\n')
   const configPath = process.argv[process.argv.indexOf('--mcp-config') + 1]
+  if (process.env.FAKE_AUDIT_LOG && configPath?.endsWith('mcp-steward.json'))
+    await review(configPath,process.env.FAKE_AUDIT_LOG)
   if (process.env.FAKE_BOARD_REVIEW_LOG && configPath?.includes('mcp-board-review-'))
     await review(configPath,process.env.FAKE_BOARD_REVIEW_LOG)
   while (process.env.FAKE_GATE && !fs.existsSync(process.env.FAKE_GATE + '.shutdown') && !fs.existsSync(process.env.FAKE_GATE + '.' + process.env.CREW_SESSION + '.' + (process.argv.includes('--resume') ? 'resume' : 'start'))) await new Promise(done => setTimeout(done, 25))
@@ -114,13 +124,13 @@ process.stdin.on('data', chunk => input += chunk).on('end', async () => {
 `, {mode:0o755})
   await chmod(fake, 0o755)
   const logs = {claude:join(root, 'claude.log'), adapter:join(root, 'adapter.log'), gate:join(root, 'gate'),
-    ...(boardReview ? {review:join(root,'board-review.json')} : {})}
+    ...(audit ? {audit:join(root,'audit.json')} : {}), ...(boardReview ? {review:join(root,'board-review.json')} : {})}
   const env = {...process.env, CREW_MCP_WORKSPACE:workspace, CREW_MCP_STATE:join(workspace, '.crew'), ...(etendo ? {CREW_MCP_ETENDO:'1'} : {}),
     ...(adapters ? {CREW_LAUNCH_ADAPTERS:adapters} : {}), CREW_CLAUDE_BIN:fake, CREW_REPO:repo, FAKE_CLAUDE_LOG:logs.claude, FAKE_ADAPTER_LOG:logs.adapter, FAKE_GATE:logs.gate,
     CLAUDE_CONFIG_DIR:join(root, 'claude-config'), ANTHROPIC_API_KEY:'secret',
-    ...(boardReview ? {FAKE_BOARD_REVIEW_LOG:logs.review} : {})}
+    ...(audit ? {FAKE_AUDIT_LOG:logs.audit} : {}), ...(boardReview ? {FAKE_BOARD_REVIEW_LOG:logs.review} : {})}
   delete env.CREW_MCP_MODE
-  const child = spawn(process.execPath, [mcpScript], {env, stdio:['pipe', 'pipe', 'inherit']})
+  const child = spawn(process.execPath, [mcpScript], {env,cwd:source, stdio:['pipe', 'pipe', 'inherit']})
   const pending = new Map()
   let buffer = '', next = 1
   child.stdout.on('data', chunk => {
@@ -492,8 +502,12 @@ test('an allow-listed session in an Etendo project runs from the root with manag
 })
 
 test('outside Etendo a steward gets the project session tools only and its MCP does not offer ticket tools', async () => {
-  const p = await project()
+  const p = await project({audit:true})
   try {
+    git(p.workspace,'init','-q')
+    git(p.workspace,'add','.')
+    git(p.workspace,'commit','-qm','Fixture')
+    const sha = git(p.workspace,'rev-parse','HEAD').toString().trim()
     const started = await start(p, {session:'crew-steward'})
     assert.equal(started.error, false, started.body)
     const [call] = await until(p.claude)
@@ -501,8 +515,93 @@ test('outside Etendo a steward gets the project session tools only and its MCP d
     assert.equal(JSON.parse(await readFile(join(p.state, 'operator-chat', 'mcp-steward.json'), 'utf8')).mcpServers.crew.env.CREW_MCP_ETENDO, undefined)
     const steward = createHandler({workspace:p.workspace, state:p.state, mode:'steward', etendo:false, env:process.env})
     assert.deepEqual((await steward({jsonrpc:'2.0', id:1, method:'tools/list'})).result.tools.map(tool => tool.name).sort(), [...stewardTools.plain].sort())
+    const response = (await steward({id:2,method:'tools/call',params:{name:'crew_status',arguments:{}}})).result
+    assert.equal(JSON.parse(response.content[0].text).audit,undefined,'an unverified requester cannot claim Steward mode')
+    const {audit,tools} = JSON.parse(await until(() => readFile(p.logs.audit,'utf8').catch(() => '')))
+    assert.deepEqual(tools.sort(),[...stewardTools.plain].sort())
+    assert.equal(audit.lastAttempt.state,'clean')
+    assert.deepEqual(audit.snapshot,{clean:true,sha})
+    assert.equal(audit.rows.length,9)
+    assert.deepEqual(audit.proposals,[])
+    assert.equal(git(p.workspace,'status','--porcelain').toString(),'')
     await p.release('start', 'crew-steward')
   } finally { await p.close() }
+})
+
+test('the Steward launcher checks a pinned external checkout without changing the agent root or grants', async t => {
+  const source = await realpath(await mkdtemp(join(tmpdir(),'audit-launch-')))
+  t.after(() => rm(source, {recursive:true,force:true}))
+  git(source,'init','-q')
+  const guide = join(source,'AGENTS.md')
+  await writeFile(guide,'Use a local fixture.')
+  git(source,'add','.')
+  git(source,'commit','-qm','Source')
+  const sha = git(source,'rev-parse','HEAD').toString().trim()
+  const p = await project({audit:true,source})
+  t.after(() => p.close())
+  const path = join(p.state,'config.json')
+  const config = JSON.parse(await readFile(path,'utf8'))
+  const digest = value => createHash('sha256').update(value).digest('hex')
+  config.audit = {binding:{workspace:digest(source),state:digest(p.workspace),sha}}
+  await writeFile(path,JSON.stringify(config))
+  const inspect = async session => {
+    const result = await start(p,{session})
+    assert.equal(result.error,false,result.body)
+    assert.equal(result.data.cwd,p.workspace)
+    const {audit,tools,error} = JSON.parse(await until(() => readFile(p.logs.audit,'utf8').catch(() => '')))
+    assert.equal(error,undefined,error)
+    assert.deepEqual(tools.sort(),[...stewardTools.plain].sort())
+    const call = (await p.claude()).find(c => c.session === session)
+    assert.equal(call.cwd,p.workspace)
+    assert.equal(call.key,null)
+    assert.deepEqual(allowedTools(call.argv).map(name => name.slice('mcp__crew__'.length)).sort(),tools)
+    await p.release('start',session)
+    await until(() => !existsSync(lockPath(p,'session-'+session)))
+    await rm(p.logs.audit)
+    return audit
+  }
+  const clean = await inspect('crew-steward')
+  assert.equal(clean.layout,'separate')
+  assert.equal(clean.lastAttempt.state,'clean')
+  assert.equal(clean.rows.length,9)
+  assert.deepEqual(clean.snapshot,{clean:true,sha})
+  assert.deepEqual(clean.proposals,[])
+  const history = join(p.state,'optimization','steward-audit.json')
+  const prior = await readFile(history)
+  await writeFile(guide,'DO_NOT_PUBLISH')
+  const dirty = await inspect('crew-improve')
+  assert.equal(dirty.lastAttempt.state,'dirty')
+  assert.equal(dirty.lastAttempt.sha,sha)
+  assert.equal(dirty.checkedAt,clean.checkedAt)
+  assert.equal(dirty.localChanges,'unchecked')
+  assert.deepEqual(await readFile(history),prior)
+  assert.equal(await readFile(path,'utf8'),JSON.stringify(config))
+  assert.equal(existsSync(join(source,'.crew')),false)
+  assert.equal(await readFile(guide,'utf8'),'DO_NOT_PUBLISH')
+  assert.doesNotMatch(JSON.stringify(dirty),/DO_NOT_PUBLISH|audit-launch-|launch-generic-/)
+})
+
+test('a launch in a private Crew home without a source pin saves only a bounded diagnostic', async t => {
+  const p = await project({audit:true})
+  t.after(() => p.close())
+  const path = join(p.state,'config.json')
+  const before = await readFile(path)
+  const started = await start(p,{session:'crew-steward'})
+  assert.equal(started.error,false,started.body)
+  const {audit,tools,error} = JSON.parse(await until(() => readFile(p.logs.audit,'utf8').catch(() => '')))
+  assert.equal(error,undefined,error)
+  assert.deepEqual(tools.sort(),[...stewardTools.plain].sort())
+  assert.equal(audit.layout,'unbound')
+  assert.equal(audit.lastAttempt.state,'unsupported')
+  assert.equal(audit.lastAttempt.reason,'binding-required')
+  assert.equal(audit.lastAttempt.sha,null)
+  assert.equal(audit.proposals,undefined)
+  assert.equal(audit.snapshot,undefined)
+  assert.equal(existsSync(join(p.state,'optimization','steward-audit.json')),false)
+  const attempt = await readFile(join(p.state,'optimization','steward-audit-attempt.json'),'utf8')
+  assert.ok(attempt.length < 1024 && !attempt.includes(p.root))
+  assert.deepEqual(await readFile(path),before)
+  await p.release('start','crew-steward')
 })
 
 test('a session that is not allow-listed keeps only the status, proposal (human_action_propose) and schedule tools, the read-only MCP and no extra settings', async () => {

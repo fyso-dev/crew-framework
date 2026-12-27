@@ -36,7 +36,7 @@ test('project status publishes to private state and serves the latest Markdown a
   const path = mount(first.workspace)
   const endpoint = origin + path + 'project-status'
   const url = projectStatusUrl(origin,path)
-  const empty = {markdown:null,updatedAt:null}
+  const empty = {markdown:null,updatedAt:null,audit:{layout:'unknown',lastAttempt:null,localChanges:'unchecked',reportExpired:null}}
   assert.deepEqual(await (await fetch(endpoint)).json(),empty)
   assert.match(await (await fetch(url)).text(),/href="#view=project-status"/)
 
@@ -110,17 +110,19 @@ test('status view builds a stable link and renders the latest report through the
   const end = html.indexOf('\n};',html.indexOf("#project-status-copy').onclick",start))
   const source = html.slice(start,end+3)
   const nodes = new Map()
+  const element = (tag,text,css) => ({tag,text,css,children:[],hidden:true,
+    replaceChildren(...children) { this.children = children },append(...children) { this.children.push(...children) }})
   const document = {querySelector(selector) {
-    if (!nodes.has(selector)) nodes.set(selector,{hidden:true,replaceChildren(...children) { this.children = children }})
+    if (!nodes.has(selector)) nodes.set(selector,element(selector))
     return nodes.get(selector)
   }}
   const location = new URL('https://example.org/projects/aabbcc1122334455/#view=project-status')
-  let copied, status = 200
-  const context = {document,location,URL,URLSearchParams,parseMarkdown,buildMarkdown:node => node,flowDate:value => value,
+  let copied, status = 200, audit
+  const context = {document,element,location,URL,URLSearchParams,parseMarkdown,buildMarkdown:node => node,flowDate:value => value,
     navigator:{clipboard:{writeText:async url => { copied = url }}},
     fetch:async path => {
       assert.equal(path,'project-status')
-      return {ok:status === 200,status,json:async () => ({markdown:'# Ready',updatedAt:'2026-12-24T00:00:00.000Z'})}
+      return {ok:status === 200,status,json:async () => ({markdown:'# Ready',updatedAt:'2026-12-24T00:00:00.000Z',audit})}
     }}
   runInNewContext(source,context)
   assert.equal(context.projectStatusView(),true)
@@ -128,6 +130,37 @@ test('status view builds a stable link and renders the latest report through the
   const report = document.querySelector('#project-status-document')
   assert.deepEqual(report.children,parseMarkdown('# Ready'))
   assert.equal(report.hidden,false)
+  const health = document.querySelector('#project-audit')
+  const rendered = () => JSON.stringify(health.children)
+  assert.match(rendered(),/Sin auditoría registrada/)
+  audit = {snapshot:{sha:'a'.repeat(40)},checkedAt:'2026-12-20T12:00:00.000Z',layout:'separate',
+    lastAttempt:{checkedAt:'2026-12-20T12:12:00.000Z',state:'dirty',reason:'dirty',sha:'a'.repeat(40),expired:true,message:'Hay cambios sin confirmar.'},
+    rows:[{title:'Seguridad',static:'gap',findings:[{id:'policy-empty',level:'gap',message:'PR #109',priority:'P1'}],
+      evidence:[],declaration:{kind:'skip',state:'current',on:'2026-12-20'},runtime:{state:'unknown',receipts:[],findings:[]}}],
+    proposals:[],coverage:{},batches:[{queue:'queue',plan:'plan',model:'model',through:'last',at:'2026-12-20T09:00:00.000Z',accepted:2,assessed:1,
+      perAccepted:{interventions:null,rescues:null,humanSeconds:null,retries:0.5,executionMs:47,costUSD:null}}]}
+  await context.loadProjectStatus()
+  for (const expected of ['Último intento','Hay cambios sin confirmar','Última auditoría completa','mismo commit',
+    'siguen sin verificar','estado privado vinculado','Requiere actualización','PR #109','Excepción','Ejecución sin comprobar','Costo sin dato','Reintentos 0,5'])
+    assert.ok(rendered().includes(expected),expected)
+  assert.doesNotMatch(rendered(),/Mismo HEAD|HEAD cambió/)
+  const zero = {runs:0,completed:0,blocked:0,reviewRejections:0,qaRejections:0,pushBlocks:0,retries:0,duplicates:0,unreadable:0,omitted:0}
+  audit.operations = {live:{...zero,runs:12,blocked:9,completed:3},archived:{...zero,runs:65,omitted:1}}
+  audit.met = 1
+  audit.onWord = 1
+  audit.rows[0].state = 'fail'
+  audit.rows.push({own:true,ordinal:1,title:'Criterio del proyecto 1',state:'skip',onWord:true,
+    static:'gap',findings:[],evidence:[],runtime:{receipts:[],findings:[],state:'unknown'}})
+  await context.loadProjectStatus()
+  for (const expected of ['Configuración · 1 de 2 cubiertos','Por declaración','No cumple','Criterio del proyecto 1',
+    'Actividad del proyecto · 77 ejecuciones','Sin archivar','Archivo','Rechazos de QA','Omitidos','fuera del flujo'])
+    assert.ok(rendered().includes(expected),expected)
+  audit = {lastAttempt:{state:'unsupported',reason:'linked-worktree',message:'Usa un clon regular.',checkedAt:'2026-12-20T12:15:00.000Z'}}
+  await context.loadProjectStatus()
+  assert.match(rendered(),/Usa un clon regular/)
+  assert.match(rendered(),/Sin informe completo/)
+  assert.doesNotMatch(rendered(),/PR #109|Reintentos 0,5/)
+  assert.equal(document.querySelector('#project-status-feedback').textContent,'')
   await document.querySelector('#project-status-copy').onclick()
   assert.equal(copied,location.href)
   status = 503
@@ -137,4 +170,6 @@ test('status view builds a stable link and renders the latest report through the
   await context.loadProjectStatus()
   assert.equal(report.hidden,true)
   assert.equal(report.children.length,0)
+  assert.equal(health.hidden,true)
+  assert.equal(health.children.length,0)
 })

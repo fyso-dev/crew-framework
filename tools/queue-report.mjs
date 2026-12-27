@@ -10,7 +10,7 @@ const launch = e => e.to === 'working' || e.to === 'reviewing'
 const role = e => e.to === 'working' ? e.worker : 'reviewer'
 const count = (rows,to) => rows.filter(e => e.to === to).length
 
-function summarize(events,observations,task) {
+export function summarize(events,observations,task) {
   const selected = task ? events.filter(e => e.task === task) : events
   const counted = observations.interventions.filter(e => !task || e.task === task)
   const complete = observations.coverage === 'complete'
@@ -24,7 +24,7 @@ function summarize(events,observations,task) {
     checkMs:checks.every(c => Number.isFinite(c.durationMs)) ? checks.reduce((n,c) => n+c.durationMs,0) : null}
 }
 
-function totals(turns,observations) {
+export function totals(turns,observations) {
   let tokens = 0, measured = 0, usd = 0, priced = 0, duration = 0, timed = 0
   for (const {start,end} of turns) {
     const usage = end?.usage

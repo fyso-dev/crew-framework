@@ -23,6 +23,7 @@ import { withoutIssueToken } from './issue-origin.mjs'
 import { processIdentity } from './processes.mjs'
 import { restoreSession } from './session-archive.mjs'
 import { isStewardSession, stewardSessionNames, stewardSettings } from './steward-sessions.mjs'
+import { refreshStewardAudit } from './steward-audit.mjs'
 
 /** Lock name of a scope. Etendo keeps its ticket lock; every other scope has its own namespace, never shared with ticket locks. */
 export const scopeLock = (adapter, scope) => adapter.id === 'etendo' ? scope : 'session-' + scope
@@ -196,6 +197,8 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
     // A Crew process session (crew-steward, crew-improve) manages Crew: wider tools and read-only commands, only through the generic adapter.
     const steward = !flow && adapter.id === 'generic' && isStewardSession(await stewardSessionNames(state), scope)
     const gated = flowJob?.onlyIfBoardChanged === true
+    // Host work only. No new agent, command rule, prompt or scheduler job.
+    if (steward && !gated) await refreshStewardAudit(workspaceReal,state)
     const previousRevision = flowJob?.boardRevision
     const checkedRevision = flowJob?.boardCheckedRevision
     const prior = typeof previousRevision === 'string' && /^[a-f0-9]{64}$/.test(previousRevision) ? previousRevision : null
@@ -281,7 +284,8 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
     await restoreSession(state, scope).catch(() => {})
     const identity = await processIdentity(child.pid)
     await writeLaunchRecord(state, {...(canAuthorizeRetry ? {trustedSupervisor:true} : {}), ticket:scope, sessionId:id, pid:child.pid, started:identity?.started ?? null, cwd, worktree:target.worktree ?? root, root, adapter:adapter.id, agent, model, label, resume:Boolean(resume), ...(exception ? {exception} : {}),
-      ...(flowJobId ? {flowJobId,...offsets} : {}), ...(boardReview ? {boardReview} : {}), at:new Date().toISOString()})
+      ...(flowJobId ? {flowJobId,...offsets} : {}), ...(boardReview ? {boardReview} : {}),
+      ...(steward && !gated ? {steward:true} : {}), at:new Date().toISOString()})
     if (boardReview) child.stdin.end(prompt)
     return {sessionId:id, pid:child.pid, started:true, agent, model, label, cwd, ...(adapter.id === 'etendo' ? {} : {session:scope, adapter:adapter.id}), ...(exception ? {exception} : {})}
   } catch (error) {
