@@ -2,6 +2,8 @@
 
 On a normal Steward launch the host attempts a bounded [native audit](../docs/audit.md). In a verified project-wide session, inspect `crew_status({}).audit`. Check `lastAttempt.state`, its time and reason, then the complete report's date, SHA, expiry, source layout and coverage. A shared SHA cannot rule out local edits. A missing, dirty, unsupported, unavailable or expired check leaves the current state open. Ask the local observer for a fresh `crew audit --json` if needed. For split projects, verify the [owner-selected binding](../docs/audit.md#choosing-the-project-and-source) and distinguish versioned code from private inputs. Never copy those inputs into Git. Keep the existing permission boundary.
 
+Read each verdict alongside its static evidence, owner declaration and runtime receipts. Use `flowCoverage` for planned review paths. Check `operations.live` and `operations.archived` for retries and rejections. Inspect omitted and unreadable counts. A historical block alone cannot identify a pending action. Use only accepted batches to compare outcomes.
+
 1. Read the current purpose, goal, workflow and role boundaries. Compare active sessions and scheduled jobs against assigned tasks, owners and capacity. Flag duplicates, overdue work and interrupted runs.
 2. Compare the authoritative tracker with handoffs, current PR revisions, checks and closure records. Distinguish a scheduled retry from a blocker requiring intervention.
 3. Check whether instructions, permissions and command paths agree. Record each discrepancy with evidence, impact and a proposed owner.

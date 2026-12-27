@@ -15,33 +15,88 @@ const load = (files,path) => {
 }
 const stages = new Set(['design','dev','review','qa','docs'])
 
-// The review must follow the last edit. A rejection can reopen work, so a
-// visit to the same stage with a pending edit is a different state.
-function reviewPath(steps) {
-  const visited = new Set(), queue = [[0,[],[]]]
-  if (steps.some(s => !stages.has(s.status) || (s.status === 'design' && !s.interactive))) return {state:'unknown'}
-  let changes = false
-  for (const [index,authors,path] of queue) {
-    const key = index+'/'+authors.join(',')
-    if (visited.has(key)) continue
-    visited.add(key)
-    if (index === steps.length) {
-      if (authors.length) return {state:'gap',path}
-      continue
-    }
-    const step = steps[index]
-    const role = step.agent.toLowerCase()
-    let pending = authors
-    if (step.status === 'dev' || step.status === 'docs') {
-      if (!authors.includes(role)) pending = [...authors,role].sort()
-      changes = true
-    }
-    const reviewed = step.status === 'review' && !step.interactive && !pending.includes(role)
-    const route = [...path,index+1]
-    queue.push([index+1,reviewed ? [] : pending,route])
-    if (step.onRejected) queue.push([steps.findIndex(s => s.status === step.onRejected),pending,route])
+// These declarations describe the graph only. They never grant a permission,
+// create a profile or count as a receipt that a stage actually ran.
+function readCapabilities(files,roles) {
+  const values = load(files,'.crew/config.json').audit?.roles
+  if (values === undefined) return new Map()
+  if (!object(values) || Object.keys(values).length > 512) throw Error('Invalid role capabilities')
+  const capabilities = new Map()
+  for (const [name,spec] of Object.entries(values)) {
+    if (!roles.has(name) || !object(spec) || Object.keys(spec).length !== 2 ||
+        typeof spec.edits !== 'boolean' || typeof spec.reviews !== 'boolean')
+      throw Error('Invalid role capabilities')
+    capabilities.set(name,spec)
   }
-  return {state:changes ? 'pass' : 'unknown'}
+  return capabilities
+}
+
+function effects({agent,status,interactive},capabilities) {
+  const role = capabilities.get(agent)
+  if (status === 'dev' || status === 'docs') return {edits:true,reviews:false}
+  if (status === 'review') return {edits:role?.edits ?? false,reviews:!interactive && (role?.reviews ?? true)}
+  if (status === 'qa' || (status === 'design' && interactive)) return {edits:role?.edits ?? false,reviews:false}
+  return role && {edits:role.edits,reviews:!interactive && role.reviews}
+}
+
+// Check each author independently. The walk has only two states per node
+// and author, including on returns. A rejection never clears an open edit.
+function reviewPath(nodes) {
+  // An unmapped step could have reviewed an earlier edit only if the
+  // role differs and the step allows review. It never establishes a pass.
+  const unmapped = nodes.some(node => node.edits === undefined)
+  const authors = new Set(nodes.filter(node => node.edits).map(node => node.role))
+  for (const author of authors) {
+    const visited = new Set(), queue = [[1,false,[]]]
+    for (const [index,open,path] of queue) {
+      if (index === null) {
+        if (open) return {state:'gap',path}
+        continue
+      }
+      const key = index+'/'+open
+      if (visited.has(key)) continue
+      visited.add(key)
+      const node = nodes[index-1]
+      const pending = open || (node.role === author && node.edits)
+      const couldReview = node.role !== author && node.reviews !== false
+      const route = [...path,index]
+      queue.push([node.next,pending && !couldReview,route])
+      if (node.onRejected) queue.push([node.onRejected,pending,route])
+    }
+  }
+  return {state:authors.size && !unmapped ? 'pass' : 'unknown'}
+}
+
+// The manual task table may have paths absent from the saved templates.
+// A status used by several roles must require review on every such path.
+function manualBypass(policy,config,definitions,capabilities) {
+  if (!Object.hasOwn(policy.taskTransitions,'done')) return false
+  const stages = new Map()
+  const add = step => {
+    if (!stages.has(step.status)) stages.set(step.status,[])
+    stages.get(step.status).push({role:step.agent?.toLowerCase(),...effects(step,capabilities)})
+  }
+  for (const {steps} of definitions) for (const step of steps) add(step)
+  for (const [status,agent] of Object.entries(policy.taskRoles)) add({status,agent})
+  // An unassigned manual edit still creates work. A review requires a
+  // real role in the template or the project transition table.
+  for (const status of ['dev','docs']) {
+    if (!stages.has(status) && config.transitions?.[status]) add({status})
+  }
+  const reviewers = new Map()
+  for (const [status,options] of stages) {
+    if (options.every(s => s.reviews)) reviewers.set(status,new Set(options.map(s => s.role)))
+  }
+  for (const [status,options] of stages) {
+    for (const author of new Set(options.filter(s => s.edits).map(s => s.role))) {
+      const reachable = new Set([status])
+      for (const id of reachable) for (const target of policy.taskTransitions[id] ?? []) {
+        if (target === 'done') return true
+        if (!author || !reviewers.has(target) || reviewers.get(target).has(author)) reachable.add(target)
+      }
+    }
+  }
+  return false
 }
 
 export function auditGraph(files, finding) {
@@ -78,6 +133,12 @@ export function auditGraph(files, finding) {
     if (role && role !== 'tool-maker' && text?.trim()) roles.add(role)
   }
   for (const role of supplied) if (!files.has('.crew/agents/'+role+'.md')) roles.add(role)
+  let capabilities
+  try { capabilities = readCapabilities(files,roles) }
+  catch {
+    invalid = true
+    finding('invalid-capabilities')
+  }
   try {
     const config = load(files,'.crew/workflow.json')
     if (Buffer.byteLength(files.get('.crew/workflow.json') ?? '') > 65536) throw Error()
@@ -94,15 +155,8 @@ export function auditGraph(files, finding) {
         finding('workflow-role',{subject:pointer(status+'/'+role)})
       }
     }
-    // Without configured edges the native manual transition table is permissive.
-    if (!policy.flowPolicy.strict) {
-      const reachable = new Set(['dev','docs'].filter(id => policy.taskTransitions[id] &&
-        (config.transitions?.[id] || config.roles?.[id] || definitions.some(d => d.steps.some(s => s.status === id)))))
-      for (const id of reachable) for (const target of policy.taskTransitions[id]) {
-        if (target !== 'review') reachable.add(target)
-      }
-      if (reachable.has('done')) finding('manual-bypass')
-    }
+    if (!policy.flowPolicy.strict && manualBypass(policy,config,definitions,capabilities ?? new Map()))
+      finding('manual-bypass')
   } catch {
     invalid = true
     finding('invalid-workflow')
@@ -110,13 +164,17 @@ export function auditGraph(files, finding) {
   const identities = new Map()
   for (const {steps,location} of definitions) {
     let valid = !!policy
-    const nodes = steps.map(({agent,status,onRejected,maxReturns = 1},index) => {
+    const nodes = steps.map((step,index) => {
+      const {agent,status,onRejected,maxReturns = 1} = step
       if (!roles.has(agent)) {
         valid = false
         finding('missing-role',{...location,subject:pointer(location.subject+'/'+agent),step:index+1})
       }
-      if (!identities.has(agent)) identities.set(agent,identities.size+1)
-      return {stage:stages.has(status) ? status : 'unmapped',role:identities.get(agent),
+      const key = agent.toLowerCase()
+      if (!identities.has(key)) identities.set(key,identities.size+1)
+      const effect = capabilities && effects(step,capabilities)
+      return {stage:stages.has(status) ? status : effect ? 'custom' : 'unmapped',role:identities.get(key),
+        ...(effect ?? (step.interactive ? {reviews:false} : {})),
         next:index+1 === steps.length ? null : index+2,
         ...(onRejected ? {onRejected:steps.findIndex(s => s.status === onRejected)+1,maxReturns} : {})}
     })
@@ -130,7 +188,7 @@ export function auditGraph(files, finding) {
       }
     }
     if (!valid) invalid = true
-    const review = valid ? reviewPath(steps) : {state:'unknown'}
+    const review = valid ? reviewPath(nodes) : {state:'unknown'}
     graph.push({...location,steps:nodes,review})
     if (review.state === 'gap') finding('review-bypass',location)
     if (review.state === 'unknown') unsupported = true

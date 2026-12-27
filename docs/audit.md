@@ -1,6 +1,6 @@
 # Steward audit
 
-Use the audit to decide what needs inspection on a particular revision. Crew reads the project's own files and local receipts. The result is advisory. It carries no score, approval, permission or merge decision.
+Use the audit to decide what needs inspection on a particular revision. Crew reads the project's own files and local receipts. It reports nine OpenFactory-inspired checks, optional project criteria, flow activity and any measured outcomes separately. The result is advisory. It carries no score, approval, permission or merge decision.
 
 ```sh
 crew audit --json
@@ -14,7 +14,7 @@ Open **Estado → Salud del proyecto**. The panel and a verified project-wide `c
 
 - `lastAttempt` has a UTC `checkedAt`, optional SHA, state, bounded reason, message and expiry. `clean` describes the code at that time. `dirty` means local changes were detected. `unsupported` identifies a layout or binding that could not be evaluated. `unavailable` covers failed reads, invalid records or inconsistent dates. A null attempt means there is no saved observation for this scope.
 - The status fields `snapshot`, `checkedAt`, `rows` and `proposals` describe the last **complete** audit, when available. Inspect its date separately. A newer unsuccessful attempt leaves that file intact and marks its candidates for rechecking. A changed private revision pin also expires the report. Even two identical commit IDs cannot establish the state of uncommitted files. `localChanges: "unchecked"` applies to changes since the recorded check.
-- The CLI reports the requested scan directly. With `--record`, check `attemptRecorded` for a saved attempt and `recorded` for a saved complete report. On an unevaluable scan, all nine rows stay unknown. A diagnostic alone can be saved only in verified private storage.
+- The CLI reports the requested scan directly. With `--record`, check `attemptRecorded` for a saved attempt and `recorded` for a saved complete report. On an unevaluable scan, all nine built-in rows stay statically unknown with verdict `ask`. Project criteria require a verified snapshot. A diagnostic alone can be saved only in verified private storage.
 
 ## Choosing the project and source
 
@@ -62,7 +62,19 @@ A mismatched path, absent pin or different HEAD leaves the audit unknown. A host
 
 ## Reading the evidence
 
-Each of the nine `rows` has three channels.
+Read each row's `state` at `checkedAt`. Crew applies the following rules in order on a complete snapshot.
+
+| Condition | Verdict |
+| --- | --- |
+| A broken rule, conflicting review identity or invalid answer | `fail` even with an exception |
+| All mapped checks pass | `pass` on observed configuration |
+| An open row has a current owner answer | `pass` for `yes` or `skip` for `skip`, with `onWord: true` |
+| A required item was absent | `fail` |
+| The available evidence is inconclusive | `ask` |
+
+`met` counts `pass` and `skip` across all rows. `onWord` counts the subset relying on declarations. `meets` requires a complete snapshot with every row covered. The report keeps the native finding `level` and adds `kind` (`problem`, `missing` or `ask`). A missing item can produce a failing verdict even when the native check was inconclusive. Crew treats an identified review bypass as a non-waivable problem. The policy risk below also prevents a clean verdict on affected installations.
+
+Each of the nine built-in rows and any project rows has three evidence channels.
 
 - `static` is `pass`, `gap` or `unknown` for the checks below. `evidence` and `findings` identify sources and locations. A pass establishes only the mapped properties. Unsupported cases stay open.
 - `declaration` describes a dated assertion or exception attributed to the project owner. Confirm authorship and scope with the owner. File contents alone cannot authenticate a decision.
@@ -73,20 +85,38 @@ Each of the nine `rows` has three channels.
 | Upkeep | A recognizable scheduled GitHub Actions job invokes a supported agent or Crew evolution. | External schedules, whether it ran and whether it found useful work. |
 | Tools | A server is declared in `.mcp.json`. A suspected embedded secret is a P1 finding. | Account connections, access, live tool behavior and unrecognized credentials. |
 | Principles | Product, design and security have nonempty pages or recognized headings. The project purpose can cover product. | Adequacy, applicability and approval. |
-| Instructions | A shared `AGENTS.md`, selected imports and package commands, usable Goal, packaged session and reviewer contracts, native roles and valid paths. | Reading by each invocation, arbitrary commands, Make, Just and the human's agreement with the Goal. |
+| Instructions | A shared `AGENTS.md`, selected imports, package commands and literal Make or Just targets, usable Goal, packaged session and reviewer contracts, native roles and valid paths. | Reading by each invocation, arbitrary commands, dynamic recipes and the human's agreement with the Goal. |
 | Safety | Stop rules, approval actions, effective command configuration and the reservation risk below. | Actual enforcement, isolated execution, external policy and authorization for this work. |
-| Fresh copy | Git remote, recognized lockfile when Node dependencies are declared and a simple checkout followed by tests in a CI job. | Clean installation, CI outcomes, other CI systems, complex YAML and conditional jobs. |
-| Self-check | Recognized test files and a documented test command. | A real end-to-end run, tested user entry point and invariant coverage. |
-| Second review | Native roles, forward paths, rejection edges and manual transitions. A path ending after an unreviewed edit or an available manual bypass stays visible. | Unmapped stages, external controls and independent approval of the delivered revision. |
+| Fresh copy | Git remote, recognized lockfile when Node dependencies are declared and a simple test job with checkout in GitHub Actions, GitLab CI or CircleCI. | Clean installation, CI outcomes, other CI systems, complex YAML and conditional jobs. |
+| Self-check | Recognized test files and a matching test command in `AGENTS.md`. | A real end-to-end run, tested user entry point and invariant coverage. |
+| Second review | Native and declared role capabilities, forward paths, rejection edges and manual transitions. A path ending after an unreviewed edit or an available manual bypass stays visible. | Unmapped stages, external controls and independent approval of the delivered revision. |
 | Merge | Instructions cover CI failures and review feedback, with an identified decision rule or a merge approval action. | Actual follow-up, branch protection, authorization, issue closure and product acceptance. |
 
-The static checks use a limited vocabulary of project conventions. Inspect the cited source. GitHub configuration, instruction text and filenames can be misleading. A finding means the mapped condition deserves review. File existence cannot prove behavior.
+`testFiles` counts nonempty files matching naming or directory conventions. The `js` category includes TypeScript. A Java or Kotlin test tree with a documented `gradle test`, `./gradlew test` or `mvn verify` is one supported combination. Other recognized runners include Node, pytest, Go, Cargo, Swift, .NET, Mix, Dart, RSpec and PHPUnit. Counts may include helpers. A test command in CI and a self-check in the guide are evaluated separately.
+
+Only a limited subset of CI syntax is recognized. GitHub Actions and CircleCI need checkout before the test command in the same job. A simple GitLab job can rely on its default checkout. Unsupported or conditional setups may remain open. Inspect the cited files. Crew executes none of the detected commands and cannot establish that tests passed.
 
 ### Crew graph and trust boundary
 
 The only project graph is the one in `.crew/flows.json` and `.crew/workflow.json`. The audit resolves the packaged design extension and applies the same role, status, return, transition and permitted-path checks as the launcher. Project profiles stay under `.crew/agents/`. Crew supplies the designer for an extension and keeps its system and SOUL contracts separate. `tool-maker` stays out of development launches.
 
-The JSON `graph` numbers flows in file order and stages from 1. It uses opaque role numbers and stable subject digests. Each stage points to its next stage and any bounded rejection target. The walk tracks who last edited through returns. It treats dev and docs as edits, review as a separate non-interactive role, QA as checking and interactive design as planning. Unknown semantics prevent a pass. Explicitly allowed paths are constraints on saved templates. The manual task transition table is checked separately where development is used. No second workflow tree is generated.
+The JSON `graph` numbers flows in file order and stages from 1. It uses opaque role numbers and stable subject digests. Each stage points to its next stage and any bounded rejection target. The walk tracks each author's outstanding edits through returns. A rejection keeps the edit open. A distinct reviewing role must cover it on every path to completion. The manual transition table is also checked when the policy permits manual paths. `flowCoverage` counts the evaluated templates by planned review status. A manual bypass can fail the overall row even if each template passes.
+
+For custom stages, add capabilities to the existing `audit` object in `.crew/config.json`. Replace the example keys with exact, existing role names. Both fields must be booleans. Use two false values only after verifying that a role neither edits nor reviews the work.
+
+```json
+{
+  "audit": {
+    "roles": {
+      "planner": {"edits": false, "reviews": false},
+      "implementer": {"edits": true, "reviews": false},
+      "inspector": {"edits": false, "reviews": true}
+    }
+  }
+}
+```
+
+Unmapped custom steps prevent a pass. Crew still detects a definite uncovered edit after such a step. The built-in `dev` and `docs` stages always edit. QA and interactive steps cannot serve as independent review. Declarations describe a plan only. They never create a profile, change a permission or prove execution.
 
 **P1 · Policy integrity, [PR #109](https://github.com/fyso-dev/crew-framework/pull/109).** At the evaluated Crew baseline, `crew-ui/launch.mjs` adds the editing denials only when the effective command list has entries. With an empty list, an editing stage can reach mutable policy in the reservation. The template version covers the steps and completion settings and leaves the policy outside that digest. With commands enabled, a permitted test can execute project code as the local account. Editing denials cannot contain that code. The project operator also retains its existing unsandboxed behavior. Keep policy state protected independently and investigate with the owner. The audit changes none of these settings and cannot validate a fix by itself.
 
@@ -107,7 +137,29 @@ An owner can document a reason under `audit.answers` in the existing `.crew/conf
 }
 ```
 
-Use the row ID and one non-sensitive reason of at least ten characters with a UTC calendar day. The output shows only `onWord` or `skip`, date and freshness. After 180 days the declaration needs another look. Invalid or future dates are rejected. Neither kind changes the static result, clears a finding, supplies a receipt or approves a proposal.
+Use the row ID and exactly one of `yes` or `skip` with a non-sensitive reason of at least ten characters and a real UTC calendar day. Crew allows one day ahead for time zones. An answer older than 180 days expires. Freshness is evaluated at scan time. Rerun the audit to update it. Neither kind changes the static result, clears a finding, supplies a receipt or approves a proposal.
+
+### Project criteria
+
+Use a tracked `.openfactory.json` at the source root or put the same fields under `audit` in the existing Crew config. Both locations accept `answers` and `expects`. Use each answer and criterion ID in only one location. Unknown answer IDs, collisions across files and malformed criteria produce a problem in Instructions.
+
+```json
+{
+  "expects": {
+    "test-guide": {
+      "station": "check",
+      "title": "Document the local test command",
+      "why": "Contributors need a repeatable check.",
+      "file": "AGENTS.md",
+      "says": ["./gradlew test", "Java 17"]
+    }
+  }
+}
+```
+
+The file must be tracked in the verified source. A separate private Crew home cannot supply it. Omit `says` to check presence only. Otherwise all requested strings must match case-sensitively after whitespace normalization. An absent file or phrase is a missing item. Unreadable text stays open. A criterion can use the same dated answer mechanism as a built-in row.
+
+Use up to 50 criteria across both sources. Each ID starts with a lowercase letter and contains lowercase letters, digits and single separating hyphens, up to 60 characters. Choose `find`, `build`, `check` or `ship`. Use only the fields shown, up to 300 characters per string and up to ten phrases. A single phrase can be a string. The report identifies project rows by `own`, opaque ID, source and one-based position in that source. To inspect the exact rule, open that entry locally. Project titles, reasons, target paths and phrases stay out of the public projection. Crew uses its native report format and graph. Consumers should read the Crew fields described here instead of expecting the upstream JSON schema.
 
 ## Steward and the supervisor
 
@@ -115,7 +167,7 @@ The host checks on a normal generic Steward session launch, including configured
 
 The host and explicit `--record` use two bounded private records in `.crew/optimization/`. The last complete report is `steward-audit.json`. A failed check replaces only `steward-audit-attempt.json` with a short diagnostic. The writer checks timestamps and atomically replaces each file using a temporary file in that directory. In a single checkout the targets must be ignored and outside the committed tree. Recording uses system Perl (`/usr/bin/perl`) with an isolated environment to take a nonblocking OS `flock` on the open private directory. The OS releases it when the writer exits, even after an interruption. No lock file needs removal. If the directory is busy, the system lacks this support or storage is unsafe, the check can run but recording is refused. Read-only audits and status reads need no lock. Check the date and run the read-only CLI to see the current reason. Never interpret missing evidence as success.
 
-Repeated observations of a gap and subject on two consecutive distinct clean revisions create one local candidate. Re-reading a SHA supplies no new occurrence. The candidate includes its owner, priority, action, acceptance check, two dated revisions and a proposed local lesson. Up to 12 candidates are kept, prioritizing current and urgent findings. A disappeared finding is marked for recheck. Unknown conditions alone create no proposal.
+Repeated observations of a gap and subject on two consecutive distinct clean revisions create one local candidate. Re-reading a SHA supplies no new occurrence. The candidate includes its owner, priority, action, acceptance check, two dated revisions and a proposed local lesson. Up to 12 candidates are kept, prioritizing current and urgent findings. A disappeared finding is marked for recheck. A reappearing gap needs a new consecutive pair. Open questions, covered exceptions and custom criteria alone create no proposal.
 
 Use this procedure when supervising through the Crew MCP.
 
@@ -126,20 +178,24 @@ Use this procedure when supervising through the Crew MCP.
 
 ## Measurements and limits
 
+`operations.live` and `operations.archived` count local flow records and events separately. `blocked` and `completed` describe the final saved status of each run. Review rejections, QA rejections, push blocks and retries count events. A later delivery outside Crew can coexist with an older blocked record. The same private project may supply activity to several source checkouts. Count that history only once. These observations never change the criteria, create a receipt or enter a per-product denominator.
+
+Each directory contributes up to 128 matching files in name order within 8 MiB, with at most 2 MiB per file, 4,096 events per run and 2,000 directory entries. Runs are identified by task and creation time. The live record wins over an archived copy. Within one directory the most recently updated copy wins. Inspect `omitted`, `unreadable` and `duplicates` before using the counts.
+
 `batches` keeps each sealed, single-version planned queue and model separate. In a split layout the plan must carry the selected workspace fingerprint. A clone of the same commit cannot borrow the batch. The reader replays the linked journal, checks its cursor, successful tests, review, exact proof and matching resolved history records. Every product in the batch must have an operator reference or a positive assessment tied to that proof. A veto, recorded incident, stale observation or incomplete batch precludes comparison. This is historical evidence. Current workspace files are never treated as the original product. A commit, closed PR, launch, completed flow or ungraded queue cannot provide the denominator.
 
 Each value in `perAccepted` divides the batch total by its accepted product count. Interventions include approvals, assistance and consultations. Rescues are the assistance subset. Human seconds require explicit, complete intervention coverage pinned to the last event. An explicitly observed empty list can establish zero. Retries come from retry transitions. Execution time sums recorded turn and check milliseconds, excluding idle time. Cost requires a reported USD charge for every turn. Missing observations remain `null`. An empty batch list means there is no comparable evidence. See [usage insights](insights.md) for other operational metrics.
 
 The scanner compares raw tracked bytes, executable bits and the index with the local commit, checks for untracked files, then rechecks metadata and HEAD. It uses a system Git binary with a minimal environment, disabled hooks, filesystem monitor, lazy fetch and network protocols. It never runs project commands, clean filters, CI or a provider. It rejects unsupported layouts, including linked worktrees, alternates, submodules, symbolic links, aliased files, ignored single-checkout Crew profiles or policies and transformed checkout bytes. Use an isolated regular clone. A local remote name establishes no network reachability.
 
-The snapshot limit is 10,000 files, 16 MiB per blob, 128 MiB total and an eight-second Git and file budget. Selected text is bounded to 256 KiB per file and 4 MiB total. Graph limits are 64 templates and 128 custom labels. Receipt inspection reads up to 32 live flow files and 32 queue journals in name order within 16 MiB. Archives, manual handoffs, transcripts and private account settings are outside scope. The report keeps up to 32 static findings per row, prioritizing gaps. Review omission and unreadable counts. Opaque pointers are the first 16 hexadecimal characters of SHA-256 of the local identifier. They help locate evidence and are unsuitable for authenticating it.
+The snapshot limit is 20,000 files, 32 MiB per blob, 512 MiB total and a 20-second Git and file budget. Crew checks up to four blobs concurrently. Selected configuration text is bounded to 256 KiB per file and 4 MiB total. Up to 50 additional criterion targets can supply 256 KiB of text each. Graph limits are 64 templates, 128 custom labels and 512 role declarations. Receipt inspection reads up to 32 live flow files and 32 queue journals in name order within 16 MiB. Archives contribute only operational counts. Manual handoffs, transcripts and private account settings are outside scope. The report keeps up to 32 static findings per row, prioritizing gaps. Review omission and unreadable counts. Opaque pointers are the first 16 hexadecimal characters of SHA-256 of the local identifier. They help locate evidence and are unsuitable for authenticating it.
 
 ## Offline validation
 
 Run the following from an initialized source checkout.
 
 ```sh
-node --test crew-ui/audit.test.mjs crew-ui/project-status.test.mjs crew-ui/launch-generic.test.mjs
+node --test crew-ui/audit*.test.mjs crew-ui/project-status.test.mjs crew-ui/launch-generic.test.mjs
 node --test --test-name-pattern='ungraded flow' crew-ui/flows.test.mjs
 node crew.mjs run tests node --test
 ```

@@ -1,6 +1,6 @@
 # Documentation
 
-The [Steward audit](audit.md) maps project structure and independent receipts to the **Estado** view, candidate improvements and historical measurements per accepted product.
+The [Steward audit](audit.md) shows configuration verdicts, project criteria, planned reviews and live and archived flow counts in **Estado**. Independent receipts and historical measurements per accepted product have separate requirements.
 
 [Human actions](human-actions.md) explains agent proposals, owner decisions and verification of outcomes. [Hosted mode](hosted.md) covers serving the dashboard behind a login proxy.
 

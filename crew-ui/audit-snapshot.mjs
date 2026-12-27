@@ -8,10 +8,12 @@ import {access,lstat,open,opendir,realpath} from 'node:fs/promises'
 import {join, sep} from 'node:path'
 import {promisify} from 'node:util'
 import {readEvidenceFile} from './delivery-evidence.mjs'
+import {standardFile,standardSettings} from './audit-standard.mjs'
+import {hasInlineRustTest} from './audit-stack.mjs'
 import {auditContext,checkSource,privateInputs} from './audit-context.mjs'
 
 const execute = promisify(execFile)
-const maxFiles = 10000, maxBytes = 128 * 1024 * 1024
+const maxFiles = 20000, maxBytes = 512 * 1024 * 1024
 const decode = buffer => new TextDecoder('utf8',{fatal:true}).decode(buffer)
 const stop = reason => { throw Object.assign(Error('Unavailable snapshot'),{reason}) }
 const stat = path => lstat(path).catch(error => { if (error.code !== 'ENOENT') throw error })
@@ -64,6 +66,9 @@ export async function auditHead(workspace) {
   return null
 }
 
+const inputs = new Set([standardFile,'.crew/config.json'])
+const buildFiles = new Set(['GNUmakefile','makefile','Makefile','justfile','Justfile','.justfile',
+  '.gitlab-ci.yml','.circleci/config.yml'])
 const retain = /^(?:AGENTS\.md|CLAUDE\.md|\.mcp\.json|package\.json|\.crew\/(?:config\.json|workflow\.json|flows\.json|goal\.md|purpose\.md|agents\/[\w.-]+\.md)|core\/(?:AGENTS|constitution|delegation|roles\/(?:system|SOUL))\.md|(?:docs\/)?(?:PRODUCT|DESIGN|SECURITY|CONTRIBUTING)\.md|\.github\/workflows\/[^/]+\.ya?ml)$/
 
 // Ignored roles or policies can change what Crew launches. Never silently
@@ -101,7 +106,7 @@ async function readBlob(root, file, mode, oid, budget) {
   if (!info) stop('dirty')
   if (!info.isFile() || info.nlink !== 1 || await realpath(path) !== path) stop('unsafe-path')
   if (Boolean(info.mode & 0o100) !== (mode === '100755')) stop('dirty')
-  if (info.size > 16*1024*1024 || (budget.bytes += info.size) > maxBytes) stop('limit')
+  if (info.size > 32*1024*1024 || (budget.bytes += info.size) > maxBytes) stop('limit')
   const fd = await open(path,constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const opened = await fd.stat()
@@ -117,7 +122,14 @@ async function readBlob(root, file, mode, oid, budget) {
     const hash = createHash(oid.length === 40 ? 'sha1' : 'sha256').update('blob '+offset+'\0').update(content).digest('hex')
     if (hash !== oid) stop('dirty')
     budget.verified.set(path,info)
-    if (!retain.test(file)) return offset > 0 ? null : ''
+    if (!retain.test(file) && !inputs.has(file) && !buildFiles.has(file)) {
+      if (!offset) return ''
+      if (budget.requested.has(file)) {
+        if (offset > 262144) return null
+        try { return decode(content) } catch { return null }
+      }
+      return file.endsWith('.rs') && hasInlineRustTest(content) ? '#[test]' : null
+    }
     if (file === '.crew/goal.md' && info.mode & 0o002) return null
     if (offset > 262144 || (budget.text += offset) > 4*1024*1024) stop('limit')
     return decode(content)
@@ -134,7 +146,7 @@ export async function readSnapshot(workspace,state = join(workspace,'.crew')) {
     context = await auditContext(workspace,state)
     const root = context.workspace
     if (context.pin) await checkSource(root)
-    const deadline = Date.now()+8000
+    const deadline = Date.now()+20000
     const git = await gitReader(root,deadline)
     const head = async () => (await git('rev-parse','--verify','HEAD^{commit}')).trim()
     const revision = await head()
@@ -155,17 +167,31 @@ export async function readSnapshot(workspace,state = join(workspace,'.crew')) {
           await git('ls-files','--others','--exclude-standard','--directory','--no-empty-directory','-z')) stop('dirty')
     }
     await checkIndex()
-    const files = new Map(), budget = {directories:new Set(),verified:new Map(),bytes:0,text:0}
-    for (const [mode,oid,file] of entries) {
+    const files = new Map(), budget = {directories:new Set(),verified:new Map(),bytes:0,text:0,requested:new Set()}
+    const load = async ([mode,oid,file]) => {
       if (Date.now() >= deadline) stop('limit')
-      files.set(file,await readBlob(root,file,mode,oid,budget))
+      return [file,await readBlob(root,file,mode,oid,budget)]
     }
-    const remote = Boolean((await git('remote')).trim())
+    for (const entry of entries) {
+      if (inputs.has(entry[2])) files.set(...await load(entry))
+    }
     if (context.layout === 'separate') {
       const privateState = await privateInputs(context)
       context.fingerprint = privateState.fingerprint
       for (const [file,content] of privateState.files) files.set(file,content)
-    } else await checkConfiguration(root,files)
+    }
+    // At most 50 extra text blobs of 256 KiB. Only verified tree entries
+    // can supply evidence. Never resolve a declared path on the filesystem.
+    for (const e of standardSettings(files).own.values()) {
+      if (e.says.length) budget.requested.add(e.file)
+    }
+    const rest = entries.filter(([, ,file]) => !inputs.has(file))
+    for (let i=0; i<rest.length; i+=4) {
+      const chunk = await Promise.all(rest.slice(i,i+4).map(load))
+      for (const [file,value] of chunk) files.set(file,value)
+    }
+    const remote = Boolean((await git('remote')).trim())
+    if (context.layout !== 'separate') await checkConfiguration(root,files)
     for (const [path,info] of budget.verified) {
       if (Date.now() >= deadline) stop('limit')
       const current = await stat(path)

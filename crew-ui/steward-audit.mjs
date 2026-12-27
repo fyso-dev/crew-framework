@@ -9,6 +9,9 @@ import {readEvidenceFile} from './delivery-evidence.mjs'
 import {auditHead,mayRecord,readSnapshot} from './audit-snapshot.mjs'
 import {auditState,diagnosticHome,privateFolder,readScope,revision,stillBound} from './audit-context.mjs'
 import {attempt,expired,provenance,validDate} from './audit-attempt.mjs'
+import {storedTestFiles} from './audit-stack.mjs'
+import {sanitizeOperations} from './audit-operations.mjs'
+import {ownRow,withVerdicts,maxOwn} from './audit-standard.mjs'
 import {explain,rows,rules,runtime} from './audit-rules.mjs'
 
 const historyName = 'steward-audit.json'
@@ -20,7 +23,7 @@ const date = validDate
 const check = ok => { if (!ok) throw Error('Invalid local audit') }
 const sources = new Set(['AGENTS.md','.crew/goal.md','.crew/purpose.md','.crew/flows.json','.crew/workflow.json',
   'core/roles/system.md','core/roles/SOUL.md','core/constitution.md','core/delegation.md','.mcp.json','Git',
-  '.github/workflows','package-lock.json','npm-shrinkwrap.json','yarn.lock','pnpm-lock.yaml','bun.lock','bun.lockb',
+  '.github/workflows','.gitlab-ci.yml','.circleci/config.yml','package-lock.json','npm-shrinkwrap.json','yarn.lock','pnpm-lock.yaml','bun.lock','bun.lockb',
   ...['PRODUCT','DESIGN','SECURITY','CONTRIBUTING'].flatMap(topic => [topic+'.md','docs/'+topic+'.md'])])
 
 // Project state is data, even when it looks like an earlier report. Only
@@ -29,6 +32,13 @@ function location({id,subject,flow,step,line}) {
   check(typeof id === 'string' && Object.hasOwn(rules,id) && (subject === undefined || token(subject)))
   for (const n of [flow,step,line]) check(n === undefined || (Number.isSafeInteger(n) && n > 0))
   return {id,...(subject ? {subject} : {}),...(flow ? {flow} : {}),...(step ? {step} : {}),...(line ? {line} : {})}
+}
+function boundedDeclaration(d) {
+  if (!d) return null
+  if (d.state === 'invalid') return {state:'invalid'}
+  check(['skip','onWord'].includes(d.kind) && ['current','expired'].includes(d.state) &&
+    typeof d.on === 'string' && /^\d{4}-\d\d-\d\d$/.test(d.on))
+  return {kind:d.kind,state:d.state,on:d.on}
 }
 function boundedRow(input,[station,id,title]) {
   check(input.id === id && ['unknown','pass','gap'].includes(input.static))
@@ -42,14 +52,7 @@ function boundedRow(input,[station,id,title]) {
     check(rules[result.id].row === id && result.id !== 'review-identity')
     return result
   })
-  const d = input.declaration
-  let declaration = null
-  if (d?.state === 'invalid') declaration = {state:'invalid'}
-  else if (d) {
-    check(['skip','onWord'].includes(d.kind) && ['current','expired'].includes(d.state) &&
-      typeof d.on === 'string' && /^\d{4}-\d\d-\d\d$/.test(d.on))
-    declaration = {kind:d.kind,state:d.state,on:d.on}
-  }
+  const declaration = boundedDeclaration(input.declaration)
   const receipts = input.runtime.receipts.map(({stage,outcome,task,attempt,at}) => {
     const expected = id === 'second-review' ? 'review' : id === 'self-check' ? 'qa' : null
     check(expected && stage === expected && token(task) &&
@@ -70,22 +73,42 @@ function numbers(record,keys) {
     return [name,n]
   }))
 }
+function flowCoverage(input) {
+  const {total,pass,gap,unknown} = input
+  check([total,pass,gap,unknown].every(n => Number.isSafeInteger(n) && n >= 0 && n <= 64) &&
+    total === pass+gap+unknown)
+  return {total,pass,gap,unknown}
+}
+
 function boundedReport(input) {
   check(input.version === 1 && date(input.checkedAt) && input.snapshot.clean === true && sha(input.snapshot.sha) &&
-    input.rows.length === rows.length && input.batches.length <= 32)
-  return {version:1,checkedAt:input.checkedAt,snapshot:{clean:true,sha:input.snapshot.sha},
-    rows:rows.map((rule,i) => boundedRow(input.rows[i],rule)),
+    Array.isArray(input.rows) && input.rows.length >= rows.length && input.rows.length <= rows.length + maxOwn &&
+    input.batches.length <= 32)
+  const own = input.rows.slice(rows.length).map(r => {
+    const result = ownRow({...r,declaration:boundedDeclaration(r.declaration)})
+    check(r.own === true && Array.isArray(r.findings) && r.findings.length === result.findings.length &&
+      result.findings.every((f,i) => f.id === r.findings[i].id && f.level === r.findings[i].level))
+    return result
+  })
+  check(new Set(own.map(r => r.id)).size === own.length &&
+    new Set(own.map(r => r.origin+'/'+r.ordinal)).size === own.length)
+  return withVerdicts({version:1,checkedAt:input.checkedAt,snapshot:{clean:true,sha:input.snapshot.sha},
+    rows:rows.map((rule,i) => boundedRow(input.rows[i],rule)).concat(own),
+    ...(input.testFiles === undefined ? {} : {testFiles:storedTestFiles(input.testFiles)}),
+    ...(input.flowCoverage === undefined ? {} : {flowCoverage:flowCoverage(input.flowCoverage)}),
+    ...(input.operations === undefined ? {} : {operations:sanitizeOperations(input.operations)}),
     coverage:numbers(input.coverage,['omitted','unreadable','incomparable','omittedFindings']),
     batches:input.batches.map(({queue,plan,model,through,at,accepted,assessed,perAccepted}) => {
       check([queue,plan,model,through].every(token) && date(at) && Number.isSafeInteger(accepted) && accepted > 0 &&
         accepted <= 100 && Number.isSafeInteger(assessed) && assessed >= 0 && assessed <= accepted)
       return {queue,plan,model,through,at,accepted,assessed,perAccepted:numbers(perAccepted,
         ['interventions','rescues','humanSeconds','retries','executionMs','costUSD'])}
-    })}
+    })})
 }
 
 const key = f => f.id+(f.subject ? '/'+f.subject : '')
-const gaps = report => report?.rows.flatMap(r => [...r.findings,...r.runtime.findings].filter(f => f.level === 'gap')) ?? []
+const gaps = report => report?.rows.flatMap(r => r.own ? [] :
+  [...r.findings.filter(f => !r.onWord),...r.runtime.findings].filter(f => f.level === 'gap')) ?? []
 function observation(report,finding) {
   const origin = {sha:report.snapshot.sha,checkedAt:report.checkedAt}
   if (finding.id === 'review-identity') {
@@ -119,11 +142,12 @@ export function observe(previous,report) {
   const candidates = new Map()
   for (const p of previous?.proposals ?? []) candidates.set(p.key,{...p,current:false})
   for (const finding of gaps(current)) {
-    const k = key(finding), prior = candidates.get(k)
-    if (prior) {
-      const first = prior.evidence[0].sha === current.snapshot.sha ? prior.evidence[1] : prior.evidence[0]
-      candidates.set(k,proposal(finding,first,observation(current,finding),true))
-    } else if (old.has(k) && previous.snapshot.sha !== current.snapshot.sha) {
+    const k = key(finding)
+    if (!old.has(k)) continue
+    if (previous.snapshot.sha === current.snapshot.sha) {
+      const existing = previous.proposals?.find(p => p.key === k)
+      if (existing?.current) candidates.set(k,existing)
+    } else {
       candidates.set(k,proposal(finding,observation(previous,finding),observation(current,finding),true))
     }
   }
@@ -136,7 +160,8 @@ function historical(input) {
   const report = boundedReport(input)
   const current = new Set(gaps(report).map(key))
   const proposals = input.proposals.slice(0,limit).map(p => {
-    const active = current.has(key(location(p.finding))) && p.evidence[1].sha === report.snapshot.sha
+    const active = p.current === true && current.has(key(location(p.finding))) &&
+      p.evidence[1].sha === report.snapshot.sha
     check(Date.parse(p.evidence[0].checkedAt) <= Date.parse(p.evidence[1].checkedAt) &&
       Date.parse(p.evidence[1].checkedAt) <= Date.parse(report.checkedAt))
     return proposal(p.finding,p.evidence[0],p.evidence[1],active)
