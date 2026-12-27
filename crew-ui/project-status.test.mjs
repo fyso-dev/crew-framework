@@ -144,6 +144,17 @@ test('status view builds a stable link and renders the latest report through the
     'siguen sin verificar','estado privado vinculado','Requiere actualización','PR #109','Excepción','Ejecución sin comprobar','Costo sin dato','Reintentos 0,5'])
     assert.ok(rendered().includes(expected),expected)
   assert.doesNotMatch(rendered(),/Mismo HEAD|HEAD cambió/)
+  const zero = {runs:0,completed:0,blocked:0,reviewRejections:0,qaRejections:0,pushBlocks:0,retries:0,duplicates:0,unreadable:0,omitted:0}
+  audit.operations = {live:{...zero,runs:12,blocked:9,completed:3},archived:{...zero,runs:65,omitted:1}}
+  audit.met = 1
+  audit.onWord = 1
+  audit.rows[0].state = 'fail'
+  audit.rows.push({own:true,ordinal:1,title:'Criterio del proyecto 1',state:'skip',onWord:true,
+    static:'gap',findings:[],evidence:[],runtime:{receipts:[],findings:[],state:'unknown'}})
+  await context.loadProjectStatus()
+  for (const expected of ['Configuración · 1 de 2 cubiertos','Por declaración','No cumple','Criterio del proyecto 1',
+    'Actividad del proyecto · 77 ejecuciones','Sin archivar','Archivo','Rechazos de QA','Omitidos','fuera del flujo'])
+    assert.ok(rendered().includes(expected),expected)
   audit = {lastAttempt:{state:'unsupported',reason:'linked-worktree',message:'Usa un clon regular.',checkedAt:'2026-12-20T12:15:00.000Z'}}
   await context.loadProjectStatus()
   assert.match(rendered(),/Usa un clon regular/)

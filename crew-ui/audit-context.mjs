@@ -69,11 +69,14 @@ async function outsideGit(base) {
   for (let dir=base;;dir=dirname(dir)) {
     const path = join(dir,'.git')
     const marker = await stat(path)
-    // An empty ancestor directory contains no Git metadata. A file might
-    // redirect to a worktree, so never open or follow it.
+    // Some homes keep shared hooks in a directory named .git. Check
+    // metadata names without reading content, following links or invoking
+    // Git. A repository, partial checkout or worktree pointer fails closed.
     if (marker) {
       if (dir === base || !marker.isDirectory()) stop('unsafe-state')
-      for await (const _ of await opendir(path)) stop('unsafe-state')
+      for (const name of ['HEAD','index','objects','refs','packed-refs','config','commondir','gitdir']) {
+        if (await stat(join(path,name))) stop('unsafe-state')
+      }
     }
     if (dirname(dir) === dir) return
   }

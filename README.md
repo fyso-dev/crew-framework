@@ -21,7 +21,7 @@ Use `crew status` to see the project name, pinned framework version, installed v
 
 ## Audit a project
 
-Run `crew audit --json` on a clean Git checkout to inspect the nine [Steward audit checks](docs/audit.md). Use `crew audit --record` to save the result privately for **Estado → Salud del proyecto**. Normal Steward sessions also record observations automatically. The panel separates the last attempt from the last complete report. If the code and private Crew state live in different directories, [verify their binding](docs/audit.md#choosing-the-project-and-source) before using `crew audit --state-root /private/project --workspace . --json`. Recurring findings become proposals for review. Keep the owner's decision, execution receipts and product acceptance separate.
+Run `crew audit --json` on a clean Git checkout to inspect the nine [Steward audit checks](docs/audit.md) and optional [project criteria](docs/audit.md#project-criteria). The report separates planned reviews, owner declarations, live and archived activity, and verified delivery evidence. Use `crew audit --record` to save the result privately for **Estado → Salud del proyecto**. Normal Steward sessions also record observations automatically. The panel separates the last attempt from the last complete report. If the code and private Crew state live in different directories, [verify their binding](docs/audit.md#choosing-the-project-and-source) before using `crew audit --state-root /private/project --workspace . --json`. Recurring findings become proposals for review. Keep the owner's decision, execution receipts and product acceptance separate.
 
 ## Run task flows with Dagu
 

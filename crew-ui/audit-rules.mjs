@@ -35,6 +35,12 @@ export const rules = {
   'graph-limit':unknown('instructions',flows,'Más de 64 flujos. No se evaluó el grafo.'),
   'workflow-limit':unknown('instructions',workflow,'La cantidad de estados supera el límite de la auditoría.'),
   'template-unknown':unknown('instructions',flows,'Esta instalación no pudo leer la plantilla estándar del flujo.'),
+  'invalid-capabilities':gap('instructions','.crew/config.json','Las capacidades declaradas no coinciden con los roles del proyecto.',owner,'P2',
+    'Revisar las capacidades de cada rol.','Cada rol declarado existe y especifica si edita o revisa mediante dos valores booleanos.'),
+  'invalid-audit':gap('instructions','.crew/config.json','La configuración de criterios o respuestas de Crew es inválida.',owner,'P2',
+    'Revisar audit.expects y audit.answers.','Los criterios y respuestas son válidos y tienen identificadores únicos.'),
+  'invalid-standard':gap('instructions','.openfactory.json','Hay criterios o respuestas inválidas en la configuración de OpenFactory.',owner,'P2',
+    'Revisar expects y answers.','Los criterios y respuestas son válidos y tienen identificadores únicos.'),
   'invalid-flow':gap('instructions',flows,'Definición de flujo inválida.',supervisor,'P2',
     'Revisar etapas, extensión y destinos de rechazo del flujo señalado.','El validador nativo acepta la definición y todos sus retornos apuntan a etapas anteriores.'),
   'invalid-workflow':gap('instructions',workflow,'Política o transiciones inválidas.',owner,'P1',
@@ -55,6 +61,7 @@ export const rules = {
     'Confirmar con el propietario cómo se obtiene una copia reproducible.','Otra copia aislada identifica el origen y completa las pruebas autorizadas para el mismo SHA.'),
   'lockfile-missing':gap('fresh-copy','package.json','El paquete declara dependencias sin un archivo de bloqueo reconocido.',supervisor,'P2',
     'Identificar el gestor de paquetes y proponer una instalación reproducible.','Una copia limpia instala las versiones fijadas y completa las comprobaciones.'),
+  'no-ci':unknown('fresh-copy','.github/workflows','Falta una configuración de CI reconocible en la revisión.'),
   'ci-unknown':unknown('fresh-copy','.github/workflows','No se identificó una tarea con checkout y pruebas.'),
   'package-unknown':unknown('fresh-copy','package.json','El gestor o la configuración de dependencias no se pudo interpretar.'),
   'tests-unknown':unknown('self-check',guide,'No se identificaron pruebas junto con una instrucción para ejecutarlas.'),
@@ -68,9 +75,14 @@ export const rules = {
   'merge-unknown':unknown('merge',guide,'Falta identificar quién sigue los fallos de CI y comentarios o quién decide el merge.'),
 }
 
+// Crew keeps its original gap/unknown view. The standard distinguishes
+// omissions a team may explain from defects a declaration cannot waive.
+const missing = new Set(['missing-guide','lockfile-missing','no-remote','principles-unknown',
+  'tests-unknown','merge-unknown','stops-unknown','no-ci'])
 export function explain(finding) {
   const {source,level,message,priority} = rules[finding.id]
-  return {...finding,source,level,message,...(priority ? {priority} : {})}
+  const kind = missing.has(finding.id) ? 'missing' : level === 'gap' ? 'problem' : 'ask'
+  return {...finding,source,level,kind,message,...(priority ? {priority} : {})}
 }
 
 // A separate QA job is useful evidence, but cannot attest to the author's

@@ -78,6 +78,8 @@ test('native CLI inspects only a clean SHA, resolves contracts, leaves project, 
   assert.equal(report.rows.every(r => r.runtime.state === 'unknown'),true)
   assert.equal(row(report,'second-review').static,'pass')
   assert.equal(report.graph[0].steps[1].onRejected,1)
+  assert.deepEqual(report.flowCoverage,{total:1,pass:1,gap:0,unknown:0})
+  assert.deepEqual(report.testFiles,{js:1})
   assert.equal(row(report,'safety').findings[0].priority,'P1')
   assert.deepEqual(bytes(),before)
   assert.deepEqual(tree(),entries)
@@ -474,6 +476,8 @@ test('review evidence rejects superseded, out-of-order and incomplete runs and t
   const report = p.run('--record')
   assert.equal(row(report,'second-review').static,'pass')
   assert.equal(row(report,'second-review').runtime.state,'unknown')
+  assert.equal(row(report,'second-review').state,'fail')
+  assert.equal(row(await readStewardAudit(p.root),'second-review').state,'fail')
   const conflict = report.proposals.find(q => q.finding.id === 'review-identity')
   assert.equal(conflict.priority,'P1')
   assert.equal(new Set(conflict.evidence.map(e => e.attempt)).size,2)
@@ -1050,4 +1054,115 @@ test('the lock helper ignores project search paths and detects replacement of th
     if (before === undefined) delete process.env.PERL5OPT
     else process.env.PERL5OPT = before
   }
+})
+
+test('project criteria use only verified files, survive status and never forward rule text or forged verdicts',async t => {
+  const p = fixture(t)
+  const spec = {station:'build',title:'PRIVATE_TITLE',why:'PRIVATE_CONTEXT',file:'docs/process.md'}
+  const on = new Date().toISOString().slice(0,10)
+  p.put('docs/process.md','Must check\n   first. PRIVATE_CONTENT')
+  p.put('.openfactory.json',{expects:{
+    checked:{...spec,says:['Must check first.','PRIVATE_CONTENT']},
+    partial:{...spec,says:['Must check first.','something else']},
+    unseen:{...spec,file:'docs/absent.md'},
+    ignored:{...spec,file:'local-only'},
+    binary:{...spec,file:'docs/opaque.bin',says:'not in this binary'},
+  },answers:{unseen:{skip:'PRIVATE_EXCEPTION',on},safety:{yes:'PRIVATE_SAFETY',on}}})
+  p.put('.gitignore','local-only\n')
+  p.put('local-only','Ignored files cannot provide evidence')
+  writeFileSync(join(p.root,'docs/opaque.bin'),Buffer.from([255,0,1]))
+  const config = JSON.parse(read(join(p.root,'.crew/config.json')))
+  p.put('.crew/config.json',{...config,audit:{expects:{example:{...spec,file:'AGENTS.md'}}}})
+  p.commit()
+  const report = p.run('--record')
+  const own = report.rows.filter(r => r.own)
+  assert.equal(report.recorded,true)
+  assert.deepEqual(own.map(r => r.state),['pass','fail','skip','fail','ask','pass'])
+  assert.deepEqual(own.map(r => r.origin),[...Array(5).fill('openfactory'),'crew'])
+  assert.equal(report.rows.length,15)
+  assert.equal(report.met,11)
+  assert.equal(report.onWord,1)
+  assert.equal(report.meets,false)
+  assert.equal(row(report,'safety').state,'fail')
+  assert.equal(row(report,'safety').onWord,false)
+  assert.equal(own[2].onWord,true)
+  assert.equal(own[2].static,'gap')
+  const path = join(p.root,'.crew/optimization/steward-audit.json')
+  const raw = JSON.parse(read(path))
+  assert.doesNotMatch(JSON.stringify(report)+read(path),/PRIVATE_|docs\/process|local-only/)
+  raw.rows[10].state = 'pass'
+  raw.rows[10].title = 'PRIVATE_TITLE'
+  raw.rows[10].findings[0].message = 'PRIVATE_TITLE'
+  raw.operations.live.message = 'PRIVATE_TITLE'
+  raw.met = raw.rows.length
+  raw.meets = true
+  save(p.root,'.crew/optimization/steward-audit.json',raw)
+  const status = await readStewardAudit(p.root)
+  assert.deepEqual(status.rows,report.rows)
+  assert.equal(status.met,report.met)
+  assert.equal(status.meets,false)
+  assert.deepEqual(status.operations,report.operations)
+  assert.deepEqual(status.testFiles,report.testFiles)
+  assert.deepEqual(status.flowCoverage,report.flowCoverage)
+  assert.doesNotMatch(JSON.stringify(status),/PRIVATE_/)
+  raw.rows[10].static = 'pass'
+  save(p.root,'.crew/optimization/steward-audit.json',raw)
+  assert.equal((await readStewardAudit(p.root)).unavailable,true)
+})
+
+test('only consecutive clean revisions reactivate a recurring gap after a correction',async t => {
+  const p = fixture(t)
+  const name = '.crew/agents/reader.md'
+  const record = () => {
+    const sha = p.commit()
+    const report = p.run('--record')
+    return {sha,proposal:report.proposals.find(q => q.finding.id === 'missing-role')}
+  }
+  rmSync(join(p.root,name))
+  assert.equal(record().proposal,undefined)
+  assert.equal(record().proposal.current,true)
+  p.put(name,'Restored')
+  assert.equal(record().proposal.current,false)
+  rmSync(join(p.root,name))
+  const again = record()
+  assert.equal(again.proposal.current,false)
+  assert.equal(p.run('--record').proposals.find(q => q.finding.id === 'missing-role').current,false)
+  const latest = record()
+  assert.equal(latest.proposal.current,true)
+  assert.deepEqual(latest.proposal.evidence.map(e => e.sha),[again.sha,latest.sha])
+})
+
+test('a separate home cannot satisfy an expectation for a Git file or leak its contents',async t => {
+  const p = separate(t)
+  const sha = p.commit()
+  p.pin(sha)
+  const config = JSON.parse(read(join(p.state,'config.json')))
+  config.audit.expects = {private:{station:'check',title:'private',why:'Test scope',file:'.crew/goal.md',says:'private handoff'}}
+  save(p.state,'config.json',config)
+  const report = p.invoke(0,['--record'])
+  assert.equal(report.rows.at(-1).own,true)
+  assert.equal(report.rows.at(-1).state,'fail')
+  assert.doesNotMatch(JSON.stringify(report),/private handoff/)
+})
+
+test('a shared hook directory in an ancestor is distinct from a repository or worktree marker',async t => {
+  const p = separate(t)
+  p.pin(p.commit())
+  const marker = join(p.root,'.git')
+  mkdirSync(join(marker,'hooks'),{recursive:true})
+  save(marker,'hooks/pre-commit','Must never run')
+  assert.equal(p.invoke(0,['--record']).recorded,true)
+  const before = read(p.history)
+  for (const part of ['HEAD','index','objects','refs','config','commondir','gitdir','packed-refs']) {
+    save(marker,part,'')
+    assert.equal(p.invoke(2,['--record']).lastAttempt.reason,'unsafe-state')
+    assert.equal(read(p.history),before)
+    rmSync(join(marker,part))
+  }
+  renameSync(marker,join(p.root,'moved'))
+  symlinkSync(join(p.root,'moved'),marker)
+  assert.equal(p.invoke(2).lastAttempt.reason,'unsafe-state')
+  rmSync(marker)
+  save(p.root,'.git','gitdir: ../unknown')
+  assert.equal(p.invoke(2).lastAttempt.reason,'unsafe-state')
 })
