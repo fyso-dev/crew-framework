@@ -1,5 +1,5 @@
 // The cost report of one project, off the event loop: one computation at a time, shared by concurrent reads and
-// kept until the flows or their transcripts change.
+// kept until the flows, the operator's sessions or their transcripts change.
 import { homedir } from 'node:os'
 import { Worker } from 'node:worker_threads'
 

@@ -32,8 +32,11 @@ function ticketInput(ticket, delivered, rows) {
   return {ticket, delivered, runs, shared}
 }
 
-/** `insights` must come from computeInsights with `sharedCost`, which keeps the cost of each shared session. */
-export function costReport(insights) {
+/**
+ * `insights` must come from computeInsights with `sharedCost`, which keeps the cost of each shared session. `operator`
+ * comes from operatorActivity and stays apart from the tickets and their sums.
+ */
+export function costReport(insights, operator = null) {
   const rows = new Map()
   for (const row of insights.attempts) {
     if (!rows.has(row.ticket)) rows.set(row.ticket, [])
@@ -42,5 +45,5 @@ export function costReport(insights) {
   const report = costView(Object.entries(insights.tickets)
     .map(([ticket, data]) => ticketInput(ticket, data.delivered, rows.get(ticket) ?? [])))
   const {range, leftOutUsd, earlierSharedUsd, laterSharedUsd, ...rest} = report
-  return {...rest, tickets:sortCostTickets(report.tickets, 'cost')}
+  return {...rest, tickets:sortCostTickets(report.tickets, 'cost'), ...(operator ? {operator} : {})}
 }

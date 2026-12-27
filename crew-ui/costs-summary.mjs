@@ -118,6 +118,15 @@ export function costRangeText({from, to, invalid}, tickets = []) {
   return first.length && last.length ? days(Math.min(...first), Math.max(...last)) : ''
 }
 
+/** Whether a time is in a range; without limits every one is, even an unknown one. */
+function costWithin({from, to}) {
+  return at => {
+    if (from === null && to === null) return true
+    const time = Date.parse(at)
+    return (from === null || time >= from) && (to === null || time < to)
+  }
+}
+
 /** Per stage totals of the attempts and shared sessions of one ticket. */
 function costStages(runs, sessions) {
   const names = [...new Set(runs.map(run => run.stage))]
@@ -249,12 +258,8 @@ export function summarizeCosts(tickets) {
  */
 export function costView(tickets, {period = '0', since = '', until = '', stage = '', now = 0} = {}) {
   const range = costRange({period, since, until, now})
-  const {from, to} = range
-  const inPeriod = at => {
-    if (from === null && to === null) return true
-    const time = Date.parse(at)
-    return (from === null || time >= from) && (to === null || time < to)
-  }
+  const {from} = range
+  const inPeriod = costWithin(range)
   const before = run => from !== null && Date.parse(costRunAt(run)) < from
   const leftOut = [], earlier = [], later = []
   const shown = range.invalid ? [] : tickets.flatMap(ticket => {
@@ -277,6 +282,49 @@ export function costView(tickets, {period = '0', since = '', until = '', stage =
   })
   return {...summarizeCosts(shown), tickets:shown, range, leftOutUsd:costKnown(leftOut),
     earlierSharedUsd:costKnown(earlier), laterSharedUsd:costKnown(later)}
+}
+
+/** The cost per model over several parts of a session or of the operator. */
+function costSpent(parts) {
+  const models = new Map()
+  for (const part of parts) for (const [name, usd] of Object.entries(part.models)) models.set(name, costRound((models.get(name) ?? 0) + usd))
+  return Object.fromEntries([...models].sort(([, a], [, b]) => b - a))
+}
+
+/**
+ * What a range leaves of the operator's sessions, the most expensive first. Each run of a session counts when it
+ * ended, as an attempt does. The operator has no stages. Unknown cost stays null.
+ */
+export function costOperator(operator, range) {
+  const inPeriod = costWithin(range)
+  const sessions = range.invalid ? [] : operator.sessions.flatMap(session => {
+    const steps = session.steps.filter(step => inPeriod(step.at))
+    if (!steps.length) return []
+    const costUsd = costKnown(steps.map(step => step.costUsd))
+    const times = steps.map(step => Date.parse(step.at)).filter(Number.isFinite)
+    const models = costSpent(steps)
+    return [{
+      task:session.task, whole:session.whole, costUsd,
+      partial:costUsd !== null && steps.some(step => step.costUsd === null),
+      turns:costTotalOf(steps, 'turns'), tokens:costKnown(steps.map(step => step.tokens)), models,
+      // Without a cost there is no spend per model: the models of the replies still say which did the work.
+      used:Object.keys(models).length ? Object.keys(models) : [...new Set(steps.flatMap(step => step.used))].sort(),
+      firstAt:times.length ? new Date(Math.min(...times)).toISOString() : null,
+      lastAt:times.length ? new Date(Math.max(...times)).toISOString() : null,
+    }]
+  }).sort((a, b) => (b.costUsd ?? -1) - (a.costUsd ?? -1) || (Date.parse(b.lastAt) || 0) - (Date.parse(a.lastAt) || 0))
+  const byTask = new Map()
+  for (const session of sessions) if (session.task)
+    byTask.set(session.task, costKnown([byTask.get(session.task) ?? null, session.costUsd]))
+  return {
+    sessions, byTask,
+    costUsd:costKnown(sessions.map(session => session.costUsd)),
+    withoutCost:costCount(sessions, session => session.costUsd === null),
+    partial:costCount(sessions, session => session.partial),
+    // Counted whole at their last activity, which only matters under a date filter.
+    whole:range.from === null && range.to === null ? 0 : costCount(sessions, session => session.whole && session.costUsd !== null),
+    models:costSpent(sessions),
+  }
 }
 
 /** 'yes' keeps the delivered tickets and 'no' the others; anything else keeps them all. */
