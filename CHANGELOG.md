@@ -6,7 +6,8 @@
 
 - Extend the audit with role capabilities, multi-language test and CI detection, dated answers and project criteria. Separate planned coverage from live and archived flow activity. Preserve review conflicts and policy problems even when a project declares an exception.
 
-- **Costos**, a new dashboard view after **Token Saver**, shows what each task cost: total, average per delivered ticket, what blocked or failed attempts, rejections apart, stages repeated after passing and undelivered tickets cost, which tickets are unusually expensive, and a breakdown by stage, model, ticket and attempt, for all time, today, yesterday, the last 7 or 30 days or chosen dates, and for one stage or all. A period or a stage counts only its own attempts. It is what Claude Code reports, not a subscription invoice, and it does not count the operator chat or sessions outside the flows. See the [dashboard guide](crew-ui/INDEX.md#costs-view).
+- **Costos**, a new dashboard view after **Token Saver**, shows what each task cost: total, average per delivered ticket, what blocked or failed attempts, rejections apart, stages repeated after passing and undelivered tickets cost, which tickets are unusually expensive, and a breakdown by stage, model, ticket and attempt, for all time, today, yesterday, the last 7 or 30 days or chosen dates, and for one stage or all. A period or a stage counts only its own attempts. It is what Claude Code reports, not a subscription invoice, and it does not count the project chat, standalone sessions or agent summaries. See the [dashboard guide](crew-ui/INDEX.md#costs-view).
+- **Costos** also shows what the project's operator cost, in its own **Operador** block with its sessions and cost by model, and a **Flujos + operador** figure. It follows the period, not the stage filter, and no ticket or flow figure includes it.
 
 ## 0.5.2
 

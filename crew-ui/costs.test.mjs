@@ -688,10 +688,103 @@ test('a page left open reads the new day as today', async t => {
   assert.equal(view.calls.length, 1)
 })
 
+/** Four operator sessions of the synthetic days: two ticket-less ones, one without a cost and one counted whole. */
+function operatorData() {
+  const session = (task, day, hour, costUsd, model, extra = {}) => ({task, whole:false, ...extra, steps:[
+    {at:at(day, hour), costUsd, models:costUsd === null ? {} : {[model]:costUsd}, used:[model], turns:2, tokens:1500}]})
+  return {sessions:[session('A', 23, 10, 5, 'opus'), session(null, 22, 10, 2, 'sonnet'), session(null, 23, 11, null, 'opus'),
+    session(null, 23, 12, 1, 'opus', {whole:true})]}
+}
+
+async function openWith(t, report) {
+  t.mock.timers.enable({apis:['Date'], now})
+  const view = page()
+  view.ctx.Date = Date
+  view.api.renderCosts()
+  await view.answer(report)
+  return view
+}
+
+test('the operator has its own block, a figure added to the flows, and a line apart in its ticket', async t => {
+  const view = await openWith(t, {...costReport(insights()), operator:operatorData()})
+  assert.equal(view.$('#costs-operator').hidden, false)
+  assert.equal(view.text('#costs-operator-summary'), '4 sesiones · 1 sin costo US$ 8,00')
+  assert.match(view.text('#costs-operator-models'), /opus US\$ 6,00 sonnet US\$ 2,00/)
+  assert.match(view.text('#costs-kpis'), /Costo de los flujos US\$ 21,75 4 de 5 tickets con costo/)
+  assert.match(view.text('#costs-kpis'), /Flujos \+ operador US\$ 29,75 Operador US\$ 8,00 · sin contar 1 sesión sin costo/)
+  // Nothing else moves: the average, the tickets without delivery and the cost of each ticket are of the flows.
+  assert.match(view.text('#costs-kpis'), /Promedio por ticket entregado US\$ 7,00/)
+  assert.match(view.text('#costs-kpis'), /Sin entregar US\$ 7,75/)
+  assert.match(textOf(view.ticket('A')), /operador, aparte: US\$ 5,00/)
+  assert.doesNotMatch(textOf(view.ticket('B')), /operador/)
+
+  const rows = all(view.$('#costs-operator-sessions'), item => item.tag === 'tr').slice(1).map(textOf)
+  assert.match(rows[0], /^23\/12\/2026 10:00 A opus 2 1,5\sK US\$ 5,00$/)
+  assert.deepEqual(rows.map(row => row.match(/US\$ [\d,]+|sin dato$/)[0]), ['US$ 5,00', 'US$ 2,00', 'US$ 1,00', 'sin dato'])
+  assert.match(view.$('#costs-foot').textContent, /Incluye los flujos y el operador\. No incluye el chat del proyecto/)
+  // Without a date filter a session counted whole changes nothing.
+  assert.doesNotMatch(view.$('#costs-operator-note').textContent, /entera/)
+})
+
+test('the operator follows the period, and is out of sight with a stage', async t => {
+  const view = await openWith(t, {...costReport(insights()), operator:operatorData()})
+  view.choose('#costs-period', '1')
+  assert.equal(view.text('#costs-operator-summary'), '3 sesiones · 1 sin costo US$ 6,00')
+  assert.match(view.$('#costs-operator-note').textContent, /1 sesión no se puede repartir por día y cuenta entera en su última actividad/)
+
+  view.choose('#costs-stage', 'dev')
+  assert.equal(view.$('#costs-operator').hidden, true)
+  assert.doesNotMatch(view.text('#costs-kpis'), /operador/i)
+  assert.ok(!view.tickets().some(row => /operador/.test(textOf(row))))
+  assert.match(view.$('#costs-note').textContent, /El operador no tiene etapas/)
+  view.choose('#costs-stage', '')
+  assert.equal(view.$('#costs-operator').hidden, false)
+})
+
+test('a period with the operator and no attempts keeps its block and shows no flow figures', async t => {
+  const session = {task:null, whole:false, steps:[{at:at(5), costUsd:2, models:{opus:2}, used:['opus'], turns:1, tokens:10}]}
+  const view = await openWith(t, {...costReport(insights()), operator:{sessions:[session]}})
+  view.choose('#costs-period', 'range')
+  view.choose('#costs-since', '2026-12-05')
+  view.choose('#costs-until', '2026-12-05')
+  assert.equal(view.$('#costs-content').hidden, false)
+  assert.equal(view.$('#costs-flows').hidden, true)
+  assert.match(view.text('#costs-kpis'), /Flujos \+ operador US\$ 2,00/)
+  assert.doesNotMatch(view.text('#costs-kpis'), /Intentos sin éxito|Sin entregar/)
+  // A period with neither says so instead of showing zeros for the operator.
+  view.choose('#costs-since', '2026-12-04')
+  view.choose('#costs-until', '2026-12-04')
+  assert.equal(view.$('#costs-content').hidden, true)
+})
+
+test('a long list of operator sessions is cut and says how many are left', async t => {
+  const sessions = Array.from({length:23}, (_, i) => ({task:null, whole:false,
+    steps:[{at:at(23, 1), costUsd:i + 1, models:{opus:i + 1}, used:['opus'], turns:1, tokens:10}]}))
+  const view = await openWith(t, {...costReport(insights()), operator:{sessions}})
+  const rows = all(view.$('#costs-operator-sessions'), item => item.tag === 'tr').slice(1)
+  assert.equal(rows.length, 20)
+  assert.match(textOf(rows[0]), /US\$ 23,00/)
+  assert.match(view.text('#costs-operator-sessions'), /Y 3 sesiones más de igual o menor costo\./)
+})
+
+test('without operator data there is no block and no zeros, and a record that cannot be read says so', async t => {
+  const view = await openWith(t, costReport(insights()))
+  assert.equal(view.$('#costs-operator').hidden, true)
+  assert.doesNotMatch(view.text('#costs-kpis'), /operador/i)
+  assert.doesNotMatch(view.$('#costs-foot').textContent, /Incluye/)
+
+  view.$('#costs-refresh').onclick()
+  await view.answer({...costReport(insights()), operator:{unreadable:true}})
+  assert.equal(view.$('#costs-operator').hidden, false)
+  assert.equal(view.text('#costs-operator-summary'), 'No se pudo leer el registro del operador. Vuelve a probar con «Actualizar».')
+  assert.equal(view.$('#costs-operator-list').hidden, true)
+  assert.doesNotMatch(view.text('#costs-kpis'), /Flujos \+ operador/)
+})
+
 test('the view is wired wherever the views are listed', () => {
   assert.match(html, /id="optimization-nav" href="#view=token-saver">.*<\/a>\n<a class="navitem" id="costs-nav" href="#view=costs">.*Costos<\/a>/)
   assert.match(html, /<section id="costs" [^>]*hidden>/)
-  assert.ok(html.includes('Costo informado por Claude Code; no es la factura de una suscripción. No incluye el chat del operador ni sesiones fuera de los flujos.'))
+  assert.ok(html.includes('Costo informado por Claude Code; no es la factura de una suscripción. No incluye el chat del proyecto, las sesiones independientes ni los resúmenes.'))
   // Every place that asks about the other views asks about this one.
   const lists = html.split('\n').filter(line => /[!|] ?!?optimizationView\(\)/.test(line))
   assert.ok(lists.length >= 4)

@@ -533,12 +533,20 @@ details[open] > summary .more::before { content:"Ocultar"; }
 #costs-dates { flex-basis:100%; margin:0; text-align:right; font-size:13px; }
 .costs-hint { margin:0; font-size:13px; }
 #costs-models + .costs-hint { margin-top:12px; }
-@media(max-width:600px) { #costs-kpis .kpi:first-child { grid-column:1 / -1; } }
+@media(max-width:600px) { #costs-kpis .kpi:first-child, #costs-kpis .kpi.cost-wide { grid-column:1 / -1; } }
+/* With the operator there are six figures, too many for one row: three and three. */
+@media(min-width:601px) { #costs-kpis:has(.cost-wide) { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+/* A session that spans two days has a long date; on a phone it wraps so that the ticket stays in sight. */
+@media(max-width:600px) { #costs-operator-sessions td:first-child { white-space:normal; min-width:8em; } }
 .cost-when { display:block; color:var(--fy-mute); font-size:12px; }
-#costs-content, #costs-stages, #costs-models, #costs-tickets { display:flex; flex-direction:column; min-width:0; }
-#costs-content { gap:16px; }
+#costs-content, #costs-flows, #costs-stages, #costs-models, #costs-operator-models, #costs-tickets { display:flex; flex-direction:column; min-width:0; }
+#costs-content, #costs-flows { gap:16px; }
 #costs-content .kpi small { display:block; margin-top:2px; }
-#costs-stages, #costs-models { gap:14px; }
+#costs-stages, #costs-models, #costs-operator-models { gap:14px; }
+#costs-operator { display:flex; flex-direction:column; gap:12px; min-width:0; }
+#costs-operator p { margin:0; }
+#costs-operator summary { padding:4px 0; }
+#costs-operator-sessions { padding-top:8px; }
 .cost-stage { display:flex; flex-direction:column; gap:4px; min-width:0; }
 .cost-line { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; min-width:0; overflow-wrap:anywhere; }
 .cost-usd { margin-left:auto; font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap; }
@@ -561,7 +569,8 @@ details[open] > summary .more::before { content:"Ocultar"; }
 .cost-attempt td { color:var(--fy-body); }
 .cost-attempt td:first-child { padding-left:24px; }
 @media(any-pointer:coarse) {
-  .costs-bar select, .costs-bar input, .costs-head select, .cost-ticket > summary, .cost-scroll summary, .cost-toggle { min-height:44px; }
+  .costs-bar select, .costs-bar input, .costs-head select, .cost-ticket > summary, .cost-scroll summary, .cost-toggle, #costs-operator summary { min-height:44px; }
+  #costs-operator-sessions a { display:inline-flex; align-items:center; min-height:44px; }
 }
 
 #flows { overflow-wrap:anywhere; }
@@ -1862,6 +1871,8 @@ main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { displa
 <p id="costs-empty" class="card muted" hidden></p>
 <div id="costs-content" hidden>
 <div id="costs-kpis" class="kpis"></div>
+<section class="card" id="costs-operator" aria-labelledby="costs-operator-title" hidden><h2 id="costs-operator-title" class="sec-title">Operador</h2><p id="costs-operator-summary" class="cost-line"></p><div id="costs-operator-models"></div><details id="costs-operator-list"><summary>Sesiones del operador</summary><div id="costs-operator-sessions" class="cost-scroll"></div></details><p id="costs-operator-note" class="muted costs-hint"></p></section>
+<div id="costs-flows">
 <p class="muted costs-hint">«Intentos sin éxito» y «Etapas repetidas tras aprobarse» se superponen: no se suman. Repetir una etapa puede ser legítimo si el código cambió.</p>
 <section class="card" aria-labelledby="costs-stages-title"><h2 id="costs-stages-title" class="sec-title">Por etapa</h2><div id="costs-stages"></div></section>
 <section class="card" aria-labelledby="costs-models-title"><h2 id="costs-models-title" class="sec-title">Por modelo</h2><div id="costs-models"></div><p class="muted costs-hint">Muestra qué modelos se usaron. No los compara: las fechas y los tickets difieren.</p></section>
@@ -1871,7 +1882,8 @@ main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { displa
 <label>Orden <select id="costs-order"><option value="cost">Mayor costo</option><option value="recent">Más reciente</option></select></label></div>
 <p id="costs-threshold" class="muted costs-hint"></p><div id="costs-tickets"></div></section>
 </div>
-<p class="muted">Costo informado por Claude Code; no es la factura de una suscripción. No incluye el chat del operador ni sesiones fuera de los flujos.</p>
+</div>
+<p id="costs-foot" class="muted">Costo informado por Claude Code; no es la factura de una suscripción. No incluye el chat del proyecto, las sesiones independientes ni los resúmenes.</p>
 </section><section id="catalog" hidden>
 <div id="catalog-purpose"></div>
 <div class="catalog-bar"><div id="catalog-controls" role="group" aria-label="Qué mirar"></div>
@@ -6534,6 +6546,8 @@ function formatRunTime(minutes) {
   const whole = Math.round(minutes);
   return whole < 60 ? whole + ' min' : Math.floor(whole / 60) + ' h ' + whole % 60 + ' min';
 }
+// The operator's list is cut after its most expensive sessions, and says how many are left.
+const costSessionsShown = 20;
 const countOf = (count, one, many) => count + ' ' + (count === 1 ? one : many);
 function closeCosts() {
   if (!costsState.open) return;
@@ -6593,6 +6607,8 @@ function paintCostReport() {
   const focused = document.activeElement?.dataset?.focus;
   paintCostStageChoice(report);
   const view = costView(report.tickets, costChoice(now));
+  // The operator has no stages, so it is out of sight while one is chosen.
+  const operator = !stage && report.operator?.sessions ? costOperator(report.operator, view.range) : null;
   const words = costRangeText(view.range, report.tickets);
   const dates = document.querySelector('#costs-dates');
   dates.hidden = !words;
@@ -6602,9 +6618,16 @@ function paintCostReport() {
   const content = document.querySelector('#costs-content');
   empty.hidden = tickets.length > 0;
   empty.textContent = tickets.length ? '' : costEmptyText(report, view.range);
-  content.hidden = !tickets.length;
+  // With no attempts in view the operator may still have something to show.
+  const aside = !view.range.invalid && !!operator?.sessions.length;
+  content.hidden = !tickets.length && !aside;
+  document.querySelector('#costs-flows').hidden = !tickets.length;
   paintCostNote(view);
-  paintCostTotals(view.totals, view.range);
+  paintCostTotals(view.totals, view.range, operator);
+  paintCostOperator(stage ? null : report.operator, operator);
+  document.querySelector('#costs-foot').textContent = 'Costo informado por Claude Code; no es la factura de una suscripción. ' +
+    (report.operator?.sessions ? 'Incluye los flujos y el operador. ' : '') +
+    'No incluye el chat del proyecto, las sesiones independientes ni los resúmenes.';
   paintCostStages(view.stages, view.totals.unattributedCostUsd);
   paintCostModels(view.models, view.mixedModelsUsd);
   costsState.focusable.clear();
@@ -6614,7 +6637,8 @@ function paintCostReport() {
     ? '«Caro»: costo completo mayor a ' + formatUsd(expensive.thresholdUsd) + ', el doble de la mediana de los tickets entregados (' +
       formatUsd(expensive.medianUsd) + '). Se calcula con todos los datos.'
     : 'Sin marca de «Caro»: hacen falta 5 tickets entregados con costo.';
-  const listed = costByDelivery(tickets, delivery).map(ticket => costTicketRow(ticket, expensive, costFiltered(view.range)));
+  const listed = costByDelivery(tickets, delivery).map(ticket =>
+    costTicketRow(ticket, expensive, costFiltered(view.range), operator?.byTask));
   if (!listed.length) listed.push(element('p', 'No hay tickets ' + (delivery === 'yes' ? 'entregados' : 'sin entregar') +
     ' en este filtro.', 'muted'));
   document.querySelector('#costs-tickets').replaceChildren(...listed);
@@ -6657,11 +6681,12 @@ function paintCostNote(view) {
     ' de sesiones compartidas que empezaron antes del período: cuentan enteras en su última actividad.');
   if (view.laterSharedUsd !== null) parts.push('Quedan fuera ' + formatUsd(view.laterSharedUsd) +
     ' de sesiones compartidas que siguieron después del período: cuentan en su última actividad.');
+  if (stage && costsState.report.operator) parts.push('El operador no tiene etapas: se oculta mientras haya una etapa elegida.');
   const note = document.querySelector('#costs-note');
   note.hidden = !parts.length;
   note.textContent = parts.join(' ');
 }
-function paintCostTotals(totals, range) {
+function paintCostTotals(totals, range, operator) {
   const tile = (value, label, detail) => {
     const node = kpi(value, label);
     if (detail) node.append(element('small', detail));
@@ -6687,17 +6712,78 @@ function paintCostTotals(totals, range) {
       apart && totals[apart + 'Attempts'] ? 'aparte, ' + figureNames[apart] + ': ' + figureAmount(totals, apart) : '',
     ].filter(Boolean).join(' · '));
   };
-  document.querySelector('#costs-kpis').replaceChildren(
-    tile(formatUsd(totals.costUsd), total, [
+  // No attempts in view is known to have cost nothing; the tile is only there for the operator then.
+  const flows = tile(formatUsd(totals.tickets ? totals.costUsd : 0), total, !totals.tickets ? 'Sin intentos en este filtro' : [
       totals.ticketsWithCost + ' de ' + totals.tickets + ' tickets con costo',
       totals.missingAttempts ? countOf(totals.missingAttempts, 'intento sin dato', 'intentos sin dato') : '',
       totals.notRunAttempts ? countOf(totals.notRunAttempts, 'intento no se ejecutó', 'intentos no se ejecutaron') : '',
-    ].filter(Boolean).join(' · ')),
+    ].filter(Boolean).join(' · '));
+  const both = [];
+  if (operator) {
+    const known = [totals.costUsd, operator.costUsd].filter(value => value !== null);
+    const some = operator.sessions.length;
+    const node = tile(formatUsd(known.length ? known.reduce((sum, value) => sum + value, 0) : totals.tickets || some ? null : 0),
+      'Flujos + operador', !some ? 'El operador no tuvo actividad en este filtro' : ['Operador ' + formatUsd(operator.costUsd),
+        totals.tickets && totals.costUsd === null ? 'Flujos sin dato' : '',
+        operator.withoutCost ? 'sin contar ' + countOf(operator.withoutCost, 'sesión sin costo', 'sesiones sin costo') : '',
+      ].filter(Boolean).join(' · '));
+    node.className += ' cost-wide';
+    both.push(node);
+  }
+  document.querySelector('#costs-kpis').replaceChildren(flows, ...both, ...!totals.tickets ? [] : [
     figure('failed', 'Intentos sin éxito', 'rejected'),
     figure('repeated', 'Etapas repetidas tras aprobarse'),
     tile(formatUsd(totals.undeliveredUsd), 'Sin entregar',
       countOf(totals.undelivered, 'ticket', 'tickets') + ' de ' + totals.tickets + ', según su estado actual'),
-    average);
+    average]);
+}
+/** The operator block: nothing in a project without operator sessions, and no zeros for a range without them. */
+function paintCostOperator(data, operator) {
+  const block = document.querySelector('#costs-operator');
+  block.hidden = !data;
+  if (!data) return;
+  const summary = document.querySelector('#costs-operator-summary');
+  const note = document.querySelector('#costs-operator-note');
+  const list = document.querySelector('#costs-operator-list');
+  list.hidden = !operator?.sessions.length;
+  if (!operator?.sessions.length) {
+    summary.replaceChildren(element('span', data.unreadable
+      ? 'No se pudo leer el registro del operador. Vuelve a probar con «Actualizar».' : 'Sin actividad del operador en este período.'));
+    costBars('#costs-operator-models', []);
+    note.textContent = '';
+    return;
+  }
+  const count = operator.sessions.length;
+  summary.replaceChildren(element('span', [countOf(count, 'sesión', 'sesiones'),
+    operator.withoutCost ? operator.withoutCost + ' sin costo' : ''].filter(Boolean).join(' · ')),
+    element('strong', formatUsd(operator.costUsd), 'cost-usd'));
+  costBars('#costs-operator-models', Object.entries(operator.models).map(([name, costUsd]) =>
+    ({name, costUsd, value:formatUsd(costUsd), detail:[]})));
+  note.textContent = [
+    'Cada respuesta cuenta cuando terminó. No tiene etapas.',
+    operator.whole ? countOf(operator.whole, 'sesión no se puede repartir por día y cuenta entera',
+      'sesiones no se pueden repartir por día y cuentan enteras') + ' en su última actividad.' : '',
+    operator.partial ? countOf(operator.partial, 'sesión tiene', 'sesiones tienen') +
+      ' una parte sin costo informado, como una respuesta en curso.' : '',
+  ].filter(Boolean).join(' ');
+  list.ontoggle = () => costsState.expanded[list.open ? 'add' : 'delete']('operator');
+  list.open = costsState.expanded.has('operator');
+  const rows = operator.sessions.slice(0, costSessionsShown).map(session => {
+    const ticket = element('td', session.task ? undefined : '—');
+    if (session.task) {
+      const link = costFocus(element('a', session.task, 'session-link'), 'operator', session.task, String(session.lastAt));
+      link.href = '#' + new URLSearchParams({ticket:session.task});
+      ticket.append(link);
+    }
+    return costCells([costSpanText(session.firstAt, session.lastAt) || 'sin dato', ticket,
+      session.used.join(', ') || 'sin dato', String(session.turns),
+      session.tokens === null ? 'sin dato' : formatTokenCount(session.tokens),
+      formatUsd(session.costUsd) + (session.partial ? ' (parcial)' : '')]);
+  });
+  const box = document.querySelector('#costs-operator-sessions');
+  const more = count - rows.length;
+  box.replaceChildren(costTable(['Fecha', 'Ticket', 'Modelo', 'Turnos', 'Tokens', 'Costo'], rows),
+    ...more > 0 ? [element('p', 'Y ' + countOf(more, 'sesión más', 'sesiones más') + ' de igual o menor costo.', 'muted')] : []);
 }
 /** A cost that is unknown only because its sessions were shared, or because nothing ran, says so. */
 const costLabel = (value, shared, missing) => value !== null || missing ? formatUsd(value) : shared ? 'compartido' : 'no se ejecutó';
@@ -6755,7 +6841,7 @@ function costFocus(node, ...key) {
   costsState.focusable.set(node.dataset.focus, node);
   return node;
 }
-function costTicketRow(ticket, expensive, filtered) {
+function costTicketRow(ticket, expensive, filtered, operator) {
   const row = element('details', undefined, 'cost-ticket');
   row.dataset.ticket = ticket.ticket;
   row.open = costsState.expanded.has(ticket.ticket);
@@ -6776,6 +6862,8 @@ function costTicketRow(ticket, expensive, filtered) {
     figureText(ticket, 'repeated'),
     ticket.costUsd !== null && ticket.missing ? 'costo parcial: ' + ticket.missing + ' sin dato' : '',
     filtered && expensive?.costs.has(ticket.ticket) ? 'costo completo ' + formatUsd(expensive.costs.get(ticket.ticket)) : '',
+    // Not part of the ticket's cost.
+    operator?.has(ticket.ticket) ? 'operador, aparte: ' + formatUsd(operator.get(ticket.ticket)) : '',
   ].filter(Boolean).join(' · ')));
   const body = element('div', undefined, 'cost-body');
   const link = costFocus(element('a', 'Ver ticket', 'session-link'), ticket.ticket, 'link');
