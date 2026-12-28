@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { after } from 'node:test'
@@ -252,4 +254,32 @@ test('the page keeps the activity line in the chat stream, labelled and updated 
   assert.match(page,/function renderTool\(e, when\) \{\s+const entry = toolCard\(/)
   assert.match(script,/setAttribute\('aria-label', 'Actividad de la respuesta'\)/)
   assert.doesNotMatch(script,/innerHTML|insertAdjacentHTML/)
+})
+
+test('a missing Claude binary fails the job and signals no other process', async t => {
+  const {root, workspace, state, env} = await fixture()
+  t.after(() => rm(root, {recursive:true, force:true}))
+  const options = {workspace, state, env:{...env, CREW_CLAUDE_BIN:join(root, 'missing')}}
+  const script = `
+    const {listJobs, submitJob} = await import(${JSON.stringify(new URL('./operator-jobs.mjs', import.meta.url).href)})
+    const options = ${JSON.stringify(options)}
+    await submitJob({...options, text:'hola'})
+    let job
+    do {
+      await new Promise(done => setTimeout(done, 50))
+      job = (await listJobs(options))[0]
+    } while (['queued', 'running'].includes(job.status))
+    console.log(JSON.stringify(job))
+    process.exit(0)`
+  // Its own process group: signalling a child that never spawned reaches the whole group, never the test runner.
+  const server = spawn(process.execPath, ['--input-type=module', '-e', script], {detached:true, stdio:['ignore', 'pipe', 'inherit']})
+  t.after(() => server.kill('SIGKILL'))
+  let output = ''
+  server.stdout.setEncoding('utf8').on('data', chunk => { output += chunk })
+  const [code, signal] = await once(server, 'close')
+  assert.deepEqual({code, signal}, {code:0, signal:null}, 'the process that ran the turn survives')
+  const job = JSON.parse(output)
+  assert.equal(job.status, 'failed')
+  assert.match(job.error, /Claude CLI unavailable/)
+  assert.deepEqual((await readdir(join(state, 'operator-chat'))).filter(name => name.startsWith('mcp-job-')), [], 'its MCP config is removed')
 })

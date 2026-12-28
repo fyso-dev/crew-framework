@@ -11,6 +11,8 @@
 
 - **Removed abandoned code.** The single project conversation with the operator and the per-ticket operator chats before it are gone, with their `/operator-chat` endpoint and the history box in the panel; the operator works only through [independent threads](docs/operator-chat.md). Sessions of those conversations grant no authority, an operator task they scheduled fails when due, and their transcripts and usage no longer appear among the project's sessions. Flow runs started before Dagu no longer run or advance; a blocked one can still be discarded. State files on disk are not touched. The vendored Deep Chat component, which the panel no longer used, is gone from the package and from the served page.
 
+- A turn of the project operator with a missing Claude CLI now fails with **Claude CLI unavailable**. Before, it killed the dashboard and every process in its process group.
+
 ## 0.5.2
 
 - The designer's plan stays available after the design stage: **Ver plan del diseñador**, in the ticket's **⋯** menu, opens it read-only.
