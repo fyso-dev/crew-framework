@@ -8,7 +8,10 @@ function activity(event) {
       if (event.item?.type === 'command_execution') return 'Ejecutando un comando'
       break
     case 'item.completed':
-      if (event.item?.type === 'file_change') return 'Codex aplicó cambios'
+      if (event.item?.type === 'file_change') {
+        const paths = event.item.changes?.map(change => change.path) ?? []
+        return 'Codex aplicó cambios: ' + paths.join(', ')
+      }
       if (event.item?.type === 'command_execution') {
         return event.item.exit_code === 0 ? 'Comando completado' : 'Comando con error'
       }

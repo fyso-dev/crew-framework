@@ -1,18 +1,41 @@
 # Crew Factory
 
-El objetivo es convertir una tarea de GitHub o Jira en una entrega verificable con uno o varios PR. La primera interfaz es el comando **crew**.
+Crew ejecuta una tarea local de desarrollo con Codex en una rama y un worktree separados. Muestra la actividad, comprueba el alcance de los cambios y ejecuta los controles del proyecto. La entrega queda disponible para revisión humana.
 
-## Uso local
+## Primer uso
 
-Con Node.js 22 o superior, ejecutá desde la raíz del repositorio:
+Requiere Git, Node.js 22 o superior y Codex CLI autenticado. Ejecutá `npm link` para instalar el comando si el nombre `crew` está disponible. También podés usar `node bin/crew.js` desde este repositorio.
 
-    node bin/crew.js --help
-    node bin/crew.js --version
+En un proyecto Git con al menos un commit, prepará un archivo JSON local de confianza. Por ejemplo, para desarrollar Crew:
 
-Para instalar el comando en tu entorno de desarrollo, usá `npm link` si tenés disponible el nombre `crew`. Crew Framework también usa ese nombre.
+```json
+{
+  "id": "watch-help",
+  "title": "Agregar un ejemplo de crew watch a la ayuda en español y verificarlo en el test de ayuda.",
+  "files": ["bin/crew.js", "test/cli.test.js"],
+  "checks": [["npm", "test"]]
+}
+```
 
-## Estado
+Guardalo como `watch-help.json` y ejecutá:
 
-La versión inicial incluye ayuda y versión. El primer flujo previsto es tomar una tarea, mostrar el plan y el alcance antes de editar, informar actividad y desvíos durante la ejecución y verificar cada PR antes de entregarlo para aprobación humana.
+```sh
+crew run watch-help.json
+# Desde otra terminal en el mismo repositorio
+crew status
+crew watch watch-help
+```
 
-El núcleo coordinará el trabajo. Los adaptadores conectarán fuentes de tareas, repositorios y agentes. Cada proyecto definirá sus comandos de verificación. La planificación y la implementación podrán utilizar modelos distintos.
+Cada ejecución necesita un ID nuevo. El campo opcional `model` elige el modelo de Codex. La base es el HEAD local confirmado. El agente recibe el objetivo y las rutas permitidas. Los controles se ejecutan como comandos locales con tus permisos, por lo que debés revisar el JSON y confiar en el código antes de correrlo.
+
+## Revisar un resultado
+
+`crew watch` reproduce los eventos y sigue la ejecución hasta `review` o `failed`. El evento `workspace` muestra la ruta temporal para inspeccionar los cambios con `git status` y `git diff`. Revisá también los archivos nuevos. Conservá el trabajo que quieras integrar antes de que el sistema limpie el directorio temporal.
+
+El control de alcance compara las rutas exactas que informa Git al finalizar el agente y después de cada control exitoso. Excluye archivos ignorados. La rama y los cambios quedan locales, con commit e integración manuales. Los registros en el directorio Git común bajo `crew-runs/` incluyen la tarea y extractos de los controles. Evitá incluir secretos. Una interrupción abrupta puede dejar el último evento sin cierre. Ctrl+C sale del observador.
+
+## Desarrollo
+
+`npm test` ejecuta pruebas locales sin consumir inferencia. `tasks/cli-test.json` conserva la primera tarea que generó las pruebas del CLI, ya integradas. Para nuevas tareas, elegí un objetivo pendiente y un ID propio.
+
+La CLI conecta el motor con Git, Codex y el registro de eventos. El motor recibe el agente como función y usa los controles del proyecto. El alcance actual es una tarea local en un repositorio por ejecución.
