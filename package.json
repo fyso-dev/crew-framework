@@ -7,9 +7,13 @@
     "crew": "bin/crew.js"
   },
   "files": [
-    "bin/"
+    "bin/",
+    "src/"
   ],
   "engines": {
     "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test"
   }
 }
