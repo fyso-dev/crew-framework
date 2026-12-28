@@ -1,38 +1,8 @@
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
-import { chatReplyLabel, chatPanelKey, chatRequestAuthor, chatJobRequest, chatThreadLabel, chatJobThreads, chatJobActions, chatDetails, chatKind, chatMaxLength, chatMessage, chatOptions, chatWidthForKey, chatWidthKey, chatWidthLimits, chatWidthRange, clampChatWidth } from './operator-chat.mjs'
-
-const vendor = name => new URL('./vendor/deep-chat/' + name, import.meta.url)
-
-test('messages are classified by role and mapped to Deep Chat roles', () => {
-  assert.deepEqual([{me:true}, {me:false}, {note:true}].map(chatKind), ['me', 'operator', 'note'])
-  assert.deepEqual(chatMessage({me:true, text:'a\nb'}), {role:'user', text:'a\nb'})
-  assert.deepEqual(chatMessage({me:false, text:'**x**'}), {role:'ai', text:'**x**'})
-  assert.deepEqual(chatMessage({note:true, text:'aviso'}), {role:'note', text:'aviso'})
-})
-
-test('the widget keeps raw HTML off, bounds the composer and needs no strings-as-code attributes', () => {
-  const options = chatOptions()
-  assert.equal(options.remarkable.html, false)
-  assert.equal(options.textInput.characterLimit, chatMaxLength)
-  assert.equal(chatMaxLength, 4000, 'the same bound the server enforces')
-  assert.equal(options.displayLoadingBubble, true)
-  assert.ok(options.messageStyles.default.note, 'notices have their own style')
-  assert.doesNotMatch(JSON.stringify(options), /https?:|url\(/, 'no remote assets')
-})
-
-test('the vendored Deep Chat bundle is the pinned, unmodified npm file and carries its licenses', async () => {
-  const bundle = await readFile(vendor('deepChat.bundle.js'))
-  assert.equal(createHash('sha512').update(bundle).digest('hex').slice(0, 20), '5cbf49c32152574a7d35')
-  assert.match(await readFile(vendor('LICENSE'), 'utf8'), /^MIT License[\s\S]*Ovidijus Parsiunas/)
-  assert.match(await readFile(vendor('THIRD-PARTY-LICENSES.txt'), 'utf8'), /remarkable[\s\S]*fetch-event-source[\s\S]*speech-to-element/)
-  assert.match(await readFile(vendor('README.md'), 'utf8'), /deep-chat@2\.5\.1/)
-  assert.equal(bundle.toString().match(/;export\{[^}]*\};?\s*$/g)?.length, 1, 'exactly one trailing export, stripped by the server')
-  assert.doesNotMatch(bundle.toString(), /<\/script/i, 'safe to inline')
-})
+import { chatReplyLabel, chatPanelKey, chatRequestAuthor, chatJobRequest, chatThreadLabel, chatJobThreads, chatJobActions, chatDetails, chatWidthForKey, chatWidthKey, chatWidthLimits, chatWidthRange, clampChatWidth } from './operator-chat.mjs'
 
 test('the served page hosts the concurrent composer in a labelled pane with status/alert regions', async () => {
   const page = await readFile(new URL('./index.html', import.meta.url), 'utf8')
@@ -42,8 +12,7 @@ test('the served page hosts the concurrent composer in a labelled pane with stat
   assert.match(page, /<small id="operator-feedback" role="status">/)
   assert.match(page, /<div id="operator-compose">/)
   assert.match(page, /<textarea rows="2" aria-label="Mensaje para el operador global"/)
-  assert.match(page, /<details id="operator-history" hidden>/)
-  assert.ok(page.includes('/*__OPERATOR_CHAT__*/') && page.includes('<!--__DEEP_CHAT__-->'))
+  assert.ok(page.includes('/*__OPERATOR_CHAT__*/'))
 })
 
 test('chat width is clamped so the main column keeps its room, and bad stored values fall back to the default', () => {
@@ -71,10 +40,10 @@ test('keyboard moves the separator: left widens, right narrows, Home/End jump, E
 })
 
 test('details only list recorded facts and say so when one is missing', () => {
-  const rows = Object.fromEntries(chatDetails({project:'demo', cwd:'/p/demo', ticket:'ETP-1', session:'s', sessions:2, messages:[{me:true}, {me:false}, {me:false}]}))
-  assert.deepEqual(rows, {Proyecto:'demo', Directorio:'/p/demo', Contexto:'Ticket ETP-1', 'Sesión actual':'s', 'Sesiones de Claude':'2', 'Mensajes guardados':'1 tuyos · 2 del operador'})
+  const rows = Object.fromEntries(chatDetails({project:'demo', cwd:'/p/demo', ticket:'ETP-1'}))
+  assert.deepEqual(rows, {Proyecto:'demo', Directorio:'/p/demo', Contexto:'Ticket ETP-1'})
   const empty = Object.fromEntries(chatDetails({}))
-  assert.equal(empty.Directorio, 'sin dato'); assert.equal(empty['Sesiones de Claude'], 'sin dato'); assert.equal(empty['Sesión actual'], 'Aún no hay sesión')
+  assert.deepEqual([empty.Proyecto, empty.Directorio], ['sin dato', 'sin dato'])
   assert.doesNotMatch(JSON.stringify(chatDetails({})), /token|coste|cost/i, 'nothing invented about usage')
 })
 
@@ -127,27 +96,26 @@ test('operator composer stays available while queued work runs and rejects stale
 test('operator long poll preserves jobs across deltas, consumes actions first and retries from the last applied cursor', async () => {
   const page = await readFile(new URL('./index.html',import.meta.url),'utf8')
   const code = page.slice(page.indexOf("let cursor = '', reading"), page.indexOf('async function writeJob(body)'))
-  const jobs = new Map(), seen = [], calls = [], history = [], delays = []
+  const jobs = new Map(), seen = [], calls = [], delays = []
   const doc = {hidden:false}
   let response
   const loop = runInNewContext(`
-    let epoch=0, writes=0, loaded=false, serverDetails
+    let epoch=0, writes=0, loaded=false, received=false, serverDetails
     const panels=new Map(),target='',activePanel=()=>({log:{}}),jobViews=new Map(), error={}, operatorHeaders={}
-    const paintHistory = thread => history.push(thread.session)
     const pull = async () => seen.push(cursor)
     const paintJobs = () => {}, paintDetails = () => {}, atBottom = () => false, scrollToEnd = () => {}, updateJump = () => {}
     const paintActivity = () => {}
     let openThread = '', settleUntil = 0
     ${code}
-    ;({sync,pauseUpdates,scheduleUpdates,write:()=>epoch++})
-  `,{document:doc,jobs,seen,history,URLSearchParams,AbortSignal,AbortController,
+    ;({sync,pauseUpdates,scheduleUpdates,write:()=>epoch++,project:()=>serverDetails.name})
+  `,{document:doc,jobs,seen,URLSearchParams,AbortSignal,AbortController,
     setTimeout:(_,ms)=>delays.push(ms),clearTimeout(){},
     fetch:async url=>{calls.push(url); return response}})
   const update = async data => {
     response = {ok:true,status:200,json:async()=>data}
     await loop.sync()
   }
-  await update({reset:true,cursor:'a+b',thread:{session:'one'},jobs:[{id:'a'},{id:'b'}]})
+  await update({reset:true,cursor:'a+b',details:{name:'one'},jobs:[{id:'a'},{id:'b'}]})
   await update({cursor:'second',actionsPending:true,jobs:[{id:'b',status:'done'}]})
   assert.deepEqual(calls,['operator-updates','operator-updates?cursor=a%2Bb'])
   assert.deepEqual(seen,['a+b'])
@@ -155,15 +123,15 @@ test('operator long poll preserves jobs across deltas, consumes actions first an
   assert.equal(jobs.get('b').status,'done')
   response = {ok:true,status:204}
   await loop.sync()
-  assert.deepEqual(history,['one'])
+  assert.equal(loop.project(),'one','a delta keeps the details of the last full read')
   response = {ok:true,status:200,json:async()=>{loop.write();return {cursor:'stale',removed:['b']}}}
   await loop.sync()
   await update({cursor:'third',removed:['a']})
   assert.equal(calls.at(-1),'operator-updates?cursor=second')
   assert.deepEqual([...jobs.keys()],['b'])
-  await update({reset:true,cursor:'new',thread:{session:'two'},jobs:[]})
+  await update({reset:true,cursor:'new',details:{name:'two'},jobs:[]})
   assert.equal(jobs.size,0)
-  assert.deepEqual(history,['one','two'])
+  assert.equal(loop.project(),'two')
   response = {ok:false}
   await loop.sync()
   await loop.sync()
@@ -441,7 +409,7 @@ async function operatorPage({ticket = 'DEMO-1', jobs = [], tickets = ['DEMO-1', 
     },
     send(text) { api.draft.value = text; return api.form.requestSubmit() },
   }
-  await api.poll({reset:true, thread:{}, jobs})
+  await api.poll({reset:true, jobs})
   return api
 }
 

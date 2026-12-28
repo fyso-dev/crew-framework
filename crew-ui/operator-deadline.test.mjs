@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { after, before } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { operatorLimits, runOperatorChat } from './operator.mjs'
+import { operatorLimits, runOperatorJobTurn } from './operator.mjs'
 
 const fakeSource = fileURLToPath(new URL('../tests/fixtures/fake-claude-stream.mjs', import.meta.url))
 const sid = '11111111-2222-4333-8444-555555555555'
-const wait = ms => new Promise(done => setTimeout(done, ms))
 
 // Short injected limits, with wide margins between them so process start-up time cannot flip a result.
 const limits = {idleMs:900, toolMs:2500, maxMs:15000, graceMs:300}
@@ -38,7 +38,9 @@ async function run(script, options = {}) {
   await writeFile(env.FAKE_SCRIPT, JSON.stringify(script))
   const started = Date.now()
   try {
-    const value = await runOperatorChat({workspace, state:join(workspace, '.crew'), text:'hola', env, limits, ...options}).then(ok => ({ok}), error => ({error}))
+    const job = {id:randomUUID(), sessionId:sid, scope:'thread', text:'hola'}
+    const value = await runOperatorJobTurn({workspace, state:join(workspace, '.crew'), job, context:[], env, onSpawn:() => {}, limits, ...options})
+      .then(ok => ({ok}), error => ({error}))
     const calls = (await readFile(env.FAKE_LOG, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line))
     return {...value, calls, elapsed:Date.now() - started}
   } finally { await rm(root, {recursive:true, force:true}) }
@@ -49,7 +51,7 @@ test('a productive turn runs past the inactivity limit on tool activity, without
   const script = Array.from({length:6}, (_, n) => [{after:250, out:use('t' + n)}, {after:250, out:done('t' + n)}]).flat()
   const {ok, error, calls, elapsed} = await run([...script, {out:result()}])
   assert.equal(error, undefined)
-  assert.equal(ok.reply, 'listo'); assert.equal(ok.sessionId, sid)
+  assert.equal(ok.answer, 'listo')
   assert.ok(elapsed > 2 * limits.idleMs)
   assert.equal(calls.length, 1)
   assert.ok(calls[0].argv.includes('--dangerously-skip-permissions') && calls[0].argv.includes('--include-partial-messages'))
@@ -57,15 +59,15 @@ test('a productive turn runs past the inactivity limit on tool activity, without
 
 test('streamed text and subagent activity are progress', async () => {
   const sub = {parent_tool_use_id:'a'}
-  assert.equal((await run([...every(250, 10, delta), {out:result()}])).ok?.reply, 'listo')
+  assert.equal((await run([...every(250, 10, delta), {out:result()}])).ok?.answer, 'listo')
   const agent = [{out:use('a', 'Agent')}, ...Array.from({length:6}, (_, n) => [{after:300, out:use('s' + n, 'Bash', sub)}, {after:300, out:done('s' + n, sub)}]).flat(), {out:done('a')}, {out:result()}]
   const long = await run(agent)
-  assert.equal(long.ok?.reply, 'listo'); assert.ok(long.elapsed > limits.toolMs)
+  assert.equal(long.ok?.answer, 'listo'); assert.ok(long.elapsed > limits.toolMs)
 })
 
 test('a pending tool gets the tool budget, not the inactivity limit', async () => {
   const {ok} = await run([{out:use('t')}, {after:1500, out:done('t')}, {out:result()}])
-  assert.equal(ok?.reply, 'listo')
+  assert.equal(ok?.answer, 'listo')
 })
 
 test('a stalled turn times out even while it prints output that is not progress', async () => {
@@ -91,18 +93,18 @@ test('continuous activity still stops at the absolute cap', async () => {
 
 test('a CLI that stays alive after its result is stopped and the reply is delivered', async () => {
   const {ok, elapsed} = await run([{out:result()}, {after:10000}])
-  assert.equal(ok?.reply, 'listo'); assert.ok(elapsed < 4000)
+  assert.equal(ok?.answer, 'listo'); assert.ok(elapsed < 4000)
 })
 
 test('a background task keeps the CLI alive after a result, and the follow-up reply is used', async () => {
   const script = [{out:task('task_started')}, {out:result('lanzado')}, {after:1500, out:task('task_notification', {status:'completed'})},
     {out:{type:'system', subtype:'init'}}, {out:delta}, {out:result('terminado')}]
-  assert.equal((await run(script)).ok?.reply, 'terminado')
+  assert.equal((await run(script)).ok?.answer, 'terminado')
 })
 
 test('a background task that never ends does not discard the reply already produced', async () => {
   const {ok, elapsed} = await run([{out:task('task_started')}, {out:result('lanzado')}, {after:20000}])
-  assert.equal(ok?.reply, 'lanzado'); assert.ok(elapsed >= limits.toolMs && elapsed < 7000)
+  assert.equal(ok?.answer, 'lanzado'); assert.ok(elapsed >= limits.toolMs && elapsed < 7000)
 })
 
 test('an error result followed by a hang is still a failure', async () => {
@@ -112,7 +114,7 @@ test('an error result followed by a hang is still a failure', async () => {
 
 test('a process left holding stdout does not keep a finished CLI open', async () => {
   const {ok, elapsed} = await run([{out:result()}, {orphan:8000}], {limits:{...limits, graceMs:500}})
-  assert.equal(ok?.reply, 'listo'); assert.ok(elapsed < 4000)
+  assert.equal(ok?.answer, 'listo'); assert.ok(elapsed < 4000)
 })
 
 test('limits are configurable from the environment within bounds', () => {
@@ -120,38 +122,4 @@ test('limits are configurable from the environment within bounds', () => {
   assert.deepEqual(operatorLimits({CREW_OPERATOR_IDLE_MS:'60000', CREW_OPERATOR_TOOL_MS:'900000', CREW_OPERATOR_MAX_MS:'3600000'}), {idleMs:60000, toolMs:900000, maxMs:3600000, graceMs:10000})
   assert.deepEqual(operatorLimits({CREW_OPERATOR_IDLE_MS:'abc', CREW_OPERATOR_TOOL_MS:'-5', CREW_OPERATOR_MAX_MS:'999999999'}), {idleMs:180000, toolMs:660000, maxMs:3600000, graceMs:10000})
   assert.equal(operatorLimits({CREW_OPERATOR_IDLE_MS:'5'}).idleMs, 1000)
-})
-
-test('a long turn sends response headers early, so the browser does not give up and invite a resend', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'deadline-ui-'))
-  const state = join(root, 'ws', '.crew')
-  await mkdir(state, {recursive:true})
-  const script = join(root, 'script.json')
-  const saved = {...process.env}
-  let server
-  try {
-    Object.assign(process.env, {CREW_CLAUDE_BIN:fake, FAKE_LOG:join(root, 'log'), FAKE_SCRIPT:script, CREW_UI_PORT:'0', CLAUDE_CONFIG_DIR:join(root, 'claude-home'), CREW_OPERATOR_IDLE_MS:'1000'})
-    const { startUi } = await import('./server.mjs')
-    await writeFile(join(state, 'live.log'), '')
-    server = await startUi(join(state, 'live.log'), {etendo:true, mode:'--claude', operatorHeartbeatMs:100})
-    let origin = ''
-    for (let i = 0; i < 100 && !origin; i++) { origin = JSON.parse(await readFile(join(state, 'crew-ui.json'), 'utf8').catch(() => 'null'))?.url ?? ''; if (!origin) await wait(50) }
-    origin = new URL(origin).origin
-    const post = () => fetch(origin + '/operator-chat', {method:'POST', headers:{'Content-Type':'text/plain', Origin:origin, 'X-Crew-Request':'operator'}, body:'hola'})
-    await writeFile(script, JSON.stringify([{after:600, out:result()}]))
-    assert.equal((await (await post()).json()).reply, 'listo')
-    await writeFile(script, JSON.stringify([{after:5000}]))
-    const slow = await post()
-    assert.equal(slow.status, 200, 'headers left before the outcome was known')
-    assert.match((await slow.json()).error, /^Claude timed out/)
-    const page = await readFile(new URL('./index.html', import.meta.url), 'utf8')
-    // The page no longer holds a request open for a whole turn: it queues a job and follows it through operator-updates.
-    assert.match(page, /fetch\('operator-job',\{method:'POST',cache:'no-store',signal:AbortSignal\.timeout\(15000\)/, 'the page only waits for the job to be accepted')
-    assert.match(page, /!response\.ok \|\| !result\.job\?\.id/)
-  } finally {
-    if (server) await new Promise(resolve => server.close(resolve))
-    for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key]
-    Object.assign(process.env, saved)
-    await rm(root, {recursive:true, force:true})
-  }
 })

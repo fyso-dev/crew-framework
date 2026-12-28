@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { recordProjectChat, recordSession, writeLaunchRecord } from './operator.mjs'
+import { area, recordSession, writeJson, writeLaunchRecord } from './operator.mjs'
 import { startUi } from './server.mjs'
 
 const id = digit => `${digit.repeat(8)}-${digit.repeat(4)}-${digit.repeat(4)}-${digit.repeat(4)}-${digit.repeat(12)}`
@@ -37,7 +37,8 @@ test('a parent project shows only the Claude sessions its own records bind to it
     await recordSession(state, name, 'dev', sessionId)
     await writeLaunchRecord(state, {ticket:name, sessionId, agent, adapter:'generic'})
   }
-  await recordProjectChat(state, parent, id('3'))
+  // An operator thread's session, as the job queue records it.
+  await writeJson(join(area(state), 'jobs.json'), {workspace:await realpath(parent), sessions:[id('3')], jobs:[]})
   await recordSession(join(child, '.crew'), 'child-work', 'dev', id('6'))
 
   const saved = {CREW_UI_PORT:process.env.CREW_UI_PORT, CLAUDE_CONFIG_DIR:process.env.CLAUDE_CONFIG_DIR}

@@ -66,13 +66,11 @@ export async function askServer(state, operation, args, {timeout = lifetimes[ope
 async function operatorCaller(state, workspace, pid) {
   const {resolveCaller} = await import('./scheduler.mjs')
   const caller = await resolveCaller({state,pid})
-  if (caller?.kind !== 'claude-operator') throw Error('Verified project caller required')
-  if (caller.jobThread) {
-    const {operatorJobSession, verifiedOperatorJob} = await import('./operator-jobs.mjs')
-    if (!await operatorJobSession(state,workspace,caller.sessionId) ||
-        !await verifiedOperatorJob({workspace,state,sessionId:caller.sessionId,pid:caller.pid,scope:caller.scope}))
-      throw Error('Verified operator job required')
-  }
+  if (caller?.kind !== 'claude-operator' || !caller.jobThread) throw Error('Verified project caller required')
+  const {operatorJobSession, verifiedOperatorJob} = await import('./operator-jobs.mjs')
+  if (!await operatorJobSession(state,workspace,caller.sessionId) ||
+      !await verifiedOperatorJob({workspace,state,sessionId:caller.sessionId,pid:caller.pid,scope:caller.scope}))
+    throw Error('Verified operator job required')
   return caller
 }
 

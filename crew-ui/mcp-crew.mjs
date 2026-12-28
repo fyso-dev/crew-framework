@@ -18,7 +18,6 @@ import { isStewardSession, stewardSessionNames } from './steward-sessions.mjs'
 import {
   boardToolEnabled, designToolEnabled, chatSessions, groupedTaskView, projectSessionNames, completionAgents, flowCatalog, developmentRoles, harnessEnv, identityPattern, maxText, modelPattern, queueUiAction, readLaunchRecord, readRegistry, readUiState, stewardToolList,
   ticketPattern, uiThreads, uuidPattern, workspaceId,
-  readProjectChat,
 } from './operator.mjs'
 import { operatorTask } from './operator-task.mjs'
 import { currentGrant, recoveryCallerProblem } from './flow-policy.mjs'
@@ -190,11 +189,10 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
   const workspaceReal = realpathSync(workspace)
   const project = workspaceId(workspaceReal)
   const reviewCaller = requireReceipt => boardReviewContext({workspace:workspaceReal,state,ticket,sessionId:reviewSession,requireReceipt})
-  // The operator's identity is the session id its server put in this MCP's configuration; everyone else is proven by ancestry.
+  // Everyone is proven by ancestry. An operator job session must also match the session this server was configured with.
   const currentCaller = async () => {
     if (!readonly && chatSession) {
-      // A job session is independent of the legacy project chat. Its native ID
-      // is not authority to resume a different conversation.
+      // Its native ID is not authority to resume a different conversation.
       const {operatorJobSession} = await import('./operator-jobs.mjs')
       if (await operatorJobSession(state,workspace,chatSession)) {
         const caller = await resolveCaller({state})
@@ -202,9 +200,6 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           throw Error('Unverified operator job session')
         return caller
       }
-      if ((await readProjectChat(state, workspace)).sessions.includes(chatSession)) return {kind:'claude-operator', sessionId:chatSession, ticket:''}
-      const legacy = Object.entries(await readRegistry(state)).find(([, entry]) => entry.chat?.includes(chatSession))
-      if (legacy) return {kind:'claude-operator', sessionId:chatSession, ticket:legacy[0]}
     }
     const caller = await resolveCaller({state})
     if (caller?.jobThread) throw Error('Unverified operator job session')
@@ -226,22 +221,10 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
     return false
   }
   const statusUrl = env.CREW_MCP_PROJECT_STATUS_URL
-  async function projectOperator(discovery=false) {
-    if (mode !== 'operator' || ticket || !uuidPattern.test(chatSession)) return false
-    if (env.CREW_MCP_OPERATOR_SCOPE) return globalOperator(discovery)
-    for (const wait of discovery ? [0,50,100,200,400,500,750] : [0]) {
-      if (wait) await delay(wait)
-      const caller = await resolveCaller({state})
-      if (!caller) continue
-      return caller.kind === 'claude-operator' && !caller.jobThread && !caller.ticket &&
-        caller.sessionId === chatSession && (await readProjectChat(state,workspace)).sessions.includes(chatSession)
-    }
-    return false
-  }
-  const canPublishProjectStatus = async discovery => !!statusUrl && projectOperator(discovery)
+  const canPublishProjectStatus = async discovery => !!statusUrl && globalOperator(discovery)
   async function auditReader() {
     if (ticket) return false
-    if (!steward) return projectOperator()
+    if (!steward) return globalOperator()
     const caller = await resolveCaller({state})
     if (caller?.kind !== 'claude-session' || caller.adapter !== 'generic' ||
         !isStewardSession(await stewardSessionNames(state),caller.session)) return false
@@ -256,10 +239,8 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
     const caller = await resolveCaller({state})
     if (!caller) return null
     if (caller.kind !== 'claude-operator' || caller.sessionId !== chatSession) return 'unproven'
-    if (caller.scheduled) return 'unattended'
     const {operatorJobSession,verifiedOperatorJob} = await import('./operator-jobs.mjs')
-    if (Boolean(caller.jobThread) !== await operatorJobSession(state,workspace,chatSession)) return 'unproven'
-    if (!caller.jobThread) return 'attended'
+    if (!caller.jobThread || !await operatorJobSession(state,workspace,chatSession)) return 'unproven'
     const job = await verifiedOperatorJob({workspace,state,sessionId:chatSession,pid:caller.pid,scope:caller.scope})
     if (!job) return 'unproven'
     return job.scheduled || job.delegated ? 'unattended' : 'attended'
@@ -286,10 +267,10 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
     const caller = await resolveCaller({state})
     if (mode === 'operator') {
       if (caller?.kind !== 'claude-operator' || !chatSession || caller.sessionId !== chatSession) return null
-      // Same rule as currentCaller: a queued or global operator job session must be proven as one, and a project chat must not claim to be one.
+      // Same rule as currentCaller: only a queued or global operator job session, proven as one, is the operator.
       const {operatorJobSession, verifiedOperatorJob} = await import('./operator-jobs.mjs')
-      if (Boolean(caller.jobThread) !== await operatorJobSession(state, workspace, chatSession)) return null
-      const job = caller.jobThread ? await verifiedOperatorJob({workspace,state,sessionId:chatSession,pid:caller.pid}) : null
+      if (!caller.jobThread || !await operatorJobSession(state, workspace, chatSession)) return null
+      const job = await verifiedOperatorJob({workspace,state,sessionId:chatSession,pid:caller.pid})
       return {session:chatSession, role:'operator', sessionId:chatSession, ...(job?.threadId ? {threadId:job.threadId} : {})}
     }
     if (caller?.kind !== 'claude-session' || !identityPattern.test(caller.agent ?? '')) return null
@@ -342,8 +323,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
       const all = [...projectTools(taskStatusLabels,flowPolicy,etendo), humanActionDefinition, ...tickets, ...scheduleTools(roles), ...projectSessionTools(roles), ...boardTools]
       const global = await globalOperator(true).catch(()=>false)
       if (global) all.push(...threadTools)
-      if (statusUrl && (global || (!env.CREW_MCP_OPERATOR_SCOPE && await canPublishProjectStatus(true).catch(()=>false))))
-        all.push(publishProjectStatusDefinition)
+      if (statusUrl && global) all.push(publishProjectStatusDefinition)
       if (await listsNewTask()) all.push(newTaskTool)
       return reply({tools:steward ? all.filter(tool => stewardAllowed.has(tool.name)) : all})
     }
@@ -590,7 +570,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           const pending = scheduled?.filter(job => job.status === 'pending')
           const now = Date.now()
           const daguRuns = allFlows.filter(run => run.dagu).length
-          const flowEngine = {name:'dagu',startup:'on-demand',daguRuns,legacyRuns:allFlows.length-daguRuns}
+          const flowEngine = {name:'dagu',startup:'on-demand',daguRuns}
           const scheduler = {running:runtime?.schedulerRunning ?? (ui?.fresh ? ui.schedulerRunning ?? null : null),
             pending:pending?.length ?? null, overdue:pending?.filter(job => Date.parse(job.dueAt) <= now).length ?? null}
           const flows = args.task === undefined ? allFlows : allFlows.filter(run => run.task === args.task)

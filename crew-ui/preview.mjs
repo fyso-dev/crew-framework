@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { contentSecurityPolicy, mermaidBundle, template } from './server.mjs'
 import { designSamples, operatorSample, samples } from './ticket-samples.mjs'
 
-const page = template.replace('<!--__DEEP_CHAT__-->', '')
+const page = template
   .replace('<html lang="es">', '<html lang="es" data-ui="etendo" data-operator="1" data-project="0123456789abcdef">')
 
 export async function startPreview({port = 0} = {}) {

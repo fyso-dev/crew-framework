@@ -13,6 +13,7 @@ import {createInterface} from 'node:readline'
 import {fileURLToPath} from 'node:url'
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {waitForLaunchCleanup} from '../tests/fixtures/launch-drain.mjs'
+import {newDaguRun,syncDagu} from './dagu.mjs'
 import {flowViews,requireDecidableDesigns,saveFlow,templateVersion} from './flows.mjs'
 import {markersPresent} from './human-action-guard.mjs'
 import {getHumanAction,proposeHumanAction} from './human-actions.mjs'
@@ -363,7 +364,7 @@ test('every route needs one admin identity, the public host and the public origi
   const call = caller(p.socket)
   const route = '/projects/' + sha(p.workspace).slice(0,16) + '/'
   const reads = ['/',route,route + 'events',route + 'catalog',route + 'board-report',route + 'costs',route + 'human-actions',
-    route + 'operator-updates',route + 'operator-chat','/unknown']
+    route + 'operator-updates','/unknown']
   const writes = ['/projects',...['human-actions/decide','human-actions/review','human-actions/terminal','flow-approval',
     'board-decision','operator-job','scheduler-control'].map(path => route + path)]
   const refused = [
@@ -522,7 +523,7 @@ test('an https origin marks the decision cookie Secure',{skip},async t => {
 })
 
 /** A git project with one flow waiting for a person's approval. */
-async function approvalFixture({workspace,state}) {
+async function approvalFixture(t,{workspace,state}) {
   for (const name of ['GIT_DIR','GIT_WORK_TREE','GIT_INDEX_FILE','GIT_COMMON_DIR','GIT_OBJECT_DIRECTORY']) delete process.env[name]
   Object.assign(process.env,{HOME:workspace,GIT_CONFIG_NOSYSTEM:'1'})
   const git = (...args) => execFileSync('git',args,{cwd:workspace,encoding:'utf8'}).trim()
@@ -542,16 +543,20 @@ async function approvalFixture({workspace,state}) {
   await put('flows.json',{delivery:{steps,after:[]}})
   await writeFile(join(state,'live.log'),at + '  ' + task + '  reviewer  say  MODEL sonnet MESSAGE fixture\n')
   const approval = {action:'push',target:'example/demo:feature',summary:'Verify',risk:'External change',commit,requestId,attemptId,at}
-  await put('flows/' + task + '.json',{task,flow:'delivery',steps,after:[],version:templateVersion(steps,[]),policy,step:1,session:task,
+  const run = {task,flow:'delivery',steps,after:[],version:templateVersion(steps,[]),policy,step:1,session:task,
     model:'sonnet',prompt:'Fixture only',sessionId:randomUUID(),jobId:attemptId,status:'approval',approval,
-    createdAt:at,updatedAt:at,timeline:[{at,event:'approval-requested',session:task,step:1,agent:'reviewer',jobId:attemptId}]})
+    createdAt:at,updatedAt:at,timeline:[{at,event:'approval-requested',session:task,step:1,agent:'reviewer',jobId:attemptId}]}
+  await mockDagu(t,state)
+  const dagu = newDaguRun()
+  const {status,stepId,iteration} = await syncDagu(state,{...run,dagu:{...dagu,pending:{kind:'start'}}})
+  await put('flows/' + task + '.json',{...run,engine:'dagu',dagu:{...dagu,status,stepId,iteration}})
   return {task,requestId,attemptId}
 }
 
 test('a flow approval needs this person’s session, records the person and cannot be replayed',{skip},async t => {
   const p = await project(t)
   const {workspace,state} = p
-  const {task,requestId,attemptId} = await approvalFixture(p)
+  const {task,requestId,attemptId} = await approvalFixture(t,p)
   hostedEnv(p.socket,{CREW_UI_APPROVALS:'1'})
   p.servers.push(await startGlobalUi(workspace,{dev:true,mode:'--claude'}))
   const call = caller(p.socket)
@@ -657,7 +662,7 @@ test('a real Caddy in front of the socket serves the page, reads, events, writes
   {skip:skip || (noCaddy && 'caddy is not available')},async t => {
     const p = await project(t)
     const {workspace,state,socket} = p
-    const {task,requestId,attemptId} = await approvalFixture(p)
+    const {task,requestId,attemptId} = await approvalFixture(t,p)
     // A flow owns its task's status, so the permitted write uses a second, ordinary session.
     await appendFile(join(state,'live.log'),new Date().toISOString() + '  demo  developer  say  MODEL sonnet MESSAGE fixture\n')
     const {port,start} = await gateway(p)

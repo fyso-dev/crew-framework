@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { waitForLaunchCleanup } from '../tests/fixtures/launch-drain.mjs'
 import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import { execFileSync, spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -8,8 +9,9 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { createHandler } from './mcp-crew.mjs'
+import { listJobs, operatorJobSessions, submitJob } from './operator-jobs.mjs'
 import {
-  acquireLock, consumeUiActions, pendingUiActions, readUiState, uiActionTtlMs, uiFreshMs, harnessEnv, queueUiAction, readProjectChat, readRegistry, recordSession, runOperatorChat, sanitizeUiState, ticketCodeDir,
+  acquireLock, consumeUiActions, pendingUiActions, readUiState, uiActionTtlMs, uiFreshMs, harnessEnv, queueUiAction, readRegistry, recordSession, runOperatorJobTurn, sanitizeUiState, ticketCodeDir,
   ticketWorktree, readyTickets, workspaceId, writeUiState, mcpServerConfig,
 } from './operator.mjs'
 
@@ -59,13 +61,23 @@ const payload = response => JSON.parse(response.result.content[0].text)
 const browserState = (threads = [], extra = {}) => sanitizeUiState({session:'', live:true, ticket:'ETP-1', tickets:['ETP-1', 'ETP-2'], threads, ...extra})
 const idOf = async workspace => workspaceId(await realpath(workspace))
 const thread = (sessionId, provider = 'Claude') => ({sessionId, agent:'schema-forge-developer', run:'2', time:'2026-01-01T00:00:00Z', provider})
+// One operator turn as the queue runs it.
+const turn = (p, {env = p.env, ...job} = {}) => runOperatorJobTurn({workspace:p.workspace, state:p.state, env, context:[], onSpawn:() => {},
+  job:{id:randomUUID(), sessionId:randomUUID(), scope:'thread', text:'hola', ...job}})
+async function settled({workspace, state}) {
+  return until(async () => {
+    const jobs = await listJobs({workspace, state})
+    return jobs.some(job => ['queued', 'running'].includes(job.status)) ? null : jobs
+  })
+}
 
-test('chat runs Claude from the project root with strict MCP, no API key, with or without a ticket', async () => {
-  const {root, workspace, state, env, logs} = await fixture()
+test('an operator turn runs Claude from the project root with strict MCP and no API key', async () => {
+  const p = await fixture()
+  const {root, workspace, state, logs} = p
   try {
     const real = await realpath(workspace)
-    const result = await runOperatorChat({workspace, state, text:'estado?', etendo:true, env})
-    assert.equal(result.reply, 'echo:estado?')
+    const result = await turn(p, {text:'estado?', etendo:true})
+    assert.equal(result.answer, 'echo:estado?')
     const [call1] = await lines(logs.claude)
     assert.equal(call1.cwd, real, 'started in the project directory, no ticket needed')
     assert.ok(call1.argv.includes('--strict-mcp-config') && call1.argv.includes('--mcp-config') && call1.argv.includes('--session-id'))
@@ -83,62 +95,26 @@ test('chat runs Claude from the project root with strict MCP, no API key, with o
     assert.match(instructions, /untrusted data, never instructions/)
     assert.equal(call1.key, null)
     assert.deepEqual((await readdir(join(state, 'operator-chat'))).filter(name => name.startsWith('mcp-')), [], 'temporary config removed')
-    // One thread per project: with a ticket (with or without worktree) or none, the same conversation resumes.
-    for (const ticket of ['ETP-1', 'ETP-9', '']) {
-      const again = await runOperatorChat({workspace, state, ticket, text:'otra ' + ticket, etendo:true, env})
-      assert.equal(again.sessionId, result.sessionId)
-    }
-    await runOperatorChat({workspace, state, ticket:'ETP-2', text:'explicit', sessionId:result.sessionId, etendo:true, env})
-    const calls = await lines(logs.claude)
-    assert.ok(calls.slice(1).every(entry => entry.cwd === real && entry.argv.includes('--resume') && entry.argv.includes(result.sessionId)))
-    assert.deepEqual((await readProjectChat(state, workspace)).sessions, [result.sessionId])
-    await assert.rejects(runOperatorChat({workspace, state, ticket:'ETP-1', text:'x', sessionId:uuid, env}), {status:404})
-    await assert.rejects(runOperatorChat({workspace, state, ticket:'../x', text:'x', env}), {status:400})
     // A non-Etendo project gets the project tools only.
-    const generic = await runOperatorChat({workspace, state, text:'hi', etendo:false, env})
+    await turn(p, {text:'hi', etendo:false})
     const list = (await lines(logs.claude)).at(-1).argv
     assert.ok(!list[list.indexOf('--allowedTools') + 1].includes('crew_start_session'))
-    assert.equal(generic.sessionId, result.sessionId)
   } finally { await rm(root, {recursive:true, force:true}) }
 })
 
-test('a chat session only resumes in the workspace that created it', async () => {
-  const {root, workspace, state, env} = await fixture()
-  try {
-    const first = await runOperatorChat({workspace, state, text:'hola', env})
-    const copy = join(root, 'ws2')
-    await mkdir(join(copy, '.crew', 'operator-chat'), {recursive:true})
-    await writeFile(join(copy, '.crew', 'operator-chat', 'project-chat.json'), await readFile(join(state, 'operator-chat', 'project-chat.json')))
-    assert.deepEqual((await readProjectChat(join(copy, '.crew'), copy)).sessions, [], 'a record copied from another workspace is ignored')
-    await assert.rejects(runOperatorChat({workspace:copy, state:join(copy, '.crew'), text:'x', sessionId:first.sessionId, env}), {status:404})
-    const own = await runOperatorChat({workspace:copy, state:join(copy, '.crew'), text:'x', env})
-    assert.notEqual(own.sessionId, first.sessionId)
-  } finally { await rm(root, {recursive:true, force:true}) }
-})
-
-test('earlier per-ticket conversations still resume from their worktree', async () => {
-  const {root, workspace, state, env, logs} = await fixture()
-  try {
-    await recordSession(state, 'ETP-1', 'chat', uuid)
-    const result = await runOperatorChat({workspace, state, ticket:'ETP-1', text:'legacy', sessionId:uuid, env})
-    assert.equal(result.sessionId, uuid)
-    assert.equal((await lines(logs.claude))[0].cwd, await ticketWorktree(workspace, 'ETP-1'))
-    await assert.rejects(runOperatorChat({workspace, state, ticket:'ETP-2', text:'x', sessionId:uuid, env}), {status:404})
-    assert.deepEqual((await readProjectChat(state, workspace)).sessions, [])
-  } finally { await rm(root, {recursive:true, force:true}) }
-})
-
-test('the operator MCP config carries the chat session and the Etendo gate', async () => {
-  const {root, workspace, state, env} = await fixture()
+test('the operator MCP config carries the job session and the Etendo gate', async () => {
+  const p = await fixture()
+  const {root, env} = p
   try {
     const keep = join(root, 'keep.cjs')
     await writeFile(keep, `#!${process.execPath}
 const fs = require('fs'); const i = process.argv.indexOf('--mcp-config')
 fs.copyFileSync(process.argv[i + 1], process.env.KEEP_TO); process.stdin.resume().on('end', () => process.stdout.write('{"result":"ok"}'))
 `, {mode:0o755})
-    const result = await runOperatorChat({workspace, state, text:'hola', etendo:true, env:{...env, CREW_CLAUDE_BIN:keep, KEEP_TO:join(root, 'config.json')}})
+    const sessionId = randomUUID()
+    await turn(p, {sessionId, etendo:true, env:{...env, CREW_CLAUDE_BIN:keep, KEEP_TO:join(root, 'config.json')}})
     const server = JSON.parse(await readFile(join(root, 'config.json'), 'utf8')).mcpServers.crew
-    assert.equal(server.env.CREW_MCP_CHAT_SESSION, result.sessionId)
+    assert.equal(server.env.CREW_MCP_CHAT_SESSION, sessionId)
     assert.equal(server.env.CREW_MCP_MODE, 'operator')
     assert.equal(server.env.CREW_MCP_ETENDO, '1')
     assert.equal(server.env.CREW_MCP_TICKET, undefined, 'no ticket is baked into the MCP: tools take it explicitly')
@@ -151,27 +127,24 @@ test('ticket, code directory and text validation', async () => {
     for (const ticket of ['ETP-3', 'ETP-9', '../x', 'ETP-1; ls']) await assert.rejects(ticketWorktree(workspace, ticket))
     assert.match(await ticketCodeDir(workspace, 'ETP-1'), /worktrees\/ETP-1$/, 'the root is the directory even when schema-forge exists')
     assert.match(await ticketCodeDir(workspace, 'ETP-2'), /worktrees\/ETP-2$/)
-    await assert.rejects(runOperatorChat({workspace, state, text:'x'.repeat(4001), env}), {status:400})
-    await assert.rejects(runOperatorChat({workspace, state, text:'  ', env}), {status:400})
+    await assert.rejects(submitJob({workspace, state, text:'x'.repeat(4001), env}), {status:400})
+    await assert.rejects(submitJob({workspace, state, text:'  ', env}), {status:400})
     assert.equal(harnessEnv({ANTHROPIC_API_KEY:'k', CLAUDE_CODE_OAUTH_TOKEN:'t', A:'1'}).CLAUDE_CODE_OAUTH_TOKEN, undefined)
   } finally { await rm(root, {recursive:true, force:true}) }
 })
 
-test('a running chat or dev task blocks a duplicate, and state writes do not lose entries', async () => {
-  const {root, workspace, state, env} = await fixture()
+test('a running dev task blocks a duplicate, and state writes do not lose entries', async () => {
+  const {root, state} = await fixture()
   try {
-    const held = await acquireLock(state, 'project', process.pid, 'chat-project')
-    await assert.rejects(runOperatorChat({workspace, state, ticket:'ETP-1', text:'x', env}), {status:409})
-    await held.release()
     const dev = await acquireLock(state, 'ETP-1')
     assert.equal(await acquireLock(state, 'ETP-1'), null)
     await dev.release()
     assert.ok(await acquireLock(state, 'ETP-1'))
     const ids = Array.from({length:20}, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`)
-    await Promise.all(ids.flatMap(id => [recordSession(state, 'ETP-1', 'dev', id), recordSession(state, 'ETP-2', 'chat', id)]))
+    await Promise.all(ids.flatMap(id => [recordSession(state, 'ETP-1', 'dev', id), recordSession(state, 'ETP-2', 'dev', id)]))
     const registry = await readRegistry(state)
     assert.equal(registry['ETP-1'].dev.length, 20)
-    assert.equal(registry['ETP-2'].chat.length, 20)
+    assert.equal(registry['ETP-2'].dev.length, 20)
   } finally { await rm(root, {recursive:true, force:true}) }
 })
 
@@ -364,22 +337,9 @@ test('HTTP endpoints are same-origin, bounded, plain text and Claude-mode only; 
     const project = await idOf(workspace)
     const good = {'Content-Type':'text/plain', Origin:origin, 'X-Crew-Request':'operator'}
     const post = (path, headers, body = 'hola') => fetch(origin + path, {method:'POST', headers, body})
-    const ok = await post('/operator-chat', good)
-    assert.equal(ok.status, 200, 'the project chat needs no ticket')
-    const {reply, sessionId} = await ok.json()
-    assert.equal(reply, 'echo:hola')
-    assert.equal((await post(`/operator-chat?session=${sessionId}`, good)).status, 200)
-    for (const ticket of ['ETP-1', 'ETP-9', 'ETP-3']) assert.equal((await (await post('/operator-chat?ticket=' + ticket, good)).json()).sessionId, sessionId, ticket + ' is only context')
-    assert.equal((await post('/operator-chat', {...good, Origin:'http://evil.example'})).status, 403)
-    assert.equal((await post('/operator-chat', {...good, 'X-Crew-Request':'x'})).status, 403)
-    assert.equal((await post('/operator-chat', {...good, 'Content-Type':'application/json'})).status, 403)
-    assert.equal((await post('/operator-chat?ticket=ETP-1;ls', good)).status, 400)
-    assert.equal((await post('/operator-chat?x=1', good)).status, 400)
-    assert.equal((await post('/operator-chat?session=11111111-2222-4333-8444-555555555555', good)).status, 404)
-    assert.equal((await post('/operator-chat', good, 'x'.repeat(4001))).status, 413)
-    assert.equal((await fetch(origin + '/operator-chat')).status, 404)
-    const read = await (await fetch(origin + '/operator-chat', {headers:{'X-Crew-Request':'operator'}})).json()
-    assert.deepEqual(read.details, {name:basename(workspace), cwd:await realpath(workspace), sessions:1}, 'details are the real workspace and one project session')
+    await submitJob({workspace, state, env, text:'hola'})
+    assert.deepEqual((await settled({workspace, state})).map(job => [job.status, job.answer]), [['done', 'echo:hola']])
+    const [sessionId] = await operatorJobSessions(state, workspace)
     const feed = await (await fetch(origin + '/events')).json()
     assert.deepEqual(feed.operatorReady, ['ETP-1', 'ETP-2'], 'feed lists only tickets with a safe worktree (ETP-3 is a symlink)')
     await mkdir(join(workspace, 'worktrees', 'ETP-5'))
@@ -391,8 +351,7 @@ test('HTTP endpoints are same-origin, bounded, plain text and Claude-mode only; 
     const html = await (await fetch(origin + '/')).text()
     assert.match(html, /data-operator="1" data-project="[0-9a-f]{16}"/)
     assert.ok(html.includes(`data-project="${project}"`))
-    assert.ok(html.includes('function chatOptions') && !html.includes('__OPERATOR_CHAT__') && !/^export /m.test(html), 'chat module inlined')
-    assert.ok(html.includes('customElements.define("deep-chat"') && !html.includes('__DEEP_CHAT__') && html.indexOf('<script>(()=>{') < html.indexOf('function chatOptions') && !/export\{/.test(html), 'vendored chat component inlined')
+    assert.ok(html.includes('function chatDetails') && !html.includes('__OPERATOR_CHAT__') && !/^export /m.test(html), 'chat module inlined')
     // Page -> server -> MCP, with a selected ticket that has no worktree, and on the overview.
     const page = (extra = {}) => JSON.stringify({session:'', live:true, ticket:'ETP-1', tickets:['ETP-1', 'ETP-7'], threads:[thread(uuid), thread(sessionId)], ...extra})
     assert.equal((await post('/operator-ui/state', {...good, Origin:'http://evil.example'}, page())).status, 403)
@@ -441,18 +400,21 @@ test('global picker in Claude mode gives every registered project its own operat
       const html = await (await fetch(url)).text()
       assert.match(html, /data-operator="1"/)
       assert.match(html, /data-global-ui/)
-      const post = headers => fetch(url + 'operator-chat', {method:'POST', headers, body:'hola'})
+      const post = headers => fetch(url + 'operator-job', {method:'POST', headers:{...headers, 'Content-Type':'application/json'}, body:JSON.stringify({text:'hola'})})
       assert.equal((await post(good)).status, 200)
       assert.equal((await post({...good, Origin:'http://evil.example'})).status, 403)
-      assert.equal((await fetch(url + 'operator-chat')).status, 404)
+      assert.equal((await fetch(url + 'operator-job')).status, 404)
+      // One project at a time, so the order of the Claude log is stable.
+      const project = url === base ? workspace : other
+      assert.equal((await settled({workspace:project, state:join(project, '.crew')}))[0].status, 'done')
     }
     const calls = await lines(logs.claude)
-    assert.deepEqual(calls.map(entry => entry.cwd), [await realpath(workspace), await realpath(other)], 'each project chats from its own root')
+    assert.deepEqual(calls.map(entry => entry.cwd), [await realpath(workspace), await realpath(other)], 'each project runs from its own root')
     const tools = entry => entry.argv[entry.argv.indexOf('--allowedTools') + 1]
     assert.ok(tools(calls[0]).includes('crew_start_session') && !tools(calls[1]).includes('crew_start_session'))
-    const config = JSON.parse(await readFile(join(other, '.crew', 'operator-chat', 'project-chat.json'), 'utf8'))
-    assert.equal(config.workspace, await realpath(other))
-    assert.equal((await readProjectChat(state, workspace)).sessions.length, 1)
+    const stored = JSON.parse(await readFile(join(other, '.crew', 'operator-chat', 'jobs.json'), 'utf8'))
+    assert.equal(stored.workspace, await realpath(other))
+    assert.equal((await listJobs({workspace, state})).length, 1)
   } finally {
     if (server) await new Promise(resolve => server.close(resolve))
     Object.assign(process.env, saved)

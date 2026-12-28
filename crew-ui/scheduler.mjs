@@ -19,7 +19,7 @@ import { assertStandalone, guardsSession, policyFor, validCiResume, validHumanRe
 import { daguUnavailable } from './dagu.mjs'
 import { launchProjectSession, reservedAdapters } from './launch.mjs'
 import {
-  callerDirectory, chatSessions, developmentRoles, identityPattern, maxText, modelPattern, runOperatorChat, uuidPattern, workspaceId, writeJson,
+  callerDirectory, chatSessions, developmentRoles, identityPattern, maxText, modelPattern, uuidPattern, workspaceId, writeJson,
 } from './operator.mjs'
 import { advanceCiWaits, advanceFlows, verifyFlowJob } from './flows.mjs'
 import { processIdentity } from './processes.mjs'
@@ -202,6 +202,7 @@ export async function scheduleCurrent({state, caller, at, prompt, now = Date.now
     throw Error('crew_schedule_current resumes only a Claude conversation that Crew launched (project session, ticket or operator chat), and this caller ' +
       'could not be verified as one. Codex and other providers have no supported resume. Use crew_schedule_new to start a new conversation instead.')
   }
+  if (caller.kind === 'claude-operator' && !caller.jobThread) throw Error(retiredProjectConversation)
   if (caller.jobThread) {
     const {operatorJobSession} = await import('./operator-jobs.mjs')
     if (caller.kind !== 'claude-operator' || caller.ticket || !await operatorJobSession(state,dirname(state),caller.sessionId))
@@ -456,6 +457,9 @@ async function runScheduledJobs({state, workspace, dispatch, now, identity, boar
   await Promise.all(ids.map(id => dispatchOne(state, id, {dispatch, now, identity, workspace, boardGate})))
 }
 
+const retiredProjectConversation = 'This operator task belongs to the removed single project conversation and cannot run. ' +
+  'Cancel it and schedule the work again from an operator thread.'
+
 /** Sends a job to the same launch paths the page and the MCP use. `kinds` adds or replaces dispatch kinds. */
 export function createDispatcher({workspace, state, env = process.env, etendo = false, operator = true, adapters, kinds = {}}) {
   const unavailable = message => Object.assign(Error(message), {code:'unavailable'})
@@ -471,17 +475,15 @@ export function createDispatcher({workspace, state, env = process.env, etendo = 
     'claude-session': job => launch(job, true),
     'new-session': job => launch(job, false),
     'claude-operator': async job => {
+      // Refused for good, never retried: nothing can run it any more.
+      if (job.target.jobThread !== true) throw Error(retiredProjectConversation)
       if (!operator) throw unavailable('This server does not run the operator chat')
       const {sessionId, ticket} = job.target
-      if (job.target.jobThread === true) {
-        const {operatorJobSession, submitJob} = await import('./operator-jobs.mjs')
-        if (ticket || !uuidPattern.test(sessionId) || !await operatorJobSession(state,workspace,sessionId))
-          throw Error('Unknown operator job session')
-        const child = await submitJob({workspace,state,sessionId,text:job.prompt,etendo,env})
-        return {sessionId,operatorJobId:child.id}
-      }
-      const turn = await runOperatorChat({workspace, state, ticket, text:job.prompt, sessionId, etendo, scheduled:true, env})
-      return {sessionId:turn.sessionId, reply:turn.reply.slice(0, 2000)}
+      const {operatorJobSession, submitJob} = await import('./operator-jobs.mjs')
+      if (ticket || !uuidPattern.test(sessionId) || !await operatorJobSession(state,workspace,sessionId))
+        throw Error('Unknown operator job session')
+      const child = await submitJob({workspace,state,sessionId,text:job.prompt,etendo,env})
+      return {sessionId,operatorJobId:child.id}
     },
     ...kinds,
   }
@@ -549,9 +551,9 @@ export async function resolveCaller({state, pid = process.pid, table, identity =
     if (candidates.length) {
       const live = await identity(at)
       const record = candidates.find(item => item.started === live?.started)
-      if (record?.kind === 'operator') return {kind:'claude-operator', sessionId:record.sessionId, ticket:record.ticket ?? '',
-        ...(record.jobThread === true ? {jobThread:true,pid:at,scope:record.scope} : {}),
-        ...(record.scheduled === true ? {scheduled:true} : {})}
+      // Only an operator thread is an operator. A record without jobThread is from the removed project conversation.
+      if (record?.kind === 'operator') return record.jobThread !== true ? null : {kind:'claude-operator', sessionId:record.sessionId, ticket:record.ticket ?? '',
+        jobThread:true,pid:at,scope:record.scope}
       if (record) return {kind:'claude-session', ...(record.trustedSupervisor === true ? {trustedSupervisor:true} : {}), session:record.ticket, sessionId:record.sessionId, adapter:record.adapter, agent:record.agent, model:record.model}
     }
     // A Codex process between the caller and a launched Claude session is its own conversation, not the Claude one.

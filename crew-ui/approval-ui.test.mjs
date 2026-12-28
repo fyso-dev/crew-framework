@@ -5,6 +5,8 @@ import {mkdir,mkdtemp,readFile,readdir,realpath,rm,writeFile} from 'node:fs/prom
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
+import {mockDagu} from '../tests/fixtures/dagu.mjs'
+import {newDaguRun,syncDagu} from './dagu.mjs'
 import {templateVersion} from './flows.mjs'
 import {startGlobalUi} from './server.mjs'
 
@@ -41,30 +43,37 @@ async function fixture(t) {
   const at = new Date().toISOString()
   await writeFile(join(state,'live.log'),tasks.map(task => at+'  '+task+'  reviewer  say  MODEL sonnet MESSAGE fixture\n').join(''))
   const requests = []
+  // Keep the real transport for the page's requests: the Dagu fixture replaces fetch for the server.
+  const http = globalThis.fetch
+  t.after(() => { globalThis.fetch = http })
+  await mockDagu(t,state)
   for (const task of tasks) {
     const requestId = randomUUID(), attemptId = randomUUID()
     const approval = {action:'push',target:'example/demo:feature',summary:'Verify <img src=x>',risk:'External change',commit,requestId,attemptId,at}
     const run = {task,flow:'delivery',steps,after:[],version:templateVersion(steps,[]),policy,step:1,session:task,
       model:'sonnet',prompt:'Fixture only',sessionId:randomUUID(),jobId:attemptId,status:'approval',approval,
       createdAt:at,updatedAt:at,timeline:[{at,event:'approval-requested',session:task,step:1,agent:'reviewer',jobId:attemptId}]}
+    const dagu = newDaguRun()
+    const {status,stepId,iteration} = await syncDagu(state,{...run,dagu:{...dagu,pending:{kind:'start'}}})
+    Object.assign(run,{engine:'dagu',dagu:{...dagu,status,stepId,iteration}})
     await put('flows/'+task+'.json',run)
     requests.push({task,requestId,attemptId,decision:'authorize',comment:'Scoped test'})
   }
   server = await startGlobalUi(workspace,{dev:true,mode:'--claude'})
   const origin = 'http://127.0.0.1:'+server.address().port
   const url = origin+'/projects/'+createHash('sha256').update(workspace).digest('hex').slice(0,16)+'/'
-  const send = (data,headers={},method='POST') => fetch(url+'flow-approval',{method,
+  const send = (data,headers={},method='POST') => http(url+'flow-approval',{method,
     headers:{origin,'content-type':'application/json','x-crew-request':'approval',...headers},
     ...(method==='POST' ? {body:JSON.stringify(data)} : {})})
-  return {state,workspace,url,requests,send,commit}
+  return {state,workspace,url,requests,send,commit,http}
 }
 
 test('only same-origin approval submissions can decide, with no identity override or replay',async t => {
-  const {state,url,requests:[first,second],send} = await fixture(t)
-  const html = await (await fetch(url)).text()
+  const {state,url,requests:[first,second],send,http} = await fixture(t)
+  const html = await (await http(url)).text()
   assert.match(html,/event\.isTrusted/)
   assert.match(html,/approvalCard\(item\)/)
-  const events = await (await fetch(url+'events')).json()
+  const events = await (await http(url+'events')).json()
   assert.equal(events.flows.find(run => run.task === first.task).approval.requestId,first.requestId)
   for (const headers of [{origin:'https://example.invalid'},{'x-crew-request':'project-session'},
     {'x-crew-agent':'reviewer'},{'mcp-session-id':'fixture'},{'content-type':'text/plain'}])

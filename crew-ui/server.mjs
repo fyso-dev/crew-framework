@@ -23,9 +23,9 @@ import { enqueueQuestion, InboxRequestError, listQuestions, questionTicket, read
 
 import { trackCrewChanges } from './changes.mjs'
 import { controlJob, drainOperatorJobs, listJobs as operatorJobs, submitJob, waitForOperatorJobs } from './operator-jobs.mjs'
-import { operatorUpdates, operatorThread } from './operator-updates.mjs'
+import { operatorUpdates } from './operator-updates.mjs'
 import { createSummarizer } from './operator-summary.mjs'
-import { chatSessions, groupedTaskView, flowCatalog, consumeUiActions, developmentRoles, identityPattern, maxText, ownedSessions, readRegistry, readUiState, runOperatorChat, sanitizeUiState, ticketPattern, uiThreads, uuidPattern, workspaceId, writeUiState } from './operator.mjs'
+import { chatSessions, groupedTaskView, flowCatalog, consumeUiActions, developmentRoles, identityPattern, maxText, ownedSessions, readRegistry, readUiState, sanitizeUiState, ticketPattern, uiThreads, uuidPattern, workspaceId, writeUiState } from './operator.mjs'
 import { claudeProjectsRoot, readRunCwds, readyLaunchTickets, sessionPlacement, within } from './placement.mjs'
 import { createDesignRoutes, designPath } from './design-http.mjs'
 import { designMessage } from './design-messages.mjs'
@@ -68,8 +68,6 @@ const planDiagrams = (await readFile(new URL('./plan-diagrams.mjs', import.meta.
 export const mermaidBundle = new URL('./vendor/mermaid/mermaid.min.js', import.meta.url)
 // Inline code only. Images only from data: URLs, which is how a diagram of a plan is shown.
 export const contentSecurityPolicy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
-// Vendored chat component (see vendor/deep-chat/README.md): inlined in its own IIFE-wrapped script, only for the operator page.
-const deepChat = '<script>(()=>{' + (await readFile(new URL('./vendor/deep-chat/deepChat.bundle.js', import.meta.url), 'utf8')).replace(/;?export\{[^}]*\};?\s*$/, ';') + '})()</script>'
 export const template = (await readFile(new URL('./index.html', import.meta.url), 'utf8'))
   .replace('/*__MARKDOWN__*/', () => markdown)
   .replace('/*__PLAN_DIAGRAMS__*/', () => planDiagrams)
@@ -362,7 +360,7 @@ function operatorQueue(options) {
 }
 
 // Service overrides are in-process fixtures only. HTTP requests cannot select them.
-async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots = [], navigation = '', projectMount = '', devVersion, drainSignal, schedulerControl, operatorHeartbeatMs = 60000, humanActionServices, inspectionServices, designServices, designOff} = {}) {
+async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots = [], navigation = '', projectMount = '', devVersion, drainSignal, schedulerControl, humanActionServices, inspectionServices, designServices, designOff} = {}) {
   const log = resolve(logPath)
   const state = dirname(log)
   const workspace = await realpath(resolve(state,'..'))
@@ -403,7 +401,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       ...[...(await projectBindings(state)).values()].map(binding => binding.session)])
     return {names, live:new Set(events.filter(event => event.live).map(event => event.session))}
   }
-  const page = template.replace('<!--__DEEP_CHAT__-->', () => operator ? deepChat : '').replace('<html lang="es">', '<html lang="es" data-ui="' +
+  const page = template.replace('<html lang="es">', '<html lang="es" data-ui="' +
     (etendo ? 'etendo' : mode ? 'project-transcripts' : 'project') + '"' + (operator ? ' data-operator="1" data-project="' + project + '"' : '') + '>')
     .replace('<title>Crew · Etendo AI</title>', () => {
       const projectName = etendo ? 'Etendo AI' : navigation ? basename(workspace) : ''
@@ -572,7 +570,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     const codexRoot = process.env.CODEX_HOME && resolve(process.env.CODEX_HOME, 'sessions')
     const claudeRoot = process.env.CLAUDE_CONFIG_DIR && resolve(process.env.CLAUDE_CONFIG_DIR, 'projects')
     // Etendo also needs the registry, but not the operator's own conversations: those are not tickets or project sessions.
-    const providerScope = etendo ? {owned:readsClaude ? await ownedSessions(state,workspace,{projectChat:false}) : undefined} : {generic:true, owned:readsClaude ? await ownedSessions(state,workspace) : undefined}
+    const providerScope = etendo ? {owned:readsClaude ? await ownedSessions(state,workspace,{operatorThreads:false}) : undefined} : {generic:true, owned:readsClaude ? await ownedSessions(state,workspace) : undefined}
     const project = readsCodex ? {roots:etendo ? [workspace] : roots, bindings:await projectBindings(state)} : undefined
     const worktrees = resolve(workspace,'worktrees')
     const codex = readsCodex ? await codexConversations(worktrees,codexRoot || undefined,crew,{project}) : empty
@@ -856,7 +854,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
           model:url.searchParams.get('model') ?? undefined, startWithoutChanges:flag('start_without_changes'), env:process.env, chatIds, feedIds}))
       } catch (error) { return json(error.status ?? 500, {error:error.code ? error.message : 'Ticket action failed', code:error.code, ...(error.recovery ? {recovery:error.recovery} : {})}) }
     }
-    if (operator && req.method === 'POST' && /^\/operator-(?:chat|job|ui\/(?:state|actions))(?:\?|$)/.test(req.url ?? '')) {
+    if (operator && req.method === 'POST' && /^\/operator-(?:job|ui\/(?:state|actions))(?:\?|$)/.test(req.url ?? '')) {
       const origin = originFor(req,host)
       const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
       const site = req.headers['sec-fetch-site']
@@ -870,13 +868,12 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       }
       const url = new URL(req.url, origin)
       if (jobRoute && req.url !== '/operator-job') { req.resume(); return json(400, {error:'Invalid request'}) }
-      const chat = url.pathname === '/operator-chat'
       // The ticket is optional context (the page's selection), never a requirement: the operator belongs to the project.
-      const ticket = url.searchParams.get('ticket') ?? '', session = url.searchParams.get('session') || undefined
-      if ([...url.searchParams.keys()].some(key => !(chat ? ['ticket', 'session'] : ['ticket']).includes(key)) ||
-          (ticket && !identityPattern.test(ticket)) || (session && !uuidPattern.test(session))) { req.resume(); return json(400, {error:'Invalid request'}) }
+      const ticket = url.searchParams.get('ticket') ?? ''
+      if ([...url.searchParams.keys()].some(key => key !== 'ticket') ||
+          (ticket && !identityPattern.test(ticket))) { req.resume(); return json(400, {error:'Invalid request'}) }
       // JSON escapes can occupy six bytes each. Check decoded text separately.
-      const limit = jobRoute ? maxText * 6 + 640 : chat ? maxText : url.pathname.endsWith('/state') ? 16384 : 16
+      const limit = jobRoute ? maxText * 6 + 640 : url.pathname.endsWith('/state') ? 16384 : 16
       const chunks = []; let size = 0
       for await (const chunk of req) {
         size += chunk.length
@@ -913,19 +910,6 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
           }
           return json(400, {error:'Invalid operator job'})
         }
-        if (chat) {
-          // A browser gives up on a response with no headers after about 5 minutes, while the turn keeps running. A long turn
-          // answers 200 early and pads with spaces; a failure then travels in the body as `error`.
-          const beat = setInterval(() => {
-            if (!res.headersSent) res.writeHead(200, {...headers, 'Content-Type':'application/json; charset=utf-8'})
-            res.write(' ')
-          }, operatorHeartbeatMs)
-          let status = 200, answer
-          try { answer = await runOperatorChat({workspace, state, ticket, text:body, sessionId:session, etendo,env}) }
-          catch (error) { status = error.status ?? 500; answer = {error:error.status ? error.message : 'Operator request failed'} }
-          finally { clearInterval(beat) }
-          return res.headersSent ? res.end(JSON.stringify(answer)) : json(status, answer)
-        }
         if (url.pathname.endsWith('/state')) {
           let parsed
           try { parsed = JSON.parse(body) } catch { return json(400, {error:'Invalid state'}) }
@@ -935,9 +919,9 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         return json(200, {actions:await consumeUiActions(state, project)})
       } catch (error) { return json(error.status ?? 500, {error:error.status ? error.message : 'Operator request failed'}) }
     }
-    // The project thread for a (re)loaded or new page: read only, never starts Claude. Same guards as the POST routes, no body, no query.
+    // What a page reads: thread updates and the runtime. Read only, never starts Claude. Same guards as the POST routes, no body.
     const updates = /^\/operator-updates(?:\?|$)/.test(req.url)
-    if (operator && req.method === 'GET' && (req.url === '/operator-chat' || req.url === '/operator-runtime' || updates)) {
+    if (operator && req.method === 'GET' && (req.url === '/operator-runtime' || updates)) {
       const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
       const site = req.headers['sec-fetch-site']
       if (req.headers['x-crew-request'] !== 'operator') return send(404, 'text/plain', 'Not found')
@@ -946,22 +930,18 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       try {
         if (req.url === '/operator-runtime')
           return json(200,{project,schedulerRunning:schedulerRunning(),runnerVersion:await runnerVersion()})
-        if (updates) {
-          const args = new URL(req.url,'http://'+host).searchParams
-          if ([...args.keys()].some(key=>key!=='cursor') || args.getAll('cursor').length>1)
-            return json(400,{error:'Invalid request'})
-          const client = new AbortController()
-          const disconnect = () => client.abort()
-          res.once('close',disconnect)
-          try {
-            const signal = drainSignal ? AbortSignal.any([client.signal,drainSignal]) : client.signal
-            const delta = await poll(args.get('cursor'),signal)
-            if (res.destroyed) return
-            return delta ? json(200,delta) : send(204,'application/json','')
-          } finally { res.off('close',disconnect) }
-        }
-        const [thread,jobs] = await Promise.all([operatorThread({state,workspace}),operatorJobs({workspace,state})])
-        return json(200, {...thread,jobs})
+        const args = new URL(req.url,'http://'+host).searchParams
+        if ([...args.keys()].some(key=>key!=='cursor') || args.getAll('cursor').length>1)
+          return json(400,{error:'Invalid request'})
+        const client = new AbortController()
+        const disconnect = () => client.abort()
+        res.once('close',disconnect)
+        try {
+          const signal = drainSignal ? AbortSignal.any([client.signal,drainSignal]) : client.signal
+          const delta = await poll(args.get('cursor'),signal)
+          if (res.destroyed) return
+          return delta ? json(200,delta) : send(204,'application/json','')
+        } finally { res.off('close',disconnect) }
       } catch { return json(500, {error:'Operator request failed'}) }
     }
     // "Iniciar" and "Archivar" of the page. Local, same origin and this project only; launching also needs the operator's mode.

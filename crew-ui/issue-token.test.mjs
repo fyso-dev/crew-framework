@@ -22,7 +22,7 @@ import {advanceFlows, startFlow} from './flows.mjs'
 import {issueConfig, withoutIssueToken} from './issue-origin.mjs'
 import {launchProjectSession, reservedAdapters} from './launch.mjs'
 import {createHandler} from './mcp-crew.mjs'
-import {runOperatorChat, runOperatorJobTurn, workspaceId} from './operator.mjs'
+import {runOperatorJobTurn, workspaceId} from './operator.mjs'
 import {createSummarizer} from './operator-summary.mjs'
 import {git} from './placement.mjs'
 import {createDispatcher, runDue} from './scheduler.mjs'
@@ -177,7 +177,8 @@ fs.copyFileSync(args[args.indexOf('--mcp-config') + 1], ${JSON.stringify(kept)})
 fs.writeFileSync(${JSON.stringify(p.seen)}, JSON.stringify({token:process.env.JIRA_API_TOKEN ?? null, args:args.join(' ')}) + '\\n')
 process.stdin.resume().on('end', () => process.stdout.write('{"result":"ok"}'))
 `)
-  await runOperatorChat({workspace:p.workspace,state:p.state,text:'hello',env:p.env})
+  await runOperatorJobTurn({workspace:p.workspace,state:p.state,env:p.env,context:[],onSpawn:()=>{},
+    job:{id:randomUUID(),sessionId:randomUUID(),scope:'thread',text:'hello'}})
   const [turn] = await p.received(1)
   assert.equal(turn.token,dummy)
   assert.ok(!turn.args.includes(dummy))

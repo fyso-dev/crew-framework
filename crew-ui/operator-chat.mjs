@@ -1,64 +1,7 @@
-// Operator chat helpers for the vendored Deep Chat component (vendor/deep-chat). Inlined into the page like
-// markdown.mjs (the CSP only allows the page's own script), so every top-level name must stay unique there.
+// Operator chat helpers. Inlined into the page like markdown.mjs (the CSP only allows the page's own script),
+// so every top-level name must stay unique there.
 export const chatRoles = {me:'Tú', operator:'Operador', note:'Aviso'}
-export const chatKind = message => message.me ? 'me' : message.note ? 'note' : 'operator'
-
-// Stored message -> Deep Chat message. Operator replies and notices go through its Markdown renderer
-// (raw HTML stays off); the user's own text is shown as typed.
-export const chatMessage = message => ({role:{me:'user', operator:'ai', note:'note'}[chatKind(message)], text:message.text})
-
 export const chatMaxLength = 4000
-
-/** One compact line about what a turn did, from observed tools only. Names go in code spans so Markdown cannot restyle them; anything else is left out. */
-export function activityText(turn, {pending = false} = {}) {
-  const head = pending ? 'Actividad en curso' : 'Actividad'
-  if (!turn && !pending) return head + ' · sin registro para esta respuesta'
-  const tools = (Array.isArray(turn?.tools) ? turn.tools : []).filter(tool => tool && typeof tool.name === 'string')
-  const calls = tools.length + (Number.isInteger(turn?.more) && turn.more > 0 ? turn.more : 0)
-  if (!calls) return [head, pending ? 'todavía sin herramientas observadas' : 'sin herramientas observadas', pending ? '' : chatDuration(turn.ms)].filter(Boolean).join(' · ')
-  const safe = name => /^[A-Za-z0-9_.:-]{1,80}$/.test(name)
-  const count = calls + (calls === 1 ? ' herramienta' : ' herramientas')
-  // A running turn names only the call in flight, so the line changes when the work does, not on every poll.
-  if (pending) {
-    const running = tools.findLast(tool => tool.status === 'pending' && safe(tool.name))
-    return [head, running ? 'ejecutando `' + running.name + '`' : '', count + (calls === 1 ? ' observada' : ' observadas')].filter(Boolean).join(' · ')
-  }
-  const names = [...new Set(tools.map(tool => tool.name).filter(safe))]
-  const listed = names.slice(0, 3).map(name => '`' + name + '`').join(', ') + (names.length > 3 ? ' y más' : '')
-  const failed = tools.filter(tool => tool.status === 'error').length
-  return [head, count + (listed ? ': ' + listed : ''), failed ? failed + ' con error' : '', chatDuration(turn.ms)].filter(Boolean).join(' · ')
-}
-
-export const activityMessage = (turn, options) => ({role:'activity', text:activityText(turn, options)})
-
-/** Deep Chat messages of the thread: each reply is preceded by its own activity line; a running turn ends with one. */
-export function chatStream(messages, pending = null) {
-  const stream = messages.flatMap(item => chatKind(item) === 'operator' ? [activityMessage(item.turn), chatMessage(item)] : [chatMessage(item)])
-  if (pending) stream.push(chatMessage({me:true, text:pending.text}), activityMessage(pending, {pending:true}))
-  return stream
-}
-
-// Everything the widget is configured with. Plain properties on the element: nothing is read from attributes,
-// so the component never builds code from strings and the CSP needs no 'unsafe-eval'.
-export function chatOptions() {
-  const bubble = extra => ({bubble:{maxWidth:'92%', padding:'6px 10px', borderRadius:'var(--fy-r4)', fontSize:'13px', lineHeight:'1.45', ...extra}})
-  return {
-    chatStyle: {width:'100%', height:'100%', border:'1px solid var(--fy-line)', borderRadius:'var(--fy-r4)', backgroundColor:'var(--fy-surface)', fontFamily:'inherit'},
-    messageStyles: {default: {
-      user: bubble({backgroundColor:'var(--fy-accent-fill)', color:'var(--fy-on-accent)'}),
-      ai: bubble({backgroundColor:'var(--fy-accent-soft)', color:'inherit'}),
-      activity: bubble({backgroundColor:'transparent', color:'var(--fy-mute)', fontSize:'11px', padding:'0 4px'}),
-      note: bubble({backgroundColor:'transparent', color:'var(--fy-mute)', fontStyle:'italic', border:'1px dashed var(--fy-line)', fontSize:'12px'}),
-    }},
-    textInput: {characterLimit:chatMaxLength, placeholder:{text:'Mensaje para Crew…'},
-      styles:{container:{borderRadius:'18px', border:'1px solid var(--fy-line)', padding:'6px 12px', fontSize:'13px'}}},
-    inputAreaStyle: {padding:'8px', borderTop:'1px solid var(--fy-line)'},
-    displayLoadingBubble: true,
-    scrollButton: true,
-    remarkable: {html:false, breaks:true, linkTarget:'_blank'},
-    errorMessages: {displayServiceErrorMessages:true, overrides:{default:'No se pudo enviar el mensaje.'}},
-  }
-}
 
 // Width of the chat pane. The pane sits in the third grid column; `fixed` is everything else in the row that is not the main
 // column or the chat (sidebar 220 + two 24px gaps + 2 x 24px page padding), and `mainMin` is what the main content keeps.
@@ -93,21 +36,17 @@ export function chatWidthForKey(key, current, viewport, big = false) {
 }
 
 /** Rows of the collapsed "Detalles" panel. Only values the page or the server really has; a missing one is shown as unknown. */
-export function chatDetails({project = '', cwd = '', ticket = '', session = '', sessions = null, messages = []}) {
+export function chatDetails({project = '', cwd = '', ticket = ''}) {
   const known = value => value || 'sin dato'
   return [
     ['Proyecto', known(project)],
     ['Directorio', known(cwd)],
     ['Contexto', ticket ? 'Ticket ' + ticket : 'Proyecto (sin ticket seleccionado)'],
-    ['Sesión actual', session ? session : 'Aún no hay sesión'],
-    ['Sesiones de Claude', Number.isInteger(sessions) ? String(sessions) : 'sin dato'],
-    ['Mensajes guardados', messages.filter(item => item.me).length + ' tuyos · ' + messages.filter(item => !item.me).length + ' del operador'],
   ]
 }
 
 // Per-response details (tools the CLI reported, tokens it reported). Rendered by the page with textContent only, beside the chat.
 export const toolStatusLabels = {ok:'correcta', error:'con error', pending:'en curso', unknown:'sin resultado observado'}
-export const maxTurnRows = 20
 const tokenFormat = new Intl.NumberFormat('es')
 
 export function chatDuration(ms) {
@@ -143,13 +82,6 @@ export function turnRows(turn, {pending = false, now} = {}) {
   const elapsed = chatDuration(turn.ms), calls = tools.length + more
   const stats = [calls ? calls + (calls === 1 ? ' herramienta' : ' herramientas') : '', elapsed, total ? total + ' tokens' : ''].filter(Boolean).join(' · ')
   return {tools, since, toolsNote, usage, usageNote:usage.length ? '' : pending ? 'Claude informa los tokens al terminar la respuesta.' : 'Sin uso de tokens informado.', elapsed, stats}
-}
-
-/** Short label tying a disclosure to its response: time and the start of the answer. */
-export function turnLabel(message, at = '') {
-  const time = /^\d{4}-\d\d-\d\dT(\d\d:\d\d)/.exec(at)?.[1]
-  const preview = String(message.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 60)
-  return 'Respuesta' + (time ? ' · ' + time : '') + (preview ? ' — ' + preview : '')
 }
 
 // Keep a thread together even if its root is outside the server's history window.

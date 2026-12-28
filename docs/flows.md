@@ -25,7 +25,7 @@ The worker receives the task, its stage instruction and a bounded excerpt of the
 
 Inspect `ui_snapshot.flows` for the task, pinned stage list, one-based step, session, reason and state (`starting`, `queued`, `running`, `waiting-ci`, `waiting-human`, `approval`, `advancing`, `blocked`, `completed`). The `dagu` object shows the run name, run ID, checkpoint, iteration and pending operation. During `advancing`, Crew reconciles the saved receipt with Dagu. Never launch a replacement worker to resolve this wait. Successful completion requires Dagu to confirm the final step and leaves the task at that stage. External approval, merge and closure remain separate decisions.
 
-Launch with the canonical task key. Existing published jobs keep their original Crew name and provider identity. Historical names such as `app-42-qa` resolve to the same task alongside recorded custom aliases. The next stage always uses `app-42`. Live or uncertain locks prevent overlapping work. Planned steps never create placeholder sessions.
+Launch with the canonical task key. Historical names such as `app-42-qa` and recorded custom aliases resolve to the same task. The next stage always uses `app-42`. Live or uncertain locks prevent overlapping work. Planned steps never create placeholder sessions.
 
 ## Commands a stage may run
 
@@ -128,7 +128,7 @@ The route has the same same-origin check as a manual retry, so it keeps out agen
 
 ## Etendo operator recovery
 
-Use `ui_snapshot` with `{"view":"flows","task":"ETP-1234"}` to check the scheduler, available templates, current attempt and Dagu checkpoint. Omit `task` for the project overview. The server supplies scheduler state even when the page is closed. `flowEngine.startup` is `on-demand`. Zero Dagu runs is expected when the project contains only legacy runs. An authorized new task uses `crew_start_flow` once. Follow the returned ID through the same view. Leave scheduler activation and approval decisions to the owner.
+Use `ui_snapshot` with `{"view":"flows","task":"ETP-1234"}` to check the scheduler, available templates, current attempt and Dagu checkpoint. Omit `task` for the project overview. The server supplies scheduler state even when the page is closed. `flowEngine.startup` is `on-demand`. Zero Dagu runs is expected when the project has no flows. An authorized new task uses `crew_start_flow` once. Follow the returned ID through the same view. Leave scheduler activation and approval decisions to the owner.
 
 Etendo operator turns expose the installed project CLI as `crew` when its entry and directories can be verified. This is scoped to the turn. Use the Crew MCP tools for flow operations. The server and runner revisions are available under `runnerVersion`.
 
@@ -143,7 +143,7 @@ Recovery covers the first pass of the strict Etendo context, development, review
 
 ## Audit
 
-Compare `ui_snapshot.flowVersions` with each run's `version`, a SHA-256 digest of the canonical pinned steps including instructions and defaults. The task record keeps the original template even after edits. Its public view exposes `createdAt`, `updatedAt`, `attemptId`, `canRetry`, `retryReason` and a timeline of queued, running, succeeded, rejected, returned, blocked, retry and completed events. New stage events carry the one-based step, workflow status, role, Crew session, scheduler job ID and native Claude session ID. Older entries keep their recorded fields. Manual retries also record their source. Prompts, handoff text and step instructions are omitted from run views. Legacy runs show the matching job timestamp if available, without reconstructing unobserved events.
+Compare `ui_snapshot.flowVersions` with each run's `version`, a SHA-256 digest of the canonical pinned steps including instructions and defaults. The task record keeps the original template even after edits. Its public view exposes `createdAt`, `updatedAt`, `attemptId`, `canRetry`, `retryReason` and a timeline of queued, running, succeeded, rejected, returned, blocked, retry and completed events. New stage events carry the one-based step, workflow status, role, Crew session, scheduler job ID and native Claude session ID. Older entries keep their recorded fields. Manual retries also record their source. Prompts, handoff text and step instructions are omitted from run views.
 
 ## Completion analyses
 
@@ -160,7 +160,7 @@ Existing arrays retain both defaults. Alternatively store a template as an objec
 }
 ```
 
-Use `after: []` to disable both. A supervisor can use `crew_set_flow_after` with an existing flow name and an explicit role list. Updating the steps without specifying `after` preserves the selection. Nondefault selections affect the version hash. Changes apply to future runs. In-flight legacy runs use both defaults and previously completed runs are never backfilled.
+Use `after: []` to disable both. A supervisor can use `crew_set_flow_after` with an existing flow name and an explicit role list. Updating the steps without specifying `after` preserves the selection. Nondefault selections affect the version hash. Changes apply to future runs. Started runs keep the selection they pinned and previously completed runs are never backfilled.
 
 Crew saves the successful outcome and the follow-up requests together. It records each prepared job ID before exposing that job to the scheduler. A full queue leaves the request pending. Recovery moves the same prepared file into the queue once. Uncertain dispatch is never replayed.
 

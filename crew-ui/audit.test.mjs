@@ -16,6 +16,7 @@ import {readSnapshot} from './audit-snapshot.mjs'
 import {cooldownMs} from './audit-attempt.mjs'
 import {auditGraph} from './audit-graph.mjs'
 import {auditReceipts} from './audit-receipts.mjs'
+import {newDaguRun} from './dagu.mjs'
 import {templateVersion} from './flows.mjs'
 import {readStewardAudit,recordAudit,refreshStewardAudit,withAuditLock} from './steward-audit.mjs'
 import {createHandler} from './mcp-crew.mjs'
@@ -192,7 +193,8 @@ function completed(task,sha,options = {}) {
     jobId:jobs[i],attemptId:jobs[i],sessionId:sessions[i],
   })))
   timeline.push({...timeline.at(-1),event:'completed',at:'2026-11-04T09:03:00.000Z'})
-  return {task,session:task,sessionId:sessions.at(-1),jobId:jobs.at(-1),steps,after,policy,timeline,
+  const dagu = {...newDaguRun(),status:'succeeded',stepId:null,iteration:0}
+  return {engine:'dagu',dagu,task,session:task,sessionId:sessions.at(-1),jobId:jobs.at(-1),steps,after,policy,timeline,
     version:templateVersion(steps,after),step:steps.length,status:'completed',
     board:{type:'PullRequest',head:sha,url:'https://github.com/team/project/pull/12',
       ref:'team/project#12',itemId:'PVTI_test',status:'synced'},
@@ -223,7 +225,9 @@ test('only successful strict jobs reviewed in a separate session on the delivere
   assert.equal((await review()).state,'unknown')
   write({...run,deliveryProofs:{review:{...run.deliveryProofs.review,attemptId:randomUUID()}}})
   assert.equal((await review()).state,'unknown')
-  write({...run,engine:'dagu',dagu:{status:'running'}})
+  write({...run,dagu:{...run.dagu,status:'running'}})
+  assert.equal((await review()).state,'unknown')
+  write({...run,engine:undefined,dagu:undefined})
   assert.equal((await review()).state,'unknown')
   write({...run,version:'different'})
   assert.equal((await review()).state,'unknown')

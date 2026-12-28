@@ -19,7 +19,7 @@ import {createAdapterRegistry} from './launch-adapters.mjs'
 import {createHandler} from './mcp-crew.mjs'
 import {dismissNewTask, newTask, openRequests} from './new-task.mjs'
 import {listJobs as operatorJobs, operatorJobSessions, submitJob} from './operator-jobs.mjs'
-import {callerDirectory, crewToolList, runOperatorChat, stewardToolList, writeJson} from './operator.mjs'
+import {callerDirectory, crewToolList, stewardToolList, writeJson} from './operator.mjs'
 import {processIdentity} from './processes.mjs'
 import {listJobs} from './scheduler.mjs'
 
@@ -915,11 +915,18 @@ test('a plan directory that cannot be used is found before anything is created',
   await untouched(p)
 })
 
-// The record the server writes for a running operator turn. This test process stands for the Claude process.
-async function talking(p, extra = {}) {
-  const sessionId = randomUUID()
-  await writeJson(join(callerDirectory(p.state),process.pid+'.json'),{kind:'operator', pid:process.pid,
-    started:(await processIdentity(process.pid)).started, sessionId, ticket:'', ...extra})
+// The records the queue and the server write for a running operator turn. This test process stands for the Claude process.
+// `job` changes its queued job (null: there is none), `record` changes its caller record.
+async function talking(p, {job = {}, record = {}} = {}) {
+  const sessionId = randomUUID(), id = randomUUID()
+  // A job is verified by the session id in its process's command line, so this process takes that name.
+  process.title = 'claude ' + sessionId
+  const {started} = await processIdentity(process.pid)
+  await writeJson(join(p.state,'operator-chat','jobs.json'),{workspace:await realpath(p.workspace), sessions:[sessionId],
+    jobs:job ? [{id, thread:id, sessionId, parentId:null, scope:'thread', status:'running', spawned:true,
+      pid:process.pid, started, text:'Create it', tools:[], at:Date.now(), ...job}] : []})
+  await writeJson(join(callerDirectory(p.state),process.pid+'.json'),{kind:'operator', jobThread:true, scope:'thread',
+    pid:process.pid, started, sessionId, ticket:'', ...record})
   return sessionId
 }
 
@@ -935,9 +942,11 @@ test('only a turn with a person in it can start a task', async t => {
   assert.match(await attempt(randomUUID()),unattended,'no record of the turn')
   await talking(p)
   assert.match(await attempt(randomUUID()),unattended,'a record of another conversation')
-  assert.match(await attempt(await talking(p,{scheduled:true})),unattended,'scheduled')
-  assert.match(await attempt(await talking(p,{jobThread:true, scope:'thread'})),unattended,'a job turn without its job')
-  assert.match(await attempt(await talking(p,{kind:'claude-session'})),unattended,'a launched session')
+  assert.match(await attempt(await talking(p,{job:{scheduled:true}})),unattended,'scheduled')
+  assert.match(await attempt(await talking(p,{job:{delegated:true}})),unattended,'delegated')
+  assert.match(await attempt(await talking(p,{job:null})),unattended,'a job turn without its job')
+  assert.match(await attempt(await talking(p,{record:{jobThread:false}})),unattended,'a record of the removed project conversation')
+  assert.match(await attempt(await talking(p,{record:{kind:'claude-session'}})),unattended,'a launched session')
   // A person: it gets as far as the tracker login.
   assert.match(await attempt(await talking(p)),/JIRA_API_TOKEN/)
   assert.deepEqual(await p.journals(),[])
@@ -948,9 +957,9 @@ test('the list shows the tool unless the turn is known to have nobody in it', as
   const offered = async chatSession => (await listed(createHandler({workspace:p.workspace,state:p.state,chatSession})))
     .includes('crew_new_task')
   assert.equal(await offered(await talking(p)),true)
-  assert.equal(await offered(await talking(p,{scheduled:true})),false)
+  assert.equal(await offered(await talking(p,{job:{scheduled:true}})),false)
   // Not proven either way, so it stays listed: the call is what refuses.
-  assert.equal(await offered(await talking(p,{jobThread:true, scope:'thread'})),true)
+  assert.equal(await offered(await talking(p,{job:null})),true)
   assert.equal(await offered(randomUUID()),true)
 })
 
@@ -1010,7 +1019,6 @@ test('scheduled and delegated operator turns cannot start a task', async t => {
     assert.deepEqual([listed,offered],[false,false],turn)
     assert.match(answer,unattended,turn)
   }
-  const chat = async extra => JSON.parse((await runOperatorChat({workspace,state,env,text:'Create it',...extra})).reply)
   const job = async extra => {
     const {id} = await submitJob({workspace,state,env,text:'Create it',...extra})
     for (let tries = 0; tries < 600; tries++) {
@@ -1024,8 +1032,6 @@ test('scheduled and delegated operator turns cannot start a task', async t => {
     throw Error('The operator job did not finish')
   }
 
-  person(await chat(),'the project chat')
-  nobody(await chat({scheduled:true}),'a scheduled resume of the chat')
   person(await job(),'a message from the page')
   nobody(await job({delegated:true}),'a delegated job')
   const [sessionId] = await operatorJobSessions(state,workspace)

@@ -214,7 +214,7 @@ const longTopic = 'Antes de cerrar el día, repasa una por una las conversacione
 
 /** What the first read of operator-updates answers. */
 export const operatorSample = {reset:true, cursor:'demo-1',
-  thread:{session:'', messages:[], details:{name:'demo-app', cwd:'/demo/demo-app', sessions:12}},
+  details:{name:'demo-app', cwd:'/demo/demo-app'},
   jobs:[
     ...operatorThread(1, 2, 8, {scope:'thread', task:ticket, text:'Cuéntame en qué quedó el filtro por fecha',
       answer:'El filtro por fecha está implementado y sus pruebas pasan. Falta publicar la rama de ejemplo.'}),

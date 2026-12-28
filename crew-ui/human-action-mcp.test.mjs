@@ -43,6 +43,11 @@ async function project() {
       await this.reset()
       await writeJson(join(callerDirectory(state), process.pid + '.json'), {kind:'operator', pid:process.pid, started:await verified(), sessionId, ticket:'', ...extra})
     },
+    // A running operator thread: its caller record and the queued job that proves its session.
+    async jobOperator(sessionId = uuid) {
+      await this.operatorJobs(sessionId)
+      await this.operator(sessionId, {jobThread:true, scope:'thread'})
+    },
     async operatorJobs(sessionId) {
       const job = {id:other, thread:other, scope:'thread', sessionId, status:'done', at:Date.now(), tools:[], text:'queued work'}
       await writeJson(join(area(state), 'jobs.json'), {workspace, jobs:sessionId ? [job] : [], sessions:sessionId ? [sessionId] : []})
@@ -94,7 +99,7 @@ test('every role configured in Crew may propose (human_action_propose), and no t
 test('advertised preconditions are accepted by the queue and anything outside the schema is not, with nothing queued by a refusal', async t => {
   const p = await project()
   t.after(p.close)
-  await p.operator()
+  await p.jobOperator()
   const handle = p.handler({mode:'operator', chatSession:uuid})
   const sha = 'a'.repeat(40)
   const ok = await call(handle, 'human_action_propose', proposal({preconditions:[{kind:'git-head', cwd:'.', sha}, {kind:'command', argv:['git', 'status'], cwd:'.', expectedStdout:'ok'}]}))
@@ -126,7 +131,7 @@ test('the proposer is the verified Crew session of the calling process, whatever
     const stored = (await p.queue()).find(record => record.id === receipt.id)
     assert.deepEqual(stored.createdBy, {session, role, sessionId:uuid}, label)
   }
-  await p.operator()
+  await p.jobOperator()
   const asOperator = await call(p.handler({mode:'operator', chatSession:uuid}), 'human_action_propose', proposal())
   assert.equal(asOperator.isError, undefined, asOperator.content[0].text)
   assert.deepEqual((await p.queue()).find(record => record.id === data(asOperator).id).createdBy, {session:uuid, role:'operator', sessionId:uuid})
@@ -149,7 +154,7 @@ test('a caller that cannot be verified, or that does not match how the server wa
   await refuse('a session claiming to be the operator', p.handler({mode:'operator', chatSession:uuid}))
   await refuse('a session claiming to be a flow of another task', p.handler({mode:'flow', ticket:'elsewhere'}))
   await refuse('not a steward session', p.handler({mode:'steward'}))
-  await p.operator(other)
+  await p.jobOperator(other)
   await refuse('operator record for another conversation', p.handler({mode:'operator', chatSession:uuid}))
   await refuse('operator without a configured conversation', p.handler({mode:'operator'}))
   await refuse('operator record in a session mode', p.handler({mode:'readonly', ticket:'work'}))
@@ -232,7 +237,7 @@ test('every task-bound role (session, flow stage, supervisor) proposes only for 
   t.after(p.close)
   await p.session('crew-steward')
   assert.equal((await call(p.handler({mode:'steward'}), 'human_action_propose', proposal({task:'anywhere-1'}))).isError, undefined)
-  await p.operator()
+  await p.jobOperator()
   assert.equal((await call(p.handler({mode:'operator', chatSession:uuid}), 'human_action_propose', proposal({task:'anywhere-2'}))).isError, undefined)
   for (const [mode, agent] of [['readonly', 'developer'], ['flow', 'reviewer'], ['supervisor', 'supervisor']]) {
     await p.session('work', agent)
@@ -257,7 +262,7 @@ test('a stage session is bound to its own name and to the task it belongs to, ne
 test('crew-session and crew-flow proposals keep every field verbatim and reject an invalid launch before it is queued', async t => {
   const p = await project()
   t.after(p.close)
-  await p.operator()
+  await p.jobOperator()
   const handle = p.handler({mode:'operator', chatSession:uuid})
   const prompt = 'Review "this"\n\n— ünïcode `$(not run)` $HOME ; && | > file'
   const session = {session:'review-1', agent:'developer', model:'sonnet', prompt}
@@ -276,7 +281,7 @@ test('the operator sees bounded pending proposals for the right project and task
   const unrelated = await project()
   t.after(p.close)
   t.after(unrelated.close)
-  await p.operator()
+  await p.jobOperator()
   const operator = p.handler({mode:'operator', chatSession:uuid})
   const secret = 'PAYLOAD-MARKER-' + 'x'.repeat(40)
   const work = data(await call(operator, 'human_action_propose', proposal({task:'work', payload:{instructions:secret}})))
@@ -303,7 +308,7 @@ test('the operator sees bounded pending proposals for the right project and task
   assert.equal(data(await call(operator, 'crew_status', {session:'untouched'})).humanActions, undefined, 'a task without actions shows nothing')
 
   // Another project, even with the same task names, never sees these.
-  await unrelated.operator()
+  await unrelated.jobOperator()
   assert.equal(data(await call(unrelated.handler({mode:'operator', chatSession:uuid}), 'crew_status')).humanActions, undefined)
 
   // Only the operator reads the queue; sessions keep their previous status payloads.
@@ -314,7 +319,7 @@ test('the operator sees bounded pending proposals for the right project and task
 test('a crew-session proposal stores the trusted launch target beside the arguments, and nothing else carries one', async t => {
   const p = await project()
   t.after(p.close)
-  await p.operator()
+  await p.jobOperator()
   const operator = p.handler({mode:'operator', chatSession:uuid})
   const session = {session:'fresh-session', agent:'developer', model:'sonnet', prompt:'Do the thing'}
   const made = data(await call(operator, 'human_action_propose', proposal({task:'work', kind:'crew-session', payload:session})))
@@ -353,7 +358,7 @@ test('the target comes only from the trusted registry: a custom adapter is resol
   const adapter = {id:'moving', claims:name => name.startsWith('mv-'), validateScope() {},
     target:async ({scope}) => ({root:p.workspace, cwd:scope === 'mv-escape' ? outside : sub}),
     resume:async () => { hooks.push('resume') }, prepare:async () => { hooks.push('prepare'); return {flags:[]} }, preflight:async () => { hooks.push('preflight') }, invocation() { hooks.push('invocation') }}
-  await p.operator()
+  await p.jobOperator()
   const operator = p.handler({mode:'operator', chatSession:uuid, adapters:[adapter]})
   const session = name => ({session:name, agent:'developer', model:'sonnet', prompt:'Work in the adapter directory'})
   assert.equal((await call(operator, 'human_action_propose', proposal({kind:'crew-session', payload:session('mv-1')}))).isError, undefined)

@@ -929,8 +929,7 @@ body.operator-resizing { cursor:col-resize; user-select:none; -webkit-user-selec
 #operator-chat > #operator-hint { grid-row:6; } #operator-chat > #operator-error { grid-row:7; } #operator-chat > #operator-feedback { grid-row:8; }
 #operator-widget { display:flex; flex-direction:column; gap:6px; }
 .operator-log { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; padding:0 6px; font-size:13px; overflow-wrap:anywhere; }
-#operator-history summary, .operator-activity summary { cursor:pointer; padding:6px 0; }
-#operator-history > div { margin-block:9px; }
+.operator-activity summary { cursor:pointer; padding:6px 0; }
 .operator-job { border-top:1px solid var(--fy-line); padding:14px 0; }
 .operator-job[data-root] { margin-top:12px; border-top:2px solid var(--fy-line-2); }
 .operator-job[data-root]:first-child { margin-top:0; border-top:0; }
@@ -1908,7 +1907,6 @@ main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { displa
 </div>
 <div id="operator-widget">
 <div id="operator-global" class="operator-log" aria-label="Operador global" tabindex="0">
-<details id="operator-history" hidden></details>
 <p id="operator-empty" class="muted">Envía un encargo al operador global o abre una tarea para conversar ahí.</p>
 <div id="operator-jobs"></div></div>
 </div>
@@ -1959,7 +1957,6 @@ main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { displa
   <div id="task-inspection-status" role="status"></div>
   <div id="task-inspection-result"></div>
 </dialog>
-<!--__DEEP_CHAT__-->
 <script>
 /*__MARKDOWN__*/
 /*__PLAN_DIAGRAMS__*/
@@ -7929,10 +7926,7 @@ if (document.documentElement.dataset.operator) {
     .filter(name => typeof name === 'string' && ticketOk.test(name)).flatMap(name => [name,taskKey(name)]))];
   const operatorIds = new Set();   // the operator's own conversations: never shown to it as sessions to continue
   const acks = [];                 // outcome of the latest UI actions, reported with the next state
-  // Keep the pre-queue history readable, independent of the current jobs.
-  const thread = {messages:[], session:''};
   const operatorHeaders = {'X-Crew-Request':'operator'};
-  const historyBox = document.querySelector('#operator-history');
   const composer = document.querySelector('#operator-compose');
   const replies = new Map();
   const alerts = document.querySelector('#operator-alerts');
@@ -7962,7 +7956,7 @@ if (document.documentElement.dataset.operator) {
   // `target` is who receives the next message: the label shows it and Enviar reads it.
   // `choice` is what the person picked over the ticket on screen; `ticketSeen` the last ticket opened;
   // `held` the ticket the operator opened while the global operator was being written to.
-  let target = 'global', choice = '', ticketSeen = '', held = '', openTicket = '', epoch = 0, writes = 0, historySignature, loaded = false;
+  let target = 'global', choice = '', ticketSeen = '', held = '', openTicket = '', epoch = 0, writes = 0, received = false, loaded = false;
   let decisionOrigin;
   const operatorDecisionNodes = new Map();
   // Discord-style threads: the global channel shows each root; one thread at a time opens in place of the channel.
@@ -8348,39 +8342,6 @@ if (document.documentElement.dataset.operator) {
     row.append(bubble);
     return row;
   }
-  const legacyPending = element('div');
-  function paintHistory(server) {
-    const messages = Array.isArray(server.messages) ? server.messages : [];
-    if (server.pending) {
-      const previous = legacyPending.querySelector('details');
-      const activity = activityDetails(server.pending,true);
-      keepToolState(previous,activity);
-      legacyPending.replaceChildren(operatorMessage(server.pending.text,true),activity);
-    } else legacyPending.replaceChildren();
-    const signature = JSON.stringify([messages,!!server.pending,server.session]);
-    if (historySignature === signature) return;
-    historySignature = signature;
-    if (loaded && messages.length > thread.messages.length && target !== 'global') chatPanel('global').unread = true;
-    thread.messages = messages.map(item => ({me:item.role === 'user',text:item.text,turn:item.turn}));
-    const previous = [...historyBox.children].slice(1);
-    const entries = thread.messages.map((item,index) => {
-      const row = element('div');
-      if (item.me) row.append(operatorMessage(item.text,true));
-      else {
-        if (item.turn) {
-          row.append(activityDetails(item.turn,false));
-          keepToolState(previous[index]?.querySelector('.operator-activity'),row.firstElementChild);
-        }
-        row.append(operatorMessage(item.text));
-      }
-      return row;
-    });
-    if (server.pending) entries.push(legacyPending);
-    if (uuid.test(server.session ?? '')) { thread.session = server.session; operatorIds.add(server.session); }
-    historyBox.hidden = !entries.length;
-    historyBox.replaceChildren(element('summary','Historial anterior · ' + messages.length),...entries);
-    if (server.pending || (!loaded && !server.jobs?.length)) historyBox.open = true;
-  }
   function replyTo(job) {
     const key = chatPanelKey(job);
     let reply = replies.get(job.id);
@@ -8648,8 +8609,8 @@ if (document.documentElement.dataset.operator) {
   }
   function paintThreadView() {
     const {log,draft} = activePanel();
-    // Nothing is judged gone before the first read arrives (it brings the history, even with no jobs).
-    const read = loaded || jobs.size || historySignature !== undefined;
+    // Nothing is judged gone before the first read arrives, even one with no jobs.
+    const read = loaded || jobs.size || received;
     if (threadTurns.has(openThread)) lost = '';
     else if (openThread && lost !== openThread && read) {
       // With text for it the thread stays; an empty box moves to a new message, and says so.
@@ -8757,7 +8718,7 @@ if (document.documentElement.dataset.operator) {
     const active = [...jobs.values()].filter(job => job.scope === 'global' && job.status === 'running').length;
     const waiting = [...jobs.values()].filter(job => job.scope === 'global' && job.status === 'queued').length;
     feedback.textContent = [active && active + ' en curso',waiting && waiting + ' en cola',writes && 'Enviando…'].filter(Boolean).join(' · ');
-    document.querySelector('#operator-empty').hidden = !!panels.get('global').count || !historyBox.hidden;
+    document.querySelector('#operator-empty').hidden = !!panels.get('global').count;
     globalThis.paintCrewActionQuestion?.();
   }
   // Exactly one outstanding read. A write invalidates the in-flight response,
@@ -8794,15 +8755,14 @@ if (document.documentElement.dataset.operator) {
         const follow = !editing && (!loaded || settling || atBottom());
         const local = target === 'global' ? null : panels.get(target)?.log;
         const followTask = !editing && local && local.scrollHeight - local.scrollTop - local.clientHeight < 45;
-        if (update.reset) jobs.clear();
+        if (update.reset) {
+          jobs.clear();
+          serverDetails = update.details ?? {};
+          received = true;
+        }
         for (const id of update.removed ?? []) jobs.delete(id);
         for (const job of update.jobs ?? []) jobs.set(job.id,job);
-        if (update.reset || update.thread) {
-          const server = update.thread ?? {};
-          paintHistory(server);
-          serverDetails = server.details ?? {};
-        }
-        if (update.reset || update.jobs || update.removed || update.thread) {
+        if (update.reset || update.jobs || update.removed) {
           for (const id of jobViews.keys()) if (!jobs.has(id)) jobViews.delete(id);
           paintJobs();
           if (followTask) local.scrollTop = local.scrollHeight;
@@ -8913,9 +8873,9 @@ if (document.documentElement.dataset.operator) {
   operatorPane.hidden = false;
   // Collapsed details: only what the page or the server really has. Nothing here is estimated.
   const detailRows = document.querySelector('#operator-detail-rows');
-  let serverDetails = {cwd:'', sessions:null}, detailsSignature = '';
+  let serverDetails = {cwd:''}, detailsSignature = '';
   const paintDetails = () => {
-    const rows = chatDetails({project:serverDetails.name, cwd:serverDetails.cwd, ticket:ticketNow(), session:thread.session, sessions:serverDetails.sessions, messages:thread.messages});
+    const rows = chatDetails({project:serverDetails.name, cwd:serverDetails.cwd, ticket:ticketNow()});
     const visible = ordinaryJobs();
     if (visible.length) rows.push(['Encargos',String(visible.length)],['Hilos',String(chatJobThreads(visible).length)]);
     const next = JSON.stringify(rows);

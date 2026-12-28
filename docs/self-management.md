@@ -4,7 +4,7 @@ A queue can deliver the wrong answer with a valid receipt. In the [controlled ex
 
 Use this guide to decide what Crew can do by itself, what it can remember and where an operator must intervene. The examples use the real CLI with temporary projects and a simulated provider.
 
-**Authority boundary.** Here, operator means the person or trusted project owner who controls policy. The `operator` in test logs is the scripted coordinator. The [Claude project chat](operator-chat.md#yolo-mode) is a separate execution path. It can access files and run commands with the local account's privileges. The queue's staging and review guarantees apply to queue deliveries. Keep authority files outside the reach of untrusted processes and isolate real workloads at the OS level.
+**Authority boundary.** Here, operator means the person or trusted project owner who controls policy. The `operator` in test logs is the scripted coordinator. The [Claude project operator](operator-chat.md#yolo-mode) is a separate execution path. It can access files and run commands with the local account's privileges. The queue's staging and review guarantees apply to queue deliveries. Keep authority files outside the reach of untrusted processes and isolate real workloads at the OS level.
 
 ## Choose the acceptance contract
 

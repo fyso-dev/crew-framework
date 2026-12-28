@@ -98,4 +98,4 @@ The sessions are those the operator record lists. A session resumed by several j
 
 `preview.mjs` serves that page read only over the invented ticket states of `ticket-samples.mjs` (`node crew-ui/preview.mjs`, port `CREW_PREVIEW_PORT` or 55190), to check its look in every state. It prints one link per state.
 
-Tests live next to their modules. The `vendor/` directory contains dashboard assets: the operator chat component and the Mermaid build that `plan-diagrams.mjs` loads for [plan diagrams](../docs/operator-chat.md#plan-diagrams), each with its version, hash and licenses.
+Tests live next to their modules. The `vendor/` directory contains dashboard assets: the Mermaid build that `plan-diagrams.mjs` loads for [plan diagrams](../docs/operator-chat.md#plan-diagrams), with its version, hash and licenses.

@@ -9,6 +9,8 @@
 - **Costos**, a new dashboard view after **Token Saver**, shows what each task cost: total, average per delivered ticket, what blocked or failed attempts, rejections apart, stages repeated after passing and undelivered tickets cost, which tickets are unusually expensive, and a breakdown by stage, model, ticket and attempt, for all time, today, yesterday, the last 7 or 30 days or chosen dates, and for one stage or all. A period or a stage counts only its own attempts. It is what Claude Code reports, not a subscription invoice, and it does not count the project chat, standalone sessions or agent summaries. See the [dashboard guide](crew-ui/INDEX.md#costs-view).
 - **Costos** also shows what the project's operator cost, in its own **Operador** block with its sessions and cost by model, and a **Flujos + operador** figure. It follows the period, not the stage filter, and no ticket or flow figure includes it.
 
+- **Removed abandoned code.** The single project conversation with the operator and the per-ticket operator chats before it are gone, with their `/operator-chat` endpoint and the history box in the panel; the operator works only through [independent threads](docs/operator-chat.md). Sessions of those conversations grant no authority, an operator task they scheduled fails when due, and their transcripts and usage no longer appear among the project's sessions. Flow runs started before Dagu no longer run or advance; a blocked one can still be discarded. State files on disk are not touched. The vendored Deep Chat component, which the panel no longer used, is gone from the package and from the served page.
+
 ## 0.5.2
 
 - The designer's plan stays available after the design stage: **Ver plan del diseñador**, in the ticket's **⋯** menu, opens it read-only.

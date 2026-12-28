@@ -2,7 +2,7 @@
 
 Scope: **Claude only** (`crew ui --claude`). Codex and the normal/non-Claude modes have no operator.
 
-The operator works from the project root, including when the selected ticket has no worktree. Each new request starts an independent thread unless it names a parent job. The legacy project conversation remains available in `<state>/operator-chat/project-chat.json`.
+The operator works from the project root, including when the selected ticket has no worktree. Each new request starts an independent thread unless it names a parent job. The single project conversation that came before the threads, and the per-ticket chats before it, were removed: there is no `/operator-chat` endpoint, those conversations cannot be continued and their sessions grant nothing. `<state>/operator-chat/project-chat.json` and the old registry entries stay on disk; Crew reads their session ids only to keep refusing them as agent sessions.
 
 Available for the Etendo project and for every project opened through the global picker in `--claude` mode. Auth is the CLI's own subscription login (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN` are stripped). `CREW_CLAUDE_BIN` overrides the binary (tests). The CLI gets a strict per-process MCP config with only the Crew MCP.
 
@@ -113,7 +113,7 @@ Send `POST /operator-job` under the project URL with the same origin, `X-Crew-Re
 - Use `{"parentId":"<job UUID>","text":"Continue"}` to follow up in a conversation. The parent determines the scope and task. Neither can be supplied with parentId. Task turns run in order. Global turns run independently, including explicit replies. Up to three turns run concurrently per project and 50 turns can wait.
 - Send `{"id":"<job UUID>","action":"prioritize"}` to raise a queued thread's priority or use `cancel` to request cancellation of the specified turn.
 
-The compatibility endpoint `GET /operator-chat` returns the full public `jobs` array alongside the legacy conversation. Reading chat state never starts Claude. Internal session identifiers and process ownership remain private to the queue in `<state>/operator-chat/jobs.json`, bound to the workspace real path. The server checks the queue on startup and every 30 seconds independently of scheduled tasks. A DEV reload waits for local running jobs. An abandoned turn is never automatically replayed.
+Reading updates never starts Claude. Internal session identifiers and process ownership remain private to the queue in `<state>/operator-chat/jobs.json`, bound to the workspace real path. The server checks the queue on startup and every 30 seconds independently of scheduled tasks. A DEV reload waits for local running jobs. An abandoned turn is never automatically replayed.
 
 ## Reply context
 
@@ -123,7 +123,7 @@ Crew keeps a private, redacted excerpt of the selected message when enqueueing t
 
 ## Global operator
 
-The global operator can inspect and delegate to independent threads in this project. These MCP tools require the active global turn, verified by project, native session, process ancestry, PID and start time on every call. Legacy chats and independent threads cannot use them.
+The global operator can inspect and delegate to independent threads in this project. These MCP tools require the active global turn, verified by project, native session, process ancestry, PID and start time on every call. Independent threads cannot use them.
 
 - `crew_list_threads({})` lists independent threads with summaries and task keys. Supply `task` to filter.
 - `crew_read_thread({task})` returns a bounded excerpt of recent messages or an empty list before the first turn.
@@ -133,7 +133,7 @@ Use the full thread UUID or its unique first eight hexadecimal characters. Unkno
 
 ## YOLO mode
 
-The project operator (concurrent threads, the legacy project thread and earlier per-ticket chats) always runs with `--dangerously-skip-permissions` and `--settings '{"sandbox":{"enabled":false}}'`, with Claude's native shell and file tools available. There is no toggle and no approval prompt. It starts in the project root, but **nothing confines it to that directory**: it can do whatever the user running `crew ui` can do, including reading that user's files and credentials. Staying inside the project is an instruction in its system prompt, not an enforced boundary. Managed (organization) settings, deny rules and hooks of the Claude installation are not overridden by Crew.
+The project operator (every concurrent thread) always runs with `--dangerously-skip-permissions` and `--settings '{"sandbox":{"enabled":false}}'`, with Claude's native shell and file tools available. There is no toggle and no approval prompt. It starts in the project root, but **nothing confines it to that directory**: it can do whatever the user running `crew ui` can do, including reading that user's files and credentials. Staying inside the project is an instruction in its system prompt, not an enforced boundary. Managed (organization) settings, deny rules and hooks of the Claude installation are not overridden by Crew.
 
 Ticket and session workers are unchanged: they keep `--permission-mode acceptEdits`. The loopback, `Host`, same-origin and `x-crew-request` checks are unchanged; they stop other web pages, not other local processes, which can now reach a shell through this route.
 
@@ -167,8 +167,8 @@ The owner opens a proposal in **Acciones** and confirms the decision with its bu
 
 Use the project URL on loopback, same origin, and send `X-Crew-Request: operator`. The browser keeps one long poll open for the visible project.
 
-1. Request `GET /operator-updates` without a cursor. A response with `reset: true` supplies an opaque `cursor`, the legacy `thread` with its details, and the full retained `jobs` list. Replace the local view whenever a reset arrives.
-2. Send `GET /operator-updates?cursor=<encoded cursor>` for subsequent updates. Replace `thread` only when present, insert or replace changed `jobs` by ID, and remove IDs listed in `removed`. Keep unchanged records and use the returned cursor for the next request.
+1. Request `GET /operator-updates` without a cursor. A response with `reset: true` supplies an opaque `cursor`, the project `details` (name and directory), and the full retained `jobs` list. Replace the local view whenever a reset arrives.
+2. Send `GET /operator-updates?cursor=<encoded cursor>` for subsequent updates. Insert or replace changed `jobs` by ID, and remove IDs listed in `removed`. Keep unchanged records and use the returned cursor for the next request.
 3. After 25 seconds without a change, HTTP 204 ends the wait. Keep the same cursor and issue another request. Reconnect without a cursor if the local view was lost.
 4. Only when `actionsPending` is true, fetch `POST /operator-ui/actions` before starting the next wait. Reading updates leaves queued actions intact. The consuming endpoint returns them once across tabs. The page revalidates each action before applying it with its own selection and live controls.
 
@@ -181,11 +181,7 @@ The visible page sends `POST /operator-ui/state` on state changes and a heartbea
   - `CREW_OPERATOR_TOOL_MS` (default 660000): silence while a tool or background task is pending.
   - `CREW_OPERATOR_MAX_MS` (default 1800000): the whole turn.
 - A CLI still running 10 s after its final result, with nothing pending, is stopped and the reply is delivered. A reply already produced is also delivered when a later limit is reached.
-- The legacy synchronous chat endpoint answers HTTP 200 early for a turn longer than 60 s so the browser keeps waiting; a later failure arrives as `error` in the body.
 - `ui_*` tools need the page open and fresh (< 45 s).
 - To open a thread of another ticket: `ui_select_ticket`, wait for `ui_snapshot`, then `ui_select_session`.
-- Earlier per-ticket chat sessions still resume from their worktree; new threads run from the project root.
-- The legacy transcript is stored server-side in a private record (`project-chat.json`: last 100 messages / 400k chars, plus the authoritative current Claude session id). Reloads and new tabs rebuild the visible conversation from the initial updates response. Later changes arrive through the same long poll.
-- Each legacy project turn resumes the stored session under the chat lock; a session id sent by the page never forks it. A failed resume returns an error and changes nothing (no reset, no new session). A first turn reserves its id before Claude runs, so a retry reuses it. If the CLI reports a different session id for a turn, that id becomes current.
-- A record written before transcripts existed is filled once from the Claude transcript (`<CLAUDE_CONFIG_DIR or ~/.claude>/projects/<workspace path with non-alphanumerics as ->/<id>.jsonl`): each user message with the last assistant text that answered it. Earlier per-ticket conversations are not recovered. UI notices ("Ticket abierto por el operador…") are per tab and not stored.
+- The queue keeps the conversation: reloads and new tabs rebuild it from the initial updates response, and later changes arrive through the same long poll. UI notices ("Ticket abierto por el operador…") are per tab and not stored.
 - Any project can start and continue a named session (`crew_start_project_session`, `crew_continue_project_session`) from its root; see [launch adapters](launch-adapters.md).

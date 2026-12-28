@@ -5,8 +5,10 @@ import {mkdtemp,mkdir,realpath,rm,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
+import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {verifyApprovalHead} from './approval-head.mjs'
 import {approvalPrompt, auditDecision} from './approvals.mjs'
+import {newDaguRun, syncDagu} from './dagu.mjs'
 import {assertStandalone, parseFlowPolicy, verifyReservedJob} from './flow-policy.mjs'
 import {createHandler} from './mcp-crew.mjs'
 import {writeLaunchRecord} from './operator.mjs'
@@ -71,6 +73,10 @@ test('MCP lists the request but only the authenticated dispatch sees the current
     attemptId:randomUUID(),requestId:randomUUID(),at:new Date().toISOString()}
   const run = {task,approval,policy,steps:[{status:'dev',agent}],step:1,session:task,model:'sonnet',
     flow:'example',status:'approval',jobId:approval.attemptId,timeline:[],createdAt:approval.at}
+  await mockDagu(t,state)
+  const dagu = newDaguRun()
+  const {status,stepId,iteration} = await syncDagu(state,{...run,dagu:{...dagu,pending:{kind:'start'}}})
+  Object.assign(run,{engine:'dagu',dagu:{...dagu,status,stepId,iteration}})
   const persist = () => save('flows/'+task+'.json',run)
   await save('workflow.json',{flowPolicy:policy})
   await save('agents/worker.md','worker')
