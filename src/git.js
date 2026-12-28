@@ -1,22 +1,70 @@
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, realpathSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { existsSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { spawnGroup } from './process-group.js'
 
 function git(cwd, ...args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
 }
 
-export function createWorkspace(root, id) {
+export function planWorkspace(root, id) {
   const repo = realpathSync(root)
   if (git(repo, 'rev-parse', '--show-toplevel').trimEnd() !== repo) {
     throw new Error('Run crew at the repository root')
   }
   const base = git(repo, 'rev-parse', '--verify', 'HEAD').trim()
   const branch = 'crew/' + id
-  const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'crew-' + id + '-')))
-  git(repo, 'worktree', 'add', '-b', branch, cwd, base)
+  if (git(repo, 'branch', '--list', branch).trim()) throw new Error('Branch already exists: ' + branch)
+  const cwd = join(realpathSync(tmpdir()), 'crew-' + id + '-' + randomUUID())
   return { cwd, branch, base }
+}
+
+export function createWorkspace(root, id, workspace = planWorkspace(root, id)) {
+  const { cwd, branch, base } = workspace
+  git(root, 'worktree', 'add', '-b', branch, cwd, base)
+  return workspace
+}
+
+function worktreeRecords(root) {
+  return git(root, 'worktree', 'list', '--porcelain', '-z').split('\0\0')
+    .map(entry => entry.split('\0'))
+}
+
+export async function prepareWorkspace(root, { cwd, branch, base }, control, { recovering }) {
+  let args = ['worktree', 'add', '-b', branch, cwd, base]
+  if (recovering && git(root, 'branch', '--list', branch).trim()) {
+    const ref = 'refs/heads/' + branch
+    if (git(root, 'rev-parse', '--verify', ref).trim() !== base ||
+        worktreeRecords(root).some(fields => fields.includes('branch ' + ref))) {
+      throw new Error('La rama del worktree interrumpido ya se usa o cambió de commit')
+    }
+    args = ['worktree', 'add', cwd, branch]
+  }
+  const { child, completion } = spawnGroup('git', args, { cwd: root, withStderr: true, control })
+  child.stdout.resume()
+  let output = ''
+  child.stderr.setEncoding('utf8').on('data', text => { output = (output + text).slice(-4096) })
+  const { code, error, signal } = await completion
+  control.signal.throwIfAborted()
+  if (code !== 0) throw new Error('No se pudo crear el worktree: ' + (output.trim() || error || signal || code))
+}
+
+export function verifyWorkspace(root, workspace) {
+  const { cwd, branch, base } = workspace
+  if (!existsSync(cwd) || realpathSync(cwd) !== cwd) {
+    throw new Error('El worktree de la ejecución no está disponible: ' + cwd)
+  }
+  const fields = worktreeRecords(root).find(record => record[0] === 'worktree ' + cwd) ?? []
+  if (!fields.includes('HEAD ' + base) || !fields.includes('branch refs/heads/' + branch)) {
+    throw new Error('El worktree registrado cambió de rama o commit base')
+  }
+  if (git(cwd, 'rev-parse', '--show-toplevel').trimEnd() !== cwd ||
+      git(cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir').trimEnd() !==
+      git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir').trimEnd()) {
+    throw new Error('El worktree registrado no pertenece al repositorio')
+  }
 }
 
 export function changedFiles({ cwd, branch, base }) {
@@ -27,5 +75,17 @@ export function changedFiles({ cwd, branch, base }) {
   // Disable rename detection to check both the removed and added path.
   const status = git(cwd, 'status', '--porcelain=v1', '-z', '--no-renames',
     '--untracked-files=all', '--ignore-submodules=none')
-  return status.split('\0').filter(Boolean).map(entry => entry.slice(3))
+  return [...new Set(status.split('\0').filter(Boolean).map(entry => entry.slice(3)))]
+}
+
+export function showDiff(workspace) {
+  const { cwd, base } = workspace
+  function diff(args, allowedExit) {
+    const result = spawnSync('git', ['diff', '--no-ext-diff', '--no-textconv', ...args], { cwd, stdio: 'inherit' })
+    if (result.error) throw result.error
+    if (!allowedExit.includes(result.status)) throw new Error('Git no pudo mostrar los cambios')
+  }
+  diff([base, '--'], [0])
+  const untracked = git(cwd, 'ls-files', '--others', '--exclude-standard', '-z').split('\0').filter(Boolean)
+  for (const file of untracked) diff(['--no-index', '--', '/dev/null', file], [0, 1])
 }

@@ -1,8 +1,7 @@
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
 import { runAgentProcess, taskPrompt } from './agent-process.js'
 
-const execFileAsync = promisify(execFile)
+import { spawnGroup } from './process-group.js'
+
 const restrictions = ['--restricted', '--strict-mcp-config']
 
 function subscriptionEnvironment() {
@@ -21,25 +20,43 @@ function subscriptionEnvironment() {
   return env
 }
 
-async function requireSubscription(cwd, env) {
+async function requireSubscription(cwd, env, control) {
+  const args = [...restrictions, 'auth', 'status', '--json']
+  const { child, completion, stop } = spawnGroup('claude', args, { cwd, env, control })
+  let stdout = ''
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    stop()
+  }, 10_000)
+  child.stdout.setEncoding('utf8').on('data', text => {
+    stdout += text
+    if (stdout.length > 64 * 1024) stop()
+  })
   let auth
   try {
-    const { stdout } = await execFileAsync('claude', [...restrictions, 'auth', 'status', '--json'], {
-      cwd, env, timeout: 10_000, maxBuffer: 64 * 1024,
-    })
-    auth = JSON.parse(stdout)
-  } catch (error) {
-    if (error.code === 'ENOENT') throw new Error('No se encontró Claude Code CLI en PATH')
-    if (error.code !== 1) throw new Error('No se pudo verificar la sesión de Claude Code')
+    const { code, error } = await completion
+    control?.signal.throwIfAborted()
+    if (error === 'ENOENT') throw new Error('No se encontró Claude Code CLI en PATH')
+    if (timedOut || (code !== 0 && code !== 1)) throw new Error('No se pudo verificar la sesión de Claude Code')
+    if (code === 0) {
+      try {
+        auth = JSON.parse(stdout)
+      } catch {
+        throw new Error('No se pudo verificar la sesión de Claude Code')
+      }
+    }
+  } finally {
+    clearTimeout(timer)
   }
   if (auth?.loggedIn !== true || auth.authMethod !== 'claude.ai' || auth.apiProvider !== 'firstParty') {
     throw new Error('Claude requiere una sesión local de Claude.ai. Usá claude auth login.')
   }
 }
 
-export async function claude({ cwd, task, log }) {
+export async function claude({ cwd, task, log, control }) {
   const env = subscriptionEnvironment()
-  await requireSubscription(cwd, env)
+  await requireSubscription(cwd, env, control)
   const args = [
     ...restrictions, '--print', '--output-format', 'stream-json', '--verbose',
     '--permission-mode', 'acceptEdits', '--permission-prompts', 'none',
@@ -48,7 +65,7 @@ export async function claude({ cwd, task, log }) {
   ]
   let completed = false
   await runAgentProcess({
-    command: 'claude', name: 'Claude', args, cwd, env, prompt: taskPrompt(task),
+    command: 'claude', name: 'Claude', args, cwd, env, control, prompt: taskPrompt(task),
     onEvent(event) {
       if (event.type === 'system' && event.subtype === 'init') {
         const model = typeof event.model === 'string' && /^claude-[a-z0-9.-]+$/i.test(event.model)

@@ -1,22 +1,22 @@
-import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
+import { spawnGroup } from './process-group.js'
 
 export function taskPrompt(task) {
   return [
     'Implement the task in this worktree. Edit only the listed files.',
     'Do not commit, push, publish, delegate or change branches. Crew runs the checks after your turn.',
+    ...((task.steering?.length) ? [
+      'Continue from the files already in this worktree. The approved file list still applies.',
+      'Operator instructions for this attempt:', ...task.steering,
+    ] : []),
     JSON.stringify({ id: task.id, title: task.title, files: task.files, checks: task.checks }),
   ].join('\n')
 }
 
-export async function runAgentProcess({ command, name, args, cwd, env, prompt, onEvent }) {
+export async function runAgentProcess({ command, name, args, cwd, env, prompt, onEvent, control }) {
   // Provider diagnostics may contain private data. Log only known summaries.
-  const child = spawn(command, args, { cwd, env, stdio: ['pipe', 'pipe', 'ignore'] })
-  const closed = new Promise(resolve => {
-    child.once('close', (code, signal) => resolve({ code, signal }))
-  })
+  const { child, completion, stop } = spawnGroup(command, args, { cwd, env, withStdin: true, control })
   let failure
-  child.on('error', error => { failure = new Error('No se pudo ejecutar ' + name + ': ' + error.code) })
   child.stdin.on('error', () => { failure ??= new Error('No se pudo enviar la tarea a ' + name) })
   const events = createInterface({ input: child.stdout, crlfDelay: Infinity })
   child.stdin.end(prompt)
@@ -34,11 +34,13 @@ export async function runAgentProcess({ command, name, args, cwd, env, prompt, o
       onEvent(event)
     }
   } catch (error) {
-    child.kill()
-    await closed
+    stop()
+    await completion
     throw error
   }
-  const { code, signal } = await closed
+  const { code, signal, error } = await completion
+  control?.signal.throwIfAborted()
+  if (error) throw new Error('No se pudo ejecutar ' + name + ': ' + error)
   if (failure) throw failure
   if (code !== 0) throw new Error(name + ' terminó con error: ' + (signal ?? code))
 }

@@ -1,68 +1,124 @@
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { validateId } from './run-state.js'
 
-function display(line) {
-  const event = JSON.parse(line)
+const terminal = new Set(['review', 'failed', 'paused', 'interrupted'])
+
+function display(event) {
   const { time, id, type, title, files, branch, cwd, command, message } = event
   let detail = message
   switch (type) {
     case 'plan': detail = [title, JSON.stringify(files), event.provider, event.model || 'modelo por defecto'].filter(Boolean).join(' · '); break
     case 'workspace': detail = branch + ' · ' + cwd; break
-    case 'scope': detail = files.join(', '); break
+    case 'scope':
+    case 'out-of-scope': detail = files.join(', '); break
+    case 'attempt': detail = [event.attempt, event.provider, event.model].join(' · '); break
+    case 'steered': detail = event.instruction; break
     case 'check': detail = command.join(' '); break
     case 'checked': detail = 'OK · ' + command.join(' '); break
     case 'review': detail = 'Listo para revisar · ' + cwd; break
   }
-  console.log(time.slice(11, 19) + 'Z  ' + id + '  ' + type + '  ' + String(detail ?? '').replaceAll('\x1b', ''))
+  console.log(time.slice(11, 19) + 'Z  ' + id + '  ' + type + '  ' + String(detail ?? '').replace(/[\x00-\x1f\x7f]/g, ' '))
 }
 
-function pathFor(state, id) {
-  if (typeof id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id)) {
-    throw Error('ID de tarea inválido')
+function pathFor(directory, id) {
+  validateId(id)
+  return join(directory, id + '.jsonl')
+}
+
+export function hasEvents(directory, id) {
+  return existsSync(pathFor(directory, id))
+}
+
+export function openRun(directory, id) {
+  const file = pathFor(directory, id)
+  mkdirSync(directory, { recursive: true, mode: 0o700 })
+  closeSync(openSync(file, 'wx', 0o600))
+  return continueRun(directory, id)
+}
+
+export function continueRun(directory, id, { display: show = true } = {}) {
+  const file = pathFor(directory, id)
+  return details => {
+    const event = { time: new Date().toISOString(), id, ...details }
+    const fd = openSync(file, 'a+', 0o600)
+    try {
+      const { size } = fstatSync(fd)
+      const last = Buffer.alloc(1)
+      const brokenTail = size && readSync(fd, last, 0, 1, size - 1) && last[0] !== 10
+      appendFileSync(fd, (brokenTail ? '\n' : '') + JSON.stringify(event) + '\n')
+    } finally {
+      closeSync(fd)
+    }
+    if (show) display(event)
   }
-  return join(state, id + '.jsonl')
 }
 
-export function openRun(state, id) {
-  const file = pathFor(state, id)
-  mkdirSync(state, {recursive:true, mode:0o700})
+function events(directory, id) {
   try {
-    closeSync(openSync(file, 'wx', 0o600))
+    // A writer may still be appending the last event.
+    return readFileSync(pathFor(directory, id), 'utf8').split('\n').slice(0, -1).flatMap(line => {
+      try {
+        return [JSON.parse(line)]
+      } catch {
+        // An interrupted append can leave a partial JSON record before the next event.
+        return []
+      }
+    })
   } catch (error) {
-    if (error.code !== 'EEXIST') throw error
-    throw Error('El ID ya existe. Usá crew watch ' + id + ' o elegí otro ID.')
-  }
-  return event => {
-    const line = JSON.stringify({time:new Date().toISOString(), id, ...event})
-    appendFileSync(file, line + '\n')
-    display(line)
+    if (error.code !== 'ENOENT') throw error
+    return []
   }
 }
 
-function lines(file) {
-  // A writer may still be appending the last event.
-  return readFileSync(file, 'utf8').split('\n').slice(0, -1)
+export function hasEvent(directory, id, type) {
+  return events(directory, id).some(event => event.type === type)
 }
 
-export function showRuns(state) {
-  const names = existsSync(state) ? readdirSync(state).filter(name => name.endsWith('.jsonl')) : []
-  if (!names.length) console.log('Sin ejecuciones.')
-  for (const name of names.sort()) {
-    const last = lines(join(state, name)).at(-1)
+export function runIds(directory) {
+  const entries = existsSync(directory) ? readdirSync(directory, { withFileTypes: true }) : []
+  const ids = entries.filter(entry => entry.isDirectory() || entry.name.endsWith('.jsonl'))
+    .map(entry => entry.isDirectory() ? entry.name : entry.name.slice(0, -6))
+    .filter(id => /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id))
+  return [...new Set(ids)].sort()
+}
+
+export function latestPhase(directory, id) {
+  const type = events(directory, id).findLast(event => event.type === 'attempt' || terminal.has(event.type))?.type
+  return type === 'attempt' ? 'active' : type
+}
+
+export function showRuns(directory) {
+  const ids = runIds(directory)
+  if (!ids.length) console.log('Sin ejecuciones.')
+  for (const id of ids) {
+    const history = events(directory, id)
+    const phase = history.findLast(event => event.type === 'attempt' || terminal.has(event.type))
+    const last = phase && terminal.has(phase.type) ? phase : history.at(-1)
     if (last) display(last)
   }
 }
 
-export async function watchRun(state, id) {
-  const file = pathFor(state, id)
-  let offset = 0
+export async function watchRun(directory, id, recover = async () => {}) {
+  if (id !== undefined) validateId(id)
+  const offsets = new Map()
   while (true) {
-    for (const line of lines(file).slice(offset)) {
-      display(line)
-      offset++
-      if (['review', 'failed'].includes(JSON.parse(line).type)) return
+    await recover()
+    const ids = id === undefined ? runIds(directory) : [id]
+    for (const runId of ids) {
+      const history = events(directory, runId)
+      if (id !== undefined && !history.length && !hasEvents(directory, id)) {
+        throw new Error('No existe la ejecución ' + id)
+      }
+      for (const event of history.slice(offsets.get(runId) ?? 0)) {
+        display(event)
+        if (id !== undefined && ['review', 'failed'].includes(event.type)) return
+      }
+      offsets.set(runId, history.length)
+      const phase = history.findLast(event => event.type === 'attempt' || terminal.has(event.type))
+      if (id !== undefined && ['paused', 'interrupted'].includes(phase?.type)) return
     }
-    await delay(500)
+    await delay(250)
   }
 }

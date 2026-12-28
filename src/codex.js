@@ -19,11 +19,11 @@ function activity(event) {
   }
 }
 
-export async function codex({ cwd, task, log }) {
+export async function codex({ cwd, task, log, control }) {
   const args = ['exec', '--json', '--sandbox', 'workspace-write', '--ephemeral', '--model=' + task.model, '-']
   let completed = false
   await runAgentProcess({
-    command: 'codex', name: 'Codex', args, cwd, prompt: taskPrompt(task),
+    command: 'codex', name: 'Codex', args, cwd, control, prompt: taskPrompt(task),
     onEvent(event) {
       if (event.type === 'turn.failed') throw new Error('Codex informó que falló la tarea')
       if (event.type === 'turn.completed') completed = true

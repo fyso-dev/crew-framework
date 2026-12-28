@@ -39,11 +39,26 @@ Para usar Claude, agregá `"provider": "claude"` a la tarea. `model` es opcional
 
 La base es el HEAD local confirmado. El agente recibe el objetivo y las rutas permitidas. Los controles se ejecutan como comandos locales con tus permisos, por lo que debés revisar el JSON y confiar en el código antes de correrlo.
 
+## Supervisar una ejecución
+
+`crew watch` sigue las ejecuciones del repositorio Git actual hasta Ctrl+C. `crew watch <id>` reproduce los eventos de una ejecución y espera una pausa, interrupción, falla o entrega para revisión. El plan muestra el proveedor, el modelo y los archivos autorizados. Crew consulta Git mientras trabaja el agente y registra las rutas modificadas aunque el proveedor no emita eventos. `crew status` muestra el último progreso o estado de cada ejecución.
+
+```sh
+crew diff watch-help
+crew pause watch-help
+crew steer watch-help "Conservá las opciones existentes y ajustá el ejemplo de uso."
+crew resume watch-help
+```
+
+`pause` solicita la detención. Esperá el evento `paused` para editar el candidato. Cuando Crew detecta rutas fuera de alcance, emite `out-of-scope`, detiene el grupo de procesos que administra y conserva el trabajo. `diff` muestra el parche y los archivos nuevos. Corregí las rutas fuera de alcance antes de `resume`. `steer` guarda instrucciones para el próximo intento sin ampliar el alcance. `resume` usa el mismo commit base, worktree, proveedor y modelo, e inicia una nueva sesión del agente desde los archivos existentes.
+
+Los procesos de Crew se supervisan mediante sockets Unix en macOS y Linux. El control de pausa cubre el grupo de procesos que lanza Crew. Los procesos que se separan deliberadamente de ese grupo quedan fuera de ese control. Tras una caída, `status`, `watch` y `resume` pueden registrar la interrupción. Crew comprueba que el grupo anterior dejó de estar activo y que el worktree sigue autorizado antes de retomar. Los controles de entrega se vuelven a ejecutar en el nuevo intento.
+
 ## Revisar un resultado
 
-`crew watch` reproduce los eventos y sigue la ejecución hasta `review` o `failed`. El evento `workspace` muestra la ruta temporal para inspeccionar los cambios con `git status` y `git diff`. Revisá también los archivos nuevos. Conservá el trabajo que quieras integrar antes de que el sistema limpie el directorio temporal.
+El evento `workspace` muestra la ruta temporal para inspeccionar directamente los cambios. La rama y los cambios quedan locales, con commit e integración manuales. Conservá el trabajo que quieras integrar antes de que el sistema limpie el directorio temporal.
 
-El control de alcance compara las rutas exactas que informa Git al finalizar el agente y después de cada control exitoso. Excluye archivos ignorados. La rama y los cambios quedan locales, con commit e integración manuales. Los registros en el directorio Git común bajo `crew-runs/` incluyen la tarea y extractos de los controles. Evitá incluir secretos. Una interrupción abrupta puede dejar el último evento sin cierre. Ctrl+C sale del observador.
+El control de alcance compara las rutas exactas que informa Git. Excluye archivos ignorados. Los registros privados bajo `crew-runs/` del directorio Git común incluyen la tarea, las instrucciones de supervisión y extractos de los controles. Evitá incluir secretos.
 
 ## Desarrollo
 

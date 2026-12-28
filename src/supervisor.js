@@ -1,0 +1,196 @@
+import { existsSync } from 'node:fs'
+import { resolveTask, logPlan, runAttempt, ScopeError } from './engine.js'
+import { continueRun, hasEvent, hasEvents, latestPhase, openRun, runIds } from './events.js'
+import { changedFiles, planWorkspace, prepareWorkspace, showDiff, verifyWorkspace } from './git.js'
+import { stopOrphan } from './process-group.js'
+import { BusyError, runState } from './run-state.js'
+import { startScopeMonitor } from './scope-monitor.js'
+
+export async function startRun({ directory, root, task, agent }) {
+  const store = runState(directory, task.id)
+  return store.withOwner(async () => {
+    if (store.read() || hasEvents(directory, task.id)) {
+      throw new Error('El ID ya existe. Usá crew watch ' + task.id + ' o elegí otro ID.')
+    }
+    let workspace
+    try {
+      task = resolveTask(task)
+      workspace = planWorkspace(root, task.id)
+    } catch (error) {
+      openRun(directory, task.id)({ type: 'failed', message: error.message })
+      return 1
+    }
+    const state = { task, workspace, phase: 'starting', attempt: 0, group: null, workspaceReady: false }
+    store.save(state)
+    const log = openRun(directory, task.id)
+    logPlan(task, log)
+    return executeAttempt({ root, store, state, agent, log })
+  })
+}
+
+function knownState(store) {
+  const state = store.read()
+  if (!state) throw new Error('No hay estado de supervisión para esa ejecución')
+  return state
+}
+
+function logOutcome(state, store, log, event) {
+  state.phase = event.type
+  state.outcome = event
+  store.save(state)
+  log(event)
+}
+
+async function recover(directory, id, store, state) {
+  const log = continueRun(directory, id, { display: false })
+  if (state.phase === 'active' || state.phase === 'starting') {
+    if (state.group) await stopOrphan(state.group)
+    if (!hasEvent(directory, id, 'plan')) logPlan(state.task, log)
+    state.group = null
+    logOutcome(state, store, log, {
+      type: 'interrupted', message: 'Se interrumpió el proceso supervisor. Usá crew resume ' + id,
+    })
+  } else if (state.outcome && latestPhase(directory, id) !== state.phase) {
+    log(state.outcome)
+  }
+}
+
+export async function recoverRuns(directory, id) {
+  for (const runId of id ? [id] : runIds(directory)) {
+    const store = runState(directory, runId)
+    const state = store.read()
+    if (!state) continue
+    if (!['active', 'starting'].includes(state.phase) && state.phase === latestPhase(directory, runId)) continue
+    try {
+      await store.withOwner(() => recover(directory, runId, store, knownState(store)), { wait: false })
+    } catch (error) {
+      if (!(error instanceof BusyError)) throw error
+    }
+  }
+}
+
+export async function resumeRun({ directory, root, id, agent }) {
+  const store = runState(directory, id)
+  knownState(store)
+  return store.withOwner(async () => {
+    const state = knownState(store)
+    await recover(directory, id, store, state)
+    if (!['paused', 'interrupted'].includes(state.phase)) {
+      throw new Error('Solo se puede retomar una ejecución pausada o interrumpida')
+    }
+    if (state.workspaceReady || existsSync(state.workspace.cwd)) {
+      verifyWorkspace(root, state.workspace)
+      const allowed = new Set(state.task.files)
+      const outside = changedFiles(state.workspace).filter(file => !allowed.has(file))
+      if (outside.length) throw new ScopeError(outside)
+    }
+    const log = continueRun(directory, id)
+    return executeAttempt({ root, store, state, agent, log })
+  })
+}
+
+export function pauseRun(directory, id) {
+  const store = runState(directory, id)
+  const state = knownState(store)
+  if (!['active', 'starting'].includes(state.phase)) throw new Error('La ejecución no está activa')
+  const attempt = state.phase === 'starting' ? state.attempt + 1 : state.attempt
+  store.requestPause(attempt)
+  const current = knownState(store)
+  if (current.attempt > attempt || ['failed', 'review', 'interrupted'].includes(current.phase)) {
+    throw new Error('La ejecución terminó antes de aplicar la pausa')
+  }
+  console.log('Pausa solicitada para ' + id)
+}
+
+export function steerRun(directory, id, text) {
+  const store = runState(directory, id)
+  const state = knownState(store)
+  const instruction = text.trim()
+  if (!instruction || instruction.length > 8192) throw new Error('Ingresá una instrucción de hasta 8192 caracteres')
+  if (['review', 'failed'].includes(state.phase)) throw new Error('La ejecución ya terminó')
+  store.steer(instruction)
+  continueRun(directory, id)({ type: 'steered', instruction })
+}
+
+export function diffRun(directory, root, id) {
+  const { workspace } = knownState(runState(directory, id))
+  verifyWorkspace(root, workspace)
+  showDiff(workspace)
+}
+
+async function executeAttempt({ root, store, state, agent, log }) {
+  const { workspace, task } = state
+  const recovering = state.phase === 'interrupted' || state.attempt > 0
+  const abort = new AbortController()
+  const control = {
+    signal: abort.signal,
+    setGroup(group) {
+      state.group = group
+      store.save(state)
+    },
+  }
+  function requestStop(reason, message, files) {
+    if (abort.signal.aborted) return
+    if (files) log({ type: 'out-of-scope', files })
+    log({ type: 'pause-requested', reason, message })
+    abort.abort({ reason, message })
+  }
+  function checkInterruption() {
+    if (store.isPauseRequested(state.attempt)) requestStop('operator', 'Pausa solicitada por el operador')
+    abort.signal.throwIfAborted()
+  }
+  function pauseForScope(files) {
+    requestStop('scope', new ScopeError(files).message, files)
+  }
+  const allowed = new Set(task.files)
+  let pollPause
+  let stopMonitor
+  try {
+    state.attempt++
+    state.phase = 'active'
+    state.outcome = null
+    store.save(state)
+    log({ type: 'attempt', attempt: state.attempt, provider: task.provider, model: task.model })
+    pollPause = setInterval(() => {
+      if (store.isPauseRequested(state.attempt)) requestStop('operator', 'Pausa solicitada por el operador')
+    }, 100)
+    if (!state.workspaceReady) {
+      if (!existsSync(workspace.cwd)) await prepareWorkspace(root, workspace, control, { recovering })
+      verifyWorkspace(root, workspace)
+      if (changedFiles(workspace).length) throw new Error('El checkout inicial está incompleto o tiene cambios')
+      state.workspaceReady = true
+      store.save(state)
+      log({ type: 'workspace', cwd: workspace.cwd, branch: workspace.branch })
+    }
+    stopMonitor = startScopeMonitor(workspace, allowed, {
+      onChange: files => log({ type: 'scope', files }),
+      onViolation: pauseForScope,
+      onError: error => requestStop('workspace', error.message),
+    })
+    const attemptTask = { ...task, steering: store.instructions() }
+    const result = await runAttempt({ task: attemptTask, workspace, agent, log, control, checkInterruption })
+    checkInterruption()
+    logOutcome(state, store, log, { type: 'review', ...result })
+    return 0
+  } catch (error) {
+    if (error instanceof ScopeError) pauseForScope(error.files)
+    else if (!abort.signal.aborted && state.workspaceReady) {
+      try {
+        const outside = changedFiles(workspace).filter(file => !allowed.has(file))
+        if (outside.length) pauseForScope(outside)
+      } catch (workspaceError) {
+        requestStop('workspace', workspaceError.message)
+      }
+    }
+    if (abort.signal.aborted) {
+      const { reason, message } = abort.signal.reason
+      logOutcome(state, store, log, { type: 'paused', reason, message })
+      return reason === 'operator' ? 0 : 1
+    }
+    logOutcome(state, store, log, { type: 'failed', message: error.message })
+    return 1
+  } finally {
+    clearInterval(pollPause)
+    stopMonitor?.()
+  }
+}
