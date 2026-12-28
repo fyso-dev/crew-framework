@@ -11,3 +11,5 @@
 `evolution-queue.test.mjs` covers restart, worker deadlines, dependency handoff, proof validation, correction limits and lesson revocation. The shared `fixtures/evolution-queue.mjs` exercises source and installed entry points. `tool-maker.test.mjs` checks demand-driven generation, offline reuse, data isolation and deactivation.
 
 `../crew-ui/insights.test.mjs` checks the usage insights against the synthetic project in `fixtures/insights-fixture.mjs` and its golden `fixtures/insights-expected.json`.
+
+`map.test.mjs` checks the [repository map](../INDEX.md): its paths exist, every tracked top-level folder is listed and it stays within 100 lines.
