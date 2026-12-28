@@ -52,6 +52,21 @@ Caso de aceptación para la propia Factory. Se autoriza modificar un test. El ag
 
 La prueba automática de supervisión reproduce el desvío con un agente silencioso, la interrupción del supervisor y una segunda reanudación concurrente. En un repositorio sintético, Luna recibió una corrección al reanudar y Sonnet produjo un cambio visible antes de terminar. El [README](README.md) describe el alcance del monitor y los controles disponibles.
 
+## Tareas de planificación y revisión
+
+La entrega se acepta cuando una sola ejecución de Crew permite seguir el plan, la implementación, los controles y la revisión desde la terminal. Esta lista registra el trabajo pendiente. El CLI actual recibe una tarea JSON por ejecución.
+
+| ID | Estado | Depende de | Tarea y criterio de aceptación |
+| --- | --- | --- | --- |
+| F01 | Lista | — | Definir el contrato de las etapas. Validar objetivo, criterios, alcance, proveedor y modelo por rol. Rechazar Astra y mantener la compatibilidad con las tareas JSON actuales. |
+| F02 | Pendiente | F01 | Planificar con Sol 6.2 en modo de lectura. Mostrar el plan en watch y esperar aprobación en modo supervisado antes de modificar archivos. |
+| F03 | Pendiente | F02 | Ejecutar el plan con Luna o Sonnet. Conservar el alcance aprobado, el ID de ejecución y los controles de pausa y reanudación. |
+| F04 | Pendiente | F03 | Identificar el candidato por su base y contenido, incluidos archivos nuevos. Asociar los controles a esa versión e invalidarlos al cambiar el contenido. |
+| F05 | Pendiente | F04 | Revisar con una sesión independiente de solo lectura. Registrar un veredicto y hallazgos verificables sobre el mismo candidato. |
+| F06 | Pendiente | F05 | Devolver hallazgos al implementador, repetir controles y revisión con un límite de intentos. Al agotarlo, pedir intervención y conservar el trabajo. |
+| F07 | Pendiente | F06 | Recuperar el ciclo tras una interrupción. Mostrar en status y watch etapa, modelo, intento y último resultado sin duplicar agentes. |
+| F08 | Pendiente | F07 | Probar el ciclo sobre Crew Factory. Provocar una observación, comprobar la corrección y verificar que la aprobación final corresponde al último candidato. |
+
 ## Orden de las entregas siguientes
 
 | Etapa | Prueba de que está terminada |
