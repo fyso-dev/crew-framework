@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs'
+import { captureCandidate, requireSameCandidate } from './candidate.js'
 import { planWithCodex } from './codex.js'
 import { resolveTask, logPlan, runAttempt, ScopeError } from './engine.js'
 import { continueRun, hasEvent, hasEvents, latestPhase, openRun, runIds } from './events.js'
@@ -231,6 +232,7 @@ async function executeAttempt({ root, store, state, agent, log }) {
     const attemptTask = { ...task, ...(workflow && { plan: state.plan }), steering: store.instructions() }
     const result = await runAttempt({ task: attemptTask, workspace, agent, log, control, checkInterruption })
     checkInterruption()
+    requireSameCandidate(result, captureCandidate(workspace))
     logOutcome(state, store, log, { type: 'review', ...result })
     return 0
   } catch (error) {

@@ -1,0 +1,97 @@
+import { createHash } from 'node:crypto'
+import { lstatSync, readFileSync, readlinkSync } from 'node:fs'
+import { join } from 'node:path'
+import { candidateInputs } from './git.js'
+
+function unsupported(path) {
+  return new Error('Unsupported candidate entry: ' + JSON.stringify(path))
+}
+
+function validatePath(path) {
+  if (path.split('/').some(part => ['', '.', '..', '.git'].includes(part.toLowerCase()))) {
+    throw unsupported(path)
+  }
+}
+
+function parseEntries(records, index) {
+  const entries = new Map()
+  for (const record of records) {
+    const separator = record.indexOf('\t')
+    const path = record.slice(separator + 1)
+    validatePath(path)
+    const [mode, second, third] = record.slice(0, separator).split(' ')
+    if (!['100644', '100755', '120000'].includes(mode) || (index && third !== '0')) {
+      throw unsupported(path)
+    }
+    entries.set(path, [mode, index ? second : third])
+  }
+  return entries
+}
+
+function workingEntry(cwd, path, format, untracked) {
+  const parts = path.split('/')
+  let full = cwd
+  let stat
+  try {
+    for (const [index, part] of parts.entries()) {
+      full = join(full, part)
+      stat = lstatSync(full, { bigint: true })
+      if (index < parts.length - 1 && !stat.isDirectory()) return null
+    }
+  } catch (error) {
+    if (!untracked && error.code === 'ENOENT') return null
+    throw error
+  }
+  // A directory can replace a deleted tracked file. Its files have their own entries.
+  if (stat.isDirectory() && !untracked) return null
+  const symlink = stat.isSymbolicLink()
+  if (!symlink && !stat.isFile()) throw unsupported(path)
+  const bytes = symlink ? readlinkSync(full, { encoding: 'buffer' }) : readFileSync(full)
+  const current = lstatSync(full, { bigint: true })
+  if (current.ino !== stat.ino || current.ctimeNs !== stat.ctimeNs) {
+    throw new Error('Candidate changed while being captured: ' + JSON.stringify(path))
+  }
+  const permissions = Number(stat.mode & 0o7777n)
+  const mode = symlink ? '120000' : permissions & 0o100 ? '100755' : '100644'
+  const object = createHash(format).update('blob ' + bytes.length + '\0').update(bytes).digest('hex')
+  const content = createHash('sha256').update(bytes).digest('hex')
+  return { mode, object, content, permissions, stamp: [String(stat.ino), String(stat.ctimeNs)] }
+}
+
+export function captureCandidate(workspace) {
+  const { base, cwd } = workspace
+  const { tree, index, format, stagedPaths, untracked } = candidateInputs(workspace)
+  const original = parseEntries(tree, false)
+  const staged = parseEntries(index, true)
+  const changedIndex = new Set(stagedPaths)
+  for (const path of staged.keys()) {
+    if (!original.has(path) && !changedIndex.has(path)) throw unsupported(path)
+  }
+  const newPaths = new Set(untracked)
+  const paths = [...new Set([...original.keys(), ...staged.keys(), ...newPaths])].sort()
+  const changes = []
+  const stamps = []
+  for (const path of paths) {
+    validatePath(path)
+    const [baseMode, baseObject] = original.get(path) ?? []
+    const entry = staged.get(path) ?? null
+    const working = workingEntry(cwd, path, format, newPaths.has(path))
+    const indexChanged = (entry?.[0] !== baseMode || entry?.[1] !== baseObject)
+    const worktreeChanged = working?.mode !== baseMode || working?.object !== baseObject
+    if (indexChanged || worktreeChanged) {
+      changes.push([path, entry, working && [working.mode, working.permissions, working.content]])
+      stamps.push(working?.stamp ?? null)
+    }
+  }
+  // The base supplies the old side. Each record encodes the index and on-disk sides.
+  const digest = createHash('sha256').update(JSON.stringify([1, base, changes])).digest('hex')
+  // Keep write detection separate from the durable, content-only identity.
+  return { candidate: { version: 1, base, digest }, files: changes.map(([path]) => path), stamps }
+}
+
+export function requireSameCandidate(expected, actual) {
+  if (expected.candidate.digest !== actual.candidate.digest ||
+      (expected.stamps && JSON.stringify(expected.stamps) !== JSON.stringify(actual.stamps))) {
+    throw new Error('Candidate changed during verification')
+  }
+}

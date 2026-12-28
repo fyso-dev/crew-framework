@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os'
 import { basename, delimiter, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { captureCandidate } from '../src/candidate.js'
 
+const verifyImplementation = "if (require('node:fs').readFileSync('app.txt', 'utf8') !== 'implemented') process.exit(1)"
 const cli = fileURLToPath(new URL('../bin/crew.js', import.meta.url))
 const fake = String.raw`
 const { appendFileSync, readFileSync, writeFileSync } = require('node:fs')
@@ -32,6 +34,7 @@ function run(prompt) {
   }
   if (scenario === 'scope' && readFileSync('app.txt', 'utf8') === 'baseline') writeFileSync('outside.txt', 'outside')
   writeFileSync('app.txt', 'implemented')
+  if (scenario === 'untracked') writeFileSync('new.bin', Buffer.from([0, 255]))
   emit(name === 'codex' ? { type: 'turn.completed' } : {
     type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.0312,
     usage: { input_tokens: 12, cache_read_input_tokens: 8, cache_creation_input_tokens: 5, output_tokens: 7 },
@@ -87,10 +90,10 @@ function fixture(t, scenario = 'success') {
   return {
     crew,
     git,
-    run(workflow = {}, id = 'flow') {
+    run(workflow = {}, id = 'flow', checkScript = verifyImplementation) {
       writeFileSync(contract, JSON.stringify({
-        id, title: 'Update app', files: ['app.txt'],
-        checks: [[process.execPath, '-e', "if (require('node:fs').readFileSync('app.txt', 'utf8') !== 'implemented') process.exit(1)"]],
+        id, title: 'Update app', files: scenario === 'untracked' ? ['app.txt', 'new.bin'] : ['app.txt'],
+        checks: [[process.execPath, '-e', checkScript]],
         workflow: { criteria: ['app.txt contains implemented'], ...workflow },
       }))
       return crew('run', contract)
@@ -229,3 +232,45 @@ for (const [scenario, diagnostic] of [
     assert.doesNotMatch(events(), /"type":"check"/)
   })
 }
+
+
+test('persists the checked candidate with untracked bytes in the final review', t => {
+  const { run, state, events } = fixture(t, 'untracked')
+  succeeded(run({ mode: 'auto' }))
+  const { workspace, outcome } = state()
+  const { candidate, files } = captureCandidate(workspace)
+  assert.deepEqual(files, ['app.txt', 'new.bin'])
+  assert.equal(outcome.type, 'review')
+  assert.deepEqual(outcome.candidate, candidate)
+  assert.equal(candidate.base, workspace.base)
+  const history = events().trim().split('\n').map(JSON.parse)
+  for (const type of ['check', 'checked', 'review']) {
+    assert.deepEqual(history.find(event => event.type === type).candidate, candidate)
+  }
+})
+
+for (const [scenario, path] of [['success', 'app.txt'], ['untracked', 'new.bin']]) {
+  test('rejects a successful check that mutates ' + path, t => {
+    const { run, state, events } = fixture(t, scenario)
+    const result = run({ mode: 'auto' }, 'flow',
+      'require("node:fs").appendFileSync(' + JSON.stringify(path) + ', "mutated")')
+    assert.equal(result.status, 1)
+    assert.equal(state().phase, 'failed')
+    assert.match(state().outcome.message, /Candidate changed during verification/)
+    assert.doesNotMatch(events(), /"type":"(?:checked|review)"/)
+  })
+}
+
+test('rejects a check that modifies a candidate file and restores its bytes', t => {
+  const { run, state, events } = fixture(t)
+  const result = run({ mode: 'auto' }, 'flow', [
+    'const fs = require("node:fs")',
+    'const original = fs.readFileSync("app.txt")',
+    'fs.writeFileSync("app.txt", "modified")',
+    'fs.writeFileSync("app.txt", original)',
+  ].join('\n'))
+  assert.equal(result.status, 1)
+  assert.equal(state().phase, 'failed')
+  assert.match(state().outcome.message, /Candidate changed during verification/)
+  assert.doesNotMatch(events(), /"type":"(?:checked|review)"/)
+})
