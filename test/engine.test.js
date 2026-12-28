@@ -62,19 +62,24 @@ test('rejects invalid contracts before creating a worktree', async t => {
 test('reports and passes the resolved model to the agent', async t => {
   const { run, task, events } = fixture(t)
   const cases = [
-    { id: 'default', model: undefined, expected: 'gpt-6.2-sol' },
-    { id: 'sol', model: 'gpt-6.2-sol', expected: 'gpt-6.2-sol' },
-    { id: 'luna', model: 'gpt-6-luna', expected: 'gpt-6-luna' },
+    { id: 'default', expectedProvider: 'codex', expectedModel: 'gpt-6.2-sol' },
+    { id: 'sol', provider: 'codex', model: 'gpt-6.2-sol', expectedProvider: 'codex', expectedModel: 'gpt-6.2-sol' },
+    { id: 'luna', provider: 'codex', model: 'gpt-6-luna', expectedProvider: 'codex', expectedModel: 'gpt-6-luna' },
+    { id: 'sonnet', provider: 'claude', expectedProvider: 'claude', expectedModel: 'sonnet' },
+    { id: 'opus', provider: 'claude', model: 'opus', expectedProvider: 'claude', expectedModel: 'opus' },
+    { id: 'haiku', provider: 'claude', model: 'haiku', expectedProvider: 'claude', expectedModel: 'haiku' },
   ]
-  for (const { id, model, expected } of cases) {
+  for (const { id, provider, model, expectedProvider, expectedModel } of cases) {
     events.length = 0
     const agent = async ({ cwd, task: resolvedTask }) => {
-      assert.equal(resolvedTask.model, expected)
+      assert.equal(resolvedTask.provider, expectedProvider)
+      assert.equal(resolvedTask.model, expectedModel)
       writeFileSync(join(cwd, 'app.js'), 'updated')
     }
-    await run({ task: { ...task, id, model }, agent })
+    await run({ task: { ...task, id, provider, model }, agent })
     assert.equal(events[0].type, 'plan')
-    assert.equal(events[0].model, expected)
+    assert.equal(events[0].provider, expectedProvider)
+    assert.equal(events[0].model, expectedModel)
     assert.equal(events[1].type, 'workspace')
   }
 })
@@ -85,8 +90,14 @@ test('rejects unsupported and invalid models before creating a worktree', async 
     cwd: root, encoding: 'utf8'
   })
   const initialWorktrees = worktrees()
-  for (const model of ['gpt-6-astra', 'gpt-6', '', null, 42]) {
+  for (const model of ['gpt-6-astra', 'gpt-6', 'sonnet', '', null, 42]) {
     await assert.rejects(run({ task: { ...task, model } }), /Modelo de Codex inválido/)
+  }
+  for (const model of ['gpt-6.2-sol', 'fable', '', null]) {
+    await assert.rejects(run({ task: { ...task, provider: 'claude', model } }), /Modelo de Claude inválido/)
+  }
+  for (const provider of ['other', 'constructor', '', null]) {
+    await assert.rejects(run({ task: { ...task, provider } }), /Proveedor inválido/)
   }
   assert.deepEqual(events, [])
   assert.equal(worktrees(), initialWorktrees)

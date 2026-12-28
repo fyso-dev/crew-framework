@@ -1,10 +1,12 @@
 # Crew Factory
 
-Crew ejecuta una tarea local de desarrollo con Codex en una rama y un worktree separados. Muestra la actividad, comprueba el alcance de los cambios y ejecuta los controles del proyecto. La entrega queda disponible para revisión humana.
+Crew ejecuta una tarea local de desarrollo con Codex o Claude Code en una rama y un worktree separados. Muestra la actividad, comprueba el alcance de los cambios y ejecuta los controles del proyecto. La entrega queda disponible para revisión humana.
+
+La [visión del proyecto](VISION.md) describe la dirección de Crew Factory.
 
 ## Primer uso
 
-Requiere Git, Node.js 22 o superior y Codex CLI autenticado. Ejecutá `npm link` para instalar el comando si el nombre `crew` está disponible. También podés usar `node bin/crew.js` desde este repositorio.
+Requiere Git, Node.js 22 o superior y el CLI autenticado del proveedor elegido en el `PATH`. Ejecutá `npm link` para instalar el comando si el nombre `crew` está disponible. También podés usar `node bin/crew.js` desde este repositorio.
 
 En un proyecto Git con al menos un commit, prepará un archivo JSON local de confianza. Por ejemplo, para desarrollar Crew:
 
@@ -26,7 +28,16 @@ crew status
 crew watch watch-help
 ```
 
-Cada ejecución necesita un ID nuevo. Crew usa `gpt-6.2-sol` (Sol) por defecto. El campo opcional `model` acepta `gpt-6.2-sol` o `gpt-6-luna` (Luna). El evento `plan` muestra el modelo que Crew envía a Codex. Los demás valores se rechazan antes de crear el worktree. La base es el HEAD local confirmado. El agente recibe el objetivo y las rutas permitidas. Los controles se ejecutan como comandos locales con tus permisos, por lo que debés revisar el JSON y confiar en el código antes de correrlo.
+Cada ejecución necesita un ID nuevo. El evento `plan` muestra los valores de `provider` y `model` que Crew selecciona. Los valores inválidos se rechazan antes de crear el worktree.
+
+| `provider` | `model` por defecto | Otros modelos admitidos |
+| --- | --- | --- |
+| `codex` (predeterminado) | `gpt-6.2-sol` | `gpt-6-luna` |
+| `claude` | `sonnet` | `opus`, `haiku` |
+
+Para usar Claude, agregá `"provider": "claude"` a la tarea. `model` es opcional. Requiere una sesión local de Claude.ai iniciada con `claude auth login` y una versión con los flags de ejecución restringida que usa Crew, comprobados con Claude Code 2.1.358. La disponibilidad de los alias depende de la cuenta. Crew ejecuta Claude en el worktree con herramientas de lectura y edición de archivos. Crew registra la falla si el proveedor no completa la tarea.
+
+La base es el HEAD local confirmado. El agente recibe el objetivo y las rutas permitidas. Los controles se ejecutan como comandos locales con tus permisos, por lo que debés revisar el JSON y confiar en el código antes de correrlo.
 
 ## Revisar un resultado
 
@@ -38,4 +49,4 @@ El control de alcance compara las rutas exactas que informa Git al finalizar el 
 
 `npm test` ejecuta pruebas locales sin consumir inferencia. `tasks/cli-test.json` conserva la primera tarea que generó las pruebas del CLI, ya integradas. Para nuevas tareas, elegí un objetivo pendiente y un ID propio.
 
-La CLI conecta el motor con Git, Codex y el registro de eventos. El motor recibe el agente como función y usa los controles del proyecto. El alcance actual es una tarea local en un repositorio por ejecución.
+La CLI conecta el motor con Git, los proveedores y el registro de eventos. El motor recibe el agente como función y usa los controles del proyecto. El alcance actual es una tarea local en un repositorio por ejecución.

@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { runTask } from '../src/engine.js'
 import { codex } from '../src/codex.js'
+import { claude } from '../src/claude.js'
 import { openRun, showRuns, watchRun } from '../src/events.js'
 
 const help = `Crew Factory
@@ -14,6 +15,9 @@ Uso: crew <comando>
   watch <id>         Seguir una ejecución hasta que termine
   -h, --help         Mostrar esta ayuda
   -v, --version      Mostrar la versión`
+
+const agents = { codex, claude }
+const runAgent = input => agents[input.task.provider](input)
 
 async function main(args) {
   const [command, input] = args
@@ -35,7 +39,7 @@ async function main(args) {
   const task = JSON.parse(readFileSync(input, 'utf8'))
   const log = openRun(state, task.id)
   try {
-    const result = await runTask({root:gitPath('--show-toplevel'), task, agent:codex, log})
+    const result = await runTask({root:gitPath('--show-toplevel'), task, agent:runAgent, log})
     log({type:'review', ...result})
   } catch (error) {
     log({type:'failed', message:error.message})

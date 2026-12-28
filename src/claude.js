@@ -1,0 +1,72 @@
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { runAgentProcess, taskPrompt } from './agent-process.js'
+
+const execFileAsync = promisify(execFile)
+const restrictions = ['--restricted', '--strict-mcp-config']
+
+function subscriptionEnvironment() {
+  const env = { ...process.env }
+  const externalAuth = [
+    'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR',
+    'CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR', 'CLAUDE_CODE_USE_BEDROCK',
+    'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_MANTLE',
+    'CLAUDE_CODE_USE_ANTHROPIC_AWS', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD',
+  ]
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('ANTHROPIC_') || externalAuth.includes(key)) delete env[key]
+  }
+  env.CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK = '1'
+  env.CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK = '1'
+  return env
+}
+
+async function requireSubscription(cwd, env) {
+  let auth
+  try {
+    const { stdout } = await execFileAsync('claude', [...restrictions, 'auth', 'status', '--json'], {
+      cwd, env, timeout: 10_000, maxBuffer: 64 * 1024,
+    })
+    auth = JSON.parse(stdout)
+  } catch (error) {
+    if (error.code === 'ENOENT') throw new Error('No se encontró Claude Code CLI en PATH')
+    if (error.code !== 1) throw new Error('No se pudo verificar la sesión de Claude Code')
+  }
+  if (auth?.loggedIn !== true || auth.authMethod !== 'claude.ai' || auth.apiProvider !== 'firstParty') {
+    throw new Error('Claude requiere una sesión local de Claude.ai. Usá claude auth login.')
+  }
+}
+
+export async function claude({ cwd, task, log }) {
+  const env = subscriptionEnvironment()
+  await requireSubscription(cwd, env)
+  const args = [
+    ...restrictions, '--print', '--output-format', 'stream-json', '--verbose',
+    '--permission-mode', 'acceptEdits', '--permission-prompts', 'none',
+    '--no-session-persistence', '--no-chrome', '--tools', 'Read,Edit,Write,Glob,Grep',
+    '--disallowed-tools', 'mcp__*', '--model', task.model,
+  ]
+  let completed = false
+  await runAgentProcess({
+    command: 'claude', name: 'Claude', args, cwd, env, prompt: taskPrompt(task),
+    onEvent(event) {
+      if (event.type === 'system' && event.subtype === 'init') {
+        const model = typeof event.model === 'string' && /^claude-[a-z0-9.-]+$/i.test(event.model)
+          ? ' · ' + event.model : ''
+        log({ type: 'activity', message: 'Claude inició la tarea' + model })
+      }
+      if (event.type === 'assistant' && Array.isArray(event.message?.content) &&
+          event.message.content.some(item => item.type === 'tool_use' && ['Edit', 'Write'].includes(item.name))) {
+        log({ type: 'activity', message: 'Claude está editando archivos' })
+      }
+      if (event.type === 'result') {
+        if (event.subtype !== 'success' || event.is_error !== false) {
+          throw new Error('Claude informó que falló la tarea')
+        }
+        completed = true
+      }
+    },
+  })
+  if (!completed) throw new Error('Claude finalizó sin confirmar la tarea')
+  log({ type: 'activity', message: 'Claude terminó la tarea' })
+}

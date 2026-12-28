@@ -7,7 +7,7 @@ function display(line) {
   const { time, id, type, title, files, branch, cwd, command, message } = event
   let detail = message
   switch (type) {
-    case 'plan': detail = [title, JSON.stringify(files), event.model || 'modelo por defecto'].join(' · '); break
+    case 'plan': detail = [title, JSON.stringify(files), event.provider, event.model || 'modelo por defecto'].filter(Boolean).join(' · '); break
     case 'workspace': detail = branch + ' · ' + cwd; break
     case 'scope': detail = files.join(', '); break
     case 'check': detail = command.join(' '); break
