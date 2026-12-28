@@ -41,8 +41,10 @@ test('a parent project shows only the Claude sessions its own records bind to it
   await writeJson(join(area(state), 'jobs.json'), {workspace:await realpath(parent), sessions:[id('3')], jobs:[]})
   await recordSession(join(child, '.crew'), 'child-work', 'dev', id('6'))
 
-  const saved = {CREW_UI_PORT:process.env.CREW_UI_PORT, CLAUDE_CONFIG_DIR:process.env.CLAUDE_CONFIG_DIR}
-  Object.assign(process.env, {CREW_UI_PORT:'0', CLAUDE_CONFIG_DIR:config})
+  const saved = {CREW_UI_PORT:process.env.CREW_UI_PORT, CLAUDE_CONFIG_DIR:process.env.CLAUDE_CONFIG_DIR,
+    CREW_THREAD_SUMMARIES:process.env.CREW_THREAD_SUMMARIES}
+  // Summaries are written in the background, after the server closes, and by the real CLI when one is installed.
+  Object.assign(process.env, {CREW_UI_PORT:'0', CLAUDE_CONFIG_DIR:config, CREW_THREAD_SUMMARIES:'0'})
   t.after(async () => {
     for (const [name, value] of Object.entries(saved)) value === undefined ? delete process.env[name] : process.env[name] = value
     await rm(root, {recursive:true, force:true})

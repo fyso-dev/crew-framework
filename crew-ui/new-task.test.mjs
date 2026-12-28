@@ -11,6 +11,7 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {fileURLToPath} from 'node:url'
 
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
+import {untilLockRecorded} from '../tests/fixtures/launch-drain.mjs'
 
 import {withTaskClaim} from './flow-policy.mjs'
 import {discardDesign, flowViews, recordBrowserDecisions, startFlow} from './flows.mjs'
@@ -72,7 +73,7 @@ function fakeOrigin({project = 'ETP'} = {}) {
 const worktreeScript = `#!/usr/bin/env bash
 set -euo pipefail
 workspace="$(cd "$(dirname "$0")/.." && pwd -P)"
-echo "$1" >> "$workspace/worktree.log"
+${untilLockRecorded('$workspace/.crew')}echo "$1" >> "$workspace/worktree.log"
 [[ ! -e "$workspace/worktree-fails" ]] || { echo 'worktree: could not merge' >&2; exit 2; }
 mkdir -p "$workspace/worktrees/$1"
 git init -q "$workspace/worktrees/$1"
