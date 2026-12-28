@@ -1,0 +1,63 @@
+# Crew Factory · Versión objetivo
+
+Una persona habilita una issue, puede ver y corregir el rumbo durante el desarrollo y recibe una entrega con uno o varios PR revisados y verificados. La persona decide el merge.
+
+El primer cliente es la propia Factory. El siguiente es la migración incremental de Crew UI. Etendo servirá para verificar el caso de Jira con varios repositorios y lenguajes.
+
+## Punto de partida
+
+La primera versión opera desde la terminal. Lee una tarea JSON local de confianza, crea un worktree desde HEAD, invoca un agente, comprueba los archivos visibles para Git y ejecuta los controles locales. Conserva un registro de eventos y deja el trabajo para revisión manual. El [README](README.md) describe los comandos disponibles. Las secciones siguientes describen el destino y cómo llegar.
+
+## Recorrido deseado
+
+1. **Habilitar.** Una etiqueta en GitHub o una transición configurada en Jira habilita la tarea. El motor reserva una ejecución por origen, proyecto, identificador y revisión. Una notificación repetida recupera la ejecución existente.
+2. **Planificar.** El agente publica objetivo, criterios de aceptación, estrategia, repositorios, archivos previstos, controles y presupuesto. Si falta una decisión de producto, formula una pregunta concreta. En modo supervisado espera aprobación del plan.
+3. **Preparar.** El motor fija el commit base de cada repositorio y prepara worktrees aislados. Respeta dependencias, capacidad y exclusión de trabajo incompatible.
+4. **Implementar.** Cada worker recibe un objetivo acotado y el contexto necesario. El operador ve acciones y cambios reales mientras ocurren. Una ampliación de alcance requiere una decisión antes de continuar.
+5. **Verificar.** El motor ejecuta controles por repositorio y de integración sobre el conjunto. Entrega al worker el error reproducible y conserva la evidencia. Limita reintentos y escala errores repetidos.
+6. **Revisar.** Un agente independiente compara el candidato, los criterios y las pruebas. Los hallazgos vuelven al implementador. Cada cambio invalida las aprobaciones afectadas.
+7. **Entregar.** Con permiso de publicación, Crew crea o actualiza los PR vinculados a la tarea y espera la CI requerida. Declara la entrega lista cuando todos los PR corresponden a los commits revisados, sus bases siguen siendo válidas y pasan los controles. Si falla una publicación parcial, reanuda los PR pendientes sin duplicar los existentes.
+
+## Una fábrica pequeña
+
+| Responsable | Decisiones y trabajo |
+| --- | --- |
+| Persona | Objetivo, permisos, excepciones de alcance, aceptación y merge. |
+| Motor | Dependencias, reservas, ejecución, presupuestos, verificaciones, reintentos, evidencia y recuperación. |
+| Agentes | Interpretación, diseño, implementación, diagnóstico y revisión independiente. |
+
+El núcleo opera sobre **proyecto → tarea → ejecución → entrega**. Una tarea puede abarcar varios repositorios. Cada intento registra las bases, el plan vigente, los cambios y los resultados de cada control. La entrega agrupa los PR y explicita el orden de integración.
+
+El núcleo define los contratos. Los adaptadores traducen GitHub o Jira, preparan worktrees, invocan Codex o Claude y publican cambios. Cada proyecto declara sus comandos de verificación y directorios de trabajo. Un adaptador especializado se justifica cuando los scripts del proyecto resultan insuficientes.
+
+GitHub o Jira conservan el backlog. Git conserva el código. Crew registra el estado de ejecución y la evidencia local. La primera interfaz es la CLI. La futura interfaz basada en Crew UI consumirá los mismos eventos y operaciones. Evaluaremos SQLite o un orquestador externo cuando la concurrencia o la recuperación lo exijan.
+
+## Modelos y costos
+
+- Usar software convencional para los controles reproducibles, la espera de CI y el seguimiento de estado.
+- Empezar con GPT-6 Luna para tareas acotadas con buenas pruebas y GPT-6.2 Sol para arquitectura, incertidumbre y revisión compleja. Excluir Astra.
+- Permitir Claude desde la suscripción local, con Sonnet como opción inicial. Seleccionar proveedor y modelo por rol y respetar la selección explícita. Registrar el modelo solicitado y el efectivo cuando esté disponible.
+- Escalar cuando se repita el mismo fallo de razonamiento. Tratar por separado problemas de autenticación, infraestructura y disponibilidad. Pedir decisión antes de exceder los límites autorizados.
+- Comparar tiempo por entrega, éxito al primer intento, retrabajo, intervenciones y tokens por rol. Calcular costo por entrega aceptada solo cuando haya datos de precio fiables.
+
+## Próxima entrega · Detectar y corregir desvíos a tiempo
+
+Caso de aceptación para la propia Factory. Se autoriza modificar un test. El agente empieza a tocar también el motor. La persona tiene que enterarse durante el trabajo y poder corregirlo antes de seguir gastando tiempo.
+
+- [ ] Mostrar en `crew watch <id>` el alcance aprobado, proveedor, modelo y rutas modificadas. Comparar con Git mientras trabaja el agente, incluso cuando el proveedor omite eventos.
+- [ ] Ante un cambio fuera de alcance, registrar la ruta, detener el avance en el primer punto seguro y conservar el worktree. Distinguir una pausa solicitada de una pausa confirmada.
+- [ ] Permitir `crew pause`, `crew steer` y `crew resume` por ID. Persistir la instrucción, mantener el alcance aprobado y retomar desde el trabajo existente. Si el proveedor exige iniciar otra sesión, registrar el nuevo intento.
+- [ ] Sobrevivir a un reinicio sin duplicar agentes, perder las instrucciones ni marcar como verificado un intento incompleto.
+- [ ] Probar el desvío con un agente local simulado, verificar que el observador lo ve antes de que termine y que no se ejecutan controles de entrega hasta resolverlo. Repetir una tarea real con cada proveedor.
+
+## Orden de las entregas siguientes
+
+| Etapa | Prueba de que está terminada |
+| --- | --- |
+| Planificación y revisión | Sol planifica, un worker implementa y un revisor independiente valida el mismo candidato. Un hallazgo provoca corrección y nueva verificación. |
+| GitHub de punta a punta | Una issue habilitada produce un único PR listo para aprobación, incluso si se reinicia Crew mientras espera CI. |
+| Jira y varios repositorios | Una tarea genera dos PR coordinados y una prueba de integración. Un fallo en cualquiera mantiene la entrega pendiente. |
+| Optimización | Con tareas comparables, medir qué combinación de modelos reduce el costo total manteniendo los criterios de aceptación. |
+| Crew UI | La terminal y el panel muestran el mismo estado y permiten intervenir en la misma ejecución. |
+
+Cada entrega debe resolver una necesidad observada y poder comprobarse en el propio proyecto. Las nuevas dependencias y componentes se justifican con esa prueba.
