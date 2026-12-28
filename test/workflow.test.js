@@ -28,11 +28,14 @@ function run(prompt) {
       emit({ type: 'item.completed', item: { type: 'agent_message', text: 'private interim message' } })
       emit({ type: 'item.completed', item: { type: 'agent_message', text: 'Inspect then update app.txt.' } })
     }
-    return emit({ type: 'turn.completed' })
+    return emit({ type: 'turn.completed', usage: { input_tokens: 100, cached_input_tokens: 40, output_tokens: 10 } })
   }
   if (scenario === 'scope' && readFileSync('app.txt', 'utf8') === 'baseline') writeFileSync('outside.txt', 'outside')
   writeFileSync('app.txt', 'implemented')
-  emit(name === 'codex' ? { type: 'turn.completed' } : { type: 'result', subtype: 'success', is_error: false })
+  emit(name === 'codex' ? { type: 'turn.completed' } : {
+    type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.0312,
+    usage: { input_tokens: 12, cache_read_input_tokens: 8, cache_creation_input_tokens: 5, output_tokens: 7 },
+  })
 }
 if (args.includes('auth')) {
   run('')
@@ -146,7 +149,7 @@ test('supervised workflow persists a clean plan and starts the worker only after
 })
 
 test('auto workflow plans with Codex and uses the configured Claude worker', t => {
-  const { run, calls, state, events } = fixture(t)
+  const { crew, run, calls, state, events } = fixture(t)
   succeeded(run({ mode: 'auto', worker: { provider: 'claude' } }))
   const [planner, auth, worker] = calls()
   assert.ok(planner.args.includes('read-only'))
@@ -157,6 +160,11 @@ test('auto workflow plans with Codex and uses the configured Claude worker', t =
   assert.equal(worker.cwd, planner.cwd)
   assert.equal(state().phase, 'review')
   assert.doesNotMatch(events(), /awaiting-approval/)
+  const usage = succeeded(crew('usage', 'flow'))
+  assert.match(usage, /codex\/gpt-6\.2-sol\s+100\s+40\s+10\s+—/)
+  assert.match(usage, /claude\/sonnet\s+25\s+8\s+7\s+0\.0312/)
+  assert.match(usage, /REGISTRADO\s+125\s+48\s+17\s+0\.0312/)
+  assert.equal(crew('usage', '../invalid').status, 1)
 })
 
 for (const maxAttempts of [1, 2]) {

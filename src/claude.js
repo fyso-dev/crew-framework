@@ -1,3 +1,4 @@
+import { recordUsage } from './usage.js'
 import { runAgentProcess, taskPrompt } from './agent-process.js'
 
 import { spawnGroup } from './process-group.js'
@@ -77,6 +78,7 @@ export async function claude({ cwd, task, log, control }) {
         log({ type: 'activity', message: 'Claude está editando archivos' })
       }
       if (event.type === 'result') {
+        if (!completed) recordUsage(log, 'claude', event)
         if (event.subtype !== 'success' || event.is_error !== false) {
           throw new Error('Claude informó que falló la tarea')
         }

@@ -203,7 +203,7 @@ async function executeAttempt({ root, store, state, agent, log }) {
     if (workflow && !state.workerAttempts) requireCleanWorkspace(workspace)
     if (workflow && !state.plan) {
       checkInterruption()
-      const plan = await planWithCodex({ cwd: workspace.cwd, task: { ...task, steering: store.instructions() }, control })
+      const plan = await planWithCodex({ log, cwd: workspace.cwd, task: { ...task, steering: store.instructions() }, control })
       checkInterruption()
       requireCleanWorkspace(workspace)
       state.plan = plan

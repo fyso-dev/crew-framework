@@ -58,14 +58,27 @@ La entrega se acepta cuando una sola ejecución de Crew permite seguir el plan, 
 
 | ID | Estado | Depende de | Tarea y criterio de aceptación |
 | --- | --- | --- | --- |
-| F01 | Lista | — | Definir el contrato de las etapas. Validar objetivo, criterios, alcance, proveedor y modelo por rol. Rechazar Astra y mantener la compatibilidad con las tareas JSON actuales. |
-| F02 | Pendiente | F01 | Planificar con Sol 6.2 en modo de lectura. Mostrar el plan en watch y esperar aprobación en modo supervisado antes de modificar archivos. |
-| F03 | Pendiente | F02 | Ejecutar el plan con Luna o Sonnet. Conservar el alcance aprobado, el ID de ejecución y los controles de pausa y reanudación. |
-| F04 | Pendiente | F03 | Identificar el candidato por su base y contenido, incluidos archivos nuevos. Asociar los controles a esa versión e invalidarlos al cambiar el contenido. |
+| F01 | Verificada | — | Definir el contrato de las etapas. Validar objetivo, criterios, alcance, proveedor y modelo por rol. Rechazar Astra y mantener la compatibilidad con las tareas JSON actuales. |
+| F02 | Verificada | F01 | Planificar con Sol 6.2 en modo de lectura. Mostrar el plan en watch y esperar aprobación en modo supervisado antes de modificar archivos. |
+| F03 | Verificada | F02 | Ejecutar el plan con Luna o Sonnet. Conservar el alcance aprobado, el ID de ejecución y los controles de pausa y reanudación. |
+| F04 | Lista | F03 | Identificar el candidato por su base y contenido, incluidos archivos nuevos. Asociar los controles a esa versión e invalidarlos al cambiar el contenido. |
 | F05 | Pendiente | F04 | Revisar con una sesión independiente de solo lectura. Registrar un veredicto y hallazgos verificables sobre el mismo candidato. |
 | F06 | Pendiente | F05 | Devolver hallazgos al implementador, repetir controles y revisión con un límite de intentos. Al agotarlo, pedir intervención y conservar el trabajo. |
 | F07 | Pendiente | F06 | Recuperar el ciclo tras una interrupción. Mostrar en status y watch etapa, modelo, intento y último resultado sin duplicar agentes. |
 | F08 | Pendiente | F07 | Probar el ciclo sobre Crew Factory. Provocar una observación, comprobar la corrección y verificar que la aprobación final corresponde al último candidato. |
+
+## Cola de tareas propuesta
+
+La cola será un proceso local de Crew. El operador la inicia una vez y puede cerrar el chat. La primera versión procesará una tarea por vez en cada repositorio. El proceso espera eventos y vuelve a consultar el estado al arrancar o al recibir una señal. La selección de tareas y el avance entre etapas se resuelven con reglas, sin invocar a un modelo.
+
+1. **Admisión.** Leer tareas habilitadas con ID, revisión, prioridad, dependencias y contrato de ejecución. Rechazar IDs repetidos, referencias inexistentes y ciclos antes de iniciar trabajo.
+2. **Selección.** Entre las tareas cuyas dependencias estén aceptadas y presentes en la base de Git, elegir por prioridad y luego por orden de entrada. Registrar la reserva exclusiva por repositorio, ID y revisión antes de lanzar el trabajo.
+3. **Ejecución.** Usar el motor de `crew run`. El plan supervisado espera una aprobación explícita. El plan automático puede pasar al worker dentro del alcance autorizado. El motor ejecuta los controles y registra los resultados. La cola solo invoca IA en las etapas que la requieren.
+4. **Entrega.** El estado `review` significa que el cambio está disponible para revisión. La cola libera dependientes cuando se acepta la versión verificada y el commit resultante está en la base que usarán. El merge sigue bajo control humano.
+5. **Espera y recuperación.** Una pausa, un desvío, una aprobación pendiente o un fallo bloquean esa tarea y sus dependientes. Las independientes pueden avanzar. Ante un reinicio, reconciliar la reserva con el supervisor y su último evento persistido. Reanudar desde el último punto seguro o pedir intervención si hay dudas sobre un proceso activo. Reintentar únicamente fallos transitorios con límite y demora.
+6. **Visibilidad.** Publicar cada transición en `crew watch` con tarea, etapa, motivo y condición para avanzar. Al quedar sin trabajo elegible, esperar cambios sin usar tokens.
+
+**Prueba de aceptación de la cola.** A y C están listas. B depende de A. Si A espera aprobación, C avanza y B queda bloqueada. Reiniciar la cola durante C conserva una sola ejecución. Al aceptar e integrar A, B arranca una vez desde una base que contiene ese cambio, sin que una IA deba ordenar el avance.
 
 ## Orden de las entregas siguientes
 

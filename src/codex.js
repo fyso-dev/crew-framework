@@ -1,3 +1,4 @@
+import { recordUsage } from './usage.js'
 import { runAgentProcess, taskBrief, taskPrompt } from './agent-process.js'
 
 function activity(event) {
@@ -26,7 +27,10 @@ export async function codex({ cwd, task, log, control }) {
     command: 'codex', name: 'Codex', args, cwd, control, prompt: taskPrompt(task),
     onEvent(event) {
       if (event.type === 'turn.failed') throw new Error('Codex informó que falló la tarea')
-      if (event.type === 'turn.completed') completed = true
+      if (event.type === 'turn.completed' && !completed) {
+        recordUsage(log, 'codex', event)
+        completed = true
+      }
       const message = activity(event)
       if (message) log({ type: 'activity', message })
     },
@@ -34,7 +38,7 @@ export async function codex({ cwd, task, log, control }) {
   if (!completed) throw new Error('Codex finalizó sin confirmar la tarea')
 }
 
-export async function planWithCodex({ cwd, task, control }) {
+export async function planWithCodex({ cwd, task, control, log }) {
   const { provider, model, sandbox } = task.workflow.planner
   const args = ['exec', '--sandbox', sandbox, '--ephemeral', '--json', '--model=' + model, '-']
   const prompt = [
@@ -51,7 +55,10 @@ export async function planWithCodex({ cwd, task, control }) {
     command: provider, name: 'Codex', args, cwd, control, prompt,
     onEvent(event) {
       if (event.type === 'turn.failed') throw new Error('Codex informó que falló la planificación')
-      if (event.type === 'turn.completed') completed = true
+      if (event.type === 'turn.completed' && !completed) {
+        recordUsage(log, 'codex', event)
+        completed = true
+      }
       if (event.type === 'item.completed' && event.item?.type === 'agent_message' &&
           event.item.phase !== 'commentary') {
         const message = event.item.text

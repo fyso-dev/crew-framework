@@ -63,7 +63,7 @@ export function continueRun(directory, id, { display: show = true } = {}) {
   }
 }
 
-function events(directory, id) {
+export function events(directory, id) {
   try {
     // A writer may still be appending the last event.
     return readFileSync(pathFor(directory, id), 'utf8').split('\n').slice(0, -1).flatMap(line => {

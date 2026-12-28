@@ -58,6 +58,12 @@ En modo `supervised` (predeterminado), `crew run` deja el plan pendiente y `crew
 
 `maxAttempts` limita las sesiones del worker, incluidas las que inicia `crew resume`. Acepta enteros del 1 al 5 y su valor predeterminado es 2.
 
+## Ver el consumo
+
+Usá `crew usage` para ver el repositorio, `crew usage <id>` para una tarea y `crew usage --watch` para seguir los cambios en otra terminal. Podés combinar el ID con `--watch`. Ctrl+C cierra la vista.
+
+Cada fila corresponde a una planificación o un intento de implementación. Los datos llegan cuando el proveedor emite el resultado del turno. Entrada incluye la caché leída y las escrituras de caché informadas por Claude. El total suma únicamente valores registrados. El guion indica datos pendientes o ausentes, por ejemplo en ejecuciones anteriores o interrumpidas. Los USD son estimaciones del CLI cuando las informa. La facturación de tu suscripción se consulta con el proveedor.
+
 ## Supervisar una ejecución
 
 `crew watch` sigue las ejecuciones del repositorio Git actual hasta Ctrl+C. `crew watch <id>` reproduce los eventos de una ejecución y espera una aprobación pendiente, pausa, interrupción, falla o entrega para revisión. El plan muestra el proveedor, el modelo y los archivos autorizados. Crew consulta Git mientras trabaja el agente y registra las rutas modificadas aunque el proveedor no emita eventos. `crew status` muestra el último progreso o estado de cada ejecución.

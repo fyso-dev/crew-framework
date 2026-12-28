@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { codex } from '../src/codex.js'
 import { claude } from '../src/claude.js'
+import { showUsage } from '../src/usage.js'
 import { showRuns, watchRun } from '../src/events.js'
 import { approveRun, diffRun, pauseRun, recoverRuns, resumeRun, startRun, steerRun } from '../src/supervisor.js'
 
@@ -12,6 +13,7 @@ const help = `Crew Factory
 Uso: crew <comando>
   run <tarea.json>   Ejecutar una tarea local de confianza desde HEAD
   status             Mostrar el último evento de cada ejecución
+  usage [id] [--watch]  Ver tokens y costos informados por tarea y modelo
   watch [id]         Seguir todas las ejecuciones o una por ID
   approve <id>       Aprobar el plan e iniciar la implementación
   pause <id>         Solicitar una pausa
@@ -34,13 +36,14 @@ async function main(args) {
     return console.log(JSON.parse(readFileSync(manifest, 'utf8')).version)
   }
   const arity = new Map([
-    ['run', [2]], ['status', [1]], ['watch', [1, 2]], ['pause', [2]],
+    ['run', [2]], ['status', [1]], ['usage', [1, 2, 3]], ['watch', [1, 2]], ['pause', [2]],
     ['steer', [3]], ['resume', [2]], ['approve', [2]], ['diff', [2]],
   ])
   if (!arity.get(command)?.includes(args.length)) throw Error('Uso inválido. Consultá crew --help.')
 
   const gitPath = (...flags) => execFileSync('git', ['rev-parse', ...flags], { encoding: 'utf8' }).trim()
   const directory = resolve(gitPath('--git-common-dir'), 'crew-runs')
+  if (command === 'usage') return showUsage(directory, args.slice(1))
   const root = gitPath('--show-toplevel')
   if (command === 'status') {
     await recoverRuns(directory)
