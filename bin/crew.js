@@ -5,7 +5,7 @@ import { resolve } from 'node:path'
 import { codex } from '../src/codex.js'
 import { claude } from '../src/claude.js'
 import { showRuns, watchRun } from '../src/events.js'
-import { diffRun, pauseRun, recoverRuns, resumeRun, startRun, steerRun } from '../src/supervisor.js'
+import { approveRun, diffRun, pauseRun, recoverRuns, resumeRun, startRun, steerRun } from '../src/supervisor.js'
 
 const help = `Crew Factory
 
@@ -13,6 +13,7 @@ Uso: crew <comando>
   run <tarea.json>   Ejecutar una tarea local de confianza desde HEAD
   status             Mostrar el último evento de cada ejecución
   watch [id]         Seguir todas las ejecuciones o una por ID
+  approve <id>       Aprobar el plan e iniciar la implementación
   pause <id>         Solicitar una pausa
   steer <id> <texto> Guardar una instrucción para el próximo intento
   resume <id>        Retomar el trabajo existente en el worktree
@@ -34,7 +35,7 @@ async function main(args) {
   }
   const arity = new Map([
     ['run', [2]], ['status', [1]], ['watch', [1, 2]], ['pause', [2]],
-    ['steer', [3]], ['resume', [2]], ['diff', [2]],
+    ['steer', [3]], ['resume', [2]], ['approve', [2]], ['diff', [2]],
   ])
   if (!arity.get(command)?.includes(args.length)) throw Error('Uso inválido. Consultá crew --help.')
 
@@ -49,7 +50,9 @@ async function main(args) {
   if (command === 'pause') return pauseRun(directory, input)
   if (command === 'steer') return steerRun(directory, input, instruction)
   if (command === 'diff') return diffRun(directory, root, input)
-  if (command === 'resume') {
+  if (command === 'approve') {
+    process.exitCode = await approveRun({ directory, root, id: input, agent: runAgent })
+  } else if (command === 'resume') {
     process.exitCode = await resumeRun({ directory, root, id: input, agent: runAgent })
   } else {
     const task = JSON.parse(readFileSync(input, 'utf8'))

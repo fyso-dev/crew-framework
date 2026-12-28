@@ -1,10 +1,6 @@
 import { spawnGroup } from './process-group.js'
 import { changedFiles, createWorkspace } from './git.js'
-
-const modelsByProvider = new Map([
-  ['codex', ['gpt-6.2-sol', 'gpt-6-luna']],
-  ['claude', ['sonnet', 'opus', 'haiku']],
-])
+import { resolveAgent, resolveWorkflow } from './workflow.js'
 
 function validPath(file) {
   return typeof file === 'string' && !/[\\\x00-\x1f:]/.test(file) &&
@@ -61,20 +57,20 @@ async function check(cwd, [program, ...args], control) {
 
 export function resolveTask(task) {
   validate(task)
-  const provider = task.provider === undefined ? 'codex' : task.provider
-  const models = modelsByProvider.get(provider)
-  if (!models) throw new Error('Proveedor inválido. Usá codex o claude.')
-  const model = task.model === undefined ? models[0] : task.model
-  if (!models.includes(model)) {
-    const name = provider === 'codex' ? 'Codex' : 'Claude'
-    throw new Error('Modelo de ' + name + ' inválido. Usá ' + models.join(', ') + '.')
+  const { id, title, files, checks } = task
+  if (task.workflow === undefined) {
+    return { id, title, files, checks, ...resolveAgent(task) }
   }
-  return { id: task.id, title: task.title, files: task.files, checks: task.checks, provider, model }
+  if (task.provider !== undefined || task.model !== undefined) {
+    throw new Error('Configurá el proveedor y modelo en workflow.worker')
+  }
+  const workflow = resolveWorkflow(task.workflow)
+  return { id, title, files, checks, ...workflow.worker, workflow }
 }
 
 export function logPlan(task, log) {
-  const { title, files, checks, provider, model } = task
-  log({ type: 'plan', title, files, checks, provider, model })
+  const { title, files, checks, provider, model, workflow } = task
+  log({ type: 'plan', title, files, checks, provider, model, ...(workflow && { workflow }) })
 }
 
 export async function runAttempt({ task, workspace, agent, log, control, checkInterruption = () => {} }) {
@@ -97,6 +93,7 @@ export async function runAttempt({ task, workspace, agent, log, control, checkIn
 
 export async function runTask({ root, task, agent, log }) {
   task = resolveTask(task)
+  if (task.workflow) throw new Error('Las tareas con workflow requieren el supervisor de Crew')
   logPlan(task, log)
   const workspace = createWorkspace(root, task.id)
   log({ type: 'workspace', cwd: workspace.cwd, branch: workspace.branch })

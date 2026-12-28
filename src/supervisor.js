@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs'
+import { planWithCodex } from './codex.js'
 import { resolveTask, logPlan, runAttempt, ScopeError } from './engine.js'
 import { continueRun, hasEvent, hasEvents, latestPhase, openRun, runIds } from './events.js'
 import { changedFiles, planWorkspace, prepareWorkspace, showDiff, verifyWorkspace } from './git.js'
@@ -41,8 +42,13 @@ function logOutcome(state, store, log, event) {
   log(event)
 }
 
+function logWorkflowPlan(state, log) {
+  log({ type: 'workflow-plan', message: state.plan })
+}
+
 async function recover(directory, id, store, state) {
   const log = continueRun(directory, id, { display: false })
+  if (state.plan && !hasEvent(directory, id, 'workflow-plan')) logWorkflowPlan(state, log)
   if (state.phase === 'active' || state.phase === 'starting') {
     if (state.group) await stopOrphan(state.group)
     if (!hasEvent(directory, id, 'plan')) logPlan(state.task, log)
@@ -75,8 +81,12 @@ export async function resumeRun({ directory, root, id, agent }) {
   return store.withOwner(async () => {
     const state = knownState(store)
     await recover(directory, id, store, state)
+    if (state.phase === 'awaiting-approval') throw new Error('Usá crew approve ' + id + ' para aprobar el plan')
     if (!['paused', 'interrupted'].includes(state.phase)) {
       throw new Error('Solo se puede retomar una ejecución pausada o interrumpida')
+    }
+    if (state.task.workflow && state.workerAttempts >= state.task.workflow.maxAttempts) {
+      throw new Error('Se alcanzó workflow.maxAttempts. El worktree sigue disponible para inspección.')
     }
     if (state.workspaceReady || existsSync(state.workspace.cwd)) {
       verifyWorkspace(root, state.workspace)
@@ -89,6 +99,29 @@ export async function resumeRun({ directory, root, id, agent }) {
   })
 }
 
+function requireCleanWorkspace(workspace) {
+  const files = changedFiles(workspace)
+  if (files.length) throw new Error('El worktree tiene cambios previos a la implementación: ' + files.join(', '))
+}
+
+export async function approveRun({ directory, root, id, agent }) {
+  const store = runState(directory, id)
+  knownState(store)
+  return store.withOwner(async () => {
+    const state = knownState(store)
+    if (state.phase !== 'awaiting-approval' || !state.plan || state.task.workflow?.mode !== 'supervised') {
+      throw new Error('La ejecución no tiene un plan pendiente de aprobación')
+    }
+    verifyWorkspace(root, state.workspace)
+    requireCleanWorkspace(state.workspace)
+    await recover(directory, id, store, state)
+    const log = continueRun(directory, id)
+    state.planApproved = true
+    logOutcome(state, store, log, { type: 'starting', message: 'Plan aprobado por el operador' })
+    return executeAttempt({ root, store, state, agent, log })
+  })
+}
+
 export function pauseRun(directory, id) {
   const store = runState(directory, id)
   const state = knownState(store)
@@ -96,7 +129,7 @@ export function pauseRun(directory, id) {
   const attempt = state.phase === 'starting' ? state.attempt + 1 : state.attempt
   store.requestPause(attempt)
   const current = knownState(store)
-  if (current.attempt > attempt || ['failed', 'review', 'interrupted'].includes(current.phase)) {
+  if (current.attempt > attempt || ['awaiting-approval', 'failed', 'review', 'interrupted'].includes(current.phase)) {
     throw new Error('La ejecución terminó antes de aplicar la pausa')
   }
   console.log('Pausa solicitada para ' + id)
@@ -120,6 +153,7 @@ export function diffRun(directory, root, id) {
 
 async function executeAttempt({ root, store, state, agent, log }) {
   const { workspace, task } = state
+  const { workflow } = task
   const recovering = state.phase === 'interrupted' || state.attempt > 0
   const abort = new AbortController()
   const control = {
@@ -150,7 +184,11 @@ async function executeAttempt({ root, store, state, agent, log }) {
     state.phase = 'active'
     state.outcome = null
     store.save(state)
-    log({ type: 'attempt', attempt: state.attempt, provider: task.provider, model: task.model })
+    if (!workflow) log({ type: 'attempt', attempt: state.attempt, provider: task.provider, model: task.model })
+    if (workflow && !state.plan) {
+      const { provider, model } = workflow.planner
+      log({ type: 'planning', provider, model })
+    }
     pollPause = setInterval(() => {
       if (store.isPauseRequested(state.attempt)) requestStop('operator', 'Pausa solicitada por el operador')
     }, 100)
@@ -162,12 +200,35 @@ async function executeAttempt({ root, store, state, agent, log }) {
       store.save(state)
       log({ type: 'workspace', cwd: workspace.cwd, branch: workspace.branch })
     }
+    if (workflow && !state.workerAttempts) requireCleanWorkspace(workspace)
+    if (workflow && !state.plan) {
+      checkInterruption()
+      const plan = await planWithCodex({ cwd: workspace.cwd, task: { ...task, steering: store.instructions() }, control })
+      checkInterruption()
+      requireCleanWorkspace(workspace)
+      state.plan = plan
+      store.save(state)
+      logWorkflowPlan(state, log)
+    }
+    checkInterruption()
+    if (workflow?.mode === 'supervised' && !state.planApproved) {
+      logOutcome(state, store, log, {
+        type: 'awaiting-approval', message: 'Usá crew approve ' + task.id + ' para iniciar la implementación',
+      })
+      return 0
+    }
+    if (workflow) {
+      // Planning uses the pause counter, while only worker launches consume the workflow budget.
+      state.workerAttempts = (state.workerAttempts ?? 0) + 1
+      store.save(state)
+      log({ type: 'attempt', attempt: state.workerAttempts, provider: task.provider, model: task.model })
+    }
     stopMonitor = startScopeMonitor(workspace, allowed, {
       onChange: files => log({ type: 'scope', files }),
       onViolation: pauseForScope,
       onError: error => requestStop('workspace', error.message),
     })
-    const attemptTask = { ...task, steering: store.instructions() }
+    const attemptTask = { ...task, ...(workflow && { plan: state.plan }), steering: store.instructions() }
     const result = await runAttempt({ task: attemptTask, workspace, agent, log, control, checkInterruption })
     checkInterruption()
     logOutcome(state, store, log, { type: 'review', ...result })

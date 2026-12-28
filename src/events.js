@@ -3,7 +3,11 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { validateId } from './run-state.js'
 
-const terminal = new Set(['review', 'failed', 'paused', 'interrupted'])
+const terminal = new Set(['review', 'failed', 'paused', 'interrupted', 'awaiting-approval'])
+
+function phaseEvent(history) {
+  return history.findLast(event => ['starting', 'planning', 'attempt'].includes(event.type) || terminal.has(event.type))
+}
 
 function display(event) {
   const { time, id, type, title, files, branch, cwd, command, message } = event
@@ -13,13 +17,17 @@ function display(event) {
     case 'workspace': detail = branch + ' · ' + cwd; break
     case 'scope':
     case 'out-of-scope': detail = files.join(', '); break
+    case 'planning': detail = [event.provider, event.model].join(' · '); break
     case 'attempt': detail = [event.attempt, event.provider, event.model].join(' · '); break
     case 'steered': detail = event.instruction; break
     case 'check': detail = command.join(' '); break
     case 'checked': detail = 'OK · ' + command.join(' '); break
     case 'review': detail = 'Listo para revisar · ' + cwd; break
   }
-  console.log(time.slice(11, 19) + 'Z  ' + id + '  ' + type + '  ' + String(detail ?? '').replace(/[\x00-\x1f\x7f]/g, ' '))
+  const cleanLine = line => line.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')
+  const value = String(detail ?? '')
+  const rendered = type === 'workflow-plan' ? value.split('\n').map(cleanLine).join('\n    ') : cleanLine(value)
+  console.log(time.slice(11, 19) + 'Z  ' + id + '  ' + type + '  ' + rendered)
 }
 
 function pathFor(directory, id) {
@@ -85,8 +93,8 @@ export function runIds(directory) {
 }
 
 export function latestPhase(directory, id) {
-  const type = events(directory, id).findLast(event => event.type === 'attempt' || terminal.has(event.type))?.type
-  return type === 'attempt' ? 'active' : type
+  const type = phaseEvent(events(directory, id))?.type
+  return ['planning', 'attempt'].includes(type) ? 'active' : type
 }
 
 export function showRuns(directory) {
@@ -94,7 +102,7 @@ export function showRuns(directory) {
   if (!ids.length) console.log('Sin ejecuciones.')
   for (const id of ids) {
     const history = events(directory, id)
-    const phase = history.findLast(event => event.type === 'attempt' || terminal.has(event.type))
+    const phase = phaseEvent(history)
     const last = phase && terminal.has(phase.type) ? phase : history.at(-1)
     if (last) display(last)
   }
@@ -116,8 +124,8 @@ export async function watchRun(directory, id, recover = async () => {}) {
         if (id !== undefined && ['review', 'failed'].includes(event.type)) return
       }
       offsets.set(runId, history.length)
-      const phase = history.findLast(event => event.type === 'attempt' || terminal.has(event.type))
-      if (id !== undefined && ['paused', 'interrupted'].includes(phase?.type)) return
+      const phase = phaseEvent(history)
+      if (id !== undefined && ['paused', 'interrupted', 'awaiting-approval'].includes(phase?.type)) return
     }
     await delay(250)
   }

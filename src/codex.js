@@ -1,4 +1,4 @@
-import { runAgentProcess, taskPrompt } from './agent-process.js'
+import { runAgentProcess, taskBrief, taskPrompt } from './agent-process.js'
 
 function activity(event) {
   switch (event.type) {
@@ -32,4 +32,33 @@ export async function codex({ cwd, task, log, control }) {
     },
   })
   if (!completed) throw new Error('Codex finalizó sin confirmar la tarea')
+}
+
+export async function planWithCodex({ cwd, task, control }) {
+  const { provider, model, sandbox } = task.workflow.planner
+  const args = ['exec', '--sandbox', sandbox, '--ephemeral', '--json', '--model=' + model, '-']
+  const prompt = [
+    'Inspect this worktree and return a short implementation plan as your final message (up to 4096 characters).',
+    'Include the objective, criteria, approach, intended files, checks and attempt budget.',
+    'Propose edits only to the listed files. Do not edit, delegate, or run the checks. Keep secrets and tool output out of the plan.',
+    'Worker attempt budget: ' + task.workflow.maxAttempts,
+    ...(task.steering?.length ? ['Operator instructions:', ...task.steering] : []),
+    taskBrief(task),
+  ].join('\n')
+  let completed = false
+  let plan
+  await runAgentProcess({
+    command: provider, name: 'Codex', args, cwd, control, prompt,
+    onEvent(event) {
+      if (event.type === 'turn.failed') throw new Error('Codex informó que falló la planificación')
+      if (event.type === 'turn.completed') completed = true
+      if (event.type === 'item.completed' && event.item?.type === 'agent_message' &&
+          event.item.phase !== 'commentary') {
+        const message = event.item.text
+        plan = typeof message === 'string' && message.length <= 4096 ? message.trim() : undefined
+      }
+    },
+  })
+  if (!completed || !plan) throw new Error('Codex finalizó sin entregar un plan breve')
+  return plan
 }

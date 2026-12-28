@@ -39,9 +39,28 @@ Para usar Claude, agregá `"provider": "claude"` a la tarea. `model` es opcional
 
 La base es el HEAD local confirmado. El agente recibe el objetivo y las rutas permitidas. Los controles se ejecutan como comandos locales con tus permisos, por lo que debés revisar el JSON y confiar en el código antes de correrlo.
 
+## Planificar antes de implementar
+
+Agregá un objeto `workflow` a la tarea para pedir un plan antes de la implementación.
+
+```json
+"workflow": {
+  "criteria": ["La ayuda incluye un ejemplo de crew watch."],
+  "mode": "supervised",
+  "worker": { "provider": "codex", "model": "gpt-6-luna" },
+  "maxAttempts": 2
+}
+```
+
+`criteria` debe contener al menos un criterio de aceptación no vacío. Configurá el proveedor y modelo en `workflow.worker` cuando uses este objeto. El worker usa Codex con `gpt-6-luna` por defecto, o `sonnet` si elegís Claude. Podés seleccionar explícitamente un modelo admitido de la tabla. El contrato fija Codex con `gpt-6.2-sol` y solo lectura para planificación y revisión. Esta etapa ejecuta la planificación y deja el resultado para revisión humana.
+
+En modo `supervised` (predeterminado), `crew run` deja el plan pendiente y `crew watch <id>` lo muestra. `crew approve <id>` inicia el worker si el worktree sigue en el commit base y Git lo informa limpio. En modo `auto`, Crew inicia el worker después de obtener el plan y comprobar el worktree. Ambos modos usan el mismo worktree para todo el recorrido.
+
+`maxAttempts` limita las sesiones del worker, incluidas las que inicia `crew resume`. Acepta enteros del 1 al 5 y su valor predeterminado es 2.
+
 ## Supervisar una ejecución
 
-`crew watch` sigue las ejecuciones del repositorio Git actual hasta Ctrl+C. `crew watch <id>` reproduce los eventos de una ejecución y espera una pausa, interrupción, falla o entrega para revisión. El plan muestra el proveedor, el modelo y los archivos autorizados. Crew consulta Git mientras trabaja el agente y registra las rutas modificadas aunque el proveedor no emita eventos. `crew status` muestra el último progreso o estado de cada ejecución.
+`crew watch` sigue las ejecuciones del repositorio Git actual hasta Ctrl+C. `crew watch <id>` reproduce los eventos de una ejecución y espera una aprobación pendiente, pausa, interrupción, falla o entrega para revisión. El plan muestra el proveedor, el modelo y los archivos autorizados. Crew consulta Git mientras trabaja el agente y registra las rutas modificadas aunque el proveedor no emita eventos. `crew status` muestra el último progreso o estado de cada ejecución.
 
 ```sh
 crew diff watch-help

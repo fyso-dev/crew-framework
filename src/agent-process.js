@@ -1,15 +1,20 @@
 import { createInterface } from 'node:readline'
 import { spawnGroup } from './process-group.js'
 
+export function taskBrief({ id, title, files, checks, workflow }) {
+  return JSON.stringify({ id, title, files, checks, criteria: workflow?.criteria })
+}
+
 export function taskPrompt(task) {
   return [
     'Implement the task in this worktree. Edit only the listed files.',
     'Do not commit, push, publish, delegate or change branches. Crew runs the checks after your turn.',
+    ...(task.plan ? ['Use this plan within the authorized file list:', task.plan] : []),
     ...((task.steering?.length) ? [
       'Continue from the files already in this worktree. The approved file list still applies.',
       'Operator instructions for this attempt:', ...task.steering,
     ] : []),
-    JSON.stringify({ id: task.id, title: task.title, files: task.files, checks: task.checks }),
+    taskBrief(task),
   ].join('\n')
 }
 
