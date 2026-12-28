@@ -40,15 +40,17 @@ GitHub o Jira conservan el backlog. Git conserva el código. Crew registra el es
 - Escalar cuando se repita el mismo fallo de razonamiento. Tratar por separado problemas de autenticación, infraestructura y disponibilidad. Pedir decisión antes de exceder los límites autorizados.
 - Comparar tiempo por entrega, éxito al primer intento, retrabajo, intervenciones y tokens por rol. Calcular costo por entrega aceptada solo cuando haya datos de precio fiables.
 
-## Próxima entrega · Detectar y corregir desvíos a tiempo
+## Supervisión en la terminal
 
 Caso de aceptación para la propia Factory. Se autoriza modificar un test. El agente empieza a tocar también el motor. La persona tiene que enterarse durante el trabajo y poder corregirlo antes de seguir gastando tiempo.
 
-- [ ] Mostrar en `crew watch <id>` el alcance aprobado, proveedor, modelo y rutas modificadas. Comparar con Git mientras trabaja el agente, incluso cuando el proveedor omite eventos.
-- [ ] Ante un cambio fuera de alcance, registrar la ruta, detener el avance en el primer punto seguro y conservar el worktree. Distinguir una pausa solicitada de una pausa confirmada.
-- [ ] Permitir `crew pause`, `crew steer` y `crew resume` por ID. Persistir la instrucción, mantener el alcance aprobado y retomar desde el trabajo existente. Si el proveedor exige iniciar otra sesión, registrar el nuevo intento.
-- [ ] Sobrevivir a un reinicio sin duplicar agentes, perder las instrucciones ni marcar como verificado un intento incompleto.
-- [ ] Probar el desvío con un agente local simulado, verificar que el observador lo ve antes de que termine y que no se ejecutan controles de entrega hasta resolverlo. Repetir una tarea real con cada proveedor.
+- [x] Mostrar en `crew watch <id>` el alcance aprobado, proveedor, modelo y rutas modificadas. Comparar con Git mientras trabaja el agente, incluso cuando el proveedor omite eventos.
+- [x] Ante un cambio fuera de alcance, registrar la ruta, detener el avance en el primer punto seguro y conservar el worktree. Distinguir una pausa solicitada de una pausa confirmada.
+- [x] Permitir `crew pause`, `crew steer` y `crew resume` por ID. Persistir la instrucción, mantener el alcance aprobado y retomar desde el trabajo existente. Si el proveedor exige iniciar otra sesión, registrar el nuevo intento.
+- [x] Sobrevivir a un reinicio sin duplicar agentes, perder las instrucciones ni marcar como verificado un intento incompleto.
+- [x] Probar el desvío con un agente local simulado, verificar que el observador lo ve antes de que termine y que no se ejecutan controles de entrega hasta resolverlo. Repetir una tarea real con cada proveedor.
+
+La prueba automática de supervisión reproduce el desvío con un agente silencioso, la interrupción del supervisor y una segunda reanudación concurrente. En un repositorio sintético, Luna recibió una corrección al reanudar y Sonnet produjo un cambio visible antes de terminar. El [README](README.md) describe el alcance del monitor y los controles disponibles.
 
 ## Orden de las entregas siguientes
 
