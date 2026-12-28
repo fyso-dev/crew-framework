@@ -1,6 +1,9 @@
 import { spawn } from 'node:child_process'
 import { changedFiles, createWorkspace } from './git.js'
 
+const defaultModel = 'gpt-6.2-sol'
+const allowedModels = [defaultModel, 'gpt-6-luna']
+
 function validPath(file) {
   return typeof file === 'string' && !/[\\\x00-\x1f:]/.test(file) &&
     file.split('/').every(part => !['', '.', '..', '.git'].includes(part.toLowerCase()))
@@ -52,11 +55,16 @@ function check(cwd, [program, ...args]) {
 
 export async function runTask({ root, task, agent, log }) {
   validate(task)
+  const model = task.model === undefined ? defaultModel : task.model
+  if (!allowedModels.includes(model)) {
+    throw new Error('Modelo de Codex inválido. Usá ' + allowedModels.join(' o ') + '.')
+  }
+  log({ type: 'plan', title: task.title, files: task.files, checks: task.checks, model })
   const allowed = new Set(task.files)
   const workspace = createWorkspace(root, task.id)
   const { cwd, branch } = workspace
   log({ type: 'workspace', cwd, branch })
-  await agent({ cwd, task: structuredClone(task), log })
+  await agent({ cwd, task: structuredClone({ ...task, model }), log })
   let files = checkScope(workspace, allowed, log)
   for (const command of task.checks) {
     log({ type: 'check', command })

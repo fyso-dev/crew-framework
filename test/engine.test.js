@@ -59,6 +59,39 @@ test('rejects invalid contracts before creating a worktree', async t => {
   assert.deepEqual(events, [])
 })
 
+test('reports and passes the resolved model to the agent', async t => {
+  const { run, task, events } = fixture(t)
+  const cases = [
+    { id: 'default', model: undefined, expected: 'gpt-6.2-sol' },
+    { id: 'sol', model: 'gpt-6.2-sol', expected: 'gpt-6.2-sol' },
+    { id: 'luna', model: 'gpt-6-luna', expected: 'gpt-6-luna' },
+  ]
+  for (const { id, model, expected } of cases) {
+    events.length = 0
+    const agent = async ({ cwd, task: resolvedTask }) => {
+      assert.equal(resolvedTask.model, expected)
+      writeFileSync(join(cwd, 'app.js'), 'updated')
+    }
+    await run({ task: { ...task, id, model }, agent })
+    assert.equal(events[0].type, 'plan')
+    assert.equal(events[0].model, expected)
+    assert.equal(events[1].type, 'workspace')
+  }
+})
+
+test('rejects unsupported and invalid models before creating a worktree', async t => {
+  const { root, run, task, events } = fixture(t)
+  const worktrees = () => execFileSync('git', ['worktree', 'list', '--porcelain'], {
+    cwd: root, encoding: 'utf8'
+  })
+  const initialWorktrees = worktrees()
+  for (const model of ['gpt-6-astra', 'gpt-6', '', null, 42]) {
+    await assert.rejects(run({ task: { ...task, model } }), /Modelo de Codex inválido/)
+  }
+  assert.deepEqual(events, [])
+  assert.equal(worktrees(), initialWorktrees)
+})
+
 test('blocks untracked files outside scope before executing checks', async t => {
   const { run, events } = fixture(t)
   const agent = async ({ cwd }) => writeFileSync(join(cwd, 'extra.txt'), 'unexpected')

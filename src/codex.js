@@ -21,8 +21,7 @@ function activity(event) {
 }
 
 export async function codex({ cwd, task, log }) {
-  const args = ['exec', '--json', '--sandbox', 'workspace-write', '--ephemeral']
-  if (task.model) args.push('--model=' + task.model)
+  const args = ['exec', '--json', '--sandbox', 'workspace-write', '--ephemeral', '--model=' + task.model]
   const prompt = [
     'Implement the task in this worktree. Edit only the listed files.',
     'Do not commit, push, publish, delegate or change branches. Crew runs the checks after your turn.',

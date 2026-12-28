@@ -35,7 +35,6 @@ async function main(args) {
   const task = JSON.parse(readFileSync(input, 'utf8'))
   const log = openRun(state, task.id)
   try {
-    log({type:'plan', title:task.title, files:task.files, checks:task.checks, model:task.model})
     const result = await runTask({root:gitPath('--show-toplevel'), task, agent:codex, log})
     log({type:'review', ...result})
   } catch (error) {

@@ -26,7 +26,7 @@ crew status
 crew watch watch-help
 ```
 
-Cada ejecución necesita un ID nuevo. El campo opcional `model` elige el modelo de Codex. La base es el HEAD local confirmado. El agente recibe el objetivo y las rutas permitidas. Los controles se ejecutan como comandos locales con tus permisos, por lo que debés revisar el JSON y confiar en el código antes de correrlo.
+Cada ejecución necesita un ID nuevo. Crew usa `gpt-6.2-sol` (Sol) por defecto. El campo opcional `model` acepta `gpt-6.2-sol` o `gpt-6-luna` (Luna). El evento `plan` muestra el modelo que Crew envía a Codex. Los demás valores se rechazan antes de crear el worktree. La base es el HEAD local confirmado. El agente recibe el objetivo y las rutas permitidas. Los controles se ejecutan como comandos locales con tus permisos, por lo que debés revisar el JSON y confiar en el código antes de correrlo.
 
 ## Revisar un resultado
 
