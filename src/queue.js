@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises'
+import { recordedPublication } from './delivery.js'
 import { resolveTask } from './engine.js'
 import { continueRun, events, hasEvents, inboxKey, latestPhase, queueDirectory, queueRunId } from './events.js'
 import { BusyError, runState, validateId, withRunBase } from './run-state.js'
@@ -119,13 +120,21 @@ function entryBase(state, runId) {
   return state.retainedBases?.[runId] ?? state.base
 }
 
-function matchesInspection(directory, runId, reservation, run, publication) {
+function matchesInspection(root, directory, runId, reservation, run, publication) {
   const history = events(directory, runId)
   const inspection = history.findLast(event => event.type === 'publication-inspection')
   const review = history.findLast(event => event.type === 'review-verdict')
   const candidate = run.outcome?.candidate
   const attempt = run.workerAttempts
   const pr = run.delivery?.pr
+  if (history.some(event => event.type === 'repair-reserved')) {
+    try {
+      const recorded = recordedPublication(root, run, history)
+      if (recorded.needsVerificationReceipt || !isDeepStrictEqual(recorded.pr, pr)) return false
+    } catch {
+      return false
+    }
+  }
   return publication.stage === 'inspected' && review?.verdict === 'approved' &&
     review.attempt === attempt && isDeepStrictEqual(review.candidate, candidate) &&
     isDeepStrictEqual(run.delivery?.identity, {
@@ -180,7 +189,7 @@ function rows({ directory, root }, state, selectedBase, {
           const pr = run.delivery?.pr
           ciBlocked = publication.ci !== 'passed' &&
             (publication.ci !== 'none' || Boolean(requiredChecks?.length))
-          inspectionMissing = !matchesInspection(directory, runId, reservation, run, publication)
+          inspectionMissing = !matchesInspection(root, directory, runId, reservation, run, publication)
           if (!inspectionMissing && publication.humanMergeVerified === true &&
               pr?.sha && pr.sha === run.delivery.sha && pr.base === target &&
               baseRef === 'refs/heads/' + target &&

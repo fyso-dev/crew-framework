@@ -25,6 +25,13 @@ export function taskPrompt(task) {
       'Continue from the existing worktree and address these review findings within the original scope:',
       JSON.stringify(task.reviewFeedback),
     ] : []),
+    ...(task.ciFeedback ? [
+      'Repair the existing PR candidate within the original scope. Required CI failures confirmed by Crew:',
+      JSON.stringify(task.ciFeedback),
+      ...(task.ciAdvisories ? [
+        'Advisory Crew llmlint rule IDs and suggested locations: ' + JSON.stringify(task.ciAdvisories),
+      ] : []),
+    ] : []),
     ...(task.checkFeedback ? [
       'Repair the existing candidate within the original file list.',
       'Check ' + task.checkFeedback.checkNumber + ' in the task brief (one-based) exited with code ' +

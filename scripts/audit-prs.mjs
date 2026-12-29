@@ -1,19 +1,29 @@
 import { createHash } from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
-import { accessSync, chmodSync, constants, mkdirSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { accessSync, chmodSync, closeSync, constants, fstatSync, mkdirSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
-const repo = 'repos/fyso-dev/crew-factory'
+const repository = 'fyso-dev/crew-factory'
+const repo = 'repos/' + repository
 const remote = 'https://github.com/fyso-dev/crew-factory.git'
 const policy = ['llmlint.pr.yml', 'llmlint.yml', 'oneharness.toml']
 const workflows = ['.github/workflows/llmlint.yml', '.github/workflows/tests.yml']
 const shaPattern = /^[a-f0-9]{40}$/
 const maxOutput = 16 * 1024 * 1024
 const rulePattern = /^[a-zA-Z0-9_-]{1,80}$/
+const receiptVersion = 1
+const maxReceiptBytes = 256 * 1024
+const advisoryRules = new Set([
+  'docs_match_implementation',
+  'architecture_covers_main_components',
+  'vision_status_is_current',
+  'user_facing_changes_are_documented',
+  'plans_match_the_change',
+])
 const counters = ['total', 'passed', 'failed', 'skipped', 'not_relevant', 'ignored', 'errored']
 const outcomes = new Map([
   ['pass', 'passed'], ['fail', 'failed'], ['skipped', 'skipped'],
@@ -175,14 +185,19 @@ function prepare(snapshot, rev, approved) {
   }
 }
 
+const maxRuleLocations = 20
+const verdictFields = new Set(['state', 'totals', 'failed', 'locations'])
+
+function validLocation({ file, line }) {
+  return typeof file === 'string' && file.length <= 200 && !/[^a-zA-Z0-9_./-]/.test(file) &&
+    file.split('/').every(part => part && part !== '.' && part !== '..' && !/^\.git$/i.test(part)) &&
+    Number.isSafeInteger(line) && line >= 1 && line <= 1_000_000
+}
+
 function ruleLocations(violations, snapshot) {
   const locations = []
-  if (!Array.isArray(violations)) return locations
-  for (const violation of violations) {
-    const { file, line } = violation ?? {}
-    if (typeof file !== 'string' || file.length > 200 || /[^a-zA-Z0-9_./-]/.test(file) ||
-        file.split('/').some(part => !part || part === '.' || part === '..' || /^\.git$/i.test(part)) ||
-        !Number.isSafeInteger(line) || line < 1 || line > 1_000_000) continue
+  for (const { file, line } of violations ?? []) {
+    if (!validLocation({ file, line })) continue
     const path = join(snapshot, file)
     try {
       if (!lstatSync(path).isFile() || realpathSync(path) !== path) continue
@@ -190,13 +205,82 @@ function ruleLocations(violations, snapshot) {
       continue
     }
     locations.push({ file, line })
-    if (locations.length === 20) break
+    if (locations.length === maxRuleLocations) break
   }
   return locations
 }
 
+function classify(failed) {
+  return failed.some(id => !advisoryRules.has(id)) ? 'failure' : 'success'
+}
+
+function validReceiptLocations(locations, failed) {
+  if (locations === undefined) return true
+  if (!locations || typeof locations !== 'object' || Array.isArray(locations)) return false
+  const entries = Object.entries(locations)
+  const failedRules = new Set(failed)
+  return entries.length > 0 && entries.every(([id, references]) =>
+    failedRules.has(id) && Array.isArray(references) &&
+    references.length > 0 && references.length <= maxRuleLocations &&
+    references.every(reference => reference && typeof reference === 'object' &&
+      !Array.isArray(reference) && Object.keys(reference).length === 2 && validLocation(reference)))
+}
+
+function validVerdict(result) {
+  if (!result || typeof result !== 'object' || Array.isArray(result) ||
+      Object.keys(result).some(key => !verdictFields.has(key)) ||
+      typeof result.totals !== 'string' || !Array.isArray(result.failed) ||
+      result.failed.some(id => typeof id !== 'string' || !rulePattern.test(id)) ||
+      new Set(result.failed).size !== result.failed.length) return false
+  const totals = /^T(\d{1,8}) A(\d{1,8}) F(\d{1,8}) O(\d{1,8}) N(\d{1,8}) I(\d{1,8})$/.exec(result.totals)
+  if (!totals) return false
+  const [total, ...counts] = totals.slice(1).map(Number)
+  return total === counts.reduce((sum, count) => sum + count, 0) &&
+    counts[1] === result.failed.length && result.state === classify(result.failed) &&
+    validReceiptLocations(result.locations, result.failed)
+}
+
+const receiptFields = new Set(['version', 'repository', 'result', 'posted', 'context', 'policy'])
+
+function validReceipt(record, context) {
+  return record?.version === receiptVersion &&
+    Object.keys(record).every(key => receiptFields.has(key)) &&
+    record.repository === repository &&
+    typeof record.posted === 'boolean' &&
+    record.context === (record.posted ? context : undefined) &&
+    typeof record.policy === 'string' && /^[a-f0-9]{64}$/.test(record.policy) &&
+    validVerdict(record.result)
+}
+
+function plannedRules(plan) {
+  const invalid = () => new AuditError('Plan de llmlint incompleto o inválido.')
+  if (!Array.isArray(plan?.agents) ||
+      (Object.hasOwn(plan, 'skipped') && !Array.isArray(plan.skipped))) throw invalid()
+  const active = new Set()
+  const skipped = new Set()
+  const add = (ids, id) => {
+    if (typeof id !== 'string' || !rulePattern.test(id)) throw invalid()
+    ids.add(id)
+  }
+  for (const agent of plan.agents) {
+    if (!Array.isArray(agent?.judges)) throw invalid()
+    for (const judge of agent.judges) {
+      if (!Array.isArray(judge?.batches)) throw invalid()
+      for (const batch of judge.batches) {
+        if (!Array.isArray(batch?.rules)) throw invalid()
+        for (const id of batch.rules) add(active, id)
+      }
+    }
+  }
+  for (const skip of plan.skipped ?? []) {
+    if (active.has(skip?.rule)) throw invalid()
+    add(skipped, skip?.rule)
+  }
+  return { active, skipped }
+}
+
 function verdict(result, snapshot) {
-  const { summary, rules, errors } = decode(result.stdout) ?? {}
+  const { summary, rules, errors, plan } = decode(result.stdout) ?? {}
   if (!summary || !Array.isArray(rules) || !Array.isArray(errors) || errors.length ||
       counters.some(key => !Number.isSafeInteger(summary[key]) || summary[key] < 0) ||
       summary.errored || summary.total !== rules.length) {
@@ -211,6 +295,10 @@ function verdict(result, snapshot) {
     if (!key || typeof rule.name !== 'string' || !rulePattern.test(rule.name) || seen.has(rule.name)) {
       throw new AuditError('Regla inválida o duplicada en el informe llmlint.')
     }
+    if (Object.hasOwn(rule, 'violations') && (!Array.isArray(rule.violations) ||
+        rule.violations.some(entry => !entry || typeof entry !== 'object' || Array.isArray(entry)))) {
+      throw new AuditError('Lista de hallazgos inválida en el informe llmlint.')
+    }
     seen.add(rule.name)
     counts[key]++
     if (key === 'failed') {
@@ -223,8 +311,13 @@ function verdict(result, snapshot) {
       result.status !== (failed.length ? 1 : 0)) {
     throw new AuditError('El código de salida y los totales de llmlint no coinciden.')
   }
+  const { active, skipped } = plannedRules(plan)
+  if (active.size + skipped.size !== seen.size || rules.some(rule =>
+    !(rule.outcome === 'skipped' ? skipped : active).has(rule.name))) {
+    throw new AuditError('Las reglas del informe de llmlint no coinciden con el plan.')
+  }
   const totals = `T${summary.total} A${summary.passed} F${summary.failed} O${summary.skipped} N${summary.not_relevant} I${summary.ignored}`
-  return { state: failed.length ? 'failure' : 'success', totals, failed,
+  return { state: classify(failed), totals, failed,
     ...(locations.length ? { locations: Object.fromEntries(locations) } : {}) }
 }
 
@@ -249,10 +342,14 @@ async function evaluate(rev, approved, lock, path) {
 function description(rev, result) {
   const prefix = `Base ${rev.base.slice(0, 12)} · `
   if (result.state === 'error') return prefix + 'Error reintentable · totales e IDs sin verificar'
+  const blocking = result.failed.filter(id => !advisoryRules.has(id))
+  const advisory = result.failed.filter(id => advisoryRules.has(id))
+  const ordered = [...blocking, ...advisory]
   let message = prefix + result.totals
-  for (const [index, id] of result.failed.entries()) {
+  if (advisory.length) message += ` · ${advisory.length} avisos`
+  for (const [index, id] of ordered.entries()) {
     const next = message + (index ? ',' : ' · ') + id
-    const remaining = result.failed.length - index - 1
+    const remaining = ordered.length - index - 1
     if (next.length + (remaining ? String(remaining).length + 2 : 0) > 140) {
       return message + ` +${remaining + 1}`
     }
@@ -261,11 +358,51 @@ function description(rev, result) {
   return message
 }
 
+function readReceipt(path) {
+  let fd
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  } catch (error) {
+    if (error.code === 'ELOOP') throw new AuditError('Registro local incompatible.')
+    throw error
+  }
+  try {
+    const info = fstatSync(fd)
+    if (!info.isFile() || info.size > maxReceiptBytes) {
+      throw new AuditError('Registro local incompatible o superior a 256 KiB.')
+    }
+    const bytes = Buffer.alloc(Math.min(info.size + 1, maxReceiptBytes))
+    const length = readSync(fd, bytes)
+    if (length !== info.size || fstatSync(fd).size !== info.size) {
+      throw new AuditError('El registro local cambió durante la lectura.')
+    }
+    return decode(bytes.subarray(0, length))
+  } finally {
+    closeSync(fd)
+  }
+}
+
+function receiptFits(record) {
+  return Buffer.byteLength(JSON.stringify(record)) <= maxReceiptBytes
+}
+
+function fitVerdict(result, policy, context) {
+  // Reserve space for both forms before saving a pending verdict or posting.
+  const fits = result => receiptFits({ version: receiptVersion, repository, result, posted: true, context, policy })
+  if (fits(result)) return result
+  const { state, totals, failed } = result
+  const compact = { state, totals, failed }
+  if (fits(compact)) return compact
+  throw new AuditError('El veredicto de llmlint excedió el límite de 256 KiB.')
+}
+
 function save(path, record) {
+  const content = JSON.stringify(record)
+  if (Buffer.byteLength(content) > maxReceiptBytes) throw new AuditError('El registro local excedió el límite de 256 KiB.')
   const temporary = path + '.tmp'
   // The directory and pass lock are shared across invocations of this repo.
   rmSync(temporary, { force: true })
-  writeFileSync(temporary, JSON.stringify(record), { flag: 'wx', mode: 0o600 })
+  writeFileSync(temporary, content, { flag: 'wx', mode: 0o600 })
   renameSync(temporary, path)
 }
 
@@ -275,7 +412,14 @@ function* pendingRecords(state, number) {
     const match = /^([1-9][0-9]*)-[a-f0-9]{40}-[a-f0-9]{40}[.]json$/.exec(name.name)
     if (!match || !prNumber(Number(match[1])) || (number !== undefined && Number(match[1]) !== number)) continue
     const path = join(state, name.name)
-    if (decode(readFileSync(path))?.posted === false) yield { number: Number(match[1]), name: name.name, path }
+    let record
+    try {
+      record = readReceipt(path)
+    } catch (error) {
+      if (!(error instanceof AuditError) && error.code !== 'ENOENT') throw error
+      continue
+    }
+    if (record?.posted === false) yield { number: Number(match[1]), name: name.name, path }
   }
 }
 
@@ -302,44 +446,41 @@ async function audit(number, state, approved, lock) {
   discardStalePending(state, number, rev?.key)
   if (!rev) return
   const path = join(state, rev.key + '.json')
+  const context = `Crew llmlint #${number} · ${rev.base}`
   let record
   try {
-    if (!lstatSync(path).isFile()) throw new AuditError('Registro local incompatible.')
-    record = decode(readFileSync(path))
-    const cached = record?.result
-    if (typeof record?.posted !== 'boolean' ||
-        !['success', 'failure'].includes(cached?.state) ||
-        typeof cached.totals !== 'string' ||
-        !/^T\d{1,8} A\d{1,8} F\d{1,8} O\d{1,8} N\d{1,8} I\d{1,8}$/.test(cached.totals) ||
-        !Array.isArray(cached.failed) ||
-        cached.failed.some(id => typeof id !== 'string' || !rulePattern.test(id)) ||
-        (cached.state === 'failure') !== (cached.failed.length > 0)) {
+    record = readReceipt(path)
+    if (!validReceipt(record, context)) {
       throw new AuditError('Veredicto local inválido.')
     }
   } catch (error) {
-    if (error.code !== 'ENOENT') throw error
+    if (error instanceof AuditError) {
+      console.error(`PR #${number}: ${safeMessage(error)} Se vuelve a evaluar.`)
+      record = undefined
+    } else if (error.code !== 'ENOENT') {
+      throw error
+    }
   }
-  const context = `Crew llmlint #${number} · ${rev.base}`
-  const posted = record?.posted && record.context === context
-  const hasCachedVerdict = Boolean(record)
+  const priorRecord = record
   if (record?.policy !== approved.digest) record = undefined
-  if (record && posted) {
+  const cachedVerdict = record?.result
+  if (record?.posted) {
     report(rev, record.result, ' · revisión ya registrada')
     return record.result.state !== 'success'
   }
-  let result = record?.result
-  if (!result) {
-    try {
-      result = await evaluate(rev, approved, lock, path)
-    } catch (error) {
-      console.error(`PR #${number}: ${safeMessage(error)} Se puede reintentar.`)
-      result = { state: 'error' }
-    }
+  let result
+  try {
+    result = record
+      ? fitVerdict(record.result, approved.digest, context)
+      : await evaluate(rev, approved, lock, path)
+  } catch (error) {
+    console.error(`PR #${number}: ${safeMessage(error)} Se puede reintentar.`)
+    result = { state: 'error' }
   }
-  // A pending verdict may already be visible if the previous POST was accepted
-  // before the parent got its response or updated the local record.
+  // A prior POST may already be visible even if the local receipt was lost
+  // or had to be replaced by a fresh evaluation.
   const isError = result.state === 'error'
-  const latest = record || isError ? latestStatus(rev, context) : undefined
+  const latest = latestStatus(rev, context)
   const alreadyPublished = latest?.state === result.state && latest.description === description(rev, result)
   const current = revision(gh(endpoint), number)
   if (current?.key !== rev.key) {
@@ -347,22 +488,29 @@ async function audit(number, state, approved, lock) {
     console.log(`PR #${number}: resultado obsoleto, se descartó la publicación.`)
     return
   }
-  // An infrastructure error for a different policy must leave the existing
-  // verdict visible, including if the trusted policy later reverts.
-  const hasPublishedVerdict = ['success', 'failure'].includes(latest?.state)
-  if (isError && (hasCachedVerdict || hasPublishedVerdict)) {
-    report(rev, result, hasPublishedVerdict || posted
-      ? ' · se conservó el veredicto publicado' : ' · se conservó el veredicto local')
-    return true
-  }
   if (approvedPolicy().digest !== approved.digest) {
     throw new AuditError('Se omitió la publicación porque cambió la política aprobada.')
   }
+  // After a failed evaluation, preserve success only with a matching receipt.
+  const hasPublishedVerdict = latest?.state === 'failure' ||
+    (latest?.state === 'success' && cachedVerdict?.state === 'success' &&
+      latest.description === description(rev, cachedVerdict))
+  if (isError && (hasPublishedVerdict || (!latest && cachedVerdict))) {
+    report(rev, result, hasPublishedVerdict || record?.posted
+      ? ' · se conservó el veredicto publicado' : ' · se conservó el veredicto local')
+    return true
+  }
   if (!alreadyPublished) {
+    if (isError && latest?.state === 'success' && priorRecord?.posted &&
+        priorRecord.result.state === 'success') {
+      // If this policy is restored, its old verdict must be reconciled with GitHub.
+      const { context: _context, ...pending } = priorRecord
+      save(path, { ...pending, posted: false })
+    }
     gh(`${repo}/statuses/${rev.head}`, '--method', 'POST', '-f', `state=${result.state}`,
       '-f', `context=${context}`, '-f', `description=${description(rev, result)}`)
   }
-  if (!isError) save(path, { result, posted: true, context, policy: approved.digest })
+  if (!isError) save(path, { version: receiptVersion, repository, result, posted: true, context, policy: approved.digest })
   report(rev, result, alreadyPublished ? ' · revisión ya registrada' : '')
   return result.state !== 'success'
 }
@@ -489,7 +637,7 @@ process.exitCode = result.status ?? 2
 
 // This process is the detached group leader. It owns the deadline and is the
 // only process that can abort the group, while its own PID still anchors it.
-export async function superviseJudge(snapshot, base, timeout, home, path, policy) {
+export async function superviseJudge(snapshot, base, timeout, home, path, policy, context) {
   // Flush the verdict before killing the entire group, including this leader.
   // The write callback also runs if the parent closed the result pipe.
   process.stdout.on('error', () => {})
@@ -547,9 +695,10 @@ export async function superviseJudge(snapshot, base, timeout, home, path, policy
   child.once('close', status => {
     if (finished) return
     try {
-      const result = verdict({ stdout: Buffer.concat(chunks, size), status }, realpathSync(snapshot))
+      const result = fitVerdict(
+        verdict({ stdout: Buffer.concat(chunks, size), status }, realpathSync(snapshot)), policy, context)
       // Persist before notifying the parent, which may have closed its pipe.
-      save(path, { result, posted: false, policy })
+      save(path, { version: receiptVersion, repository, result, posted: false, policy })
       finish(result)
     } catch (error) {
       finish(undefined, safeMessage(error))
@@ -564,9 +713,9 @@ async function judge(snapshot, rev, lock, home, path, policy) {
   // EOF before the release line exits the gate without starting npx.
   const child = spawn('/bin/sh', ['-c', 'IFS= read -r release || exit 1; exec "$@"',
     'crew-audit', process.execPath, '--input-type=module', '-e',
-    'const [url, snapshot, base, timeout, home, path, policy] = process.argv.slice(1)\n' +
-      'await (await import(url)).superviseJudge(snapshot, base, Number(timeout), home, path, policy)',
-    import.meta.url, snapshot, rev.base, String(timeout), home, path, policy], {
+    'const [url, snapshot, base, timeout, home, path, policy, context] = process.argv.slice(1)\n' +
+      'await (await import(url)).superviseJudge(snapshot, base, Number(timeout), home, path, policy, context)',
+    import.meta.url, snapshot, rev.base, String(timeout), home, path, policy, `Crew llmlint #${rev.number} · ${rev.base}`], {
     cwd: root, env: { ...gitEnv, ...judgePaths }, detached: true, stdio: ['pipe', 'pipe', 'ignore'],
   })
   const chunks = []
@@ -587,7 +736,7 @@ async function judge(snapshot, rev, lock, home, path, policy) {
   if (!chunks.length) throw new AuditError('El juez no pudo iniciarse o no completó la evaluación.')
   const { result, error } = decode(Buffer.concat(chunks))
   if (error) throw new AuditError(error)
-  if (signal !== 'SIGKILL' || !result) throw new AuditError('El juez no completó la evaluación.')
+  if (signal !== 'SIGKILL' || !validVerdict(result)) throw new AuditError('El juez no completó la evaluación.')
   return result
 }
 

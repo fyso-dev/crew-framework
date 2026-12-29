@@ -43,7 +43,7 @@ function objectId(value) {
   return typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value)
 }
 
-function buildCommit(root, workspace, candidate, files, title) {
+export function buildCommit(root, workspace, candidate, files, title, parent = candidate.base) {
   const directory = mkdtempSync(join(tmpdir(), 'crew-delivery-'))
   const env = { ...process.env, GIT_INDEX_FILE: join(directory, 'index') }
   const index = (args, input) => git(root, args, { env, input })
@@ -80,19 +80,19 @@ function buildCommit(root, workspace, candidate, files, title) {
     index(['update-index', '-z', '--index-info'], [...removals, ...additions].join(''))
     const tree = index(['write-tree'])
     if (tree !== candidate.tree) throw new Error('Delivery tree differs from the approved tree')
-    return index(['commit-tree', tree, '-p', candidate.base, '--no-gpg-sign', '-m', title])
+    return index(['commit-tree', tree, '-p', parent, '--no-gpg-sign', '-m', title])
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
 }
 
-function verifyCommit(root, sha, candidate) {
+export function verifyCommit(root, sha, candidate, parent = candidate.base) {
   if (!objectId(sha) || git(root, ['cat-file', '-t', sha]) !== 'commit') {
     throw new Error('Invalid saved delivery SHA')
   }
   const headers = git(root, ['cat-file', 'commit', sha]).split('\n\n', 1)[0].split('\n')
   if (headers[0] !== 'tree ' + candidate.tree ||
-      !isDeepStrictEqual(headers.filter(line => line.startsWith('parent ')), ['parent ' + candidate.base])) {
+      !isDeepStrictEqual(headers.filter(line => line.startsWith('parent ')), ['parent ' + parent])) {
     throw new Error('Saved delivery commit differs from the approved candidate')
   }
 }
@@ -253,14 +253,30 @@ export function recordedPublication(root, state, history = deliveryHistory(root,
       throw new Error('Falta evidencia de la revisión aprobada para verificar el commit de entrega.')
     }
   }
-  if (!missingCommit) verifyCommit(root, sha, candidate)
+  const repaired = verified?.previous !== undefined
+  if (repaired) {
+    const before = history.slice(0, history.indexOf(verified))
+    const previous = before.findLast(event => event.type === 'delivery-pr-verified')
+    const reservation = before.findLast(event => event.type === 'repair-reserved')
+    const review = before.findLast(event => event.type === 'review-verdict')
+    if (!previous || !matchesVerifiedPR(previous, { ...pr, sha: verified.previous }) ||
+        !reservation?.pr || !matchesVerifiedPR(reservation.pr, previous) ||
+        reservation.parent !== parent || reservation.attempt !== state.workerAttempts ||
+        !objectId(verified.previous) || verified.previous === sha ||
+        verified.attempt !== state.workerAttempts || !isDeepStrictEqual(verified.candidate, candidate) ||
+        review?.verdict !== 'approved' || review.attempt !== state.workerAttempts ||
+        !isDeepStrictEqual(review.candidate, candidate) || before.indexOf(review) <= before.indexOf(reservation)) {
+      throw new Error('Falta evidencia de continuidad del PR reparado.')
+    }
+  }
+  if (!missingCommit) verifyCommit(root, sha, candidate, repaired ? verified.previous : candidate.base)
   return {
     pr, parent, requiredChecks: target.requiredChecks, delivery: { pr, identity, sha },
-    needsVerificationReceipt: !verified,
+    repaired, needsVerificationReceipt: !verified,
   }
 }
 
-function originalChecks(history, attempt, candidate, checks) {
+export function originalChecks(history, attempt, candidate, checks) {
   const plan = history.find(event => event.type === 'plan')
   const start = history.findLastIndex(event => event.type === 'attempt')
   const review = history.findLastIndex(event => event.type === 'reviewing')
@@ -375,23 +391,8 @@ async function deliverCandidate({ root, state, save, log, control }) {
     throw new Error('Delivery candidate contains files outside the task allowlist')
   }
   const checks = checksForApproval()
-  const { runAttempt } = await import('./engine.js')
+  await recheckDelivery({ root, task, checks, workspace, expected, control, log })
   const verifyCandidate = () => assertUnchanged(root, workspace, expected)
-  try {
-    let checked = 0
-    const result = await runAttempt({
-      task: { ...task, checks }, workspace, agent: verifyCandidate, control, repairChecks: true,
-      log(event) {
-        if (event.type === 'check' || event.type === 'checked') verifyCandidate()
-        if (event.type === 'checked') log({ type: 'delivery-check-passed', check: ++checked })
-      },
-    })
-    if (result.checkFailure || checked !== checks.length) throw new Error('Delivery check failed')
-  } catch {
-    verifyCandidate()
-    throw new Error('Delivery check failed')
-  }
-  verifyCandidate()
 
   const reserved = progress ?? reserveCommit(root, workspace, identity, undefined, history, () => {
     const sha = buildCommit(root, workspace, candidate, expected.files, target.title)
@@ -445,4 +446,24 @@ assertUnchanged(...${JSON.stringify([resolve(root), workspace, expected])})
   await persist(state, { ...progress, pr }, save)
   log({ type: 'delivery-pr-verified', ...pr })
   return pr
+}
+
+export async function recheckDelivery({ root, task, checks, workspace, expected, control, log }) {
+  const { runAttempt } = await import('./engine.js')
+  const verifyCandidate = () => assertUnchanged(root, workspace, expected)
+  try {
+    let checked = 0
+    const result = await runAttempt({
+      task: { ...task, checks }, workspace, agent: verifyCandidate, control, repairChecks: true,
+      log(event) {
+        if (event.type === 'check' || event.type === 'checked') verifyCandidate()
+        if (event.type === 'checked') log({ type: 'delivery-check-passed', check: ++checked })
+      },
+    })
+    if (result.checkFailure || checked !== checks.length) throw new Error('Delivery check failed')
+  } catch {
+    verifyCandidate()
+    throw new Error('Delivery check failed')
+  }
+  verifyCandidate()
 }

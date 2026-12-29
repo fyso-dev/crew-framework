@@ -110,6 +110,10 @@ process.stdin.on('end', () => {
     const count = existsSync(attempt) ? readFileSync(attempt, 'utf8').length + 1 : 1
     appendFileSync(attempt, 'w')
     appendFileSync(trace, JSON.stringify({ role: 'worker', prompt }) + '\n')
+    if (process.env.RECOVERY_HOLD_RESUME) {
+      writeFileSync(trace + '.resume-worker', '')
+      return setInterval(() => {}, 1000)
+    }
     if (process.env.RECOVERY_STAGE === 'dispatched') return setInterval(() => {}, 1000)
     writeFileSync('app.txt', 'worker ' + count)
     if (count === 1 && process.env.RECOVERY_STAGE === 'executing') {
@@ -465,9 +469,327 @@ function fixture(t, stage = 'reviewing', maxAttempts = 3, { emptySteering = fals
         assert.equal(receipt.status, 'prepared')
       }
     },
+    resumeWithConcurrentSteering(instruction) {
+      const barrier = join(root, 'steer-during-resume.cjs')
+      const runRoot = join(runs, 'recovery')
+      writeFileSync(barrier, `
+        const fs = require('node:fs')
+        const list = fs.readdirSync
+        let steered = false
+        fs.readdirSync = (path, ...args) => {
+          if (!steered && path === ${JSON.stringify(runRoot)}) {
+            steered = true
+            require('node:child_process').execFileSync(process.execPath, [
+              ${JSON.stringify(cli)}, 'steer', 'recovery', ${JSON.stringify(instruction)}
+            ])
+          }
+          return list(path, ...args)
+        }
+        require('node:module').syncBuiltinESMExports()
+      `)
+      return begin(['resume', 'recovery'], ['--require', barrier])
+    },
     async concurrentResumes() {
       const children = Array.from({ length: 2 }, () => begin(['resume', 'recovery']))
       return Promise.all(children.map(async processChild => (await once(processChild, 'close'))[0]))
+    },
+    async overlappingResume({ passiveRecovery = false, crash = false, changedCandidate = false, statusFirst = false, passiveClaimOrder, lateOwner = false, removeOwnerClaim = false, alreadyPaused = false, admittingOwner = false, releaseBeforeProbe = false, releaseBeforeListing = false } = {}) {
+      const barrier = join(root, 'resume-barrier.cjs')
+      const runRoot = join(runs, 'recovery')
+      const fixedClaim = prefix => prefix + '0000000-0000-4000-8000-000000000000'
+      const chooseClaim = prefix => `
+        const crypto = require('node:crypto')
+        const uuid = crypto.randomUUID
+        let firstUuid = true
+        crypto.randomUUID = (...args) => {
+          if (!firstUuid) return uuid(...args)
+          firstUuid = false
+          return ${JSON.stringify(fixedClaim(prefix))}
+        }
+      `
+      const gateSource = `
+        function gate(marker, release, value = '') {
+          const trace = process.env.RECOVERY_TRACE
+          fs.writeFileSync(trace + marker, value)
+          const wait = new Int32Array(new SharedArrayBuffer(4))
+          const deadline = Date.now() + 10000
+          while (!fs.existsSync(trace + release)) {
+            if (Date.now() >= deadline) throw Error('Timed out waiting to acquire ownership')
+            Atomics.wait(wait, 0, 0, 10)
+          }
+        }
+      `
+      writeFileSync(barrier, `
+        ${passiveClaimOrder ? chooseClaim(passiveClaimOrder === 'lower' ? 'f' : '0') : ''}
+        const fs = require('node:fs')
+        const net = require('node:net')
+        ${gateSource}
+        const read = fs.readFileSync
+        const list = fs.readdirSync
+        fs.readdirSync = (path, ...args) => {
+          if (${releaseBeforeListing} && path === ${JSON.stringify(runRoot)}) {
+            gate('.before-owner', '.resume-release', JSON.parse(read(${JSON.stringify(statePath)}, 'utf8')).phase)
+          }
+          return list(path, ...args)
+        }
+        let stateRead = false
+        fs.readFileSync = (path, ...args) => {
+          const value = read(path, ...args)
+          if (${admittingOwner} && typeof path === 'string' &&
+              path.startsWith(${JSON.stringify(join(runRoot, 'owner-'))}) &&
+              path.endsWith('.json') && !JSON.parse(value).owner) {
+            gate('.unadmitted-owner-read', '.finish-owner-scan')
+          }
+          if (${releaseBeforeProbe} && typeof path === 'string' &&
+              path.startsWith(${JSON.stringify(join(runRoot, 'owner-'))}) &&
+              path.endsWith('.json') && JSON.parse(value).owner === 'execution') {
+            gate('.before-owner', '.resume-release', JSON.parse(read(${JSON.stringify(statePath)}, 'utf8')).phase)
+          }
+          if (!stateRead && path === ${JSON.stringify(statePath)}) {
+            stateRead = true
+            if (${alreadyPaused && !releaseBeforeProbe && !releaseBeforeListing}) gate('.before-owner', '.resume-release', JSON.parse(value).phase)
+          }
+          return value
+        }
+        let probes = 0
+        const connect = net.createConnection
+        net.createConnection = (path, ...args) => {
+          const socket = connect(path, ...args)
+          if (stateRead && typeof path === 'string' && path.startsWith('/tmp/crew-owner-')) {
+            socket.prependOnceListener('connect', () => {
+              socket.destroy()
+              const trace = process.env.RECOVERY_TRACE
+              fs.writeFileSync(trace + '.resume-probed', '')
+              if (${Boolean(passiveClaimOrder)} && ++probes === 2) fs.writeFileSync(trace + '.resume-waiting', '')
+              if (${lateOwner}) gate('.owner-observed', '.probe-release')
+              else if (!fs.existsSync(process.env.RECOVERY_TRACE + '.status-owner')) gate('.before-owner', '.resume-release')
+            })
+          }
+          return socket
+        }
+        const mkdir = fs.mkdirSync
+        fs.mkdirSync = (path, ...args) => {
+          if (${lateOwner || changedCandidate || (passiveRecovery && !crash && !statusFirst && !passiveClaimOrder)} &&
+              path === ${JSON.stringify(join(runs, 'recovery'))}) {
+            gate('.before-owner', '.resume-release')
+          }
+          return mkdir(path, ...args)
+        }
+        if (${crash && passiveRecovery}) {
+          let ownClaim
+          const rename = fs.renameSync
+          fs.renameSync = (from, to) => {
+            rename(from, to)
+            if (to.startsWith(${JSON.stringify(join(runs, 'recovery', 'owner-'))}) && to.endsWith('.json')) {
+              ownClaim = to
+            }
+          }
+          const rm = fs.rmSync
+          fs.rmSync = (path, ...args) => {
+            rm(path, ...args)
+            if (path === ownClaim) gate('.owner-released', '.status-release')
+          }
+        }
+        require('node:module').syncBuiltinESMExports()
+      `)
+      function start(extra, env) {
+        const processChild = begin(['resume', 'recovery'], extra, env)
+        t.after(() => {
+          if (processChild.exitCode === null && processChild.signalCode === null) processChild.kill('SIGKILL')
+        })
+        return { processChild, closed: once(processChild, 'close') }
+      }
+      async function waitFor(ready, processChild) {
+        const deadline = Date.now() + 10000
+        while (!ready() && processChild.exitCode === null &&
+            processChild.signalCode === null && Date.now() < deadline) await delay(25)
+        assert.ok(ready(), processChild.diagnostics)
+      }
+      const pauseBarrier = join(root, 'pause-barrier.cjs')
+      if (alreadyPaused) {
+        writeFileSync(pauseBarrier, `
+          const fs = require('node:fs')
+          ${gateSource}
+          const rename = fs.renameSync
+          fs.renameSync = (from, to) => {
+            if (${admittingOwner} && to.startsWith(${JSON.stringify(join(runRoot, 'owner-'))}) &&
+                JSON.parse(fs.readFileSync(from, 'utf8')).owner === 'execution') {
+              gate('.before-admission', '.admit-owner')
+            }
+            rename(from, to)
+            if (to === ${JSON.stringify(statePath)} && JSON.parse(fs.readFileSync(to, 'utf8')).phase === 'paused') {
+              gate('.paused-owner', '.finish-pause')
+            }
+          }
+          require('node:module').syncBuiltinESMExports()
+        `)
+      }
+      const first = lateOwner || changedCandidate || (passiveRecovery && !crash)
+        ? null : start(alreadyPaused ? ['--require', pauseBarrier] : [], { ...options.env, RECOVERY_HOLD_RESUME: '1' })
+      let late
+      if (first) {
+        if (admittingOwner) {
+          await waitFor(() => existsSync(trace + '.before-admission'), first.processChild)
+          late = start(['--require', barrier])
+          await waitFor(() => existsSync(trace + '.unadmitted-owner-read'), late.processChild)
+          writeFileSync(trace + '.admit-owner', '')
+        }
+        await waitFor(() => existsSync(trace + '.resume-worker') && readState().workerAttempts === 2, first.processChild)
+        if (alreadyPaused) {
+          assert.equal(crew('pause', 'recovery').status, 0)
+          await waitFor(() => existsSync(trace + '.paused-owner'), first.processChild)
+          if (admittingOwner) writeFileSync(trace + '.finish-owner-scan', '')
+        }
+      }
+      if (statusFirst || passiveClaimOrder) {
+        const statusBarrier = join(root, 'status-barrier.cjs')
+        writeFileSync(statusBarrier, `
+          const fs = require('node:fs')
+          const trace = process.env.RECOVERY_TRACE
+          function waitForRelease(release) {
+            const wait = new Int32Array(new SharedArrayBuffer(4))
+            const deadline = Date.now() + 10000
+            while (!fs.existsSync(trace + release)) {
+              if (Date.now() >= deadline) throw Error('Timed out waiting for ' + release)
+              Atomics.wait(wait, 0, 0, 10)
+            }
+          }
+          ${passiveClaimOrder ? chooseClaim(passiveClaimOrder === 'lower' ? '0' : 'f') : ''}
+          const readdir = fs.readdirSync
+          let gated = false
+          fs.readdirSync = (path, ...args) => {
+            const names = readdir(path, ...args)
+            // Hold the first scan after the claim is visible, before admission.
+            if (${Boolean(passiveClaimOrder)} && !gated && path === ${JSON.stringify(runRoot)} &&
+                names.includes('owner-' + ${JSON.stringify(fixedClaim(passiveClaimOrder === 'lower' ? '0' : 'f'))} + '.json')) {
+              gated = true
+              fs.writeFileSync(trace + '.status-claim', '')
+              waitForRelease('.status-admit')
+            }
+            return names
+          }
+          const rename = fs.renameSync
+          fs.renameSync = (from, to) => {
+            if (to !== ${JSON.stringify(statePath)} ||
+                JSON.parse(fs.readFileSync(from, 'utf8')).phase !== 'interrupted') return rename(from, to)
+            fs.writeFileSync(trace + '.status-owner', '')
+            waitForRelease('.resume-probed')
+            rename(from, to)
+          }
+          require('node:module').syncBuiltinESMExports()
+        `)
+        const status = begin(['status'], ['--require', statusBarrier])
+        const closed = once(status, 'close')
+        t.after(() => status.kill('SIGKILL'))
+        await waitFor(() => existsSync(trace + (passiveClaimOrder ? '.status-claim' : '.status-owner')), status)
+        const late = start(['--require', barrier])
+        writeFileSync(trace + '.resume-release', '')
+        if (passiveClaimOrder) {
+          // A second probe proves resume chose to wait while status was still gated.
+          await waitFor(() => existsSync(trace + '.resume-waiting'), late.processChild)
+          writeFileSync(trace + '.status-admit', '')
+        }
+        assert.deepEqual(await late.closed, [0, null], late.processChild.diagnostics)
+        assert.deepEqual(await closed, [0, null], status.diagnostics)
+        return
+      }
+      late ??= start(['--require', barrier])
+      await waitFor(() => existsSync(trace + '.before-owner'), late.processChild)
+      if (alreadyPaused) {
+        assert.equal(readFileSync(trace + '.before-owner', 'utf8'), 'paused')
+        writeFileSync(trace + '.finish-pause', '')
+        assert.deepEqual(await first.closed, [0, null], first.processChild.diagnostics)
+      }
+      if (lateOwner) {
+        const ownerBarrier = join(root, 'owner-barrier.cjs')
+        writeFileSync(ownerBarrier, `
+          const fs = require('node:fs')
+          ${gateSource}
+          const rename = fs.renameSync
+          fs.renameSync = (from, to) => {
+            if (${removeOwnerClaim} && to.startsWith(${JSON.stringify(join(runRoot, 'owner-'))}) &&
+                JSON.parse(fs.readFileSync(from, 'utf8')).owner === 'execution') {
+              gate('.before-admission', '.admit-owner', to)
+            }
+            rename(from, to)
+            if (to === ${JSON.stringify(statePath)} &&
+                JSON.parse(fs.readFileSync(to, 'utf8')).phase === 'interrupted') {
+              gate('.owner-interrupted', '.finish-interruption')
+            }
+          }
+          require('node:module').syncBuiltinESMExports()
+        `)
+        const before = readState()
+        assert.equal(before.phase, 'active')
+        const owner = start(['--require', ownerBarrier])
+        let ownerClaim
+        if (removeOwnerClaim) {
+          await waitFor(() => existsSync(trace + '.before-admission'), owner.processChild)
+          ownerClaim = readFileSync(trace + '.before-admission', 'utf8')
+          assert.equal(JSON.parse(readFileSync(ownerClaim, 'utf8')).owner, undefined)
+          writeFileSync(trace + '.resume-release', '')
+          await waitFor(() => existsSync(trace + '.owner-observed'), late.processChild)
+          writeFileSync(trace + '.admit-owner', '')
+        }
+        await waitFor(() => existsSync(trace + '.owner-interrupted'), owner.processChild)
+        assert.equal(readState().phase, 'interrupted')
+        assert.equal(readState().attempt, before.attempt)
+        assert.equal(readState().workerAttempts, before.workerAttempts)
+        if (!removeOwnerClaim) {
+          writeFileSync(trace + '.resume-release', '')
+          await waitFor(() => existsSync(trace + '.owner-observed'), late.processChild)
+        }
+        assert.equal(owner.processChild.kill('SIGKILL'), true)
+        assert.deepEqual(await owner.closed, [null, 'SIGKILL'], owner.processChild.diagnostics)
+        if (removeOwnerClaim) {
+          const { socket } = JSON.parse(readFileSync(ownerClaim, 'utf8'))
+          rmSync(socket, { force: true })
+          rmSync(ownerClaim)
+          assert.equal(events(runs, 'recovery').some(event => event.type === 'interrupted'), false)
+        }
+        writeFileSync(trace + '.probe-release', '')
+      } else if (crash) {
+        assert.equal(readState().phase, 'active')
+        assert.equal(first.processChild.kill('SIGKILL'), true)
+        assert.deepEqual(await first.closed, [null, 'SIGKILL'], first.processChild.diagnostics)
+      }
+      if (changedCandidate) {
+        const before = readState()
+        const changed = crew('resume', 'recovery')
+        assert.equal(changed.status, 1, changed.stdout + changed.stderr)
+        const after = readState()
+        assert.equal(after.phase, before.phase)
+        assert.equal(after.attempt, before.attempt)
+        assert.equal(after.outcome.reason, 'candidate-changed')
+        assert.equal(after.pendingCheckRepair, undefined)
+      } else if (passiveRecovery) {
+        const before = readState()
+        assert.equal(before.phase, 'active')
+        if (crash) {
+          writeFileSync(trace + '.resume-release', '')
+          await waitFor(() => existsSync(trace + '.owner-released'), late.processChild)
+        }
+        const status = crew('status')
+        assert.equal(status.status, 0, status.stdout + status.stderr)
+        const recovered = readState()
+        assert.equal(recovered.phase, 'interrupted')
+        assert.equal(recovered.attempt, before.attempt)
+        assert.equal(recovered.workerAttempts, before.workerAttempts)
+        if (crash) writeFileSync(trace + '.status-release', '')
+        if (!crash) {
+          writeFileSync(trace + '.resume-release', '')
+          assert.deepEqual(await late.closed, [0, null], late.processChild.diagnostics)
+          return
+        }
+      } else if (first && !crash && !alreadyPaused) {
+        assert.equal(crew('pause', 'recovery').status, 0)
+        assert.deepEqual(await first.closed, [0, null], first.processChild.diagnostics)
+        assert.equal(readState().phase, 'paused')
+      }
+      writeFileSync(trace + '.resume-release', '')
+      assert.deepEqual(await late.closed, [1, null], late.processChild.diagnostics)
+      if (alreadyPaused) assert.match(late.processChild.diagnostics, /Ya hay otro proceso supervisándola/)
+      assert.match(late.processChild.diagnostics, /crew watch recovery/)
     },
     steeringFiles: () => readdirSync(join(runs, 'recovery')).filter(name => name.startsWith('steer-')).sort()
       .map(name => join(runs, 'recovery', name)),
@@ -893,6 +1215,96 @@ test('concurrent resumes dispatch the reserved first and final attempt exactly o
   assert.equal(readState().workerAttempts, 1)
   assert.deepEqual(attempts().map(row => row.attempt), [1])
 })
+
+test('a fresh resume accepts steering saved while it observes a paused run', async t => {
+  const { interrupt, resumeWithConcurrentSteering, readState, counts, attempts, workers, statePath } = fixture(t, 'verifying-clean')
+  const instruction = 'Apply the operator instruction.'
+  await interrupt({ pause: true })
+  assert.deepEqual(counts(), [1, 1])
+
+  const resumed = resumeWithConcurrentSteering(instruction)
+  assert.deepEqual(await once(resumed, 'close'), [0, null], resumed.diagnostics)
+  assert.equal(readState().phase, 'review')
+  assert.deepEqual(counts(), [2, 3])
+  assert.ok(workers()[1].prompt.includes(instruction))
+  const dispatches = attempts()
+  assert.deepEqual(dispatches.map(row => row.attempt), [1, 2])
+  const runRoot = join(statePath, '..')
+  const steeringNames = readdirSync(runRoot).filter(name => /^steer-.*\.json$/.test(name))
+  assert.equal(steeringNames.length, 1)
+  const steeringHashes = steeringNames.map(name => createHash('sha256')
+    .update(JSON.stringify([name, instruction])).digest('hex'))
+  const steering = { steeringNames, steeringHashes }
+  assert.deepEqual(dispatches[1].steering, steering)
+  const receipts = readdirSync(runRoot).filter(name => /^worker-.*\.json$/.test(name))
+    .map(name => JSON.parse(readFileSync(join(runRoot, name), 'utf8')))
+    .filter(receipt => receipt.attempt === 2)
+  assert.equal(receipts.length, 1)
+  assert.equal(receipts[0].status, 'dispatched')
+  assert.deepEqual(receipts[0].steering, steering)
+  assert.ok(!JSON.stringify(receipts[0]).includes(instruction))
+})
+
+for (const [name, overlap] of [
+  ['an overlapping standalone resume cannot launch again after the owner pauses', {}],
+  ['a resume that first reads already paused rejects overlap through owner release', { alreadyPaused: true }],
+  ['a resume rejects an already paused owner that releases before the socket probe', { alreadyPaused: true, releaseBeforeProbe: true }],
+  ['a resume rejects an already paused owner that releases before the claim listing', { alreadyPaused: true, releaseBeforeListing: true }],
+  ['a resume rejects overlap when an unadmitted owner pauses during observation', { alreadyPaused: true, admittingOwner: true }],
+]) {
+  test(name, async t => {
+    const { crew, interrupt, overlappingResume, readState, counts, attempts } = fixture(t, 'verifying-clean')
+    await interrupt({ pause: true })
+    assert.deepEqual(counts(), [1, 1])
+
+    await overlappingResume(overlap)
+    assert.equal(readState().phase, 'paused')
+    assert.deepEqual(counts(), [2, 1])
+    assert.deepEqual(attempts().map(row => row.attempt), [1, 2])
+
+    const resumed = crew('resume', 'recovery')
+    assert.equal(resumed.status, 0, resumed.stdout + resumed.stderr)
+    assert.equal(readState().phase, 'review')
+    assert.deepEqual(counts(), [3, 3])
+    assert.deepEqual(attempts().map(row => row.attempt), [1, 2, 3])
+  })
+}
+
+for (const [name, overlap] of [
+  ['with status first false', { statusFirst: false }],
+  ['with status first true', { statusFirst: true }],
+  ['before owner admission with a lower status claim UUID', { passiveClaimOrder: 'lower' }],
+  ['before owner admission with a higher status claim UUID', { passiveClaimOrder: 'higher' }],
+]) {
+  test('a standalone resume survives overlapping passive status recovery of the same attempt ' + name, async t => {
+    const { interrupt, overlappingResume, readState, counts, attempts } = fixture(t, 'verifying-clean')
+    await interrupt()
+    assert.deepEqual(counts(), [1, 1])
+
+    await overlappingResume({ passiveRecovery: true, ...overlap })
+    assert.equal(readState().phase, 'review')
+    assert.deepEqual(counts(), [2, 3])
+    assert.deepEqual(attempts().map(row => row.attempt), [1, 2])
+  })
+}
+
+for (const passiveRecovery of [false, true]) {
+  test('an overlapping standalone resume rejects a killed owner with passive recovery ' + passiveRecovery, async t => {
+    const { crew, interrupt, overlappingResume, readState, counts, attempts } = fixture(t, 'verifying-clean')
+    await interrupt({ pause: true })
+    assert.deepEqual(counts(), [1, 1])
+
+    await overlappingResume({ crash: true, passiveRecovery })
+    assert.equal(readState().phase, passiveRecovery ? 'interrupted' : 'active')
+    assert.deepEqual(counts(), [2, 1])
+
+    const resumed = crew('resume', 'recovery')
+    assert.equal(resumed.status, 0, resumed.stdout + resumed.stderr)
+    assert.equal(readState().phase, 'review')
+    assert.deepEqual(counts(), [3, 3])
+    assert.deepEqual(attempts().map(row => row.attempt), [1, 2, 3])
+  })
+}
 
 for (const [stage, feedback] of [
   ['check-retry', /Check 1 in the task brief.*exited with code 7/],
@@ -1359,3 +1771,40 @@ test('editing a paused check retry during Claude auth requires another resume', 
   assert.equal(resumed.status, 0, resumed.stdout + resumed.stderr)
   assert.deepEqual(counts(), [2, 2])
 })
+
+test('an overlapping resume cannot bypass a candidate-changed pause in the same attempt', async t => {
+  const { pauseDuringAuth, crew, overlappingResume, counts, readState } = fixture(t, 'paused-check-retry', 2)
+  const cwd = await pauseDuringAuth()
+  assert.equal(readState().phase, 'paused')
+  assert.equal(readState().pendingCheckRepair.feedback.exitCode, 7)
+  writeFileSync(join(cwd, 'app.txt'), 'edited while paused')
+
+  await overlappingResume({ changedCandidate: true })
+  assert.equal(readState().phase, 'paused')
+  assert.equal(readState().outcome.reason, 'candidate-changed')
+  assert.deepEqual(counts(), [1, 1])
+
+  const resumed = crew('resume', 'recovery')
+  assert.equal(resumed.status, 0, resumed.stdout + resumed.stderr)
+  assert.deepEqual(counts(), [2, 2])
+})
+
+for (const removeOwnerClaim of [false, true]) {
+  const suffix = removeOwnerClaim ? ' after the claim disappears' : ''
+  test('resume rejects a late admitted owner killed before advancing the attempt' + suffix, async t => {
+    const { crew, interrupt, overlappingResume, readState, counts, attempts } = fixture(t, 'verifying-clean')
+    await interrupt()
+    assert.deepEqual(counts(), [1, 1])
+
+    await overlappingResume({ lateOwner: true, removeOwnerClaim })
+    assert.equal(readState().phase, 'interrupted')
+    assert.deepEqual(counts(), [1, 1])
+    assert.deepEqual(attempts().map(row => row.attempt), [1])
+
+    const resumed = crew('resume', 'recovery')
+    assert.equal(resumed.status, 0, resumed.stdout + resumed.stderr)
+    assert.equal(readState().phase, 'review')
+    assert.deepEqual(counts(), [2, 3])
+    assert.deepEqual(attempts().map(row => row.attempt), [1, 2])
+  })
+}

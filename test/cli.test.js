@@ -7,6 +7,7 @@ import { delimiter, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { runState } from '../src/run-state.js'
 import { watchRun } from '../src/events.js'
 import { recoverRuns } from '../src/supervisor.js'
 
@@ -25,13 +26,24 @@ test('--help lists run, status and watch', () => {
   assert.match(stdout, /^\s*run\b/m)
   assert.match(stdout, /^\s*status\b/m)
   assert.match(stdout, /^\s*watch\b/m)
-  assert.match(stdout, /^ +status +Forzar el refresco de los PR elegibles\n +Mostrar la publicación, el evento de fase terminal o el último evento de la ejecución/m)
+  assert.match(stdout, /^ +repair <id> \[--watch\]/m)
+  assert.match(stdout, /inbox <proyecto\.json>[^\n]*\n +Lee el JSON una vez al iniciar\. Reiniciá para aplicar cambios\.\n +Sin --once, espera 60 s después de cada pasada/)
+  assert.match(stdout, /diff <id>[^\n]*git diff <base>[^\n]*\n +Omite ediciones solo en el índice si el archivo en disco coincide con la base\n +git rm --cached puede hacer que el archivo en disco aparezca como nuevo/)
+  assert.match(stdout, /^ +status +Forzar el refresco de los PR elegibles\n +Mostrar la publicación, el evento de fase terminal o el último evento de la ejecución\n +Omite ejecuciones sin publicación ni eventos legibles/m)
   assert.match(stdout, /^ +queue status[^\n]*\n +Intenta recuperar ejecuciones reservadas y fuerza el refresco de sus PR elegibles/m)
   assert.match(stdout, /^ +queue accept <id> <commit> +Aceptar un commit integrado para una tarea local sin entrega\n +Las tareas publicadas requieren un merge de PR verificado/m)
   assert.match(stdout, /watch \[id\][^\n]*\n +Sigue activo durante worker-preparing mientras Crew autoriza el despacho\n +usage todavía no cuenta esa preparación como lanzamiento/)
-  assert.match(stdout, /watch <id> --details/)
+  assert.match(stdout, /watch <id> --details +Mostrar contenido privado en una ejecución importada del inbox\n +Solo si Crew la reconoce como inbox, la vista habitual abrevia título,\n +plan, indicaciones y mensajes de hallazgos/)
   assert.match(stdout, /resume <id>[^\n]*\n +Si se confirmó un fallo de arranque del worker, corregí el ejecutable y reintentá/)
   assert.match(stdout, /publish <id>[^\n]*\n +delivery\.requiredChecks usa \{pr\} \(número\) y \{baseSha\} \(SHA reservado\) para estados de commit\./)
+})
+
+test('repair requires an id and accepts only the watch flag', () => {
+  for (const args of [[], ['--watch'], ['example', '--once'], ['example', '--watch', 'other']]) {
+    const result = runCli('repair', ...args)
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /Uso inválido/)
+  }
 })
 
 test('--version matches package.json', () => {
@@ -53,8 +65,8 @@ test('diff shows tracked and untracked worktree edits but omits index-only edits
   const env = { ...process.env, GIT_CONFIG_GLOBAL: join(cwd, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' }
   const git = (...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim()
   git('init', '-b', 'main')
-  for (const file of ['tracked.txt', 'staged.txt']) writeFileSync(join(cwd, file), 'original\n')
-  git('add', 'tracked.txt', 'staged.txt')
+  for (const file of ['tracked.txt', 'staged.txt', 'unindexed.txt']) writeFileSync(join(cwd, file), 'original\n')
+  git('add', 'tracked.txt', 'staged.txt', 'unindexed.txt')
   git('-c', 'user.name=Crew Fixture', '-c', 'user.email=crew@example.test',
     'commit', '-m', 'Fixture baseline')
   const base = git('rev-parse', 'HEAD')
@@ -68,6 +80,8 @@ test('diff shows tracked and untracked worktree edits but omits index-only edits
   writeFileSync(join(worktree, 'staged.txt'), 'original\n')
   assert.match(git('-C', worktree, 'diff', '--cached'), /^\+index-only edit$/m)
 
+  git('-C', worktree, 'rm', '--cached', 'unindexed.txt')
+
   const state = join(cwd, '.git', 'crew-runs', 'diff-fixture')
   mkdirSync(state, { recursive: true })
   writeFileSync(join(state, 'state.json'), JSON.stringify({ workspace: { cwd: worktree, branch, base } }))
@@ -78,6 +92,7 @@ test('diff shows tracked and untracked worktree edits but omits index-only edits
   assert.match(result.stdout, /^\+tracked edit$/m)
   assert.match(result.stdout, /^diff --git a\/new\.txt b\/new\.txt$/m)
   assert.match(result.stdout, /^\+new file content$/m)
+  assert.match(result.stdout, /^--- \/dev\/null\n\+\+\+ b\/unindexed\.txt\n@@ [^\n]+\n\+original$/m)
   assert.doesNotMatch(result.stdout, /staged\.txt|index-only edit/)
 })
 
@@ -325,3 +340,36 @@ for (const trailingPhase of ['paused', 'interrupted', 'awaiting-approval']) {
     assert.match(output.at(-1), /Publicación pendiente/)
   })
 }
+
+test('watch follows a repair supervisor after review until it releases ownership', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'crew-watch-repair-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const store = runState(directory, 'example')
+  const { promise: ready, resolve: admit } = Promise.withResolvers()
+  const { promise: held, resolve: release } = Promise.withResolvers()
+  const owner = store.withOwner(async () => {
+    store.save({ phase: 'review', task: { id: 'example', delivery: {} }, repair: { attempt: 2 } })
+    appendFileSync(join(directory, 'example.jsonl'), JSON.stringify({
+      type: 'review', id: 'example', time: new Date().toISOString(),
+    }) + '\n')
+    admit()
+    await held
+  }, { execution: true })
+  await ready
+  let polls = 0
+  try {
+    await watchRun(directory, 'example', async () => {
+      if (++polls === 2) {
+        appendFileSync(join(directory, 'example.jsonl'), JSON.stringify({
+          type: 'repair-blocked', id: 'example', time: new Date().toISOString(), message: 'Push rechazado.',
+        }) + '\n')
+        release()
+        await owner
+      }
+    })
+    assert.equal(polls, 2)
+  } finally {
+    release()
+    await owner
+  }
+})

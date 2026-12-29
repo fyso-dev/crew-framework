@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { captureCandidate } from '../src/candidate.js'
-import { deliver, validateDelivery } from '../src/delivery.js'
+import { buildCommit, deliver, validateDelivery } from '../src/delivery.js'
+import { pushCandidate } from '../src/github.js'
 import { createWorkspace } from '../src/git.js'
 
 const repository = 'owner/repo'
@@ -614,3 +615,14 @@ for (const recorded of [false, true]) {
     assert.equal(f.remote('rev-parse', branch), published.sha)
   })
 }
+
+test('a repair push rejects a rewound advertised head even if the update is fast-forward', async t => {
+  const f = fixture(t)
+  const previous = await deliver(f.options)
+  writeFileSync(f.app, 'repaired\n')
+  const { candidate, files } = captureCandidate(f.workspace)
+  const sha = buildCommit(f.options.root, f.workspace, candidate, files, title, previous.sha)
+  writeFileSync(join(f.bare, 'race'), '')
+  assert.throws(() => pushCandidate(f.options.root, previous, candidate.base, sha, '', previous.sha), /Git operation failed/)
+  assert.equal(f.remote('rev-parse', branch), candidate.base)
+})
