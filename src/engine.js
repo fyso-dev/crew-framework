@@ -1,5 +1,6 @@
 import { spawnGroup } from './process-group.js'
-import { changedFiles, createWorkspace } from './git.js'
+import { captureCandidate, requireSameCandidate } from './candidate.js'
+import { createWorkspace } from './git.js'
 import { resolveAgent, resolveWorkflow } from './workflow.js'
 
 function validPath(file) {
@@ -33,13 +34,13 @@ export class ScopeError extends Error {
   }
 }
 
-function checkScope(workspace, allowed, log) {
-  const files = changedFiles(workspace)
+function snapshot(workspace, allowed, log) {
+  const captured = captureCandidate(workspace)
+  const { files } = captured
   log({ type: 'scope', files })
   const unexpected = files.filter(file => !allowed.has(file))
   if (unexpected.length) throw new ScopeError(unexpected)
-  if (!files.length) throw new Error('No changes to review')
-  return files
+  return captured
 }
 
 async function check(cwd, [program, ...args], control) {
@@ -79,16 +80,20 @@ export async function runAttempt({ task, workspace, agent, log, control, checkIn
   checkInterruption()
   await agent({ cwd, task: structuredClone(task), log, control })
   checkInterruption()
-  let files = checkScope(workspace, allowed, log)
+  const expected = snapshot(workspace, allowed, log)
+  const { candidate, files } = expected
+  if (!files.length) throw new Error('No changes to review')
   for (const command of task.checks) {
     checkInterruption()
-    log({ type: 'check', command })
+    log({ type: 'check', command, candidate })
+    requireSameCandidate(expected, captureCandidate(workspace))
     const output = await check(cwd, command, control)
     checkInterruption()
-    files = checkScope(workspace, allowed, log)
-    log({ type: 'checked', command, output })
+    requireSameCandidate(expected, snapshot(workspace, allowed, log))
+    log({ type: 'checked', command, output, candidate })
   }
-  return { cwd, branch, files }
+  requireSameCandidate(expected, captureCandidate(workspace))
+  return { cwd, branch, ...expected }
 }
 
 export async function runTask({ root, task, agent, log }) {
@@ -97,5 +102,6 @@ export async function runTask({ root, task, agent, log }) {
   logPlan(task, log)
   const workspace = createWorkspace(root, task.id)
   log({ type: 'workspace', cwd: workspace.cwd, branch: workspace.branch })
-  return runAttempt({ task, workspace, agent, log })
+  const { cwd, branch, files, candidate } = await runAttempt({ task, workspace, agent, log })
+  return { cwd, branch, files, candidate }
 }

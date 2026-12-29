@@ -91,3 +91,36 @@ La cola será un proceso local de Crew. El operador la inicia una vez y puede ce
 | Crew UI | La terminal y el panel muestran el mismo estado y permiten intervenir en la misma ejecución. |
 
 Cada entrega debe resolver una necesidad observada y poder comprobarse en el propio proyecto. Las nuevas dependencias y componentes se justifican con esa prueba.
+
+## Diseño funcional y técnico acordado
+
+### Contratos y límites
+
+| Contrato | Responsabilidad |
+| --- | --- |
+| Fuente de tareas | Normalizar referencia, revisión, objetivo, criterios y dependencias de GitHub Issues, Jira o una entrada manual. |
+| Repositorio | Resolver base, vincular revisión con commits y publicar PR con autorización. El proveedor del ticket puede diferir del proveedor Git. |
+| Workspace | Preparar un conjunto aislado de repositorios en bases fijadas y exponer su directorio a cada comando. |
+| Agente | Recibir tarea, criterios y restricciones. Emitir actividad, resultado y métricas cuando el proveedor las facilite. |
+| Verificación | Ejecutar comandos por repositorio y de integración. Asociar evidencia al contenido exacto que se revisa. |
+| Estado | Persistir reserva, etapa, intento y decisiones para recuperar sin duplicar ejecuciones. |
+
+La configuración del proyecto define repositorios, bases, directorios, comandos, permisos de publicación y política de modelos. Los lenguajes se integran mediante comandos del proyecto, por ejemplo npm, Gradle o pytest. El núcleo se mantiene independiente de los adaptadores y las reglas particulares de cada proyecto. Un paquete Node.js y la CLI `crew` son la distribución inicial. El estado local reside en el directorio Git común. SQLite y un orquestador durable quedan como opciones si el crecimiento lo justifica.
+
+### Qué recibe cada agente
+
+La persona aporta la tarea y sus criterios de aceptación. Factory resuelve del proyecto el contexto técnico, el alcance, las verificaciones y las políticas. El planificador lee la arquitectura versionada en la base fijada y produce un plan con cambios previstos y condiciones de verificación. En modo supervisado espera aprobación. En modo automático, la política habilita el avance dentro del alcance acordado. El implementador recibe ese plan, las restricciones aplicables y las instrucciones de supervisión. El revisor lee el candidato identificado y la evidencia en una sesión independiente de solo lectura.
+
+### Ejecución autónoma y calidad
+
+La cola valida dependencias, reserva tareas, prepara entornos y controla concurrencia. Ejecuta comandos y pruebas, registra resultados, espera CI y reintenta fallos transitorios dentro del presupuesto. Las correcciones de código vuelven al implementador con hallazgos concretos. Un cambio en el candidato obliga a comprobarlo y revisarlo otra vez. Los fallos repetidos, los desvíos de alcance y las decisiones de producto quedan visibles y bloquean el avance correspondiente. La aceptación y el merge corresponden al operador.
+
+### Selección de modelos y consumo
+
+Sol 6.2 planifica y revisa cambios complejos. Luna toma implementación acotada y Sonnet es una alternativa mediante la suscripción local de Claude. La selección por rol permanece explícita. El escalamiento usa resultados observables y un límite de intentos. Los fallos de autenticación e infraestructura tienen tratamiento programático. Astra queda excluido de la política de ejecución. Medimos tiempo, reintentos, aceptación al primer intento, intervención y tokens por rol. El costo en USD se muestra cuando existe una estimación del proveedor.
+
+### Entregas coordinadas y supervisión
+
+Una tarea puede producir varios PR. La entrega registra todos los repositorios afectados, bases y commits revisados, el orden de integración, los controles individuales y las pruebas cruzadas. La publicación parcial se recupera reutilizando los PR existentes. La entrega está lista cuando cada PR y la integración cumplen sus criterios.
+
+La CLI expone `crew watch`, `crew status`, `crew diff`, `crew pause`, `crew steer`, `crew resume` y `crew usage`. La actividad surge de eventos reales y del estado de Git. La futura interfaz basada en Crew UI consume las mismas operaciones y eventos para supervisar e intervenir desde un panel. La primera integración integral usa GitHub y un repositorio. Jira y multi-repo se validan luego con un caso real de Etendo.

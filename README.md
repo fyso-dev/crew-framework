@@ -4,6 +4,8 @@ Crew ejecuta una tarea local de desarrollo con Codex o Claude Code en una rama y
 
 La [visión del proyecto](VISION.md) describe la dirección de Crew Factory.
 
+`ARCHITECTURE.md` describe la arquitectura actual y la dirección aprobada. Si existe en la base Git fijada, Crew pasa la misma versión (hasta 16 KiB) como contexto opcional a los prompts de planificación e implementación. No forma parte del contrato de tarea, los criterios de aceptación ni la lista de archivos permitidos. Las tareas existentes siguen funcionando; si el archivo no existe o supera el límite, no se agrega contexto de arquitectura.
+
 ## Primer uso
 
 Requiere Git, Node.js 22 o superior y el CLI autenticado del proveedor elegido en el `PATH`. Ejecutá `npm link` para instalar el comando si el nombre `crew` está disponible. También podés usar `node bin/crew.js` desde este repositorio.
@@ -39,9 +41,9 @@ Para usar Claude, agregá `"provider": "claude"` a la tarea. `model` es opcional
 
 La base es el HEAD local confirmado. El agente recibe el objetivo y las rutas permitidas. Los controles se ejecutan como comandos locales con tus permisos, por lo que debés revisar el JSON y confiar en el código antes de correrlo.
 
-## Planificar antes de implementar
+## Planificación y revisión
 
-Agregá un objeto `workflow` a la tarea para pedir un plan antes de la implementación.
+Agregá un objeto `workflow` a la tarea para planificar, implementar y revisar el candidato.
 
 ```json
 "workflow": {
@@ -52,7 +54,11 @@ Agregá un objeto `workflow` a la tarea para pedir un plan antes de la implement
 }
 ```
 
-`criteria` debe contener al menos un criterio de aceptación no vacío. Configurá el proveedor y modelo en `workflow.worker` cuando uses este objeto. El worker usa Codex con `gpt-6-luna` por defecto, o `sonnet` si elegís Claude. Podés seleccionar explícitamente un modelo admitido de la tabla. El contrato fija Codex con `gpt-6.2-sol` y solo lectura para planificación y revisión. Esta etapa ejecuta la planificación y deja el resultado para revisión humana.
+`criteria` debe contener al menos un criterio de aceptación no vacío. Configurá el proveedor y modelo en `workflow.worker` cuando uses este objeto. El worker usa Codex con `gpt-6-luna` por defecto, o `sonnet` si elegís Claude. Podés seleccionar explícitamente un modelo admitido de la tabla. El contrato fija Codex con `gpt-6.2-sol` y solo lectura para planificación y revisión.
+
+Después de que pasan todos los controles, Crew abre una sesión nueva de Sol en solo lectura. Verifica la identidad del candidato antes y después de la sesión, y registra el veredicto y los hallazgos con el intento y el identificador del candidato. Con `approved`, Crew deja el candidato listo para revisión humana en el estado `review`.
+
+Con `changes-requested`, Crew entrega los hallazgos al mismo proveedor y modelo de implementación en una nueva sesión, con el plan, el alcance y el worktree originales. Cada implementación consume un intento de `maxAttempts`. Crew vuelve a ejecutar todos los controles y abre otra revisión si pasan. Si se agota el presupuesto, el estado queda en `paused` con motivo `review-exhausted` y el worktree queda disponible para intervención. Un fallo de revisión, una respuesta inválida o un cambio del candidato bloquean la entrega.
 
 En modo `supervised` (predeterminado), `crew run` deja el plan pendiente y `crew watch <id>` lo muestra. `crew approve <id>` inicia el worker si el worktree sigue en el commit base y Git lo informa limpio. En modo `auto`, Crew inicia el worker después de obtener el plan y comprobar el worktree. Ambos modos usan el mismo worktree para todo el recorrido.
 

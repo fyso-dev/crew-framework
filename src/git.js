@@ -67,11 +67,35 @@ export function verifyWorkspace(root, workspace) {
   }
 }
 
-export function changedFiles({ cwd, branch, base }) {
+function verifyCandidateBase({ cwd, branch, base }) {
   if (git(cwd, 'rev-parse', 'HEAD').trim() !== base ||
       git(cwd, 'branch', '--show-current').trim() !== branch) {
     throw new Error('Unexpected commit or branch change in the workspace')
   }
+}
+
+export function candidateInputs(workspace) {
+  verifyCandidateBase(workspace)
+  const { cwd, base } = workspace
+  const records = (...args) => {
+    const bytes = execFileSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] })
+    const decoded = bytes.toString('utf8')
+    if (!Buffer.from(decoded).equals(bytes)) throw new Error('Unsupported non-UTF-8 candidate path')
+    return decoded.split('\0').filter(Boolean)
+  }
+  return {
+    format: git(cwd, 'rev-parse', '--show-object-format').trim(),
+    tree: records('ls-tree', '-rz', base),
+    index: records('ls-files', '--stage', '-z'),
+    stagedPaths: records('diff', '--cached', '--name-only', '--no-renames',
+      '--ita-invisible-in-index', '-z', base, '--'),
+    untracked: records('ls-files', '--others', '--exclude-standard', '-z'),
+  }
+}
+
+export function changedFiles(workspace) {
+  verifyCandidateBase(workspace)
+  const { cwd } = workspace
   // Disable rename detection to check both the removed and added path.
   const status = git(cwd, 'status', '--porcelain=v1', '-z', '--no-renames',
     '--untracked-files=all', '--ignore-submodules=none')
