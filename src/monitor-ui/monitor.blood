@@ -118,6 +118,15 @@ fn load(path: str) -> str needs { std.sys.Fs } {
     std.sys.Fs.read_text(path) ?? ""
 }
 
+fn update(mut state: Monitor, move msg: Msg) needs { std.sys.Fs } {
+    match move msg {
+        Msg.Refresh => state.snapshot = load(state.path)
+        Msg.Queue => state.tab = "queue"
+        Msg.Costs => state.tab = "cost"
+        Msg.Activity => state.tab = "activity"
+    }
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost } {
         let args = std.os.args()
@@ -125,12 +134,7 @@ pub fn main() -> u8 {
         let path = args[0].clone()
         let snapshot = load(path)
         ui.app.run("Crew Factory", 1040.0, 738.0, Monitor { path: move path, snapshot: move snapshot }, draw) { mut state, move msg, mut _cmds =>
-            match move msg {
-                Msg.Refresh => state.snapshot = load(state.path)
-                Msg.Queue => state.tab = "queue"
-                Msg.Costs => state.tab = "cost"
-                Msg.Activity => state.tab = "activity"
-            }
+            update(mut state, move msg)
         }
     }
 }

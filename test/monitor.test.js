@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFile, execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
@@ -13,6 +13,7 @@ import { queueStatus } from '../src/queue.js'
 import { runState } from '../src/run-state.js'
 import { usageAttempts } from '../src/usage.js'
 
+const monitorPackage = fileURLToPath(new URL('../src/monitor-ui', import.meta.url))
 const cli = fileURLToPath(new URL('../bin/crew.js', import.meta.url))
 
 test('crew monitor opens Factory events and grouped usage from the current Git repository', t => {
@@ -32,12 +33,23 @@ test('crew monitor opens Factory events and grouped usage from the current Git r
     id:'story',time:'2026-12-28T22:00:00Z',...event,
   })).join('\n') + '\n')
   const blood = join(cwd, 'blood')
-  writeFileSync(blood, '#!/bin/sh\ncat "$3"\n', {mode:0o700})
+  const launch = join(cwd, 'launch.txt')
+  writeFileSync(blood, `#!/bin/sh
+printf '%s\\n' "$PWD" "$@" > "$CREW_TEST_LAUNCH"
+cat "$3"
+`, {mode:0o700})
   const run = (...args) => execFileSync(process.execPath, [cli, ...args], {
-    cwd, env:{...process.env,CREW_BLOOD:blood}, encoding:'utf8',
+    cwd, env:{...process.env,CREW_BLOOD:blood,CREW_TEST_LAUNCH:launch}, encoding:'utf8',
   })
   assert.match(run('--help'), /monitor +Abrir la cola/)
   const output = run('monitor')
+  const [packageDir, command, separator, snapshot, ...extra] = readFileSync(launch, 'utf8').trimEnd().split('\n')
+  assert.equal(realpathSync(packageDir), realpathSync(monitorPackage))
+  assert.deepEqual([command, separator, ...extra], ['run', '--'])
+  assert.equal(dirname(dirname(snapshot)), tmpdir())
+  assert.match(basename(dirname(snapshot)), /^crew-factory-monitor-/)
+  assert.equal(basename(snapshot), 'snapshot.txt')
+  assert.equal(existsSync(snapshot), false)
   assert.match(output, /metrics\t0\t0\tUSD 0.0000\tCola de Factory\t1/)
   assert.match(output, /queue\tstory\tEn ejecución\tImplementación/)
   assert.match(output, /stages\tPlanificación\t• Implementación ×2\tVerificación/)

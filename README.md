@@ -798,6 +798,16 @@ También podés usar `node /ruta/a/crew-factory/bin/crew.js monitor` desde ese
 repositorio. Si Blood está fuera del `PATH`, indicá la ruta al ejecutable
 con `CREW_BLOOD`.
 
+Para probar la ventana sin pantalla ni red, usá el mismo toolchain y los
+paquetes del lock disponibles en la caché local. Desde la raíz de Crew Factory:
+
+```sh
+sh test/monitor-native.sh
+```
+
+Desde otro directorio, pasale a `sh` la ruta al script. El runner usa
+`CREW_BLOOD` si lo definís y ejecuta las pruebas en una copia temporal.
+
 - **Cola actual** es la pestaña inicial. Muestra las tareas activas arriba, con la etapa y el intento
   actuales y las etapas agrupadas por tarea. Incluye otras ejecuciones abiertas.
   En workflows, el conteo de implementación usa los despachos registrados.
