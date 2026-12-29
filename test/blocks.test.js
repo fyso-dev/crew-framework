@@ -7,6 +7,7 @@ import { delimiter, join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { writeFakeCli } from '../test-support/fake-cli.js'
 
 const cli = fileURLToPath(new URL('../bin/crew.js', import.meta.url))
 const block = (id, needs = [], extra = {}) => ({
@@ -85,7 +86,7 @@ function fixture(t, { blocks = abc, integration = [2], plan, policy = {}, workfl
   for (const name of names) writeFileSync(join(root, name + '.txt'), 'base ' + name)
   git('add', '.')
   git('-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgSign=false', 'commit', '-m', 'Baseline')
-  writeFileSync(join(bin, 'codex'), '#!' + process.execPath + '\n' + fake, { mode: 0o700 })
+  writeFakeCli(join(bin, 'codex'), fake)
   writeFileSync(join(temp, 'plan'), plan ?? 'Plan\n```crew-blocks\n' + JSON.stringify({ blocks, integration }) + '\n```')
   const quick = name => [process.execPath, '-e', `
 const fs = require('node:fs')

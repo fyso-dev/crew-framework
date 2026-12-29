@@ -37,3 +37,7 @@ Traspaso del 29/12/2026 para la base `e40319d`. El orden de implementación sigu
 Una instalación, tareas independientes, un repo y un PR por issue con entrega, y merge humano. `crew-runs` y `crew-queue` quedan en el Git común de cada repo, sin centralización ni migración. Quedan fuera los PR coordinados para una misma tarea, el panel y los cambios en el operador.
 
 Para el piloto se recomienda `crew-ready` y `supervised`. La habilitación queda a cargo del operador. Cada implementación requiere `npm test` y `npm run audit:validate`, con proveedores y `gh` simulados, sin inferencia, y actualizaciones de ayuda, README, Arquitectura y registro.
+
+## Bloques paralelos
+
+Implementada, en revisión: [Intención](parallel-blocks/intent.md) y [especificación](parallel-blocks/spec.md).

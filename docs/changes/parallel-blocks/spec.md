@@ -1,8 +1,8 @@
 # PRD · Desarrollo por bloques paralelos
 
-**Propuesta pendiente de aprobación** · [Intención y alcance](intent.md) · [Registro de cambios](../README.md)
+**Implementada, en revisión** · [Intención y alcance](intent.md) · [Registro de cambios](../README.md)
 
-**Una tarea, un plan, una entrega.** Crew divide el trabajo cuando hay partes independientes, prueba cada parte temprano y pide una revisión del cambio completo. La primera versión propuesta admite hasta dos workers simultáneos en un repositorio. Este documento describe el diseño. La función todavía no está implementada.
+**Una tarea, un plan, una entrega.** Crew divide el trabajo cuando hay partes independientes, prueba cada parte temprano y pide una revisión del cambio completo. La primera versión propuesta admite hasta dos workers simultáneos en un repositorio. Se activa con `workflow.blocks`; el uso está en el [README](../../../README.md#construir-por-bloques).
 
 ## Comportamiento
 
@@ -104,6 +104,13 @@ La futura implementación debe demostrar estos casos con repositorios temporales
 ## Decisiones
 
 Empezar con dos workers limita el costo de validar el modelo. Una entrega común permite revisar interfaces y medir el costo por resultado. El motor coordina dependencias, pruebas y reintentos. La IA planifica, implementa, diagnostica cuando hace falta y revisa el conjunto de manera independiente.
+
+## Desvíos
+
+- `crew watch` muestra cada bloque como un evento del historial, con su letra, estado e intento. La tabla fija de la vista propuesta queda pendiente.
+- Las pruebas rápidas corren de a una, sin opción para declararlas independientes.
+- Un fallo de un control común se repara siempre con un único worker sobre el conjunto, también cuando parece venir de un solo bloque.
+- Un hallazgo de la revisión sobre una ruta vuelve a su bloque. El motor no intenta deducir si cruza varios.
 
 ## Riesgos
 

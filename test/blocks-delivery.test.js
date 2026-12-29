@@ -1,5 +1,5 @@
-import { writeFileSync as write } from 'node:fs'
 import { assert, delivery, dirname, fixture, join, test } from '../test-support/publication.js'
+import { writeFakeCli } from '../test-support/fake-cli.js'
 
 const plan = 'Plan\n```crew-blocks\n' + JSON.stringify({
   blocks: ['a', 'b'].map(id => ({ id, goal: 'Build ' + id, files: [id + '.txt'], criteria: [1], needs: [], checks: [] })),
@@ -13,7 +13,7 @@ const task = {
 
 function blocksFixture(t) {
   const f = fixture(t)
-  write(join(dirname(f.pr), 'bin', 'codex'), '#!' + process.execPath + `
+  writeFakeCli(join(dirname(f.pr), 'bin', 'codex'), `
 const fs = require('node:fs')
 let prompt = ''
 process.stdin.setEncoding('utf8').on('data', text => { prompt += text })
@@ -27,7 +27,7 @@ process.stdin.on('end', () => {
   } else for (const file of JSON.parse(prompt.slice(prompt.lastIndexOf('\\n') + 1)).files) fs.writeFileSync(file, 'built')
   console.log(JSON.stringify({ type: 'turn.completed' }))
 })
-`, { mode: 0o700 })
+`)
   return { ...f, contract: f.json('task.json', task), agents: () => f.read('trace').trim().split('\n').sort() }
 }
 
