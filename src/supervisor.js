@@ -161,16 +161,23 @@ async function recover(directory, id, store, state) {
   return workerStatus
 }
 
-export async function recoverRuns(directory, id) {
+export async function recoverRuns(directory, id, { activeOnly = false } = {}) {
   for (const runId of id ? [id] : runIds(directory)) {
     const store = runState(directory, runId)
     const state = store.read()
     if (!state) continue
-    const publication = publicationStatus(state)
-    if (!['active', 'starting'].includes(state.phase) && state.phase === latestPhase(directory, runId) &&
-        !['queued', 'publishing'].includes(publication?.stage)) continue
+    if (!['active', 'starting'].includes(state.phase)) {
+      if (activeOnly) continue
+      const publication = publicationStatus(state)
+      if (state.phase === latestPhase(directory, runId) &&
+          !['queued', 'publishing'].includes(publication?.stage)) continue
+    }
     try {
-      await store.withOwner(() => recover(directory, runId, store, knownState(store)), { wait: false })
+      await store.withOwner(() => {
+        const current = knownState(store)
+        if (activeOnly && !['active', 'starting'].includes(current.phase)) return
+        return recover(directory, runId, store, current)
+      }, { wait: false })
     } catch (error) {
       if (!(error instanceof BusyError)) throw error
     }

@@ -4,6 +4,7 @@ import { validateId } from './run-state.js'
 
 const number = new Intl.NumberFormat('es-AR')
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null
+const validAttempt = value => Number.isSafeInteger(value) && value > 0
 
 export function isClaudeReportedModel(model) {
   return typeof model === 'string' && /^claude-[a-z0-9.-]+$/i.test(model)
@@ -41,8 +42,32 @@ function money(value, partial, missing = '—') {
   return value == null ? missing : value.toFixed(4) + (partial ? ' parcial' : '')
 }
 
-function readRun(directory, id) {
-  const history = events(directory, id)
+const simpleWorkerEvidence = new Set(['activity', 'usage', 'check'])
+const workerOutcomes = new Set(['failed', 'paused', 'interrupted', 'review'])
+
+export function workerDispatches(history) {
+  const dispatched = new Set()
+  let pending
+  for (const event of history) {
+    if (event.type === 'attempt') {
+      pending = event.stage === undefined ? event : undefined
+      if (event.stage === 'executing') dispatched.add(event)
+    } else if (pending && simpleWorkerEvidence.has(event.type)) {
+      // Simple tasks record the attempt before preparing the workspace.
+      dispatched.add(pending)
+      pending = undefined
+    } else if (workerOutcomes.has(event.type)) {
+      pending = undefined
+    }
+  }
+  return dispatched
+}
+
+export function usageAttempts(directory, id, history, dispatched) {
+  return readRun(directory, id, history, dispatched).rows
+}
+
+function readRun(directory, id, history = events(directory, id), dispatched) {
   const workflow = history.some(event => event.workflow || ['planning', 'reviewing'].includes(event.type))
   const legacy = !workflow && !history.some(event => event.type === 'attempt')
   const rows = []
@@ -53,10 +78,16 @@ function readRun(directory, id) {
     if (kind) {
       if (current && ['en curso', 'check'].includes(current.status)) current.status = 'etapa reemplazada'
       const attempt = event.attempt ?? 1
+      if (!validAttempt(attempt) || (event.type === 'attempt' && dispatched && !dispatched.has(event))) {
+        current = undefined
+        continue
+      }
+      const provider = typeof event.provider === 'string' ? event.provider : undefined
+      const model = typeof event.model === 'string' ? event.model : undefined
       current = {
         id, kind, attempt, role: { plan: 'plan', worker: 'impl. ' + attempt, review: 'review ' + attempt }[kind],
-        agent: [event.provider, event.model].filter(Boolean).join('/') || '—',
-        provider: event.provider ?? '—', model: event.model ?? '—', status: 'en curso',
+        agent: [provider, model].filter(Boolean).join('/') || '—',
+        provider: provider ?? '—', model: model ?? '—', status: 'en curso',
       }
       rows.push(current)
     } else if (event.type === 'worker-preparing') {
@@ -66,13 +97,16 @@ function readRun(directory, id) {
       current.model = event.reportedModel
       current.agent = 'claude/' + current.model
     } else if (event.type === 'review-verdict') {
-      verdicts.set(event.attempt ?? current?.attempt ?? 1, event.verdict)
-      if (current?.kind === 'review' && (event.attempt ?? current.attempt) === current.attempt) {
+      const attempt = event.attempt ?? current?.attempt ?? 1
+      if (!validAttempt(attempt)) continue
+      verdicts.set(attempt, event.verdict)
+      if (current?.kind === 'review' && attempt === current.attempt) {
         current.status = event.verdict
       }
     } else if (current && event.type === 'usage') {
       addObserved(current, event)
       if (!Number.isFinite(event.usd)) current.costMissing = true
+      if (!Number.isFinite(event.input) || !Number.isFinite(event.output)) current.tokensMissing = true
     } else if (current && ['paused', 'interrupted', 'failed', 'check'].includes(event.type)) {
       const reviewDecided = current.kind === 'review' && current.status === verdicts.get(current.attempt)
       if (event.type !== 'paused' || !reviewDecided) current.status = event.type

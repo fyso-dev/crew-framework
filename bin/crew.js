@@ -7,7 +7,7 @@ import { claude } from '../src/claude.js'
 import { acceptQueue, formatQueueRow, queueDirectory, queueStatus, readManifest, refreshQueueStatus, runQueue, withQueueSlot } from '../src/queue.js'
 import { runInbox } from '../src/intake.js'
 import { showUsage } from '../src/usage.js'
-import { showRuns, watchRun } from '../src/events.js'
+import { runIds, showRuns, watchRun } from '../src/events.js'
 import { approveRun, diffRun, pauseRun, publishRun, recoverRuns, refreshPublications, resumeRun, startRun, steerRun } from '../src/supervisor.js'
 
 const help = `Crew Factory
@@ -28,6 +28,10 @@ Uso: crew <comando>
                      usage todavía no cuenta esa preparación como lanzamiento
   watch <id> --details  Ver el plan y los hallazgos privados de una ejecución
                      La salida habitual de inbox oculta el texto de la issue
+  monitor            Abrir la cola, el avance y los costos locales en macOS (Blood 0.0.26)
+                     Abre en Cola actual.
+                     Reconcilia ejecuciones huérfanas antes de cada instantánea local.
+                     Usá Actualizar para releer la instantánea, que se genera cada 5 s.
   approve <id>       Aprobar el plan e iniciar la implementación
   pause <id>         Solicitar una pausa
   steer <id> <texto> Guardar una instrucción para el próximo intento
@@ -54,7 +58,7 @@ async function main(args) {
     return console.log(JSON.parse(readFileSync(manifest, 'utf8')).version)
   }
   const arity = new Map([
-    ['run', [2]], ['status', [1]], ['usage', [1, 2, 3, 4]], ['watch', [1, 2, 3]], ['pause', [2]],
+    ['run', [2]], ['status', [1]], ['usage', [1, 2, 3, 4]], ['watch', [1, 2, 3]], ['monitor', [1]], ['pause', [2]],
     ['inbox', [2, 3]], ['queue', [2, 3, 4]], ['steer', [3]], ['resume', [2]], ['approve', [2]], ['publish', [2]], ['diff', [2]],
   ])
   const invalidWatch = command === 'watch' && (input?.startsWith('-') ||
@@ -68,6 +72,20 @@ async function main(args) {
   const directory = resolve(gitPath('--git-common-dir'), 'crew-runs')
   if (command === 'usage') return showUsage(directory, args.slice(1))
   const root = gitPath('--show-toplevel')
+  if (command === 'monitor') {
+    process.env.GIT_NO_LAZY_FETCH = '1'
+    const { startMonitor } = await import('../src/monitor.js')
+    process.exitCode = await startMonitor({ root, directory }, async () => {
+      for (const id of runIds(directory)) {
+        try {
+          await recoverRuns(directory, id, { activeOnly: true })
+        } catch {
+          process.stderr.write(`No se pudo reconciliar la ejecución ${id}.\n`)
+        }
+      }
+    })
+    return
+  }
   if (command === 'inbox') return runInbox({ directory, root, agent: runAgent }, input, instruction === '--once')
   if (command === 'queue') {
     const options = { directory, root, agent: runAgent }
