@@ -63,7 +63,10 @@ const dir = process.env.PROJECTS_TEST
 const args = process.argv.slice(2)
 const emit = value => console.log(JSON.stringify(value))
 const endpoint = args.find(arg => arg.startsWith('repos/'))
-const name = /owner\/([ab])(?:\/|$)/.exec(endpoint ?? args.find(arg => arg.startsWith('owner/')) ?? '')?.[1]
+const isPrView = args[0] === 'pr' && args[1] === 'view'
+const name = isPrView
+  ? /^github\.com\/owner\/([ab])$/.exec(args[args.indexOf('--repo') + 1] ?? '')?.[1]
+  : /owner\/([ab])(?:\/|$)/.exec(endpoint ?? '')?.[1]
 if (!name) process.exit(1)
 const repository = 'owner/' + name
 const file = dir + '/' + name + '-pr'
@@ -80,7 +83,7 @@ if (endpoint?.includes('/issues?')) {
     html_url: 'https://github.com/' + repository + '/issues/1',
   }]])
 }
-if (args[0] === 'pr' && pr) return emit({
+if (isPrView && pr) return emit({
   url: pr.html_url, headRefOid: pr.head.sha, headRefName: pr.head.ref, baseRefName: 'main',
   baseRefOid: sha('refs/heads/main'), headRepository: { nameWithOwner: repository },
   isCrossRepository: false, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE',
