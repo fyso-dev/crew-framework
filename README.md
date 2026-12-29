@@ -386,3 +386,7 @@ The offline two-turn fixture uses two operator launches in one-shot mode and one
 In the source checkout, run `node crew.mjs` in place of the installed `crew` command. The local `./watch` utility can follow public messages or inspect a private debug trace by session ID; traces are not included in packages.
 
 `./watch [--state-root DIRECTORY] [--debug SESSION]` uses the checkout's `.crew/` by default. Pass `--state-root` to follow an existing project's public agent messages and recorded tool activity. Relative paths are resolved from the invocation directory. Pass `--debug SESSION` to view a private debug trace explicitly.
+
+## Crew Factory execution
+
+Run `crew factory /path/to/crew-factory --help` from the target Git project to see Factory's commands. Use a trusted Factory checkout and task manifests. For example, `crew factory /path/to/crew-factory run task.json` starts a Factory execution in the current project. Factory owns its worktrees, approvals and run history. Dashboard delivery flows continue through Dagu.
