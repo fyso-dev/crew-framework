@@ -26,6 +26,12 @@ Cases 1 to 3, and `blocked` or `approval` in case 5, need attention. Status is n
 
 Visible labels: a finished run says **Terminó** (was **Finalizó** or **Ejecución finalizada**), with **Etapa bloqueada** or **Etapa rechazada** only if the flow recorded it for that run. A failed run says **La ejecución falló** (was **Falló** or **Ejecución fallida**). A long opening request is collapsed behind **Ver encargo completo** / **Ver menos**.
 
+## Native monitor
+
+Run `crew monitor` in an initialized project or `node crew.mjs monitor` from this checkout. Use `--state-root /path/to/project` to monitor a different initialized project. **Current queue** shows pending and dispatching scheduler jobs, followed by active flows. **Costs** shows recorded amounts and telemetry coverage. **Refresh** displays the latest snapshot, which Crew updates every five seconds. The monitor is experimental and uses the Blood 0.0.26 native UI on macOS. Install the [official toolchain](https://github.com/anomalyco/blood/releases/tag/v0.0.26) on PATH or set `CREW_BLOOD` to its executable. The first launch resolves the locked UI dependencies and requires the macOS command-line developer tools.
+
+For a Crew Factory checkout, use `node crew.mjs monitor --factory /path/to/crew-factory`. The monitor reads the queue status and the same persisted events that feed Factory’s `crew watch`. Running tasks appear first with their current stage and previous stages grouped beneath each task. The Activity tab groups recent events by task.
+
 ## Appearance
 
 **Apariencia** chooses the skin: **Crew** (the default) or **VS Code** (dark). It is in the top bar, and at 1100 px and below in the sidebar with the other view controls. The choice stays in this browser (`localStorage['crew-skin']`) and reaches its other tabs; an unknown value or blocked storage means **Crew**. Changing it keeps drafts, focus, scroll and open panels.

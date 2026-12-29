@@ -71,10 +71,11 @@ if (command === 'actions' && ['run', 'reject'].includes(args[0])) {
 const invocationCwd = process.cwd()
 const isContext = command === 'context'
 const usesContext = isContext || command === 'show'
-const stateOption = options.get('--state-root') ?? (usesContext || ['tool', 'schedule'].includes(command) ? process.env.CREW_STATE_ROOT : undefined)
+const stateOption = options.get('--state-root') ?? (usesContext || ['tool', 'schedule', 'monitor'].includes(command) ? process.env.CREW_STATE_ROOT : undefined)
 const codeCwd = resolve(invocationCwd, options.get('--cwd') ?? '.')
 let effectiveCwd = null // real run directory, set (and guarded) before START
-const allowLegacy = command === 'status' || command === 'update'
+const factoryMonitor = command === 'monitor' && args[0] === '--factory'
+const allowLegacy = ['status', 'update', 'monitor'].includes(command)
 const stateRoot = stateOption === undefined ? invocationCwd :
   resolveStateRoot(stateOption, invocationCwd, { initialize: command === 'init', allowLegacy })
 
@@ -315,7 +316,7 @@ async function execute(config, started, output) {
 let config
 if (command === 'init') {
   initialize(version, args[0] ?? '', stateRoot)
-} else if (command !== 'audit') {
+} else if (command !== 'audit' && !factoryMonitor) {
   // Audit validates the config and exact framework pin from its bounded
   // snapshot. Reading it here first could parse a dirty or oversized file.
   stateDirectory(join(stateRoot, '.crew'))
@@ -332,6 +333,9 @@ if (command === 'ui') {
   } else {
     await startUi(join(stateRoot, '.crew', 'live.log'), {mode:uiMode,transcriptRoots})
   }
+} else if (command === 'monitor') {
+  const { startBloodMonitor } = await import('./crew-ui/blood-monitor.mjs')
+  process.exitCode = await startBloodMonitor(stateRoot, args)
 } else if (command === 'dagu') {
   const { startDagu } = await import('./crew-ui/dagu-service.mjs')
   const port = options.get('--port')

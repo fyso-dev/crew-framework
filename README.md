@@ -183,6 +183,10 @@ In global mode, use the project picker in the top bar to open a saved workspace 
 
 Open [http://127.0.0.1:55124/](http://127.0.0.1:55124/) and stop the server with Ctrl+C. The dashboard listens on IPv4 loopback. Set `CREW_UI_PORT` when you need a separate local instance. From this source checkout, use `node crew.mjs ui` with the same options.
 
+On macOS, `crew monitor` opens the experimental Blood window for the scheduler queue, current flows and recorded costs. Pass `--state-root /path/to/project` to monitor another project. Install [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) and the macOS command-line developer tools first. From this checkout, run `node crew.mjs monitor`.
+
+For a Crew Factory checkout, use `node crew.mjs monitor --factory /path/to/crew-factory`. The monitor reads the queue status and the same persisted events that feed Factory’s `crew watch`. The Activity tab shows recent events.
+
 To serve one project behind a login proxy, over a private Unix socket and a public origin, see [hosted mode](docs/hosted.md).
 
 The dashboard shows recent Crew messages, run results, agent activity, and improvement proposals backed by repeated observations. Token Saver shows reported completed-turn token counts from `crew listen` and Context Optimizer measurements when available. Missing measurements are shown explicitly.

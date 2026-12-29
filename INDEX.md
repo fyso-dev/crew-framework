@@ -9,3 +9,4 @@
 - [Documentation](docs/INDEX.md) records measurements and design.
 - [watch](watch) shows public agent messages or a private session trace.
 - [debug.mjs](debug.mjs) runs a read-only Codex turn with private tracing.
+- [Native Blood monitor](crew-ui/blood/package.blood) is experimental and displays the scheduler queue, active tasks and recorded costs.
