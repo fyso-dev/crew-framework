@@ -1,3 +1,5 @@
+import { resolveBlocksPolicy } from './block-plan.js'
+
 const modelsByProvider = new Map([
   ['codex', ['gpt-6.2-sol', 'gpt-6-luna']],
   ['claude', ['sonnet', 'opus', 'haiku']],
@@ -24,7 +26,7 @@ function validateFields(value, name, fields) {
 }
 
 export function resolveWorkflow(workflow) {
-  validateFields(workflow, 'workflow', ['criteria', 'mode', 'worker', 'maxAttempts'])
+  validateFields(workflow, 'workflow', ['criteria', 'mode', 'worker', 'maxAttempts', 'blocks'])
   const { criteria, mode = 'supervised', worker = {}, maxAttempts = 2 } = workflow
   if (!Array.isArray(criteria) || !criteria.length ||
       !Array.from(criteria).every(criterion => typeof criterion === 'string' && criterion.trim())) {
@@ -38,6 +40,7 @@ export function resolveWorkflow(workflow) {
   return {
     criteria: criteria.map(criterion => criterion.trim()),
     mode, worker: resolveAgent(worker, true), maxAttempts,
+    ...(workflow.blocks !== undefined && { blocks: resolveBlocksPolicy(workflow.blocks) }),
     planner: readOnlyRole, reviewer: readOnlyRole,
   }
 }

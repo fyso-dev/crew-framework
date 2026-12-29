@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
+import { assignFindings, blockLayout, BlockStop, integrator, requireLaunchBudget, runBlocks } from './block-runner.js'
+import { releaseOutputs } from './block-git.js'
 import { captureCandidate, requireSameCandidate } from './candidate.js'
 import { planWithCodex, reviewWithCodex } from './codex.js'
 import { hasOperatorApproval, requireOriginalMode } from './delivery.js'
@@ -455,7 +457,7 @@ function resolveSteering(store, hashes, names) {
   throw new Error('Faltan o cambiaron las indicaciones del operador registradas para este intento.')
 }
 
-export async function executeAttempt({ root, store, state, agent, log, checked, remoteRepair, operatorApproved = false }) {
+export async function executeAttempt({ root, store, state, agent, log, checked, remoteRepair, operatorApproved = false, block }) {
   const { workspace, task } = state
   const { workflow } = task
   const recovering = state.phase === 'interrupted' || state.attempt > 0
@@ -473,7 +475,9 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
     log({ type: 'pause-requested', reason, message })
     abort.abort({ reason, message })
   }
+  const stopBlock = () => requestStop(block.signal.reason.reason, block.signal.reason.message)
   function checkInterruption() {
+    if (block?.signal.aborted) stopBlock()
     if (store.isPauseRequested(state.attempt)) requestStop('operator', 'Pausa solicitada por el operador')
     abort.signal.throwIfAborted()
   }
@@ -494,6 +498,7 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
   let pollPause
   let stopMonitor
   let workerStatus
+  block?.signal.addEventListener('abort', stopBlock, { once: true })
   try {
     const repair = state.pendingCheckRepair
     const interruptedCheck = state.phase === 'interrupted' && state.checkpoint?.stage === 'verifying'
@@ -539,15 +544,21 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
       store.save(state)
       log({ type: 'workspace', ...workspace })
     }
-    if (workflow && !state.workerAttempts) requireCleanWorkspace(workspace)
+    if (block) {
+      if (!state.workerAttempts) block.prepare()
+    } else if (workflow && !state.workerAttempts) requireCleanWorkspace(workspace)
     if (workflow && !state.plan) {
       checkInterruption()
       const steering = store.steeringEntries().map(entry => entry.instruction)
       const plan = await planWithCodex({ log, cwd: workspace.cwd, task: { ...task, steering }, control })
       checkInterruption()
       requireCleanWorkspace(workspace)
+      const proposed = blockLayout(task, plan)
       state.plan = plan
       logWorkflowPlan(state, log)
+      if (proposed) {
+        log({ type: 'blocks', mode: proposed.mode, ...(proposed.reason ? { reason: proposed.reason } : { count: proposed.blocks.length }) })
+      }
       store.save(state)
     }
     checkInterruption()
@@ -557,6 +568,8 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
       })
       return 0
     }
+    const layout = remoteRepair ? undefined : blockLayout(task, state.plan)
+    const parallel = layout?.mode === 'parallel'
     stopMonitor = startScopeMonitor(workspace, allowed, {
       onChange: files => log({ type: 'scope', files }),
       onViolation: pauseForScope,
@@ -565,6 +578,10 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
     while (true) {
       checkInterruption()
       if (!checked) {
+        // A failed common check has no single owner. One worker repairs the integrated worktree.
+        if (parallel && state.pendingCheckRepair) state.coordinated = true
+        const inBlocks = parallel && !state.coordinated
+        const worker = inBlocks ? integrator : workflow?.worker
         const attemptTask = { ...task, ...(remoteRepair && { ciFeedback: remoteRepair.facts, ciAdvisories: remoteRepair.advisories }) }
         if (workflow) {
           attemptTask.plan = state.plan
@@ -578,20 +595,26 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
               state.lastReview.attempt === state.workerAttempts &&
               ['reviewing', 'executing'].includes(state.checkpoint?.stage)) {
             attemptTask.reviewFeedback = state.lastReview.findings
-          }
+          } else if (block?.feedback) attemptTask.reviewFeedback = block.feedback
         }
         checked = await runAttempt({
-          task: attemptTask, workspace, agent, log, control, checkInterruption,
+          task: attemptTask, workspace, log, control, checkInterruption,
+          agent: inBlocks ? ({ reservation }) => runBlocks({
+            root, store, state, layout, agent, log, control, reservation,
+          }) : agent,
+          runCheck: block?.runCheck,
           repairChecks: Boolean(workflow),
           onExecuting(scopeBaseline, scopeAncestors) {
             if (remoteRepair) {
               remoteRepair.verify()
               checkInterruption()
             }
-            const steeringEntries = store.steeringEntries()
+            const steeringEntries = (block?.steering ?? store).steeringEntries()
             attemptTask.steering = steeringEntries.map(entry => entry.instruction)
             if (workflow) {
               const attempt = (state.workerAttempts ?? 0) + 1
+              if (parallel && !inBlocks) requireLaunchBudget(store.blocksDirectory, state)
+              block?.beforeLaunch(attempt)
               const steering = {
                 steeringHashes: steeringEntries.map(steeringHash),
                 steeringNames: steeringEntries.map(entry => entry.name),
@@ -599,7 +622,7 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
               const receipt = store.reserveWorker(attempt, state.attempt, steering)
               // Persist the checkpoint and retire the pre-dispatch proof together.
               if (remoteRepair) delete state.repair.preDispatch
-              checkpoint('executing', attempt, workflow.worker, {
+              checkpoint('executing', attempt, worker, {
                 reservation: receipt.record.token,
                 scopeBaseline,
                 scopeAncestors,
@@ -633,7 +656,8 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
             }
             if (state.checkpoint.reservation) throw new Error('Falta confirmar el despacho del worker.')
             const { scopeBaseline, steeringHashes, steeringNames } = state.checkpoint
-            checkpoint('verifying', state.workerAttempts, workflow.worker, {
+            block?.onVerifying()
+            checkpoint('verifying', state.workerAttempts, worker, {
               scopeBaseline, scopeAncestors, steeringHashes, steeringNames,
             })
           },
@@ -671,6 +695,11 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
       }
       checkInterruption()
       const { cwd, branch, files, candidate } = checked
+      if (block) {
+        requireSameCandidate(checked, captureCandidate(workspace))
+        logOutcome(state, store, log, { type: 'completed', cwd, branch, files, candidate })
+        return 0
+      }
       if (workflow) {
         const { provider, model } = workflow.reviewer
         const metadata = { attempt: state.workerAttempts, provider, model, candidate }
@@ -680,13 +709,16 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
         const steering = resolveSteering(store, steeringHashes, steeringNames)
         let review
         try {
-          review = await reviewWithCodex({ cwd, task: { ...task, steering }, checked, control, log })
+          review = await reviewWithCodex({ cwd, task: { ...task, steering, ...(parallel && { blocks: layout.blocks }) }, checked, control, log })
         } finally {
           checkInterruption()
           requireSameCandidate(checked, captureCandidate(workspace))
         }
         state.lastReview = { ...metadata, ...review }
-        if (review.verdict === 'changes-requested') delete state.checkpoint.evidence
+        if (review.verdict === 'changes-requested') {
+          delete state.checkpoint.evidence
+          if (parallel && !state.coordinated) assignFindings(state, layout, review.findings)
+        }
         store.save(state)
         log({ type: 'review-verdict', ...state.lastReview })
         if (review.verdict === 'changes-requested') {
@@ -709,11 +741,13 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
         delete state.checkpoint
       }
       if (task.delivery && !remoteRepair) state.publication = { ...initialPublication }
+      if (parallel) releaseOutputs(root, task.id + '/')
       logOutcome(state, store, log, { type: 'review', cwd, branch, files, candidate })
       return 0
     }
   } catch (error) {
     if (error instanceof ScopeError) pauseForScope(error.files)
+    else if (error instanceof BlockStop) requestStop(error.reason, error.message)
     else if (!abort.signal.aborted && state.workspaceReady) {
       try {
         const outside = changedFiles(workspace).filter(file => !allowed.has(file))
@@ -747,6 +781,7 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
     logOutcome(state, store, log, { type: 'failed', message: error.message })
     return 1
   } finally {
+    block?.signal.removeEventListener('abort', stopBlock)
     clearInterval(pollPause)
     stopMonitor?.()
   }

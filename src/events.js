@@ -118,7 +118,7 @@ function display(directory, event, { details = false } = {}) {
   const { time, id, type, title, files, branch, cwd, command, message } = event
   const transition = type.startsWith('queue-')
   const key = transition ? inboxEventKey(directory, id, { transition })
-    : !details && ['plan', 'workflow-plan', 'steered', 'review-verdict'].includes(type)
+    : !details && ['plan', 'workflow-plan', 'steered', 'review-verdict', 'block'].includes(type)
       ? inboxEventKey(queueDirectory(directory), id) : undefined
   // Queue transitions keep the original message in the event log.
   let detail = transition && key ? key + ' · ' + message : message
@@ -139,6 +139,8 @@ function display(directory, event, { details = false } = {}) {
       const location = path + (line === null ? '' : ':' + line)
       return key ? location : location + ' · ' + message
     })].filter(value => value !== undefined).join(' · '); break
+    case 'blocks': detail = event.mode === 'parallel' ? event.count + ' bloques' : 'Flujo serial · ' + event.reason; break
+    case 'block': detail = [event.block, !key && event.name, event.status, event.detail].filter(Boolean).join(' · '); break
     case 'publication': detail = publicationDetails(event); break
     case 'review': detail = 'Listo para revisar · ' + cwd; break
   }

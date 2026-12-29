@@ -182,7 +182,7 @@ export function logPlan(task, log) {
 
 export async function runAttempt({
   task, workspace, agent, log, control, checkInterruption = () => {},
-  onExecuting, onVerifying, onCheckBoundary, repairChecks = false,
+  onExecuting, onVerifying, onCheckBoundary, repairChecks = false, runCheck = action => action(),
 }) {
   const allowed = new Set(task.files)
   const { cwd, branch } = workspace
@@ -215,7 +215,10 @@ export async function runAttempt({
     const inputsChanged = captureInputs()
     let result
     try {
-      result = await check(cwd, command, control, !task.workflow || repairChecks, task.workflow && repairChecks)
+      result = await runCheck(() => {
+        checkInterruption()
+        return check(cwd, command, control, !task.workflow || repairChecks, task.workflow && repairChecks)
+      })
     } finally {
       verifyScopeBoundary()
       onCheckBoundary?.(boundary.ancestors())
