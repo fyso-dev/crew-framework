@@ -29,9 +29,10 @@ function attempts(directory, id) {
   const history = events(directory, id)
   const legacy = !history.some(event => ['planning', 'attempt'].includes(event.type))
   for (const event of history) {
-    if (event.type === 'planning' || event.type === 'attempt' || (legacy && event.type === 'plan')) {
+    if (['planning', 'attempt', 'reviewing'].includes(event.type) || (legacy && event.type === 'plan')) {
+      const role = { planning: 'plan', reviewing: 'review ' + event.attempt }[event.type]
       current = {
-        id, role: event.type === 'planning' ? 'plan' : 'impl. ' + (event.attempt ?? 1),
+        id, role: role ?? 'impl. ' + (event.attempt ?? 1),
         agent: [event.provider, event.model].filter(Boolean).join('/') || '—',
         status: 'en curso',
       }
@@ -40,8 +41,12 @@ function attempts(directory, id) {
       for (const field of ['input', 'output', 'cached', 'usd']) {
         if (Number.isFinite(event[field])) current[field] = (current[field] ?? 0) + event[field]
       }
-    } else if (current && ['workflow-plan', 'paused', 'interrupted', 'failed', 'review', 'check'].includes(event.type)) {
+    } else if (current && event.type === 'review-verdict') {
+      current.status = event.verdict
+    } else if (current && ['workflow-plan', 'paused', 'interrupted', 'failed', 'check'].includes(event.type)) {
       current.status = event.type === 'workflow-plan' ? 'plan listo' : event.type
+    } else if (current && event.type === 'review' && current.status !== 'approved') {
+      current.status = event.type
     }
   }
   return rows

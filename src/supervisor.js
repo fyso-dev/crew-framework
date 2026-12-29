@@ -39,6 +39,8 @@ function knownState(store) {
 }
 
 function logOutcome(state, store, log, event) {
+  const { stage, attempt, provider, model } = state.checkpoint ?? {}
+  if (stage) event = { ...event, stage, attempt, provider, model }
   state.phase = event.type
   state.outcome = event
   store.save(state)
@@ -102,17 +104,34 @@ export async function resumeRun({ directory, root, id, agent }) {
     if (!['paused', 'interrupted'].includes(state.phase)) {
       throw new Error('Solo se puede retomar una ejecución pausada o interrumpida')
     }
-    if (state.task.workflow && state.workerAttempts >= state.task.workflow.maxAttempts) {
+    const evidence = state.task.workflow && state.checkpoint?.stage === 'reviewing'
+      ? state.checkpoint.evidence : undefined
+    if (!evidence && state.task.workflow && state.workerAttempts >= state.task.workflow.maxAttempts) {
       throw new Error('Se alcanzó workflow.maxAttempts. El worktree sigue disponible para inspección.')
     }
-    if (state.workspaceReady || existsSync(state.workspace.cwd)) {
+    if (evidence || state.workspaceReady || existsSync(state.workspace.cwd)) {
       verifyWorkspace(root, state.workspace)
       const allowed = new Set(state.task.files)
       const outside = changedFiles(state.workspace).filter(file => !allowed.has(file))
       if (outside.length) throw new ScopeError(outside)
     }
+    if (evidence) {
+      const { workspace, workerAttempts, checkpoint } = state
+      if (!state.workspaceReady || !state.plan ||
+          (state.task.workflow.mode === 'supervised' && !state.planApproved) ||
+          !Number.isInteger(workerAttempts) || workerAttempts < 1 ||
+          workerAttempts !== checkpoint.attempt ||
+          evidence.cwd !== workspace.cwd || evidence.branch !== workspace.branch ||
+          evidence.candidate.base !== workspace.base) {
+        throw new Error('El checkpoint de revisión no corresponde al worktree o intento registrado')
+      }
+      const actual = captureCandidate(workspace)
+      requireSameCandidate(evidence, actual)
+      const outside = actual.files.filter(file => !state.task.files.includes(file))
+      if (outside.length) throw new ScopeError(outside)
+    }
     const log = continueRun(directory, id)
-    return executeAttempt({ root, store, state, agent, log })
+    return executeAttempt({ root, store, state, agent, log, checked: evidence })
   })
 }
 
@@ -168,7 +187,7 @@ export function diffRun(directory, root, id) {
   showDiff(workspace)
 }
 
-async function executeAttempt({ root, store, state, agent, log }) {
+async function executeAttempt({ root, store, state, agent, log, checked }) {
   const { workspace, task } = state
   const { workflow } = task
   const recovering = state.phase === 'interrupted' || state.attempt > 0
@@ -193,6 +212,12 @@ async function executeAttempt({ root, store, state, agent, log }) {
   function pauseForScope(files) {
     requestStop('scope', new ScopeError(files).message, files)
   }
+  function checkpoint(stage, attempt, { provider, model }, evidence) {
+    state.checkpoint = { stage, attempt, provider, model, evidence }
+    store.save(state)
+    const type = stage === 'executing' ? 'attempt' : stage
+    log({ type, stage, attempt, provider, model, ...(evidence && { candidate: evidence.candidate }) })
+  }
   const allowed = new Set(task.files)
   let pollPause
   let stopMonitor
@@ -203,8 +228,7 @@ async function executeAttempt({ root, store, state, agent, log }) {
     store.save(state)
     if (!workflow) log({ type: 'attempt', attempt: state.attempt, provider: task.provider, model: task.model })
     if (workflow && !state.plan) {
-      const { provider, model } = workflow.planner
-      log({ type: 'planning', provider, model })
+      checkpoint('planning', state.attempt, workflow.planner)
     }
     pollPause = setInterval(() => {
       if (store.isPauseRequested(state.attempt)) requestStop('operator', 'Pausa solicitada por el operador')
@@ -241,38 +265,42 @@ async function executeAttempt({ root, store, state, agent, log }) {
     })
     while (true) {
       checkInterruption()
-      if (workflow) {
-        // Only worker launches consume the workflow budget.
-        state.workerAttempts = (state.workerAttempts ?? 0) + 1
-        store.save(state)
-        log({ type: 'attempt', attempt: state.workerAttempts, provider: task.provider, model: task.model })
-      }
-      const attemptTask = { ...task, steering: store.instructions() }
-      if (workflow) {
-        attemptTask.plan = state.plan
-        if (state.lastReview?.verdict === 'changes-requested') {
-          attemptTask.reviewFeedback = state.lastReview.findings
+      if (!checked) {
+        const attemptTask = { ...task, steering: store.instructions() }
+        if (workflow) {
+          attemptTask.plan = state.plan
+          if (state.lastReview?.verdict === 'changes-requested') {
+            attemptTask.reviewFeedback = state.lastReview.findings
+          }
+          // Only worker launches consume the workflow budget.
+          state.workerAttempts = (state.workerAttempts ?? 0) + 1
+          checkpoint('executing', state.workerAttempts, workflow.worker)
         }
+        checked = await runAttempt({
+          task: attemptTask, workspace, agent, log, control, checkInterruption,
+          onVerifying: workflow && (() => checkpoint('verifying', state.workerAttempts, workflow.worker)),
+        })
       }
-      const checked = await runAttempt({ task: attemptTask, workspace, agent, log, control, checkInterruption })
       checkInterruption()
       const { cwd, branch, files, candidate } = checked
       if (workflow) {
         const { provider, model } = workflow.reviewer
         const metadata = { attempt: state.workerAttempts, provider, model, candidate }
-        log({ type: 'reviewing', ...metadata })
         requireSameCandidate(checked, captureCandidate(workspace))
+        checkpoint('reviewing', state.workerAttempts, workflow.reviewer, checked)
         let review
         try {
-          review = await reviewWithCodex({ cwd, task, checked, control })
+          review = await reviewWithCodex({ cwd, task, checked, control, log })
         } finally {
           checkInterruption()
           requireSameCandidate(checked, captureCandidate(workspace))
         }
         state.lastReview = { ...metadata, ...review }
+        if (review.verdict === 'changes-requested') delete state.checkpoint.evidence
         store.save(state)
         log({ type: 'review-verdict', ...state.lastReview })
         if (review.verdict === 'changes-requested') {
+          checked = undefined
           if (state.workerAttempts < workflow.maxAttempts) continue
           logOutcome(state, store, log, {
             type: 'paused', reason: 'review-exhausted', ...metadata, cwd,

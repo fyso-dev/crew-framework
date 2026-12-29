@@ -74,12 +74,13 @@ export function logPlan(task, log) {
   log({ type: 'plan', title, files, checks, provider, model, ...(workflow && { workflow }) })
 }
 
-export async function runAttempt({ task, workspace, agent, log, control, checkInterruption = () => {} }) {
+export async function runAttempt({ task, workspace, agent, log, control, checkInterruption = () => {}, onVerifying }) {
   const allowed = new Set(task.files)
   const { cwd, branch } = workspace
   checkInterruption()
   await agent({ cwd, task: structuredClone(task), log, control })
   checkInterruption()
+  onVerifying?.()
   const expected = snapshot(workspace, allowed, log)
   const { candidate, files } = expected
   if (!files.length) throw new Error('No changes to review')

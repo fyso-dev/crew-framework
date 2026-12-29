@@ -52,9 +52,14 @@ function fixture(t) {
 const fs = require('node:fs')
 const planning = process.argv.includes('read-only')
 process.stdin.resume()
+let prompt = ''
+process.stdin.setEncoding('utf8').on('data', text => { prompt += text })
 process.stdin.on('end', () => {
-  fs.appendFileSync(process.env.QUEUE_TRACE, JSON.stringify({ planning, cwd: process.cwd() }) + '\n')
-  if (planning) console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'Update app.txt' } }))
+  const independentReviewer = planning && prompt.startsWith('Review this checked candidate')
+  const role = independentReviewer ? 'reviewer' : planning ? 'planner' : 'worker'
+  fs.appendFileSync(process.env.QUEUE_TRACE, JSON.stringify({ role, args: process.argv.slice(2), prompt, cwd: process.cwd() }) + '\n')
+  if (role === 'planner') console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'Update app.txt' } }))
+  else if (role === 'reviewer') console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify({ verdict: 'approved', findings: [] }) } }))
   else fs.appendFileSync('app.txt', '\nimplemented')
   console.log(JSON.stringify({ type: 'turn.completed' }))
 })
@@ -147,13 +152,13 @@ test('CLI advances independent work while a plan waits and gates on explicit int
   git('update-ref', 'refs/heads/main', initial, integrated)
   run()
   assert.equal(status().B.status, 'blocked')
-  assert.equal(repo.calls().length, 3)
+  assert.deepEqual(repo.calls().map(call => call.role), ['planner', 'worker', 'worker', 'reviewer'])
   git('update-ref', 'refs/heads/main', integrated, initial)
   run()
   assert.equal(status().B.status, 'review')
   assert.equal(runState(directory, b.runId).read().workspace.base, integrated)
   run()
-  assert.equal(repo.calls().length, 4)
+  assert.deepEqual(repo.calls().map(call => call.role), ['planner', 'worker', 'worker', 'reviewer', 'worker'])
 })
 
 test('exclusive owner and durable reservation prevent duplicate launches', async t => {
@@ -188,4 +193,54 @@ test('exclusive owner and durable reservation prevent duplicate launches', async
   await runQueue(options, manifest, { once: true })
   assert.equal(store.read().phase, 'interrupted')
   assert.equal(calls, 1)
+})
+
+test('supervised queue workflow plans first, then verifies an independent approval', t => {
+  const repo = fixture(t)
+  const task = entry('S')
+  task.task.workflow = { criteria: ['app.txt contains implemented'] }
+  repo.setManifest({ tasks: [task] })
+  ok(repo.crew('queue', 'run', repo.manifestPath, '--once'))
+
+  const status = () => queueStatus(repo)[0]
+  assert.equal(status().status, 'awaiting-approval')
+  assert.deepEqual(repo.calls().map(call => call.role), ['planner'])
+  const run = runState(repo.directory, status().runId).read()
+  assert.equal(run.plan, 'Update app.txt')
+  assert.equal(run.workerAttempts ?? 0, 0)
+
+  ok(repo.crew('approve', status().runId))
+  assert.equal(status().status, 'review')
+  const calls = repo.calls()
+  assert.deepEqual(calls.map(call => call.role), ['planner', 'worker', 'reviewer'])
+  assert.equal(calls[1].cwd, calls[2].cwd)
+  assert.ok(calls[2].args.includes('read-only'))
+  assert.match(calls[2].prompt, /Review this checked candidate/)
+  assert.match(calls[2].prompt, /app\.txt contains implemented/)
+
+  const log = readFileSync(join(repo.directory, status().runId + '.jsonl'), 'utf8')
+    .trim().split('\n').map(JSON.parse)
+  const attempt = log.find(event => event.type === 'attempt')
+  const reviewing = log.find(event => event.type === 'reviewing')
+  const verdict = log.find(event => event.type === 'review-verdict')
+  assert.equal(attempt.attempt, 1)
+  assert.deepEqual([reviewing.attempt, reviewing.provider, reviewing.model], [1, 'codex', 'gpt-6.2-sol'])
+  assert.deepEqual([verdict.attempt, verdict.verdict, verdict.findings.length], [1, 'approved', 0])
+})
+
+test('auto queue workflow reaches reviewed state with approved review metadata', t => {
+  const repo = fixture(t)
+  const task = entry('A')
+  task.task.workflow = { criteria: ['app.txt contains implemented'], mode: 'auto' }
+  repo.setManifest({ tasks: [task] })
+  ok(repo.crew('queue', 'run', repo.manifestPath, '--once'))
+
+  assert.equal(queueStatus(repo)[0].status, 'review')
+  const calls = repo.calls()
+  assert.deepEqual(calls.map(call => call.role), ['planner', 'worker', 'reviewer'])
+  assert.equal(new Set(calls.map(call => call.cwd)).size, 1)
+  const state = runState(repo.directory, queueStatus(repo)[0].runId).read()
+  assert.equal(state.workerAttempts, 1)
+  assert.equal(state.lastReview.verdict, 'approved')
+  assert.equal(state.lastReview.attempt, 1)
 })
