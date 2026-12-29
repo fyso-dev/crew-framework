@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The distribution exposes the native Crew Factory commands through `crew`. See the [installation guide](README.md).
+
 - Add the [Steward audit](docs/audit.md). `crew audit --json` inspects a clean revision. Steward sessions and `--record` save bounded local observations, recurring proposals and available measurements per accepted product for **Estado** and project-wide `crew_status`. A separate private state root can be bound to an owner-selected checkout and exact revision. The UI and verified project-wide MCP report the last attempt separately from historical evidence, without running Git on reads. Existing permissions and gates stay in force.
 
 - Extend the audit with role capabilities, multi-language test and CI detection, dated answers and project criteria. Separate planned coverage from live and archived flow activity. Preserve review conflicts and policy problems even when a project declares an exception.

@@ -1,3 +1,4 @@
+import { legacyPackageFixture } from './fixtures/legacy-package.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -188,7 +189,7 @@ test('installed crew run supplies the entry point and state to a board agent in 
     assert.equal(result.status, 0, result.stderr)
     return result.stdout
   }
-  const [pack] = JSON.parse(npm(source, 'pack', '--json', '--pack-destination', root))
+  const [pack] = JSON.parse(npm(legacyPackageFixture(root), 'pack', '--json', '--pack-destination', root))
   const prefix = join(root, 'install')
   npm(root, 'install', '--global', '--prefix', prefix, join(root, pack.filename))
   const installed = join(prefix, 'bin/crew')

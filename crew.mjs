@@ -315,20 +315,14 @@ async function execute(config, started, output) {
 let config
 if (command === 'init') {
   initialize(version, args[0] ?? '', stateRoot)
-} else if (!['audit', 'factory'].includes(command)) {
+} else if (command !== 'audit') {
   // Audit validates the config and exact framework pin from its bounded
   // snapshot. Reading it here first could parse a dirty or oversized file.
   stateDirectory(join(stateRoot, '.crew'))
   config = loadProjectConfig(stateRoot, { allowLegacy })
   if (!allowLegacy && config.framework !== version) throw Error('Project and framework versions differ')
 }
-if (command === 'factory') {
-  if (options.size) throw Error('Run crew factory from the target project directory')
-  const { factoryCli } = await import('./tools/factory.mjs')
-  const guard = process.env.CREW_REQUIRE_CWD_WITHIN
-  if (guard) assertCwdWithin(invocationCwd, guard)
-  process.exitCode = await factoryCli(invocationCwd, args)
-} else if (command === 'ui') {
+if (command === 'ui') {
   if (args.length) throw Error('Usage: crew ui [--global] [--state-root <path>] [--claude|--codex [--transcript-root <path>]...]')
   if (transcriptRoots.length && uiMode !== '--codex') throw Error('--transcript-root requires --codex')
   const { startGlobalUi, startUi } = await import('./crew-ui/server.mjs')

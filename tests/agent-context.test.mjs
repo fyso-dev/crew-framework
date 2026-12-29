@@ -1,3 +1,4 @@
+import { legacyPackageFixture } from './fixtures/legacy-package.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
@@ -9,7 +10,7 @@ import {
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
 import { agentContext } from '../tools/agent-context.mjs'
 import { goalInput, projectGoal, visibleRequest } from '../tools/project-goal.mjs'
 
@@ -84,13 +85,12 @@ else {
 
 function installed(t) {
   const root = temp(t), workspace = join(root, 'project'), work = join(root, 'work')
-  const source = fileURLToPath(new URL('../', import.meta.url))
   const prefix = join(root, 'prefix')
   const bin = join(root, 'bin')
   for (const dir of [workspace, work, bin]) mkdirSync(dir)
   const npm = (cwd, ...args) => execFileSync('npm', [...args, '--ignore-scripts', '--offline', '--no-audit', '--no-fund'],
     {cwd, encoding:'utf8', env:{...process.env, npm_config_cache:join(root, 'cache')}})
-  const [pack] = JSON.parse(npm(source, 'pack', '--json', '--pack-destination', root))
+  const [pack] = JSON.parse(npm(legacyPackageFixture(root), 'pack', '--json', '--pack-destination', root))
   npm(root, 'install', '--global', '--prefix', prefix, join(root, pack.filename))
   const cli = join(prefix, 'bin/crew'), pkg = dirname(realpathSync(cli))
   for (const name of ['claude', 'codex']) writeFileSync(join(bin,name), provider, {mode:0o700})

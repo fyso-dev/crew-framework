@@ -1,3 +1,4 @@
+import { legacyPackageFixture } from './fixtures/legacy-package.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { reference } from './fixtures/approved-reference.mjs'
@@ -112,7 +113,7 @@ function installedCrew(t) {
     npm(root, 'install', '--global', '--prefix', prefix, tarball)
     return tarball
   }
-  const tarball = install(source)
+  const tarball = install(legacyPackageFixture(root))
   const run = (cwd, ...args) => execFileSync(cli, args, { cwd, encoding: 'utf8', stdio: 'pipe' })
   return { root, prefix, cli, run, install, npm, tarball }
 }
