@@ -43,6 +43,9 @@ Uso: crew [-C <ruta>] <comando>
                      Abre en Cola actual.
                      Reconcilia ejecuciones huérfanas antes de cada instantánea local.
                      Usá Actualizar para releer la instantánea, que se genera cada 5 s.
+  monitor --defrag   Ver el avance por bloques en la terminal, sin Blood
+                     Cada bloque es un plan, un archivo, un control o una revisión
+                     Se actualiza cada segundo. Salí con Ctrl+C
   approve <id>       Aprobar el plan e iniciar la implementación
   pause <id>         Solicitar una pausa
   steer <id> <texto> Guardar una instrucción para el próximo intento
@@ -95,12 +98,13 @@ async function main(args) {
     return console.log(JSON.parse(readFileSync(manifest, 'utf8')).version)
   }
   const arity = new Map([
-    ['run', [2]], ['status', [1]], ['usage', [1, 2, 3, 4]], ['watch', [1, 2, 3]], ['monitor', [1]], ['pause', [2]],
+    ['run', [2]], ['status', [1]], ['usage', [1, 2, 3, 4]], ['watch', [1, 2, 3]], ['monitor', [1, 2]], ['pause', [2]],
     ['inbox', [2, 3]], ['queue', [2, 3, 4]], ['steer', [3]], ['resume', [2]], ['approve', [2]], ['publish', [2]], ['repair', [2, 3]], ['diff', [2]],
   ])
   const invalidWatch = command === 'watch' && (input?.startsWith('-') ||
     (args.length === 3 && (!input || instruction !== '--details')))
   if (invalidWatch || !arity.get(command)?.includes(args.length) ||
+      (command === 'monitor' && args.length === 2 && input !== '--defrag') ||
       (command === 'repair' && (!input || input.startsWith('-') || (args.length === 3 && instruction !== '--watch'))) ||
       (command === 'inbox' && (!input || input.startsWith('-') || (args.length === 3 && instruction !== '--once')))) {
     throw Error('Uso inválido. Consultá crew --help.')
@@ -112,8 +116,7 @@ async function main(args) {
   const root = gitPath('--show-toplevel')
   if (command === 'monitor') {
     process.env.GIT_NO_LAZY_FETCH = '1'
-    const { startMonitor } = await import('../src/monitor.js')
-    process.exitCode = await startMonitor({ root, directory }, async () => {
+    const reconcile = async () => {
       for (const id of runIds(directory)) {
         try {
           await recoverRuns(directory, id, { activeOnly: true })
@@ -121,7 +124,14 @@ async function main(args) {
           process.stderr.write(`No se pudo reconciliar la ejecución ${id}.\n`)
         }
       }
-    })
+    }
+    if (input === '--defrag') {
+      const { startDefrag } = await import('../src/defrag.js')
+      process.exitCode = await startDefrag({ root, directory }, { reconcile })
+      return
+    }
+    const { startMonitor } = await import('../src/monitor.js')
+    process.exitCode = await startMonitor({ root, directory }, reconcile)
     return
   }
   if (command === 'inbox') return runInbox({ directory, root, agent: runAgent }, input, instruction === '--once')

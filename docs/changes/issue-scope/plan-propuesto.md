@@ -9,3 +9,7 @@ Pendiente. Prerrequisitos: etapa 1 disponible y validación de la política de a
 ## Controles
 
 Exigir `npm test` y `npm run audit:validate` con proveedores y `gh` simulados, sin inferencia. Exportar el plan aprobado mediante `change:record` cuando exista evidencia elegible. `plan.md` queda libre.
+
+## Desvíos
+
+Las etapas 2 y 3 y el monitor de bloques se integraron juntas en una sola rama, sin esperar el merge de la etapa anterior, por pedido de velocidad. Se desarrollaron en bloques paralelos con archivos disjuntos y se revisaron una vez integrados.

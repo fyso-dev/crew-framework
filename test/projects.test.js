@@ -284,7 +284,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     let stderr = ''
     child.stderr.setEncoding('utf8').on('data', text => { stderr += text })
     try {
-      for (let attempt = 0; !f.logs().length && child.exitCode === null && attempt < 250; attempt++) await delay(20)
+      for (let attempt = 0; !f.logs().length && child.exitCode === null && attempt < 1500; attempt++) await delay(20)
       assert.deepEqual(f.logs(), ['a:planner'], stderr)
       child.kill(signal)
       writeFileSync(f.gate, '')

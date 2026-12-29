@@ -1,6 +1,6 @@
 # Especificación · Alcance por issue
 
-Propuesta pendiente. [Intención](intent.md) · [Plan propuesto](plan-propuesto.md).
+Implementada, en revisión. [Intención](intent.md) · [Plan propuesto](plan-propuesto.md).
 
 ## Comportamiento
 
@@ -11,7 +11,8 @@ La política confiable elige entre `task.files` fijo y `task.scope`. Rechazá un
   "task": {
     "scope": {
       "allow": ["src/**", "test/**"],
-      "deny": [".github/**", "package.json"]
+      "deny": [".github/**"],
+      "protected": ["test/**", "package.json"]
     },
     "checks": [["npm", "test"]],
     "workflow": {"mode": "supervised"}
@@ -50,7 +51,7 @@ Fijá la lista exacta como `files` del contrato antes de planificar y mostrala a
 
 ## Decisiones
 
-La validación es determinista y usa rutas exactas en el contrato existente. Quedan abiertos los límites de tamaño de la sección y de la lista de rutas, el tratamiento de rutas duplicadas y el mecanismo con el que el operador declara las rutas y los patrones protegidos por cada control. Incluí en ese diseño el descubrimiento dinámico. La cobertura depende de la política confiable y de cómo cada control carga sus archivos y dependencias.
+La validación es determinista y usa rutas exactas en el contrato existente. `scope.protected` es obligatorio y declara las rutas y los patrones de los controles, incluido el descubrimiento dinámico. La lista admite hasta 50 rutas y los duplicados rechazan la issue. Una consecuencia es que, con `npm test` y `test/**` protegido, una issue con alcance dinámico no puede crear ni editar tests. La cobertura depende de la política confiable y de cómo cada control carga sus archivos y dependencias.
 
 ## Riesgos
 

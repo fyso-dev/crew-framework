@@ -31,8 +31,8 @@ Traspaso del 29/12/2026 para la base `e40319d`. El orden de implementación sigu
 | Etapa | Estado | Intención | Especificación | Plan |
 | --- | --- | --- | --- | --- |
 | 1. Inbox de proyectos | Vigente | [Intención](projects-inbox/intent.md) | [Contrato](projects-inbox/spec.md) | [Retrospectiva](projects-inbox/plan-retrospectivo.md) |
-| 2. Alcance por issue | Propuesta pendiente | [Intención](issue-scope/intent.md) | [Propuesta](issue-scope/spec.md) | [Plan](issue-scope/plan-propuesto.md) |
-| 3. GitHub Projects | Propuesta pendiente | [Intención](github-project/intent.md) | [Propuesta](github-project/spec.md) | [Plan](github-project/plan-propuesto.md) |
+| 2. Alcance por issue | Implementada, en revisión | [Intención](issue-scope/intent.md) | [Propuesta](issue-scope/spec.md) | [Plan](issue-scope/plan-propuesto.md) |
+| 3. GitHub Projects | Implementada, en revisión | [Intención](github-project/intent.md) | [Propuesta](github-project/spec.md) | [Plan](github-project/plan-propuesto.md) |
 
 Una instalación, tareas independientes, un repo y un PR por issue con entrega, y merge humano. `crew-runs` y `crew-queue` quedan en el Git común de cada repo, sin centralización ni migración. Quedan fuera los PR coordinados para una misma tarea, el panel y los cambios en el operador.
 
