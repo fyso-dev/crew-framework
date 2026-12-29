@@ -5,7 +5,7 @@ import { join } from 'node:path'
 
 const networkTimeout = 30_000
 
-function networkEnv() {
+export function networkEnv() {
   return {
     ...process.env,
     GIT_TERMINAL_PROMPT: '0',
@@ -39,7 +39,7 @@ function githubOrigin(url, repository) {
   return path === name || path === name + '.git'
 }
 
-function pushOrigin(root, repository) {
+export function pushOrigin(root, repository) {
   const urls = git(root, ['remote', 'get-url', '--push', '--all', 'origin']).split('\n')
   const [origin] = urls
   if (urls.length !== 1 || !githubOrigin(origin, repository) ||

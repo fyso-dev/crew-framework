@@ -1,8 +1,10 @@
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFile, execFileSync, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { promisify } from 'node:util'
+import { git as quietGit, networkEnv } from './github.js'
 import { spawnGroup } from './process-group.js'
 
 function git(cwd, ...args) {
@@ -118,4 +120,51 @@ export function showDiff(workspace) {
   diff([base, '--'], [0])
   const untracked = git(cwd, 'ls-files', '--others', '--exclude-standard', '-z').split('\0').filter(Boolean)
   for (const file of untracked) diff(['--no-index', '--', '/dev/null', file], [0, 1])
+}
+
+export class ProjectBaseError extends Error {}
+
+export async function syncProjectBase(root, branch, signal) {
+  const ref = 'refs/heads/' + branch
+  function checkout() {
+    if (quietGit(root, ['rev-parse', '--symbolic-full-name', 'HEAD']) !== ref) {
+      throw new ProjectBaseError('El checkout debe estar en la rama base configurada.')
+    }
+    const operations = ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-apply', 'rebase-merge', 'sequencer']
+    if (quietGit(root, ['status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none'],
+      { env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } }) ||
+        operations.some(name => existsSync(quietGit(root, ['rev-parse', '--path-format=absolute', '--git-path', name])))) {
+      throw new ProjectBaseError('El checkout tiene cambios o una operación de Git en curso.')
+    }
+    return quietGit(root, ['rev-parse', '--verify', 'HEAD^{commit}'])
+  }
+  checkout()
+  // A private ref keeps concurrent fetches and other linked checkouts from
+  // changing the commit selected by this pass.
+  const fetched = 'refs/crew/fetch/' + randomUUID()
+  try {
+    try {
+      await promisify(execFile)('git', ['--no-replace-objects', 'fetch', '--no-tags',
+        '--no-recurse-submodules', '--no-write-fetch-head', '--refmap=', 'origin', ref + ':' + fetched],
+      { cwd: root, env: networkEnv(), timeout: 30_000, killSignal: 'SIGKILL', signal })
+    } catch {
+      signal.throwIfAborted()
+      throw new ProjectBaseError('No se pudo traer la rama base desde origin.')
+    }
+    signal.throwIfAborted()
+    const head = checkout()
+    const sha = quietGit(root, ['rev-parse', '--verify', fetched + '^{commit}'])
+    if (head !== sha) {
+      try {
+        quietGit(root, ['merge-base', '--is-ancestor', head, sha])
+      } catch {
+        throw new ProjectBaseError('La rama base está adelantada o divergió de origin.')
+      }
+      quietGit(root, ['-c', 'merge.autostash=false', 'merge', '--ff-only', '--no-autostash', sha])
+    }
+    if (checkout() !== sha) throw new ProjectBaseError('El checkout cambió durante la sincronización.')
+    return { ref, sha }
+  } finally {
+    quietGit(root, ['update-ref', '-d', fetched])
+  }
 }

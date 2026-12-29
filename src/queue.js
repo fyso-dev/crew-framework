@@ -300,7 +300,7 @@ export function withQueueSlot(directory, id, action) {
   return state.withOwner(action, { wait: false })
 }
 
-export async function runQueue(options, manifest, { once = false, signal, retainEntries = false } = {}) {
+export async function runQueue(options, manifest, { once = false, signal, retainEntries = false, pinnedBase } = {}) {
   const { directory, root, agent } = options
   const { state, runner } = stores(directory)
   const contract = validateManifest(manifest)
@@ -309,11 +309,19 @@ export async function runQueue(options, manifest, { once = false, signal, retain
   return runner.withOwner(async () => {
     const inboxBase = retainEntries ? selectBase(root, contract.base) : undefined
     const reported = new Map()
+    let failed = false
     const tick = () => state.withOwner(async () => {
       const current = state.read() ?? { manifest: null, definitions: {}, reserved: {}, accepted: {} }
       const selectedBase = inboxBase ?? (current.manifest?.base === contract.base
         ? current.base : selectBase(root, contract.base))
       const base = commit(root, selectedBase)
+      function checkPinnedBase() {
+        if (pinnedBase && (base !== pinnedBase.sha || selectBase(root, 'HEAD') !== pinnedBase.ref ||
+            commit(root, 'HEAD') !== pinnedBase.sha)) {
+          throw new Error('La base cambió durante la pasada')
+        }
+      }
+      checkPinnedBase()
       const retained = retainEntries
         ? (current.manifest?.tasks ?? []).filter(entry => !revisions.has(entry.id))
         : []
@@ -367,14 +375,16 @@ export async function runQueue(options, manifest, { once = false, signal, retain
       // Let Node deliver signals received during the synchronous Git and state reads.
       if (signal) await nextTurn()
       if (signal?.aborted) return false
+      checkPinnedBase()
       const entry = eligible.get(next.runId)
       if (current.retainedBases) delete current.retainedBases[entry.runId]
       current.reserved[entry.runId] = { base }
       state.save(current)
       report({ ...next, status: 'reserved', reason: base }, directory)
-      await withRunBase(directory, entry.runId, base, () => startRun({
+      const result = await withRunBase(directory, entry.runId, base, () => startRun({
         directory, root, task: entry.task, agent, deferInspection: true,
       }))
+      failed ||= result !== 0
       return entry.runId
     }, { wait: false })
 
@@ -398,7 +408,7 @@ export async function runQueue(options, manifest, { once = false, signal, retain
           await Promise.all(initialInspections)
           await refresh(Object.keys(state.read()?.reserved ?? {}))
           if (refreshError) throw refreshError
-          return
+          return pinnedBase ? failed : undefined
         }
         polling ??= refresh(Object.keys(state.read()?.reserved ?? {})).finally(() => { polling = undefined })
       } catch (error) {

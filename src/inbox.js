@@ -119,12 +119,14 @@ function issueText(title, description) {
   return { title: oneLine(clean(title)), body: sanitize(description ?? '') }
 }
 
-function githubIssues(root, { repository, label }) {
+function validateGitHub({ repository, label }) {
   requireData(typeof repository === 'string' && repositoryPattern.test(repository) &&
     !['.', '..'].includes(repository.split('/')[1]), 'invalid GitHub repository')
   requireData(typeof label === 'string' && label.trim() && clean(label) === label &&
     !label.includes('\n'), 'invalid GitHub label')
+}
 
+function githubIssues(root, { repository, label }) {
   const repo = repository.toLowerCase()
   const query = '?state=open&per_page=100&labels=' + encodeURIComponent(label)
   const pages = readJson(root, ['gh', 'api', '--method', 'GET', '--hostname', 'github.com',
@@ -154,13 +156,15 @@ function githubIssues(root, { repository, label }) {
   return issues
 }
 
-function jiraIssues(root, { command, project, status }) {
+function validateJira({ command, project, status }) {
   requireData(typeof project === 'string' && projectPattern.test(project), 'invalid Jira project')
   requireData(typeof status === 'string' && status.trim(), 'invalid Jira status')
   requireData(Array.isArray(command) && command.length > 0 &&
     Array.from(command).every(arg => typeof arg === 'string' && !arg.includes('\0')) &&
     command[0].trim(), 'invalid Jira command')
+}
 
+function jiraIssues(root, { command, project, status }) {
   // The operator supplies a read-only command emitting a flat array of normalized issues.
   const rows = readJson(root, command, 'Jira')
   requireData(Array.isArray(rows), 'invalid Jira issue list')
@@ -227,10 +231,18 @@ function hash(value) {
   return createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex')
 }
 
-export function readInbox(root, config) {
+export function validateInbox(config) {
   const source = config?.source
   requireData(source?.type === 'github' || source?.type === 'jira', 'invalid source type')
   const policy = taskPolicy(config.task)
+  if (source.type === 'github') validateGitHub(source)
+  else validateJira(source)
+  return policy
+}
+
+export function readInbox(root, config) {
+  const policy = validateInbox(config)
+  const { source } = config
 
   const issues = source.type === 'github' ? githubIssues(root, source) : jiraIssues(root, source)
   const entries = new Map()
