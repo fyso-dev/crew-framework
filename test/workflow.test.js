@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, delimiter, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { captureCandidate } from '../src/candidate.js'
+import { runAttempt } from '../src/engine.js'
 
 const verifyImplementation = "if (require('node:fs').readFileSync('app.txt', 'utf8') !== 'implemented') process.exit(1)"
 const cli = fileURLToPath(new URL('../bin/crew.js', import.meta.url))
@@ -51,7 +52,15 @@ function run(prompt) {
   if (scenario === 'scope' && readFileSync('app.txt', 'utf8') === 'baseline') writeFileSync('outside.txt', 'outside')
   const needsFix = scenario === 'review-retry' || scenario === 'review-exhausted'
   const receivedFindings = prompt.includes('Replace the draft with implemented.')
-  writeFileSync('app.txt', needsFix && (!receivedFindings || scenario === 'review-exhausted') ? 'draft' : 'implemented')
+  const receivedCheckFailure = prompt.includes('Check 2 in the task brief (one-based) exited with code 7')
+  if (scenario === 'check-exhausted' ||
+      (scenario === 'check-distinct' && ['baseline', 'baseline draft'].includes(readFileSync('app.txt', 'utf8')))) {
+    appendFileSync('app.txt', ' draft')
+  } else if (scenario !== 'check-repeated-edit' || readFileSync('app.txt', 'utf8') !== 'operator edit') {
+    const draft = (needsFix && (!receivedFindings || scenario === 'review-exhausted')) ||
+      (scenario === 'check-repair' && !receivedCheckFailure && readFileSync('app.txt', 'utf8') !== 'operator edit')
+    writeFileSync('app.txt', draft ? 'draft' : 'implemented')
+  }
   if (scenario === 'untracked') writeFileSync('new.bin', Buffer.from([0, 255]))
   emit(name === 'codex' ? { type: 'turn.completed' } : {
     type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.0312,
@@ -67,8 +76,8 @@ if (args.includes('auth')) {
 }
 `
 
-function fixture(t, scenario = 'success') {
-  const root = mkdtempSync(join(tmpdir(), 'crew-workflow-test-'))
+function fixture(t, scenario = 'success', interruptAfterCheckFailure) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'crew-workflow-test-')))
   const repo = join(root, 'repo')
   const bin = join(root, 'bin')
   const contract = join(root, 'task.json')
@@ -90,8 +99,15 @@ function fixture(t, scenario = 'success') {
   })
   git('init', '-b', 'main')
   writeFileSync(join(repo, 'app.txt'), 'baseline')
+  writeFileSync(join(repo, 'protected.txt'), 'baseline')
   if (scenario.startsWith('architecture')) writeFileSync(join(repo, 'ARCHITECTURE.md'), '# Pinned architecture\nUse the engine as the source of truth.\n')
-  git('add', 'app.txt')
+  git('add', 'app.txt', 'protected.txt')
+  if (scenario === 'check-directory-restore') {
+    mkdirSync(join(repo, 'shared'))
+    writeFileSync(join(repo, 'shared', 'protected.txt'), 'baseline')
+    writeFileSync(join(repo, '.gitignore'), 'shared/build.tmp\n')
+    git('add', 'shared', '.gitignore')
+  }
   if (scenario.startsWith('architecture')) git('add', 'ARCHITECTURE.md')
   git('-c', 'user.name=Test', '-c', 'user.email=test@example.com',
     '-c', 'commit.gpgSign=false', 'commit', '-m', 'Baseline')
@@ -100,10 +116,46 @@ function fixture(t, scenario = 'success') {
     writeFileSync(join(bin, name), '#!' + process.execPath + '\n' + fake, { mode: 0o700 })
   }
 
+  const preload = join(root, 'interrupt-check.cjs')
+  const statePath = join(directory, 'flow', 'state.json')
+  if (scenario === 'legacy-startup') {
+    writeFileSync(preload, `
+      const fs = require('node:fs')
+      const rename = fs.renameSync
+      fs.renameSync = (source, target) => {
+        rename(source, target)
+        if (target.endsWith('/state.json') && fs.realpathSync(target) === ${JSON.stringify(statePath)}) {
+          process.exit(99)
+        }
+      }
+      require('node:module').syncBuiltinESMExports()
+    `)
+  }
+  if (interruptAfterCheckFailure) {
+    writeFileSync(preload, `
+      const fs = require('node:fs')
+      const append = fs.appendFileSync
+      fs.appendFileSync = (file, data, ...args) => {
+        append(file, data, ...args)
+        if (typeof file !== 'number' || typeof data !== 'string') return
+        try {
+          const event = JSON.parse(data)
+          if (event.type === 'check-failed' && event.attempt === ${interruptAfterCheckFailure}) process.exit(99)
+        } catch {}
+      }
+      require('node:module').syncBuiltinESMExports()
+    `)
+  }
+
   function crew(...args) {
+    const interrupt = (interruptAfterCheckFailure || scenario === 'legacy-startup') && args[0] === 'run'
     const result = spawnSync(process.execPath, [cli, ...args], {
-      cwd: repo, encoding: 'utf8', timeout: 8000,
-      env: { ...process.env, PATH: bin + delimiter + process.env.PATH, CREW_TEST_TRACE: trace, CREW_TEST_SCENARIO: scenario },
+      cwd: repo, encoding: 'utf8', timeout: 45_000,
+      env: {
+        ...process.env, PATH: bin + delimiter + process.env.PATH,
+        CREW_TEST_TRACE: trace, CREW_TEST_SCENARIO: scenario,
+        ...(interrupt && { NODE_OPTIONS: `--require "${preload}"` }),
+      },
     })
     assert.ifError(result.error)
     return result
@@ -112,15 +164,17 @@ function fixture(t, scenario = 'success') {
     repo,
     crew,
     git,
-    run(workflow = {}, id = 'flow', checkScript = verifyImplementation) {
+    run(workflow = {}, id = 'flow', checkScript = verifyImplementation,
+      files = scenario === 'untracked' ? ['app.txt', 'new.bin'] : ['app.txt']) {
       writeFileSync(contract, JSON.stringify({
-        id, title: 'Update app', files: scenario === 'untracked' ? ['app.txt', 'new.bin'] : ['app.txt'],
-        checks: [[process.execPath, '-e', checkScript]],
+        id, title: 'Update app', files,
+        checks: typeof checkScript === 'string' ? [[process.execPath, '-e', checkScript]] : checkScript,
         ...(workflow && { workflow: { criteria: ['app.txt contains implemented'], ...workflow } }),
       }))
       return crew('run', contract)
     },
-    state: () => JSON.parse(readFileSync(join(directory, 'flow', 'state.json'), 'utf8')),
+    state: () => JSON.parse(readFileSync(statePath, 'utf8')),
+    saveState: state => writeFileSync(statePath, JSON.stringify(state)),
     events: () => readFileSync(join(directory, 'flow.jsonl'), 'utf8'),
     calls: () => existsSync(trace) ? readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse) : [],
   }
@@ -164,7 +218,7 @@ test('supervised workflow persists a clean plan and starts the worker only after
   assert.equal(state().phase, 'review')
   assert.match(succeeded(crew('watch', 'flow')), /verifying +verifying · intento 1 · codex · gpt-6-luna/)
   assert.equal(readFileSync(app, 'utf8'), 'implemented')
-  const [, worker] = calls()
+  const [, worker, reviewer] = calls()
   assert.equal(worker.cwd, cwd)
   assert.ok(worker.args.includes('workspace-write'))
   assert.ok(worker.args.includes('--model=gpt-6-luna'))
@@ -172,8 +226,149 @@ test('supervised workflow persists a clean plan and starts the worker only after
   assert.match(worker.prompt, /app\.txt contains implemented/)
   assert.doesNotMatch(worker.prompt, /Architecture context from the pinned base/)
   assert.match(worker.prompt, /Keep the output lowercase\./)
+  assert.match(reviewer.prompt, /Operator guidance.*context.*subordinate to the original scope and acceptance criteria/)
+  assert.match(reviewer.prompt, /Keep the output lowercase\./)
+  assert.match(reviewer.prompt, /app\.txt contains implemented/)
   assert.equal(crew('approve', 'flow').status, 1)
   assert.equal(calls().length, 3)
+})
+
+test('rejects workflow mode drift after interrupted planning before starting any new work', t => {
+  const { crew, run, state, saveState, calls } = fixture(t, 'missing-plan')
+  assert.equal(run().status, 1)
+  const current = state()
+  assert.equal(current.checkpoint.stage, 'planning')
+  current.phase = 'active'
+  current.task.workflow.mode = 'auto'
+  saveState(current)
+
+  const blocked = crew('resume', 'flow')
+  assert.equal(blocked.status, 1)
+  assert.match(blocked.stderr, /workflow original/)
+  assert.equal(calls().length, 1)
+})
+
+for (const command of ['approve', 'resume']) {
+  for (const field of ['files', 'checks', 'workspace', 'maxAttempts']) {
+    test(command + ' rejects execution contract drift in ' + field, t => {
+      const { crew, run, state, saveState, calls, events } = fixture(t)
+      succeeded(run())
+      const current = state()
+      if (command === 'resume') current.phase = 'interrupted'
+      if (field === 'files') current.task.files.push('outside.txt')
+      if (field === 'checks') current.task.checks.push([process.execPath, '-e', "'edited check'"])
+      if (field === 'workspace') current.workspace.cwd += '-edited'
+      if (field === 'maxAttempts') current.task.workflow.maxAttempts++
+      saveState(current)
+
+      const blocked = crew(command, 'flow')
+      assert.equal(blocked.status, 1, blocked.stdout + blocked.stderr)
+      assert.match(blocked.stderr, /contrato original/)
+      assert.equal(calls().length, 1)
+      assert.doesNotMatch(events(), /"type":"(?:plan-approved|attempt|check)"/)
+    })
+  }
+}
+
+test('legacy execution contract uses the original journal for approval', t => {
+  const { repo, crew, run, state, saveState, calls } = fixture(t)
+  succeeded(run())
+  rmSync(join(repo, '.git', 'crew-runs', 'flow', 'initial-plan.json'))
+  const pending = state()
+  const edited = structuredClone(pending)
+  edited.task.checks = []
+  saveState(edited)
+
+  const blocked = crew('approve', 'flow')
+  assert.equal(blocked.status, 1, blocked.stdout + blocked.stderr)
+  assert.match(blocked.stderr, /contrato original/)
+  assert.equal(calls().length, 1)
+  saveState(pending)
+  succeeded(crew('approve', 'flow'))
+})
+
+test('legacy approval requires a recorded base even when the worktree matches state', t => {
+  const { repo, crew, run, state, saveState, calls, events } = fixture(t)
+  succeeded(run())
+  const pending = state()
+  rmSync(join(repo, '.git', 'crew-runs', 'flow', 'initial-plan.json'))
+  const history = events().trimEnd().split('\n').map(JSON.parse)
+  delete history.find(event => event.type === 'workspace').base
+  writeFileSync(join(repo, '.git', 'crew-runs', 'flow.jsonl'),
+    history.map(event => JSON.stringify(event)).join('\n') + '\n')
+  const git = (...args) => execFileSync('git', args, { cwd: pending.workspace.cwd, encoding: 'utf8' })
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+    '-c', 'commit.gpgSign=false', 'commit', '--allow-empty', '-m', 'Different base')
+  pending.workspace.base = git('rev-parse', 'HEAD').trim()
+  saveState(pending)
+
+  const blocked = crew('approve', 'flow')
+  assert.equal(blocked.status, 1, blocked.stdout + blocked.stderr)
+  assert.match(blocked.stderr, /contrato original/)
+  assert.equal(calls().length, 1)
+  assert.doesNotMatch(events(), /"type":"(?:plan-approved|attempt|check)"/)
+})
+
+for (const field of ['files', 'checks', 'workspace']) {
+  test('legacy startup cannot authorize an execution contract with edited ' + field, t => {
+    const { repo, crew, run, state, saveState, calls, events } = fixture(t, 'legacy-startup')
+    const interrupted = run()
+    assert.equal(interrupted.status, 99, interrupted.stdout + interrupted.stderr)
+    rmSync(join(repo, '.git', 'crew-runs', 'flow', 'initial-plan.json'))
+    const current = state()
+    assert.equal(current.phase, 'starting')
+    if (field === 'files') current.task.files.push('outside.txt')
+    if (field === 'checks') current.task.checks.push([process.execPath, '-e', ''])
+    if (field === 'workspace') current.workspace.cwd += '-edited'
+    saveState(current)
+
+    succeeded(crew('resume', 'flow'))
+    assert.equal(state().phase, 'awaiting-approval')
+    assert.equal(calls().length, 1)
+    const blocked = crew('approve', 'flow')
+    assert.equal(blocked.status, 1, blocked.stdout + blocked.stderr)
+    assert.match(blocked.stderr, /contrato original/)
+
+    saveState({ ...state(), phase: 'interrupted' })
+    const resumed = crew('resume', 'flow')
+    assert.equal(resumed.status, 1, resumed.stdout + resumed.stderr)
+    assert.match(resumed.stderr, /contrato original/)
+    assert.equal(calls().length, 1)
+    assert.doesNotMatch(events(), /"type":"(?:plan-approved|attempt|check)"/)
+  })
+}
+
+test('operator approval requires the original workflow and recorded plan text', t => {
+  const { crew, run, state, saveState, calls } = fixture(t)
+  succeeded(run())
+  const pending = state()
+  saveState({ ...pending, plan: 'Substitute plan' })
+
+  const blocked = crew('approve', 'flow')
+  assert.equal(blocked.status, 1)
+  assert.match(blocked.stderr, /plan registrado/)
+  assert.equal(calls().length, 1)
+  saveState(pending)
+  succeeded(crew('approve', 'flow'))
+})
+
+test('recovers a legacy supervised planning checkpoint with fresh operator approval', t => {
+  const { repo, crew, run, state, saveState, calls, events } = fixture(t)
+  succeeded(run())
+  const pending = state()
+  const history = events().trimEnd().split('\n').map(JSON.parse)
+  const planning = history.findIndex(event => event.type === 'planning')
+  assert.ok(planning >= 0)
+  writeFileSync(join(repo, '.git', 'crew-runs', 'flow.jsonl'),
+    history.slice(0, planning + 1).map(event => JSON.stringify(event)).join('\n') + '\n')
+  saveState({ ...pending, phase: 'active', outcome: null, plan: 'Unrecorded legacy plan', planApproved: true })
+
+  succeeded(crew('resume', 'flow'))
+  assert.equal(state().phase, 'awaiting-approval')
+  assert.equal(state().plan, 'Inspect then update app.txt.')
+  assert.equal(calls().length, 2)
+  succeeded(crew('approve', 'flow'))
+  assert.equal(state().phase, 'review')
 })
 
 test('auto workflow plans with Codex and uses the configured Claude worker', t => {
@@ -229,6 +424,10 @@ for (const maxAttempts of [1, 2]) {
     assert.equal(state().planApproved, true)
     assert.doesNotMatch(events(), /"type":"check"/)
     const { cwd } = state().workspace
+    if (maxAttempts > 1) {
+      assert.equal(crew('resume', 'flow').status, 1)
+      assert.equal(calls().length, 2)
+    }
     rmSync(join(cwd, 'outside.txt'))
     succeeded(crew('steer', 'flow', 'Keep the existing implementation.'))
     const resumed = crew('resume', 'flow')
@@ -390,13 +589,446 @@ for (const [scenario, diagnostic] of [
   })
 }
 
-test('a failed check prevents the independent reviewer from starting', t => {
+test('a failed check prevents review and rejects runAttempt by default', async t => {
   const { run, state, calls, events } = fixture(t)
-  const result = run({ mode: 'auto' }, 'flow', 'process.exit(1)')
+  const result = run({ mode: 'auto', maxAttempts: 1 }, 'flow', 'process.exit(1)')
   assert.equal(result.status, 1)
-  assert.equal(state().phase, 'failed')
+  assert.equal(state().phase, 'paused')
+  assert.equal(state().outcome.reason, 'check-exhausted')
   assert.equal(calls().length, 2)
   assert.doesNotMatch(events(), /"type":"reviewing"/)
+  const { task, workspace } = state()
+  await assert.rejects(
+    runAttempt({ task, workspace, agent: async () => {}, log: () => {} }),
+    /Check 1 failed with exit code 1/,
+  )
+})
+
+test('review retries can use all five configured worker attempts', t => {
+  const { run, state, calls } = fixture(t, 'review-exhausted')
+  assert.equal(run({ mode: 'auto', maxAttempts: 5 }, 'flow', 'process.exit(0)').status, 1)
+  assert.equal(state().workerAttempts, 5)
+  assert.equal(state().outcome.reason, 'review-exhausted')
+  assert.equal(calls().length, 11)
+})
+
+const failingImplementationCheck = "if (require('node:fs').readFileSync('app.txt', 'utf8') !== 'implemented') { console.error('AssertionError:', ['private', 'failure'].join(' ')); process.exit(7) }"
+
+function specFailureCheck(report, laterStdout = '') {
+  const encoded = Buffer.from(report).toString('base64')
+  const encodedStdout = Buffer.from(laterStdout).toString('base64')
+  return [process.execPath, '-e', `
+    if (require('node:fs').readFileSync('app.txt', 'utf8') !== 'implemented') {
+      process.stderr.write(Buffer.from('${encoded}', 'base64'), () => {
+        if ('${encodedStdout}') {
+          setTimeout(() => process.stdout.write(Buffer.from('${encodedStdout}', 'base64')), 100)
+        }
+      })
+      process.exitCode = 7
+    }
+  `]
+}
+
+test('persists only the fixed diagnostic when no complete authorized spec location exists', t => {
+  const { run, calls, events, state } = fixture(t, 'check-repair')
+  const command = specFailureCheck([
+    'ENOENT: private diagnostic',
+    'test at /app.txt:1:2',
+    'test at file:///app.txt:1:2',
+    'test at ../app.txt:1:2',
+    'test at ./app.txt:1:2',
+    'test at other.txt:1:2',
+    'test at app.txt\x1b:1:2',
+    'test at app.txt:0:2',
+    'test at app.txt:1:-2',
+    'test at app.txt:1234567:2',
+    'test at app.txt:1:1234567',
+    'prefix test at app.txt:1:2',
+    'test at app.txt:1:2 trailing text',
+    'test at app.txt:1:2',
+  ].join('\n'))
+  assert.equal(run({ mode: 'auto', maxAttempts: 1 }, 'flow', [[process.execPath, '-e', ''], command]).status, 1)
+  const current = state()
+  assert.equal(current.outcome.reason, 'check-exhausted')
+  assert.equal(current.pendingCheckRepair.feedback.excerpt, 'ENOENT: a file or directory was not found.')
+  assert.doesNotMatch(events() + JSON.stringify(current) + JSON.stringify(calls()), /private diagnostic|test at /)
+})
+
+test('does not assemble a spec location across stdout and stderr', t => {
+  const { run, state } = fixture(t, 'check-repair')
+  const command = [process.execPath, '-e', `
+    process.stdout.write(['test', 'at', 'app.txt:'].join(' '), () => {
+      setTimeout(() => {
+        process.stderr.write('12:3\\n')
+        process.exitCode = 7
+      }, 50)
+    })
+  `]
+  assert.equal(run({ mode: 'auto', maxAttempts: 1 }, 'flow', [command]).status, 1)
+  assert.equal(state().pendingCheckRepair.feedback.excerpt,
+    'The command exited nonzero. Run the referenced check to locate the failure.')
+})
+
+test('rejects malformed UTF-8 and accepts a literal replacement character in an authorized path', t => {
+  const { run, state } = fixture(t, 'check-repair')
+  const file = 'test-\uFFFD.txt'
+  const report = Buffer.concat([
+    Buffer.from('AssertionError: private detail\ntest at test-'),
+    Buffer.from([0xff]),
+    Buffer.from(`.txt:1:2\ntest at ${file}:12:3\n`),
+  ])
+  assert.equal(run({ mode: 'auto', maxAttempts: 1 }, 'flow', [specFailureCheck(report)], ['app.txt', file]).status, 1)
+  assert.equal(state().pendingCheckRepair.feedback.excerpt,
+    `AssertionError: a test assertion failed. test at ${file}:12:3`)
+})
+
+for (const [name, stdout, stderr, diagnostic] of [
+  ['recognizes an assertion at the start of stderr', 'progress', 'AssertionError:',
+    'AssertionError: a test assertion failed.'],
+  ['does not assemble an assertion across stdout and stderr', 'Assertion', 'Error:',
+    'The command exited nonzero. Run the referenced check to locate the failure.'],
+]) {
+  test(name, t => {
+    const { run, state } = fixture(t, 'check-repair')
+    const command = [process.execPath, '-e', `
+      process.stdout.write(${JSON.stringify(stdout)}, () => {
+        setTimeout(() => process.stderr.write(${JSON.stringify(stderr)}), 50)
+      })
+      process.exitCode = 7
+    `]
+    assert.equal(run({ mode: 'auto', maxAttempts: 1 }, 'flow', [command]).status, 1)
+    assert.equal(state().pendingCheckRepair.feedback.excerpt, diagnostic)
+  })
+}
+
+test('accepts a complete spec location split across writes to the same stream', t => {
+  const { run, state } = fixture(t, 'check-repair')
+  const command = [process.execPath, '-e', `
+    process.stderr.write(['test', 'at', 'app.txt:'].join(' '), () => {
+      process.stdout.write('AssertionError: private detail\\n', () => {
+        setTimeout(() => process.stderr.write('12:3\\n'), 50)
+      })
+    })
+    process.exitCode = 7
+  `]
+  assert.equal(run({ mode: 'auto', maxAttempts: 1 }, 'flow', [command]).status, 1)
+  assert.equal(state().pendingCheckRepair.feedback.excerpt,
+    'AssertionError: a test assertion failed. test at app.txt:12:3')
+})
+
+test('rejects a spec location whose line start was clipped by the capture budget', t => {
+  const { run, state } = fixture(t, 'check-repair')
+  const tail = 'test at app.txt:12:3\nAssertionError: private detail\n'.padEnd(4096, 'x')
+  const command = specFailureCheck('prefix ' + tail)
+  assert.equal(run({ mode: 'auto', maxAttempts: 1 }, 'flow', [command]).status, 1)
+  assert.equal(state().pendingCheckRepair.feedback.excerpt, 'AssertionError: a test assertion failed.')
+})
+
+test('shares the 4096-character capture budget across stdout and stderr', t => {
+  const { run, state } = fixture(t, 'check-repair')
+  const stdout = 'ENOTDIR: private detail\n'.padEnd(4096, 'x')
+  const command = specFailureCheck('AssertionError: private diagnostic\ntest at app.txt:12:3\n', stdout)
+  assert.equal(run({ mode: 'auto', maxAttempts: 1 }, 'flow', [command]).status, 1)
+  assert.equal(state().pendingCheckRepair.feedback.excerpt, 'ENOTDIR: a path component was not a directory.')
+})
+
+test('repairs from bounded check feedback and reviews only the candidate that passed all checks', t => {
+  const { run, crew, calls, events, state } = fixture(t, 'check-repair')
+  const first = [process.execPath, '-e', 'console.log(["private", "success"].join(" "))']
+  const second = [process.execPath, '-e', failingImplementationCheck]
+  succeeded(run({ maxAttempts: 3 }, 'flow', [first, second]))
+  assert.equal(calls().length, 1)
+  succeeded(crew('approve', 'flow'))
+
+  const [, initial, repair, reviewer] = calls()
+  assert.equal(calls().length, 4)
+  assert.equal(initial.cwd, repair.cwd)
+  assert.match(repair.prompt, /Inspect then update app\.txt\./)
+  assert.match(repair.prompt, /Check 2 in the task brief \(one-based\) exited with code 7/)
+  assert.match(repair.prompt, /Check diagnostic: AssertionError: a test assertion failed\./)
+  assert.match(repair.prompt, /"files":\["app\.txt"\]/)
+  const history = events().trim().split('\n').map(JSON.parse)
+  assert.deepEqual(history.filter(event => event.type === 'check').map(event => event.command),
+    [first, second, first, second])
+  const [initialPass, ...finalPasses] = history.filter(event => event.type === 'checked')
+  const current = state()
+  assert.equal(current.lastReview.verdict, 'approved')
+  assert.deepEqual(current.checkFailures, [
+    { attempt: 1, checkNumber: 2, exitCode: 7, candidate: initialPass.candidate },
+  ])
+  assert.equal(finalPasses.length, 2)
+  for (const pass of finalPasses) assert.deepEqual(pass.candidate, current.lastReview.candidate)
+  assert.deepEqual(current.checkpoint.evidence.candidate, current.outcome.candidate)
+  assert.notEqual(initialPass.candidate.digest, current.outcome.candidate.digest)
+  assert.ok(reviewer.prompt.includes(current.outcome.candidate.digest))
+  assert.ok(!reviewer.prompt.includes(initialPass.candidate.digest))
+  for (const pass of [initialPass, ...finalPasses]) assert.equal(pass.output, undefined)
+  assert.doesNotMatch(events() + JSON.stringify(current) + repair.prompt + reviewer.prompt, /private (failure|success)/)
+  assert.doesNotMatch(events() + reviewer.prompt, /a test assertion failed/)
+})
+
+test('reports the first implementation check failure when its attempt exhausts the budget', t => {
+  const { run, state } = fixture(t, 'check-repair')
+  const checks = [[process.execPath, '-e', failingImplementationCheck]]
+  const result = run({ mode: 'auto', maxAttempts: 1 }, 'flow', checks)
+  assert.equal(result.status, 1, result.stdout + result.stderr)
+  assert.match(result.stdout + result.stderr, /Check 1 failed/)
+  assert.equal(state().outcome.reason, 'check-exhausted')
+})
+
+test('resume records failure for an unresolved index during interrupted check repair', t => {
+  const { run, crew, git, state, calls } = fixture(t, 'check-repair', 1)
+  const checks = [[process.execPath, '-e', failingImplementationCheck]]
+  const initial = run({ mode: 'auto', maxAttempts: 2 }, 'flow', checks)
+  assert.equal(initial.status, 99, initial.stdout + initial.stderr)
+  const current = state()
+  assert.equal(current.phase, 'active')
+  assert.equal(current.pendingCheckRepair.feedback.checkNumber, 1)
+
+  const blob = git('rev-parse', 'HEAD:app.txt').trim()
+  execFileSync('git', ['update-index', '--index-info'], {
+    cwd: current.workspace.cwd,
+    input: '0 ' + '0'.repeat(blob.length) + '\tapp.txt\n100644 ' + blob + ' 2\tapp.txt\n',
+  })
+
+  assert.equal(crew('resume', 'flow').status, 1)
+  const resumed = state()
+  assert.equal(resumed.phase, 'failed')
+  assert.match(resumed.outcome.message, /app\.txt/)
+  assert.equal(resumed.workerAttempts, 1)
+  assert.equal(calls().length, 2)
+})
+
+const checkFeedbackCommands = [[process.execPath, '-e', 'process.exit(0)'], specFailureCheck(
+  'AssertionError: private diagnostic\n\ntest at app.txt:12:3\r\n✖ private test name\n',
+  'test at app.txt:45:6\n',
+)]
+
+test('preserves sanitized check feedback when the attempt budget is exhausted', t => {
+  const { run, state, events, calls } = fixture(t, 'check-repair')
+  const result = run({ mode: 'auto', maxAttempts: 1 }, 'flow', checkFeedbackCommands)
+  assert.equal(result.status, 1, result.stdout + result.stderr)
+  const current = state()
+  assert.equal(current.outcome.reason, 'check-exhausted')
+  assert.equal(current.pendingCheckRepair.feedback.excerpt,
+    'AssertionError: a test assertion failed. test at app.txt:12:3')
+  assert.doesNotMatch(events() + JSON.stringify(current) + JSON.stringify(calls()),
+    /private diagnostic|private test name|app\.txt:45:6/)
+})
+
+for (const changed of [false, true]) {
+  test('resume revalidates persisted check feedback before a worker launch (changed=' + changed + ')', t => {
+    const { run, crew, state, saveState, calls, events } = fixture(t, 'check-repair', 1)
+    const commands = checkFeedbackCommands
+    const initial = run({ mode: 'auto', maxAttempts: 2 }, 'flow', commands)
+    assert.equal(initial.status, 99, initial.stdout + initial.stderr)
+    const current = state()
+    assert.equal(current.phase, 'active')
+    assert.equal(current.pendingCheckRepair.feedback.excerpt,
+      'AssertionError: a test assertion failed. test at app.txt:12:3')
+    assert.doesNotMatch(events() + JSON.stringify(current) + JSON.stringify(calls()),
+      /private diagnostic|private test name|app\.txt:45:6/)
+    current.lastReview = { attempt: 1, verdict: 'changes-requested', findings: [{ message: 'stale review finding' }] }
+    saveState(current)
+    if (changed) {
+      writeFileSync(join(current.workspace.cwd, 'app.txt'), 'operator edit')
+      assert.equal(crew('resume', 'flow').status, 1)
+      assert.match(state().outcome.message, /Candidate changed during verification/)
+      assert.equal(calls().length, 2)
+      assert.equal(state().workerAttempts, 1)
+      assert.equal(state().attempt, current.attempt)
+      assert.equal(state().phase, 'paused')
+      assert.equal(state().outcome.reason, 'candidate-changed')
+      assert.equal(state().pendingCheckRepair, undefined)
+      assert.equal(state().lastReview, undefined)
+      assert.equal(events().trim().split('\n').map(JSON.parse).filter(event => event.type === 'check').length, 2)
+
+      succeeded(crew('resume', 'flow'))
+      assert.equal(calls().length, 4)
+      const [, , worker, reviewer] = calls()
+      assert.doesNotMatch(worker.prompt + reviewer.prompt,
+        /Check 2 in the task brief|a test assertion failed|stale review finding/)
+      const history = events().trim().split('\n').map(JSON.parse)
+      assert.deepEqual(history.filter(event => event.type === 'check').map(event => event.command),
+        [...commands, ...commands])
+      const resumed = state()
+      assert.equal(resumed.workerAttempts, 2)
+      assert.equal(resumed.lastReview.verdict, 'approved')
+      assert.equal(history.filter(event => event.type === 'reviewing').length, 1)
+      assert.deepEqual(history.filter(event => event.type === 'checked').slice(-2).map(event => event.candidate),
+        [resumed.outcome.candidate, resumed.outcome.candidate])
+      assert.ok(reviewer.prompt.includes(resumed.outcome.candidate.digest))
+    } else {
+      succeeded(crew('resume', 'flow'))
+      const [, , repair, reviewer] = calls()
+      assert.match(repair.prompt, /Check 2 in the task brief \(one-based\) exited with code 7/)
+      assert.ok(repair.prompt.includes('Check diagnostic: ' + current.pendingCheckRepair.feedback.excerpt))
+      assert.doesNotMatch(repair.prompt + reviewer.prompt,
+        /stale review finding|private diagnostic|private test name|app\.txt:45:6/)
+      assert.doesNotMatch(reviewer.prompt, /a test assertion failed/)
+      assert.equal(state().workerAttempts, 2)
+      assert.equal(state().pendingCheckRepair, undefined)
+      assert.equal(state().lastReview.verdict, 'approved')
+    }
+  })
+}
+
+const distinctCheckCommands = [[process.execPath, '-e', 'process.exit(0)'], [process.execPath, '-e', failingImplementationCheck]]
+
+test('reports the second distinct check failure when its attempt exhausts the budget', t => {
+  const { run, state } = fixture(t, 'check-distinct')
+  const result = run({ mode: 'auto', maxAttempts: 2 }, 'flow', distinctCheckCommands)
+  assert.equal(result.status, 1, result.stdout + result.stderr)
+  assert.match(result.stdout + result.stderr, /Check 2 failed/)
+  const current = state()
+  assert.equal(current.outcome.reason, 'check-exhausted')
+  assert.equal(current.checkFailures.length, 2)
+  assert.notEqual(current.checkFailures[0].candidate.digest, current.checkFailures[1].candidate.digest)
+  assert.equal(current.pendingCheckRepair.repeated, false)
+})
+
+for (const change of ['content edit', 'same-content replacement']) {
+  test('resume pauses after the second distinct check failure when the operator makes a ' + change, t => {
+    const { run, crew, state, saveState, calls, events } = fixture(t, 'check-distinct', 2)
+    const commands = distinctCheckCommands
+    const initial = run({ mode: 'auto', maxAttempts: 4 }, 'flow', commands)
+    assert.equal(initial.status, 99, initial.stdout + initial.stderr)
+    const current = state()
+    assert.equal(current.phase, 'active')
+    assert.equal(current.checkFailures.length, 2)
+    assert.notEqual(current.checkFailures[0].candidate.digest, current.checkFailures[1].candidate.digest)
+    assert.equal(current.pendingCheckRepair.repeated, false)
+    current.lastReview = { attempt: 2, verdict: 'changes-requested', findings: [{ message: 'stale review finding' }] }
+    saveState(current)
+    const app = join(current.workspace.cwd, 'app.txt')
+    if (change === 'content edit') {
+      writeFileSync(app, 'operator edit')
+    } else {
+      writeFileSync(join(current.workspace.cwd, 'replacement'), readFileSync(app))
+      renameSync(join(current.workspace.cwd, 'replacement'), app)
+      const actual = captureCandidate(current.workspace)
+      assert.deepEqual(actual.candidate, current.pendingCheckRepair.expected.candidate)
+      assert.notDeepEqual(actual.stamps, current.pendingCheckRepair.expected.stamps)
+    }
+
+    const refusal = crew('resume', 'flow')
+    assert.equal(refusal.status, 1)
+    assert.match(refusal.stdout + refusal.stderr, /Candidate changed during verification/)
+    const rejected = state()
+    assert.match(rejected.outcome.message, /Candidate changed during verification/)
+    assert.equal(rejected.phase, 'paused')
+    assert.equal(rejected.outcome.reason, 'candidate-changed')
+    assert.equal(rejected.attempt, current.attempt)
+    assert.equal(rejected.workerAttempts, 2)
+    assert.equal(calls().length, 3)
+    assert.equal(rejected.pendingCheckRepair, undefined)
+    assert.equal(rejected.lastReview, undefined)
+
+    const history = () => events().trim().split('\n').map(JSON.parse)
+    assert.equal(history().filter(event => event.type === 'check').length, 4)
+    assert.equal(history().filter(event => event.type === 'reviewing').length, 0)
+    succeeded(crew('resume', 'flow'))
+    assert.equal(calls().length, 5)
+    const [, , , worker, reviewer] = calls()
+    assert.doesNotMatch(worker.prompt + reviewer.prompt,
+      /Check 2 in the task brief|a test assertion failed|stale review finding/)
+    assert.deepEqual(history().filter(event => event.type === 'check').map(event => event.command),
+      [...commands, ...commands, ...commands])
+    const resumed = state()
+    assert.equal(resumed.phase, 'review')
+    assert.equal(resumed.workerAttempts, 3)
+    assert.equal(resumed.lastReview.verdict, 'approved')
+    assert.equal(history().filter(event => event.type === 'reviewing').length, 1)
+    assert.deepEqual(history().filter(event => event.type === 'checked').map(event => event.candidate),
+      [...current.checkFailures.map(failure => failure.candidate), resumed.outcome.candidate, resumed.outcome.candidate])
+    assert.ok(reviewer.prompt.includes(resumed.outcome.candidate.digest))
+  })
+}
+
+for (const [scenario, reason, attempts] of [
+  ['success', 'check-repeated', 2],
+  ['check-exhausted', 'check-exhausted', 5],
+]) {
+  test('pauses on ' + reason, t => {
+    const { run, crew, state, calls, events } = fixture(t, scenario)
+    assert.equal(run({ mode: 'auto', maxAttempts: 5 }, 'flow', 'process.exit(8)').status, 1)
+    const current = state()
+    assert.equal(current.phase, 'paused')
+    assert.equal(current.outcome.reason, reason)
+    assert.equal(current.workerAttempts, attempts)
+    assert.equal(current.checkFailures.length, attempts)
+    assert.equal(current.checkpoint.evidence, undefined)
+    assert.doesNotMatch(events(), /"type":"reviewing"/)
+    assert.equal(crew('resume', 'flow').status, 1)
+    utimesSync(join(current.workspace.cwd, 'protected.txt'), 1, 1)
+    const resumed = crew('resume', 'flow')
+    assert.equal(resumed.status, 1, resumed.stdout + resumed.stderr)
+    assert.match(resumed.stderr, reason === 'check-repeated' ? /El mismo candidato volvió a fallar/ : /workflow\.maxAttempts/)
+    assert.equal(state().outcome.reason, reason)
+    assert.equal(state().workerAttempts, attempts)
+    assert.equal(calls().length, attempts + 1)
+  })
+}
+
+test('resume reviews a new candidate after an allowed edit of a repeated check failure', t => {
+  const { run, crew, state, calls } = fixture(t, 'check-repeated-edit')
+  const check = "if (require('node:fs').readFileSync('app.txt', 'utf8') !== 'operator edit') process.exit(8)"
+  assert.equal(run({ mode: 'auto', maxAttempts: 3 }, 'flow', check).status, 1)
+  const paused = state()
+  assert.equal(paused.phase, 'paused')
+  assert.equal(paused.outcome.reason, 'check-repeated')
+  assert.equal(paused.workerAttempts, 2)
+  writeFileSync(join(paused.workspace.cwd, 'app.txt'), 'operator edit')
+  succeeded(crew('resume', 'flow'))
+  const resumed = state()
+  assert.equal(resumed.workerAttempts, 3)
+  assert.equal(resumed.pendingCheckRepair, undefined)
+  assert.equal(resumed.lastReview.verdict, 'approved')
+  assert.notEqual(resumed.lastReview.candidate.digest, paused.pendingCheckRepair.expected.candidate.digest)
+  assert.equal(calls().length, 5)
+})
+
+for (const [name, command, phase, diagnostic] of [
+  ['spawn error', ['/no-such-crew-check'], 'failed', /ENOENT/],
+  ['signal', [process.execPath, '-e', 'process.kill(process.pid, "SIGTERM")'], 'failed', /SIGTERM/],
+  ['mutation', [process.execPath, '-e',
+    'require("node:fs").appendFileSync("app.txt", "mutated"); process.exit(1)'],
+  'failed', /Candidate changed during verification/],
+  ['scope violation', [process.execPath, '-e',
+    'require("node:fs").writeFileSync("outside.txt", "outside"); process.exit(1)'],
+  'paused', /Out of scope/],
+]) {
+  test('does not launch a repair worker after a check ' + name, t => {
+    const { run, state, calls, events } = fixture(t)
+    const result = run({ mode: 'auto', maxAttempts: 3 }, 'flow', [command])
+    assert.equal(result.status, 1)
+    assert.equal(state().phase, phase)
+    assert.match(state().outcome.message, diagnostic)
+    assert.equal(state().workerAttempts, 1)
+    assert.equal(calls().length, 2)
+    assert.doesNotMatch(events(), /"type":"(?:check-failed|checked|reviewing)"/)
+  })
+}
+
+test('pauses without repair or review when a failing check restores a tracked file outside scope', t => {
+  const { run, state, calls, events } = fixture(t)
+  const result = run({ mode: 'auto', maxAttempts: 3 }, 'flow', `
+    const { readFileSync, writeFileSync } = require('node:fs')
+    const content = readFileSync('protected.txt')
+    writeFileSync('protected.txt', 'temporary edit')
+    writeFileSync('protected.txt', content)
+    process.exit(7)
+  `)
+  assert.equal(result.status, 1)
+  const current = state()
+  assert.equal(current.phase, 'paused')
+  assert.match(current.outcome.message, /Out of scope: protected\.txt/)
+  assert.equal(current.workerAttempts, 1)
+  assert.equal(calls().length, 2)
+  assert.doesNotMatch(events(), /"type":"(?:check-failed|checked|reviewing)"/)
+  assert.equal(execFileSync('git', ['status', '--porcelain'], {
+    cwd: current.workspace.cwd, encoding: 'utf8',
+  }), ' M app.txt\n')
 })
 
 test('the legacy task goes directly to delivery after checks', t => {
@@ -407,3 +1039,44 @@ test('the legacy task goes directly to delivery after checks', t => {
   assert.ok(calls()[0].args.includes('workspace-write'))
   assert.doesNotMatch(events(), /"type":"(?:planning|reviewing|review-verdict)"/)
 })
+
+for (const [mtime, churn, root] of [[1, false], [4102444800, false], [4102444800, true], [4102444800, false, true]]) {
+  test('pauses before review after a protected directory rename with mtime ' + mtime +
+      (root ? ' at the worktree root' : '') +
+      (churn ? ' after an earlier check creates an ignored sibling' : ''), async t => {
+    const { crew, run, state, calls, events } = fixture(t, 'check-directory-restore')
+    const rename = [process.execPath, '-e', `
+      const { renameSync } = require('node:fs')
+      const directory = ${root ? 'process.cwd()' : "'shared'"}
+      const moved = directory + '-moved'
+      renameSync(directory, moved)
+      renameSync(moved, directory)
+    `]
+    const checks = churn ? [[process.execPath, '-e', `
+      require('node:fs').writeFileSync('shared/build.tmp', 'ignored')
+    `], [process.execPath, '-e', `
+      setTimeout(() => {
+        ${rename[2]}
+      }, 1001 - Date.now() % 1000)
+    `]] : [rename]
+    succeeded(run({ maxAttempts: 3 }, 'flow', checks))
+    utimesSync(join(state().workspace.cwd, root ? '.' : 'shared'), mtime, mtime)
+    // Cross a timestamp tick even on filesystems with one-second precision.
+    await new Promise(resolve => setTimeout(resolve, 1001 - Date.now() % 1000))
+    const result = crew('approve', 'flow')
+    assert.equal(result.status, 1, result.stdout + result.stderr)
+    const current = state()
+    assert.equal(current.phase, 'paused')
+    const scopeMessage = root
+      ? /Out of scope: \.gitignore, protected\.txt, shared\/protected\.txt/
+      : /Out of scope: shared\/protected\.txt/
+    assert.match(current.outcome.message, scopeMessage)
+    assert.equal(current.workerAttempts, 1)
+    assert.equal(calls().length, 2)
+    assert.equal((events().match(/"type":"checked"/g) ?? []).length, churn ? 1 : 0)
+    assert.doesNotMatch(events(), /"type":"reviewing"/)
+    assert.equal(execFileSync('git', ['status', '--porcelain'], {
+      cwd: current.workspace.cwd, encoding: 'utf8',
+    }), ' M app.txt\n')
+  })
+}

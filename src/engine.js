@@ -1,6 +1,8 @@
 import { spawnGroup } from './process-group.js'
 import { captureCandidate, requireSameCandidate } from './candidate.js'
+import { validateDelivery } from './delivery.js'
 import { createWorkspace } from './git.js'
+import { trackScopeBoundary, trackUnchangedInputs } from './scope-monitor.js'
 import { resolveAgent, resolveWorkflow } from './workflow.js'
 
 function validPath(file) {
@@ -34,7 +36,7 @@ export class ScopeError extends Error {
   }
 }
 
-function snapshot(workspace, allowed, log) {
+export function snapshot(workspace, allowed, log) {
   const captured = captureCandidate(workspace)
   const { files } = captured
   log({ type: 'scope', files })
@@ -43,55 +45,180 @@ function snapshot(workspace, allowed, log) {
   return captured
 }
 
-async function check(cwd, [program, ...args], control) {
+function failureDiagnostic(captures) {
+  const streams = new Map()
+  for (const { stream, output } of captures) {
+    streams.set(stream, (streams.get(stream) ?? '') + output)
+  }
+  const outputs = [...streams.values()]
+  const matches = pattern => outputs.some(output => pattern.test(output))
+  if (matches(/\b(?:AssertionError|ERR_ASSERTION)\b/i)) return 'AssertionError: a test assertion failed.'
+  if (matches(/\b(?:MODULE_NOT_FOUND|ERR_MODULE_NOT_FOUND)\b/i)) return 'MODULE_NOT_FOUND: a module import failed.'
+  if (matches(/\bSyntaxError\b/)) return 'SyntaxError: the check could not parse its input.'
+  if (matches(/\bTypeError\b/)) return 'TypeError: the check encountered an invalid value or operation.'
+  if (matches(/\bENOENT\b/)) return 'ENOENT: a file or directory was not found.'
+  if (matches(/\bENOTDIR\b/)) return 'ENOTDIR: a path component was not a directory.'
+  if (matches(/^\s*not ok \d+/m)) return 'not ok: the test runner reported a failing test.'
+  return 'The command exited nonzero. Run the referenced check to locate the failure.'
+}
+
+function failureExcerpt(captures, allowed) {
+  const diagnostic = failureDiagnostic(captures)
+  const partial = new Map()
+  for (const { stream, output, startsMidLine } of captures) {
+    const lines = (partial.get(stream) ?? (startsMidLine ? ' ' : '')) + output
+    partial.set(stream, lines.slice(lines.lastIndexOf('\n') + 1))
+    // Consider locations in the order their terminating newlines arrived.
+    for (const [, file, line, column] of lines.matchAll(/(?:^|\n)test at ([^\p{Cc}\p{Cf}\p{Zl}\p{Zp}:]+):([1-9][0-9]{0,5}):([1-9][0-9]{0,5})(?=\r?\n)/gu)) {
+      if (validPath(file) && allowed.has(file)) return diagnostic + ' test at ' + file + ':' + line + ':' + column
+    }
+  }
+  return diagnostic
+}
+
+function captureRepairStream(stream, capture) {
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
+  const validator = new TextDecoder('utf-8', { ignoreBOM: true, fatal: true })
+  stream.on('data', bytes => {
+    let output = ''
+    for (let start = 0; start < bytes.length;) {
+      const newline = bytes.indexOf(0x0a, start)
+      const end = newline === -1 ? bytes.length : newline + 1
+      const fragment = bytes.subarray(start, end)
+      const options = { stream: newline === -1 }
+      const text = decoder.decode(fragment, options)
+      try {
+        validator.decode(fragment, options)
+        output += text
+      } catch {
+        // Keep the capture length while making this line ineligible for a location.
+        output += text.replaceAll('\uFFFD', '\0')
+      }
+      start = end
+    }
+    if (output) capture(output)
+  })
+  stream.on('end', () => {
+    const tail = decoder.decode()
+    if (tail) capture(tail)
+  })
+}
+
+async function check(cwd, [program, ...args], control, collectOutput, repairChecks) {
   const { child, completion } = spawnGroup(program, args, { cwd, withStderr: true, control })
-  let output = ''
+  let capturedLength = 0
+  const captures = []
   for (const stream of [child.stdout, child.stderr]) {
-    stream.setEncoding('utf8')
-    stream.on('data', text => { output = (output + text).slice(-4096) })
+    if (collectOutput) {
+      let startsMidLine = false
+      const capture = text => {
+        captures.push({ stream, output: text, startsMidLine })
+        startsMidLine = !text.endsWith('\n')
+        capturedLength += text.length
+        while (capturedLength > 4096) {
+          const first = captures[0]
+          const discard = Math.min(capturedLength - 4096, first.output.length)
+          capturedLength -= discard
+          if (discard === first.output.length) captures.shift()
+          else {
+            first.startsMidLine = first.output[discard - 1] !== '\n'
+            first.output = first.output.slice(discard)
+          }
+        }
+      }
+      if (repairChecks) captureRepairStream(stream, capture)
+      else stream.setEncoding('utf8').on('data', capture)
+    } else {
+      stream.resume()
+    }
   }
   const { code, signal, error } = await completion
   control?.signal.throwIfAborted()
-  if (code !== 0) throw new Error('Check failed: ' + program + ' (' + (error ?? signal ?? code) + ')\n' + output)
-  return output
+  const output = captures.map(chunk => chunk.output).join('')
+  // A numeric exit from the guard itself is not an exit from the check.
+  return { code, signal, error, output, captures, reported: child.exitCode === null }
 }
 
 export function resolveTask(task) {
   validate(task)
   const { id, title, files, checks } = task
   if (task.workflow === undefined) {
+    if (Object.hasOwn(task, 'delivery')) throw new Error('Delivery requires a workflow')
     return { id, title, files, checks, ...resolveAgent(task) }
   }
   if (task.provider !== undefined || task.model !== undefined) {
     throw new Error('Configurá el proveedor y modelo en workflow.worker')
   }
   const workflow = resolveWorkflow(task.workflow)
-  return { id, title, files, checks, ...workflow.worker, workflow }
+  const delivery = Object.hasOwn(task, 'delivery') ? validateDelivery(task.delivery) : undefined
+  if (delivery?.base === 'crew/' + id) throw new Error('Delivery base must differ from the Crew head')
+  return { id, title, files, checks, ...workflow.worker, workflow, ...(delivery && { delivery }) }
 }
 
 export function logPlan(task, log) {
-  const { title, files, checks, provider, model, workflow } = task
-  log({ type: 'plan', title, files, checks, provider, model, ...(workflow && { workflow }) })
+  const { title, files, checks, provider, model, workflow, delivery } = task
+  log({ type: 'plan', title, files, checks, provider, model, ...(workflow && { workflow }), ...(delivery && { delivery }) })
 }
 
-export async function runAttempt({ task, workspace, agent, log, control, checkInterruption = () => {}, onVerifying }) {
+export async function runAttempt({
+  task, workspace, agent, log, control, checkInterruption = () => {},
+  onExecuting, onVerifying, onCheckBoundary, repairChecks = false,
+}) {
   const allowed = new Set(task.files)
   const { cwd, branch } = workspace
   checkInterruption()
-  await agent({ cwd, task: structuredClone(task), log, control })
-  checkInterruption()
-  onVerifying?.()
+  const boundary = trackScopeBoundary(workspace, allowed)
+  const reservation = onExecuting?.(boundary.fingerprint(), boundary.ancestors())
+  function verifyScopeBoundary() {
+    checkInterruption()
+    const unexpected = boundary.advance()
+    if (unexpected.length) throw new ScopeError(unexpected)
+  }
+  try {
+    await agent({ cwd, task: structuredClone(task), log, control, reservation })
+  } finally {
+    try {
+      reservation?.reconcile()
+    } finally {
+      verifyScopeBoundary()
+    }
+  }
+  onVerifying?.(boundary.ancestors())
   const expected = snapshot(workspace, allowed, log)
   const { candidate, files } = expected
   if (!files.length) throw new Error('No changes to review')
-  for (const command of task.checks) {
+  const captureInputs = trackUnchangedInputs(workspace, allowed, files)
+  for (const [index, command] of task.checks.entries()) {
     checkInterruption()
     log({ type: 'check', command, candidate })
     requireSameCandidate(expected, captureCandidate(workspace))
-    const output = await check(cwd, command, control)
-    checkInterruption()
+    const inputsChanged = captureInputs()
+    let result
+    try {
+      result = await check(cwd, command, control, !task.workflow || repairChecks, task.workflow && repairChecks)
+    } finally {
+      verifyScopeBoundary()
+      onCheckBoundary?.(boundary.ancestors())
+    }
+    const { code, signal, error, output, captures, reported } = result
     requireSameCandidate(expected, snapshot(workspace, allowed, log))
-    log({ type: 'checked', command, output, candidate })
+    if (error || signal || !reported || code !== 0) {
+      if (task.workflow) {
+        const checkNumber = index + 1
+        if (!error && !signal && reported && Number.isInteger(code) && code !== 0) {
+          if (repairChecks) {
+            return { checkFailure: { checkNumber, exitCode: code, excerpt: failureExcerpt(captures, allowed) }, expected }
+          }
+          throw new Error('Check ' + checkNumber + ' failed with exit code ' + code)
+        }
+        throw new Error('Check ' + checkNumber + ' could not complete (' + (error ?? signal ?? 'process guard') + ')')
+      }
+      throw new Error('Check failed: ' + command[0] + ' (' + (error ?? signal ?? code) + ')\n' + output)
+    }
+    if (inputsChanged()) {
+      throw new Error('Candidate changed during verification')
+    }
+    log({ type: 'checked', command, ...(!task.workflow && { output }), candidate })
   }
   requireSameCandidate(expected, captureCandidate(workspace))
   return { cwd, branch, ...expected }
