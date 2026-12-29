@@ -27,8 +27,9 @@ rules:
   - name: user_facing_changes_are_documented
     agent: change
     description: |
-      After the change, README.md and the CLI help describe the commands,
-      options, states and defaults it adds, removes or alters.
+      After the change, README.md describes the commands, options, states and
+      defaults it adds, removes or alters. Commands of the crew CLI also appear
+      in its help; npm scripts need only README.md.
     relevance: the change alters a command, option, state or default that users see
     files: &code
       include: ["bin/**", "src/**", "package.json"]

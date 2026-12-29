@@ -115,7 +115,7 @@ npm run audit:factory -- --plan-only
 npm run audit:factory
 npm run audit:factory -- --rule vision_status_is_current
 
-# Auditar solo los cambios de la rama respecto de origin/main
+# Auditar los cambios respecto de origin/main, incluidos los que no tienen commit
 git fetch origin
 npm run audit:pr
 ```
@@ -123,17 +123,20 @@ npm run audit:pr
 `audit:pr` evalúa los archivos que cambiaron desde que la rama se separó de
 `origin/main`. Suma las reglas de `llmlint.pr.yml`, que comprueban si el cambio
 actualiza la documentación, los tests y los planes, aunque esos archivos no
-estén en el diff. Las demás reglas solo leen lo que cambió, por lo que la
-auditoría completa sigue siendo necesaria.
+estén en el diff. Las demás reglas solo juzgan los archivos cambiados, aunque
+Codex pueda leer otros como contexto, por lo que la auditoría completa sigue
+siendo necesaria.
 
-Termina con 0 si se cumplen todas las reglas, 1 si alguna falla y 2 si no pudo
+Termina con 0 si se cumplen todas las reglas evaluadas o si ninguna corresponde
+a los cambios, 1 si alguna falla y 2 si no pudo
 completar la auditoría. `oneharness.toml` limita a Codex a solo lectura.
 llmlint guarda los resultados en `~/.local/share/llmlint/history`. Los informes
 que conviene conservar están en `docs/audits/`.
 
 Los veredictos son de un modelo y pueden variar entre corridas. Confirmá cada
-hallazgo en el código antes de corregirlo. La auditoría lee el código y los
-tests, pero no los ejecuta. `npm test` sigue siendo un control aparte.
+hallazgo en el código antes de corregirlo. La auditoría se basa en
+leer el código y los tests, y no garantiza que se ejecuten. `npm test` sigue
+siendo un control aparte.
 
 `llmlint.yml`, `llmlint.pr.yml` y `oneharness.toml` definen el examen de la
 factory. No los incluyas en `files` de una tarea de Crew y revisá a mano cualquier cambio.
