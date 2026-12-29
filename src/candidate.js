@@ -58,6 +58,36 @@ function workingEntry(cwd, path, format, untracked) {
   return { mode, object, content, permissions, stamp: [String(stat.ino), String(stat.ctimeNs)] }
 }
 
+function treeId(entries, format) {
+  const root = new Map()
+  for (const [path, entry] of entries) {
+    const parts = path.split('/')
+    const name = parts.pop()
+    let directory = root
+    for (const part of parts) {
+      if (!directory.has(part)) directory.set(part, new Map())
+      directory = directory.get(part)
+    }
+    directory.set(name, entry)
+  }
+
+  function hashTree(directory) {
+    const records = [...directory].map(([name, entry]) => {
+      const nested = entry instanceof Map
+      const [mode, object] = nested ? ['40000', hashTree(entry)] : entry
+      return {
+        key: Buffer.from(nested ? name + '/' : name),
+        bytes: Buffer.concat([Buffer.from(mode + ' ' + name + '\0'), Buffer.from(object, 'hex')]),
+      }
+    })
+    records.sort((a, b) => Buffer.compare(a.key, b.key))
+    const bytes = Buffer.concat(records.map(record => record.bytes))
+    return createHash(format).update('tree ' + bytes.length + '\0').update(bytes).digest('hex')
+  }
+
+  return hashTree(root)
+}
+
 export function captureCandidate(workspace) {
   const { base, cwd } = workspace
   const { tree, index, format, stagedPaths, untracked } = candidateInputs(workspace)
@@ -71,6 +101,8 @@ export function captureCandidate(workspace) {
   const paths = [...new Set([...original.keys(), ...staged.keys(), ...newPaths])].sort()
   const changes = []
   const stamps = []
+  const workingTree = new Map()
+  let hasTreeChanges = false
   for (const path of paths) {
     validatePath(path)
     const [baseMode, baseObject] = original.get(path) ?? []
@@ -78,6 +110,8 @@ export function captureCandidate(workspace) {
     const working = workingEntry(cwd, path, format, newPaths.has(path))
     const indexChanged = (entry?.[0] !== baseMode || entry?.[1] !== baseObject)
     const worktreeChanged = working?.mode !== baseMode || working?.object !== baseObject
+    if (working) workingTree.set(path, [working.mode, working.object])
+    hasTreeChanges ||= worktreeChanged
     if (indexChanged || worktreeChanged) {
       changes.push([path, entry, working && [working.mode, working.permissions, working.content]])
       stamps.push(working?.stamp ?? null)
@@ -85,12 +119,16 @@ export function captureCandidate(workspace) {
   }
   // The base supplies the old side. Each record encodes the index and on-disk sides.
   const digest = createHash('sha256').update(JSON.stringify([1, base, changes])).digest('hex')
+  // The review binds both the index and the on-disk contents. Integration uses
+  // the final on-disk snapshot, including tracked deletions and untracked files.
+  const candidate = { version: 1, base, digest, tree: hasTreeChanges ? treeId(workingTree, format) : null }
   // Keep write detection separate from the durable, content-only identity.
-  return { candidate: { version: 1, base, digest }, files: changes.map(([path]) => path), stamps }
+  return { candidate, files: changes.map(([path]) => path), stamps }
 }
 
 export function requireSameCandidate(expected, actual) {
   if (expected.candidate.digest !== actual.candidate.digest ||
+      expected.candidate.tree !== actual.candidate.tree ||
       (expected.stamps && JSON.stringify(expected.stamps) !== JSON.stringify(actual.stamps))) {
     throw new Error('Candidate changed during verification')
   }

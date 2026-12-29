@@ -96,3 +96,76 @@ El control de alcance compara las rutas exactas que informa Git. Excluye archivo
 `npm test` ejecuta pruebas locales sin consumir inferencia. `tasks/cli-test.json` conserva la primera tarea que generó las pruebas del CLI, ya integradas. Para nuevas tareas, elegí un objetivo pendiente y un ID propio.
 
 La CLI conecta el motor con Git, los proveedores y el registro de eventos. El motor recibe el agente como función y usa los controles del proyecto. El alcance actual es una tarea local en un repositorio por ejecución.
+
+## Cola local de tareas
+
+Guardá un manifiesto JSON local de confianza. Cada entrada incluye un ID
+único, una revisión y el contrato de `crew run` en `task`. El ID del contrato
+es opcional y, si se incluye, debe coincidir con el de la entrada.
+
+```json
+{
+  "base": "refs/heads/main",
+  "tasks": [
+    {
+      "id": "watch-help",
+      "revision": "v1",
+      "priority": 10,
+      "task": {
+        "title": "Agregar un ejemplo de crew watch a la ayuda",
+        "files": ["bin/crew.js"],
+        "checks": [["npm", "test"]]
+      }
+    },
+    {
+      "id": "watch-docs",
+      "revision": "v1",
+      "dependsOn": ["watch-help"],
+      "task": {
+        "title": "Documentar el ejemplo en el README",
+        "files": ["README.md"],
+        "checks": [["npm", "test"]]
+      }
+    }
+  ]
+}
+```
+
+```sh
+crew queue run queue.json
+# Desde otra terminal en el mismo repositorio
+crew queue status
+crew watch
+crew approve <id-de-ejecución>
+crew queue accept watch-help <sha-completo>
+```
+
+La prioridad más alta va primero. Los empates mantienen el orden del
+manifiesto. La prioridad predeterminada es cero y las dependencias
+predeterminadas son vacías. Crew valida todos los contratos y el grafo antes de
+iniciar una tarea. La base puede ser una referencia local `refs/heads/…` o
+`HEAD` (por defecto). Con `HEAD`, Crew registra la rama actual o el commit si
+el checkout está separado. El HEAD del checkout debe coincidir con la base
+seleccionada al iniciar una tarea.
+
+La cola usa una plaza de ejecución por repositorio. Los planes que esperan
+aprobación y las tareas pausadas o fallidas permiten avanzar a las
+independientes. Usá el ID de ejecución que muestra `queue status` con
+`watch`, `approve`, `pause` y `resume`. Si la plaza está ocupada, esperá a
+que termine el intento antes de aprobar o reanudar otra tarea. La cola
+consulta el estado local mientras espera y publica las transiciones en
+`crew watch`. `--once` drena el trabajo elegible
+y devuelve el control a la terminal.
+
+Inspeccioná cada resultado en `review`, integralo manualmente en la base e
+indicá su SHA completo con `queue accept`. La orden registra tu aceptación
+del resultado. Git comprueba que el commit integrado sea nuevo respecto a
+la base de la ejecución y que siga siendo alcanzable desde la base
+seleccionada cada vez que se evalúan los dependientes.
+
+Reiniciá con el mismo manifiesto para recuperar las reservas y los estados
+existentes. Los intentos interrumpidos requieren `crew resume`. Para cargar
+un manifiesto editado, reiniciá la cola. Cambiar el contrato o la revisión de
+una dependencia requiere una revisión nueva para la tarea afectada. Las
+reservas y aceptaciones se conservan bajo `crew-queue/` en el directorio Git
+común.

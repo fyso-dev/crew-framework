@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -63,6 +63,29 @@ test('identifies untracked binary bytes, paths, modes and symlink targets', t =>
   rmSync(link)
   symlinkSync('missing-two', link)
   assert.notEqual(capture().candidate.digest, linked.candidate.digest)
+})
+
+test('records the Git tree of the reviewed on-disk contents', t => {
+  const { cwd, write, git, commit, capture } = fixture(t)
+  write('staged.txt', 'baseline')
+  git('add', 'staged.txt')
+  commit('-m', 'Add a second tracked file')
+
+  write('staged.txt', 'staged change')
+  git('add', 'staged.txt')
+  rmSync(join(cwd, 'app.txt'))
+  mkdirSync(join(cwd, 'app'))
+  write('app/run', Buffer.from([0, 255]))
+  chmodSync(join(cwd, 'app/run'), 0o755)
+  symlinkSync('app/run', join(cwd, 'link'))
+  write('app.ext', 'sorts before the directory in a Git tree')
+
+  const reviewed = capture().candidate
+  assert.notEqual(reviewed.tree, git('write-tree'))
+  git('add', '-A')
+  assert.equal(reviewed.tree, git('write-tree'))
+  write('app/run', 'changed after review')
+  assert.notEqual(capture().candidate.tree, reviewed.tree)
 })
 
 test('rejects gitlinks and unresolved index entries', t => {

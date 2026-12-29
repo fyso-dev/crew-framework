@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
@@ -36,6 +37,14 @@ export class BusyError extends Error {
   }
 }
 
+const launch = new AsyncLocalStorage()
+
+// The supervisor plans from HEAD. Check its actual base before its first
+// durable write, so a concurrent checkout cannot bypass the queue gate.
+export function withRunBase(directory, id, base, task) {
+  return launch.run({ directory, id, base }, task)
+}
+
 export function runState(directory, id) {
   validateId(id)
   const root = join(directory, id)
@@ -43,7 +52,13 @@ export function runState(directory, id) {
   const pausePath = attempt => join(root, 'pause-' + attempt + '.json')
   return {
     read: () => read(statePath),
-    save: state => write(statePath, state),
+    save(state) {
+      const expected = launch.getStore()
+      if (expected?.directory === directory && expected.id === id && state.workspace?.base !== expected.base) {
+        throw new Error('HEAD cambió antes de reservar la ejecución')
+      }
+      write(statePath, state)
+    },
     isPauseRequested: attempt => existsSync(pausePath(attempt)),
     requestPause: attempt => write(pausePath(attempt), { attempt }),
     steer: instruction => write(join(root, 'steer-' + Date.now() + '-' + randomUUID() + '.json'), { instruction }),
