@@ -114,7 +114,17 @@ npm run audit:factory -- --plan-only
 # Auditar todo o una sola regla
 npm run audit:factory
 npm run audit:factory -- --rule vision_status_is_current
+
+# Auditar solo los cambios de la rama respecto de origin/main
+git fetch origin
+npm run audit:pr
 ```
+
+`audit:pr` evalúa los archivos que cambiaron desde que la rama se separó de
+`origin/main`. Suma las reglas de `llmlint.pr.yml`, que comprueban si el cambio
+actualiza la documentación, los tests y los planes, aunque esos archivos no
+estén en el diff. Las demás reglas solo leen lo que cambió, por lo que la
+auditoría completa sigue siendo necesaria.
 
 Termina con 0 si se cumplen todas las reglas, 1 si alguna falla y 2 si no pudo
 completar la auditoría. `oneharness.toml` limita a Codex a solo lectura.
@@ -125,8 +135,8 @@ Los veredictos son de un modelo y pueden variar entre corridas. Confirmá cada
 hallazgo en el código antes de corregirlo. La auditoría lee el código y los
 tests, pero no los ejecuta. `npm test` sigue siendo un control aparte.
 
-`llmlint.yml` y `oneharness.toml` definen el examen de la factory. No los
-incluyas en `files` de una tarea de Crew y revisá a mano cualquier cambio.
+`llmlint.yml`, `llmlint.pr.yml` y `oneharness.toml` definen el examen de la
+factory. No los incluyas en `files` de una tarea de Crew y revisá a mano cualquier cambio.
 llmlint usa las reglas del checkout actual.
 
 ## Cola local de tareas
