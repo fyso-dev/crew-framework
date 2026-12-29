@@ -101,17 +101,17 @@ La CLI conecta el motor con Git, los proveedores y el registro de eventos. El mo
 
 ## Auditoría
 
-[llmlint](https://github.com/nickderobertis/llmlint) audita este repositorio con
-las reglas en lenguaje natural de `llmlint.yml`. Codex evalúa si la factory es
-funcional, completa y coherente con su documentación. Requiere Codex
-autenticado y consume tokens.
+[llmlint](https://github.com/nickderobertis/llmlint) usa las reglas en lenguaje
+natural de `llmlint.yml`. Los informes manuales de `audit:factory` y `audit:pr`
+requieren Codex autenticado y consumen tokens. `audit:factory` genera el informe
+global y también permite evaluar una sola regla.
 
 ```sh
-# Validar la configuración y ver el plan, sin consumir tokens
+# Validar la configuración y ver el plan sin ejecutar un modelo
 npm run audit:validate
 npm run audit:factory -- --plan-only
 
-# Auditar todo o una sola regla
+# Generar el informe global o evaluar una sola regla
 npm run audit:factory
 npm run audit:factory -- --rule vision_status_is_current
 
@@ -120,27 +120,146 @@ git fetch origin
 npm run audit:pr
 ```
 
-`audit:pr` evalúa los archivos que cambiaron desde que la rama se separó de
-`origin/main`. Suma las reglas de `llmlint.pr.yml`, que comprueban si el cambio
-actualiza la documentación, los tests y los planes, aunque esos archivos no
-estén en el diff. Las demás reglas solo juzgan los archivos cambiados, aunque
-Codex pueda leer otros como contexto, por lo que la auditoría completa sigue
-siendo necesaria.
+`audit:pr` suma las reglas de `llmlint.pr.yml`. Tanto este comando como los
+planes de PR seleccionan archivos existentes que cambiaron desde el ancestro
+común con la base y coinciden con los globs de cada regla. En un checkout
+manual, `audit:pr` usa `origin/main` como referencia e incluye cambios locales.
+Las reglas también pueden leer archivos sin cambios para entender el diff.
 
-Termina con 0 si se cumplen todas las reglas evaluadas o si ninguna corresponde
-a los cambios, 1 si alguna falla y 2 si no pudo
-completar la auditoría. `oneharness.toml` limita a Codex a solo lectura.
-llmlint guarda los resultados en `~/.local/share/llmlint/history`. Los informes
-que conviene conservar están en `docs/audits/`.
+Los informes manuales devuelven 0 si las reglas evaluadas pasan o si ninguna
+aplica, 1 si alguna falla y 2 si la auditoría no pudo completarse. La ubicación
+del historial depende de XDG y de la plataforma. Consultala con
+`npx --yes @llmlint/cli@0.4.31 history --path`. Los informes conservados están
+en `docs/audits/`.
 
-Los veredictos son de un modelo y pueden variar entre corridas. Confirmá cada
-hallazgo en el código antes de corregirlo. La auditoría se basa en
-leer el código y los tests, y no garantiza que se ejecuten. `npm test` sigue
-siendo un control aparte.
+El job alojado `llmlint rules` valida la configuración y los plugins de la
+base del evento y prepara un plan sin ejecutar un modelo. Usa el head exacto
+del PR, restaura la política desde la base y pasa el SHA de esa base como
+`--diff-base` para calcular el ancestro común. Si cambia la rama base, usa
+la base y el head del nuevo evento. Corre en `pull_request` con permisos de
+solo lectura y sin secretos de modelos. Es informativo. Revisá a mano los
+cambios en `.github/workflows/llmlint.yml` y mantené este job fuera de los
+controles obligatorios de protección de ramas. El juez local usa el código y
+la política de su checkout confiable y publica sus propios estados.
+
+Para evaluar PR abiertos, ejecutá `audit:prs` desde un checkout limpio y
+confiable, con `gh` autenticado y permiso para publicar estados, y Codex
+autenticado con una suscripción que permita usar `gpt-6.2-sol`. Usá una
+versión de Codex CLI compatible con perfiles de permisos. Antes de evaluar,
+la auditoría comprueba la sesión con `codex login status`. La CLI de Codex
+administra la sesión en el `CODEX_HOME` habitual.
+
+Un solo operador autorizado ejecuta `audit:prs` para este repositorio. Su
+bloqueo local por usuario serializa las barridas. La única escritura remota
+del comando es la publicación de estados de commit.
+
+```sh
+npm run audit:prs             # Recorre todos los PR abiertos una vez
+npm run audit:prs -- 7        # Audita solo el PR 7
+npm run audit:prs -- --watch  # Espera 60 segundos por defecto después de cada barrida
+```
+
+`CREW_AUDIT_WATCH_INTERVAL_MS` ajusta la espera de `--watch` después de
+terminar cada barrida. Acepta un entero positivo de hasta 60000 ms.
+`CREW_AUDIT_JUDGE_TIMEOUT_MS` ajusta el tiempo límite de cada evaluación
+del juez y acepta un entero positivo de hasta 900000 ms. En ambos casos,
+si la variable está ausente o su valor no se convierte en un entero positivo
+dentro del rango (por ejemplo, `1.5`), se usa el tope correspondiente como
+valor por defecto.
+
+Cada barrida relee la política comprometida en el checkout confiable. La
+auditoría reutiliza un veredicto válido para el mismo PR, base, head y
+huella de política sin preparar el snapshot. Al preparar una evaluación
+nueva, coteja la política byte por byte con la de la base del PR y verifica
+que el SHA del head descargado coincida con el del PR.
+El juez local también pasa el SHA de base como
+`--diff-base`: llmlint compara desde el ancestro común hasta la copia de
+trabajo temporal. El snapshot conserva los objetos Git y el índice del
+head, pero materializa solo archivos seleccionados de código, tests,
+tareas, scripts, evaluaciones y documentación, además de `package.json`
+y la política confiable. También materializa los archivos regulares
+`.github/workflows/llmlint.yml` y `.github/workflows/tests.yml` como datos
+inertes. Excluye configuraciones del PR como `scripts/.npmrc`.
+El diff de Git puede mostrar como borrado un archivo que el snapshot omitió
+aunque siga en el head. Llmlint excluye los borrados de los planes. Los globs
+seleccionan entre las rutas cambiadas que siguen presentes en la copia de
+trabajo. Codex tiene acceso de solo lectura al snapshot y al entorno mínimo
+del sistema. El proceso usa `HOME` y directorios XDG temporales, sin
+credenciales de GitHub, con el historial de llmlint desactivado y Codex en
+modo efímero. Los scripts, hooks y configuraciones del PR se mantienen
+inactivos.
+
+Para reutilizar la caché de npm con ese `HOME` temporal, el juez toma el
+primer valor no vacío de `npm_config_cache` y `NPM_CONFIG_CACHE`, en ese
+orden. Si ambas variables están vacías o ausentes, usa `~/.npm` del usuario.
+
+El supervisor guarda atómicamente el veredicto válido en el directorio
+privado del usuario (`~/.crew-audit-prs-fyso-dev-crew-factory`) por número
+de PR, SHA de base y SHA de head antes de comunicárselo al proceso principal.
+Para ubicar un fallo sin volver a consultar a Sol, abrí el recibo
+`<PR>-<SHA de base>-<SHA de head>.json` en ese directorio.
+`result.locations` puede guardar hasta 20 pares `file` y `line` sugeridos
+por el juez por regla incumplida. El archivo debe ser regular, tener una
+ruta segura y estar presente en el snapshot. La línea debe ser un entero
+entre 1 y 1.000.000 y puede quedar más allá del final del archivo.
+Las ubicaciones quedan en el recibo privado y se conservan al reintentar.
+Los estados de GitHub solo incluyen el resumen del veredicto.
+
+Si el proceso principal termina durante el juicio y el supervisor alcanza
+a guardar el veredicto, la siguiente ejecución puede recuperarlo. Antes de
+publicar con el contexto `Crew llmlint #N · <SHA de base>`, comprueba que el PR
+siga abierto con la misma base y el mismo head, y que la política conserve
+su huella. Si cambió la política, omite la publicación. Si confirma un
+cierre o un cambio de revisión, descarta el pendiente. La barrida general
+también consulta los PR con pendientes que ya no aparecen en el listado
+abierto.
+
+Si falla una consulta o publicación, conserva el pendiente para reintentar
+sin volver a consultar a Sol. Durante la recuperación, si el último estado
+de ese contexto en el head coincide con el veredicto, registra la publicación
+como aceptada. La deduplicación requiere un solo operador porque GitHub
+separa la consulta de la publicación.
+
+Si falla el juez, informa el error localmente. Evita publicarlo si el
+último estado de GitHub para ese head y contexto contiene un veredicto
+válido o el mismo error. También evita publicarlo si hay un veredicto
+local válido para el mismo PR, base y head, incluso con otra huella de
+política. Una evaluación posterior completa publica su veredicto.
+
+Los conteos del estado son `T` (total), `A` (aprobadas), `F` (incumplidas),
+`O` (omitidas), `N` (no relevantes) e `I` (ignoradas). El estado es
+`failure` si hay reglas incumplidas y `success` si no las hay. Un
+`error` indica un problema reintentable con totales e IDs sin verificar.
+La descripción puede abreviar la lista de IDs con `+N`.
+
+En una ejecución sin `--watch`, `audit:prs` sale con 1 si encuentra reglas
+incumplidas o errores y con 0 en los demás casos. Una revisión obsoleta se
+descarta sin publicar y no cuenta como fallo. Si otro proceso o juez
+mantiene ocupado el bloqueo, el comando informa «Auditoría ocupada» y
+omite la barrida con resultado 0. Con `--watch` continúa tras la espera
+configurada, incluso si la barrida se omitió o falló. Si falla la creación
+o validación del directorio privado, sale con código 1 antes del bucle.
+Tras una interrupción, la barrida puede recuperar un bloqueo válido y
+reutilizar un veredicto pendiente si los PID registrados del dueño y del
+juez no están activos. Se ignora el PID del dueño si coincide con el del
+proceso actual. Un PID reutilizado puede mantener ocupado el bloqueo.
+
+`npm test` es un control aparte. La tarea semanal instalada ejecuta
+`audit-issues.mjs --publish`. Solo abre una issue con la etiqueta
+`crew-audit` si la misma regla global falla en dos evaluaciones. Antes de abrirla,
+busca el marcador exacto en el cuerpo de hasta 200 issues abiertas con
+esa etiqueta. Si lo encuentra, omite la creación. Si quedan hallazgos por
+publicar y falta la etiqueta `crew-audit`, el script la crea en GitHub
+antes de abrir las issues. La cuenta de `gh` necesita permisos para abrir
+issues y, si falta la etiqueta, para crearla en el repositorio.
+
+Antes de autorizar una corrección, verificá el hallazgo y su alcance a mano.
+Si corresponde, autorizá la corrección agregando `crew-ready` manualmente.
+La publicación global no inicia correcciones automáticas.
 
 `llmlint.yml`, `llmlint.pr.yml` y `oneharness.toml` definen el examen de la
-factory. No los incluyas en `files` de una tarea de Crew y revisá a mano cualquier cambio.
-llmlint usa las reglas del checkout actual.
+factory. No los incluyas en `files` de una tarea de Crew y revisá a mano
+cualquier cambio.
 
 ### Auditoría semanal
 
