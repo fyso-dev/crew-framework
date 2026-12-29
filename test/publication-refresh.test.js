@@ -156,4 +156,3 @@ test('saved PR refresh recovers verification once and survives a pruned commit',
   assert.equal(f.read('github-calls'), calls + 'gh\n'.repeat(4))
   assert.equal(f.read('pushes'), 'push\n')
 })
-

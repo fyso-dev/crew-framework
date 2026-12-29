@@ -235,4 +235,3 @@ test('rechaza un enlace del PR antes de iniciar el juez', t => {
   assert.equal(f.judges(), 0)
   assert.equal(f.statuses()[0].state, 'error')
 })
-

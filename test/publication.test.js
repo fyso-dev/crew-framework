@@ -313,4 +313,3 @@ for (const legacy of [false, true]) {
     assert.match(result.stdout + result.stderr, /worktree original/)
   })
 }
-

@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { resolveTask } from '../src/engine.js'
+import { writeFakeCli } from './fake-cli.js'
 
 const cli = fileURLToPath(new URL('../bin/crew.js', import.meta.url))
 const delivery = { repository: 'owner/repo', base: 'main', title: 'Deliver task', requiredChecks: ['build'] }
@@ -66,7 +67,7 @@ function fixture(t) {
     assert.equal(result, sha + ' missing\n')
     assert.equal(git('-C', remote, 'cat-file', '-t', sha), 'commit')
   }
-  const script = (name, code) => writeFileSync(join(bin, name), '#!' + process.execPath + '\n' + code, { mode: 0o700 })
+  const script = (name, code) => writeFakeCli(join(bin, name), code)
   script('codex', `
     const fs = require('node:fs')
     let prompt = ''

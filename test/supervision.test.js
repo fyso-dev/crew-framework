@@ -6,6 +6,7 @@ import { delimiter, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { writeFakeCli } from '../test-support/fake-cli.js'
 
 const cli = fileURLToPath(new URL('../bin/crew.js', import.meta.url))
 const id = 'supervision'
@@ -98,7 +99,7 @@ function fixture(t) {
   git('-c', 'user.name=Test', '-c', 'user.email=test@example.com',
     '-c', 'commit.gpgSign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '-m', 'Baseline')
 
-  writeFileSync(join(bin, 'codex'), '#!' + process.execPath + '\n' + provider, { mode: 0o700 })
+  writeFakeCli(join(bin, 'codex'), provider)
   const task = join(root, 'task.json')
   writeFileSync(task, JSON.stringify({
     id,

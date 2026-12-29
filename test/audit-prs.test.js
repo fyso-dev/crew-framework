@@ -71,4 +71,3 @@ for (const stale of ['head', 'base', 'closed']) {
     assert.deepEqual(f.statuses().map(status => status.state), ['success'])
   })
 }
-

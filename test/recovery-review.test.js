@@ -129,4 +129,3 @@ for (const evidence of ['missing', 'corrupt', 'missing after status', 'mismatche
     assert.deepEqual(attempts(), [])
   })
 }
-

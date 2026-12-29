@@ -7,6 +7,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { captureCandidate } from '../src/candidate.js'
 import { runAttempt } from '../src/engine.js'
+import { writeFakeCli } from '../test-support/fake-cli.js'
 
 const verifyImplementation = "if (require('node:fs').readFileSync('app.txt', 'utf8') !== 'implemented') process.exit(1)"
 const cli = fileURLToPath(new URL('../bin/crew.js', import.meta.url))
@@ -113,7 +114,7 @@ function fixture(t, scenario = 'success', interruptAfterCheckFailure) {
     '-c', 'commit.gpgSign=false', 'commit', '-m', 'Baseline')
   if (scenario === 'architecture-local-change') writeFileSync(join(repo, 'ARCHITECTURE.md'), '# Mutable local version\n')
   for (const name of ['codex', 'claude']) {
-    writeFileSync(join(bin, name), '#!' + process.execPath + '\n' + fake, { mode: 0o700 })
+    writeFakeCli(join(bin, name), fake)
   }
 
   const preload = join(root, 'interrupt-check.cjs')

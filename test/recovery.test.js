@@ -315,4 +315,3 @@ for (const tail of ['complete', 'invalid']) {
     assert.deepEqual(attempts().map(row => row.attempt), [1])
   })
 }
-

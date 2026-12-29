@@ -343,4 +343,3 @@ test('interrupting Claude auth leaves the final implementation attempt available
   assert.deepEqual(counts(), [1, 1])
   assert.deepEqual(attempts().map(row => [row.attempt, row.provider]), [[1, 'claude']])
 })
-

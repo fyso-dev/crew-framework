@@ -6,6 +6,7 @@ import { delimiter, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { ScopeError, snapshot } from '../src/engine.js'
+import { writeFakeCli } from '../test-support/fake-cli.js'
 
 const cli = fileURLToPath(new URL('../bin/crew.js', import.meta.url))
 const criteria = '## Criterios de aceptación\n\n- Un catálogo vacío devuelve una lista vacía.\n'
@@ -31,7 +32,7 @@ function fixture(t) {
   writeFileSync(join(root, 'src/inventario.js'), 'base\n')
   git('add', '.')
   git('-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgSign=false', 'commit', '-m', 'Baseline')
-  const script = (name, code) => writeFileSync(join(bin, name), '#!' + process.execPath + '\n' + code, { mode: 0o700 })
+  const script = (name, code) => writeFakeCli(join(bin, name), code)
   script('gh', String.raw`
 const fs = require('node:fs')
 const dir = process.env.SOURCES_TEST

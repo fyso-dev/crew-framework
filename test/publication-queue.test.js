@@ -251,4 +251,3 @@ test('queue finishes an independent task while the first inspection of a new PR 
     await closed
   }
 })
-

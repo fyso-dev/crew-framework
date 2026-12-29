@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { llmlintAdvisories } from '../src/pr-status.js'
+import { writeFakeCli } from './fake-cli.js'
 
 const source = fileURLToPath(new URL('../scripts/audit-prs.mjs', import.meta.url))
 const remoteUrl = 'https://github.com/fyso-dev/crew-factory.git'
@@ -123,7 +124,7 @@ function fixture(t, { symlink = false, scopeOnly = false, workflowInputs = false
   const constants = { root, remote, remoteUrl, realGit, base, fork, head, conflict, log, scenario, policies,
     script, scopeOnly, home, config, codex, data, npmCache, workflows, workflowContent, workflowInputs }
   function fake(name, body) {
-    writeFileSync(join(bin, name), String.raw`#!${process.execPath}
+    writeFakeCli(join(bin, name), String.raw`
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const { dirname, join } = require('node:path')
@@ -135,7 +136,7 @@ const add = (event) => fs.appendFileSync(c.log, JSON.stringify(event) + '\n')
 process.on('uncaughtExceptionMonitor', error => add({ fakeAssertion: error.stack }))
 const scenario = JSON.parse(fs.readFileSync(c.scenario, 'utf8'))
 ${body}
-`, { mode: 0o700 })
+`)
   }
   writeFileSync(log, '')
   fake('git', String.raw`

@@ -10,6 +10,7 @@ import { runInNewContext } from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import { captureCandidate } from '../src/candidate.js'
 import { continueRun, events, watchRun } from '../src/events.js'
+import { writeFakeCli } from './fake-cli.js'
 
 const cli = fileURLToPath(new URL('../bin/crew.js', import.meta.url))
 
@@ -100,7 +101,8 @@ process.stdin.on('end', () => {
     emit({ type: 'turn.completed', usage: { input_tokens: 10, cached_input_tokens: 2, output_tokens: 1 } })
   } else if (process.argv.includes('read-only')) {
     if (process.env.RECOVERY_STAGE === 'spawn-failure') {
-      writeFileSync(process.argv[1], '#!/missing-crew-provider-interpreter\n')
+      require('node:fs').unlinkSync(process.argv[1])
+      writeFileSync(process.argv[1], '#!/missing-crew-provider-interpreter\n', { mode: 0o700 })
     }
     message('Update app.txt and verify the result.')
     emit({ type: 'turn.completed', usage: { input_tokens: 20, cached_input_tokens: 4, output_tokens: 2 } })
@@ -181,9 +183,9 @@ function fixture(t, stage = 'reviewing', maxAttempts = 3, { emptySteering = fals
   }
   git('-c', 'user.name=Test', '-c', 'user.email=test@example.com',
     '-c', 'commit.gpgSign=false', 'commit', '-m', 'Baseline')
-  writeFileSync(join(bin, 'codex'), '#!' + process.execPath + '\n' + fake, { mode: 0o700 })
+  writeFakeCli(join(bin, 'codex'), fake)
   if (stage === 'claude-auth' || stage === 'paused-check-retry') {
-    writeFileSync(join(bin, 'claude'), '#!' + process.execPath + '\n' + `
+    writeFakeCli(join(bin, 'claude'), `
       const { appendFileSync, existsSync, writeFileSync } = require('node:fs')
       const trace = process.env.RECOVERY_TRACE
       if (process.argv.includes('auth')) {
@@ -203,7 +205,7 @@ function fixture(t, stage = 'reviewing', maxAttempts = 3, { emptySteering = fals
           console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }))
         })
       }
-    `, { mode: 0o700 })
+    `)
   }
   const check = `
     const trace = process.env.RECOVERY_TRACE + '.checks'
@@ -411,7 +413,7 @@ function fixture(t, stage = 'reviewing', maxAttempts = 3, { emptySteering = fals
     crew, readState, reviews, statePath,
     sweep: () => readFileSync(trace + '.sweep', 'utf8'),
     restoreCodex() {
-      writeFileSync(join(bin, 'codex'), '#!' + process.execPath + '\n' + fake)
+      writeFakeCli(join(bin, 'codex'), fake)
     },
     async pauseDuringAuth() {
       child = begin(['run', task])
