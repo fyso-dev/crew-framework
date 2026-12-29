@@ -21,6 +21,21 @@ function run(prompt) {
   if (args.includes('auth')) {
     return emit({ loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty' })
   }
+  if (args.includes('read-only') && prompt.startsWith('Review this checked candidate')) {
+    const content = readFileSync('app.txt', 'utf8')
+    const findings = [{ path: 'app.txt', line: 1, message: 'Replace the draft with implemented.' }]
+    const reject = scenario === 'review-exhausted' || content === 'draft'
+    if (scenario === 'dirty-reviewer') {
+      writeFileSync('app.txt', 'modified during review')
+      writeFileSync('app.txt', content)
+    }
+    emit({ type: 'item.completed', item: { type: 'agent_message', phase: 'commentary', text: 'private review progress' } })
+    emit({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify({
+      verdict: reject ? 'changes-requested' : 'approved',
+      findings: reject || scenario === 'invalid-review' ? findings : [],
+    }) } })
+    return emit({ type: 'turn.completed' })
+  }
   if (args.includes('read-only')) {
     emit({ type: 'item.completed', item: { type: 'reasoning', text: 'private reasoning' } })
     emit({ type: 'item.completed', item: { type: 'agent_message', phase: 'commentary', text: 'private progress' } })
@@ -33,7 +48,9 @@ function run(prompt) {
     return emit({ type: 'turn.completed', usage: { input_tokens: 100, cached_input_tokens: 40, output_tokens: 10 } })
   }
   if (scenario === 'scope' && readFileSync('app.txt', 'utf8') === 'baseline') writeFileSync('outside.txt', 'outside')
-  writeFileSync('app.txt', 'implemented')
+  const needsFix = scenario === 'review-retry' || scenario === 'review-exhausted'
+  const receivedFindings = prompt.includes('Replace the draft with implemented.')
+  writeFileSync('app.txt', needsFix && (!receivedFindings || scenario === 'review-exhausted') ? 'draft' : 'implemented')
   if (scenario === 'untracked') writeFileSync('new.bin', Buffer.from([0, 255]))
   emit(name === 'codex' ? { type: 'turn.completed' } : {
     type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.0312,
@@ -94,7 +111,7 @@ function fixture(t, scenario = 'success') {
       writeFileSync(contract, JSON.stringify({
         id, title: 'Update app', files: scenario === 'untracked' ? ['app.txt', 'new.bin'] : ['app.txt'],
         checks: [[process.execPath, '-e', checkScript]],
-        workflow: { criteria: ['app.txt contains implemented'], ...workflow },
+        ...(workflow && { workflow: { criteria: ['app.txt contains implemented'], ...workflow } }),
       }))
       return crew('run', contract)
     },
@@ -148,19 +165,23 @@ test('supervised workflow persists a clean plan and starts the worker only after
   assert.match(worker.prompt, /app\.txt contains implemented/)
   assert.match(worker.prompt, /Keep the output lowercase\./)
   assert.equal(crew('approve', 'flow').status, 1)
-  assert.equal(calls().length, 2)
+  assert.equal(calls().length, 3)
 })
 
 test('auto workflow plans with Codex and uses the configured Claude worker', t => {
   const { crew, run, calls, state, events } = fixture(t)
   succeeded(run({ mode: 'auto', worker: { provider: 'claude' } }))
-  const [planner, auth, worker] = calls()
+  const [planner, auth, worker, reviewer] = calls()
   assert.ok(planner.args.includes('read-only'))
   assert.equal(auth.name, 'claude')
   assert.ok(auth.args.includes('auth'))
   assert.equal(worker.name, 'claude')
   assert.deepEqual(worker.args.slice(-2), ['--model', 'sonnet'])
   assert.equal(worker.cwd, planner.cwd)
+  assert.equal(reviewer.cwd, worker.cwd)
+  assert.deepEqual(reviewer.args, planner.args)
+  assert.match(reviewer.prompt, /app\.txt contains implemented/)
+  assert.doesNotMatch(events(), /private review progress/)
   assert.equal(state().phase, 'review')
   assert.doesNotMatch(events(), /awaiting-approval/)
   const usage = succeeded(crew('usage', 'flow'))
@@ -189,7 +210,7 @@ for (const maxAttempts of [1, 2]) {
     } else {
       succeeded(resumed)
       assert.equal(state().phase, 'review')
-      assert.equal(calls().length, 3)
+      assert.equal(calls().length, 4)
       assert.equal(calls()[2].cwd, cwd)
       assert.match(calls()[2].prompt, /Keep the existing implementation\./)
     }
@@ -242,9 +263,10 @@ test('persists the checked candidate with untracked bytes in the final review', 
   assert.deepEqual(files, ['app.txt', 'new.bin'])
   assert.equal(outcome.type, 'review')
   assert.deepEqual(outcome.candidate, candidate)
+  assert.deepEqual(state().lastReview.candidate, candidate)
   assert.equal(candidate.base, workspace.base)
   const history = events().trim().split('\n').map(JSON.parse)
-  for (const type of ['check', 'checked', 'review']) {
+  for (const type of ['check', 'checked', 'reviewing', 'review-verdict', 'review']) {
     assert.deepEqual(history.find(event => event.type === type).candidate, candidate)
   }
 })
@@ -273,4 +295,86 @@ test('rejects a check that modifies a candidate file and restores its bytes', t 
   assert.equal(state().phase, 'failed')
   assert.match(state().outcome.message, /Candidate changed during verification/)
   assert.doesNotMatch(events(), /"type":"(?:checked|review)"/)
+})
+
+for (const scenario of ['review-retry', 'review-exhausted']) {
+  test('rechecks the candidate after review findings: ' + scenario, t => {
+    const { run, crew, state, events, calls } = fixture(t, scenario)
+    const result = run({ mode: 'auto', maxAttempts: 2 }, 'flow', 'process.exit(0)')
+    const exhausted = scenario === 'review-exhausted'
+    assert.equal(result.status, exhausted ? 1 : 0, result.stdout + result.stderr)
+    const current = state()
+    assert.equal(current.workerAttempts, 2)
+    assert.equal(current.phase, exhausted ? 'paused' : 'review')
+    const history = events().trim().split('\n').map(JSON.parse)
+    const stages = history.filter(event =>
+      ['attempt', 'checked', 'reviewing', 'review-verdict'].includes(event.type))
+    assert.deepEqual(stages.map(event => event.type), [
+      'attempt', 'checked', 'reviewing', 'review-verdict',
+      'attempt', 'checked', 'reviewing', 'review-verdict',
+    ])
+    for (const index of [1, 5]) {
+      assert.deepEqual(stages[index + 1].candidate, stages[index].candidate)
+      assert.deepEqual(stages[index + 2].candidate, stages[index].candidate)
+    }
+    assert.equal(stages[3].verdict, 'changes-requested')
+    assert.equal(stages[7].verdict, exhausted ? 'changes-requested' : 'approved')
+    assert.deepEqual(current.lastReview.candidate, current.outcome.candidate)
+    assert.equal(readFileSync(join(current.workspace.cwd, 'app.txt'), 'utf8'), exhausted ? 'draft' : 'implemented')
+    const [, firstWorker, firstReviewer, secondWorker, secondReviewer] = calls()
+    assert.equal(calls().length, 5)
+    assert.deepEqual(firstWorker.args, secondWorker.args)
+    assert.equal(firstWorker.cwd, secondWorker.cwd)
+    assert.match(secondWorker.prompt, /Replace the draft with implemented\./)
+    assert.match(secondWorker.prompt, /"files":\["app\.txt"\]/)
+    for (const [reviewer, event] of [[firstReviewer, stages[3]], [secondReviewer, stages[7]]]) {
+      assert.ok(reviewer.args.includes('--ephemeral'))
+      assert.ok(reviewer.args.includes('read-only'))
+      assert.equal(reviewer.cwd, current.workspace.cwd)
+      assert.ok(reviewer.prompt.includes(event.candidate.digest))
+      assert.doesNotMatch(reviewer.prompt, /Replace the draft/)
+    }
+    if (exhausted) {
+      assert.equal(current.outcome.reason, 'review-exhausted')
+      assert.match(succeeded(crew('watch', 'flow')), /Se requiere intervención/)
+      assert.equal(crew('resume', 'flow').status, 1)
+      assert.equal(calls().length, 5)
+    } else {
+      assert.notEqual(stages[3].candidate.digest, stages[7].candidate.digest)
+    }
+  })
+}
+
+for (const [scenario, diagnostic] of [
+  ['dirty-reviewer', /Candidate changed during verification/],
+  ['invalid-review', /sin entregar un veredicto de revisión válido/],
+]) {
+  test('blocks delivery after invalid review evidence: ' + scenario, t => {
+    const { run, state, events, calls } = fixture(t, scenario)
+    const result = run({ mode: 'auto' })
+    assert.equal(result.status, 1)
+    assert.match(result.stdout, diagnostic)
+    assert.equal(state().phase, 'failed')
+    assert.equal(state().workerAttempts, 1)
+    assert.equal(calls().length, 3)
+    assert.doesNotMatch(events(), /"type":"(?:review-verdict|review)"/)
+  })
+}
+
+test('a failed check prevents the independent reviewer from starting', t => {
+  const { run, state, calls, events } = fixture(t)
+  const result = run({ mode: 'auto' }, 'flow', 'process.exit(1)')
+  assert.equal(result.status, 1)
+  assert.equal(state().phase, 'failed')
+  assert.equal(calls().length, 2)
+  assert.doesNotMatch(events(), /"type":"reviewing"/)
+})
+
+test('the legacy task goes directly to delivery after checks', t => {
+  const { run, state, calls, events } = fixture(t)
+  succeeded(run(null))
+  assert.equal(state().phase, 'review')
+  assert.equal(calls().length, 1)
+  assert.ok(calls()[0].args.includes('workspace-write'))
+  assert.doesNotMatch(events(), /"type":"(?:planning|reviewing|review-verdict)"/)
 })

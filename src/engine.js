@@ -93,7 +93,7 @@ export async function runAttempt({ task, workspace, agent, log, control, checkIn
     log({ type: 'checked', command, output, candidate })
   }
   requireSameCandidate(expected, captureCandidate(workspace))
-  return { cwd, branch, files, candidate }
+  return { cwd, branch, ...expected }
 }
 
 export async function runTask({ root, task, agent, log }) {
@@ -102,5 +102,6 @@ export async function runTask({ root, task, agent, log }) {
   logPlan(task, log)
   const workspace = createWorkspace(root, task.id)
   log({ type: 'workspace', cwd: workspace.cwd, branch: workspace.branch })
-  return runAttempt({ task, workspace, agent, log })
+  const { cwd, branch, files, candidate } = await runAttempt({ task, workspace, agent, log })
+  return { cwd, branch, files, candidate }
 }

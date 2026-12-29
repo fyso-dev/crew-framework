@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import { captureCandidate, requireSameCandidate } from './candidate.js'
-import { planWithCodex } from './codex.js'
+import { planWithCodex, reviewWithCodex } from './codex.js'
 import { resolveTask, logPlan, runAttempt, ScopeError } from './engine.js'
 import { continueRun, hasEvent, hasEvents, latestPhase, openRun, runIds } from './events.js'
 import { changedFiles, planWorkspace, prepareWorkspace, showDiff, verifyWorkspace } from './git.js'
@@ -218,23 +218,58 @@ async function executeAttempt({ root, store, state, agent, log }) {
       })
       return 0
     }
-    if (workflow) {
-      // Planning uses the pause counter, while only worker launches consume the workflow budget.
-      state.workerAttempts = (state.workerAttempts ?? 0) + 1
-      store.save(state)
-      log({ type: 'attempt', attempt: state.workerAttempts, provider: task.provider, model: task.model })
-    }
     stopMonitor = startScopeMonitor(workspace, allowed, {
       onChange: files => log({ type: 'scope', files }),
       onViolation: pauseForScope,
       onError: error => requestStop('workspace', error.message),
     })
-    const attemptTask = { ...task, ...(workflow && { plan: state.plan }), steering: store.instructions() }
-    const result = await runAttempt({ task: attemptTask, workspace, agent, log, control, checkInterruption })
-    checkInterruption()
-    requireSameCandidate(result, captureCandidate(workspace))
-    logOutcome(state, store, log, { type: 'review', ...result })
-    return 0
+    while (true) {
+      checkInterruption()
+      if (workflow) {
+        // Only worker launches consume the workflow budget.
+        state.workerAttempts = (state.workerAttempts ?? 0) + 1
+        store.save(state)
+        log({ type: 'attempt', attempt: state.workerAttempts, provider: task.provider, model: task.model })
+      }
+      const attemptTask = { ...task, steering: store.instructions() }
+      if (workflow) {
+        attemptTask.plan = state.plan
+        if (state.lastReview?.verdict === 'changes-requested') {
+          attemptTask.reviewFeedback = state.lastReview.findings
+        }
+      }
+      const checked = await runAttempt({ task: attemptTask, workspace, agent, log, control, checkInterruption })
+      checkInterruption()
+      const { cwd, branch, files, candidate } = checked
+      if (workflow) {
+        const { provider, model } = workflow.reviewer
+        const metadata = { attempt: state.workerAttempts, provider, model, candidate }
+        log({ type: 'reviewing', ...metadata })
+        requireSameCandidate(checked, captureCandidate(workspace))
+        let review
+        try {
+          review = await reviewWithCodex({ cwd, task, checked, control })
+        } finally {
+          checkInterruption()
+          requireSameCandidate(checked, captureCandidate(workspace))
+        }
+        state.lastReview = { ...metadata, ...review }
+        store.save(state)
+        log({ type: 'review-verdict', ...state.lastReview })
+        if (review.verdict === 'changes-requested') {
+          if (state.workerAttempts < workflow.maxAttempts) continue
+          logOutcome(state, store, log, {
+            type: 'paused', reason: 'review-exhausted', ...metadata, cwd,
+            message: 'Se alcanzó workflow.maxAttempts. Se requiere intervención. Worktree: ' + cwd,
+          })
+          return 1
+        }
+      }
+      checkInterruption()
+      requireSameCandidate(checked, captureCandidate(workspace))
+      logOutcome(state, store, log, { type: 'review', cwd, branch, files, candidate })
+      return 0
+    }
   } catch (error) {
     if (error instanceof ScopeError) pauseForScope(error.files)
     else if (!abort.signal.aborted && state.workspaceReady) {

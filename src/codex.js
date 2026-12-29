@@ -1,3 +1,4 @@
+import { parseReview, reviewPrompt } from './review.js'
 import { recordUsage } from './usage.js'
 import { runAgentProcess, taskBrief, taskPrompt } from './agent-process.js'
 
@@ -68,4 +69,24 @@ export async function planWithCodex({ cwd, task, control, log }) {
   })
   if (!completed || !plan) throw new Error('Codex finalizó sin entregar un plan breve')
   return plan
+}
+
+export async function reviewWithCodex({ cwd, task, checked, control }) {
+  const { provider, model, sandbox } = task.workflow.reviewer
+  const args = ['exec', '--sandbox', sandbox, '--ephemeral', '--json', '--model=' + model, '-']
+  let completed = false
+  let response
+  await runAgentProcess({
+    command: provider, name: 'Codex', args, cwd, control, prompt: reviewPrompt(task, checked),
+    onEvent(event) {
+      if (event.type === 'turn.failed') throw new Error('Codex informó que falló la revisión')
+      if (event.type === 'turn.completed') completed = true
+      if (event.type === 'item.completed' && event.item?.type === 'agent_message' &&
+          event.item.phase !== 'commentary') {
+        response = event.item.text
+      }
+    },
+  })
+  if (!completed) throw new Error('Codex finalizó sin confirmar la revisión')
+  return parseReview(response, task.files)
 }

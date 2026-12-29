@@ -14,6 +14,10 @@ export function taskPrompt(task) {
       'Continue from the files already in this worktree. The approved file list still applies.',
       'Operator instructions for this attempt:', ...task.steering,
     ] : []),
+    ...(task.reviewFeedback ? [
+      'Continue from the existing worktree and address these review findings within the original scope:',
+      JSON.stringify(task.reviewFeedback),
+    ] : []),
     taskBrief(task),
   ].join('\n')
 }
