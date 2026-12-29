@@ -4,9 +4,10 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { validateId } from './run-state.js'
 
 const terminal = new Set(['review', 'failed', 'paused', 'interrupted', 'awaiting-approval'])
+const active = new Set(['planning', 'attempt', 'verifying', 'reviewing'])
 
 function phaseEvent(history) {
-  return history.findLast(event => ['starting', 'planning', 'attempt', 'reviewing'].includes(event.type) || terminal.has(event.type))
+  return history.findLast(event => event.type === 'starting' || active.has(event.type) || terminal.has(event.type))
 }
 
 function display(event) {
@@ -17,15 +18,19 @@ function display(event) {
     case 'workspace': detail = branch + ' · ' + cwd; break
     case 'scope':
     case 'out-of-scope': detail = files.join(', '); break
-    case 'planning': detail = [event.provider, event.model].join(' · '); break
+    case 'planning':
+    case 'verifying':
     case 'reviewing':
-    case 'attempt': detail = [event.attempt, event.provider, event.model].join(' · '); break
+    case 'attempt': detail = event.stage ? '' : [event.attempt, event.provider, event.model].join(' · '); break
     case 'steered': detail = event.instruction; break
     case 'check': detail = command.join(' '); break
     case 'checked': detail = 'OK · ' + command.join(' '); break
     case 'review-verdict': detail = [event.verdict, ...event.findings.map(({ path, line, message }) =>
       path + (line === null ? '' : ':' + line) + ' · ' + message)].join(' · '); break
     case 'review': detail = 'Listo para revisar · ' + cwd; break
+  }
+  if (event.stage) {
+    detail = [event.stage, 'intento ' + event.attempt, event.provider, event.model, detail].filter(Boolean).join(' · ')
   }
   const cleanLine = line => line.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')
   const value = String(detail ?? '')
@@ -97,7 +102,7 @@ export function runIds(directory) {
 
 export function latestPhase(directory, id) {
   const type = phaseEvent(events(directory, id))?.type
-  return ['planning', 'attempt', 'reviewing'].includes(type) ? 'active' : type
+  return active.has(type) ? 'active' : type
 }
 
 export function showRuns(directory) {
@@ -107,7 +112,10 @@ export function showRuns(directory) {
     const history = events(directory, id)
     const phase = phaseEvent(history)
     const last = phase && terminal.has(phase.type) ? phase : history.at(-1)
-    if (last) display(last)
+    if (last) {
+      const stage = history.findLast(event => active.has(event.type) && event.stage)
+      display(stage ? { stage: stage.stage, attempt: stage.attempt, provider: stage.provider, model: stage.model, ...last } : last)
+    }
   }
 }
 

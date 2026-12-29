@@ -34,7 +34,8 @@ function run(prompt) {
       verdict: reject ? 'changes-requested' : 'approved',
       findings: reject || scenario === 'invalid-review' ? findings : [],
     }) } })
-    return emit({ type: 'turn.completed' })
+    emit({ type: 'turn.completed', usage: { input_tokens: 30, cached_input_tokens: 5, output_tokens: 4 } })
+    return emit({ type: 'turn.completed', usage: { input_tokens: 30, cached_input_tokens: 5, output_tokens: 4 } })
   }
   if (args.includes('read-only')) {
     emit({ type: 'item.completed', item: { type: 'reasoning', text: 'private reasoning' } })
@@ -145,7 +146,7 @@ test('supervised workflow persists a clean plan and starts the worker only after
   assert.deepEqual(calls()[0].args, ['exec', '--sandbox', 'read-only', '--ephemeral', '--json', '--model=gpt-6.2-sol', '-'])
   assert.match(calls()[0].prompt, /app\.txt contains implemented/)
   assert.match(succeeded(crew('watch', 'flow')), /workflow-plan +Inspect then update app\.txt\./)
-  assert.match(succeeded(crew('status')), /awaiting-approval/)
+  assert.match(succeeded(crew('status')), /awaiting-approval +planning · intento 1 · codex · gpt-6\.2-sol/)
   assert.doesNotMatch(events(), /private |"type":"check"/)
   assert.equal(crew('resume', 'flow').status, 1)
 
@@ -161,6 +162,7 @@ test('supervised workflow persists a clean plan and starts the worker only after
   succeeded(crew('approve', 'flow'))
   assert.equal(state().planApproved, true)
   assert.equal(state().phase, 'review')
+  assert.match(succeeded(crew('watch', 'flow')), /verifying +verifying · intento 1 · codex · gpt-6-luna/)
   assert.equal(readFileSync(app, 'utf8'), 'implemented')
   const [, worker] = calls()
   assert.equal(worker.cwd, cwd)
@@ -193,16 +195,19 @@ test('auto workflow plans with Codex and uses the configured Claude worker', t =
   const usage = succeeded(crew('usage', 'flow'))
   assert.match(usage, /codex\/gpt-6\.2-sol\s+100\s+40\s+10\s+—/)
   assert.match(usage, /claude\/sonnet\s+25\s+8\s+7\s+0\.0312/)
-  assert.match(usage, /REGISTRADO\s+125\s+48\s+17\s+0\.0312/)
+  assert.match(usage, /review 1\s+codex\/gpt-6\.2-sol\s+30\s+5\s+4\s+—\s+approved/)
+  assert.match(usage, /REGISTRADO\s+155\s+53\s+21\s+0\.0312/)
   assert.equal(crew('usage', '../invalid').status, 1)
 })
 
-test('planner and worker receive one architecture snapshot from the pinned base', t => {
+test('planner, worker and reviewer receive one architecture snapshot from the pinned base', t => {
   const { crew, repo, run, calls, state } = fixture(t, 'architecture-local-change')
   succeeded(run({ mode: 'auto', worker: { provider: 'claude' } }))
-  const [planner, auth, worker] = calls()
+  const [planner, auth, worker, reviewer] = calls()
   assert.match(planner.prompt, /# Pinned architecture/)
   assert.match(worker.prompt, /# Pinned architecture/)
+  assert.match(reviewer.prompt, /# Pinned architecture\nUse the engine as the source of truth\./)
+  assert.doesNotMatch(reviewer.prompt, /Mutable local version/)
   assert.equal(planner.prompt.includes('Use the engine as the source of truth.'), true)
   assert.equal(worker.prompt.includes('Use the engine as the source of truth.'), true)
   assert.equal(state().task.architecture, '# Pinned architecture\nUse the engine as the source of truth.')

@@ -72,7 +72,7 @@ export async function planWithCodex({ cwd, task, control, log }) {
   return plan
 }
 
-export async function reviewWithCodex({ cwd, task, checked, control }) {
+export async function reviewWithCodex({ cwd, task, checked, control, log }) {
   const { provider, model, sandbox } = task.workflow.reviewer
   const args = ['exec', '--sandbox', sandbox, '--ephemeral', '--json', '--model=' + model, '-']
   let completed = false
@@ -81,7 +81,10 @@ export async function reviewWithCodex({ cwd, task, checked, control }) {
     command: provider, name: 'Codex', args, cwd, control, prompt: reviewPrompt(task, checked),
     onEvent(event) {
       if (event.type === 'turn.failed') throw new Error('Codex informó que falló la revisión')
-      if (event.type === 'turn.completed') completed = true
+      if (event.type === 'turn.completed' && !completed) {
+        recordUsage(log, provider, event)
+        completed = true
+      }
       if (event.type === 'item.completed' && event.item?.type === 'agent_message' &&
           event.item.phase !== 'commentary') {
         response = event.item.text
