@@ -39,9 +39,15 @@ export class ScopeError extends Error {
 }
 
 // An allowed path can become a link during the work. Its target must stay in the worktree.
-function linksOutside(cwd, file) {
+export function linksOutside(cwd, file) {
   const path = resolve(cwd, file)
-  if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return false
+  try {
+    if (!lstatSync(path).isSymbolicLink()) return false
+  } catch (error) {
+    // The path was deleted, or a file replaced its directory.
+    if (['ENOENT', 'ENOTDIR'].includes(error.code)) return false
+    throw error
+  }
   try {
     return !realpathSync(path).startsWith(realpathSync(cwd) + sep)
   } catch {

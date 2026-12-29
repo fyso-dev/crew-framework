@@ -216,6 +216,15 @@ test('a candidate link that leaves the worktree is out of scope', t => {
   for (const target of ['../../secreto', tmpdir(), '/no-existe/secreto', 'externo/futuro.js']) assert.throws(() => link(target), ScopeError)
 })
 
+test('a file can replace an allowed directory', t => {
+  const f = fixture(t)
+  const workspace = { cwd: f.root, branch: 'main', base: f.git('rev-parse', 'HEAD') }
+  rmSync(join(f.root, 'src'), { recursive: true })
+  writeFileSync(join(f.root, 'src'), 'flat')
+  const files = ['src', 'src/catalogo.js', 'src/inventario.js']
+  assert.deepEqual(snapshot(workspace, new Set(files), () => {}).files.sort(), files)
+})
+
 test('a base that moves after the scope check waits for the next pass', t => {
   const f = fixture(t)
   const task = { scope, checks, workflow: { mode: 'auto' } }

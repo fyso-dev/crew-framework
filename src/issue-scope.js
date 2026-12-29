@@ -86,7 +86,7 @@ function checkFiles(checks) {
 function treeEntries(root, tree) {
   let output
   try {
-    output = execFileSync('git', ['ls-tree', '-z', '--full-tree', tree], {
+    output = execFileSync('git', ['--no-replace-objects', 'ls-tree', '-z', '--full-tree', tree], {
       cwd: root, encoding: 'utf8', maxBuffer: Infinity, stdio: ['ignore', 'pipe', 'ignore'],
     })
   } catch {
