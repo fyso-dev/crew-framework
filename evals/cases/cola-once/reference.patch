@@ -1,0 +1,49 @@
+diff --git a/bin/crew.js b/bin/crew.js
+index 1e8fcae..2b438e6 100755
+--- a/bin/crew.js
++++ b/bin/crew.js
+@@ -13,7 +13,7 @@ const help = `Crew Factory
+ 
+ Uso: crew <comando>
+   run <tarea.json>   Ejecutar una tarea local de confianza desde HEAD
+-  queue run <manifiesto.json>  Procesar la cola local
++  queue run <manifiesto.json> [--once]  Procesar la cola local
+   queue status       Mostrar tareas y dependencias de la cola
+   queue accept <id> <commit>  Aceptar un commit integrado en la base
+   status             Mostrar el último evento de cada ejecución
+@@ -52,8 +52,8 @@ async function main(args) {
+   if (command === 'queue') {
+     const options = { directory, root, agent: runAgent }
+     const [, subcommand, value, flag] = args
+-    if (subcommand === 'run' && value && args.length === 3) {
+-      return runQueue(options, readManifest(value))
++    if (subcommand === 'run' && value && (args.length === 3 || flag === '--once')) {
++      return runQueue(options, readManifest(value), { once: flag === '--once' })
+     }
+     if (subcommand === 'status' && args.length === 2) {
+       for (const row of queueStatus(options)) {
+diff --git a/src/queue.js b/src/queue.js
+index c38c0e8..14a0af0 100644
+--- a/src/queue.js
++++ b/src/queue.js
+@@ -166,7 +166,7 @@ export function withQueueSlot(directory, id, action) {
+   return state.withOwner(action, { wait: false })
+ }
+ 
+-export async function runQueue(options, manifest) {
++export async function runQueue(options, manifest, { once = false } = {}) {
+   const { directory, root, agent } = options
+   const { state, runner } = stores(directory)
+   const contract = validateManifest(manifest)
+@@ -217,9 +217,10 @@ export async function runQueue(options, manifest) {
+     while (true) {
+       try {
+         const launched = await tick()
++        if (!launched && once) return
+         if (launched) continue
+       } catch (error) {
+-        if (!(error instanceof BusyError)) throw error
++        if (!(error instanceof BusyError) || once) throw error
+       }
+       await delay(250)
+     }
