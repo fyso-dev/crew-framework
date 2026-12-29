@@ -23,7 +23,14 @@ export const initialPublication = {
 }
 
 export function publicationStatus(state) {
-  if (state?.phase !== 'review' || !state.task.delivery) return
+  if (!state?.task?.delivery) return
+  if (state.repair) return {
+    stage: 'repair', status: state.phase === 'active' ? 'pending' : 'blocked',
+    ci: 'pending', url: state.delivery?.pr?.url,
+    reason: state.phase === 'active' ? 'Reparación en curso.' :
+      'Hay una reparación reservada. Usá crew repair ' + state.task.id,
+  }
+  if (state.phase !== 'review') return
   const status = state.publication ?? initialPublication
   return { ...status, url: state.delivery?.pr?.url ?? status.url }
 }
@@ -55,11 +62,13 @@ export async function interruptPublication(state, store, log) {
   })
 }
 
-export async function refreshPublication({ root, state, store, log }, displayUnchanged = false) {
+export async function refreshPublication({ root, state, store, log, inspect = inspectInBackground }, displayUnchanged = false) {
+  if (state.repair) return 1
+  const previousInvalidCI = state.publication?.invalidCI === true
   let report
   let inspected = null
   try {
-    const { pr, parent, requiredChecks, delivery, needsVerificationReceipt } = recordedPublication(root, state)
+    const { pr, parent, requiredChecks, delivery, repaired, needsVerificationReceipt } = recordedPublication(root, state)
     if (!state.delivery?.pr) state.delivery = delivery
     const { url, number, sha, branch, base, repository } = pr
     inspected = {
@@ -69,20 +78,22 @@ export async function refreshPublication({ root, state, store, log }, displayUnc
       candidate: delivery.identity.candidate,
       attempt: delivery.identity.attempt,
     }
-    report = await inspectInBackground(root, pr, parent, requiredChecks)
+    report = await inspect(root, pr, parent, requiredChecks, { validateCI: repaired || previousInvalidCI })
     if (needsVerificationReceipt && ['ready', 'pending', 'merged'].includes(report.status)) {
       log({ type: 'delivery-pr-verified', ...inspected.pr })
     }
   } catch (error) {
     report = { status: 'blocked', ci: 'pending', reason: error.message }
   }
+  const { invalidCI = previousInvalidCI, ...publication } = report
   log({ type: 'publication-inspection', inspected, result: inspectionResult(report) })
   state.publicationCheckedAt = Date.now()
-  record(state, store, log, { stage: 'inspected', ...report }, displayUnchanged)
+  record(state, store, log, { stage: 'inspected', ...publication, ...(invalidCI && { invalidCI }) }, displayUnchanged)
   return report.status === 'blocked' ? 1 : 0
 }
 
 export async function publishReviewed({ root, state, store, log, deferInspection = false }) {
+  if (state.repair) throw new Error('La reparación requiere crew repair ' + state.task.id)
   if (!publicationStatus(state)) throw new Error('La ejecución no tiene una entrega revisada')
   const refresh = () => refreshPublication({ root, state, store, log }, true)
   if (state.delivery?.pr) return refresh()

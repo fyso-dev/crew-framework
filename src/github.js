@@ -49,7 +49,7 @@ function pushOrigin(root, repository) {
   return origin
 }
 
-export function remoteRefs(root, { repository, base, branch }, parent, sha) {
+export function remoteRefs(root, { repository, base, branch }, parent, sha, previous) {
   const origin = pushOrigin(root, repository)
   const baseRef = 'refs/heads/' + base
   const headRef = 'refs/heads/' + branch
@@ -58,13 +58,13 @@ export function remoteRefs(root, { repository, base, branch }, parent, sha) {
     .split('\n').filter(Boolean).map(line => line.split('\t').reverse()))
   if (refs.get(baseRef) !== parent) throw new Error('Remote base differs from the pinned parent')
   const head = refs.get(headRef)
-  if (head !== undefined && head !== sha) throw new Error('Unexpected remote head')
+  if (head !== undefined && head !== sha && head !== previous) throw new Error('Unexpected remote head')
   return head
 }
 
 export class PushHookError extends Error {}
 
-export function pushCandidate(root, { base, branch, repository }, parent, sha, verifyCandidate) {
+export function pushCandidate(root, { base, branch, repository }, parent, sha, verifyCandidate, previous) {
   const origin = pushOrigin(root, repository)
   const originalHook = git(root, ['rev-parse', '--path-format=absolute', '--git-path', 'hooks/pre-push'])
   const gitContext = ['PATH', ...git(root, ['rev-parse', '--local-env-vars']).split('\n')]
@@ -80,17 +80,14 @@ for (const [key, value] of JSON.parse(process.env.CREW_PUSH_GIT_CONTEXT)) {
 }
 ${verifyCandidate}
 `, { mode: 0o600 })
-    // Git supplies the advertised old SHA to pre-push. Require a creation
-    // even when a concurrently created branch would allow a fast-forward.
+    // Git supplies the advertised old SHA to pre-push.
     writeFileSync(join(directory, 'pre-push'), `#!/bin/sh
 [ "$2" = "$CREW_PUSH_ORIGIN" ] || exit 1
 cat > "$CREW_PUSH_INPUT" || exit 1
 while read -r local_ref local_sha remote_ref remote_sha; do
   [ "$local_sha" = "$CREW_PUSH_SHA" ] &&
     [ "$remote_ref" = "$CREW_PUSH_REF" ] || exit 1
-  case "$remote_sha" in
-    ''|*[!0]*) exit 1 ;;
-  esac
+  [ "$remote_sha" = "$CREW_PUSH_OLD_SHA" ] || exit 1
 done < "$CREW_PUSH_INPUT"
 if [ -x "$CREW_PUSH_HOOK" ]; then
   (
@@ -132,7 +129,7 @@ verify_base "$2"
         origin, sha + ':' + ref], {
         timeout: networkTimeout,
         env: { ...networkEnv(),
-          CREW_PUSH_SHA: sha, CREW_PUSH_REF: ref, CREW_PUSH_ORIGIN: origin,
+          CREW_PUSH_SHA: sha, CREW_PUSH_OLD_SHA: previous ?? '0'.repeat(sha.length), CREW_PUSH_REF: ref, CREW_PUSH_ORIGIN: origin,
           CREW_PUSH_BASE_REF: 'refs/heads/' + base, CREW_PUSH_PARENT: parent,
           CREW_PUSH_INPUT: join(directory, 'input'), CREW_PUSH_HOOK: originalHook,
           CREW_PUSH_REJECTED: rejected, CREW_GIT_CONFIG_PARAMETERS: process.env.GIT_CONFIG_PARAMETERS,

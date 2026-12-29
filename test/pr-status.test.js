@@ -93,6 +93,54 @@ test('uses one read-only query with an explicit repository, cwd and prompts disa
   assert.deepEqual(new Set(call[8].split(',')), new Set(Object.keys(open)))
 })
 
+test('repair facts are opt-in and require a mergeable exact PR', t => {
+  const gh = fakeGh(t)
+  const statusCheckRollup = [checkRun('FAILURE')]
+  assert.equal(gh.inspect({ statusCheckRollup }, ['build']).facts, undefined)
+  const inspectRepair = changes => {
+    gh.respond({ statusCheckRollup, ...changes })
+    return inspectPR(gh.root, pr, parent, ['build'], { repair: true })
+  }
+  assert.deepEqual(inspectRepair({}).facts, [{ name: 'build', conclusion: 'FAILURE' }])
+  const partial = { statusCheckRollup: [...statusCheckRollup, checkRun(null, 'IN_PROGRESS', 'extra')] }
+  assert.equal(inspectRepair(partial).waiting, true)
+  assert.equal(gh.inspect(partial, ['build']).status, 'blocked')
+  for (const changes of [
+    { isCrossRepository: true }, { isDraft: true }, { mergeable: 'UNKNOWN' },
+    { reviewDecision: 'CHANGES_REQUESTED' }, { baseRefOid: advancedBase }, { state: 'CLOSED' },
+  ]) assert.equal(inspectRepair(changes).facts, undefined)
+})
+
+test('repair inspection recognizes the exact open head while mergeability is unknown', t => {
+  const gh = fakeGh(t)
+  gh.respond({ mergeable: 'UNKNOWN', statusCheckRollup: [checkRun('SUCCESS')] })
+  const result = inspectPR(gh.root, pr, parent, ['build'], { repair: true })
+  assert.equal(result.status, 'pending')
+  assert.equal(result.ci, 'passed')
+  assert.equal(result.open, true)
+  assert.equal(result.facts, undefined)
+})
+
+test('repair inspection waits for mergeability before using a required CI failure', t => {
+  const gh = fakeGh(t)
+  const statusCheckRollup = [checkRun('FAILURE')]
+  const inspect = mergeable => {
+    gh.respond({ mergeable, statusCheckRollup })
+    return inspectPR(gh.root, pr, parent, ['build'], { repair: true })
+  }
+
+  const unknown = inspect('UNKNOWN')
+  assert.equal(unknown.ci, 'failed')
+  assert.equal(unknown.open, true)
+  assert.equal(unknown.mergeabilityPending, true)
+  assert.equal(unknown.facts, undefined)
+  assert.deepEqual(inspect('MERGEABLE').facts, [{ name: 'build', conclusion: 'FAILURE' }])
+  const conflicting = inspect('CONFLICTING')
+  assert.equal(conflicting.status, 'blocked')
+  assert.equal(conflicting.mergeabilityPending, undefined)
+  assert.equal(conflicting.facts, undefined)
+})
+
 test('rejects invalid arguments before invoking gh', (t) => {
   const { root } = fakeGh(t)
   const invalid = [
@@ -427,5 +475,22 @@ test('sanitizes malformed JSON and gh execution errors', (t) => {
       reason: 'No se pudo consultar el PR en GitHub.',
       url: pr.url,
     })
+  }
+})
+
+test('repair distinguishes malformed CI evidence from pending and missing checks', t => {
+  const gh = fakeGh(t)
+  for (const statusCheckRollup of [
+    [checkRun('UNRECOGNIZED')],
+    [statusContext('UNRECOGNIZED', 'build')],
+    [checkRun(null, 'UNRECOGNIZED')],
+    null,
+  ]) {
+    assert.equal(gh.inspect({ statusCheckRollup }, ['build']).status, 'pending')
+    assert.equal(inspectPR(gh.root, pr, parent, ['build'], { repair: true }).status, 'blocked')
+  }
+  for (const statusCheckRollup of [[], [checkRun(null, 'IN_PROGRESS')]]) {
+    gh.respond({ statusCheckRollup })
+    assert.equal(inspectPR(gh.root, pr, parent, ['build'], { repair: true }).status, 'pending')
   }
 })

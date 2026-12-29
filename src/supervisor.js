@@ -33,7 +33,7 @@ export async function startRun({ directory, root, task, agent, deferInspection }
     const log = openRun(directory, task.id)
     logPlan(task, log)
     return executeAndPublish({ root, store, state, agent, log, deferInspection })
-  })
+  }, { execution: true })
 }
 
 function knownState(store) {
@@ -102,7 +102,7 @@ function reconcileWorker(state, store, log, alreadyLogged = () => false) {
   store.save(state)
 }
 
-async function recover(directory, id, store, state) {
+export async function recover(directory, id, store, state, { passiveRecovery = false } = {}) {
   reconcileEventTail(directory, id)
   const log = continueRun(directory, id, { display: false })
   const active = state.phase === 'active' || state.phase === 'starting'
@@ -147,8 +147,9 @@ async function recover(directory, id, store, state) {
     }
     logOutcome(state, store, log, {
       type: 'interrupted',
+      ...(passiveRecovery && { interruptionOrigin: 'passive-recovery' }),
       message: workerStatus === 'launching' ? unconfirmedWorker
-        : 'Se interrumpió el proceso supervisor. Usá crew resume ' + id,
+        : 'Se interrumpió el proceso supervisor. Usá crew ' + (state.repair ? 'repair ' : 'resume ') + id,
     })
   } else if (state.outcome?.type === state.phase &&
       ['review', 'failed', 'paused', 'interrupted', 'awaiting-approval'].includes(state.phase) &&
@@ -173,11 +174,12 @@ export async function recoverRuns(directory, id, { activeOnly = false } = {}) {
           !['queued', 'publishing'].includes(publication?.stage)) continue
     }
     try {
+      const options = { wait: false, passiveRecovery: true }
       await store.withOwner(() => {
         const current = knownState(store)
         if (activeOnly && !['active', 'starting'].includes(current.phase)) return
-        return recover(directory, runId, store, current)
-      }, { wait: false })
+        return recover(directory, runId, store, current, options)
+      }, options)
     } catch (error) {
       if (!(error instanceof BusyError)) throw error
     }
@@ -195,7 +197,7 @@ export async function publishRun({ directory, root, id }) {
 }
 
 export async function refreshPublications({ directory, root, id, force = false, ids }) {
-  const due = (state, runId) => publicationStatus(state) &&
+  const due = (state, runId) => !state?.repair && publicationStatus(state) &&
     (state.publication?.status !== 'merged' ||
       !(state.publication?.ci === 'passed' ||
         (state.publication?.ci === 'none' && !(state.task?.delivery?.requiredChecks ?? []).length))) &&
@@ -217,7 +219,7 @@ export async function refreshPublications({ directory, root, id, force = false, 
   }
 }
 
-function matchesOriginalContract(root, id, store, state, history, allowLegacyPlanning) {
+export function matchesOriginalContract(root, id, store, state, history, allowLegacyPlanning) {
   const { cwd, branch, base } = state.workspace ?? {}
   if (typeof base !== 'string' || !base) return false
   const original = store.readInitialPlan()
@@ -254,9 +256,18 @@ function requireOriginalContract({ root, id, store, state, history, log, allowLe
 
 export async function resumeRun({ directory, root, id, agent }) {
   const store = runState(directory, id)
-  knownState(store)
+  const requested = await store.readForResume()
+  if (!requested) throw new Error('No hay estado de supervisión para esa ejecución')
   return store.withOwner(async () => {
     const state = knownState(store)
+    // Status can record a crash without advancing the supervisor attempt.
+    const recoveredPassively = ['active', 'starting'].includes(requested.phase) &&
+      state.phase === 'interrupted' && state.outcome?.type === 'interrupted' &&
+      state.outcome.interruptionOrigin === 'passive-recovery'
+    if (state.attempt !== requested.attempt || (!recoveredPassively && !isDeepStrictEqual(state, requested))) {
+      throw new Error('La ejecución cambió mientras esperabas. Usá crew watch ' + id + ' para ver el estado.')
+    }
+    if (state.repair) throw new Error('La reparación requiere crew repair ' + id)
     const workerStatus = await recover(directory, id, store, state)
     if (workerStatus === 'launching') {
       throw new Error(unconfirmedWorker)
@@ -353,6 +364,9 @@ export async function resumeRun({ directory, root, id, agent }) {
       delete state.pendingCheckRepair
     }
     return executeAndPublish({ root, store, state, agent, log, checked: evidence, operatorApproved })
+  }, { execution: true }).catch(error => {
+    if (error instanceof BusyError) throw new BusyError(id)
+    throw error
   })
 }
 
@@ -385,7 +399,7 @@ export async function approveRun({ directory, root, id, agent }) {
     state.planApproved = true
     logOutcome(state, store, log, { type: 'starting', message: 'Plan aprobado por el operador' })
     return executeAndPublish({ root, store, state, agent, log, operatorApproved: true })
-  })
+  }, { execution: true })
 }
 
 export function pauseRun(directory, id) {
@@ -441,7 +455,7 @@ function resolveSteering(store, hashes, names) {
   throw new Error('Faltan o cambiaron las indicaciones del operador registradas para este intento.')
 }
 
-async function executeAttempt({ root, store, state, agent, log, checked, operatorApproved = false }) {
+export async function executeAttempt({ root, store, state, agent, log, checked, remoteRepair, operatorApproved = false }) {
   const { workspace, task } = state
   const { workflow } = task
   const recovering = state.phase === 'interrupted' || state.attempt > 0
@@ -551,7 +565,7 @@ async function executeAttempt({ root, store, state, agent, log, checked, operato
     while (true) {
       checkInterruption()
       if (!checked) {
-        const attemptTask = { ...task }
+        const attemptTask = { ...task, ...(remoteRepair && { ciFeedback: remoteRepair.facts, ciAdvisories: remoteRepair.advisories }) }
         if (workflow) {
           attemptTask.plan = state.plan
           const repair = state.pendingCheckRepair
@@ -570,6 +584,10 @@ async function executeAttempt({ root, store, state, agent, log, checked, operato
           task: attemptTask, workspace, agent, log, control, checkInterruption,
           repairChecks: Boolean(workflow),
           onExecuting(scopeBaseline, scopeAncestors) {
+            if (remoteRepair) {
+              remoteRepair.verify()
+              checkInterruption()
+            }
             const steeringEntries = store.steeringEntries()
             attemptTask.steering = steeringEntries.map(entry => entry.instruction)
             if (workflow) {
@@ -579,6 +597,8 @@ async function executeAttempt({ root, store, state, agent, log, checked, operato
                 steeringNames: steeringEntries.map(entry => entry.name),
               }
               const receipt = store.reserveWorker(attempt, state.attempt, steering)
+              // Persist the checkpoint and retire the pre-dispatch proof together.
+              if (remoteRepair) delete state.repair.preDispatch
               checkpoint('executing', attempt, workflow.worker, {
                 reservation: receipt.record.token,
                 scopeBaseline,
@@ -637,11 +657,11 @@ async function executeAttempt({ root, store, state, agent, log, checked, operato
           store.save(state)
           const message = 'Check ' + checkNumber + ' failed with exit code ' + exitCode
           log({ type: 'check-failed', ...failure, message })
-          if (repeated || state.workerAttempts >= workflow.maxAttempts) {
-            const reason = repeated ? 'check-repeated' : 'check-exhausted'
+          if (remoteRepair || repeated || state.workerAttempts >= workflow.maxAttempts) {
+            const reason = remoteRepair ? 'repair-check-failed' : repeated ? 'check-repeated' : 'check-exhausted'
             logOutcome(state, store, log, {
               type: 'paused', reason, ...failure, cwd: workspace.cwd,
-              message: message + (repeated ? '. El mismo candidato volvió a fallar.' :
+              message: message + (remoteRepair ? '. La reparación requiere intervención.' : repeated ? '. El mismo candidato volvió a fallar.' :
                 '. Se alcanzó el límite de intentos del worker.'),
             })
             return 1
@@ -671,10 +691,11 @@ async function executeAttempt({ root, store, state, agent, log, checked, operato
         log({ type: 'review-verdict', ...state.lastReview })
         if (review.verdict === 'changes-requested') {
           checked = undefined
-          if (state.workerAttempts < workflow.maxAttempts) continue
+          if (!remoteRepair && state.workerAttempts < workflow.maxAttempts) continue
           logOutcome(state, store, log, {
-            type: 'paused', reason: 'review-exhausted', ...metadata, cwd,
-            message: 'Se alcanzó workflow.maxAttempts. Se requiere intervención. Worktree: ' + cwd,
+            type: 'paused', reason: remoteRepair ? 'repair-review-rejected' : 'review-exhausted', ...metadata, cwd,
+            message: (remoteRepair ? 'La revisión de la reparación solicitó cambios.' :
+              'Se alcanzó workflow.maxAttempts.') + ' Se requiere intervención. Worktree: ' + cwd,
           })
           return 1
         }
@@ -687,7 +708,7 @@ async function executeAttempt({ root, store, state, agent, log, checked, operato
       } else {
         delete state.checkpoint
       }
-      if (task.delivery) state.publication = { ...initialPublication }
+      if (task.delivery && !remoteRepair) state.publication = { ...initialPublication }
       logOutcome(state, store, log, { type: 'review', cwd, branch, files, candidate })
       return 0
     }
@@ -714,7 +735,8 @@ async function executeAttempt({ root, store, state, agent, log, checked, operato
       logOutcome(state, store, log, {
         type: 'paused',
         reason: workerStatus === 'prepared' ? 'worker-launch-interrupted' : 'worker-spawn-failed',
-        message: error.message + '. Usá crew resume ' + task.id + ' para retomar.',
+        message: error.message + (remoteRepair ? '. La reparación requiere intervención.' :
+          '. Usá crew resume ' + task.id + ' para retomar.'),
       })
       return 1
     }

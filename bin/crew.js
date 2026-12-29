@@ -5,6 +5,7 @@ import { resolve } from 'node:path'
 import { codex } from '../src/codex.js'
 import { claude } from '../src/claude.js'
 import { acceptQueue, formatQueueRow, queueDirectory, queueStatus, readManifest, refreshQueueStatus, runQueue, withQueueSlot } from '../src/queue.js'
+import { repairRun } from '../src/repair.js'
 import { runInbox } from '../src/intake.js'
 import { showUsage } from '../src/usage.js'
 import { runIds, showRuns, watchRun } from '../src/events.js'
@@ -14,7 +15,9 @@ const help = `Crew Factory
 
 Uso: crew <comando>
   run <tarea.json>   Ejecutar una tarea local de confianza desde HEAD
-  inbox <proyecto.json> [--once]  Importar issues a la cola local (cada 60 s sin --once)
+  inbox <proyecto.json> [--once]  Importar issues a la cola local
+                     Lee el JSON una vez al iniciar. Reiniciá para aplicar cambios.
+                     Sin --once, espera 60 s después de cada pasada
   queue run <manifiesto.json> [--once]  Procesar la cola local
   queue status       Mostrar tareas y dependencias de la cola
                      Intenta recuperar ejecuciones reservadas y fuerza el refresco de sus PR elegibles
@@ -22,12 +25,15 @@ Uso: crew <comando>
                              Las tareas publicadas requieren un merge de PR verificado
   status             Forzar el refresco de los PR elegibles
                      Mostrar la publicación, el evento de fase terminal o el último evento de la ejecución
+                     Omite ejecuciones sin publicación ni eventos legibles
   usage [id] [--watch] [--summary]  Ver tokens y costos informados por tarea y modelo
   watch [id]         Seguir todas las ejecuciones o una por ID
                      Sigue activo durante worker-preparing mientras Crew autoriza el despacho
                      usage todavía no cuenta esa preparación como lanzamiento
-  watch <id> --details  Ver el plan y los hallazgos privados de una ejecución
-                     La salida habitual de inbox oculta el texto de la issue
+                     Sin ID, incluye transiciones de cola y la clave de la issue si está disponible
+  watch <id> --details  Mostrar contenido privado en una ejecución importada del inbox
+                     Solo si Crew la reconoce como inbox, la vista habitual abrevia título,
+                     plan, indicaciones y mensajes de hallazgos
   monitor            Abrir la cola, el avance y los costos locales en macOS (Blood 0.0.26)
                      Abre en Cola actual.
                      Reconcilia ejecuciones huérfanas antes de cada instantánea local.
@@ -40,8 +46,11 @@ Uso: crew <comando>
   publish <id>       Reintentar la publicación o consultar el PR existente
                      delivery.requiredChecks usa {pr} (número) y {baseSha} (SHA reservado) para estados de commit.
                      Si continúa la publicación, repite los controles originales
-  diff <id>          Mostrar el diff del worktree
-                     Incluye archivos nuevos sin ignorar y omite cambios que quedaron solo en el índice
+  repair <id> [--watch]  Reparar CI requerida en el PR original de una ejecución auto
+                     Con --watch, seguir la CI y reparar mientras haya intentos elegibles
+  diff <id>          Mostrar git diff <base> del worktree y los archivos sin seguimiento que Git no ignora
+                     Omite ediciones solo en el índice si el archivo en disco coincide con la base
+                     git rm --cached puede hacer que el archivo en disco aparezca como nuevo
   -h, --help         Mostrar esta ayuda
   -v, --version      Mostrar la versión`
 
@@ -59,11 +68,12 @@ async function main(args) {
   }
   const arity = new Map([
     ['run', [2]], ['status', [1]], ['usage', [1, 2, 3, 4]], ['watch', [1, 2, 3]], ['monitor', [1]], ['pause', [2]],
-    ['inbox', [2, 3]], ['queue', [2, 3, 4]], ['steer', [3]], ['resume', [2]], ['approve', [2]], ['publish', [2]], ['diff', [2]],
+    ['inbox', [2, 3]], ['queue', [2, 3, 4]], ['steer', [3]], ['resume', [2]], ['approve', [2]], ['publish', [2]], ['repair', [2, 3]], ['diff', [2]],
   ])
   const invalidWatch = command === 'watch' && (input?.startsWith('-') ||
     (args.length === 3 && (!input || instruction !== '--details')))
   if (invalidWatch || !arity.get(command)?.includes(args.length) ||
+      (command === 'repair' && (!input || input.startsWith('-') || (args.length === 3 && instruction !== '--watch'))) ||
       (command === 'inbox' && (!input || input.startsWith('-') || (args.length === 3 && instruction !== '--once')))) {
     throw Error('Uso inválido. Consultá crew --help.')
   }
@@ -114,6 +124,10 @@ async function main(args) {
       await refreshPublications({ directory, root, id: input })
     }, { details: instruction === '--details' })
     return input === undefined ? Promise.all([runs, watchRun(queueDirectory(directory))]) : runs
+  }
+  if (command === 'repair') {
+    process.exitCode = await repairRun({ directory, root, id: input, agent: runAgent, watch: instruction === '--watch' })
+    return
   }
   if (command === 'publish') {
     process.exitCode = await publishRun({ directory, root, id: input })

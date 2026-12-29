@@ -309,6 +309,45 @@ test('legacy approval requires a recorded base even when the worktree matches st
   assert.doesNotMatch(events(), /"type":"(?:plan-approved|attempt|check)"/)
 })
 
+test('legacy local resume requires the journal to corroborate the base and checks', t => {
+  const { repo, crew, run, state, saveState, calls, events } = fixture(t, 'scope')
+  succeeded(run({ maxAttempts: 2 }))
+  assert.equal(crew('approve', 'flow').status, 1)
+  const paused = state()
+  assert.equal(paused.phase, 'paused')
+  rmSync(join(paused.workspace.cwd, 'outside.txt'))
+  rmSync(join(repo, '.git', 'crew-runs', 'flow', 'initial-plan.json'))
+  const journalPath = join(repo, '.git', 'crew-runs', 'flow.jsonl')
+  const originalJournal = events()
+  const history = originalJournal.trimEnd().split('\n').map(JSON.parse)
+  const checkout = history.find(event => event.type === 'workspace')
+  assert.equal(checkout.base, paused.workspace.base)
+  delete checkout.base
+  writeFileSync(journalPath, history.map(event => JSON.stringify(event)).join('\n') + '\n')
+
+  const missingBase = crew('resume', 'flow')
+  assert.equal(missingBase.status, 1, missingBase.stdout + missingBase.stderr)
+  assert.match(missingBase.stderr, /contrato original/)
+  assert.equal(state().workerAttempts, 1)
+  assert.equal(calls().length, 2)
+
+  writeFileSync(journalPath, originalJournal)
+  saveState({ ...paused, task: { ...paused.task, checks: [] } })
+  const changedChecks = crew('resume', 'flow')
+  assert.equal(changedChecks.status, 1, changedChecks.stdout + changedChecks.stderr)
+  assert.match(changedChecks.stderr, /contrato original/)
+  assert.equal(state().workerAttempts, 1)
+  assert.equal(calls().length, 2)
+
+  saveState(paused)
+  succeeded(crew('resume', 'flow'))
+  assert.equal(state().phase, 'review')
+  assert.equal(state().workerAttempts, 2)
+  assert.equal(calls().length, 4)
+  const checked = events().trimEnd().split('\n').map(JSON.parse).filter(event => event.type === 'checked')
+  assert.deepEqual(checked.map(event => event.command), paused.task.checks)
+})
+
 for (const field of ['files', 'checks', 'workspace']) {
   test('legacy startup cannot authorize an execution contract with edited ' + field, t => {
     const { repo, crew, run, state, saveState, calls, events } = fixture(t, 'legacy-startup')

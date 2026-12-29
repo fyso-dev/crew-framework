@@ -3,6 +3,7 @@ import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, 
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { publicationDetails, publicationStatus } from './publication.js'
+import { touchSocket } from './process-group.js'
 import { runState, validateId } from './run-state.js'
 
 const terminal = new Set(['review', 'failed', 'paused', 'interrupted', 'awaiting-approval'])
@@ -250,16 +251,46 @@ export function showRuns(directory) {
   }
 }
 
+async function repairOwnerIsLive(directory, id) {
+  const root = join(directory, id)
+  for (const name of readdirSync(root)) {
+    if (!/^owner-.*\.json$/.test(name)) continue
+    let claim
+    try {
+      claim = JSON.parse(readFileSync(join(root, name), 'utf8'))
+    } catch (error) {
+      if (error.code === 'ENOENT') continue
+      throw error
+    }
+    const { owner, socket } = claim
+    if (owner === 'execution' && await touchSocket(socket)) return true
+  }
+  return false
+}
+
 export async function watchRun(directory, id, recover = async () => {}, { details = false } = {}) {
   if (id !== undefined) validateId(id)
   const offsets = new Map()
   const displayedPublications = new Map()
+  let followingRepair = false
   while (true) {
     await recover()
     const ids = id === undefined ? runIds(directory) : [id]
     for (const runId of ids) {
-      const state = runState(directory, runId).read()
+      const store = runState(directory, runId)
+      let state = store.read()
+      let repairing = false
+      if (id !== undefined && (state?.repair || followingRepair)) {
+        followingRepair = true
+        repairing = await repairOwnerIsLive(directory, runId)
+        // The owner may have recorded the result while the lease was checked.
+        state = store.read()
+      }
       const publication = publicationStatus(state)
+      if (repairing && publication?.stage === 'repair') {
+        publication.status = 'pending'
+        publication.reason = 'Reparación en curso.'
+      }
       const history = events(directory, runId)
       if (id !== undefined && !history.length && !hasEvents(directory, id)) {
         throw new Error('No existe la ejecución ' + id)
@@ -271,7 +302,7 @@ export async function watchRun(directory, id, recover = async () => {}, { detail
         ? history.findLast(event => event.type === state.phase)
         : undefined
       const phase = persistedResult ?? legacyResult ?? phaseEvent(history)
-      const canStop = id !== undefined && !publication && terminal.has(phase?.type) &&
+      const canStop = id !== undefined && !followingRepair && !publication && terminal.has(phase?.type) &&
         (!state || state.phase === phase.type)
       const replayEnd = canStop && ['review', 'failed'].includes(phase.type)
         ? history.lastIndexOf(phase) + 1
@@ -287,10 +318,10 @@ export async function watchRun(directory, id, recover = async () => {}, { detail
           display(directory, { time: new Date().toISOString(), id: runId, type: 'publication', ...publication })
           displayedPublications.set(runId, detail)
         }
-        if (id !== undefined && (publication.status !== 'pending' ||
+        if (id !== undefined && !followingRepair && (publication.status !== 'pending' ||
           ['paused', 'interrupted', 'awaiting-approval'].includes(phase?.type))) return
       }
-      if (canStop) return
+      if (canStop || (followingRepair && !repairing)) return
     }
     await delay(250)
   }
