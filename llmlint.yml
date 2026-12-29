@@ -4,7 +4,7 @@
 # Este archivo define el examen de la factory: no lo incluyas en `files` de una tarea de Crew.
 
 files:
-  include: ["bin/**", "src/**", "test/**", "tasks/**", "*.md", "package.json"]
+  include: ["bin/**", "src/**", "scripts/**", "evals/**", "test/**", "tasks/**", "*.md", "package.json"]
 
 oneharness:
   config: ["./oneharness.toml"]

@@ -4,27 +4,42 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { codex } from '../src/codex.js'
 import { claude } from '../src/claude.js'
-import { acceptQueue, queueDirectory, queueStatus, readManifest, runQueue, withQueueSlot } from '../src/queue.js'
+import { acceptQueue, formatQueueRow, queueDirectory, queueStatus, readManifest, refreshQueueStatus, runQueue, withQueueSlot } from '../src/queue.js'
+import { runInbox } from '../src/intake.js'
 import { showUsage } from '../src/usage.js'
 import { showRuns, watchRun } from '../src/events.js'
-import { approveRun, diffRun, pauseRun, recoverRuns, resumeRun, startRun, steerRun } from '../src/supervisor.js'
+import { approveRun, diffRun, pauseRun, publishRun, recoverRuns, refreshPublications, resumeRun, startRun, steerRun } from '../src/supervisor.js'
 
 const help = `Crew Factory
 
 Uso: crew <comando>
   run <tarea.json>   Ejecutar una tarea local de confianza desde HEAD
+  inbox <proyecto.json> [--once]  Importar issues a la cola local (cada 60 s sin --once)
   queue run <manifiesto.json> [--once]  Procesar la cola local
   queue status       Mostrar tareas y dependencias de la cola
-  queue accept <id> <commit>  Aceptar un commit integrado en la base
-  status             Mostrar el último evento de cada ejecución
-  usage [id] [--watch]  Ver tokens y costos informados por tarea y modelo
+                     Intenta recuperar ejecuciones reservadas y fuerza el refresco de sus PR elegibles
+  queue accept <id> <commit>  Aceptar un commit integrado para una tarea local sin entrega
+                             Las tareas publicadas requieren un merge de PR verificado
+  status             Forzar el refresco de los PR elegibles
+                     Mostrar la publicación, el evento de fase terminal o el último evento de la ejecución
+  usage [id] [--watch] [--summary]  Ver tokens y costos informados por tarea y modelo
   watch [id]         Seguir todas las ejecuciones o una por ID
-  monitor            Abrir la cola, el avance y los costos en una ventana
+                     Sigue activo durante worker-preparing mientras Crew autoriza el despacho
+                     usage todavía no cuenta esa preparación como lanzamiento
+  watch <id> --details  Ver el plan y los hallazgos privados de una ejecución
+                     La salida habitual de inbox oculta el texto de la issue
+  monitor            Abrir la cola, el avance y los costos locales en macOS (Blood 0.0.26)
+                     Lee datos locales cada 5 s. Usá Actualizar para recargar la ventana.
   approve <id>       Aprobar el plan e iniciar la implementación
   pause <id>         Solicitar una pausa
   steer <id> <texto> Guardar una instrucción para el próximo intento
   resume <id>        Retomar el trabajo existente en el worktree
+                     Si se confirmó un fallo de arranque del worker, corregí el ejecutable y reintentá
+  publish <id>       Reintentar la publicación o consultar el PR existente
+                     delivery.requiredChecks usa {pr} (número) y {baseSha} (SHA reservado) para estados de commit.
+                     Si continúa la publicación, repite los controles originales
   diff <id>          Mostrar el diff del worktree
+                     Incluye archivos nuevos sin ignorar y omite cambios que quedaron solo en el índice
   -h, --help         Mostrar esta ayuda
   -v, --version      Mostrar la versión`
 
@@ -41,20 +56,27 @@ async function main(args) {
     return console.log(JSON.parse(readFileSync(manifest, 'utf8')).version)
   }
   const arity = new Map([
-    ['run', [2]], ['status', [1]], ['usage', [1, 2, 3]], ['watch', [1, 2]], ['monitor', [1]], ['pause', [2]],
-    ['queue', [2, 3, 4]], ['steer', [3]], ['resume', [2]], ['approve', [2]], ['diff', [2]],
+    ['run', [2]], ['status', [1]], ['usage', [1, 2, 3, 4]], ['watch', [1, 2, 3]], ['monitor', [1]], ['pause', [2]],
+    ['inbox', [2, 3]], ['queue', [2, 3, 4]], ['steer', [3]], ['resume', [2]], ['approve', [2]], ['publish', [2]], ['diff', [2]],
   ])
-  if (!arity.get(command)?.includes(args.length)) throw Error('Uso inválido. Consultá crew --help.')
+  const invalidWatch = command === 'watch' && (input?.startsWith('-') ||
+    (args.length === 3 && (!input || instruction !== '--details')))
+  if (invalidWatch || !arity.get(command)?.includes(args.length) ||
+      (command === 'inbox' && (!input || input.startsWith('-') || (args.length === 3 && instruction !== '--once')))) {
+    throw Error('Uso inválido. Consultá crew --help.')
+  }
 
   const gitPath = (...flags) => execFileSync('git', ['rev-parse', ...flags], { encoding: 'utf8' }).trim()
   const directory = resolve(gitPath('--git-common-dir'), 'crew-runs')
   if (command === 'usage') return showUsage(directory, args.slice(1))
   const root = gitPath('--show-toplevel')
   if (command === 'monitor') {
+    process.env.GIT_NO_LAZY_FETCH = '1'
     const { startMonitor } = await import('../src/monitor.js')
-    process.exitCode = await startMonitor({root, directory})
+    process.exitCode = await startMonitor({ root, directory })
     return
   }
+  if (command === 'inbox') return runInbox({ directory, root, agent: runAgent }, input, instruction === '--once')
   if (command === 'queue') {
     const options = { directory, root, agent: runAgent }
     const [, subcommand, value, flag] = args
@@ -62,8 +84,9 @@ async function main(args) {
       return runQueue(options, readManifest(value), { once: flag === '--once' })
     }
     if (subcommand === 'status' && args.length === 2) {
+      await refreshQueueStatus(options)
       for (const row of queueStatus(options)) {
-        console.log([row.id + '@' + row.revision, row.runId, row.status, row.reason].filter(Boolean).join(' · '))
+        console.log(formatQueueRow(row))
       }
       return
     }
@@ -72,11 +95,19 @@ async function main(args) {
   }
   if (command === 'status') {
     await recoverRuns(directory)
+    await refreshPublications({ directory, root, force: true })
     return showRuns(directory)
   }
   if (command === 'watch') {
-    const runs = watchRun(directory, input, () => recoverRuns(directory, input))
+    const runs = watchRun(directory, input, async () => {
+      await recoverRuns(directory, input)
+      await refreshPublications({ directory, root, id: input })
+    }, { details: instruction === '--details' })
     return input === undefined ? Promise.all([runs, watchRun(queueDirectory(directory))]) : runs
+  }
+  if (command === 'publish') {
+    process.exitCode = await publishRun({ directory, root, id: input })
+    return
   }
   if (command === 'pause') return pauseRun(directory, input)
   if (command === 'steer') return steerRun(directory, input, instruction)

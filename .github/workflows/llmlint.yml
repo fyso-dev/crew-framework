@@ -1,0 +1,50 @@
+name: llmlint
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  rules:
+    if: ${{ github.event.action != 'edited' || github.event.changes.base.ref != null }}
+    name: llmlint rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Validar reglas y preparar el diff
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          for path in llmlint.yml llmlint.pr.yml oneharness.toml; do
+            git ls-tree "$BASE_SHA" -- "$path" | grep -Eq '^100644 blob [0-9a-f]{40}[[:space:]]'
+            rm -rf -- "$path"
+            git show "$BASE_SHA:$path" > "$path"
+          done
+          cd - >/dev/null
+          npx --yes @llmlint/cli@0.4.31 validate --cwd "$GITHUB_WORKSPACE" --config llmlint.yml --diff-base "$BASE_SHA"
+          npx --yes @llmlint/cli@0.4.31 validate --cwd "$GITHUB_WORKSPACE" --config llmlint.pr.yml --diff-base "$BASE_SHA"
+          npx --yes @llmlint/cli@0.4.31 --cwd "$GITHUB_WORKSPACE" --config llmlint.pr.yml --diff --diff-base "$BASE_SHA" --plan-only
+      - name: Resumir el alcance
+        if: always()
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
+          Este job solo valida las reglas y prepara el diff. No ejecuta ningún modelo.
+          El juez local de Codex, de solo lectura, publica por separado su propio estado en GitHub para el SHA del head mediante `npm run audit:prs`.
+          SUMMARY

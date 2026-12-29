@@ -1,0 +1,24 @@
+{
+  "id": "tests-revision",
+  "summary": "Tests: cubrir parseReview, verificado por mutación.",
+  "base": "1afc57047ebf0640431ecde4bf05cc6cee15ca4e",
+  "task": {
+    "title": "Escribir test/review.test.js (node:test) que cubra la validación estricta de parseReview, exportada por src/review.js, sin modificar el código fuente.",
+    "files": [
+      "test/review.test.js"
+    ],
+    "checks": [
+      [
+        "node",
+        "--test",
+        "test/review.test.js"
+      ]
+    ],
+    "criteria": [
+      "El test pasa con el código actual, importa ../src/review.js y falla si parseReview deja de rechazar cualquiera de estos casos: un verdict desconocido (aunque traiga hallazgos válidos); \"approved\" con hallazgos; \"changes-requested\" sin hallazgos; más de 8 hallazgos; un campo extra en la respuesta o en un hallazgo.",
+      "También falla si se deja de rechazar: un path fuera de la lista de archivos; line igual a 0 o no entera; un message vacío o en blanco, de más de 600 caracteres o con caracteres de control; y una respuesta de más de 8192 caracteres.",
+      "También falla si parseReview deja de aceptar una respuesta válida \"approved\" sin hallazgos, o \"changes-requested\" con line entera positiva o null."
+    ]
+  },
+  "expect": "review"
+}

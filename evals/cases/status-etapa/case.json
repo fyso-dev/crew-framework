@@ -1,0 +1,25 @@
+{
+  "id": "status-etapa",
+  "summary": "Feature chica: status y watch muestran etapa, intento y modelo.",
+  "base": "1afc57047ebf0640431ecde4bf05cc6cee15ca4e",
+  "task": {
+    "title": "Hacer que crew status y crew watch muestren, junto al estado de cada ejecución con workflow, la etapa, el intento y el proveedor y modelo de esa etapa.",
+    "files": [
+      "src/events.js"
+    ],
+    "checks": [
+      [
+        "node",
+        "--test",
+        "test/watch.test.js",
+        "test/cli.test.js"
+      ]
+    ],
+    "criteria": [
+      "La línea de crew status de una ejecución con workflow muestra el último estado o evento y además la etapa activa más reciente (planning, executing, verifying o reviewing), \"intento N\", el proveedor y el modelo. Vale también mientras la ejecución está activa, cuando el último evento no trae etapa.",
+      "En crew watch <id>, los eventos que registran una etapa (stage, attempt, provider, model) muestran esos mismos datos.",
+      "Las ejecuciones sin workflow no muestran \"intento N\" en la línea de estado ni textos como undefined."
+    ]
+  },
+  "expect": "review"
+}

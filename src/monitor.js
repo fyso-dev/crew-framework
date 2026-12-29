@@ -3,19 +3,20 @@ import { once } from 'node:events'
 import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { events, latestPhase, runIds } from './events.js'
-import { queueDirectory, queueStatus } from './queue.js'
+import { events, inboxKey, latestPhase, queueDirectory, runIds } from './events.js'
+import { queueStatus } from './queue.js'
+import { publicationStatus } from './publication.js'
 import { runState } from './run-state.js'
-import { usageAttempts } from './usage.js'
+import { usageAttempts, workerDispatches } from './usage.js'
 
 const waiting = new Set(['awaiting-approval', 'blocked', 'failed', 'interrupted', 'intervention', 'paused', 'waiting'])
-const finished = new Set(['accepted', 'completed', 'review'])
-const running = new Set(['active', 'running'])
+const finished = new Set(['accepted', 'completed', 'review', 'merged'])
+const running = new Set(['starting', 'active', 'running'])
 const statuses = {
   starting:'Iniciando', active:'En ejecución', running:'En ejecución', ready:'Lista',
   paused:'En pausa', interrupted:'Interrumpida', failed:'Falló', blocked:'Bloqueada',
   intervention:'Requiere intervención', 'awaiting-approval':'Espera aprobación',
-  review:'Lista para revisar', accepted:'Aceptada', completed:'Completada', waiting:'En espera',
+  review:'Lista para revisar', pending:'Pendiente', merged:'Integrada', accepted:'Aceptada', completed:'Completada', waiting:'En espera',
 }
 const formatStatus = status => statuses[status] ?? status.replaceAll('-', ' ')
 const stageLabels = {
@@ -23,22 +24,69 @@ const stageLabels = {
   reviewing: 'Revisión', inspected: 'Inspección',
 }
 const stageName = stage => stageLabels[stage] ?? stage
+const stageEvents = {
+  planning: 'planning', attempt: 'executing', verifying: 'verifying', reviewing: 'reviewing',
+}
+const pauseReasons = {
+  operator: 'Pausa solicitada por el operador',
+  'worker-spawn-failed': 'No se pudo iniciar el worker',
+}
 
-export function taskStages(history) {
-  const stages = new Map()
-  let current
+function simpleCheckAttempts(history) {
+  const checks = new Map()
+  let attempt
   for (const event of history) {
-    const stage = event.stage ?? ({planning:'planning', attempt:'executing', verifying:'verifying', reviewing:'reviewing'})[event.type]
+    if (event.type === 'attempt') attempt = event.stage === undefined ? event.attempt : undefined
+    if (attempt != null && event.type === 'check' && Array.isArray(event.command)) checks.set(event, attempt)
+  }
+  return checks
+}
+
+export function taskStages(history, dispatched = workerDispatches(history), checks = simpleCheckAttempts(history)) {
+  const stages = new Map()
+  let current, attempt, preparing, reason
+  for (const event of history) {
+    const checkAttempt = checks.get(event)
+    const started = checkAttempt != null ? 'verifying' : stageEvents[event.type]
+    const stage = event.stage ?? started
     if (!stage) continue
+    attempt = checkAttempt ?? event.attempt
     const attempts = stages.get(stage) ?? new Set()
-    if (event.attempt != null) attempts.add(event.attempt)
+    if (started === stage && attempt != null &&
+        (event.type !== 'attempt' || dispatched.has(event))) attempts.add(attempt)
     stages.set(stage, attempts)
     current = stage
+    preparing = event.type === 'worker-preparing'
+    reason = event.type === 'paused' ? pauseReasons[event.reason] : undefined
   }
   return {
-    current,
+    current, attempt, preparing, reason,
     stages:[...stages].map(([stage, attempts]) => ({stage, attempts:attempts.size})),
   }
+}
+
+function hasUnconfirmedDispatch(history, dispatched) {
+  let pending = false
+  for (const event of history) {
+    if (event.type === 'paused' && event.reason === 'worker-launch-unconfirmed') return true
+    if (event.type === 'interrupted' &&
+        event.message === 'El despacho del worker quedó sin confirmar. Revisá la ejecución antes de iniciar otra.') return true
+    if (event.type === 'attempt') {
+      if (pending) return true
+      pending = event.stage === undefined && !dispatched.has(event)
+    } else if (pending && event.type === 'failed') {
+      const message = event.message ?? ''
+      if (message !== 'Failed to prepare worktree' &&
+          message !== 'El checkout inicial está incompleto o tiene cambios' &&
+          message !== 'La rama del worktree interrumpido ya se usa o cambió de commit' &&
+          message !== 'El worktree registrado cambió de rama o commit base' &&
+          message !== 'El worktree registrado no pertenece al repositorio' &&
+          !message.startsWith('El worktree de la ejecución no está disponible: ') &&
+          !message.startsWith('No se pudo crear el worktree: ')) return true
+      pending = false
+    }
+  }
+  return pending
 }
 const amount = value => Number.isFinite(value) ? `USD ${value.toFixed(4)}` : 'Sin dato'
 const cell = value => String(value ?? '—').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ')
@@ -47,34 +95,57 @@ const date = new Intl.DateTimeFormat('es-AR', {dateStyle:'short',timeStyle:'shor
 const time = value => Number.isFinite(Date.parse(value)) ? date.format(new Date(value)) : '—'
 
 export function formatFactoryMonitor(root, rows, runs, activity, at = new Date()) {
-  const queueByRun = new Map(rows.map(row => [row.runId, row]))
+  const queueByRun = new Map(rows.filter(row => row.runId && !row.runConflict).map(row => [row.runId, row]))
   const runsById = new Map(runs.map(run => [run.id, run]))
   const other = runs.filter(run => !queueByRun.has(run.id) && !finished.has(run.status))
-  const tasks = [...rows, ...other].map(task => ({...task, run:runsById.get(task.runId ?? task.id)}))
+  const tasks = [
+    ...rows.map(row => ({ ...row, run: row.runConflict ? undefined : runsById.get(row.runId) })),
+    ...other.map(run => ({ ...run, run })),
+  ]
   const executing = tasks.filter(task => running.has(task.status))
-  const priced = runs.filter(run => run.usd !== null)
+  const coveredRuns = runs.filter(run => run.hasSessions || run.unconfirmedDispatch)
+  const priced = coveredRuns.filter(run => run.usd !== null)
   const total = priced.length ? priced.reduce((sum, run) => sum + run.usd, 0) : null
-  const spend = run => amount(run?.usd) + (run?.usd !== null && run?.unpriced ? ' (parcial)' : '')
-  const taskLines = ({id, status, reason, run}) => [
-    line('queue', id, formatStatus(status), stageName(run?.stage), time(run?.time), spend(run), reason),
+  const partialCost = total !== null && (priced.length < coveredRuns.length || priced.some(run => run.unpriced))
+  const incompleteTokens = coveredRuns.filter(run =>
+    run.tokens === null || run.tokensPartial || run.sessionsWithoutTokens || run.unconfirmedDispatch).length
+  const spend = run => amount(run?.usd) + (run?.usd != null && run.unpriced ? ' (parcial)' : '')
+  const taskLines = ({ id, revision, task, status, reason, run }) => [
+    line('queue', inboxKey({ id, revision, task }) ?? id, formatStatus(status),
+      stageName(run?.stage), time(run?.time), spend(run), [
+        run?.attempt != null && (run.preparing && running.has(status) ? 'Preparando intento ' : 'Intento ') + run.attempt,
+        reason || run?.reason,
+      ].filter(Boolean).join(' · ')),
     ...(run?.stages?.length ? [line('stages', ...run.stages.map(({stage, attempts}) =>
       (stage === run.stage ? '• ' : '') + stageName(stage) + (attempts > 1 ? ` ×${attempts}` : '')))] : []),
   ]
-  const groupedActivity = Map.groupBy(activity.slice(0, 100), event => event.id)
+  const queueEntries = new Map(rows.map(row => [row.runId, row]))
+  const groupedActivity = Map.groupBy(activity.slice(0, 100), event =>
+    (event.type.startsWith('queue-') ? queueEntries : queueByRun).get(event.id) ?? event.id)
   return [
     line('project', root, date.format(at)),
     line('metrics', rows.length, tasks.filter(task => waiting.has(task.status)).length, amount(total), 'Cola de Factory', executing.length),
-    line('section', 'queue', 'En ejecución', executing.length ? '' : 'No hay tareas en ejecución'),
+    line('section', 'queue', 'En ejecución', [
+      executing.length ? '' : 'No hay tareas en ejecución',
+      partialCost ? 'Costo total parcial' : '',
+    ].filter(Boolean).join(' · ')),
     ...executing.flatMap(taskLines),
     line('section', 'queue', 'Cola de Factory', rows.length ? '' : 'No hay tareas en la cola'),
-    ...tasks.filter(task => queueByRun.has(task.runId) && !running.has(task.status)).flatMap(taskLines),
+    ...tasks.filter(task => task.runId && !running.has(task.status)).flatMap(taskLines),
     line('section', 'queue', 'Otras ejecuciones', other.some(run => !running.has(run.status)) ? '' : 'No hay otras ejecuciones abiertas'),
     ...tasks.filter(task => !task.runId && !running.has(task.status)).flatMap(taskLines),
-    line('section', 'cost', 'Consumo por tarea', `${priced.length} de ${runs.length} ejecuciones con costo informado`),
-    ...runs.map(run => line('cost', run.id, run.tokens === null ? 'Sin datos de tokens' : `${run.tokens.toLocaleString('es-AR')} tokens registrados`, spend(run))),
+    line('section', 'cost', 'Consumo por tarea', [
+      `${priced.length} de ${coveredRuns.length} ejecuciones con costo informado`,
+      partialCost && 'total parcial',
+      incompleteTokens > 0 && `${incompleteTokens} de ${coveredRuns.length} ejecuciones con datos de tokens incompletos`,
+    ].filter(Boolean).join(' · ')),
+    ...runs.map(run => line('cost', run.id,
+      run.tokens === null ? 'Sin datos de tokens' : `${run.tokens.toLocaleString('es-AR')} tokens registrados` + (run.tokensPartial ? ' (parcial)' : ''),
+      spend(run) + (run.unconfirmedDispatch ? ' · cobertura de tokens indeterminada'
+        : run.tokens !== null && run.sessionsWithoutTokens && !run.tokensPartial ? ' · tokens parciales' : ''))),
     line('section', 'activity', 'Actividad reciente', 'Eventos de la cola y las ejecuciones'),
-    ...[...groupedActivity].flatMap(([id, events]) => [
-      line('section', 'activity', queueByRun.get(id)?.id ?? id, ''),
+    ...[...groupedActivity].flatMap(([task, events]) => [
+      line('section', 'activity', typeof task === 'string' ? task : inboxKey(task) ?? task.id, ''),
       ...events.map(event => line('activity', event.type, stageName(event.stage), event.attempt != null ? `Intento ${event.attempt}` : '—', time(event.time), '—')),
     ]),
   ].join('\n')
@@ -85,24 +156,37 @@ export function readMonitor({root, directory}) {
   const runs = runIds(directory).flatMap(id => {
     const history = events(directory, id)
     const latest = history.at(-1)
-    if (!latest) return []
-    activity.push(...history)
-    const usage = usageAttempts(directory, id, history)
+    const state = runState(directory, id).read()
+    if (!latest && !state) return []
+    const checks = simpleCheckAttempts(history)
+    activity.push(...history.map(event => checks.has(event)
+      ? { ...event, id, stage: event.stage ?? 'verifying', attempt: checks.get(event) }
+      : { ...event, id }))
+    const dispatched = workerDispatches(history)
+    const unconfirmedDispatch = hasUnconfirmedDispatch(history, dispatched)
+    const usage = usageAttempts(directory, id, history, dispatched)
     const priced = usage.filter(event => Number.isFinite(event.usd))
-    const phase = runState(directory, id).read()?.phase ?? latestPhase(directory, id)
-    const progress = taskStages(history)
+    const phase = publicationStatus(state)?.status ?? state?.phase ?? latestPhase(directory, id)
+    const tokenRows = usage.filter(event => Number.isFinite(event.input) || Number.isFinite(event.output))
+    const progress = taskStages(history, dispatched, checks)
     return [{
-      id, time:latest.time, status:phase ?? latest.type, stage:progress.current, stages:progress.stages,
+      id, time:latest?.time, status:phase ?? latest?.type ?? 'waiting',
+      stage:progress.current, stages:progress.stages, attempt:progress.attempt, preparing:progress.preparing,
+      reason:progress.reason,
       usd:priced.length ? priced.reduce((sum, event) => sum + event.usd, 0) : null,
-      unpriced:priced.length < usage.length,
-      tokens:usage.some(event => Number.isFinite(event.input) || Number.isFinite(event.output))
-        ? usage.reduce((sum, event) => sum + (event.input ?? 0) + (event.output ?? 0), 0) : null,
+      hasSessions:usage.length > 0,
+      unconfirmedDispatch,
+      unpriced:unconfirmedDispatch || priced.length < usage.length || usage.some(row => row.costMissing),
+      tokensPartial:usage.some(row => row.tokensMissing),
+      sessionsWithoutTokens:tokenRows.length < usage.length,
+      tokens:tokenRows.length
+        ? tokenRows.reduce((sum, row) => sum + (row.input ?? 0) + (row.output ?? 0), 0) : null,
     }]
-  }).sort((a, b) => b.time.localeCompare(a.time))
+  }).sort((a, b) => (b.time ?? '').localeCompare(a.time ?? ''))
   const queue = queueDirectory(directory)
-  for (const id of runIds(queue)) activity.push(...events(queue, id))
+  for (const id of runIds(queue)) activity.push(...events(queue, id).map(event => ({ ...event, id })))
   activity.sort((a, b) => String(b.time).localeCompare(String(a.time)))
-  const rows = queueStatus({directory, root}, {allowEmpty:true})
+  const rows = queueStatus({directory, root}, { allowMissing: true, includeRunConflict: true })
   return formatFactoryMonitor(root, rows, runs, activity)
 }
 

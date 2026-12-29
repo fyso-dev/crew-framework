@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { queueStatus, runQueue, validateManifest } from '../src/queue.js'
+import { hasEvents } from '../src/events.js'
+import { queueDirectory, queueStatus, runQueue, validateManifest } from '../src/queue.js'
 import { BusyError, runState } from '../src/run-state.js'
 
 const cli = fileURLToPath(new URL('../bin/crew.js', import.meta.url))
@@ -193,6 +194,72 @@ test('exclusive owner and durable reservation prevent duplicate launches', async
   await runQueue(options, manifest, { once: true })
   assert.equal(store.read().phase, 'interrupted')
   assert.equal(calls, 1)
+})
+
+test('CLI leaves a reservation without run state or events in intervention', t => {
+  const repo = fixture(t)
+  const { directory, git, crew, manifestPath } = repo
+  const manifest = { base: 'refs/heads/main', tasks: [entry('A')] }
+  const validated = validateManifest(manifest)
+  const [{ runId }] = validated.tasks
+  const base = git('rev-parse', 'HEAD')
+  repo.setManifest(manifest)
+  const queueDir = queueDirectory(directory)
+  mkdirSync(join(queueDir, 'state'), { recursive: true })
+  const queue = runState(queueDir, 'state')
+  queue.save({ base: manifest.base, manifest: validated, definitions: {}, reserved: { [runId]: { base } }, accepted: {} })
+  const store = runState(directory, runId)
+  assert.equal(store.read(), null)
+  assert.equal(hasEvents(directory, runId), false)
+
+  const intervention = /A@v1 · queue-\w+ · intervention · Reserva sin estado de ejecución/
+  assert.match(ok(crew('queue', 'status')), intervention)
+  ok(crew('queue', 'run', manifestPath, '--once'))
+  assert.match(ok(crew('queue', 'status')), intervention)
+  assert.equal(store.read(), null)
+  assert.equal(hasEvents(directory, runId), false)
+  assert.deepEqual(queue.read().reserved, { [runId]: { base } })
+})
+
+test('CLI cannot manually accept an integrated delivery candidate', t => {
+  const repo = fixture(t)
+  const { directory, git, crew, manifestPath } = repo
+  const task = entry('A')
+  task.task.workflow = { mode: 'auto', criteria: ['Update app.txt'] }
+  task.task.delivery = { repository: 'owner/repo', base: 'main', title: 'Update app' }
+  const manifest = { base: 'refs/heads/main', tasks: [task, entry('B', 0, ['A'])] }
+  repo.setManifest(manifest)
+  // A local origin makes publication fail before any network access.
+  git('remote', 'add', 'origin', directory)
+  ok(crew('queue', 'run', manifestPath, '--once'))
+  const [{ runId }] = validateManifest(manifest).tasks
+  const store = runState(directory, runId)
+  const reviewed = store.read()
+  const { outcome, phase, workspace } = reviewed
+  assert.equal(phase, 'review')
+  const { tree, base } = outcome.candidate
+  assert.equal(base, workspace.base)
+  const sha = git('commit-tree', tree, '-p', base, '-m', 'Integrate reviewed delivery')
+  git('merge', '--ff-only', sha)
+  assert.equal(git('rev-parse', 'HEAD'), sha)
+
+  const rejected = crew('queue', 'accept', 'A', sha)
+  assert.equal(rejected.status, 1)
+  assert.match(rejected.stderr, /La entrega requiere un merge verificado del PR/)
+  assert.deepEqual(runState(queueDirectory(directory), 'state').read().accepted, {})
+
+  const publication = {
+    stage: 'inspected', status: 'merged', ci: 'none', reason: 'Merge verificado.', mergeSha: sha,
+  }
+  const delivery = { sha, pr: { sha, base: 'main' } }
+  const dependentStatus = () => queueStatus(repo).find(row => row.id === 'B').status
+  store.save({ ...reviewed, delivery, publication })
+  assert.equal(dependentStatus(), 'blocked')
+  store.save({ ...reviewed, delivery, publication: { ...publication, humanMergeVerified: 'true' } })
+  assert.equal(dependentStatus(), 'blocked')
+  store.save({ ...reviewed, delivery, publication: { ...publication, humanMergeVerified: true } })
+  assert.equal(dependentStatus(), 'blocked')
+  assert.match(queueStatus(repo).find(row => row.id === 'A').reason, /crew publish/)
 })
 
 test('supervised queue workflow plans first, then verifies an independent approval', t => {

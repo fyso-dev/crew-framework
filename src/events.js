@@ -1,20 +1,92 @@
+import { createHash } from 'node:crypto'
 import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { validateId } from './run-state.js'
+import { publicationDetails, publicationStatus } from './publication.js'
+import { runState, validateId } from './run-state.js'
 
 const terminal = new Set(['review', 'failed', 'paused', 'interrupted', 'awaiting-approval'])
-const active = new Set(['planning', 'attempt', 'verifying', 'reviewing'])
+const active = new Set(['planning', 'worker-preparing', 'attempt', 'verifying', 'reviewing'])
 
 function phaseEvent(history) {
   return history.findLast(event => event.type === 'starting' || active.has(event.type) || terminal.has(event.type))
 }
 
-function display(event) {
+export function queueDirectory(directory) {
+  return join(directory, '..', 'crew-queue')
+}
+
+export function inboxIdentity(task) {
+  if (typeof task?.key !== 'string' || typeof task.url !== 'string') return
+  const { key, url } = task
+  const github = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#([1-9][0-9]*)$/.exec(key)
+  let identity
+  if (github) {
+    const [, repo, number] = github
+    if (url !== 'https://github.com/' + repo + '/issues/' + number ||
+        !Number.isSafeInteger(Number(number))) return
+    identity = ['github', repo, Number(number)]
+  } else {
+    if (!/^[A-Z][A-Z0-9_]*-[1-9][0-9]*$/.test(key)) return
+    const parsed = URL.parse(url)
+    if (!parsed || !/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password) return
+    const browse = /(?:^|\/)browse\/([^/]+)\/?$/.exec(parsed.pathname)
+    if (browse) {
+      const urlKey = decodeURIComponentSafe(browse[1])
+      if (urlKey === undefined || (/^[A-Z][A-Z0-9_]*-[0-9]+$/i.test(urlKey) && urlKey !== key)) return
+    }
+    identity = ['jira', parsed.origin, key]
+  }
+  return identity[0] + '-' + createHash('sha256').update(JSON.stringify(identity)).digest('hex').slice(0, 40)
+}
+
+function decodeURIComponentSafe(value) {
+  try { return decodeURIComponent(value) } catch { return undefined }
+}
+
+export function queueRunId(id, revision) {
+  return 'queue-' + createHash('sha256').update(JSON.stringify([id, revision])).digest('hex').slice(0, 40)
+}
+
+export function inboxKey(row) {
+  if (typeof row.id === 'string' && row.id === inboxIdentity(row.task) &&
+      typeof row.revision === 'string' && /^[a-f0-9]{64}$/.test(row.revision)) return row.task.key
+}
+
+function inboxEventKey(queue, runId, { transition = false } = {}) {
+  if (!/^queue-[a-f0-9]{40}$/.test(runId)) return
+  const state = runState(queue, 'state').read()
+  if (!transition && !state?.reserved?.[runId]) return
+  const definition = state?.definitions?.[runId]
+  const task = definition?.task
+  if (task?.id !== runId) return
+  const entry = definition?.id === undefined
+    ? state?.manifest?.tasks?.find(item => item.runId === runId)
+    : definition
+  if (entry) {
+    if (queueRunId(entry.id, entry.revision) !== runId) return
+    return inboxKey({ id: entry.id, revision: entry.revision, task })
+  }
+
+  // A revision superseded by an older Crew may only have its task definition.
+  // Match the normalized inbox title against its structured metadata.
+  if (!inboxIdentity(task) || typeof task.title !== 'string' || typeof task.description !== 'string') return
+  const heading = /^Issue title: [^\n]+\n/.exec(task.title)
+  if (heading && task.title.slice(heading[0].length) ===
+      `Issue key: ${task.key}\nIssue URL: ${task.url}\nIssue description: ${task.description}`) return task.key
+}
+
+function display(directory, event, { details = false } = {}) {
   const { time, id, type, title, files, branch, cwd, command, message } = event
-  let detail = message
+  const transition = type.startsWith('queue-')
+  const key = transition ? inboxEventKey(directory, id, { transition })
+    : !details && ['plan', 'workflow-plan', 'steered', 'review-verdict'].includes(type)
+      ? inboxEventKey(queueDirectory(directory), id) : undefined
+  // Queue transitions keep the original message in the event log.
+  let detail = transition && key ? key + ' · ' + message : message
   switch (type) {
-    case 'plan': detail = [title, JSON.stringify(files), event.provider, event.model || 'modelo por defecto'].filter(Boolean).join(' · '); break
+    case 'plan': detail = [key || title, JSON.stringify(files), event.provider, event.model || 'modelo por defecto'].filter(Boolean).join(' · '); break
+    case 'workflow-plan': if (key) detail = key + ' · Plan registrado'; break
     case 'workspace': detail = branch + ' · ' + cwd; break
     case 'scope':
     case 'out-of-scope': detail = files.join(', '); break
@@ -22,14 +94,17 @@ function display(event) {
     case 'verifying':
     case 'reviewing':
     case 'attempt': detail = event.stage ? '' : [event.attempt, event.provider, event.model].join(' · '); break
-    case 'steered': detail = event.instruction; break
+    case 'steered': detail = key ? key + ' · Instrucción registrada' : event.instruction; break
     case 'check': detail = command.join(' '); break
     case 'checked': detail = 'OK · ' + command.join(' '); break
-    case 'review-verdict': detail = [event.verdict, ...event.findings.map(({ path, line, message }) =>
-      path + (line === null ? '' : ':' + line) + ' · ' + message)].join(' · '); break
+    case 'review-verdict': detail = [key, event.verdict, ...event.findings.map(({ path, line, message }) => {
+      const location = path + (line === null ? '' : ':' + line)
+      return key ? location : location + ' · ' + message
+    })].filter(value => value !== undefined).join(' · '); break
+    case 'publication': detail = publicationDetails(event); break
     case 'review': detail = 'Listo para revisar · ' + cwd; break
   }
-  if (event.stage) {
+  if (event.stage && type !== 'publication') {
     detail = [event.stage, 'intento ' + event.attempt, event.provider, event.model, detail].filter(Boolean).join(' · ')
   }
   const cleanLine = line => line.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')
@@ -54,20 +129,35 @@ export function openRun(directory, id) {
   return continueRun(directory, id)
 }
 
+function hasUnterminatedTail(fd) {
+  const { size } = fstatSync(fd)
+  const last = Buffer.alloc(1)
+  return size > 0 && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 10
+}
+
+// Only the run owner may seal a record left behind by an interrupted writer.
+export function reconcileEventTail(directory, id) {
+  const file = pathFor(directory, id)
+  if (!existsSync(file)) return
+  const fd = openSync(file, 'a+')
+  try {
+    if (hasUnterminatedTail(fd)) appendFileSync(fd, '\n')
+  } finally {
+    closeSync(fd)
+  }
+}
+
 export function continueRun(directory, id, { display: show = true } = {}) {
   const file = pathFor(directory, id)
   return details => {
     const event = { time: new Date().toISOString(), id, ...details }
     const fd = openSync(file, 'a+', 0o600)
     try {
-      const { size } = fstatSync(fd)
-      const last = Buffer.alloc(1)
-      const brokenTail = size && readSync(fd, last, 0, 1, size - 1) && last[0] !== 10
-      appendFileSync(fd, (brokenTail ? '\n' : '') + JSON.stringify(event) + '\n')
+      appendFileSync(fd, (hasUnterminatedTail(fd) ? '\n' : '') + JSON.stringify(event) + '\n')
     } finally {
       closeSync(fd)
     }
-    if (show) display(event)
+    if (show) display(directory, event)
   }
 }
 
@@ -112,31 +202,57 @@ export function showRuns(directory) {
     const history = events(directory, id)
     const phase = phaseEvent(history)
     const last = phase && terminal.has(phase.type) ? phase : history.at(-1)
-    if (last) {
+    const publication = publicationStatus(runState(directory, id).read())
+    if (publication) {
+      display(directory, { time: last?.time ?? new Date().toISOString(), id, type: 'publication', ...publication })
+    } else if (last) {
       const stage = history.findLast(event => active.has(event.type) && event.stage)
-      display(stage ? { stage: stage.stage, attempt: stage.attempt, provider: stage.provider, model: stage.model, ...last } : last)
+      display(directory, stage ? { stage: stage.stage, attempt: stage.attempt, provider: stage.provider, model: stage.model, ...last } : last)
     }
   }
 }
 
-export async function watchRun(directory, id, recover = async () => {}) {
+export async function watchRun(directory, id, recover = async () => {}, { details = false } = {}) {
   if (id !== undefined) validateId(id)
   const offsets = new Map()
+  const displayedPublications = new Map()
   while (true) {
     await recover()
     const ids = id === undefined ? runIds(directory) : [id]
     for (const runId of ids) {
+      const state = runState(directory, runId).read()
+      const publication = publicationStatus(state)
       const history = events(directory, runId)
       if (id !== undefined && !history.length && !hasEvents(directory, id)) {
         throw new Error('No existe la ejecución ' + id)
       }
-      for (const event of history.slice(offsets.get(runId) ?? 0)) {
-        display(event)
-        if (id !== undefined && ['review', 'failed'].includes(event.type)) return
+      const legacyResult = id !== undefined && !state
+        ? history.find(event => event.type === 'review' || event.type === 'failed')
+        : undefined
+      const persistedResult = id !== undefined && !publication && ['review', 'failed'].includes(state?.phase)
+        ? history.findLast(event => event.type === state.phase)
+        : undefined
+      const phase = persistedResult ?? legacyResult ?? phaseEvent(history)
+      const canStop = id !== undefined && !publication && terminal.has(phase?.type) &&
+        (!state || state.phase === phase.type)
+      const replayEnd = canStop && ['review', 'failed'].includes(phase.type)
+        ? history.lastIndexOf(phase) + 1
+        : history.length
+      for (const event of history.slice(offsets.get(runId) ?? 0, replayEnd)) {
+        display(directory, event, { details })
+        if (event.type === 'publication') displayedPublications.set(runId, publicationDetails(event))
       }
       offsets.set(runId, history.length)
-      const phase = phaseEvent(history)
-      if (id !== undefined && ['paused', 'interrupted', 'awaiting-approval'].includes(phase?.type)) return
+      if (publication) {
+        const detail = publicationDetails(publication)
+        if (displayedPublications.get(runId) !== detail) {
+          display(directory, { time: new Date().toISOString(), id: runId, type: 'publication', ...publication })
+          displayedPublications.set(runId, detail)
+        }
+        if (id !== undefined && (publication.status !== 'pending' ||
+          ['paused', 'interrupted', 'awaiting-approval'].includes(phase?.type))) return
+      }
+      if (canStop) return
     }
     await delay(250)
   }

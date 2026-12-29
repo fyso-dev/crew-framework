@@ -25,13 +25,21 @@ export function taskPrompt(task) {
       'Continue from the existing worktree and address these review findings within the original scope:',
       JSON.stringify(task.reviewFeedback),
     ] : []),
+    ...(task.checkFeedback ? [
+      'Repair the existing candidate within the original file list.',
+      'Check ' + task.checkFeedback.checkNumber + ' in the task brief (one-based) exited with code ' +
+        task.checkFeedback.exitCode + '. Crew will rerun all original checks after this repair.',
+      'Check diagnostic: ' + task.checkFeedback.excerpt,
+    ] : []),
     taskBrief(task),
   ].join('\n')
 }
 
-export async function runAgentProcess({ command, name, args, cwd, env, prompt, onEvent, control }) {
+export async function runAgentProcess({ command, name, args, cwd, env, prompt, onEvent, control, reservation }) {
   // Provider diagnostics may contain private data. Log only known summaries.
-  const { child, completion, stop } = spawnGroup(command, args, { cwd, env, withStdin: true, control })
+  const { child, completion, stop, dispatchReady } = spawnGroup(command, args, {
+    cwd, env, withStdin: true, control, reservation,
+  })
   let failure
   child.stdin.on('error', () => { failure ??= new Error('No se pudo enviar la tarea a ' + name) })
   const events = createInterface({ input: child.stdout, crlfDelay: Infinity })
@@ -46,6 +54,11 @@ export async function runAgentProcess({ command, name, args, cwd, env, prompt, o
         if (!event || typeof event.type !== 'string') throw new Error()
       } catch {
         throw new Error(name + ' devolvió un evento JSON inválido')
+      }
+      if (reservation) {
+        // Provider stdout can arrive before the guard commits the receipt.
+        await dispatchReady
+        reservation.onDispatch()
       }
       onEvent(event)
     }
