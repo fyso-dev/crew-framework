@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync, spawnSync } from 'node:child_process'
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -99,7 +99,7 @@ export function install({ root, home = homedir(), env = process.env, platform = 
   try {
     if (fresh) {
       created = mkdirSync(dirname(paths.repo), { recursive: true })
-      git('clone', '--quiet', '--', origin, paths.repo)
+      git('clone', '--quiet', '--branch', 'main', '--', origin, paths.repo)
     } else {
       if (git('-C', paths.repo, 'remote', 'get-url', 'origin') !== origin) {
         throw new Error('El clon de ' + paths.repo + ' apunta a otro origin. Borralo y volvé a instalar.')
@@ -112,6 +112,15 @@ export function install({ root, home = homedir(), env = process.env, platform = 
       } catch {
         throw new Error('origin/main todavía no tiene ' + file +
           '. Integrá el cambio en main y volvé a instalar. No se instaló nada.')
+      }
+      const entrypoint = join(paths.repo, file)
+      try {
+        if (!lstatSync(entrypoint).isFile()) throw new Error('No es un archivo regular')
+        accessSync(entrypoint, constants.R_OK)
+      } catch {
+        throw new Error('En el clon local, ' + entrypoint + ' falta o no es un archivo regular legible. ' +
+          'Si falta, restaurá solo ese archivo desde origin/main. Si existe, conservá tus cambios antes de ' +
+          'reemplazarlo o corregí sus permisos de lectura si es un archivo regular. Volvé a instalar después.')
       }
     }
     mkdirSync(dirname(paths.plist), { recursive: true })

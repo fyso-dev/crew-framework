@@ -9,9 +9,11 @@ import { auditIssues } from '../scripts/audit-issues.mjs'
 import { install, runScheduled, schedulePaths, schedulePlist, status, uninstall } from '../scripts/schedule-audit.mjs'
 
 const script = fileURLToPath(new URL('../scripts/audit-issues.mjs', import.meta.url))
+const scheduler = fileURLToPath(new URL('../scripts/schedule-audit.mjs', import.meta.url))
 const gitEnv = {
   GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com',
   GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com',
+  GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file',
 }
 
 // Each fake records its call and answers from scenario.json. None reaches a real service.
@@ -71,6 +73,13 @@ function commit(git, root, files) {
   git(root, 'commit', '-q', '-m', 'base')
 }
 
+function cli({ root, env }, file, args = [], nodeArgs = []) {
+  const result = spawnSync(process.execPath, [...nodeArgs, join(root, 'scripts', file), ...args],
+    { cwd: root, env, encoding: 'utf8' })
+  assert.ifError(result.error)
+  return result
+}
+
 const report = (...rules) => ({ code: rules.some(rule => rule.outcome === 'fail') ? 1 : 0,
   stdout: JSON.stringify({ rules, summary: {}, errors: [] }) })
 const failing = (name, extra = {}) => ({ name, outcome: 'fail', rationale: 'Motivo', violations: null, ...extra })
@@ -80,6 +89,7 @@ function audit(t, scenario) {
   const root = join(box.temp, 'repo')
   commit(box.git, root, {
     'package.json': JSON.stringify({ scripts: { 'audit:factory': 'npx --yes @llmlint/cli@9.8.7' } }),
+    'scripts/audit-issues.mjs': readFileSync(script, 'utf8'),
     'src/app.js': 'x\n',
   })
   writeFileSync(join(box.bin, 'scenario.json'), JSON.stringify(scenario))
@@ -165,6 +175,50 @@ test('the command exits 2 on a wrong argument without calling anything', t => {
   assert.equal(box.calls('npx').length, 0)
 })
 
+test('audit CLI previews the issue without writing to GitHub', t => {
+  const run = audit(t, { runs: [report(failing('estable')), report(failing('estable'))] })
+  const result = cli(run, 'audit-issues.mjs')
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /Crearía la issue «Auditoría: no se cumple la regla estable»/)
+  assert.match(result.stdout, /<!-- crew-audit:rule=estable -->[\s\S]*Simulación/)
+  assert.deepEqual(run.calls('gh').map(({ args }) => args.slice(0, 2)), [['issue', 'list']])
+})
+
+test('audit CLI publishes only the new confirmed issue with the audit label', t => {
+  const run = audit(t, {
+    runs: [
+      report(failing('estable'), failing('duplicada'), failing('inestable')),
+      report(failing('estable'), failing('duplicada'), { name: 'inestable', outcome: 'pass' }),
+    ],
+    issues: [{ number: 7, body: '<!-- crew-audit:rule=duplicada -->' }],
+    labels: [{ name: 'crew-audit' }],
+  })
+  const result = cli(run, 'audit-issues.mjs', ['--publish'])
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /duplicada: ya está abierta la issue #7/)
+  assert.match(result.stdout, /estable: issue creada https:\/\/example\.invalid\/issues\/1/)
+  assert.deepEqual(run.calls('gh').map(({ args }) => args.slice(0, 2)),
+    [['issue', 'list'], ['label', 'list'], ['issue', 'create']])
+  const [issue] = run.writes()
+  assert.deepEqual(issue.args, ['issue', 'create', '--title', 'Auditoría: no se cumple la regla estable',
+    '--label', 'crew-audit', '--body-file', '-'])
+  assert.ok(issue.input.startsWith('<!-- crew-audit:rule=estable -->'))
+})
+
+test('audit CLI fails without touching GitHub when a report is malformed or a rerun errors', t => {
+  const fail = report(failing('estable'))
+  for (const [runs, message] of [
+    [[{ code: 0, stdout: 'no es json' }], /llmlint no devolvió un JSON válido/],
+    [[fail, { code: 2, stdout: '' }], /llmlint no completó la auditoría/],
+  ]) {
+    const run = audit(t, { runs })
+    const result = cli(run, 'audit-issues.mjs', ['--publish'])
+    assert.equal(result.status, 2, result.stderr)
+    assert.match(result.stderr, message)
+    assert.deepEqual(run.calls('gh'), [])
+  }
+})
+
 test('the launchd job runs Mondays at 09:00 and escapes its values', () => {
   const home = '/Users/a&b<c>'
   const xml = schedulePlist({ home, tools: ['/n/bin/node', '/n/bin/npx', '/usr/bin/git', '/g/bin/gh', '/c/bin/codex'] })
@@ -208,6 +262,62 @@ test('install clones main and the weekly run only works inside that clone', t =>
   assert.equal(runScheduled({ root: repo, home, env, log: () => {} }), 0)
 })
 
+test('install checks out main when the remote default branch lacks its scripts', t => {
+  const box = sandbox(t, 'schedule-')
+  const origin = join(box.temp, 'origin')
+  const home = join(box.temp, 'home')
+  const root = join(box.temp, 'source')
+  mkdirSync(home)
+  commit(box.git, origin, {
+    'scripts/audit-issues.mjs': 'main audit\n',
+    'scripts/schedule-audit.mjs': 'main schedule\n',
+  })
+  box.git(origin, 'switch', '-q', '--orphan', 'default')
+  writeFileSync(join(origin, 'README.md'), 'default branch\n')
+  box.git(origin, 'add', 'README.md')
+  box.git(origin, 'commit', '-q', '-m', 'default branch without audit entrypoints')
+  mkdirSync(root)
+  box.git(root, 'init', '-q', '-b', 'main')
+  box.git(root, 'remote', 'add', 'origin', origin)
+  const options = { root, home, env: box.env, platform: 'darwin', uid: 501, log: () => {} }
+
+  install(options)
+
+  const { repo, plist } = schedulePaths(home)
+  assert.equal(box.git(repo, 'branch', '--show-current').trim(), 'main')
+  assert.equal(readFileSync(join(repo, 'scripts/audit-issues.mjs'), 'utf8'), 'main audit\n')
+  assert.equal(readFileSync(join(repo, 'scripts/schedule-audit.mjs'), 'utf8'), 'main schedule\n')
+  assert.deepEqual(box.calls('launchctl').at(-1).args, ['bootstrap', 'gui/501', plist])
+})
+
+test('install rejects a reused checkout missing a main entrypoint without changing local edits', t => {
+  const { root, home, options, git, env, calls } = schedule(t, {
+    'scripts/audit-issues.mjs': 'audit\n',
+    'scripts/schedule-audit.mjs': 'schedule\n',
+  })
+  const repo = schedulePaths(home).repo
+  mkdirSync(dirname(repo), { recursive: true })
+  git(root, 'clone', '--quiet', '--branch', 'main', '--', root, repo)
+  writeFileSync(join(repo, 'scripts/audit-issues.mjs'), 'user edit\n')
+  rmSync(join(repo, 'scripts/schedule-audit.mjs'))
+  const before = readFileSync(join(repo, 'scripts/audit-issues.mjs'), 'utf8')
+
+  assert.throws(() => install(options), error => {
+    assert.ok(error.message.includes(join(repo, 'scripts/schedule-audit.mjs')))
+    assert.match(error.message, /restaurá solo ese archivo desde origin\/main/i)
+    assert.match(error.message, /corregí sus permisos de lectura/i)
+    return true
+  })
+
+  assert.equal(readFileSync(join(repo, 'scripts/audit-issues.mjs'), 'utf8'), before)
+  assert.ok(!existsSync(join(repo, 'scripts/schedule-audit.mjs')))
+  mkdirSync(join(repo, 'scripts/schedule-audit.mjs'))
+  assert.throws(() => install(options), /no es un archivo regular legible/)
+  assert.equal(calls('launchctl').length, 0)
+  assert.ok(existsSync(repo))
+  assert.equal(env.HOME, dirname(home))
+})
+
 function scheduled(t, scenario = {}) {
   const box = sandbox(t, 'schedule-')
   writeFileSync(join(box.bin, 'scenario.json'), JSON.stringify(scenario))
@@ -217,6 +327,44 @@ function scheduled(t, scenario = {}) {
 }
 
 const service = 'gui/501/dev.fyso.crew-factory-audit'
+
+test('schedule CLI installs, reports status and uninstalls using the fake launchctl', t => {
+  const box = schedule(t, {
+    'scripts/audit-issues.mjs': readFileSync(script, 'utf8'),
+    'scripts/schedule-audit.mjs': readFileSync(scheduler, 'utf8'),
+  })
+  const env = { ...box.env, HOME: box.home }
+  const nodeArgs = []
+  if (process.platform !== 'darwin') {
+    const preload = join(box.temp, 'darwin.cjs')
+    writeFileSync(preload, "Object.defineProperty(process, 'platform', { value: 'darwin' })\n")
+    nodeArgs.push('--require', preload)
+  }
+  const invoke = action => {
+    const result = cli({ root: box.root, env }, 'schedule-audit.mjs', [action], nodeArgs)
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout
+  }
+  const { repo, plist, log } = schedulePaths(box.home)
+  const domain = 'gui/' + process.getuid()
+  const target = domain + '/dev.fyso.crew-factory-audit'
+  const scenario = join(box.bin, 'scenario.json')
+  writeFileSync(scenario, '{"print":113}')
+  const installed = invoke('install')
+  assert.match(installed, /Auditoría programada para los lunes a las 09:00/)
+  assert.ok(installed.includes('Plist: ' + plist))
+  assert.ok(readFileSync(plist, 'utf8').includes(join(repo, 'scripts/schedule-audit.mjs')))
+  assert.ok(existsSync(join(repo, 'scripts/audit-issues.mjs')))
+
+  writeFileSync(scenario, '{}')
+  const statusOutput = invoke('status')
+  assert.match(statusOutput, /dev\.fyso\.crew-factory-audit: cargado/)
+  assert.ok(statusOutput.includes('Sin log todavía: ' + log))
+  assert.ok(invoke('uninstall').includes('Auditoría programada desinstalada. El clon sigue en ' + repo))
+  assert.ok(!existsSync(plist) && existsSync(repo))
+  assert.deepEqual(box.calls('launchctl').map(({ args }) => args),
+    [['print', target], ['bootstrap', domain, plist], ['print', target], ['print', target], ['bootout', target]])
+})
 
 test('status reports whether launchd has the job and handles a missing log', t => {
   for (const [print, state] of [[0, 'cargado'], [113, 'no cargado']]) {
