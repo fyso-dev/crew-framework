@@ -154,13 +154,13 @@ npm run audit:schedule -- uninstall
 
 `audit:issues` repite las reglas que fallan. Solo propone issues para las que
 fallan dos veces y lista las demás como no confirmadas. Crea una issue por regla
-con la etiqueta `crew-audit` y no la duplica si ya hay una abierta (revisa hasta
-200). Una persona confirma el hallazgo y agrega `crew-ready`. Esa etiqueta marca
+con la etiqueta `crew-audit` y no la duplica si ya hay una abierta con esa
+etiqueta y la marca que agrega el comando (revisa hasta 200). Una persona confirma el hallazgo y agrega `crew-ready`. Esa etiqueta marca
 que el pedido está habilitado, pero todavía hay que cargarlo en el manifiesto de
 la cola. La simulación también consume tokens.
 
 La tarea programada corre los lunes a las 9 y audita `origin/main` desde un clon
-propio. Requiere que la máquina tenga sesión iniciada en Codex y GitHub.
+propio. Se puede instalar cuando los scripts ya están en `main`. Requiere que la máquina tenga sesión iniciada en Codex y GitHub.
 
 ### Evals
 
@@ -175,8 +175,9 @@ opciones.
 
 ### Registro de cambios
 
-`npm run change:record -- <id>` exporta el plan aprobado de una ejecución para
-versionarlo con el cambio. [docs/changes/README.md](docs/changes/README.md)
+`npm run change:record -- <id>` exporta el plan de una ejecución con revisión
+aprobada, para versionarlo con el cambio. El archivo indica si el plan lo aprobó
+una persona o si se ejecutó en modo `auto`. [docs/changes/README.md](docs/changes/README.md)
 describe el recorrido desde la intención hasta el plan.
 
 ## Cola local de tareas
