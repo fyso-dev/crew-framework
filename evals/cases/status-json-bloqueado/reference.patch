@@ -1,0 +1,51 @@
+diff --git a/bin/crew.js b/bin/crew.js
+index 2b438e6..ac3b29e 100755
+--- a/bin/crew.js
++++ b/bin/crew.js
+@@ -16,7 +16,7 @@ Uso: crew <comando>
+   queue run <manifiesto.json> [--once]  Procesar la cola local
+   queue status       Mostrar tareas y dependencias de la cola
+   queue accept <id> <commit>  Aceptar un commit integrado en la base
+-  status             Mostrar el último evento de cada ejecución
++  status [--json]    Mostrar el último evento de cada ejecución
+   usage [id] [--watch]  Ver tokens y costos informados por tarea y modelo
+   watch [id]         Seguir todas las ejecuciones o una por ID
+   approve <id>       Aprobar el plan e iniciar la implementación
+@@ -40,7 +40,7 @@ async function main(args) {
+     return console.log(JSON.parse(readFileSync(manifest, 'utf8')).version)
+   }
+   const arity = new Map([
+-    ['run', [2]], ['status', [1]], ['usage', [1, 2, 3]], ['watch', [1, 2]], ['pause', [2]],
++    ['run', [2]], ['status', [1, 2]], ['usage', [1, 2, 3]], ['watch', [1, 2]], ['pause', [2]],
+     ['queue', [2, 3, 4]], ['steer', [3]], ['resume', [2]], ['approve', [2]], ['diff', [2]],
+   ])
+   if (!arity.get(command)?.includes(args.length)) throw Error('Uso inválido. Consultá crew --help.')
+@@ -65,8 +65,9 @@ async function main(args) {
+     throw Error('Uso inválido. Consultá crew --help.')
+   }
+   if (command === 'status') {
++    if (args.length === 2 && input !== '--json') throw Error('Uso inválido. Consultá crew --help.')
+     await recoverRuns(directory)
+-    return showRuns(directory)
++    return showRuns(directory, { json: input === '--json' })
+   }
+   if (command === 'watch') {
+     const runs = watchRun(directory, input, () => recoverRuns(directory, input))
+diff --git a/src/events.js b/src/events.js
+index c1304f8..a751405 100644
+--- a/src/events.js
++++ b/src/events.js
+@@ -105,8 +105,12 @@ export function latestPhase(directory, id) {
+   return active.has(type) ? 'active' : type
+ }
+ 
+-export function showRuns(directory) {
++export function showRuns(directory, { json = false } = {}) {
+   const ids = runIds(directory)
++  if (json) {
++    const runs = ids.map(id => ({ id, state: phaseEvent(events(directory, id))?.type ?? null }))
++    return console.log(JSON.stringify(runs))
++  }
+   if (!ids.length) console.log('Sin ejecuciones.')
+   for (const id of ids) {
+     const history = events(directory, id)

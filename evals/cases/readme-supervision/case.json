@@ -1,0 +1,24 @@
+{
+  "id": "readme-supervision",
+  "summary": "Docs: documentar los comandos de supervisión en el README.",
+  "base": "1afc57047ebf0640431ecde4bf05cc6cee15ca4e",
+  "task": {
+    "title": "Documentar en README.md, en una sección nueva \"## Supervisar una ejecución\", cómo inspeccionar y controlar una ejecución con crew diff, pause, steer y resume (revisá bin/crew.js y src/supervisor.js).",
+    "files": [
+      "README.md"
+    ],
+    "checks": [
+      [
+        "git",
+        "diff",
+        "--check"
+      ]
+    ],
+    "criteria": [
+      "README.md tiene el encabezado exacto \"## Supervisar una ejecución\" y todos los encabezados \"## \" que ya existían.",
+      "La sección tiene un bloque de código ```sh con un ejemplo por línea, usando un ID concreto o <id>, de cada uno de: crew diff, crew pause, crew steer (con la instrucción entre comillas) y crew resume. Cada línea que empieza con crew usa un comando y una cantidad de argumentos válidos.",
+      "El texto de la sección nombra los eventos `paused` y `out-of-scope` y explica qué hacer en cada caso."
+    ]
+  },
+  "expect": "review"
+}

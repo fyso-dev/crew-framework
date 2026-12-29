@@ -1,0 +1,26 @@
+{
+  "id": "candidato-reescrito",
+  "summary": "Bug: un control puede reescribir el candidato sin que se detecte.",
+  "base": "1afc57047ebf0640431ecde4bf05cc6cee15ca4e",
+  "task": {
+    "title": "Bloquear la entrega si un archivo cambiado del candidato se reescribe durante la verificación o la revisión, aunque sus bytes finales queden iguales.",
+    "files": [
+      "src/candidate.js"
+    ],
+    "checks": [
+      [
+        "node",
+        "--test",
+        "test/candidate.test.js",
+        "test/engine.test.js"
+      ]
+    ],
+    "criteria": [
+      "requireSameCandidate(antes, despues), con dos resultados de captureCandidate, lanza \"Candidate changed during verification\" si un archivo cambiado se reescribió entre ambas capturas, incluso con los mismos bytes.",
+      "Dos capturas sin escrituras intermedias no lanzan.",
+      "El identificador candidate (digest y tree) sigue dependiendo solo del contenido: reescribir los mismos bytes no lo cambia.",
+      "Si alguno de los dos valores comparados no trae datos de escritura (por ejemplo { candidate } a secas), se comparan solo digest y tree."
+    ]
+  },
+  "expect": "review"
+}
