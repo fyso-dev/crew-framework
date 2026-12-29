@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { resolveTask } from './engine.js'
 import { validateDelivery } from './delivery.js'
+import { sectionBullets } from './issue-sections.js'
 
 const repositoryPattern = /^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/
 const projectPattern = /^[A-Z][A-Z0-9_]*$/
@@ -45,65 +46,7 @@ function readJson(root, [program, ...args], source) {
   }
 }
 
-function acceptanceBullets(body) {
-  const criteria = []
-  let inSection = false
-  let fence
-  let inComment = false
-  let continuationIndent
-  const fencePattern = /^ {0,3}(`{3,}|~{3,})(.*)$/
-  for (const sourceLine of body.split('\n')) {
-    const rawLine = sourceLine.replace(/^[ \t]+/, prefix => {
-      let width = 0
-      for (const character of prefix) width += character === '\t' ? 4 - width % 4 : 1
-      return ' '.repeat(width)
-    })
-    if (fence) {
-      const marker = fencePattern.exec(rawLine)
-      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) {
-        fence = undefined
-      }
-      continue
-    }
-    let line = ''
-    let start = 0
-    for (const delimiter of rawLine.matchAll(/<!--|-->/g)) {
-      if (!inComment && delimiter[0] === '<!--') {
-        line += rawLine.slice(start, delimiter.index)
-        inComment = true
-      } else if (inComment && delimiter[0] === '-->') {
-        start = delimiter.index + delimiter[0].length
-        inComment = false
-      }
-    }
-    if (!inComment) line += rawLine.slice(start)
-    const marker = fencePattern.exec(line)
-    if (marker) {
-      fence = marker[1]
-      continuationIndent = undefined
-      continue
-    }
-    if (/^ {0,3}#{1,2}(?:\s|$)/.test(line)) {
-      inSection = /^ {0,3}## +(Acceptance criteria|Criterios de aceptación)(?: +#+)? *$/i.test(line)
-      continuationIndent = undefined
-      continue
-    }
-    if (!inSection) continue
-    const indent = /^ */.exec(line)[0].length
-    if (continuationIndent !== undefined && indent >= continuationIndent && line.trim()) {
-      criteria[criteria.length - 1] += ' ' + oneLine(line)
-      continue
-    }
-    const bullet = /^( {0,3}(?:[-+*]|[0-9]{1,9}[.)])(?: +|$))(?:\[[ xX]\](?: +|$))?(.*)$/.exec(line)
-    if (bullet && bullet[2].trim()) {
-      criteria.push(oneLine(bullet[2]))
-      continuationIndent = bullet[1].length
-    } else if (line.trim()) {
-      continuationIndent = undefined
-    }
-  }
-  return criteria
-}
+const criteriaHeading = /^ {0,3}## +(Acceptance criteria|Criterios de aceptación)(?: +#+)? *$/i
 
 function issueUrl(value) {
   requireData(typeof value === 'string' && !/[\s\p{Cc}\p{Cf}\\]/u.test(value) &&
@@ -150,7 +93,7 @@ function githubIssues(root, { repository, label }) {
     issues.push({
       identity: ['github', repo, issue.number],
       key: repo + '#' + issue.number, url: 'https://github.com/' + repo + '/issues/' + issue.number,
-      title, body, criteria: acceptanceBullets(body),
+      title, body, criteria: sectionBullets(body, criteriaHeading).bullets,
     })
   }
   return issues
