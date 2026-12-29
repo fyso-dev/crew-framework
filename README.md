@@ -4,6 +4,8 @@ Crew ejecuta una tarea local de desarrollo con Codex o Claude Code en una rama y
 
 La [visión del proyecto](VISION.md) describe la dirección de Crew Factory.
 
+`ARCHITECTURE.md` describe la arquitectura actual y la dirección aprobada. Si existe en la base Git fijada, Crew pasa la misma versión (hasta 16 KiB) como contexto opcional a los prompts de planificación e implementación. No forma parte del contrato de tarea, los criterios de aceptación ni la lista de archivos permitidos. Las tareas existentes siguen funcionando; si el archivo no existe o supera el límite, no se agrega contexto de arquitectura.
+
 ## Primer uso
 
 Requiere Git, Node.js 22 o superior y el CLI autenticado del proveedor elegido en el `PATH`. Ejecutá `npm link` para instalar el comando si el nombre `crew` está disponible. También podés usar `node bin/crew.js` desde este repositorio.

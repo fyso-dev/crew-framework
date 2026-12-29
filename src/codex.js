@@ -1,6 +1,6 @@
 import { parseReview, reviewPrompt } from './review.js'
 import { recordUsage } from './usage.js'
-import { runAgentProcess, taskBrief, taskPrompt } from './agent-process.js'
+import { architectureContext, runAgentProcess, taskBrief, taskPrompt } from './agent-process.js'
 
 function activity(event) {
   switch (event.type) {
@@ -47,6 +47,7 @@ export async function planWithCodex({ cwd, task, control, log }) {
     'Include the objective, criteria, approach, intended files, checks and attempt budget.',
     'Propose edits only to the listed files. Do not edit, delegate, or run the checks. Keep secrets and tool output out of the plan.',
     'Worker attempt budget: ' + task.workflow.maxAttempts,
+    ...architectureContext(task.architecture),
     ...(task.steering?.length ? ['Operator instructions:', ...task.steering] : []),
     taskBrief(task),
   ].join('\n')

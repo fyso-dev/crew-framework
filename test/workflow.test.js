@@ -89,9 +89,12 @@ function fixture(t, scenario = 'success') {
   })
   git('init', '-b', 'main')
   writeFileSync(join(repo, 'app.txt'), 'baseline')
+  if (scenario.startsWith('architecture')) writeFileSync(join(repo, 'ARCHITECTURE.md'), '# Pinned architecture\nUse the engine as the source of truth.\n')
   git('add', 'app.txt')
+  if (scenario.startsWith('architecture')) git('add', 'ARCHITECTURE.md')
   git('-c', 'user.name=Test', '-c', 'user.email=test@example.com',
     '-c', 'commit.gpgSign=false', 'commit', '-m', 'Baseline')
+  if (scenario === 'architecture-local-change') writeFileSync(join(repo, 'ARCHITECTURE.md'), '# Mutable local version\n')
   for (const name of ['codex', 'claude']) {
     writeFileSync(join(bin, name), '#!' + process.execPath + '\n' + fake, { mode: 0o700 })
   }
@@ -105,6 +108,7 @@ function fixture(t, scenario = 'success') {
     return result
   }
   return {
+    repo,
     crew,
     git,
     run(workflow = {}, id = 'flow', checkScript = verifyImplementation) {
@@ -137,6 +141,7 @@ test('supervised workflow persists a clean plan and starts the worker only after
   assert.deepEqual(pending.task.workflow.reviewer, { provider: 'codex', model: 'gpt-6.2-sol', sandbox: 'read-only' })
   assert.equal(calls().length, 1)
   assert.equal(calls()[0].cwd, cwd)
+  assert.doesNotMatch(calls()[0].prompt, /Architecture context from the pinned base/)
   assert.deepEqual(calls()[0].args, ['exec', '--sandbox', 'read-only', '--ephemeral', '--json', '--model=gpt-6.2-sol', '-'])
   assert.match(calls()[0].prompt, /app\.txt contains implemented/)
   assert.match(succeeded(crew('watch', 'flow')), /workflow-plan +Inspect then update app\.txt\./)
@@ -163,6 +168,7 @@ test('supervised workflow persists a clean plan and starts the worker only after
   assert.ok(worker.args.includes('--model=gpt-6-luna'))
   assert.match(worker.prompt, /Inspect then update app\.txt\./)
   assert.match(worker.prompt, /app\.txt contains implemented/)
+  assert.doesNotMatch(worker.prompt, /Architecture context from the pinned base/)
   assert.match(worker.prompt, /Keep the output lowercase\./)
   assert.equal(crew('approve', 'flow').status, 1)
   assert.equal(calls().length, 3)
@@ -189,6 +195,24 @@ test('auto workflow plans with Codex and uses the configured Claude worker', t =
   assert.match(usage, /claude\/sonnet\s+25\s+8\s+7\s+0\.0312/)
   assert.match(usage, /REGISTRADO\s+125\s+48\s+17\s+0\.0312/)
   assert.equal(crew('usage', '../invalid').status, 1)
+})
+
+test('planner and worker receive one architecture snapshot from the pinned base', t => {
+  const { crew, repo, run, calls, state } = fixture(t, 'architecture-local-change')
+  succeeded(run({ mode: 'auto', worker: { provider: 'claude' } }))
+  const [planner, auth, worker] = calls()
+  assert.match(planner.prompt, /# Pinned architecture/)
+  assert.match(worker.prompt, /# Pinned architecture/)
+  assert.equal(planner.prompt.includes('Use the engine as the source of truth.'), true)
+  assert.equal(worker.prompt.includes('Use the engine as the source of truth.'), true)
+  assert.equal(state().task.architecture, '# Pinned architecture\nUse the engine as the source of truth.')
+  assert.deepEqual(JSON.parse(planner.prompt.split('\n').at(-1)), {
+    id: 'flow', title: 'Update app', files: ['app.txt'],
+    checks: [[process.execPath, '-e', "if (require('node:fs').readFileSync('app.txt', 'utf8') !== 'implemented') process.exit(1)"]],
+    criteria: ['app.txt contains implemented'],
+  })
+  assert.equal(readFileSync(join(repo, 'ARCHITECTURE.md'), 'utf8'), '# Mutable local version\n')
+  assert.equal(auth.name, 'claude')
 })
 
 for (const maxAttempts of [1, 2]) {

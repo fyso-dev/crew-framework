@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import { captureCandidate, requireSameCandidate } from './candidate.js'
 import { planWithCodex, reviewWithCodex } from './codex.js'
+import { execFileSync } from 'node:child_process'
 import { resolveTask, logPlan, runAttempt, ScopeError } from './engine.js'
 import { continueRun, hasEvent, hasEvents, latestPhase, openRun, runIds } from './events.js'
 import { changedFiles, planWorkspace, prepareWorkspace, showDiff, verifyWorkspace } from './git.js'
@@ -23,6 +24,7 @@ export async function startRun({ directory, root, task, agent }) {
       return 1
     }
     const state = { task, workspace, phase: 'starting', attempt: 0, group: null, workspaceReady: false }
+    state.task.architecture = pinnedArchitecture(root, workspace.base)
     store.save(state)
     const log = openRun(directory, task.id)
     logPlan(task, log)
@@ -45,6 +47,20 @@ function logOutcome(state, store, log, event) {
 
 function logWorkflowPlan(state, log) {
   log({ type: 'workflow-plan', message: state.plan })
+}
+
+const MAX_ARCHITECTURE_BYTES = 16 * 1024
+
+function pinnedArchitecture(root, base) {
+  try {
+    const content = execFileSync('git', ['show', base + ':ARCHITECTURE.md'], {
+      cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: MAX_ARCHITECTURE_BYTES + 1,
+    })
+    if (Buffer.byteLength(content, 'utf8') > MAX_ARCHITECTURE_BYTES) return undefined
+    return content.trim() || undefined
+  } catch {
+    return undefined
+  }
 }
 
 async function recover(directory, id, store, state) {

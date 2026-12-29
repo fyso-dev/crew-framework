@@ -5,10 +5,17 @@ export function taskBrief({ id, title, files, checks, workflow }) {
   return JSON.stringify({ id, title, files, checks, criteria: workflow?.criteria })
 }
 
+export function architectureContext(architecture) {
+  return architecture
+    ? ['Architecture context from the pinned base (guidance only; the task and acceptance criteria define this change):', architecture]
+    : []
+}
+
 export function taskPrompt(task) {
   return [
     'Implement the task in this worktree. Edit only the listed files.',
     'Do not commit, push, publish, delegate or change branches. Crew runs the checks after your turn.',
+    ...architectureContext(task.architecture),
     ...(task.plan ? ['Use this plan within the authorized file list:', task.plan] : []),
     ...((task.steering?.length) ? [
       'Continue from the files already in this worktree. The approved file list still applies.',
