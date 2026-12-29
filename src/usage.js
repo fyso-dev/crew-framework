@@ -4,6 +4,7 @@ import { validateId } from './run-state.js'
 
 const number = new Intl.NumberFormat('es-AR')
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null
+const validAttempt = value => Number.isSafeInteger(value) && value > 0
 
 export function isClaudeReportedModel(model) {
   return typeof model === 'string' && /^claude-[a-z0-9.-]+$/i.test(model)
@@ -76,15 +77,17 @@ function readRun(directory, id, history = events(directory, id), dispatched) {
     const kind = legacy && event.type === 'plan' ? 'worker' : kinds.get(event.type)
     if (kind) {
       if (current && ['en curso', 'check'].includes(current.status)) current.status = 'etapa reemplazada'
-      if (event.type === 'attempt' && dispatched && !dispatched.has(event)) {
+      const attempt = event.attempt ?? 1
+      if (!validAttempt(attempt) || (event.type === 'attempt' && dispatched && !dispatched.has(event))) {
         current = undefined
         continue
       }
-      const attempt = event.attempt ?? 1
+      const provider = typeof event.provider === 'string' ? event.provider : undefined
+      const model = typeof event.model === 'string' ? event.model : undefined
       current = {
         id, kind, attempt, role: { plan: 'plan', worker: 'impl. ' + attempt, review: 'review ' + attempt }[kind],
-        agent: [event.provider, event.model].filter(Boolean).join('/') || '—',
-        provider: event.provider ?? '—', model: event.model ?? '—', status: 'en curso',
+        agent: [provider, model].filter(Boolean).join('/') || '—',
+        provider: provider ?? '—', model: model ?? '—', status: 'en curso',
       }
       rows.push(current)
     } else if (event.type === 'worker-preparing') {
@@ -94,8 +97,10 @@ function readRun(directory, id, history = events(directory, id), dispatched) {
       current.model = event.reportedModel
       current.agent = 'claude/' + current.model
     } else if (event.type === 'review-verdict') {
-      verdicts.set(event.attempt ?? current?.attempt ?? 1, event.verdict)
-      if (current?.kind === 'review' && (event.attempt ?? current.attempt) === current.attempt) {
+      const attempt = event.attempt ?? current?.attempt ?? 1
+      if (!validAttempt(attempt)) continue
+      verdicts.set(attempt, event.verdict)
+      if (current?.kind === 'review' && attempt === current.attempt) {
         current.status = event.verdict
       }
     } else if (current && event.type === 'usage') {

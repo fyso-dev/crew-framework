@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFile, execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
+import { promisify } from 'node:util'
 
 import { resolveTask } from '../src/engine.js'
 import { readMonitor } from '../src/monitor.js'
+import { queueStatus } from '../src/queue.js'
+import { runState } from '../src/run-state.js'
+import { usageAttempts } from '../src/usage.js'
 
 const cli = fileURLToPath(new URL('../bin/crew.js', import.meta.url))
 
@@ -95,6 +99,70 @@ test('monitor reads persisted queue rows, preparation and partial costs without 
 function journal(id, history) {
   return history.map(event => JSON.stringify({ id, time: '2026-12-29T12:00:00Z', ...event })).join('\n') + '\n'
 }
+
+test('monitor keeps a ready task visible beside an unreadable reservation', t => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-monitor-unreadable-reservation-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  execFileSync('git', ['init', '-q', root])
+  execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+    'commit', '--allow-empty', '--no-gpg-sign', '-qm', 'Fixture'], { cwd: root })
+  const directory = join(root, '.git', 'crew-runs')
+  const queue = join(root, '.git', 'crew-queue', 'state')
+  const base = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim()
+  const tasks = ['corrupt', 'pending', 'dependent'].map(id => ({
+    id, runId: id, revision: '1', dependsOn: id === 'dependent' ? ['corrupt'] : [],
+    task: { id, title: id, files: ['file.txt'], checks: [['true']] },
+  }))
+  const task = tasks[0].task
+  task.workflow = { criteria: ['Fixture change'] }
+  task.delivery = { repository: 'fixture/project', base: 'main', title: 'Fixture PR' }
+  mkdirSync(queue, { recursive: true })
+  writeFileSync(join(queue, 'state.json'), JSON.stringify({
+    base, manifest: { tasks }, reserved: { corrupt: { base } }, accepted: {},
+  }))
+  mkdirSync(join(directory, 'corrupt'), { recursive: true })
+  const statePath = join(directory, 'corrupt', 'state.json')
+
+  function assertIsolatedReservation(error, fixture) {
+    const output = readMonitor({ root, directory })
+    assert.match(output, /metrics\t3\t/, fixture)
+    assert.match(output, /queue\tcorrupt\tRequiere intervención\t—\t—\tSin dato\tNo se pudo leer el estado de la ejecución reservada/, fixture)
+    assert.match(output, /queue\tpending\tLista\t/, fixture)
+    assert.match(output, /queue\tdependent\tBloqueada\t[^\n]*Dependencias pendientes en la base: corrupt/, fixture)
+    assert.throws(() => queueStatus({ root, directory }), error, fixture)
+  }
+
+  writeFileSync(statePath, '{invalid JSON')
+  assertIsolatedReservation(SyntaxError, 'invalid JSON')
+
+  writeFileSync(statePath, '{}')
+  assertIsolatedReservation(TypeError, 'invalid run state shape')
+
+  rmSync(statePath)
+  mkdirSync(join(directory, 'corrupt.jsonl'))
+  assertIsolatedReservation({ code: 'EISDIR' }, 'unreadable journal without state')
+
+  writeFileSync(statePath, JSON.stringify({
+    phase: 'review', task: resolveTask(task), workspace: { base },
+    delivery: { pr: { url: 'https://github.com/fixture/project/pull/1' } },
+    publication: { stage: 'inspected', status: 'merged', ci: 'passed', humanMergeVerified: true, reason: 'Integrada' },
+  }))
+  assertIsolatedReservation({ code: 'EISDIR' }, 'unreadable journal with a merged publication')
+})
+
+test('monitor renders a dash for a malformed stage in queue and activity rows', t => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-monitor-invalid-stage-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const directory = join(root, '.git', 'crew-runs')
+  mkdirSync(directory, { recursive: true })
+  writeFileSync(join(directory, 'story.jsonl'), journal('story', [
+    { type: 'verifying', stage: { toString: null }, attempt: 1 },
+  ]))
+
+  const output = readMonitor({ root, directory })
+  assert.match(output, /queue\tstory\tEn ejecución\t—\t/)
+  assert.match(output, /activity\tverifying\t—\tIntento 1\t/)
+})
 
 test('monitor counts simple workers only after evidence that the provider ran', t => {
   const root = mkdtempSync(join(tmpdir(), 'factory-monitor-simple-test-'))
@@ -376,4 +444,271 @@ test('monitor retains a standalone preparation failure outside aggregate coverag
   assert.match(output, /section\tcost\tConsumo por tarea\t1 de 1 ejecuciones con costo informado\n/)
   assert.match(output, /cost\ttracked\t40 tokens registrados\tUSD 0\.1250\n/)
   assert.doesNotMatch(output, /total parcial|datos de tokens incompletos/i)
+})
+
+test('crew monitor recovers abandoned runs before startup and refresh snapshots', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-monitor-recovery-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  execFileSync('git', ['init', '-q', root])
+  const directory = join(root, '.git', 'crew-runs')
+  function fixture(id, phase, parent = directory, fields = {}) {
+    const path = join(parent, id)
+    mkdirSync(path, { recursive: true })
+    writeFileSync(join(path, 'state.json'), JSON.stringify({
+      phase, attempt: 0, task: resolveTask({ id, title: id, files: ['file.txt'], checks: [['true']] }),
+      workspace: { cwd: root },
+      ...(phase === 'failed' && { outcome: { type: 'failed' } }),
+      ...fields,
+    }))
+  }
+  fixture('a-unrecoverable', 'active', directory, { group: { socket: '/invalid/socket' } })
+  const unrecoverablePath = join(directory, 'a-unrecoverable', 'state.json')
+  const unrecoverableState = readFileSync(unrecoverablePath, 'utf8')
+  fixture('abandoned', 'active')
+  fixture('bad-journal-at-startup', 'active')
+  mkdirSync(join(directory, 'bad-journal-at-startup.jsonl'))
+  fixture('bad-at-startup', 'active')
+  const corruptState = '{invalid JSON'
+  const startupStatePath = join(directory, 'bad-at-startup', 'state.json')
+  writeFileSync(startupStatePath, corruptState)
+  const queueState = join(root, '.git', 'crew-queue', 'state')
+  mkdirSync(queueState, { recursive: true })
+  writeFileSync(join(queueState, 'state.json'), JSON.stringify({
+    base: 'missing-base',
+    manifest: { tasks: [{
+      id: 'bad-at-startup', runId: 'bad-at-startup', dependsOn: [],
+      task: { id: 'bad-at-startup', title: 'bad-at-startup', files: ['file.txt'], checks: [['true']] },
+    }] },
+    reserved: { 'bad-at-startup': { base: 'missing-base' } },
+    accepted: {},
+  }))
+  fixture('bad-at-refresh', 'active', root)
+  writeFileSync(join(root, 'bad-at-refresh', 'state.json'), corruptState)
+  fixture('live', 'active')
+  fixture('finished', 'failed')
+  fixture('after-startup', 'starting', root)
+  fixture('bad-journal-at-refresh', 'starting', root)
+  mkdirSync(join(root, 'bad-journal-at-refresh.jsonl'))
+  const livePath = join(directory, 'live', 'state.json')
+  const liveState = readFileSync(livePath, 'utf8')
+  assert.match(readMonitor({ root, directory }), /queue\tabandoned\tEn ejecución/)
+  assert.equal(runState(directory, 'abandoned').read().phase, 'active')
+
+  const blood = join(root, 'blood')
+  writeFileSync(blood, `#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+printf '%s\\n' "$3" > snapshot-path
+cat "$3"
+printf '\\n'
+mv after-startup bad-at-refresh .git/crew-runs/
+mv bad-journal-at-refresh bad-journal-at-refresh.jsonl .git/crew-runs/
+for i in 1 2 3 4 5 6 7 8; do
+  sleep 1
+  if grep -q 'after-startup' "$3"; then
+    cat "$3"
+    exit 0
+  fi
+done
+exit 1
+`, { mode: 0o700 })
+  const { stdout, stderr } = await runState(directory, 'live').withOwner(() =>
+    promisify(execFile)(process.execPath, [cli, 'monitor'], {
+      cwd: root, env: { ...process.env, CREW_BLOOD: blood }, timeout: 15000,
+    }))
+  assert.equal((stdout.match(/queue\tabandoned\tInterrumpida/g) ?? []).length, 2)
+  assert.equal((stdout.match(/queue\ta-unrecoverable\tEn ejecución/g) ?? []).length, 2)
+  assert.equal((stderr.match(/No se pudo reconciliar la ejecución a-unrecoverable/g) ?? []).length, 2)
+  assert.equal(readFileSync(unrecoverablePath, 'utf8'), unrecoverableState)
+  assert.equal((stderr.match(/No se pudo reconciliar la ejecución bad-at-startup/g) ?? []).length, 2)
+  assert.match(stderr, /No se pudo reconciliar la ejecución bad-at-refresh/)
+  assert.equal((stderr.match(/No se pudo reconciliar la ejecución bad-journal-at-startup/g) ?? []).length, 2)
+  assert.match(stderr, /No se pudo reconciliar la ejecución bad-journal-at-refresh/)
+  assert.doesNotMatch(stdout, /bad-journal-at-(?:startup|refresh)/)
+  assert.equal((stdout.match(/queue\tbad-at-startup\tRequiere intervención/g) ?? []).length, 2)
+  assert.doesNotMatch(stdout, /cost\tbad-at-(?:startup|refresh)|queue\tbad-at-refresh/)
+  assert.equal(readFileSync(startupStatePath, 'utf8'), corruptState)
+  assert.equal(readFileSync(join(directory, 'bad-at-refresh', 'state.json'), 'utf8'), corruptState)
+  assert.equal((stdout.match(/queue\tlive\tEn ejecución/g) ?? []).length, 2)
+  assert.match(stdout, /queue\tafter-startup\tInterrumpida/)
+  assert.equal(runState(directory, 'after-startup').read().phase, 'interrupted')
+  assert.equal(readFileSync(livePath, 'utf8'), liveState)
+  assert.equal(existsSync(join(directory, 'finished.jsonl')), false)
+  assert.equal(existsSync(dirname(readFileSync(join(root, 'snapshot-path'), 'utf8').trim())), false)
+})
+
+test('crew monitor removes the snapshot when Blood cannot start', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-monitor-launch-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  execFileSync('git', ['init', '-q', root])
+  const temp = join(root, 'temp')
+  mkdirSync(temp)
+  await assert.rejects(promisify(execFile)(process.execPath, [cli, 'monitor'], {
+    cwd: root, env: { ...process.env, TMPDIR: temp, CREW_BLOOD: join(root, 'missing-blood') }, timeout: 15000,
+  }), error => {
+    assert.equal(error.code, 1)
+    assert.match(error.stderr, /Instalá Blood 0\.0\.26/)
+    return true
+  })
+  assert.deepEqual(readdirSync(temp), [])
+})
+
+test('crew monitor leaves a publication queued if the run finishes before ownership', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-monitor-publication-race-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  execFileSync('git', ['init', '-q', root])
+  const directory = join(root, '.git', 'crew-runs')
+  const statePath = join(directory, 'story', 'state.json')
+  mkdirSync(dirname(statePath), { recursive: true })
+  const state = {
+    phase: 'active', attempt: 1, workspace: { cwd: root },
+    task: {
+      ...resolveTask({ id: 'story', title: 'story', files: ['file.txt'], checks: [['true']] }),
+      delivery: {},
+    },
+  }
+  writeFileSync(statePath, JSON.stringify(state))
+  const queued = JSON.stringify({
+    ...state, phase: 'review', outcome: { type: 'review' },
+    publication: { stage: 'queued', status: 'pending', ci: 'pending' },
+  })
+  const preload = join(root, 'finish-run.mjs')
+  // Return the active state once, with the terminal state already on disk.
+  writeFileSync(preload, `
+import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+const read = fs.readFileSync
+fs.readFileSync = function (path, ...args) {
+  const result = read(path, ...args)
+  if (path === ${JSON.stringify(realpathSync(statePath))}) {
+    fs.writeFileSync(path, ${JSON.stringify(queued)})
+    fs.readFileSync = read
+    syncBuiltinESMExports()
+  }
+  return result
+}
+syncBuiltinESMExports()
+`)
+  const blood = join(root, 'blood')
+  writeFileSync(blood, '#!/bin/sh\ncat "$3"\n', { mode: 0o700 })
+  await promisify(execFile)(process.execPath, ['--import', preload, cli, 'monitor'], {
+    cwd: root, env: { ...process.env, CREW_BLOOD: blood }, timeout: 15000,
+  })
+  assert.equal(readFileSync(statePath, 'utf8'), queued)
+  assert.equal(existsSync(join(directory, 'story.jsonl')), false)
+})
+
+test('monitor renders a dash for malformed attempts in queue and activity rows', t => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-monitor-invalid-attempt-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const directory = join(root, '.git', 'crew-runs')
+  mkdirSync(directory, { recursive: true })
+  writeFileSync(join(directory, 'story.jsonl'), journal('story', [
+    { type: 'attempt', attempt: { toString: null } },
+    { type: 'check', command: ['node'] },
+    { type: 'verifying', stage: 'verifying', attempt: { toString: null } },
+  ]))
+  const rows = readMonitor({ root, directory }).split('\n').map(row => row.split('\t'))
+  assert.deepEqual(rows.filter(row => row[0] === 'activity').map(row => [row[1], row[3]]), [
+    ['attempt', '—'], ['check', '—'], ['verifying', '—'],
+  ])
+  const queue = rows.find(row => row[0] === 'queue' && row[1] === 'story')
+  assert.ok(queue)
+  assert.doesNotMatch(queue[6], /Intento/)
+})
+
+test('monitor keeps runs and events with malformed timestamps visible', t => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-monitor-invalid-time-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const directory = join(root, '.git', 'crew-runs')
+  mkdirSync(directory, { recursive: true })
+  const fixtures = [
+    ['number-time', { type: 'paused', time: 123 }],
+    ['object-time', { type: 'interrupted', time: { toString: null } }],
+    ['healthy', { type: 'failed' }],
+  ]
+  for (const [id, event] of fixtures) writeFileSync(join(directory, id + '.jsonl'), journal(id, [event]))
+
+  const rows = readMonitor({ root, directory }).split('\n').map(row => row.split('\t'))
+  const queue = rows.filter(row => row[0] === 'queue')
+  const activity = rows.filter(row => row[0] === 'activity')
+  assert.equal(queue[0][1], 'healthy')
+  assert.notEqual(queue[0][4], '—')
+  assert.equal(activity[0][1], 'failed')
+  assert.notEqual(activity[0][4], '—')
+  assert.deepEqual(queue.slice(1).map(row => [row[1], row[4]]), [['number-time', '—'], ['object-time', '—']])
+  assert.deepEqual(activity.slice(1).map(row => [row[1], row[4]]), [['paused', '—'], ['interrupted', '—']])
+})
+
+test('monitor keeps usage from attempts with malformed provider or model labels', t => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-monitor-invalid-label-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const directory = join(root, '.git', 'crew-runs')
+  mkdirSync(directory, { recursive: true })
+  writeFileSync(join(directory, 'story.jsonl'), journal('story', [
+    { type: 'attempt', stage: 'executing', attempt: 1, provider: { toString: null }, model: 42 },
+    { type: 'usage', input: 10, output: 5, usd: 0.1 },
+    { type: 'attempt', stage: 'executing', attempt: 2, provider: 'codex', model: { toString: null } },
+  ]))
+  assert.match(readMonitor({ root, directory }), /cost\tstory\t15 tokens registrados\tUSD 0\.1000 \(parcial\)/)
+  assert.deepEqual(usageAttempts(directory, 'story').map(({ provider, model, agent }) => [provider, model, agent]), [
+    ['—', '—', '—'],
+    ['codex', '—', 'codex'],
+  ])
+})
+
+test('monitor activity exposes only safe details from supported events', t => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-monitor-details-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const directory = join(root, '.git', 'crew-runs')
+  mkdirSync(directory, { recursive: true })
+  const secret = 'secret-value\t\n\u2028'.repeat(50)
+  writeFileSync(join(directory, 'story.jsonl'), journal('story', [
+    { type: 'attempt', attempt: 1 },
+    { type: 'activity', message: 'Codex aplicó cambios: ' + secret },
+    { type: 'activity', message: { secret } },
+    { type: 'check', command: ['node', '-e', secret] },
+    { type: 'checked', command: ['node'], output: secret },
+    { type: 'check', command: [secret] },
+    { type: 'checked', command: 'node' },
+    { type: 'check-failed', checkNumber: 2, exitCode: 1, message: secret },
+    { type: 'check-failed', checkNumber: secret, exitCode: {} },
+    { type: 'failed', message: 'Check failed: node (1)\n' + secret },
+    { type: 'failed', message: { secret } },
+    { type: 'workflow-plan', message: secret },
+    { type: 'steered', instruction: secret },
+  ]))
+  const output = readMonitor({ root, directory })
+  const rows = output.split('\n').filter(row => row.startsWith('activity\t')).map(row => row.split('\t'))
+  assert.ok(rows.every(row => row.length === 7 && row[6].length <= 120))
+  assert.doesNotMatch(output, /secret-value|\u2028/)
+  assert.deepEqual(rows.slice(1).map(row => row[6]), [
+    'Codex aplicó cambios', '—', 'Control con node', 'Control exitoso con node',
+    'Control', 'Control exitoso', 'Control 2 falló (código 1)', 'Control fallido',
+    'Falló un control de la ejecución', 'Falló la ejecución', '—', '—',
+  ])
+})
+
+test('monitor skips complete journal records without a string event type', t => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-monitor-invalid-event-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const directory = join(root, '.git', 'crew-runs')
+  const queue = join(root, '.git', 'crew-queue')
+  mkdirSync(directory, { recursive: true })
+  mkdirSync(queue, { recursive: true })
+  writeFileSync(join(directory, 'story.jsonl'), journal('story', [
+    { type: 'attempt', attempt: 1 },
+    { type: 42, stage: 'reviewing' },
+    { type: 'check', command: ['node'] },
+    {},
+  ]) + 'null\n')
+  writeFileSync(join(queue, 'story.jsonl'), journal('story', [
+    { type: 'queue-active' },
+    { type: {} },
+  ]))
+
+  const output = readMonitor({ root, directory })
+  assert.match(output, /queue\tstory\tEn ejecución\tVerificación/)
+  const activity = output.split('\n').filter(row => row.startsWith('activity\t'))
+  assert.deepEqual(activity.map(row => row.split('\t')[1]), ['attempt', 'check', 'queue-active'])
 })

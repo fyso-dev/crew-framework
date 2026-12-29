@@ -76,6 +76,43 @@ function inboxEventKey(queue, runId, { transition = false } = {}) {
       `Issue key: ${task.key}\nIssue URL: ${task.url}\nIssue description: ${task.description}`) return task.key
 }
 
+const providerActivity = new Set([
+  'Codex inició la tarea', 'Codex terminó la tarea',
+  'Ejecutando un comando', 'Comando completado', 'Comando con error',
+  'Claude inició la tarea', 'Claude está editando archivos', 'Claude terminó la tarea',
+])
+const checkExecutables = new Set(['bash', 'git', 'make', 'node', 'npm', 'npx', 'pnpm', 'pytest', 'python', 'python3', 'sh', 'true', 'yarn'])
+
+export function monitorEventDetail({ type, message, command, checkNumber, exitCode }) {
+  // Only render known labels and numeric metadata. Arguments, paths, output
+  // and arbitrary error messages can contain credentials or private context.
+  switch (type) {
+    case 'activity':
+      if (providerActivity.has(message)) return message
+      if (typeof message !== 'string') return
+      if (message.startsWith('Codex aplicó cambios: ')) return 'Codex aplicó cambios'
+      if (message.startsWith('Claude inició la tarea · ')) return 'Claude inició la tarea'
+      return
+    case 'check':
+    case 'checked': {
+      const label = type === 'checked' ? 'Control exitoso' : 'Control'
+      const executable = Array.isArray(command) ? command[0] : undefined
+      return checkExecutables.has(executable) ? label + ' con ' + executable : label
+    }
+    case 'check-failed':
+      return Number.isSafeInteger(checkNumber) && checkNumber > 0 && Number.isSafeInteger(exitCode)
+        ? `Control ${checkNumber} falló (código ${exitCode})` : 'Control fallido'
+    case 'failed':
+      if (message === 'No changes to review') return 'No hay cambios para revisar'
+      if (message === 'Candidate changed during verification') return 'El candidato cambió durante la verificación'
+      if (message === 'Failed to prepare worktree') return 'No se pudo preparar el worktree'
+      if (typeof message === 'string' && /^(?:Check failed: |Check [0-9]+ (?:failed |could not complete ))/.test(message)) {
+        return 'Falló un control de la ejecución'
+      }
+      return 'Falló la ejecución'
+  }
+}
+
 function display(directory, event, { details = false } = {}) {
   const { time, id, type, title, files, branch, cwd, command, message } = event
   const transition = type.startsWith('queue-')
@@ -166,7 +203,8 @@ export function events(directory, id) {
     // A writer may still be appending the last event.
     return readFileSync(pathFor(directory, id), 'utf8').split('\n').slice(0, -1).flatMap(line => {
       try {
-        return [JSON.parse(line)]
+        const event = JSON.parse(line)
+        return typeof event?.type === 'string' && event.type ? [event] : []
       } catch {
         // An interrupted append can leave a partial JSON record before the next event.
         return []
@@ -190,8 +228,8 @@ export function runIds(directory) {
   return [...new Set(ids)].sort()
 }
 
-export function latestPhase(directory, id) {
-  const type = phaseEvent(events(directory, id))?.type
+export function latestPhase(directory, id, history = events(directory, id)) {
+  const type = phaseEvent(history)?.type
   return active.has(type) ? 'active' : type
 }
 

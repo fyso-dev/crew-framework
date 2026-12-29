@@ -141,7 +141,9 @@ function matchesInspection(directory, runId, reservation, run, publication) {
     isDeepStrictEqual(inspection.result, inspectionResult(publication))
 }
 
-function rows({ directory, root }, state, selectedBase, { includeRunConflict = false } = {}) {
+function rows({ directory, root }, state, selectedBase, {
+  includeRunConflict = false, allowUnreadableReservations = false,
+} = {}) {
   const bases = new Map()
   function resolveBase(ref) {
     if (!bases.has(ref)) {
@@ -157,6 +159,7 @@ function rows({ directory, root }, state, selectedBase, { includeRunConflict = f
   const accepted = new Map()
   const { tasks } = state.manifest
   const phases = new Map()
+  const unreadable = new Set()
   const publications = new Map()
   const blockedByCI = new Set()
   const needsInspection = new Set()
@@ -164,42 +167,54 @@ function rows({ directory, root }, state, selectedBase, { includeRunConflict = f
     const { id, runId } = entry
     const baseRef = entryBase(state, runId)
     const reservation = state.reserved[runId]
-    const run = runState(directory, runId).read()
-    const runPhase = phase(directory, entry, reservation, run)
-    phases.set(id, runPhase)
-    const publication = publicationStatus(run)
-    if (publication && reservation && runPhase === 'review') {
-      publications.set(id, publication)
-      const { base: target, requiredChecks } = run.task.delivery
-      const pr = run.delivery?.pr
-      const ciAccepted = publication.ci === 'passed' ||
-        (publication.ci === 'none' && !requiredChecks?.length)
-      if (publication.status !== 'merged') continue
-      if (!ciAccepted) blockedByCI.add(id)
-      if (!matchesInspection(directory, runId, reservation, run, publication)) needsInspection.add(id)
-      if (!needsInspection.has(id) && publication.humanMergeVerified === true &&
-          pr?.sha && pr.sha === run.delivery.sha && pr.base === target &&
-          baseRef === 'refs/heads/' + target &&
-          ciAccepted &&
-          /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(publication.mergeSha ?? '')) {
-        let merge
-        try {
-          merge = commit(root, publication.mergeSha)
-        } catch {
-          // The configured local base may still need to be updated.
+    let runPhase, publication, acceptedSha
+    let ciBlocked = false
+    let inspectionMissing = false
+    try {
+      const run = runState(directory, runId).read()
+      runPhase = phase(directory, entry, reservation, run)
+      if (reservation && runPhase === 'review') {
+        publication = publicationStatus(run)
+        if (publication?.status === 'merged') {
+          const { base: target, requiredChecks } = run.task.delivery
+          const pr = run.delivery?.pr
+          ciBlocked = publication.ci !== 'passed' &&
+            (publication.ci !== 'none' || Boolean(requiredChecks?.length))
+          inspectionMissing = !matchesInspection(directory, runId, reservation, run, publication)
+          if (!inspectionMissing && publication.humanMergeVerified === true &&
+              pr?.sha && pr.sha === run.delivery.sha && pr.base === target &&
+              baseRef === 'refs/heads/' + target &&
+              !ciBlocked &&
+              /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(publication.mergeSha ?? '')) {
+            let merge
+            try {
+              merge = commit(root, publication.mergeSha)
+            } catch {
+              // The configured local base may still need to be updated.
+            }
+            const historicalBase = resolveBase(baseRef)
+            if (historicalBase && merge === publication.mergeSha?.toLowerCase() &&
+                includesCommit(root, historicalBase, merge) &&
+                matchesReview(root, merge, reservation, run, pr.sha)) acceptedSha = merge
+          }
+        } else if (!publication) {
+          const sha = state.accepted[runId]
+          const historicalBase = sha && resolveBase(baseRef)
+          if (historicalBase && includesCommit(root, historicalBase, sha) &&
+              matchesReview(root, sha, reservation, run)) acceptedSha = sha
         }
-        const historicalBase = resolveBase(baseRef)
-        if (historicalBase && merge === publication.mergeSha?.toLowerCase() && includesCommit(root, historicalBase, merge) &&
-            matchesReview(root, merge, reservation, run, pr.sha)) accepted.set(id, merge)
       }
+    } catch (error) {
+      if (!allowUnreadableReservations || !reservation) throw error
+      unreadable.add(id)
+      phases.set(id, 'intervention')
       continue
     }
-    const sha = state.accepted[runId]
-    if (sha && reservation && runPhase === 'review') {
-      const historicalBase = resolveBase(baseRef)
-      if (historicalBase && includesCommit(root, historicalBase, sha) &&
-          matchesReview(root, sha, reservation, run)) accepted.set(id, sha)
-    }
+    phases.set(id, runPhase)
+    if (publication) publications.set(id, publication)
+    if (ciBlocked) blockedByCI.add(id)
+    if (inspectionMissing) needsInspection.add(id)
+    if (acceptedSha) accepted.set(id, acceptedSha)
   }
   return tasks.map(entry => {
     const { id, revision, runId, dependsOn } = entry
@@ -227,7 +242,9 @@ function rows({ directory, root }, state, selectedBase, { includeRunConflict = f
       status = 'accepted'
       reason = accepted.get(id)
     } else if (runPhase === 'intervention') {
-      reason = 'La ejecución no coincide con la reserva'
+      reason = unreadable.has(id)
+        ? 'No se pudo leer el estado de la ejecución reservada'
+        : 'La ejecución no coincide con la reserva'
     } else if (runPhase === 'review') {
       reason = state.accepted[runId]
         ? 'El commit registrado ya no está en la base o no coincide con el candidato revisado'
@@ -392,10 +409,12 @@ export async function refreshQueueStatus(options, { allowMissing = false } = {})
   await refreshPublications({ ...options, ids, force: true })
 }
 
-export function queueStatus(options, { allowMissing = false, includeRunConflict = false } = {}) {
+export function queueStatus(options, {
+  allowMissing = false, includeRunConflict = false, allowUnreadableReservations = false,
+} = {}) {
   const store = stores(options.directory).state
   const state = allowMissing ? store.read() : knownQueue(store)
-  return state ? rows(options, state, undefined, { includeRunConflict }) : []
+  return state ? rows(options, state, undefined, { includeRunConflict, allowUnreadableReservations }) : []
 }
 
 export async function acceptQueue({ directory, root }, id, sha) {

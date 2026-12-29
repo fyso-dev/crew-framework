@@ -97,7 +97,7 @@ fn draw(s: Monitor, mut v: ui.View<Msg>) {
                             }
                         }
                     }
-                    if cells.len() == 7 && cells[0] == "queue" && selected == "queue" && cells[6] != "—" && !cells[6].is_empty() {
+                    if cells.len() == 7 && (cells[0] == "queue" || cells[0] == "activity") && cells[0] == selected && cells[6] != "—" && !cells[6].is_empty() {
                         v.text("reason-$i", cells[6], muted)
                     }
                     if cells.len() == 4 && cells[0] == "cost" && selected == "cost" {

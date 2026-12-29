@@ -798,7 +798,7 @@ También podés usar `node /ruta/a/crew-factory/bin/crew.js monitor` desde ese
 repositorio. Si Blood está fuera del `PATH`, indicá la ruta al ejecutable
 con `CREW_BLOOD`.
 
-- **Cola actual** muestra las tareas activas arriba, con la etapa y el intento
+- **Cola actual** es la pestaña inicial. Muestra las tareas activas arriba, con la etapa y el intento
   actuales y las etapas agrupadas por tarea. Incluye otras ejecuciones abiertas.
   En workflows, el conteo de implementación usa los despachos registrados.
   En tareas simples, cuenta los intentos con actividad del proveedor, consumo
@@ -810,27 +810,35 @@ con `CREW_BLOOD`.
   ejecución activa conserva su propia fila.
   Si todavía no existe una cola, la sección de cola queda vacía. Una base Git
   inválida puede dejar tareas pendientes como bloqueadas.
-- **Actividad** muestra hasta 100 eventos recientes de la cola y las
-  ejecuciones, agrupados por tarea. Cada control simple muestra
+- **Actividad** lee los diarios completos y muestra hasta los 100 eventos
+  más recientes de la cola y las ejecuciones, agrupados por tarea. Cada control simple muestra
   **Verificación** y el intento que lo precedió en el diario. Si falta esa
-  evidencia, las celdas quedan con una raya.
+  evidencia, las celdas quedan con una raya. Debajo de cada evento compatible
+  muestra un detalle breve del proveedor, del control o del fallo, a partir
+  de etiquetas conocidas y datos numéricos del control. Omite los registros
+  sin un tipo de evento válido y muestra una raya para fechas inválidas.
 - **Costos** muestra los tokens registrados y las estimaciones USD informadas
   por los proveedores. La caché ya está incluida en la entrada. Los totales
-  muestran la cobertura del costo y cuántas ejecuciones tienen datos de tokens
-  incompletos. Cada fila con un subtotal de tokens indica si faltan campos o
+  muestran la cobertura del costo y, cuando hay datos de tokens incompletos,
+  cuántas ejecuciones están afectadas. Cada fila con un subtotal de tokens indica si faltan campos o
   sesiones enteras. Ante un intento simple silencioso con despacho ambiguo, una
   pausa por `worker-launch-unconfirmed` o una recuperación que registre una
   interrupción con el despacho sin confirmar, la fila conserva el subtotal
   registrado e indica cobertura de tokens indeterminada. La cobertura incluye
   ejecuciones con sesiones contabilizables o despachos ambiguos. Los fallos
-  de preparación sin sesiones conservan su fila y su desenlace.
+  de preparación sin sesiones muestran su desenlace en **Cola actual**.
   Los valores ausentes se muestran como desconocidos.
 
-Crew genera una instantánea local al iniciar y cada 5 s. Hacé clic en
-**Actualizar** para que la ventana vuelva a leerla. La vista usa el estado
-persistido del repositorio y puede mostrar una CI o una ejecución
-desactualizada hasta que otro comando actualice ese estado. La lectura de Crew
-es local y no recupera ejecuciones, refresca PR ni lanza agentes.
+Crew reconcilia localmente las ejecuciones huérfanas en estado activo o
+inicial antes de generar cada instantánea, al iniciar y cada 5 s. Las
+ejecuciones con supervisor activo y las publicaciones pendientes siguen su
+curso. Si una recuperación falla, Crew avisa en la terminal y sigue con las
+demás ejecuciones. Si un estado o diario no se puede leer, la instantánea
+omite los detalles de esa ejecución. Si el monitor no puede clasificar una
+reserva con el estado o el diario disponible, la muestra como **Requiere
+intervención** y conserva las demás filas y el total de la cola. Hacé clic en
+**Actualizar** para que la ventana vuelva a leer la instantánea. El monitor
+no consulta PR ni lanza agentes.
 
 Si falla la lectura inicial o falta el ejecutable de Blood, el comando termina
 con un error en la terminal. Si falla una actualización, Crew avisa en la

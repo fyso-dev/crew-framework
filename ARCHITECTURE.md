@@ -30,7 +30,7 @@ Si se interrumpió la verificación o el worker de reparación quedó pausado o 
 
 `crew status` muestra una fila por ejecución: la publicación con estado, CI, motivo y enlace al PR, o el evento terminal o último evento con etapa, proveedor, modelo e intento registrados. Un `workflow-plan` activo puede ocupar varias líneas. Estado, eventos y checkpoints quedan en el Git común. El consumo se agrupa por proveedor, modelo y rol. El costo estimado en USD puede ser parcial o desconocido.
 
-`crew monitor` lee la cola, las etapas, el consumo y hasta 100 eventos del Git común, sin recuperar ejecuciones ni consultar PR. Actividad asocia cada control simple con su intento previo cuando está registrado. Node guarda una instantánea cada 5 s. Blood 0.0.26 la lee en macOS al abrir o pulsar **Actualizar**.
+`crew monitor` reconcilia ejecuciones huérfanas en `active` o `starting` bajo el lock, al abrir y cada 5 s. Informa fallos y omite ejecuciones con estado o diario ilegible. Muestra hasta 100 eventos válidos del Git común, con detalles seguros e intentos de controles simples. Blood 0.0.26 lee la instantánea en macOS al abrir o pulsar **Actualizar**. Sin consultas a PR.
 
 ## Inbox, cola y publicación
 

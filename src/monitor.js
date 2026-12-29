@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { events, inboxKey, latestPhase, queueDirectory, runIds } from './events.js'
+import { events, inboxKey, latestPhase, monitorEventDetail, queueDirectory, runIds } from './events.js'
 import { queueStatus } from './queue.js'
 import { publicationStatus } from './publication.js'
 import { runState } from './run-state.js'
@@ -23,7 +23,11 @@ const stageLabels = {
   planning: 'Planificación', executing: 'Implementación', verifying: 'Verificación',
   reviewing: 'Revisión', inspected: 'Inspección',
 }
-const stageName = stage => stageLabels[stage] ?? stage
+const validStage = stage => typeof stage === 'string' && stage.trim().length > 0
+function stageName(stage) {
+  if (!validStage(stage)) return '—'
+  return Object.hasOwn(stageLabels, stage) ? stageLabels[stage] : stage
+}
 const stageEvents = {
   planning: 'planning', attempt: 'executing', verifying: 'verifying', reviewing: 'reviewing',
 }
@@ -31,13 +35,14 @@ const pauseReasons = {
   operator: 'Pausa solicitada por el operador',
   'worker-spawn-failed': 'No se pudo iniciar el worker',
 }
+const validAttempt = attempt => Number.isSafeInteger(attempt) && attempt > 0
 
 function simpleCheckAttempts(history) {
   const checks = new Map()
   let attempt
   for (const event of history) {
     if (event.type === 'attempt') attempt = event.stage === undefined ? event.attempt : undefined
-    if (attempt != null && event.type === 'check' && Array.isArray(event.command)) checks.set(event, attempt)
+    if (validAttempt(attempt) && event.type === 'check' && Array.isArray(event.command)) checks.set(event, attempt)
   }
   return checks
 }
@@ -48,11 +53,12 @@ export function taskStages(history, dispatched = workerDispatches(history), chec
   for (const event of history) {
     const checkAttempt = checks.get(event)
     const started = checkAttempt != null ? 'verifying' : stageEvents[event.type]
-    const stage = event.stage ?? started
-    if (!stage) continue
+    const recorded = event.stage === undefined ? started : event.stage
+    if (recorded === undefined) continue
+    const stage = validStage(recorded) ? recorded : null
     attempt = checkAttempt ?? event.attempt
     const attempts = stages.get(stage) ?? new Set()
-    if (started === stage && attempt != null &&
+    if (started === stage && validAttempt(attempt) &&
         (event.type !== 'attempt' || dispatched.has(event))) attempts.add(attempt)
     stages.set(stage, attempts)
     current = stage
@@ -75,7 +81,7 @@ function hasUnconfirmedDispatch(history, dispatched) {
       if (pending) return true
       pending = event.stage === undefined && !dispatched.has(event)
     } else if (pending && event.type === 'failed') {
-      const message = event.message ?? ''
+      const message = typeof event.message === 'string' ? event.message : ''
       if (message !== 'Failed to prepare worktree' &&
           message !== 'El checkout inicial está incompleto o tiene cambios' &&
           message !== 'La rama del worktree interrumpido ya se usa o cambió de commit' &&
@@ -92,7 +98,15 @@ const amount = value => Number.isFinite(value) ? `USD ${value.toFixed(4)}` : 'Si
 const cell = value => String(value ?? '—').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ')
 const line = (...cells) => cells.map(cell).join('\t')
 const date = new Intl.DateTimeFormat('es-AR', {dateStyle:'short',timeStyle:'short'})
-const time = value => Number.isFinite(Date.parse(value)) ? date.format(new Date(value)) : '—'
+const timestamp = value => {
+  const parsed = typeof value === 'string' ? Date.parse(value) : NaN
+  return Number.isFinite(parsed) ? parsed : -Infinity
+}
+const newestFirst = (a, b) => timestamp(b.time) - timestamp(a.time)
+const time = value => {
+  const parsed = timestamp(value)
+  return Number.isFinite(parsed) ? date.format(parsed) : '—'
+}
 
 export function formatFactoryMonitor(root, rows, runs, activity, at = new Date()) {
   const queueByRun = new Map(rows.filter(row => row.runId && !row.runConflict).map(row => [row.runId, row]))
@@ -113,7 +127,7 @@ export function formatFactoryMonitor(root, rows, runs, activity, at = new Date()
   const taskLines = ({ id, revision, task, status, reason, run }) => [
     line('queue', inboxKey({ id, revision, task }) ?? id, formatStatus(status),
       stageName(run?.stage), time(run?.time), spend(run), [
-        run?.attempt != null && (run.preparing && running.has(status) ? 'Preparando intento ' : 'Intento ') + run.attempt,
+        validAttempt(run?.attempt) && (run.preparing && running.has(status) ? 'Preparando intento ' : 'Intento ') + run.attempt,
         reason || run?.reason,
       ].filter(Boolean).join(' · ')),
     ...(run?.stages?.length ? [line('stages', ...run.stages.map(({stage, attempts}) =>
@@ -146,7 +160,8 @@ export function formatFactoryMonitor(root, rows, runs, activity, at = new Date()
     line('section', 'activity', 'Actividad reciente', 'Eventos de la cola y las ejecuciones'),
     ...[...groupedActivity].flatMap(([task, events]) => [
       line('section', 'activity', typeof task === 'string' ? task : inboxKey(task) ?? task.id, ''),
-      ...events.map(event => line('activity', event.type, stageName(event.stage), event.attempt != null ? `Intento ${event.attempt}` : '—', time(event.time), '—')),
+      ...events.map(event => line('activity', event.type, stageName(event.stage),
+        validAttempt(event.attempt) ? `Intento ${event.attempt}` : '—', time(event.time), '—', monitorEventDetail(event))),
     ]),
   ].join('\n')
 }
@@ -154,19 +169,24 @@ export function formatFactoryMonitor(root, rows, runs, activity, at = new Date()
 export function readMonitor({root, directory}) {
   const activity = []
   const runs = runIds(directory).flatMap(id => {
-    const history = events(directory, id)
+    let state, history
+    try {
+      state = runState(directory, id).read()
+      history = events(directory, id)
+    } catch {
+      return []
+    }
     const latest = history.at(-1)
-    const state = runState(directory, id).read()
     if (!latest && !state) return []
     const checks = simpleCheckAttempts(history)
     activity.push(...history.map(event => checks.has(event)
-      ? { ...event, id, stage: event.stage ?? 'verifying', attempt: checks.get(event) }
+      ? { ...event, id, stage: event.stage === undefined ? 'verifying' : event.stage, attempt: checks.get(event) }
       : { ...event, id }))
     const dispatched = workerDispatches(history)
     const unconfirmedDispatch = hasUnconfirmedDispatch(history, dispatched)
     const usage = usageAttempts(directory, id, history, dispatched)
     const priced = usage.filter(event => Number.isFinite(event.usd))
-    const phase = publicationStatus(state)?.status ?? state?.phase ?? latestPhase(directory, id)
+    const phase = publicationStatus(state)?.status ?? state?.phase ?? latestPhase(directory, id, history)
     const tokenRows = usage.filter(event => Number.isFinite(event.input) || Number.isFinite(event.output))
     const progress = taskStages(history, dispatched, checks)
     return [{
@@ -182,19 +202,22 @@ export function readMonitor({root, directory}) {
       tokens:tokenRows.length
         ? tokenRows.reduce((sum, row) => sum + (row.input ?? 0) + (row.output ?? 0), 0) : null,
     }]
-  }).sort((a, b) => (b.time ?? '').localeCompare(a.time ?? ''))
+  }).sort(newestFirst)
   const queue = queueDirectory(directory)
   for (const id of runIds(queue)) activity.push(...events(queue, id).map(event => ({ ...event, id })))
-  activity.sort((a, b) => String(b.time).localeCompare(String(a.time)))
-  const rows = queueStatus({directory, root}, { allowMissing: true, includeRunConflict: true })
+  activity.sort(newestFirst)
+  const rows = queueStatus({directory, root}, {
+    allowMissing: true, includeRunConflict: true, allowUnreadableReservations: true,
+  })
   return formatFactoryMonitor(root, rows, runs, activity)
 }
 
-export async function startMonitor(project) {
+export async function startMonitor(project, reconcile) {
   const directory = await mkdtemp(join(tmpdir(), 'crew-factory-monitor-'))
   const snapshot = join(directory, 'snapshot.txt')
   const packageDir = new URL('./monitor-ui/', import.meta.url)
   const update = async () => {
+    await reconcile?.()
     await writeFile(snapshot + '.next', readMonitor(project), {mode:0o600})
     await rename(snapshot + '.next', snapshot)
   }
