@@ -227,8 +227,10 @@ export async function runQueue(options, manifest, { once = false } = {}) {
   }, { wait: false })
 }
 
-export function queueStatus(options) {
-  const state = knownQueue(stores(options.directory).state)
+export function queueStatus(options, {allowEmpty = false} = {}) {
+  const store = stores(options.directory).state
+  const state = allowEmpty ? store.read() : knownQueue(store)
+  if (!state) return []
   return rows(options, state, commit(options.root, state.base))
 }
 

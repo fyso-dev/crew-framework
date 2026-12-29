@@ -19,6 +19,7 @@ Uso: crew <comando>
   status             Mostrar el último evento de cada ejecución
   usage [id] [--watch]  Ver tokens y costos informados por tarea y modelo
   watch [id]         Seguir todas las ejecuciones o una por ID
+  monitor            Abrir la cola, el avance y los costos en una ventana
   approve <id>       Aprobar el plan e iniciar la implementación
   pause <id>         Solicitar una pausa
   steer <id> <texto> Guardar una instrucción para el próximo intento
@@ -40,7 +41,7 @@ async function main(args) {
     return console.log(JSON.parse(readFileSync(manifest, 'utf8')).version)
   }
   const arity = new Map([
-    ['run', [2]], ['status', [1]], ['usage', [1, 2, 3]], ['watch', [1, 2]], ['pause', [2]],
+    ['run', [2]], ['status', [1]], ['usage', [1, 2, 3]], ['watch', [1, 2]], ['monitor', [1]], ['pause', [2]],
     ['queue', [2, 3, 4]], ['steer', [3]], ['resume', [2]], ['approve', [2]], ['diff', [2]],
   ])
   if (!arity.get(command)?.includes(args.length)) throw Error('Uso inválido. Consultá crew --help.')
@@ -49,6 +50,11 @@ async function main(args) {
   const directory = resolve(gitPath('--git-common-dir'), 'crew-runs')
   if (command === 'usage') return showUsage(directory, args.slice(1))
   const root = gitPath('--show-toplevel')
+  if (command === 'monitor') {
+    const { startMonitor } = await import('../src/monitor.js')
+    process.exitCode = await startMonitor({root, directory})
+    return
+  }
   if (command === 'queue') {
     const options = { directory, root, agent: runAgent }
     const [, subcommand, value, flag] = args

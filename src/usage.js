@@ -23,10 +23,9 @@ export function recordUsage(log, provider, event) {
   })
 }
 
-function attempts(directory, id) {
+export function usageAttempts(directory, id, history = events(directory, id)) {
   const rows = []
   let current
-  const history = events(directory, id)
   const legacy = !history.some(event => ['planning', 'attempt'].includes(event.type))
   for (const event of history) {
     if (['planning', 'attempt', 'reviewing'].includes(event.type) || (legacy && event.type === 'plan')) {
@@ -54,7 +53,7 @@ function attempts(directory, id) {
 
 export function usageReport(directory, id) {
   const ids = id ? [id] : runIds(directory)
-  const rows = ids.flatMap(run => attempts(directory, run))
+  const rows = ids.flatMap(run => usageAttempts(directory, run))
   if (!rows.length) return 'Sin intentos registrados.'
   const format = value => value == null ? '—' : number.format(value)
   const money = value => value == null ? '—' : value.toFixed(4)

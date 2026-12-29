@@ -214,3 +214,20 @@ un manifiesto editado, reiniciá la cola. Cambiar el contrato o la revisión de
 una dependencia requiere una revisión nueva para la tarea afectada. Las
 reservas y aceptaciones se conservan bajo `crew-queue/` en el directorio Git
 común.
+
+## Monitor nativo
+
+En macOS, instalá [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26)
+y las herramientas de línea de comandos de Xcode. Desde el repositorio que querés seguir, ejecutá:
+
+```sh
+crew monitor
+```
+
+Desde este checkout también podés usar `node bin/crew.js monitor`. Si Blood no
+está en el `PATH`, indicá su ruta con `CREW_BLOOD`.
+
+El monitor abre en **Cola actual** con las tareas en ejecución arriba, su
+etapa actual resaltada y las demás etapas agrupadas debajo. **Actividad**
+agrupa por tarea los eventos de `crew watch`. **Costos** muestra el consumo
+registrado por `crew usage`. Actualizá la ventana con **Actualizar**.
