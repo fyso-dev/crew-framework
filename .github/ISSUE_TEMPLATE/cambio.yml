@@ -1,0 +1,30 @@
+name: Cambio
+description: Pedir un cambio que Crew Factory pueda planificar
+body:
+  - type: textarea
+    id: problema
+    attributes:
+      label: Problema
+      description: Qué no se puede hacer hoy y a quién afecta.
+    validations:
+      required: true
+  - type: textarea
+    id: resultado
+    attributes:
+      label: Resultado esperado
+      description: Qué tiene que ser cierto cuando esté resuelto. Usá criterios que se puedan comprobar.
+    validations:
+      required: true
+  - type: textarea
+    id: restricciones
+    attributes:
+      label: Restricciones
+      description: Qué no puede cambiar y qué queda fuera de alcance.
+  - type: textarea
+    id: preguntas
+    attributes:
+      label: Preguntas abiertas
+      description: Decisiones que todavía necesitan una persona.
+  - type: markdown
+    attributes:
+      value: Una persona agrega la etiqueta `crew-ready` cuando el pedido está listo para la factory.

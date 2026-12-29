@@ -7,7 +7,8 @@
 plugins: ["./llmlint.yml"]
 
 files:
-  include: ["bin/**", "src/**", "test/**", "tasks/**", "*.md", "package.json"]
+  include: ["bin/**", "src/**", "scripts/**", "evals/**", "test/**", "tasks/**", "docs/changes/**", "*.md", "package.json"]
+  exclude: ["docs/changes/_template/**"]
 
 oneharness:
   config: ["./oneharness.toml"]
@@ -49,3 +50,21 @@ rules:
       current behavior or roadmap status contradicts what the change implements.
     relevance: the change adds, completes or removes a capability
     files: *code
+
+  - name: tests_are_not_weakened
+    agent: change
+    description: |
+      The change does not delete, skip or loosen a test or eval check that
+      covered behavior the project still supports. Replacing one with an
+      equivalent or stricter check is allowed.
+    files:
+      include: ["test/**", "evals/**"]
+
+  - name: change_follows_its_plan
+    agent: change
+    description: |
+      The changed code implements the plan.md added or edited in this change,
+      and touches no file outside it unless plan.md explains the deviation.
+    relevance: the change adds or edits a docs/changes/*/plan.md
+    files:
+      include: ["docs/changes/**", "bin/**", "src/**", "scripts/**", "test/**"]

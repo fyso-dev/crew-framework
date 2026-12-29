@@ -142,6 +142,41 @@ siendo un control aparte.
 factory. No los incluyas en `files` de una tarea de Crew y revisá a mano cualquier cambio.
 llmlint usa las reglas del checkout actual.
 
+### Auditoría semanal
+
+```sh
+npm run audit:issues               # Simula: audita y muestra las issues que crearía
+npm run audit:issues -- --publish  # Crea las issues en GitHub
+npm run audit:schedule -- install  # Programa la publicación semanal en macOS
+npm run audit:schedule -- status
+npm run audit:schedule -- uninstall
+```
+
+`audit:issues` repite las reglas que fallan y solo informa las que fallan dos
+veces. Crea una issue por regla con la etiqueta `crew-audit` y no duplica las que
+siguen abiertas. Una persona confirma el hallazgo y agrega `crew-ready` para que
+la factory lo tome. La simulación también consume tokens.
+
+La tarea programada corre los lunes a las 9 y audita `origin/main` desde un clon
+propio. Requiere que la máquina tenga sesión iniciada en Codex y GitHub.
+
+### Evals
+
+```sh
+npm run evals:validate             # Comprueba los casos, sin consumir tokens
+npm run evals -- --case <id>       # Ejecuta un caso con el modelo predeterminado
+```
+
+Los evals miden si la factory sigue resolviendo tareas conocidas al cambiar un
+modelo o un prompt. [evals/README.md](evals/README.md) describe los casos y las
+opciones.
+
+### Registro de cambios
+
+`npm run change:record -- <id>` exporta el plan aprobado de una ejecución para
+versionarlo con el cambio. [docs/changes/README.md](docs/changes/README.md)
+describe el recorrido desde la intención hasta el plan.
+
 ## Cola local de tareas
 
 Guardá un manifiesto JSON local de confianza. Cada entrada incluye un ID
