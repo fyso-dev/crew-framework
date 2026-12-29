@@ -124,7 +124,7 @@ function readRun(directory, id, history = events(directory, id), dispatched) {
       if (event.type !== 'paused' || !reviewDecided) current.status = event.type
     } else if (current && event.type === 'workflow-plan') {
       current.status = 'plan listo'
-    } else if (current && event.type === 'review' && ['en curso', 'check'].includes(current.status)) {
+    } else if (current && ['review', 'completed'].includes(event.type) && ['en curso', 'check'].includes(current.status)) {
       current.status = event.type
     }
   }

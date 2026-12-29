@@ -226,3 +226,7 @@ test('rejects shared ownership, unowned files and uncovered criteria', () => {
 test('a fence on a list marker line is an error instead of a silent serial plan', () => {
   assert.throws(() => parseBlockPlan('- ```crew-blocks\n  {}\n  ```'), { message: 'El plan de bloques es inválido' })
 })
+
+test('a written null is not an absent plan', () => {
+  assert.throws(() => parseBlockPlan('```crew-blocks\nnull\n```'), { message: 'El plan de bloques es inválido' })
+})

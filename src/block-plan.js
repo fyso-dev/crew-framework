@@ -93,12 +93,16 @@ export function parseBlockPlan(text) {
     return null
   }
   if (plans.length > 1 || unclosed || fence?.lines) throw new Error(INVALID_PLAN)
+  let plan
   try {
-    return JSON.parse(plans[0].join('\n'))
+    plan = JSON.parse(plans[0].join('\n'))
   } catch {
     // The parser message quotes the plan, so it is not propagated.
     throw new Error(INVALID_PLAN)
   }
+  // Null means that there is no fence, so a written null cannot stand for a plan.
+  if (plan === null) throw new Error(INVALID_PLAN)
+  return plan
 }
 
 // Path segments as a case and normalization insensitive file system would compare them.

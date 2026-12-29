@@ -53,6 +53,12 @@ process.stdin.on('end', async () => {
   if (scenario === 'barrier' && ['A-1', 'B-1'].includes(task.id)) await until(() => started('A-1') && started('B-1'))
   if (scenario === 'hold' && !fs.existsSync(dir + '/release')) await until(() => fs.existsSync(dir + '/release'))
   if (scenario === 'scope' && task.id === 'A-1') fs.writeFileSync('b.txt', 'stolen')
+  if (scenario === 'escape' && task.id === 'A-1') {
+    fs.unlinkSync('a.txt')
+    fs.symlinkSync(dir + '/repo/a.txt', 'a.txt')
+    trace({ role: 'end', id: task.id })
+    return done()
+  }
   for (const file of task.files) {
     const broken = (scenario === 'local-failure' && task.id === 'A-1' && launches === 0) || scenario === 'always-broken'
     const inputs = file === 'c.txt' ? fs.readFileSync('a.txt', 'utf8') + fs.readFileSync('b.txt', 'utf8') : ''
@@ -84,6 +90,7 @@ function fixture(t, { blocks = abc, integration = [2], plan, policy = {}, workfl
   const quick = name => [process.execPath, '-e', `
 const fs = require('node:fs')
 fs.appendFileSync(process.env.BLOCKS_TEST + '/checks', '${name}\\n')
+if (process.env.BLOCKS_SCENARIO === 'hold-check' && !fs.existsSync(process.env.BLOCKS_TEST + '/release')) setTimeout(() => {}, 30000)
 if (fs.readFileSync('${name}.txt', 'utf8').startsWith('broken')) process.exit(7)`]
   const common = [process.execPath, '-e', `
 const fs = require('node:fs')
@@ -122,6 +129,19 @@ if (process.env.BLOCKS_SCENARIO === 'common-failure' && !fs.readFileSync('a.txt'
     state: () => JSON.parse(readFileSync(join(runs, 'flow', 'state.json'), 'utf8')),
     events: () => readFileSync(join(runs, 'flow.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)),
     child: id => JSON.parse(readFileSync(join(runs, 'flow', 'blocks', id, 'state.json'), 'utf8')),
+    // Rewinds the records to the moment before Crew could confirm the dispatch.
+    forgetLaunch(id) {
+      const directory = join(runs, 'flow', 'blocks')
+      const receipt = readdirSync(join(directory, id), { recursive: true }).map(name => join(directory, id, name))
+        .find(file => file.endsWith('.json') && JSON.parse(readFileSync(file, 'utf8')).status === 'dispatched')
+      const record = JSON.parse(readFileSync(receipt, 'utf8'))
+      writeFileSync(receipt, JSON.stringify({ ...record, status: 'launching' }))
+      const { workerAttempts, ...state } = f.child(id)
+      state.checkpoint.reservation = record.token
+      writeFileSync(join(directory, id, 'state.json'), JSON.stringify(state))
+      const journal = join(directory, id + '.jsonl')
+      writeFileSync(journal, readFileSync(journal, 'utf8').split('\n').filter(line => !line.includes('"type":"attempt"')).join('\n'))
+    },
     children: () => existsSync(join(runs, 'flow', 'blocks'))
       ? readdirSync(join(runs, 'flow', 'blocks')).filter(name => !name.endsWith('.jsonl')).sort() : [],
     result: name => readFileSync(join(f.state().workspace.cwd, name + '.txt'), 'utf8'),
@@ -293,7 +313,6 @@ test('pausing and resuming keeps one record per block and does not relaunch fini
   assert.equal(f.state().outcome.reason, 'operator')
   assert.equal(f.state().workerAttempts ?? 0, 0)
   assert.ok(['A-1', 'B-1'].every(id => f.child(id).group === null))
-  // A different PATH invalidates only evidence, and there is none yet.
   ok(f.crew('resumed', ['resume', 'flow']))
   assert.deepEqual(f.children(), ['A-1', 'B-1', 'C-1'])
   assert.deepEqual(f.starts().sort(), ['A-1', 'A-1', 'B-1', 'B-1', 'C-1'])
@@ -329,4 +348,38 @@ test('a changed environment repeats a local check without another launch', t => 
   assert.equal(g.crew('local-failure', ['resume', 'flow'], extra).status, 1)
   assert.equal(g.checks('b'), 2)
   assert.equal(g.starts().length, starts)
+})
+
+test('a link to the original checkout stops the run before its check', t => {
+  const f = fixture(t)
+  assert.equal(f.run('escape').status, 1)
+  assert.equal(f.state().outcome.reason, 'scope')
+  assert.equal(f.checks('a'), 0)
+  assert.equal(readFileSync(join(f.root, 'a.txt'), 'utf8'), 'base a')
+})
+
+test('an interrupted check resumes without another launch', async t => {
+  const f = fixture(t, { workflow: { maxAttempts: 1 }, policy: { maxLaunches: 3 } })
+  const child = f.spawn('hold-check', ['run', join(f.temp, 'task.json')])
+  const exit = once(child, 'exit')
+  await f.until(() => f.checks('a') + f.checks('b') === 1 && f.trace().filter(event => event.role === 'end').length === 2)
+  ok(f.crew('hold-check', ['pause', 'flow']))
+  await exit
+  assert.equal(f.state().phase, 'paused')
+  ok(f.crew('resumed', ['resume', 'flow']))
+  assert.deepEqual(f.starts().sort(), ['A-1', 'B-1', 'C-1'])
+  assert.equal(f.state().phase, 'review')
+})
+
+test('an uncertain launch blocks every other block', async t => {
+  const f = fixture(t)
+  const child = f.spawn('hold', ['run', join(f.temp, 'task.json')])
+  const exit = once(child, 'exit')
+  await f.until(() => f.starts().length === 2 && ['A-1', 'B-1'].every(id => f.child(id).workerAttempts === 1))
+  child.kill('SIGKILL')
+  await exit
+  f.forgetLaunch('B-1')
+  assert.equal(f.crew('resumed', ['resume', 'flow']).status, 1)
+  assert.equal(f.state().outcome.reason, 'worker-launch-unconfirmed')
+  assert.equal(f.starts().length, 2)
 })

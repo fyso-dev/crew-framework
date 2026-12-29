@@ -546,7 +546,7 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
     }
     if (block) {
       if (!state.workerAttempts) block.prepare()
-    } else if (workflow && !state.workerAttempts) requireCleanWorkspace(workspace)
+    } else if (workflow && !state.workerAttempts && !state.integrating) requireCleanWorkspace(workspace)
     if (workflow && !state.plan) {
       checkInterruption()
       const steering = store.steeringEntries().map(entry => entry.instruction)
@@ -613,7 +613,7 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
             attemptTask.steering = steeringEntries.map(entry => entry.instruction)
             if (workflow) {
               const attempt = (state.workerAttempts ?? 0) + 1
-              if (parallel && !inBlocks) requireLaunchBudget(store.blocksDirectory, state)
+              if (workflow.blocks && !inBlocks) requireLaunchBudget(store.blocksDirectory, state)
               block?.beforeLaunch(attempt)
               const steering = {
                 steeringHashes: steeringEntries.map(steeringHash),

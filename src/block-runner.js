@@ -51,7 +51,8 @@ export function requireLaunchBudget(directory, state, pending = 0) {
 }
 
 function environment() {
-  return [process.version, process.platform, process.arch, process.env.PATH ?? ''].join('\0')
+  // A check can read any variable. Only the hash is stored because values can be secret.
+  return hash([process.version, process.platform, process.arch, Object.entries(process.env).sort()])
 }
 
 function hash(value) {
@@ -126,25 +127,44 @@ export async function runBlocks({ root, store, state, layout, agent, log, contro
   }
 
   // A changed toolchain keeps the code but repeats the local evidence.
-  async function recheck(record, childId) {
+  async function recheck(childId) {
     const childStore = runState(directory, childId)
     return childStore.withOwner(async () => {
       const child = childStore.read()
-      verifyWorkspace(root, child.workspace)
-      const childControl = { signal: abort.signal, setGroup(group) { child.group = group; childStore.save(child) } }
-      const childLog = continueRun(directory, childId, { display: false })
-      const checked = await runAttempt({
-        task: child.task, workspace: child.workspace, agent: async () => {}, log: childLog, control: childControl,
-        repairChecks: true, runCheck, checkInterruption: () => abort.signal.throwIfAborted(),
-      })
-      return !checked.checkFailure && checked.candidate.tree === child.outcome.candidate.tree
+      const checked = await checkWithoutLaunch(childStore, child, continueRun(directory, childId, { display: false }))
+      return checked?.candidate.tree === child.outcome.candidate.tree
     }, { execution: true })
+  }
+
+  async function checkWithoutLaunch(childStore, child, childLog) {
+    verifyWorkspace(root, child.workspace)
+    const checked = await runAttempt({
+      task: child.task, workspace: child.workspace, agent: async () => {}, log: childLog,
+      control: { signal: abort.signal, setGroup(group) { child.group = group; childStore.save(child) } },
+      repairChecks: true, runCheck, checkInterruption: () => abort.signal.throwIfAborted(),
+    })
+    return checked.checkFailure ? undefined : checked
+  }
+
+  // Launches left by a crash must be known before any block can spend the shared budget.
+  async function reconcileBlocks() {
+    for (const childId of runIds(directory)) {
+      const childStore = runState(directory, childId)
+      await childStore.withOwner(async () => {
+        const child = childStore.read()
+        if (!child || ['completed', 'failed'].includes(child.phase)) return
+        if (await recover(directory, childId, childStore, child) === 'launching') {
+          throw new BlockStop('worker-launch-unconfirmed', 'El despacho del bloque ' + childId + ' quedó sin confirmar. Revisá su worktree antes de iniciar otra ejecución.')
+        }
+      }, { execution: true })
+    }
   }
 
   async function runChild(block, record, childId) {
     const childStore = runState(directory, childId)
     return childStore.withOwner(async () => {
       let child = childStore.read()
+      let checked
       const childLog = continueRun(directory, childId, { display: false })
       if (!child) {
         child = {
@@ -160,14 +180,17 @@ export async function runBlocks({ root, store, state, layout, agent, log, contro
         childStore.save(child, { initial: true })
         logPlan(child.task, childLog)
       } else if (child.phase !== 'completed') {
-        if (await recover(directory, childId, childStore, child) === 'launching') {
-          throw new BlockStop('worker-launch-unconfirmed', 'El despacho del bloque ' + block.label + ' quedó sin confirmar. Revisá su worktree antes de iniciar otra ejecución.')
+        requireUnchanged(child, block)
+        // The worker already finished, so an interrupted check does not need another launch.
+        if (child.checkpoint?.stage === 'verifying' && !child.pendingCheckRepair && existsSync(child.workspace.cwd)) {
+          report(block, 'verificando')
+          checked = await checkWithoutLaunch(childStore, child, childLog)
         }
-        requireResumable(child, block)
+        if (!checked) requireAttempt(child, block)
       }
       if (child.phase !== 'completed') {
         await executeAttempt({
-          root, store: childStore, state: child, agent, log: childLog, operatorApproved: true,
+          root, store: childStore, state: child, agent, log: childLog, checked, operatorApproved: true,
           block: {
             signal: abort.signal, steering: store, runCheck, feedback: record.feedback,
             prepare: () => integrateOutputs(child.workspace, record.prior ? [record.prior] : []),
@@ -188,17 +211,17 @@ export async function runBlocks({ root, store, state, layout, agent, log, contro
         const { reason = 'block-' + child.phase, message } = child.outcome
         throw new BlockStop(reason, 'Bloque ' + block.label + ': ' + message)
       }
-      const checked = captureCandidate(child.workspace)
-      if (checked.candidate.digest !== child.outcome.candidate.digest) {
+      const result = captureCandidate(child.workspace)
+      if (result.candidate.digest !== child.outcome.candidate.digest) {
         throw new BlockStop('block-changed', 'El resultado verificado del bloque ' + block.label + ' cambió antes de integrarlo.')
       }
-      const output = saveOutput(child.workspace, checked, block.files)
+      const output = saveOutput(child.workspace, result, block.files)
       retainOutput(root, task.id + '/' + childId, output.commit)
       return output
     }, { execution: true })
   }
 
-  function requireResumable(child, block) {
+  function requireUnchanged(child, block) {
     if (!existsSync(child.workspace.cwd)) return
     verifyWorkspace(root, child.workspace)
     const allowed = new Set(child.task.files)
@@ -213,6 +236,9 @@ export async function runBlocks({ root, store, state, layout, agent, log, contro
       }
       delete child.pendingCheckRepair
     }
+  }
+
+  function requireAttempt(child, block) {
     if (child.workerAttempts >= workflow.maxAttempts) {
       throw new BlockStop('block-exhausted', 'El bloque ' + block.label + ' alcanzó workflow.maxAttempts. Revisá su worktree.')
     }
@@ -223,7 +249,7 @@ export async function runBlocks({ root, store, state, layout, agent, log, contro
     let childId = block.label + '-' + record.generation
     if (record.output) {
       const current = environment()
-      if (record.environment === current || await recheck(record, childId)) {
+      if (record.environment === current || await recheck(childId)) {
         record.environment = current
         store.save(state)
         report(block, 'reutilizado')
@@ -259,6 +285,7 @@ export async function runBlocks({ root, store, state, layout, agent, log, contro
   }
 
   try {
+    await reconcileBlocks()
     for (const block of layout.blocks) {
       if (block.needs.length) report(block, 'en espera', 'depende de ' + block.needs.map(id => byId.get(id).label).join(', '))
     }
@@ -278,12 +305,14 @@ export async function runBlocks({ root, store, state, layout, agent, log, contro
     const errors = [...failures.values()]
     if (errors.length) throw errors.find(error => error.reason !== 'blocks-stopped') ?? errors[0]
 
-    // Only the integration consumes the parent attempt, so a pause while blocks run keeps it.
+    // Integration can be repeated, so a crash before it ends does not consume the parent attempt.
+    state.integrating = true
+    store.save(state)
+    integrateOutputs(workspace, layout.blocks.map(({ id }) => outputs.get(id)))
     authorizeWorkerLaunch(reservation.receipt)
     dispatchWorker(reservation.receipt)
     state.integrations = (state.integrations ?? 0) + 1
     reservation.onDispatch()
-    integrateOutputs(workspace, layout.blocks.map(({ id }) => outputs.get(id)))
   } finally {
     control.signal.removeEventListener('abort', onAbort)
   }
