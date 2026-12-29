@@ -2,6 +2,8 @@
 
 Cada cambio relevante deja en Git qué se pidió, qué se decidió y cómo se planificó. Usá una carpeta por cambio: `docs/changes/<nombre>/`.
 
+**Propuesta de ejecución** · [Desarrollo por bloques paralelos](parallel-blocks/spec.md) · [Problema y objetivos](parallel-blocks/intent.md)
+
 | Archivo | Responde | Quién lo aprueba |
 | --- | --- | --- |
 | `intent.md` | Qué problema hay y qué se espera | La persona que lo pide |
