@@ -5,6 +5,10 @@ import { validateId } from './run-state.js'
 const number = new Intl.NumberFormat('es-AR')
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null
 
+export function isClaudeReportedModel(model) {
+  return typeof model === 'string' && /^claude-[a-z0-9.-]+$/i.test(model)
+}
+
 // Codex includes cache hits in input_tokens. Claude reports them separately.
 export function recordUsage(log, provider, event) {
   const usage = event.usage
@@ -23,50 +27,122 @@ export function recordUsage(log, provider, event) {
   })
 }
 
-function attempts(directory, id) {
-  const rows = []
-  let current
+const kinds = new Map([['planning', 'plan'], ['attempt', 'worker'], ['reviewing', 'review']])
+const usageFields = ['input', 'cached', 'output', 'usd']
+const format = value => value == null ? '—' : number.format(value)
+
+function addObserved(total, record) {
+  for (const field of usageFields) {
+    if (Number.isFinite(record[field])) total[field] = (total[field] ?? 0) + record[field]
+  }
+}
+
+function money(value, partial, missing = '—') {
+  return value == null ? missing : value.toFixed(4) + (partial ? ' parcial' : '')
+}
+
+function readRun(directory, id) {
   const history = events(directory, id)
-  const legacy = !history.some(event => ['planning', 'attempt'].includes(event.type))
+  const workflow = history.some(event => event.workflow || ['planning', 'reviewing'].includes(event.type))
+  const legacy = !workflow && !history.some(event => event.type === 'attempt')
+  const rows = []
+  const verdicts = new Map()
+  let current
   for (const event of history) {
-    if (['planning', 'attempt', 'reviewing'].includes(event.type) || (legacy && event.type === 'plan')) {
-      const role = { planning: 'plan', reviewing: 'review ' + event.attempt }[event.type]
+    const kind = legacy && event.type === 'plan' ? 'worker' : kinds.get(event.type)
+    if (kind) {
+      if (current && ['en curso', 'check'].includes(current.status)) current.status = 'etapa reemplazada'
+      const attempt = event.attempt ?? 1
       current = {
-        id, role: role ?? 'impl. ' + (event.attempt ?? 1),
+        id, kind, attempt, role: { plan: 'plan', worker: 'impl. ' + attempt, review: 'review ' + attempt }[kind],
         agent: [event.provider, event.model].filter(Boolean).join('/') || '—',
-        status: 'en curso',
+        provider: event.provider ?? '—', model: event.model ?? '—', status: 'en curso',
       }
       rows.push(current)
-    } else if (current && event.type === 'usage') {
-      for (const field of ['input', 'output', 'cached', 'usd']) {
-        if (Number.isFinite(event[field])) current[field] = (current[field] ?? 0) + event[field]
+    } else if (event.type === 'worker-preparing') {
+      current = undefined
+    } else if (event.type === 'activity' && current?.kind === 'worker' &&
+        current.provider === 'claude' && isClaudeReportedModel(event.reportedModel)) {
+      current.model = event.reportedModel
+      current.agent = 'claude/' + current.model
+    } else if (event.type === 'review-verdict') {
+      verdicts.set(event.attempt ?? current?.attempt ?? 1, event.verdict)
+      if (current?.kind === 'review' && (event.attempt ?? current.attempt) === current.attempt) {
+        current.status = event.verdict
       }
-    } else if (current && event.type === 'review-verdict') {
-      current.status = event.verdict
-    } else if (current && ['workflow-plan', 'paused', 'interrupted', 'failed', 'check'].includes(event.type)) {
-      current.status = event.type === 'workflow-plan' ? 'plan listo' : event.type
-    } else if (current && event.type === 'review' && current.status !== 'approved') {
+    } else if (current && event.type === 'usage') {
+      addObserved(current, event)
+      if (!Number.isFinite(event.usd)) current.costMissing = true
+    } else if (current && ['paused', 'interrupted', 'failed', 'check'].includes(event.type)) {
+      const reviewDecided = current.kind === 'review' && current.status === verdicts.get(current.attempt)
+      if (event.type !== 'paused' || !reviewDecided) current.status = event.type
+    } else if (current && event.type === 'workflow-plan') {
+      current.status = 'plan listo'
+    } else if (current && event.type === 'review' && ['en curso', 'check'].includes(current.status)) {
       current.status = event.type
     }
   }
-  return rows
+  const hasIndependentReview = history.some(event =>
+    event.type === 'reviewing' || event.type === 'review-verdict')
+  const hasModernWorker = history.some(event => event.type === 'attempt' && event.stage === 'executing')
+  const hasWorkflowContext = history.some(event => event.workflow || event.type === 'planning')
+  return { rows, requiresApproval: hasIndependentReview || (hasWorkflowContext && hasModernWorker), verdicts }
+}
+
+function readRuns(directory, id) {
+  return (id ? [id] : runIds(directory)).map(run => readRun(directory, run))
+}
+
+export function usageSummary(directory, id) {
+  const runs = readRuns(directory, id)
+  const rows = runs.flatMap(run => run.rows)
+  if (!rows.length) return 'Sin intentos registrados.'
+  const groups = new Map()
+  for (const row of rows) {
+    const key = `${row.provider}\0${row.model}\0${row.kind}`
+    const group = groups.get(key) ?? { provider: row.provider, model: row.model, role: row.kind, attempts: 0, costs: 0 }
+    group.attempts++
+    addObserved(group, row)
+    if (row.usd != null) group.costs++
+    if (row.costMissing) group.partial = true
+    groups.set(key, group)
+  }
+  const table = [['PROVEEDOR', 'MODELO', 'ROL', 'INTENTOS', 'ENTRADA', 'CACHÉ LEÍDA', 'SALIDA', 'USD', 'COBERTURA'],
+    ...[...groups.values()].map(g => [g.provider, g.model, g.role, format(g.attempts), format(g.input), format(g.cached),
+      format(g.output), money(g.usd, g.partial || g.costs < g.attempts, 'desconocido'), `${g.costs}/${g.attempts}`])]
+  const widths = table[0].map((_, i) => Math.max(...table.map(row => row[i].length)))
+
+  let first = 0
+  let corrected = 0
+  let unresolvedAttempts = 0
+  let unresolvedRuns = 0
+  for (const { rows, requiresApproval, verdicts } of runs) {
+    if (!requiresApproval) continue
+    const workers = new Set(rows.filter(row => row.kind === 'worker').map(row => row.attempt))
+    if (!workers.size) continue
+    for (const attempt of workers) {
+      if (verdicts.get(attempt) !== 'approved') unresolvedAttempts++
+    }
+    if (verdicts.get(1) === 'approved') first++
+    else if ([...verdicts].some(([attempt, verdict]) => attempt > 1 && verdict === 'approved')) corrected++
+    else unresolvedRuns++
+  }
+  return table.map(row => row.map((cell, i) => i >= 3 ? cell.padStart(widths[i]) : cell.padEnd(widths[i])).join('  ').trimEnd()).join('\n') +
+    `\nAprobadas al primer intento: ${first}. Aprobadas tras correcciones: ${corrected}. Intentos worker sin aprobación: ${unresolvedAttempts}. Ejecuciones sin aprobación: ${unresolvedRuns}.` +
+    '\nCaché incluida en entrada. USD solo informados; cobertura = intentos con costo / intentos registrados.'
 }
 
 export function usageReport(directory, id) {
-  const ids = id ? [id] : runIds(directory)
-  const rows = ids.flatMap(run => attempts(directory, run))
+  const rows = readRuns(directory, id).flatMap(run => run.rows)
   if (!rows.length) return 'Sin intentos registrados.'
-  const format = value => value == null ? '—' : number.format(value)
-  const money = value => value == null ? '—' : value.toFixed(4)
-  const sum = key => {
-    const values = rows.map(row => row[key]).filter(Number.isFinite)
-    return values.length ? values.reduce((a, b) => a + b, 0) : null
-  }
+  const totals = {}
+  for (const row of rows) addObserved(totals, row)
+  const partial = rows.some(row => row.usd == null || row.costMissing)
   const table = [
     ['TAREA', 'ETAPA', 'AGENTE', 'ENTRADA', 'CACHÉ LEÍDA', 'SALIDA', 'USD EST.', 'ESTADO'],
     ...rows.map(row => [row.id, row.role, row.agent, format(row.input), format(row.cached),
-      format(row.output), money(row.usd), row.status]),
-    ['REGISTRADO', '', '', format(sum('input')), format(sum('cached')), format(sum('output')), money(sum('usd')), ''],
+      format(row.output), money(row.usd, row.costMissing), row.status]),
+    ['REGISTRADO', '', '', format(totals.input), format(totals.cached), format(totals.output), money(totals.usd, partial), ''],
   ]
   const widths = table[0].map((_, index) => Math.max(...table.map(row => row[index].length)))
   return table.map(row => row.map((cell, i) => i >= 3 && i <= 6
@@ -76,14 +152,15 @@ export function usageReport(directory, id) {
 
 export async function showUsage(directory, args) {
   const watch = args.includes('--watch')
-  const ids = args.filter(arg => arg !== '--watch')
-  if (ids.length > 1 || args.length !== ids.length + Number(watch)) throw Error('Uso: crew usage [id] [--watch]')
+  const summary = args.includes('--summary')
+  const ids = args.filter(arg => arg !== '--watch' && arg !== '--summary')
+  if (ids.length > 1 || args.length !== ids.length + Number(watch) + Number(summary)) throw Error('Uso: crew usage [id] [--summary] [--watch]')
   const [id] = ids
   if (id !== undefined) validateId(id)
   if (id && !runIds(directory).includes(id)) throw Error('No existe la ejecución ' + id)
   let previous
   do {
-    const report = usageReport(directory, id)
+    const report = summary ? usageSummary(directory, id) : usageReport(directory, id)
     if (report !== previous) {
       if (watch && process.stdout.isTTY) console.clear()
       console.log(report)

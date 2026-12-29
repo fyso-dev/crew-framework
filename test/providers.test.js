@@ -97,6 +97,8 @@ test('runs Claude Code in the worktree through a local subscription and reports 
   assert.equal(events[0].model, 'sonnet')
   assert.match(result.stdout, /plan.*claude · sonnet/)
   assert.match(result.stdout, /Claude inició la tarea · claude-sonnet-5-6/)
+  assert.equal(events.find(event => event.type === 'activity' && event.message.startsWith('Claude inició la tarea'))?.reportedModel,
+    'claude-sonnet-5-6')
   assert.match(result.stdout, /Claude está editando archivos/)
   assert.equal(events.at(-1).type, 'review')
   assert.doesNotMatch(result.stdout, /private model output/)

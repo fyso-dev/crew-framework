@@ -74,15 +74,21 @@ function verifyCandidateBase({ cwd, branch, base }) {
   }
 }
 
+function pathRecords(cwd, ...args) {
+  const bytes = execFileSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] })
+  const decoded = bytes.toString('utf8')
+  if (!Buffer.from(decoded).equals(bytes)) throw new Error('Unsupported non-UTF-8 candidate path')
+  return decoded.split('\0').filter(Boolean)
+}
+
+export function trackedBasePaths({ cwd, base }) {
+  return pathRecords(cwd, 'ls-tree', '-rz', '--name-only', base)
+}
+
 export function candidateInputs(workspace) {
   verifyCandidateBase(workspace)
   const { cwd, base } = workspace
-  const records = (...args) => {
-    const bytes = execFileSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] })
-    const decoded = bytes.toString('utf8')
-    if (!Buffer.from(decoded).equals(bytes)) throw new Error('Unsupported non-UTF-8 candidate path')
-    return decoded.split('\0').filter(Boolean)
-  }
+  const records = (...args) => pathRecords(cwd, ...args)
   return {
     format: git(cwd, 'rev-parse', '--show-object-format').trim(),
     tree: records('ls-tree', '-rz', base),

@@ -21,7 +21,7 @@ function command(name, args, options) {
   return result.stdout.trim()
 }
 
-function fixture(t, { symlink = false, scopeOnly = false, workflowInputs = false } = {}) {
+function fixture(t, { symlink = false, scopeOnly = false, workflowInputs = false, conflict = false } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'crew-audit-test-')))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const root = join(dir, 'trusted')
@@ -90,14 +90,35 @@ function fixture(t, { symlink = false, scopeOnly = false, workflowInputs = false
   git('commit', '-m', 'proposed')
   const head = git('rev-parse', 'HEAD')
   git('switch', 'main')
+  if (conflict) {
+    writeFileSync(join(root, 'src', 'sample.js'), 'export const value = 3;\n')
+    git('add', 'src/sample.js')
+  }
   git('commit', '--allow-empty', '-m', 'base advanced')
   const base = git('rev-parse', 'HEAD')
+  let mergeConflict
+  if (conflict) {
+    const merge = spawnSync(realGit, ['merge-tree', '--write-tree', '--name-only', base, head], {
+      cwd: root, encoding: 'utf8', env: { ...env, LC_ALL: 'C' },
+    })
+    assert.ifError(merge.error)
+    if (merge.status === 129 && /unknown option [`'](?:write-tree|name-only)'/.test(merge.stderr)) {
+      // Older Git reports conflicts as markers in the three-tree diff and exits successfully.
+      mergeConflict = git('merge-tree', fork, base, head)
+      assert.match(mergeConflict,
+        /^changed in both\n(?:  (?:base|our|their) +\d+ [0-9a-f]+ src\/sample\.js\n){3}@@[^\n]*\n(?:[ +\-][^\n]*\n)*?\+<<<<<<< /m)
+    } else {
+      mergeConflict = merge.stdout + merge.stderr
+      assert.equal(merge.status, 1, mergeConflict)
+      assert.match(merge.stdout, /src\/sample\.js/)
+    }
+  }
   git('push', remote, `${base}:refs/heads/main`, `${head}:refs/pull/1/head`, `${head}:refs/pull/2/head`)
   writeFileSync(join(root, '.env'), 'credencial local\n')
   writeFileSync(join(root, 'oneharness.toml'), 'cambio local sin aprobar\n')
   const initialStatus = git('status', '--porcelain')
 
-  const constants = { root, remote, remoteUrl, realGit, base, fork, head, log, scenario, policies,
+  const constants = { root, remote, remoteUrl, realGit, base, fork, head, conflict, log, scenario, policies,
     script, scopeOnly, home, config, codex, data, npmCache, workflows, workflowContent, workflowInputs }
   function fake(name, body) {
     writeFileSync(join(bin, name), String.raw`#!${process.execPath}
@@ -242,6 +263,16 @@ assert.equal(git('rev-parse', 'HEAD').toString().trim(), c.head)
 assert.equal(git('merge-base', c.base, c.head).toString().trim(), c.fork)
 if (!c.scopeOnly) {
   assert.match(git('diff', c.base + '...HEAD', '--', 'src/sample.js').toString(), /value = 2/)
+  if (c.conflict) {
+    const diffBase = args[args.indexOf('--diff-base') + 1]
+    assert.equal(diffBase, c.base)
+    const commonAncestor = git('merge-base', diffBase, c.head).toString().trim()
+    assert.equal(commonAncestor, c.fork)
+    const patch = git('diff', commonAncestor + '..HEAD', '--', 'src/sample.js').toString()
+    assert.match(patch, /^-export const value = 1;$/m)
+    assert.match(patch, /^\+export const value = 2;$/m)
+    assert.doesNotMatch(patch, /value = 3/)
+  }
   assert.match(fs.readFileSync(join(snapshot, 'src/sample.js'), 'utf8'), /value = 2/)
   assert.equal(fs.readFileSync(join(snapshot, 'src/.fixtures/input.js'), 'utf8'), 'export const fixture = 42\n')
 } else {
@@ -392,7 +423,7 @@ if (scenario.hold) {
 
   const events = () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)
   return {
-    audit, configure, launch, events, base, git, root, remote, head, home,
+    audit, configure, launch, events, base, fork, git, root, remote, head, home, mergeConflict,
     heartbeat: () => readdirSync(dir).includes('scenario.json.heartbeat')
       ? readFileSync(scenario + '.heartbeat', 'utf8').length : 0,
     state: join(home, '.crew-audit-prs-fyso-dev-crew-factory'),
@@ -439,6 +470,25 @@ test('deduplica entre páginas, procesos y ejecuciones solapadas', t => {
   assert.deepEqual(f.statuses().map(status => [status.context, status.state]), [
     [`Crew llmlint #1 · ${f.base}`, 'success'], [`Crew llmlint #2 · ${f.base}`, 'success'],
   ])
+})
+
+test('audits a conflicting pull request from its common ancestor', t => {
+  const f = fixture(t, { conflict: true })
+  assert.match(f.mergeConflict, /src\/sample\.js/)
+  assert.notEqual(f.base, f.head)
+  assert.notEqual(f.base, f.fork)
+  assert.equal(f.git('merge-base', f.base, f.head), f.fork)
+  assert.match(f.git('diff', `${f.fork}..${f.head}`, '--', 'src/sample.js'), /value = 2/)
+
+  const run = f.audit({}, '1')
+  assert.equal(run.status, 0, run.stderr)
+  assert.equal(f.judges(), 1)
+  assert.equal(f.audit({}, '1').status, 0)
+  assert.equal(f.judges(), 1)
+  assert.deepEqual(f.statuses().map(status => [status.state, status.context]), [
+    ['success', `Crew llmlint #1 · ${f.base}`],
+  ])
+  assert.match(f.statuses()[0].description, /T1/)
 })
 
 for (const stale of ['head', 'base', 'closed']) {

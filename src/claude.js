@@ -1,4 +1,4 @@
-import { recordUsage } from './usage.js'
+import { isClaudeReportedModel, recordUsage } from './usage.js'
 import { runAgentProcess, taskPrompt } from './agent-process.js'
 
 import { spawnGroup } from './process-group.js'
@@ -55,7 +55,7 @@ async function requireSubscription(cwd, env, control) {
   }
 }
 
-export async function claude({ cwd, task, log, control }) {
+export async function claude({ cwd, task, log, control, reservation }) {
   const env = subscriptionEnvironment()
   await requireSubscription(cwd, env, control)
   const args = [
@@ -66,12 +66,15 @@ export async function claude({ cwd, task, log, control }) {
   ]
   let completed = false
   await runAgentProcess({
-    command: 'claude', name: 'Claude', args, cwd, env, control, prompt: taskPrompt(task),
+    command: 'claude', name: 'Claude', args, cwd, env, control, reservation, prompt: taskPrompt(task),
     onEvent(event) {
       if (event.type === 'system' && event.subtype === 'init') {
-        const model = typeof event.model === 'string' && /^claude-[a-z0-9.-]+$/i.test(event.model)
-          ? ' · ' + event.model : ''
-        log({ type: 'activity', message: 'Claude inició la tarea' + model })
+        const reportedModel = isClaudeReportedModel(event.model) ? event.model : undefined
+        log({
+          type: 'activity',
+          message: 'Claude inició la tarea' + (reportedModel ? ' · ' + reportedModel : ''),
+          reportedModel,
+        })
       }
       if (event.type === 'assistant' && Array.isArray(event.message?.content) &&
           event.message.content.some(item => item.type === 'tool_use' && ['Edit', 'Write'].includes(item.name))) {
