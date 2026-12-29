@@ -99,6 +99,36 @@ El control de alcance compara las rutas exactas que informa Git. Excluye archivo
 
 La CLI conecta el motor con Git, los proveedores y el registro de eventos. El motor recibe el agente como función y usa los controles del proyecto. El alcance actual es una tarea local en un repositorio por ejecución.
 
+## Auditoría
+
+[llmlint](https://github.com/nickderobertis/llmlint) audita este repositorio con
+las reglas en lenguaje natural de `llmlint.yml`. Codex evalúa si la factory es
+funcional, completa y coherente con su documentación. Requiere Codex
+autenticado y consume tokens.
+
+```sh
+# Validar la configuración y ver el plan, sin consumir tokens
+npm run audit:validate
+npm run audit:factory -- --plan-only
+
+# Auditar todo o una sola regla
+npm run audit:factory
+npm run audit:factory -- --rule vision_status_is_current
+```
+
+Termina con 0 si se cumplen todas las reglas, 1 si alguna falla y 2 si no pudo
+completar la auditoría. `oneharness.toml` limita a Codex a solo lectura.
+llmlint guarda los resultados en `~/.local/share/llmlint/history`. Los informes
+que conviene conservar están en `docs/audits/`.
+
+Los veredictos son de un modelo y pueden variar entre corridas. Confirmá cada
+hallazgo en el código antes de corregirlo. La auditoría lee el código y los
+tests, pero no los ejecuta. `npm test` sigue siendo un control aparte.
+
+`llmlint.yml` y `oneharness.toml` definen el examen de la factory. No los
+incluyas en `files` de una tarea de Crew y revisá a mano cualquier cambio.
+llmlint usa las reglas del checkout actual.
+
 ## Cola local de tareas
 
 Guardá un manifiesto JSON local de confianza. Cada entrada incluye un ID

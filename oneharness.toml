@@ -1,0 +1,2 @@
+# Los jueces de llmlint solo leen el repositorio.
+mode = "read-only"
