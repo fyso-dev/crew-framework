@@ -17,6 +17,7 @@
     "test": "node --test",
     "audit:factory": "npx --yes @llmlint/cli@0.4.31",
     "audit:pr": "npx --yes @llmlint/cli@0.4.31 --config llmlint.pr.yml --diff --diff-base origin/main",
+    "audit:prs": "node scripts/audit-prs.mjs",
     "audit:validate": "npx --yes @llmlint/cli@0.4.31 validate && npx --yes @llmlint/cli@0.4.31 validate --config llmlint.pr.yml",
     "change:record": "node scripts/change-record.mjs",
     "audit:issues": "node scripts/audit-issues.mjs",
