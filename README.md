@@ -152,10 +152,12 @@ npm run audit:schedule -- status
 npm run audit:schedule -- uninstall
 ```
 
-`audit:issues` repite las reglas que fallan y solo informa las que fallan dos
-veces. Crea una issue por regla con la etiqueta `crew-audit` y no duplica las que
-siguen abiertas. Una persona confirma el hallazgo y agrega `crew-ready` para que
-la factory lo tome. La simulación también consume tokens.
+`audit:issues` repite las reglas que fallan. Solo propone issues para las que
+fallan dos veces y lista las demás como no confirmadas. Crea una issue por regla
+con la etiqueta `crew-audit` y no la duplica si ya hay una abierta (revisa hasta
+200). Una persona confirma el hallazgo y agrega `crew-ready`. Esa etiqueta marca
+que el pedido está habilitado, pero todavía hay que cargarlo en el manifiesto de
+la cola. La simulación también consume tokens.
 
 La tarea programada corre los lunes a las 9 y audita `origin/main` desde un clon
 propio. Requiere que la máquina tenga sesión iniciada en Codex y GitHub.
@@ -164,7 +166,7 @@ propio. Requiere que la máquina tenga sesión iniciada en Codex y GitHub.
 
 ```sh
 npm run evals:validate             # Comprueba los casos, sin consumir tokens
-npm run evals -- --case <id>       # Ejecuta un caso con el modelo predeterminado
+npm run evals -- --case <id>       # Ejecuta un caso; sin --case, todos
 ```
 
 Los evals miden si la factory sigue resolviendo tareas conocidas al cambiar un

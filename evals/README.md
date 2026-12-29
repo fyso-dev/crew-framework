@@ -16,7 +16,20 @@ node evals/run.mjs --model gpt-6.2-sol --baseline antes.json
 node evals/run.mjs --case cola-once --provider claude --model sonnet --keep
 ```
 
-`node evals/run.mjs --help` lista todas las opciones. Se usa el `bin/crew.js`
+| Opción | Efecto | Predeterminado |
+| --- | --- | --- |
+| `--case <id>` | Corre ese caso. Se puede repetir | Todos |
+| `--provider`, `--model` | Agente que implementa | `codex`, `gpt-6-luna` |
+| `--attempts <n>` | Intentos por tarea, de 1 a 5 | 2 |
+| `--jobs <n>` | Casos en paralelo | 2 |
+| `--timeout <s>` | Límite por caso, en segundos | 1200 |
+| `--json <archivo>` | Guarda el registro completo | No guarda |
+| `--baseline <archivo>` | Compara con un registro anterior | No compara |
+| `--keep` | Conserva los directorios temporales | Los borra |
+| `--cases <dir>` | Directorio de casos | `evals/cases` |
+| `--repo <dir>` | Repositorio que contiene las bases | Este checkout |
+
+Se usa el `bin/crew.js`
 del checkout actual, con sus prompts y cambios sin commit.
 
 | Código | Significado |
@@ -26,6 +39,9 @@ del checkout actual, con sus prompts y cambios sin commit.
 | 2 | Algún caso no se pudo evaluar (proveedor, CLI ausente, tiempo) |
 | 3 | Uso incorrecto |
 | 130 | Interrumpido |
+
+Con `--validate`, 1 significa que hay casos inválidos y 2 que alguno no se pudo
+comprobar.
 
 Una regresión es un caso aprobado en el baseline que ahora falla. Tiene
 prioridad sobre los errores. Un `error` nunca cuenta como aprobado ni como

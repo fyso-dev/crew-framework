@@ -16,6 +16,8 @@ Cada cambio relevante deja en Git qué se pidió, qué se decidió y cómo se pl
    npm run change:record -- <id-de-ejecución> --name <nombre>
    ```
 
+   Sin `--name`, la carpeta usa el id de ejecución. Solo se exportan ejecuciones con `workflow` y revisión aprobada, y no se sobrescribe un plan existente.
+
 4. Incluí la carpeta en el PR. `npm run audit:pr` compara el cambio con el plan.
 
 Si la implementación se aparta del plan, explicalo en `plan.md`, en la sección «Desvíos».

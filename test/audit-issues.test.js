@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { after, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { auditIssues } from '../scripts/audit-issues.mjs'
-import { install, runScheduled, schedulePaths, schedulePlist } from '../scripts/schedule-audit.mjs'
+import { install, runScheduled, schedulePaths, schedulePlist, status, uninstall } from '../scripts/schedule-audit.mjs'
 
 const script = fileURLToPath(new URL('../scripts/audit-issues.mjs', import.meta.url))
 const gitEnv = {
@@ -26,6 +26,7 @@ const input = args.includes('--body-file') ? fs.readFileSync(0, 'utf8') : undefi
 const log = path.join(dir, name + '.jsonl')
 const call = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\\n').length - 1 : 0
 fs.appendFileSync(log, JSON.stringify({ args, input }) + '\\n')
+if (name === 'launchctl' && args[0] === 'print') process.exitCode = scenario.print || 0
 if (name === 'npx') {
   const run = scenario.runs[call]
   process.stdout.write(run.stdout)
@@ -205,4 +206,45 @@ test('install clones main and the weekly run only works inside that clone', t =>
   assert.throws(() => runScheduled({ root, home, env }), /clon dedicado/)
   writeFileSync(join(repo, 'scripts/audit-issues.mjs'), 'process.exit(1)\n')
   assert.equal(runScheduled({ root: repo, home, env, log: () => {} }), 0)
+})
+
+function scheduled(t, scenario = {}) {
+  const box = sandbox(t, 'schedule-')
+  writeFileSync(join(box.bin, 'scenario.json'), JSON.stringify(scenario))
+  const output = []
+  const options = { home: box.temp, env: box.env, platform: 'darwin', uid: 501, log: line => output.push(line) }
+  return { ...box, ...schedulePaths(box.temp), options, output }
+}
+
+const service = 'gui/501/dev.fyso.crew-factory-audit'
+
+test('status reports whether launchd has the job and handles a missing log', t => {
+  for (const [print, state] of [[0, 'cargado'], [113, 'no cargado']]) {
+    const { log, options, output, calls } = scheduled(t, { print })
+    status(options)
+    assert.deepEqual(output, ['dev.fyso.crew-factory-audit: ' + state, 'Sin log todavía: ' + log])
+    assert.deepEqual(calls('launchctl').map(({ args }) => args), [['print', service]])
+  }
+})
+
+test('status prints the last 20 log lines without control characters', t => {
+  const { log, options, output } = scheduled(t)
+  mkdirSync(dirname(log), { recursive: true })
+  const lines = Array.from({ length: 24 }, (_, index) => 'línea ' + index)
+  writeFileSync(log, [...lines, 'a\u001b[31m\u0007b\r\u009bc\td', ''].join('\n'))
+  status(options)
+  assert.deepEqual(output.slice(1), ['Últimas líneas de ' + log + ':', ...lines.slice(5), 'a [31m b  c\td'])
+})
+
+test('uninstall boots out only a loaded job, removes the plist and keeps the clone', t => {
+  for (const [print, actions] of [[0, ['print', 'bootout']], [113, ['print']]]) {
+    const { repo, plist, options, output, calls } = scheduled(t, { print })
+    mkdirSync(repo, { recursive: true })
+    mkdirSync(dirname(plist), { recursive: true })
+    writeFileSync(plist, 'x')
+    uninstall(options)
+    assert.deepEqual(calls('launchctl').map(({ args }) => args), actions.map(action => [action, service]))
+    assert.ok(!existsSync(plist) && existsSync(repo))
+    assert.deepEqual(output, ['Auditoría programada desinstalada. El clon sigue en ' + repo])
+  }
 })
