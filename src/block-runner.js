@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { captureCandidate } from './candidate.js'
 import { inputCommit, integrateOutputs, retainOutput, saveOutput } from './block-git.js'
 import { parseBlockPlan, resolveBlockPlan } from './block-plan.js'
-import { logPlan, runAttempt, ScopeError } from './engine.js'
+import { linksOutside, logPlan, runAttempt, ScopeError } from './engine.js'
 import { continueRun, runIds } from './events.js'
 import { changedFiles, verifyWorkspace } from './git.js'
 import { authorizeWorkerLaunch, dispatchWorker, runState } from './run-state.js'
@@ -143,7 +143,14 @@ export async function runBlocks({ root, store, state, layout, agent, log, contro
       control: { signal: abort.signal, setGroup(group) { child.group = group; childStore.save(child) } },
       repairChecks: true, runCheck, checkInterruption: () => abort.signal.throwIfAborted(),
     })
-    return checked.checkFailure ? undefined : checked
+    if (!checked.checkFailure) return checked
+    const { checkFailure: feedback, expected } = checked
+    const { checkNumber, exitCode } = feedback
+    const failure = { attempt: child.workerAttempts, checkNumber, exitCode, candidate: expected.candidate }
+    child.checkFailures = [...child.checkFailures ?? [], failure]
+    child.pendingCheckRepair = { feedback, expected, repeated: false }
+    childStore.save(child)
+    childLog({ type: 'check-failed', ...failure, message: 'Check ' + checkNumber + ' failed with exit code ' + exitCode })
   }
 
   // Launches left by a crash must be known before any block can spend the shared budget.
@@ -285,6 +292,10 @@ export async function runBlocks({ root, store, state, layout, agent, log, contro
   }
 
   try {
+    // Links already in the base could lead a block or its checks outside the worktree.
+    const escaping = task.files.filter(file => file.split('/').some((_, index, parts) =>
+      linksOutside(workspace.cwd, parts.slice(0, index + 1).join('/'))))
+    if (escaping.length) throw new ScopeError(escaping)
     await reconcileBlocks()
     for (const block of layout.blocks) {
       if (block.needs.length) report(block, 'en espera', 'depende de ' + block.needs.map(id => byId.get(id).label).join(', '))

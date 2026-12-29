@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import test from 'node:test'
@@ -70,7 +70,7 @@ process.stdin.on('end', async () => {
 })
 `
 
-function fixture(t, { blocks = abc, integration = [2], plan, policy = {}, workflow = {}, files } = {}) {
+function fixture(t, { blocks = abc, integration = [2], plan, policy = {}, workflow = {}, files, prepare } = {}) {
   const temp = realpathSync(mkdtempSync(join(tmpdir(), 'crew-blocks-test-')))
   const root = join(temp, 'repo')
   const bin = join(temp, 'bin')
@@ -84,6 +84,7 @@ function fixture(t, { blocks = abc, integration = [2], plan, policy = {}, workfl
   git('init', '-b', 'main')
   const names = ['a', 'b', 'c', 'd']
   for (const name of names) writeFileSync(join(root, name + '.txt'), 'base ' + name)
+  prepare?.(root)
   git('add', '.')
   git('-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgSign=false', 'commit', '-m', 'Baseline')
   writeFakeCli(join(bin, 'codex'), fake)
@@ -370,6 +371,31 @@ test('an interrupted check resumes without another launch', async t => {
   ok(f.crew('resumed', ['resume', 'flow']))
   assert.deepEqual(f.starts().sort(), ['A-1', 'B-1', 'C-1'])
   assert.equal(f.state().phase, 'review')
+})
+
+test('a failure found by a resumed check reaches the next attempt', async t => {
+  const f = fixture(t, { workflow: { maxAttempts: 2 } })
+  const child = f.spawn('hold-check', ['run', join(f.temp, 'task.json')])
+  const exit = once(child, 'exit')
+  await f.until(() => f.checks('a') + f.checks('b') === 1 && f.trace().filter(event => event.role === 'end').length === 2)
+  ok(f.crew('hold-check', ['pause', 'flow']))
+  await exit
+  writeFileSync(join(f.child('A-1').workspace.cwd, 'a.txt'), 'broken')
+  ok(f.crew('resumed', ['resume', 'flow']))
+  const starts = f.trace().filter(event => event.role === 'start' && event.id === 'A-1')
+  assert.equal(starts.length, 2)
+  assert.match(starts[1].prompt, /exited with code 7/)
+  assert.deepEqual(f.starts().filter(id => id === 'B-1'), ['B-1'])
+})
+
+test('a base link outside the worktree launches nothing', t => {
+  const f = fixture(t, { prepare(root) {
+    rmSync(join(root, 'a.txt'))
+    symlinkSync(join(root, 'b.txt'), join(root, 'a.txt'))
+  } })
+  assert.equal(f.run('barrier').status, 1)
+  assert.equal(f.state().outcome.reason, 'scope')
+  assert.deepEqual(f.starts(), [])
 })
 
 test('an uncertain launch blocks every other block', async t => {

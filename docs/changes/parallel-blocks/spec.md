@@ -111,6 +111,8 @@ Empezar con dos workers limita el costo de validar el modelo. Una entrega común
 - Las pruebas rápidas corren de a una, sin opción para declararlas independientes.
 - Un fallo de un control común se repara siempre con un único worker sobre el conjunto, también cuando parece venir de un solo bloque.
 - Un hallazgo de la revisión sobre una ruta vuelve a su bloque. El motor no intenta deducir si cruza varios.
+- Si Crew se interrumpe durante los controles comunes y ya no queda `maxAttempts`, `crew resume` rechaza la ejecución, igual que en el flujo serial. Los worktrees se conservan.
+- Un corte en el instante en que se registra la integración puede bloquear la reanudación o contar un lanzamiento de más. Nunca habilita uno de más.
 
 ## Riesgos
 
