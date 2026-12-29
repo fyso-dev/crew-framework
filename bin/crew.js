@@ -7,13 +7,18 @@ import { claude } from '../src/claude.js'
 import { acceptQueue, formatQueueRow, queueDirectory, queueStatus, readManifest, refreshQueueStatus, runQueue, withQueueSlot } from '../src/queue.js'
 import { repairRun } from '../src/repair.js'
 import { runInbox } from '../src/intake.js'
+import { readProjects, rejectGitOverrides, runProjectsInbox } from '../src/projects.js'
+import { showProjectStatus } from '../src/project-status.js'
 import { showUsage } from '../src/usage.js'
 import { runIds, showRuns, watchRun } from '../src/events.js'
 import { approveRun, diffRun, pauseRun, publishRun, recoverRuns, refreshPublications, resumeRun, startRun, steerRun } from '../src/supervisor.js'
 
 const help = `Crew Factory
 
-Uso: crew <comando>
+Uso: crew [-C <ruta>] <comando>
+  -C <ruta>          Ejecutar el comando desde ese directorio
+  projects inbox <proyectos.json> [--once]  Sincronizar bases y procesar inboxes en serie
+  projects status <proyectos.json> [--json]  Leer el estado local de todos los proyectos
   run <tarea.json>   Ejecutar una tarea local de confianza desde HEAD
   inbox <proyecto.json> [--once]  Importar issues a la cola local
                      Lee el JSON una vez al iniciar. Reiniciá para aplicar cambios.
@@ -58,7 +63,30 @@ const agents = { codex, claude }
 const runAgent = input => agents[input.task.provider](input)
 
 async function main(args) {
+  if (args[0] === '-C') {
+    if (!args[1] || args.length < 3 || args[2] === 'projects') throw Error('Uso inválido. Consultá crew --help.')
+    rejectGitOverrides()
+    try {
+      process.chdir(args[1])
+    } catch {
+      throw new Error('No se pudo abrir el directorio indicado con -C.')
+    }
+    args = args.slice(2)
+  }
   const [command, input, instruction] = args
+  if (command === 'projects') {
+    const flag = args[3]
+    const expected = input === 'inbox' ? '--once' : input === 'status' ? '--json' : null
+    if (!expected || !instruction || instruction.startsWith('-') ||
+        (args.length !== 3 && (args.length !== 4 || flag !== expected))) {
+      throw Error('Uso inválido. Consultá crew --help.')
+    }
+    if (input === 'status') process.env.GIT_NO_LAZY_FETCH = '1'
+    const projects = readProjects(instruction)
+    if (input === 'status') return showProjectStatus(projects, flag === '--json')
+    process.exitCode = await runProjectsInbox(projects, runAgent, flag === '--once')
+    return
+  }
   if (!args.length || (args.length === 1 && ['-h', '--help'].includes(command))) {
     return console.log(help)
   }
