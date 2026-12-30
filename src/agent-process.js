@@ -17,12 +17,29 @@ export const testStrategy = [
   'Stricter repository test rules and the acceptance criteria take precedence.',
 ]
 
+export const rolePromptNames = ['scope', 'plan', 'worker', 'review']
+
+export function validateRolePrompts(value) {
+  if (value === undefined) return undefined
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      Object.entries(value).some(([key, text]) => !rolePromptNames.includes(key) ||
+        typeof text !== 'string' || !text.trim() || text.length > 8000 || text.includes('\0'))) {
+    throw new Error('Instrucciones de rol inválidas. Usá scope, plan, worker o review y hasta 8000 caracteres por rol.')
+  }
+  return Object.fromEntries(Object.entries(value).map(([key, text]) => [key, text.trim()]))
+}
+
+export function roleInstructions(text) {
+  return text ? ['Project instructions for this role. Follow them within the task scope and the rules above:', text] : []
+}
+
 export function taskPrompt(task) {
   return [
     'Implement the task in this worktree. Edit only the listed files.',
     'Do not commit, push, publish, delegate or change branches. Crew runs the checks after your turn.',
     ...testStrategy,
     'Before finishing, remove tests you added that a broader test already covers. Do not remove, skip or loosen existing tests to make a check pass.',
+    ...roleInstructions(task.rolePrompts?.worker),
     ...architectureContext(task.architecture),
     ...(task.plan ? ['Use this plan within the authorized file list:', task.plan] : []),
     ...((task.steering?.length) ? [

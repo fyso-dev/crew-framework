@@ -2,6 +2,7 @@ import { lstatSync, realpathSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { spawnGroup } from './process-group.js'
 import { captureCandidate, requireSameCandidate } from './candidate.js'
+import { validateRolePrompts } from './agent-process.js'
 import { validateDelivery } from './delivery.js'
 import { createWorkspace } from './git.js'
 import { trackScopeBoundary, trackUnchangedInputs } from './scope-monitor.js'
@@ -162,9 +163,11 @@ async function check(cwd, [program, ...args], control, collectOutput, repairChec
 export function resolveTask(task) {
   validate(task)
   const { id, title, files, checks } = task
+  const rolePrompts = validateRolePrompts(task.rolePrompts)
+  const instructions = rolePrompts ? { rolePrompts } : {}
   if (task.workflow === undefined) {
     if (Object.hasOwn(task, 'delivery')) throw new Error('Delivery requires a workflow')
-    return { id, title, files, checks, ...resolveAgent(task) }
+    return { id, title, files, checks, ...resolveAgent(task), ...instructions }
   }
   if (task.provider !== undefined || task.model !== undefined) {
     throw new Error('Configurá el proveedor y modelo en workflow.worker')
@@ -172,7 +175,7 @@ export function resolveTask(task) {
   const workflow = resolveWorkflow(task.workflow)
   const delivery = Object.hasOwn(task, 'delivery') ? validateDelivery(task.delivery) : undefined
   if (delivery?.base === 'crew/' + id) throw new Error('Delivery base must differ from the Crew head')
-  return { id, title, files, checks, ...workflow.worker, workflow, ...(delivery && { delivery }) }
+  return { id, title, files, checks, ...workflow.worker, workflow, ...instructions, ...(delivery && { delivery }) }
 }
 
 export function logPlan(task, log) {

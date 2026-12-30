@@ -137,7 +137,7 @@ export async function startRequest({ directory, root, policy, id, goal, agent, o
       git(root, 'worktree', 'add', '--detach', cwd, base)
       const { scope, ...fixed } = policy
       const { title, files, criteria } = parseProposal(await proposeWithCodex({
-        cwd, goal, scope,
+        cwd, goal, scope, instructions: policy.rolePrompts?.scope,
         log(event) { if (event.type === 'usage') state.usage = event },
         control: {
           signal: abort.signal,

@@ -41,6 +41,14 @@ Para usar Claude, agregá `"provider": "claude"` a la tarea. `model` es opcional
 
 La base es el HEAD local confirmado. El agente recibe el objetivo y las rutas permitidas. Los controles se ejecutan como comandos locales con tus permisos, por lo que debés revisar el JSON y confiar en el código y los comandos antes de correrlos.
 
+## Instrucciones por rol
+
+El contrato local o la política `task` de un pedido acepta `rolePrompts`
+con las claves opcionales `scope`, `plan`, `worker` y `review`. Cada valor
+es texto de hasta 8000 caracteres. Factory incorpora las instrucciones al
+prompt del rol correspondiente y fija el contrato durante la ejecución.
+Los controles, el alcance y las aprobaciones se siguen aplicando desde el motor.
+
 ## Planificación y revisión
 
 Agregá un objeto `workflow` a la tarea para planificar, implementar y revisar el candidato.
