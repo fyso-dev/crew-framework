@@ -188,6 +188,16 @@ function bundleTools(events) {
 
 const toolBatches = new WeakMap();
 function renderNativeRecord(record, existing) {
+  if (record.type === 'factory-evidence') {
+    if (!record.technical) return messageBody(record.text);
+    const details = element('details',undefined,'tool-batch');
+    const summary = element('summary','Registro técnico');
+    summary.prepend(gearMascot(16),' ');
+    const block = element('pre');
+    block.append(element('code',record.technical.join('\n')));
+    details.append(summary,block);
+    return details;
+  }
   if (record.type === 'human-decision') return globalThis.crewDecisionHistory.render(record.row);
   if (record.type !== 'tool-batch') return renderEvent(record);
   const node = existing ?? element('details',undefined,'tool-batch tool-group');

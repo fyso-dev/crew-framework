@@ -146,7 +146,7 @@ test('a request whose summary would lose no words is shown whole', () => {
 })
 
 // Runs renderNative over a fake page and returns the records it hands to sync.
-function drawn(chosenSession, threads, supervisorMessages) {
+function drawn(chosenSession, threads, supervisorMessages, factoryRecord = null) {
   let records
   const context = {
     URLSearchParams, chosenSession, supervisorMessages, presentMessages, followThread:false, visibleThreads:[], renderedSession:'',
@@ -156,6 +156,7 @@ function drawn(chosenSession, threads, supervisorMessages) {
     element:(tag, text, className) => Object.assign(new FakeNode(tag, text), className && {className}),
     threadPane:{}, openSupervisor:{}, switchSupervisor:{}, threadBack:{}, feed:{}, nativeFeed:{}, nativeTimeline:{},
     sync:(container, events) => { records = events },
+    selectedFactoryRecord:() => factoryRecord,
     taskKey:session => session, formatTime:() => '10:00', roleLabel:name => name, mascot:() => new FakeNode('svg'),
     followListPlace() {}, operatorSelectionChanged() {}, rememberThread() {}, renderThreadList() {}, renderUsage() {}, renderInstructions() {},
     renderQuestions() {}, refreshQuestions() {}, updateNativeJump() {}, scrollToEnd() {}, renderNativeRecord() {},
@@ -168,6 +169,16 @@ function drawn(chosenSession, threads, supervisorMessages) {
   ].join('\n'), context)
   return JSON.parse(JSON.stringify(records))
 }
+
+test('a Factory record uses the focused conversation viewer with only its own evidence', () => {
+  const records = drawn('factory:review', [], [{type:'message',text:'Other conversation'}], {
+    agent:'Revisor',label:'Revisión',attempt:2,lines:['**Cambios solicitados**'],technical:['Control aprobado'],
+  })
+  assert.deepEqual(records, [
+    {type:'factory-evidence',key:'text',text:'**Cambios solicitados**'},
+    {type:'factory-evidence',key:'technical',technical:['Control aprobado']},
+  ])
+})
 
 test('the agent thread presents its messages', () => {
   const event = {type:'message', agent:'qa', session:'DEMO-1', sessionId:'s1', time:request.time, text:'x'}
