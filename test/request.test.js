@@ -76,10 +76,12 @@ console.log(JSON.stringify(await readRequests(process.argv[1], process.argv[2]))
     temp, root, git, crew, rows,
     config: join(temp, 'project.json'),
     request: (id, goal = 'Add an item to the catalog') => crew('request', join(temp, 'project.json'), id, goal),
+    // An agent can still be writing the last line.
     agents: () => existsSync(join(temp, 'agents.log'))
-      ? readFileSync(join(temp, 'agents.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [],
+      ? readFileSync(join(temp, 'agents.log'), 'utf8').split('\n').slice(0, -1).map(line => JSON.parse(line)) : [],
     async until(check) {
-      for (let poll = 0; poll < 1500; poll++) {
+      const deadline = Date.now() + 20_000
+      while (Date.now() < deadline) {
         if (await check()) return
         await delay(20)
       }
@@ -136,6 +138,11 @@ test('a free text request waits for a person and then runs in the proposed scope
   assert.equal(row.plan, 'Edit the catalog')
   assert.match(row.next, /crew approve app-1/)
 
+  // The approval covers the proposed criteria, so the operator has to see them.
+  const shown = f.crew('watch', 'app-1').stdout
+  assert.match(shown, /src\/catalogo\.js/)
+  assert.match(shown, /The catalog has the new item\./)
+
   const approved = f.crew('approve', 'app-1')
   assert.equal(approved.status, 0, approved.stdout + approved.stderr)
   assert.equal(f.rows('app-1')[0].status, 'review')
@@ -168,6 +175,50 @@ for (const [name, answer] of [
     assert.equal(f.rows('app-1')[0].status, 'awaiting-approval')
   })
 }
+
+test('a request never exposes another run with the same id', t => {
+  const f = fixture(t, { answer: 'null' })
+  assert.equal(f.request('app-1').status, 1)
+  writeFileSync(join(f.temp, 'task.json'), JSON.stringify({
+    id: 'app-1', title: 'Private issue', files: ['src/catalogo.js'], checks: [['true']], workflow: { criteria: ['Private criterion'] },
+  }))
+  assert.equal(f.crew('run', join(f.temp, 'task.json')).status, 0)
+  const [row] = f.rows('app-1')
+  assert.equal(row.status, 'failed')
+  assert.equal(row.plan, null)
+  assert.doesNotMatch(JSON.stringify(row), /Private|Edit the catalog/)
+})
+
+test('a base that moves during the proposal is reported as a failure', async t => {
+  const f = fixture(t)
+  writeFileSync(join(f.temp, 'hold'), '')
+  const mcp = f.mcp()
+  assert.equal((await mcp.tool('crew_start', { task: 'app-1', goal: 'Add an item' })).status, 'scoping')
+  await f.until(() => f.agents().length === 1)
+  f.git('-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgSign=false', 'commit', '-q', '--allow-empty', '-m', 'Move')
+  rmSync(join(f.temp, 'hold'))
+  await f.until(() => f.rows('app-1')[0].status === 'failed')
+  assert.match(f.rows('app-1')[0].reason, /HEAD cambió/)
+  assert.equal(f.request('app-1').status, 0)
+})
+
+test('a locked proposal worktree is kept until the operator unlocks it', async t => {
+  const f = fixture(t)
+  writeFileSync(join(f.temp, 'hold'), '')
+  const mcp = f.mcp()
+  await mcp.tool('crew_start', { task: 'app-1', goal: 'Add an item' })
+  await f.until(() => f.agents().length === 1)
+  const [{ cwd }] = f.agents()
+  f.git('worktree', 'lock', cwd)
+  rmSync(join(f.temp, 'hold'))
+  await f.until(() => f.rows('app-1')[0].status === 'failed')
+  assert.ok(existsSync(join(cwd, 'src/catalogo.js')))
+  assert.match(f.request('app-1').stderr, /worktree/)
+  assert.ok(existsSync(join(cwd, 'src/catalogo.js')))
+  f.git('worktree', 'unlock', cwd)
+  assert.equal(f.request('app-1').status, 0)
+  assert.ok(!existsSync(cwd))
+})
 
 test('a request needs a scope policy and a valid id and goal', t => {
   const f = fixture(t, { task: { files: ['src/catalogo.js'], checks: [['true']] } })
@@ -213,6 +264,11 @@ test('the MCP server lists two tools and speaks only the protocol', async t => {
   assert.equal((await mcp.read()).error.code, -32700)
   mcp.send('null')
   assert.equal((await mcp.read()).error.code, -32600)
+  for (const id of [{}, null, 1.5]) {
+    mcp.send({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'crew_start', arguments: { task: 'app-1', goal: 'x' } } })
+    const { id: answered, error } = await mcp.read()
+    assert.deepEqual([answered, error.code], [null, -32600])
+  }
   assert.deepEqual(await mcp.tool('crew_status', {}), { tasks: [] })
   for (const input of [{ task: 'app-1' }, { task: 'app-1', goal: 'x', mode: 'auto' }, { task: '../x', goal: 'x' }, { task: 'app-1', goal: 7 }, null]) {
     assert.ok((await mcp.tool('crew_start', input)).error)

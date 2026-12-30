@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -25,11 +25,15 @@ try {
   const [{ filename, version }] = JSON.parse(execFileSync('npm',
     ['pack', '--json', '--ignore-scripts', '--offline'], { cwd: work, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }))
   const bytes = readFileSync(join(work, filename))
-  const manifest = { version, commit, sha256: createHash('sha256').update(bytes).digest('hex'), file: filename }
+  const file = filename.replace(/\.tgz$/, '-' + commit.slice(0, 12) + '.tgz')
+  const manifest = { version, commit, sha256: createHash('sha256').update(bytes).digest('hex'), file }
   const target = resolve(output)
   mkdirSync(target, { recursive: true })
-  writeFileSync(join(target, filename), bytes)
-  writeFileSync(join(target, 'crew.json'), JSON.stringify(manifest, null, 2) + '\n')
+  // The manifest is replaced last, so it always names a complete package.
+  for (const [name, content] of [[file, bytes], ['crew.json', JSON.stringify(manifest, null, 2) + '\n']]) {
+    writeFileSync(join(target, name + '.tmp'), content)
+    renameSync(join(target, name + '.tmp'), join(target, name))
+  }
   console.log(JSON.stringify(manifest))
 } finally {
   rmSync(work, { recursive: true, force: true })

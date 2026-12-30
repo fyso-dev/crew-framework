@@ -90,7 +90,7 @@ export async function proposeWithCodex({ cwd, goal, scope, control, log }) {
   const { provider, model, sandbox } = readOnlyRole
   const args = ['exec', '--sandbox', sandbox, '--ephemeral', '--json', '--model=' + model, '-']
   const prompt = [
-    'Propose the scope of a development request. Inspect this worktree without editing, delegating or running checks.',
+    'Propose the scope of a development request. Inspect this worktree without editing, delegating or running checks. Never read outside it.',
     'Return only JSON as your final message: {"title":"short title","files":["exact/path.js"],"criteria":["verifiable result"]}',
     'List every file to create, edit or delete, up to 50, as exact relative paths. Include up to 12 criteria that cover the request without extending it.',
     'Files must match allow and must not match deny or protected: ' + JSON.stringify(scope),

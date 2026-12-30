@@ -107,6 +107,10 @@ export async function serveMcp(options, { input = process.stdin, output = proces
       continue
     }
     if (message.id === undefined) continue
+    if (typeof message.id !== 'string' && !Number.isInteger(message.id)) {
+      send({ id: null, error: { code: -32600, message: 'Invalid Request' } })
+      continue
+    }
     const work = respond(options, message).then(
       result => send({ id: message.id, result }),
       error => send({ id: message.id, error: { code: error.code ?? -32603, message: error.code ? error.message : 'Internal error' } }),

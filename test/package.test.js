@@ -26,6 +26,8 @@ test('the package names its commit and digest and runs without an installation',
   const manifest = JSON.parse(readFileSync(join(temp, 'one/crew.json'), 'utf8'))
   const bytes = readFileSync(join(temp, 'one', manifest.file))
   assert.equal(manifest.commit, git('rev-parse', 'HEAD'))
+  // Another commit of the same version never replaces these bytes.
+  assert.ok(manifest.file.includes(manifest.commit.slice(0, 12)))
   assert.equal(manifest.sha256, createHash('sha256').update(bytes).digest('hex'))
   assert.equal(pack('two').status, 0)
   assert.equal(JSON.parse(readFileSync(join(temp, 'two/crew.json'), 'utf8')).sha256, manifest.sha256)

@@ -64,17 +64,27 @@ function removeWorktree(root, cwd) {
   try {
     git(root, 'worktree', 'remove', '--force', cwd)
   } catch {
-    // It was never registered, or it is already gone.
+    // A registered worktree that Git keeps, such as a locked one, belongs to the operator.
+    if (git(root, 'worktree', 'list', '--porcelain', '-z').split('\0').includes('worktree ' + cwd)) return false
     rmSync(cwd, { recursive: true, force: true })
   }
+  return true
+}
+
+const taskTitle = ({ title, goal }) => title + '\nRequest: ' + goal
+
+// Another source can use the same ID after a request that never created its run.
+function ownRun(directory, id, request) {
+  const run = runState(directory, id).read()
+  return run && request?.title && run.workspace?.base === request.base && run.task?.title === taskTitle(request) ? run : null
 }
 
 async function requestStatus(directory, id) {
-  const run = runState(directory, id).read()
-  if (run) return publicationStatus(run)?.status ?? run.phase
-  if (hasEvents(directory, id)) return 'failed'
   const requests = requestDirectory(directory)
-  const { phase } = runState(requests, id).read() ?? {}
+  const request = runState(requests, id).read()
+  const run = ownRun(directory, id, request)
+  if (run) return publicationStatus(run)?.status ?? run.phase
+  const { phase } = request ?? {}
   if (phase !== 'scoping' && phase !== 'starting') return phase
   return await ownerIsLive(requests, id) ? phase : 'interrupted'
 }
@@ -98,7 +108,9 @@ export async function startRequest({ directory, root, policy, id, goal, agent, o
     }
     const previous = store.read()
     if (previous?.group) await stopOrphan(previous.group)
-    if (previous?.cwd) removeWorktree(root, previous.cwd)
+    if (previous?.cwd && !removeWorktree(root, previous.cwd)) {
+      throw new Error('Pedido: Git no pudo quitar el worktree anterior: ' + previous.cwd)
+    }
     const base = git(root, 'rev-parse', '--verify', 'HEAD^{commit}')
     const cwd = join(realpathSync(tmpdir()), 'crew-request-' + id + '-' + randomUUID())
     const state = { id, goal, base, cwd, phase: 'scoping', time: new Date().toISOString(), group: null }
@@ -129,7 +141,7 @@ export async function startRequest({ directory, root, policy, id, goal, agent, o
       abort.signal.throwIfAborted()
       task = {
         ...structuredClone(fixed), id,
-        title: title + '\nRequest: ' + goal,
+        title: taskTitle({ title, goal }),
         files: resolveFiles({ root, base, scope, checks: fixed.checks, files }),
         workflow: { ...fixed.workflow, criteria },
       }
@@ -141,11 +153,16 @@ export async function startRequest({ directory, root, policy, id, goal, agent, o
       throw error instanceof IssueScopeError ? new Error('Pedido: ' + state.reason) : error
     } finally {
       release()
-      removeWorktree(root, cwd)
-      state.cwd = state.group = null
+      if (removeWorktree(root, cwd)) state.cwd = null
+      state.group = null
       store.save(state)
     }
-    return withRunBase(directory, id, base, () => startRun({ directory, root, task, agent }))
+    try {
+      return await withRunBase(directory, id, base, () => startRun({ directory, root, task, agent }))
+    } catch (error) {
+      if (!runState(directory, id).read()) store.save({ ...state, phase: 'failed', reason: error.message })
+      throw error
+    }
   }, { wait: false, execution: true })
 }
 
@@ -158,8 +175,8 @@ export async function readRequests(directory, id) {
     const request = runState(requests, name).read()
     // An owner can be admitted before it records the request.
     if (!request) continue
-    if (runState(directory, name).read()) await recoverRuns(directory, name)
-    const run = runState(directory, name).read()
+    if (ownRun(directory, name, request)) await recoverRuns(directory, name)
+    const run = ownRun(directory, name, request)
     const status = await requestStatus(directory, name)
     const checkpoint = run?.checkpoint
     rows.push({

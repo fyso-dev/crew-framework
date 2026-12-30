@@ -584,6 +584,11 @@ El agente no puede aprobar, pausar ni cambiar la política. Guardá
 `proyecto.json` donde ese agente no pueda escribir: define los controles y el
 alcance. El pedido sigue aunque se cierre el servidor MCP.
 
+**Límite:** el modo de solo lectura de Codex impide escribir, pero no leer otros
+archivos de la máquina. Crew le indica quedarse en el worktree, sin garantizarlo,
+y `crew_status` devuelve el texto de la propuesta y del plan. Conectá solo
+agentes a los que ya les confiarías leer lo que lee tu usuario.
+
 ## Inbox de varios proyectos
 
 Con una instalación, prepará un [manifiesto de proyectos](docs/changes/projects-inbox/spec.md)
