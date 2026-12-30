@@ -88,6 +88,8 @@ export async function planWithCodex({ cwd, task, control, log }) {
   return plan
 }
 
+export const proposalRole = { provider: readOnlyRole.provider, model: readOnlyRole.model }
+
 export async function proposeWithCodex({ cwd, goal, scope, control, log }) {
   const { provider, model, sandbox } = readOnlyRole
   const args = ['exec', '--sandbox', sandbox, '--ephemeral', '--json', '--model=' + model, '-']

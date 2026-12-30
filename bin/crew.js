@@ -25,6 +25,9 @@ Uso: crew [-C <ruta>] <comando>
                      Un agente propone archivos y criterios dentro de task.scope
                      Siempre espera que una persona apruebe con crew approve <id>
                      Con - como objetivo, lo lee de la entrada estándar
+  requests [id]      Leer en JSON los pedidos, su avance y la próxima acción, para otra interfaz
+  patch <id>         Imprimir el parche del cambio revisado de un pedido, para git apply
+                     Falla si el worktree ya no coincide con lo que aprobó la revisión
   mcp <proyecto.json>  Servir pedidos y su estado por MCP (stdio), sin permiso para aprobar
   inbox <proyecto.json> [--once]  Importar issues a la cola local
                      Lee el JSON una vez al iniciar. Reiniciá para aplicar cambios.
@@ -108,7 +111,7 @@ async function main(args) {
   }
   const arity = new Map([
     ['run', [2]], ['status', [1]], ['usage', [1, 2, 3, 4]], ['watch', [1, 2, 3]], ['monitor', [1, 2]], ['pause', [2]],
-    ['request', [4]], ['mcp', [2]], ['inbox', [2, 3]], ['queue', [2, 3, 4]], ['steer', [3]], ['resume', [2]], ['approve', [2]], ['publish', [2]], ['repair', [2, 3]], ['diff', [2]],
+    ['request', [4]], ['requests', [1, 2]], ['patch', [2]], ['mcp', [2]], ['inbox', [2, 3]], ['queue', [2, 3, 4]], ['steer', [3]], ['resume', [2]], ['approve', [2]], ['publish', [2]], ['repair', [2, 3]], ['diff', [2]],
   ])
   const invalidWatch = command === 'watch' && (input?.startsWith('-') ||
     (args.length === 3 && (!input || instruction !== '--details')))
@@ -158,6 +161,14 @@ async function main(args) {
       onAccepted: () => notify({ accepted: true }),
     })
     return
+  }
+  if (command === 'requests') {
+    const { describeRequests } = await import('../src/request-output.js')
+    return console.log(JSON.stringify(await describeRequests(directory, input)))
+  }
+  if (command === 'patch') {
+    const { showPatch } = await import('../src/request-output.js')
+    return showPatch(directory, root, input)
   }
   if (command === 'inbox') return runInbox({ directory, root, agent: runAgent }, input, instruction === '--once')
   if (command === 'queue') {
