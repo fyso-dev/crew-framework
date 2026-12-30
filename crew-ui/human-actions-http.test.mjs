@@ -100,6 +100,39 @@ async function actionAudit(state,number,{proposal = {},decision = 'approved',day
   return id
 }
 
+// First in the file: it waits for an operator job, and a drained queue of this process never starts another.
+test('the browser authority requires a project document session and consumes one exact review', {skip:process.platform === 'win32'}, async t => {
+  const p = await ownerBrowser(t,{projectNames:['other']})
+  const {id} = await p.propose()
+  const queue = (await p.list()).json()
+  assert.equal(queue.decisionAvailable,true)
+  assert.equal(queue.helpAvailable,true)
+  assert.equal(queue.cliPrefix[2],'actions')
+  const {revision} = queue
+  const body = {id,decision:'run',revision}
+  assert.equal((await p.web('review',body,{headers:{}})).status,403)
+  const other = await p.call('human-actions',{project:p.projects[0],headers:p.headers})
+  assert.equal(other.json().decisionAvailable,false)
+  const reviewed = await p.web('review',body)
+  assert.equal(reviewed.status,200)
+  const {action,targets,token} = reviewed.json()
+  assert.equal(action.id,id)
+  assert.deepEqual(targets,{action:null,checks:[]})
+  assert.equal((await p.read(id)).status,'proposed')
+  assert.equal((await p.web('decide',{id,decision:'reject',token})).status,409)
+  const confirmed = {id,decision:'run',token,note:'Seen.'}
+  const [first,second] = await Promise.all([p.web('decide',confirmed),p.web('decide',confirmed)])
+  assert.deepEqual([first.status,second.status].sort(),[202,409])
+  assert.deepEqual(p.opened,[])
+  let result = await p.read(id)
+  for (let attempt = 0; attempt < 500 && ['approved','running'].includes(result.status); attempt++) {
+    await new Promise(done => setTimeout(done,20))
+    result = await p.read(id)
+  }
+  assert.equal(result.status,'done')
+  assert.equal(result.result.note,'Seen.')
+})
+
 test('decision history filters actual owner decisions by grouped task and exact origin',async t => {
   const p = await fixture(t,{realStore:true,projectNames:['Other project']})
   const sessionId = uuid(90), threadId = uuid(91), nativeId = uuid(92)
@@ -239,6 +272,11 @@ async function ownerBrowser(t, options = {}) {
   t.after(() => Object.assign(process.env,saved))
   const fixtureData = await fixture(t,{realStore:true,...options})
   const {workspace,state,call} = fixtureData
+  const stub = join(workspace,'provider.cjs'), bin = process.env.CREW_CLAUDE_BIN
+  await writeFile(stub,`#!${process.execPath}
+process.stdin.resume().on('end',() => console.log(JSON.stringify({type:'result',result:'Listo.\\nCREW_ACTION: DONE'})))`,{mode:0o700})
+  process.env.CREW_CLAUDE_BIN = stub
+  t.after(() => bin === undefined ? delete process.env.CREW_CLAUDE_BIN : process.env.CREW_CLAUDE_BIN = bin)
   const plain = await call('')
   assert.equal(plain.headers['set-cookie'],undefined)
   const page = await call('',{headers:{origin:undefined,'x-crew-request':undefined,
@@ -254,35 +292,6 @@ async function ownerBrowser(t, options = {}) {
   const review = async (id,decision) => web('review',{id,decision,revision:(await list()).json().revision})
   return {...fixtureData,headers,list,propose,read,review,web}
 }
-
-test('the browser authority requires a project document session and consumes one exact review', {skip:process.platform === 'win32'}, async t => {
-  const p = await ownerBrowser(t,{projectNames:['other']})
-  const {id} = await p.propose()
-  const queue = (await p.list()).json()
-  assert.equal(queue.decisionAvailable,true)
-  assert.equal(queue.helpAvailable,true)
-  assert.equal(queue.cliPrefix[2],'actions')
-  const {revision} = queue
-  const body = {id,decision:'run',revision}
-  assert.equal((await p.web('review',body,{headers:{}})).status,403)
-  const other = await p.call('human-actions',{project:p.projects[0],headers:p.headers})
-  assert.equal(other.json().decisionAvailable,false)
-  const reviewed = await p.web('review',body)
-  assert.equal(reviewed.status,200)
-  const {action,targets,token} = reviewed.json()
-  assert.equal(action.id,id)
-  assert.deepEqual(targets,{action:null,checks:[]})
-  assert.equal((await p.read(id)).status,'proposed')
-  assert.equal((await p.web('decide',{id,decision:'reject',token})).status,409)
-  const confirmed = {id,decision:'run',token,note:'Seen.'}
-  const [first,second] = await Promise.all([p.web('decide',confirmed),p.web('decide',confirmed)])
-  assert.deepEqual([first.status,second.status].sort(),[202,409])
-  assert.deepEqual(p.opened,[])
-  await p.drain()
-  const result = await p.read(id)
-  assert.equal(result.status,'done')
-  assert.equal(result.result.note,'Seen.')
-})
 
 test('a changed proposal fails review and a browser can reject without executing checks', {skip:process.platform === 'win32'}, async t => {
   const p = await ownerBrowser(t)
@@ -507,5 +516,5 @@ test('the page uses guarded review and decision routes and keeps the terminal fa
   assert.ok(block.length > 1000)
   assert.doesNotMatch(block, /innerHTML|insertAdjacentHTML|outerHTML|document\.write|eval\(|new Function/)
   assert.deepEqual([...block.matchAll(/fetch\('([^']+)'/g)].map(match => match[1]).sort(), ['human-actions','human-actions/','human-actions/terminal'])
-  assert.deepEqual([...new Set([...block.matchAll(/requestHumanAction\('([^']+)'/g)].map(match => match[1]))].sort(), ['decide','review'])
+  assert.deepEqual([...new Set([...block.matchAll(/requestHumanAction\('([^']+)'/g)].map(match => match[1]))].sort(), ['decide','retry','review'])
 })

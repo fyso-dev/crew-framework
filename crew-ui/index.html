@@ -703,27 +703,28 @@ details[open] > summary .more::before { content:"Ocultar"; }
 .action-command > div { display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px; }
 .action-command textarea { width:100%; min-width:0; resize:vertical; padding:7px 8px; border:1px solid var(--fy-line); border-radius:var(--fy-r2); background:var(--fy-bg); color:var(--fy-text); font:12px/1.5 var(--fy-mono); overflow-wrap:anywhere; }
 .action-copy-status:empty { display:none; }
-:is(#action-decision,#action-question) { width:min(680px,calc(calc(100 * var(--vw)) - 24px)); max-height:calc(calc(100 * var(--dvh)) - 24px); padding:0;
+#action-question { width:min(680px,calc(calc(100 * var(--vw)) - 24px)); max-height:calc(calc(100 * var(--dvh)) - 24px); padding:0;
   border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-surface); color:var(--fy-text); }
-:is(#action-decision,#action-question)::backdrop { background:var(--fy-backdrop); }
-:is(#action-decision,#action-question) > :is(header,footer) { padding:14px 20px; }
-:is(#action-decision,#action-question) > header { border-bottom:1px solid var(--fy-line); }
-:is(#action-decision,#action-question) > footer { border-top:1px solid var(--fy-line); display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; }
-:is(#action-decision,#action-question)[open] { display:grid; grid-template-rows:auto minmax(0,1fr) auto; }
+#action-question::backdrop { background:var(--fy-backdrop); }
+#action-question > :is(header,footer) { padding:14px 20px; }
+#action-question > header { border-bottom:1px solid var(--fy-line); }
+#action-question > footer { border-top:1px solid var(--fy-line); display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; }
+#action-question[open] { display:grid; grid-template-rows:auto minmax(0,1fr) auto; }
 .action-decision-body { display:grid; align-content:start; gap:12px; min-height:0; overflow:auto; padding:16px 20px; overflow-wrap:anywhere; }
-:is(#action-decision,#action-question) :is(h2,p) { margin:0; }
-#action-decision-details, #action-question-turns { display:grid; gap:8px; }
-#action-decision-details .action-fields dt { margin-top:0; }
-@media(min-width:600px) {
-  #action-decision-details .action-fields { grid-template-columns:fit-content(13em) minmax(0,1fr); gap:6px 12px; }
-}
+#action-question :is(h2,p) { margin:0; }
+#action-question-turns { display:grid; gap:8px; }
 .action-decision-label { display:grid; gap:4px; }
 :is(.action-decision-label :is(input,textarea),.action-decision-note) { width:100%; min-width:0; padding:8px; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); resize:vertical; }
 .action-dialog-status { color:var(--fy-mute); }
 .action-dialog-status:empty { display:none; }
 .action-question-turn { display:grid; gap:6px; padding:10px; border:1px solid var(--fy-line); border-radius:var(--fy-r2); }
-.action-inline-review, .action-exact { display:grid; gap:8px; }
-.action-inline-review { padding:12px; border:1px solid var(--fy-line); border-radius:var(--fy-r2); }
+.action-exact, .action-report { display:grid; gap:8px; }
+.action-details > :not(summary) { margin-top:8px; }
+.action-promise { font-weight:600; }
+.action-notice { color:var(--fy-mute); }
+.action-notice:empty { display:none; }
+.action-report p { margin:0; }
+.action-details > summary, .action-comment > summary { cursor:pointer; color:var(--fy-accent); }
 #actions-history summary { cursor:pointer; color:var(--fy-accent); }
 #task-decisions { display:grid; gap:8px; margin:0 0 12px; }
 #task-decisions h3 { margin:0; font-size:14px; }
@@ -1563,7 +1564,7 @@ main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { displa
   #actions .card { padding:12px; }
   .action-buttons .pill { flex:1 1 100%; justify-content:center; height:36px; font-size:13px; white-space:normal; text-align:center; }
   .action-buttons .action-secondary { flex:1 1 auto; }
-  :is(#action-decision,#action-question) button { min-height:44px; }
+  #action-question button { min-height:44px; }
   #operator-compose textarea { font-size:16px; }
   /* The keyboard shrinks the page, so the chat may get shorter than on a wide screen; nothing zooms on focus. */
   main:has(> #conversations:not([hidden])) > #design-panel { min-height:240px; }
@@ -1934,16 +1935,6 @@ main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { displa
     <button type="button" class="pill line" id="board-confirm-cancel" autofocus>Cancelar</button>
     <button type="button" class="pill soft" id="board-confirm-submit">Confirmar decisión</button>
   </div>
-</dialog>
-<dialog id="action-decision" aria-labelledby="action-decision-title" aria-describedby="action-decision-consequence">
-  <header><h2 id="action-decision-title"></h2></header>
-  <div class="action-decision-body">
-    <p id="action-decision-consequence"></p>
-    <div id="action-decision-details"></div>
-    <label class="action-decision-label" id="action-decision-note-label" hidden><span id="action-decision-note-caption"></span><textarea id="action-decision-note" rows="3" maxlength="500"></textarea></label>
-    <p id="action-decision-feedback" class="action-dialog-status" role="status"></p>
-  </div>
-  <footer><button type="button" class="pill line" id="action-decision-cancel" autofocus>Cancelar</button><button type="button" class="pill soft" id="action-decision-confirm" disabled></button></footer>
 </dialog>
 <dialog id="action-question" aria-labelledby="action-question-title">
   <header><h2 id="action-question-title"></h2></header>
@@ -3367,20 +3358,18 @@ boardNode('board-confirm-submit').onclick = async event => {
 
 // human-actions:start
 // Reviewing, confirming and asking a question are distinct interactions.
-let humanActions = null, humanActionList = null, humanActionAttempt, humanActionLoading = false, humanActionBusy = false, humanActionSignature;
+let humanActions = null, humanActionList = null, humanActionAttempt, humanActionLoading = false, humanActionBusy = false, humanActionSignature, humanActionRequest;
 let humanReview, humanQuestion, humanQuestionSignature;
-const humanQuestionDrafts = new Map(), humanQuestionsSending = new Set(), humanManualNotes = new Map();
+const humanQuestionDrafts = new Map(), humanQuestionsSending = new Set();
+// Per card: the optional comment, what the last click could not do, and which ones were decided or seen running here.
+const humanComments = new Map(), humanNotices = new Map(), humanNoticeNodes = new Map(), humanWatched = new Set();
+const humanDismissed = new Set(), humanDismissedKey = 'crew-dismissed-actions';
+try { for (const id of JSON.parse(localStorage.getItem(humanDismissedKey) ?? '[]')) humanDismissed.add(id); } catch {}
 // A handed-off action keeps its buttons off for as long as the server refuses a second terminal for it.
 const humanActionOpened = new Map(), humanActionPause = 15000;
 const humanActionStatus = {proposed:['Pendiente','warn'],approved:['Aprobada','warn'],running:['En ejecución','warn'],done:['Hecha','ok'],
   failed:['Falló','down'],rejected:['Rechazada',''],expired:['Vencida','']};
 const humanActionKinds = {command:'Comando','crew-session':'Sesión de Crew','crew-flow':'Flujo de Crew',manual:'Tarea manual'};
-const humanActionDecisions = {
-  command:['Ejecutar comando','Ejecutar comando','Crew comprobará las condiciones y ejecutará el programa mostrado.'],
-  manual:['Registrar como hecha','Confirmar registro','Registra el resultado después de hacer la tarea.'],
-  'crew-session':['Iniciar agente','Confirmar inicio','Crew comprobará las condiciones e iniciará una sesión del agente en el destino indicado.'],
-  'crew-flow':['Iniciar flujo','Confirmar inicio','Crew comprobará las condiciones e iniciará el flujo para la tarea indicada.'],
-};
 // Spanish names for the stored fields. The exact stored name stays in parentheses where the CLI shows it.
 const humanActionLabels = {argv:'Comando (argv)',cwd:'Directorio (cwd)',prompt:'Pedido (prompt)',instructions:'Instrucciones',session:'Sesión',agent:'Agente',
   model:'Modelo',flow:'Flujo',task:'Tarea',board:'Tablero',kind:'Tipo',sha:'Commit (sha)',expectedStdout:'Salida esperada (expectedStdout)'};
@@ -3460,7 +3449,7 @@ function humanActionCommands(action) {
     'Pega el comando en una terminal abierta en la carpeta del proyecto y confirma allí.','action-note'));
   const status = element('p',undefined,'action-note action-copy-status');
   status.setAttribute('role','status');
-  for (const [decision,label,command] of [['run',action.kind === 'manual' ? 'registrar como hecha' : 'ejecutar',run],['reject','rechazar',reject]])
+  for (const [decision,label,command] of [['run','ejecutar',run],['reject','rechazar',reject]])
     details.append(humanActionCopyRow('Copiar para ' + label,command,status,() => humanActionCommand(action,decision) === command));
   details.append(status);
   return details;
@@ -3487,6 +3476,20 @@ function humanActionButton(text, handler, css = 'pill line') {
   button.type = 'button';
   button.onclick = handler;
   return button;
+}
+// The decision cookie is set only when the page itself is opened from this origin. After a login redirect or a link from
+// another site, a browser reload can keep that origin; a new navigation started here does not.
+function reloadToDecide() {
+  const page = location.pathname + location.hash;
+  // A target that differs only in the hash would not load again. The query is never requested: it just marks this entry.
+  history.replaceState(history.state,'',location.pathname + '?reload' + location.hash);
+  location.replace(page);
+}
+const decisionReloadButton = () => humanActionButton('Recargar para decidir',event => { if (event.isTrusted) reloadToDecide(); },'pill line sm');
+function showDecisionBlocked(node) {
+  if (humanActionList?.approvalsDisabled) node.textContent = 'Las decisiones desde el navegador están desactivadas en este servidor. ' +
+    'Decide en la terminal del propietario con «crew actions» o activa las decisiones en el servidor.';
+  else node.replaceChildren(element('span','Recarga la página con este botón para decidir. '),decisionReloadButton());
 }
 function humanActionLink(text,scope,sessionId) {
   if (!humanActionScope.test(scope ?? '')) return null;
@@ -3532,204 +3535,100 @@ function humanActionDestination(action) {
     'Verifica el destino antes de confirmar.','action-warning');
   return {fields:actionFields(rows),warning};
 }
-function humanActionDetails(action, targets) {
-  const checks = (action.preconditions ?? []).map(item => actionFields(Object.entries(item ?? {}).map(([key,value]) =>
-    [key,key === 'kind' && typeof value === 'string' && humanActionName(humanActionCheckKinds,value) ? plainField(humanActionCheckKinds[value]) : value])));
+const humanActionChecks = action => (action.preconditions ?? []).map(item => actionFields(Object.entries(item ?? {}).map(([key,value]) =>
+  [key,key === 'kind' && typeof value === 'string' && humanActionName(humanActionCheckKinds,value) ? plainField(humanActionCheckKinds[value]) : value])));
+function humanActionDetails(action) {
+  const checks = humanActionChecks(action);
   const destination = humanActionDestination(action);
   const panel = element('div',undefined,'action-exact');
-  if (destination?.warning) panel.append(destination.warning);
   const identity = element('span',action.id,'action-id');
   panel.append(actionFields([['ID',identity],['Tipo',plainField(humanActionName(humanActionKinds,action.kind) ?? showExact(action.kind))],
     ...(destination ? [['Destino',destination.fields]] : []),
-    ['Orden exacta',actionFields(Object.entries(action.payload ?? {}))],
+    ...(action.kind === 'manual' ? [] : [['Orden exacta',actionFields(Object.entries(action.payload ?? {}))]]),
     ['Condiciones previas',checks.length ? checks.reduce((box,item) => (box.append(item),box),element('div')) : plainField('Ninguna')]]));
-  if (targets?.action) panel.append(actionFields([['Destino comprobado',actionFields(Object.entries(targets.action))]]));
-  if (Array.isArray(targets?.checks)) for (const [index, target] of targets.checks.entries()) {
-    if (target) panel.append(actionFields([['Destino de la condición ' + (index + 1),actionFields(Object.entries(target))]]));
-  }
   return panel;
 }
-function actionReviewReady(review) {
-  return review?.token && Date.parse(review.expiresAt) > Date.now() && !review?.sending;
-}
-function reviewLocation(target) {
-  if (!target) return [];
-  const executable = target.real ?? target.program;
-  return [...(target.cwd ? [['Directorio de ejecución',target.cwd]] : []),
-    ...(executable ? [['Ejecutable resuelto',executable]] : []),
-    ...(target.error ? [['Error de destino',plainField(showExact(target.error))]] : [])];
-}
-function humanReviewDetails(snapshot, targets) {
-  const payload = snapshot.payload ?? {};
-  const locations = targets?.checks ?? [];
-  const main = targets?.action;
-  const rows = snapshot.kind === 'command' ? [['Comando exacto',payload.argv],...reviewLocation(main)] :
-    snapshot.kind === 'manual' ? [['Instrucciones',element('p',showExact(payload.instructions),'action-why')]] :
-      [...Object.entries(payload).map(([field,value]) => [field === 'prompt' ? 'Pedido al agente' : field,value]),
-        ...reviewLocation(main ?? snapshot.sessionTarget),
-        ...(main?.adapter || snapshot.sessionTarget?.adapter ? [['Adaptador',main?.adapter ?? snapshot.sessionTarget.adapter]] : [])];
-  const details = [actionFields(rows)];
-  const scope = humanActionDestination(snapshot);
-  if (scope?.warning) details.push(scope.warning);
-  if (snapshot.preconditions?.length) {
-    const conditions = element('section');
-    conditions.append(element('strong','Condiciones previas'),element('p','Se comprueban en orden. Si una falla, se detiene la acción.','action-note'));
-    for (const [index, check] of snapshot.preconditions.entries()) {
-      const title = check.kind === 'git-head' ? 'Commit actual del repositorio' : 'Comando de verificación';
-      conditions.append(actionFields([[`${index + 1}. ${title}`,actionFields([
-        ...(check.argv ? [['Comando exacto',check.argv]] : []), ...(check.sha ? [['Commit esperado',check.sha]] : []),
-        ...(Object.hasOwn(check,'expectedStdout') ? [['Salida exacta esperada',check.expectedStdout]] : []),
-        ...reviewLocation(locations[index] ?? {cwd:check.cwd}),
-      ])]]));
-    }
-    details.push(conditions);
-  }
-  const technical = element('details');
-  technical.append(element('summary','Detalles técnicos'),actionFields([
-    ['ID',snapshot.id], ['Tipo',plainField(humanActionName(humanActionKinds,snapshot.kind))],
-    ...[main,...locations].flatMap((target,index) => target ? Object.entries(target)
-      .filter(([key])=>['identity','roleVersion','flowVersion','program'].includes(key))
-      .map(([key,value])=>[(index ? 'Condición ' + index + ' · ' : '') +
-        ({identity:'Huella del ejecutable',roleVersion:'Versión del rol',flowVersion:'Versión del flujo',program:'Ejecutable indicado'})[key],value]) : []),
-  ]));
-  return [...details,technical];
-}
-function showHumanReview(review, inline) {
-  if (inline) {
-    const title = element('strong','Confirmar registro');
-    const body = element('div');
-    const feedback = element('p',undefined,'action-dialog-status');
-    feedback.setAttribute('role','status');
-    const confirm = humanActionButton('Confirmar registro',event => decideHumanAction(event),'pill soft');
-    const cancel = humanActionButton('Cancelar',() => { closeHumanReview(review); renderHumanActions(); });
-    const controls = element('div',undefined,'action-buttons');
-    controls.append(confirm,cancel);
-    inline.replaceChildren(title,body,feedback,controls);
-    inline.hidden = false;
-    return {body,feedback,confirm,cancel,inline};
-  }
-  const modal = humanActionNode('action-decision');
-  humanActionNode('action-decision-title').textContent = showExact(review.action.title);
-  humanActionNode('action-decision-consequence').textContent = review.decision === 'reject' ?
-    'La propuesta quedará rechazada en el historial.' : humanActionName(humanActionDecisions,review.action.kind)[2];
-  const body = humanActionNode('action-decision-details');
-  body.replaceChildren();
-  const note = humanActionNode('action-decision-note');
-  humanActionNode('action-decision-note-label').hidden = review.decision !== 'reject';
-  humanActionNode('action-decision-note-caption').textContent = 'Motivo (opcional)';
-  note.value = '';
-  const confirm = humanActionNode('action-decision-confirm'), cancel = humanActionNode('action-decision-cancel');
-  confirm.textContent = review.decision === 'reject' ? 'Confirmar rechazo' : humanActionName(humanActionDecisions,review.action.kind)[1];
-  cancel.disabled = false;
-  modal.showModal();
-  return {body,feedback:humanActionNode('action-decision-feedback'),confirm,cancel,modal,note};
-}
-function closeHumanReview(review) {
-  if (!review || review.sending || humanReview !== review) return;
-  humanReview = undefined;
-  review.ui?.modal?.close();
-  if (review.ui?.inline) {
-    review.ui.inline.hidden = true;
-    review.ui.inline.replaceChildren();
-  }
-  review.trigger?.focus?.({preventScroll:true});
-}
-const manualActionVersion = action => JSON.stringify(action,(_, value) => value && typeof value === 'object' && !Array.isArray(value) ?
+const actionVersion = action => JSON.stringify(action,(_, value) => value && typeof value === 'object' && !Array.isArray(value) ?
   Object.fromEntries(Object.keys(value).sort().map(key => [key,value[key]])) : value);
-async function beginHumanReview(event, action, decision, manual) {
-  const registered = humanActionRecorded(action.id);
-  if (!event.isTrusted || !['run','reject'].includes(decision) || !humanActionId.test(action.id) ||
-      !humanActionName(humanActionDecisions,action.kind)) return;
-  const status = humanActionNode('actions-feedback');
-  if (humanReview || humanQuestion || humanActionBusy) {
-    status.textContent = 'Hay una acción abierta. Termina o cierra esa acción primero.';
-    return;
-  }
-  if (!registered || !humanActionPending(registered) || manualActionVersion(registered) !== manualActionVersion(action)) {
-    await reloadHumanActions();
-    status.textContent = 'La propuesta cambió. Vuelve a revisar la lista.';
-    return;
-  }
-  if (!humanActionList.decisionAvailable) {
-    humanActionNode('actions-feedback').textContent = 'Recarga la página desde la URL del proyecto para decidir.';
-    return;
-  }
-  const direct = !!manual && !registered.preconditions?.length;
-  const review = humanReview = {id:action.id,decision,action,trigger:event.currentTarget,note:manual?.note.value.trim() ?? '',sending:false};
-  if (!direct) review.ui = showHumanReview(review,manual?.panel);
-  const feedback = review.ui?.feedback ?? humanActionNode('actions-feedback');
-  if (review.ui) review.ui.confirm.disabled = true;
-  if (direct && review.trigger) review.trigger.disabled = true;
-  feedback.textContent = 'Cargando la revisión…';
-  try {
-    const result = await requestHumanAction('review',{id:review.id,decision,revision:humanActionList.revision});
-    if (humanReview !== review) return;
-    const snapshot = result.action;
-    if (snapshot?.id !== review.id || snapshot.kind !== action.kind || !humanActionPending(snapshot) ||
-        typeof result.token !== 'string' || !result.token || !Number.isFinite(Date.parse(result.expiresAt))) throw Error('La revisión llegó incompleta.');
-    if (direct && manualActionVersion(action) !== manualActionVersion(snapshot)) throw Object.assign(Error(),{status:409});
-    review.ui?.body.replaceChildren(...humanReviewDetails(snapshot,result.targets));
-    const invalidTarget = decision === 'run' && (result.targets?.action?.error || result.targets?.checks?.some(item => item?.error));
-    if (invalidTarget) { feedback.textContent = 'Revisa los errores del destino antes de intentar esta acción.'; return; }
-    review.token = result.token;
-    review.expiresAt = result.expiresAt;
-    if (review.ui) review.ui.confirm.disabled = !actionReviewReady(review);
-    if (direct && actionReviewReady(review)) await submitHumanReview(review,feedback);
-    else feedback.textContent = actionReviewReady(review) ? '' : 'La revisión venció. Vuelve a abrirla.';
-  } catch (error) {
-    if (humanReview !== review) return;
-    if (error.status === 409) await reloadHumanActions();
-    if (humanReview !== review) return;
-    feedback.textContent = error.status === 409 ? 'La propuesta cambió. Vuelve a revisar.' : error.status === 403 || error.status === 401 ?
-      'Recarga la página desde la URL del proyecto para decidir.' : error.message;
-  } finally {
-    if (direct && humanReview === review) closeHumanReview(review);
-    if (direct && review.trigger) review.trigger.disabled = false;
+function paintHumanNotice(node, value) {
+  if (value?.blocked) showDecisionBlocked(node);
+  else node.textContent = value ?? '';
+}
+function humanNotice(id, value) {
+  if (value) humanNotices.set(id,value); else humanNotices.delete(id);
+  const node = humanNoticeNodes.get(id);
+  if (node) paintHumanNotice(node,value);
+}
+// One decision at a time: the second click of a double click finds the first one and sends nothing.
+async function withHumanDecision(event, id, work) {
+  if (!event.isTrusted || !humanActionId.test(id)) return;
+  if (humanReview) { if (humanReview !== id) humanNotice(id,'Hay otra decisión en curso. Espera a que termine.'); return; }
+  humanReview = id;
+  const trigger = event.currentTarget;
+  if (trigger) trigger.disabled = true;
+  try { await work(); }
+  finally {
+    humanReview = undefined;
+    if (trigger) trigger.disabled = false;
+    humanActionSignature = undefined;
+    renderHumanActions();
   }
 }
-async function submitHumanReview(review, feedback) {
-  const action = humanActionRecorded(review.id);
-  if (!actionReviewReady(review) || !action || !humanActionPending(action)) {
-    if (review.ui) review.ui.confirm.disabled = true;
-    feedback.textContent = 'La revisión venció o la propuesta cambió. Vuelve a abrirla.';
+async function sendHumanDecision(action, decision, comment) {
+  const id = action.id, note = (comment ?? '').trim().slice(0,500);
+  const registered = humanActionRecorded(id);
+  if (!registered || !humanActionPending(registered) || actionVersion(registered) !== actionVersion(action)) {
+    await reloadHumanActions();
+    humanNotice(id,'La propuesta cambió. Vuelve a revisarla.');
     return;
   }
-  const note = (review.ui?.note?.value.trim() || review.note).slice(0,500);
-  const token = review.token;
-  review.sending = true;
-  if (review.ui) review.ui.confirm.disabled = review.ui.cancel.disabled = true;
-  review.token = null;
-  feedback.textContent = 'Registrando decisión…';
+  if (!humanActionList.decisionAvailable) { humanNotice(id,{blocked:true}); return; }
+  humanNotice(id,'Comprobando la propuesta…');
+  let sent = false;
   try {
-    const result = await requestHumanAction('decide',{id:review.id,decision:review.decision,token,...(note ? {note} : {})});
-    if (result.action?.id !== review.id || result.action.status === 'proposed') throw Error('La decisión quedó sin confirmar. Revisa el historial.');
-    if (humanActionList) humanActionList.actions = humanActionList.actions.map(row => row.id === review.id ? result.action : row);
-    humanManualNotes.delete(review.id);
-    review.sending = false;
-    closeHumanReview(review);
+    const result = await requestHumanAction('review',{id,decision,revision:humanActionList.revision});
+    const snapshot = result.action;
+    if (snapshot?.id !== id || snapshot.kind !== action.kind || !humanActionPending(snapshot) ||
+        typeof result.token !== 'string' || !result.token) throw Error('La revisión llegó incompleta.');
+    if (!(Date.parse(result.expiresAt) > Date.now())) throw Error('La revisión venció. Vuelve a intentarlo.');
+    if (actionVersion(action) !== actionVersion(snapshot)) throw Object.assign(Error(),{status:409});
+    const errors = decision === 'run' ? [result.targets?.action,...(result.targets?.checks ?? [])].filter(item => item?.error) : [];
+    if (errors.length) { humanNotice(id,'No se puede ejecutar: ' + errors.map(item => showExact(item.error)).join(' · ')); return; }
+    humanNotice(id,'Registrando decisión…');
+    sent = true;
+    const decided = await requestHumanAction('decide',{id,decision,token:result.token,...(note ? {note} : {})});
+    if (decided.action?.id !== id || decided.action.status === 'proposed') throw Error('La decisión quedó sin confirmar. Revisa el historial.');
+    if (humanActionList) humanActionList.actions = humanActionList.actions.map(row => row.id === id ? decided.action : row);
+    humanComments.delete(id);
+    humanNotice(id,'');
+    humanWatched.add(id);
     humanActionSignature = undefined;
     renderHumanActions();
     await reloadHumanActions();
-    humanActionNode('actions-feedback').textContent = 'Decisión registrada. Consulta el estado de la acción.';
+    humanActionNode('actions-feedback').textContent = decision === 'reject' ? 'Propuesta rechazada.' : 'Propuesta aceptada.';
   } catch (error) {
-    review.sending = false;
-    if (review.ui) review.ui.cancel.disabled = false;
-    await reloadHumanActions();
-    feedback.textContent = error.status === 409 ? 'La revisión cambió o venció. Vuelve a revisar.' : error.status === 403 || error.status === 401 ?
-      'Recarga la página desde la URL del proyecto para decidir.' : error.message + ' Revisa el estado antes de volver a decidir.';
+    if (sent || error.status === 409) await reloadHumanActions();
+    humanNotice(id,error.status === 403 || error.status === 401 ? {blocked:true} :
+      error.status === 409 ? error.message || 'La propuesta cambió. Vuelve a revisarla.' :
+      error.message + (sent ? ' Revisa el estado antes de volver a decidir.' : ''));
   }
 }
-function decideHumanAction(event) {
-  const review = humanReview;
-  if (event.isTrusted && review?.ui && !review.ui.confirm.disabled && !review.sending) return submitHumanReview(review,review.ui.feedback);
-}
-humanActionNode('action-decision-confirm').onclick = decideHumanAction;
-humanActionNode('action-decision-cancel').onclick = () => closeHumanReview(humanReview);
-humanActionNode('action-decision').oncancel = event => { if (humanReview?.sending) event.preventDefault(); };
-humanActionNode('action-decision').onclose = () => {
-  if (humanReview?.ui?.modal && !humanActionNode('action-decision').open) humanReview = undefined;
-  humanActionNode('action-decision-note').value = '';
-};
+const decideHumanAction = (event, action, decision) => withHumanDecision(event,action.id,() =>
+  sendHumanDecision(action,decision,humanComments.get(action.id)));
+// A failed or expired manual action: the server files a copy, which is reviewed and accepted in the same click.
+const retryHumanAction = (event, action, comment) => withHumanDecision(event,action.id,async () => {
+  if (!humanActionList.decisionAvailable) { humanNotice(action.id,{blocked:true}); return; }
+  try {
+    const result = await requestHumanAction('retry',{id:action.id,revision:humanActionList.revision});
+    await reloadHumanActions();
+    const created = humanActionRecorded(result.action?.id);
+    if (!created) throw Error('No se pudo confirmar el nuevo intento. Revisa la lista.');
+    await sendHumanDecision(created,'run',comment);
+  } catch (error) {
+    if (error.status === 409) await reloadHumanActions();
+    humanNotice(action.id,error.status === 403 || error.status === 401 ? {blocked:true} : error.message);
+  }
+});
 
 const actionQuestionStates = {queued:'En cola',running:'Consultando al agente',done:'Respondida',failed:'La consulta falló',
   cancelled:'Cancelada',stale:'Interrumpida'};
@@ -3798,15 +3697,142 @@ humanActionNode('action-question-send').onclick = async event => {
   }
 };
 
+// The store writes some reasons in English for the terminal; the page shows them in Spanish.
+const humanActionReasons = {'Expired before the owner decided':'Venció antes de que la decidieras.','Rejected by the owner':'Sin comentario.',
+  'Expired while the preconditions were being checked':'Venció mientras se comprobaban las condiciones.',
+  'Expired before the action started':'Venció antes de empezar.','The owner confirmed completion':'Registrada como hecha.',
+  'The owner did not confirm completion':'No se confirmó que estuviera hecha.','No confirmation was given':'No se dio la confirmación.',
+  'The reviewed directories or programs changed after approval':'Las carpetas o los programas revisados cambiaron después de aceptar.'};
+function humanActionReason(reason) {
+  if (reason.startsWith('Interrupted')) return 'Se interrumpió antes de terminar, por ejemplo por un reinicio del servidor. Puede haber quedado hecha en parte.';
+  const check = /^Precondition (\d+) failed: /.exec(reason);
+  if (check) return 'No se cumplió la condición previa ' + check[1] + ': ' + showExact(reason.slice(check[0].length));
+  return humanActionName(humanActionReasons,reason) ?? showExact(reason);
+}
+function humanActionState(action, state) {
+  if (action.kind === 'manual') {
+    if (state === 'approved' || state === 'running') return ['Un agente lo está aplicando','warn'];
+    if (state === 'done') return action.applied === 'applied' ? ['Aplicada','ok'] : ['Registrada como hecha','ok'];
+    if (state === 'failed') return action.applied === 'needs-person' ? ['Necesita algo de ti','warn'] : ['No se pudo aplicar','down'];
+  }
+  if (state === 'done' && action.kind === 'crew-session') return ['Sesión iniciada','ok'];
+  if (state === 'done' && action.kind === 'crew-flow') return ['Flujo iniciado','ok'];
+  return humanActionName(humanActionStatus,state) ?? [showExact(state),''];
+}
+function humanActionPromise(action) {
+  const payload = action.payload ?? {}, name = value => showExact(value ?? '');
+  const promise = action.kind === 'manual' ? 'un agente lo aplica y te informa el resultado aquí.' :
+    action.kind === 'command' ? 'Crew ejecuta este comando y guarda el resultado aquí.' :
+    action.kind === 'crew-session' ? 'Crew inicia un agente (' + name(payload.agent) + ') en la sesión «' + name(payload.session) + '».' :
+    'Crew inicia el flujo «' + name(payload.flow) + '» para la tarea «' + name(payload.task) + '».';
+  return 'Si aceptas: ' + promise + (action.preconditions?.length ? ' Antes se comprueban las condiciones previas.' : '');
+}
+// The same decision filed again, or still open, takes over from a manual action that failed.
+function humanActionSuperseded(action, actions) {
+  return actions.some(other => other !== action && other.kind === 'manual' && other.task === action.task && other.title === action.title &&
+    other.payload?.instructions === action.payload?.instructions &&
+    (Date.parse(other.createdAt) > Date.parse(action.createdAt) || ['proposed','approved','running'].includes(other.status)));
+}
+function humanActionText(label, text, css = 'action-why') {
+  const box = element('div',undefined,'action-report');
+  box.append(element('strong',label),element('p',text,css));
+  return box;
+}
+function humanActionOutcome(card, action, state) {
+  const result = action.result, manual = action.kind === 'manual';
+  const answer = showExact(result?.stdoutTail ?? '');
+  if (manual && state === 'done' && action.applied === 'applied') {
+    if (answer) card.append(humanActionText('Respuesta del agente',answer));
+  } else if (manual && state === 'done') {
+    if (result?.note) card.append(humanActionText('Nota',showExact(result.note)));
+  } else if (manual && action.applied === 'needs-person') {
+    card.append(humanActionText('Lo que tienes que hacer',answer || 'El agente no explicó el paso. Mira qué hizo antes de continuar.'));
+  } else if (state !== 'done') {
+    if (result?.reason) card.append(humanActionText('Motivo',humanActionReason(result.reason)));
+    if (manual && answer) card.append(humanActionText('Respuesta del agente',answer));
+  }
+  if (state === 'done' && ['crew-session','crew-flow'].includes(action.kind)) {
+    card.append(element('p','Consulta el destino para seguir el trabajo y comprobar el resultado.','action-note'));
+    if (action.kind === 'crew-session' && humanActionId.test(result?.sessionId ?? '')) {
+      const link = humanActionLink('Abrir conversación iniciada',action.payload?.session,result.sessionId);
+      if (link) card.append(link);
+    } else if (action.kind === 'crew-flow' && humanActionScope.test(action.payload?.task ?? '')) {
+      const link = humanActionLink('Abrir tarea del flujo',action.payload.task);
+      if (link) card.append(link);
+      card.append(humanActionButton('Ver flujo',event => { if (event.isTrusted) showFlowRun(action.payload.task); },'pill line sm'));
+    }
+  }
+}
+// What a manual action offers after it was accepted: its thread, another attempt, or putting it away.
+function humanActionFollowUp(action, state) {
+  if (action.kind !== 'manual' || !humanActionId.test(action.id)) return [];
+  const buttons = [], running = state === 'approved' || state === 'running';
+  const applied = running || (['done','failed'].includes(state) && (action.applied || state === 'failed'));
+  if (applied && humanActionList?.helpAvailable && globalThis.crewActionOperator &&
+      (running || action.applied || globalThis.crewActionOperator.hasApply?.(action.id))) {
+    buttons.push(humanActionButton(running ? 'Ver qué está haciendo' : 'Ver qué hizo',event => {
+      if (event.isTrusted && !globalThis.crewActionOperator.openApply(action.id))
+        humanNotice(action.id,'El hilo del agente no está disponible.');
+    },'pill line sm'));
+  }
+  if (['failed','expired'].includes(state) && !humanActionSuperseded(action,humanActionList?.actions ?? [])) {
+    const needs = action.applied === 'needs-person';
+    buttons.push(humanActionButton(needs ? 'Ya lo hice, continuar' : 'Volver a intentar',
+      event => retryHumanAction(event,action,needs ? 'Ya hice el paso que me pidieron.' : ''),'pill soft'));
+    if (state === 'failed' && !humanDismissed.has(action.id)) buttons.push(humanActionButton('Descartar',event => {
+      if (!event.isTrusted) return;
+      humanDismissed.add(action.id);
+      try { localStorage.setItem(humanDismissedKey,JSON.stringify([...humanDismissed].slice(-200))); } catch {}
+      humanWatched.delete(action.id);
+      humanActionSignature = undefined;
+      renderHumanActions();
+    },'pill line action-secondary'));
+  }
+  return buttons;
+}
 function humanActionCard(action, pending) {
   const card = element('article',undefined,'action-card');
   if (humanActionId.test(action.id)) card.id = 'human-action-' + action.id;
   const state = pending ? 'proposed' : action.status === 'proposed' ? 'expired' : action.status;
-  const [label,tone] = humanActionName(humanActionStatus,state) ?? [showExact(state),''];
-  const started = state === 'done' && (action.kind === 'crew-session' ? 'Sesión iniciada' : action.kind === 'crew-flow' ? 'Flujo iniciado' : '');
-  const stateLabel = state === 'done' && action.kind === 'manual' ? 'Respuesta registrada' : started || label;
+  const [label,tone] = humanActionState(action,state);
   const title = element('div',undefined,'action-title');
-  title.append(element('h4',showExact(action.title)),element('span',stateLabel,'pill ' + tone));
+  title.append(element('h4',showExact(action.title)),element('span',label,'pill ' + tone));
+  card.append(title,element('p',showExact(action.why),'action-why'));
+  const eligible = pending && humanActionId.test(action.id) && humanActionName(humanActionKinds,action.kind);
+  const destination = humanActionDestination(action);
+  if (eligible) card.append(element('p',humanActionPromise(action),'action-promise'));
+  if (pending) {
+    if (destination?.warning) card.append(destination.warning);
+    if (action.kind === 'command') card.append(actionFields(['argv','cwd'].map(key => [key,action.payload?.[key]])));
+    if (action.preconditions?.length) card.append(element('strong','Condiciones previas'),...humanActionChecks(action));
+  } else humanActionOutcome(card,action,state);
+
+  const buttons = element('div',undefined,'action-buttons');
+  if (eligible) {
+    const editor = element('details',undefined,'action-comment');
+    const comment = element('textarea');
+    comment.rows = 2;
+    comment.maxLength = 500;
+    comment.className = 'action-decision-note';
+    comment.setAttribute('aria-label','Comentario (opcional)');
+    comment.value = humanComments.get(action.id) ?? '';
+    comment.oninput = () => { if (comment.value) humanComments.set(action.id,comment.value); else humanComments.delete(action.id); };
+    editor.open = Boolean(comment.value);
+    editor.append(element('summary','Añadir un comentario'),comment);
+    card.append(editor);
+    buttons.append(humanActionButton('Aceptar',event => decideHumanAction(event,action,'run'),'pill soft'),
+      humanActionButton('Rechazar',event => decideHumanAction(event,action,'reject'),'pill line action-secondary'));
+  } else if (!pending) buttons.append(...humanActionFollowUp(action,state));
+  for (const button of buttons.children) if (humanReview === action.id) button.disabled = true;
+  if (buttons.children.length) card.append(buttons);
+  const notice = element('p',undefined,'action-notice');
+  notice.setAttribute('role','status');
+  paintHumanNotice(notice,humanNotices.get(action.id));
+  humanNoticeNodes.set(action.id,notice);
+  card.append(notice);
+
+  const details = element('details',undefined,'action-details');
+  details.append(element('summary','Ver detalles'));
   const by = action.createdBy ?? {};
   const identity = element('div',undefined,'action-links');
   identity.append(element('small',['Propuesta por ' + showExact(roleLabel(by.role) || 'un rol sin registrar'),
@@ -3826,78 +3852,32 @@ function humanActionCard(action, pending) {
       humanActionLink('Ver tarea relacionada',humanActionKnownTask(action.task));
     if (source) identity.append(source);
   }
-  card.append(title,identity,actionFields([
-    ['Por qué',element('p',showExact(action.why),'action-why')],
+  details.append(identity,actionFields([
     ...(action.kind === 'manual' ? [['Instrucciones',element('p',showExact(action.payload?.instructions ?? ''),'action-why')]] : []),
     ['Prueba esperada',element('p',showExact(action.expectedProof),'action-why')],
   ]));
-  if (action.result) {
-    card.append(actionFields([['Resultado de la acción',humanActionResult(action.result)]]));
-    if (started) {
-      card.append(element('p','Consulta el destino para seguir el trabajo y comprobar el resultado.','action-note'));
-      if (action.kind === 'crew-session' && humanActionId.test(action.result.sessionId ?? '')) {
-        const link = humanActionLink('Abrir conversación iniciada',action.payload?.session,action.result.sessionId);
-        if (link) card.append(link);
-      } else if (action.kind === 'crew-flow' && humanActionScope.test(action.payload?.task ?? '')) {
-        const link = humanActionLink('Abrir tarea del flujo',action.payload.task);
-        if (link) card.append(link);
-        card.append(humanActionButton('Ver flujo',event => { if (event.isTrusted) showFlowRun(action.payload.task); },'pill line sm'));
-      }
-    }
-  }
-  const controls = element('div',undefined,'action-buttons');
-  const kind = humanActionName(humanActionDecisions,action.kind);
-  const eligible = pending && humanActionId.test(action.id) && kind;
-  if (eligible) {
-    let manual;
-    if (action.kind === 'manual') {
-      const editor = element('details');
-      const note = element('textarea');
-      note.rows = 2;
-      note.maxLength = 500;
-      note.className = 'action-decision-note';
-      note.setAttribute('aria-label','Respuesta u observación (opcional)');
-      note.value = humanManualNotes.get(action.id) ?? '';
-      note.oninput = () => { if (note.value) humanManualNotes.set(action.id,note.value); else humanManualNotes.delete(action.id); };
-      editor.open = Boolean(note.value);
-      editor.append(element('summary','Añadir nota'),note);
-      const panel = element('section',undefined,'action-inline-review');
-      panel.hidden = true;
-      manual = {note,panel};
-      card.append(element('p',kind[2],'action-note'),editor);
-    }
-    const run = humanActionButton(kind[0],event => beginHumanReview(event,action,'run',manual),'pill soft');
-    if (!manual || action.preconditions?.length) run.setAttribute('aria-haspopup',manual ? 'false' : 'dialog');
-    controls.append(run);
-    const reject = humanActionButton('Rechazar',event => beginHumanReview(event,action,'reject'),'pill line action-secondary');
-    reject.setAttribute('aria-haspopup','dialog');
-    controls.append(reject);
-    if (manual) card.append(controls,manual.panel);
-    else card.append(controls);
-  }
+  if (!pending && destination?.warning) details.append(destination.warning);
+  details.append(humanActionDetails(action));
+  if (action.result) details.append(actionFields([['Resultado de la acción',humanActionResult(action.result)]]));
   if (humanActionList?.helpAvailable && globalThis.crewActionOperator && humanActionId.test(action.id)) {
-    const question = humanActionButton('Preguntar al agente',event => openHumanQuestion(event,action),'pill line action-secondary');
+    const question = humanActionButton('Preguntar al agente',event => openHumanQuestion(event,action),'pill line sm');
     question.setAttribute('aria-haspopup','dialog');
-    controls.append(question);
-    if (!eligible) card.append(controls);
+    details.append(question);
   }
-  const details = element('details');
-  details.append(element('summary','Detalles de la propuesta'),humanActionDetails(action));
-  card.append(details);
-  if (eligible) {
+  if (eligible && action.kind !== 'manual') {
     const fallback = element('details');
-    const buttons = element('div',undefined,'action-buttons');
-    for (const [decision,text] of [['run',action.kind === 'manual' ? 'Abrir terminal para registrar como hecha' : 'Abrir terminal para ejecutar'],
-      ['reject','Abrir terminal para rechazar']]) {
+    const terminal = element('div',undefined,'action-buttons');
+    for (const [decision,text] of [['run','Abrir terminal para ejecutar'],['reject','Abrir terminal para rechazar']]) {
       const button = humanActionButton(text,event => requestHumanTerminal(event,action,decision));
       button.disabled = humanActionBusy || humanActionOpened.has(action.id);
-      buttons.append(button);
+      terminal.append(button);
     }
-    fallback.append(element('summary','Terminal y copia'),buttons);
+    fallback.append(element('summary','Terminal y copia'),terminal);
     const commands = humanActionCommands(action);
     if (commands) fallback.append(commands);
-    card.append(fallback);
+    details.append(fallback);
   }
+  card.append(details);
   return card;
 }
 function renderHumanActions() {
@@ -3905,30 +3885,32 @@ function renderHumanActions() {
   const signature = JSON.stringify([humanActions?.revision,humanActionList?.revision,humanActionList?.cliPrefix,humanActionList?.helpAvailable,
     humanActionList?.decisionAvailable,actions.map(action => [action.status,humanActionPending(action,now),
       humanActionKnownTask(action.task),humanActionKnownTask(action.createdBy?.session)])]);
-  if (humanReview?.ui?.inline) {
-    const reviewed = humanActionRecorded(humanReview.id);
-    if (humanReview.sending || (reviewed && humanActionPending(reviewed,now))) return;
-    closeHumanReview(humanReview);
-  }
   if (signature === humanActionSignature) return;
   humanActionSignature = signature;
+  humanNoticeNodes.clear();
   const pending = actions.filter(action => humanActionPending(action,now));
   const active = actions.filter(action => action.status === 'approved' || action.status === 'running');
-  const rest = actions.filter(action => !pending.includes(action) && !active.includes(action));
-  humanActionNode('actions-summary').textContent = pending.length + (pending.length === 1 ? ' pendiente' : ' pendientes') +
-    (active.length ? ' · ' + active.length + ' en curso' : '') + ' · ' + rest.length + ' en el historial';
+  const attention = actions.filter(action => action.kind === 'manual' && action.status === 'failed' &&
+    !humanDismissed.has(action.id) && !humanActionSuperseded(action,actions));
+  for (const action of active) humanWatched.add(action.id);
+  const open = new Set([...pending,...active,...attention]);
+  // What was decided or ran while the page was open stays where it can be read.
+  const recent = actions.filter(action => !open.has(action) && humanWatched.has(action.id));
+  const rest = actions.filter(action => !open.has(action) && !recent.includes(action));
+  humanActionNode('actions-summary').textContent = [pending.length + (pending.length === 1 ? ' pendiente' : ' pendientes'),
+    attention.length ? attention.length + (attention.length === 1 ? ' necesita atención' : ' necesitan atención') : '',
+    active.length ? active.length + ' en curso' : '',rest.length + ' en el historial'].filter(Boolean).join(' · ');
+  const section = (heading,items,isPending) => {
+    const group = element('section',undefined,'card action-group');
+    group.append(element('h3',heading),...items.map(action => humanActionCard(action,isPending)));
+    return group;
+  };
   const groups = new Map();
   for (const action of pending) groups.set(action.task,[...(groups.get(action.task) ?? []),action]);
-  const sections = [...groups].map(([task,items]) => {
-    const group = element('section',undefined,'card action-group');
-    group.append(element('h3',task ? 'Tarea ' + showExact(task) : 'Sin tarea'),...items.map(action => humanActionCard(action,true)));
-    return group;
-  });
-  if (active.length) {
-    const group = element('section',undefined,'card action-group');
-    group.append(element('h3','En curso'),...active.map(action => humanActionCard(action,false)));
-    sections.push(group);
-  }
+  const sections = [...(attention.length ? [section('Necesitan tu atención',attention,false)] : []),
+    ...[...groups].map(([task,items]) => section(task ? 'Tarea ' + showExact(task) : 'Sin tarea',items,true)),
+    ...(active.length ? [section('En curso',active,false)] : []),
+    ...(recent.length ? [section('Decididas ahora',recent,false)] : [])];
   humanActionNode('actions-pending').replaceChildren(...sections);
   const history = humanActionNode('actions-history');
   history.hidden = !rest.length;
@@ -3936,8 +3918,7 @@ function renderHumanActions() {
   const omitted = humanActionList?.omitted > 0 ? [element('p','Se muestran las ' + rest.length + ' más recientes; hay ' + humanActionList.omitted + ' anteriores en el almacén.','action-note')] : [];
   humanActionNode('actions-history-list').replaceChildren(...omitted,...rest.map(action => humanActionCard(action,false)));
 }
-async function loadHumanActions() {
-  if (humanActionLoading || !humanActions || humanActionAttempt === humanActions.revision) return;
+async function fetchHumanActions() {
   humanActionLoading = true;
   humanActionAttempt = humanActions.revision;
   try {
@@ -3945,8 +3926,11 @@ async function loadHumanActions() {
     const body = await response.json().catch(() => null);
     if (!response.ok || body?.enabled !== true || !Array.isArray(body.actions)) throw Error();
     humanActionList = {revision:body.revision,actions:body.actions,omitted:Number.isInteger(body.omitted) ? body.omitted : 0,
-      cliPrefix:humanActionCliPrefix(body.cliPrefix),helpAvailable:body.helpAvailable === true,decisionAvailable:body.decisionAvailable === true};
-    humanActionNode('actions-feedback').textContent = '';
+      cliPrefix:humanActionCliPrefix(body.cliPrefix),helpAvailable:body.helpAvailable === true,decisionAvailable:body.decisionAvailable === true,
+      approvalsDisabled:body.approvalsDisabled === true};
+    const feedback = humanActionNode('actions-feedback');
+    feedback.textContent = '';
+    if (body.decisionAvailable === false && humanActionList.actions.some(action => humanActionPending(action))) showDecisionBlocked(feedback);
   } catch {
     humanActionNode('actions-feedback').textContent = 'No se pudo leer la cola de acciones. Se reintentará.';
     setTimeout(() => { humanActionAttempt = undefined; if (humanActionView()) void loadHumanActions(); },5000);
@@ -3956,9 +3940,15 @@ async function loadHumanActions() {
     focusLinkedHumanAction();
   }
 }
-function reloadHumanActions() {
+function loadHumanActions() {
+  if (humanActionLoading || !humanActions || humanActionAttempt === humanActions.revision) return humanActionRequest;
+  return humanActionRequest = fetchHumanActions();
+}
+// A reload after a decision waits for a read already on its way, which may be older than the decision.
+async function reloadHumanActions() {
+  await humanActionRequest;
   humanActionAttempt = undefined;
-  return loadHumanActions();
+  await loadHumanActions();
 }
 function focusLinkedHumanAction() {
   if (!humanActionView() || humanActionLoading) return;
@@ -4062,7 +4052,7 @@ function readHumanDecisions(scope, key, updated, receiver = scope) {
 function renderHumanDecision(row) {
   const notice = element('article',undefined,'human-decision');
   const approved = row.decision === 'approved';
-  const manual = approved && row.kind === 'manual' && row.status === 'done';
+  const manual = approved && row.kind === 'manual' && row.status === 'done' && !row.applied;
   const head = element('header');
   head.append(element('small','Decisión registrada por Crew'), element('span',manual ? 'Registrada como hecha' : approved ? 'Aprobada' : 'Rechazada',
     'pill sm ' + (approved ? 'ok' : 'down')));
@@ -4072,7 +4062,7 @@ function renderHumanDecision(row) {
   signature.append(' · ',stamp);
   notice.append(head,element('strong',showExact(row.title)),signature);
   if (row.note && row.note !== row.reason) notice.append(element('p','Observación · ' + showExact(row.note)));
-  const result = approved && !manual ? row.status === 'done' ? row.kind === 'crew-session' ? 'Sesión iniciada' :
+  const result = approved && !manual ? row.status === 'done' ? row.applied ? 'Aplicada por un agente' : row.kind === 'crew-session' ? 'Sesión iniciada' :
     row.kind === 'crew-flow' ? 'Flujo iniciado' : 'Ejecución completada' : row.status === 'failed' ? 'La ejecución falló' :
     row.status === 'expired' ? 'Venció antes de ejecutarse' : row.status === 'running' ? 'Ejecución en curso' : 'Ejecución pendiente' : '';
   if (result) {
@@ -7944,6 +7934,14 @@ if (document.documentElement.dataset.operator) {
   const panels = new Map(), jobViews = new Map(), jobs = new Map(), changing = new Set(), own = new Set();
   const ordinaryJobs = () => [...jobs.values()].filter(job => !job.actionId);
   globalThis.crewActionOperator = {
+    hasApply:actionId => ordinaryJobs().some(job => job.appliesAction === actionId),
+    openApply(actionId) {
+      const job = ordinaryJobs().findLast(row => row.appliesAction === actionId);
+      if (!job) return false;
+      if (typeof setDrawer === 'function') setDrawer('operator');
+      reveal(job);
+      return true;
+    },
     turns:actionId => [...jobs.values()].filter(job => job.actionId === actionId).sort((a,b) => (a.at ?? 0) - (b.at ?? 0)),
     send:(actionId,text) => writeJob({scope:'thread',actionId,text}),
     activity(job,previous) {
@@ -8796,7 +8794,9 @@ if (document.documentElement.dataset.operator) {
         const followTask = !editing && local && local.scrollHeight - local.scrollTop - local.clientHeight < 45;
         if (update.reset) jobs.clear();
         for (const id of update.removed ?? []) jobs.delete(id);
-        for (const job of update.jobs ?? []) jobs.set(job.id,job);
+        // The closing line an accepted action asks its agent for is read by Crew, not by a person.
+        for (const job of update.jobs ?? []) jobs.set(job.id,job.appliesAction && job.answer ?
+          {...job,answer:job.answer.replace(/(?:^|\n)[ \t]*CREW_ACTION: (?:DONE|FAILED|NEEDS_PERSON)\s*$/,'').trimEnd()} : job);
         if (update.reset || update.thread) {
           const server = update.thread ?? {};
           paintHistory(server);
@@ -9520,7 +9520,7 @@ async function load() {
     const res = await fetch('events', {cache:'no-store', headers: etag ? {'If-None-Match':etag} : {}});
     const version = devVersion && res.headers.get('X-Crew-Dev');
     if (version && version !== devVersion && (res.ok || res.status === 304)) {
-      const editing = approvalDrafts.size || deciding.size || noteDrafts.size || humanManualNotes.size || humanQuestionDrafts.size || humanReview || unsentDesignText() || document.activeElement === noteInput || document.querySelector('dialog[open]') || savingStatus || changingScheduler || boardBusy || boardSelected.size || retryingFlows.size || operatorEditing() ||
+      const editing = approvalDrafts.size || deciding.size || noteDrafts.size || humanComments.size || humanQuestionDrafts.size || humanReview || unsentDesignText() || document.activeElement === noteInput || document.querySelector('dialog[open]') || savingStatus || changingScheduler || boardBusy || boardSelected.size || retryingFlows.size || operatorEditing() ||
         [...questionsByTicket.values()].some(state => state.sending || state.draft.trim());
       if (!editing) {
         history.replaceState({...history.state,taskFilter:taskFilter.value},'');
