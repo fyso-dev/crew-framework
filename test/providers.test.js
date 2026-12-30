@@ -28,7 +28,10 @@ if (args.includes('auth')) {
   process.stdin.on('end', () => {
     const task = JSON.parse(prompt.trim().split('\n').at(-1))
     writeFileSync(task.files[0], name)
-    if (name === 'codex') return emit({ type: 'turn.completed' })
+    if (name === 'codex') {
+      emit({ type: 'thread.started', thread_id: 'f5cb502a-7a40-4f03-9e90-21de2aa79a65' })
+      return emit({ type: 'turn.completed' })
+    }
     emit({ type: 'system', subtype: 'init', model: 'claude-sonnet-5-6' })
     emit({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Edit' }] } })
     if (scenario === 'incomplete') return
@@ -114,6 +117,20 @@ test('runs Claude Code in the worktree through a local subscription and reports 
   assert.equal(args[args.indexOf('--output-format') + 1], 'stream-json')
   assert.equal(args[args.indexOf('--permission-mode') + 1], 'acceptEdits')
   assert.ok(!args.some(arg => /dangerously|bypass|fallback-model|Bash/.test(arg)))
+})
+
+test('keeps Codex conversation identity only when persistence is requested', t => {
+  const run = fixture(t)
+  const enabled = run('persistent', { persistCodexSessions: true })
+  assert.equal(enabled.result.status, 0, enabled.result.stderr)
+  assert.ok(!enabled.invocations[0].args.includes('--ephemeral'))
+  assert.equal(enabled.events.find(event => event.type === 'agent-session')?.sessionId,
+    'f5cb502a-7a40-4f03-9e90-21de2aa79a65')
+  assert.doesNotMatch(enabled.result.stdout, /agent-session|f5cb502a/)
+  const ephemeral = run('ephemeral', {})
+  assert.equal(ephemeral.result.status, 0, ephemeral.result.stderr)
+  assert.ok(ephemeral.invocations[0].args.includes('--ephemeral'))
+  assert.ok(!ephemeral.events.some(event => event.type === 'agent-session'))
 })
 
 test('keeps Codex as the default and explicitly passes its model', t => {
