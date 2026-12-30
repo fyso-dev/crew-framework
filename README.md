@@ -49,6 +49,11 @@ es texto de hasta 8000 caracteres. Factory incorpora las instrucciones al
 prompt del rol correspondiente y fija el contrato durante la ejecución.
 Los controles, el alcance y las aprobaciones se siguen aplicando desde el motor.
 
+Por defecto Codex trabaja en modo efímero. Configurá `persistCodexSessions: true`
+en el contrato o en la política `task` para conservar sus conversaciones locales.
+Factory registra el identificador y el directorio de cada sesión para que el
+visor pueda asociarla con su tarea. Claude conserva su modo efímero.
+
 ## Planificación y revisión
 
 Agregá un objeto `workflow` a la tarea para planificar, implementar y revisar el candidato.

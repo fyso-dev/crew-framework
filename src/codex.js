@@ -3,6 +3,14 @@ import { recordUsage } from './usage.js'
 import { readOnlyRole } from './workflow.js'
 import { architectureContext, runAgentProcess, roleInstructions, taskBrief, taskPrompt, testStrategy } from './agent-process.js'
 
+function sessionEvent(event, log, cwd, role, persistent) {
+  if (persistent && event.type === 'thread.started' &&
+      /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(event.thread_id ?? ''))
+    log({ type: 'agent-session', sessionId: event.thread_id.toLowerCase(), cwd, role })
+}
+
+const persistenceArgs = persistent => persistent ? [] : ['--ephemeral']
+
 function activity(event) {
   switch (event.type) {
     case 'turn.started': return 'Codex inició la tarea'
@@ -23,11 +31,12 @@ function activity(event) {
 }
 
 export async function codex({ cwd, task, log, control, reservation }) {
-  const args = ['exec', '--json', '--sandbox', 'workspace-write', '--ephemeral', '--model=' + task.model, '-']
+  const args = ['exec', '--json', '--sandbox', 'workspace-write', ...persistenceArgs(task.persistCodexSessions), '--model=' + task.model, '-']
   let completed = false
   await runAgentProcess({
     command: 'codex', name: 'Codex', args, cwd, control, reservation, prompt: taskPrompt(task),
     onEvent(event) {
+      sessionEvent(event, log, cwd, 'worker', task.persistCodexSessions)
       if (event.type === 'turn.failed') throw new Error('Codex informó que falló la tarea')
       if (event.type === 'turn.completed' && !completed) {
         recordUsage(log, 'codex', event)
@@ -69,7 +78,7 @@ export function planningPrompt(task) {
 }
 export async function planWithCodex({ cwd, task, control, log }) {
   const { provider, model, sandbox } = task.workflow.planner
-  const args = ['exec', '--sandbox', sandbox, '--ephemeral', '--json', '--model=' + model, '-']
+  const args = ['exec', '--sandbox', sandbox, ...persistenceArgs(task.persistCodexSessions), '--json', '--model=' + model, '-']
   const limit = task.workflow.blocks ? 8192 : 4096
   const prompt = planningPrompt(task)
   let completed = false
@@ -77,6 +86,7 @@ export async function planWithCodex({ cwd, task, control, log }) {
   await runAgentProcess({
     command: provider, name: 'Codex', args, cwd, control, prompt,
     onEvent(event) {
+      sessionEvent(event, log, cwd, 'plan', task.persistCodexSessions)
       if (event.type === 'turn.failed') throw new Error('Codex informó que falló la planificación')
       if (event.type === 'turn.completed' && !completed) {
         recordUsage(log, 'codex', event)
@@ -106,15 +116,16 @@ export function scopePrompt({ goal, scope, instructions }) {
     JSON.stringify({ request: goal }),
   ].join('\n')
 }
-export async function proposeWithCodex({ cwd, goal, scope, instructions, control, log }) {
+export async function proposeWithCodex({ cwd, goal, scope, instructions, persistCodexSessions, control, log }) {
   const { provider, model, sandbox } = readOnlyRole
-  const args = ['exec', '--sandbox', sandbox, '--ephemeral', '--json', '--model=' + model, '-']
+  const args = ['exec', '--sandbox', sandbox, ...persistenceArgs(persistCodexSessions), '--json', '--model=' + model, '-']
   const prompt = scopePrompt({ goal, scope, instructions })
   let completed = false
   let response
   await runAgentProcess({
     command: provider, name: 'Codex', args, cwd, control, prompt,
     onEvent(event) {
+      sessionEvent(event, log, cwd, 'scope', persistCodexSessions)
       if (event.type === 'turn.failed') throw new Error('Codex informó que falló la propuesta de alcance')
       if (event.type === 'turn.completed' && !completed) {
         recordUsage(log, provider, event)
@@ -132,12 +143,13 @@ export async function proposeWithCodex({ cwd, goal, scope, instructions, control
 
 export async function reviewWithCodex({ cwd, task, checked, control, log }) {
   const { provider, model, sandbox } = task.workflow.reviewer
-  const args = ['exec', '--sandbox', sandbox, '--ephemeral', '--json', '--model=' + model, '-']
+  const args = ['exec', '--sandbox', sandbox, ...persistenceArgs(task.persistCodexSessions), '--json', '--model=' + model, '-']
   let completed = false
   let response
   await runAgentProcess({
     command: provider, name: 'Codex', args, cwd, control, prompt: reviewPrompt(task, checked),
     onEvent(event) {
+      sessionEvent(event, log, cwd, 'review', task.persistCodexSessions)
       if (event.type === 'turn.failed') throw new Error('Codex informó que falló la revisión')
       if (event.type === 'turn.completed' && !completed) {
         recordUsage(log, provider, event)

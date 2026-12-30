@@ -117,7 +117,7 @@ export function monitorEventDetail({ type, message, command, checkNumber, exitCo
 function display(directory, event, { details = false } = {}) {
   const { time, id, type, title, files, branch, cwd, command, message } = event
   // Any relevant result has its own publication event.
-  if (type === 'publication-inspection') return
+  if (type === 'publication-inspection' || type === 'agent-session') return
   const transition = type.startsWith('queue-')
   const key = transition ? inboxEventKey(directory, id, { transition })
     : !details && ['plan', 'workflow-plan', 'steered', 'review-verdict', 'block'].includes(type)

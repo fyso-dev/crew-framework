@@ -164,7 +164,12 @@ export function resolveTask(task) {
   validate(task)
   const { id, title, files, checks } = task
   const rolePrompts = validateRolePrompts(task.rolePrompts)
-  const instructions = rolePrompts ? { rolePrompts } : {}
+  if (task.persistCodexSessions !== undefined && typeof task.persistCodexSessions !== 'boolean')
+    throw new Error('persistCodexSessions debe ser booleano')
+  const instructions = {
+    ...(rolePrompts && { rolePrompts }),
+    ...(task.persistCodexSessions !== undefined && { persistCodexSessions: task.persistCodexSessions }),
+  }
   if (task.workflow === undefined) {
     if (Object.hasOwn(task, 'delivery')) throw new Error('Delivery requires a workflow')
     return { id, title, files, checks, ...resolveAgent(task), ...instructions }
