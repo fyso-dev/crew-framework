@@ -1,0 +1,204 @@
+// A flow stage that runs Crew Factory: real flows, scheduler, launcher, `crew run` and vendored core.
+// Only Dagu's API and the Codex binary are fixtures.
+import assert from 'node:assert/strict'
+import {execFileSync} from 'node:child_process'
+import {readFileSync} from 'node:fs'
+import {appendFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {delimiter, join} from 'node:path'
+import {test} from 'node:test'
+import {setTimeout as delay} from 'node:timers/promises'
+import {fileURLToPath} from 'node:url'
+
+import {mockDagu} from '../tests/fixtures/dagu.mjs'
+import {fileHashes} from '../tools/vendor-factory.mjs'
+import {advanceFlows, decideFactory, flowViews, retryFlow, startFlow} from './flows.mjs'
+import {createDispatcher, runDue} from './scheduler.mjs'
+
+const crewCli = fileURLToPath(new URL('../crew.mjs',import.meta.url))
+const vendored = fileURLToPath(new URL('../factory/',import.meta.url))
+const task = 'sample-7'
+const dev = {status:'dev',agent:'developer',engine:'factory',instruction:'Keep the format.'}
+
+const fakeCodex = String.raw`#!${process.execPath}
+const fs = require('node:fs')
+const dir = process.env.FACTORY_TEST
+let prompt = ''
+process.stdin.setEncoding('utf8').on('data',text => { prompt += text }).on('end',async () => {
+  const role = prompt.startsWith('Propose the scope') ? 'scope' : prompt.startsWith('Review this checked candidate') ? 'reviewer'
+    : process.argv.includes('read-only') ? 'planner' : 'worker'
+  fs.appendFileSync(dir + '/agents.log',JSON.stringify({role,prompt,files:fs.readdirSync('.'),list:fs.readFileSync('src/list.txt','utf8')}) + '\n')
+  while (role === 'worker' && fs.existsSync(dir + '/hold')) await new Promise(done => setTimeout(done,20))
+  if (role === 'worker') {
+    fs.appendFileSync('src/list.txt','edited\n')
+    fs.appendFileSync('src/new.txt','new\n')
+  }
+  const text = {scope:'{"title":"Update the list","files":["src/list.txt","src/new.txt"],"criteria":["The list has the item."]}',
+    planner:'Edit the list\nCREW_RESULT: OK',reviewer:'{"verdict":"approved","findings":[]}'}[role]
+  if (text) console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text}}))
+  console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:7,output_tokens:3}}))
+})
+`
+
+async function project(t,{steps = [dev],flowPolicy = {}} = {}) {
+  const root = await realpath(await mkdtemp(join(tmpdir(),'crew-factory-flow-')))
+  const workspace = join(root,'ws'), state = join(workspace,'.crew'), bin = join(root,'bin')
+  for (const path of [join(workspace,'src'),bin,join(root,'tmp')]) await mkdir(path,{recursive:true})
+  const env = {...process.env,PATH:bin + delimiter + process.env.PATH,TMPDIR:join(root,'tmp'),FACTORY_TEST:root,HOME:root,
+    CLAUDE_CONFIG_DIR:join(root,'claude'),CREW_CLAUDE_BIN:join(root,'missing-claude'),GIT_CONFIG_GLOBAL:join(root,'gitconfig'),GIT_CONFIG_NOSYSTEM:'1'}
+  delete env.CREW_LAUNCH_ADAPTERS
+  const git = (...args) => execFileSync('git',args,{cwd:workspace,env,encoding:'utf8'}).trim()
+  await writeFile(join(bin,'codex'),fakeCodex,{mode:0o755})
+  await writeFile(join(workspace,'src/list.txt'),'base\n')
+  await writeFile(join(workspace,'.gitignore'),'.crew/\n')
+  git('init','-q','-b','main')
+  git('add','.')
+  git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','Baseline')
+  execFileSync(process.execPath,[crewCli,'init','--state-root',workspace],{cwd:workspace,stdio:'pipe'})
+  await mkdir(join(state,'agents'),{recursive:true})
+  for (const role of ['developer','reviewer','supervisor']) await writeFile(join(state,'agents',role + '.md'),'# Fixture')
+  await mockDagu(t,state)
+  await writeFile(join(state,'workflow.json'),JSON.stringify({flowPolicy}))
+  await writeFile(join(state,'flows.json'),JSON.stringify({delivery:{steps,after:[]}}))
+  await writeFile(join(state,'factory.json'),JSON.stringify({task:{scope:{allow:['src/**'],deny:[],protected:['test/**']},
+    checks:[[process.execPath,'-e','']],workflow:{mode:'supervised'}}}))
+
+  const pids = []
+  const alive = pid => { try { process.kill(pid,0); return true } catch { return false } }
+  const until = async (check,what) => {
+    for (const end = Date.now() + 20_000; Date.now() < end; await delay(50)) {
+      const value = await check()
+      if (value) return value
+    }
+    const {sessionId} = JSON.parse(await readFile(join(state,'flows',task + '.json'),'utf8'))
+    assert.fail('Timed out: ' + what + '\n' + JSON.stringify((await flowViews(state))[0].factory) + '\n' + await readFile(join(state,'operator-chat',task + '-' + sessionId + '.log'),'utf8').catch(() => ''))
+  }
+  t.after(async () => {
+    await rm(join(root,'hold'),{force:true})
+    for (const pid of pids) if (alive(pid)) process.kill(-pid,'SIGTERM')
+    for (let n = 0; n < 200 && pids.some(alive); n++) await delay(50)
+    await rm(root,{recursive:true,force:true,maxRetries:5})
+  })
+  const view = async () => (await flowViews(state))[0]
+  return {
+    root, workspace, state, git, view,
+    start:(prompt = 'Add the item to the list') => startFlow({workspace,state,flow:'delivery',task,prompt}),
+    async dispatch() {
+      const errors = [], launch = createDispatcher({workspace,state,env})
+      await runDue({state,workspace,now:() => Date.now() + 1000,dispatch:async job => {
+        try {
+          const result = await launch(job)
+          pids.push(result.pid)
+          return result
+        } catch (error) { errors.push(error.message); throw error }
+      }})
+      assert.deepEqual(errors,[])
+    },
+    offers:(decision,what = decision) => until(async () => {
+      const run = await view()
+      return run.factory?.decisions.includes(decision) && run
+    },what),
+    decide:(run,decision,extra = {}) => decideFactory({state,task,attemptId:run.attemptId,id:run.factory.id,digest:run.factory.digest,decision,...extra}),
+    async settle() {
+      await until(() => !pids.some(alive),'the stage process to end')
+      await advanceFlows(state)
+      return view()
+    },
+    agents:async () => (await readFile(join(root,'agents.log'),'utf8')).trim().split('\n').map(JSON.parse),
+    read:name => readFile(join(workspace,name),'utf8'),
+  }
+}
+
+test('the vendored core is exactly the pinned package', () => {
+  const {files,version} = JSON.parse(readFileSync(join(vendored,'manifest.json'),'utf8'))
+  assert.deepEqual(fileHashes(vendored),files)
+  assert.equal(execFileSync(process.execPath,[join(vendored,'bin/crew.js'),'--version'],{encoding:'utf8'}).trim(),version)
+})
+
+test('a Factory stage waits for the plan approval, can pause, and leaves the reviewed change for the next stage', async t => {
+  const p = await project(t,{steps:[dev,{status:'review',agent:'reviewer',onRejected:'dev'}],flowPolicy:{strict:true,requiredEvidence:{dev:['tests']}}})
+  await writeFile(join(p.workspace,'private.env'),'secret')
+  await p.start()
+  await p.dispatch()
+  const waiting = await p.offers('approve')
+  await advanceFlows(p.state)
+  assert.equal((await p.view()).status,'approval')
+  assert.deepEqual(waiting.factory.files,['src/list.txt','src/new.txt'])
+  assert.deepEqual(waiting.factory.criteria,['The list has the item.'])
+  assert.match(waiting.factory.plan,/Edit the list/)
+  assert.equal(await p.read('src/list.txt'),'base\n')
+  // Nothing is written before the approval, and only the plan on screen can be approved.
+  assert.ok(!(await p.agents()).some(agent => agent.role === 'worker'))
+  for (const stale of [{digest:'0'.repeat(64)},{id:'other'},{attemptId:'00000000-0000-4000-8000-000000000000'},{decision:'resume'}])
+    await assert.rejects(p.decide(waiting,'approve',stale),{status:409},JSON.stringify(stale))
+
+  await writeFile(join(p.root,'hold'),'')
+  await p.decide(waiting,'approve')
+  await assert.rejects(p.decide(waiting,'reject'),{status:409})
+  const active = await p.offers('pause')
+  assert.equal(active.status,'running')
+  await p.decide(active,'pause')
+  const paused = await p.offers('resume')
+  await rm(join(p.root,'hold'))
+  await p.decide(paused,'resume')
+
+  const next = await p.settle()
+  assert.deepEqual([next.step,next.status],[2,'queued'],next.reason)
+  assert.equal(await p.read('src/list.txt'),'base\nedited\n')
+  assert.equal(await p.read('src/new.txt'),'new\n')
+  assert.deepEqual(next.factory.changedFiles,['src/list.txt','src/new.txt'])
+  assert.deepEqual([next.factory.live,next.factory.decisions],[false,[]])
+  assert.ok(next.factory.blocks.length && next.factory.blocks.every(block => block.state === 'done'))
+  assert.deepEqual(next.timeline.filter(event => event.event.startsWith('factory-')).map(event => event.event),
+    ['factory-approve','factory-pause','factory-resume'])
+  // The change stays uncommitted on the person's branch.
+  assert.equal(p.git('rev-list','--count','HEAD'),'1')
+  assert.equal(p.git('diff','--cached','--name-only'),'')
+  assert.doesNotMatch(p.git('worktree','list'),/crew-factory-stage/)
+  const agents = await p.agents()
+  assert.match(agents[0].prompt,/Add the item to the list[^]*Keep the format\./)
+  assert.ok(agents.every(agent => !agent.files.includes('private.env')))
+  const {evidence} = JSON.parse(await readFile(join(p.state,'flows',task + '.json'),'utf8'))
+  assert.equal(evidence.tests,'passed')
+})
+
+test('a rejected plan stops the stage, and its retry starts from the comment and the uncommitted work', async t => {
+  const p = await project(t)
+  await appendFile(join(p.workspace,'src/list.txt'),'uncommitted\n')
+  await p.start()
+  await p.dispatch()
+  await p.decide(await p.offers('approve'),'reject',{comment:'Use another item'})
+  const stopped = await p.settle()
+  assert.deepEqual([stopped.status,stopped.canRetry,stopped.factory.status],['blocked',true,'rejected'])
+  assert.equal(await p.read('src/list.txt'),'base\nuncommitted\n')
+
+  await retryFlow({state:p.state,task,attemptId:stopped.attemptId,source:'ui'})
+  await p.dispatch()
+  const again = await p.offers('approve')
+  assert.notEqual(again.factory.id,stopped.factory.id)
+  const proposal = (await p.agents()).filter(agent => agent.role === 'scope').at(-1)
+  assert.match(proposal.prompt,/Use another item/)
+  assert.equal(proposal.list,'base\nuncommitted\n')
+  // A change made meanwhile to the same lines is never overwritten.
+  await writeFile(join(p.workspace,'src/list.txt'),'other\n')
+  await p.decide(again,'approve')
+  const conflict = await p.settle()
+  assert.equal(conflict.status,'blocked')
+  assert.equal(await p.read('src/list.txt'),'other\n')
+  await assert.rejects(p.read('src/new.txt'),{code:'ENOENT'})
+})
+
+test('a stage that Factory cannot serve blocks before any agent runs', async t => {
+  const p = await project(t,{flowPolicy:{strict:true,requiredEvidence:{dev:['commit']}}})
+  await p.start()
+  await p.dispatch()
+  assert.equal((await p.settle()).status,'blocked')
+  await assert.rejects(p.agents(),{code:'ENOENT'})
+})
+
+test('the factory engine refuses what it would ignore', async t => {
+  for (const extra of [{model:'opus'},{interactive:true},{engine:'other'},{agent:'supervisor'}]) {
+    const p = await project(t,{steps:[{...dev,...extra}]})
+    await assert.rejects(p.start(),/Invalid flow definition/,JSON.stringify(extra))
+  }
+})

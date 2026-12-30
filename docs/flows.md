@@ -55,6 +55,44 @@ The run pins the list with the rest of its policy when it starts. Retries, retur
 
 With a non-empty list, Crew also forbids the agent's file editing tools from changing the project's `.crew/workflow.json`, `.crew/flows.json` and `.crew/flows/`, so an edit cannot widen the list. A task whose work is to change those files cannot do it in such a run. These rules bind the file tools only. They are not a barrier against a command, which can write those files or any other.
 
+## Running a stage with Crew Factory
+
+A code stage can hand its work to [Crew Factory](../factory/README.md), the development core shipped in `factory/`, instead of a Claude session:
+
+```json
+{
+  "delivery": [
+    {"status":"dev","agent":"developer","engine":"factory","instruction":"Keep the public API."},
+    {"status":"review","agent":"reviewer","onRejected":"dev"}
+  ]
+}
+```
+
+`engine` is pinned with the run. It cannot be combined with `model` or `interactive`, or used by the supervisor, and only the generic adapter runs it. The other stages, the queue, Dagu, receipts and history work as usual. `crew_save_flow` accepts the field.
+
+The project needs Git, with the workspace as the root of the repository, the `codex` command signed in, and `.crew/factory.json` with the files Factory may change and the checks it must pass:
+
+```json
+{
+  "task": {
+    "scope": {"allow":["src/**","test/**"], "deny":[], "protected":["package.json"]},
+    "checks": [["npm","test"]],
+    "workflow": {"mode":"supervised"}
+  }
+}
+```
+
+1. Factory proposes the files, the acceptance criteria and a plan. Nothing is written yet, and the run shows **Por aprobar**.
+2. In **Flujos**, the person opens the run, reads the request and chooses **Aprobar plan** or **Rechazar**. The decision is bound to the attempt and to the plan on screen, and no MCP tool can make it. A rejection blocks the stage, and its comment reaches the next attempt.
+3. Factory writes in its own worktree, runs the checks and reviews the result. The card shows each block, the attempt, the changed files and the tokens. **Pausar** and **Reanudar** act on the work in progress.
+4. The reviewed change is applied to the workspace, uncommitted, and the flow continues. If the workspace changed in a way that conflicts, nothing is applied and the stage blocks.
+
+Factory starts from the workspace as it is, including uncommitted changes to tracked files. Untracked files stay out, except those an earlier attempt of the same run created. So a stage that a reviewer returns continues from its previous change.
+
+Limits: with a strict policy, the stage supplies only the `summary` and `tests` evidence, and a stage that requires more blocks before any agent runs. A stage process that stops while it works, such as after a restart, blocks the flow, and its retry starts a new request. The Factory branch and worktree of each request remain in the repository. **Costos** does not include Factory usage, which the card shows.
+
+`tools/vendor-factory.mjs` replaces `factory/` from a package built in the Crew Factory repository. `factory/manifest.json` records its version, commit and file hashes. Never edit the files in `factory/`.
+
 ## Waiting for a pull request check
 
 A stage can finish its turn while a named check runs on GitHub. Use the exact repository, PR number, current PR head and check name. End the successful turn with exactly these two standalone lines, replacing the example values with the actual check details. Approval and stage evidence are supplied in separate turns.

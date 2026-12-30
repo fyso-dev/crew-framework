@@ -60,6 +60,7 @@ import { admit, hostedConfig, hostedSettings, identityOf, listenHosted, localPee
 // The Markdown module is inlined so the page stays a single script under the CSP.
 const markdown = (await readFile(new URL('./markdown.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
 const ticketStatus = (await readFile(new URL('./ticket-status.mjs', import.meta.url), 'utf8')).replace(/^(?:import .*\n|export )/gm, '')
+const factoryPage = (await readFile(new URL('./factory-card.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
 const costsSummary = (await readFile(new URL('./costs-summary.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
 const conversations = (await readFile(new URL('./conversations.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
 const operatorChat = (await readFile(new URL('./operator-chat.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
@@ -75,6 +76,7 @@ export const template = (await readFile(new URL('./index.html', import.meta.url)
   .replace('/*__PLAN_DIAGRAMS__*/', () => planDiagrams)
   .replace('/*__OPERATOR_CHAT__*/', () => operatorChat)
   .replace('/*__TICKET_STATUS__*/', () => ticketStatus)
+  .replace('/*__FACTORY_CARD__*/', () => factoryPage)
   .replace('/*__COSTS_SUMMARY__*/', () => costsSummary)
   .replace('/*__CONVERSATIONS__*/', () => conversations)
 const message = /^MODEL (\S+) MESSAGE (.*)$/
@@ -973,7 +975,8 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     const approval = req.url === '/flow-approval'
     const boardDecision = req.url === '/board-decision'
     const boardRefresh = req.url === '/board-refresh'
-    const humanDecision = approval || boardDecision
+    const factoryDecision = req.url === '/flow-factory'
+    const humanDecision = approval || boardDecision || factoryDecision
     if (humanDecision || boardRefresh || req.url === '/scheduler-control' || req.url === '/flow-retry' || req.url === '/flow-discard' || req.url === '/task-status' || req.url === '/project-sessions' || req.url === '/project-sessions/start' || req.url === '/session-archive/archive' || req.url === '/session-archive/restore' ||
         req.url === '/session-archive/archive-uuid' || req.url === '/session-archive/restore-uuid') {
       const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
@@ -1063,6 +1066,18 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
           } catch {
             return json(409,{error:'No se pudo registrar la decisión. Revisa si cambió la solicitud, la etapa, la política o el commit.'})
           }
+        }
+        if (factoryDecision) {
+          if (!body || typeof body !== 'object' || Array.isArray(body) ||
+              Object.keys(body).some(key => !['task','attemptId','id','digest','decision','comment'].includes(key)))
+            return json(403, {error:'Forbidden'})
+          const {task,attemptId,id,digest,decision,comment = ''} = body
+          if (typeof task !== 'string' || !identityPattern.test(task) || typeof attemptId !== 'string' || !uuidPattern.test(attemptId) ||
+              typeof id !== 'string' || typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest) ||
+              !['approve','reject','pause','resume'].includes(decision) || typeof comment !== 'string' || comment.length > 500)
+            return json(400, {error:'Pedido, intento, comentario o decisión inválidos.'})
+          try { return json(200, await flowApi.decideFactory({state,task,attemptId,id,digest,decision,comment,person:person?.user})) }
+          catch { return json(409, {error:'No se pudo registrar la decisión. Revisa si cambió el plan o la etapa.'}) }
         }
         if (req.url === '/flow-retry') {
           if (!body || typeof body !== 'object' || Array.isArray(body) ||

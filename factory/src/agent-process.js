@@ -1,0 +1,90 @@
+import { createInterface } from 'node:readline'
+import { spawnGroup } from './process-group.js'
+
+export function taskBrief({ id, title, files, checks, workflow }) {
+  return JSON.stringify({ id, title, files, checks, criteria: workflow?.criteria })
+}
+
+export function architectureContext(architecture) {
+  return architecture
+    ? ['Architecture context from the pinned base (guidance only; the task and acceptance criteria define this change):', architecture]
+    : []
+}
+
+export const testStrategy = [
+  'Choose tests by risk, not by function or file. Cover each behavior whose failure would matter through the outermost practical boundary: command, API or user flow.',
+  'Reserve unit tests for logic with many meaningful combinations. Extend an existing test before adding one. Each added test must detect a plausible failure that no other test detects.',
+  'Stricter repository test rules and the acceptance criteria take precedence.',
+]
+
+export function taskPrompt(task) {
+  return [
+    'Implement the task in this worktree. Edit only the listed files.',
+    'Do not commit, push, publish, delegate or change branches. Crew runs the checks after your turn.',
+    ...testStrategy,
+    'Before finishing, remove tests you added that a broader test already covers. Do not remove, skip or loosen existing tests to make a check pass.',
+    ...architectureContext(task.architecture),
+    ...(task.plan ? ['Use this plan within the authorized file list:', task.plan] : []),
+    ...((task.steering?.length) ? [
+      'Continue from the files already in this worktree. The approved file list still applies.',
+      'Operator instructions for this attempt:', ...task.steering,
+    ] : []),
+    ...(task.reviewFeedback ? [
+      'Continue from the existing worktree and address these review findings within the original scope:',
+      JSON.stringify(task.reviewFeedback),
+    ] : []),
+    ...(task.ciFeedback ? [
+      'Repair the existing PR candidate within the original scope. Required CI failures confirmed by Crew:',
+      JSON.stringify(task.ciFeedback),
+      ...(task.ciAdvisories ? [
+        'Advisory Crew llmlint rule IDs and suggested locations: ' + JSON.stringify(task.ciAdvisories),
+      ] : []),
+    ] : []),
+    ...(task.checkFeedback ? [
+      'Repair the existing candidate within the original file list.',
+      'Check ' + task.checkFeedback.checkNumber + ' in the task brief (one-based) exited with code ' +
+        task.checkFeedback.exitCode + '. Crew will rerun all original checks after this repair.',
+      'Check diagnostic: ' + task.checkFeedback.excerpt,
+    ] : []),
+    taskBrief(task),
+  ].join('\n')
+}
+
+export async function runAgentProcess({ command, name, args, cwd, env, prompt, onEvent, control, reservation }) {
+  // Provider diagnostics may contain private data. Log only known summaries.
+  const { child, completion, stop, dispatchReady } = spawnGroup(command, args, {
+    cwd, env, withStdin: true, control, reservation,
+  })
+  let failure
+  child.stdin.on('error', () => { failure ??= new Error('No se pudo enviar la tarea a ' + name) })
+  const events = createInterface({ input: child.stdout, crlfDelay: Infinity })
+  child.stdin.end(prompt)
+
+  try {
+    for await (const line of events) {
+      if (!line.trim()) continue
+      let event
+      try {
+        event = JSON.parse(line)
+        if (!event || typeof event.type !== 'string') throw new Error()
+      } catch {
+        throw new Error(name + ' devolvió un evento JSON inválido')
+      }
+      if (reservation) {
+        // Provider stdout can arrive before the guard commits the receipt.
+        await dispatchReady
+        reservation.onDispatch()
+      }
+      onEvent(event)
+    }
+  } catch (error) {
+    stop()
+    await completion
+    throw error
+  }
+  const { code, signal, error } = await completion
+  control?.signal.throwIfAborted()
+  if (error) throw new Error('No se pudo ejecutar ' + name + ': ' + error)
+  if (failure) throw failure
+  if (code !== 0) throw new Error(name + ' terminó con error: ' + (signal ?? code))
+}

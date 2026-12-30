@@ -1,0 +1,29 @@
+{
+  "name": "@fyso-dev/crew-factory",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "crew": "bin/crew.js"
+  },
+  "files": [
+    "bin/",
+    "src/"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test",
+    "package": "node scripts/package.mjs",
+    "audit:factory": "npx --yes @llmlint/cli@0.4.31",
+    "audit:pr": "npx --yes @llmlint/cli@0.4.31 --config llmlint.pr.yml --diff --diff-base origin/main",
+    "audit:prs": "node scripts/audit-prs.mjs",
+    "audit:validate": "npx --yes @llmlint/cli@0.4.31 validate && npx --yes @llmlint/cli@0.4.31 validate --config llmlint.pr.yml",
+    "change:record": "node scripts/change-record.mjs",
+    "audit:issues": "node scripts/audit-issues.mjs",
+    "audit:schedule": "node scripts/schedule-audit.mjs",
+    "evals": "node evals/run.mjs",
+    "evals:validate": "node evals/run.mjs --validate"
+  }
+}
