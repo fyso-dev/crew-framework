@@ -70,6 +70,27 @@ En modo `supervised` (predeterminado), `crew run` deja el plan pendiente y `crew
 
 `maxAttempts` limita los lanzamientos confirmados del worker, incluidos los que inicia `crew resume`. Acepta enteros del 1 al 5 y su valor predeterminado es 2.
 
+### Construir por bloques
+
+Con `workflow.blocks`, Crew puede dividir una tarea en partes de archivos separados y construir hasta dos a la vez. Después las integra, ejecuta los controles de la tarea y pide una sola revisión del conjunto. La entrega sigue siendo un único candidato.
+
+```json
+"blocks": {
+  "maxWorkers": 2,
+  "maxLaunches": 6,
+  "checks": {
+    "csv": ["node", "--test", "test/csv.test.js"],
+    "json": ["node", "--test", "test/json.test.js"]
+  }
+}
+```
+
+`checks` es el catálogo de pruebas rápidas: el planificador solo puede elegirlas por nombre. Las pruebas rápidas corren de a una. `maxWorkers` acepta 1 o 2 y su valor predeterminado es 2. `maxLaunches` es obligatorio, va de 2 a 20 y limita todos los lanzamientos del worker, incluidos reintentos y reparaciones. Al llegar al límite, Crew pausa con motivo `blocks-budget`. `maxAttempts` sigue limitando los intentos de cada bloque y las integraciones del conjunto.
+
+El motor valida la división antes de lanzar workers. Cada archivo tiene un solo bloque responsable, cada criterio está asignado y las dependencias no forman ciclos. Un plan inválido termina en `failed`. Si no hay dos partes independientes o el presupuesto no alcanza, Crew registra el motivo y sigue en serie. En modo `supervised`, `crew approve` aprueba también la división.
+
+Un fallo local vuelve a su bloque. Un hallazgo de la revisión reconstruye el bloque dueño de la ruta y los que dependen de él; los demás se reutilizan. Si falla un control común, un único worker repara el conjunto en serie, y las reparaciones siguientes también son en serie. `crew watch` identifica cada bloque con una letra y `crew usage` suma su consumo al de la tarea.
+
 ## Ver el consumo
 
 Para cada intento de implementación con Claude, el detalle y el resumen usan el modelo validado que informa la sesión o el alias solicitado si ese dato falta o es inválido.

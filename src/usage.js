@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { events, runIds } from './events.js'
-import { validateId } from './run-state.js'
+import { runState, validateId } from './run-state.js'
 
 const number = new Intl.NumberFormat('es-AR')
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null
@@ -64,7 +64,13 @@ export function workerDispatches(history) {
 }
 
 export function usageAttempts(directory, id, history, dispatched) {
-  return readRun(directory, id, history, dispatched).rows
+  return [...readRun(directory, id, history, dispatched).rows, ...blockRows(directory, id)]
+}
+
+// Each block keeps its own journal. Its usage belongs to the run that integrates it.
+function blockRows(directory, id) {
+  const blocks = runState(directory, id).blocksDirectory
+  return runIds(blocks).flatMap(block => readRun(blocks, block).rows.map(row => ({ ...row, id, role: block + ' ' + row.role })))
 }
 
 function readRun(directory, id, history = events(directory, id), dispatched) {
@@ -73,7 +79,13 @@ function readRun(directory, id, history = events(directory, id), dispatched) {
   const rows = []
   const verdicts = new Map()
   let current
+  const integrations = new Set()
   for (const event of history) {
+    if (event.type === 'attempt' && event.provider === 'crew') {
+      integrations.add(event.attempt)
+      current = undefined
+      continue
+    }
     const kind = legacy && event.type === 'plan' ? 'worker' : kinds.get(event.type)
     if (kind) {
       if (current && ['en curso', 'check'].includes(current.status)) current.status = 'etapa reemplazada'
@@ -112,7 +124,7 @@ function readRun(directory, id, history = events(directory, id), dispatched) {
       if (event.type !== 'paused' || !reviewDecided) current.status = event.type
     } else if (current && event.type === 'workflow-plan') {
       current.status = 'plan listo'
-    } else if (current && event.type === 'review' && ['en curso', 'check'].includes(current.status)) {
+    } else if (current && ['review', 'completed'].includes(event.type) && ['en curso', 'check'].includes(current.status)) {
       current.status = event.type
     }
   }
@@ -120,11 +132,14 @@ function readRun(directory, id, history = events(directory, id), dispatched) {
     event.type === 'reviewing' || event.type === 'review-verdict')
   const hasModernWorker = history.some(event => event.type === 'attempt' && event.stage === 'executing')
   const hasWorkflowContext = history.some(event => event.workflow || event.type === 'planning')
-  return { rows, requiresApproval: hasIndependentReview || (hasWorkflowContext && hasModernWorker), verdicts }
+  return { rows, requiresApproval: hasIndependentReview || (hasWorkflowContext && hasModernWorker), verdicts, integrations }
 }
 
 function readRuns(directory, id) {
-  return (id ? [id] : runIds(directory)).map(run => readRun(directory, run))
+  return (id ? [id] : runIds(directory)).map(run => {
+    const result = readRun(directory, run)
+    return { ...result, launches: result.rows, rows: [...result.rows, ...blockRows(directory, run)] }
+  })
 }
 
 export function usageSummary(directory, id) {
@@ -150,9 +165,9 @@ export function usageSummary(directory, id) {
   let corrected = 0
   let unresolvedAttempts = 0
   let unresolvedRuns = 0
-  for (const { rows, requiresApproval, verdicts } of runs) {
+  for (const { launches, requiresApproval, verdicts, integrations } of runs) {
     if (!requiresApproval) continue
-    const workers = new Set(rows.filter(row => row.kind === 'worker').map(row => row.attempt))
+    const workers = new Set([...integrations, ...launches.filter(row => row.kind === 'worker').map(row => row.attempt)])
     if (!workers.size) continue
     for (const attempt of workers) {
       if (verdicts.get(attempt) !== 'approved') unresolvedAttempts++

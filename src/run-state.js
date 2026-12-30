@@ -105,6 +105,7 @@ export function runState(directory, id) {
     }
   }
   return {
+    blocksDirectory: join(root, 'blocks'),
     read: () => read(statePath),
     async readForResume() {
       const identity = path => statSync(path, { bigint: true, throwIfNoEntry: false })

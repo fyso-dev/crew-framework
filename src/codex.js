@@ -39,14 +39,27 @@ export async function codex({ cwd, task, log, control, reservation }) {
   if (!completed) throw new Error('Codex finalizó sin confirmar la tarea')
 }
 
+function blockInstructions({ maxWorkers, maxLaunches, checks }) {
+  return [
+    'Crew can build independent parts at the same time. Fix every shared interface in the plan, then end it with one fenced code block whose info string is crew-blocks, containing JSON:',
+    '{"blocks":[{"id":"csv","goal":"Expected result and interface","files":["src/csv.js"],"criteria":[1],"needs":[],"checks":["name"]}],"integration":[2]}',
+    'Rules: 2 to 8 blocks, lowercase ids, every listed file owned by exactly one block, criteria numbered from 1 and assigned to a block or to integration, needs only for real dependencies, an acyclic graph.',
+    'Omit the crew-blocks fence when there are no two independent parts or a dependency is uncertain.',
+    'Simultaneous workers: ' + maxWorkers + '. Total worker launches: ' + maxLaunches + '. Quick checks available by name: ' + JSON.stringify(checks),
+  ]
+}
+
 export async function planWithCodex({ cwd, task, control, log }) {
   const { provider, model, sandbox } = task.workflow.planner
   const args = ['exec', '--sandbox', sandbox, '--ephemeral', '--json', '--model=' + model, '-']
+  const { blocks } = task.workflow
+  const limit = blocks ? 8192 : 4096
   const prompt = [
-    'Inspect this worktree and return a short implementation plan as your final message (up to 4096 characters).',
+    'Inspect this worktree and return a short implementation plan as your final message (up to ' + limit + ' characters).',
     'Include the objective, criteria, approach, intended files, checks and attempt budget.',
     'Propose edits only to the listed files. Do not edit, delegate, or run the checks. Keep secrets and tool output out of the plan.',
     'Worker attempt budget: ' + task.workflow.maxAttempts,
+    ...(blocks ? blockInstructions(blocks) : []),
     ...architectureContext(task.architecture),
     ...(task.steering?.length ? ['Operator instructions:', ...task.steering] : []),
     taskBrief(task),
@@ -64,7 +77,7 @@ export async function planWithCodex({ cwd, task, control, log }) {
       if (event.type === 'item.completed' && event.item?.type === 'agent_message' &&
           event.item.phase !== 'commentary') {
         const message = event.item.text
-        plan = typeof message === 'string' && message.length <= 4096 ? message.trim() : undefined
+        plan = typeof message === 'string' && message.length <= limit ? message.trim() : undefined
       }
     },
   })
