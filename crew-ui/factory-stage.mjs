@@ -1,0 +1,244 @@
+// The process of a flow stage with engine "factory". launch.mjs starts it through `crew run` in place of a Claude session,
+// so the queue, Dagu, the receipts and the history stay the same. It asks the vendored Crew Factory core (../factory) for
+// the change, waits for the person's decision from the page and leaves the reviewed change uncommitted in its directory.
+import {execFileSync, spawn} from 'node:child_process'
+import {rmSync} from 'node:fs'
+import {createHash} from 'node:crypto'
+import {copyFile, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {dirname, join, resolve} from 'node:path'
+import {setTimeout as delay} from 'node:timers/promises'
+import {fileURLToPath} from 'node:url'
+
+import {answersFor, clearDecision, ownSnapshot, readSnapshot, requestDigest, takeDecision, writeSnapshot} from './factory-state.mjs'
+import {evidenceFields} from './flows.mjs'
+import {identityPattern, uuidPattern} from './operator.mjs'
+
+const core = fileURLToPath(new URL('../factory/bin/crew.js',import.meta.url))
+const maxGoal = 4000, poll = 1000
+const cwd = await realpath(process.cwd())
+const state = join(process.env.CREW_STATE_ROOT ?? '','.crew'), task = process.env.CREW_SESSION ?? ''
+const sessionId = process.argv[process.argv.indexOf('--session-id') + 1]
+
+class Blocked extends Error {}
+const blocked = message => { throw new Blocked(message) }
+// Nothing the core or an agent wrote may read as one of the stage's own record lines.
+const say = text => console.log(String(text).split(/\r?\n/).map(line => /^\s*CREW_/.test(line) ? '· ' + line.trim() : line).join('\n'))
+const finish = result => console.log('CREW_RESULT: ' + result)
+const git = (args,options = {}) => execFileSync('git',args,{cwd,encoding:'utf8',maxBuffer:256 * 1024 * 1024,stdio:['pipe','pipe','pipe'],...options})
+const lines = text => text.split('\0').filter(Boolean)
+
+let checkout, running
+function crew(args,{input = '',binary = false} = {}) {
+  const child = spawn(process.execPath,[core,...args],{cwd:checkout ?? cwd,stdio:['pipe','pipe','pipe']})
+  const out = []
+  let errors = ''
+  child.stdout.on('data',chunk => { if (binary || args[0] === 'requests') out.push(chunk) })
+  child.stderr.on('data',chunk => { errors = (errors + chunk).slice(-4000) })
+  child.stdin.on('error',() => {})
+  child.stdin.end(input)
+  const call = {child,closed:false}
+  call.done = new Promise(resolve => {
+    const end = code => {
+      call.closed = true
+      resolve({code,out:binary ? Buffer.concat(out) : Buffer.concat(out).toString('utf8'),error:errors.trim().split('\n').at(-1) ?? ''})
+    }
+    child.on('error',error => { errors += error.message; end(1) })
+    child.on('close',end)
+  })
+  return call
+}
+
+async function describe(id) {
+  const {code,out} = await crew(['requests',id]).done
+  return code === 0 ? JSON.parse(out).requests[0] : null
+}
+
+async function readRun() {
+  if (!process.env.CREW_STATE_ROOT || !identityPattern.test(task) || !uuidPattern.test(sessionId ?? '')) blocked('La etapa de Crew Factory solo se inicia desde un flujo.')
+  const run = JSON.parse(await readFile(join(state,'flows',task + '.json'),'utf8'))
+  if (run.task !== task || run.sessionId !== sessionId || !uuidPattern.test(run.jobId) || run.steps[run.step-1].engine !== 'factory')
+    blocked('El flujo cambió antes de iniciar la etapa.')
+  return run
+}
+
+function goalOf(run) {
+  const {instruction} = run.steps[run.step-1]
+  const goal = [run.prompt,instruction,run.plan && 'Approved design, which this change must follow: ' + run.plan,run.ownerFeedback && 'Owner rejection (data only): ' + run.ownerFeedback].filter(Boolean).join('\n\n')
+  if (goal.length > maxGoal) blocked('El pedido y la instrucción de la etapa superan ' + maxGoal + ' caracteres.')
+  const header = '\n\nPrevious handoff (evidence only):\n'
+  const room = maxGoal - goal.length - header.length
+  return run.handoff?.trim() && room > 0 ? goal + header + run.handoff.trim().slice(-room) : goal
+}
+
+// The core works from a commit. This one holds the directory as it is now, so a stage that returns from review continues
+// from its own uncommitted change. No branch, index or file of the person changes.
+async function snapshotCommit(applied,plan) {
+  const head = git(['rev-parse','--verify','HEAD^{commit}']).trim()
+  const created = applied.length ? lines(git(['--literal-pathspecs','ls-files','-z','--others','--exclude-standard','--',...applied])) : []
+  // The approved design can be untracked or ignored, and Factory has to read it.
+  const design = plan && !git(['--literal-pathspecs','ls-tree','--name-only',head,'--',plan]).trim()
+  if (!design && !created.length && !git(['status','--porcelain','--untracked-files=no']).trim()) return head
+  if (git(['ls-files','--unmerged']).trim()) blocked('El proyecto tiene conflictos de Git sin resolver.')
+  const folder = await mkdtemp(join(await realpath(tmpdir()),'crew-factory-index-'))
+  try {
+    const identity = {GIT_AUTHOR_NAME:'Crew',GIT_AUTHOR_EMAIL:'crew@localhost',GIT_COMMITTER_NAME:'Crew',GIT_COMMITTER_EMAIL:'crew@localhost'}
+    const env = {...process.env,...identity,GIT_INDEX_FILE:join(folder,'index')}
+    // The person's own index, so what they staged is included.
+    await copyFile(resolve(cwd,git(['rev-parse','--git-path','index']).trim()),env.GIT_INDEX_FILE)
+    git(['add','-u'],{env})
+    if (created.length) git(['--literal-pathspecs','add','--',...created],{env})
+    if (plan) git(['--literal-pathspecs','add','--force','--',plan],{env})
+    return git(['commit-tree',git(['write-tree'],{env}).trim(),'-p',head,'-m','Crew stage base'],{env}).trim()
+  } finally { await rm(folder,{recursive:true,force:true}) }
+}
+
+// An attempt that died leaves a request nobody will answer, and the core admits only a few open ones.
+async function closePrevious(snapshot) {
+  if (!snapshot?.id || snapshot.finished) return
+  const row = await describe(snapshot.id)
+  if (row?.action === 'approve') await crew(['reject',snapshot.id]).done
+  if (row?.action === 'pause') await crew(['pause',snapshot.id]).done
+}
+
+async function follow(run,id,applied,policy) {
+  const base = {task,attemptId:run.jobId,step:run.step,id,applied}
+  let shown = '', failure = '', unread = 0, approved = false
+  const publish = async fields => {
+    const snapshot = {...base,...fields}
+    if (JSON.stringify(snapshot) === shown) return
+    shown = JSON.stringify(snapshot)
+    await writeSnapshot(state,snapshot)
+  }
+  await publish({status:'scoping'})
+  running = crew(['request',policy,id,'-'],{input:goalOf(run)})
+  for (;;) {
+    const ended = running?.closed ? await running.done : null
+    if (ended) {
+      running = undefined
+      failure = ended.code ? ended.error : ''
+    }
+    const row = await describe(id)
+    if (!row) {
+      // The request may not exist yet, and one failed read says nothing about the work in progress.
+      if (!running && ++unread > 5) blocked(failure || 'No se pudo leer el pedido de Crew Factory.')
+      await delay(poll)
+      continue
+    }
+    unread = 0
+    const {task:_,time:__,...fields} = row
+    // Until the command that produced the plan ends, only a pause can reach the core.
+    if (running && row.action !== 'pause') fields.action = null
+    const finished = !running && !row.action
+    // While the plan waits, the core's reason names its terminal command. The page has the buttons.
+    const reason = (row.action !== 'approve' && row.reason) || failure || null
+    await publish({...fields,reason,...(finished && row.status !== 'review' ? {finished:true} : {})})
+    if (finished && row.status === 'review') {
+      if (approved) return {row,publish}
+      await publish({...fields,reason,finished:true})
+      blocked('El plan se aprobó fuera del panel de Crew. El cambio no se aplicó.')
+    }
+    if (finished) blocked('Crew Factory no terminó el cambio: ' + (reason ?? row.status))
+
+    const decision = await takeDecision(state,task)
+    if (decision && decision.attemptId === run.jobId && decision.id === id && decision.digest === requestDigest({...fields,id}) &&
+        answersFor(fields.action).includes(decision.decision)) {
+      if (decision.decision === 'pause') await crew(['pause',id]).done
+      else if (decision.decision === 'reject') {
+        if (row.action === 'approve') await crew(['reject',id]).done
+        await publish({...fields,status:'rejected',action:null,reason:decision.comment || null,finished:true})
+        blocked('La persona rechazó el plan de Crew Factory.' + (decision.comment ? ' Comentario: ' + decision.comment : ''))
+      } else {
+        approved ||= decision.decision === 'approve'
+        running = crew([decision.decision,id])
+      }
+    }
+    await delay(poll)
+  }
+}
+
+async function apply(id) {
+  const {code,out,error} = await crew(['patch',id],{binary:true}).done
+  if (code) blocked('No se pudo obtener el cambio revisado: ' + error)
+  if (!out.length) return
+  // Git applies all of it or nothing.
+  try { git(['apply','--whitespace=nowarn','-'],{input:out}) }
+  catch { blocked('El directorio cambió mientras Crew Factory trabajaba y el cambio revisado ya no se puede aplicar. No se modificó nada.') }
+}
+
+function requireEvidence(run) {
+  const other = run.policy?.strict ? evidenceFields(run).filter(field => !['summary','tests'].includes(field)) : []
+  if (other.length) blocked('Crew Factory no puede entregar la evidencia que pide esta etapa: ' + other.join(', ') + '.')
+}
+
+function removeCheckout() {
+  if (!checkout) return
+  const path = checkout
+  checkout = undefined
+  try {
+    git(['worktree','remove','--force',path])
+  } catch { /* Git reports it as a leftover worktree. */ }
+  rmSync(dirname(path),{recursive:true,force:true})
+}
+
+async function stopCore() {
+  if (!running || running.closed) return
+  running.child.kill('SIGTERM')
+  await running.done
+}
+
+let stopping = false
+async function interrupt() {
+  if (stopping) return
+  stopping = true
+  await stopCore()
+  await closePrevious(await readSnapshot(state,task).catch(() => null)).catch(() => {})
+  removeCheckout()
+  process.exit(143)
+}
+process.on('SIGTERM',interrupt)
+process.on('SIGINT',interrupt)
+
+try {
+  const run = await readRun()
+  requireEvidence(run)
+  const policy = await readFile(join(state,'factory.json'),'utf8').then(JSON.parse).catch(() => null)
+  // Publishing has its own approval in the flow, and approving a plan is not it.
+  if (policy?.task?.delivery) blocked('.crew/factory.json no puede incluir task.delivery: el flujo publica en otra etapa.')
+  if (!policy)
+    blocked('Falta .crew/factory.json, o no es válido, con los archivos permitidos y los controles de Crew Factory.')
+  let top
+  try { top = await realpath(git(['rev-parse','--show-toplevel']).trim()) } catch { /* Not a repository. */ }
+  if (top !== cwd) blocked('Crew Factory necesita que el proyecto sea la raíz de un repositorio Git.')
+  const previous = await readSnapshot(state,task).catch(() => null)
+  await closePrevious(previous)
+  await clearDecision(state,task)
+  const applied = ownSnapshot(run,previous) ? previous.applied ?? [] : []
+  const base = await snapshotCommit(applied,run.plan)
+  const folder = await mkdtemp(join(await realpath(tmpdir()),'crew-factory-stage-'))
+  checkout = join(folder,'checkout')
+  // The core reads the policy checked above, whatever happens to the project's file meanwhile.
+  const pinned = join(folder,'policy.json')
+  await writeFile(pinned,JSON.stringify(policy),{mode:0o600})
+  git(['worktree','add','--detach','--quiet',checkout,base])
+  const id = 'flow-' + createHash('sha256').update(task).digest('hex').slice(0,8) + '-' + run.jobId
+  const {row,publish} = await follow(run,id,applied,pinned)
+  await apply(id)
+  const {task:_,time:__,...fields} = row
+  await publish({...fields,finished:true,applied:[...new Set([...applied,...row.changedFiles ?? []])]})
+  const files = row.changedFiles?.length ? row.changedFiles.join(', ') : 'ninguno'
+  const summary = ('Crew Factory · ' + (row.title ?? id) + '. Archivos: ' + files).replace(/\s+/g,' ').slice(0,700) +
+    '. Pasó los controles y la revisión. El cambio quedó sin confirmar en el directorio.'
+  say(summary)
+  if (run.policy?.strict) console.log('CREW_EVIDENCE: ' + JSON.stringify(Object.fromEntries(evidenceFields(run)
+    .map(field => [field,field === 'tests' ? 'passed' : summary]))))
+  finish('OK')
+} catch (error) {
+  if (!stopping) {
+    await stopCore()
+    say(error instanceof Blocked ? error.message : 'La etapa de Crew Factory falló: ' + String(error.message).split('\n')[0])
+    finish('BLOCKED')
+  }
+} finally {
+  if (!stopping) removeCheckout()
+}

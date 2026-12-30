@@ -7,8 +7,9 @@ import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { mkdir, open, readFile, realpath, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-import { assertStandalone, guardsSession, policyFor, stageCommands, verifyClaimedResume, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
+import { assertStandalone, guardsSession, policyFor, stageCommands, stageEngine, verifyClaimedResume, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
 import { capacity, wipConfig } from '../tools/wip.mjs'
 import { agentContext } from '../tools/agent-context.mjs'
 import { goalHeader, goalInput, projectGoal } from '../tools/project-goal.mjs'
@@ -27,6 +28,8 @@ import { refreshStewardAudit } from './steward-audit.mjs'
 
 /** Lock name of a scope. Etendo keeps its ticket lock; every other scope has its own namespace, never shared with ticket locks. */
 export const scopeLock = (adapter, scope) => adapter.id === 'etendo' ? scope : 'session-' + scope
+
+const factoryStage = fileURLToPath(new URL('./factory-stage.mjs', import.meta.url))
 
 /** The adapter that owns a session name. Crew process sessions (steward-sessions.mjs) are always generic, even when an adapter would claim the name. */
 export async function resolveProjectAdapter({adapters, state, session}) {
@@ -73,8 +76,8 @@ export async function launch(options) {
   const {state, ticket, flow, flowJob, agent, model, resume, newSessionId} = options
   const policy = await policyFor(state)
   const trustedSupervisor = options.trustedSupervisor === true && agent === 'supervisor' && !flow && !resume && options.adapter?.id === 'generic'
-  // Only a reserved flow stage sets agentCommands: what a caller passes is replaced.
-  const start = (priorLaunch, agentCommands = []) => launchSession({...options,trustedSupervisor,priorLaunch,agentCommands})
+  // Only a reserved flow stage sets agentCommands and engine: what a caller passes is replaced.
+  const start = (priorLaunch, agentCommands = [], engine) => launchSession({...options,trustedSupervisor,priorLaunch,agentCommands,engine})
   if (!flow && !await guardsSession(state,ticket,policy)) return start()
   if (typeof ticket !== 'string' || !identityPattern.test(ticket)) throw Error('Invalid session')
   return withTaskClaim(state, ticket, async () => {
@@ -86,7 +89,7 @@ export async function launch(options) {
         throw Error('Expected the exact reserved flow attempt')
       if (resume) await verifyClaimedResume(state,flowJob)
       const priorLaunch = await verifyReservedJob(state,flowJob)
-      return start(priorLaunch, await stageCommands(state,flowJob))
+      return start(priorLaunch, await stageCommands(state,flowJob), await stageEngine(state,flowJob))
     } else {
       await assertStandalone(state,ticket,agent,trustedSupervisor)
       if (resume && uuidPattern.test(options.sessionId ?? '') && (await readLaunchRecord(state,ticket,options.sessionId))?.trustedSupervisor)
@@ -116,7 +119,7 @@ async function protectedRules(state) {
   // Rules are gitignore patterns, so a pattern character of the project's path is escaped. Parentheses cannot be: the CLI
   // splits the list after a ")" inside a path, even an escaped one, and drops the rule. Each becomes "?", any one character.
   const literal = path => path.replace(/[\\*?[\]]/g,'\\$&').replace(/[()]/g,'?')
-  return [...new Set([resolve(state),real])].flatMap(root => ['workflow.json','flows.json','flows/**'].map(name =>
+  return [...new Set([resolve(state),real])].flatMap(root => ['workflow.json','flows.json','factory.json','flows/**'].map(name =>
     'Edit(/' + join(literal(root),name) + ')'))
 }
 
@@ -133,11 +136,12 @@ async function crewRole(workspace, agent) {
     text.replace(/^---\n[\s\S]*?\n---\n/, '').trim()
 }
 
-async function launchSession({workspace, state, project, ticket, trustedSupervisor, flow = false, flowJob, priorLaunch, adapter = etendoAdapter, etendoProject = adapter.id === 'etendo', prompt, agent, model, sessionId, resume, env, chatIds, newSessionId, expectedTarget, agentCommands, claudeRoot = claudeProjectsRoot(env)}) {
+async function launchSession({workspace, state, project, ticket, trustedSupervisor, flow = false, flowJob, priorLaunch, adapter = etendoAdapter, etendoProject = adapter.id === 'etendo', prompt, agent, model, sessionId, resume, env, chatIds, newSessionId, expectedTarget, agentCommands, engine, claudeRoot = claudeProjectsRoot(env)}) {
   const scope = ticket
   ;(adapter.validateScope ?? genericAdapter.validateScope)(scope)
   if (typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > maxText) throw Error('Invalid prompt')
   if (!(await developmentRoles(workspace)).includes(agent)) throw Error('Expected a configured development role')
+  if (engine === 'factory' && adapter.id !== 'generic') throw Error('The factory engine runs only through the generic adapter')
   if (typeof model !== 'string' || !modelPattern.test(model)) throw Error('Invalid model')
   if (newSessionId !== undefined && (resume || !uuidPattern.test(newSessionId))) throw Error('Invalid new session id')
   if (resume && (!uuidPattern.test(sessionId ?? '') || chatIds.includes(sessionId))) throw Error(`Unknown Claude session for this ${adapter.id === 'etendo' ? 'ticket' : 'session name'}`)
@@ -261,7 +265,8 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
     // Stewards also carry a fixed read-only command allow list; acceptEdits stays, nothing is bypassed.
     const claude = [claudeBinary(env), '-p', '--model', model, '--permission-mode', 'acceptEdits', '--mcp-config', config,
       ...(boardReview ? ['--tools', '', '--strict-mcp-config'] : []), '--allowedTools', ...allowed, ...(denied.length ? ['--disallowedTools', ...denied] : []), ...(steward ? ['--settings', JSON.stringify(stewardSettings())] : []), ...(prepared?.flags ?? []), ...(resume ? ['--resume', id] : ['--session-id', id])]
-    const run = adapter.invocation({workspace, scope, label, claude, target:{...target, cwd}, env})
+    const command = engine === 'factory' ? [process.execPath, factoryStage, '--session-id', id] : claude
+    const run = adapter.invocation({workspace, scope, label, claude:command, target:{...target, cwd}, env})
     const flowJobId = flow && flowJob?.flow === true ? flowJob.id : undefined
     if (priorLaunch) await archiveFlowLaunchRecord(state,previousJobId,previousLaunch)
     const outputFlags = flowJobId ? constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK : 'a'

@@ -4,6 +4,7 @@
 
 - [Core](core/INDEX.md) contains reusable behavior.
 - [Crew UI and task execution](crew-ui/INDEX.md) cover the dashboard, project scheduler and Dagu workflows.
+- [Crew Factory](factory/README.md) is the vendored development core. [Task flows](docs/flows.md#running-a-stage-with-crew-factory) explain its stage.
 - [Project](.crew/INDEX.md) identifies this team.
 - [Tests](tests/INDEX.md) verify behavior.
 - [Documentation](docs/INDEX.md) records measurements and design.
