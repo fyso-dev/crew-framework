@@ -362,8 +362,13 @@ test('reconciles merged CI on schedule and keeps invalid inspections blocked unt
   assert.equal(store.read().publication.status, 'merged')
   assert.equal(store.read().publication.ci, 'failed')
 
+  // Only a rerun can change the finished CI of a merged PR.
   gh.respond({ ...merged, headRefOid: advancedBase, statusCheckRollup: [checkRun('SUCCESS')] })
-  now += 5_000
+  now += 599_999
+  await refresh()
+  assert.equal(calls(), 2)
+
+  now += 1
   await refresh()
   assert.equal(calls(), 3)
   assert.equal(store.read().publication.status, 'blocked')
@@ -396,6 +401,28 @@ test('reconciles merged CI on schedule and keeps invalid inspections blocked unt
   now += 5_000
   await refresh()
   assert.equal(calls(), 5)
+
+  store.save({ ...store.read(), publication: { stage: 'inspected', status: 'pending', ci: 'pending' } })
+  gh.respond({ ...merged, state: 'CLOSED', mergeCommit: null, mergedBy: null })
+  now += 5_000
+  await refresh()
+  assert.equal(calls(), 6)
+  assert.equal(store.read().publication.reason, 'El PR no está abierto.')
+
+  // A closed PR can be reopened.
+  gh.respond({ ...merged, state: 'OPEN', mergeCommit: null, mergedBy: null })
+  now += 599_999
+  await refresh()
+  assert.equal(calls(), 6)
+  now += 1
+  await refresh()
+  assert.equal(calls(), 7)
+  assert.notEqual(store.read().publication.reason, 'El PR no está abierto.')
+
+  // An explicit request never waits.
+  store.save({ ...store.read(), publication: { stage: 'inspected', status: 'blocked', ci: 'failed', reason: 'El PR no está abierto.' } })
+  await refreshPublications({ directory, root, id, force: true })
+  assert.equal(calls(), 8)
 })
 
 test('blocks explicit failures even with missing requirements or incomplete checks', (t) => {

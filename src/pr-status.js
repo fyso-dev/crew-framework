@@ -115,6 +115,7 @@ function assessRepair(rollup, requiredChecks, number, parent) {
 }
 
 export const unavailable = 'No se pudo consultar el PR en GitHub.'
+export const closed = 'El PR no está abierto.'
 
 export function repairFacts(rollup, requiredChecks, number, parent) {
   return assessRepair(rollup, requiredChecks, number, parent).facts ?? null
@@ -280,7 +281,7 @@ export function inspectPR(root, pr, parent, requiredChecks = [], { repair = fals
     return { ...report('merged', ci, 'Merge verificado.'), mergeSha, humanMergeVerified: true }
   }
 
-  if (data.state !== 'OPEN') return report('blocked', ci, 'El PR no está abierto.')
+  if (data.state !== 'OPEN') return report('blocked', ci, closed)
   if (data.baseRefOid !== parent) return report('blocked', ci, 'La base del PR cambió.')
   if (data.isDraft !== false) return report('blocked', ci, 'El PR es un borrador o su estado no está disponible.')
   if (data.mergeable === 'CONFLICTING') return report('blocked', ci, 'El PR tiene conflictos.')

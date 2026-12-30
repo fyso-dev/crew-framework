@@ -511,7 +511,9 @@ function fixture(t, stage = 'reviewing', maxAttempts = 3, { emptySteering = fals
       const gateSource = `
         function gate(marker, release, value = '') {
           const trace = process.env.RECOVERY_TRACE
-          fs.writeFileSync(trace + marker, value)
+          // The test must never see the marker before its content.
+          fs.writeFileSync(trace + marker + '.tmp', value)
+          fs.renameSync(trace + marker + '.tmp', trace + marker)
           const wait = new Int32Array(new SharedArrayBuffer(4))
           const deadline = Date.now() + 10000
           while (!fs.existsSync(trace + release)) {

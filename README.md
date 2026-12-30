@@ -831,6 +831,7 @@ intervalo para PR elegibles. Si otro supervisor tiene la ejecución, el
 refresco se saltea. El refresco automático deja de consultar un PR
 en `merged` cuando su CI está en `passed`, o en `none` sin controles
 requeridos. Un PR integrado con CI pendiente o fallida sigue siendo elegible.
+Si la CI de un PR integrado falló, o el PR se cerró sin integrar, el intervalo es de 10 minutos.
 Si la issue de GitHub es del mismo repositorio que
 el PR, el inbox agrega la marca `(#número)` al título configurado cuando
 falta y valida el título final, incluida la marca, con un
