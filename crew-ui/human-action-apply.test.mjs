@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {spawn} from 'node:child_process'
 import {createHash,randomUUID} from 'node:crypto'
 import {request as httpRequest} from 'node:http'
-import {mkdir,mkdtemp,readFile,realpath,rm,writeFile} from 'node:fs/promises'
+import {mkdir,mkdtemp,readFile,realpath,rename,rm,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
@@ -67,7 +67,11 @@ async function project(t) {
     await rm(workspace,{recursive:true,force:true})
   })
   const calls = async () => (await readFile(join(workspace,'calls'),'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(JSON.parse)
-  const reply = text => writeFile(join(workspace,'reply'),text)
+  // Renamed into place: the agent stub polls this file and must never read it half written.
+  const reply = async text => {
+    await writeFile(join(workspace,'reply.next'),text)
+    await rename(join(workspace,'reply.next'),join(workspace,'reply'))
+  }
   const hold = () => rm(join(workspace,'reply'),{force:true})
   const options = {workspace,state,env:process.env}
   const propose = extra => proposeHumanAction({workspace,state,createdBy:{session:'demo',role:'developer'},
@@ -307,15 +311,20 @@ test('neither HTTP, MCP nor another caller can set appliesAction',{skip},async t
   await p.owner.accept(action.id)
   const job = await until(async () => (await p.jobs()).find(item => item.appliesAction === action.id),'the job')
   await assert.rejects(submitJob({...p.options,text:'x',scope:'thread',appliesAction:action.id,queueOnly:true}),/already being applied/)
-  const file = join(p.state,'operator-chat','jobs.json')
-  const data = JSON.parse(await readFile(file,'utf8'))
+  // The duplicate goes into a copy of the queue that no server reads: a bad file would fail the job still running here.
+  const data = JSON.parse(await readFile(join(p.state,'operator-chat','jobs.json'),'utf8'))
+  const idle = {workspace:join(p.workspace,'idle'),state:join(p.workspace,'idle','.crew')}
+  const copy = join(idle.state,'operator-chat','jobs.json')
+  await mkdir(join(idle.state,'operator-chat'),{recursive:true})
+  data.workspace = idle.workspace
+  await writeFile(copy,JSON.stringify(data))
+  assert.equal((await listJobs(idle)).filter(item => item.appliesAction === action.id).length,1)
   data.jobs.push({...data.jobs.find(item => item.id === job.id),id:randomUUID()})
-  const valid = await readFile(file,'utf8')
-  await writeFile(file,JSON.stringify(data))
-  await assert.rejects(listJobs(p.options),/Invalid applied action binding/)
-  await writeFile(file,valid)
+  await writeFile(copy,JSON.stringify(data))
+  await assert.rejects(listJobs(idle),/Invalid applied action binding/)
   await p.reply('CREW_ACTION: DONE')
-  assert.equal((await p.settled(action.id)).status,'done')
+  const end = await p.settled(action.id)
+  assert.equal(end.status,'done',end.result.reason)
 })
 
 test('a server killed mid-run leaves a failed action that can be retried once its agent is gone',{skip},async t => {
