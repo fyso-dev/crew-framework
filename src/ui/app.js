@@ -73,7 +73,7 @@ const plain = text => text ? node('div', { className: 'plain' }, text) : null
 function renderDetail() {
   if (!data.tasks.length) {
     return $('detail').replaceChildren(node('h2', {}, 'Todavía no hay tareas'),
-      node('p', {}, 'Pedile una a un agente del proyecto o ejecutá en una terminal: ' + data.command + ' request'))
+      node('p', {}, 'Pedile una a un agente del proyecto o ejecutá en una terminal: ' + data.command + ' request <proyecto.json> <id> "<objetivo>"'))
   }
   if (!task) return $('detail').replaceChildren(error ? node('p', { className: 'notice error' }, error) : 'Cargando…')
   // The buttons keep the task they were drawn for, even if the selection moves.
