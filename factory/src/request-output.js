@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { runBlocks } from './defrag.js'
-import { assertUnchanged, buildCommit } from './delivery.js'
+import { assertUnchanged, buildTree } from './delivery.js'
 import { events } from './events.js'
 import { pauseReasons } from './monitor.js'
 import { readRequests, requestedRun, requestUsage } from './request.js'
@@ -45,7 +45,7 @@ export function showPatch(directory, root, id) {
   const { workspace, outcome: { candidate, files } } = run
   if (!candidate.tree) return
   assertUnchanged(root, workspace, { candidate })
-  const commit = buildCommit(root, workspace, candidate, files, id)
+  const tree = buildTree(root, workspace, candidate, files)
   execFileSync('git', ['--no-replace-objects', 'diff', '--binary', '--full-index', '--no-renames', '--no-ext-diff', '--no-textconv', '--no-color',
-    '--src-prefix=a/', '--dst-prefix=b/', candidate.base, commit, '--'], { cwd: root, stdio: ['ignore', 'inherit', 'inherit'] })
+    '--src-prefix=a/', '--dst-prefix=b/', candidate.base, tree, '--'], { cwd: root, stdio: ['ignore', 'inherit', 'inherit'] })
 }
