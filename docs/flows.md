@@ -82,12 +82,14 @@ The project needs Git, with the workspace as the root of the repository, the `co
 }
 ```
 
+The policy cannot include `task.delivery`: approving a plan is not a permission to publish.
+
 1. Factory proposes the files, the acceptance criteria and a plan. Nothing is written yet, and the run shows **Por aprobar**.
-2. In **Flujos**, the person opens the run, reads the request and chooses **Aprobar plan** or **Rechazar**. The decision is bound to the attempt and to the plan on screen, and no MCP tool can make it. A rejection blocks the stage, and its comment reaches the next attempt.
+2. In **Flujos**, the person opens the run, reads the request and chooses **Aprobar plan** or **Rechazar**. The decision is bound to the attempt and to the plan on screen, and no MCP tool can make it. A plan approved with the core's own command instead blocks the stage, and its change is not applied. A rejection blocks the stage, and its comment reaches the next attempt.
 3. Factory writes in its own worktree, runs the checks and reviews the result. The card shows each block, the attempt, the changed files and the tokens. **Pausar** and **Reanudar** act on the work in progress.
 4. The reviewed change is applied to the workspace, uncommitted, and the flow continues. If the workspace changed in a way that conflicts, nothing is applied and the stage blocks.
 
-Factory starts from the workspace as it is, including uncommitted changes to tracked files. Untracked files stay out, except those an earlier attempt of the same run created. So a stage that a reviewer returns continues from its previous change.
+Factory starts from the workspace as it is, including uncommitted changes to tracked files. Untracked files stay out, except the approved design of the run and those an earlier attempt of the same run created. So a stage that a reviewer returns continues from its previous change.
 
 Limits: with a strict policy, the stage supplies only the `summary` and `tests` evidence, and a stage that requires more blocks before any agent runs. A stage process that stops while it works, such as after a restart, blocks the flow, and its retry starts a new request. The Factory branch and worktree of each request remain in the repository. **Costos** does not include Factory usage, which the card shows.
 
