@@ -22,6 +22,8 @@ export function fixture(t, { answer = JSON.stringify(proposal), task } = {}) {
     ...process.env, PATH: bin + delimiter + process.env.PATH, REQUEST_TEST: temp, TMPDIR: temp,
     GIT_CONFIG_GLOBAL: join(temp, 'global'), GIT_CONFIG_NOSYSTEM: '1',
   }
+  // Like a machine where nobody configured a Git identity.
+  writeFileSync(join(temp, 'global'), '[user]\n\tuseConfigOnly = true\n')
   const git = (...args) => execFileSync('git', args, { cwd: root, env, encoding: 'utf8' }).trim()
   git('init', '-q', '-b', 'main')
   writeFileSync(join(root, 'src/catalogo.js'), 'base\n')
