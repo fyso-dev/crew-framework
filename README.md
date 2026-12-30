@@ -501,6 +501,21 @@ común. Si el ID de ejecución ya existe fuera de la cola, la fila queda en
 caso muestra `failed`. Inspeccioná el ID y la reserva. Crew deja esa fila
 fuera de la selección automática.
 
+## Inbox de varios proyectos
+
+Con una instalación, prepará un [manifiesto de proyectos](docs/changes/projects-inbox/spec.md)
+y ejecutá una pasada o consultá el estado local. Ejemplo con rutas ficticias:
+
+```sh
+crew projects inbox proyectos.json --once
+crew projects status proyectos.json --json
+crew -C /srv/crew/catalogo status
+```
+
+Quitá `--once` para repetir las pasadas. Crew sincroniza cada base por
+avance rápido antes de reservar y conserva la cola y las aprobaciones
+por repo. Consultá el [registro de etapas multirepo](docs/changes/README.md#multirepo-de-crew-factory).
+
 ## De una issue de GitHub a un PR
 
 Para recorrer GitHub → inbox → cola → PR en `fyso-dev/crew-factory`, usá un
