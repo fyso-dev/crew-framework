@@ -43,7 +43,7 @@ function objectId(value) {
   return typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value)
 }
 
-export function buildCommit(root, workspace, candidate, files, title, parent = candidate.base) {
+export function buildTree(root, workspace, candidate, files) {
   const directory = mkdtempSync(join(tmpdir(), 'crew-delivery-'))
   const env = { ...process.env, GIT_INDEX_FILE: join(directory, 'index') }
   const index = (args, input) => git(root, args, { env, input })
@@ -80,10 +80,15 @@ export function buildCommit(root, workspace, candidate, files, title, parent = c
     index(['update-index', '-z', '--index-info'], [...removals, ...additions].join(''))
     const tree = index(['write-tree'])
     if (tree !== candidate.tree) throw new Error('Delivery tree differs from the approved tree')
-    return index(['commit-tree', tree, '-p', parent, '--no-gpg-sign', '-m', title])
+    return tree
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
+}
+
+export function buildCommit(root, workspace, candidate, files, title, parent = candidate.base) {
+  const tree = buildTree(root, workspace, candidate, files)
+  return git(root, ['commit-tree', tree, '-p', parent, '--no-gpg-sign', '-m', title])
 }
 
 export function verifyCommit(root, sha, candidate, parent = candidate.base) {

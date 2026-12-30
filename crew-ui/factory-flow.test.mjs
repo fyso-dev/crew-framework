@@ -49,6 +49,8 @@ async function project(t,{steps = [dev],flowPolicy = {}} = {}) {
     CLAUDE_CONFIG_DIR:join(root,'claude'),CREW_CLAUDE_BIN:join(root,'missing-claude'),GIT_CONFIG_GLOBAL:join(root,'gitconfig'),GIT_CONFIG_NOSYSTEM:'1'}
   delete env.CREW_LAUNCH_ADAPTERS
   const git = (...args) => execFileSync('git',args,{cwd:workspace,env,encoding:'utf8'}).trim()
+  // Like a machine where nobody configured a Git identity.
+  await writeFile(env.GIT_CONFIG_GLOBAL,'[user]\n\tuseConfigOnly = true\n')
   await writeFile(join(bin,'codex'),fakeCodex,{mode:0o755})
   await writeFile(join(workspace,'src/list.txt'),'base\n')
   await writeFile(join(workspace,'.gitignore'),'.crew/\n')
