@@ -14,9 +14,7 @@ Antes del worker, Crew captura metadatos de los archivos versionados fuera de al
 
 ## Plan, controles y revisión
 
-En un workflow, Sol planifica en solo lectura. El motor coteja el workflow original y exige que el worktree siga limpio en la base fijada para avanzar desde el plan. En modo supervisado, el despacho exige aprobación registrada para ese plan. El worker usa el proveedor y modelo configurados, con Luna por defecto para Codex y Sonnet para Claude. Sol revisa en una sesión independiente de solo lectura después de los controles. El motor verifica la identidad del candidato antes y después de la revisión.
-
-Planificador, worker y revisor comparten una guía de tests por riesgo, definida en `src/agent-process.js`. Es criterio de los agentes: el motor no cuenta tests ni mide redundancia. Un hallazgo de la revisión sobre tests consume intentos como cualquier otro.
+En un workflow, Sol planifica en solo lectura. El motor coteja el workflow original y exige que el worktree siga limpio en la base fijada para avanzar desde el plan. En modo supervisado, el despacho exige aprobación registrada para ese plan. El worker usa el proveedor y modelo configurados, con Luna por defecto para Codex y Sonnet para Claude. Sol revisa en una sesión independiente de solo lectura después de los controles. El motor verifica la identidad del candidato antes y después de la revisión. Los tres comparten la guía de tests por riesgo de `src/agent-process.js`.
 
 Crew lee las indicaciones de `crew steer` al planificar y en cada lanzamiento del worker. La reserva y el evento de despacho guardan nombres y hashes, incluso para una lista vacía. La revisión independiente usa las indicaciones de ese lanzamiento como contexto subordinado al contrato. Las indicaciones posteriores se incorporan en el próximo lanzamiento.
 
@@ -34,13 +32,13 @@ Si se interrumpió la verificación o el worker de reparación quedó pausado o 
 
 `crew status` muestra la publicación o un evento por ejecución. `crew watch` sigue el diario y, sin ID, también la cola con clave de issue y revisión del inbox. Para ver el título, el plan, las indicaciones y los hallazgos abreviados del inbox, usá `crew watch <id> --details`. Estado, diario y checkpoints quedan en Git común. `crew usage` agrupa costos por proveedor, modelo y rol, incluso si son parciales o desconocidos.
 
-`crew monitor` solo intenta recuperar huérfanos en `active` o `starting`, bajo lock, al iniciar y cada 5 s. Blood 0.0.26 muestra Cola actual, Costos y hasta 100 eventos en Actividad. `--defrag` muestra bloques derivados del diario en la terminal. Sin consultas a PR.
+`crew monitor` solo intenta recuperar huérfanos en `active` o `starting`, bajo lock, al iniciar y cada 5 s. Blood 0.0.26 muestra Cola actual, Costos y hasta 100 eventos en Actividad. `--defrag` muestra los bloques del diario en la terminal.
 
 ## Inbox, cola y publicación
 
-La cola valida contratos y dependencias, reserva por tarea y revisión y administra una plaza activa por repositorio. Antes de lanzar una tarea, comprueba que los commits de sus dependencias estén en la base seleccionada, incluso si se aceptaron en ramas retenidas. Si la base seleccionada no apunta a un commit válido, `queue status` puede mostrar tareas pendientes como `blocked` en una cola existente. `queue run` falla con un error de Git al resolver la base, antes de calcular las filas o publicar sus transiciones. Una tarea que espera aprobación, está pausada o falló deja avanzar a las independientes. Los checkpoints y las reservas permiten recuperar el seguimiento sin lanzar otra ejecución para la misma revisión.
+La cola valida contratos y dependencias, reserva por tarea y revisión y administra una plaza activa por repositorio. Antes de lanzar una tarea, comprueba que los commits de sus dependencias estén en la base seleccionada, incluso si se aceptaron en ramas retenidas. Si la base seleccionada no apunta a un commit válido, `queue status` puede mostrar tareas pendientes como `blocked` en una cola existente. `queue run` falla con un error de Git al resolver la base. Una tarea que espera aprobación, está pausada o falló deja avanzar a las independientes. Los checkpoints y las reservas permiten recuperar el seguimiento sin lanzar otra ejecución para la misma revisión.
 
-`crew request` y `crew mcp` reciben texto libre. Un agente de solo lectura propone archivos y criterios, el motor los valida con `task.scope` y crea una ejecución supervisada. MCP no puede aprobar. `crew ui` los muestra tras un proxy con login y aprueba solo si se habilita.
+`crew request` y `crew mcp` reciben texto libre. Un agente de solo lectura propone archivos y criterios, el motor los valida con `task.scope` y crea una ejecución supervisada. MCP no puede aprobar. Los pedidos quedan en `crew-requests`.
 
 `crew inbox` conecta GitHub y Jira con esa cola. GitHub lee issues abiertas por etiqueta o estado de un Project, con la misma identidad y revisión. En Jira, un comando confiable entrega filas que Crew filtra. La política local define alcance, controles y destino. Con `task.scope`, la issue pide rutas exactas que se validan y fijan como `files` antes de reservar. La identidad del origen y la revisión del contenido y la política deduplican entradas. En continuo espera 60 s tras cada pasada. El inbox individual toma la base del checkout actual si hay entradas importables. Las reservas conservan su base.
 
@@ -68,6 +66,6 @@ La aceptación local exige el árbol revisado, la base reservada como único pad
 
 ## Dirección
 
-GitHub y Jira conservan el backlog, Git el código y Crew la ejecución y su evidencia. Hay evidencia alojada del recorrido proyecto → tarea → ejecución → entrega con GitHub y un repo. Quedan pendientes Jira en vivo, la entrega coordinada entre repositorios y Crew UI sobre estas operaciones y eventos.
+GitHub y Jira conservan el backlog, Git el código y Crew la ejecución y su evidencia. Hay evidencia alojada del recorrido proyecto → tarea → ejecución → entrega con GitHub y un repo. Quedan pendientes Jira en vivo, la entrega coordinada entre repositorios y el panel de Crew Framework sobre este motor.
 
 La entrega coordinada podrá agrupar PR, bases, commits revisados, orden de integración y controles cruzados. La aceptación y el merge siguen bajo control humano. La concurrencia y la recuperación observadas guiarán la evaluación de persistencia y orquestación externas. Las métricas objetivo incluyen tiempo, éxito al primer intento, retrabajo, intervenciones, tokens por rol y costo con datos fiables.

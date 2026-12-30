@@ -81,8 +81,6 @@ function ownRun(directory, id, request) {
     isDeepStrictEqual([run.task.files, run.task.workflow?.criteria], [request.files, request.criteria]) ? run : null
 }
 
-export const requestedRun = (directory, id) => ownRun(directory, id, runState(requestDirectory(directory), id).read())
-
 async function requestStatus(directory, id) {
   const requests = requestDirectory(directory)
   const request = runState(requests, id).read()

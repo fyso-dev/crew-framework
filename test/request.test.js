@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import test from 'node:test'
 import { cli, fixture, proposal, scope } from '../test-support/request.js'
@@ -75,6 +75,18 @@ test('a request never exposes another run with the same id', t => {
   assert.equal(row.status, 'failed')
   assert.equal(row.plan, null)
   assert.doesNotMatch(JSON.stringify(row), /Private|Edit the catalog/)
+})
+
+test('a run with other files never passes for the request it copies', t => {
+  const f = fixture(t)
+  assert.equal(f.request('app-1').status, 0)
+  const path = join(f.root, '.git/crew-runs/app-1/state.json')
+  const state = JSON.parse(readFileSync(path, 'utf8'))
+  state.task.files = ['src/other.js']
+  writeFileSync(path, JSON.stringify(state))
+  const [row] = f.rows('app-1')
+  assert.notEqual(row.status, 'awaiting-approval')
+  assert.equal(row.plan, null)
 })
 
 test('a base that moves during the proposal is reported as a failure', async t => {
