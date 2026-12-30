@@ -574,6 +574,7 @@ Crew Factory no tiene interfaz web: [Crew Framework](https://github.com/fyso-dev
 | Comando | Qué entrega |
 | --- | --- |
 | `crew requests [id]` | JSON con `version` y los últimos 20 pedidos: estado, motivo, bloques y `action`, la próxima acción posible (`approve`, `pause`, `resume` o `null`). Con un ID suma objetivo, archivos, criterios, plan, commit base, archivos cambiados y consumo, incluido el de la propuesta. |
+| `crew reject <id>` | Rechaza el plan pendiente y cierra la ejecución. Libera su lugar entre los pedidos abiertos. |
 | `crew patch <id>` | El parche binario, listo para `git apply`, del cambio que aprobó la revisión. Falla si el pedido no está en `review` o si el worktree cambió después. |
 
 Solo incluyen pedidos de `crew request` y MCP, nunca otras ejecuciones del repositorio.

@@ -409,6 +409,17 @@ export async function approveRun({ directory, root, id, agent }) {
   }, { execution: true })
 }
 
+export async function rejectRun(directory, id) {
+  const store = runState(directory, id)
+  knownState(store)
+  return store.withOwner(async () => {
+    const state = knownState(store)
+    if (state.phase !== 'awaiting-approval') throw new Error('La ejecución no tiene un plan pendiente de aprobación')
+    reconcileEventTail(directory, id)
+    logOutcome(state, store, continueRun(directory, id), { type: 'failed', message: 'Plan rechazado por el operador' })
+  }, { execution: true })
+}
+
 export function pauseRun(directory, id) {
   const store = runState(directory, id)
   const state = knownState(store)

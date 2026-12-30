@@ -112,6 +112,18 @@ test('another interface can follow a request and take exactly the reviewed chang
   assert.equal(f.crew('requests', 'missing').status, 1)
 })
 
+test('a rejected plan never runs and frees its place', t => {
+  const f = fixture(t)
+  for (const id of ['app-1', 'app-2', 'app-3']) assert.equal(f.request(id).status, 0)
+  assert.equal(f.request('app-4').status, 1)
+  assert.equal(f.crew('reject', 'app-1').status, 0)
+  assert.equal(f.rows('app-1')[0].status, 'failed')
+  assert.equal(f.crew('approve', 'app-1').status, 1)
+  assert.equal(f.crew('reject', 'app-1').status, 1)
+  assert.ok(!f.agents().some(agent => agent.role === 'worker'))
+  assert.equal(f.request('app-5').status, 0)
+})
+
 test('a run with other files never passes for the request it copies', t => {
   const f = fixture(t)
   assert.equal(f.request('app-1').status, 0)
