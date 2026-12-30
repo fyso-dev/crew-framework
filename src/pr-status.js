@@ -114,6 +114,8 @@ function assessRepair(rollup, requiredChecks, number, parent) {
   return { facts: failures.sort((a, b) => a.name.localeCompare(b.name)) }
 }
 
+export const unavailable = 'No se pudo consultar el PR en GitHub.'
+
 export function repairFacts(rollup, requiredChecks, number, parent) {
   return assessRepair(rollup, requiredChecks, number, parent).facts ?? null
 }
@@ -243,7 +245,7 @@ export function inspectPR(root, pr, parent, requiredChecks = [], { repair = fals
       timeout: 15_000,
     }))
   } catch {
-    return report('blocked', 'pending', 'No se pudo consultar el PR en GitHub.')
+    return report('blocked', 'pending', unavailable)
   }
 
   const staleHead = repair && isSha(previousHead) && data?.headRefOid === previousHead && previousHead !== pr.sha

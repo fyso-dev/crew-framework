@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { publicationDetails } from '../src/publication.js'
 
 const cli = fileURLToPath(new URL('../bin/crew.js', import.meta.url))
 
@@ -12,29 +13,41 @@ const cli = fileURLToPath(new URL('../bin/crew.js', import.meta.url))
 const env = Object.fromEntries(
   Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))
 )
+// The events are stored in UTC and shown in the time zone of the terminal.
+env.TZ = 'America/Argentina/Buenos_Aires'
 
 const activity = [
   { type: 'plan', title: 'Synthetic task', files: ['a.js'], model: 'synthetic-model' },
   { type: 'workspace', branch: 'crew/example', cwd: '/synthetic/workspace' },
+  // Periodic PR inspections stay in the log without a line of their own.
+  { type: 'publication-inspection', result: { status: 'merged' } },
   { type: 'check', command: ['node', '--test'] },
   { type: 'checked', command: ['node', '--test'] }
 ]
 
 const activityOutput = [
-  '00:00:00Z  example  plan  Synthetic task · ["a.js"] · synthetic-model',
-  '00:00:01Z  example  workspace  crew/example · /synthetic/workspace',
-  '00:00:02Z  example  check  node --test',
-  '00:00:03Z  example  checked  OK · node --test'
+  '21:00:00  example  plan  Synthetic task · ["a.js"] · synthetic-model',
+  '21:00:01  example  workspace  crew/example · /synthetic/workspace',
+  '21:00:03  example  check  node --test',
+  '21:00:04  example  checked  OK · node --test'
 ]
+
+test('a failed GitHub query is not shown as a blocked PR', () => {
+  const url = 'https://github.com/example/project/pull/1'
+  const failed = { status: 'blocked', ci: 'pending', reason: 'No se pudo consultar el PR en GitHub.', url }
+  assert.equal(publicationDetails(failed), 'sin datos · No se pudo consultar el PR en GitHub. · ' + url)
+  const closed = { status: 'blocked', ci: 'failed', reason: 'El PR no está abierto.', url }
+  assert.equal(publicationDetails(closed), 'blocked · CI: failed · El PR no está abierto. · ' + url)
+})
 
 const terminals = [
   {
     event: { type: 'review', cwd: '/synthetic/workspace' },
-    output: '00:00:04Z  example  review  Listo para revisar · /synthetic/workspace'
+    output: '21:00:05  example  review  Listo para revisar · /synthetic/workspace'
   },
   {
     event: { type: 'failed', message: 'Synthetic failure' },
-    output: '00:00:04Z  example  failed  Synthetic failure'
+    output: '21:00:05  example  failed  Synthetic failure'
   }
 ]
 
