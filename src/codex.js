@@ -1,6 +1,6 @@
 import { parseReview, reviewPrompt } from './review.js'
 import { recordUsage } from './usage.js'
-import { architectureContext, runAgentProcess, taskBrief, taskPrompt } from './agent-process.js'
+import { architectureContext, runAgentProcess, taskBrief, taskPrompt, testStrategy } from './agent-process.js'
 
 function activity(event) {
   switch (event.type) {
@@ -58,6 +58,8 @@ export async function planWithCodex({ cwd, task, control, log }) {
     'Inspect this worktree and return a short implementation plan as your final message (up to ' + limit + ' characters).',
     'Include the objective, criteria, approach, intended files, checks and attempt budget.',
     'Propose edits only to the listed files. Do not edit, delegate, or run the checks. Keep secrets and tool output out of the plan.',
+    ...testStrategy,
+    'In the plan, list the few behaviors to test, the failure each test would detect and its level.',
     'Worker attempt budget: ' + task.workflow.maxAttempts,
     ...(blocks ? blockInstructions(blocks) : []),
     ...architectureContext(task.architecture),

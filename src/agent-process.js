@@ -11,10 +11,18 @@ export function architectureContext(architecture) {
     : []
 }
 
+export const testStrategy = [
+  'Choose tests by risk, not by function or file. Cover each behavior whose failure would matter through the outermost practical boundary: command, API or user flow.',
+  'Reserve unit tests for logic with many meaningful combinations. Extend an existing test before adding one. Each added test must detect a plausible failure that no other test detects.',
+  'Stricter repository test rules and the acceptance criteria take precedence.',
+]
+
 export function taskPrompt(task) {
   return [
     'Implement the task in this worktree. Edit only the listed files.',
     'Do not commit, push, publish, delegate or change branches. Crew runs the checks after your turn.',
+    ...testStrategy,
+    'Before finishing, remove tests you added that a broader test already covers. Do not remove, skip or loosen existing tests to make a check pass.',
     ...architectureContext(task.architecture),
     ...(task.plan ? ['Use this plan within the authorized file list:', task.plan] : []),
     ...((task.steering?.length) ? [
