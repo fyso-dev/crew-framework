@@ -77,6 +77,63 @@ test('a request never exposes another run with the same id', t => {
   assert.doesNotMatch(JSON.stringify(row), /Private|Edit the catalog/)
 })
 
+test('another interface can follow a request and take exactly the reviewed change', t => {
+  const f = fixture(t)
+  assert.equal(f.request('app-1').status, 0)
+  const read = (...id) => {
+    const result = f.crew('requests', ...id)
+    assert.equal(result.status, 0, result.stderr)
+    const { version, requests } = JSON.parse(result.stdout)
+    assert.equal(version, 1)
+    return requests
+  }
+  const [waiting] = read('app-1')
+  assert.deepEqual([waiting.status, waiting.action, waiting.plan, waiting.changedFiles], ['awaiting-approval', 'approve', 'Edit the catalog', null])
+  assert.deepEqual(waiting.usage.map(row => [row.kind, row.input, row.output]), [['scope', 7, 3], ['plan', 7, 3]])
+  assert.equal(f.crew('patch', 'app-1').status, 1)
+
+  assert.equal(f.crew('approve', 'app-1').status, 0)
+  const [done] = read('app-1')
+  assert.deepEqual([done.status, done.action, done.changedFiles, done.base], ['review', null, ['src/catalogo.js'], f.git('rev-parse', 'HEAD')])
+  assert.ok(done.blocks.length > 2 && done.blocks.every(block => block.state === 'done'))
+  assert.equal(read()[0].plan, undefined)
+  const patch = f.crew('patch', 'app-1')
+  assert.equal(patch.status, 0, patch.stderr)
+  writeFileSync(join(f.temp, 'change.patch'), patch.stdout)
+  f.git('apply', join(f.temp, 'change.patch'))
+  assert.equal(readFileSync(join(f.root, 'src/catalogo.js'), 'utf8'), 'base\nedited\n')
+
+  // Whatever the worktree holds after the review was not approved.
+  const { cwd } = JSON.parse(readFileSync(join(f.root, '.git/crew-runs/app-1/state.json'), 'utf8')).workspace
+  writeFileSync(join(cwd, 'src/catalogo.js'), 'later\n')
+  const changed = f.crew('patch', 'app-1')
+  assert.equal(changed.status, 1)
+  assert.equal(changed.stdout, '')
+  assert.equal(f.crew('requests', 'missing').status, 1)
+})
+
+test('a rejected plan never runs and frees its place', t => {
+  const f = fixture(t)
+  for (const id of ['app-1', 'app-2', 'app-3']) assert.equal(f.request(id).status, 0)
+  assert.equal(f.request('app-4').status, 1)
+  assert.equal(f.crew('reject', 'app-1').status, 0)
+  assert.equal(f.rows('app-1')[0].status, 'failed')
+  assert.equal(f.crew('approve', 'app-1').status, 1)
+  assert.equal(f.crew('reject', 'app-1').status, 1)
+  assert.ok(!f.agents().some(agent => agent.role === 'worker'))
+  assert.equal(f.request('app-5').status, 0)
+})
+
+test('an exhausted request offers no resume, which could only fail', t => {
+  const f = fixture(t, { task: { scope, checks: [[process.execPath, '-e', 'process.exit(1)']], workflow: { maxAttempts: 1 } } })
+  assert.equal(f.request('app-1').status, 0)
+  assert.equal(f.crew('approve', 'app-1').status, 1)
+  const [row] = JSON.parse(f.crew('requests', 'app-1').stdout).requests
+  assert.deepEqual([row.status, row.action], ['paused', null])
+  assert.ok(row.reason)
+  assert.equal(f.crew('resume', 'app-1').status, 1)
+})
+
 test('a run with other files never passes for the request it copies', t => {
   const f = fixture(t)
   assert.equal(f.request('app-1').status, 0)

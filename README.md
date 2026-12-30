@@ -565,7 +565,19 @@ aprobar, aceptás los archivos, los criterios y el plan que muestra `crew watch`
 El objetivo admite hasta 4000 caracteres. Un pedido fallido o interrumpido antes
 de crear la tarea se puede repetir con el mismo ID. Puede haber hasta tres
 pedidos en curso o esperando aprobación. La propuesta usa Codex y su consumo queda
-guardado con el pedido, pero `crew usage` todavía no lo suma.
+guardado con el pedido: lo muestra `crew requests <id>`, pero `crew usage` todavía no lo suma.
+
+### Desde otra interfaz
+
+Crew Factory no tiene interfaz web: [Crew Framework](https://github.com/fyso-dev/crew-framework) usa estos comandos.
+
+| Comando | Qué entrega |
+| --- | --- |
+| `crew requests [id]` | JSON con `version` y los últimos 20 pedidos: estado, motivo, bloques y `action`, la próxima acción posible (`approve`, `pause`, `resume` o `null`). Con un ID suma objetivo, archivos, criterios, plan, commit base, archivos cambiados y consumo, incluido el de la propuesta. |
+| `crew reject <id>` | Rechaza el plan pendiente y cierra la ejecución. Libera su lugar entre los pedidos abiertos. |
+| `crew patch <id>` | El parche binario, listo para `git apply`, del cambio que aprobó la revisión. Falla si el pedido no está en `review` o si el worktree cambió después. |
+
+Solo incluyen pedidos de `crew request` y MCP, nunca otras ejecuciones del repositorio.
 
 ### Desde otro agente, por MCP
 

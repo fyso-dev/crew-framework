@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { proposeWithCodex } from './codex.js'
+import { proposalRole, proposeWithCodex } from './codex.js'
 import { hasEvents, ownerIsLive, runIds } from './events.js'
 import { taskPolicy } from './inbox.js'
 import { IssueScopeError, resolveFiles } from './issue-scope.js'
@@ -79,6 +79,13 @@ function ownRun(directory, id, request) {
   const run = runState(directory, id).read()
   return run && request?.title && run.workspace?.base === request.base && run.task?.title === taskTitle(request) &&
     isDeepStrictEqual([run.task.files, run.task.workflow?.criteria], [request.files, request.criteria]) ? run : null
+}
+
+export const requestedRun = (directory, id) => ownRun(directory, id, runState(requestDirectory(directory), id).read())
+
+export function requestUsage(directory, id) {
+  const { usage } = runState(requestDirectory(directory), id).read() ?? {}
+  return usage ? [{ ...usage, ...proposalRole, kind: 'scope', attempt: 1, status: 'completed' }] : []
 }
 
 async function requestStatus(directory, id) {
