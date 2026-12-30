@@ -1,7 +1,7 @@
 import { Worker, parentPort, workerData } from 'node:worker_threads'
 import { isDeepStrictEqual } from 'node:util'
 import { deliver, recordedPublication } from './delivery.js'
-import { inspectPR } from './pr-status.js'
+import { inspectPR, unavailable } from './pr-status.js'
 import { stopOrphan } from './process-group.js'
 
 if (workerData?.crewPRInspection) {
@@ -36,6 +36,8 @@ export function publicationStatus(state) {
 }
 
 export function publicationDetails({ status, ci, reason, url }) {
+  // A failed query says nothing about the PR or its CI.
+  if (reason === unavailable) return ['sin datos', reason, url].filter(Boolean).join(' · ')
   return [status, 'CI: ' + ci, reason, url].filter(Boolean).join(' · ')
 }
 

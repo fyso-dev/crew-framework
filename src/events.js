@@ -116,6 +116,8 @@ export function monitorEventDetail({ type, message, command, checkNumber, exitCo
 
 function display(directory, event, { details = false } = {}) {
   const { time, id, type, title, files, branch, cwd, command, message } = event
+  // Any relevant result has its own publication event.
+  if (type === 'publication-inspection') return
   const transition = type.startsWith('queue-')
   const key = transition ? inboxEventKey(directory, id, { transition })
     : !details && ['plan', 'workflow-plan', 'steered', 'review-verdict', 'block'].includes(type)
@@ -150,7 +152,8 @@ function display(directory, event, { details = false } = {}) {
   const cleanLine = line => line.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')
   const value = String(detail ?? '')
   const rendered = type === 'workflow-plan' ? value.split('\n').map(cleanLine).join('\n    ') : cleanLine(value)
-  console.log(time.slice(11, 19) + 'Z  ' + id + '  ' + type + '  ' + rendered)
+  // Stored in UTC, shown in the local time zone.
+  console.log(new Date(time).toTimeString().slice(0, 8) + '  ' + id + '  ' + type + '  ' + rendered)
 }
 
 function pathFor(directory, id) {
