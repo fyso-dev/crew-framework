@@ -1,7 +1,7 @@
 {
   "version": "0.2.0",
-  "commit": "ca60a8c8637ea13592652a39c1f417ac3213f53a",
-  "package": "58957dc24febfd18a4ddb627ad070d85e79e419d8b02dbf4ab31a14bc15da7f8",
+  "commit": "95824e636e831a7bea721246d0d014d1f53e82fd",
+  "package": "38fc86cd8d42d75f18ed926ef873e6b1db8aa692dab213d8eeeb1a9e2a250bbd",
   "files": {
     "README.md": "9dd1830db5fdff2019c742f71e5bfc4f394f662c40eb29668656e94d09992730",
     "bin/crew.js": "f288a93f6baf88129f278dadef34983ee00bfc32e73f19742faa7f6ebc045c9b",
@@ -31,7 +31,7 @@
     "src/monitor-ui/package.lock": "5816d282948c8f4cfdf68093a63534142af8725ac49915c4f443a723e185f604",
     "src/monitor.js": "537625cde7f442e49ca8b4b67608fd9ca5eef23220293447328d86fa17f28e74",
     "src/pr-status.js": "2e8a44cd33adb9a716abe625d9ef123d88083ac02f846ea9fa320487537e2cdd",
-    "src/process-group.js": "ed152e87b83d728b2c8dd71e82e2b7df3c078cfb62dff17878d00e6c2e2ad83e",
+    "src/process-group.js": "368b6c88f2d6a162d6d5cf20380fe1bff0b8f956e8677136c29b30a7d22a3e04",
     "src/process-guard.js": "ca9d6e764ada635583d349a7aaf53de065d0c0dddef6652696ea7357950cbaa9",
     "src/project-status.js": "8651ef5f7496c272164d28e0857677fa61152d2aa474ca8e087f3be9c407d711",
     "src/projects.js": "1b0edf77030b1c7fafbf6e8c567276220f938c43883c85f55787bfac87675244",
