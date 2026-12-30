@@ -138,6 +138,8 @@ El sondeo compara las rutas exactas que informa Git y omite archivos ignorados. 
 
 ## Desarrollo
 
+`addons/templates` es una [prueba opcional de plantillas en JavaScript](addons/templates/README.md). Se activa al ejecutar el generador desde el código fuente. El paquete de `crew` y las tareas normales siguen sin cargarlo.
+
 `npm test` ejecuta pruebas locales sin consumir inferencia. `tasks/cli-test.json` conserva la primera tarea que generó las pruebas del CLI, ya integradas. Para nuevas tareas, elegí un objetivo pendiente y un ID propio.
 
 La CLI conecta el motor con Git, los proveedores y el registro de eventos. El motor recibe el agente como función y usa los controles del proyecto. El alcance actual es una tarea local en un repositorio por ejecución.
