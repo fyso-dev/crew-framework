@@ -109,6 +109,13 @@ export async function stageCommands(state, job) {
   return run.steps[run.step-1].interactive ? [] : parseAgentCommands(run.policy?.agentCommands)
 }
 
+/** The program of a reserved stage: undefined for a Claude session, 'factory' for the vendored Crew Factory core. */
+export async function stageEngine(state, job) {
+  if (job.flow !== true || job.completion) return undefined
+  const run = await reservation(state,job.origin?.session)
+  return run.steps[run.step-1].engine
+}
+
 export async function policyFor(state) {
   const {readWorkflow} = await import('./task-status.mjs')
   const {taskWorkflowError,flowPolicy} = await readWorkflow(state)

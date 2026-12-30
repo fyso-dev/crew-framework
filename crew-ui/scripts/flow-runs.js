@@ -122,7 +122,7 @@ function flowAudit(item) {
   details.append(element('summary','Historial · ' + events.length));
   if (!events.length) details.append(element('p','Sin eventos registrados.'));
   const list = element('ol',undefined,'flow-audit');
-  const labels = {starting:'Iniciando','approval-requested':'Autorización solicitada','approval-authorized':'Autorizado','approval-rejected':'Autorización rechazada',queued:'En cola',running:'En curso',succeeded:'Paso completado',rejected:'Rechazado',blocked:'Bloqueado',
+  const labels = {starting:'Iniciando','approval-requested':'Autorización solicitada','approval-authorized':'Autorizado','factory-approve':'Plan de Crew Factory aprobado','factory-reject':'Plan de Crew Factory rechazado','factory-pause':'Crew Factory en pausa','factory-resume':'Crew Factory reanudado','approval-rejected':'Autorización rechazada',queued:'En cola',running:'En curso',succeeded:'Paso completado',rejected:'Rechazado',blocked:'Bloqueado',
     'waiting-ci':'Esperando CI','ci-result':'Resultado de CI','waiting-human':'Espera tu respuesta','human-answer':'Respuesta enviada',
     'plan-approved':'Plan aprobado','plan-published':'Plan publicado en el issue','plan-restored':'Plan restaurado',discarded:'Diseño descartado',
     'exit-recovered':'Salida original revalidada','record-published':'Publicación existente verificada','return-rejected':'Rechazo de QA recuperado',
@@ -216,6 +216,7 @@ function flowRunRow(item,serial,known) {
   if (item.dagu) body.append(element('small',daguRunDetails(item.dagu),'muted'));
   body.append(flowGantt(item,known));
   if (item.status === 'approval' && item.approval) body.append(approvalCard(item));
+  if (item.factory) body.append(factoryCard(item,{element,request:sessionRequest,reload}));
   if (item.board) body.append(boardSync(item.board));
   const historical = item.version && item.version !== flowVersions[item.flow];
   const version = !item.version || !flowVersions[item.flow] ? 'Versión de ejecución' : historical ? 'Versión histórica' : 'Versión actual';

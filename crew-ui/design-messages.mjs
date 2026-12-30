@@ -9,7 +9,7 @@ const unverified = 'No se pudo verificar la aprobación del plan.'
 const messages = {
   // Answer, approve, publish, restore and discard.
   'Invalid or stale answer':'La respuesta llegó tarde: el diseño ya cambió. Revisa la pregunta vigente.',
-  'Invalid or stale approval':late, 'Invalid or stale publication':late, 'Invalid or stale restore':late,
+  'Invalid or stale approval':late, 'Invalid or stale Factory decision':late, 'Invalid or stale publication':late, 'Invalid or stale restore':late,
   'Invalid or stale discard':late, 'Invalid or stale flow discard':'El flujo ya cambió. Revisa la versión vigente.',
   'Only a blocked flow can be discarded.':'Solo se puede descartar un flujo bloqueado.',
   'Unknown design':'No hay un diseño para esta tarea.',

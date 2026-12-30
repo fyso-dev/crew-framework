@@ -314,7 +314,7 @@ const hiddenSession = key => archived.some(item => item.session === key && !item
 const sessionFeedback = document.querySelector('#session-feedback');
 async function sessionRequest(path, body) {
   const response = await fetch(path, {cache:'no-store', method:body ? 'POST' : 'GET',
-    headers:{'X-Crew-Request':path === 'flow-approval' ? 'approval' : 'project-session', ...(body ? {'Content-Type':'application/json'} : {})}, ...(body ? {body:JSON.stringify(body)} : {})});
+    headers:{'X-Crew-Request':['flow-approval','flow-factory'].includes(path) ? 'approval' : 'project-session', ...(body ? {'Content-Type':'application/json'} : {})}, ...(body ? {body:JSON.stringify(body)} : {})});
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw Error(result.error || 'No se pudo completar la acción.');
   return result;

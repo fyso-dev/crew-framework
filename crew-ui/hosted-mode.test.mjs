@@ -364,7 +364,7 @@ test('every route needs one admin identity, the public host and the public origi
   const route = '/projects/' + sha(p.workspace).slice(0,16) + '/'
   const reads = ['/',route,route + 'events',route + 'catalog',route + 'board-report',route + 'costs',route + 'human-actions',
     route + 'operator-updates',route + 'operator-chat','/unknown']
-  const writes = ['/projects',...['human-actions/decide','human-actions/review','human-actions/terminal','flow-approval',
+  const writes = ['/projects',...['human-actions/decide','human-actions/review','human-actions/terminal','flow-approval','flow-factory',
     'board-decision','operator-job','scheduler-control'].map(path => route + path)]
   const refused = [
     {'remote-user':undefined},{'remote-user':''},{'remote-user':'  '},{'remote-user':['alice','alice']},
@@ -441,6 +441,7 @@ test('browser approvals are off by default: nothing can be decided from the brow
     ['/human-actions/review',{id,decision:'run',revision:list.revision},'human-actions'],
     ['/human-actions/decide',{id,decision:'run',token:'a'.repeat(43)},'human-actions'],
     ['/flow-approval',{task:'demo',requestId:randomUUID(),attemptId:randomUUID(),decision:'authorize'},'approval'],
+    ['/flow-factory',{task:'demo',attemptId:randomUUID(),id:'demo',digest:'a'.repeat(64),decision:'approve'},'approval'],
     ['/board-decision',{revision:'a'.repeat(64),ids:['PVTI_fixture'],decision:'approve'},'approval'],
   ]) {
     const response = await call(path,{method:'POST',body,headers:{...json,...fetched,'x-crew-request':marker}})

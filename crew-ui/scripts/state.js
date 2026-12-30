@@ -2,6 +2,7 @@
 /*__MARKDOWN__*/
 /*__PLAN_DIAGRAMS__*/
 /*__TICKET_STATUS__*/
+/*__FACTORY_CARD__*/
 /*__COSTS_SUMMARY__*/
 /*__CONVERSATIONS__*/
 /*__OPERATOR_CHAT__*/
