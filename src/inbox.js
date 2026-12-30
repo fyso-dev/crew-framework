@@ -161,7 +161,7 @@ function trustedDelivery(delivery) {
   }
 }
 
-function taskPolicy(template) {
+export function taskPolicy(template) {
   requireData(isRecord(template), 'invalid task policy')
   const { files, checks, workflow = {}, delivery } = template
   const dynamic = Object.hasOwn(template, 'scope')

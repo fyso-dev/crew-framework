@@ -5,7 +5,7 @@ const modelsByProvider = new Map([
   ['claude', ['sonnet', 'opus', 'haiku']],
 ])
 
-const readOnlyRole = Object.freeze({ provider: 'codex', model: 'gpt-6.2-sol', sandbox: 'read-only' })
+export const readOnlyRole = Object.freeze({ provider: 'codex', model: 'gpt-6.2-sol', sandbox: 'read-only' })
 
 export function resolveAgent({ provider = 'codex', model }, workflow = false) {
   const models = modelsByProvider.get(provider)

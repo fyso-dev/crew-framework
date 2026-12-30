@@ -10,6 +10,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { resolveTask, logPlan, runAttempt, ScopeError, snapshot } from './engine.js'
 import { continueRun, events, hasEvent, hasEvents, latestPhase, openRun, reconcileEventTail, runIds } from './events.js'
 import { changedFiles, planWorkspace, prepareWorkspace, showDiff, verifyWorkspace } from './git.js'
+import { closed } from './pr-status.js'
 import { initialPublication, interruptPublication, publicationStatus, publishReviewed, refreshPublication } from './publication.js'
 import { ProcessGroupInterrupted, stopOrphan } from './process-group.js'
 import { BusyError, runState } from './run-state.js'
@@ -198,12 +199,16 @@ export async function publishRun({ directory, root, id }) {
   })
 }
 
+// A closed PR can be reopened and the failed CI of a merged one rerun, but rarely.
+const refreshInterval = ({ status, ci, reason } = {}) =>
+  reason === closed || (status === 'merged' && ci === 'failed') ? 600_000 : 5_000
+
 export async function refreshPublications({ directory, root, id, force = false, ids }) {
   const due = (state, runId) => !state?.repair && publicationStatus(state) &&
     (state.publication?.status !== 'merged' ||
       !(state.publication?.ci === 'passed' ||
         (state.publication?.ci === 'none' && !(state.task?.delivery?.requiredChecks ?? []).length))) &&
-    (force || Date.now() - (state.publicationCheckedAt ?? 0) >= 5_000) &&
+    (force || Date.now() - (state.publicationCheckedAt ?? 0) >= refreshInterval(state.publication)) &&
     (state.delivery?.pr || hasEvent(directory, runId, 'delivery-pr-verified'))
   for (const runId of ids ?? (id ? [id] : runIds(directory))) {
     const store = runState(directory, runId)

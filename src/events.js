@@ -125,7 +125,8 @@ function display(directory, event, { details = false } = {}) {
   // Queue transitions keep the original message in the event log.
   let detail = transition && key ? key + ' · ' + message : message
   switch (type) {
-    case 'plan': detail = [key || title, JSON.stringify(files), event.provider, event.model || 'modelo por defecto'].filter(Boolean).join(' · '); break
+    case 'plan': detail = [key || title, JSON.stringify(files), event.provider, event.model || 'modelo por defecto',
+      !key && event.workflow?.criteria && 'Criterios: ' + event.workflow.criteria.join(' | ')].filter(Boolean).join(' · '); break
     case 'workflow-plan': if (key) detail = key + ' · Plan registrado'; break
     case 'workspace': detail = branch + ' · ' + cwd; break
     case 'scope':
@@ -256,7 +257,7 @@ export function showRuns(directory) {
   }
 }
 
-async function repairOwnerIsLive(directory, id) {
+export async function ownerIsLive(directory, id) {
   const root = join(directory, id)
   for (const name of readdirSync(root)) {
     if (!/^owner-.*\.json$/.test(name)) continue
@@ -287,7 +288,7 @@ export async function watchRun(directory, id, recover = async () => {}, { detail
       let repairing = false
       if (id !== undefined && (state?.repair || followingRepair)) {
         followingRepair = true
-        repairing = await repairOwnerIsLive(directory, runId)
+        repairing = await ownerIsLive(directory, runId)
         // The owner may have recorded the result while the lease was checked.
         state = store.read()
       }
