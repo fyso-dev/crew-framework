@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { inspectionEventLinks, taskInspectionInputs, taskInspectionRequest } from './task-inspection.mjs'
 import { startGlobalUi } from './server.mjs'
+import {dashboardSource} from './dashboard-source.mjs'
 
 const pull = number => `https://github.com/example/repo/pull/${number}`
 const msg = (session,text) => ({session,type:'message',text})
@@ -228,7 +229,7 @@ test('inspection refreshes local links and withholds a GitHub result after links
 })
 
 test('a delivery dialog ignores replies after its links or task change', async () => {
-  const page = await readFile(new URL('./index.html',import.meta.url),'utf8')
+  const page = dashboardSource
   const source = page.slice(page.indexOf('// task-inspection:start'),page.indexOf('// task-inspection:end'))
   const nodes = new Map()
   const element = (tag, text = '') => ({tag,textContent:text,children:[],

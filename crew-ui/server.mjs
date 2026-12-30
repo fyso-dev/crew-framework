@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import { dashboardSource } from './dashboard-source.mjs'
 import { bindRuns, linkListeners } from './links.mjs'
 import { progress } from './progress.mjs'
 import { recentMetrics, metricsSummary } from './context.mjs'
@@ -72,7 +73,7 @@ export const mermaidBundle = new URL('./vendor/mermaid/mermaid.min.js', import.m
 export const contentSecurityPolicy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
 // Vendored chat component (see vendor/deep-chat/README.md): inlined in its own IIFE-wrapped script, only for the operator page.
 const deepChat = '<script>(()=>{' + (await readFile(new URL('./vendor/deep-chat/deepChat.bundle.js', import.meta.url), 'utf8')).replace(/;?export\{[^}]*\};?\s*$/, ';') + '})()</script>'
-export const template = (await readFile(new URL('./index.html', import.meta.url), 'utf8'))
+export const template = dashboardSource
   .replace('/*__MARKDOWN__*/', () => markdown)
   .replace('/*__CATALOG__*/', () => catalogModules.join('\n'))
   .replace('/*__PLAN_DIAGRAMS__*/', () => planDiagrams)

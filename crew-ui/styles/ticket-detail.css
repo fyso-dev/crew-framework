@@ -1,0 +1,171 @@
+/* ===== Refinement pass 3: ticket detail view ===== */
+/* Header + status row */
+#task-editor { display:inline-flex; flex:none; align-items:center; gap:8px; color:var(--fy-mute); font-size:12px; overflow-wrap:anywhere; }
+#task-key { color:var(--fy-text); font-weight:600; }
+#task-status { min-width:140px; }
+
+/* Compact disclosure rows */
+.disclosure-title { font-weight:500; }
+.disclosure-meta { color:var(--fy-mute); font-size:12px; }
+
+/* Feed: flat entries */
+#feed .activity:not(.failed):not(.error):not(.running) { border:0; border-bottom:1px solid var(--fy-line); border-radius:0; background:transparent; padding-inline:0; margin-bottom:0; }
+#feed .activity.tool.crew { background:var(--fy-accent-tint); border-radius:var(--fy-r2); padding-inline:8px; border-bottom-color:transparent; }
+#feed .tool-group { background:transparent; border-radius:0; padding:0; }
+/* ===== Refinement pass 4: two-level threads (list, then thread) ===== */
+#operator-global[data-thread=open] > :not(.operator-thread-view) { display:none; }
+.operator-thread-view[hidden], .operator-replying[hidden] { display:none; }
+.operator-job[data-view=turn] { margin:0; padding:12px 0; border-left:0; border-top:1px solid var(--fy-line); }
+.operator-job[data-view=turn]::before { content:none; }
+.operator-job[data-view=turn]:first-child { border-top:0; }
+.operator-job[data-view=turn] .operator-job-head { margin:4px 0; }
+/* Level 1: thread rows (operator channel and ticket view) */
+#operator-jobs, .thread-list { display:flex; flex-direction:column; }
+#operator-widget #operator-jobs { margin:0 -12px; }
+#feed .tool-group .activity.tool:last-child { border-bottom:0; }
+.thread-row { display:grid; gap:4px; width:100%; min-width:0; box-sizing:border-box; padding:8px 12px; border:0; border-bottom:1px solid var(--fy-line); border-radius:0; background:transparent; color:var(--fy-body); font:inherit; font-size:12px; line-height:16px; text-align:left; text-decoration:none; cursor:pointer; }
+.thread-row:hover { background:var(--fy-accent-tint); }
+.thread-row[data-static] { cursor:default; }
+.thread-row[data-static]:hover { background:transparent; }
+.thread-row[data-static] .thread-row-title { color:var(--fy-body); }
+.thread-row:focus-visible { outline:2px solid var(--fy-accent); outline-offset:-2px; }
+.thread-row-head { display:flex; align-items:center; gap:8px; min-width:0; }
+.thread-row-head .mascot { flex:none; }
+.thread-row-dot { flex:none; order:-1; width:8px; height:8px; border-radius:50%; background:var(--fy-line-2); }
+.thread-row .mascot ~ .thread-row-dot { order:3; }
+.thread-row-title { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; line-height:20px; font-weight:500; color:var(--fy-text); }
+.thread-row-time { flex:none; color:var(--fy-mute); font-variant-numeric:tabular-nums; }
+.thread-row-line { display:flex; align-items:baseline; gap:4px 8px; min-width:0; color:var(--fy-mute); font-variant-numeric:tabular-nums; }
+.thread-row-line > * { flex:none; }
+.thread-row-line > .thread-row-excerpt { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.thread-row-status { font-weight:500; color:var(--fy-body); }
+.thread-row[data-status=running] .thread-row-dot { background:var(--fy-accent); }
+.thread-row[data-status=queued] .thread-row-dot { background:var(--fy-warn); }
+.thread-row[data-status=failed] .thread-row-dot { background:var(--fy-down); }
+.thread-row[data-status=running] .thread-row-title, .thread-row[data-status=running] .thread-row-status { color:var(--fy-accent); }
+.thread-row[data-status=failed] .thread-row-status { color:var(--fy-down); }
+.thread-list { max-width:880px; margin:0 auto; }
+/* Feed rows share the 16 px inner margin of the center column. */
+#feed .thread-list { margin-inline:-8px; max-width:none; }
+#feed .thread-row { padding-inline:8px; }
+#feed .thread-row-compact { padding-inline:0; }
+.timeline-all { max-width:880px; margin:16px auto 0; font-size:13px; }
+.timeline-all > summary { color:var(--fy-mute); }
+/* Level 2 */
+.operator-thread-bar { position:sticky; top:-4px; z-index:2; display:flex; align-items:center; gap:8px; margin:0 -12px; padding:8px 12px; background:var(--fy-surface); border-bottom:1px solid var(--fy-line); }
+.operator-thread-bar > div { min-width:0; display:grid; }
+.operator-thread-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; font-weight:600; color:var(--fy-text); }
+.operator-thread-meta { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; color:var(--fy-mute); font-variant-numeric:tabular-nums; }
+#operator-chat .operator-thread-back, #conversations .operator-thread-back { flex:none; min-height:var(--fy-control-sm); padding:2px 8px; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); background:var(--fy-surface); color:var(--fy-accent); font-size:13px; line-height:20px; font-weight:500; cursor:pointer; }
+#operator-chat .operator-thread-back:hover { background:var(--fy-accent-tint); border-color:var(--fy-accent); }
+#operator-chat .operator-thread-back:focus-visible, #operator-chat .operator-replying button:focus-visible { outline:2px solid var(--fy-accent); outline-offset:1px; }
+/* Composer bar while a thread is open */
+.operator-replying { display:flex; align-items:center; gap:8px; margin:0 0 4px; padding:4px 4px 4px 12px; border:1px solid var(--fy-accent-soft); border-radius:var(--fy-r2); background:var(--fy-accent-tint); color:var(--fy-accent-hover); font-size:12px; }
+.operator-replying-text { flex:1 1 0; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; }
+#operator-chat .operator-replying button { flex:none; width:var(--fy-control-sm); height:var(--fy-control-sm); padding:0; border:0; border-radius:var(--fy-r1); background:transparent; color:var(--fy-accent-hover); font-size:16px; line-height:1; cursor:pointer; }
+#operator-chat .operator-replying button:hover { background:var(--fy-accent-soft); }
+#operator-chat .operator-replying button.operator-renew { width:auto; padding:0 8px; border:1px solid var(--fy-line-2); font-size:12px; font-weight:500; }
+.operator-replying[data-lost] { flex-wrap:wrap; }
+.operator-replying[data-lost] .operator-replying-text { flex:1 1 100%; white-space:normal; }
+.operator-replying[data-lost] .operator-renew { margin-right:auto; }
+
+/* ===== Ticket view: agent conversation as a thread view replacing the feed ===== */
+html #conversations.with-thread { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr); }
+#conversations.with-thread > :is(#narrative-pane,#conversation-resizer) { display:none; }
+#thread-pane .pane-bar { display:flex; flex-wrap:nowrap; align-items:center; gap:8px 12px; min-height:40px; padding:4px 16px; }
+#thread-pane .thread-actions { order:-1; margin-left:0; flex:none; flex-wrap:nowrap; }
+#thread-pane .pane-bar > div:not(.thread-actions) { flex:1 1 0; min-width:0; display:grid; grid-template-columns:auto auto minmax(0,1fr); grid-template-areas:"title status sub"; column-gap:12px; align-items:center; }
+#native-heading { grid-area:title; margin:0; }
+#native-status { grid-area:status; display:flex; align-items:center; gap:4px; min-width:0; }
+#native-status[hidden] { display:none; }
+#native-subtitle { grid-area:sub; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:left; color:var(--fy-mute); font-size:12px; line-height:16px; }
+#native-mascot { flex:none; display:inline-flex; }
+/* Agent conversation: one reading column whose text and tool rows share a left edge, 32px of mascot plus 8px. */
+#thread-pane .timeline { max-width:760px; }
+#thread-pane .message { gap:8px; margin:24px 0 0; }
+#thread-pane .message.continued { margin-top:8px; }
+#thread-pane .message.continued:not(.user) { padding-left:40px; }
+#thread-pane .message:not(.user) .bubble { padding:0; border-radius:0; background:transparent; }
+#thread-pane .message:not(.user) .bubble pre { background:var(--fy-bg); }
+#thread-pane .message.user .bubble { padding:8px 12px; border-radius:var(--fy-r4); background:var(--fy-accent-tint); }
+#thread-pane .bubble > button { margin:4px 0 0 -8px; }
+#thread-pane .system-row { margin:24px 0 0; padding-left:8px; gap:12px; }
+#thread-pane .timeline > .activity { margin:8px 0 0 40px; }
+#thread-pane .tool-batch { margin:8px 0 0 40px; padding:0; background:transparent; color:var(--fy-mute); }
+#thread-pane .tool-batch > summary { display:flex; align-items:center; min-height:var(--fy-control-sm); margin:0; padding:0; color:var(--fy-mute); white-space:nowrap; }
+#thread-pane .tool-batch > summary:hover { color:var(--fy-accent-hover); }
+#thread-pane .tool-batch > summary > strong { flex:none; font-weight:500; }
+#thread-pane .tool-batch > summary > .tool-stats { min-width:0; overflow:hidden; text-overflow:ellipsis; color:inherit; }
+#thread-pane .tool-batch > summary > .tool-errors { flex:none; }
+#thread-pane .tool pre { max-height:none; }
+#thread-pane .timeline > :is(.message,.system-row,.tool-batch,.activity):first-child { margin-top:0; }
+/* ===== Ticket view: compact chrome so the conversation gets the height ===== */
+main:has(> #conversations:not([hidden])) { overflow-y:auto; gap:8px; }
+main:has(> #conversations:not([hidden])) > #conversations { flex:1 1 auto; min-height:max(calc(55 * var(--dvh)),360px); }
+main:has(> #conversations:not([hidden])) > .task-header { flex-direction:row; flex-wrap:wrap; justify-content:flex-start; align-items:center; gap:8px 12px; padding:0 16px; }
+main:has(> #conversations:not([hidden])) .task-header-copy { display:contents; }
+main:has(> #conversations:not([hidden])) :is(h1,#heading-detail,#ticket-state,#lead) { order:1; }
+main:has(> #conversations:not([hidden])) h1 { min-width:0; }
+main:has(> #conversations:not([hidden])) #lead { flex:1 1 0; min-width:120px; margin:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; line-height:16px; color:var(--fy-mute); }
+main:has(> #conversations:not([hidden])) #ticket-actions { order:2; margin-block:0; }
+main:has(> #conversations:not([hidden])) :is(#task-evidence,#ticket-worktree) { order:3; flex:1 1 100%; margin:0; }
+#heading-detail { min-width:0; max-width:40ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; line-height:20px; color:var(--fy-mute); }
+#heading-detail::before { content:"· "; }
+/* The controls wrap beside the menu button, which never drops to a line of its own. */
+#ticket-actions { display:flex; justify-content:flex-end; align-items:flex-start; gap:8px; min-width:0; margin-left:auto; }
+#ticket-actions:not(:has(> #ticket-controls > :not([hidden]), > #ticket-menu:not([hidden]))) { display:none; }
+#ticket-controls { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:8px; min-width:0; }
+#ticket-menu { flex:none; }
+/* Seguimiento: the menu beside the title, not on a line of its own. */
+main:has(> #progress:not([hidden])) > .task-header:has(#ticket-menu:not([hidden])) { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:start; }
+main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
+#task-evidence { display:flex; flex-wrap:wrap; align-items:center; gap:4px 16px; min-width:0; font-size:13px; }
+#task-evidence:not(:has(> :not([hidden]))) { display:none; }
+#task-pull-requests { margin:0; min-width:0; overflow-wrap:anywhere; }
+#task-inspection { width:min(680px,calc(calc(100 * var(--vw)) - 32px)); max-height:calc(calc(100 * var(--dvh)) - 32px); padding:20px; border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-surface); color:var(--fy-text); }
+#task-inspection::backdrop { background:var(--fy-backdrop); }
+#task-inspection header, .inspection-row header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 12px; }
+#task-inspection h2, #task-inspection h3, #task-inspection p { margin:0; }
+#task-inspection h3 { font-size:14px; }
+#task-inspection-status { min-height:20px; margin-block:8px; color:var(--fy-mute); }
+#task-inspection-result { display:grid; gap:8px; }
+.inspection-row { display:grid; gap:8px; min-width:0; padding:12px; border:1px solid var(--fy-line); border-radius:var(--fy-r2); font-size:13px; overflow-wrap:anywhere; }
+.inspection-row dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:4px 12px; margin:0; }
+.inspection-row dt { color:var(--fy-mute); }
+.inspection-row dd, .inspection-row ul { margin:0; }
+.inspection-row ul { padding-inline-start:18px; }
+#crew-strip { display:none !important; }
+/* ===== Ticket view: one-line alerts ===== */
+#ticket-worktree .wt-row:not(:has(input,select,pre)) { min-width:0; min-height:28px; padding:4px 12px; gap:8px; font-size:12px; line-height:16px; }
+#ticket-worktree .wt-row:not(:has(input,select,pre)) > :not(.placement-flag):not(button):not(code):not(strong) { min-width:0; flex:1 1 12em; overflow-wrap:anywhere; }
+#ticket-worktree .wt-row:not(:has(input,select,pre)) > :is(.placement-flag,button,strong) { flex:none; white-space:nowrap; }
+/* ===== Single collapsed history ===== */
+.thread-history { padding:4px 8px; font-size:12px; color:var(--fy-mute); border-bottom:1px solid var(--fy-line); }
+.thread-history > summary { padding:4px 0; font-size:13px; line-height:20px; font-weight:500; }
+.thread-history > .thread-history-rows { display:flex; flex-direction:column; }
+.thread-row-compact { display:flex; align-items:center; gap:8px; min-height:var(--fy-control-sm); padding:4px 0; border-bottom:0; }
+.thread-row-compact .thread-row-title { flex:0 1 auto; }
+.thread-row-compact .thread-row-time { margin-right:auto; }
+.thread-row-badge { flex:none; padding:0 8px; border-radius:var(--fy-pill); background:var(--fy-track); color:var(--fy-body); font-size:12px; font-weight:500; line-height:18px; white-space:nowrap; }
+.thread-row[data-status=running] .thread-row-badge { background:var(--fy-accent-soft); color:var(--fy-accent-hover); }
+.thread-row[data-status=failed] .thread-row-badge { background:var(--fy-down-bg); color:var(--fy-down); }
+.thread-row[data-status=queued] .thread-row-badge { background:var(--fy-warn-bg); color:var(--fy-warn); }
+.thread-row-count { flex:none; color:var(--fy-mute); font-variant-numeric:tabular-nums; }
+.thread-row-compact:is(a):hover { background:var(--fy-accent-tint); }
+.thread-history > #log-evidence { margin:8px 0 4px; max-width:none; }
+.thread-history > #log-evidence > summary { font-weight:500; }
+/* ===== Jump to last message ===== */
+#operator-widget, #thread-pane { position:relative; }
+.jump-latest { position:absolute; left:50%; bottom:12px; transform:translateX(-50%); z-index:4; min-height:var(--fy-control); padding:4px 12px; border:1px solid var(--fy-accent); border-radius:var(--fy-r2); background:var(--fy-surface); color:var(--fy-accent); font-size:13px; line-height:20px; font-weight:500; box-shadow:var(--fy-shadow-float); cursor:pointer; }
+.jump-latest:hover { background:var(--fy-accent-tint); }
+.jump-latest:focus-visible { outline:2px solid var(--fy-accent); outline-offset:2px; }
+/* ===== Columns by width: the ticket first, side panels as drawers when there is no room for them ===== */
+#open-nav, #open-operator, button.drawer-close, .nav-tools:empty { display:none; }
+.operator-head .drawer-close { margin-left:auto; }
+#drawer-backdrop { position:fixed; inset:0; z-index:25; background:var(--fy-backdrop); }
+/* The current stage as "5/5", for the screen that shows no other. */
+.stage-count { display:none; flex:none; padding-left:8px; color:var(--fy-mute); font-size:13px; font-variant-numeric:tabular-nums; }
+#open-operator[data-pending] { border-color:var(--fy-accent); color:var(--fy-accent-hover); }
+@media(min-width:1101px) {
+  html[data-operator] .shell:has(#operator-chat:not([hidden])) { grid-template-columns:var(--nav-w,220px) minmax(0,1fr) var(--operator-w,300px); }
+}

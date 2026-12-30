@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { projectOptimization } from './server.mjs'
+import {dashboardSource} from './dashboard-source.mjs'
 
 const first = 'a'.repeat(24)
 const second = 'b'.repeat(24)
@@ -126,7 +127,7 @@ test('project panels show coverage without findings and render actionable measur
     {kind:'read',id:first,sent:45000},
   ])
   const optimization = await projectOptimization(state,[])
-  const page = await readFile(new URL('./index.html',import.meta.url),'utf8')
+  const page = dashboardSource
   const sections = page.slice(page.indexOf('let improvementSignature'),page.indexOf('function statusLabel')) +
     page.slice(page.indexOf('let optimizationSignature'),page.indexOf('function renderOptimization()'))
   const panels = new Map()

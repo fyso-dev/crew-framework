@@ -1,0 +1,129 @@
+@media(max-width:1100px) {
+  html[data-operator] #open-operator { display:inline-flex; }
+  /* Closed, it keeps its layout, so the log keeps its place; hidden, nothing in it can take the focus. */
+  #operator-chat { position:fixed; z-index:30; top:0; right:0; width:min(400px,calc(calc(100 * var(--vw)) - 48px)); height:calc(100 * var(--dvh)); min-height:0; overflow:auto; overscroll-behavior:contain; padding:8px 16px 12px; background:var(--fy-bg); border-left:1px solid var(--fy-line-2); grid-template-rows:auto auto auto minmax(120px,1fr) auto auto auto auto; transform:translateX(100%); visibility:hidden; transition:transform var(--fy-ease), visibility 0s var(--fy-ease); }
+  #operator-chat[data-open] { transform:none; visibility:visible; transition:transform var(--fy-ease); }
+  #operator-chat #operator-resizer { display:none; }
+  #operator-chat button.drawer-close { display:inline-flex; }
+  /* One line of top bar, so activity never moves the page: the view switches and the total are in the sidebar. */
+  .nav-tools { display:flex; flex-direction:column; gap:8px; margin-top:16px; padding:12px 4px 0; border-top:1px solid var(--fy-line); font-size:13px; }
+  .nav-tools .seg { flex-direction:column; }
+  .nav-tools .skin-choice { justify-content:space-between; }
+  .nav-tools #total { max-width:none; white-space:normal; }
+}
+@media(max-width:850px) {
+  /* Top bar: what does not fit moves into the menu, never off screen. */
+  #open-nav { display:inline-flex; }
+  .topbar { gap:8px; padding:8px 12px; }
+  /* The name of the workspace gives way before the operator button, however long its text, takes a second line. */
+  .brand { flex:1 1 0; min-width:28px; gap:8px; }
+  .brand:has(.project-picker) { min-width:72px; }
+  .brand > svg { flex:none; }
+  .brand small { display:block; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; line-height:24px; }
+  .brand .project-picker { flex:0 1 auto; }
+  .project-trigger span { max-width:100%; min-width:0; }
+  .project-popover { position:fixed; top:auto; left:12px; right:12px; width:auto; margin-top:9px; }
+  .shell { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr); padding:8px 12px; }
+  #project-nav { position:fixed; z-index:30; top:0; left:0; width:min(320px,calc(calc(100 * var(--vw)) - 48px)); height:calc(100 * var(--dvh)); overscroll-behavior:contain; padding:8px 12px 12px; background:var(--fy-bg); border-right:1px solid var(--fy-line-2); transform:translateX(-100%); visibility:hidden; transition:transform var(--fy-ease), visibility 0s var(--fy-ease); }
+  #project-nav[data-open] { transform:none; visibility:visible; transition:transform var(--fy-ease); }
+  #project-nav button.drawer-close { display:inline-flex; align-self:flex-end; }
+  #nav-resizer, #conversation-resizer { display:none; }
+  /* One scrolling column: the other views take their own height, a conversation takes what is left. */
+  main { overflow-y:auto; }
+  main > .split, main > #flows, main > #project-status, main > #board, main > #actions, main > #progress, main > #improve, main > #optimization, main > #costs, main > #catalog { flex:none; min-height:auto; }
+  #flows,#project-status,#board,#actions,#progress,#improve,#optimization,#costs,#catalog { overflow:visible; }
+  main:has(> #conversations:not([hidden])) > #conversations { flex:1 1 auto; min-height:320px; }
+  .stage-line li:not([data-current]), .stage-line li + li::before { display:none; }
+  .stage-line:not(:has(li[data-current])) li:last-child { display:flex; }
+  .stage-count { display:block; }
+  #ticket-notice { gap:6px; padding:8px 12px; }
+  #thread-pane .pane-bar { flex-wrap:wrap; }
+  #thread-pane .thread-actions { flex-basis:100%; }
+  #thread-pane .thread-back { margin-left:0; }
+  #thread-pane .pane-bar > div:not(.thread-actions) { grid-template-columns:auto minmax(0,1fr); grid-template-areas:"title status" "sub sub"; }
+  #task-status { width:120px; min-width:0; }
+  .activity { margin-left:8px; }
+  .nums { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  #actions .card { padding:12px; }
+  .action-buttons .pill { flex:1 1 100%; justify-content:center; height:36px; font-size:13px; white-space:normal; text-align:center; }
+  .action-buttons .action-secondary { flex:1 1 auto; }
+  #action-question button { min-height:44px; }
+  #operator-compose textarea { font-size:16px; }
+  /* The keyboard shrinks the page, so the chat may get shorter than on a wide screen; nothing zooms on focus. */
+  main:has(> #conversations:not([hidden])) > #design-panel { min-height:240px; }
+  .design-head, #design-answer { padding-inline:12px; }
+  #design-conversation { padding:12px; }
+  #design-answer small { display:none; }
+  #design-answer textarea, .design-dialog :is(input,select,textarea) { font-size:16px; }
+  .design-dialog { padding:16px; }
+  #operator-chat .operator-actions button { min-height:36px; }
+}
+/* On a short screen, such as a phone lying down, the chat takes less so that its box is in reach. */
+@media(max-height:560px) {
+  main:has(> #conversations:not([hidden])) > #design-panel { min-height:200px; }
+}
+/* With the keyboard up there is little room: while typing, the header of the chat leaves it to the messages. */
+@media(max-height:560px) and (max-width:850px) {
+  #design-panel:has(#design-text:focus) .design-head { display:none; }
+}
+/* Narrower, the logo names the app, a dot says it is connected and the number stands for its words. */
+@media(max-width:640px) {
+  .brand > span { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+  #tickets-why { display:none; }
+  #connection[data-state=ok] { gap:0; padding:0 8px; font-size:0; }
+}
+/* On a phone a project picker takes the room of the logo. */
+@media(max-width:520px) {
+  /* Two rows in the design header: the title with what acts on the design, then where else to go. */
+  .design-head { gap:0 4px; padding-block:2px; }
+  .design-tools { display:contents; }
+  #design-refresh { order:1; margin-left:auto; }
+  #design-discard { order:2; }
+  .design-head::after { content:""; order:3; flex-basis:100%; }
+  :is(#design-activity,#design-others) { order:4; }
+  .design-card, #design-panel #design-working { margin-left:0; }
+  .brand:has(.project-picker) > svg { display:none; }
+  .project-trigger { padding-inline:8px; }
+}
+/* Touch targets: last, so no component rule resets their height. */
+@media(any-pointer:coarse) {
+  button.pill, button.pill.sm, .thread-link, .thread-back, .jump-latest, .step-chip, #catalog-controls button,
+  #operator-alerts .operator-notice-actions > button, #operator-chat .operator-thread-back, #conversations .operator-thread-back,
+  #operator-compose button[type=submit], #design-send, #operator-chat .operator-inline button[type=submit],
+  #operator-chat .operator-actions button, #operator-destination select, .skin-choice select { min-height:44px; }
+  #thread-pane .tool-batch > summary, .stage-line .stage-step { min-height:44px; }
+  .stage-toggle, #thread-new-tab, .flow-strip .flow-help, button.drawer-close { min-width:44px; }
+  #primary-nav .navitem, .nav-tools .seg label, .project-trigger, #operator-details > summary { min-height:44px; }
+  button.flow-toggle, #operator-chat .operator-replying button, #ticket-menu > summary, #operator-destination button { min-width:44px; min-height:44px; }
+  .flow-run { --run-tog:44px; }
+  #ticket-menu details > summary, #review-queue summary, #archived-sessions > summary { min-height:44px; }
+  .ticket-list .navitem, #task-filter { min-height:44px; }
+  #catalog-controls button { height:44px; }
+  #task-status, #conversation-role { min-height:44px; }
+  .gantt-row a.session-link, #task-pull-requests a { display:inline-flex; align-items:center; min-height:44px; }
+  #task-review-result summary, .thread-history > summary, .live-crew > summary, .action-commands > summary { min-height:44px; padding-block:13px; }
+  .inspection-row h3 a, #board-items a[data-audit-task] { display:inline-flex; align-items:center; min-height:44px; }
+}
+/* "Exportar PDF": the copy of the plan is all that prints, dark on white whatever the skin or the zoom. While there is
+   no copy, printing the page is as it always was. */
+#plan-print { display:none; }
+@media print {
+  :root:has(> body > #plan-print) { zoom:1 !important; color-scheme:light !important; background:var(--fy-paper); }
+  body:has(> #plan-print) { display:block; height:auto; overflow:visible; background:var(--fy-paper); }
+  body:has(> #plan-print) > :not(#plan-print) { display:none !important; }
+  #plan-print { display:block; color:var(--fy-ink); font:11pt/1.45 system-ui,sans-serif; -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+  #plan-print * { color:var(--fy-ink); }
+  #plan-print h1 { margin:0 0 12px; }
+  #plan-print :is(ul,ol) { padding-left:3em; } /* room for the numbers, which hang outside the list */
+  #plan-print .design-rendered > * + * { margin-top:12px; }
+  #plan-print :is(pre,code) { background:var(--fy-paper-shade); }
+  #plan-print pre { max-height:none; overflow:visible; white-space:pre-wrap; overflow-wrap:anywhere; padding:8px; font-size:9pt; }
+  #plan-print pre code { background:none; }
+  #plan-print table { display:table; width:100%; border-collapse:collapse; }
+  #plan-print :is(th,td) { padding:4px 8px; border:1px solid var(--fy-ink-line); text-align:left; vertical-align:top; overflow-wrap:anywhere; }
+  #plan-print blockquote { border-left-color:var(--fy-ink-line); }
+  #plan-print :is(h1,h3,h4,h5,h6) { break-after:avoid; }
+  #plan-print :is(tr,.plan-diagram) { break-inside:avoid; }
+  #plan-print .plan-diagram img { width:auto; max-height:23cm; border:0; }
+  #plan-print .plan-diagram details { display:none; }
+}

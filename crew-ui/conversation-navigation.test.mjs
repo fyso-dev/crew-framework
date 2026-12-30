@@ -1,10 +1,10 @@
 // Opening, reading and leaving an agent conversation: history entries, focus, Escape, following and new messages.
 import assert from 'node:assert/strict'
-import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 import {runInContext, runInNewContext} from 'node:vm'
+import {dashboardSource} from './dashboard-source.mjs'
 
-const html = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+const html = dashboardSource
 const section = (start, end) => {
   const from = html.indexOf(start), to = html.indexOf(end, from)
   assert.ok(from >= 0 && to > from, start + ' … ' + end)

@@ -1,11 +1,11 @@
 // How the agent conversation presents its messages.
 import assert from 'node:assert/strict'
-import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 import {runInNewContext} from 'node:vm'
 
 import {excerpt, isAutopilot, isSupervisor, presentMessages} from './conversations.mjs'
 import {parseMarkdown} from './markdown.mjs'
+import {dashboardSource} from './dashboard-source.mjs'
 
 const msg = (agent, text = 'x') => ({type:'message', agent, text}), tools = {type:'tool-batch', calls:[]}
 const flags = list => presentMessages(list).map(r => [!!r.assignment, !!r.continued])
@@ -32,7 +32,7 @@ test('leaves the source records untouched', () => {
   assert.equal('continued' in list[1], false)
 })
 
-const html = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+const html = dashboardSource
 const section = (start, end) => {
   const from = html.indexOf(start), to = html.indexOf(end, from)
   assert.ok(from >= 0 && to > from, start)
