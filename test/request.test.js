@@ -124,6 +124,16 @@ test('a rejected plan never runs and frees its place', t => {
   assert.equal(f.request('app-5').status, 0)
 })
 
+test('an exhausted request offers no resume, which could only fail', t => {
+  const f = fixture(t, { task: { scope, checks: [[process.execPath, '-e', 'process.exit(1)']], workflow: { maxAttempts: 1 } } })
+  assert.equal(f.request('app-1').status, 0)
+  assert.equal(f.crew('approve', 'app-1').status, 1)
+  const [row] = JSON.parse(f.crew('requests', 'app-1').stdout).requests
+  assert.deepEqual([row.status, row.action], ['paused', null])
+  assert.ok(row.reason)
+  assert.equal(f.crew('resume', 'app-1').status, 1)
+})
+
 test('a run with other files never passes for the request it copies', t => {
   const f = fixture(t)
   assert.equal(f.request('app-1').status, 0)
