@@ -26,6 +26,8 @@ Uso: crew [-C <ruta>] <comando>
                      Siempre espera que una persona apruebe con crew approve <id>
                      Con - como objetivo, lo lee de la entrada estándar
   mcp <proyecto.json>  Servir pedidos y su estado por MCP (stdio), sin permiso para aprobar
+  ui                 Servir los pedidos en una página, detrás de un proxy con login
+                     Se configura con variables CREW_UI_*. Aprobar está desactivado salvo CREW_UI_APPROVALS=1
   inbox <proyecto.json> [--once]  Importar issues a la cola local
                      Lee el JSON una vez al iniciar. Reiniciá para aplicar cambios.
                      Sin --once, espera 60 s después de cada pasada
@@ -71,6 +73,9 @@ Uso: crew [-C <ruta>] <comando>
 const agents = { codex, claude }
 const runAgent = input => agents[input.task.provider](input)
 
+// Present only when a server started this command and waits for its admission.
+const notify = message => { if (process.connected) process.send(message, () => {}) }
+
 async function main(args) {
   if (args[0] === '-C') {
     if (!args[1] || args.length < 3 || args[2] === 'projects') throw Error('Uso inválido. Consultá crew --help.')
@@ -105,7 +110,7 @@ async function main(args) {
   }
   const arity = new Map([
     ['run', [2]], ['status', [1]], ['usage', [1, 2, 3, 4]], ['watch', [1, 2, 3]], ['monitor', [1, 2]], ['pause', [2]],
-    ['request', [4]], ['mcp', [2]], ['inbox', [2, 3]], ['queue', [2, 3, 4]], ['steer', [3]], ['resume', [2]], ['approve', [2]], ['publish', [2]], ['repair', [2, 3]], ['diff', [2]],
+    ['request', [4]], ['mcp', [2]], ['ui', [1]], ['inbox', [2, 3]], ['queue', [2, 3, 4]], ['steer', [3]], ['resume', [2]], ['approve', [2]], ['publish', [2]], ['repair', [2, 3]], ['diff', [2]],
   ])
   const invalidWatch = command === 'watch' && (input?.startsWith('-') ||
     (args.length === 3 && (!input || instruction !== '--details')))
@@ -140,6 +145,10 @@ async function main(args) {
     process.exitCode = await startMonitor({ root, directory }, reconcile)
     return
   }
+  if (command === 'ui') {
+    const { serveUi, takeSettings } = await import('../src/ui.js')
+    return serveUi({ directory, root }, takeSettings())
+  }
   if (command === 'mcp') {
     // The standard output carries only protocol messages.
     console.log = console.error
@@ -150,17 +159,10 @@ async function main(args) {
   }
   if (command === 'request') {
     const goal = args[3] === '-' ? readFileSync(0, 'utf8') : args[3]
-    // Present only when the MCP server is waiting for the admission.
-    const notify = message => { if (process.connected) process.send(message, () => {}) }
-    try {
-      process.exitCode = await startRequest({
-        directory, root, policy: readRequestPolicy(input), id: instruction, goal, agent: runAgent,
-        onAccepted: () => notify({ accepted: true }),
-      })
-    } catch (error) {
-      notify({ error: error.message })
-      throw error
-    }
+    process.exitCode = await startRequest({
+      directory, root, policy: readRequestPolicy(input), id: instruction, goal, agent: runAgent,
+      onAccepted: () => notify({ accepted: true }),
+    })
     return
   }
   if (command === 'inbox') return runInbox({ directory, root, agent: runAgent }, input, instruction === '--once')
@@ -214,6 +216,7 @@ async function main(args) {
 }
 
 main(process.argv.slice(2)).catch(error => {
+  notify({ error: error.message })
   console.error(error.message)
   process.exitCode = 1
 })

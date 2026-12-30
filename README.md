@@ -589,6 +589,31 @@ archivos de la máquina. Crew le indica quedarse en el worktree, sin garantizarl
 y `crew_status` devuelve el texto de la propuesta y del plan. Conectá solo
 agentes a los que ya les confiarías leer lo que lee tu usuario.
 
+### Página web
+
+`crew ui` muestra los últimos 20 pedidos de `crew request` y MCP: avance por
+bloques, archivos, criterios, plan y cambios. Permite pausar, reanudar y, si lo
+habilitás, aprobar. No muestra las tareas del inbox ni otras ejecuciones.
+
+No abre un puerto ni tiene login propio. Escucha en un socket Unix privado y
+necesita un proxy, del mismo usuario del sistema, que haga el login:
+
+| Variable | Valor |
+| --- | --- |
+| `CREW_UI_SOCKET` | Ruta absoluta del socket, de hasta 103 bytes. |
+| `CREW_UI_ORIGIN` | Origen público exacto, sin barra final: `https://`, o `http://` solo en `localhost` y `*.localhost`. |
+| `CREW_UI_ADMIN_USERS` | Usuarios administradores, separados por comas y sin espacios. |
+| `CREW_UI_ADMIN_GROUP` | Un grupo administrador. Se requiere este o el anterior. |
+| `CREW_UI_APPROVALS` | `1` permite aprobar desde la página. El valor predeterminado es `0`. |
+
+El proxy debe conservar `Host` y `Origin`, y reemplazar siempre `Remote-User` y
+`Remote-Groups` por los de su login. Las tareas siguen aunque se cierre la página
+o el servidor.
+
+**Riesgo de aprobar desde la página:** cualquier proceso de tu usuario puede abrir
+el socket y hacerse pasar por un administrador, incluidos los agentes. Habilitalo
+solo si confiás en todos esos procesos.
+
 ## Inbox de varios proyectos
 
 Con una instalación, prepará un [manifiesto de proyectos](docs/changes/projects-inbox/spec.md)

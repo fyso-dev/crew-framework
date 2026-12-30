@@ -79,6 +79,8 @@ function ownRun(directory, id, request) {
   return run && request?.title && run.workspace?.base === request.base && run.task?.title === taskTitle(request) ? run : null
 }
 
+export const requestedRun = (directory, id) => ownRun(directory, id, runState(requestDirectory(directory), id).read())
+
 async function requestStatus(directory, id) {
   const requests = requestDirectory(directory)
   const request = runState(requests, id).read()
