@@ -143,7 +143,7 @@ function inspectCheckout(root, path) {
 }
 
 export function resolveIssueFiles({ root, base = 'HEAD', scope, checks, body }) {
-  const policy = validateScope(scope)
+  validateScope(scope)
   if (typeof body !== 'string') throw new IssueScopeError()
   // The parser trims every \s character, including U+FEFF. After normalizing CRLF, swap
   // the unusual ones, stray carriage returns included, for a format character that it
@@ -152,7 +152,13 @@ export function resolveIssueFiles({ root, base = 'HEAD', scope, checks, body }) 
     .replace(/^([ \t]*(?:[-+*]|[0-9]{1,9}[.)]) +(?:\[[ xX]\] +)?)(.*)$/gm,
       (line, marker, text) => marker + text.replaceAll('\t', '\u200b'))
   const { bullets: files, malformed } = sectionBullets(visible, filesHeading)
-  if (malformed || !files.length || files.length > maxFiles || !files.every(validPath) ||
+  if (malformed) throw new IssueScopeError()
+  return resolveFiles({ root, base, scope, checks, files })
+}
+
+export function resolveFiles({ root, base, scope, checks, files }) {
+  const policy = validateScope(scope)
+  if (!files.length || files.length > maxFiles || !files.every(validPath) ||
       new Set(files.map(fold)).size !== files.length) throw new IssueScopeError()
 
   const excluded = [...policy.deny, ...policy.protected].map(fold)

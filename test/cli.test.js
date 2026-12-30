@@ -25,6 +25,8 @@ test('--help lists run, status and watch', () => {
   assert.equal(status, 0, stderr)
   assert.match(stdout, /^\s*run\b/m)
   assert.match(stdout, /^\s*status\b/m)
+  assert.match(stdout, /^ +request <proyecto\.json> <id> <objetivo>/m)
+  assert.match(stdout, /^ +mcp <proyecto\.json>[^\n]*sin permiso para aprobar/m)
   assert.match(stdout, /^\s*watch\b/m)
   assert.match(stdout, /^ +monitor --defrag +Ver el avance por bloques/m)
   assert.match(stdout, /^ +repair <id> \[--watch\]/m)
