@@ -62,7 +62,7 @@ function diffView({ diff, truncated }) {
   const lines = all.slice(0, maxLines)
   const kind = line => /^(\+\+\+|---|diff |index |@@)/.test(line) ? 'hunk' : line[0] === '+' ? 'added' : line[0] === '-' ? 'removed' : ''
   return node('section', {}, node('h3', {}, 'Cambios'),
-    truncated || all.length > maxLines ? node('p', { className: 'soft' }, 'Se muestra solo el comienzo. Usá crew diff para verlos completos.') : null,
+    truncated || all.length > maxLines ? node('p', { className: 'soft' }, 'Se muestra solo el comienzo. Para verlos completos, ejecutá en una terminal: ' + data.command + ' diff ' + selected) : null,
     lines.length ? node('pre', { tabIndex: 0 }, ...lines.map(line => node('span', { className: kind(line) }, line))) : node('p', {}, 'Sin cambios.'))
 }
 
@@ -73,7 +73,7 @@ const plain = text => text ? node('div', { className: 'plain' }, text) : null
 function renderDetail() {
   if (!data.tasks.length) {
     return $('detail').replaceChildren(node('h2', {}, 'Todavía no hay tareas'),
-      node('p', {}, 'Pedile una a un agente del proyecto o usá crew request en una terminal.'))
+      node('p', {}, 'Pedile una a un agente del proyecto o ejecutá en una terminal: ' + data.command + ' request'))
   }
   if (!task) return $('detail').replaceChildren(error ? node('p', { className: 'notice error' }, error) : 'Cargando…')
   // The buttons keep the task they were drawn for, even if the selection moves.
@@ -88,7 +88,7 @@ function renderDetail() {
       ? node('p', { className: 'notice' }, task.reason) : null,
     task.action === 'approve' ? node('p', { className: 'notice' }, data.approvals
       ? 'Al aprobar, aceptás estos archivos, criterios y plan.'
-      : 'Revisá los archivos, los criterios y el plan. Para aprobar, ejecutá en una terminal: crew approve ' + task.task) : null,
+      : 'Revisá los archivos, los criterios y el plan. Para aprobar, ejecutá en una terminal: ' + data.command + ' approve ' + task.task) : null,
     node('div', { className: 'actions' },
       canAct ? node('button', { type: 'button', disabled: busy, className: task.action === 'pause' ? '' : 'primary', onclick: () => act(id, action) }, actions[task.action]) : null,
       task.hasChanges && task.attempt ? node('button', { type: 'button', disabled: busy, onclick: () => showChanges(id) }, changes ? 'Actualizar cambios' : 'Ver cambios') : null,

@@ -604,6 +604,7 @@ necesita un proxy, del mismo usuario del sistema, que haga el login:
 | `CREW_UI_ORIGIN` | Origen público exacto, sin barra final: `https://`, o `http://` solo en `localhost` y `*.localhost`. |
 | `CREW_UI_ADMIN_USERS` | Usuarios administradores, separados por comas y sin espacios. |
 | `CREW_UI_ADMIN_GROUP` | Un grupo administrador. Se requiere este o el anterior. |
+| `CREW_UI_COMMAND` | Cómo se ejecuta Crew en la terminal de ese proyecto. La página lo usa en sus indicaciones. El valor predeterminado es `crew`. |
 | `CREW_UI_APPROVALS` | `1` permite aprobar desde la página. El valor predeterminado es `0`. |
 
 El proxy debe conservar `Host` y `Origin`, y reemplazar siempre `Remote-User` y

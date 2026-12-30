@@ -30,12 +30,12 @@ test('only an administrator behind the proxy can read or act', async t => {
 test('the page cannot approve unless approvals are enabled', async t => {
   const f = fixture(t)
   assert.equal(f.request('app-1').status, 0)
-  const ui = await f.ui()
+  const ui = await f.ui({ CREW_UI_COMMAND: 'mise run crew' })
   const { body } = await ui.call('/api/tasks/app-1')
   assert.deepEqual([body.status, body.action, body.plan], ['awaiting-approval', 'approve', 'Edit the catalog'])
   const refused = await ui.call('/api/tasks/app-1/approve', { method: 'POST' })
   assert.equal(refused.status, 403)
-  assert.match(refused.body.error, /crew approve app-1/)
+  assert.match(refused.body.error, /mise run crew approve app-1/)
   assert.equal(f.rows('app-1')[0].status, 'awaiting-approval')
 })
 

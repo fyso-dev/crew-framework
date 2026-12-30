@@ -12,7 +12,7 @@ import { readRequests, requestedRun } from './request.js'
 import { pauseRun } from './supervisor.js'
 
 const cli = fileURLToPath(new URL('../bin/crew.js', import.meta.url))
-const settings = ['CREW_UI_SOCKET', 'CREW_UI_ORIGIN', 'CREW_UI_ADMIN_USERS', 'CREW_UI_ADMIN_GROUP', 'CREW_UI_APPROVALS']
+const settings = ['CREW_UI_SOCKET', 'CREW_UI_ORIGIN', 'CREW_UI_ADMIN_USERS', 'CREW_UI_ADMIN_GROUP', 'CREW_UI_APPROVALS', 'CREW_UI_COMMAND']
 const maxDiff = 1024 * 1024
 const assets = new Map([
   ['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']], ['/style.css', ['style.css', 'text/css']],
@@ -26,7 +26,7 @@ const headers = {
 
 // The settings are removed so that no process started from here receives them.
 export function takeSettings(env = process.env) {
-  const [socket, origin, users, group, approvals = '0'] = settings.map(name => env[name] || undefined)
+  const [socket, origin, users, group, approvals = '0', command = 'crew'] = settings.map(name => env[name] || undefined)
   for (const name of settings) delete env[name]
   const invalid = name => new Error('Interfaz: ' + name + ' falta o es inválido')
   if (!socket || !isAbsolute(socket) || Buffer.byteLength(socket) > 103) throw invalid('CREW_UI_SOCKET')
@@ -43,7 +43,8 @@ export function takeSettings(env = process.env) {
   if (group !== undefined && !/^[\x21-\x2b\x2d-\x7e]{1,254}$/.test(group)) throw invalid('CREW_UI_ADMIN_GROUP')
   if (!admins.length && !group) throw new Error('Interfaz: definí CREW_UI_ADMIN_USERS o CREW_UI_ADMIN_GROUP')
   if (!['0', '1'].includes(approvals)) throw invalid('CREW_UI_APPROVALS')
-  return { socket, origin, host: url.host, admins, group, approvals: approvals === '1' }
+  if (!/^[\w./:-]+( [\w./:-]+)*$/.test(command) || command.length > 100) throw invalid('CREW_UI_COMMAND')
+  return { command, socket, origin, host: url.host, admins, group, approvals: approvals === '1' }
 }
 
 // Only a private socket of this user that nobody serves can be replaced.
@@ -106,7 +107,7 @@ export async function serveUi({ directory, root }, options) {
 
   async function act(id, action, user) {
     if (action === 'approve' && !options.approvals) {
-      throw failure(403, 'La aprobación desde el navegador está desactivada. Ejecutá crew approve ' + id + ' en una terminal.')
+      throw failure(403, 'La aprobación desde el navegador está desactivada. Ejecutá ' + options.command + ' approve ' + id + ' en una terminal.')
     }
     const { action: available } = await find(id)
     if (available !== action) throw failure(409, 'El estado cambió y esa acción ya no corresponde.')
@@ -125,7 +126,7 @@ export async function serveUi({ directory, root }, options) {
 
   async function route(request, user) {
     const { method, url } = request
-    if (method === 'GET' && url === '/api/tasks') return { user, approvals: options.approvals, tasks: await list() }
+    if (method === 'GET' && url === '/api/tasks') return { user, approvals: options.approvals, command: options.command, tasks: await list() }
     const [, id, , operation] = /^\/api\/tasks\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})(\/([a-z]+))?$/.exec(url) ?? []
     if (!id) throw failure(404, 'No existe.')
     if (method === 'GET' && !operation) return find(id)
