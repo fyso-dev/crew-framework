@@ -48,7 +48,7 @@ export function validateManifest(manifest) {
   return { base, tasks: [...byId.values()].sort((a, b) => b.priority - a.priority) }
 }
 
-function commit(root, ref) {
+export function commit(root, ref) {
   return execFileSync('git', ['--no-replace-objects', 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}'], {
     cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
   }).trim()
@@ -300,7 +300,7 @@ export function withQueueSlot(directory, id, action) {
   return state.withOwner(action, { wait: false })
 }
 
-export async function runQueue(options, manifest, { once = false, signal, retainEntries = false, pinnedBase } = {}) {
+export async function runQueue(options, manifest, { once = false, signal, retainEntries = false, pinnedBase, inspectedBase } = {}) {
   const { directory, root, agent } = options
   const { state, runner } = stores(directory)
   const contract = validateManifest(manifest)
@@ -371,6 +371,11 @@ export async function runQueue(options, manifest, { once = false, signal, retain
       }
       const next = snapshot.find(row => eligible.has(row.runId) && row.status === 'ready' && !row.ci)
       if (!next) return false
+      // File scopes were checked against that commit. The next pass checks them again.
+      if (inspectedBase && base !== inspectedBase) {
+        console.log('Inbox: la base cambió. El alcance se valida de nuevo en la próxima pasada.')
+        return false
+      }
       if (commit(root, 'HEAD') !== base) throw new Error('HEAD debe coincidir con la base seleccionada')
       // Let Node deliver signals received during the synchronous Git and state reads.
       if (signal) await nextTurn()

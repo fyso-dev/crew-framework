@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { hasEvents } from '../src/events.js'
 import { queueDirectory, queueStatus, runQueue, validateManifest } from '../src/queue.js'
 import { BusyError, runState } from '../src/run-state.js'
+import { writeFakeCli } from '../test-support/fake-cli.js'
 
 const cli = fileURLToPath(new URL('../bin/crew.js', import.meta.url))
 
@@ -49,7 +50,7 @@ function fixture(t) {
   git('add', 'app.txt')
   git('commit', '-m', 'Baseline')
   const directory = join(root, git('rev-parse', '--git-common-dir'), 'crew-runs')
-  writeFileSync(join(bin, 'codex'), '#!' + process.execPath + '\n' + String.raw`
+  writeFakeCli(join(bin, 'codex'), String.raw`
 const fs = require('node:fs')
 const planning = process.argv.includes('read-only')
 process.stdin.resume()
@@ -64,7 +65,7 @@ process.stdin.on('end', () => {
   else fs.appendFileSync('app.txt', '\nimplemented')
   console.log(JSON.stringify({ type: 'turn.completed' }))
 })
-`, { mode: 0o700 })
+`)
 
   function crew(...args) {
     const result = spawnSync(process.execPath, [cli, ...args], {

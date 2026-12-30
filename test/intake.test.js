@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { events, queueRunId } from '../src/events.js'
 import { readInbox } from '../src/inbox.js'
 import { formatQueueRow, queueDirectory } from '../src/queue.js'
+import { writeFakeCli } from '../test-support/fake-cli.js'
 
 const cli = fileURLToPath(new URL('../bin/crew.js', import.meta.url))
 
@@ -46,8 +47,8 @@ function fixture(t) {
   git('-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgSign=false',
     'commit', '-m', 'Baseline')
   const reader = "process.stdout.write(require('node:fs').readFileSync(process.env.INBOX_SNAPSHOT))"
-  writeFileSync(join(bin, 'gh'), '#!' + process.execPath + '\n' + reader, { mode: 0o700 })
-  writeFileSync(join(bin, 'codex'), '#!' + process.execPath + '\n' + String.raw`
+  writeFakeCli(join(bin, 'gh'), reader)
+  writeFakeCli(join(bin, 'codex'), String.raw`
 const fs = require('node:fs')
 let prompt = ''
 process.stdin.setEncoding('utf8').on('data', text => { prompt += text })
@@ -72,7 +73,7 @@ process.stdin.on('end', async () => {
   }
   console.log(JSON.stringify({ type: 'turn.completed' }))
 })
-`, { mode: 0o700 })
+`)
   const jiraReader = join(temp, 'jira.cjs')
   writeFileSync(jiraReader, reader)
 
@@ -561,7 +562,7 @@ test('inbox retains and refreshes a PR after its issue loses eligibility', t => 
   f.git('config', 'user.email', 'crew@example.test')
   f.git('clone', '--bare', f.root, join(f.temp, 'remote'))
   f.git('remote', 'add', 'origin', 'git@github.com:owner/repo.git')
-  const script = (name, code) => writeFileSync(join(f.bin, name), '#!' + process.execPath + '\n' + code, { mode: 0o700 })
+  const script = (name, code) => writeFakeCli(join(f.bin, name), code)
   script('ssh', String.raw`
     const { spawnSync } = require('node:child_process')
     const args = process.argv.slice(2)

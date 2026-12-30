@@ -2,6 +2,9 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { resolveTask } from './engine.js'
 import { validateDelivery } from './delivery.js'
+import { readGitHubProject, validateGitHubProject } from './github-project.js'
+import { IssueScopeError, resolveIssueFiles, validateScope } from './issue-scope.js'
+import { sectionBullets } from './issue-sections.js'
 
 const repositoryPattern = /^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/
 const projectPattern = /^[A-Z][A-Z0-9_]*$/
@@ -45,65 +48,7 @@ function readJson(root, [program, ...args], source) {
   }
 }
 
-function acceptanceBullets(body) {
-  const criteria = []
-  let inSection = false
-  let fence
-  let inComment = false
-  let continuationIndent
-  const fencePattern = /^ {0,3}(`{3,}|~{3,})(.*)$/
-  for (const sourceLine of body.split('\n')) {
-    const rawLine = sourceLine.replace(/^[ \t]+/, prefix => {
-      let width = 0
-      for (const character of prefix) width += character === '\t' ? 4 - width % 4 : 1
-      return ' '.repeat(width)
-    })
-    if (fence) {
-      const marker = fencePattern.exec(rawLine)
-      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) {
-        fence = undefined
-      }
-      continue
-    }
-    let line = ''
-    let start = 0
-    for (const delimiter of rawLine.matchAll(/<!--|-->/g)) {
-      if (!inComment && delimiter[0] === '<!--') {
-        line += rawLine.slice(start, delimiter.index)
-        inComment = true
-      } else if (inComment && delimiter[0] === '-->') {
-        start = delimiter.index + delimiter[0].length
-        inComment = false
-      }
-    }
-    if (!inComment) line += rawLine.slice(start)
-    const marker = fencePattern.exec(line)
-    if (marker) {
-      fence = marker[1]
-      continuationIndent = undefined
-      continue
-    }
-    if (/^ {0,3}#{1,2}(?:\s|$)/.test(line)) {
-      inSection = /^ {0,3}## +(Acceptance criteria|Criterios de aceptación)(?: +#+)? *$/i.test(line)
-      continuationIndent = undefined
-      continue
-    }
-    if (!inSection) continue
-    const indent = /^ */.exec(line)[0].length
-    if (continuationIndent !== undefined && indent >= continuationIndent && line.trim()) {
-      criteria[criteria.length - 1] += ' ' + oneLine(line)
-      continue
-    }
-    const bullet = /^( {0,3}(?:[-+*]|[0-9]{1,9}[.)])(?: +|$))(?:\[[ xX]\](?: +|$))?(.*)$/.exec(line)
-    if (bullet && bullet[2].trim()) {
-      criteria.push(oneLine(bullet[2]))
-      continuationIndent = bullet[1].length
-    } else if (line.trim()) {
-      continuationIndent = undefined
-    }
-  }
-  return criteria
-}
+const criteriaHeading = /^ {0,3}## +(Acceptance criteria|Criterios de aceptación)(?: +#+)? *$/i
 
 function issueUrl(value) {
   requireData(typeof value === 'string' && !/[\s\p{Cc}\p{Cf}\\]/u.test(value) &&
@@ -126,6 +71,16 @@ function validateGitHub({ repository, label }) {
     !label.includes('\n'), 'invalid GitHub label')
 }
 
+// Labels and project boards share this shape so an issue keeps one identity and revision.
+function normalizeGitHubIssue(repo, issue) {
+  const { title, body } = issueText(issue.title, issue.body)
+  return {
+    identity: ['github', repo, issue.number],
+    key: repo + '#' + issue.number, url: 'https://github.com/' + repo + '/issues/' + issue.number,
+    title, body, criteria: sectionBullets(body, criteriaHeading).bullets,
+  }
+}
+
 function githubIssues(root, { repository, label }) {
   const repo = repository.toLowerCase()
   const query = '?state=open&per_page=100&labels=' + encodeURIComponent(label)
@@ -146,14 +101,14 @@ function githubIssues(root, { repository, label }) {
       path?.[2] === String(issue.number), 'invalid GitHub issue URL')
     if (path[1].toLowerCase() !== repo || issue.state !== 'open' ||
         !issue.labels.some(item => item.name === label)) continue
-    const { title, body } = issueText(issue.title, issue.body)
-    issues.push({
-      identity: ['github', repo, issue.number],
-      key: repo + '#' + issue.number, url: 'https://github.com/' + repo + '/issues/' + issue.number,
-      title, body, criteria: acceptanceBullets(body),
-    })
+    issues.push(normalizeGitHubIssue(repo, issue))
   }
   return issues
+}
+
+function githubProjectIssues(root, source) {
+  const repo = source.repository.toLowerCase()
+  return readGitHubProject(root, source, readJson).map(issue => normalizeGitHubIssue(repo, issue))
 }
 
 function validateJira({ command, project, status }) {
@@ -209,13 +164,15 @@ function trustedDelivery(delivery) {
 function taskPolicy(template) {
   requireData(isRecord(template), 'invalid task policy')
   const { files, checks, workflow = {}, delivery } = template
+  const dynamic = Object.hasOwn(template, 'scope')
+  requireData(!dynamic || !Object.hasOwn(template, 'files'), 'task policy must set either files or scope')
   requireData(isRecord(workflow), 'invalid workflow policy')
-  const policy = { files, checks, workflow: {} }
+  const policy = { ...(dynamic ? { scope: validateScope(template.scope) } : { files }), checks, workflow: {} }
   for (const field of ['mode', 'worker', 'maxAttempts']) {
     if (workflow[field] !== undefined) policy.workflow[field] = workflow[field]
   }
   if (Object.hasOwn(template, 'delivery')) policy.delivery = trustedDelivery(delivery)
-  resolveTask({ ...policy, id: 'inbox', title: 'Inbox', workflow: { ...policy.workflow, criteria: ['Inbox'] } })
+  resolveTask({ ...policy, files: dynamic ? ['inbox'] : files, id: 'inbox', title: 'Inbox', workflow: { ...policy.workflow, criteria: ['Inbox'] } })
   return JSON.parse(JSON.stringify(policy))
 }
 
@@ -231,31 +188,46 @@ function hash(value) {
   return createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex')
 }
 
+const sources = {
+  github: { validate: validateGitHub, read: githubIssues },
+  'github-project': { validate: validateGitHubProject, read: githubProjectIssues },
+  jira: { validate: validateJira, read: jiraIssues },
+}
+
 export function validateInbox(config) {
   const source = config?.source
-  requireData(source?.type === 'github' || source?.type === 'jira', 'invalid source type')
+  requireData(typeof source?.type === 'string' && Object.hasOwn(sources, source.type), 'invalid source type')
   const policy = taskPolicy(config.task)
-  if (source.type === 'github') validateGitHub(source)
-  else validateJira(source)
+  sources[source.type].validate(source)
   return policy
 }
 
-export function readInbox(root, config) {
-  const policy = validateInbox(config)
+export function readInbox(root, config, base = 'HEAD') {
+  const { scope, ...policy } = validateInbox(config)
   const { source } = config
 
-  const issues = source.type === 'github' ? githubIssues(root, source) : jiraIssues(root, source)
+  const issues = sources[source.type].read(root, source)
   const entries = new Map()
   for (const { identity, criteria, title, key, url, body } of issues) {
-    const id = source.type + '-' + hash(identity).slice(0, 40)
+    let files = policy.files
+    if (scope && criteria.length) {
+      try {
+        files = resolveIssueFiles({ root, base, scope, checks: policy.checks, body })
+      } catch (error) {
+        if (!(error instanceof IssueScopeError)) throw error
+        console.error('Inbox: ' + key + ': ' + error.message)
+        continue
+      }
+    }
+    const id = identity[0] + '-' + hash(identity).slice(0, 40)
     const description = Array.from(oneLine(body)).slice(0, 500).join('')
     const task = {
-      ...structuredClone(policy), id, key, url, description,
+      ...structuredClone(policy), files, id, key, url, description,
       title: `Issue title: ${title}\nIssue key: ${key}\nIssue URL: ${url}\nIssue description: ${description}`,
     }
     task.workflow.criteria = criteria
     const delivery = task.delivery
-    if (criteria.length && source.type === 'github' && delivery &&
+    if (criteria.length && identity[0] === 'github' && delivery &&
         delivery.repository.toLowerCase() === identity[1]) {
       const marker = '(#' + identity[2] + ')'
       if (!delivery.title.includes(marker)) delivery.title += ' ' + marker

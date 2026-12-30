@@ -1,6 +1,6 @@
 # Especificación · GitHub Projects como fuente
 
-Propuesta pendiente. [Intención](intent.md) · [Plan propuesto](plan-propuesto.md).
+Implementada, en revisión. [Intención](intent.md) · [Plan propuesto](plan-propuesto.md).
 
 ## Comportamiento
 

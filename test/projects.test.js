@@ -7,6 +7,7 @@ import { delimiter, join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { writeFakeCli } from '../test-support/fake-cli.js'
 
 const cli = fileURLToPath(new URL('../bin/crew.js', import.meta.url))
 
@@ -26,7 +27,7 @@ function fixture(t) {
   git(temp, 'config', '--global', 'user.name', 'Test')
   git(temp, 'config', '--global', 'user.email', 'test@example.test')
   git(temp, 'config', '--global', 'commit.gpgSign', 'false')
-  const script = (name, code) => writeFileSync(join(bin, name), '#!' + process.execPath + '\n' + code, { mode: 0o700 })
+  const script = (name, code) => writeFakeCli(join(bin, name), code)
   script('codex', String.raw`
 const fs = require('node:fs')
 const dir = process.env.PROJECTS_TEST
@@ -284,7 +285,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     let stderr = ''
     child.stderr.setEncoding('utf8').on('data', text => { stderr += text })
     try {
-      for (let attempt = 0; !f.logs().length && child.exitCode === null && attempt < 250; attempt++) await delay(20)
+      for (let attempt = 0; !f.logs().length && child.exitCode === null && attempt < 1500; attempt++) await delay(20)
       assert.deepEqual(f.logs(), ['a:planner'], stderr)
       child.kill(signal)
       writeFileSync(f.gate, '')

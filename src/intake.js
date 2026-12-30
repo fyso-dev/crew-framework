@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises'
 import { readInbox } from './inbox.js'
-import { refreshQueueStatus, runQueue } from './queue.js'
+import { commit, refreshQueueStatus, runQueue } from './queue.js'
 
 export async function runInbox(options, path, once) {
   let config
@@ -16,12 +16,13 @@ export async function runInbox(options, path, once) {
 
 export async function runInboxPass(options, config, signal, pinnedBase) {
   if (signal.aborted) return
-  const entries = readInbox(options.root, config)
+  const inspectedBase = config?.task?.scope ? pinnedBase?.sha ?? commit(options.root, 'HEAD') : undefined
+  const entries = readInbox(options.root, config, inspectedBase)
   await nextTurn()
   if (signal.aborted) return
   if (entries.length) {
     const failed = await runQueue(options, { tasks: entries, base: pinnedBase?.ref }, {
-      once: true, signal, retainEntries: true, pinnedBase,
+      once: true, signal, retainEntries: true, pinnedBase, inspectedBase,
     })
     if (!signal.aborted) {
       console.log('Inbox: cola procesada. Las revisiones ya registradas no se repiten.')

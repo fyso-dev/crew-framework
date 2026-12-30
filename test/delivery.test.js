@@ -8,6 +8,7 @@ import { captureCandidate } from '../src/candidate.js'
 import { buildCommit, deliver, validateDelivery } from '../src/delivery.js'
 import { pushCandidate } from '../src/github.js'
 import { createWorkspace } from '../src/git.js'
+import { writeFakeCli } from '../test-support/fake-cli.js'
 
 const repository = 'owner/repo'
 const branch = 'crew/delivery'
@@ -49,8 +50,7 @@ function fixture(t, config = {}) {
   const git = (...args) => gitIn(root, ...args)
   const remote = (...args) => gitIn(bare, ...args)
   const setPRs = value => writeFileSync(prs, JSON.stringify(value))
-  const script = (name, code) => writeFileSync(join(bin, name),
-    '#!/usr/bin/env node\n' + code, { mode: 0o700 })
+  const script = (name, code) => writeFakeCli(join(bin, name), code)
   setPRs([])
   script('ssh', `
     const { spawnSync, execFileSync } = require('node:child_process')

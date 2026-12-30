@@ -696,6 +696,67 @@ iniciar una ejecución nueva. Cada pasada con entradas importables selecciona
 la base de la cola a partir del checkout actual. Las reservas existentes
 conservan su base.
 
+### Alcance por issue
+
+Para que cada issue pida sus propios archivos, reemplazá `task.files` por
+`task.scope`. Crew rechaza una política que declare ambos.
+
+```json
+"scope": {
+  "allow": ["src/**", "docs/**"],
+  "deny": [".github/**"],
+  "protected": [
+    "**/test/**", "**/*.test.*", "**/*-test.*", "**/*_test.*", "**/test.*", "**/test-*.*",
+    "scripts/**", "package.json"
+  ]
+}
+```
+
+`protected` es obligatorio: declará los archivos que definen o ejecutan los
+controles, incluidos los que descubren solos. Por ejemplo, `npm test` ejecuta
+cualquier archivo nuevo bajo `test/`, y `node --test` también descubre
+`src/catalogo.test.js`. `deny` y `protected` prevalecen sobre
+`allow`. Crew también protege las rutas que aparecen en los comandos de
+`checks` y, con `npm` o `npx`, el manifiesto y sus locks. Los patrones admiten
+`*` dentro de un segmento y `**` como segmento completo.
+
+La issue debe agregar esta sección, con una ruta exacta por viñeta:
+
+```markdown
+## Archivos
+
+- src/catalogo.js
+- src/formato.js
+```
+
+Admite hasta 50 rutas, sin duplicados. Si falta la sección o una ruta es
+inválida, sale por un enlace simbólico o excede la política, Crew omite la
+issue completa y muestra su clave con «Alcance de archivos fuera de política».
+Las demás issues siguen. La lista queda fija en el contrato antes de planificar
+y se ve en el evento `plan` de `crew watch`. Editar la issue después puede crear
+otra revisión, sin ampliar la que ya aprobaste.
+
+### GitHub Projects como fuente
+
+Para elegir issues por el estado de un tablero de organización, cambiá `source`:
+
+```json
+"source": {
+  "type": "github-project",
+  "owner": "fyso-dev",
+  "number": 2,
+  "status": "Listo para Crew",
+  "repository": "fyso-dev/catalogo-ejemplo"
+}
+```
+
+El tablero necesita un campo de selección única llamado `Status` con ese estado
+exacto, y la cuenta de `gh` necesita permiso para leer proyectos (`read:project`).
+Crew solo consulta: no mueve tarjetas ni cambia campos. Importa issues abiertas
+del repositorio configurado y omite PR, borradores y elementos archivados. Si
+una página falla o llega incompleta, no importa nada en esa pasada. La misma
+issue y política conservan su ejecución y su PR al cambiar entre etiqueta y tablero.
+
 Con `delivery`, la autorización para publicar viene del contrato local.
 `delivery.base` debe ser distinta de la rama de entrega `crew/<execution-id>`.
 Después de la aprobación independiente, para publicar el candidato Crew
@@ -893,6 +954,19 @@ seguir, ejecutá:
 ```sh
 crew monitor
 ```
+
+Para una vista simple en la terminal, sin Blood ni otras dependencias, usá:
+
+```sh
+crew monitor --defrag
+```
+
+Muestra una fila por ejecución, con el estilo de un desfragmentador de disco.
+Cada bloque es un paso registrado en el diario: el plan, un archivo del
+contrato, un control o la revisión. Los bloques se agrupan si no entran en el
+ancho de la terminal. Incluye las ejecuciones abiertas con actividad en las
+últimas 24 horas y las terminadas en la última hora. Se actualiza cada segundo
+y se cierra con Ctrl+C. Si la salida no es una terminal, imprime un solo cuadro.
 
 También podés usar `node /ruta/a/crew-factory/bin/crew.js monitor` desde ese
 repositorio. Si Blood está fuera del `PATH`, indicá la ruta al ejecutable

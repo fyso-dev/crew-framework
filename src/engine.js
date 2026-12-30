@@ -1,3 +1,5 @@
+import { lstatSync, realpathSync } from 'node:fs'
+import { resolve, sep } from 'node:path'
 import { spawnGroup } from './process-group.js'
 import { captureCandidate, requireSameCandidate } from './candidate.js'
 import { validateDelivery } from './delivery.js'
@@ -36,11 +38,29 @@ export class ScopeError extends Error {
   }
 }
 
+// An allowed path can become a link during the work. Its target must stay in the worktree.
+export function linksOutside(cwd, file) {
+  const path = resolve(cwd, file)
+  try {
+    if (!lstatSync(path).isSymbolicLink()) return false
+  } catch (error) {
+    // The path was deleted, or a file replaced its directory.
+    if (['ENOENT', 'ENOTDIR'].includes(error.code)) return false
+    throw error
+  }
+  try {
+    return !realpathSync(path).startsWith(realpathSync(cwd) + sep)
+  } catch {
+    // A missing target can still sit behind another link, so its location is unknown.
+    return true
+  }
+}
+
 export function snapshot(workspace, allowed, log) {
   const captured = captureCandidate(workspace)
   const { files } = captured
   log({ type: 'scope', files })
-  const unexpected = files.filter(file => !allowed.has(file))
+  const unexpected = files.filter(file => !allowed.has(file) || linksOutside(workspace.cwd, file))
   if (unexpected.length) throw new ScopeError(unexpected)
   return captured
 }

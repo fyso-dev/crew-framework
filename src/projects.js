@@ -61,7 +61,7 @@ export function readProjects(path) {
     }
     const delivery = policy.delivery
     const repository = (delivery?.repository ??
-      (inbox.source.type === 'github' ? inbox.source.repository : null))?.toLowerCase() ?? null
+      (['github', 'github-project'].includes(inbox.source.type) ? inbox.source.repository : null))?.toLowerCase() ?? null
     const project = { name, path, inbox, delivery, repository, branch: delivery?.base ?? 'main' }
     const located = locate(path)
     if (located.error) return { ...project, error: located.error }
