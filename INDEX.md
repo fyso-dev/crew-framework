@@ -9,3 +9,5 @@
 - [Documentation](docs/INDEX.md) records measurements and design.
 - [watch](watch) shows public agent messages or a private session trace.
 - [debug.mjs](debug.mjs) runs a read-only Codex turn with private tracing.
+
+Factory's `counter` and `view` CLI templates generated Mi Crew's counter loops and DOM skeleton. During development, you can reuse them with bucket keys and section node IDs. See the [development notes](crew-ui/INDEX.md#mi-crew).

@@ -99,3 +99,7 @@ The sessions are those the operator record lists. A session resumed by several j
 `preview.mjs` serves that page read only over the invented ticket states of `ticket-samples.mjs` (`node crew-ui/preview.mjs`, port `CREW_PREVIEW_PORT` or 55190), to check its look in every state. It prints one link per state.
 
 Tests live next to their modules. The `vendor/` directory contains dashboard assets: the operator chat component and the Mermaid build that `plan-diagrams.mjs` loads for [plan diagrams](../docs/operator-chat.md#plan-diagrams), each with its version, hash and licenses.
+
+## Mi Crew
+
+Factory's `counter` CLI template generated the group and role loops with classification hooks. Its `view` template generated the DOM node map and the binding and painting hooks. During development, optionally reuse `counter` with the relevant bucket keys and `view` with the section's node IDs. Complete the generated hooks and check the modules through their public interfaces. The server inlines the checked-in modules under the existing CSP, so serving the dashboard requires only the checked-in code.

@@ -5912,6 +5912,8 @@ function render(force = false) {
   const showCatalog = catalogView();
   document.querySelector('#catalog-nav').setAttribute('aria-current', showCatalog ? 'page' : 'false');
   document.querySelector('#catalog').hidden = !showCatalog;
+  if (showCatalog && !catalogController) mountCatalogController();
+  if (catalogController) catalogController.update();
   const showSessions = !(showProjectStatus || showBoard || showActions || showFlows || showImprove || showProgress || showOptimization || showCosts || showCatalog);
   document.querySelector('#conversations').hidden = !showSessions;
   document.querySelector('#optimization').hidden = !showOptimization;
@@ -5959,7 +5961,7 @@ function render(force = false) {
   if (showFlows) { renderProjectFlows(); return; }
   if (showImprove) { renderImprovements(); return; }
   if (showProgress) { renderProgress(); return; }
-  if (showCatalog) { renderCatalog(); return; }
+  if (showCatalog) return;
   if (showCosts) { renderCosts(); return; }
   if (showOptimization) {
     if (etendo) renderOptimization();
@@ -6354,164 +6356,23 @@ setInterval(() => {
   }
 },1000);
 
-const catalogSearch = document.querySelector('#catalog-search');
-const roleFilter = document.querySelector('#role-filter');
-const roleLabels = {active:'Activo',specialist:'Especialista',dormant:'Dormido',review:'Revisar solapamiento'};
-roleFilter.onchange = () => { catalogSearch.value = ''; renderCatalog(); };
-const catalogList = document.querySelector('#catalog-list');
-let catalogItems = null;
-let catalogSignature = '';
-let catalogLoading = false;
-async function loadCatalog() {
-  if (!catalogView() || catalogLoading) return;
-  catalogLoading = true;
-  try {
-    const response = await fetch('catalog', {cache:'no-store'});
-    if (!response.ok) throw new Error();
-    catalogItems = await response.json();
-    if (catalogView()) renderCatalog();
-  } catch {
-    catalogSignature = '';
-    catalogList.textContent = 'No se pudo leer .crew. Reintentando…';
-  } finally { catalogLoading = false; }
-}
-setInterval(loadCatalog, 15000);
-catalogSearch.oninput = renderCatalog;
-const roleTones = {active:'ok', specialist:'soft', dormant:'', review:'warn'};
-// The one-line description a role or skill declares in its front matter.
-function itemSummary(item) {
-  return item.text?.match(/^description: *(.*)$/m)?.[1]?.replace(/^(["'])(.*)\1$/, '$2') ?? '';
-}
-// One entry per .crew file. details keeps open state, lazy markdown and links exactly as the plain list did.
-function catalogEntry(item, group, calls, asChip) {
-  const role = item.lifecycle;
-  const details = element('details', undefined, asChip ? 'chip' : 'crew-card');
-  details.dataset.path = item.path;
-  const title = group === 'knowledge' ? item.text?.match(/^# (.+)$/m)?.[1] : null;
-  const refs = calls.filter(call => call.crew?.some(path => path === '.crew/' + item.path || path.endsWith('/.crew/' + item.path)));
-  const summary = element('summary');
-  if (asChip) {
-    summary.append(mascot(item.name, 24, true), item.name);
-  } else {
-    const top = element('span', undefined, 'sum-top');
-    const names = element('span');
-    const pills = element('span', undefined, 'pills');
-    if (role) pills.append(element('span', roleLabels[role.status] ?? role.status, 'pill sm ' + (roleTones[role.status] ?? '')));
-    if (role?.protected) {
-      const guard = element('span', undefined, 'pill line');
-      guard.append(icon(['M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z'], 10), 'Protegido');
-      pills.append(guard);
-    }
-    names.append(element('span', title ?? item.name, 'sum-name'), pills);
-    if (group === 'agents') top.append(mascot(item.name, 48));
-    top.append(names);
-    summary.append(top);
-    const description = itemSummary(item);
-    if (description) summary.append(element('span', description, 'desc'));
-    const foot = element('span', undefined, 'sum-foot');
-    if (role) {
-      const sessionsText = element('span');
-      sessionsText.append(element('b', String(role.sessions)), ' sesiones');
-      foot.append(sessionsText, element('span', role.passed + role.failed ? role.passed + ' ok · ' + role.failed + ' fallas' : 'sin medir'),
-        element('span', role.last ? new Date(role.last).toLocaleDateString('es-AR', {day:'numeric', month:'short'}) : 'sin uso'));
-    }
-    if (group !== 'knowledge') foot.append(element('span', refs.length + ' referencias recientes'));
-    foot.append(element('span', undefined, 'more'));
-    summary.append(foot);
-  }
-  details.append(summary);
-  const content = element('div', undefined, 'body');
-  content.append(element('small', '.crew/' + item.path + (item.modified ? ' · ' + clock.format(new Date(item.modified)) : '')));
-  if (role) {
-    const date = role.last ? ' · Último uso ' + new Date(role.last).toLocaleDateString('es-AR') : '';
-    content.append(element('p', roleLabels[role.status] + date));
-    content.append(element('p', etendo ? 'Sesiones con rol · Etendo AI ' + (role.sessions-role.schema) + ' · Schema Forge ' + role.schema : 'Sesiones recientes con actividad · ' + role.sessions));
-    content.append(element('p', 'Crew · ' + role.starts + ' inicios · ' + role.passed + ' comandos correctos · ' + role.failed + ' fallidos'));
-    content.append(element('p', role.measured ? 'Promedio de tokens registrados por sesión · ' + Math.round(role.tokens/role.measured).toLocaleString('es-AR') + ' (' + role.measured + ' sesiones medidas)' : 'Consumo por sesión sin datos suficientes'));
-    if (role.protected) content.append(element('p','Función protegida. Mantener disponible.'));
-    if (role.overlap) content.append(element('p','Comparar con ' + role.overlap + ' antes de considerar una consolidación.'));
-  }
-  const latest = refs.findLast(call => call.sessionId);
-  if (latest) {
-    const link = element('a', 'Última referencia · ' + latest.session + ' · ' + latest.agent, 'session-link');
-    link.href = '#' + new URLSearchParams({ticket:latest.session, session:latest.sessionId});
-    content.append(link);
-  }
-  if (item.text) {
-    const body = element('div', undefined, 'markdown');
-    details.ontoggle = () => {
-      if (details.open && !body.hasChildNodes()) body.append(...parseMarkdown(item.text).map(buildMarkdown));
-    };
-    content.append(body);
-  }
-  details.append(content);
-  return details;
-}
-function renderCatalog() {
-  if (!catalogItems) { loadCatalog(); return; }
-  const groups = {agents:'Agentes', skills:'Skills', tools:'Herramientas', knowledge:'Conocimiento'};
-  const requested = new URLSearchParams(location.hash.slice(1)).get('group');
-  const group = Object.hasOwn(groups, requested) ? requested : 'agents';
-  const query = catalogSearch.value.trim().toLowerCase();
-  const calls = all.filter(event => event.type === 'tool');
-  const tools = new Map();
-  for (const call of calls) tools.set(call.action, (tools.get(call.action) ?? 0) + 1);
-  const signature = JSON.stringify([group, query, roleFilter.value, catalogItems, files.purpose, calls.length, calls.at(-1)?.time]);
-  if (signature === catalogSignature) return;
-  catalogSignature = signature;
-  document.querySelector('#catalog-purpose').textContent = files.purpose?.text ?? '';
-  const controls = document.querySelector('#catalog-controls');
-  controls.replaceChildren();
-  for (const [key,label] of Object.entries(groups)) {
-    const count = catalogItems.filter(item => item.group === key).length;
-    const button = element('button', label + ' · ' + (key === 'tools' ? count + ' locales · ' + tools.size + ' observadas' : count));
-    button.setAttribute('aria-pressed', String(key === group));
-    button.onclick = () => {
-      catalogSearch.value = '';
-      location.hash = 'view=crew&group=' + key;
-      renderCatalog();
-    };
-    controls.append(button);
-  }
-  document.querySelector('#role-summary').hidden = group !== 'agents';
-  if (group === 'agents') {
-    const current = roleFilter.value;
-    roleFilter.replaceChildren(new Option('Todos', ''));
-    for (const [key,label] of Object.entries(roleLabels)) {
-      const count = catalogItems.filter(item => item.lifecycle?.status === key).length;
-      roleFilter.add(new Option(label + ' · ' + count, key));
-    }
-    roleFilter.value = current;
-  }
-  const opened = new Set([...catalogList.querySelectorAll('details[open]')].map(d => d.dataset.path));
-  catalogList.replaceChildren();
-  const sleepers = [];
-  for (const item of catalogItems) {
-    if (group === 'agents' && roleFilter.value && !query && item.lifecycle?.status !== roleFilter.value) continue;
-    if (item.group !== group || ![item.name,item.text].join(' ').toLowerCase().includes(query)) continue;
-    const asChip = group === 'agents' && item.lifecycle?.status === 'dormant';
-    const details = catalogEntry(item, group, calls, asChip);
-    details.open = opened.has(item.path);
-    if (asChip) sleepers.push(details);
-    else catalogList.append(details);
-  }
-  if (sleepers.length) {
-    const sleep = element('section', undefined, 'card sleep');
-    const head = element('div', undefined, 'sleep-head');
-    head.append(element('h2', 'Durmiendo'), element('span', sleepers.length + (sleepers.length === 1 ? ' agente sin actividad todavía' : ' agentes sin actividad todavía') + '. Se despiertan cuando un ticket los necesita.', 'muted'));
-    const chips = element('div', undefined, 'chips');
-    chips.append(...sleepers);
-    sleep.append(head, chips);
-    catalogList.append(sleep);
-  }
-  if (group === 'tools') {
-    if (!catalogItems.some(item => item.group === group)) catalogList.append(element('p','Sin herramientas locales en .crew/tools.', 'muted'));
-    catalogList.append(element('h3','Herramientas usadas en las sesiones recientes'));
-    for (const [name,count] of [...tools].sort((a,b) => b[1]-a[1])) {
-      if (name.toLowerCase().includes(query)) catalogList.append(element('p', name + ' · ' + count + ' llamadas', 'muted'));
-    }
-  }
-  if (!catalogList.childElementCount) catalogList.append(element('p','No encontré nada con ese filtro.', 'muted'));
+let catalogController;
+function mountCatalogController() {
+  if (catalogController) return catalogController;
+  /*__CATALOG__*/
+  catalogController = createCatalogController({
+    root: document.querySelector('#catalog'),
+    mountCatalog,
+    presentCatalog,
+    isActive: catalogView,
+    readContext: () => ({events: all, purpose: files.purpose?.text ?? '', etendo, clock}),
+    readGroup: () => new URLSearchParams(location.hash.slice(1)).get('group'),
+    navigateGroup: key => { location.hash = 'view=crew&group=' + key; },
+    fetch,
+    schedule: (callback, ms) => setInterval(callback, ms),
+    helpers: {element, mascot, icon, parseMarkdown, buildMarkdown},
+  });
+  return catalogController;
 }
 
 // costs:start
