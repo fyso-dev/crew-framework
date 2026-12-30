@@ -47,12 +47,18 @@ export function takeSettings(env = process.env) {
 
 // Only a private socket of this user that nobody serves can be replaced.
 async function claimSocket(path) {
-  const parent = statSync(realpathSync(dirname(path)))
-  const own = parent.uid === process.getuid() && !(parent.mode & 0o022)
-  if (!own && !(parent.uid === 0 && parent.mode & 0o1000)) throw new Error('Interfaz: el directorio del socket no es privado')
+  // Whoever can rename any of these directories could serve another socket there.
+  for (let parent = realpathSync(dirname(path)), child; parent !== child; child = parent, parent = dirname(parent)) {
+    const { uid, mode } = statSync(parent)
+    if (![0, process.getuid()].includes(uid) || (mode & 0o022 && !(mode & 0o1000))) {
+      throw new Error('Interfaz: el directorio del socket no es privado')
+    }
+  }
   const file = lstatSync(path, { throwIfNoEntry: false })
   if (!file) return
-  if (!file.isSocket() || file.uid !== process.getuid() || file.mode & 0o077 || await touchSocket(path)) {
+  if (!file.isSocket() || file.uid !== process.getuid() || file.mode & 0o077 || await touchSocket(path) ||
+      // Another server may have replaced it during the check.
+      lstatSync(path, { throwIfNoEntry: false })?.ino !== file.ino) {
     throw new Error('Interfaz: la ruta del socket ya está en uso')
   }
   unlinkSync(path)
@@ -104,9 +110,11 @@ export async function serveUi({ directory, root }, options) {
     if (available !== action) throw failure(409, 'El estado cambió y esa acción ya no corresponde.')
     console.log(new Date().toISOString() + ' ' + action + ' ' + id + ' por ' + user)
     const seen = events(directory, id).length
+    // Crew also records why it refused to start.
+    const started = () => events(directory, id).slice(seen).some(({ type }) => !['paused', 'interrupted', 'failed'].includes(type))
     try {
       if (action === 'pause') pauseRun(directory, id)
-      else await launch([action, id], { cwd: root, started: () => events(directory, id).length > seen })
+      else await launch([action, id], { cwd: root, started })
     } catch (error) {
       throw failure(409, error.message)
     }

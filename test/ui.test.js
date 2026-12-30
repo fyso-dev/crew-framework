@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { existsSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fixture } from '../test-support/request.js'
@@ -73,6 +73,32 @@ test('an administrator approves, pauses and resumes a task that outlives the ser
   assert.match((await next.call('/api/tasks/app-1/diff')).body.diff, /\+edited/)
 })
 
+test('an action that Crew refuses is not reported as accepted', async t => {
+  const f = fixture(t)
+  assert.equal(f.request('app-1').status, 0)
+  // The recorded contract no longer matches, so approving only records the refusal.
+  const path = join(f.root, '.git/crew-runs/app-1/state.json')
+  const state = JSON.parse(readFileSync(path, 'utf8'))
+  state.task.checks = [['true']]
+  writeFileSync(path, JSON.stringify(state))
+  const ui = await f.ui({ CREW_UI_APPROVALS: '1' })
+  assert.equal((await ui.call('/api/tasks/app-1/approve', { method: 'POST' })).status, 409)
+  assert.ok(!f.agents().some(agent => agent.role === 'worker'))
+})
+
+test('a run with other files never passes for the request it copies', async t => {
+  const f = fixture(t)
+  assert.equal(f.request('app-1').status, 0)
+  const path = join(f.root, '.git/crew-runs/app-1/state.json')
+  const state = JSON.parse(readFileSync(path, 'utf8'))
+  state.task.files = ['src/other.js']
+  writeFileSync(path, JSON.stringify(state))
+  const ui = await f.ui({ CREW_UI_APPROVALS: '1' })
+  const { body } = await ui.call('/api/tasks/app-1')
+  assert.deepEqual([body.action, body.plan], [null, null])
+  assert.equal((await ui.call('/api/tasks/app-1/approve', { method: 'POST' })).status, 409)
+})
+
 test('the page never shows or changes a run from another source', async t => {
   const f = fixture(t, { answer: 'null' })
   assert.equal(f.request('app-1').status, 1)
@@ -99,6 +125,10 @@ test('the page refuses unsafe settings and a socket in use', async t => {
   ]) {
     assert.equal((await f.ui(settings)).child.exitCode, 1, JSON.stringify(settings))
   }
+  // Whoever can rename a parent directory can replace the socket.
+  mkdirSync(join(f.temp, 'shared/crew'), { recursive: true, mode: 0o700 })
+  chmodSync(join(f.temp, 'shared'), 0o777)
+  assert.match((await f.ui({ CREW_UI_SOCKET: join(f.temp, 'shared/crew/ui.sock') })).output(), /no es privado/)
   writeFileSync(join(f.temp, 'ui.sock'), 'mine')
   assert.match((await f.ui()).output(), /en uso/)
   rmSync(join(f.temp, 'ui.sock'))

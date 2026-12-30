@@ -20,7 +20,7 @@ export function launch(args, { cwd, input, started }) {
     child.stdin.on('error', () => {})
     child.once('message', ({ accepted, error }) => accepted ? settle(resolve) : settle(reject, new Error(error)))
     child.once('error', () => settle(reject, new Error('No se pudo iniciar Crew')))
-    child.once('close', () => started?.() ? settle(resolve) : settle(reject, new Error('Crew terminó sin aceptar el pedido')))
+    child.once('close', () => started?.() ? settle(resolve) : settle(reject, new Error('Crew terminó sin iniciar la tarea. Revisá su estado.')))
     child.stdin.end(input)
     const poll = async () => {
       while (!settled) {

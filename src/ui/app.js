@@ -9,20 +9,21 @@ const states = { done: 'listo', active: 'en curso', failed: 'falló', pending: '
 const kinds = { plan: 'Plan', file: 'Archivo', check: 'Control', review: 'Revisión' }
 const $ = id => document.getElementById(id)
 
-let selected = decodeURIComponent(location.hash.slice(1))
+let selected = location.hash.slice(1)
 let data, task, changes, error, busy = false, painted = ''
 
 function node(tag, props = {}, ...children) {
   const item = document.createElement(tag)
   for (const [name, value] of Object.entries(props)) name in item ? item[name] = value : item.setAttribute(name, value)
-  item.append(...children.filter(child => child != null))
+  for (const child of children) if (child != null) item.append(child)
   return item
 }
 
 async function api(path, method = 'GET') {
   const response = await fetch('/api/tasks' + path, { method, headers: { 'X-Crew-Request': '1' } })
-  const body = await response.json().catch(() => ({}))
-  if (!response.ok) throw Object.assign(new Error(body.error ?? 'No se pudo completar.'), { status: response.status })
+  const body = await response.json().catch(() => null)
+  // An expired login can answer with its own page.
+  if (!response.ok || !body) throw Object.assign(new Error(body?.error ?? 'No se pudo completar.'), { status: response.status })
   return body
 }
 
@@ -54,12 +55,15 @@ function progress(blocks) {
     node('p', { className: 'soft' }, done + ' de ' + blocks.length + ' bloques listos'))
 }
 
+const maxLines = 5000
+
 function diffView({ diff, truncated }) {
+  const all = diff ? diff.replace(/\n$/, '').split('\n') : []
+  const lines = all.slice(0, maxLines)
   const kind = line => /^(\+\+\+|---|diff |index |@@)/.test(line) ? 'hunk' : line[0] === '+' ? 'added' : line[0] === '-' ? 'removed' : ''
   return node('section', {}, node('h3', {}, 'Cambios'),
-    truncated ? node('p', { className: 'soft' }, 'Se muestra solo el comienzo. Usá crew diff para verlos completos.') : null,
-    diff ? node('pre', { tabIndex: 0 }, ...diff.replace(/\n$/, '').split('\n').map(line => node('span', { className: kind(line) }, line)))
-      : node('p', {}, 'Sin cambios.'))
+    truncated || all.length > maxLines ? node('p', { className: 'soft' }, 'Se muestra solo el comienzo. Usá crew diff para verlos completos.') : null,
+    lines.length ? node('pre', { tabIndex: 0 }, ...lines.map(line => node('span', { className: kind(line) }, line))) : node('p', {}, 'Sin cambios.'))
 }
 
 const section = (title, content) => content && node('section', {}, node('h3', {}, title), content)
@@ -72,6 +76,8 @@ function renderDetail() {
       node('p', {}, 'Pedile una a un agente del proyecto o usá crew request en una terminal.'))
   }
   if (!task) return $('detail').replaceChildren(error ? node('p', { className: 'notice error' }, error) : 'Cargando…')
+  // The buttons keep the task they were drawn for, even if the selection moves.
+  const { task: id, action } = task
   const canAct = task.action && (task.action !== 'approve' || data.approvals)
   $('detail').replaceChildren(...[
     node('h2', {}, task.title ?? task.task),
@@ -84,8 +90,8 @@ function renderDetail() {
       ? 'Al aprobar, aceptás estos archivos, criterios y plan.'
       : 'Revisá los archivos, los criterios y el plan. Para aprobar, ejecutá en una terminal: crew approve ' + task.task) : null,
     node('div', { className: 'actions' },
-      canAct ? node('button', { type: 'button', disabled: busy, className: task.action === 'pause' ? '' : 'primary', onclick: () => act(task.action) }, actions[task.action]) : null,
-      task.hasChanges && task.attempt ? node('button', { type: 'button', disabled: busy, onclick: showChanges }, changes ? 'Actualizar cambios' : 'Ver cambios') : null,
+      canAct ? node('button', { type: 'button', disabled: busy, className: task.action === 'pause' ? '' : 'primary', onclick: () => act(id, action) }, actions[task.action]) : null,
+      task.hasChanges && task.attempt ? node('button', { type: 'button', disabled: busy, onclick: () => showChanges(id) }, changes ? 'Actualizar cambios' : 'Ver cambios') : null,
       /^https:\/\//.test(task.pr) ? node('a', { href: task.pr, target: '_blank', rel: 'noreferrer' }, 'Abrir PR') : null),
     changes ? diffView(changes) : null,
     section('Pedido', plain(task.goal)),
@@ -110,7 +116,7 @@ function select(id) {
   if (id === selected) return
   selected = id
   task = changes = error = undefined
-  history.replaceState(null, '', '#' + encodeURIComponent(id))
+  history.replaceState(null, '', '#' + id)
   render()
   refresh()
 }
@@ -118,25 +124,29 @@ function select(id) {
 async function refresh() {
   try {
     data = await api('')
-    if (!data.tasks.some(row => row.task === selected)) selected = data.tasks[0]?.task ?? ''
+    if (!data.tasks.some(row => row.task === selected)) {
+      selected = data.tasks[0]?.task ?? ''
+      task = changes = error = undefined
+      render()
+    }
     const id = selected
     const detail = id ? await api('/' + id) : undefined
     if (id !== selected) return
     task = detail
     $('connection').textContent = data.user
   } catch (failure) {
-    $('connection').textContent = failure.status === 403 ? 'Tu usuario no tiene permiso para ver Crew.' : 'Sin conexión con Crew. Reintentando…'
+    $('connection').textContent = failure.status === 403 ? 'Tu usuario no tiene permiso para ver Crew.' : 'Sin conexión con Crew. Reintentando… Si sigue, recargá la página.'
   }
   if (data) render()
 }
 
-async function perform(work) {
-  const id = selected
+async function perform(id, work) {
+  if (id !== selected || busy) return
   busy = true
   error = undefined
   render()
   try {
-    await work(id)
+    await work()
   } catch (failure) {
     if (id === selected) error = failure.message
   }
@@ -144,8 +154,8 @@ async function perform(work) {
   await refresh()
 }
 
-const act = action => perform(id => api('/' + id + '/' + action, 'POST'))
-const showChanges = () => perform(async id => {
+const act = (id, action) => perform(id, () => api('/' + id + '/' + action, 'POST'))
+const showChanges = id => perform(id, async () => {
   const result = await api('/' + id + '/diff')
   if (id === selected) changes = result
 })
