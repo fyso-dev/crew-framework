@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { runBlocks } from './defrag.js'
 import { events } from './events.js'
 import { launch } from './launch.js'
+import { pauseReasons } from './monitor.js'
 import { touchSocket } from './process-group.js'
 import { readRequests, requestedRun } from './request.js'
 import { pauseRun } from './supervisor.js'
@@ -82,7 +83,8 @@ export async function serveUi({ directory, root }, options) {
   const present = row => {
     const run = requestedRun(directory, row.task)
     const blocks = run ? runBlocks(events(directory, row.task)) : []
-    return { ...row, action: actionFor(run), hasChanges: Boolean(run?.workspaceReady), blocks }
+    const reason = run?.outcome?.message ?? pauseReasons[row.reason] ?? row.reason
+    return { ...row, reason, action: actionFor(run), hasChanges: Boolean(run?.workspaceReady), blocks }
   }
   // Every open page shares one read, which may also recover interrupted runs.
   let reading

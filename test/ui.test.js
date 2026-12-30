@@ -56,6 +56,7 @@ test('an administrator approves, pauses and resumes a task that outlives the ser
   assert.equal((await task()).action, 'pause')
   assert.equal((await post('pause')).status, 200)
   await f.until(async () => (await task()).status === 'paused')
+  assert.equal((await task()).reason, 'Pausa solicitada por el operador')
 
   assert.equal((await post('resume')).status, 200)
   await f.until(() => workers() === 2)

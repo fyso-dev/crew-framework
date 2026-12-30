@@ -20,7 +20,7 @@ const fs = require('node:fs')
 const dir = process.env.BLOCKS_TEST
 const scenario = process.env.BLOCKS_SCENARIO
 const trace = event => fs.appendFileSync(dir + '/trace', JSON.stringify(event) + '\n')
-const seen = () => fs.existsSync(dir + '/trace') ? fs.readFileSync(dir + '/trace', 'utf8').trim().split('\n').map(JSON.parse) : []
+const seen = () => fs.existsSync(dir + '/trace') ? fs.readFileSync(dir + '/trace', 'utf8').split('\n').slice(0, -1).map(JSON.parse) : []
 const until = async condition => {
   const end = Date.now() + 15000
   while (!condition()) {
@@ -124,12 +124,13 @@ if (process.env.BLOCKS_SCENARIO === 'common-failure' && !fs.readFileSync('a.txt'
       cwd: root, env: { ...env, BLOCKS_SCENARIO: scenario }, stdio: 'ignore',
     }),
     run: scenario => f.crew(scenario, ['run', join(temp, 'task.json')]),
-    trace: () => lines('trace').map(line => JSON.parse(line)),
+    // An agent can still be writing the last line.
+    trace: () => (existsSync(join(temp, 'trace')) ? readFileSync(join(temp, 'trace'), 'utf8') : '').split('\n').slice(0, -1).map(line => JSON.parse(line)),
     starts: () => f.trace().filter(event => event.role === 'start').map(event => event.id),
     roles: role => f.trace().filter(event => event.role === role).length,
     checks: name => lines('checks').filter(line => line === name).length,
     state: () => JSON.parse(readFileSync(join(runs, 'flow', 'state.json'), 'utf8')),
-    events: () => readFileSync(join(runs, 'flow.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)),
+    events: () => readFileSync(join(runs, 'flow.jsonl'), 'utf8').split('\n').slice(0, -1).map(line => JSON.parse(line)),
     child: id => JSON.parse(readFileSync(join(runs, 'flow', 'blocks', id, 'state.json'), 'utf8')),
     // Rewinds the records to the moment before Crew could confirm the dispatch.
     forgetLaunch(id) {

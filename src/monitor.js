@@ -31,7 +31,7 @@ function stageName(stage) {
 const stageEvents = {
   planning: 'planning', attempt: 'executing', verifying: 'verifying', reviewing: 'reviewing',
 }
-const pauseReasons = {
+export const pauseReasons = {
   operator: 'Pausa solicitada por el operador',
   'worker-spawn-failed': 'No se pudo iniciar el worker',
 }
