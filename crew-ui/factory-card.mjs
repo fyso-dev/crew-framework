@@ -39,7 +39,6 @@ export function factoryCard(item, {element, request, reload}) {
   const progress = [factory.stage && 'Etapa · ' + factoryName(factoryStages,factory.stage),factory.attempt && 'Intento · ' + factory.attempt,
     factory.usage.length && 'Consumo · ' + factoryUsage(factory.usage)].filter(value => value && !value.endsWith('· '))
   if (progress.length) box.append(element('small',progress.join(' · ')))
-  const waiting = factory.decisions.includes('approve')
   const list = (name, values) => {
     if (!values?.length) return
     const node = element('ul')
@@ -48,10 +47,11 @@ export function factoryCard(item, {element, request, reload}) {
   }
   list(factory.changedFiles ? 'Archivos cambiados' : 'Archivos que puede cambiar',factory.changedFiles ?? factory.files)
   list('Criterios',factory.criteria)
-  if (factory.plan) {
+  // Whoever approves reads the plan: it folds only after the decision.
+  if (factory.plan && factory.decisions.includes('approve')) box.append(element('h5','Plan'),element('pre',factory.plan))
+  else if (factory.plan) {
     const plan = element('details')
     plan.dataset.step = JSON.stringify(['factory-plan',item.task])
-    plan.open = waiting
     plan.append(element('summary','Plan'),element('pre',factory.plan))
     box.append(plan)
   }

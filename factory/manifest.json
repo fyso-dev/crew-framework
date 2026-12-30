@@ -1,7 +1,7 @@
 {
   "version": "0.2.0",
-  "commit": "5c57f77e1c01b74b3c728cb0b5dee117e152657b",
-  "package": "0b6d13d50fadab182018639cccf393a14c37f08b2865ff0b87a4ff35f0cf5292",
+  "commit": "c06540d1b9ece9c728c1fd087cbc113e00eb45e9",
+  "package": "dd91656feccdaf12a9d250b4b2bc061513b79f9a86933c2274a57bd7145ace64",
   "files": {
     "README.md": "9dd1830db5fdff2019c742f71e5bfc4f394f662c40eb29668656e94d09992730",
     "bin/crew.js": "f288a93f6baf88129f278dadef34983ee00bfc32e73f19742faa7f6ebc045c9b",
@@ -38,7 +38,7 @@
     "src/publication.js": "2402f06209abfcb952ada3502769c45c9780101cff83169f6902690bf69c5ff0",
     "src/queue.js": "e31d23a92a51f47e063fb70582e3a1317003797de6dfd1abe0d69d31635ff31c",
     "src/repair.js": "3f3d80517e053ed48915d8d9c9c7920ef15318f522d8d56b19940815aa9ccf62",
-    "src/request-output.js": "83307e8b14ce0a3135ff3cfacecc1e4b255805f4a150567bc4bdae6736333c9c",
+    "src/request-output.js": "f09299ae8912ac3195ef9d4704af6f046d55df7e8835f3642a8bc2ead0ffd90f",
     "src/request.js": "ec6acfb0dc8429fe06dc6690864e92f86386d8f6d9a8a05aebaa6f3547ad016a",
     "src/review.js": "3ea5254fa9ab7b1a65b476c6175a037748bbc8b8342b120f3d9148bc4a15f5cc",
     "src/run-state.js": "670a45bb53120cbbb8d0e20a9bb7ef08d3bd8de4582598e162f3519abb920749",

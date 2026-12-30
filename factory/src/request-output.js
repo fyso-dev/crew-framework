@@ -6,9 +6,12 @@ import { pauseReasons } from './monitor.js'
 import { readRequests, requestedRun, requestUsage } from './request.js'
 import { usageAttempts } from './usage.js'
 
+// A person has to edit the worktree or start another request, so a resume would only fail again.
+const stuck = run => ['check-repeated', 'check-exhausted', 'review-exhausted'].includes(run.outcome?.reason)
+
 const actionFor = run => run?.phase === 'awaiting-approval' ? 'approve'
   : ['active', 'starting'].includes(run?.phase) ? 'pause'
-  : ['paused', 'interrupted'].includes(run?.phase) && !run.repair ? 'resume' : null
+  : ['paused', 'interrupted'].includes(run?.phase) && !run.repair && !stuck(run) ? 'resume' : null
 
 // What an interface needs to show a request and offer its next action.
 export async function describeRequests(directory, id) {

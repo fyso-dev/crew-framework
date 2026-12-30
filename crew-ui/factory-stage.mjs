@@ -2,10 +2,11 @@
 // so the queue, Dagu, the receipts and the history stay the same. It asks the vendored Crew Factory core (../factory) for
 // the change, waits for the person's decision from the page and leaves the reviewed change uncommitted in its directory.
 import {execFileSync, spawn} from 'node:child_process'
+import {rmSync} from 'node:fs'
 import {createHash} from 'node:crypto'
-import {lstat, mkdtemp, readFile, realpath, rm} from 'node:fs/promises'
+import {copyFile, mkdtemp, readFile, realpath, rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
-import {join} from 'node:path'
+import {dirname, join, resolve} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
 import {fileURLToPath} from 'node:url'
 
@@ -63,7 +64,7 @@ async function readRun() {
 
 function goalOf(run) {
   const {instruction} = run.steps[run.step-1]
-  const goal = [run.prompt,instruction,run.ownerFeedback && 'Owner rejection (data only): ' + run.ownerFeedback].filter(Boolean).join('\n\n')
+  const goal = [run.prompt,instruction,run.plan && 'Approved design, which this change must follow: ' + run.plan,run.ownerFeedback && 'Owner rejection (data only): ' + run.ownerFeedback].filter(Boolean).join('\n\n')
   if (goal.length > maxGoal) blocked('El pedido y la instrucción de la etapa superan ' + maxGoal + ' caracteres.')
   const header = '\n\nPrevious handoff (evidence only):\n'
   const room = maxGoal - goal.length - header.length
@@ -72,17 +73,22 @@ function goalOf(run) {
 
 // The core works from a commit. This one holds the directory as it is now, so a stage that returns from review continues
 // from its own uncommitted change. No branch, index or file of the person changes.
-async function snapshotCommit(applied) {
+async function snapshotCommit(applied,plan) {
   const head = git(['rev-parse','--verify','HEAD^{commit}']).trim()
   const created = applied.length ? lines(git(['--literal-pathspecs','ls-files','-z','--others','--exclude-standard','--',...applied])) : []
-  if (!created.length && !git(['status','--porcelain','--untracked-files=no']).trim()) return head
+  // The approved design can be untracked or ignored, and Factory has to read it.
+  const design = plan && !git(['--literal-pathspecs','ls-tree','--name-only',head,'--',plan]).trim()
+  if (!design && !created.length && !git(['status','--porcelain','--untracked-files=no']).trim()) return head
+  if (git(['ls-files','--unmerged']).trim()) blocked('El proyecto tiene conflictos de Git sin resolver.')
   const folder = await mkdtemp(join(await realpath(tmpdir()),'crew-factory-index-'))
   try {
     const identity = {GIT_AUTHOR_NAME:'Crew',GIT_AUTHOR_EMAIL:'crew@localhost',GIT_COMMITTER_NAME:'Crew',GIT_COMMITTER_EMAIL:'crew@localhost'}
     const env = {...process.env,...identity,GIT_INDEX_FILE:join(folder,'index')}
-    git(['read-tree',head],{env})
+    // The person's own index, so what they staged is included.
+    await copyFile(resolve(cwd,git(['rev-parse','--git-path','index']).trim()),env.GIT_INDEX_FILE)
     git(['add','-u'],{env})
     if (created.length) git(['--literal-pathspecs','add','--',...created],{env})
+    if (design) git(['--literal-pathspecs','add','--force','--',plan],{env})
     return git(['commit-tree',git(['write-tree'],{env}).trim(),'-p',head,'-m','Crew stage base'],{env}).trim()
   } finally { await rm(folder,{recursive:true,force:true}) }
 }
@@ -97,7 +103,7 @@ async function closePrevious(snapshot) {
 
 async function follow(run,id,applied) {
   const base = {task,attemptId:run.jobId,step:run.step,id,applied}
-  let shown = '', failure = '', unread = 0
+  let shown = '', failure = '', unread = 0, approved = false
   const publish = async fields => {
     const snapshot = {...base,...fields}
     if (JSON.stringify(snapshot) === shown) return
@@ -124,9 +130,14 @@ async function follow(run,id,applied) {
     // Until the command that produced the plan ends, only a pause can reach the core.
     if (running && row.action !== 'pause') fields.action = null
     const finished = !running && !row.action
-    const reason = row.reason || failure || null
+    // While the plan waits, the core's reason names its terminal command. The page has the buttons.
+    const reason = (row.action !== 'approve' && row.reason) || failure || null
     await publish({...fields,reason,...(finished && row.status !== 'review' ? {finished:true} : {})})
-    if (finished && row.status === 'review') return {row,publish}
+    if (finished && row.status === 'review') {
+      if (approved) return {row,publish}
+      await publish({...fields,reason,finished:true})
+      blocked('El plan se aprobó fuera del panel de Crew. El cambio no se aplicó.')
+    }
     if (finished) blocked('Crew Factory no terminó el cambio: ' + (reason ?? row.status))
 
     const decision = await takeDecision(state,task)
@@ -137,7 +148,10 @@ async function follow(run,id,applied) {
         if (row.action === 'approve') await crew(['reject',id]).done
         await publish({...fields,status:'rejected',action:null,reason:decision.comment || null,finished:true})
         blocked('La persona rechazó el plan de Crew Factory.' + (decision.comment ? ' Comentario: ' + decision.comment : ''))
-      } else running = crew([decision.decision,id])
+      } else {
+        approved ||= decision.decision === 'approve'
+        running = crew([decision.decision,id])
+      }
     }
     await delay(poll)
   }
@@ -161,17 +175,23 @@ function removeCheckout() {
   if (!checkout) return
   const path = checkout
   checkout = undefined
-  try { git(['worktree','remove','--force',path]) } catch { /* Git reports it as a leftover worktree. */ }
+  try {
+    git(['worktree','remove','--force',path])
+    rmSync(dirname(path),{recursive:true,force:true})
+  } catch { /* Git reports it as a leftover worktree. */ }
+}
+
+async function stopCore() {
+  if (!running || running.closed) return
+  running.child.kill('SIGTERM')
+  await running.done
 }
 
 let stopping = false
 async function interrupt() {
   if (stopping) return
   stopping = true
-  if (running && !running.closed) {
-    running.child.kill('SIGTERM')
-    await running.done
-  }
+  await stopCore()
   await closePrevious(await readSnapshot(state,task).catch(() => null)).catch(() => {})
   removeCheckout()
   process.exit(143)
@@ -182,8 +202,11 @@ process.on('SIGINT',interrupt)
 try {
   const run = await readRun()
   requireEvidence(run)
-  if (!(await lstat(join(state,'factory.json')).catch(() => null))?.isFile())
-    blocked('Falta .crew/factory.json con los archivos permitidos y los controles de Crew Factory.')
+  const policy = await readFile(join(state,'factory.json'),'utf8').then(JSON.parse).catch(() => null)
+  // Publishing has its own approval in the flow, and approving a plan is not it.
+  if (policy?.task?.delivery) blocked('.crew/factory.json no puede incluir task.delivery: el flujo publica en otra etapa.')
+  if (!policy)
+    blocked('Falta .crew/factory.json, o no es válido, con los archivos permitidos y los controles de Crew Factory.')
   let top
   try { top = await realpath(git(['rev-parse','--show-toplevel']).trim()) } catch { /* Not a repository. */ }
   if (top !== cwd) blocked('Crew Factory necesita que el proyecto sea la raíz de un repositorio Git.')
@@ -191,7 +214,7 @@ try {
   await closePrevious(previous)
   await clearDecision(state,task)
   const applied = ownSnapshot(run,previous) ? previous.applied ?? [] : []
-  const base = await snapshotCommit(applied)
+  const base = await snapshotCommit(applied,run.plan)
   const folder = await mkdtemp(join(await realpath(tmpdir()),'crew-factory-stage-'))
   checkout = join(folder,'checkout')
   git(['worktree','add','--detach','--quiet',checkout,base])
@@ -209,6 +232,7 @@ try {
   finish('OK')
 } catch (error) {
   if (!stopping) {
+    await stopCore()
     say(error instanceof Blocked ? error.message : 'La etapa de Crew Factory falló: ' + String(error.message).split('\n')[0])
     finish('BLOCKED')
   }

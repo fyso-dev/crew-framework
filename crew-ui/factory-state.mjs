@@ -41,7 +41,12 @@ export const clearDecision = (state,task) => rm(decisionFile(state,task),{force:
 
 export async function takeDecision(state,task) {
   const path = decisionFile(state,task)
-  const decision = await readOptional(path).catch(() => null)
+  let decision = null
+  try {
+    decision = await readOptional(path)
+    // Nothing to remove. A decision saved after this read stays for the next one.
+    if (!decision) return null
+  } catch { /* An unreadable file never blocks the next decision. */ }
   await rm(path,{force:true})
   return decision
 }

@@ -13,6 +13,7 @@ import {fileURLToPath} from 'node:url'
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {fileHashes} from '../tools/vendor-factory.mjs'
 import {advanceFlows, decideFactory, flowViews, retryFlow, startFlow} from './flows.mjs'
+import {saveDecision, takeDecision} from './factory-state.mjs'
 import {createDispatcher, runDue} from './scheduler.mjs'
 
 const crewCli = fileURLToPath(new URL('../crew.mjs',import.meta.url))
@@ -27,7 +28,7 @@ let prompt = ''
 process.stdin.setEncoding('utf8').on('data',text => { prompt += text }).on('end',async () => {
   const role = prompt.startsWith('Propose the scope') ? 'scope' : prompt.startsWith('Review this checked candidate') ? 'reviewer'
     : process.argv.includes('read-only') ? 'planner' : 'worker'
-  fs.appendFileSync(dir + '/agents.log',JSON.stringify({role,prompt,files:fs.readdirSync('.'),list:fs.readFileSync('src/list.txt','utf8')}) + '\n')
+  fs.appendFileSync(dir + '/agents.log',JSON.stringify({role,prompt,files:fs.readdirSync('.'),src:fs.readdirSync('src'),list:fs.readFileSync('src/list.txt','utf8')}) + '\n')
   while (role === 'worker' && fs.existsSync(dir + '/hold')) await new Promise(done => setTimeout(done,20))
   if (role === 'worker') {
     fs.appendFileSync('src/list.txt','edited\n')
@@ -82,6 +83,7 @@ async function project(t,{steps = [dev],flowPolicy = {}} = {}) {
   const view = async () => (await flowViews(state))[0]
   return {
     root, workspace, state, git, view,
+    core:(...args) => execFileSync(process.execPath,[join(vendored,'bin/crew.js'),...args],{cwd:workspace,env,stdio:'pipe'}),
     start:(prompt = 'Add the item to the list') => startFlow({workspace,state,flow:'delivery',task,prompt}),
     async dispatch() {
       const errors = [], launch = createDispatcher({workspace,state,env})
@@ -165,6 +167,8 @@ test('a Factory stage waits for the plan approval, can pause, and leaves the rev
 test('a rejected plan stops the stage, and its retry starts from the comment and the uncommitted work', async t => {
   const p = await project(t)
   await appendFile(join(p.workspace,'src/list.txt'),'uncommitted\n')
+  await writeFile(join(p.workspace,'src/staged.txt'),'staged')
+  p.git('add','src/staged.txt')
   await p.start()
   await p.dispatch()
   await p.decide(await p.offers('approve'),'reject',{comment:'Use another item'})
@@ -179,6 +183,7 @@ test('a rejected plan stops the stage, and its retry starts from the comment and
   const proposal = (await p.agents()).filter(agent => agent.role === 'scope').at(-1)
   assert.match(proposal.prompt,/Use another item/)
   assert.equal(proposal.list,'base\nuncommitted\n')
+  assert.ok(proposal.src.includes('staged.txt'))
   // A change made meanwhile to the same lines is never overwritten.
   await writeFile(join(p.workspace,'src/list.txt'),'other\n')
   await p.decide(again,'approve')
@@ -188,12 +193,42 @@ test('a rejected plan stops the stage, and its retry starts from the comment and
   await assert.rejects(p.read('src/new.txt'),{code:'ENOENT'})
 })
 
-test('a stage that Factory cannot serve blocks before any agent runs', async t => {
-  const p = await project(t,{flowPolicy:{strict:true,requiredEvidence:{dev:['commit']}}})
+test('a plan approved outside the page never reaches the project', async t => {
+  const p = await project(t)
   await p.start()
   await p.dispatch()
-  assert.equal((await p.settle()).status,'blocked')
-  await assert.rejects(p.agents(),{code:'ENOENT'})
+  const {factory} = await p.offers('approve')
+  p.core('approve',factory.id)
+  const stopped = await p.settle()
+  assert.equal(stopped.status,'blocked')
+  assert.equal(await p.read('src/list.txt'),'base\n')
+})
+
+test('a decision saved while the stage polls is never lost', async t => {
+  const state = await mkdtemp(join(tmpdir(),'crew-factory-decision-'))
+  t.after(() => rm(state,{recursive:true,force:true}))
+  for (let n = 0; n < 200; n++) {
+    let taken = null
+    const poll = (async () => { while (!taken) taken = await takeDecision(state,task) })()
+    await saveDecision(state,task,{attemptId:String(n)})
+    await Promise.race([poll,delay(2000)])
+    assert.equal(taken?.attemptId,String(n))
+  }
+})
+
+test('a stage that Factory cannot serve blocks before any agent runs', async t => {
+  for (const [options,policy] of [
+    [{flowPolicy:{strict:true,requiredEvidence:{dev:['commit']}}}],
+    // Approving a plan is not a permission to publish.
+    [{},{delivery:{repository:'example/demo',title:'Change'}}],
+  ]) {
+    const p = await project(t,options)
+    if (policy) await writeFile(join(p.state,'factory.json'),JSON.stringify({task:{scope:{allow:['src/**']},checks:[['true']],...policy}}))
+    await p.start()
+    await p.dispatch()
+    assert.equal((await p.settle()).status,'blocked')
+    await assert.rejects(p.agents(),{code:'ENOENT'})
+  }
 })
 
 test('the factory engine refuses what it would ignore', async t => {
