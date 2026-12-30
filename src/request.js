@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { proposeWithCodex } from './codex.js'
 import { hasEvents, ownerIsLive, runIds } from './events.js'
 import { taskPolicy } from './inbox.js'
@@ -76,8 +77,11 @@ const taskTitle = ({ title, goal }) => title + '\nRequest: ' + goal
 // Another source can use the same ID after a request that never created its run.
 function ownRun(directory, id, request) {
   const run = runState(directory, id).read()
-  return run && request?.title && run.workspace?.base === request.base && run.task?.title === taskTitle(request) ? run : null
+  return run && request?.title && run.workspace?.base === request.base && run.task?.title === taskTitle(request) &&
+    isDeepStrictEqual([run.task.files, run.task.workflow?.criteria], [request.files, request.criteria]) ? run : null
 }
+
+export const requestedRun = (directory, id) => ownRun(directory, id, runState(requestDirectory(directory), id).read())
 
 async function requestStatus(directory, id) {
   const requests = requestDirectory(directory)

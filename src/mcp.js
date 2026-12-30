@@ -1,11 +1,9 @@
-import { fork } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
-import { fileURLToPath } from 'node:url'
+import { launch } from './launch.js'
 import { maxGoal, readRequests, validateGoal } from './request.js'
 import { validateId } from './run-state.js'
 
-const cli = fileURLToPath(new URL('../bin/crew.js', import.meta.url))
 const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']
 const id = { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$' }
 
@@ -28,28 +26,6 @@ const tools = [{
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
 }]
 
-// The request outlives this server, which ends with the session of its client.
-function launch({ root, config, task, goal }) {
-  return new Promise((resolve, reject) => {
-    const child = fork(cli, ['request', config, task, '-'], {
-      cwd: root, detached: true, stdio: ['pipe', 'ignore', 'ignore', 'ipc'],
-    })
-    let settled = false
-    const settle = (action, value) => {
-      if (settled) return
-      settled = true
-      if (child.connected) child.disconnect()
-      child.unref()
-      action(value)
-    }
-    child.stdin.on('error', () => {})
-    child.once('message', ({ accepted, error }) => accepted ? settle(resolve) : settle(reject, new Error(error)))
-    child.once('error', () => settle(reject, new Error('No se pudo iniciar Crew')))
-    child.once('exit', () => settle(reject, new Error('Crew terminó sin aceptar el pedido')))
-    child.stdin.end(goal)
-  })
-}
-
 async function call({ directory, root, config }, { name, arguments: input = {} }) {
   const tool = tools.find(item => item.name === name)
   const { properties, required = [] } = tool.inputSchema
@@ -64,7 +40,7 @@ async function call({ directory, root, config }, { name, arguments: input = {} }
     if (task !== undefined && !rows.length) throw new Error('No hay un pedido con esa clave')
     return { tasks: rows }
   }
-  await launch({ root, config, task, goal: validateGoal(input.goal) })
+  await launch(['request', config, task, '-'], { cwd: root, input: validateGoal(input.goal) })
   return { task, status: 'scoping', next: 'Consultá crew_status. Una persona debe aprobar el alcance y el plan.' }
 }
 
