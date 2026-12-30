@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -86,33 +85,6 @@ console.log(JSON.stringify(await readRequests(process.argv[1], process.argv[2]))
         await delay(20)
       }
       assert.fail('Timed out')
-    },
-    async ui(settings = {}) {
-      const socket = join(temp, 'ui.sock')
-      const child = spawn(process.execPath, [cli, 'ui'], {
-        cwd: root, stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...env, CREW_UI_SOCKET: socket, CREW_UI_ORIGIN: 'https://crew.example.test', CREW_UI_ADMIN_USERS: 'alice', ...settings },
-      })
-      children.push(child)
-      let output = ''
-      for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', text => { output += text })
-      await this.until(() => output.includes('Interfaz lista') || child.exitCode !== null)
-      return {
-        child, socket, output: () => output,
-        call: (path, { method = 'GET', headers = {} } = {}) => new Promise((resolve, reject) => {
-          request({ socketPath: socket, path, method, headers: {
-            host: 'crew.example.test', 'remote-user': 'alice',
-            ...(method === 'POST' && { origin: 'https://crew.example.test', 'x-crew-request': '1' }), ...headers,
-          } }, response => {
-            let text = ''
-            response.setEncoding('utf8').on('data', part => { text += part })
-            response.on('end', () => resolve({
-              status: response.statusCode, headers: response.headers, text,
-              body: response.headers['content-type'].startsWith('application/json') ? JSON.parse(text) : null,
-            }))
-          }).on('error', reject).end()
-        }),
-      }
     },
     mcp() {
       const child = spawn(process.execPath, [cli, 'mcp', join(temp, 'project.json')], { cwd: root, env, stdio: ['pipe', 'pipe', 'pipe'] })

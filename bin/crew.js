@@ -26,8 +26,6 @@ Uso: crew [-C <ruta>] <comando>
                      Siempre espera que una persona apruebe con crew approve <id>
                      Con - como objetivo, lo lee de la entrada estándar
   mcp <proyecto.json>  Servir pedidos y su estado por MCP (stdio), sin permiso para aprobar
-  ui                 Servir los pedidos en una página, detrás de un proxy con login
-                     Se configura con variables CREW_UI_*. Aprobar está desactivado salvo CREW_UI_APPROVALS=1
   inbox <proyecto.json> [--once]  Importar issues a la cola local
                      Lee el JSON una vez al iniciar. Reiniciá para aplicar cambios.
                      Sin --once, espera 60 s después de cada pasada
@@ -110,7 +108,7 @@ async function main(args) {
   }
   const arity = new Map([
     ['run', [2]], ['status', [1]], ['usage', [1, 2, 3, 4]], ['watch', [1, 2, 3]], ['monitor', [1, 2]], ['pause', [2]],
-    ['request', [4]], ['mcp', [2]], ['ui', [1]], ['inbox', [2, 3]], ['queue', [2, 3, 4]], ['steer', [3]], ['resume', [2]], ['approve', [2]], ['publish', [2]], ['repair', [2, 3]], ['diff', [2]],
+    ['request', [4]], ['mcp', [2]], ['inbox', [2, 3]], ['queue', [2, 3, 4]], ['steer', [3]], ['resume', [2]], ['approve', [2]], ['publish', [2]], ['repair', [2, 3]], ['diff', [2]],
   ])
   const invalidWatch = command === 'watch' && (input?.startsWith('-') ||
     (args.length === 3 && (!input || instruction !== '--details')))
@@ -144,10 +142,6 @@ async function main(args) {
     const { startMonitor } = await import('../src/monitor.js')
     process.exitCode = await startMonitor({ root, directory }, reconcile)
     return
-  }
-  if (command === 'ui') {
-    const { serveUi, takeSettings } = await import('../src/ui.js')
-    return serveUi({ directory, root }, takeSettings())
   }
   if (command === 'mcp') {
     // The standard output carries only protocol messages.
