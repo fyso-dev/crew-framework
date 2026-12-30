@@ -760,14 +760,11 @@ export async function decideFactory({state,task,attemptId,id,digest,decision,com
     const shown = await factoryView(state,run)
     if (!shown?.decisions.includes(decision) || shown.attemptId !== attemptId || shown.id !== id || shown.digest !== digest) conflict()
     const note = redact(comment.trim())
-    try { await saveDecision(state,task,{attemptId,id,digest,decision,comment:note}) }
-    catch (error) {
-      if (error.code === 'EEXIST') conflict()
-      throw error
-    }
+    // History first: the stage never acts on a decision nobody can trace.
     record(run,'factory-' + decision,note,'local-ui')
     if (person) run.timeline.at(-1).person = person
     await writeJson(file(state,task),run)
+    await saveDecision(state,task,{attemptId,id,digest,decision,comment:note})
     return {task,decision}
   })
 }

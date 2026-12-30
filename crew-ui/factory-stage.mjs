@@ -4,7 +4,7 @@
 import {execFileSync, spawn} from 'node:child_process'
 import {rmSync} from 'node:fs'
 import {createHash} from 'node:crypto'
-import {copyFile, mkdtemp, readFile, realpath, rm} from 'node:fs/promises'
+import {copyFile, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {dirname, join, resolve} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
@@ -88,7 +88,7 @@ async function snapshotCommit(applied,plan) {
     await copyFile(resolve(cwd,git(['rev-parse','--git-path','index']).trim()),env.GIT_INDEX_FILE)
     git(['add','-u'],{env})
     if (created.length) git(['--literal-pathspecs','add','--',...created],{env})
-    if (design) git(['--literal-pathspecs','add','--force','--',plan],{env})
+    if (plan) git(['--literal-pathspecs','add','--force','--',plan],{env})
     return git(['commit-tree',git(['write-tree'],{env}).trim(),'-p',head,'-m','Crew stage base'],{env}).trim()
   } finally { await rm(folder,{recursive:true,force:true}) }
 }
@@ -101,7 +101,7 @@ async function closePrevious(snapshot) {
   if (row?.action === 'pause') await crew(['pause',snapshot.id]).done
 }
 
-async function follow(run,id,applied) {
+async function follow(run,id,applied,policy) {
   const base = {task,attemptId:run.jobId,step:run.step,id,applied}
   let shown = '', failure = '', unread = 0, approved = false
   const publish = async fields => {
@@ -111,7 +111,7 @@ async function follow(run,id,applied) {
     await writeSnapshot(state,snapshot)
   }
   await publish({status:'scoping'})
-  running = crew(['request',join(state,'factory.json'),id,'-'],{input:goalOf(run)})
+  running = crew(['request',policy,id,'-'],{input:goalOf(run)})
   for (;;) {
     const ended = running?.closed ? await running.done : null
     if (ended) {
@@ -177,8 +177,8 @@ function removeCheckout() {
   checkout = undefined
   try {
     git(['worktree','remove','--force',path])
-    rmSync(dirname(path),{recursive:true,force:true})
   } catch { /* Git reports it as a leftover worktree. */ }
+  rmSync(dirname(path),{recursive:true,force:true})
 }
 
 async function stopCore() {
@@ -217,9 +217,12 @@ try {
   const base = await snapshotCommit(applied,run.plan)
   const folder = await mkdtemp(join(await realpath(tmpdir()),'crew-factory-stage-'))
   checkout = join(folder,'checkout')
+  // The core reads the policy checked above, whatever happens to the project's file meanwhile.
+  const pinned = join(folder,'policy.json')
+  await writeFile(pinned,JSON.stringify(policy),{mode:0o600})
   git(['worktree','add','--detach','--quiet',checkout,base])
   const id = 'flow-' + createHash('sha256').update(task).digest('hex').slice(0,8) + '-' + run.jobId
-  const {row,publish} = await follow(run,id,applied)
+  const {row,publish} = await follow(run,id,applied,pinned)
   await apply(id)
   const {task:_,time:__,...fields} = row
   await publish({...fields,finished:true,applied:[...new Set([...applied,...row.changedFiles ?? []])]})
