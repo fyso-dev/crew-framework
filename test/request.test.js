@@ -203,7 +203,7 @@ test('a base that moves during the proposal is reported as a failure', async t =
 })
 
 test('a locked proposal worktree is kept until the operator unlocks it', async t => {
-  const f = fixture(t)
+  const f = fixture(t, { answer: 'null' })
   writeFileSync(join(f.temp, 'hold'), '')
   const mcp = f.mcp()
   await mcp.tool('crew_start', { task: 'app-1', goal: 'Add an item' })
@@ -216,6 +216,7 @@ test('a locked proposal worktree is kept until the operator unlocks it', async t
   assert.match(f.request('app-1').stderr, /worktree/)
   assert.ok(existsSync(join(cwd, 'src/catalogo.js')))
   f.git('worktree', 'unlock', cwd)
+  writeFileSync(join(f.temp, 'answer'), JSON.stringify(proposal))
   assert.equal(f.request('app-1').status, 0)
   assert.ok(!existsSync(cwd))
 })
