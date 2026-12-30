@@ -20,7 +20,10 @@
 .operator-job[data-view=turn]:first-child { border-top:0; }
 .operator-job[data-view=turn] .operator-job-head { margin:4px 0; }
 /* Level 1: thread rows (operator channel and ticket view) */
-#operator-jobs, .thread-list { display:flex; flex-direction:column; }
+#operator-jobs, #narrative-pane .factory-session-record > summary::before { display:none; }
+.factory-session-body { padding:8px 12px 12px; overflow-wrap:anywhere; }
+.factory-session-body pre { margin:6px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; }
+.thread-list { display:flex; flex-direction:column; }
 #operator-widget #operator-jobs { margin:0 -12px; }
 #feed .tool-group .activity.tool:last-child { border-bottom:0; }
 .thread-row { display:grid; gap:4px; width:100%; min-width:0; box-sizing:border-box; padding:8px 12px; border:0; border-bottom:1px solid var(--fy-line); border-radius:0; background:transparent; color:var(--fy-body); font:inherit; font-size:12px; line-height:16px; text-align:left; text-decoration:none; cursor:pointer; }
