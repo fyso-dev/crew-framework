@@ -148,6 +148,8 @@ function flowRunRow(item,serial,known) {
   if (!flowOpen.has(key)) flowOpen.set(key,item.status === 'approval');
   const stage = item.steps[item.step - 1];
   const total = item.steps.length;
+  const factoryOnly = item.steps.every(step => step.engine === 'factory');
+  const showFactory = stage?.engine === 'factory' || factoryOnly;
   const card = element('article',undefined,'card flow-compact flow-run');
   card.dataset.status = item.status;
   card.dataset.task = item.task;
@@ -165,14 +167,21 @@ function flowRunRow(item,serial,known) {
   template.title = 'Plantilla · ' + item.flow;
   const progress = element('div',undefined,'run-prog');
   const done = item.status === 'completed';
-  const label = element('span');
-  label.append(element('b',(done ? total : item.step) + '/' + total),' ' + (done ? 'Completado' : stage ? flowStageName(stage.status) + (stage.agent ? ' · ' + stage.agent : '') : 'Paso ' + item.step));
-  label.title = label.textContent;
-  const bar = element('div',undefined,'run-bar');
-  bar.dataset.status = item.status;
-  bar.setAttribute('aria-hidden','true');
-  item.steps.forEach((_,index) => bar.append(element('i',undefined,done || index < item.step - 1 ? 'done' : index === item.step - 1 ? 'now' : '')));
-  progress.append(label,bar);
+  if (showFactory) {
+    const stages = element('ol',undefined,'run-factory-stages');
+    stages.setAttribute('aria-label','Etapas de Crew Factory');
+    stages.append(...factoryStageEntries(factoryFlowProgress(item.factory,item.status),element));
+    progress.append(stages);
+  } else {
+    const label = element('span');
+    label.append(element('b',(done ? total : item.step) + '/' + total),' ' + (done ? 'Completado' : stage ? flowStageName(stage.status) + (stage.agent ? ' · ' + stage.agent : '') : 'Paso ' + item.step));
+    label.title = label.textContent;
+    const bar = element('div',undefined,'run-bar');
+    bar.dataset.status = item.status;
+    bar.setAttribute('aria-hidden','true');
+    item.steps.forEach((_,index) => bar.append(element('i',undefined,done || index < item.step - 1 ? 'done' : index === item.step - 1 ? 'now' : '')));
+    progress.append(label,bar);
+  }
   const tone = item.status === 'running' ? 'soft' : flowTones[item.status] ?? '';
   const status = element('span',flowStates[item.status] ?? item.status,'pill' + (tone ? ' ' + tone : ''));
   const when = element('span',flowAgo(item.updatedAt ?? item.createdAt),'run-when');
@@ -223,7 +232,7 @@ function flowRunRow(item,serial,known) {
   body.append(element('small',['Sesión · ' + item.session,version + ' · ' + flowVersionLabel(item.version),
     'Creación · ' + flowDate(item.createdAt),'Actualización · ' + flowDate(item.updatedAt)].filter(Boolean).join(' · ')));
   const changedAfter = Array.isArray(item.after) && JSON.stringify(item.after) !== JSON.stringify(flowAfter?.[item.flow] ?? Object.keys(completionNames));
-  if (historical || !item.version || changedAfter) {
+  if (!factoryOnly && (historical || !item.version || changedAfter)) {
     const frozen = element('details');
     frozen.dataset.step = JSON.stringify(['frozen',item.task]);
     frozen.append(element('summary','Diagrama usado en esta ejecución'),flowDiagram(item.steps,item.task,item.step,item.after));

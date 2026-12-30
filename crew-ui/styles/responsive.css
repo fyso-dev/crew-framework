@@ -33,7 +33,7 @@
   main > .split, main > #flows, main > #project-status, main > #board, main > #actions, main > #progress, main > #improve, main > #optimization, main > #costs, main > #catalog { flex:none; min-height:auto; }
   #flows,#project-status,#board,#actions,#progress,#improve,#optimization,#costs,#catalog { overflow:visible; }
   main:has(> #conversations:not([hidden])) > #conversations { flex:1 1 auto; min-height:320px; }
-  .stage-line li:not([data-current]), .stage-line li + li::before { display:none; }
+  .stage-line:not(.run-factory-stages) li:not([data-current]), .stage-line li + li::before { display:none; }
   .stage-line:not(:has(li[data-current])) li:last-child { display:flex; }
   .stage-count { display:block; }
   #ticket-notice { gap:6px; padding:8px 12px; }

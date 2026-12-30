@@ -198,6 +198,9 @@ function flowTemplateCard(name,steps,serial) {
   const card = element('article',undefined,'card flow-compact');
   const key = 't:' + name;
   const bodyId = 'flow-tpl-body-' + serial;
+  const visibleSteps = steps.flatMap((step,index) => step.engine === 'factory'
+    ? factoryFlowStages.map(([,label]) => ({step,index,label}))
+    : [{step,index,label:flowStageName(step.status)}]);
   const usage = flowUsage(name);
   const version = flowVersions[name];
   const header = element('h3',undefined,'tpl-head');
@@ -210,7 +213,7 @@ function flowTemplateCard(name,steps,serial) {
   ver.title = 'Versión actual · ' + flowVersionLabel(version);
   const marker = element('span',undefined,'flow-toggle');
   marker.setAttribute('aria-hidden','true');
-  toggle.append(marker,element('span',name,'tpl-name'),element('span',steps.length + (steps.length === 1 ? ' paso' : ' pasos'),'tpl-meta'),ver,when);
+  toggle.append(marker,element('span',name,'tpl-name'),element('span',visibleSteps.length + (visibleSteps.length === 1 ? ' etapa' : ' etapas'),'tpl-meta'),ver,when);
   header.append(toggle);
   card.append(header);
   if (flowPolicy?.allowedPaths && !flowPolicy.allowedPaths.some(path => path.length === steps.length && path.every((status,index) => status === steps[index].status)))
@@ -218,13 +221,13 @@ function flowTemplateCard(name,steps,serial) {
   card.append(usage.info);
   const stepper = element('ol',undefined,'flow-stepper');
   stepper.setAttribute('aria-label','Pasos de ' + name);
-  const chips = steps.map((step,index) => {
+  const chips = visibleSteps.map(({step,label},index) => {
     const item = element('li');
     const chip = element('button',undefined,'step-chip');
     chip.type = 'button';
     chip.setAttribute('aria-controls',bodyId);
-    chip.title = flowStageName(step.status) + ' · ' + step.agent;
-    chip.append(element('span',index + 1,'n'),element('span',flowStageName(step.status),'t'));
+    chip.title = label + (step.engine === 'factory' ? ' · Crew Factory' : ' · ' + step.agent);
+    chip.append(element('span',index + 1,'n'),element('span',label,'t'));
     item.append(chip);
     stepper.append(item);
     return chip;
@@ -242,20 +245,23 @@ function flowTemplateCard(name,steps,serial) {
   let shown = -1;
   const sync = () => {
     const open = flowOpen.get(key) === true;
-    const selected = Math.min(flowStepChoice.get(key) ?? 0,steps.length - 1);
+    const selected = Math.min(flowStepChoice.get(key) ?? 0,visibleSteps.length - 1);
     body.hidden = !open;
     toggle.setAttribute('aria-expanded',String(open));
     marker.setAttribute('aria-expanded',String(open));
     chips.forEach((chip,index) => chip.setAttribute('aria-expanded',String(open && index === selected)));
     if (open && shown !== selected) {
-      detail.replaceChildren(flowStepDetail(steps[selected],selected,steps));
+      const {step,index,label} = visibleSteps[selected];
+      detail.replaceChildren(step.engine === 'factory'
+        ? element('strong',label + ' · Crew Factory')
+        : flowStepDetail(step,index,steps));
       shown = selected;
     }
   };
   toggle.onclick = () => { flowOpen.set(key,flowOpen.get(key) !== true); sync(); };
   chips.forEach((chip,index) => chip.onclick = () => {
     const open = flowOpen.get(key) === true;
-    const selected = Math.min(flowStepChoice.get(key) ?? 0,steps.length - 1);
+    const selected = Math.min(flowStepChoice.get(key) ?? 0,visibleSteps.length - 1);
     if (open && selected === index) flowOpen.set(key,false);
     else { flowOpen.set(key,true); flowStepChoice.set(key,index); }
     sync();

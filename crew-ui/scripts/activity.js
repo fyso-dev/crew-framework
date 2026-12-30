@@ -5,6 +5,49 @@ function formatTime(value) {
 }
 
 const narrativeParts = new WeakMap();
+const factoryConversationNodes = new Map();
+function renderFactoryConversation() {
+  const panel = document.querySelector('#factory-conversation');
+  const item = selected && flows?.find(run => run.task === taskKey(selected));
+  const sessions = item?.factory ? factoryConversationSessions(item) : [];
+  panel.hidden = !sessions.length;
+  const view = sessions.map(session => {
+    const readable = (session.sessionIds ?? []).filter(id =>
+      all.some(event => event.marker && event.sessionId === id && taskKey(event.session) === item.task));
+    const reply = all.findLast(event => readable.includes(event.sessionId) && event.type === 'message' && event.agent !== 'Usuario');
+    return {...session,readable,reply:reply?.text};
+  });
+  sync(panel,view,factoryConversationNodes,'',session => {
+    const card = element('article',undefined,'reply factory-session');
+    const copy = element('div',undefined,'reply-copy');
+    const meta = element('div',undefined,'meta');
+    meta.append(element('strong',session.agent),element('small',[
+      session.execution && 'Ejecución ' + session.execution,session.attempt && 'Intento ' + session.attempt,session.model,formatTime(session.time),
+    ].filter(Boolean).join(' · ')));
+    copy.append(meta);
+    const statuses = {completed:'Completado','changes-requested':'Cambios solicitados',approved:'Aprobado'};
+    if (session.status) copy.append(element('small',statuses[session.status] ?? session.status,'muted'));
+    if (session.reply || session.lines.length) copy.append(messageBody(session.reply ?? session.lines.join('\n\n')));
+    for (const id of session.readable) {
+      const link = element('a','Abrir conversación','thread-link');
+      link.href = '#' + new URLSearchParams({ticket:item.task,session:id});
+      copy.append(link);
+    }
+    if (session.technical.length) {
+      const details = element('details');
+      const summary = element('summary','Registro técnico');
+      const code = element('code',session.technical.join('\n'));
+      const block = element('pre');
+      block.append(code);
+      summary.prepend(gearMascot(16),' ');
+      details.append(summary,block);
+      copy.append(details);
+    }
+    card.append(session.kind === 'check' ? gearMascot(28) : mascot(session.agent,28),copy);
+    return card;
+  },session => session.key);
+}
+
 function renderNarrative(view) {
   const focusedThread = document.activeElement?.dataset.thread;
   const heading = document.querySelector('#narrative-heading');

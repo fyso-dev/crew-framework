@@ -38,6 +38,7 @@ import { launchProjectSession } from './launch.mjs'
 import { createAdapterRegistry, loadAdapters } from './launch-adapters.mjs'
 import { runnerMonitor } from './runner-version.mjs'
 import * as flowApi from './flows.mjs'
+import {factoryCatalogRoles, factoryRolePrompts} from './factory-state.mjs'
 import { setTaskStatus } from './task-status.mjs'
 import { inspectionBindingChanges, inspectionEventLinks, inspectionRegistryOwners, taskInspectionInputs, taskInspectionRequest } from './task-inspection.mjs'
 import { archiveSession, archiveSessions, archiveView, restoreSession, restoreSessions } from './session-archive.mjs'
@@ -579,14 +580,30 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
   const codexOwners = bindings => new Map([...bindings].map(([id, binding]) => [id,binding.session]))
   async function projectFeed() {
     const {archived, hidden, visible, allCrew, crew} = await readCrewFeed()
+    const [runs, queue] = await flowAndQueue()
+    const factoryBindings = new Map()
+    for (const run of runs ?? []) {
+      if (!run.factory || hidden.has(run.task)) continue
+      for (const request of [...run.factory.previous,run.factory]) {
+        for (const session of request.sessions ?? []) {
+          const id = session.id.toLowerCase()
+          if (factoryBindings.has(id)) { factoryBindings.set(id,null); continue }
+          factoryBindings.set(id,{session:run.task,agent:session.agent,factoryCwd:session.cwd,at:session.at})
+        }
+      }
+    }
+    const hasCodex = readsCodex || factoryBindings.size > 0
     const empty = {events:[], usage:{}, instructions:{}}
     const codexRoot = process.env.CODEX_HOME && resolve(process.env.CODEX_HOME, 'sessions')
     const claudeRoot = process.env.CLAUDE_CONFIG_DIR && resolve(process.env.CLAUDE_CONFIG_DIR, 'projects')
     // Etendo also needs the registry, but not the operator's own conversations: those are not tickets or project sessions.
     const providerScope = etendo ? {owned:readsClaude ? await ownedSessions(state,workspace,{projectChat:false}) : undefined} : {generic:true, owned:readsClaude ? await ownedSessions(state,workspace) : undefined}
-    const project = readsCodex ? {roots:etendo ? [workspace] : roots, bindings:await projectBindings(state)} : undefined
+    const project = hasCodex ? {roots:etendo ? [workspace] : roots,bindings:await projectBindings(state)} : undefined
+    for (const [id,binding] of factoryBindings) {
+      if (binding && !project.bindings.has(id)) project.bindings.set(id,binding)
+    }
     const worktrees = resolve(workspace,'worktrees')
-    const codex = readsCodex ? await codexConversations(worktrees,codexRoot || undefined,crew,{project}) : empty
+    const codex = hasCodex ? await codexConversations(worktrees,codexRoot || undefined,crew,{project}) : empty
     const historicalCodex = new Map()
     if (readsCodex && etendo) {
       // An existing ticket worktree association wins over a conflicting project binding.
@@ -630,7 +647,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     const observedCodex = new Map(), observedClaude = new Map()
     for (const event of codex.events) {
       const {sessionId:id, session} = event
-      if (selectedEvents.has(event) && event.provider === 'Codex' && historicalCodex.get(id) !== session)
+      if (selectedEvents.has(event) && event.provider === 'Codex' && !factoryBindings.has(id) && historicalCodex.get(id) !== session)
         observedCodex.set(id,session)
     }
     // A recognized Etendo ticket worktree owns the transcript even if it also has a registry entry.
@@ -646,7 +663,6 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     const events = [...linked, ...selectedNative].sort(byTime)
     const instructions = {...codex.instructions, ...claude.instructions}
     const progressEvents = project && !etendo ? [...linked, ...native.filter(event => event.marker)] : linked
-    const [runs, queue] = await flowAndQueue()
     const taskData = await groupedTaskView(state, events.map(event => event.session)
       .concat(etendo ? (runs ?? []).map(run => run.task) : []))
     return {events, archived, allCrew, codex, claude, visible, native, instructions, progressEvents, runs, taskData, queue, hidden, localEvents:linked,
@@ -1204,6 +1220,14 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         for (const item of catalog) {
           if (item.group === 'agents') item.lifecycle = report?.roles?.find(role => role.name === item.name)
         }
+        const [templates,runs,promptConfig] = await Promise.all([
+          flowApi.flowTemplates(state).catch(() => ({})),
+          flowApi.flowViews(state).catch(() => []),
+          readFile(resolve(state,'factory.json'),'utf8').then(JSON.parse).catch(() => null)
+            .then(policy => factoryRolePrompts(state,policy?.task?.rolePrompts))
+            .then(prompts => ({prompts})).catch(error => ({error:error.message})),
+        ])
+        catalog.unshift(...factoryCatalogRoles(templates,runs,promptConfig.prompts,promptConfig.error))
         return send(200, 'application/json; charset=utf-8', JSON.stringify(catalog))
       }
       const {body, etag} = await readEvents()

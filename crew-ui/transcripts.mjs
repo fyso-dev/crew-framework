@@ -102,7 +102,14 @@ export async function codexConversations(worktrees, sessionsRoot = join(homedir(
   }
   const workspace = dirname(worktrees)
   const seen = new Set()
-  for (const day of days.slice(0,3)) {
+  const sessionDays = new Set(days.slice(0,3))
+  for (const binding of project?.bindings.values() ?? []) {
+    if (!binding.factoryCwd || !Number.isFinite(Date.parse(binding.at))) continue
+    const date = new Date(binding.at)
+    const day = join(sessionsRoot,String(date.getFullYear()),String(date.getMonth()+1).padStart(2,'0'),String(date.getDate()).padStart(2,'0'))
+    sessionDays.add(day)
+  }
+  for (const day of sessionDays) {
     for (const entry of await readdir(day, {withFileTypes:true}).catch(() => [])) {
       if (!entry.isFile() || !/^rollout-.*\.jsonl$/.test(entry.name)) continue
       const listedId = entry.name.slice(-42, -6).toLowerCase()
@@ -121,9 +128,16 @@ export async function codexConversations(worktrees, sessionsRoot = join(homedir(
         if (project) {
           id = id.toLowerCase()
           if (!codexThreadId.test(id) || id !== listedId || !isAbsolute(cwd)) continue
-          cwd = await realpath(cwd)
-          if (!project.roots.some(root => inWorkspace(root,cwd))) continue
           bound = project.bindings.get(id)
+          if (bound.factoryCwd) {
+            const actual = await realpath(cwd).catch(() => cwd)
+            const expected = await realpath(bound.factoryCwd).catch(() => bound.factoryCwd)
+            if (actual !== expected) continue
+            cwd = actual
+          } else {
+            cwd = await realpath(cwd)
+            if (!project.roots.some(root => inWorkspace(root,cwd))) continue
+          }
           session = bound.session
           seen.add(id)
         } else {

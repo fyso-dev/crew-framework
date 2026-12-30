@@ -64,7 +64,21 @@ function catalogActivity(events) {
   return {tools, references}
 }
 
+function factoryCatalogCard({name,path,factory}, clock) {
+  const {description,attempts,models,latest} = factory
+  return {
+    path,name,title:name,description,avatar:true,badge:'Crew Factory',tone:'soft',
+    results:attempts + (attempts === 1 ? ' intento registrado' : ' intentos registrados'),
+    last:latest?.at ? clock.format(new Date(latest.at)) : '',
+    meta:'.crew/' + factory.promptPath,
+    promptPreview:factory.promptPreview,customPrompt:factory.customPrompt,promptError:factory.promptError,
+    paragraphs:models.length ? ['Modelos registrados · ' + models.join(', ')] : [],
+    link:latest ? {label:'Ver actividad · ' + latest.task,href:'#' + new URLSearchParams({ticket:latest.task})} : null,
+  }
+}
+
 function catalogCard(item, reference, etendo, clock) {
+  if (item.factory) return factoryCatalogCard(item,clock)
   const {path, name, group, lifecycle, modified, text = ''} = item
   const avatar = group === 'agents'
   const title = group === 'knowledge' ? text.match(/^# (.+)$/m)?.[1] ?? name : name
@@ -126,7 +140,7 @@ export function presentCatalog({items, events, purpose, group, query, role, eten
   const entries = []
   const sleepers = []
   for (const item of items) {
-    if (item.group !== selectedGroup || ![item.name, item.text].join(' ').toLowerCase().includes(search)) continue
+    if (item.group !== selectedGroup || ![item.name, item.text, item.factory?.description, item.factory?.customPrompt, item.factory && 'Crew Factory'].join(' ').toLowerCase().includes(search)) continue
     if (showRoles && role && !search && item.lifecycle?.status !== role) continue
     const cards = showRoles && item.lifecycle?.status === 'dormant' ? sleepers : entries
     cards.push(catalogCard(item, references.get(item.path), etendo, clock))

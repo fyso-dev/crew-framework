@@ -82,6 +82,16 @@ The project needs Git, with the workspace as the root of the repository, the `co
 }
 ```
 
+In **Mi Crew**, Factory role cards show the prompt structure and the current
+project instructions. Put optional Markdown instructions in
+`.crew/factory-prompts/scope.md`, `plan.md`, `worker.md`, or `review.md`.
+Each file can contain at most 8000 characters. The stage pins them when a
+request starts. The Factory rules and the approved task scope still apply.
+
+Set `task.persistCodexSessions: true` in `.crew/factory.json` to keep Codex
+conversations and open them from the task. This applies to new requests.
+The default is ephemeral. Claude continues to run without session persistence.
+
 The policy cannot include `task.delivery`: approving a plan is not a permission to publish.
 
 1. Factory proposes the files, the acceptance criteria and a plan. Nothing is written yet, and the run shows **Por aprobar**.

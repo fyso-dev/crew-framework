@@ -137,8 +137,14 @@ export async function startRequest({ directory, root, policy, id, goal, agent, o
       git(root, 'worktree', 'add', '--detach', cwd, base)
       const { scope, ...fixed } = policy
       const { title, files, criteria } = parseProposal(await proposeWithCodex({
-        cwd, goal, scope,
-        log(event) { if (event.type === 'usage') state.usage = event },
+        cwd, goal, scope, instructions: policy.rolePrompts?.scope, persistCodexSessions: policy.persistCodexSessions,
+        log(event) {
+          if (event.type === 'usage') state.usage = event
+          if (event.type === 'agent-session') {
+            state.session = event
+            store.save(state)
+          }
+        },
         control: {
           signal: abort.signal,
           setGroup(group) {

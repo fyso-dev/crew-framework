@@ -21,7 +21,20 @@ export function removeSocket(socket) {
   }
 }
 
-export function touchSocket(socket) {
+export async function touchSocket(socket) {
+  // Linux resets a connection that was waiting when the listener closed. The next probe finds
+  // the socket gone, or another live owner. A reset alone never counts as gone.
+  for (let retries = 5; ; retries--) {
+    try {
+      return await probeSocket(socket)
+    } catch (error) {
+      if (error.code !== 'ECONNRESET' || !retries) throw error
+      await delay(20)
+    }
+  }
+}
+
+function probeSocket(socket) {
   return new Promise((resolve, reject) => {
     const connection = createConnection(socket)
     connection.setTimeout(1000, () => {

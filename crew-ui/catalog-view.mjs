@@ -127,6 +127,14 @@ export function mountCatalog(root, actions) {
       link.href = card.link.href
       content.append(link)
     }
+    if (card.promptPreview) {
+      if (card.promptError) content.append(element('p',card.promptError,'flow-reason'))
+      content.append(element('p','Editá el archivo Markdown indicado arriba para personalizar este rol. Los cambios se aplican a nuevas ejecuciones.'))
+      if (card.customPrompt) content.append(element('h4','Instrucciones del proyecto'),element('pre',card.customPrompt,'factory-prompt'))
+      const prompt = element('details')
+      prompt.append(element('summary','Ver prompt del agente'),element('pre',card.promptPreview,'factory-prompt'))
+      content.append(prompt)
+    }
     if (card.text) {
       const body = element('div', undefined, 'markdown')
       let rendered = false

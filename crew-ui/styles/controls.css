@@ -203,6 +203,13 @@ pre, table { max-width:100%; }
 .run-head .pill { grid-area:status; justify-self:start; }
 .flow-run[data-status=blocked] .run-head .pill { background:var(--fy-down-fill); color:var(--fy-on-accent); }
 .run-when { grid-area:when; color:var(--fy-mute); font-size:12px; text-align:right; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.run-factory-stages { display:flex; flex-wrap:wrap; gap:5px 8px; margin:0; padding:0; list-style:none; }
+.run-factory-stages li { border-top:3px solid var(--fy-track); padding-top:3px; flex:1 0 auto; }
+.run-factory-stages li[data-state=done] { border-color:var(--fy-ok); }
+.run-factory-stages li[data-state=active] { border-color:var(--fy-accent); }
+.run-factory-stages li[data-state=waiting] { border-color:var(--fy-warn); }
+.run-factory-stages li[data-state=failed] { border-color:var(--fy-down); }
+.run-factory-stages li[aria-current] { font-weight:600; }
 .run-bar { display:flex; gap:2px; height:4px; }
 .run-bar i { flex:1; border-radius:2px; background:var(--fy-track); }
 .run-bar i.done { background:var(--fy-ok); }
@@ -224,3 +231,5 @@ pre, table { max-width:100%; }
 }
 
 .flow-strip #scheduler-warning { flex-basis:100%; }
+
+.factory-prompt { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; }
