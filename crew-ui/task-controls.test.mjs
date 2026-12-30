@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
+import {dashboardSource} from './dashboard-source.mjs'
 
 // Stand-in for the project-owned tools/review-queue.py; it only touches the isolated fixture database.
 const helper = `import sqlite3, sys
@@ -84,7 +85,7 @@ test('per-task Continue/Stop/Archive endpoints validate the request and drive th
   }
 })
 
-const template = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+const template = dashboardSource
 
 /** The ids each element of the ticket header sits inside, read from the static markup. */
 function headerAncestors() {

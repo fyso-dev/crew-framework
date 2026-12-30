@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
+import {dashboardSource} from './dashboard-source.mjs'
 
-const html = readFileSync(new URL('./index.html',import.meta.url),'utf8')
+const html = dashboardSource
 const source = html.split('// human-decision-history:start')[1].split('// human-decision-history:end')[0]
 const ids = [1,2,3,4,5].map(number => '00000000-0000-4000-8000-' + String(number).padStart(12,'0'))
 const [id, priorId, sessionId, otherId, threadId] = ids

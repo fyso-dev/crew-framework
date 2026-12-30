@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 
 import { cleanTurn, createTurnReader, readProjectChat, readThread, runOperatorChat } from './operator.mjs'
 import { activityText, chatStream, turnLabel, turnRows } from './operator-chat.mjs'
+import {dashboardSource} from './dashboard-source.mjs'
 
 const fakeSource = fileURLToPath(new URL('../tests/fixtures/fake-claude-stream.mjs', import.meta.url))
 const lines = async path => (await readFile(path, 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line))
@@ -258,7 +259,7 @@ test('activity text stays compact and states only what was observed', () => {
 })
 
 test('the page keeps the activity line in the chat stream, labelled and updated in place', async () => {
-  const page = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+  const page = dashboardSource
   const script = page.slice(page.indexOf('function activityDetails('),page.indexOf('async function writeJob('))
   assert.match(script,/row.append\(activityDetails\(item.turn,false\)\)/)
   assert.match(script,/activityDetails\(job,job.status === 'running'\)/)

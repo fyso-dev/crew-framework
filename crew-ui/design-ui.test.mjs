@@ -1,7 +1,6 @@
 // The design panel, the plan dialog and "Nueva tarea". The page code between the design markers runs against a small
 // DOM built from the ids of the page and an injected fetch, so no request leaves this file.
 import assert from 'node:assert/strict'
-import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 import {runInNewContext} from 'node:vm'
 
@@ -10,8 +9,9 @@ import {diagramLimits} from './plan-diagrams.mjs'
 import {startPreview} from './preview.mjs'
 import {designSamples} from './ticket-samples.mjs'
 import {flowStates, flowTones, groupTickets, ticketNotice, ticketStatus} from './ticket-status.mjs'
+import {dashboardSource} from './dashboard-source.mjs'
 
-const html = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+const html = dashboardSource
 const section = (start, end) => {
   const from = html.indexOf(start), to = html.indexOf(end, from)
   assert.ok(from >= 0 && to > from, start + ' … ' + end)

@@ -20,6 +20,8 @@
     "crew-ui/*.py",
     "crew-ui/insights-rules.json",
     "crew-ui/index.html",
+    "crew-ui/scripts/*.js",
+    "crew-ui/styles/*.css",
     "crew-ui/OPENMAUSBOT-LICENSE",
     "crew-ui/vendor/",
     "skills/",

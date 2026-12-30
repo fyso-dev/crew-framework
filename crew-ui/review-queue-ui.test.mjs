@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 import {runInNewContext} from 'node:vm'
+import {dashboardSource} from './dashboard-source.mjs'
 
-const html = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+const html = dashboardSource
 const section = (start, end) => html.slice(html.indexOf(start), html.indexOf(end))
 const source = [
   section('function renderTaskPullRequests', 'const ticketFeedback'),

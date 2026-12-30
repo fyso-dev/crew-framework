@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
-import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 import {runInNewContext} from 'node:vm'
 
 import {samples} from './ticket-samples.mjs'
 import {flowReason, flowStates, retryAction, retryBlocker, ticketNotice, ticketStatus} from './ticket-status.mjs'
+import {dashboardSource} from './dashboard-source.mjs'
 
-const html = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+const html = dashboardSource
 const section = (start, end) => {
   const from = html.indexOf(start), to = html.indexOf(end)
   assert.ok(from >= 0 && to > from, start + ' … ' + end)

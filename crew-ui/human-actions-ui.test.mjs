@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 import {runInNewContext} from 'node:vm'
+import {dashboardSource} from './dashboard-source.mjs'
 
-const html = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+const html = dashboardSource
 const source = html.slice(html.indexOf('// human-actions:start'), html.indexOf('// human-actions:end'))
 
 // A small DOM that keeps text and structure, so a test can see exactly what a user would read and which controls exist.

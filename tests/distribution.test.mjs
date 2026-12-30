@@ -13,6 +13,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { heartbeatInterval, heartbeatLifetime } from '../tools/run-liveness.mjs'
 import { fixture as queueFixture, compare } from './fixtures/evolution-queue.mjs'
 import { planned, worker } from './fixtures/queue-plan.mjs'
+import {dashboardSource} from '../crew-ui/dashboard-source.mjs'
 
 const source = fileURLToPath(new URL('../', import.meta.url))
 const read = file => readFileSync(file, 'utf8')
@@ -375,7 +376,7 @@ async function checkRoleView(html, data, task, threadId) {
 
 function ticketChatFixture() {
   const uiFile = name => read(join(source,'crew-ui',name))
-  const html = uiFile('index.html')
+  const html = dashboardSource
     .replace('/*__OPERATOR_CHAT__*/',() => uiFile('operator-chat.mjs').replace(/^export /gm,''))
     .replace('/*__MARKDOWN__*/',() => uiFile('markdown.mjs').replace(/^export /gm,''))
     .replace('/*__TICKET_STATUS__*/',() => uiFile('ticket-status.mjs').replace(/^(?:import .*\n|export )/gm,''))

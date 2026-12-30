@@ -14,8 +14,9 @@ import {costByDelivery, costExpensive, costMarkRepeats, costRange, costRangeText
 import {costReport} from './costs.mjs'
 import {computeInsights} from './insights.mjs'
 import {startGlobalUi, template} from './server.mjs'
+import {dashboardSource} from './dashboard-source.mjs'
 
-const html = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+const html = dashboardSource
 const view = html.slice(html.indexOf('// costs:start'), html.indexOf('// costs:end'))
 
 async function fixtureProject(t) {

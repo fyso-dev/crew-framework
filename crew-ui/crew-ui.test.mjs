@@ -3,7 +3,6 @@ import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/prom
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { readFile } from 'node:fs/promises'
 import { runInNewContext } from 'node:vm'
 
 import { claudeEvents } from './claude.mjs'
@@ -14,6 +13,7 @@ import { parseMarkdown } from './markdown.mjs'
 import { bounded, describeInput, redact } from './redact.mjs'
 import { codexStatus } from './tools.mjs'
 import { codexConversations } from './transcripts.mjs'
+import {dashboardSource} from './dashboard-source.mjs'
 
 const jsonl = rows => rows.map(row => JSON.stringify(row)).join('\n') + '\n'
 const walk = nodes => nodes.flatMap(node => typeof node === 'string' ? [] : [node, ...walk(node[2])])
@@ -288,7 +288,7 @@ test('conversationView: legacy supervisor notice has no system key', () => {
 })
 
 test('the dashboard exposes the Dagu checkpoint and retry state without private inputs', async () => {
-  const page = await readFile(new URL('./index.html',import.meta.url),'utf8')
+  const page = dashboardSource
   const block = page.slice(page.indexOf('function flowCiNotice'),page.indexOf('const completionNames ='))
   const {details,states} = runInNewContext(block+'\n({details:daguRunDetails,states:flowStates})',{flowStates})
   const runId = '1d15ec29-44ea-4e5b-a3df-58a002f02f42'
@@ -301,7 +301,7 @@ test('the dashboard exposes the Dagu checkpoint and retry state without private 
 })
 
 test('dashboard labels the autopilot and draws it as a faceless gray gear', async () => {
-  const page = await readFile(new URL('./index.html',import.meta.url),'utf8')
+  const page = dashboardSource
   const block = page.slice(page.indexOf('const projectRoles'),page.indexOf('function icon('))
   const fakeNode = (tag) => ({tag,attrs:{},children:[],setAttribute(key,value) { this.attrs[key] = value },append(...items) { this.children.push(...items) }})
   const scope = {document:{createElementNS:(_ns,tag) => fakeNode(tag)},isAutopilot}
@@ -326,7 +326,7 @@ test('dashboard labels the autopilot and draws it as a faceless gray gear', asyn
 })
 
 test('dashboard renders autopilot records as compact system rows, not chat bubbles', async () => {
-  const page = await readFile(new URL('./index.html',import.meta.url),'utf8')
+  const page = dashboardSource
   const start = page.indexOf('function renderSystemRow')
   assert.ok(start > 0,'renderSystemRow exists')
   const row = page.slice(start,page.indexOf('\n}\n',start) + 3)
@@ -354,7 +354,7 @@ test('dashboard renders autopilot records as compact system rows, not chat bubbl
 })
 
 test('dashboard keeps the autopilot out of generic agent lists and matches it case-insensitively', async () => {
-  const page = await readFile(new URL('./index.html',import.meta.url),'utf8')
+  const page = dashboardSource
   const strip = page.slice(page.indexOf('function renderCrewStrip'),page.indexOf('let crewSignature'))
   assert.match(strip,/const observe = \(agent,time,label,tone\) => \{\s*if \(!agent \|\| agent === 'Usuario' \|\| isAutopilot\(agent\)\) return;/)
   const narrative = page.slice(page.indexOf('function renderNarrative('),page.indexOf('function renderNarrativeGroup'))
@@ -369,7 +369,7 @@ test('dashboard keeps the autopilot out of generic agent lists and matches it ca
 })
 
 test('dashboard gear label and icon agree for a differently cased autopilot', async () => {
-  const page = await readFile(new URL('./index.html',import.meta.url),'utf8')
+  const page = dashboardSource
   const block = page.slice(page.indexOf('const projectRoles'),page.indexOf('function icon('))
   const fakeNode = (tag) => ({tag,attrs:{},children:[],setAttribute(key,value) { this.attrs[key] = value },append(...items) { this.children.push(...items) }})
   const scope = {document:{createElementNS:(_ns,tag) => fakeNode(tag)},isAutopilot}
@@ -379,7 +379,7 @@ test('dashboard gear label and icon agree for a differently cased autopilot', as
 })
 
 test('the middle column of a closed ticket says its activity is no longer shown', async () => {
-  const page = await readFile(new URL('./index.html',import.meta.url),'utf8')
+  const page = dashboardSource
   const source = page.slice(page.indexOf('function emptyColumn('),page.indexOf('function renderThreadList(')) +
     page.slice(page.indexOf('function renderNarrative('),page.indexOf('function renderNarrativeGroup'))
   // What the column shows today is the list of conversations; the record timeline is its hidden twin.
