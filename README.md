@@ -142,6 +142,13 @@ El sondeo compara las rutas exactas que informa Git y omite archivos ignorados. 
 
 La CLI conecta el motor con Git, los proveedores y el registro de eventos. El motor recibe el agente como función y usa los controles del proyecto. El alcance actual es una tarea local en un repositorio por ejecución.
 
+### Armar el paquete
+
+`npm run package -- <directorio>` empaqueta el commit actual y escribe
+`crew.json` con versión, commit y SHA-256. Rechaza un checkout con cambios. Quien
+lo distribuya puede extraerlo con `tar` y ejecutar `package/bin/crew.js`: no tiene
+dependencias. El directorio predeterminado es `dist`.
+
 ## Auditoría
 
 [llmlint](https://github.com/nickderobertis/llmlint) usa las reglas en lenguaje
@@ -521,6 +528,61 @@ común. Si el ID de ejecución ya existe fuera de la cola, la fila queda en
 `intervention`, salvo que el historial termine en la fase `failed`. En ese
 caso muestra `failed`. Inspeccioná el ID y la reserva. Crew deja esa fila
 fuera de la selección automática.
+
+## Pedir una tarea en texto libre
+
+`crew request` sirve cuando todavía no sabés qué archivos hay que tocar:
+
+```sh
+crew request proyecto.json app-42 "Agregar un filtro por fecha al listado"
+crew watch app-42
+crew approve app-42
+```
+
+Un agente de solo lectura propone título, archivos y criterios sobre una copia
+limpia del commit actual. Crew valida las rutas con `task.scope` antes de crear
+la tarea. Si una queda afuera, rechaza la propuesta completa. Después planifica y
+espera: la tarea es siempre `supervised`, aunque la política diga `auto`. Al
+aprobar, aceptás los archivos, los criterios y el plan que muestra `crew watch`.
+
+`proyecto.json` usa la misma sección `task` que el inbox, con
+[`scope`](#alcance-por-issue) obligatorio. `source` no hace falta:
+
+```json
+{
+  "task": {
+    "scope": { "allow": ["src/**"], "protected": ["**/test/**", "package.json"] },
+    "checks": [["npm", "test"]],
+    "workflow": { "maxAttempts": 3 }
+  }
+}
+```
+
+El objetivo admite hasta 4000 caracteres. Un pedido fallido o interrumpido antes
+de crear la tarea se puede repetir con el mismo ID. Puede haber hasta tres
+pedidos en curso o esperando aprobación. La propuesta usa Codex y su consumo queda
+guardado con el pedido, pero `crew usage` todavía no lo suma.
+
+### Desde otro agente, por MCP
+
+`crew mcp <proyecto.json>` sirve dos herramientas por la entrada y salida estándar:
+
+| Herramienta | Qué hace |
+| --- | --- |
+| `crew_start` | Inicia un pedido con `task` y `goal`, y responde sin esperar el plan. |
+| `crew_status` | Lee los últimos 20 pedidos o el detalle de uno. No muestra otras ejecuciones del repositorio. |
+
+```json
+{
+  "mcpServers": {
+    "crew": { "command": "crew", "args": ["-C", "/ruta/al/repo", "mcp", "/ruta/a/proyecto.json"] }
+  }
+}
+```
+
+El agente no puede aprobar, pausar ni cambiar la política. Guardá
+`proyecto.json` donde ese agente no pueda escribir: define los controles y el
+alcance. El pedido sigue aunque se cierre el servidor MCP.
 
 ## Inbox de varios proyectos
 

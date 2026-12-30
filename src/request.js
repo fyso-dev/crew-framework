@@ -1,0 +1,177 @@
+import { readFileSync, realpathSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { proposeWithCodex } from './codex.js'
+import { hasEvents, ownerIsLive, runIds } from './events.js'
+import { taskPolicy } from './inbox.js'
+import { IssueScopeError, resolveFiles } from './issue-scope.js'
+import { stopOrphan } from './process-group.js'
+import { publicationStatus } from './publication.js'
+import { runState, validateId, withRunBase } from './run-state.js'
+import { recoverRuns, startRun } from './supervisor.js'
+
+export const maxGoal = 4000
+const maxOpen = 3
+// A person has to act on these, or Crew is working on them.
+const open = new Set(['scoping', 'starting', 'active', 'awaiting-approval'])
+
+export const requestDirectory = directory => join(directory, '..', 'crew-requests')
+
+export function readRequestPolicy(path) {
+  let config
+  try {
+    config = JSON.parse(readFileSync(path, 'utf8'))
+  } catch (error) {
+    throw new Error('Pedido: ' + (error instanceof SyntaxError ? 'JSON de configuración inválido' : 'no se pudo leer la configuración'))
+  }
+  const policy = taskPolicy(config?.task)
+  if (!policy.scope) throw new Error('Pedido: la política requiere task.scope')
+  // The request comes from an agent, so a person always approves its files and plan.
+  policy.workflow.mode = 'supervised'
+  return policy
+}
+
+export function validateGoal(goal) {
+  if (typeof goal !== 'string') throw new Error('Pedido: el objetivo debe ser texto')
+  const text = goal.replace(/\r\n?/g, '\n').replace(/[\p{Cc}\p{Cf}]/gu, character => /[\n\t]/.test(character) ? character : '').trim()
+  if (!text || text.length > maxGoal) throw new Error('Pedido: el objetivo debe tener entre 1 y ' + maxGoal + ' caracteres')
+  return text
+}
+
+function parseProposal(text) {
+  const invalid = () => new Error('Pedido: la propuesta de alcance es inválida')
+  const isText = (value, limit) => typeof value === 'string' && value.trim() && value.length <= limit
+  const isList = (value, limit, length) => Array.isArray(value) && value.length > 0 && value.length <= limit &&
+    Array.from(value).every(item => isText(item, length))
+  let proposal
+  try {
+    proposal = JSON.parse(text.trim().replace(/^```(?:json)?\n([^]*)\n```$/, '$1'))
+  } catch {
+    // The parser message quotes the answer, so it is not propagated.
+    throw invalid()
+  }
+  if (proposal === null || typeof proposal !== 'object' || Array.isArray(proposal)) throw invalid()
+  const { title, files, criteria, ...unknown } = proposal
+  if (Object.keys(unknown).length || !isText(title, 120) || !isList(files, 50, 1024) || !isList(criteria, 12, 500)) throw invalid()
+  return { title: title.replace(/\s+/g, ' ').trim(), files, criteria }
+}
+
+const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+
+function removeWorktree(root, cwd) {
+  try {
+    git(root, 'worktree', 'remove', '--force', cwd)
+  } catch {
+    // It was never registered, or it is already gone.
+    rmSync(cwd, { recursive: true, force: true })
+  }
+}
+
+async function requestStatus(directory, id) {
+  const run = runState(directory, id).read()
+  if (run) return publicationStatus(run)?.status ?? run.phase
+  if (hasEvents(directory, id)) return 'failed'
+  const requests = requestDirectory(directory)
+  const { phase } = runState(requests, id).read() ?? {}
+  if (phase !== 'scoping' && phase !== 'starting') return phase
+  return await ownerIsLive(requests, id) ? phase : 'interrupted'
+}
+
+async function requireCapacity(directory) {
+  const ids = runIds(requestDirectory(directory))
+  const statuses = await Promise.all(ids.map(id => requestStatus(directory, id)))
+  // The caller already recorded its own request.
+  if (statuses.filter(status => open.has(status)).length > maxOpen) {
+    throw new Error('Pedido: ya hay ' + maxOpen + ' pedidos sin terminar. Aprobá, pausá o esperá alguno antes de iniciar otro.')
+  }
+}
+
+export async function startRequest({ directory, root, policy, id, goal, agent, onAccepted = () => {} }) {
+  validateId(id)
+  goal = validateGoal(goal)
+  const store = runState(requestDirectory(directory), id)
+  return store.withOwner(async () => {
+    if (runState(directory, id).read() || hasEvents(directory, id) || git(root, 'branch', '--list', 'crew/' + id)) {
+      throw new Error('Pedido: el ID ya existe. Elegí otro.')
+    }
+    const previous = store.read()
+    if (previous?.group) await stopOrphan(previous.group)
+    if (previous?.cwd) removeWorktree(root, previous.cwd)
+    const base = git(root, 'rev-parse', '--verify', 'HEAD^{commit}')
+    const cwd = join(realpathSync(tmpdir()), 'crew-request-' + id + '-' + randomUUID())
+    const state = { id, goal, base, cwd, phase: 'scoping', time: new Date().toISOString(), group: null }
+    const abort = new AbortController()
+    const stop = () => abort.abort(new Error('Pedido: se interrumpió la propuesta de alcance'))
+    const signals = ['SIGINT', 'SIGTERM']
+    const release = () => signals.forEach(signal => process.off(signal, stop))
+    for (const signal of signals) process.on(signal, stop)
+    let task
+    try {
+      store.save(state)
+      await requireCapacity(directory)
+      onAccepted()
+      // A clean worktree keeps private untracked files away from the proposal.
+      git(root, 'worktree', 'add', '--detach', cwd, base)
+      const { scope, ...fixed } = policy
+      const { title, files, criteria } = parseProposal(await proposeWithCodex({
+        cwd, goal, scope,
+        log(event) { if (event.type === 'usage') state.usage = event },
+        control: {
+          signal: abort.signal,
+          setGroup(group) {
+            state.group = group
+            store.save(state)
+          },
+        },
+      }))
+      abort.signal.throwIfAborted()
+      task = {
+        ...structuredClone(fixed), id,
+        title: title + '\nRequest: ' + goal,
+        files: resolveFiles({ root, base, scope, checks: fixed.checks, files }),
+        workflow: { ...fixed.workflow, criteria },
+      }
+      Object.assign(state, { phase: 'starting', title, files, criteria })
+    } catch (error) {
+      state.phase = 'failed'
+      state.reason = error instanceof IssueScopeError
+        ? 'La propuesta pide archivos fuera de la política del proyecto.' : error.message
+      throw error instanceof IssueScopeError ? new Error('Pedido: ' + state.reason) : error
+    } finally {
+      release()
+      removeWorktree(root, cwd)
+      state.cwd = state.group = null
+      store.save(state)
+    }
+    return withRunBase(directory, id, base, () => startRun({ directory, root, task, agent }))
+  }, { wait: false, execution: true })
+}
+
+export async function readRequests(directory, id) {
+  const requests = requestDirectory(directory)
+  const known = runIds(requests)
+  const ids = id === undefined ? known : known.filter(name => name === id)
+  const rows = []
+  for (const name of ids) {
+    const request = runState(requests, name).read()
+    // An owner can be admitted before it records the request.
+    if (!request) continue
+    if (runState(directory, name).read()) await recoverRuns(directory, name)
+    const run = runState(directory, name).read()
+    const status = await requestStatus(directory, name)
+    const checkpoint = run?.checkpoint
+    rows.push({
+      task: name, status, title: request.title ?? null, time: request.time,
+      stage: checkpoint?.stage ?? null, attempt: run?.workerAttempts ?? null,
+      reason: run?.outcome?.reason ?? run?.outcome?.message ?? request.reason ?? null,
+      pr: publicationStatus(run)?.url ?? null,
+      ...(id !== undefined && {
+        goal: request.goal, files: request.files ?? null, criteria: request.criteria ?? null, plan: run?.plan ?? null,
+      }),
+      ...(status === 'awaiting-approval' && { next: 'Una persona debe revisar los archivos y el plan, y ejecutar: crew approve ' + name }),
+    })
+  }
+  return rows.sort((a, b) => b.time.localeCompare(a.time)).slice(0, 20)
+}

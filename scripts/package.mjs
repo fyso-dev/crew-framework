@@ -1,0 +1,36 @@
+#!/usr/bin/env node
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+// The package comes from a commit, so the manifest can name exactly what it holds.
+const root = fileURLToPath(new URL('..', import.meta.url))
+const [output = 'dist', ...extra] = process.argv.slice(2)
+if (extra.length || output.startsWith('-')) {
+  console.error('Uso: npm run package -- [directorio]')
+  process.exit(1)
+}
+const git = (...args) => execFileSync('git', args, { cwd: root, maxBuffer: 64 * 1024 * 1024 })
+if (git('status', '--porcelain').length) {
+  console.error('El checkout tiene cambios sin confirmar.')
+  process.exit(1)
+}
+const commit = git('rev-parse', 'HEAD').toString().trim()
+const work = mkdtempSync(join(tmpdir(), 'crew-package-'))
+try {
+  execFileSync('tar', ['-xf', '-', '-C', work], { input: git('archive', '--format=tar', commit) })
+  const [{ filename, version }] = JSON.parse(execFileSync('npm',
+    ['pack', '--json', '--ignore-scripts', '--offline'], { cwd: work, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }))
+  const bytes = readFileSync(join(work, filename))
+  const manifest = { version, commit, sha256: createHash('sha256').update(bytes).digest('hex'), file: filename }
+  const target = resolve(output)
+  mkdirSync(target, { recursive: true })
+  writeFileSync(join(target, filename), bytes)
+  writeFileSync(join(target, 'crew.json'), JSON.stringify(manifest, null, 2) + '\n')
+  console.log(JSON.stringify(manifest))
+} finally {
+  rmSync(work, { recursive: true, force: true })
+}

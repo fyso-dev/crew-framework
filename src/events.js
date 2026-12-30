@@ -256,7 +256,7 @@ export function showRuns(directory) {
   }
 }
 
-async function repairOwnerIsLive(directory, id) {
+export async function ownerIsLive(directory, id) {
   const root = join(directory, id)
   for (const name of readdirSync(root)) {
     if (!/^owner-.*\.json$/.test(name)) continue
@@ -287,7 +287,7 @@ export async function watchRun(directory, id, recover = async () => {}, { detail
       let repairing = false
       if (id !== undefined && (state?.repair || followingRepair)) {
         followingRepair = true
-        repairing = await repairOwnerIsLive(directory, runId)
+        repairing = await ownerIsLive(directory, runId)
         // The owner may have recorded the result while the lease was checked.
         state = store.read()
       }
