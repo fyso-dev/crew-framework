@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import test from 'node:test'
+import { pathToFileURL } from 'node:url'
 import { cli, fixture, proposal, scope } from '../test-support/request.js'
 
 test('a free text request waits for a person and then runs in the proposed scope', t => {
@@ -234,6 +236,36 @@ test('the MCP server lists two tools and speaks only the protocol', async t => {
   mcp.child.stdin.end()
   assert.deepEqual(await once(mcp.child, 'exit'), [0, null])
   assert.deepEqual(f.agents(), [])
+})
+
+test('a command survives an owner that closes while it is being probed, and never assumes it is gone', t => {
+  const f = fixture(t)
+  assert.equal(f.request('app-1').status, 0)
+  // Linux resets a connection still waiting when its listener closes. This does the same on every system.
+  const preload = join(f.temp, 'reset.mjs')
+  writeFileSync(preload, `import net from 'node:net'
+import { syncBuiltinESMExports } from 'node:module'
+const real = net.createConnection
+let left = Number(process.env.RESETS)
+net.createConnection = path => {
+  if (!String(path).startsWith('/tmp/crew-owner-') || left-- <= 0) return real(path)
+  const socket = new net.Socket()
+  process.nextTick(() => socket.destroy(Object.assign(new Error('connect ECONNRESET'), { code: 'ECONNRESET' })))
+  return socket
+}
+syncBuiltinESMExports()
+`)
+  const lease = join(f.root, '.git/crew-runs/app-1', 'owner-' + randomUUID() + '.json')
+  writeFileSync(lease, JSON.stringify({ socket: join(mkdtempSync('/tmp/crew-owner-'), 'socket') }))
+  const reject = resets => spawnSync(process.execPath, [cli, 'reject', 'app-1'], {
+    cwd: f.root, encoding: 'utf8', timeout: 30_000,
+    env: { ...f.env, RESETS: String(resets), NODE_OPTIONS: '--import ' + pathToFileURL(preload).href },
+  })
+  assert.equal(reject(1000).status, 1)
+  assert.ok(existsSync(lease))
+  const retried = reject(1)
+  assert.equal(retried.status, 0, retried.stderr)
+  assert.equal(existsSync(lease), false)
 })
 
 test('a request started by MCP outlives the server and never exceeds the open limit', async t => {
