@@ -10,7 +10,7 @@ import {dirname, join, resolve} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
 import {fileURLToPath} from 'node:url'
 
-import {answersFor, clearDecision, ownSnapshot, readSnapshot, requestDigest, takeDecision, writeSnapshot} from './factory-state.mjs'
+import {answersFor, clearDecision, ownSnapshot, readSnapshot, requestDigest, takeDecision, writeSnapshot, factoryRolePrompts} from './factory-state.mjs'
 import {evidenceFields} from './flows.mjs'
 import {identityPattern, uuidPattern} from './operator.mjs'
 
@@ -207,6 +207,9 @@ try {
   if (policy?.task?.delivery) blocked('.crew/factory.json no puede incluir task.delivery: el flujo publica en otra etapa.')
   if (!policy)
     blocked('Falta .crew/factory.json, o no es válido, con los archivos permitidos y los controles de Crew Factory.')
+  try {
+    policy.task.rolePrompts = await factoryRolePrompts(state,policy.task.rolePrompts)
+  } catch (error) { blocked('Instrucciones de Crew Factory inválidas: ' + error.message) }
   let top
   try { top = await realpath(git(['rev-parse','--show-toplevel']).trim()) } catch { /* Not a repository. */ }
   if (top !== cwd) blocked('Crew Factory necesita que el proyecto sea la raíz de un repositorio Git.')

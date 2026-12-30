@@ -5,6 +5,83 @@ function formatTime(value) {
 }
 
 const narrativeParts = new WeakMap();
+const factoryConversationNodes = new Map();
+function renderFactoryConversation() {
+  const panel = document.querySelector('#factory-conversation');
+  const item = selected && flows?.find(run => run.task === taskKey(selected));
+  const sessions = item?.factory ? factoryConversationSessions(item) : [];
+  panel.hidden = !sessions.length;
+  const view = sessions.flatMap(session => {
+    const ids = session.sessionIds?.length ? session.sessionIds : [null];
+    return ids.map(id => {
+      const readable = id && all.some(event => event.marker && event.sessionId === id && taskKey(event.session) === item.task);
+      const reply = readable && all.findLast(event => event.sessionId === id && event.type === 'message' && event.agent !== 'Usuario');
+      const summary = plainText((readable && threadSummaries[id]?.summary) || reply?.text || session.lines.join(' '));
+      return {...session,id,readable,key:session.key + ':' + (id ?? 'record'),summary:summary.slice(0,240),
+        current:chosenSession === id,lastActivity:reply?.time ?? session.time};
+    });
+  });
+  const focused = panel.contains(document.activeElement) && document.activeElement.dataset.factorySession;
+  sync(panel,view,factoryConversationNodes,'',session => {
+    const statuses = {completed:'Completado','changes-requested':'Cambios solicitados',approved:'Aprobado'};
+    const row = element(session.readable ? 'a' : 'summary',undefined,'thread-row');
+    row.dataset.factorySession = session.key;
+    if (session.status === 'en curso') row.dataset.status = 'running';
+    if (session.status === 'changes-requested') row.dataset.status = 'failed';
+    const head = element('span',undefined,'thread-row-head');
+    const label = session.kind === 'check' ? session.label : session.agent;
+    head.append(session.kind === 'check' ? gearMascot(20) : mascot(session.agent,20),
+      element('strong',label,'thread-row-title'),element('span',relativeStamp(session.lastActivity),'thread-row-time'),
+      element('i',undefined,'thread-row-dot'));
+    const info = element('span',undefined,'thread-row-line');
+    const context = [
+      session.execution && 'Ejecución ' + session.execution,
+      session.attempt && 'Intento ' + session.attempt,
+      session.model,
+      statuses[session.status] ?? session.status,
+    ].filter(Boolean).join(' · ');
+    if (context) info.append(element('span',context));
+    const excerpt = session.summary || (session.kind === 'check' ? 'Ver controles registrados'
+      : session.technical.length ? 'Ver actividad registrada' : 'Esperando actividad');
+    info.append(element('span',excerpt,'thread-row-excerpt'));
+    row.append(head,info);
+    if (session.readable) {
+      row.href = '#' + new URLSearchParams({ticket:item.task,session:session.id});
+      row.dataset.thread = session.id;
+      row.dataset.threadLabel = label + ' · ' + context;
+      if (session.current) row.setAttribute('aria-current','true');
+      row.onclick = event => {
+        if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        openExecution(item.task,session.id);
+      };
+      return row;
+    }
+    const details = element('details',undefined,'factory-session-record');
+    details.append(row);
+    const body = element('div',undefined,'factory-session-body');
+    if (session.lines.length) body.append(messageBody(session.lines.join('\n\n')));
+    if (session.technical.length) {
+      const code = element('code',session.technical.join('\n'));
+      const block = element('pre');
+      block.append(code);
+      if (session.kind === 'check') body.append(block);
+      else {
+        const technical = element('details');
+        const title = element('summary','Registro técnico');
+        title.prepend(gearMascot(16),' ');
+        technical.append(title,block);
+        body.append(technical);
+      }
+    }
+    if (!body.childElementCount) body.append(element('p','Todavía no hay texto registrado.','muted'));
+    details.append(body);
+    return details;
+  },session => session.key);
+  if (focused && !panel.contains(document.activeElement))
+    [...panel.querySelectorAll('[data-factory-session]')].find(row => row.dataset.factorySession === focused)?.focus({preventScroll:true});
+}
+
 function renderNarrative(view) {
   const focusedThread = document.activeElement?.dataset.thread;
   const heading = document.querySelector('#narrative-heading');

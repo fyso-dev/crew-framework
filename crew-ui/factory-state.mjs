@@ -1,8 +1,17 @@
 // What a Crew Factory stage and the page exchange: the stage writes a private snapshot of its request, and a person's
 // decision travels back in a file the stage consumes once. Neither of them runs the core here.
+import {execFile} from 'node:child_process'
+import {constants} from 'node:fs'
+import {promisify} from 'node:util'
 import {createHash} from 'node:crypto'
-import {link, readFile, rm} from 'node:fs/promises'
-import {join} from 'node:path'
+import {link, open, readFile, rm} from 'node:fs/promises'
+import {dirname, join} from 'node:path'
+
+import {rolePromptNames, taskPrompt, validateRolePrompts} from '../factory/src/agent-process.js'
+import {planningPrompt, scopePrompt} from '../factory/src/codex.js'
+import {reviewPrompt} from '../factory/src/review.js'
+import {requestedRun, requestUsage} from '../factory/src/request.js'
+import {usageAttempts} from '../factory/src/usage.js'
 
 import {writeJson} from './operator.mjs'
 import {redact} from './redact.mjs'
@@ -55,6 +64,133 @@ export async function takeDecision(state,task) {
 export const ownSnapshot = (run,snapshot) => snapshot?.task === run.task &&
   Boolean(run.timeline?.some(event => event.jobId === snapshot.attemptId))
 
+const exec = promisify(execFile)
+const journalLimit = 256 * 1024
+
+const factoryRequestId = /^flow-[a-f0-9]{8}-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
+const displayText = value => typeof value === 'string' ? redact(value) : null
+const displayList = value => Array.isArray(value) ? value.map(displayText) : null
+
+async function factoryDirectory(state) {
+  const {stdout} = await exec('git',['rev-parse','--path-format=absolute','--git-common-dir'],
+    {cwd:dirname(state),timeout:2000,maxBuffer:8192})
+  return join(stdout.trim(),'crew-runs')
+}
+
+async function factoryJournal(directory, id) {
+  let handle
+  const evidence = [], history = []
+  if (!directory || !factoryRequestId.test(id)) return {evidence,history}
+  try {
+    handle = await open(join(directory,id + '.jsonl'),constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const {size} = await handle.stat()
+    const offset = Math.max(0,size - journalLimit)
+    const buffer = Buffer.alloc(size - offset)
+    const {bytesRead} = await handle.read(buffer,0,buffer.length,offset)
+    const lines = buffer.subarray(0,bytesRead).toString('utf8').split('\n').slice(offset ? 1 : 0)
+    let stage = 'file', attempt
+    const text = value => typeof value === 'string' ? redact(value.slice(0,1200)) : ''
+    for (const line of lines) {
+      let event
+      try { event = JSON.parse(line) } catch { continue }
+      if (event?.id !== id) continue
+      history.push(event)
+      const add = (kind,label,detail) => evidence.push({kind,label,detail,attempt,time:text(event.time)})
+      switch (event.type) {
+        case 'planning': stage = 'plan'; break
+        case 'attempt': stage = 'file'; attempt = event.attempt; add(stage,'Implementación iniciada'); break
+        case 'verifying': stage = 'check'; break
+        case 'reviewing': stage = 'review'; break
+        case 'plan-approved': add('approval','Plan aprobado'); break
+        case 'scope':
+          if (Array.isArray(event.files)) add('file','Archivos detectados',event.files.map(text).filter(Boolean).slice(0,30).join(', '))
+          break
+        case 'activity': add(stage,'Actividad',text(event.message)); break
+        case 'checked': add('check','Control aprobado',text([event.command].flat().join(' '))); break
+        case 'check-failed': add('check','Control fallido','Control ' + event.checkNumber + ' · código ' + event.exitCode); break
+        case 'review-verdict': {
+          const verdict = event.verdict === 'changes-requested' ? 'Cambios solicitados' : event.verdict === 'approved' ? 'Aprobado' : text(event.verdict)
+          add('review',verdict)
+          for (const finding of Array.isArray(event.findings) ? event.findings.slice(0,30) : [])
+            add('review','Hallazgo',[text(finding?.path) + (Number.isInteger(finding?.line) ? ':' + finding.line : ''),text(finding?.message)].filter(Boolean).join(' · '))
+          break
+        }
+      }
+    }
+    return {evidence:evidence.slice(-160),history}
+  } catch { return {evidence:[],history:[]} } finally { await handle?.close().catch(() => {}) }
+}
+
+const sessionRoles = {scope:'Agente de alcance',plan:'Planificador',worker:'Desarrollador',review:'Revisor'}
+const sessionPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
+
+function factoryRequestDetails(request, history) {
+  const sessions = [], timing = []
+  let stage, attempt = 1
+  const begin = (kind, time) => {
+    if (!Number.isFinite(Date.parse(time))) return
+    end(time)
+    stage = {kind,start:time}
+    timing.push(stage)
+  }
+  const end = (time, result = 'succeeded') => {
+    if (!stage || Date.parse(time) < Date.parse(stage.start)) return
+    Object.assign(stage,{end:time,result})
+    stage = undefined
+  }
+  const recordSession = (event, at) => {
+    if (!event || !sessionPattern.test(event.sessionId ?? '') || !Object.hasOwn(sessionRoles,event.role) ||
+        typeof event.cwd !== 'string' || !event.cwd.startsWith('/')) return
+    sessions.push({id:event.sessionId,cwd:event.cwd,role:event.role,agent:sessionRoles[event.role],
+      attempt:event.role === 'scope' || event.role === 'plan' ? 1 : attempt,at})
+  }
+  if (request?.time) begin('scope',request.time)
+  recordSession(request?.session,request?.time)
+  for (const event of history) {
+    switch (event.type) {
+      case 'planning': begin('plan',event.time); break
+      case 'workflow-plan': end(event.time); break
+      case 'awaiting-approval': begin('approval',event.time); break
+      case 'plan-approved': end(event.time); break
+      case 'attempt': attempt = event.attempt ?? attempt; begin('file',event.time); break
+      case 'verifying': begin('check',event.time); break
+      case 'reviewing': begin('review',event.time); break
+      case 'review-verdict': end(event.time,event.verdict === 'changes-requested' ? 'rejected' : 'succeeded'); break
+      case 'check-failed': end(event.time,'blocked'); break
+      case 'paused':
+      case 'failed': end(event.time,'blocked'); break
+      case 'interrupted': end(event.time,'interrupted'); break
+      case 'review': end(event.time); break
+      case 'agent-session': recordSession(event,event.time); break
+    }
+  }
+  return {sessions,timing}
+}
+
+const readFactoryRequest = (directory,id) => directory && factoryRequestId.test(id)
+  ? readOptional(join(dirname(directory),'crew-requests',id,'state.json')).catch(() => null) : null
+
+async function previousFactoryRequests(directory, run, current) {
+  if (!directory) return []
+  const prefix = 'flow-' + createHash('sha256').update(run.task).digest('hex').slice(0,8) + '-'
+  const ids = new Set(run.timeline.filter(event => run.steps[event.step-1]?.engine === 'factory' && event.jobId)
+    .map(event => prefix + event.jobId).filter(id => id !== current && factoryRequestId.test(id)))
+  const previous = []
+  for (const id of ids) {
+    try {
+      const request = await readFactoryRequest(directory,id)
+      if (!request) continue
+      const stored = requestedRun(directory,id)
+      const {evidence,history} = await factoryJournal(directory,id)
+      const usage = [...requestUsage(directory,id),...(stored ? usageAttempts(directory,id,history) : [])]
+        .map(({kind,attempt,model,status}) => ({kind,attempt,model,status}))
+      previous.push({id,files:displayList(request.files),criteria:displayList(request.criteria),
+        plan:displayText(stored?.plan),usage,evidence,...factoryRequestDetails(request,history)})
+    } catch { /* One unreadable previous request does not hide the rest. */ }
+  }
+  return previous
+}
+
 /** The request of a run as the page shows it. A finished or abandoned attempt offers no decision. */
 export async function factoryView(state,run) {
   if (!run.steps.some(step => step.engine === 'factory')) return null
@@ -62,14 +198,70 @@ export async function factoryView(state,run) {
   if (!ownSnapshot(run,snapshot)) return null
   const live = !snapshot.finished && ['queued','running'].includes(run.status) && snapshot.attemptId === run.jobId
   const pending = live && await readOptional(decisionFile(state,run.task)).catch(() => null)
-  const text = value => typeof value === 'string' ? redact(value) : null
-  const list = value => Array.isArray(value) ? value.map(text) : null
   const {id,attemptId,step,status,stage,attempt,blocks,usage} = snapshot
-  return {id,attemptId,step,status,live,stage,attempt,title:text(snapshot.title),reason:text(snapshot.reason),
-    files:list(snapshot.files),criteria:list(snapshot.criteria),plan:text(snapshot.plan),changedFiles:list(snapshot.changedFiles),
-    blocks:(blocks ?? []).map(({kind,label,state}) => ({kind,label:text(label),state})),usage:usage ?? [],
+  const directory = await factoryDirectory(state).catch(() => null)
+  const [{evidence,history},previous,request] = await Promise.all([
+    factoryJournal(directory,id),previousFactoryRequests(directory,run,id),readFactoryRequest(directory,id),
+  ])
+  return {id,attemptId,step,status,live,stage,attempt,title:displayText(snapshot.title),reason:displayText(snapshot.reason),
+    files:displayList(snapshot.files),criteria:displayList(snapshot.criteria),plan:displayText(snapshot.plan),changedFiles:displayList(snapshot.changedFiles),
+    blocks:(blocks ?? []).map(({kind,label,state}) => ({kind,label:displayText(label),state})),usage:usage ?? [],evidence,previous,...factoryRequestDetails(request,history),
     digest:requestDigest(snapshot),decisions:live && !pending ? answersFor(snapshot.action) : [],deciding:Boolean(pending)}
 }
 
 /** The plan waits for a person: the run shows as pending approval although its stage process is alive. */
 export const waitsForPerson = view => Boolean(view?.live && view.decisions.includes('approve'))
+
+
+const projectPromptPath = kind => 'factory-prompts/' + kind + '.md'
+
+export async function factoryRolePrompts(state, configured) {
+  const entries = await Promise.all(rolePromptNames.map(async kind => {
+    let handle
+    try {
+      handle = await open(join(state,projectPromptPath(kind)),constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+      const metadata = await handle.stat()
+      if (!metadata.isFile() || metadata.size > 32_000) throw Error('Archivo de prompt inválido: ' + projectPromptPath(kind))
+      return [kind,await handle.readFile('utf8')]
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+      return [kind,undefined]
+    } finally { await handle?.close() }
+  }))
+  return validateRolePrompts({...validateRolePrompts(configured),...Object.fromEntries(entries.filter(([,text]) => text?.trim()))})
+}
+
+function factoryPromptPreview(kind, custom) {
+  const task = {id:'{{id}}',title:'{{pedido}}',files:['{{archivos autorizados}}'],checks:[['{{controles}}']],
+    workflow:{criteria:['{{criterios de aceptación}}'],maxAttempts:'{{máximo de intentos}}'},rolePrompts:{[kind]:custom}}
+  switch (kind) {
+    case 'scope': return scopePrompt({goal:task.title,scope:{allow:'{{permitidos}}',deny:'{{excluidos}}',protected:'{{protegidos}}'},instructions:custom})
+    case 'plan': return planningPrompt(task)
+    case 'worker': return taskPrompt({...task,plan:'{{plan aprobado}}'})
+    case 'review': return reviewPrompt(task,{candidate:'{{candidato verificado}}',files:['{{archivos cambiados}}']})
+  }
+}
+
+/** Factory roles are runtime participants, independent of the project's Markdown profiles. */
+export function factoryCatalogRoles(templates, runs, prompts = {}, promptError) {
+  if (!Object.values(templates).some(steps => steps.some(step => step.engine === 'factory')) &&
+      !runs.some(run => run.factory)) return []
+  const roles = [
+    ['scope','Agente de alcance','Identifica los archivos y criterios del pedido.'],
+    ['plan','Planificador','Prepara el plan para aprobación.'],
+    ['worker','Desarrollador','Implementa el cambio aprobado.'],
+    ['review','Revisor','Revisa el candidato y registra sus hallazgos.'],
+  ]
+  return roles.map(([kind,name,description]) => {
+    const executions = runs.flatMap(run => {
+      const rows = (run.factory?.usage ?? []).filter(row => row.kind === kind)
+      return rows.length ? [{task:run.task,at:run.updatedAt ?? run.createdAt,rows}] : []
+    }).sort((a,b) => String(b.at).localeCompare(String(a.at)))
+    const attempts = executions.flatMap(run => run.rows)
+    return {group:'agents',name,path:'factory/' + kind,text:'',factory:{
+      description,promptPath:projectPromptPath(kind),customPrompt:prompts[kind] ?? '',promptError,
+      promptPreview:factoryPromptPreview(kind,prompts[kind]),attempts:attempts.length,models:[...new Set(attempts.map(row => row.model).filter(Boolean))],
+      latest:executions.length ? {task:executions[0].task,at:executions[0].at} : null,
+    },lifecycle:{status:'specialist'}}
+  })
+}

@@ -27,6 +27,9 @@ main:has(> #conversations.with-thread:not([hidden])) #ticket-notice .notice-desi
 #task-gantt[data-open=false] { padding-block:4px; }
 .stage-bar { display:flex; align-items:center; gap:8px; }
 .stage-line { position:relative; flex:1 1 0; min-width:0; display:flex; align-items:center; margin:0; padding:2px; list-style:none; overflow-x:auto; scrollbar-width:thin; font-size:13px; line-height:20px; }
+.stage-line.run-factory-stages { flex-wrap:nowrap; padding:4px 2px; }
+.stage-line.run-factory-stages li { flex:1 0 auto; }
+.stage-line.run-factory-stages li + li::before { display:none; }
 .stage-line li { position:relative; flex:none; display:flex; align-items:center; }
 .stage-line li + li::before { content:""; width:8px; height:1px; margin:0 2px; background:var(--fy-line-2); }
 .stage-step { display:inline-flex; align-items:center; gap:4px; min-height:var(--fy-control-sm); padding:0 8px; border-radius:var(--fy-r1); color:var(--fy-text); font-weight:500; text-decoration:none; white-space:nowrap; }

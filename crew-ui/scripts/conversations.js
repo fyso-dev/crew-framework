@@ -162,7 +162,10 @@ function renderThreadList(threads) {
   const list = document.querySelector('#thread-list');
   const toneStatus = {live:'running',down:'failed',warn:'queued'};
   const time = value => Date.parse(value) || 0;
-  let entries = threads.filter(thread => !roleChoice || thread.agent === roleChoice).map(thread => {
+  const flow = selected && flows?.find(run => run.task === taskKey(selected));
+  const requests = flow?.factory ? [...(flow.factory.previous ?? []),flow.factory] : [];
+  const factoryThreads = new Set(requests.flatMap(request => (request.sessions ?? []).map(session => session.id)));
+  let entries = threads.filter(thread => !factoryThreads.has(thread.sessionId) && (!roleChoice || thread.agent === roleChoice)).map(thread => {
     const messages = thread.events.filter(event => event.type === 'message');
     const last = messages.at(-1);
     const [status,tone] = executionState(thread.step,stageOf(thread.sessionId));
@@ -202,13 +205,17 @@ function renderThreadList(threads) {
   // everything older goes into one collapsed disclosure at the end.
   const used = new Set(threads.map(thread => thread.step).filter(Boolean));
   const linked = new Set(threads.map(thread => thread.sessionId));
+  const factorySessions = new Set((flow?.timeline ?? [])
+    .filter(event => event.sessionId && flow.steps[event.step-1]?.engine === 'factory')
+    .map(event => event.sessionId));
+  const factoryActions = new Set([...factorySessions].map(id => 'claude-' + id.slice(0,8)));
   const latestRun = new Map(), orphans = [];
   for (const ticket of progressData) {
     if (!sessionMatches(ticket.session)) continue;
     for (const step of ticket.steps) {
       if (!isConversationActivity(step.action) || isAutopilot(step.agent)) continue;
       if (roleChoice && step.agent !== roleChoice) continue;
-      if (used.has(step) || (step.conversationId && linked.has(step.conversationId))) continue;
+      if (factoryActions.has(step.action) || used.has(step) || (step.conversationId && (linked.has(step.conversationId) || factorySessions.has(step.conversationId)))) continue;
       orphans.push(step);
       const prior = latestRun.get(step.agent);
       if (!prior || Number(!!step.live) > Number(!!prior.live) || (!!step.live === !!prior.live && step.start >= prior.start)) latestRun.set(step.agent,step);

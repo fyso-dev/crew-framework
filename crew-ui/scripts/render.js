@@ -167,6 +167,7 @@ function render(force = false) {
   }
   supervisorMessages = selected ? view.groups.map(group => group.anchor)
     .filter(event => event?.type === 'message' && sessionMatches(event.session) && (isSupervisor(event.agent) || isAutopilot(event.agent))) : [];
+  renderFactoryConversation();
   renderNarrative(view);
   renderCrewStrip(scoped, view.threads);
   renderProjectActivity(scoped);

@@ -1,11 +1,46 @@
 // The Crew Factory request of a run, in Flujos. server.mjs inlines this module: the page shares one script scope.
 const factoryStates = {scoping:'Definiendo el alcance',starting:'Iniciando',active:'En ejecución','awaiting-approval':'Espera tu aprobación',
   paused:'En pausa',interrupted:'Interrumpido',review:'Aprobado por la revisión',failed:'Falló',rejected:'Plan rechazado'}
-const factoryStages = {planning:'Planificación',executing:'Implementación',verifying:'Verificación',reviewing:'Revisión',inspected:'Inspección'}
-const factoryBlockStates = {done:'listo',active:'en curso',pending:'pendiente',failed:'falló'}
 const factoryAnswers = {approve:'Aprobar plan',reject:'Rechazar',pause:'Pausar',resume:'Reanudar'}
 const factoryDrafts = new Map(), factoryDeciding = new Set(), factoryFeedback = new Map()
 const factoryName = (names, value) => Object.hasOwn(names,value) ? names[value] : value
+
+const factoryFlowStages = [
+  ['scope','Alcance'], ['plan','Planificación'], ['approval','Aprobación'],
+  ['file','Implementación'], ['check','Controles'], ['review','Revisión'],
+]
+const factoryStageKind = {planning:'plan', executing:'file', verifying:'check', reviewing:'review', inspected:'review'}
+
+// Factory can return to implementation after a check or review fails.
+export function factoryFlowProgress(factory, status) {
+  const failed = status === 'blocked' || ['failed','rejected'].includes(factory?.status)
+  const done = status === 'completed' || factory?.status === 'review'
+  const failedBlock = factory?.blocks.find(block => block.state === 'failed')
+  const kind = ['awaiting-approval','rejected'].includes(factory?.status) ? 'approval'
+    : (failed && failedBlock?.kind) || factoryStageKind[factory?.stage] ||
+      (factory?.plan ? 'approval' : factory?.files ? 'plan' : 'scope')
+  const current = done ? factoryFlowStages.length - 1 : factoryFlowStages.findIndex(([key]) => key === kind)
+  return factoryFlowStages.map(([, label], index) => ({
+    label,
+    state: done || index < current ? 'done' : index > current ? 'pending'
+      : failed ? 'failed' : kind === 'approval' ? 'waiting' : 'active',
+  }))
+}
+
+export function factoryStageEntries(stages, element) {
+  const states = {done:'completada',active:'en curso',waiting:'por aprobar',failed:'falló',pending:'pendiente'}
+  return stages.map(({label,state}) => {
+    const step = element('li',label)
+    step.dataset.state = state
+    step.title = label + ' · ' + states[state]
+    step.setAttribute('aria-label',step.title)
+    if (state !== 'pending' && state !== 'done') {
+      step.dataset.current = ''
+      step.setAttribute('aria-current','step')
+    }
+    return step
+  })
+}
 
 /** Totals of what the core reports. A role whose usage is unknown adds nothing and is not hidden as zero. */
 export function factoryUsage(usage) {
@@ -17,7 +52,64 @@ export function factoryUsage(usage) {
     (missing ? ' · ' + missing + ' sin datos' : '')
 }
 
-export function factoryCard(item, {element, request, reload}) {
+export function factoryConversationSessions({factory}) {
+  const requests = [...(factory.previous ?? []),factory]
+  return requests.flatMap((request,index) => factoryRequestSessions(request).map(session => ({
+    ...session,execution:requests.length > 1 ? index+1 : undefined,
+  })))
+}
+
+function factoryRequestSessions(factory) {
+  const agents = {scope:'Agente de alcance',plan:'Planificador',approval:'Usuario',
+    file:'Desarrollador',check:'Crew Factory',review:'Revisor'}
+  const sessions = new Map()
+  const ensure = (kind, attempt) => {
+    const key = factory.id + ':' + kind + ':' + attempt
+    if (!sessions.has(key)) {
+      const label = factoryFlowStages.find(([name]) => name === kind)[1]
+      sessions.set(key,{key,kind,label,attempt,agent:agents[kind],lines:[],technical:[]})
+    }
+    return sessions.get(key)
+  }
+  const evidence = factory.evidence ?? []
+  if (factory.files?.length || factory.criteria?.length) {
+    const scope = ensure('scope',1)
+    if (factory.files?.length) scope.lines.push('Archivos: ' + factory.files.join(', '))
+    scope.lines.push(...(factory.criteria ?? []))
+  }
+  if (factory.plan) ensure('plan',1).lines.push(factory.plan)
+  const usageKinds = {scope:'scope',plan:'plan',worker:'file',review:'review'}
+  for (const row of factory.usage) {
+    const kind = usageKinds[row.kind]
+    if (!kind) continue
+    const session = ensure(kind,row.attempt ?? 1)
+    session.model = row.model
+    session.status = row.status
+  }
+  for (const session of factory.sessions ?? []) {
+    const kind = usageKinds[session.role]
+    if (!kind) continue
+    const item = ensure(kind,session.attempt)
+    item.time ??= session.at
+    ;(item.sessionIds ??= []).push(session.id)
+  }
+  for (const event of evidence) {
+    const session = ensure(event.kind,['scope','plan','approval'].includes(event.kind) ? 1 : event.attempt ?? 1)
+    session.time ??= event.time
+    const technical = event.kind === 'check' || event.kind === 'file' || event.label === 'Actividad'
+    const target = technical ? session.technical : session.lines
+    const line = [event.label,event.detail].filter(Boolean).join(' · ')
+    if (!target.includes(line) || event.label === 'Actividad') target.push(line)
+  }
+  return [...sessions.values()].sort((left,right) => {
+    const order = session => factoryFlowStages.findIndex(([kind]) => kind === session.kind)
+    const preflight = session => order(session) < 3
+    if (preflight(left) || preflight(right)) return order(left) - order(right)
+    return left.attempt - right.attempt || order(left) - order(right)
+  })
+}
+
+export function factoryCard(item, {element, request, reload, showPlan = true}) {
   const factory = item.factory
   const box = element('section',undefined,'flow-factory')
   box.dataset.factory = factory.id
@@ -25,36 +117,13 @@ export function factoryCard(item, {element, request, reload}) {
   box.append(title)
   if (factory.title) box.append(element('p',factory.title,'factory-title'))
   if (factory.reason) box.append(element('p',factory.reason,'flow-reason'))
-  if (factory.blocks.length) {
-    const blocks = element('ol',undefined,'factory-blocks')
-    for (const {label,state} of factory.blocks) {
-      const block = element('li')
-      block.dataset.state = state
-      block.title = label + ' · ' + factoryName(factoryBlockStates,state)
-      block.append(element('span',block.title))
-      blocks.append(block)
-    }
-    box.append(blocks)
-  }
-  const progress = [factory.stage && 'Etapa · ' + factoryName(factoryStages,factory.stage),factory.attempt && 'Intento · ' + factory.attempt,
+  const progress = [factory.attempt && 'Intento · ' + factory.attempt,
     factory.usage.length && 'Consumo · ' + factoryUsage(factory.usage)].filter(value => value && !value.endsWith('· '))
   if (progress.length) box.append(element('small',progress.join(' · ')))
-  const list = (name, values) => {
-    if (!values?.length) return
-    const node = element('ul')
-    for (const value of values) node.append(element('li',value))
-    box.append(element('h5',name),node)
-  }
-  list(factory.changedFiles ? 'Archivos cambiados' : 'Archivos que puede cambiar',factory.changedFiles ?? factory.files)
-  list('Criterios',factory.criteria)
-  // Whoever approves reads the plan: it folds only after the decision.
-  if (factory.plan && factory.decisions.includes('approve')) box.append(element('h5','Plan'),element('pre',factory.plan))
-  else if (factory.plan) {
-    const plan = element('details')
-    plan.dataset.step = JSON.stringify(['factory-plan',item.task])
-    plan.append(element('summary','Plan'),element('pre',factory.plan))
-    box.append(plan)
-  }
+  if (factory.changedFiles?.length)
+    box.append(element('p','Archivos cambiados · ' + factory.changedFiles.join(', ')))
+  // Keep the plan visible while a person is deciding.
+  if (showPlan && factory.plan && factory.decisions.includes('approve')) box.append(element('h5','Plan para aprobar'),messageBody(factory.plan))
   const key = factory.id + ':' + factory.digest
   const feedback = element('span',factory.deciding ? 'Decisión enviada. La etapa la está aplicando.' : factoryFeedback.get(key) ?? '')
   feedback.setAttribute('role','status')

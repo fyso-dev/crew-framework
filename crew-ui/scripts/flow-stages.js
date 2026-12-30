@@ -68,10 +68,23 @@ function stageRows(item) {
       current:step+1 === item.step && item.status !== 'completed'};
   });
 }
+function factoryGanttRows(item) {
+  const factory = item.factory;
+  const requests = [...(factory?.previous ?? []),...(factory ? [factory] : [])];
+  const progress = factoryFlowProgress(factory,item.status);
+  const statuses = {done:'succeeded',active:'running',waiting:'approval',failed:'blocked',pending:'pending'};
+  return factoryFlowStages.map(([kind,name],index) => {
+    const spans = requests.flatMap(request => (request.timing ?? []).filter(row => row.kind === kind && (row.end || request.live))
+      .map(({start,end,result}) => ({start:Date.parse(start),end:end ? Date.parse(end) : undefined,result,kind:kind === 'approval' ? 'queued' : 'running'})));
+    const status = statuses[progress[index].state];
+    return {name,agent:'Crew Factory',spans,status,current:!['pending','succeeded'].includes(status),attempts:spans.length};
+  });
+}
 function flowGantt(item,known,compact = false) {
   const chart = element('div',undefined,'gantt');
   chart.setAttribute('aria-label','Cronología de ' + item.task);
-  const rows = stageRows(item);
+  const factory = item.steps[item.step-1]?.engine === 'factory' || item.steps.every(step => step.engine === 'factory');
+  const rows = factory ? factoryGanttRows(item) : stageRows(item);
   const spans = rows.flatMap(row => row.spans);
   const first = Math.min(...spans.map(span => span.start));
   const live = spans.some(span => span.end === undefined);
@@ -340,16 +353,20 @@ function renderTaskGantt(visible) {
   dagu.hidden = !dagu.textContent;
   if (!item) { stageTicket = undefined; return; }
   const {bar,count,line,toggle,timeline,board} = stagePanel(panel);
-  count.textContent = item.step + '/' + item.steps.length;
+  const showFactory = item.steps[item.step - 1]?.engine === 'factory' || item.steps.every(step => step.engine === 'factory');
+  const factoryStages = showFactory ? factoryFlowProgress(item.factory,item.status) : null;
+  const completedFactoryStages = factoryStages?.filter(stage => stage.state === 'done').length;
+  count.textContent = showFactory ? completedFactoryStages + '/' + factoryStages.length : item.step + '/' + item.steps.length;
   // Seguimiento keeps its compact timeline; the ticket shows one line, with the full timeline behind the toggle.
   const compact = progressView();
   const expanded = stageOpen.has(item.task);
-  const open = compact || expanded;
+  const open = compact || expanded || (showFactory && !!item.factory?.decisions.includes('approve'));
   bar.hidden = compact;
   timeline.hidden = !open;
   panel.dataset.open = String(open);
   toggle.setAttribute('aria-expanded',String(expanded));
-  const action = expanded ? 'Ocultar cronología' : 'Ver cronología';
+  toggle.hidden = showFactory && open && !!item.factory?.decisions.includes('approve');
+  const action = showFactory ? (expanded ? 'Ocultar detalle' : 'Ver detalle') : (expanded ? 'Ocultar cronología' : 'Ver cronología');
   if (toggle.firstElementChild.textContent !== action) toggle.firstElementChild.textContent = action;
   toggle.onclick = () => {
     if (!stageOpen.delete(item.task)) stageOpen.add(item.task);
@@ -360,11 +377,12 @@ function renderTaskGantt(visible) {
   const untouched = (!stageScrolled || Math.abs(line.scrollLeft - stageScroll) <= 1) && !line.contains(document.activeElement);
   const stages = stageRows(item).filter(row => !row.outside);
   const lineSignature = JSON.stringify([item.task,item.flow,item.step,
-    stages.map(({name,status,sessionId,attempts,current}) => [name,status,sessionId,attempts,current])]);
+    factoryStages ?? stages.map(({name,status,sessionId,attempts,current}) => [name,status,sessionId,attempts,current])]);
   if (lineSignature !== stageLineSignature) {
     const scroll = line.scrollLeft;
-    line.setAttribute('aria-label','Etapas del flujo ' + item.flow + ' · Paso ' + item.step + ' de ' + item.steps.length);
-    const entries = stages.map(row => stageItem(item.task,row));
+    line.classList.toggle('run-factory-stages',showFactory);
+    line.setAttribute('aria-label',showFactory ? 'Etapas de Crew Factory' : 'Etapas del flujo ' + item.flow + ' · Paso ' + item.step + ' de ' + item.steps.length);
+    const entries = showFactory ? factoryStageEntries(factoryStages,element) : stages.map(row => stageItem(item.task,row));
     replaceKeepingFocus(line,entries,toggle);
     line.scrollLeft = scroll;
     stageLineSignature = lineSignature;
@@ -391,9 +409,20 @@ function renderTaskGantt(visible) {
   if (signature === taskGanttSignature) return;
   const scroll = timeline.querySelector('.gantt')?.scrollTop ?? 0;
   const chart = flowGantt(item,known,compact);
-  replaceKeepingFocus(timeline,[element('strong',item.flow + ' · Paso ' + item.step + ' de ' + item.steps.length),chart,
+  const detail = showFactory
+    ? [
+      ...(compact ? [element('ol',undefined,'run-factory-stages')] : []),
+      chart,
+      ...(item.factory ? [factoryCard(item,{element,request:sessionRequest,reload,showPlan:false})] : []),
+    ]
+    : [element('strong',item.flow + ' · Paso ' + item.step + ' de ' + item.steps.length),chart];
+  if (showFactory && compact) {
+    detail[0].setAttribute('aria-label','Etapas de Crew Factory');
+    detail[0].append(...factoryStageEntries(factoryStages,element));
+  }
+  replaceKeepingFocus(timeline,[...detail,
     ...compact && item.dagu ? [element('small',daguRunDetails(item.dagu),'muted')] : []],toggle);
   replaceKeepingFocus(board,item.board ? [boardSync(item.board)] : [],toggle);
-  chart.scrollTop = scroll;
+  if (chart) chart.scrollTop = scroll;
   taskGanttSignature = signature;
 }

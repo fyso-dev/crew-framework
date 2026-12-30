@@ -20,6 +20,9 @@
 .operator-job[data-view=turn]:first-child { border-top:0; }
 .operator-job[data-view=turn] .operator-job-head { margin:4px 0; }
 /* Level 1: thread rows (operator channel and ticket view) */
+#narrative-pane .factory-session-record > summary::before { display:none; }
+.factory-session-body { padding:8px 12px 12px; overflow-wrap:anywhere; }
+.factory-session-body pre { margin:6px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; }
 #operator-jobs, .thread-list { display:flex; flex-direction:column; }
 #operator-widget #operator-jobs { margin:0 -12px; }
 #feed .tool-group .activity.tool:last-child { border-bottom:0; }
