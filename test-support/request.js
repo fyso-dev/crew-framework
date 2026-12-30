@@ -74,7 +74,7 @@ console.log(JSON.stringify(await readRequests(process.argv[1], process.argv[2]))
     return JSON.parse(result.stdout)
   }
   return {
-    temp, root, git, crew, rows,
+    temp, root, env, git, crew, rows,
     config: join(temp, 'project.json'),
     request: (id, goal = 'Add an item to the catalog') => crew('request', join(temp, 'project.json'), id, goal),
     // An agent can still be writing the last line.
