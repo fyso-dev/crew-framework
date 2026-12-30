@@ -243,7 +243,7 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
       agentCommands.length && 'You may run these shell commands, each with any further arguments: ' +
         agentCommands.map(command => '`' + command + '`').join(', ') + '. Run one per call. Nobody can approve any other ' +
         'command in this session: if the stage cannot be verified without one, report it as blocked.',
-      'human_action_propose only queues a request for the project owner. It grants nothing, runs nothing and never counts as done; only the owner decides, outside this session.',
+      'human_action_propose only queues a request for the project owner. It grants nothing, runs nothing and never counts as done; only the owner decides, outside this session. A manual proposal is work an agent applies after the owner accepts: title is the decision in one plain sentence in the owner\'s language without jargon, why two short sentences, instructions complete, self-contained and addressed to that agent.',
       goal && goalHeader(goal),
       supervisor && !goal && 'This scoped session has no attached project Goal. Obtain an approved criterion before steering.',
       scheduledBoardReview && boardInstruction,

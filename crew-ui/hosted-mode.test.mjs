@@ -487,7 +487,6 @@ test('an approved action records the person in every record and in its result',{
   const headers = human(cookie,user)
   const command = program => ({kind:'command',payload:{argv:[program],cwd:'.'}})
   for (const [name,args,status] of [
-    ['manual',{kind:'manual',payload:{instructions:'Read the fixture.'}},'done'],
     ['command',command('true'),'done'],
     ['failed command',command('false'),'failed'],
   ]) {
@@ -496,8 +495,7 @@ test('an approved action records the person in every record and in its result',{
     const {revision} = (await call('/human-actions',{headers})).json()
     const reviewed = await call('/human-actions/review',{method:'POST',body:{id,decision:'run',revision},headers})
     assert.equal(reviewed.status,200,reviewed.text)
-    const note = name === 'manual' ? {note:'Read.'} : {}
-    const decided = await call('/human-actions/decide',{method:'POST',body:{id,decision:'run',token:reviewed.json().token,...note},headers})
+    const decided = await call('/human-actions/decide',{method:'POST',body:{id,decision:'run',token:reviewed.json().token},headers})
     assert.equal(decided.status,202,decided.text)
     let stored = await getHumanAction({workspace,state,id})
     for (let attempt = 0; attempt < 500 && ['approved','running'].includes(stored.status); attempt++) {
@@ -771,4 +769,23 @@ setInterval(() => { if (fs.existsSync(${JSON.stringify(gate)})) process.exit(0) 
     await writeFile(gate,'')
     await waitForLaunchCleanup(state)
   }
+})
+
+test('the page learns why it cannot decide, and only a same-origin navigation mints the decision cookie',{skip},async t => {
+  const off = await single(t)
+  await manualAction(off)
+  const refused = (await off.call('/human-actions',{headers:human('a=b')})).json()
+  assert.deepEqual([refused.approvalsDisabled,refused.decisionAvailable],[true,false])
+
+  const {call} = await single(t,{CREW_UI_APPROVALS:'1'})
+  // A login redirect or a link from another subdomain mints nothing; the navigation the page's button makes does.
+  for (const site of ['cross-site','same-site'])
+    assert.equal((await call('/',{headers:{...navigate,'sec-fetch-site':site}})).headers['set-cookie'],undefined,site)
+  const list = (await call('/human-actions',{headers:human('a=b')})).json()
+  assert.deepEqual([list.approvalsDisabled,list.decisionAvailable],[false,false])
+  const page = await call('/',{headers:{...navigate,'sec-fetch-site':'same-origin'}})
+  const cookie = page.headers['set-cookie'][0].split(';')[0]
+  assert.equal((await call('/human-actions',{headers:human(cookie)})).json().decisionAvailable,true)
+  // The server does not serve a query on the page path: the button must never request one.
+  assert.notEqual((await call('/?reload',{headers:{...navigate,'sec-fetch-site':'same-origin'}})).status,200)
 })

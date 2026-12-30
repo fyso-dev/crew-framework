@@ -1,5 +1,5 @@
 import {auditText,readEntries} from './human-action-store.mjs'
-import {publicCreatedBy} from './human-action-view.mjs'
+import {applyState,publicCreatedBy} from './human-action-view.mjs'
 import {operatorDecisionOrigins} from './operator-jobs.mjs'
 import {groupedTaskView,identityPattern,uuidPattern} from './operator.mjs'
 
@@ -21,6 +21,7 @@ function publicDecision({record,steps}) {
   const note = record.kind === 'manual' && decision === 'approved' ? steps.final?.result.note : undefined
   return {id:record.id,task:record.task,title:auditText(record.title,120),kind:record.kind,
     createdBy:publicCreatedBy(record.createdBy),decision,actor:{user:auditText(actor.user,254),uid:actor.uid},at,status:record.status,
+    ...(applyState(record) === 'applied' ? {applied:true} : {}),
     ...(note ? {note:auditText(note,500)} : {}), ...(decision === 'rejected' && reason ? {reason:auditText(reason,500)} : {}),
     ...(steps.final ? {finishedAt:steps.final.at} : {})}
 }

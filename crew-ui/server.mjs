@@ -51,7 +51,7 @@ import { validId as validBoardItem } from './board-policy.mjs'
 import * as humanActionStore from './human-actions.mjs'
 import { actionable, idPattern as humanActionId, publicAction, publicQueue, summarize as summarizeHumanActions } from './human-action-view.mjs'
 import { copyCliPrefix, manualCommand, openHumanActionTerminal, TerminalUnavailable } from './human-action-terminal.mjs'
-import { decideHumanActionInBrowser, reviewHumanAction } from './human-action-web.mjs'
+import { decideHumanActionInBrowser, retryHumanAction, reviewHumanAction } from './human-action-web.mjs'
 import { authenticateHumanBrowser, issueHumanBrowserSession } from './human-action-browser.mjs'
 import { decisionListPath, decisionListSelector, listHumanActionDecisions } from './human-action-decisions.mjs'
 import { createCostsReader } from './costs-reader.mjs'
@@ -464,6 +464,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     const post = req.url !== '/human-actions' && !history
     const webReview = req.url === '/human-actions/review'
     const webDecision = req.url === '/human-actions/decide'
+    const webRetry = req.url === '/human-actions/retry'
     const single = name => req.headersDistinct[name]?.length === 1
     // Loopback and origin are request boundaries in addition to browser session and review checks on web decisions.
     if (!localPeer(req) || !single('host') || !single('x-crew-request') ||
@@ -486,7 +487,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       const summary = summarizeHumanActions(queue)
       const cliPrefix = summary.pending ? await copyCliPrefix(workspace) : undefined
       return json(200, {enabled:true,...summary,omitted:queue.omitted,actions:queue.actions,cliPrefix,
-        decisionAvailable:Boolean(authenticateHumanBrowser({workspace,state,origin,req})),helpAvailable:operator})
+        decisionAvailable:Boolean(authenticateHumanBrowser({workspace,state,origin,req})),approvalsDisabled:identityOf(req)?.approvals === false,helpAvailable:operator})
     }
     const limit = webDecision ? 4096 : 1024
     const chunks = []; let size = 0
@@ -499,22 +500,26 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     let body
     try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return json(400, {error:'Pedido inválido.'}) }
     if (!body || typeof body !== 'object' || Array.isArray(body) ||
-        typeof body.id !== 'string' || !humanActionId.test(body.id) || !['run', 'reject'].includes(body.decision))
+        typeof body.id !== 'string' || !humanActionId.test(body.id) || (!webRetry && !['run', 'reject'].includes(body.decision)))
       return json(400, {error:'Pedido inválido.'})
     const fields = Object.keys(body).sort().join()
-    if (webReview || webDecision) {
+    if (webReview || webDecision || webRetry) {
       if (identityOf(req)?.approvals === false) return json(403,{error:approvalsOff})
-      if (webReview ? fields !== 'decision,id,revision' || typeof body.revision !== 'string' || !/^[\w-]{22}$/.test(body.revision) :
+      const revision = typeof body.revision === 'string' && /^[\w-]{22}$/.test(body.revision)
+      if (webRetry ? fields !== 'id,revision' || !revision : webReview ? fields !== 'decision,id,revision' || !revision :
         !['decision,id,token','decision,id,note,token'].includes(fields) || typeof body.token !== 'string' || !/^[\w-]{43}$/.test(body.token) ||
         (body.note !== undefined && (typeof body.note !== 'string' || body.note.length > 500 || body.note.includes('\0'))))
         return json(400,{error:'Pedido inválido.'})
-      const context = {workspace,state,origin,etendo,env:uiEnv(req.socket.localPort),req}
+      const context = {workspace,state,origin,etendo,operator,env:uiEnv(req.socket.localPort),req}
       try {
-        if (webReview) {
+        if (webReview || webRetry) {
           const queue = await humanActionQueue({fresh:true})
           if (!queue) return json(503,{error:'No se pudo leer la cola de acciones.'})
           if (summarizeHumanActions(queue).revision !== body.revision) return json(409,{error:'La cola cambió. Revisa la acción actual.'})
-          return json(200,await reviewHumanAction({...context,listedDigest:queue.digests.get(body.id)},body))
+          if (webReview) return json(200,await reviewHumanAction({...context,listedDigest:queue.digests.get(body.id)},body))
+          const retried = await retryHumanAction(context,body)
+          humanQueueCache.at = 0
+          return json(200,retried)
         }
         const {status,action,run} = await decideHumanActionInBrowser(context,body)
         humanQueueCache.at = 0
@@ -1124,7 +1129,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         return json(200, {session, archived:true})
       } catch (error) { return json(error.status ?? 500, {error:error.status ? error.message : 'No se pudo completar la acción.'}) }
     }
-    if (['/human-actions','/human-actions/terminal','/human-actions/review','/human-actions/decide'].includes(req.url) ||
+    if (['/human-actions','/human-actions/terminal','/human-actions/review','/human-actions/decide','/human-actions/retry'].includes(req.url) ||
         req.url.split('?',1)[0] === decisionListPath)
       return humanActionRoute(req,send,host)
     if (designPath.test(req.url)) return design.handle(req, send, host)

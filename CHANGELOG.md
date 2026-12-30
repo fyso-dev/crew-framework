@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Acciones** is decided with one click on each card: **Aceptar** or **Rechazar**, with the rest under **Ver detalles**. Accepting a `manual` proposal now queues one job of the project operator that applies it and records the outcome, instead of recording that the owner did the work; a failed or expired one offers **Volver a intentar**. A server without the Claude operator refuses the acceptance and leaves the proposal pending, and the terminal CLI is unchanged. When the browser cannot decide, the page says why and offers **Recargar para decidir** if that helps. See [human actions](docs/human-actions.md#dashboard-decisions-and-agent-help).
+
 - Add the [Steward audit](docs/audit.md). `crew audit --json` inspects a clean revision. Steward sessions and `--record` save bounded local observations, recurring proposals and available measurements per accepted product for **Estado** and project-wide `crew_status`. A separate private state root can be bound to an owner-selected checkout and exact revision. The UI and verified project-wide MCP report the last attempt separately from historical evidence, without running Git on reads. Existing permissions and gates stay in force.
 
 - Extend the audit with role capabilities, multi-language test and CI detection, dated answers and project criteria. Separate planned coverage from live and archived flow activity. Preserve review conflicts and policy problems even when a project declares an exception.

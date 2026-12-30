@@ -18,7 +18,7 @@ const scopeOf = job => job.scope === 'global' ? 'global' : 'thread'
 const sourceOf = job => ({...(job.task ? {task:job.task} : {}),delegated:job.delegated===true,scheduled:job.scheduled===true})
 const visible = job => {
   const {id,parentId,text,status,at,answer='',error='',ms} = job
-  return {id,parentId,...sourceOf(job),...(job.actionId ? {actionId:job.actionId} : {}),scope:scopeOf(job),threadId:job.thread,text,status,at,tools:[],answer,error,ms,...cleanTurn(job)}
+  return {id,parentId,...sourceOf(job),...(job.actionId ? {actionId:job.actionId} : {}),...(job.appliesAction ? {appliesAction:job.appliesAction} : {}),scope:scopeOf(job),threadId:job.thread,text,status,at,tools:[],answer,error,ms,...cleanTurn(job)}
 }
 
 async function read(state,workspace,writing=false) {
@@ -68,6 +68,10 @@ async function read(state,workspace,writing=false) {
       fail('Invalid action thread binding')
     bindActionSession(j.sessionId, j.actionId)
   }
+  const applying = data.jobs.filter(j=>j.appliesAction !== undefined)
+  if (applying.some(j=>typeof j.appliesAction !== 'string' || !uuidPattern.test(j.appliesAction) || j.scope !== 'thread' ||
+      j.actionId !== undefined || j.task !== undefined || j.delegated || j.scheduled) ||
+      new Set(applying.map(j=>j.appliesAction)).size !== applying.length) fail('Invalid applied action binding')
   for (const binding of [...Object.values(data.taskThreads), ...data.jobs.filter(j=>j.actionId === undefined)]) {
     if (actionThreads.has(binding.thread) || actionSessions.has(binding.sessionId)) fail('Invalid operator thread binding')
   }
@@ -196,20 +200,27 @@ export async function readOperatorThread({workspace,state,threadId,task}) {
 }
 
 export async function submitJob({workspace,state,text,etendo=false,parentId=null,sessionId,threadId,scope,task,actionId,
-  delegated=false,queueOnly=false,env=process.env}) {
-  const hasAction = actionId !== undefined
+  delegated=false,queueOnly=false,env=process.env,appliesAction}) {
+  const hasAction = actionId !== undefined, applies = appliesAction !== undefined
   if (typeof text !== 'string' || !text.trim() || Buffer.byteLength(text)>maxText ||
       (scope!==undefined && !['global','thread'].includes(scope)) ||
       (parentId!==null && !uuidPattern.test(parentId)) || (sessionId!==undefined && !uuidPattern.test(sessionId)) ||
       [sessionId,parentId,threadId,task].filter(x=>x!=null).length>1 ||
       (hasAction && (typeof actionId !== 'string' || !uuidPattern.test(actionId) || scope !== 'thread' ||
         parentId !== null || sessionId !== undefined || threadId !== undefined || task !== undefined || delegated)) ||
-      (delegated && (sessionId || parentId || scope==='global')) || ((threadId!==undefined || task!==undefined) && scope==='global'))
+      (delegated && (sessionId || parentId || scope==='global')) || ((threadId!==undefined || task!==undefined) && scope==='global') ||
+      // Only the server code that accepted a manual action sets this: always a new thread of its own.
+      (applies && (typeof appliesAction !== 'string' || !uuidPattern.test(appliesAction) || scope !== 'thread' || delegated ||
+        hasAction || parentId !== null || sessionId !== undefined || threadId !== undefined || task !== undefined)))
     fail('Invalid operator request',400)
   const options = {workspace,state,env,etendo}
   if (hasAction) {
     const {actionHelpContext} = await import('./human-action-help.mjs')
     await actionHelpContext({workspace,state,actionId})
+  }
+  if (applies) {
+    const {acceptedAction} = await import('./human-action-apply.mjs')
+    if (acceptedAction({workspace,state,id:appliesAction}).ownerPid !== process.pid) fail('Another process accepted this action')
   }
   const key = task===undefined ? undefined : await taskKey(state,task)
   const job = await update(options,data=>{
@@ -221,12 +232,13 @@ export async function submitJob({workspace,state,text,etendo=false,parentId=null
     if ((parentId || sessionId || target) && !parent) fail('Unknown operator thread',404)
     const role = parent ? scopeOf(parent) : scope ?? 'thread'
     if ((scope && scope!==role) || (delegated && role!=='thread')) fail('Cannot change operator scope')
+    if (applies && jobs.some(j=>j.appliesAction===appliesAction)) fail('This action is already being applied')
     if (jobs.filter(j=>j.status==='queued').length >= queueLimit) fail('Operator queue full',429)
     const bound = parent?.task ?? key
     const id = randomUUID()
     const thread = hasAction ? (actionThreads[actionId] ??= {thread:id}).thread : parent?.thread ?? (bound && taskThreads[bound]?.thread) ?? id
     if (bound) taskThreads[bound] ??= {thread}
-    const item = {id,...(bound ? {task:bound} : {}),...(hasAction ? {actionId} : {}),parentId:parent?.id ?? null,thread,scope:role,scheduled:Boolean(sessionId),delegated:Boolean(delegated),sessionId:randomUUID(),
+    const item = {id,...(bound ? {task:bound} : {}),...(hasAction ? {actionId} : {}),...(applies ? {appliesAction} : {}),parentId:parent?.id ?? null,thread,scope:role,scheduled:Boolean(sessionId),delegated:Boolean(delegated),sessionId:randomUUID(),
       status:'queued',at:Date.now(),text,etendo:Boolean(etendo),tools:[]}
     // Preserve the explicit selection across queue delays and retention
     // rollover. Auto-linking a task turn does not imply a quoted reply.
@@ -327,6 +339,7 @@ function track(work) {
   work.then(()=>workers.delete(work),()=>{ workers.delete(work); report() })
   return work
 }
+export const operatorQueueClosing = () => closing
 export function drainOperatorJobs(options) {
   return track(drain(options))
 }
@@ -340,6 +353,12 @@ async function references({workspace,state},job) {
   if (job.actionId) {
     const {actionHelpContext} = await import('./human-action-help.mjs')
     return [{action:await actionHelpContext({workspace,state,actionId:job.actionId})}]
+  }
+  if (job.appliesAction) {
+    // Read again when the turn starts: a job that waited past the end of its action applies nothing.
+    const {acceptedAction} = await import('./human-action-apply.mjs')
+    const {ownerPid,...proposal} = acceptedAction({workspace,state,id:job.appliesAction})
+    return [proposal]
   }
   const jobs = (await read(state,workspace))?.jobs ?? []
   const earlier = jobs.slice(0,Math.max(0,jobs.findIndex(j=>j.id===job.id)))

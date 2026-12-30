@@ -22,6 +22,7 @@ export const humanActionDefinition = {name:humanActionToolName,
     'It only queues a request. It grants no authority, starts nothing, schedules nothing and is never completion. Only the owner confirms in the dashboard or their own terminal. Never use the owner decision controls. ' +
     'Never tell anyone the action ran. Proof comes only from its recorded outcome checked against expectedProof. ' +
     'Payloads: command {argv:[...], cwd}; crew-session {session, agent, model, prompt}; crew-flow {flow, task, prompt, model?, board?}; manual {instructions}. ' +
+    'manual is work an agent applies after the owner accepts, so never ask the owner to do what an agent can. title: the decision in one plain sentence in the owner\'s language, no jargon. why: two short sentences. instructions: addressed to the agent that will apply it, complete and self-contained. ' +
     'Preconditions (at most ' + maxPreconditions + '): {kind:"git-head", cwd, sha} or {kind:"command", argv, cwd, expectedStdout?}. Your identity and role are assigned by Crew.',
   inputSchema:{type:'object', additionalProperties:false, required:['task', 'title', 'why', 'kind', 'payload', 'expectedProof', 'expiresAt'], properties:{
     task:{type:'string', description:'Explicit project task or session name this request belongs to.'},
