@@ -1,0 +1,336 @@
+// One pass of the pull request feed: it takes the owner's board cards and starts at most one validation of an open
+// pull request. It judges nothing about the pull request: Factory does, and a person approves and merges.
+import {createHash} from 'node:crypto'
+import {constants} from 'node:fs'
+import {lstat, mkdir, open, realpath} from 'node:fs/promises'
+import {join} from 'node:path'
+
+import {fetchBoardItems, fetchDeliveryPullRequest} from './board-source.mjs'
+import {designMessage} from './design-messages.mjs'
+import {factoryRepositories} from './factory-target.mjs'
+import {ownSnapshot, readSnapshot} from './factory-state.mjs'
+import {flowViews} from './flows.mjs'
+import {writeJson} from './operator.mjs'
+import {startEtendoTicket} from './start-ticket.mjs'
+import {flowReason} from './ticket-status.mjs'
+
+const loginPattern = /^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?$/i
+const repositoryPattern = /^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?\/[a-z\d_.-]{1,100}$/i
+const ticketKeys = /(?<![A-Za-z0-9])ETP-[0-9]+(?![0-9])/gi
+
+const home = state => join(state,'pr-feed')
+const statePath = state => join(home(state),'state.json')
+const lastPath = state => join(home(state),'last.json')
+
+// Reasons can quote agents and GitHub, and they reach a terminal and a notification.
+const inert = text => String(text ?? '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu,' ').trim().slice(0,300)
+
+const record = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+const exactly = (value, keys) => record(value) && Object.keys(value).length === keys.length &&
+  keys.every(key => Object.hasOwn(value,key))
+const line = value => typeof value === 'string' && value.trim() === value && value.length > 0 && value.length <= 100 &&
+  !/["\x00-\x1f\x7f]/.test(value)
+
+/** The parsed file, or undefined without one. A link or anything that is not a regular file is refused. */
+async function readPrivate(path) {
+  let file
+  try {
+    file = await open(path,constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const info = await file.stat()
+    if (!info.isFile() || info.size > 4 * 1024 * 1024) throw Error('Archivo no admitido: ' + path)
+    return JSON.parse(await file.readFile('utf8'))
+  } catch (error) {
+    if (error.code === 'ENOENT') return undefined
+    if (error.code === 'ELOOP') throw Error('No se admite un enlace simbólico: ' + path)
+    if (error instanceof SyntaxError) throw Error('JSON inválido: ' + path)
+    throw error
+  } finally { await file?.close() }
+}
+
+async function refuseLink(path, directory = false) {
+  const info = await lstat(path).catch(error => { if (error.code !== 'ENOENT') throw error })
+  if (info && (directory ? !info.isDirectory() : !info.isFile())) throw Error('No se admite un enlace simbólico: ' + path)
+}
+
+async function save(state, path, value) {
+  await refuseLink(home(state),true)
+  await refuseLink(path)
+  await writeJson(path,value)
+}
+
+export async function readFeedConfig(state) {
+  const config = await readPrivate(join(state,'pr-feed.json'))
+  if (config === undefined) throw Error('Falta .crew/pr-feed.json')
+  const bad = what => { throw Error('.crew/pr-feed.json no es válido: ' + what) }
+  if (!exactly(config,['project','statuses','assignee','flow','repositories']))
+    bad('debe tener exactamente project, statuses, assignee, flow y repositories')
+  const {project,statuses,assignee,flow,repositories} = config
+  if (!exactly(project,['owner','number']) || !loginPattern.test(project.owner) ||
+      !Number.isSafeInteger(project.number) || project.number < 1) bad('project necesita owner y number')
+  if (!Array.isArray(statuses) || !statuses.length || !statuses.every(line) || new Set(statuses).size !== statuses.length)
+    bad('statuses debe listar columnas distintas, sin comillas')
+  if (typeof assignee !== 'string' || !loginPattern.test(assignee)) bad('assignee debe ser un usuario de GitHub')
+  if (!line(flow)) bad('flow debe nombrar un flujo')
+  const names = record(repositories) ? Object.keys(repositories) : []
+  if (!names.length || new Set(names.map(name => name.toLowerCase())).size !== names.length ||
+      !names.every(name => repositoryPattern.test(name) && Object.hasOwn(factoryRepositories,repositories[name])))
+    bad('repositories debe asociar propietario/repo con uno de: ' + Object.keys(factoryRepositories).join(', '))
+  return config
+}
+
+async function readState(state) {
+  await refuseLink(home(state),true)
+  const data = await readPrivate(statePath(state))
+  if (data === undefined) return {version:1,active:null,handled:{}}
+  const {active} = record(data) ? data : {}
+  if (data?.version !== 1 || !record(data.handled) || (active !== null && !(record(active) &&
+      typeof active.repository === 'string' && Number.isSafeInteger(active.number) && typeof active.ticket === 'string')))
+    throw Error('.crew/pr-feed/state.json está dañado: revísalo o bórralo')
+  return data
+}
+
+// A SQLite transaction is released by the system even if the process dies. A held one is not waited for.
+async function lockPass(state) {
+  const path = join(home(state),'lock.sqlite')
+  await refuseLink(home(state),true)
+  await mkdir(home(state),{mode:0o700,recursive:true})
+  await (await open(path,'wx',0o600).catch(error => { if (error.code !== 'EEXIST') throw error }))?.close()
+  await refuseLink(path)
+  const {DatabaseSync} = await import('node:sqlite')
+  const db = new DatabaseSync(path)
+  try { db.exec('BEGIN IMMEDIATE') } catch (error) {
+    db.close()
+    if (error.errcode === 5 || error.errcode === 6) return null
+    throw error
+  }
+  return () => db.close()
+}
+
+// Off only when the switch is absent or says so.
+async function autopilotOn(state) {
+  try {
+    const data = await readPrivate(join(state,'autopilot','switch.json'))
+    return data !== undefined && data?.enabled !== false
+  } catch { return true }
+}
+
+const identity = run => run.dagu?.runId ?? run.sessionId
+const unfinished = run => run.status !== 'completed'
+const waitsForPerson = run => ['approval','blocked','waiting-human'].includes(run.status) ||
+  Boolean(run.factory?.decisions?.includes('resume'))
+const pullUrl = (repository, number) => `https://github.com/${repository}/pull/${number}`
+
+/**
+ * What became of the run the feed started, from the run's own records and never from what an agent wrote:
+ * {run} while it is unfinished, {outcome, head} once it ended, or null when nothing is left of it.
+ */
+async function settle(state, active, runs) {
+  let run = runs.find(item => item.task === active.ticket && identity(item) === active.runId)
+  if (run && unfinished(run)) return {run}
+  let discarded = false
+  if (!run) {
+    const name = active.ticket + '-' + active.runId + '.json'
+    run = await readPrivate(join(state,'flows','completed',name))
+    if (!run) {
+      run = await readPrivate(join(state,'flows','discarded',name))
+      if (!run) return null
+      discarded = true
+    }
+  }
+  const snapshot = await readSnapshot(state,active.ticket).catch(() => null)
+  const pull = ownSnapshot(run,snapshot) && snapshot.pullRequest?.number === active.number ? snapshot.pullRequest : {}
+  // A pushed correction is the head now, however the run ended.
+  const published = Boolean(pull.pushed && pull.validated)
+  const outcome = discarded ? 'rejected' : published ? 'published' : pull.validated ? 'validated' : 'blocked'
+  return {outcome,head:pull.validated ?? pull.head ?? active.head}
+}
+
+const handledReasons = {
+  validated:'este commit ya se validó', published:'este commit es la corrección que publicó Crew',
+  blocked:'la validación de este commit quedó bloqueada', rejected:'una persona rechazó la validación de este commit',
+}
+
+async function selectAndStart({config,workspace,state,dryRun,env,readBoard,readPullRequest,start,now},data,runs,skipped) {
+  const repositories = new Map(Object.entries(config.repositories).map(([name,target]) => [name.toLowerCase(),target]))
+  const assignee = config.assignee.toLowerCase()
+  const eligible = card => card?.type === 'Issue' && config.statuses.includes(card.status) && card.assignees.includes(assignee)
+  const cards = (await readBoard(config)).filter(eligible)
+    .sort((a,b) => config.statuses.indexOf(a.status) - config.statuses.indexOf(b.status) || a.position - b.position)
+  const seen = new Set()
+  for (const card of cards) for (const pr of card.prs) {
+    const key = `${pr.repo.toLowerCase()}#${pr.number}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    const drop = reason => { skipped.push({url:pr.url,reason:inert(reason)}) }
+    const handled = head => data.handled[key]?.head === head && handledReasons[data.handled[key].outcome]
+    const closed = pull => pull.state === 'MERGED' ? 'ya está fusionado' : pull.state !== 'OPEN' ? 'está cerrado'
+      : pull.draft ? 'es un borrador' : pull.crossRepository ? 'viene de un fork' : ''
+    const repository = repositories.get(pr.repo.toLowerCase())
+    const early = closed(pr) || (!repository && 'su repositorio no está en .crew/pr-feed.json') || handled(pr.head)
+    if (early) { drop(early); continue }
+
+    const reference = {repo:pr.repo,number:pr.number,key}
+    const found = await readPullRequest(reference)
+    const keys = [...new Set([...(found.headBranch ?? '').matchAll(ticketKeys),...(found.title ?? '').matchAll(ticketKeys)]
+      .map(match => match[0].toUpperCase()))]
+    if (closed(found) || handled(found.head)) { drop(closed(found) || handled(found.head)); continue }
+    if (keys.length !== 1) {
+      drop(keys.length ? 'la rama y el título nombran varias tareas: ' + keys.join(', ')
+        : 'ni la rama ni el título nombran una tarea ETP')
+      continue
+    }
+    const ticket = keys[0]
+    const prior = runs.find(run => run.task === ticket)
+    if (prior && unfinished(prior)) { drop(ticket + ' ya tiene un flujo sin terminar'); continue }
+
+    // The owner or the author can act while the pass reads, so both are read again.
+    const fresh = (await readBoard(config)).find(item => item.id === card.id)
+    if (!eligible(fresh) || fresh.status !== card.status || !fresh.prs.some(item => item.url === pr.url)) {
+      drop('la tarjeta cambió mientras se elegía')
+      continue
+    }
+    const again = await readPullRequest(reference)
+    if (again.head !== found.head || closed(again)) { drop('el PR cambió mientras se elegía'); continue }
+
+    const pullRequest = {repository:pr.repo,number:pr.number,url:pullUrl(pr.repo,pr.number)}
+    if (dryRun) return {result:'started',pullRequest,ticket}
+    // The intent comes first: if the process dies during the start, the next pass looks for its run.
+    const active = {repository:pr.repo,number:pr.number,head:found.head,ticket,startedAt:new Date(now()).toISOString(),
+      ...(prior ? {previous:identity(prior)} : {})}
+    await save(state,statePath(state),{...data,active})
+    let started, refusal
+    try {
+      started = await start({workspace,state,ticket,flow:config.flow,repository,pullRequest:pr.number,
+        replaceCompleted:true,env})
+      // Without a run, as when the worktree could not be created, nothing started.
+      if (!identity(started) || identity(started) === active.previous) refusal = started.reason ?? started.stateLabel
+    } catch (error) { refusal = designMessage(error.message,'') || error.message }
+    if (refusal !== undefined) {
+      drop('Crew no lo inició: ' + refusal)
+      await save(state,statePath(state),{...data,active:null})
+      continue
+    }
+    data.active = {...active,runId:identity(started)}
+    await save(state,statePath(state),data)
+    return {result:'started',pullRequest,ticket}
+  }
+  return {result:'nothing'}
+}
+
+async function pass(input) {
+  const {state,config,dryRun,now} = input
+  if (await autopilotOn(state)) return {result:'autopilot-on'}
+  const data = await readState(state)
+  const stored = JSON.stringify(data)
+  const runs = await flowViews(state)
+  let settled
+  if (data.active && !data.active.runId) {
+    // An intent whose pass died. The run is ours if it appeared for this pull request.
+    const {repository,number,ticket,previous} = data.active
+    const run = runs.find(item => item.task === ticket && item.pullRequest === number && identity(item) !== previous &&
+      item.factoryRepository === Object.entries(config.repositories)
+        .find(([name]) => name.toLowerCase() === repository.toLowerCase())?.[1])
+    data.active = run ? {...data.active,runId:identity(run)} : null
+  }
+  if (data.active) {
+    const {repository,number,ticket,runId} = data.active
+    const pullRequest = {repository,number,url:pullUrl(repository,number)}
+    const end = await settle(state,data.active,runs)
+    if (end?.run) {
+      if (!dryRun && JSON.stringify(data) !== stored) await save(state,statePath(state),data)
+      const {run} = end
+      if (!waitsForPerson(run)) return {result:'in-progress',pullRequest,ticket}
+      const reason = run.status === 'approval' ? 'espera la aprobación del plan'
+        : run.status === 'waiting-human' ? 'espera una respuesta'
+        : inert(run.factory?.reason || flowReason(run.reason ?? '')) || 'está detenido'
+      return {result:'needs-person',pullRequest,ticket,reason}
+    }
+    if (end) {
+      data.handled[`${repository.toLowerCase()}#${number}`] =
+        {head:end.head,outcome:end.outcome,runId,at:new Date(now()).toISOString()}
+      settled = {outcome:end.outcome,pullRequest,ticket}
+    }
+    data.active = null
+  }
+  const skipped = []
+  const chosen = await selectAndStart(input,data,runs,skipped)
+  // Written only after GitHub answered, so a failed read keeps the state as it was.
+  if (!dryRun && chosen.result !== 'started' && JSON.stringify(data) !== stored) await save(state,statePath(state),data)
+  return {...chosen,...(settled ? {settled} : {}),skipped}
+}
+
+const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+const lastSaid = async state => {
+  await refuseLink(home(state),true)
+  return (await readPrivate(lastPath(state)).catch(() => undefined)) ?? {}
+}
+
+/** Keeps the failure of a pass and says whether it differs from what the previous pass said. */
+export async function noteFailure(state, message) {
+  const changed = (await lastSaid(state)).failure !== message
+  if (changed) await save(state,lastPath(state),{failure:message})
+  return changed
+}
+
+/**
+ * result: busy, autopilot-on, in-progress, needs-person, started or nothing. `settled` says how the previous run of
+ * the feed ended, when this pass saw it end. A failure to read GitHub or a setting throws.
+ */
+export async function runFeed({workspace, state, dryRun = false, env = process.env, readBoard, readPullRequest,
+  start = startEtendoTicket, now = Date.now}) {
+  workspace = await realpath(workspace)
+  if (await realpath(state) !== join(workspace,'.crew')) throw Error('El estado debe ser la carpeta .crew del proyecto')
+  state = join(workspace,'.crew')
+  const config = await readFeedConfig(state)
+  readBoard ??= ({project,assignee,statuses}) =>
+    fetchBoardItems({workspace,config:{...project,assignee},includeClosed:true,statuses})
+  readPullRequest ??= reference => fetchDeliveryPullRequest({workspace,reference,timeout:15_000})
+  // A dry run creates nothing, not even the lock.
+  const release = dryRun ? () => {} : await lockPass(state)
+  if (!release) return {result:'busy',needsPerson:false,skipped:[],changed:false}
+  try {
+    const done = await pass({config,workspace,state,dryRun,env,readBoard,readPullRequest,start,now})
+    const result = {skipped:[],...done,...(dryRun ? {dryRun} : {}),
+      needsPerson:done.result === 'needs-person' || done.settled?.outcome === 'blocked'}
+    const said = digest([result.result,result.pullRequest?.url,result.ticket,result.reason,result.skipped,result.settled])
+    // A start and an ending are news even when an earlier pass used the same words.
+    result.changed = result.result === 'started' || Boolean(result.settled) || (await lastSaid(state)).pass !== said
+    if (!dryRun && result.changed) await save(state,lastPath(state),{pass:said})
+    return result
+  } finally { release() }
+}
+
+const named = ({pullRequest,ticket}) => `PR ${pullRequest.repository}#${pullRequest.number} (${ticket})`
+const endings = {
+  validated:run => named(run) + ' validado sin cambios.',
+  published:run => named(run) + ' corregido y publicado.',
+  rejected:run => named(run) + ' descartado: no se vuelve a validar hasta que tenga commits nuevos.',
+  blocked:run => named(run) + ' terminó sin un registro de validación de Factory: revisa la ejecución en Crew.',
+}
+const sentences = {
+  busy:() => 'Otra pasada está en curso.',
+  'autopilot-on':() => 'El piloto automático está activado: no se inicia nada.',
+  'in-progress':pass => 'Validación en curso: ' + named(pass) + '.',
+  'needs-person':pass => 'Requiere tu atención: ' + named(pass) + ': ' + pass.reason.replace(/\.?$/,'.'),
+  started:pass => (pass.dryRun ? 'Se iniciaría la validación de ' : 'Validación iniciada: ') + named(pass) + '.',
+  nothing:() => 'No hay PRs para validar.',
+}
+
+/** The sentences a notification shows: what ended or what waits for the person. */
+export function feedNews({settled, result, changed, needsPerson, ...rest}) {
+  const ended = settled && ['validated','published'].includes(settled.outcome)
+  return [
+    settled && (ended || (changed && needsPerson && settled.outcome === 'blocked')) && endings[settled.outcome](settled),
+    changed && result === 'needs-person' && sentences[result](rest),
+  ].filter(Boolean)
+}
+
+/** One line per relevant change. A pass that repeats the previous one prints one short line. */
+export function describeFeed(pass) {
+  if (!pass.changed && !pass.dryRun && pass.result !== 'busy') return ['Sin cambios desde la pasada anterior.']
+  return [
+    pass.settled && endings[pass.settled.outcome](pass.settled),
+    sentences[pass.result](pass),
+    ...pass.skipped.map(({url,reason}) => 'Omitido ' + url + ': ' + reason.replace(/\.?$/,'.')),
+  ].filter(Boolean)
+}
