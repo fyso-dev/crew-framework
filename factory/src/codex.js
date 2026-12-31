@@ -74,11 +74,12 @@ function blockInstructions({ maxWorkers, maxLaunches, checks }) {
   ]
 }
 
+const maxPlanChars = 8192
+
 export function planningPrompt(task) {
   const { blocks } = task.workflow
-  const limit = blocks ? 8192 : 4096
   return [
-    'Inspect this worktree and return a short implementation plan as your final message (up to ' + limit + ' characters).',
+    'Inspect this worktree and return a concise implementation plan as your final message. Hard limit: ' + maxPlanChars + ' characters.',
     repositoryInstructions,
     'Include the objective, criteria, approach, intended files, checks and attempt budget.',
     'Propose edits only to the listed files. Do not edit, delegate, or run the checks. Keep secrets and tool output out of the plan.',
@@ -96,7 +97,6 @@ export function planningPrompt(task) {
 export async function planWithCodex({ cwd, task, control, log }) {
   const { provider, model, sandbox } = task.workflow.planner
   const args = ['exec', '--sandbox', sandbox, ...persistenceArgs(task.persistCodexSessions), '--json', '--model=' + model, '-']
-  const limit = task.workflow.blocks ? 8192 : 4096
   const prompt = planningPrompt(task)
   let completed = false
   let plan
@@ -112,11 +112,14 @@ export async function planWithCodex({ cwd, task, control, log }) {
       if (event.type === 'item.completed' && event.item?.type === 'agent_message' &&
           event.item.phase !== 'commentary') {
         const message = event.item.text
-        plan = typeof message === 'string' && message.length <= limit ? message.trim() : undefined
+        plan = typeof message === 'string' ? message.trim() : undefined
       }
     },
   })
   if (!completed || !plan) throw new Error('Codex finalizó sin entregar un plan breve')
+  if (plan.length > maxPlanChars) {
+    throw new Error('El plan de Codex tiene ' + plan.length + ' caracteres y supera el límite de ' + maxPlanChars + '.')
+  }
   return plan
 }
 
