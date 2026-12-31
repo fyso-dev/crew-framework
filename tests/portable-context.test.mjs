@@ -5,10 +5,12 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { installedCrewFixture } from './fixtures/installed-crew.mjs'
 
 const cli = fileURLToPath(new URL('../crew.mjs', import.meta.url))
 const source = dirname(cli)
 const baseEnv = { ...process.env }
+const installedCrew = installedCrewFixture(source)
 delete baseEnv.CREW_STATE_ROOT
 
 function fixture(t) {
@@ -181,17 +183,7 @@ test('context keeps Git hooks and signal status on the normal run path', t => {
 
 test('installed crew run supplies the entry point and state to a board agent in an external worktree', t => {
   const {root, state, worktree, bin, env, metrics} = fixture(t)
-  const npm = (cwd, ...args) => {
-    const result = spawnSync('npm', [...args, '--offline', '--ignore-scripts', '--no-audit', '--no-fund'], {
-      cwd, env:{...env, npm_config_cache:join(root, 'cache')}, encoding:'utf8',
-    })
-    assert.equal(result.status, 0, result.stderr)
-    return result.stdout
-  }
-  const [pack] = JSON.parse(npm(source, 'pack', '--json', '--pack-destination', root))
-  const prefix = join(root, 'install')
-  npm(root, 'install', '--global', '--prefix', prefix, join(root, pack.filename))
-  const installed = join(prefix, 'bin/crew')
+  const {cli: installed} = installedCrew(t)
   writeFileSync(join(bin, 'codex'), `#!/bin/sh
     test "$CREW_STATE_ROOT" = "$EXPECTED_STATE" || exit 21
     test "$CREW_SESSION" = Board.run-7 || exit 22

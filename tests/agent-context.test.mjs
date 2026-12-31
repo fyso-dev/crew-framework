@@ -12,6 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { agentContext } from '../tools/agent-context.mjs'
 import { goalInput, projectGoal, visibleRequest } from '../tools/project-goal.mjs'
+import { installedCrewFixture } from './fixtures/installed-crew.mjs'
 
 const sha = text => createHash('sha256').update(text).digest('hex')
 const north = 'Reduce the handoff from 2 interventions to 0. Accept only 2 independent runs. No external writes.'
@@ -83,16 +84,11 @@ else {
 `
 
 function installed(t) {
-  const root = temp(t), workspace = join(root, 'project'), work = join(root, 'work')
-  const source = fileURLToPath(new URL('../', import.meta.url))
-  const prefix = join(root, 'prefix')
+  const {root, cli} = installedCrew(t)
+  const workspace = join(root, 'project'), work = join(root, 'work')
   const bin = join(root, 'bin')
   for (const dir of [workspace, work, bin]) mkdirSync(dir)
-  const npm = (cwd, ...args) => execFileSync('npm', [...args, '--ignore-scripts', '--offline', '--no-audit', '--no-fund'],
-    {cwd, encoding:'utf8', env:{...process.env, npm_config_cache:join(root, 'cache')}})
-  const [pack] = JSON.parse(npm(source, 'pack', '--json', '--pack-destination', root))
-  npm(root, 'install', '--global', '--prefix', prefix, join(root, pack.filename))
-  const cli = join(prefix, 'bin/crew'), pkg = dirname(realpathSync(cli))
+  const pkg = dirname(realpathSync(cli))
   for (const name of ['claude', 'codex']) writeFileSync(join(bin,name), provider, {mode:0o700})
   const trace = join(root, 'trace')
   const env = {HOME:root, PATH:[bin, dirname(process.execPath), process.env.PATH].join(delimiter),
@@ -112,6 +108,9 @@ function installed(t) {
   const load = name => import(pathToFileURL(join(pkg, 'crew-ui', name + '.mjs')))
   return {workspace, work, env, state, pkg, cli, run, calls, load}
 }
+
+const source = fileURLToPath(new URL('../', import.meta.url))
+const installedCrew = installedCrewFixture(source)
 
 function checkContract(call, mode, soul = mode) {
   const {args, input} = call

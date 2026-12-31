@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { proposeHumanAction, getHumanAction } from './human-actions.mjs'
-import { inertStep } from './human-action-fixture.test.mjs'
+import { inertStep } from '../tests/fixtures/human-action.mjs'
 import { escapeText, quote } from './human-action-preview.mjs'
 import { digestOf } from './human-action-schema.mjs'
 
@@ -18,6 +18,21 @@ const python = spawnSync('python3', ['-I', '-c', 'import pty, os; os.waitstatus_
 const skip = python ? false : 'python3 with pty is required to simulate the owner terminal'
 const future = '2099-01-01T00:00:00Z'
 const creator = {session: 'dev-session', role: 'developer'}
+const markerCases = [
+  {key: 'CREW_SESSION', value: 'x1', ownerPty: true},
+  {key: 'CREW_AGENT', value: 'x1', ownerPty: true},
+  {key: 'CREW_MODEL', value: '', ownerPty: true, bothVerbs: true, stateRoot: true},
+  {key: 'CLAUDECODE', value: '', ownerPty: true, bothVerbs: true, stateRoot: true},
+  {key: 'CLAUDE_CODE_ENTRYPOINT', value: '', ownerPty: true},
+  {key: 'CLAUDE_CODE_SESSION_ID', value: '', ownerPty: true},
+  {key: 'CODEX_SANDBOX', value: '', ownerPty: true},
+  {key: 'CODEX_THREAD_ID', value: '', ownerPty: true},
+  {key: 'CODEX_CI', value: '', ownerPty: true},
+  {key: 'CREW_SESSION', value: '', bothVerbs: true, stateRoot: true, roleCheck: true},
+  {key: 'CREW_AGENT', value: '', bothVerbs: true, stateRoot: true, roleCheck: true},
+  {key: 'CREW_AGENT', value: 'tool-maker', bothVerbs: true, stateRoot: true, roleCheck: true},
+  {key: 'CREW_SESSION', value: 'agent-1', bothVerbs: true, stateRoot: true},
+]
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'crew-actions-cli-')))
 test.after(() => rmSync(scratch, {recursive: true, force: true}))
 
@@ -196,42 +211,35 @@ test('run and reject refuse without a terminal, and nothing is changed', async (
   assert.equal(runs(p), 0)
 })
 
-test('run and reject refuse every agent marker by presence, before reading anything', {skip}, async () => {
+test('agent markers block piped and owner-terminal decisions before identity and role checks', {skip}, async () => {
   const p = project()
   const record = await propose(p)
-  const markers = ['CREW_SESSION', 'CREW_AGENT', 'CREW_MODEL', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SESSION_ID', 'CODEX_SANDBOX', 'CODEX_THREAD_ID', 'CODEX_CI']
-  for (const marker of markers) {
-    const value = marker === 'CREW_SESSION' || marker === 'CREW_AGENT' ? 'x1' : ''
-    const piped = cli(p, ['run', record.id], cleanEnv({[marker]: value}), `run ${short(record.id)}\n`)
-    assert.equal(piped.status, 2, `${marker}: ${piped.stderr}`)
-    assert.match(piped.stderr, /agent/)
-    const terminal = await human(p, ['actions', 'reject', record.id], typed(p, record.id, 'reject'), {env: cleanEnv({[marker]: value})})
-    assert.equal(terminal.exit, 2, `${marker}: ${terminal.output}`)
-    assert.match(terminal.output, /agent session/)
-    assert.doesNotMatch(terminal.output, /Type "reject/)
-  }
-  assert.equal(await status(p, record.id), 'proposed')
-  assert.equal(runs(p), 0)
-})
-
-test('every empty or odd marker refuses decisions with exit 2 before identity and role checks, and loosens nothing else', {skip}, async () => {
-  const p = project()
-  const record = await propose(p)
-  const markers = [{CREW_SESSION: ''}, {CREW_AGENT: ''}, {CREW_AGENT: 'tool-maker'}, {CLAUDECODE: ''}, {CREW_MODEL: ''}, {CREW_SESSION: 'agent-1'}]
-  for (const marker of markers) {
-    for (const verb of ['run', 'reject']) {
-      const result = cli(p, [verb, record.id], cleanEnv(marker), `${verb} ${short(record.id)}\n`)
-      assert.equal(result.status, 2, `${JSON.stringify(marker)} ${verb}: ${result.stderr}`)
-      assert.ok(result.stderr.includes(`agent session (environment marker ${Object.keys(marker)[0]})`), result.stderr)
-      const handoff = spawnSync(process.execPath, [crew, 'actions', '--state-root', p.workspace, verb, record.id], {cwd: scratch, env: cleanEnv(marker), encoding: 'utf8', input: ''})
-      assert.equal(handoff.status, 2, handoff.stderr)
+  for (const marker of markerCases) {
+    const env = cleanEnv({[marker.key]: marker.value})
+    for (const verb of marker.bothVerbs ? ['run', 'reject'] : ['run']) {
+      const result = cli(p, [verb, record.id], env, `${verb} ${short(record.id)}\n`)
+      assert.equal(result.status, 2, `${marker.key}=${marker.value} ${verb}: ${result.stderr}`)
+      assert.ok(result.stderr.includes(`agent session (environment marker ${marker.key})`), result.stderr)
+      if (marker.stateRoot) {
+        const handoff = spawnSync(process.execPath, [crew, 'actions', '--state-root', p.workspace, verb, record.id], {cwd: scratch, env, encoding: 'utf8', input: ''})
+        assert.equal(handoff.status, 2, `${marker.key}=${marker.value} ${verb}: ${handoff.stderr}`)
+      }
+    }
+    if (marker.ownerPty) {
+      const terminal = await human(p, ['actions', 'reject', record.id], typed(p, record.id, 'reject'), {env})
+      assert.equal(terminal.exit, 2, `${marker.key}=${marker.value}: ${terminal.output}`)
+      assert.match(terminal.output, /agent session/)
+      assert.doesNotMatch(terminal.output, /Type "reject/)
     }
   }
   assert.equal(await status(p, record.id), 'proposed')
   assert.deepEqual(readdirSync(join(p.state, 'human-actions', record.id)), ['proposal.json'])
   assert.equal(JSON.parse(cli(p, ['list', '--json']).stdout).length, 1)
+  assert.equal(runs(p), 0)
   // Read-only and other commands keep their existing checks: an invalid identity or the tool-maker role is still refused.
-  for (const marker of [{CREW_SESSION: ''}, {CREW_AGENT: ''}, {CREW_AGENT: 'tool-maker'}]) assert.notEqual(cli(p, ['list'], cleanEnv(marker)).status, 0, JSON.stringify(marker))
+  for (const marker of markerCases.filter(marker => marker.roleCheck)) {
+    assert.notEqual(cli(p, ['list'], cleanEnv({[marker.key]: marker.value})).status, 0, `${marker.key}=${marker.value}`)
+  }
   assert.notEqual(spawnSync(process.execPath, [crew, 'report'], {cwd: p.workspace, env: cleanEnv({CREW_AGENT: 'tool-maker'}), encoding: 'utf8'}).status, 0)
 })
 
