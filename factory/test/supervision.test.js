@@ -8,6 +8,26 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { writeFakeCli } from '../test-support/fake-cli.js'
 
+// Real git, except that one status call of the worktree also reads a file that exists
+// only during that call: the file named in the flash marker.
+const flashingGit = git => `#!/bin/sh
+flash="$CREW_SUPERVISION_FIXTURE/flash"
+case " $* " in
+  *" status "*)
+    if [ -f "$flash" ]; then
+      path=$(cat "$flash")
+      [ -f "$path" ] && cp -p "$path" "$flash.saved"
+      echo flashed > "$path"
+      ${git} "$@"
+      code=$?
+      if [ -f "$flash.saved" ]; then mv "$flash.saved" "$path"; else rm "$path"; fi
+      rm "$flash"
+      exit $code
+    fi
+esac
+exec ${git} "$@"
+`
+
 const cli = fileURLToPath(new URL('../bin/crew.js', import.meta.url))
 const id = 'supervision'
 const timeout = 10_000
@@ -55,6 +75,7 @@ process.stdin.on('end', () => {
       changedEngine = true
     } else if (existsSync(marker('finish-' + attempt))) {
       clearInterval(timer)
+      if (existsSync(marker('leave'))) writeFileSync(readFileSync(marker('leave'), 'utf8'), 'left behind\n')
       writeFileSync(marker('completed-' + attempt), '')
       writeFileSync(1, '{"type":"turn.completed"}\n')
     }
@@ -134,7 +155,7 @@ function fixture(t) {
     return readFileSync(marker('invocations.jsonl'), 'utf8').split('\n').slice(0, -1).map(JSON.parse)
   }
 
-  return { git, task, command, start, signal, marked, marker, invocations }
+  return { bin, git, task, command, start, signal, marked, marker, invocations }
 }
 
 async function waitFor(predicate, label) {
@@ -215,6 +236,65 @@ test('watch detects quiet out-of-scope edits and stops the attempt before checks
   observer.child.kill('SIGINT')
   await finished(observer, 'global watch to stop')
   assert.ok(reported(succeeded(command('watch', id)), 'review'))
+})
+
+async function running(t) {
+  const realGit = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+  const f = fixture(t)
+  writeFileSync(join(f.bin, 'git'), flashingGit(realGit), { mode: 0o755 })
+  const run = f.start('run', f.task)
+  const { cwd } = await waitFor(() => f.invocations()[0], 'provider in its worktree')
+  const watcher = f.start('watch', id)
+  await waitFor(() => reported(watcher.stdout, 'scope'), 'the first read of the worker changes')
+  // Resolves once one status call saw the file, which is gone again by then.
+  const flash = async path => {
+    writeFileSync(f.marker('flash'), path)
+    await waitFor(() => !f.marked('flash'), 'one read of ' + path)
+  }
+  const pausedFor = async path => {
+    const deviation = await waitFor(() => reported(watcher.stdout, 'out-of-scope'), 'scope violation')
+    assert.ok(deviation.includes(path), deviation)
+    assert.notEqual((await finished(run, 'attempt to stop')).code, 0)
+    assert.match(succeeded(f.command('status')), /supervision  paused\b/)
+    assert.equal(f.marked('checks'), false)
+  }
+  return { ...f, cwd, run, watcher, flash, pausedFor }
+}
+
+test('a new file outside the scope pauses only when a second read still finds it', async t => {
+  await t.test('a temporary sibling that one read saw does not, until it is seen again', async t => {
+    const { flash, pausedFor, watcher, run, signal } = await running(t)
+    const temporary = 'test/allowed.txt.tmp.57659.c5f5dae7d8b3'
+    await flash(temporary)
+    // A later read proves that the monitor is still watching.
+    await flash('test/new.txt.tmp.57659.0b1e6a2c9f44')
+    await delay(600)
+    assert.equal(reported(watcher.stdout, 'out-of-scope'), undefined)
+    assert.doesNotMatch(watcher.stdout, /\.tmp\./)
+    assert.equal(run.result, undefined)
+    await flash(temporary)
+    await pausedFor(temporary)
+  })
+
+  await t.test('one that stays does, in a new directory too', async t => {
+    const { cwd, pausedFor } = await running(t)
+    mkdirSync(join(cwd, 'src', 'new'))
+    writeFileSync(join(cwd, 'src', 'new', 'module.txt'), 'outside\n')
+    await pausedFor('src/new/module.txt')
+  })
+
+  await t.test('a protected file changed for a single read pauses at once', async t => {
+    const { flash, pausedFor } = await running(t)
+    await flash('src/engine.js')
+    await pausedFor('src/engine.js')
+  })
+
+  await t.test('one left by a worker that ends at once pauses before the checks', async t => {
+    const { pausedFor, marker, signal } = await running(t)
+    writeFileSync(marker('leave'), 'src/left.txt')
+    signal('finish-1')
+    await pausedFor('src/left.txt')
+  })
 })
 
 test('recovers a crashed supervisor with its instruction and reserves only one resume', async t => {
