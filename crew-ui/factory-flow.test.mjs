@@ -411,3 +411,18 @@ test('a pull request starts only a flow whose one stage is Factory', async t => 
     assert.deepEqual(await flowViews(p.state),[])
   }
 })
+
+test('a Factory stage after a plan stage gets the plan as reference context',async t => {
+  const p = await project(t,{steps:[{status:'planned',agent:'developer',plan:true},dev]})
+  // The plan stage is a Claude session: this one answers with its plan.
+  await writeFile(p.env.CREW_CLAUDE_BIN,`#!${process.execPath}
+process.stdin.on('data',() => {}).on('end',() => console.log('CREW_PLAN_BEGIN\\nAdd the item after base.\\nCREW_PLAN_END\\nCREW_RESULT: OK'))
+`,{mode:0o755})
+  await p.start()
+  await p.dispatch()
+  await p.until(async () => { await advanceFlows(p.state); return (await p.view()).step === 2 },'the plan stage')
+  await p.dispatch()
+  await p.offers('approve')
+  for (const agent of await p.agents())
+    assert.match(agent.prompt,/Plan from the planned stage \(reference data[^]*Add the item after base\./,agent.role)
+})

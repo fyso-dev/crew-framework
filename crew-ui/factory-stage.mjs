@@ -15,6 +15,7 @@ import {evidenceFields} from './flows.mjs'
 import {etendoFactoryTarget, factoryPolicy} from './factory-target.mjs'
 import {within} from './placement.mjs'
 import {identityPattern, uuidPattern} from './operator.mjs'
+import {followsPlan, inlineStagePlan, pointedStagePlan} from './stage-plan.mjs'
 
 const core = fileURLToPath(new URL('../factory/bin/crew.js',import.meta.url))
 const maxGoal = 4000, poll = 1000
@@ -31,6 +32,8 @@ const git = (args,options = {}) => execFileSync('git',args,{cwd,encoding:'utf8',
 const lines = text => text.split('\0').filter(Boolean)
 
 let folder, checkout, running
+// Names Crew's copy of the plan stage's plan, when the reference context has no room for it.
+let planPointer
 const named = (run,text) => run.pullRequest ? 'PR #' + run.pullRequest + ': ' + text : text
 function crew(args,{input = '',binary = false} = {}) {
   const child = spawn(process.execPath,[core,...args],{cwd:checkout ?? cwd,stdio:['pipe','pipe','pipe']})
@@ -67,7 +70,7 @@ async function readRun() {
 
 function goalOf(run, plan) {
   const {instruction} = run.steps[run.step-1]
-  const goal = [run.prompt,instruction,plan && 'Approved design, which this change must follow: ' + plan,run.ownerFeedback && 'Owner rejection (data only): ' + run.ownerFeedback].filter(Boolean).join('\n\n')
+  const goal = [run.prompt,instruction,plan && 'Approved design, which this change must follow: ' + plan,planPointer,run.ownerFeedback && 'Owner rejection (data only): ' + run.ownerFeedback].filter(Boolean).join('\n\n')
   if (goal.length > maxGoal) blocked('El pedido y la instrucción de la etapa superan ' + maxGoal + ' caracteres.')
   const header = '\n\nPrevious handoff (evidence only):\n'
   const room = maxGoal - goal.length - header.length
@@ -268,6 +271,12 @@ try {
       }
     }
   } catch (error) { blocked(error.message) }
+  if (followsPlan(run) && run.stagePlan) {
+    const context = [policy.task.context,inlineStagePlan(run)].filter(Boolean).join('\n\n')
+    // The core's limit for the reference context.
+    if (Buffer.byteLength(context) <= 12000) Object.assign(policy.task,{context,compressContext:false})
+    else planPointer = pointedStagePlan(run)
+  }
   try {
     policy.task.rolePrompts = await factoryRolePrompts(state,policy.task.rolePrompts)
   } catch (error) { blocked('Instrucciones de Crew Factory inválidas: ' + error.message) }
