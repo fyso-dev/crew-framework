@@ -743,6 +743,25 @@ for (const [name, stdout, stderr, diagnostic] of [
   })
 }
 
+test('Node module diagnostics link the authorized importer without retaining private output', t => {
+  const { run, state } = fixture(t, 'check-repair')
+  const command = [process.execPath, '-e', `
+    console.error("Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'private' imported from " + process.cwd() + '/app.txt')
+    process.exitCode = 1
+  `]
+  assert.equal(run({ mode: 'auto', maxAttempts: 1 }, 'flow', [command]).status, 1)
+  assert.equal(state().pendingCheckRepair.feedback.excerpt,
+    'MODULE_NOT_FOUND: a module import failed. Importing file: app.txt')
+})
+
+test('Vitest repair feedback keeps the scoped suite but omits its title and stderr', t => {
+  const { run, state } = fixture(t, 'check-repair')
+  const command = specFailureCheck('Error: MODULE_NOT_FOUND: private module\n FAIL  app.txt > private suite\n')
+  assert.equal(run({ mode: 'auto', maxAttempts: 1 }, 'flow', [command]).status, 1)
+  assert.equal(state().pendingCheckRepair.feedback.excerpt,
+    'MODULE_NOT_FOUND: a module import failed. Failing suite: app.txt')
+})
+
 test('accepts a complete spec location split across writes to the same stream', t => {
   const { run, state } = fixture(t, 'check-repair')
   const command = [process.execPath, '-e', `
@@ -786,6 +805,7 @@ test('repairs from bounded check feedback and reviews only the candidate that pa
   assert.equal(calls().length, 4)
   assert.equal(initial.cwd, repair.cwd)
   assert.match(repair.prompt, /Inspect then update app\.txt\./)
+  assert.match(repair.prompt, /Before editing, inspect the existing candidate and reproduce the failed check/)
   assert.match(repair.prompt, /Check 2 in the task brief \(one-based\) exited with code 7/)
   assert.match(repair.prompt, /Check diagnostic: AssertionError: a test assertion failed\./)
   assert.match(repair.prompt, /"files":\["app\.txt"\]/)
