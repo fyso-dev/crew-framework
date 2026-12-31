@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A Crew Factory run no longer pauses as out of scope because of a temporary file that an editor creates and renames while it writes an allowed file. A new file outside the scope pauses the run when a second read, 250 ms later, still finds it, or when it is left at the end of the worker; a change to a tracked file outside the scope still pauses at once.
+
 - A Crew Factory project can define its own stages in `task.workflow.flow` of `.crew/factory.json`: which workers implement in what order, where checks and review run, and where a rejection returns. Every change still has to pass the checks and then an approved review. `crew-factory flow check <file.json>` validates a file without creating anything or calling a model. Projects without the field are unchanged. See [project flows](factory/README.md#flujos-por-proyecto).
 
 - A Crew Factory check that uses `--offline` now blocks the stage before any agent runs, and `crew start` refuses it before creating a worktree, instead of failing after the worker when a package version is missing from the cache. Checks have network: use `--prefer-offline` with npm. See [running a stage with Crew Factory](docs/flows.md#running-a-stage-with-crew-factory).

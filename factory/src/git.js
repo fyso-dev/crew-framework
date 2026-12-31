@@ -101,13 +101,24 @@ export function candidateInputs(workspace) {
   }
 }
 
-export function changedFiles(workspace) {
+// Each changed path, and whether git knows nothing about it: untracked, and not also
+// a removal from the index.
+export function changedEntries(workspace) {
   verifyCandidateBase(workspace)
   const { cwd } = workspace
   // Disable rename detection to check both the removed and added path.
   const status = git(cwd, 'status', '--porcelain=v1', '-z', '--no-renames',
     '--untracked-files=all', '--ignore-submodules=none')
-  return [...new Set(status.split('\0').filter(Boolean).map(entry => entry.slice(3)))]
+  const entries = new Map()
+  for (const record of status.split('\0').filter(Boolean)) {
+    const file = record.slice(3)
+    entries.set(file, record.startsWith('??') && (entries.get(file) ?? true))
+  }
+  return [...entries].map(([file, untracked]) => ({ file, untracked }))
+}
+
+export function changedFiles(workspace) {
+  return changedEntries(workspace).map(({ file }) => file)
 }
 
 export function showDiff(workspace) {
