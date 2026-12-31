@@ -1,7 +1,7 @@
 import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { join } from 'node:path'
-import { parseFlowPolicy, mergedProof, taskOwners, assertStatusOwner, withTaskClaim } from './flow-policy.mjs'
+import { parseFlowPolicy, parseTaskCommands, mergedProof, taskOwners, assertStatusOwner, withTaskClaim } from './flow-policy.mjs'
 import { area, identityPattern, withMutex, writeJson } from './operator.mjs'
 import { extensionUse } from './flow-templates.mjs'
 
@@ -29,7 +29,7 @@ function namesDesign({transitions, roles, retry, requireEvidence, flowPolicy}) {
 // `design` is a status of a project only when one of its extended templates uses it or workflow.json names it.
 export function workflow(config, error = null, extended = false) {
   const labels = config.labels ?? taskStatusLabels
-  if (!record(config) || Object.keys(config).some(key => !['labels','transitions','roles','retry','requireEvidence','flowPolicy'].includes(key)) ||
+  if (!record(config) || Object.keys(config).some(key => !['labels','transitions','roles','retry','requireEvidence','flowPolicy','taskCommands'].includes(key)) ||
       !record(labels) || config.labels === null || !Object.keys(labels).some(code => code !== 'unset') ||
       Object.entries(labels).some(([code,label]) => !valid(code) || typeof label !== 'string' || !label.trim() || label.length > 80))
     throw Error('Invalid workflow labels')
@@ -56,7 +56,8 @@ export function workflow(config, error = null, extended = false) {
       !codes.includes(code) || code === retry.to || code === retry.escalate ||
       !transitions[code].includes(retry.to) || !transitions[code].includes(retry.escalate))))
     throw Error('Invalid workflow retry policy')
-  return {flowPolicy:parseFlowPolicy(config.flowPolicy,codes), taskRequireEvidence:requireEvidence, taskRoles:roles, taskRetry:retry ?? null, taskStatusLabels:names, taskTransitions:transitions, taskWorkflowError:error}
+  const commands = parseTaskCommands(config.taskCommands)
+  return {...(commands.length ? {taskCommands:commands} : {}), flowPolicy:parseFlowPolicy(config.flowPolicy,codes),taskRequireEvidence:requireEvidence, taskRoles:roles, taskRetry:retry ?? null, taskStatusLabels:names, taskTransitions:transitions, taskWorkflowError:error}
 }
 
 export async function readWorkflow(state) {
