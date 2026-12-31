@@ -4,7 +4,7 @@
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {about,asideOf,buildUnits,cardFact,checkState,closed,crowded,excluded,flowFor,halfSaid,headOf,heldBy,leftOpen,mergedOf,needs,
-  note,plain,readConfig,readFlows,readPull,readSwitch,refOf,requiredFor,suitesQuery,trusted,unsettled} from './autopilot.mjs'
+  leftRepo,note,plain,readConfig,readFlows,readPull,readSwitch,refOf,requiredFor,suitesQuery,trusted,unsettled} from './autopilot.mjs'
 import {findParts,refs,unclear,unclearStep} from './autopilot-parts.mjs'
 import {daguComplete} from './flow-policy.mjs'
 
@@ -70,12 +70,14 @@ export function checkedSince(run) {
   return Number.isFinite(at) ? at : null
 }
 
-/** The flow was told to work on this pull request, or the pull request was opened while it ran. */
+/** The flow was told to work on this pull request, or the pull request was opened between its start and its last stage. */
 function workedOn(run,owner,repo,number,createdAt,home) {
   // Without a repository the prompt means the task's own.
   const full = owner + '/' + repo.replaceAll('.','\\.')
   const named = new RegExp('Existing PR ' + (repo === home ? '(?:' + full + ')?' : full) + '#' + number + '(?!\\d)')
-  return named.test(String(run.prompt)) || Date.parse(createdAt) >= Date.parse(run.createdAt) - skew
+  const opened = Date.parse(createdAt)
+  const ended = Date.parse(run.timeline.findLast(event => ['succeeded','completed'].includes(event.event))?.at)
+  return named.test(String(run.prompt)) || opened >= Date.parse(run.createdAt) - skew && opened <= ended + skew
 }
 
 /**
@@ -161,6 +163,13 @@ export async function mergeGate({config,gh,activity,unit,ref = {repo:unit.prRepo
     return lost.length ? person('El PR ' + refs(lost) + ' es parte del issue y su repositorio no tiene checkout configurado.',
       'Agrega su checkout a la configuración, o mergéalo a mano junto con los demás.') : null
   }
+  // An issue closed as cancelled, or with nothing of the task merged, stops the merge.
+  const cancelled = found => {
+    const issue = found.issues.find(issue => issue.state === 'CLOSED' &&
+      (['NOT_PLANNED','DUPLICATE'].includes(issue.stateReason) || !mergedOf(unit,memory).length))
+    return issue ? person('El issue ' + issue.repo + '#' + issue.number + ' se cerró sin que se mergeara la tarea.',
+      'Si el trabajo todavía hace falta, reabre el issue; si no, cierra sus PR.') : null
+  }
   let linkedNow
   if (unit.issueRefs.length) {
     linkedNow = await lookUp(unit.issueRefs)
@@ -171,10 +180,7 @@ export async function mergeGate({config,gh,activity,unit,ref = {repo:unit.prRepo
     // One merged here may still be listed as open for a moment.
     const still = [...openNow(linkedNow),...mergedOf(unit,memory)].map(refOf)
     if (unit.targets.some(item => !still.includes(refOf(item)))) return wait('ya no se puede confirmar que sus PR sean de la tarea')
-    const dropped = linkedNow.issues.find(issue => issue.state === 'CLOSED' &&
-      (['NOT_PLANNED','DUPLICATE'].includes(issue.stateReason) || !mergedOf(unit,memory).length))
-    if (dropped) return person('El issue ' + dropped.repo + '#' + dropped.number + ' se cerró sin que se mergeara la tarea.',
-      'Si el trabajo todavía hace falta, reabre el issue; si no, cierra sus PR.')
+    if (cancelled(linkedNow)) return cancelled(linkedNow)
   }
   const cards = []
   for (const item of unit.cards) {
@@ -185,6 +191,7 @@ export async function mergeGate({config,gh,activity,unit,ref = {repo:unit.prRepo
   if (heldBy(config,cards)) return wait('una de sus tarjetas está ' + heldBy(config,cards))
   if (cards.some(card => !inPlace(config,unit,memory,card)))
     return wait('no todas sus tarjetas están en ' + config.statuses.ready)
+  if (!proposals) return wait('no se pueden leer los pedidos de Acciones')
   if (proposals.some(item => item.status === 'proposed' && !Object.hasOwn(memory.resolved,item.id) &&
       (item.task === unit.key || String(item.task).startsWith(unit.key + '-r'))))
     return wait('tiene un pedido pendiente en Acciones')
@@ -220,11 +227,15 @@ export async function mergeGate({config,gh,activity,unit,ref = {repo:unit.prRepo
     .map(issue => ({repo:issue.repository.name,number:issue.number}))
   // An issue it closes that the task did not have, with no card: its other pull requests are read too.
   const extra = ours.filter(issue => !unit.issueRefs.some(known => refOf(known) === refOf(issue)))
+  // Merging closes it too, so `exclude` covers it as it does the task's own.
+  if (extra.some(issue => leftRepo(config,issue.repo) || [refOf(issue),issue.repo + '-' + issue.number].some(name => config.exclude.includes(name))))
+    return wait('la tarea está excluida')
   const more = extra.length ? await lookUp(extra) : null
   if (more) {
     if (unclear(more)) return person(unclear(more),unclearStep)
     if (excluded(config,{...unit,found:more})) return wait('la tarea está excluida')
     if (homeless(more)) return homeless(more)
+    if (cancelled(more)) return cancelled(more)
     if (unseen(more).length) return person('El PR ' + repo + '#' + number + ' también cierra ' + refs(extra) +
       ', que tiene otro PR que el piloto no ve (' + refs(unseen(more)) + ').',
     'Agrega la tarjeta de ese issue al tablero, o mergéalos a mano.')
@@ -336,7 +347,9 @@ async function moveMerged({config,memory,board,key,done,move}) {
   // Until the task is done only the merged pull request's card moves, by the facts of the next read.
   if (!done) return
   const unit = buildUnits(board.cards,config).find(item => item.key === key)
-  for (const card of unit?.cards ?? []) {
+  // Excluded since the merge was sent: it is recorded, and its cards are left alone.
+  if (!unit || excluded(config,unit)) return
+  for (const card of unit.cards) {
     if (card.status === config.statuses.merged || card.execution || config.frozen.includes(card.status)) continue
     try { await move(memory,card.itemId,card.status,config.statuses.merged) }
     catch (error) { note(memory,key + ': no se pudo mover una tarjeta: ' + error.message) }

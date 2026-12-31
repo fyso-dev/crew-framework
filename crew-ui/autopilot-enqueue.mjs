@@ -109,6 +109,15 @@ async function fill({state,config,gh,dryRun}) {
     if (taken.has(item.key)) continue
     if (waiting + result.queued.length >= max) { skipped.push({ref:item.ref,why:'la cola está llena'}); continue }
     const done = () => { taken.add(item.key); result.queued.push({ref:item.ref,key:item.key,from:item.card ? item.card.status || 'sin estado' : 'sin tarjeta'}) }
+    // Every open card of the task still waiting goes with it: one left in a frozen column would hold the whole task.
+    const others = (units.find(unit => unit.key === item.key)?.cards ?? []).filter(card => card.itemId !== item.card?.itemId &&
+      !closed(card) && !queue.includes(card.status) && (!card.status || from.includes(card.status)))
+    const refused = others.find(card => card.type === 'issue' && !eligible.some(other => other.card?.itemId === card.itemId))
+    if (refused) {
+      skipped.push({ref:item.ref,why:'otra tarjeta de su tarea no se puede encolar (' + refused.repo + '#' + refused.number + ')'})
+      taken.add(item.key)
+      continue
+    }
     if (dryRun) { done(); continue }
     try {
       // Read again right before writing: whatever changed since wins.
@@ -120,7 +129,13 @@ async function fill({state,config,gh,dryRun}) {
       const now = itemId && await cardFact(gh,itemId)
       if (now && queue.includes(now.status)) { skipped.push({ref:item.ref,why:'ya en la cola'}); continue }
       if (!now || now.execution || now.status && !from.includes(now.status)) { skipped.push({ref:item.ref,why:'la tarjeta cambió'}); continue }
-      await gh(moveMutation,{project:board.projectId,item:itemId,field:board.fieldId,option:board.options[column]})
+      // All are read before any is moved: a task is queued whole or not at all.
+      const facts = await Promise.all(others.map(card => cardFact(gh,card.itemId)))
+      if (facts.some((fact,index) => !fact || fact.execution || fact.status !== others[index].status)) {
+        skipped.push({ref:item.ref,why:'la tarjeta cambió'}); continue
+      }
+      for (const id of [itemId,...others.map(card => card.itemId)])
+        await gh(moveMutation,{project:board.projectId,item:id,field:board.fieldId,option:board.options[column]})
       done()
     } catch (error) {
       // What was already queued stays, and the next run goes on from the board.

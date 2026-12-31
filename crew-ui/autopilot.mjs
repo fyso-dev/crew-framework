@@ -331,7 +331,7 @@ export const isReady = pr => Boolean(pr) && pr.state === 'OPEN' && !pr.draft && 
 
 export const refOf = item => item.repo + '#' + item.number
 /** `exclude` leaves the whole repository alone. */
-const leftRepo = (config,repo) => Boolean(config?.exclude.includes(repo + '#*'))
+export const leftRepo = (config,repo) => Boolean(config?.exclude.includes(repo + '#*'))
 
 /**
  * An issue and the pull requests that close it are one unit, however many cards they have. `targets` are its open pull
@@ -371,14 +371,18 @@ export function buildUnits(cards,config) {
     const ref = key => ({repo:key.slice(0,key.lastIndexOf('#')),number:Number(key.slice(key.lastIndexOf('#') + 1))})
     const issueRefs = keys.filter(key => issueKeys.has(key)).map(ref).sort((a,b) => a.number - b.number)
     const prs = keys.filter(key => prKeys.has(key)).map(key => ({...ref(key),state:prStates.get(key)})).sort((a,b) => b.number - a.number)
-    const repo = (own.find(card => card.type === 'issue') ?? own[0]).repo
+    // A card of an excluded repository is never touched, never the one a task goes by, and does not hold the rest of it.
+    const elsewhere = prs.some(pr => pr.state !== 'CLOSED' && !leftRepo(config,pr.repo))
+    const kept = own.filter(c => !(c.type === 'pr' && leftRepo(config,c.repo) && elsewhere))
+    const usable = kept.length ? kept : own
+    const repo = (usable.find(card => card.type === 'issue') ?? usable[0]).repo
     // The task key takes its number from the repository it names.
     // A pull request found beside the board never renames a task: its flow and its limits are kept under this name.
     const named = prs.filter(item => !beside.has(refOf(item)) || cards.some(card => card.links.some(link => refOf(link) === refOf(item))))
     const key = repo + '-' + (issueRefs.find(item => item.repo === repo) ?? named.findLast(item => item.repo === repo) ??
       prs.findLast(item => item.repo === repo)).number
     if (!unitKey.test(key) || /^.+-\d+-(dev|review|qa|doc)$/i.test(key)) return []
-    const card = own.filter(c => c.type === 'issue' && c.repo === repo).sort((a,b) => a.number - b.number)[0] ?? own[0]
+    const card = usable.filter(c => c.type === 'issue' && c.repo === repo).sort((a,b) => a.number - b.number)[0] ?? usable[0]
     const open = prs.filter(pr => pr.state === 'OPEN')
     const targets = open.filter(pr => !leftRepo(config,pr.repo))
       .sort((a,b) => order(a.repo) - order(b.repo) || a.repo.localeCompare(b.repo) || b.number - a.number)
@@ -388,9 +392,6 @@ export function buildUnits(cards,config) {
       item.repo + '#' + item.number)
     // What the issue has in part, where it closes no pull request (autopilot-parts.mjs).
     const found = own.find(c => c.found)?.found
-    // A card of an excluded repository is never touched, and does not hold the rest of its task.
-    const elsewhere = prs.some(pr => pr.state !== 'CLOSED' && !leftRepo(config,pr.repo))
-    const usable = own.filter(c => !(c.type === 'pr' && c !== card && leftRepo(config,c.repo) && elsewhere))
     return [{key,repo,issues,issueRefs,prs,open,targets,pr:pull?.number ?? null,prRepo:pull?.repo ?? null,cards:usable,card,
       ...(found ? {found} : {}),
       createdAt:own.map(c => c.createdAt ?? '').sort()[0]}]
@@ -496,6 +497,8 @@ export function buildPrompt({config,unit,pr:given,prs = [],findings,fromStart = 
       'Open one PR linked to the issue, or reuse one that exists.'),
     pr && spans && 'If the issue also needs another repository, one PR there, with its own line: Part of ' + full(unit.issueRefs[0]) + '.',
     'Use a dedicated git worktree. Resolve conflicts with the base. Fix or answer every valid review thread. If checks only run by workflow_dispatch, run them on the exact head.',
+    pr && 'After pushing the fix, reply to each review thread you addressed, naming the commit, and resolve it. Leave open only ' +
+      'what needs a person and say so in it. Never resolve a thread you did not address.',
     'Never merge, never close issues or PRs, never force-push over commits you do not know.',
     // Without this line a pull request that closes nothing cannot be told apart from one that only mentions the issue.
     !pr && unit.issueRefs?.length === 1 && 'A PR that does only part of the issue says so on its own line of its body: Part of ' +
@@ -672,6 +675,8 @@ const takeableUnit = (config,unit,status,run,memory) => takeable(config,status,u
  */
 export function excluded(config,unit) {
   const cards = unit.cards.filter(card => !(card.type === 'pr' && leftRepo(config,card.repo)))
+  // Only set aside cards on the board: there is none to act on.
+  if (!cards.length) return true
   if ([unit.key,...cards.map(refOf)].some(key => config.exclude.includes(key))) return true
   // A pull request named by number leaves its task alone too, with a card or without one.
   if ([...unit.prs ?? [],...unit.found?.outside ?? []].some(item => item.state !== 'CLOSED' && !leftRepo(config,item.repo) &&
@@ -789,7 +794,7 @@ function upkeep({config,unit,pulls,flows,memory}) {
  * One pass over the facts: what to do, without doing it. `memory` gains only what was observed; counters change when an
  * action is carried out. `fresh` says the board was just read, so a card that moved since the last read was moved by someone.
  */
-export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now = Date.now(),fresh = true,requests = []}) {
+export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now = Date.now(),fresh = true,requests = [],choose = true}) {
   const actions = []
   const units = buildUnits(board.cards,config)
   const byKey = new Map(units.map(unit => [unit.key,unit]))
@@ -928,17 +933,25 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
   const view = {now:null,next:null}
   const skipped = []
   const eligible = []
+  // What comes next is judged where this pass leaves the cards: a task sent back to development is taken up again
+  // before a new one starts.
+  const moves = new Map(actions.filter(action => action.type === 'move').map(action => [action.itemId,action.to]))
+  const later = buildUnits(board.cards.map(card => moves.has(card.itemId) ? {...card,status:moves.get(card.itemId)} : card),config)
+  const known = {...memory,owned:{...memory.owned,
+    ...Object.fromEntries(actions.filter(action => action.type === 'move' && action.to === statuses.dev).map(action => [action.key,true]))}}
   for (const unit of units) {
     const why = skipReason({config,unit,pulls,flows,memory})
-    if (!why) eligible.push(unit)
-    else if (takeable(config,unit.card.status,unit.key,flowFor(flows,unit.key),memory)) skipped.push({key:unit.key,why})
+    if (why && takeable(config,unit.card.status,unit.key,flowFor(flows,unit.key),memory)) skipped.push({key:unit.key,why})
   }
-  const queue = orderUnits(eligible,pulls)
+  for (const unit of later) if (!skipReason({config,unit,pulls,flows,memory:known})) eligible.push(unit)
+  // Finish first: a task with a flow or a pull request goes before one that would start from nothing.
+  const starts = unit => !flowFor(flows,unit.key) && !unit.targets.length
+  const queue = orderUnits(eligible,pulls).sort((a,b) => starts(a) - starts(b))
 
   const running = flows.filter(working)
   const waitingCi = flows.filter(run => isActive(run) && !working(run))
   const unblocking = jobs.filter(job => job.autopilot && unfinished(job))
-  let current = memory.current && byKey.get(memory.current.key)
+  let current = memory.current && later.find(unit => unit.key === memory.current.key)
   // A task excluded while in hand is dropped, with whatever was asked for it.
   if (memory.current && (!current || excluded(config,current))) memory.current = current = null
 
@@ -977,9 +990,12 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
     return finish()
   }
 
+  // Before the merge is judged no task is chosen: what a finished one still needs is not known yet.
+  if (!choose) return finish()
+
   // The task in hand stays in hand while it can still be worked on.
   if (current) {
-    const why = skipReason({config,unit:current,pulls,flows,memory})
+    const why = skipReason({config,unit:current,pulls,flows,memory:known})
     if (why) {
       note(memory,current.key + ': ' + (why === 'lista para revisión' ? 'quedó lista para revisión' :
         why === 'esperando los checks' ? 'espera los checks, se puede tomar otra' : 'se deja (' + why + ')'),now)
@@ -993,7 +1009,7 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
   if (waitingCi.length >= maxWaiting) return finish()
 
   const asking = new Set(actions.filter(action => action.type === 'needs').map(action => action.key))
-  for (const unit of current ? [current,...queue.filter(u => u !== current)] : queue) {
+  for (const unit of current ? [current,...queue.filter(u => u !== current)].sort((a,b) => starts(a) - starts(b)) : queue) {
     if (asking.has(unit.key)) continue
     const action = step({config,unit,pulls,flows,proposals,memory,now})
     if (!action) continue
@@ -1047,15 +1063,13 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
    * copy of what is remembered. Each with what would be done with it.
    */
   function lineUp() {
-    const moves = new Map(actions.filter(action => action.type === 'move').map(action => [action.itemId,action.to]))
-    const later = buildUnits(board.cards.map(card => moves.has(card.itemId) ? {...card,status:moves.get(card.itemId)} : card),config)
     const rest = flows.filter(run => !working(run)), copy = structuredClone(memory)
-    for (const action of actions) if (action.type === 'move' && action.to === statuses.dev) (copy.owned ??= {})[action.key] = true
+    copy.owned = {...known.owned}
     const asked = new Set(actions.filter(action => action.type === 'needs').map(action => action.key))
     const eligible = later.filter(unit => unit.key !== view.now?.task && !asked.has(unit.key) &&
       !skipReason({config,unit,pulls,flows:rest,memory:copy}))
     const inHand = unit => unit.key === copy.current?.key ? 0 : 1
-    return orderUnits(eligible,pulls).sort((a,b) => inHand(a) - inHand(b)).flatMap(unit => {
+    return orderUnits(eligible,pulls).sort((a,b) => starts(a) - starts(b) || inHand(a) - inHand(b)).flatMap(unit => {
       const action = step({config,unit,pulls,flows:rest,proposals,memory:copy,now})
       return action ? [{unit,action}] : []
     })
@@ -1230,7 +1244,7 @@ function step({config,unit,pulls,flows,proposals,memory,now}) {
   if (seen >= 2) return ask('Se repite sin avanzar. ' + reasonText(run),lookStep(run))
   if (seen === 0 && blocked) {
     if (exhausted(2)) return spent(run)
-    const manual = proposals.filter(item => item.kind === 'manual' && item.status === 'proposed' &&
+    const manual = (proposals ?? []).filter(item => item.kind === 'manual' && item.status === 'proposed' &&
       item.task === run.task && item.createdBy?.session === run.task).slice(0,3)
     return {type:'unblock',key:unit.key,task:run.task,attemptId:run.jobId,head,signature,
       commands:run.policy?.agentCommands ?? [],proposals:manual.map(item => item.id),
@@ -1299,9 +1313,12 @@ export async function cardFact(gh,itemId) {
   return node ? {status:node.status?.name ?? '',execution:node.execution?.name ?? ''} : null
 }
 
+/** The proposals of Acciones, or null when the store cannot be read whole: what is pending cannot be told then. */
 const readProposals = (workspace,state) => {
-  try { return readEntries({workspace,state}).entries.map(entry => entry.record) }
-  catch { return [] }
+  try {
+    const {entries,problems} = readEntries({workspace,state})
+    return problems.length ? null : entries.map(entry => entry.record)
+  } catch { return null }
 }
 
 export function createAutopilot({workspace,state,env = process.env,etendo = false,gh:given,activity:pushes,
@@ -1336,33 +1353,44 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
       }
       const jobs = await api.listJobs(options).catch(() => [])
       const proposals = readProposals(workspace,state)
-      const {actions} = decide({config,board:cache.board,pulls:cache.pulls,flows,jobs,
-        proposals,memory,now:now(),fresh,requests})
-      memory.view.checkedAt = new Date(cache.at).toISOString()
-      delete memory.error
-      await save()
-      for (const {name} of requests) await rm(join(requestPath(state),name),{force:true})
-      for (const action of actions) {
-        // Turned off between two actions: nothing more starts.
-        if (!(await readSwitch(state)).enabled) break
-        await apply(action,{config,memory,save})
+      const act = async input => {
+        const {actions} = decide({config,board:cache.board,pulls:cache.pulls,flows,jobs,proposals,memory,now:now(),...input})
+        memory.view.checkedAt = new Date(cache.at).toISOString()
+        delete memory.error
         await save()
+        for (const {name} of input.requests) await rm(join(requestPath(state),name),{force:true})
+        for (const action of actions) {
+          // Turned off between two actions: nothing more starts.
+          if (!(await readSwitch(state)).enabled) break
+          await apply(action,{config,memory,save})
+          await save()
+        }
+        return actions
       }
+      const merging = Object.keys(config.merge).length > 0
+      // With `merge`, what is finished is settled and judged first, and only then is the next task chosen.
+      const actions = await act({fresh,requests,choose:!merging})
+      let merged = false
       // With the board just read, or a card just moved to ready. `merge` empty, the default, never gets here.
       if (cache && (fresh || actions.some(action => action.type === 'move' && action.to === config.statuses.ready)) &&
-          Object.keys(config.merge).length && (await readSwitch(state)).enabled) {
+          merging && (await readSwitch(state)).enabled) {
         const merges = () => JSON.stringify([Object.keys(memory.merged),memory.parts,Object.keys(memory.unsettled)])
         const before = merges()
         const asked = await mergePass({state,config,gh,activity,board:cache.board,pulls:cache.pulls,flows:await readFlows(state),
           proposals,memory,save,move,now})
         for (const action of asked) if ((await readSwitch(state)).enabled) await apply(action,{config,memory,save})
         // A merge changed the base every other pull request is judged against: read the board again.
-        if (merges() !== before) cache.at = 0
+        merged = merges() !== before
+        if (merged) cache.at = 0
         await save()
       }
+      // After a merge the other tasks are judged against a base not read yet: the next pass chooses.
+      if (merging && !merged && (await readSwitch(state)).enabled) await act({fresh:false,requests:[],choose:true})
       for (const key of Object.keys(memory.needs)) if (!memory.needs[key].told && (await readSwitch(state)).enabled) {
         const {issue} = memory.needs[key]
-        if (config.exclude.includes(key) || config.exclude.includes(issue?.repo + '#*')) continue
+        const unit = buildUnits(cache.board.cards,config).find(item => item.key === key)
+        // The whole task, such as for its pull request in an excluded repository.
+        if (config.exclude.includes(key) || config.exclude.includes(issue?.repo + '#*') || unit && excluded(config,unit)) continue
         await settle(memory,config,key,save)
         await save()
       }

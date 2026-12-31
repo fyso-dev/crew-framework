@@ -1399,8 +1399,12 @@ async function acceptOutput(state,run,receipt) {
   if (interactive && [...output,last].some(line => humanRecord.test(line)))
     return registerHumanWait(state,run,output,last,launch,receipt?.exit)
   if (!['CREW_RESULT: OK','CREW_RESULT: BLOCKED','CREW_RESULT: REJECTED'].includes(last) ||
-      output.some(line => line.trimStart().startsWith('CREW_RESULT:')))
+      output.some(line => line.trimStart().startsWith('CREW_RESULT:') && (run.policy?.strict || line !== last)))
     return stop(state,run,badResult,formatRetryable(run,[...output,last]))
+  // An agent may answer twice in one stage, such as when a background command ends after its report: without the
+  // strict policy, the same verdict every time is that verdict, and the report is what follows the one before.
+  output = output.reduce((reports,line) => line === last ? [...reports,[]] : (reports.at(-1).push(line),reports),[[]])
+    .findLast(report => report.some(part => part.trim())) ?? []
   if ((await taskView(state,[task])).taskStatuses[task] !== status) return stop(state, run, 'Task status changed')
   if (planned?.problem) return stop(state,run,planned.problem,true)
   const grant = run.grant

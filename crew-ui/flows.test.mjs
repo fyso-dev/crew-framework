@@ -948,3 +948,38 @@ test('a retry from an operator turn records whether a person was in it',async t 
     assert.deepEqual([event.source,event.attended],['operator',attended])
   }
 })
+
+const answered = (...reports) => reports.join('\n') + '\n'
+
+test('the same verdict twice, the last one closing the output, is that verdict with the last report',async t => {
+  for (const [name,output] of [
+    ['two reports',answered('First report','CREW_RESULT: REJECTED','','Second report','CREW_RESULT: REJECTED')],
+    ['nothing said the second time',answered('Second report','CREW_RESULT: REJECTED','','CREW_RESULT: REJECTED')],
+  ]) {
+    const p = await project(t,[dev,{...review,onRejected:'dev',maxReturns:1}])
+    await startFlow(p.options)
+    await p.tick(); await advanceFlows(p.state)
+    await p.tick(() => output); await advanceFlows(p.state)
+    const run = await p.view()
+    assert.deepEqual([run.status === 'blocked',run.step],[false,1],name)
+    await p.tick()
+    assert.match(p.dispatched.at(-1).prompt,/Second report/,name)
+    assert.doesNotMatch(p.dispatched.at(-1).prompt,/First report/,name)
+  }
+})
+
+test('different verdicts, one that does not close the output, or none stay blocked',async t => {
+  for (const [name,output] of [
+    ['different',answered('Report','CREW_RESULT: OK','Again','CREW_RESULT: REJECTED')],
+    ['not at the end',answered('Report','CREW_RESULT: REJECTED','Again','CREW_RESULT: REJECTED','One more thing')],
+    ['an indented quote',answered('Report','  CREW_RESULT: REJECTED','CREW_RESULT: REJECTED')],
+    ['none',answered('Report')],
+  ]) {
+    const p = await project(t,[dev,{...review,onRejected:'dev',maxReturns:1}])
+    await startFlow(p.options)
+    await p.tick(); await advanceFlows(p.state)
+    await p.tick(() => output); await advanceFlows(p.state)
+    const run = await p.view()
+    assert.deepEqual([run.status,run.reason,run.step],['blocked','Missing or ambiguous result',2],name)
+  }
+})

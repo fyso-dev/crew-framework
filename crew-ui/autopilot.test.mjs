@@ -126,7 +126,9 @@ function world() {
         closing.add(found ?? {repo,number:Number(number),state:'OPEN'})
       }
       const found = [...pulls.values()].filter(p => (p.mentions ?? []).includes(ref))
-      return {repository:{issue:{state:own?.state ?? 'OPEN',stateReason:own?.stateReason ?? null,authorAssociation:authors.get(ref) ?? 'OWNER',
+      // Without a card, the state is that of the issue as listed.
+      const said = own ?? issues.get(ref)
+      return {repository:{issue:{state:said?.state ?? 'OPEN',stateReason:said?.stateReason ?? null,authorAssociation:authors.get(ref) ?? 'OWNER',
         closedByPullRequestsReferences:{pageInfo:{hasNextPage:Boolean(own?.moreLinks)},
           nodes:[...closing].map(p => ({number:p.number,state:p.state,repository:repository(p.repo)}))},
         timelineItems:{pageInfo:{hasNextPage:Boolean(own?.moreReferences),endCursor:'x'},nodes:found.map(p => ({source:{
@@ -1574,8 +1576,9 @@ test('continue puts a task where it is taken again when Dev is not a queue colum
   p.api.startFlow = start
   await requestContinue(p.state,'app-1',by)
   await p.tick()
-  assert.equal(card.status,'Ready')
-  await p.tick()
+  // Put back in the queue and started in the same pass, which moves it to Dev.
+  assert.equal(card.status,'Dev')
+  assert.match(String((await memory(p.state)).log.map(line => line.text)),/Blocked → Ready \(la retomas\)/)
   assert.deepEqual(p.asked.map(a => a.slice(0,2)),[['start','app-1']])
   // With a flow of its own it goes back to Dev and goes on there.
   await p.save('app-1',runFile(p.state,'app-1',{status:'approval',reason:''}))
@@ -3366,4 +3369,147 @@ for (const column of ['Review','Ready','Merged']) test('the button keeps a reque
   await requestContinue(p.state,'app-1',by)
   for (let i = 0; i < 3; i++) { p.later(); await p.tick() }
   assert.deepEqual([(await autopilotStatus(p.state)).needs.map(item => item.reason),p.issue.status],[['Hay una aprobación pendiente.'],column])
+})
+
+// --- Nothing merges or is queued on what cannot be told, and what is finished goes first ------------------------------
+
+test('a store of Acciones that cannot be read whole stops the merge',async t => {
+  for (const broken of [
+    dir => mkdir(join(dir,'junk'),{recursive:true,mode:0o700}),
+    async dir => { await mkdir(dir,{recursive:true,mode:0o700}); await chmod(dir,0o755) },
+  ]) {
+    const p = await mergeable(t)
+    await broken(join(p.state,'human-actions'))
+    await p.tick()
+    assert.equal(p.merges().length,0)
+    assert.match((await memory(p.state)).mergeWaits['app-1'].reason,/no se pueden leer los pedidos de Acciones/)
+  }
+})
+
+test('a pull request the prompt does not name counts as reviewed only when opened while the flow ran',async t => {
+  for (const [createdAt,merges] of [['2026-05-02T00:30:00Z',1],['2026-05-30T00:00:00Z',0]]) {
+    const p = await mergeable(t)
+    p.pull.createdAt = createdAt
+    await p.save('app-1',finished(p.state,'app-1',5,{prompt:'Autopilot task app-1, repository acme/app.'}))
+    await p.tick()
+    assert.equal(p.merges().length,merges,createdAt)
+  }
+})
+
+test('a request waiting to be told says nothing once any part of its task is excluded',async t => {
+  const settings = {checkouts:{app:'/work/app',ext:'/work/ext'}}
+  const p = await setup(t,settings)
+  p.board.card('issue',1,'Dev',{links:['ext#7']})
+  p.board.pull('ext#7',{repo:'ext'})
+  await p.save('app-1',runFile(p.state,'app-1',{status:'approval',reason:''}))
+  const gh = p.board.gh.before
+  p.board.gh.before = async (query,variables) => {
+    await gh?.(query,variables)
+    if (query.includes('addComment(')) throw Error('GitHub down')
+  }
+  await p.tick()
+  assert.equal((await memory(p.state)).needs['app-1'].told,false)
+  p.board.gh.before = gh
+  await configure(p.state,{...settings,exclude:['ext#*']})
+  const writes = p.board.writes.length
+  for (let i = 0; i < 3; i++) { p.later(31); await p.tick() }
+  assert.deepEqual([p.board.writes.length,p.board.comments.size],[writes,0])
+})
+
+test('enqueue moves every waiting card of a task, in one place of the queue, or none',async t => {
+  for (const [association,moved] of [['OWNER',['Dev','Dev']],['NONE',['Plan','Plan']]]) {
+    const p = await enqueueing(t)
+    const cards = [1,2].map(number => p.board.card('issue',number,'Plan',{links:[5]}))
+    p.board.pull(5,{state:'CLOSED'})
+    p.board.openIssue(1)
+    p.board.openIssue(2,{association})
+    const result = await p.run()
+    assert.deepEqual([cards.map(card => card.status),result.queued.length],[moved,association === 'OWNER' ? 1 : 0],association)
+  }
+})
+
+test('a pull request card of an excluded repository is never the one a task goes by, nor moved',async t => {
+  for (const execution of ['','In progress']) {
+    const p = await setup(t,{exclude:['biz#*']})
+    const biz = p.board.card('pr',9,'Dev',{repo:'biz',links:['app#1'],execution})
+    const app = p.board.card('pr',5,'Dev',{links:['app#1']})
+    p.board.pull('biz#9',{repo:'biz'}); p.board.pull(5,{closing:[1]})
+    await p.save('app-1',finished(p.state,'app-1',5))
+    await p.tick()
+    assert.deepEqual([biz.status,app.status],['Dev','Review'])
+  }
+})
+
+for (const [what,change] of [
+  ['one of an excluded repository',p => { p.pull.closing = [1,'biz#2'] }],
+  ['one excluded by number',p => { p.pull.closing = [1,2] }],
+  ['one closed as not planned',p => { p.pull.closing = [1,2]; p.board.openIssue(2,{state:'CLOSED',stateReason:'NOT_PLANNED'}) }],
+]) test('an issue without a card that the merge would close is held to the same: ' + what,async t => {
+  const p = await mergeable(t,what.includes('number') ? {exclude:['app#2']} : what.includes('repository') ? {exclude:['biz#*']} : {})
+  change(p)
+  await p.tick()
+  assert.equal(p.merges().length,0)
+})
+
+test('a merge settled after its task was excluded is recorded, and its cards left alone',async t => {
+  const p = await mergeable(t,{exclude:['app-1']})
+  p.pull.state = 'MERGED'
+  await mkdir(join(p.state,'autopilot'),{recursive:true})
+  await writeFile(join(p.state,'autopilot','state.json'),JSON.stringify({merging:{key:'app-1',task:'app-1',repo:'app',pr:5,head:sha('a'),
+    base:'main',last:true,issues:[{repo:'app',number:1}],closes:['app#1']}}))
+  p.issue.state = 'CLOSED'
+  await p.tick()
+  const saved = await memory(p.state)
+  assert.deepEqual([saved.merged['app-1'].pr,saved.merging,p.issue.status,p.card.status],[5,undefined,'Review','Review'])
+})
+
+const fresh = (p,number = 54) => p.board.card('issue',number,'Dev')
+const startedNow = p => p.asked.map(item => item[1])
+
+test('what a finished task needs is known and started before a new task',async t => {
+  // The flow just ended, with the card still in Dev, or already moved to Review.
+  for (const status of ['Dev','Review']) {
+    const p = await mergeable(t)
+    p.issue.status = p.card.status = status
+    p.pull.threads = 2
+    fresh(p)
+    await p.tick()
+    assert.deepEqual(startedNow(p),['app-1-r2'],status)
+    assert.match(p.asked[0][2],/reply to each review thread you addressed, naming the commit, and resolve it/)
+    assert.match(p.asked[0][2],/Never resolve a thread you did not address/)
+  }
+})
+
+test('a task with a flow goes before one that would start from nothing, however old',async t => {
+  const p = await setup(t)
+  fresh(p,1); fresh(p,2)
+  await p.save('app-2',finished(p.state,'app-2',5,{prompt:'Autopilot task app-2, repository acme/app.'}))
+  await p.tick()
+  assert.deepEqual(startedNow(p),['app-2-r2'])
+})
+
+test('after a merge the next task waits for a fresh read, and one that only waits for checks does not hold it',async t => {
+  const p = await mergeable(t)
+  fresh(p)
+  await p.tick()
+  assert.deepEqual([p.merges().length,startedNow(p)],[1,[]])
+  p.later(); await p.tick()
+  assert.deepEqual(startedNow(p),['app-54'])
+  const q = await mergeable(t)
+  q.pull.runs = [['Tests','IN_PROGRESS',null]]
+  fresh(q)
+  await q.tick()
+  assert.deepEqual([q.merges().length,startedNow(q)],[0,['app-54']])
+})
+
+test('finishing first does not starve the queue: a round that changes nothing asks and the next task starts',async t => {
+  const p = await mergeable(t,{maxAttempts:1})
+  p.issue.status = p.card.status = 'Dev'
+  p.pull.threads = 2
+  fresh(p)
+  await p.tick()
+  await p.save('app-1-r2',finished(p.state,'app-1-r2',5,{createdAt:'2026-05-02T00:00:00.001Z'}))
+  for (let i = 0; i < 2; i++) { p.later(); await p.tick() }
+  assert.deepEqual(startedNow(p),['app-1-r2','app-54'])
+  assert.match((await autopilotStatus(p.state)).needs[0].reason,/hilos de revisión sin resolver/)
 })
