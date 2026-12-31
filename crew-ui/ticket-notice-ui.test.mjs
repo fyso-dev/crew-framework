@@ -131,6 +131,16 @@ test('a blocked ticket shows its status, its cause and the next actions', () => 
   assert.deepEqual(page.notice.all().filter(node => node.role === 'status').map(node => node.className), ['notice-title', 'notice-feedback'])
 })
 
+test('the history shows the cause of an event as text', () => {
+  const ctx = {element:(tag, text, className) => Object.assign(new FakeNode(tag, text ?? ''), className && {className}),
+    flowDate:() => '22/12/26', flowReason, completionStates:{}, completionNames:{}, JSON}
+  runInNewContext(section('function flowAudit', 'function flowRunRow'), ctx)
+  const history = ctx.flowAudit({task:ticket, timeline:[{event:'blocked', step:1, agent:'dev',
+    reason:'Could not verify stage or transition', cause:'EMFILE: <b>too many</b> open files'}]})
+  const lines = history.all().filter(node => node.tag === 'p').map(node => node.textContent)
+  assert.deepEqual(lines, ['No se pudo verificar el paso ni la transición.', 'Causa · EMFILE: <b>too many</b> open files'])
+})
+
 test('a ticket whose approved plan changed offers the way to its design', () => {
   const page = fixture(flow({canRestorePlan:true}))
   let shown = 0

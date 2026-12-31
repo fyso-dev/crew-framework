@@ -139,6 +139,7 @@ function flowAudit(item) {
     if (event.supervisor) row.append(element('small','Supervisor · ' + event.supervisor));
     const ciResult = event.event === 'ci-result' && {passed:'Check aprobado',failed:'Check finalizado sin éxito',timeout:'Se alcanzó el límite de espera'}[event.reason];
     if (event.reason) row.append(element('p',ciResult || flowReason(event.reason)));
+    if (event.cause) row.append(element('p','Causa · ' + event.cause));
     list.append(row);
   }
   details.append(list);

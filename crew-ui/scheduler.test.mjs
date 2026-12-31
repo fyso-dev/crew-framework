@@ -109,6 +109,21 @@ test('a job runs only when due, and concurrent schedulers dispatch it exactly on
   } finally { await p.close() }
 })
 
+test('an error looking at the flows is logged with its message, and due jobs still run', async t => {
+  const p = await project()
+  try {
+    const job = await newJob(p)
+    // A run file that cannot be read makes the pass over the flows fail.
+    await mkdir(join(p.state, 'flows'), {recursive:true})
+    await writeFile(join(p.state, 'flows', 'other-1.json'), 'not json')
+    const logged = t.mock.method(console, 'error', () => {})
+    const calls = []
+    await runDue({state:p.state, dispatch:recorder(calls), now:later()})
+    assert.deepEqual(calls, [job.id])
+    assert.ok(logged.mock.calls.some(call => /^Crew: unable to inspect flows: Error: Invalid flow file: .*not valid JSON/.test(call.arguments[0])))
+  } finally { await p.close() }
+})
+
 test('a busy target waits with backoff and expires after a day, other failures are final', async () => {
   const p = await project()
   try {

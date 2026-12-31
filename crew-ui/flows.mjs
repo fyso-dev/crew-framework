@@ -13,6 +13,7 @@ import { bindBoard, boardView, stageBoard, syncBoard, verifyBoardCiWait, verifyB
 import { ciPullMerged, isCiWait, parseCiWait, pollCiWait, verifyCiHead } from './ci-wait.mjs'
 import { daguComplete, policyFor, stageModel, usesDagu, validHumanResume, verifyFlowCheckpoint, verifyReservedJob, waitingDagu, withTaskClaim } from './flow-policy.mjs'
 import { redact } from './redact.mjs'
+import { errorCause, logError, transientError } from './flow-errors.mjs'
 import { developmentRoles, uuidPattern, identityPattern, maxText, modelPattern, readFlowLaunchRecord, readLaunchRecord, writeJson } from './operator.mjs'
 import { readWorkflow, setTaskStatus, taskView } from './task-status.mjs'
 import { claudeProjectsRoot, launchTarget, nativeTranscript } from './placement.mjs'
@@ -607,7 +608,9 @@ async function enqueue(state,run,handoff = '',retry = false,returningFrom = null
     if (oldId === run.jobId) throw error
     // A queued job with a rejected transition is invalidated before releasing
     // ownership. Cancellation is best effort: a concurrent claimer rechecks it.
-    const blocked = await stop(state,run,'Could not publish the stage and its status')
+    // Not retried, even when transient: the attempt is reserved and repeating it could launch twice.
+    logError('could not publish a stage of ' + task,error)
+    const blocked = await stop(state,run,'Could not publish the stage and its status',false,errorCause(error,dirname(state)))
     const {cancelJob} = await import('./scheduler.mjs')
     await cancelJob(state,run.jobId).catch(() => {})
     return blocked
@@ -1033,7 +1036,13 @@ async function writeIssueBack(state, run) {
   }
 }
 
-async function check(state, run) {
+const pidExists = pid => {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return false
+  try { process.kill(pid,0); return true }
+  catch (error) { return error.code === 'EPERM' }
+}
+
+async function check(state, run, identity = processIdentity) {
   const {task, jobId, steps} = run
   if (run.version && run.version !== runVersion(run)) return stop(state,run,'Pinned template changed')
   if (usesDagu(run) && !waitingDagu(run)) return daguConflict(state,run)
@@ -1061,7 +1070,7 @@ async function check(state, run) {
   if (run.grant?.jobId === jobId && job?.id === jobId && job.status === 'failed' &&
       job.error === staleHead && !Object.hasOwn(job,'result') && job.nativeId === run.sessionId &&
       job.target?.session === run.session && job.target.agent === run.steps[run.step-1].agent &&
-      !await readLaunchRecord(state,run.session,run.sessionId))
+      !await readLaunchRecord(state,run.session,run.sessionId,{strict:true}))
     return stop(state,run,staleHead,true)
   const {error,launch,id,exit} = await stageReceipt(state,run,job)
   if (error) return stop(state,run,error)
@@ -1072,8 +1081,11 @@ async function check(state, run) {
     await writeJson(file(state,task), run)
   }
   if (!exit || exit.status === 'running') {
-    const live = await processIdentity(launch.pid)
+    const live = await identity(launch.pid)
     if (live && (!launch.started || live.started === launch.started)) return
+    // `ps` answers null also when it fails. A pid that is still there is not proof that the stage ended.
+    if (!live && pidExists(launch.pid))
+      throw Object.assign(Error('Could not read the stage process ' + launch.pid),{code:'unavailable'})
   }
   if (exit?.status !== 'success') return stop(state,run,'No verified successful stage exit')
   return acceptOutput(state,run,{launch,exit})
@@ -1082,7 +1094,8 @@ async function check(state, run) {
 const offset = value => Number.isSafeInteger(value) && value >= 0
 
 async function flowLaunch(state,session,id,jobId) {
-  return (await readFlowLaunchRecord(state,session,jobId)) ?? readLaunchRecord(state,session,id)
+  return (await readFlowLaunchRecord(state,session,jobId,{strict:true})) ??
+    readLaunchRecord(state,session,id,{strict:true})
 }
 
 async function stageReceipt(state,run,job) {
@@ -1429,6 +1442,7 @@ async function acceptOutput(state,run,receipt) {
       run.retryAllowed = false
       record(run,'approval-requested',request.action)
     } catch (error) {
+      if (transientError(error)) throw error
       if (error.code === 'approval_head') return stop(state,run,staleHead,true)
       return stop(state,run,'Invalid approval request')
     }
@@ -1443,6 +1457,7 @@ async function acceptOutput(state,run,receipt) {
       const job = await read(join(state,'scheduler','done',run.jobId+'.json'))
       await verifyApprovalGrant(state,{...run,grant},job)
     } catch (error) {
+      if (transientError(error)) throw error
       if (error.code === 'approval_head') return stop(state,run,staleHead,true)
       return stop(state,run,'Invalid approval grant')
     }
@@ -1486,7 +1501,10 @@ async function acceptOutput(state,run,receipt) {
   // Last, so a stage that is refused leaves the earlier plan as it was.
   if (planned) {
     try { run.stagePlan = await saveStagePlan(state,run,planned.plan) }
-    catch { return stop(state,run,unsavedStagePlan,true) }
+    catch (error) {
+      if (transientError(error)) throw error
+      return stop(state,run,unsavedStagePlan,true)
+    }
   }
   return finishStage(state,run,last)
 }
@@ -1505,7 +1523,10 @@ async function registerCiWait(state,run,output,last,launch,exit) {
     const log = await stageOutput(state,run,launch,true)
     if (log === null || outputLines(log).join('\n') !== [...output,last].join('\n')) throw Error(invalidCiWait)
     wait = parseCiWait(output,run.board,Date.parse(exit.endedAt),ciOptions(run))
-  } catch { return stop(state,run,invalidCiWait) }
+  } catch (error) {
+    if (transientError(error)) throw error
+    return stop(state,run,invalidCiWait)
+  }
   if ((await taskView(state,[task])).taskStatuses[task] !== steps[step-1].status) return stop(state,run,'Task status changed')
   try { await verifyFlowCheckpoint(state,run) }
   catch (error) {
@@ -1531,7 +1552,10 @@ async function registerHumanWait(state,run,output,last,launch,exit) {
     const log = await stageOutput(state,run,launch,true)
     if (log === null || outputLines(log).join('\n') !== [...output,last].join('\n')) throw Error(invalidHumanWait)
     wait = parseHumanWait(output)
-  } catch { return stop(state,run,invalidHumanWait,formatRetryable(run,[...output,last])) }
+  } catch (error) {
+    if (transientError(error)) throw error
+    return stop(state,run,invalidHumanWait,formatRetryable(run,[...output,last]))
+  }
   if ((await taskView(state,[task])).taskStatuses[task] !== steps[step-1].status) return stop(state,run,'Task status changed')
   try { await verifyFlowCheckpoint(state,run) }
   catch (error) {
@@ -2346,6 +2370,8 @@ async function reconcileDagu(state,run,{freshEvidence = false} = {}) {
     if (error.code === 'dagu_service') return stop(state,run,error.message)
     if (error.code === 'unavailable') return deferDagu(state,run,error.pending ?
       'Dagu is reaching the next checkpoint.' : daguUnavailable)
+    // A machine short of something is no conflict: the pending transition is reconciled again.
+    if (transientError(error)) throw error
     // Any other error may carry paths or response text, so only a conflict's own message is kept.
     return daguConflict(state,run,error.code === 'dagu_conflict' ? error.message : undefined)
   }
@@ -2561,7 +2587,12 @@ export async function advanceCiWaits(state,{now = Date.now,ensureDagu} = {}) {
   try { await pass } finally { ciPasses.delete(state) }
 }
 
-export async function advanceFlows(state, ensureDagu) {
+// The waits before each retry of a transient error. Once they are used up the flow blocks. Tests shorten them.
+export const retryWaits = [5000, 15000, 30000, 60000, 120000]
+// Kept in memory: saving it would need the disk that may be failing, and a restart only retries a few times more.
+const retries = new Map()
+
+export async function advanceFlows(state, ensureDagu, {identity = processIdentity} = {}) {
   const active = run => ['queued','running'].includes(run?.status)
   const transitioning = run => ['starting','advancing'].includes(run?.status)
   const following = run => run?.status === 'completed' && daguComplete(run) && run.completionJobs?.some(waiting)
@@ -2602,7 +2633,7 @@ export async function advanceFlows(state, ensureDagu) {
       await withTaskClaim(state, task, async () => {
         const run = await read(file(state,task))
         if (run?.status === 'stopping') await settleStop(state,run)
-      }).catch(error => { if (error.code !== 'busy') console.error('Crew: stop reconciliation deferred') })
+      }).catch(error => { if (error.code !== 'busy') logError('stop reconciliation deferred for ' + task,error) })
       continue
     }
     // After a restart even an approval or a manual retry needs the original
@@ -2617,19 +2648,33 @@ export async function advanceFlows(state, ensureDagu) {
     await withTaskClaim(state, task, async () => {
       let run = await read(file(state, task))
       if (active(run) || transitioning(run)) {
+        const key = state + ':' + task
+        // Queued and running are the same work: only another job or a transition starts the count again.
+        const attempt = run.jobId + ':' + (active(run) ? 'active' : run.status)
+        if (retries.get(key)?.attempt !== attempt) retries.delete(key)
+        else if (Date.now() < retries.get(key).until) return
         try {
           if (transitioning(run)) await reconcileDagu(state,run)
           else {
             await legacyMetadata(state,run)
-            await check(state, run)
+            await check(state, run, identity)
           }
-        } catch {
+        } catch (error) {
+          logError('could not check or advance ' + task,error)
+          const count = retries.get(key)?.count ?? 0
+          if (transientError(error) && count < retryWaits.length) {
+            // The run on disk is left as it is. The next pass reads it and tries again.
+            retries.set(key,{attempt,count:count + 1,until:Date.now() + retryWaits[count]})
+            return
+          }
           // A partially published reservation takes precedence over the
           // outgoing attempt. Never restore an old receipt for processing.
           run = await read(file(state,task))
-          await stop(state,run,'Could not verify stage or transition')
+          await stop(state,run,'Could not verify stage or transition',false,errorCause(error,dirname(state)))
+          retries.delete(key)
           return
         }
+        retries.delete(key)
         run = await read(file(state,task))
       }
       if (!following(run)) return
@@ -2638,9 +2683,9 @@ export async function advanceFlows(state, ensureDagu) {
         try {
           await reconcile(state,run,item)
           if (run.timeline.length !== count) await writeJson(file(state,task), run)
-        } catch {
+        } catch (error) {
           // Never downgrade a completed flow or reuse uncommitted IDs.
-          console.error('Crew: completion job reconciliation deferred')
+          logError('completion job reconciliation deferred for ' + task,error)
           return
         }
       }
