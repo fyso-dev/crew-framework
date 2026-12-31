@@ -3,6 +3,7 @@ import { existsSync, statSync } from 'node:fs'
 import { assignFindings, blockLayout, BlockStop, integrator, requireLaunchBudget, runBlocks } from './block-runner.js'
 import { releaseOutputs } from './block-git.js'
 import { captureCandidate, requireSameCandidate } from './candidate.js'
+import { contextCompressionThreshold, summarizeContext } from './context-compression.js'
 import { planWithCodex, reviewWithCodex, validSessionId } from './codex.js'
 import { hasOperatorApproval, requireOriginalMode } from './delivery.js'
 import { execFileSync } from 'node:child_process'
@@ -578,10 +579,27 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
     if (block) {
       if (!state.workerAttempts) block.prepare()
     } else if (workflow && !state.workerAttempts && !state.integrating) requireCleanWorkspace(workspace)
+    let roleTask = task
+    const inputBytes = task.context ? Buffer.byteLength(task.context, 'utf8') : 0
+    if (workflow && task.compressContext && inputBytes > contextCompressionThreshold) {
+      if (state.contextSummary === undefined) {
+        checkInterruption()
+        const summary = await summarizeContext(task.context, control)
+        checkInterruption()
+        state.contextSummary = summary
+        store.save(state)
+        log({
+          type: 'context-compression', status: summary ? 'compressed' : 'fallback',
+          inputBytes,
+          ...(summary && { outputBytes: Buffer.byteLength(summary, 'utf8') }),
+        })
+      }
+      if (state.contextSummary) roleTask = { ...task, context: state.contextSummary }
+    }
     if (workflow && !state.plan) {
       checkInterruption()
       const steering = store.steeringEntries().map(entry => entry.instruction)
-      const plan = await planWithCodex({ log, cwd: workspace.cwd, task: { ...task, steering }, control })
+      const plan = await planWithCodex({ log, cwd: workspace.cwd, task: { ...roleTask, steering }, control })
       checkInterruption()
       requireCleanWorkspace(workspace)
       const proposed = blockLayout(task, plan)
@@ -613,7 +631,7 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
         if (parallel && state.pendingCheckRepair) state.coordinated = true
         const inBlocks = parallel && !state.coordinated
         const worker = inBlocks ? integrator : workflow?.worker
-        const attemptTask = { ...task, ...(remoteRepair && { ciFeedback: remoteRepair.facts, ciAdvisories: remoteRepair.advisories }) }
+        const attemptTask = { ...roleTask, ...(remoteRepair && { ciFeedback: remoteRepair.facts, ciAdvisories: remoteRepair.advisories }) }
         const persistentWorker = workflow && !remoteRepair && !inBlocks &&
           worker.provider === 'codex' && task.persistCodexSessions
         let workspaceIdentity
@@ -652,7 +670,7 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
         checked = await runAttempt({
           task: attemptTask, workspace, log, control, checkInterruption,
           agent: inBlocks ? ({ reservation }) => runBlocks({
-            root, store, state, layout, agent, log, control, reservation,
+            root, store, state, layout, agent, log, control, reservation, context: roleTask.context,
           }) : persistentWorker ? input => agent({ ...input, log: workerLog }) : agent,
           runCheck: block?.runCheck,
           repairChecks: Boolean(workflow),
@@ -768,7 +786,7 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
         const steering = resolveSteering(store, steeringHashes, steeringNames)
         let review
         try {
-          review = await reviewWithCodex({ cwd, task: { ...task, steering, ...(parallel && { blocks: layout.blocks }) }, checked, control, log })
+          review = await reviewWithCodex({ cwd, task: { ...roleTask, steering, ...(parallel && { blocks: layout.blocks }) }, checked, control, log })
         } finally {
           checkInterruption()
           requireSameCandidate(checked, captureCandidate(workspace))

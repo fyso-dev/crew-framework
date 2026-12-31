@@ -174,6 +174,7 @@ export function taskPolicy(template) {
   if (Object.hasOwn(template, 'persistCodexSessions')) policy.persistCodexSessions = template.persistCodexSessions
   if (Object.hasOwn(template, 'rolePrompts')) policy.rolePrompts = template.rolePrompts
   if (Object.hasOwn(template, 'context')) policy.context = template.context
+  if (Object.hasOwn(template, 'compressContext')) policy.compressContext = template.compressContext
   if (Object.hasOwn(template, 'delivery')) policy.delivery = trustedDelivery(delivery)
   resolveTask({ ...policy, files: dynamic ? ['inbox'] : files, id: 'inbox', title: 'Inbox', workflow: { ...policy.workflow, criteria: ['Inbox'] } })
   return JSON.parse(JSON.stringify(policy))

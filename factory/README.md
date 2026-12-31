@@ -593,8 +593,26 @@ Los pedidos por MCP siempre requieren aprobación humana.
 El objetivo admite hasta 4000 caracteres. Podés incorporar antecedentes del
 ticket o decisiones del proyecto como texto en `task.context` (hasta 12000
 bytes UTF-8). Los cuatro roles reciben ese texto como referencia dentro del
-alcance y los controles del contrato. Un pedido fallido o interrumpido antes
-de crear la tarea se puede repetir con el mismo ID. Puede haber hasta tres
+alcance y los controles del contrato.
+
+Si `task.context` contiene únicamente antecedentes auxiliares que admiten una
+versión abreviada, agregá `"compressContext": true` dentro de `task`. En
+`crew run`, el campo está en el objeto raíz del contrato. Reservá esta opción
+para antecedentes descartables. Mantenela desactivada para `issue.md`,
+`brief.md`, transcripciones completas, requerimientos verificados y datos
+que un agente deba citar textualmente.
+
+En tareas con workflow, si el texto supera 6000 bytes UTF-8, Factory intenta
+resumir solo ese campo una vez antes de la planificación. Alcance recibe
+el original. El resumen usa Codex efímero con `gpt-6-luna`, dura hasta 20 segundos y ocupa
+como máximo 2000 bytes UTF-8. Factory conserva el contexto original en el
+estado privado y lo usa si falla el resumen. El evento de sistema
+`context-compression` registra el resultado y los tamaños. Las instrucciones
+del repositorio, los criterios, las rutas autorizadas, el plan y la evidencia
+de verificación siguen llegando íntegros a cada rol que los usa.
+
+Un pedido fallido o interrumpido antes de crear la tarea se puede repetir
+con el mismo ID. Puede haber hasta tres
 pedidos en curso o esperando aprobación. La propuesta usa Codex y su consumo queda
 guardado con el pedido: lo muestra `crew requests <id>`, pero `crew usage` todavía no lo suma.
 
