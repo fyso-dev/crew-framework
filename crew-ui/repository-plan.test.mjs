@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 
 import { createAdapterRegistry, genericAdapter } from './launch-adapters.mjs'
-import { previewRepositoryPlan, repositoryDefinitions } from './repository-plan.mjs'
+import { inspectTaskDiff, previewRepositoryPlan, repositoryDefinitions } from './repository-plan.mjs'
 
 async function project(t) {
   const workspace = await realpath(await mkdtemp(join(tmpdir(), 'crew-repository-plan-')))
@@ -119,4 +119,26 @@ test('trusted adapter can inspect its task root before a checkout exists', async
   assert.equal(detached.status, 'blocked')
   assert.equal(detached.branch, null)
   assert.equal(launchTargetCalls, 0)
+})
+
+test('Etendo diff only reads the exact ticket checkout and rejects a sibling branch or symlink', async t => {
+  const p = {...await project(t), task:'ETP-42', etendo:true}
+  const dir = join(p.workspace, 'worktrees', p.task)
+  const other = join(p.workspace, 'worktrees', 'ETP-43')
+  await checkout(dir, 'https://github.com/team/core.git')
+  await checkout(other, 'https://github.com/team/core.git')
+  await configure(p,[{repo:'team/core',path:'.',base:'develop'},{repo:'team/linked',path:'linked',base:'develop'}])
+  await symlink(other, join(dir, 'linked'))
+  git(dir, 'update-ref', 'refs/remotes/origin/develop', git(dir, 'rev-parse', 'HEAD'))
+  await writeFile(join(dir, 'tracked.txt'), 'this-ticket\n')
+  await writeFile(join(other, 'tracked.txt'), 'other-ticket\n')
+  git(dir, 'branch', '-m', 'feature/ETP-43')
+  const wrong = await inspectTaskDiff(p)
+  assert.deepEqual(wrong.repositories.map(row => row.status), ['blocked', 'blocked'])
+  assert.ok(wrong.repositories.every(row => row.local.patch === null))
+  git(dir, 'branch', '-m', 'feature/ETP-42')
+  const right = await inspectTaskDiff(p)
+  assert.deepEqual(right.repositories.map(row => row.status), ['ready', 'blocked'])
+  assert.match(right.repositories[0].local.patch, /this-ticket/)
+  assert.doesNotMatch(JSON.stringify(right), /other-ticket/)
 })

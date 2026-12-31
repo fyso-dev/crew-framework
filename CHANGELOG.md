@@ -8,7 +8,12 @@
 
 - A GitHub board refresh that fails on a card or pull request that GitHub will not give now names it.
 
+- `crew-factory monitor` now opens the terminal view without a native runtime. Existing `monitor --defrag` commands still work.
 - Crew Factory can validate an existing pull request and, with an approved plan, fix it on its own branch: `crew start ETP-n --repo <name> --flow <flow> --pull-request <n>` with a `pullRequest` policy in `.crew/factory.json`, or `crew-factory request <policy> <id> --pull-request <n>`. A pull request that passes gets no worker or commit. Publication is off unless the policy says `"push": true`, adds one commit on the validated head, never overwrites a branch that moved and never writes to `main`, `master`, the default branch, a protected branch or one in `protectedBranches`. The flow has a single Factory stage. See [validating an existing pull request](docs/flows.md#validating-an-existing-pull-request).
+
+- Add the [autopilot](docs/autopilot.md), off by default. Switched on by the owner with **Iniciar** or from **Acciones**, it takes one task at a time from a GitHub Projects board, starts its flow, retries or unblocks it within fixed limits and keeps the board columns current, until the pull request is ready for a person to merge. It asks for a person with one comment on a blocked card. It never merges, closes an issue or approves a pull request. One agent works at a time: a flow that waits for a GitHub check lets the next task start. The queue, what waits and what needs you show beside the tickets and in **Acciones**. `node crew-ui/autopilot.mjs --dry-run <project>` shows what it would do.
+- Fix a CI wait that stayed pending after its check had succeeded when the run came from `workflow_dispatch`: the check runs of the exact commit are read too.
+- A stage that ends `CREW_RESULT: BLOCKED` keeps the start of its report, so its retry reads why it stopped.
 
 - A Crew Factory project can define its own stages in `task.workflow.flow` of `.crew/factory.json`: which workers implement in what order, where checks and review run, and where a rejection returns. Every change still has to pass the checks and then an approved review. `crew-factory flow check <file.json>` validates a file without creating anything or calling a model. Projects without the field are unchanged. See [project flows](factory/README.md#flujos-por-proyecto).
 
@@ -30,6 +35,10 @@
 
 - **Costos**, a new dashboard view after **Token Saver**, shows what each task cost: total, average per delivered ticket, what blocked or failed attempts, rejections apart, stages repeated after passing and undelivered tickets cost, which tickets are unusually expensive, and a breakdown by stage, model, ticket and attempt, for all time, today, yesterday, the last 7 or 30 days or chosen dates, and for one stage or all. A period or a stage counts only its own attempts. It is what Claude Code reports, not a subscription invoice, and it does not count the project chat, standalone sessions or agent summaries. See the [dashboard guide](crew-ui/INDEX.md#costs-view).
 - **Costos** also shows what the project's operator cost, in its own **Operador** block with its sessions and cost by model, and a **Flujos + operador** figure. It follows the period, not the stage filter, and no ticket or flow figure includes it.
+
+- **Primeros pasos**, in the sidebar and on an empty **Sesiones** view, asks the project operator for a setup guide: it sends one message on **Global** and later reopens that thread. Without the operator it shows a written guide. See [first steps](docs/operator-chat.md#first-steps).
+
+- Outside Etendo, the operator's own conversations are no longer listed as project sessions, and the start and end of a flow stage in the activity now open its conversation.
 
 ## 0.5.2
 

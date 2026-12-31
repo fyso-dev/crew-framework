@@ -18,7 +18,7 @@ const scopeOf = job => job.scope === 'global' ? 'global' : 'thread'
 const sourceOf = job => ({...(job.task ? {task:job.task} : {}),delegated:job.delegated===true,scheduled:job.scheduled===true})
 const visible = job => {
   const {id,parentId,text,status,at,answer='',error='',ms} = job
-  return {id,parentId,...sourceOf(job),...(job.actionId ? {actionId:job.actionId} : {}),...(job.appliesAction ? {appliesAction:job.appliesAction} : {}),scope:scopeOf(job),threadId:job.thread,text,status,at,tools:[],answer,error,ms,...cleanTurn(job)}
+  return {id,parentId,...sourceOf(job),...(job.actionId ? {actionId:job.actionId} : {}),...(job.appliesAction ? {appliesAction:job.appliesAction} : {}),...(job.autopilot ? {autopilot:job.autopilot} : {}),scope:scopeOf(job),threadId:job.thread,text,status,at,tools:[],answer,error,ms,...cleanTurn(job)}
 }
 
 async function read(state,workspace,writing=false) {
@@ -72,6 +72,8 @@ async function read(state,workspace,writing=false) {
   if (applying.some(j=>typeof j.appliesAction !== 'string' || !uuidPattern.test(j.appliesAction) || j.scope !== 'thread' ||
       j.actionId !== undefined || j.task !== undefined || j.delegated || j.scheduled) ||
       new Set(applying.map(j=>j.appliesAction)).size !== applying.length) fail('Invalid applied action binding')
+  if (data.jobs.some(j=>j.autopilot !== undefined && (typeof j.autopilot !== 'string' || !identityPattern.test(j.autopilot) || j.scope !== 'thread' ||
+      j.actionId !== undefined || j.appliesAction !== undefined || j.task !== undefined || j.delegated || j.scheduled))) fail('Invalid autopilot job binding')
   for (const binding of [...Object.values(data.taskThreads), ...data.jobs.filter(j=>j.actionId === undefined)]) {
     if (actionThreads.has(binding.thread) || actionSessions.has(binding.sessionId)) fail('Invalid operator thread binding')
   }
@@ -200,7 +202,7 @@ export async function readOperatorThread({workspace,state,threadId,task}) {
 }
 
 export async function submitJob({workspace,state,text,etendo=false,parentId=null,sessionId,threadId,scope,task,actionId,
-  delegated=false,queueOnly=false,env=process.env,appliesAction}) {
+  delegated=false,queueOnly=false,env=process.env,appliesAction,autopilot}) {
   const hasAction = actionId !== undefined, applies = appliesAction !== undefined
   if (typeof text !== 'string' || !text.trim() || Buffer.byteLength(text)>maxText ||
       (scope!==undefined && !['global','thread'].includes(scope)) ||
@@ -211,7 +213,10 @@ export async function submitJob({workspace,state,text,etendo=false,parentId=null
       (delegated && (sessionId || parentId || scope==='global')) || ((threadId!==undefined || task!==undefined) && scope==='global') ||
       // Only the server code that accepted a manual action sets this: always a new thread of its own.
       (applies && (typeof appliesAction !== 'string' || !uuidPattern.test(appliesAction) || scope !== 'thread' || delegated ||
-        hasAction || parentId !== null || sessionId !== undefined || threadId !== undefined || task !== undefined)))
+        hasAction || parentId !== null || sessionId !== undefined || threadId !== undefined || task !== undefined)) ||
+      // Only the autopilot of this server sets this, for one of its tasks: a new thread with its own narrow permissions.
+      (autopilot !== undefined && (typeof autopilot !== 'string' || !identityPattern.test(autopilot) || scope !== 'thread' || delegated ||
+        hasAction || applies || parentId !== null || sessionId !== undefined || threadId !== undefined || task !== undefined)))
     fail('Invalid operator request',400)
   const options = {workspace,state,env,etendo}
   if (hasAction) {
@@ -238,7 +243,7 @@ export async function submitJob({workspace,state,text,etendo=false,parentId=null
     const id = randomUUID()
     const thread = hasAction ? (actionThreads[actionId] ??= {thread:id}).thread : parent?.thread ?? (bound && taskThreads[bound]?.thread) ?? id
     if (bound) taskThreads[bound] ??= {thread}
-    const item = {id,...(bound ? {task:bound} : {}),...(hasAction ? {actionId} : {}),...(applies ? {appliesAction} : {}),parentId:parent?.id ?? null,thread,scope:role,scheduled:Boolean(sessionId),delegated:Boolean(delegated),sessionId:randomUUID(),
+    const item = {id,...(bound ? {task:bound} : {}),...(hasAction ? {actionId} : {}),...(applies ? {appliesAction} : {}),...(autopilot ? {autopilot} : {}),parentId:parent?.id ?? null,thread,scope:role,scheduled:Boolean(sessionId),delegated:Boolean(delegated),sessionId:randomUUID(),
       status:'queued',at:Date.now(),text,etendo:Boolean(etendo),tools:[]}
     // Preserve the explicit selection across queue delays and retention
     // rollover. Auto-linking a task turn does not imply a quoted reply.
@@ -359,6 +364,11 @@ async function references({workspace,state},job) {
     const {acceptedAction} = await import('./human-action-apply.mjs')
     const {ownerPid,...proposal} = acceptedAction({workspace,state,id:job.appliesAction})
     return [proposal]
+  }
+  if (job.autopilot) {
+    const {unblockContext} = await import('./autopilot.mjs')
+    const {protectedRules} = await import('./launch.mjs')
+    return [{...await unblockContext({state,key:job.autopilot}),denied:await protectedRules(state)}]
   }
   const jobs = (await read(state,workspace))?.jobs ?? []
   const earlier = jobs.slice(0,Math.max(0,jobs.findIndex(j=>j.id===job.id)))
