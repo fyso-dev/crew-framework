@@ -42,29 +42,8 @@ function money(value, partial, missing = '—') {
   return value == null ? missing : value.toFixed(4) + (partial ? ' parcial' : '')
 }
 
-const simpleWorkerEvidence = new Set(['activity', 'usage', 'check'])
-const workerOutcomes = new Set(['failed', 'paused', 'interrupted', 'review'])
-
-export function workerDispatches(history) {
-  const dispatched = new Set()
-  let pending
-  for (const event of history) {
-    if (event.type === 'attempt') {
-      pending = event.stage === undefined ? event : undefined
-      if (event.stage === 'executing') dispatched.add(event)
-    } else if (pending && simpleWorkerEvidence.has(event.type)) {
-      // Simple tasks record the attempt before preparing the workspace.
-      dispatched.add(pending)
-      pending = undefined
-    } else if (workerOutcomes.has(event.type)) {
-      pending = undefined
-    }
-  }
-  return dispatched
-}
-
-export function usageAttempts(directory, id, history, dispatched) {
-  return [...readRun(directory, id, history, dispatched).rows, ...blockRows(directory, id)]
+export function usageAttempts(directory, id, history) {
+  return [...readRun(directory, id, history).rows, ...blockRows(directory, id)]
 }
 
 // Each block keeps its own journal. Its usage belongs to the run that integrates it.
@@ -73,7 +52,7 @@ function blockRows(directory, id) {
   return runIds(blocks).flatMap(block => readRun(blocks, block).rows.map(row => ({ ...row, id, role: block + ' ' + row.role })))
 }
 
-function readRun(directory, id, history = events(directory, id), dispatched) {
+function readRun(directory, id, history = events(directory, id)) {
   // Reviewing a pull request can happen before any worker, at attempt zero.
   const unstarted = history.some(event => event.type === 'plan' && event.pullRequest)
   const counted = (attempt, event) => validAttempt(attempt) || (unstarted && attempt === 0 && event.type !== 'attempt')
@@ -93,7 +72,7 @@ function readRun(directory, id, history = events(directory, id), dispatched) {
     if (kind) {
       if (current && ['en curso', 'check'].includes(current.status)) current.status = 'etapa reemplazada'
       const attempt = event.attempt ?? 1
-      if (!counted(attempt, event) || (event.type === 'attempt' && dispatched && !dispatched.has(event))) {
+      if (!counted(attempt, event)) {
         current = undefined
         continue
       }

@@ -36,7 +36,7 @@ Si se interrumpió la verificación o el worker de reparación quedó pausado o 
 
 `crew status` muestra la publicación o un evento por ejecución. `crew watch` sigue el diario y, sin ID, también la cola con clave de issue y revisión del inbox. Para ver el título, el plan, las indicaciones y los hallazgos abreviados del inbox, usá `crew watch <id> --details`. Estado, diario y checkpoints quedan en Git común. `crew usage` agrupa costos por proveedor, modelo y rol, incluso si son parciales o desconocidos.
 
-`crew monitor` solo intenta recuperar huérfanos en `active` o `starting`, bajo lock, al iniciar y cada 5 s. Blood 0.0.26 muestra Cola actual, Costos y hasta 100 eventos en Actividad. `--defrag` muestra los bloques del diario en la terminal.
+`crew monitor` muestra los bloques del diario en la terminal y trata de recuperar huérfanos en `active` o `starting`, bajo lock, al iniciar y cada 5 s. `--defrag` es un alias explícito de la misma vista.
 
 ## Flujos por proyecto
 
