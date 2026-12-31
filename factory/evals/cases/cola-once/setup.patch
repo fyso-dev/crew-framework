@@ -1,0 +1,315 @@
+diff --git a/README.md b/README.md
+index 2462f79..42d26a0 100644
+--- a/README.md
++++ b/README.md
+@@ -156,8 +156,7 @@ independientes. Usá el ID de ejecución que muestra `queue status` con
+ `watch`, `approve`, `pause` y `resume`. Si la plaza está ocupada, esperá a
+ que termine el intento antes de aprobar o reanudar otra tarea. La cola
+ consulta el estado local mientras espera y publica las transiciones en
+-`crew watch`. `--once` drena el trabajo elegible
+-y devuelve el control a la terminal.
++`crew watch`.
+ 
+ Inspeccioná cada resultado en `review`, integralo manualmente en la base e
+ indicá su SHA completo con `queue accept`. La orden registra tu aceptación
+diff --git a/bin/crew.js b/bin/crew.js
+index 2b438e6..1e8fcae 100755
+--- a/bin/crew.js
++++ b/bin/crew.js
+@@ -13,7 +13,7 @@ const help = `Crew Factory
+ 
+ Uso: crew <comando>
+   run <tarea.json>   Ejecutar una tarea local de confianza desde HEAD
+-  queue run <manifiesto.json> [--once]  Procesar la cola local
++  queue run <manifiesto.json>  Procesar la cola local
+   queue status       Mostrar tareas y dependencias de la cola
+   queue accept <id> <commit>  Aceptar un commit integrado en la base
+   status             Mostrar el último evento de cada ejecución
+@@ -52,8 +52,8 @@ async function main(args) {
+   if (command === 'queue') {
+     const options = { directory, root, agent: runAgent }
+     const [, subcommand, value, flag] = args
+-    if (subcommand === 'run' && value && (args.length === 3 || flag === '--once')) {
+-      return runQueue(options, readManifest(value), { once: flag === '--once' })
++    if (subcommand === 'run' && value && args.length === 3) {
++      return runQueue(options, readManifest(value))
+     }
+     if (subcommand === 'status' && args.length === 2) {
+       for (const row of queueStatus(options)) {
+diff --git a/src/queue.js b/src/queue.js
+index 14a0af0..c38c0e8 100644
+--- a/src/queue.js
++++ b/src/queue.js
+@@ -166,7 +166,7 @@ export function withQueueSlot(directory, id, action) {
+   return state.withOwner(action, { wait: false })
+ }
+ 
+-export async function runQueue(options, manifest, { once = false } = {}) {
++export async function runQueue(options, manifest) {
+   const { directory, root, agent } = options
+   const { state, runner } = stores(directory)
+   const contract = validateManifest(manifest)
+@@ -217,10 +217,9 @@ export async function runQueue(options, manifest, { once = false } = {}) {
+     while (true) {
+       try {
+         const launched = await tick()
+-        if (!launched && once) return
+         if (launched) continue
+       } catch (error) {
+-        if (!(error instanceof BusyError) || once) throw error
++        if (!(error instanceof BusyError)) throw error
+       }
+       await delay(250)
+     }
+diff --git a/test/queue.test.js b/test/queue.test.js
+deleted file mode 100644
+index 7ee25aa..0000000
+--- a/test/queue.test.js
++++ /dev/null
+@@ -1,246 +0,0 @@
+-import assert from 'node:assert/strict'
+-import { execFileSync, spawnSync } from 'node:child_process'
+-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+-import { tmpdir } from 'node:os'
+-import { delimiter, join } from 'node:path'
+-import test from 'node:test'
+-import { fileURLToPath } from 'node:url'
+-import { queueStatus, runQueue, validateManifest } from '../src/queue.js'
+-import { BusyError, runState } from '../src/run-state.js'
+-
+-const cli = fileURLToPath(new URL('../bin/crew.js', import.meta.url))
+-
+-function entry(id, priority = 0, dependsOn = []) {
+-  return {
+-    id, revision: 'v1', priority, dependsOn,
+-    task: { title: 'Update ' + id, files: ['app.txt'], checks: [[process.execPath, '-e', '']] },
+-  }
+-}
+-
+-function fixture(t) {
+-  const temp = mkdtempSync(join(tmpdir(), 'crew-queue-test-'))
+-  const root = join(realpathSync(temp), 'repo')
+-  const bin = join(temp, 'bin')
+-  const manifestPath = join(temp, 'queue.json')
+-  const trace = join(temp, 'calls.jsonl')
+-  mkdirSync(root)
+-  mkdirSync(bin)
+-  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+-  t.after(() => {
+-    try {
+-      // Git lists the primary worktree first.
+-      const records = git('worktree', 'list', '--porcelain', '-z').split('\0\0')
+-      for (const record of records.slice(1)) {
+-        const [field] = record.split('\0')
+-        if (!field.startsWith('worktree ')) continue
+-        const worktree = field.slice('worktree '.length)
+-        if (worktree !== root) git('worktree', 'remove', '--force', worktree)
+-      }
+-    } finally {
+-      rmSync(temp, { recursive: true, force: true })
+-    }
+-  })
+-  git('init', '-b', 'main')
+-  git('config', 'user.name', 'Test')
+-  git('config', 'user.email', 'test@example.com')
+-  git('config', 'commit.gpgSign', 'false')
+-  writeFileSync(join(root, 'app.txt'), 'baseline')
+-  git('add', 'app.txt')
+-  git('commit', '-m', 'Baseline')
+-  const directory = join(root, git('rev-parse', '--git-common-dir'), 'crew-runs')
+-  writeFileSync(join(bin, 'codex'), '#!' + process.execPath + '\n' + String.raw`
+-const fs = require('node:fs')
+-const planning = process.argv.includes('read-only')
+-process.stdin.resume()
+-let prompt = ''
+-process.stdin.setEncoding('utf8').on('data', text => { prompt += text })
+-process.stdin.on('end', () => {
+-  const independentReviewer = planning && prompt.startsWith('Review this checked candidate')
+-  const role = independentReviewer ? 'reviewer' : planning ? 'planner' : 'worker'
+-  fs.appendFileSync(process.env.QUEUE_TRACE, JSON.stringify({ role, args: process.argv.slice(2), prompt, cwd: process.cwd() }) + '\n')
+-  if (role === 'planner') console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'Update app.txt' } }))
+-  else if (role === 'reviewer') console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify({ verdict: 'approved', findings: [] }) } }))
+-  else fs.appendFileSync('app.txt', '\nimplemented')
+-  console.log(JSON.stringify({ type: 'turn.completed' }))
+-})
+-`, { mode: 0o700 })
+-
+-  function crew(...args) {
+-    const result = spawnSync(process.execPath, [cli, ...args], {
+-      cwd: root, encoding: 'utf8', timeout: 12000,
+-      env: { ...process.env, PATH: bin + delimiter + process.env.PATH, QUEUE_TRACE: trace },
+-    })
+-    assert.ifError(result.error)
+-    return result
+-  }
+-
+-  return {
+-    root, directory, git, crew, manifestPath,
+-    calls: () => readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse),
+-    setManifest: manifest => writeFileSync(manifestPath, JSON.stringify(manifest)),
+-  }
+-}
+-
+-function ok(result) {
+-  assert.equal(result.status, 0, result.stdout + result.stderr)
+-  return result.stdout
+-}
+-
+-test('rejects invalid contracts and DAGs and orders ties by input', () => {
+-  assert.throws(() => validateManifest({ tasks: [entry('A'), entry('A')] }), /repetido/)
+-  assert.throws(() => validateManifest({ tasks: [entry('A', 0, ['B'])] }), /inexistente/)
+-  assert.throws(() => validateManifest({ tasks: [entry('A', 0, ['B']), entry('B', 0, ['A'])] }), /Ciclo/)
+-  assert.throws(() => validateManifest({ tasks: [{ ...entry('A'), task: {} }] }), /Missing task title/)
+-  const { tasks } = validateManifest({ tasks: [entry('C'), entry('B', 1), entry('A')] })
+-  assert.deepEqual(tasks.map(task => task.id), ['B', 'C', 'A'])
+-})
+-
+-test('CLI advances independent work while a plan waits and gates on explicit integrated acceptance', t => {
+-  const repo = fixture(t)
+-  const { directory, git, crew, manifestPath } = repo
+-  const initial = git('rev-parse', 'HEAD')
+-  const A = entry('A', 10)
+-  A.task.workflow = { criteria: ['Update app.txt'] }
+-  repo.setManifest({ base: 'refs/heads/main', tasks: [A, entry('B', 20, ['A']), entry('C')] })
+-  const run = () => ok(crew('queue', 'run', manifestPath, '--once'))
+-  const status = () => Object.fromEntries(queueStatus(repo).map(row => [row.id, row]))
+-  run()
+-  const { A: a, B: b, C: c } = status()
+-  assert.deepEqual([a.status, b.status, c.status], ['awaiting-approval', 'blocked', 'review'])
+-  const aRun = runState(directory, a.runId)
+-  const cRun = runState(directory, c.runId)
+-  assert.deepEqual(repo.calls().map(call => call.cwd), [aRun.read().workspace.cwd, cRun.read().workspace.cwd])
+-  run()
+-  assert.equal(repo.calls().length, 2)
+-
+-  assert.notEqual(crew('queue', 'accept', 'A', initial).status, 0)
+-  ok(crew('approve', a.runId))
+-  assert.notEqual(crew('queue', 'accept', 'A', initial).status, 0)
+-  const reviewed = aRun.read()
+-  reviewed.task.architecture ??= { pinned: true }
+-  aRun.save(reviewed)
+-  const { cwd, branch } = reviewed.workspace
+-  assert.equal(status().A.status, 'review')
+-
+-  const app = join(cwd, 'app.txt')
+-  const reviewedBytes = readFileSync(app)
+-  writeFileSync(app, 'changed after review')
+-  git('-C', cwd, 'add', 'app.txt')
+-  const wrongTree = git('-C', cwd, 'write-tree')
+-  const wrongCommit = git('commit-tree', wrongTree, '-p', initial, '-m', 'Unreviewed change')
+-  git('update-ref', 'refs/heads/main', wrongCommit, initial)
+-  const rejected = crew('queue', 'accept', 'A', wrongCommit)
+-  assert.notEqual(rejected.status, 0)
+-  assert.match(rejected.stderr, /árbol revisado/)
+-  run()
+-  assert.equal(status().B.status, 'blocked')
+-  git('update-ref', 'refs/heads/main', initial, wrongCommit)
+-  writeFileSync(app, reviewedBytes)
+-  git('-C', cwd, 'add', 'app.txt')
+-  git('-C', cwd, 'commit', '-m', 'Implement A')
+-  const integrated = git('rev-parse', branch)
+-  assert.notEqual(crew('queue', 'accept', 'A', integrated).status, 0)
+-  git('merge', '--ff-only', branch)
+-  const laterCommit = git('commit-tree', git('rev-parse', integrated + '^{tree}'), '-p', integrated, '-m', 'Same tree, different parent')
+-  git('update-ref', 'refs/heads/main', laterCommit, integrated)
+-  assert.notEqual(crew('queue', 'accept', 'A', laterCommit).status, 0)
+-  git('update-ref', 'refs/heads/main', integrated, laterCommit)
+-  run()
+-  assert.equal(status().B.status, 'blocked')
+-  ok(crew('queue', 'accept', 'A', integrated))
+-  assert.match(ok(crew('queue', 'status')), /A@v1.*accepted/)
+-  git('update-ref', 'refs/heads/main', initial, integrated)
+-  run()
+-  assert.equal(status().B.status, 'blocked')
+-  assert.deepEqual(repo.calls().map(call => call.role), ['planner', 'worker', 'worker', 'reviewer'])
+-  git('update-ref', 'refs/heads/main', integrated, initial)
+-  run()
+-  assert.equal(status().B.status, 'review')
+-  assert.equal(runState(directory, b.runId).read().workspace.base, integrated)
+-  run()
+-  assert.deepEqual(repo.calls().map(call => call.role), ['planner', 'worker', 'worker', 'reviewer', 'worker'])
+-})
+-
+-test('exclusive owner and durable reservation prevent duplicate launches', async t => {
+-  const repo = fixture(t)
+-  const manifest = { tasks: [entry('A')] }
+-  const [entryA] = validateManifest(manifest).tasks
+-  const store = runState(repo.directory, entryA.runId)
+-  const started = Promise.withResolvers()
+-  const release = Promise.withResolvers()
+-  let calls = 0
+-  const options = {
+-    ...repo,
+-    async agent({ cwd }) {
+-      calls++
+-      started.resolve()
+-      await release.promise
+-      writeFileSync(join(cwd, 'app.txt'), 'implemented')
+-    },
+-  }
+-  const running = runQueue(options, manifest, { once: true })
+-  try {
+-    await Promise.race([started.promise, running])
+-    assert.equal(store.read().phase, 'active')
+-    await assert.rejects(runQueue(options, manifest, { once: true }), BusyError)
+-  } finally {
+-    release.resolve()
+-    await running
+-  }
+-
+-  // Represent a previously persisted active run whose owner disappeared.
+-  store.save({ ...store.read(), phase: 'active', outcome: null })
+-  await runQueue(options, manifest, { once: true })
+-  assert.equal(store.read().phase, 'interrupted')
+-  assert.equal(calls, 1)
+-})
+-
+-test('supervised queue workflow plans first, then verifies an independent approval', t => {
+-  const repo = fixture(t)
+-  const task = entry('S')
+-  task.task.workflow = { criteria: ['app.txt contains implemented'] }
+-  repo.setManifest({ tasks: [task] })
+-  ok(repo.crew('queue', 'run', repo.manifestPath, '--once'))
+-
+-  const status = () => queueStatus(repo)[0]
+-  assert.equal(status().status, 'awaiting-approval')
+-  assert.deepEqual(repo.calls().map(call => call.role), ['planner'])
+-  const run = runState(repo.directory, status().runId).read()
+-  assert.equal(run.plan, 'Update app.txt')
+-  assert.equal(run.workerAttempts ?? 0, 0)
+-
+-  ok(repo.crew('approve', status().runId))
+-  assert.equal(status().status, 'review')
+-  const calls = repo.calls()
+-  assert.deepEqual(calls.map(call => call.role), ['planner', 'worker', 'reviewer'])
+-  assert.equal(calls[1].cwd, calls[2].cwd)
+-  assert.ok(calls[2].args.includes('read-only'))
+-  assert.match(calls[2].prompt, /Review this checked candidate/)
+-  assert.match(calls[2].prompt, /app\.txt contains implemented/)
+-
+-  const log = readFileSync(join(repo.directory, status().runId + '.jsonl'), 'utf8')
+-    .trim().split('\n').map(JSON.parse)
+-  const attempt = log.find(event => event.type === 'attempt')
+-  const reviewing = log.find(event => event.type === 'reviewing')
+-  const verdict = log.find(event => event.type === 'review-verdict')
+-  assert.equal(attempt.attempt, 1)
+-  assert.deepEqual([reviewing.attempt, reviewing.provider, reviewing.model], [1, 'codex', 'gpt-6.2-sol'])
+-  assert.deepEqual([verdict.attempt, verdict.verdict, verdict.findings.length], [1, 'approved', 0])
+-})
+-
+-test('auto queue workflow reaches reviewed state with approved review metadata', t => {
+-  const repo = fixture(t)
+-  const task = entry('A')
+-  task.task.workflow = { criteria: ['app.txt contains implemented'], mode: 'auto' }
+-  repo.setManifest({ tasks: [task] })
+-  ok(repo.crew('queue', 'run', repo.manifestPath, '--once'))
+-
+-  assert.equal(queueStatus(repo)[0].status, 'review')
+-  const calls = repo.calls()
+-  assert.deepEqual(calls.map(call => call.role), ['planner', 'worker', 'reviewer'])
+-  assert.equal(new Set(calls.map(call => call.cwd)).size, 1)
+-  const state = runState(repo.directory, queueStatus(repo)[0].runId).read()
+-  assert.equal(state.workerAttempts, 1)
+-  assert.equal(state.lastReview.verdict, 'approved')
+-  assert.equal(state.lastReview.attempt, 1)
+-})

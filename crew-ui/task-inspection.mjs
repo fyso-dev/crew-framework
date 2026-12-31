@@ -11,7 +11,7 @@ export function inspectionRegistryOwners(registry) {
   const owners = new Map()
   for (const [session, entry] of Object.entries(registry)) {
     if (!validName(session)) continue
-    for (const id of Array.isArray(entry?.dev) ? entry.dev : []) {
+    for (const kind of ['chat','dev']) for (const id of Array.isArray(entry?.[kind]) ? entry[kind] : []) {
       if (typeof id === 'string' && uuidPattern.exec(id)?.[0] === id) owners.set(id,session)
     }
   }

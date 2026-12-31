@@ -1,4 +1,4 @@
-// Read-only diagnosis of one Claude development session of an Etendo ticket (MCP tool crew_read_session) and the
+// Read-only diagnosis of one development session of an Etendo ticket (MCP tool crew_read_session) and the
 // per-session lastState / lastError shown by crew_status.
 //
 // Authority. A session is readable only for an explicit ticket (ETP-n) and a full session UUID, and only when Crew's own
@@ -18,6 +18,8 @@ import { sessionPlacement } from './placement.mjs'
 import { processIdentity, processesForSession, sameProcess } from './processes.mjs'
 import { bounded } from './redact.mjs'
 import { contentText, endCall, startCall } from './tools.mjs'
+import { ticketFactoryRequests } from './factory-state.mjs'
+import { codexConversations } from './transcripts.mjs'
 
 export const defaultTail = 20
 export const maxTail = 50
@@ -219,7 +221,7 @@ const firstCwd = text => {
 }
 
 /** Throws a refusal, or returns the evidence that ties the session to the ticket. */
-export async function authorizeSession({workspace, state, ticket, sessionId, claudeRoot}) {
+export async function authorizeSession({workspace, state, ticket, sessionId, claudeRoot, factory = false}) {
   if (!ticketPattern.test(ticket ?? '')) throw refuse('An explicit ticket (ETP-n) is required', 'invalid_ticket')
   if (!uuidPattern.test(sessionId ?? '')) throw refuse('A full session_id (lowercase UUID, 36 characters) is required; it is never inferred from the page', 'invalid_session')
   const root = await realpath(workspace)
@@ -227,6 +229,10 @@ export async function authorizeSession({workspace, state, ticket, sessionId, cla
   if ((await chatSessions(state, workspace)).includes(sessionId)) throw notYours
   const {own, other} = await foreignAndOwnEvidence({state, ticket, sessionId, registry:await readRegistry(state)})
   const transcripts = await findTranscripts(claudeRoot, root, sessionId)
+  if (factory) {
+    own.add('factory-reservation')
+    if (transcripts.length) other.add('claude-transcript')
+  }
   if (transcripts.length > 1) throw refuse(`Session ${sessionId} has more than one transcript in this workspace; refusing to guess which one is meant`, 'ambiguous_transcript')
   let transcript = null, cwd = null
   if (transcripts.length) {
@@ -319,9 +325,32 @@ export function fitResult(result, max = maxResultChars) {
   return result
 }
 
-export async function readSession({workspace, state, ticket, sessionId, tail, includeTools = false, claudeRoot}) {
+async function readFactoryTranscripts({workspace, ticket, codexRoot, wanted, matches, sessionId, includeTools}) {
+  const sessions = matches.flatMap(({sessions}) => sessions).slice(-40)
+  const bindings = new Map(sessions.map(session => [session.id.toLowerCase(),
+    {session:ticket,agent:session.agent,factoryCwd:session.cwd,at:session.at}]))
+  const {events, usage} = await codexConversations(join(workspace,'worktrees'),codexRoot,[],{project:{bindings,roots:[workspace]}})
+  const chronological = [...events].sort((a,b) => String(a.time).localeCompare(String(b.time)))
+  const messages = chronological.filter(event => event.type === 'message').slice(-wanted)
+    .map(({sessionId:id,time,agent,text}) => ({sessionId:id,time,role:agent === 'Usuario' ? 'user' : 'assistant',text:bounded(text,messageChars)}))
+  const matched = chronological.some(event => event.marker)
+  const session = sessions.find(item => item.id === sessionId)
+  const tools = includeTools ? chronological.filter(event => event.type === 'tool' && event.time >= (messages[0]?.time ?? '')).slice(-wanted)
+    .map(({sessionId:id,time,action,status,title,input,output,durationMs}) => ({sessionId:id,time,tool:action,status,
+      title:bounded(title,300),input:bounded(input,900),output:bounded(output,1500),...(durationMs !== undefined ? {durationMs} : {})})) : []
+  return {messages,tools,session,transcript:matched
+    ? {found:true,provider:'codex',partial:Object.values(usage).some(item => item.partial)}
+    : {found:false,provider:'codex',reason:'No persistent Codex transcript was available for this Factory stage'}}
+}
+
+export async function readSession({workspace, state, ticket, sessionId, tail, includeTools = false, claudeRoot, codexRoot}) {
   const wanted = Number.isFinite(Number(tail)) && Number(tail) >= 1 ? Math.min(Math.floor(Number(tail)), maxTail) : defaultTail
-  const auth = await authorizeSession({workspace, state, ticket, sessionId, claudeRoot})
+  const factoryRequests = ticketPattern.test(ticket ?? '') && uuidPattern.test(sessionId ?? '') ? await ticketFactoryRequests(state,ticket) : []
+  const matches = factoryRequests.map(request => ({request,sessions:request.wrapperId === sessionId ? request.sessions ?? []
+    : (request.sessions ?? []).filter(session => session.id === sessionId)}))
+    .filter(({request,sessions}) => request.wrapperId === sessionId || sessions.length)
+  const auth = await authorizeSession({workspace, state, ticket, sessionId, claudeRoot, factory:matches.length > 0})
+  const factory = matches.length ? await readFactoryTranscripts({workspace,ticket,codexRoot,wanted,matches,sessionId,includeTools}) : null
   const registry = await readRegistry(state)
   const knownIds = [...new Set([...(registry[ticket]?.dev ?? []), sessionId])]
   const {runs, partial:logPartial, logFound} = await ticketRuns(state, ticket)
@@ -359,26 +388,35 @@ export async function readSession({workspace, state, ticket, sessionId, tail, in
   const result = {
     ticket, sessionId,
     membership:{verified:true, evidence:auth.evidence},
-    agent:final?.agent ?? launch?.agent ?? null,
-    model:parsed?.model ?? final?.model ?? launch?.model ?? null,
-    cwd:{actual:auth.transcript?.cwd ?? launch?.cwd ?? null, source:auth.transcript ? 'claude-transcript' : launch?.cwd ? 'crew-launch' : null,
+    agent:factory?.session?.agent ?? final?.agent ?? launch?.agent ?? null,
+    model:factory?.session ? matches[0].request.usage?.find(row => row.kind === factory.session.role && row.attempt === factory.session.attempt)?.model ?? null
+      : parsed?.model ?? final?.model ?? launch?.model ?? null,
+    cwd:{actual:factory?.session?.cwd ?? auth.transcript?.cwd ?? launch?.cwd ?? null, source:factory?.session ? 'factory-session' : auth.transcript ? 'claude-transcript' : launch?.cwd ? 'crew-launch' : null,
       ...(parsed?.lastCwd && parsed.lastCwd !== parsed.cwd ? {last:parsed.lastCwd} : {}), placement:{state:placement.state, path:placement.path, source:placement.source},
       ticketWorktree:placement.reason ? 'missing' : 'present'},
-    start:parsed?.first ?? mine[0]?.start ?? null,
+    start:factory?.session?.at ?? parsed?.first ?? mine[0]?.start ?? null,
     end:parsed?.last ?? mine.at(-1)?.end ?? null,
     runCount:mine.length,
     lifecycle:{state:outcome.state, exitCode:outcome.exitCode, cause:outcome.cause, ...(final ? {finalRun:{executionId:final.executionId, start:final.start, end:final.end}} : {}),
       ...(evidence.length ? {evidence} : {}),
-      note:'Causes are what the logs record. A signal or a vanished process is not attributed to Crew, the server or a restart without separate evidence.'},
+      note:factory ? 'The wrapper exit is transport evidence. Use factory[].status and factory[].reason for the Factory workflow outcome.'
+        : 'Causes are what the logs record. A signal or a vanished process is not attributed to Crew, the server or a restart without separate evidence.'},
     runs:summaries,
     lastError,
-    transcript:parsed ? {found:true, rows:parsed.rows, partial:parsed.partial} : {found:false, reason:auth.transcript ? 'The native transcript could not be read' : 'No native Claude transcript exists for this session in this workspace (status above comes from Crew logs and launch records)'},
-    messages,
-    ...(includeTools ? {tools:(parsed?.tools ?? []).filter(call => call.time >= since).slice(-wanted).map(({time, action, status, title, input, output, durationMs}) => ({time, tool:action, status, title, input, output, ...(durationMs !== undefined ? {durationMs} : {})}))} : {}),
-    limits:{tail:wanted, includeTools, maxChars:maxResultChars, truncated:Boolean(parsed?.partial || logPartial),
+    transcript:factory?.transcript ?? (parsed ? {found:true, rows:parsed.rows, partial:parsed.partial} : {found:false, reason:auth.transcript ? 'The native transcript could not be read' : 'No native Claude transcript exists for this session in this workspace (status above comes from Crew logs and launch records)'}),
+    messages:factory?.messages ?? messages,
+    ...(includeTools ? {tools:factory?.tools ?? (parsed?.tools ?? []).filter(call => call.time >= since).slice(-wanted).map(({time, action, status, title, input, output, durationMs}) => ({time, tool:action, status, title, input, output, ...(durationMs !== undefined ? {durationMs} : {})}))} : {}),
+    limits:{tail:wanted, includeTools, maxChars:maxResultChars, truncated:Boolean(factory?.transcript.partial || parsed?.partial || logPartial),
       ...(logFound ? {} : {note:'The ticket run log is missing; lifecycle is unknown'})},
   }
-  if (!parsed) {
+  if (factory) {
+    result.factory = matches.slice(0,4).map(({request,sessions}) => ({
+      requestId:request.id,wrapperId:request.wrapperId,status:request.status ?? request.stageStatus,
+      reason:bounded(request.reason,500),sessions:sessions.slice(-15).map(({id,role,attempt,agent}) => ({sessionId:id,role,attempt,agent})),
+      checks:(request.evidence ?? []).filter(row => row.kind === 'check').slice(-4)
+        .map(({label,detail,attempt}) => ({label,detail:bounded(detail,500),attempt})),
+    }))
+  } else if (!parsed) {
     const missing = !auth.transcript
     delete result.messages
     delete result.tools

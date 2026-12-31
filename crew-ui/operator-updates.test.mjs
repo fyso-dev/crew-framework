@@ -29,21 +29,23 @@ test('operator cursors describe each tab independently and only send changed pub
   const first = await poll()
   assert.equal(first.reset,true)
   assert.equal(first.jobs.length,3)
-  assert.equal(first.details.cwd,workspace)
+  assert.equal(first.thread.details.cwd,workspace)
   assert.equal(await poll(first.cursor),null)
   const next = poll(first.cursor)
   await save([a,{...b,answer:'updated'}])
   const delta = await next
   assert.deepEqual(delta.removed,[c.id])
   assert.deepEqual(delta.jobs.map(j=>j.answer),['updated'])
-  assert.ok(!delta.details && !delta.reset)
+  assert.ok(!delta.thread && !delta.reset)
   assert.deepEqual((await poll(first.cursor)).jobs,delta.jobs)
   await write('project-chat',{workspace,sessions:[],messages:[],rev:1})
-  assert.equal(await poll(delta.cursor),null,'the retired conversation file is not watched')
+  const chat = await poll(delta.cursor)
+  assert.equal(chat.thread.rev,1)
+  assert.equal(chat.jobs,undefined)
   const other = await fixture(t)
-  const reset = await other.poll(delta.cursor)
+  const reset = await other.poll(chat.cursor)
   assert.equal(reset.reset,true)
-  assert.equal(reset.details.cwd,other.workspace)
+  assert.equal(reset.thread.details.cwd,other.workspace)
   assert.deepEqual(reset.jobs,[])
 })
 
@@ -62,7 +64,7 @@ test('pending actions wake every poll until consumed and never cross project bou
   assert.equal(await waiting,null)
 })
 
-test('updates require operator access and release outstanding polls on DEV drain',async t=>{
+test('updates require operator access, preserve legacy history and release outstanding polls on DEV drain',async t=>{
   const {workspace,project} = await fixture(t)
   const prev = {...process.env}
   Object.assign(process.env,{HOME:workspace,CREW_UI_PORT:'0',CREW_SCHEDULER:'0',CREW_CLAUDE_BIN:join(workspace,'missing')})
@@ -79,6 +81,8 @@ test('updates require operator access and release outstanding polls on DEV drain
     const arrived = new Promise(done=>server.once('request',done))
     const waiting = fetch(url+'?cursor='+first.cursor,{headers,signal:AbortSignal.timeout(5000)})
     await Promise.race([arrived,waiting])
+    const legacy = await (await fetch(base+'operator-chat',{headers})).json()
+    assert.deepEqual(legacy,{...first.thread,jobs:first.jobs})
     const drain = server.drain()
     assert.equal((await waiting).status,204)
     await drain

@@ -1,0 +1,15 @@
+diff --git a/src/git.js b/src/git.js
+index 92bc472..9f64bd3 100644
+--- a/src/git.js
++++ b/src/git.js
+@@ -96,9 +96,7 @@ export function candidateInputs(workspace) {
+ export function changedFiles(workspace) {
+   verifyCandidateBase(workspace)
+   const { cwd } = workspace
+-  // Disable rename detection to check both the removed and added path.
+-  const status = git(cwd, 'status', '--porcelain=v1', '-z', '--no-renames',
+-    '--untracked-files=all', '--ignore-submodules=none')
++  const status = git(cwd, 'status', '--porcelain=v1', '-z', '--ignore-submodules=none')
+   return [...new Set(status.split('\0').filter(Boolean).map(entry => entry.slice(3)))]
+ }
+ 

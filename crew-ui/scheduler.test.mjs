@@ -15,7 +15,7 @@ import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import { launchProjectSession } from './launch.mjs'
 import { createAdapterRegistry } from './launch-adapters.mjs'
 import { createHandler } from './mcp-crew.mjs'
-import { readFlowLaunchRecord, readLaunchRecord, writeLaunchRecord } from './operator.mjs'
+import { acquireLock, readFlowLaunchRecord, readLaunchRecord, writeLaunchRecord } from './operator.mjs'
 import { processIdentity } from './processes.mjs'
 import {
   cancelJob, createDispatcher, listJobs, maxPendingJobs, parseDueTime, publishCompletion, resolveCaller, runDue, scheduleCurrent, scheduleNew, schedulePreview, startScheduler,
@@ -211,7 +211,6 @@ process.stdin.on('data', chunk => input += chunk).on('end', async () => {
     fs.writeFileSync(${JSON.stringify(gate + '.scheduled')}, JSON.stringify({status:run.status, out:run.stdout, err:run.stderr}))
     while (!fs.existsSync(${JSON.stringify(gate + '.end')})) await new Promise(done => setTimeout(done, 25))
   }
-  console.log(JSON.stringify({result:'ok'}))
 })
 `, {mode:0o755})
   await chmod(fake, 0o755)
@@ -254,26 +253,20 @@ test('a launched session schedules its own resume through the CLI; it waits whil
   }
 })
 
-test('an operator job is held by a server without the operator, then queued in its thread', async () => {
+test('an operator job is held by a server without the operator and by a running chat', async () => {
   const p = await project()
-  const env = cleanEnv({CREW_CLAUDE_BIN:join(p.root, 'claude-fails')})
   try {
-    await writeFile(env.CREW_CLAUDE_BIN, '#!' + process.execPath + '\nprocess.exit(1)\n', {mode:0o755})
-    const {submitJob, listJobs:operatorJobs, operatorJobSessions} = await import('./operator-jobs.mjs')
-    const at = inOneHour()
-    await assert.rejects(scheduleCurrent({state:p.state, caller:{kind:'claude-operator', sessionId:uuid, ticket:''}, at}), /removed single project conversation/)
-    const root = await submitJob({workspace:p.workspace, state:p.state, text:'root', env})
-    await until(async () => (await operatorJobs({workspace:p.workspace, state:p.state}))[0].status === 'failed' || null)
-    const [sessionId] = await operatorJobSessions(p.state, p.workspace)
-    await scheduleCurrent({state:p.state, caller:{kind:'claude-operator', sessionId, ticket:'', jobThread:true}, at, prompt:'continue'})
-    await runDue({state:p.state, dispatch:createDispatcher({workspace:p.workspace, state:p.state, env, operator:false}), now:later()})
+    await scheduleCurrent({state:p.state, caller:{kind:'claude-operator', sessionId:uuid, ticket:''}, at:inOneHour()})
+    await runDue({state:p.state, dispatch:createDispatcher({workspace:p.workspace, state:p.state, operator:false}), now:later()})
     assert.equal((await listJobs(p.state))[0].status, 'pending')
-    await runDue({state:p.state, dispatch:createDispatcher({workspace:p.workspace, state:p.state, env, operator:true}), now:later(3 * hour)})
-    const [job] = await listJobs(p.state)
-    assert.equal(job.status, 'dispatched', job.error)
-    const child = (await operatorJobs({workspace:p.workspace, state:p.state})).find(item => item.id === job.result.operatorJobId)
-    assert.deepEqual([child.threadId, child.parentId, child.text], [root.threadId, root.id, 'continue'])
-    await until(async () => (await operatorJobs({workspace:p.workspace, state:p.state})).every(item => item.status === 'failed') || null)
+    const {recordProjectChat} = await import('./operator.mjs')
+    await recordProjectChat(p.state, p.workspace, uuid)
+    const lock = await acquireLock(p.state, 'project', process.pid, 'chat-project')
+    try {
+      await runDue({state:p.state, dispatch:createDispatcher({workspace:p.workspace, state:p.state, operator:true}), now:later(3 * hour)})
+      const [job] = await listJobs(p.state)
+      assert.deepEqual([job.status, job.attempts], ['pending', 2], job.error)
+    } finally { await lock.release() }
   } finally { await p.close() }
 })
 
@@ -344,23 +337,20 @@ test('an operator turn can schedule itself from its shell and is resumed on the 
   const claude = await fakeClaude(p)
   const env = cleanEnv({CREW_CLAUDE_BIN:claude.fake, CLAUDE_CONFIG_DIR:join(p.root, 'claude-config')})
   try {
-    const {submitJob, listJobs:operatorJobs, operatorJobSessions} = await import('./operator-jobs.mjs')
-    const settled = () => until(async () => (await operatorJobs({workspace:p.workspace, state:p.state})).every(item => !['queued', 'running'].includes(item.status)) || null)
-    await submitJob({workspace:p.workspace, state:p.state, text:'first', env})
+    const {runOperatorChat} = await import('./operator.mjs')
+    const turn = runOperatorChat({workspace:p.workspace, state:p.state, text:'first', env})
     await until(() => readdir(join(p.state, 'scheduler', 'callers')).catch(() => []))
     await writeFile(claude.gate + '.schedule', '')
     const outcome = JSON.parse(await until(() => readFile(claude.gate + '.scheduled', 'utf8').catch(() => '')))
     assert.equal(outcome.status, 0, outcome.err)
     await writeFile(claude.gate + '.end', '')
-    await settled()
-    const [sessionId] = await operatorJobSessions(p.state, p.workspace)
+    const {sessionId} = await turn
     assert.deepEqual(await readdir(join(p.state, 'scheduler', 'callers')), [])
     await runDue({state:p.state, dispatch:createDispatcher({workspace:p.workspace, state:p.state, env}), now:later()})
     const [job] = await listJobs(p.state)
     assert.deepEqual([job.status, job.target.kind, job.result.sessionId], ['dispatched', 'claude-operator', sessionId], job.error)
-    const calls = await until(async () => { const all = await claude.calls(); return all.length > 1 ? all : null })
+    const calls = await claude.calls()
     assert.deepEqual([calls[1].stdin, calls[1].argv[calls[1].argv.indexOf('--resume') + 1]], ['second', sessionId])
-    await settled()
   } finally {
     await writeFile(claude.gate + '.end', '')
     await p.close()

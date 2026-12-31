@@ -40,7 +40,7 @@ if (process.argv[3] === '--serve') {
     })
   }
   watch(new URL('./', import.meta.url), {recursive:true}, (_, name) => {
-    if (!name || !/\.(html|mjs|js)$/.test(name) || name.endsWith('.test.mjs')) return
+    if (!name || !/\.(html|mjs|js|css)$/.test(name) || name.endsWith('.test.mjs')) return
     clearTimeout(timer)
     timer = setTimeout(() => {
       if (!child) return start()

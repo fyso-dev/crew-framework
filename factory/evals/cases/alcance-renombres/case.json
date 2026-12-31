@@ -1,0 +1,26 @@
+{
+  "id": "alcance-renombres",
+  "summary": "Bug: el control de alcance no ve renombres ni archivos nuevos anidados.",
+  "base": "1afc57047ebf0640431ecde4bf05cc6cee15ca4e",
+  "task": {
+    "title": "Corregir changedFiles (src/git.js): el control de alcance debe ver cada ruta real que cambió, también en renombres y en directorios nuevos.",
+    "files": [
+      "src/git.js"
+    ],
+    "checks": [
+      [
+        "node",
+        "--test",
+        "test/engine.test.js",
+        "test/candidate.test.js"
+      ]
+    ],
+    "criteria": [
+      "Después de un git mv, changedFiles(workspace) devuelve la ruta vieja y la nueva, completas.",
+      "Cada archivo nuevo sin seguimiento aparece con su ruta completa, también dentro de directorios nuevos (nunca solo el directorio).",
+      "El resultado no depende de la configuración de Git del usuario sobre renombres o archivos sin seguimiento (status.renames, status.showUntrackedFiles).",
+      "Los archivos modificados y borrados se siguen informando y no hay rutas repetidas."
+    ]
+  },
+  "expect": "review"
+}

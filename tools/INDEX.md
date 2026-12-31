@@ -2,6 +2,8 @@
 
 project.mjs initializes and updates the project layout. contribute.mjs prepares a reviewed summary for a pull request. wait-ci.mjs lets the supervisor schedule a local background wait for a PR check. The CLI resolves these modules relative to the installation.
 
+The runnable Factory source and its tooling live in [factory/](../factory/).
+
 `roles-import.mjs` imports [role definitions](../docs/roles.md) and tracks which files it generated.
 
 `evolution-queue.mjs` owns the local journal and transition rules. `queue-check.mjs` validates task inputs and runs trusted checks. `codex-turn.mjs` reads model events and `deadline.mjs` bounds the lifetime of each timed subprocess.

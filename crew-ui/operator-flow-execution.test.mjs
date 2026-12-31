@@ -45,7 +45,7 @@ test('operator reserves one Etendo flow and scheduler reconciles that Dagu run a
   assert.equal(visible.dagu.runId,reserved.dagu.runId)
   assert.equal(visible.status,'queued')
   assert.equal(visible.step,1)
-  assert.deepEqual(snapshot.flowEngine,{name:'dagu',startup:'on-demand',daguRuns:1})
+  assert.deepEqual(snapshot.flowEngine,{name:'dagu',startup:'on-demand',daguRuns:1,legacyRuns:0})
   const compact=data(await call(operator,'ui_snapshot',{view:'flows',task:ticket}))
   assert.deepEqual(compact.flowNames,['delivery'])
   assert.deepEqual(compact.scheduler,snapshot.scheduler)

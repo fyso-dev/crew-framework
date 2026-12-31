@@ -1,0 +1,93 @@
+/* Design: the conversation with the designer, the plan and the new task. The panel scrolls, so the log keeps its room. */
+/* The design conversation is the main window of its ticket: a chat whose list scrolls above a composer that stays. */
+#design-panel { display:flex; flex-direction:column; min-height:0; height:min(520px,calc(60 * var(--dvh))); background:var(--fy-surface); border:1px solid var(--fy-line); border-radius:var(--fy-r4); overflow:hidden; overflow-wrap:anywhere; }
+main:has(> #conversations:not([hidden])) > #design-panel { flex:1 1 0; height:auto; min-height:360px; }
+/* It takes the place of the list of conversations. An agent's conversation, or the others when asked, take its place. */
+main:has(> #design-panel:not([hidden]):not([data-others])) > #conversations:not(.with-thread):not([hidden]) { display:none; }
+main:has(> #conversations.with-thread:not([hidden])) > #design-panel, main:has(> #conversations:not([hidden])) > #design-panel[data-others] { display:none; }
+#design-back { display:none; margin-left:auto; flex:none; }
+main:has(> #design-panel[data-others]:not([hidden])) #design-back { display:inline-flex; }
+main:has(> #design-panel[data-others]:not([hidden])) #narrative-pane .pane-bar { flex-wrap:wrap; }
+/* Seguimiento has no conversations to go to. */
+main:has(> #conversations[hidden]) :is(#design-activity,#design-others) { display:none; }
+#design-panel p { margin:0; }
+.design-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px; min-height:44px; padding:6px 16px; border-bottom:1px solid var(--fy-line); }
+.design-tools { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:4px 8px; margin-left:auto; }
+.design-head .thread-link { min-height:var(--fy-control-sm); padding:2px 8px; border-color:transparent; }
+.design-head #design-discard { color:var(--fy-down); }
+.design-head #design-discard:hover { background:var(--fy-down-bg); border-color:var(--fy-down); }
+.design-list { position:relative; flex:1 1 0; min-height:0; display:flex; flex-direction:column; }
+#design-conversation { position:relative; flex:1 1 0; min-height:0; display:flex; flex-direction:column; overflow-y:auto; overscroll-behavior:contain; padding:16px; }
+/* A short conversation sits on the composer, not at the top of an empty pane. */
+#design-conversation > * { flex:none; }
+#design-turns { margin-top:auto; }
+.design-turn { justify-content:flex-start; }
+.design-turn > .mascot { flex:none; }
+.design-turn .bubble { flex:0 1 auto; max-width:min(80ch,100% - 36px); }
+.design-turn[data-by=owner] .bubble { max-width:min(72ch,100% - 36px); }
+.design-turn[data-by=owner] .design-body { white-space:pre-wrap; }
+.design-turn .meta small { font-size:12px; }
+.design-body table { display:block; max-width:100%; overflow-x:auto; border-collapse:collapse; font-size:13px; line-height:20px; }
+.design-body :is(th,td) { padding:4px 8px; border:1px solid var(--fy-line-2); text-align:left; vertical-align:top; overflow-wrap:normal; }
+.design-body pre { overflow:auto; background:var(--fy-surface); }
+.design-card { display:grid; gap:8px; justify-items:start; margin:0 0 14px 36px; max-width:80ch; padding:12px; border:1px solid var(--fy-accent-soft); border-radius:var(--fy-r4); }
+.design-card strong { flex-basis:100%; }
+#design-plan-message, #design-message { color:var(--fy-warn); font-size:13px; white-space:pre-wrap; }
+#design-message { flex:none; padding:8px 16px 0; }
+#design-answer { flex:none; display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:4px 8px; padding:8px 16px 10px; border-top:1px solid var(--fy-line); }
+#design-answer > label { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+#design-answer textarea { min-width:0; }
+#design-answer small { color:var(--fy-mute); font-size:12px; }
+#design-answer .design-why { grid-column:1 / -1; }
+/* The text stays in the box until it is accepted: the bubble is the one to read. */
+#design-answer[data-sending] textarea { opacity:.6; }
+.design-working::after { content:""; display:inline-block; width:6px; height:6px; margin-left:8px; border-radius:50%; background:currentColor; vertical-align:middle; animation:design-pulse 1.2s ease-in-out infinite; }
+#design-panel #design-working { margin:0 0 14px 36px; width:fit-content; padding:8px 12px; border-radius:4px var(--fy-r4) var(--fy-r4) var(--fy-r4); background:var(--fy-bg); color:var(--fy-mute); font-size:13px; }
+@keyframes design-pulse { 50% { opacity:.2; } }
+@media(prefers-reduced-motion:reduce) { .design-working::after { animation:none; } }
+.design-operator-note { margin:0; color:var(--fy-mute); font-size:12px; line-height:16px; }
+.design-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.design-actions:not(:has(> :not([hidden]))) { display:none; }
+#design-panel .design-why { flex-basis:100%; color:var(--fy-mute); font-size:13px; }
+#design-panel #design-progress { padding:0; }
+/* Live regions stay in the page while empty, so that what is written in them later is announced. */
+#design-leftover { flex:none; display:grid; grid-template-columns:minmax(0,1fr); justify-items:start; gap:8px; padding:12px 16px; border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-surface); }
+#design-leftover h2 { font-size:15px; line-height:20px; }
+#design-leftover p { margin:0; font-size:13px; }
+#design-leftover-why { color:var(--fy-mute); }
+#design-leftover-text { justify-self:stretch; max-height:9em; overflow:auto; padding:8px 12px; border-radius:var(--fy-r2); background:var(--fy-bg); white-space:pre-wrap; overflow-wrap:anywhere; }
+.design-said, :is(#design-message,#design-plan-message,#design-progress,#design-working,#design-leftover-said,#new-task-progress):empty { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+.design-dialog { width:min(720px,calc(calc(100 * var(--vw)) - 32px)); max-height:calc(calc(100 * var(--dvh)) - 32px); padding:24px; border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-surface); color:var(--fy-text); overflow:auto; overflow-wrap:anywhere; }
+.design-dialog::backdrop { background:var(--fy-backdrop); }
+#design-confirm { width:min(440px,calc(calc(100 * var(--vw)) - 32px)); }
+.design-dialog > * + *, .design-dialog form > * + * { margin-top:12px; }
+.design-dialog p { margin-bottom:0; font-size:13px; }
+.design-dialog label { display:grid; gap:4px; font-size:13px; font-weight:500; }
+.design-dialog :is(input,select,textarea) { width:100%; min-width:0; padding:6px 12px; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); font-weight:400; }
+.design-dialog textarea { resize:vertical; }
+.design-dialog .dialog-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; padding-top:4px; }
+#design-plan-note, #new-task-message, .design-dialog .design-note { color:var(--fy-down); white-space:pre-wrap; }
+#design-plan-body > * + *, .design-plan-block > * + *, .design-rendered > * + * { margin-top:12px; }
+#design-plan-export { margin-right:auto; }
+/* A diagram is light in every skin, on a sheet of its own. */
+.plan-diagram { margin:0; }
+.plan-diagram > * + * { margin-top:8px; }
+.plan-diagram img { display:block; max-width:100%; height:auto; margin-inline:auto; padding:8px; background:var(--fy-paper); border:1px solid var(--fy-line); border-radius:var(--fy-r2); }
+.plan-diagram summary { cursor:pointer; color:var(--fy-mute); font-size:12px; }
+.plan-diagram pre { margin-bottom:0; white-space:pre-wrap; overflow-wrap:anywhere; }
+.diagram-workbench { position:fixed; top:0; left:-20000px; width:800px; visibility:hidden; }
+.design-view { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.design-view p { margin:0; }
+.design-view button[aria-pressed=true] { background:var(--fy-accent-tint); }
+.design-dialog .design-why { color:var(--fy-mute); }
+.design-plan-block { padding:12px; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); }
+.design-plan-block > h3 { color:var(--fy-mute); font-size:12px; }
+.design-raw { white-space:pre-wrap; font-size:12px; }
+#design-plan-body .design-header { margin-bottom:0; padding:8px 12px; border-radius:var(--fy-r2); background:var(--fy-bg); white-space:pre-wrap; font-size:12px; }
+#design-plan-body table { width:100%; border-collapse:collapse; font-size:13px; }
+#design-plan-body :is(th,td) { padding:4px 8px; border:1px solid var(--fy-line); text-align:left; vertical-align:top; white-space:pre-wrap; }
+#design-plan-body .design-changes :is(th,td:first-child) { white-space:nowrap; overflow-wrap:normal; }
+#new-task-open { display:grid; gap:12px; }
+.request-card { display:grid; gap:8px; padding:12px; border-radius:var(--fy-r2); background:var(--fy-warn-bg); }
+.request-card :is(h3,p) { margin:0; }
+#new-task-button, #new-task-pending { flex:none; justify-content:center; margin:8px 4px 0; }

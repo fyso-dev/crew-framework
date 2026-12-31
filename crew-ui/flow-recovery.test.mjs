@@ -1,4 +1,3 @@
-import {createServer} from 'node:http'
 import assert from 'node:assert/strict'
 import {spawn} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
@@ -6,7 +5,7 @@ import {once} from 'node:events'
 import {declareDaguService} from './dagu-external.mjs'
 import {serveDaguRequests} from './dagu-requests.mjs'
 import {processIdentity} from './processes.mjs'
-import {appendFile,mkdir,readFile,readdir,rm,writeFile,realpath} from 'node:fs/promises'
+import {appendFile,mkdir,readFile,readdir,rm,writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
 import {test} from 'node:test'
 import {setTimeout as delay} from 'node:timers/promises'
@@ -16,7 +15,7 @@ import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {newDaguRun,syncDagu} from './dagu.mjs'
 import {resolveTemplate} from './flow-templates.mjs'
 import {recoverFlow,templateVersion} from './flows.mjs'
-import {callerDirectory,writeLaunchRecord} from './operator.mjs'
+import {callerDirectory,runOperatorChat,writeLaunchRecord} from './operator.mjs'
 
 const json = (file, value) => writeFile(file,JSON.stringify(value),{mode:0o600})
 const load = async file => JSON.parse(await readFile(file,'utf8'))
@@ -72,22 +71,13 @@ async function blocked(t, push=false, extension) {
   const {jobId,sessionId,status}=timeline.at(-1)
   const taskFile=join(state,'operator-chat','task-status.json')
   await json(taskFile,{version:1,tasks:{[task]:status}})
-  const stopped={task,flow,adapter,model,prompt,steps,step:current,after:[],version:templateVersion(steps,[],extended?.plan),policy,returnRule,
+  const run={task,flow,adapter,model,prompt,steps,step:current,after:[],version:templateVersion(steps,[],extended?.plan),policy,returnRule,
     ...(extended ? {planPattern:extended.plan,plan:extended.plan.replaceAll('{task}',task)} : {}),
     status:'blocked',reason,session:task,sessionId,jobId,timeline,retryAllowed:false,evidence,handoff:evidence.summary,
     createdAt:timeline[0].at,updatedAt:timeline.at(-1).at}
-  const dagu=await mockDagu(t,state)
-  let engine=newDaguRun()
-  for (let step=1;step<=current;step++) {
-    const pending=step===1 ? {kind:'start'} : {kind:'complete',jobId:timeline[(step-2)*3].jobId}
-    const outcome=await syncDagu(state,{...stopped,engine:'dagu',step:Math.max(1,step-1),dagu:{...engine,pending}})
-    engine={...engine,status:outcome.status,iteration:outcome.iteration,stepId:outcome.stepId}
-  }
-  const initial={at:stopped.createdAt,event:'starting',step:1,session:task,agent:steps[0].agent,status:'context'}
-  const run={...stopped,engine:'dagu',dagu:engine,timeline:[initial,...timeline]}
   await json(file,run)
   const recover=opts=>recoverFlow({state,task,attemptId:jobId,...opts})
-  return {...p,dagu,file,run,taskFile,logs,jobs,recover,apply:()=>recover({confirmed:true,commit})}
+  return {...p,file,run,taskFile,logs,jobs,recover,apply:()=>recover({confirmed:true,commit})}
 }
 
 test('operator recovery leaves CI waits and their resumed attempts to the scheduler',async t=>{
@@ -207,10 +197,19 @@ test('rejected recovery excludes ambiguity, changed policies, approvals and exha
 })
 
 test('Dagu recovery requires the matching checkpoint and rewinds QA through push-back',async t=>{
-  const {dagu,run,file,recover,apply}=await blocked(t)
-  await json(file,{...run,engine:'other'})
+  const {state,run,file,recover,apply}=await blocked(t)
+  const dagu=await mockDagu(t,state)
+  const initial={at:run.createdAt,event:'starting',step:1,session:run.task,agent:run.steps[0].agent,status:'context'}
+  let engine=newDaguRun()
+  for (let step=1;step<=run.step;step++) {
+    const pending=step===1 ? {kind:'start'} : {kind:'complete',jobId:run.timeline[(step-2)*3].jobId}
+    const outcome=await syncDagu(state,{...run,engine:'dagu',step:Math.max(1,step-1),dagu:{...engine,pending}})
+    engine={...engine,status:outcome.status,iteration:outcome.iteration,stepId:outcome.stepId}
+  }
+  const pinned={...run,engine:'dagu',dagu:engine,timeline:[initial,...run.timeline]}
+  await json(file,{...pinned,engine:'other'})
   await assert.rejects(apply(),/Dagu/)
-  await json(file,run)
+  await json(file,pinned)
   dagu.offline=true
   await assert.rejects(apply())
   dagu.offline=false
@@ -218,21 +217,28 @@ test('Dagu recovery requires the matching checkpoint and rewinds QA through push
   assert.equal(dagu.mutations.length,3)
   await apply()
   const saved=await load(file)
-  assert.deepEqual(saved.timeline[0],run.timeline[0])
+  assert.deepEqual(saved.timeline[0],initial)
   assert.equal(saved.dagu.stepId,'stage_1')
   assert.equal(saved.dagu.iteration,1)
   assert.equal(dagu.mutations.at(-1).verb,'push-back')
 })
 
 test('Dagu recovery accepts the outside-agent origin only when the run carries it too',async t=>{
-  const {dagu,run,file,recover,apply}=await blocked(t)
-  const [initial,...timeline]=run.timeline
+  const {state,run,file,recover,apply}=await blocked(t)
+  const dagu=await mockDagu(t,state)
+  const initial={at:run.createdAt,event:'starting',step:1,session:run.task,agent:run.steps[0].agent,status:'context'}
+  let engine=newDaguRun()
+  for (let step=1;step<=run.step;step++) {
+    const pending=step===1 ? {kind:'start'} : {kind:'complete',jobId:run.timeline[(step-2)*3].jobId}
+    const outcome=await syncDagu(state,{...run,engine:'dagu',step:Math.max(1,step-1),dagu:{...engine,pending}})
+    engine={...engine,status:outcome.status,iteration:outcome.iteration,stepId:outcome.stepId}
+  }
   const source='outside-agent'
   const marked={...initial,source}
-  const pinned={...run,source,timeline:[marked,...timeline]}
-  for (const patch of [{source:undefined},{source:'operator'},{timeline:[initial,...timeline]},
-    {timeline:[{...marked,source:'operator'},...timeline]},{timeline:[{...marked,extra:true},...timeline]},
-    {source:'operator',timeline:[{...initial,source:'operator'},...timeline]}]) {
+  const pinned={...run,engine:'dagu',dagu:engine,source,timeline:[marked,...run.timeline]}
+  for (const patch of [{source:undefined},{source:'operator'},{timeline:[initial,...run.timeline]},
+    {timeline:[{...marked,source:'operator'},...run.timeline]},{timeline:[{...marked,extra:true},...run.timeline]},
+    {source:'operator',timeline:[{...initial,source:'operator'},...run.timeline]}]) {
     await json(file,{...pinned,...patch})
     await assert.rejects(apply(),/Invalid Dagu recovery origin/)
   }
@@ -263,7 +269,7 @@ test('confirmation rechecks permissions, identity, output and the latest termina
   assert.deepEqual(await readdir(join(p.state,'scheduler','pending')),[])
 })
 
-async function mockOperator(t,p) {
+async function mockOperator(p) {
   const {state,workspace,ticket:task,run}=p
   const provider=join(workspace,'mock-provider.cjs')
   // Only the provider and GitHub are simulated. Wait for the actual operator
@@ -299,37 +305,7 @@ async function mockOperator(t,p) {
     })`,{mode:0o700})
   const env={HOME:workspace,PATH:process.env.PATH,CREW_CLAUDE_BIN:provider,
     GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1',GH_CONFIG_DIR:join(workspace,'gh-config')}
-  return {...env,NODE_OPTIONS:await daguRelay(t)}
-}
-
-// The operator's MCP server is another process. Its Dagu requests are relayed to the mock held by this one.
-async function daguRelay(t) {
-  const server=createServer(async (request,response)=>{
-    const {'x-dagu-url':url,authorization,'content-type':type}=request.headers
-    const chunks=[]
-    for await (const chunk of request) chunks.push(chunk)
-    const answer=await fetch(url,{method:request.method,headers:{authorization,...(type ? {'content-type':type} : {})},
-      ...(chunks.length ? {body:Buffer.concat(chunks).toString()} : {})})
-    response.writeHead(answer.status,{'content-type':'application/json'}).end(await answer.text())
-  })
-  await new Promise(done=>server.listen(0,'127.0.0.1',done))
-  t.after(()=>server.close())
-  const preload='const real=globalThis.fetch; globalThis.fetch=(url,init={})=>{const headers=new Headers(init.headers); '+
-    "headers.set('x-dagu-url',String(url)); return real('http://127.0.0.1:"+server.address().port+"',{...init,headers})}"
-  return '--import=data:text/javascript,'+encodeURIComponent(preload)
-}
-
-// Queues one operator turn and returns its finished job.
-async function operatorTurn(input) {
-  const {id}=await submitJob(input)
-  const deadline=Date.now()+30000
-  while (Date.now()<deadline) {
-    const job=(await listJobs(input)).find(item=>item.id===id)
-    if (job.status==='queued' || job.status==='running') { await delay(40); continue }
-    assert.equal(job.status,'done',job.error)
-    return job
-  }
-  assert.fail('Timed out waiting for operator job')
+  return env
 }
 
 test('registered Etendo operator previews and confirms a published attempt through stdio MCP',async t=>{
@@ -337,10 +313,10 @@ test('registered Etendo operator previews and confirms a published attempt throu
   const {state,workspace,ticket:task,run}=p
   const audit=join(state,'tools','ship.log')
   const before=await readFile(audit,'utf8')
-  const env=await mockOperator(t,p)
-  const job=await operatorTurn({workspace,state,etendo:true,env,task,scope:'thread',
+  const env=await mockOperator(p)
+  const {reply}=await runOperatorChat({workspace,state,etendo:true,env,
     text:'Preview and confirm the already published attempt '+run.jobId+' for '+task+' on '+p.commit+'. Do not publish.'})
-  const {registered,preview,status,final,error}=JSON.parse(job.answer)
+  const {registered,preview,status,final,error}=JSON.parse(reply)
   assert.equal(registered,true)
   assert.equal(preview.error,undefined)
   assert.equal(preview.operation,'record-published')
@@ -361,7 +337,7 @@ test('registered Etendo operator previews and confirms a published attempt throu
 test('live scheduled, delegated and differently scoped operator turns cannot confirm recovery',async t=>{
   const p=await blocked(t)
   const {state,workspace,ticket:task}=p
-  const env=await mockOperator(t,p)
+  const env=await mockOperator(p)
   const options={workspace,state,etendo:true,env,text:'Inspect recovery for '+task}
   const denied=async (reply,pattern,otherTask=false)=>{
     const report=JSON.parse(reply)
@@ -372,11 +348,20 @@ test('live scheduled, delegated and differently scoped operator turns cannot con
     assert.deepEqual(await load(p.file),p.run)
     return report.sessionId
   }
+  const chat=await runOperatorChat({...options,scheduled:true})
+  await denied(chat.reply,/Scheduled turns cannot confirm/)
   const submit=async (input,otherTask=false)=>{
-    const job=await operatorTurn({...options,...input})
-    assert.equal(job.delegated,!!input.delegated)
-    assert.equal(job.scheduled,!!input.sessionId)
-    return denied(job.answer,/Active eligible operator job required/,otherTask)
+    const {id}=await submitJob({...options,...input})
+    const deadline=Date.now()+30000
+    while (Date.now()<deadline) {
+      const job=(await listJobs(options)).find(item=>item.id===id)
+      if (job.status==='queued' || job.status==='running') { await delay(40); continue }
+      assert.equal(job.status,'done',job.error)
+      assert.equal(job.delegated,!!input.delegated)
+      assert.equal(job.scheduled,!!input.sessionId)
+      return denied(job.answer,/Active eligible operator job required/,otherTask)
+    }
+    assert.fail('Timed out waiting for operator job')
   }
   try {
     const sessionId=await submit({task,delegated:true})
@@ -392,8 +377,16 @@ test('live scheduled, delegated and differently scoped operator turns cannot con
 // Keep this last: the external settings are held for as long as this process.
 test('recovery from a process without the external Dagu settings is made by the server',async t=>{
   const p=await blocked(t)
-  const {state,workspace,run,file,commit,dagu}=p
-  await json(file,{...run,dagu:{...run.dagu,service:'external'}})
+  const {state,workspace,run,file,commit}=p
+  const dagu=await mockDagu(t,state)
+  let engine=newDaguRun()
+  for (let step=1;step<=run.step;step++) {
+    const pending=step===1 ? {kind:'start'} : {kind:'complete',jobId:run.timeline[(step-2)*3].jobId}
+    const outcome=await syncDagu(state,{...run,engine:'dagu',step:Math.max(1,step-1),dagu:{...engine,pending}})
+    engine={...engine,status:outcome.status,iteration:outcome.iteration,stepId:outcome.stepId}
+  }
+  const initial={at:run.createdAt,event:'starting',step:1,session:run.task,agent:run.steps[0].agent,status:'context'}
+  await json(file,{...run,engine:'dagu',dagu:{...engine,service:'external'},timeline:[initial,...run.timeline]})
   const home=join(state,'scheduler','dagu')
   const {port,password}=await load(join(home,'connection.json'))
   await rm(home,{recursive:true})
@@ -405,10 +398,7 @@ test('recovery from a process without the external Dagu settings is made by the 
   // A separate process, as an operator's MCP server is. It waits until Crew's records name it.
   const recover=async (options,registered=true) => {
     const request=JSON.stringify({state,task:p.ticket,attemptId:run.jobId,source:'operator',...options})
-    const sessionId=randomUUID()
     const script=[
-      // An operator job is verified by its session id in the process's command line.
-      '// '+sessionId,
       'const {recoverFlow} = await import('+flows+')',
       "process.stdin.once('data',async () => {",
       '  process.stdin.destroy()',
@@ -423,12 +413,8 @@ test('recovery from a process without the external Dagu settings is made by the 
     const record=join(callerDirectory(state),child.pid+'.json')
     if (registered) {
       await mkdir(callerDirectory(state),{recursive:true})
-      const {started}=await processIdentity(child.pid), id=randomUUID()
-      await mkdir(join(state,'operator-chat'),{recursive:true})
-      await json(join(state,'operator-chat','jobs.json'),{workspace:await realpath(workspace),sessions:[sessionId],
-        jobs:[{id,thread:id,sessionId,parentId:null,scope:'thread',status:'running',spawned:true,pid:child.pid,started,
-          tools:[],at:Date.now(),text:'Recover the flow'}]})
-      await json(record,{kind:'operator',jobThread:true,scope:'thread',sessionId,ticket:'',pid:child.pid,started})
+      await json(record,{kind:'operator',sessionId:randomUUID(),ticket:'',pid:child.pid,
+        started:(await processIdentity(child.pid)).started})
     }
     child.stdin.end('go')
     await once(child,'close')

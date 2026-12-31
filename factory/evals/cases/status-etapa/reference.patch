@@ -1,0 +1,35 @@
+diff --git a/src/events.js b/src/events.js
+index a2106e4..c1304f8 100644
+--- a/src/events.js
++++ b/src/events.js
+@@ -21,7 +21,7 @@ function display(event) {
+     case 'planning':
+     case 'verifying':
+     case 'reviewing':
+-    case 'attempt': detail = [event.attempt, event.provider, event.model].join(' · '); break
++    case 'attempt': detail = event.stage ? '' : [event.attempt, event.provider, event.model].join(' · '); break
+     case 'steered': detail = event.instruction; break
+     case 'check': detail = command.join(' '); break
+     case 'checked': detail = 'OK · ' + command.join(' '); break
+@@ -29,6 +29,9 @@ function display(event) {
+       path + (line === null ? '' : ':' + line) + ' · ' + message)].join(' · '); break
+     case 'review': detail = 'Listo para revisar · ' + cwd; break
+   }
++  if (event.stage) {
++    detail = [event.stage, 'intento ' + event.attempt, event.provider, event.model, detail].filter(Boolean).join(' · ')
++  }
+   const cleanLine = line => line.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')
+   const value = String(detail ?? '')
+   const rendered = type === 'workflow-plan' ? value.split('\n').map(cleanLine).join('\n    ') : cleanLine(value)
+@@ -109,7 +112,10 @@ export function showRuns(directory) {
+     const history = events(directory, id)
+     const phase = phaseEvent(history)
+     const last = phase && terminal.has(phase.type) ? phase : history.at(-1)
+-    if (last) display(last)
++    if (last) {
++      const stage = history.findLast(event => active.has(event.type) && event.stage)
++      display(stage ? { stage: stage.stage, attempt: stage.attempt, provider: stage.provider, model: stage.model, ...last } : last)
++    }
+   }
+ }
+ 

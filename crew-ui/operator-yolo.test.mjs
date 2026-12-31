@@ -1,7 +1,6 @@
 // The project operator runs without approval prompts or a sandbox; ticket and session workers do not. Fake CLIs only.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { waitForLaunchCleanup } from '../tests/fixtures/launch-drain.mjs'
 import { launch } from './launch.mjs'
 import { genericAdapter } from './launch-adapters.mjs'
-import { runOperatorJobTurn, workspaceId } from './operator.mjs'
+import { recordSession, runOperatorChat, workspaceId } from './operator.mjs'
 
 const value = (argv, flag) => argv[argv.indexOf(flag) + 1]
 const lines = async path => (await readFile(path, 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line))
@@ -46,10 +45,7 @@ function assertYolo(argv) {
 test('the project operator runs in YOLO mode on new and resumed turns, from the project root and without API credentials', async () => {
   const {root, workspace, state, env, log} = await fixture()
   try {
-    const sessionId = randomUUID()
-    for (const [etendo, resume] of [[true, false], [false, true]])
-      await runOperatorJobTurn({workspace, state, env, context:[], onSpawn:() => {},
-        job:{id:randomUUID(), sessionId, scope:'thread', text:'hola', etendo, resume}})
+    for (const etendo of [true, false]) await runOperatorChat({workspace, state, text:'hola', etendo, env})
     const calls = await lines(log)
     assert.ok(calls[0].argv.includes('--session-id') && calls[1].argv.includes('--resume'))
     for (const call of calls) {
@@ -57,6 +53,18 @@ test('the project operator runs in YOLO mode on new and resumed turns, from the 
       assert.equal(call.cwd, await realpath(workspace))
       assert.equal(call.key, null)
     }
+  } finally { await rm(root, {recursive:true, force:true}) }
+})
+
+test('an earlier per-ticket operator conversation is the same role: YOLO, from its worktree', async () => {
+  const {root, workspace, state, env, log} = await fixture()
+  const sessionId = '11111111-2222-4333-8444-555555555555'
+  try {
+    await recordSession(state, 'ETP-1', 'chat', sessionId)
+    await runOperatorChat({workspace, state, ticket:'ETP-1', sessionId, text:'sigue', etendo:true, env})
+    const [call] = await lines(log)
+    assertYolo(call.argv)
+    assert.equal(call.cwd, await realpath(join(workspace, 'worktrees', 'ETP-1')))
   } finally { await rm(root, {recursive:true, force:true}) }
 })
 

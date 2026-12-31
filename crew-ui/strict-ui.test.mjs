@@ -4,8 +4,6 @@ import {mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promise
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
-import {mockDagu} from '../tests/fixtures/dagu.mjs'
-import {newDaguRun,syncDagu} from './dagu.mjs'
 import {bindBoard} from './flow-board.mjs'
 import {assertStandalone, verifyReservedJob} from './flow-policy.mjs'
 import {templateVersion} from './flows.mjs'
@@ -27,15 +25,6 @@ async function fixture(t) {
   await save('operator-chat/task-status.json',{version:1,tasks:{[task]:'qa'}})
   const run = {task,steps,policy,flow:'revision',step:2,status:'queued',model:'sonnet',session:task,
     jobId:randomUUID(),sessionId:randomUUID(),version:templateVersion(steps,[]),after:[],board:{type:'PullRequest'}}
-  // The run waits at its second checkpoint.
-  await mockDagu(t,state)
-  const identity = newDaguRun()
-  const sync = async dagu => {
-    const {status,stepId,iteration} = await syncDagu(state,{...run,step:1,dagu})
-    return {...identity,status,stepId,iteration}
-  }
-  const first = await sync({...identity,pending:{kind:'start'}})
-  Object.assign(run,{engine:'dagu',dagu:await sync({...first,pending:{kind:'complete',jobId:randomUUID()}})})
   const path = 'flows/'+task+'.json'
   const persist = () => save(path,run)
   await persist()
@@ -119,8 +108,7 @@ case "$6" in query=query*) ;; *) exit 1 ;; esac
   await remote(false,head)
   run.board = await bindBoard(state,{type:'PullRequest',ref:'sample/demo#42',itemId:'PVTI_fixture'},steps)
   run.board.status = 'synced'
-  Object.assign(run,{status:'completed',evidence:{head},timeline:[{event:'completed',step:2,jobId:run.jobId}],
-    dagu:{...run.dagu,status:'succeeded',stepId:null}})
+  Object.assign(run,{status:'completed',evidence:{head},timeline:[{event:'completed',step:2,jobId:run.jobId}]})
   await persist()
   const close = () => setTaskStatus(state,task,'done')
   await assert.rejects(close(),/GitHub/)

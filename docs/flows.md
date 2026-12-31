@@ -25,7 +25,7 @@ The worker receives the task, its stage instruction and a bounded excerpt of the
 
 Inspect `ui_snapshot.flows` for the task, pinned stage list, one-based step, session, reason and state (`starting`, `queued`, `running`, `waiting-ci`, `waiting-human`, `approval`, `advancing`, `blocked`, `completed`). The `dagu` object shows the run name, run ID, checkpoint, iteration and pending operation. During `advancing`, Crew reconciles the saved receipt with Dagu. Never launch a replacement worker to resolve this wait. Successful completion requires Dagu to confirm the final step and leaves the task at that stage. External approval, merge and closure remain separate decisions.
 
-Launch with the canonical task key. Historical names such as `app-42-qa` and recorded custom aliases resolve to the same task. The next stage always uses `app-42`. Live or uncertain locks prevent overlapping work. Planned steps never create placeholder sessions.
+Launch with the canonical task key. Existing published jobs keep their original Crew name and provider identity. Historical names such as `app-42-qa` resolve to the same task alongside recorded custom aliases. The next stage always uses `app-42`. Live or uncertain locks prevent overlapping work. Planned steps never create placeholder sessions.
 
 ## Commands a stage may run
 
@@ -54,6 +54,91 @@ The run pins the list with the rest of its policy when it starts. Retries, retur
 **What this permits.** A test command runs code that the agent has just written, such as the test files or the `test` script of `package.json`. That code can do whatever the user account running Crew can do: read and write any of its files, reach the network and use its credentials. Add a command only for a project where you accept that.
 
 With a non-empty list, Crew also forbids the agent's file editing tools from changing the project's `.crew/workflow.json`, `.crew/flows.json` and `.crew/flows/`, so an edit cannot widen the list. A task whose work is to change those files cannot do it in such a run. These rules bind the file tools only. They are not a barrier against a command, which can write those files or any other.
+
+## Running a stage with Crew Factory
+
+A code stage can hand its work to [Crew Factory](../factory/README.md), the development core shipped in `factory/`, instead of a Claude session:
+
+```json
+{
+  "delivery": [
+    {"status":"dev","agent":"developer","engine":"factory","instruction":"Keep the public API."},
+    {"status":"review","agent":"reviewer","onRejected":"dev"}
+  ]
+}
+```
+
+`engine` is pinned with the run. It cannot be combined with `model` or `interactive`, or used by the supervisor, and it runs through the generic adapter or a validated Etendo ticket checkout. The other stages, the queue, Dagu, receipts and history work as usual. `crew_save_flow` accepts the field.
+
+The project needs Git, with the workspace as the root of the repository, the `codex` command signed in, and `.crew/factory.json` with the files Factory may change and the checks it must pass:
+
+```json
+{
+  "task": {
+    "scope": {"allow":["src/**","test/**"], "deny":[], "protected":["package.json"]},
+    "checks": [["npm","test"]],
+    "workflow": {"mode":"supervised"}
+  }
+}
+```
+
+In **Mi Crew**, Factory role cards show the prompt structure and the current
+project instructions. Put optional Markdown instructions in
+`.crew/factory-prompts/scope.md`, `plan.md`, `worker.md`, or `review.md`.
+Each file can contain at most 8000 characters. The stage pins them when a
+request starts. The Factory rules and the approved task scope still apply.
+
+Etendo projects can set `"ticketOverrides": {"ETP-1234": {"planApproval": "automatic"}}`
+in `.crew/factory.json`. The override applies to new attempts of that ticket.
+Other requests still require a person to approve the plan. The task shows the
+plan in Markdown in both modes.
+
+Factory reads `.crew-ticket/issue.md`, `brief.md` and `context.md` when
+present in the Etendo ticket worktree. These reference files and any configured
+`task.context` share a 12,000-byte limit. Use
+`.crew/factory-prompts/{scope,plan,worker,review}.md` for role-specific project
+instructions.
+
+`task.compressContext: true` opts a workflow into compression of long auxiliary
+`task.context` values. Etendo ticket files are passed intact when present. The
+task conversation shows a collapsible system activity when compression runs.
+
+Set `task.persistCodexSessions: true` in `.crew/factory.json` to keep Codex
+conversations and open them from the task. This applies to new requests.
+The default is ephemeral. Claude continues to run without session persistence.
+
+For Etendo, call `crew_start_ticket` from the operator, or use
+`crew start ETP-1234 --repo schema-forge --prompt "Verified ticket requirements"`
+from the initialized Etendo workspace. The command returns the Flujos URL and
+reuses an existing ticket run. Add `--json` for the structured result, including the next action. It calls the workspace's `bin/worktree` when
+the ticket worktree is missing. The same operation is available to confirmed
+Factory flow launches from the page. A supplied prompt is required if the
+worktree has no short verified ticket brief and Jira intake is unavailable.
+
+For a multi-repository Etendo workspace, configure `defaultFlow`,
+`defaultRepository` and a `repositories` map in `.crew/factory.json`.
+Each map entry has the same `task` policy shown above. Supported keys are
+`core`, `schema-forge`, `schema_forge_core` and
+`modules/com.etendoerp.go`. The selected checkout is pinned to the run.
+An ambiguous repository or template must be selected explicitly. The
+project workflow policy still decides which template and evidence it accepts.
+Factory cannot replace a strict stage that requires artifacts it cannot supply.
+Set `factoryOnly: true` in the Etendo Factory configuration to display only
+native Factory transcripts in the Etendo feed. Archive older project state
+outside `.crew` before moving an existing project to a fresh history.
+
+The policy cannot include `task.delivery`: approving a plan is not a permission to publish.
+
+1. Factory proposes the files, the acceptance criteria and a plan. Nothing is written yet, and the run shows **Por aprobar**.
+2. In **Flujos**, the person opens the run, reads the request and chooses **Aprobar plan** or **Rechazar**. The decision is bound to the attempt and to the plan on screen, and no MCP tool can make it. A plan approved with the core's own command instead blocks the stage, and its change is not applied. A rejection blocks the stage, and its comment reaches the next attempt.
+3. Factory writes in its own worktree, runs the checks and reviews the result. The card shows each block, the attempt, the changed files and the tokens. **Pausar** and **Reanudar** act on the work in progress.
+4. The reviewed change is applied to the workspace, uncommitted, and the flow continues. If the workspace changed in a way that conflicts, nothing is applied and the stage blocks.
+
+Factory starts from the workspace as it is, including uncommitted changes to tracked files. Untracked files stay out, except the approved design of the run and those an earlier attempt of the same run created. So a stage that a reviewer returns continues from its previous change.
+
+Limits: with a strict policy, the stage supplies only the `summary` and `tests` evidence, and a stage that requires more blocks before any agent runs. A stage process that stops while it works, such as after a restart, blocks the flow, and its retry starts a new request. The Factory branch and worktree of each request remain in the repository. **Costos** does not include Factory usage, which the card shows.
+
+The Factory CLI, tests and documentation live in [`factory/`](../factory/README.md). The Framework release packages the CLI directly from this repository. Run `npm run test:factory` for Factory tests or `npm --prefix factory run package -- <directory>` from a clean checkout to build the standalone Factory CLI.
 
 ## Waiting for a pull request check
 
@@ -128,7 +213,7 @@ The route has the same same-origin check as a manual retry, so it keeps out agen
 
 ## Etendo operator recovery
 
-Use `ui_snapshot` with `{"view":"flows","task":"ETP-1234"}` to check the scheduler, available templates, current attempt and Dagu checkpoint. Omit `task` for the project overview. The server supplies scheduler state even when the page is closed. `flowEngine.startup` is `on-demand`. Zero Dagu runs is expected when the project has no flows. An authorized new task uses `crew_start_flow` once. Follow the returned ID through the same view. Leave scheduler activation and approval decisions to the owner.
+Use `ui_snapshot` with `{"view":"flows","task":"ETP-1234"}` to check the scheduler, available templates, current attempt and Dagu checkpoint. Omit `task` for the project overview. The server supplies scheduler state even when the page is closed. `flowEngine.startup` is `on-demand`. Zero Dagu runs is expected when the project contains only legacy runs. An authorized new task uses `crew_start_flow` once. Follow the returned ID through the same view. Leave scheduler activation and approval decisions to the owner.
 
 Etendo operator turns expose the installed project CLI as `crew` when its entry and directories can be verified. This is scoped to the turn. Use the Crew MCP tools for flow operations. The server and runner revisions are available under `runnerVersion`.
 
@@ -143,7 +228,7 @@ Recovery covers the first pass of the strict Etendo context, development, review
 
 ## Audit
 
-Compare `ui_snapshot.flowVersions` with each run's `version`, a SHA-256 digest of the canonical pinned steps including instructions and defaults. The task record keeps the original template even after edits. Its public view exposes `createdAt`, `updatedAt`, `attemptId`, `canRetry`, `retryReason` and a timeline of queued, running, succeeded, rejected, returned, blocked, retry and completed events. New stage events carry the one-based step, workflow status, role, Crew session, scheduler job ID and native Claude session ID. Older entries keep their recorded fields. Manual retries also record their source. Prompts, handoff text and step instructions are omitted from run views.
+Compare `ui_snapshot.flowVersions` with each run's `version`, a SHA-256 digest of the canonical pinned steps including instructions and defaults. The task record keeps the original template even after edits. Its public view exposes `createdAt`, `updatedAt`, `attemptId`, `canRetry`, `retryReason` and a timeline of queued, running, succeeded, rejected, returned, blocked, retry and completed events. New stage events carry the one-based step, workflow status, role, Crew session, scheduler job ID and native Claude session ID. Older entries keep their recorded fields. Manual retries also record their source. Prompts, handoff text and step instructions are omitted from run views. Legacy runs show the matching job timestamp if available, without reconstructing unobserved events.
 
 ## Completion analyses
 
@@ -160,7 +245,7 @@ Existing arrays retain both defaults. Alternatively store a template as an objec
 }
 ```
 
-Use `after: []` to disable both. A supervisor can use `crew_set_flow_after` with an existing flow name and an explicit role list. Updating the steps without specifying `after` preserves the selection. Nondefault selections affect the version hash. Changes apply to future runs. Started runs keep the selection they pinned and previously completed runs are never backfilled.
+Use `after: []` to disable both. A supervisor can use `crew_set_flow_after` with an existing flow name and an explicit role list. Updating the steps without specifying `after` preserves the selection. Nondefault selections affect the version hash. Changes apply to future runs. In-flight legacy runs use both defaults and previously completed runs are never backfilled.
 
 Crew saves the successful outcome and the follow-up requests together. It records each prepared job ID before exposing that job to the scheduler. A full queue leaves the request pending. Recovery moves the same prepared file into the queue once. Uncertain dispatch is never replayed.
 

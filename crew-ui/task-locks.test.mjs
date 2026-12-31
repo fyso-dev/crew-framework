@@ -69,7 +69,7 @@ async function etendoExecFixture(t, resume = false) {
   const receipt = {ticket, sessionId:session, pid, started, cwd:root, worktree:root, root,
     adapter:'etendo', label, resume, agent:'developer', model:'sonnet', at:new Date().toISOString()}
   const current = command => world({[pid]:{started, command}})
-  return {f, pid, ticket, session, root, settings, launch, afterExec, receipt, current}
+  return {f, pid, ticket, session, root, settings, launch, afterExec, receipt, current, held}
 }
 
 test('an existing Etendo launcher lock still owns the same process after it execs the installed Crew CLI', async t => {
@@ -105,6 +105,26 @@ test('an existing Etendo launcher lock still owns the same process after it exec
   const recycled = await classifyLock(f.state, ticket, world({[pid]:{started:'Tue Dec 15 15:30:00 2026', command:afterExec}}))
   assert.deepEqual([recycled.state, recycled.cause], ['stale', 'pid_reused'])
   assert.deepEqual(await snapshot(f.state), before)
+})
+
+test('a native Etendo Factory launch keeps its verified lock after exec in a ticket repository', async t => {
+  const {f, pid, ticket, session, root, receipt, current, held: previous} = await etendoExecFixture(t)
+  await previous.release()
+  const cwd = join(root, 'schema-forge')
+  const args = `-- ${receipt.label} /opt/node /opt/crew/crew-ui/factory-stage.mjs --session-id ${session}`
+  const launch = `/usr/bin/env bash ${join(f.root, 'bin', 'crew')} ${ticket} run ${args}`
+  const installed = join(f.state, 'toolchain', 'node_modules', '.bin', 'crew')
+  const afterExec = `node ${installed} run --state-root ${f.root} --cwd ${cwd} ${args}`
+  const identities = world({[process.pid]:{started, command:'node'}, [pid]:{started, command:launch}})
+  const held = await acquireLock(f.state, ticket, process.pid, ticket, {sessionId:session, cwd}, identities)
+  assert.equal(await held.set(pid), true)
+  const check = command => classifyLock(f.state, ticket, current(command))
+  assert.equal((await check(afterExec)).cause, 'command_mismatch')
+  await writeLaunchRecord(f.state, {...receipt,cwd,flowJobId:sid(13)})
+  assert.equal((await check(afterExec)).state, 'alive')
+  assert.equal((await check(afterExec.replace('/opt/crew/', '/other/'))).cause, 'command_mismatch')
+  await writeLaunchRecord(f.state, {...receipt,cwd:root,flowJobId:sid(13)})
+  assert.equal((await check(afterExec)).cause, 'command_mismatch')
 })
 
 test('a resumed Etendo session at the ticket root keeps its verified launcher lock', async t => {

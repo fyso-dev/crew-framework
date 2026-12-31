@@ -1,10 +1,10 @@
 // The dashboard skins: the stored choice, the selector and what a change leaves alone.
 import assert from 'node:assert/strict'
-import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 import {runInNewContext} from 'node:vm'
+import {dashboardSource} from './dashboard-source.mjs'
 
-const html = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+const html = dashboardSource
 const from = html.indexOf('// skin:start'), to = html.indexOf('// skin:end')
 
 /**

@@ -109,6 +109,13 @@ export async function stageCommands(state, job) {
   return run.steps[run.step-1].interactive ? [] : parseAgentCommands(run.policy?.agentCommands)
 }
 
+/** The program of a reserved stage: undefined for a Claude session, 'factory' for the Crew Factory core. */
+export async function stageEngine(state, job) {
+  if (job.flow !== true || job.completion) return undefined
+  const run = await reservation(state,job.origin?.session)
+  return run.steps[run.step-1].engine
+}
+
 export async function policyFor(state) {
   const {readWorkflow} = await import('./task-status.mjs')
   const {taskWorkflowError,flowPolicy} = await readWorkflow(state)
@@ -134,14 +141,17 @@ async function privateJson(path) {
 
 // Removing an action from configuration revokes it, but must not release an existing reservation.
 const gated = run => Boolean(run?.policy?.approvalActions?.length || run?.approval || run?.grant)
+// Only pre-engine records use the legacy path. A damaged discriminator or
+// missing engine data must still fail closed.
+export const usesDagu = run => Object.hasOwn(run,'engine') || Object.hasOwn(run,'dagu')
 export const waitingDagu = run => run.engine === 'dagu' && run.dagu?.status === 'waiting' && !Object.hasOwn(run.dagu,'pending')
-// A record with a missing or damaged engine or Dagu data satisfies neither check: it fails closed.
-export const daguComplete = run =>
-  run.engine === 'dagu' && run.dagu?.status === 'succeeded' && !Object.hasOwn(run.dagu,'pending') &&
-  validDaguIdentity(run.dagu) && run.dagu.stepId === null &&
-  Number.isSafeInteger(run.dagu.iteration) && run.dagu.iteration >= 0 && run.step === run.steps.length
+export const daguComplete = run => !usesDagu(run) ||
+  (run.engine === 'dagu' && run.dagu?.status === 'succeeded' && !Object.hasOwn(run.dagu,'pending') &&
+    validDaguIdentity(run.dagu) && run.dagu.stepId === null &&
+    Number.isSafeInteger(run.dagu.iteration) && run.dagu.iteration >= 0 && run.step === run.steps.length)
 
 export async function verifyFlowCheckpoint(state, run) {
+  if (!usesDagu(run)) return
   if (!waitingDagu(run))
     throw Object.assign(Error('Dagu workflow state conflicts with Crew.'), {code:'dagu_conflict',status:409})
   try { await verifyDagu(state, run) }
@@ -157,8 +167,8 @@ export async function guardsSession(state, session, policy) {
   if (policy.strict || policy.approvalActions.length) return true
   if (!session) return false
   try {
-    await reservation(state,canonicalTask(session))
-    return true
+    const run = await reservation(state,canonicalTask(session))
+    return usesDagu(run) || gated(run)
   }
   catch (error) { if (error.code !== 'ENOENT') throw error; return false }
 }
@@ -186,7 +196,7 @@ export async function assertStatusOwner(state, policy, owners, task, status, att
   if (!policy.strict) {
     if (!owners.owned(task)) return
     const run = await reservation(state,task)
-    if (!policy.approvalActions.length && !gated(run) && !attempt) return
+    if (!policy.approvalActions.length && !gated(run) && (!attempt || !usesDagu(run))) return
     if (!attempt) deny('El estado de esta tarea lo administra el flujo.')
   }
   if (status === 'done') {
@@ -204,7 +214,7 @@ export async function assertStatusOwner(state, policy, owners, task, status, att
   }
   const run = await reservation(state,task)
   if (attempt.flowTask !== task || !run.jobId || attempt.attemptId !== run.jobId || run.status !== 'queued' ||
-      !waitingDagu(run) ||
+      (usesDagu(run) && !waitingDagu(run)) ||
       run.steps[run.step-1]?.status !== status || (policy.requireBoard && !run.board))
     deny('El intento no corresponde al paso reservado.')
 }
@@ -221,6 +231,7 @@ export async function assertStandalone(state, session, agent, trustedSupervisor 
 export async function verifyReservedJob(state, job, {checkpoint = true} = {}) {
   const policy = await policyFor(state)
   const run = await reservation(state,job.origin?.session)
+  const requiresNativeId = usesDagu(run) || policy.strict || policy.approvalActions.length || gated(run) || job.prompt?.includes('CREW_APPROVAL_GRANT:')
   const {kind,agent,session,model,sessionId} = job.target
   const ci = Object.hasOwn(job,'ciResume'), human = Object.hasOwn(job,'humanResume')
   const resuming = ci || human
@@ -232,7 +243,7 @@ export async function verifyReservedJob(state, job, {checkpoint = true} = {}) {
       run.completionJobs?.some(item => item.jobId === job.id && item.agent === agent && item.session === session &&
         ['pending','queued'].includes(item.status))) return
   if (job.flow !== true || job.completion || run.adapter !== job.target.adapter || run.status !== 'queued' || run.jobId !== job.id || run.session !== session ||
-      !job.nativeId || run.sessionId !== job.nativeId ||
+      (requiresNativeId && !job.nativeId) || (job.nativeId !== undefined && run.sessionId !== job.nativeId) ||
       stageModel(run) !== model || run.steps[run.step-1]?.agent !== agent)
     deny('Flow reservation changed')
   if (resuming) {
@@ -317,15 +328,18 @@ async function delegatedGrant(state, ticket, currentCaller) {
 
 /** Why the caller of a flow recovery cannot make it, or ''. */
 export async function recoveryCallerProblem({state, workspace, caller, sessionId = caller?.sessionId, task, confirmed, commit}) {
-  if (caller?.kind !== 'claude-operator' || !caller.jobThread || caller.sessionId !== sessionId ||
+  if (caller?.kind !== 'claude-operator' || caller.sessionId !== sessionId ||
       (caller.ticket && caller.ticket !== task)) return 'Verified project caller required'
-  const {operatorJobSession,verifiedOperatorJob} = await import('./operator-jobs.mjs')
-  if (!await operatorJobSession(state,workspace,sessionId)) return 'Verified operator job required'
-  const job = await verifiedOperatorJob({workspace,state,sessionId,pid:caller.pid,task,scope:caller.scope})
-  if (!job || (confirmed === true && (job.scheduled || job.delegated))) return 'Active eligible operator job required'
+  if (caller.jobThread) {
+    const {operatorJobSession,verifiedOperatorJob} = await import('./operator-jobs.mjs')
+    if (!await operatorJobSession(state,workspace,sessionId)) return 'Verified operator job required'
+    const job = await verifiedOperatorJob({workspace,state,sessionId,pid:caller.pid,task,scope:caller.scope})
+    if (!job || (confirmed === true && (job.scheduled || job.delegated))) return 'Active eligible operator job required'
+  }
   if (confirmed !== true) return ''
+  if (caller.scheduled) return 'Scheduled turns cannot confirm flow recovery'
   if (!commit) return 'Confirmed recovery requires the exact preview commit'
-  if (caller.scope !== 'thread' && caller.scope !== 'global')
+  if (caller.jobThread && caller.scope !== 'thread' && caller.scope !== 'global')
     return 'Verified operator instruction for this task required'
   return ''
 }

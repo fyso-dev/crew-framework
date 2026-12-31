@@ -37,7 +37,7 @@ The enabled scheduler starts a private Dagu service when a workflow needs it. Da
 
 Agents use `human_action_propose` to prepare a command, a new Crew session, a flow or a manual task. Inspect the [human actions queue](docs/human-actions.md) in the project dashboard or run `crew actions list`. Review the complete proposal with `crew actions show <id>`. From your own terminal, use `crew actions run <id>` or `crew actions reject <id>` and confirm one decision. Check the recorded result against the expected proof.
 
-In **Acciones**, review the proposal and use its confirmation button. A manual task with no preconditions can be recorded in one click. Add an optional observation or rejection reason if useful. Open the resulting session or flow from the recorded launch. To ask an agent for help, open the conversation for that action and send a question. [Dashboard decisions and agent help](docs/human-actions.md#dashboard-decisions-and-agent-help)
+In **Acciones**, click **Aceptar** or **Rechazar** on the proposal; **Ver detalles** shows the exact command and preconditions, and a comment is optional. Accepting a manual proposal asks the project operator to apply it, which needs the Claude operator. Open the resulting session or flow from the recorded launch. To ask an agent for help, open the conversation for that action and send a question. [Dashboard decisions and agent help](docs/human-actions.md#dashboard-decisions-and-agent-help)
 
 ## Review a project board
 

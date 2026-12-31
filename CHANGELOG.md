@@ -2,16 +2,16 @@
 
 ## Unreleased
 
+- A code stage of a flow can run with **Crew Factory**, the development core now shipped in `factory/`: `"engine":"factory"` in the template and `.crew/factory.json` in the project. **Flujos** shows its plan, blocks, attempts, changed files and tokens, and the person approves or rejects the plan there. Flows without the field are unchanged. It needs the `codex` command. See [running a stage with Crew Factory](docs/flows.md#running-a-stage-with-crew-factory).
+
+- **Acciones** is decided with one click on each card: **Aceptar** or **Rechazar**, with the rest under **Ver detalles**. Accepting a `manual` proposal now queues one job of the project operator that applies it and records the outcome, instead of recording that the owner did the work; a failed or expired one offers **Volver a intentar**. A server without the Claude operator refuses the acceptance and leaves the proposal pending, and the terminal CLI is unchanged. When the browser cannot decide, the page says why and offers **Recargar para decidir** if that helps. See [human actions](docs/human-actions.md#dashboard-decisions-and-agent-help).
+
 - Add the [Steward audit](docs/audit.md). `crew audit --json` inspects a clean revision. Steward sessions and `--record` save bounded local observations, recurring proposals and available measurements per accepted product for **Estado** and project-wide `crew_status`. A separate private state root can be bound to an owner-selected checkout and exact revision. The UI and verified project-wide MCP report the last attempt separately from historical evidence, without running Git on reads. Existing permissions and gates stay in force.
 
 - Extend the audit with role capabilities, multi-language test and CI detection, dated answers and project criteria. Separate planned coverage from live and archived flow activity. Preserve review conflicts and policy problems even when a project declares an exception.
 
 - **Costos**, a new dashboard view after **Token Saver**, shows what each task cost: total, average per delivered ticket, what blocked or failed attempts, rejections apart, stages repeated after passing and undelivered tickets cost, which tickets are unusually expensive, and a breakdown by stage, model, ticket and attempt, for all time, today, yesterday, the last 7 or 30 days or chosen dates, and for one stage or all. A period or a stage counts only its own attempts. It is what Claude Code reports, not a subscription invoice, and it does not count the project chat, standalone sessions or agent summaries. See the [dashboard guide](crew-ui/INDEX.md#costs-view).
 - **Costos** also shows what the project's operator cost, in its own **Operador** block with its sessions and cost by model, and a **Flujos + operador** figure. It follows the period, not the stage filter, and no ticket or flow figure includes it.
-
-- **Removed abandoned code.** The single project conversation with the operator and the per-ticket operator chats before it are gone, with their `/operator-chat` endpoint and the history box in the panel; the operator works only through [independent threads](docs/operator-chat.md). Sessions of those conversations grant no authority, an operator task they scheduled fails when due, and their transcripts and usage no longer appear among the project's sessions. Flow runs started before Dagu no longer run or advance; a blocked one can still be discarded. State files on disk are not touched. The vendored Deep Chat component, which the panel no longer used, is gone from the package and from the served page.
-
-- A turn of the project operator with a missing Claude CLI now fails with **Claude CLI unavailable**. Before, it killed the dashboard and every process in its process group.
 
 ## 0.5.2
 

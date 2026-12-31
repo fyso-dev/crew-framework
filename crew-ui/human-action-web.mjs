@@ -1,5 +1,6 @@
 import {createHash, randomBytes} from 'node:crypto'
 import {isDeepStrictEqual as equal} from 'node:util'
+import {applyManualAction,retryManualAction} from './human-action-apply.mjs'
 import {authenticateHumanBrowser} from './human-action-browser.mjs'
 import {executeApprovedAction} from './human-action-execute.mjs'
 import {actionRoleVersion,targetsOf} from './human-action-paths.mjs'
@@ -60,6 +61,9 @@ export async function reviewHumanAction(context,{id,decision}) {
   const browser = authenticate(context)
   const entry = proposed(context,id)
   if (entry.digest !== context.listedDigest) throw stale()
+  // Refused before deciding, so the proposal stays open for the terminal instead of failing.
+  if (decision === 'run' && entry.record.kind === 'manual' && !context.operator)
+    throw fail(409,'Este servidor no tiene operador de Claude, así que ningún agente puede aplicar la acción.')
   const targets = await destination(context,entry.record,decision)
   const now = Date.now()
   for (const [key, review] of reviews) if (review.expiresAt <= now) reviews.delete(key)
@@ -97,8 +101,16 @@ export async function decideHumanActionInBrowser(context,{id,decision,token,note
   if (decision === 'reject') return {status:200,action:publicAction(readEntry(base).record)}
   const env = Object.fromEntries(Object.entries(context.env).filter(([name]) => /^(?:PATH|HOME|USER|LOGNAME|TMPDIR|LANG|LC_[A-Z_]+)$/.test(name)))
   const run = () => executeApprovedAction(context,entry,targets,{authority,env,
-    manual:() => ({exitCode:null,reason:'The owner confirmed completion',note,success:true})})
+    manual:record => applyManualAction(context,record,{note})})
   return {status:202,action:publicAction(readEntry(base).record),run}
+}
+
+/** Same session as a decision. It only files a copy of the proposal, which is then reviewed and decided as usual. */
+export async function retryHumanAction(context,{id}) {
+  authenticate(context)
+  try { return {action:publicAction(await retryManualAction(context,id))} } catch (error) {
+    throw error.status ? error : fail(409,'No se puede volver a intentar esta acción.')
+  }
 }
 
 // Only this module can mint a capability. The store, executor and launch boundary each consume its own step.

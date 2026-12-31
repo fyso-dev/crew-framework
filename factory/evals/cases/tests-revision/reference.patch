@@ -1,0 +1,41 @@
+diff --git a/test/review.test.js b/test/review.test.js
+new file mode 100644
+index 0000000..16f3ff0
+--- /dev/null
++++ b/test/review.test.js
+@@ -0,0 +1,35 @@
++import assert from 'node:assert/strict'
++import test from 'node:test'
++import { parseReview } from '../src/review.js'
++
++const files = ['app.js']
++const finding = { path: 'app.js', line: 1, message: 'Falla.' }
++const reply = (verdict, findings, extra) => JSON.stringify({ verdict, findings, ...extra })
++const changes = overrides => reply('changes-requested', [{ ...finding, ...overrides }])
++
++test('accepts valid verdicts', () => {
++  assert.equal(parseReview(reply('approved', []), files).verdict, 'approved')
++  for (const line of [1, null]) {
++    assert.equal(parseReview(changes({ line }), files).findings[0].line, line)
++  }
++})
++
++test('rejects invalid verdicts', () => {
++  const invalid = [
++    reply('other', [finding]),
++    reply('approved', [finding]),
++    reply('changes-requested', []),
++    reply('changes-requested', Array(9).fill(finding)),
++    reply('approved', [], { extra: true }),
++    changes({ extra: true }),
++    changes({ path: 'other.js' }),
++    changes({ line: 0 }),
++    changes({ line: 1.5 }),
++    changes({ message: '' }),
++    changes({ message: '   ' }),
++    changes({ message: 'x'.repeat(601) }),
++    changes({ message: 'a\u0007b' }),
++    reply('approved', []) + ' '.repeat(8192),
++  ]
++  for (const text of invalid) assert.throws(() => parseReview(text, files), undefined, text.slice(0, 80))
++})

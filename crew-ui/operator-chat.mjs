@@ -1,7 +1,29 @@
-// Operator chat helpers. Inlined into the page like markdown.mjs (the CSP only allows the page's own script),
-// so every top-level name must stay unique there.
+// Operator chat helpers are inlined into the dashboard page like
+// markdown.mjs (the CSP only allows the page's own script), so every top-level name must stay unique there.
 export const chatRoles = {me:'Tú', operator:'Operador', note:'Aviso'}
+export const chatKind = message => message.me ? 'me' : message.note ? 'note' : 'operator'
+
 export const chatMaxLength = 4000
+
+/** One compact line about what a turn did, from observed tools only. Names go in code spans so Markdown cannot restyle them; anything else is left out. */
+export function activityText(turn, {pending = false} = {}) {
+  const head = pending ? 'Actividad en curso' : 'Actividad'
+  if (!turn && !pending) return head + ' · sin registro para esta respuesta'
+  const tools = (Array.isArray(turn?.tools) ? turn.tools : []).filter(tool => tool && typeof tool.name === 'string')
+  const calls = tools.length + (Number.isInteger(turn?.more) && turn.more > 0 ? turn.more : 0)
+  if (!calls) return [head, pending ? 'todavía sin herramientas observadas' : 'sin herramientas observadas', pending ? '' : chatDuration(turn.ms)].filter(Boolean).join(' · ')
+  const safe = name => /^[A-Za-z0-9_.:-]{1,80}$/.test(name)
+  const count = calls + (calls === 1 ? ' herramienta' : ' herramientas')
+  // A running turn names only the call in flight, so the line changes when the work does, not on every poll.
+  if (pending) {
+    const running = tools.findLast(tool => tool.status === 'pending' && safe(tool.name))
+    return [head, running ? 'ejecutando `' + running.name + '`' : '', count + (calls === 1 ? ' observada' : ' observadas')].filter(Boolean).join(' · ')
+  }
+  const names = [...new Set(tools.map(tool => tool.name).filter(safe))]
+  const listed = names.slice(0, 3).map(name => '`' + name + '`').join(', ') + (names.length > 3 ? ' y más' : '')
+  const failed = tools.filter(tool => tool.status === 'error').length
+  return [head, count + (listed ? ': ' + listed : ''), failed ? failed + ' con error' : '', chatDuration(turn.ms)].filter(Boolean).join(' · ')
+}
 
 // Width of the chat pane. The pane sits in the third grid column; `fixed` is everything else in the row that is not the main
 // column or the chat (sidebar 220 + two 24px gaps + 2 x 24px page padding), and `mainMin` is what the main content keeps.
@@ -36,17 +58,21 @@ export function chatWidthForKey(key, current, viewport, big = false) {
 }
 
 /** Rows of the collapsed "Detalles" panel. Only values the page or the server really has; a missing one is shown as unknown. */
-export function chatDetails({project = '', cwd = '', ticket = ''}) {
+export function chatDetails({project = '', cwd = '', ticket = '', session = '', sessions = null, messages = []}) {
   const known = value => value || 'sin dato'
   return [
     ['Proyecto', known(project)],
     ['Directorio', known(cwd)],
     ['Contexto', ticket ? 'Ticket ' + ticket : 'Proyecto (sin ticket seleccionado)'],
+    ['Sesión actual', session ? session : 'Aún no hay sesión'],
+    ['Sesiones de Claude', Number.isInteger(sessions) ? String(sessions) : 'sin dato'],
+    ['Mensajes guardados', messages.filter(item => item.me).length + ' tuyos · ' + messages.filter(item => !item.me).length + ' del operador'],
   ]
 }
 
 // Per-response details (tools the CLI reported, tokens it reported). Rendered by the page with textContent only, beside the chat.
 export const toolStatusLabels = {ok:'correcta', error:'con error', pending:'en curso', unknown:'sin resultado observado'}
+export const maxTurnRows = 20
 const tokenFormat = new Intl.NumberFormat('es')
 
 export function chatDuration(ms) {
@@ -82,6 +108,13 @@ export function turnRows(turn, {pending = false, now} = {}) {
   const elapsed = chatDuration(turn.ms), calls = tools.length + more
   const stats = [calls ? calls + (calls === 1 ? ' herramienta' : ' herramientas') : '', elapsed, total ? total + ' tokens' : ''].filter(Boolean).join(' · ')
   return {tools, since, toolsNote, usage, usageNote:usage.length ? '' : pending ? 'Claude informa los tokens al terminar la respuesta.' : 'Sin uso de tokens informado.', elapsed, stats}
+}
+
+/** Short label tying a disclosure to its response: time and the start of the answer. */
+export function turnLabel(message, at = '') {
+  const time = /^\d{4}-\d\d-\d\dT(\d\d:\d\d)/.exec(at)?.[1]
+  const preview = String(message.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 60)
+  return 'Respuesta' + (time ? ' · ' + time : '') + (preview ? ' — ' + preview : '')
 }
 
 // Keep a thread together even if its root is outside the server's history window.

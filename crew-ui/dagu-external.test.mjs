@@ -19,7 +19,7 @@ import {processIdentity} from './processes.mjs'
 import {projectDagu} from './dagu-service.mjs'
 import {startGlobalUi} from './server.mjs'
 import {advanceFlows,decideApproval,flowViews,saveFlow,startFlow} from './flows.mjs'
-import {area,writeLaunchRecord} from './operator.mjs'
+import {writeLaunchRecord} from './operator.mjs'
 import {runDue} from './scheduler.mjs'
 
 // The held settings live as long as this process. Tests of a process without them come first.
@@ -135,9 +135,8 @@ function serve(t,p) {
   return stop
 }
 
-// Like withoutSettings, for a process that waits until Crew's records name it. An operator job also expects its
-// native session ID on the command line.
-async function worker(t,script,...args) {
+// Like withoutSettings, for a process that waits until Crew's records name it.
+async function worker(t,script) {
   const source = ['flows','flow-policy','scheduler']
     .map((module,index) => `const m${index} = await import(${JSON.stringify(new URL('./'+module+'.mjs',import.meta.url).href)})`)
     .join('\n')+`\nconst crew = {...m0,...m1,...m2}
@@ -146,7 +145,7 @@ process.stdin.once('data',async () => {
   try { console.log(JSON.stringify({value:await (${script})(crew) ?? null})) }
   catch (error) { console.log(JSON.stringify({error:error.message})) }
 })`
-  const child = spawn(process.execPath,['--input-type=module','-e',source,...args],{env:cleanEnv,stdio:['pipe','pipe','inherit']})
+  const child = spawn(process.execPath,['--input-type=module','-e',source],{env:cleanEnv,stdio:['pipe','pipe','inherit']})
   t.after(() => child.kill('SIGKILL'))
   let output = ''
   child.stdout.setEncoding('utf8').on('data',chunk => { output += chunk })
@@ -528,19 +527,9 @@ test('an exhausted return can be authorized and retried by processes without the
     supervisor:'somebody-else',reason:'The finding is now addressed'})
   const retry = JSON.stringify({state:p.state,task,attemptId:blocked.attemptId,source:'operator'})
   serve(t,p)
-  // An operator is only an operator thread with a running job bound to its process.
-  const operatorThread = async ({pid,started},sessionId) => {
-    const id = randomUUID()
-    await mkdir(area(p.state),{recursive:true})
-    await writeFile(join(area(p.state),'jobs.json'),JSON.stringify({workspace:p.workspace,sessions:[sessionId],jobs:[
-      {id,thread:id,sessionId,parentId:null,text:'retry',status:'running',spawned:true,pid,started,at:Date.now(),tools:[]}]}))
-    return {kind:'operator',ticket:'',jobThread:true,sessionId}
-  }
   const call = async (script,record) => {
-    const sessionId = randomUUID()
-    const process = await worker(t,script,sessionId)
-    const found = record === operatorThread ? await record(process,sessionId) : record
-    if (found) await writeLaunchRecord(p.state,{ticket:'supervisor',sessionId:randomUUID(),...found,pid:process.pid,started:process.started})
+    const process = await worker(t,script)
+    if (record) await writeLaunchRecord(p.state,{ticket:'supervisor',sessionId:randomUUID(),...record,pid:process.pid,started:process.started})
     return process.run()
   }
   const authorize = record => call(`crew => crew.authorizeFlowRetry(${request})`,record)
@@ -554,9 +543,7 @@ test('an exhausted return can be authorized and retried by processes without the
   // The server records the supervisor it verified, not the name the request carried.
   assert.equal(authorized.value?.retryAuthorization?.supervisor,'supervisor',authorized.error)
   assert.match((await call(`crew => crew.retryFlow(${retry})`,supervisor)).error,/Verified project caller/)
-  const retired = {kind:'operator',ticket:'',sessionId:randomUUID()}
-  assert.match((await call(`crew => crew.retryFlow(${retry})`,retired)).error,/Verified project caller/)
-  const retried = await call(`crew => crew.retryFlow(${retry})`,operatorThread)
+  const retried = await call(`crew => crew.retryFlow(${retry})`,{kind:'operator',ticket:''})
   assert.equal(retried.value?.status,'queued',retried.error)
   const count = p.dispatched.length
   await p.tick()

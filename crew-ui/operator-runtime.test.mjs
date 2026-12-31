@@ -4,7 +4,6 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
 import {createHandler} from './mcp-crew.mjs'
-import {listJobs} from './operator-jobs.mjs'
 import {workspaceId} from './operator.mjs'
 import {startGlobalUi} from './server.mjs'
 
@@ -46,16 +45,10 @@ test('Operator sees its own live scheduler and runner without a page heartbeat',
   assert.equal(before.connected,false)
   assert.equal(before.scheduler.running,false)
   assert.equal(before.runnerVersion.server.kind,'DEV')
-  const sent=await fetch(base+'operator-job',{method:'POST',headers:{origin,
-    'x-crew-request':'operator','content-type':'application/json'},body:JSON.stringify({text:'Check the local runtime'})})
-  assert.equal(sent.status,200)
-  let job
-  for(let tries=0;tries<200;tries++) {
-    [job]=await listJobs({workspace,state})
-    if(!['queued','running'].includes(job.status)) break
-    await new Promise(done=>setTimeout(done,50))
-  }
-  assert.deepEqual(JSON.parse(job.answer),[env.CREW_UI_PORT,false],job.error)
+  const chat=await fetch(base+'operator-chat',{method:'POST',headers:{origin,
+    'x-crew-request':'operator','content-type':'text/plain'},body:'Check the local runtime'})
+  assert.equal(chat.status,200)
+  assert.deepEqual(JSON.parse((await chat.json()).reply),[env.CREW_UI_PORT,false])
   assert.equal((await fetch(base+'operator-runtime')).status,404)
   const headers={'x-crew-request':'operator',origin:'http://example.org'}
   assert.equal((await fetch(base+'operator-runtime',{headers})).status,403)

@@ -1,18 +1,22 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
-import { chatReplyLabel, chatPanelKey, chatRequestAuthor, chatJobRequest, chatThreadLabel, chatJobThreads, chatJobActions, chatDetails, chatWidthForKey, chatWidthKey, chatWidthLimits, chatWidthRange, clampChatWidth } from './operator-chat.mjs'
+import { chatReplyLabel, chatPanelKey, chatRequestAuthor, chatJobRequest, chatThreadLabel, chatJobThreads, chatJobActions, chatDetails, chatKind, chatMaxLength, chatWidthForKey, chatWidthKey, chatWidthLimits, chatWidthRange, clampChatWidth } from './operator-chat.mjs'
+import {dashboardSource} from './dashboard-source.mjs'
 
 test('the served page hosts the concurrent composer in a labelled pane with status/alert regions', async () => {
-  const page = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+  const page = dashboardSource
   assert.match(page, /<aside id="operator-chat" aria-label="Chat del operador" hidden>/)
   assert.match(page, /<span id="operator-ticket">/)
   assert.match(page, /<p id="operator-error" role="alert" hidden>/)
   assert.match(page, /<small id="operator-feedback" role="status">/)
   assert.match(page, /<div id="operator-compose">/)
   assert.match(page, /<textarea rows="2" aria-label="Mensaje para el operador global"/)
+  assert.match(page, /<details id="operator-history" hidden>/)
   assert.ok(page.includes('/*__OPERATOR_CHAT__*/'))
+  assert.doesNotMatch(page, /__DEEP_CHAT__|customElements\.define\("deep-chat"/)
+  assert.deepEqual([{me:true}, {me:false}, {note:true}].map(chatKind), ['me', 'operator', 'note'])
+  assert.equal(chatMaxLength, 4000)
 })
 
 test('chat width is clamped so the main column keeps its room, and bad stored values fall back to the default', () => {
@@ -40,15 +44,15 @@ test('keyboard moves the separator: left widens, right narrows, Home/End jump, E
 })
 
 test('details only list recorded facts and say so when one is missing', () => {
-  const rows = Object.fromEntries(chatDetails({project:'demo', cwd:'/p/demo', ticket:'ETP-1'}))
-  assert.deepEqual(rows, {Proyecto:'demo', Directorio:'/p/demo', Contexto:'Ticket ETP-1'})
+  const rows = Object.fromEntries(chatDetails({project:'demo', cwd:'/p/demo', ticket:'ETP-1', session:'s', sessions:2, messages:[{me:true}, {me:false}, {me:false}]}))
+  assert.deepEqual(rows, {Proyecto:'demo', Directorio:'/p/demo', Contexto:'Ticket ETP-1', 'Sesión actual':'s', 'Sesiones de Claude':'2', 'Mensajes guardados':'1 tuyos · 2 del operador'})
   const empty = Object.fromEntries(chatDetails({}))
-  assert.deepEqual([empty.Proyecto, empty.Directorio], ['sin dato', 'sin dato'])
+  assert.equal(empty.Directorio, 'sin dato'); assert.equal(empty['Sesiones de Claude'], 'sin dato'); assert.equal(empty['Sesión actual'], 'Aún no hay sesión')
   assert.doesNotMatch(JSON.stringify(chatDetails({})), /token|coste|cost/i, 'nothing invented about usage')
 })
 
 test('the page has a keyboard separator and a collapsed details panel, hidden on narrow layouts', async () => {
-  const page = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+  const page = dashboardSource
   assert.match(page, /<div id="operator-resizer" role="separator" aria-orientation="vertical"[^>]*tabindex="0"/)
   assert.match(page, /<details id="operator-details"><summary>Detalles<\/summary>/)
   assert.doesNotMatch(page, /<details id="operator-details" open/)
@@ -72,7 +76,7 @@ test('concurrent threads keep distinct requests, attach replies, and deduplicate
 })
 
 test('operator composer stays available while queued work runs and rejects stale responses',async () => {
-  const page = await readFile(new URL('./index.html',import.meta.url),'utf8')
+  const page = dashboardSource
   const script = page.slice(page.indexOf('const operatorHeaders'),page.indexOf('const supervisorForm'))
   assert.match(script,/started !== epoch/)
   assert.match(script,/fetch\('operator-job'/)
@@ -94,28 +98,29 @@ test('operator composer stays available while queued work runs and rejects stale
 })
 
 test('operator long poll preserves jobs across deltas, consumes actions first and retries from the last applied cursor', async () => {
-  const page = await readFile(new URL('./index.html',import.meta.url),'utf8')
+  const page = dashboardSource
   const code = page.slice(page.indexOf("let cursor = '', reading"), page.indexOf('async function writeJob(body)'))
-  const jobs = new Map(), seen = [], calls = [], delays = []
+  const jobs = new Map(), seen = [], calls = [], history = [], delays = []
   const doc = {hidden:false}
   let response
   const loop = runInNewContext(`
-    let epoch=0, writes=0, loaded=false, received=false, serverDetails
+    let epoch=0, writes=0, loaded=false, serverDetails
     const panels=new Map(),target='',activePanel=()=>({log:{}}),jobViews=new Map(), error={}, operatorHeaders={}
+    const paintHistory = thread => history.push(thread.session)
     const pull = async () => seen.push(cursor)
     const paintJobs = () => {}, paintDetails = () => {}, atBottom = () => false, scrollToEnd = () => {}, updateJump = () => {}
     const paintActivity = () => {}
     let openThread = '', settleUntil = 0
     ${code}
-    ;({sync,pauseUpdates,scheduleUpdates,write:()=>epoch++,project:()=>serverDetails.name})
-  `,{document:doc,jobs,seen,URLSearchParams,AbortSignal,AbortController,
+    ;({sync,pauseUpdates,scheduleUpdates,write:()=>epoch++})
+  `,{document:doc,jobs,seen,history,URLSearchParams,AbortSignal,AbortController,
     setTimeout:(_,ms)=>delays.push(ms),clearTimeout(){},
     fetch:async url=>{calls.push(url); return response}})
   const update = async data => {
     response = {ok:true,status:200,json:async()=>data}
     await loop.sync()
   }
-  await update({reset:true,cursor:'a+b',details:{name:'one'},jobs:[{id:'a'},{id:'b'}]})
+  await update({reset:true,cursor:'a+b',thread:{session:'one'},jobs:[{id:'a'},{id:'b'}]})
   await update({cursor:'second',actionsPending:true,jobs:[{id:'b',status:'done'}]})
   assert.deepEqual(calls,['operator-updates','operator-updates?cursor=a%2Bb'])
   assert.deepEqual(seen,['a+b'])
@@ -123,15 +128,15 @@ test('operator long poll preserves jobs across deltas, consumes actions first an
   assert.equal(jobs.get('b').status,'done')
   response = {ok:true,status:204}
   await loop.sync()
-  assert.equal(loop.project(),'one','a delta keeps the details of the last full read')
+  assert.deepEqual(history,['one'])
   response = {ok:true,status:200,json:async()=>{loop.write();return {cursor:'stale',removed:['b']}}}
   await loop.sync()
   await update({cursor:'third',removed:['a']})
   assert.equal(calls.at(-1),'operator-updates?cursor=second')
   assert.deepEqual([...jobs.keys()],['b'])
-  await update({reset:true,cursor:'new',details:{name:'two'},jobs:[]})
+  await update({reset:true,cursor:'new',thread:{session:'two'},jobs:[]})
   assert.equal(jobs.size,0)
-  assert.equal(loop.project(),'two')
+  assert.deepEqual(history,['one','two'])
   response = {ok:false}
   await loop.sync()
   await loop.sync()
@@ -171,7 +176,7 @@ test('global, canonical tasks and historical threads have separate panels and se
 })
 
 test('inline replies quote the chosen message and preserve the primary composer across updates',async () => {
-  const page = await readFile(new URL('./index.html',import.meta.url),'utf8')
+  const page = dashboardSource
   const request = {text:'Informe',answer:'Dos\npendientes'}
   assert.equal(chatReplyLabel(request),'En respuesta a Operador · «Dos pendientes»')
   assert.equal(chatReplyLabel({text:'Informe'}),'En respuesta a tu mensaje · «Informe»')
@@ -303,7 +308,7 @@ const pageFunction = (page, name) => {
 const settle = () => new Promise(setImmediate)
 
 async function operatorPage({ticket = 'DEMO-1', jobs = [], tickets = ['DEMO-1', 'DEMO-2', 'DEMO-3'], thread = null} = {}) {
-  const page = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+  const page = dashboardSource
   const head = 'if (document.documentElement.dataset.operator) {\n  // The operator belongs to the project'
   const from = page.indexOf(head), to = page.indexOf('const supervisorForm', from)
   assert.ok(from > 0 && to > from)
@@ -409,7 +414,7 @@ async function operatorPage({ticket = 'DEMO-1', jobs = [], tickets = ['DEMO-1', 
     },
     send(text) { api.draft.value = text; return api.form.requestSubmit() },
   }
-  await api.poll({reset:true, jobs})
+  await api.poll({reset:true, thread:{}, jobs})
   return api
 }
 
@@ -669,7 +674,7 @@ test('switching destinations keeps each scroll, and a refresh rewrites nothing t
 })
 
 test('the ticket chat lives in the operator panel, titled Operador with YOLO beside it and the model in Detalles', async () => {
-  const page = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+  const page = dashboardSource
   assert.doesNotMatch(page, /task-chat/)
   const panel = page.slice(page.indexOf('<aside id="operator-chat"'), page.indexOf('</aside>', page.indexOf('<aside id="operator-chat"')))
   assert.match(panel, /<h2 class="side-title">Operador<\/h2><span class="operator-mode">YOLO<\/span>/)
@@ -684,7 +689,7 @@ test('the ticket chat lives in the operator panel, titled Operador with YOLO bes
 })
 
 test('in a drawer the panel is as tall as the screen and the log takes what is left, never less than a few lines', async () => {
-  const page = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+  const page = dashboardSource
   const drawer = /@media\(max-width:1100px\) \{[\s\S]*?#operator-chat \{ ([^}]*)\}/.exec(page)?.[1]
   assert.match(drawer, /height:calc\(100 \* var\(--dvh\)\)/)
   assert.match(drawer, /grid-template-rows:auto auto auto minmax\(120px,1fr\) auto auto auto auto/)
@@ -897,7 +902,7 @@ test('a returning request opens its thread without taking the focus from another
 })
 
 test('the operator closing a conversation does not take the focus either', async () => {
-  const source = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+  const source = dashboardSource
   for (const person of ['was already elsewhere', 'moves during the wait', 'is nowhere', 'is in the conversation']) {
     const page = await operatorPage()
     const row = page.ctx.document.createElement('a')
@@ -1198,12 +1203,12 @@ test('the hold on global after the operator opens a ticket ends when the person 
   picked.open('DEMO-2')
   assert.equal(picked.destination, 'global')
 
-  const page = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+  const page = dashboardSource
   assert.match(page, /operatorTicketOpened\(\);\s+if \(key !== selected \|\| etendo\) selectTicket\(key\)/)
 })
 
 test('notices keep their buttons together and the list ends on whole notices', async () => {
-  const source = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+  const source = dashboardSource
   assert.match(source, /#operator-alerts \.operator-notice > span \{ flex:1 1 9em; min-width:0; \}/)
   assert.match(source, /#operator-alerts \.operator-notice > textarea \{ flex:1 1 100%;/)
   assert.match(source, /#operator-alerts \{ scroll-snap-type:y mandatory; \}/)
@@ -1301,7 +1306,7 @@ test('the box leaves a ticket that is closed only when the close is news', async
   page.open('DEMO-1')
   page.read(['DEMO-1', 'DEMO-2'])
   assert.equal(page.ctx.selected, 'DEMO-1')
-  const source = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+  const source = dashboardSource
   assert.match(source, /= closeTickets\(closed\);/)
 })
 
@@ -1374,7 +1379,7 @@ test('archiving the ticket from its menu lands on a new message, and the draft i
   global.ctx.operatorTicketArchived()
   assert.equal(global.label, 'Para: Operador global · hilo #aaaaaaaa', 'a box already on global keeps its thread')
 
-  const source = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+  const source = dashboardSource
   assert.equal(source.match(/operatorTicketArchived\(\); selectTicket\(''\)/g)?.length, 2)
 })
 
@@ -1429,7 +1434,7 @@ test('the buttons of a notice stay in one group that does not wrap', async () =>
   await sent
   const group = page.notices[0].querySelector('.operator-notice-actions')
   assert.deepEqual(group.querySelectorAll('button').map(button => button.textContent), ['Recuperar texto', 'Cerrar'])
-  const source = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+  const source = dashboardSource
   assert.match(source, /#operator-alerts \.operator-notice-actions \{ flex:none; display:flex; flex-wrap:nowrap;/)
   assert.doesNotMatch(source, /\.operator-notice > button/)
 })

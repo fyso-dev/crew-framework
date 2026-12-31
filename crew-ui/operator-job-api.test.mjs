@@ -42,7 +42,7 @@ async function fixture(t) {
     const headers = {origin,'x-crew-request':'operator','content-type':'application/json'}
     return {
       send:(data,extra={}) => fetch(base+'operator-job',{method:'POST',headers:{...headers,...extra},body:JSON.stringify(data)}),
-      read:async () => (await fetch(base+'operator-updates',{headers})).json(),
+      read:async () => (await fetch(base+'operator-chat',{headers})).json(),
     }
   }
   return {workspace,state,id,sessionId,pid,started,start}

@@ -36,10 +36,10 @@ export function checkRecoveryRoute(run, workflow) {
       1 + history.filter(e => rule.from.includes(e.from) && (e.requested ?? e.status) === rule.to).length >= rule.limit))
     throw Error('Cannot verify remaining return budget')
   const initial = run.timeline[0]
-  const timeline = run.timeline.slice(1)
-  if (run.dagu.iteration !== 0 || !validTime(initial.at) ||
+  const timeline = run.engine === 'dagu' ? run.timeline.slice(1) : run.timeline
+  if (run.engine === 'dagu' && (run.dagu.iteration !== 0 || !validTime(initial.at) ||
       !same(initial,{at:run.createdAt,event:'starting',step:1,session:task,agent:steps[0].agent,status:'context',
-        ...(run.source === 'outside-agent' ? {source:run.source} : {})}))
+        ...(run.source === 'outside-agent' ? {source:run.source} : {})})))
     throw Error('Invalid Dagu recovery origin')
   if (!Array.isArray(timeline) || timeline.length !== step * 3 || timeline.at(-1).reason !== run.reason ||
       timeline.at(-1).jobId !== run.jobId || timeline.at(-1).sessionId !== run.sessionId ||

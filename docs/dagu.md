@@ -90,9 +90,7 @@ After a service outage, restore Dagu and resume the scheduler against the same p
 
 Dagu 2.25.2 cannot stop, delete or reject a run that is waiting at a human task. To end one, Crew completes the open checkpoint, which queues the run, and takes it off the queue. A run that Dagu dispatched first waits at its next checkpoint, where Crew does the same. Every stage is a human task, so completing one starts no work. Crew archives its record only after Dagu reports that nothing is left to run. A run ended this way stays in Dagu's history, is shown with an earlier attempt's state or disappears, depending on how far it got. Crew never reads it again.
 
-### Records written before Dagu
-
-A record without engine data does not run. Crew still lists it, but never dispatches, advances or retries it, and it satisfies no merge or completion check. The scheduler blocks one that is still queued, running, waiting or awaiting approval, and a completed one is left as it is. A blocked one can be discarded, which calls no Dagu. A record with damaged engine data is refused the same way, except that the scheduler does not block it while it waits for a person, and discarding it still requires its Dagu run to end. A workflow cannot change engines during a run.
+Existing records without engine metadata continue under the original execution rules. No migration is required. A workflow cannot change engines during a run.
 
 ## Verify from source
 

@@ -269,18 +269,10 @@ test('on a server that takes no decisions an approved crew-flow starts no design
   assert.deepEqual(await readdir(join(p.state, 'flows')).catch(() => []), [])
 })
 
-// The records of a running operator thread: its queued job and its caller record.
-const operatorThread = async p => {
-  await writeJson(join(p.state, 'operator-chat', 'jobs.json'), {workspace:await realpath(p.workspace), sessions:[uuid],
-    jobs:[{id:uuid, thread:uuid, sessionId:uuid, parentId:null, scope:'thread', status:'done', at:Date.now(), tools:[], text:'propose it'}]})
-  await writeJson(join(callerDirectory(p.state), process.pid + '.json'), {kind:'operator', jobThread:true, scope:'thread', pid:process.pid,
-    started:(await processIdentity(process.pid)).started, sessionId:uuid, ticket:''})
-}
-
 // --- Proposed through the MCP tool, run through the real `crew actions run`, typed at the owner's terminal -----------------
 const when = '2099-01-01T00:00:00Z'
 const asOperator = async p => {
-  await operatorThread(p)
+  await writeJson(join(callerDirectory(p.state), process.pid + '.json'), {kind:'operator', pid:process.pid, started:(await processIdentity(process.pid)).started, sessionId:uuid, ticket:''})
   const handle = createHandler({workspace:p.workspace, state:p.state, mode:'operator', chatSession:uuid})
   const call = async (name, args = {}) => handle({jsonrpc:'2.0', id:1, method:'tools/call', params:{name, arguments:args}}).then(response => response.result)
   const data = result => JSON.parse(result.content[0].text)
@@ -406,7 +398,7 @@ export const adapter = {id:'moving', claims:name => name.startsWith('mv-'), vali
   await writeFile(where, JSON.stringify({cwd:sub1}))
   const trusted = {...p.env, CREW_LAUNCH_ADAPTERS:module}
   const proposeMoving = async () => {
-    await operatorThread(p)
+    await writeJson(join(callerDirectory(p.state), process.pid + '.json'), {kind:'operator', pid:process.pid, started:(await processIdentity(process.pid)).started, sessionId:uuid, ticket:''})
     const handle = createHandler({workspace:p.workspace, state:p.state, mode:'operator', chatSession:uuid, adapters:await loadAdapters(module)})
     const made = await handle({jsonrpc:'2.0', id:1, method:'tools/call', params:{name:'human_action_propose', arguments:{task:'hx-task', title:'Moving session', why:'Reviewed destination',
       kind:'crew-session', payload:{session:'mv-1', agent:'developer', model:'sonnet', prompt:'Work in sub'}, preconditions:[], expectedProof:'It starts', expiresAt:when}}})

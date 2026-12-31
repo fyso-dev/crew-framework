@@ -12,7 +12,6 @@ import {fileURLToPath} from 'node:url'
 
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 
-import {mergedProof} from './flow-policy.mjs'
 import {advanceCiWaits, advanceFlows, discardFlow, flowAfter, flowTemplates, flowViews, retryFlow, saveFlow, startFlow, templateVersion} from './flows.mjs'
 import {createHandler} from './mcp-crew.mjs'
 import {writeLaunchRecord} from './operator.mjs'
@@ -807,53 +806,23 @@ test('Crew cannot publish success while the engine has not verified DAG completi
   assert.equal(p.dagu.mutations.length,1)
 })
 
-test('a record without engine data is listed, never runs, blocks when active and can be discarded', async t => {
+test('pre-Dagu records keep their existing queue and do not require an engine', async t => {
   const p = await project(t,[dev,review])
-  const path = key => join(p.state,'flows',key + '.json')
-  const saved = async key => JSON.parse(await readFile(path(key),'utf8'))
-  const jobs = {queued:{},approval:{status:'approval'},blocked:{status:'blocked',reason:'Task status changed'},
-    completed:{status:'completed',completionJobs:[{agent:'mejora-continua',session:'mejora-continua',status:'pending'}]}}
-  for (const [key,change] of Object.entries(jobs)) {
-    await startFlow({...p.options,task:'old-' + key})
-    const {engine,dagu,...run} = await saved('old-' + key)
-    assert.equal(engine,'dagu')
-    await writeFile(path('old-' + key),JSON.stringify({...run,...change}))
-  }
-  // A Dagu run that waits for a person without its checkpoint is not an old record: the tick leaves it alone.
-  await startFlow({...p.options,task:'unconfirmed'})
-  const unconfirmed = await saved('unconfirmed')
-  await writeFile(path('unconfirmed'),JSON.stringify({...unconfirmed,status:'approval',dagu:{...unconfirmed.dagu,status:'running'}}))
-  const untouched = await readFile(path('unconfirmed'),'utf8')
-  await startFlow({...p.options,task:'healthy'})
-  const completed = await readFile(path('old-completed'),'utf8')
-
-  for (let pass = 0; pass < 3; pass++) await p.tick()
-  assert.deepEqual([...new Set(p.dispatched.map(job => job.origin.session))],['healthy'])
-  assert.deepEqual(p.dagu.mutations.map(item => item.nodeId),['stage_1','stage_2'],'only the healthy flow moved')
-  const views = Object.fromEntries((await flowViews(p.state)).map(run => [run.task,run]))
-  assert.equal(views.healthy.status,'completed')
-  assert.equal(await readFile(path('unconfirmed'),'utf8'),untouched)
-  for (const key of Object.keys(jobs)) assert.equal(Object.hasOwn(views['old-' + key],'dagu'),false,key)
-  for (const key of ['old-queued','old-approval']) {
-    assert.equal(views[key].status,'blocked',key)
-    assert.equal(views[key].reason,'Dagu workflow state conflicts with Crew.',key)
-  }
-  for (const key of ['old-queued','old-approval','old-blocked']) {
-    assert.equal(views[key].canRetry,false,key)
-    await assert.rejects(retryFlow({state:p.state,task:key,attemptId:views[key].attemptId,source:'ui'}),
-      /Dagu workflow state conflicts/,key)
-  }
-  assert.equal(views['old-completed'].status,'completed')
-  assert.equal(await readFile(path('old-completed'),'utf8'),completed,'a completed record is never rewritten')
-  await assert.rejects(mergedProof(p.state,'old-completed','review'),/Dagu workflow state conflicts/)
-
+  await startFlow(p.options)
+  const file = join(p.state,'flows',task+'.json')
+  const {engine,dagu,...legacy} = JSON.parse(await readFile(file,'utf8'))
+  assert.equal(engine,'dagu')
+  assert.ok(dagu.runId)
+  await writeFile(file,JSON.stringify(legacy))
   p.dagu.offline = true
-  for (const key of ['old-queued','old-blocked']) {
-    assert.equal(views[key].canDiscard,true,key)
-    const result = await discardFlow({state:p.state,task:key,attemptId:views[key].attemptId})
-    assert.equal(result.status,'discarded',key)
-  }
-  assert.equal(p.dagu.removed.length,0)
+  await p.tick()
+  await p.tick()
+  await p.tick()
+  const done = await p.view()
+  assert.equal(done.status,'completed')
+  assert.equal(done.dagu,undefined)
+  assert.deepEqual(p.dispatched.map(job => job.target.agent),['developer','reviewer'])
+  assert.deepEqual(p.dagu.mutations,[])
 })
 
 test('a lost native push-back response cannot release the same return twice', async t => {

@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from 'node:
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { test } from 'node:test'
-import { runOperatorJobTurn } from './operator.mjs'
+import { recordSession, runOperatorChat, runOperatorJobTurn } from './operator.mjs'
 
 async function fixture(t) {
   const workspace = await realpath(await mkdtemp(join(tmpdir(),'crew-operator-cli-')))
@@ -12,7 +12,7 @@ async function fixture(t) {
   const state = join(workspace,'.crew'), bin = join(workspace,'bin'), inherited = join(workspace,'inherited')
   const localBin = join(state,'toolchain','node_modules','.bin')
   const installed = join(state,'toolchain','node_modules','@fyso-dev','crew-framework','crew-ui')
-  await Promise.all([bin,inherited,localBin,installed].map(path =>
+  await Promise.all([bin,inherited,localBin,installed,join(workspace,'worktrees','ETP-1')].map(path =>
     mkdir(path,{recursive:true,mode:0o700})))
   const executable = (path,source) => writeFile(path,'#!' + process.execPath + '\n' + source,{mode:0o700})
   await executable(join(installed,'entry.mjs'),"console.log('installed Crew')")
@@ -35,27 +35,35 @@ process.stdin.resume().on('end', () => process.stdout.write(JSON.stringify({resu
 `)
   const env = {...process.env,PATH:inherited + delimiter + process.env.PATH,
     CREW_CLAUDE_BIN:'claude',ANTHROPIC_API_KEY:'fixture-only-secret'}
+  const legacyId = randomUUID()
+  await recordSession(state,'ETP-1','chat',legacyId)
+  const chat = options => runOperatorChat({workspace,state,env,text:'status',...options}).then(result => JSON.parse(result.reply))
   const job = options => runOperatorJobTurn({workspace,state,env,context:[],onSpawn:()=>{},
     job:{id:randomUUID(),sessionId:randomUUID(),scope:'thread',text:'status',...options}})
     .then(result => JSON.parse(result.answer))
-  return {workspace,state,localBin,inherited,env,job}
+  return {workspace,state,localBin,inherited,env,legacyId,chat,job}
 }
 
-test('Etendo operator turns resolve only the installed Crew ahead of the inherited PATH', async t => {
+test('Etendo operator direct, legacy and durable turns resolve only the installed Crew ahead of the inherited PATH', async t => {
   const p = await fixture(t)
-  const results = [await p.job({etendo:true}),await p.job({etendo:true,scope:'global'})]
+  const results = [
+    await p.chat({etendo:true}),
+    await p.chat({etendo:true,ticket:'ETP-1',sessionId:p.legacyId}),
+    await p.job({etendo:true}),
+  ]
   for (const response of results) {
     assert.equal(response.crew,'installed Crew')
     assert.equal(response.probe,'inherited probe')
     assert.equal(response.credential,null)
     assert.deepEqual(response.path.split(delimiter).slice(1),p.env.PATH.split(delimiter))
-    assert.match(response.prompt,/authorized new flows.*crew_start_flow.*MCP/i)
-    assert.match(response.prompt,/Dagu starts on demand.*ui_snapshot\.flowEngine/i)
+    assert.match(response.prompt,/existing Etendo ticket.*crew_start_ticket.*crew start ETP-n/i)
+    assert.match(response.prompt,/crew_start_flow via MCP for other authorized project flows/i)
+    assert.match(response.prompt,/Dagu starts on demand.*without \.dagu.*legacy.*ui_snapshot\.flowEngine/i)
     assert.match(response.prompt,/never.*direct.*schedul.*approv.*retr/i)
   }
-  for (const response of results) assert.equal(response.cwd,p.workspace)
+  assert.equal(results[1].cwd,join(p.workspace,'worktrees','ETP-1'))
   assert.deepEqual((await readdir(join(p.state,'operator-chat'))).filter(name => name.startsWith('operator-bin-')),[])
-  for (const response of [await p.job({etendo:false})]) {
+  for (const response of [await p.chat({etendo:false}),await p.job({etendo:false})]) {
     assert.equal(response.crew,'inherited Crew')
     assert.equal(response.path,p.env.PATH)
     assert.doesNotMatch(response.prompt,/Dagu starts on demand/)
@@ -66,7 +74,7 @@ test('Etendo operator keeps the inherited PATH when the project CLI points outsi
   const p = await fixture(t)
   await rm(join(p.localBin,'crew'))
   await symlink(join(p.inherited,'probe'),join(p.localBin,'crew'))
-  const response = await p.job({etendo:true})
+  const response = await p.chat({etendo:true})
   assert.equal(response.crew,'inherited Crew')
   assert.equal(response.path,p.env.PATH)
 })

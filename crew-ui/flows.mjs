@@ -10,7 +10,7 @@ import { daguKind, delegated } from './dagu-external.mjs'
 import { askServer } from './dagu-requests.mjs'
 import { bindBoard, boardView, stageBoard, syncBoard, verifyBoardCiWait, verifyBoardExit, verifyBoardWait } from './flow-board.mjs'
 import { isCiWait, parseCiWait, pollCiWait, verifyCiHead } from './ci-wait.mjs'
-import { daguComplete, policyFor, stageModel, validHumanResume, verifyFlowCheckpoint, verifyReservedJob, waitingDagu, withTaskClaim } from './flow-policy.mjs'
+import { daguComplete, policyFor, stageModel, usesDagu, validHumanResume, verifyFlowCheckpoint, verifyReservedJob, waitingDagu, withTaskClaim } from './flow-policy.mjs'
 import { redact } from './redact.mjs'
 import { developmentRoles, uuidPattern, identityPattern, maxText, modelPattern, readFlowLaunchRecord, readLaunchRecord, writeJson } from './operator.mjs'
 import { readWorkflow, setTaskStatus, taskView } from './task-status.mjs'
@@ -26,6 +26,7 @@ import { approvePlan, keepIssueText, keptIssueText, missingFields, moveBesidePla
 import { defaultPlan, interactiveProblem, isExtension, planFor, resolveTemplate, pinnedMark } from './flow-templates.mjs'
 import { latestRun, matchesRunLabel } from './run-label.mjs'
 import { processIdentity } from './processes.mjs'
+import { factoryView, saveDecision, waitsForPerson } from './factory-state.mjs'
 
 const templates = state => join(state, 'flows.json')
 const folder = state => join(state, 'flows')
@@ -43,8 +44,8 @@ const read = async path => {
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('Invalid flow data')
   return data
 }
-const publicStep = ({status, agent, retryable = true, onRejected, maxReturns = 1, interactive, model}) =>
-  ({status, agent, retryable, ...(onRejected ? {onRejected} : {}), maxReturns, ...(interactive ? {interactive:true} : {}), ...(model === undefined ? {} : {model})})
+const publicStep = ({status, agent, retryable = true, onRejected, maxReturns = 1, interactive, model, engine}) =>
+  ({status, agent, retryable, ...(onRejected ? {onRejected} : {}), maxReturns, ...(interactive ? {interactive:true} : {}), ...(model === undefined ? {} : {model}), ...(engine === undefined ? {} : {engine})})
 // An instruction a project writes has at most 500 characters. An extension may add one to the standard one.
 const ownInstruction = 500, combinedInstruction = 1001
 
@@ -110,12 +111,9 @@ function exhausted(run) {
   return Boolean(run.policy?.strict && run.status === 'blocked' && run.reason === 'Return limit reached')
 }
 
-// A record written before Dagu has neither field. One of the two alone is damaged, not old.
-const hasDaguRun = run => Object.hasOwn(run,'engine') || Object.hasOwn(run,'dagu')
-
 function retryProblem(run, current, eligible = run.retryAllowed, authorizing = false) {
   if (run.status !== 'blocked') return 'Flow is not blocked'
-  if (!waitingDagu(run))
+  if (usesDagu(run) && !waitingDagu(run))
     return 'Dagu workflow state conflicts with Crew.'
   if (!eligible || !run.jobId) return 'No verified retryable result'
   if (run.timeline?.length >= 3500) return 'Flow history limit reached'
@@ -156,15 +154,17 @@ function view(run, current = run.steps[run.step-1].status, eligible = run.retryA
     canAuthorizeRetry:exhausted(run) && run.retryAuthorization?.attemptId !== run.jobId &&
       !retryProblem(run,current,run.retryAllowed,true),
     after:selection(run.after), completionJobs:(run.completionJobs ?? []).map(({agent,session,status,reason,at}) => ({agent,session,status,reason,at})),
-    sessionId:run.sessionId, version:run.version ?? runVersion(run), timeline, canRetry:!retryReason, retryReason, attemptId:run.jobId ?? null, canDiscard:flowDiscardable(run),
-    ...(hasDaguRun(run) ? {dagu:daguView(run.engine === 'dagu' ? run.dagu : null)} : {})}
+    sessionId:run.sessionId, ...(run.factoryRepository ? {factoryRepository:run.factoryRepository} : {}), version:run.version ?? runVersion(run), timeline, canRetry:!retryReason, retryReason, attemptId:run.jobId ?? null, canDiscard:flowDiscardable(run),
+    ...(usesDagu(run) ? {dagu:daguView(run.engine === 'dagu' ? run.dagu : null)} : {})}
 }
 
 function shape(flow, steps, limit = ownInstruction) {
   if (!name(flow) || !Array.isArray(steps) || !steps.length || steps.length > 12 ||
       steps.some((s,i) => !s || typeof s !== 'object' || !name(s.agent) || !name(s.status) ||
         ['unset','done','merge','merged','blocked'].includes(s.status) ||
-        Object.keys(s).some(k => !['agent','status','instruction','retryable','onRejected','maxReturns','interactive','model'].includes(k)) ||
+        Object.keys(s).some(k => !['agent','status','instruction','retryable','onRejected','maxReturns','interactive','model','engine'].includes(k)) ||
+        // Factory runs its own planner, writer and reviewer, so a model or a conversation of the stage would be ignored.
+        (s.engine !== undefined && (s.engine !== 'factory' || s.interactive || s.model !== undefined || s.agent === 'supervisor')) ||
         (s.interactive !== undefined && typeof s.interactive !== 'boolean') ||
         (s.model !== undefined && (typeof s.model !== 'string' || !modelPattern.test(s.model))) ||
         (s.retryable !== undefined && typeof s.retryable !== 'boolean') ||
@@ -301,8 +301,26 @@ const tasks = async state => ((await readdir(folder(state)).catch(missing)) ?? [
 
 const runs = async state => Promise.all((await tasks(state)).map(task => read(file(state, task))))
 
+// Older runs have no timeline. Only trust timestamps from their exact job.
+async function legacyMetadata(state, run) {
+  if (run.createdAt !== undefined || !name(run.jobId)) return
+  run.createdAt = null
+  for (const dir of ['pending','done']) {
+    const job = await read(join(state,'scheduler',dir,run.jobId + '.json')).catch(() => null)
+    if (job?.id === run.jobId && job.flow && job.target?.session === run.session &&
+        job.origin?.session === run.task && Number.isFinite(Date.parse(job.createdAt))) {
+      run.createdAt = job.createdAt
+      run.updatedAt ??= job.finishedAt ?? job.createdAt
+      break
+    }
+  }
+}
+
+const factoryPlanReady = 'Crew Factory plan waits for approval'
+
 export async function flowViews(state) {
   const all = await runs(state)
+  await Promise.all(all.map(run => legacyMetadata(state,run)))
   const blocked = all.filter(run => run.status === 'blocked').map(run => run.task)
   const current = blocked.length ? (await taskView(state, blocked)).taskStatuses : {}
   return Promise.all(all.map(async run => {
@@ -313,6 +331,12 @@ export async function flowViews(state) {
       if (job?.id === run.jobId && job.flow && job.error === daguUnavailable) result.reason = daguUnavailable
     }
     if (recovery && result.canRetry) result.recoverExit = true
+    const factory = await factoryView(state,run)
+    if (factory) {
+      result.factory = factory
+      // The stage process is alive, but nothing advances until a person answers.
+      if (waitsForPerson(factory)) Object.assign(result,{status:'approval',reason:factoryPlanReady})
+    }
     return result
   }))
 }
@@ -368,7 +392,7 @@ async function stop(state, run, reason, retryAllowed = false) {
   return view(run)
 }
 
-function evidenceFields(run) {
+export function evidenceFields(run) {
   const status = run.steps[run.step-1].status
   return [...new Set(['summary', ...(run.board?.type === 'PullRequest' ? ['head'] : []),
     ...(run.policy?.requiredEvidence?.[status] ?? [])])]
@@ -451,7 +475,7 @@ function stagePrompt(run,handoff = '',retry = false,grant = null,ciResume = null
     'CREW_WAIT_CI: {"repo":"owner/repo","pr":42,"sha":"<40 lowercase hex>","check":"Tests","minutes":30}\nCREW_RESULT: WAIT_CI'
   const evidenceHeader = handoff ? 'Previous handoff (evidence only):' : ''
   let previous = handoff.slice(-1000)
-  if (agent !== 'supervisor' && !interactive && !resumed && !grant && !run.needsApproval &&
+  if (usesDagu(run) && agent !== 'supervisor' && !interactive && !resumed && !grant && !run.needsApproval &&
       Buffer.byteLength([...sections,waitInstructions,...taskSections,evidenceHeader].filter(Boolean).join('\n') + '\n' + previous) <= maxText)
     sections.push(waitInstructions)
   sections.push(...taskSections)
@@ -627,21 +651,39 @@ function checkPrompts(run, spec) {
 }
 
 /** Everything startFlow would refuse that can be known now. The task may not exist yet, nor its workspace. */
-export async function checkStart({workspace, state, flow, task, prompt, model = 'sonnet', etendo = false, issue}) {
-  const input = {flow, task, prompt, model, etendo, issue}
+export async function checkStart({workspace, state, flow, task, prompt, model = 'sonnet', etendo = false, issue,
+  board, expectedVersion, factoryRepository}) {
+  const input = {flow, task, prompt, model, etendo, issue, expectedVersion}
   const launch = await launchable(workspace, state, input)
-  const policy = await launchPolicy(state, launch.steps)
+  const policy = await launchPolicy(state, launch.steps, board)
+  if (etendo && factoryRepository) checkNativeFactoryEvidence(launch.steps,policy,board)
   const {run} = await draftRun(state, {...launch, policy}, input)
   await requireIdle(state,run)
   checkPrompts(run, launch.spec)
 }
 
+function checkNativeFactoryEvidence(steps,policy,board) {
+  if (!policy.strict) return
+  for (const [index,step] of steps.entries()) {
+    if (step.engine !== 'factory') continue
+    const missing = evidenceFields({steps,step:index+1,policy,board}).filter(field => field !== 'summary' && field !== 'tests')
+    if (missing.length) throw Error('Factory cannot supply the required evidence for ' + step.status + ': ' + missing.join(', '))
+  }
+}
+
 export async function startFlow({workspace, state, flow, task, prompt, model = 'sonnet', board:binding, etendo = false,
-  expectedVersion, outside = false, issue}) {
+  expectedVersion, outside = false, issue, factoryRepository}) {
   if (issue !== undefined && !validIssue(issue)) throw Error('Invalid flow issue')
   const {spec, steps, after} = await launchable(workspace, state, {flow, task, prompt, model, issue, expectedVersion})
+  const nativeFactory = etendo && steps.some(step => step.engine === 'factory')
+  if (nativeFactory) {
+    if (!factoryRepository) throw Error('Choose the repository for the Etendo Factory flow')
+    const {etendoFactoryTarget} = await import('./factory-target.mjs')
+    await etendoFactoryTarget(workspace,task,factoryRepository)
+  } else if (factoryRepository !== undefined) throw Error('A Factory repository requires an Etendo Factory flow')
   if (etendo) await launchTarget(workspace,task)
   const policy = await launchPolicy(state, steps, binding)
+  if (nativeFactory) checkNativeFactoryEvidence(steps,policy,binding)
   const board = await bindBoard(state,binding,steps)
   return withTaskClaim(state, task, async () => {
     const run = await withTaskClaim(state, ':reserve', async () => {
@@ -654,6 +696,7 @@ export async function startFlow({workspace, state, flow, task, prompt, model = '
       if (board && (await runs(state)).some(r => r.board?.itemId === board.itemId && r.status !== 'completed'))
         throw Error('Board item already linked to another flow')
       const {run, current} = await draftRun(state, {spec, steps, after, policy, board}, {flow, task, prompt, model, etendo, issue, outside})
+      if (nativeFactory) run.factoryRepository = factoryRepository
       await requireIdle(state,run)
       checkPrompts(run, spec)
       run.dagu = {...newDaguRun(),service:outside ? unassigned : daguKind(state),pending:{kind:'start',expectedStatus:current}}
@@ -726,6 +769,25 @@ export async function retryFlow({state, task, attemptId, source}) {
 // Only the same-origin local UI route calls this function. A decision never
 // substitutes for a stage result. It either reserves a fresh attempt or takes
 // the existing bounded rejection edge, under the same task claim as dispatch.
+/** A person's answer to the Crew Factory request of the current stage, bound to the attempt and to what the page showed. */
+export async function decideFactory({state,task,attemptId,id,digest,decision,comment = '',person}) {
+  const conflict = () => { throw Object.assign(Error('Invalid or stale Factory decision'),{status:409}) }
+  if (!name(task) || !uuidPattern.test(attemptId) || typeof comment !== 'string' || comment.length > 500 || comment.includes('\0')) conflict()
+  return withTaskClaim(state,task,async () => {
+    const run = await read(file(state,task))
+    if (run?.task !== task || !['queued','running'].includes(run.status) || run.jobId !== attemptId) conflict()
+    const shown = await factoryView(state,run)
+    if (!shown?.decisions.includes(decision) || shown.attemptId !== attemptId || shown.id !== id || shown.digest !== digest) conflict()
+    const note = redact(comment.trim())
+    // History first: the stage never acts on a decision nobody can trace.
+    record(run,'factory-' + decision,note,'local-ui')
+    if (person) run.timeline.at(-1).person = person
+    await writeJson(file(state,task),run)
+    await saveDecision(state,task,{attemptId,id,digest,decision,comment:note})
+    return {task,decision}
+  })
+}
+
 export async function decideApproval({state,task,requestId,attemptId,decision,comment = '',person}) {
   const conflict = () => { throw Object.assign(Error('Invalid or stale approval'),{status:409}) }
   if (!name(task) || !uuidPattern.test(requestId) || !uuidPattern.test(attemptId) ||
@@ -855,14 +917,14 @@ async function writeIssueBack(state, run) {
 async function check(state, run) {
   const {task, jobId, steps} = run
   if (run.version && run.version !== runVersion(run)) return stop(state,run,'Pinned template changed')
-  if (!waitingDagu(run)) return daguConflict(state,run)
+  if (usesDagu(run) && !waitingDagu(run)) return daguConflict(state,run)
   const scheduler = join(state, 'scheduler')
   if (await lstat(join(scheduler, 'pending', jobId + '.json')).catch(missing)) return
   if ((await readdir(join(scheduler,'claimed')).catch(missing))?.some(f => f.startsWith(jobId + '.'))) return
   const job = await read(join(scheduler, 'done', jobId + '.json'))
   // The claim can move back to pending between the two directory reads.
   if (!job && await lstat(join(scheduler, 'pending', jobId + '.json')).catch(missing)) return
-  if (job?.id === jobId && job.status === 'failed' && job.errorCode === 'dagu_conflict')
+  if (usesDagu(run) && job?.id === jobId && job.status === 'failed' && job.errorCode === 'dagu_conflict')
     return daguConflict(state,run)
   if (job?.id === jobId && job.status === 'failed' && !Object.hasOwn(job,'result') && job.error === planChanged)
     return stop(state,run,planChanged)
@@ -1371,6 +1433,7 @@ async function waitingRun(state,task,attemptId,invalid) {
 
 // Moving or ending a run takes its Dagu. A server that cannot reach it refuses before it changes anything.
 function requireService(state,run) {
+  if (!usesDagu(run)) return
   if (delegated(state)) refuse('This server does not hold the external Dagu settings. Use the Crew server that has them.')
   const problem = daguServiceProblem(state,run.dagu)
   if (problem) refuse(problem)
@@ -1744,9 +1807,8 @@ async function discardRun({state,task,attemptId,person},{invalid,accepts,refusal
     const run = await read(file(state,task))
     if (run?.task !== task || (run.jobId ?? null) !== (attemptId ?? null)) refuse(invalid)
     if (!accepts(run)) refuse(refusal)
-    // A record written before Dagu has no Dagu run to end. A damaged one still has to be ended.
     // A run that the private service left behind has nothing to run it, so it can end anywhere.
-    if (hasDaguRun(run) && (run.dagu?.service === 'external' || delegated(state))) requireService(state,run)
+    if (run.dagu?.service === 'external' || delegated(state)) requireService(state,run)
     await requireStopped(state,run)
     // new-task.mjs imports this module.
     const {settleDiscarded} = await import('./new-task.mjs')
@@ -1755,7 +1817,7 @@ async function discardRun({state,task,attemptId,person},{invalid,accepts,refusal
       const {cancelJob} = await import('./scheduler.mjs')
       await cancelJob(state,run.jobId)
     }
-    if (hasDaguRun(run)) {
+    if (usesDagu(run)) {
       try { await endDagu(state,run) }
       catch (error) {
         if (error.code === 'dagu_conflict') refuse('Crew could not end the Dagu run: ' + error.message + '.')
@@ -1823,27 +1885,32 @@ async function finishStage(state,run,last,ownerRejected = false) {
   } else {
     record(run, 'succeeded')
   }
-  await validate(dirname(state),state,run.flow,steps)
-  // Crew checks the permitted edge before submitting its receipt. The
-  // waiting checkpoint reported by Dagu will select the scheduled stage.
-  if (next <= steps.length) {
-    const {taskRequireEvidence} = await readWorkflow(state)
-    if (taskRequireEvidence.includes(steps[next-1].status) && !run.handoff?.trim())
-      return stop(state,run,'Missing stage handoff evidence')
-    try { stagePrompt({...run,step:next},run.handoff) }
-    catch (error) {
-      if (error.code !== 'prompt_size' || ownerRejected) throw error
-      return stop(state,run,'Flow prompt too large')
+  if (usesDagu(run)) {
+    await validate(dirname(state),state,run.flow,steps)
+    // Crew checks the permitted edge before submitting its receipt. The
+    // waiting checkpoint reported by Dagu will select the scheduled stage.
+    if (next <= steps.length) {
+      const {taskRequireEvidence} = await readWorkflow(state)
+      if (taskRequireEvidence.includes(steps[next-1].status) && !run.handoff?.trim())
+        return stop(state,run,'Missing stage handoff evidence')
+      try { stagePrompt({...run,step:next},run.handoff) }
+      catch (error) {
+        if (error.code !== 'prompt_size' || ownerRejected) throw error
+        return stop(state,run,'Flow prompt too large')
+      }
     }
+    run.status = 'advancing'
+    run.reason = ''
+    run.dagu.pending = {kind:last === 'CREW_RESULT: REJECTED' ? 'push-back' : 'complete',
+      jobId:run.jobId,expectedStatus:stage.status}
+    // Persist the verified receipt and its intent together. Reconciliation
+    // can resume without re-reading the worker output or repeating approval.
+    await writeJson(file(state,task),run)
+    return reconcileDagu(state,run,{freshEvidence:last === 'CREW_RESULT: OK'})
   }
-  run.status = 'advancing'
-  run.reason = ''
-  run.dagu.pending = {kind:last === 'CREW_RESULT: REJECTED' ? 'push-back' : 'complete',
-    jobId:run.jobId,expectedStatus:stage.status}
-  // Persist the verified receipt and its intent together. Reconciliation
-  // can resume without re-reading the worker output or repeating approval.
-  await writeJson(file(state,task),run)
-  return reconcileDagu(state,run,{freshEvidence:last === 'CREW_RESULT: OK'})
+  if (next > steps.length) return completeRun(state,run)
+  await validate(dirname(state), state, run.flow, steps)
+  await enqueue(state, {...run, step:next}, run.handoff, false, next < step ? run : null)
 }
 
 async function completeRun(state,run) {
@@ -1869,8 +1936,7 @@ async function deferDagu(state,run,reason) {
 }
 
 async function daguConflict(state,run) {
-  // A record without Dagu data gets none, so that discarding it does not look for a Dagu run.
-  if (hasDaguRun(run)) run.dagu = {...run.dagu,status:'conflict'}
+  run.dagu = {...run.dagu,status:'conflict'}
   return stop(state,run,'Dagu workflow state conflicts with Crew.')
 }
 
@@ -2082,8 +2148,6 @@ export async function advanceCiWaits(state,{now = Date.now,ensureDagu} = {}) {
 export async function advanceFlows(state, ensureDagu) {
   const active = run => ['queued','running'].includes(run?.status)
   const transitioning = run => ['starting','advancing'].includes(run?.status)
-  // No answer can move a record written before Dagu that waits for a person. A CI wait has its own pass.
-  const stranded = run => ['approval','waiting-human'].includes(run?.status) && !hasDaguRun(run)
   const following = run => run?.status === 'completed' && daguComplete(run) && run.completionJobs?.some(waiting)
   // Every unfinished state: a run of the other kind of service is set aside before anything looks it up.
   const unfinished = run => run?.engine === 'dagu' && (active(run) || transitioning(run) ||
@@ -2121,14 +2185,16 @@ export async function advanceFlows(state, ensureDagu) {
       await ensureDagu()
       ensureDagu = undefined
     }
-    if (!active(snapshot) && !transitioning(snapshot) && !stranded(snapshot) && !following(snapshot)) continue
+    if (!active(snapshot) && !transitioning(snapshot) && !following(snapshot)) continue
     await withTaskClaim(state, task, async () => {
       let run = await read(file(state, task))
-      if (stranded(run)) return void await daguConflict(state,run)
       if (active(run) || transitioning(run)) {
         try {
           if (transitioning(run)) await reconcileDagu(state,run)
-          else await check(state, run)
+          else {
+            await legacyMetadata(state,run)
+            await check(state, run)
+          }
         } catch {
           // A partially published reservation takes precedence over the
           // outgoing attempt. Never restore an old receipt for processing.
@@ -2170,19 +2236,33 @@ async function localText(state, relative, limit, offset = 0) {
   } finally { await handle.close() }
 }
 
-// Only the job the event names is trusted, and it is read and validated on every call.
+// Legacy timeline entries lack attemptId. Cache only the exact job identifier,
+// and revalidate the job on every read. Skip ambiguous matches.
+const legacyJobs = new Map()
 async function matchingJob(state, task, event, sessionId) {
-  const id = event.jobId ?? event.attemptId
-  if (!uuidPattern.test(id)) return null
-  const job = await localText(state, join('scheduler','done',id + '.json'), 65536).then(JSON.parse).catch(() => null)
-  const continuation = job?.ciResume ?? job?.humanResume
-  const resume = job?.target?.kind === 'claude-session' && continuation?.sessionId === sessionId &&
-    job.target.sessionId === sessionId && job.nativeId === sessionId && uuidPattern.test(continuation.previousJobId) &&
-    continuation.previousJobId !== id
-  if (job?.id !== id || !job.flow || job.origin?.session !== task || job.status !== 'dispatched' ||
-      (!resume && job.target?.kind !== 'new-session') || job.target.session !== event.session || job.target.agent !== event.agent ||
-      job.result?.session !== event.session || job.result.sessionId !== sessionId) return null
-  return job
+  const key = join(state,sessionId)
+  const known = event.jobId ?? event.attemptId ?? legacyJobs.get(key)
+  const ids = known ? [known] : (await readdir(join(state,'scheduler','done')))
+    .filter(f => f.endsWith('.json')).slice(-512).map(f => f.slice(0,-5))
+  let match
+  for (const id of ids) {
+    if (!uuidPattern.test(id)) continue
+    const job = await localText(state, join('scheduler','done',id + '.json'), 65536).then(JSON.parse).catch(() => null)
+    const continuation = job?.ciResume ?? job?.humanResume
+    const resume = job?.target?.kind === 'claude-session' && continuation?.sessionId === sessionId &&
+      job.target.sessionId === sessionId && job.nativeId === sessionId && uuidPattern.test(continuation.previousJobId) &&
+      continuation.previousJobId !== id && known === id
+    if (job?.id !== id || !job.flow || job.origin?.session !== task || job.status !== 'dispatched' ||
+        (!resume && job.target?.kind !== 'new-session') || job.target.session !== event.session || job.target.agent !== event.agent ||
+        job.result?.session !== event.session || job.result.sessionId !== sessionId) continue
+    if (match) return null
+    match = job
+  }
+  if (!known && match) {
+    if (legacyJobs.size >= 256) legacyJobs.clear()
+    legacyJobs.set(key,match.id)
+  }
+  return match
 }
 
 async function completeEvidence(state, run, entry, messages) {

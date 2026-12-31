@@ -1,0 +1,28 @@
+diff --git a/src/usage.js b/src/usage.js
+index 39b30ee..d4672fb 100644
+--- a/src/usage.js
++++ b/src/usage.js
+@@ -5,18 +5,21 @@ import { validateId } from './run-state.js'
+ const number = new Intl.NumberFormat('es-AR')
+ const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null
+ 
++// Codex includes cache hits in input_tokens. Claude reports them separately.
+ export function recordUsage(log, provider, event) {
+   const usage = event.usage
+   const claude = provider === 'claude'
+   const cached = count(claude ? usage?.cache_read_input_tokens : usage?.cached_input_tokens)
++  const created = claude ? count(usage?.cache_creation_input_tokens) : null
+   const input = count(usage?.input_tokens)
+   const output = count(usage?.output_tokens)
+   const usd = claude && Number.isFinite(event.total_cost_usd) && event.total_cost_usd >= 0
+     ? event.total_cost_usd : null
+-  if ([input, output, cached, usd].every(value => value === null)) return
++  if ([input, output, cached, created, usd].every(value => value === null)) return
+   log({
+     type: 'usage', message: 'Consumo registrado · crew usage',
+-    input, cached, output, usd,
++    input: input === null ? null : input + (claude ? (cached ?? 0) + (created ?? 0) : 0),
++    cached, output, usd,
+   })
+ }
+ 

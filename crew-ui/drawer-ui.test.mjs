@@ -1,10 +1,10 @@
 // Medium and small screens: the ticket first, the sidebar and the operator panel as drawers.
 import assert from 'node:assert/strict'
-import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 import {runInNewContext} from 'node:vm'
+import {dashboardSource} from './dashboard-source.mjs'
 
-const html = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+const html = dashboardSource
 const css = html.slice(html.indexOf('<style>') + 7, html.indexOf('</style>')).replace(/\/\*[\s\S]*?\*\//g, '')
 const section = (start, end) => {
   const from = html.indexOf(start), to = html.indexOf(end, from)

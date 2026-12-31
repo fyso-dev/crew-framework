@@ -11,6 +11,7 @@ Status is `live`, `experiment` (not part of the product) or `missing` (planned, 
 | `crew.mjs` | CLI; dispatches to `tools/` and `crew-ui/` | `crew.mjs` | live |
 | `core/` | Reusable protocol, role contracts and history report | `core/INDEX.md` | live |
 | `crew-ui/` | Dashboard, scheduler, Dagu flows, project operator, MCP and audit | `crew-ui/server.mjs` | live |
+| `factory/` | Crew Factory development core, stages and CLI | `factory/README.md` | live |
 | `tools/` | Modules behind the CLI, evolution queue and standalone maintenance scripts | `tools/INDEX.md` | live |
 | `skills/` | Procedures shared by projects | `skills/INDEX.md` | live |
 | `templates/` | Prompts and flow templates that projects adapt | `templates/INDEX.md` | live |
@@ -26,7 +27,7 @@ Status is `live`, `experiment` (not part of the product) or `missing` (planned, 
 
 1. `crew ui` starts `crew-ui/server.mjs`. A saved flow, a requirement or the operator creates a run.
 2. `crew-ui/scheduler.mjs` claims authorized work. Dagu holds the graph and releases each stage.
-3. `crew-ui/launch.mjs` starts the agent. Crew checks its evidence and approvals before the next stage.
+3. `crew-ui/launch.mjs` starts the stage, including [Crew Factory runs](docs/flows.md#running-a-stage-with-crew-factory). Crew checks evidence and approvals before the next stage.
 4. Results stay in the project's private state, where the dashboard, `crew insights` and `crew audit` read them.
 
 ## Rules
@@ -34,6 +35,8 @@ Status is `live`, `experiment` (not part of the product) or `missing` (planned, 
 - Reusable behavior goes in `core/`, `skills/`, `tools/` or `templates/`. Project data goes in `.crew/` and is never packaged.
 - Dagu orders the stages. Crew decides permissions, evidence and approvals.
 - `package.json` lists what ships. A new guide or runtime file outside its patterns must be added there.
+
+The dashboard uses `crew-ui/dashboard-source.mjs` to assemble scripts and styles. Factory’s `counter` and `view` CLI templates can scaffold Mi Crew UI changes. See the [development notes](crew-ui/INDEX.md#mi-crew).
 
 ## Open
 
@@ -44,6 +47,4 @@ Status is `live`, `experiment` (not part of the product) or `missing` (planned, 
 
 | What | Replaced by | Leftovers |
 | --- | --- | --- |
-| Flow execution before Dagu | `crew-ui/dagu.mjs` | Code removed. Old records stay on disk and never run; `crew-ui/flows.mjs` lists them and lets a person discard a blocked one |
-| Single project conversation and per-ticket chats with the operator | Independent threads in `crew-ui/operator-jobs.mjs` | Code removed. `crew-ui/operator.mjs` still reads the old session ids, only to refuse them as agent sessions |
 | Deep Chat component | The dashboard's own operator panel in `crew-ui/index.html` | None |

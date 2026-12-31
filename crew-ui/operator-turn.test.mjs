@@ -4,16 +4,12 @@ import { once } from 'node:events'
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import test, { after } from 'node:test'
+import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { randomUUID } from 'node:crypto'
-import { listJobs, submitJob, waitForOperatorJobs } from './operator-jobs.mjs'
-import { cleanTurn, createTurnReader, runOperatorJobTurn } from './operator.mjs'
-import { turnRows } from './operator-chat.mjs'
-
-// The queue must not outlive the fixtures.
-after(() => waitForOperatorJobs())
+import { cleanTurn, createTurnReader, readProjectChat, readThread, runOperatorChat } from './operator.mjs'
+import { activityText, turnLabel, turnRows } from './operator-chat.mjs'
+import {dashboardSource} from './dashboard-source.mjs'
 
 const fakeSource = fileURLToPath(new URL('../tests/fixtures/fake-claude-stream.mjs', import.meta.url))
 const lines = async path => (await readFile(path, 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line))
@@ -52,90 +48,93 @@ async function fixture() {
   const fake = join(root, 'claude')
   await writeFile(fake, await readFile(fakeSource, 'utf8')); await chmod(fake, 0o755)
   const env = {...process.env, CREW_CLAUDE_BIN:fake, FAKE_LOG:join(root, 'claude.log'), FAKE_SCRIPT:join(root, 'script.json'), FAKE_FAIL:join(root, 'fail'), CLAUDE_CONFIG_DIR:join(root, 'claude-home')}
-  const state = join(workspace, '.crew')
   const play = script => writeFile(env.FAKE_SCRIPT, JSON.stringify(script))
-  // One turn of an operator thread. The scripts report `sid`, so the turn has that id.
-  const turn = (text, extra = {}) => runOperatorJobTurn({workspace, state, env, context:[], onSpawn:() => {},
-    job:{id:randomUUID(), sessionId:sid, scope:'thread', text}, ...extra})
-  // The same turn through the durable queue. It chooses its own session id, so the script reports none.
-  const queue = async script => {
-    await play(script.map(({out, ...step}) => out ? {...step, out:{...out, session_id:undefined}} : step))
-    return (await submitJob({workspace, state, env, text:'hola'})).id
-  }
-  const job = async id => (await listJobs({workspace, state})).find(item => item.id === id)
-  const until = async (id, ready) => {
-    for (let attempt = 0; attempt < 200; attempt++) {
-      const found = await job(id)
-      if (found && ready(found)) return found
-      await new Promise(done => setTimeout(done, 50))
-    }
-    assert.fail('Timed out waiting for the operator job')
-  }
-  const finished = id => until(id, item => !['queued', 'running'].includes(item.status))
-  return {root, workspace, state, env, play, turn, queue, until, finished}
+  return {root, workspace, state:join(workspace, '.crew'), env, play}
 }
 
 test('stream-json is requested and the turn keeps observed tools and reported tokens, separately and without payloads', async () => {
-  const {root, state, env, queue, finished} = await fixture()
+  const {root, workspace, state, env, play} = await fixture()
   try {
-    const done = await finished(await queue(sample()))
-    assert.deepEqual([done.status, done.answer], ['done', 'listo: hola'])
-    assert.deepEqual({tools:done.tools.map(({name, status}) => ({name, status})), usage:done.usage}, {tools:[{name:'mcp__crew__crew_status', status:'ok'}, {name:'mcp__crew__ui_snapshot', status:'error'}, {name:'mcp__crew__ui_set_live', status:'unknown'}],
+    await play(sample())
+    const result = await runOperatorChat({workspace, state, text:'hola', env})
+    assert.equal(result.reply, 'listo: hola')
+    assert.deepEqual({tools:result.turn.tools.map(({name, status}) => ({name, status})), usage:result.turn.usage}, {tools:[{name:'mcp__crew__crew_status', status:'ok'}, {name:'mcp__crew__ui_snapshot', status:'error'}, {name:'mcp__crew__ui_set_live', status:'unknown'}],
       usage:{input:120, output:45, cacheCreation:300, cacheRead:4000}})
     const [call] = await lines(env.FAKE_LOG)
     const args = call.argv
     assert.equal(args[args.indexOf('--output-format') + 1], 'stream-json')
     assert.ok(args.includes('--verbose') && args.includes('--strict-mcp-config') && args.includes('--session-id'))
-    const stored = await readFile(join(state, 'operator-chat', 'jobs.json'), 'utf8')
+    const stored = await readFile(join(state, 'operator-chat', 'project-chat.json'), 'utf8')
     assert.doesNotMatch(stored, /TOPSECRET-INPUT|total_cost|service_tier/, 'sensitive input values, cost and extra fields are not stored')
-    assert.deepEqual(done.tools.map(tool => tool.output), ['TOPSECRET-OUTPUT', 'boom', undefined], 'results are kept like the session view keeps them')
-    assert.match(done.tools[0].input, /oculto/, 'values under credential-like keys are masked in the stored input')
+    assert.deepEqual(result.turn.tools.map(tool => tool.output), ['TOPSECRET-OUTPUT', 'boom', undefined], 'results are kept like the session view keeps them')
+    assert.match(result.turn.tools[0].input, /oculto/, 'values under credential-like keys are masked in the stored input')
     assertNoReportedCost(stored)
-    assert.equal(Object.keys(done.usage).length, 4, 'four reported counters and no invented total')
+    const thread = await readThread(state, workspace, env)
+    assert.deepEqual(thread.messages.map(item => item.role), ['user', 'operator'])
+    assert.deepEqual(thread.messages[1].turn, result.turn)
+    assert.equal(thread.messages[0].turn, undefined)
+    assert.equal(thread.pending, null)
+    assert.equal(Object.keys(thread.messages[1].turn.usage).length, 4, 'four reported counters and no invented total')
   } finally { await rm(root, {recursive:true, force:true}) }
 })
 
 test('a result without usage, a legacy JSON reply and a plain-text reply all read; details are simply absent', async () => {
-  const {root, env, play, turn} = await fixture()
+  const {root, workspace, state, env, play} = await fixture()
   try {
-    const bare = result => assert.deepEqual([result.tools, result.usage], [undefined, undefined])
     await play([{out:{type:'result', result:'sin uso', session_id:sid}}])
-    const none = await turn('a')
-    assert.equal(none.answer, 'sin uso'); bare(none)
+    const none = await runOperatorChat({workspace, state, text:'a', env})
+    assert.equal(none.reply, 'sin uso'); assert.equal(none.turn, undefined)
     await rm(env.FAKE_SCRIPT)
-    const legacy = await turn('b')
-    assert.equal(legacy.answer, 'echo:b'); bare(legacy)
+    const legacy = await runOperatorChat({workspace, state, text:'b', env})
+    assert.equal(legacy.reply, 'echo:b'); assert.equal(legacy.turn, undefined)
     await play([{out:'texto plano'}])
-    assert.equal((await turn('c')).answer, 'texto plano')
+    assert.equal((await runOperatorChat({workspace, state, text:'c', env})).reply, 'texto plano')
+    const messages = (await readThread(state, workspace, env)).messages
+    assert.equal(messages.length, 6)
+    assert.ok(messages.every(item => item.turn === undefined))
   } finally { await rm(root, {recursive:true, force:true}) }
 })
 
-test('observed tools are written to the running job while Claude is still running, then replaced by the final record', async () => {
-  const {root, queue, until, finished} = await fixture()
+test('observed tools are written to the pending turn while Claude is still running, then replaced by the final record', async () => {
+  const {root, workspace, state, env, play} = await fixture()
   try {
-    const id = await queue(sample({gap:900}))
-    const seen = await until(id, item => item.tools.length || item.status === 'done')
-    assert.equal(seen.status, 'running')
-    assert.deepEqual(seen.tools.map(({name, status}) => ({name, status})), [{name:'mcp__crew__crew_status', status:'pending'}], 'a tool in flight is shown as pending, with its name only')
-    const after = await finished(id)
-    assert.equal(after.tools.length, 3)
+    await play(sample({gap:900}))
+    const running = runOperatorChat({workspace, state, text:'espera', env})
+    let seen = null
+    for (let attempt = 0; attempt < 60 && !seen; attempt++) {
+      await new Promise(done => setTimeout(done, 50))
+      const pending = (await readThread(state, workspace, env)).pending
+      if (pending?.tools?.length) seen = pending
+    }
+    assert.deepEqual(seen?.tools.map(({name, status}) => ({name, status})), [{name:'mcp__crew__crew_status', status:'pending'}], 'a tool in flight is shown as pending, with its name only')
+    assert.equal(seen.text, 'espera')
+    await running
+    const after = await readThread(state, workspace, env)
+    assert.equal(after.pending, null)
+    assert.equal(after.messages[1].turn.tools.length, 3)
+    assert.equal((await readProjectChat(state, workspace)).pending, null)
   } finally { await rm(root, {recursive:true, force:true}) }
 })
 
-test('a failed or timed out turn keeps no answer, and the next one works', async () => {
-  const {root, env, play, queue, finished} = await fixture()
+test('failure, timeout and retry behave as before and leave no half turn or stale tools', async () => {
+  const {root, workspace, state, env, play} = await fixture()
   try {
-    await writeFile(env.FAKE_FAIL, '')
-    const failed = await finished(await queue(sample()))
-    assert.deepEqual([failed.status, failed.answer, failed.error], ['failed', '', 'Claude failed'])
+    await play(sample()); await writeFile(env.FAKE_FAIL, '')
+    await assert.rejects(runOperatorChat({workspace, state, text:'falla', env}), {status:502})
+    let thread = await readThread(state, workspace, env)
+    assert.deepEqual([thread.messages, thread.pending], [[], null])
+    const reserved = (await readProjectChat(state, workspace)).current
     await rm(env.FAKE_FAIL)
-    env.CREW_OPERATOR_IDLE_MS = '1000'
-    const slow = await finished(await queue([{after:4000, out:{type:'result', result:'tarde'}}]))
-    assert.deepEqual([slow.status, slow.answer], ['failed', ''])
-    assert.match(slow.error, /^Claude timed out/)
-    delete env.CREW_OPERATOR_IDLE_MS
-    const next = await finished(await queue(sample()))
-    assert.deepEqual([next.status, next.answer], ['done', 'listo: hola'])
+    await play([{after:3000, out:{type:'result', result:'tarde', session_id:sid}}])
+    await assert.rejects(runOperatorChat({workspace, state, text:'lento', env, limits:{idleMs:300}}), {status:504})
+    thread = await readThread(state, workspace, env)
+    assert.deepEqual([thread.messages, thread.pending, thread.session], [[], null, reserved])
+    await play(sample())
+    const retry = await runOperatorChat({workspace, state, text:'otra vez', env})
+    assert.equal(retry.sessionId, sid, 'the CLI-reported session becomes current, as before')
+    const calls = await lines(env.FAKE_LOG)
+    assert.equal(calls.length, 3)
+    assert.ok(calls[0].argv.includes('--session-id') && calls[1].argv.includes('--session-id') && calls[1].argv.includes(reserved), 'a failed first turn is retried on its reserved id')
   } finally { await rm(root, {recursive:true, force:true}) }
 })
 
@@ -166,13 +165,14 @@ test('stored turn details are rebuilt field by field when read', () => {
     {tools:[{name:'a', status:'unknown', input:'in', output:'token=[oculto]'}], more:2, usage:{input:5}})
 })
 
-test('page helpers state missing data instead of inventing it', () => {
+test('page helpers state missing data instead of inventing it and label the response', () => {
   assert.match(turnRows(undefined).toolsNote, /anterior a esta función/)
   assert.equal(turnRows(undefined).usage.length, 0)
   const rows = turnRows({tools:[{name:'mcp__crew__crew_status', status:'ok'}], usage:{input:1200, output:3}})
   assert.deepEqual(rows.tools, [['mcp__crew__crew_status', 'correcta']])
   assert.deepEqual(rows.usage.map(row => row[0]), ['Entrada', 'Salida', 'Total (entrada + salida)'], 'cache rows absent when not reported')
   assert.match(turnRows({tools:[]}, {pending:true}).usageNote, /al terminar/)
+  assert.equal(turnLabel({text:'  hola\n mundo '}, '2026-12-15T14:03:00Z'), 'Respuesta · 14:03 — hola mundo')
 })
 
 test('each observed tool carries its duration, a safe summary and the masked, bounded input and result like the session view', () => {
@@ -211,13 +211,14 @@ test('each observed tool carries its duration, a safe summary and the masked, bo
   assert.deepEqual(cleanTurn(turn), turn, 'the stored record keeps these fields')
 })
 
-test('a finished turn records its elapsed time and the time of each tool', async () => {
-  const {root, play, turn} = await fixture()
+test('a finished turn records its elapsed time and the pending turn when it started', async () => {
+  const {root, workspace, state, env, play} = await fixture()
   try {
     await play(sample({gap:300}))
-    const result = await turn('hola')
-    assert.ok(result.ms >= 300 && result.ms < 60000)
-    assert.ok(result.tools[0].ms >= 250)
+    const result = await runOperatorChat({workspace, state, text:'hola', env})
+    assert.ok(result.turn.ms >= 300 && result.turn.ms < 60000)
+    assert.ok(result.turn.tools[0].ms >= 250)
+    assert.equal((await readThread(state, workspace, env)).messages[1].turn.ms, result.turn.ms)
   } finally { await rm(root, {recursive:true, force:true}) }
 })
 
@@ -241,9 +242,19 @@ test('page rows show durations, metadata, Crew highlights and a total only when 
   assert.equal(turnRows(undefined).elapsed, '')
 })
 
+test('activity text stays compact and states only what was observed', () => {
+  assert.equal(activityText(undefined, {pending:true}), 'Actividad en curso · todavía sin herramientas observadas')
+  assert.equal(activityText({tools:[], ms:900}), 'Actividad · sin herramientas observadas · 900 ms')
+  const many = activityText({tools:['A', 'B', 'C', 'D', 'E', 'A'].map(name => ({name, status:'ok'})), more:2})
+  assert.equal(many, 'Actividad · 8 herramientas: `A`, `B`, `C` y más')
+  assert.equal(activityText({tools:[{name:'<img src=x>`**', status:'ok'}]}), 'Actividad · 1 herramienta')
+  assert.equal(activityText({tools:[{name:'Read', status:'ok'}]}, {pending:true}), 'Actividad en curso · 1 herramienta observada')
+})
+
 test('the page keeps the activity line in the chat stream, labelled and updated in place', async () => {
-  const page = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+  const page = dashboardSource
   const script = page.slice(page.indexOf('function activityDetails('),page.indexOf('async function writeJob('))
+  assert.match(script,/row.append\(activityDetails\(item.turn,false\)\)/)
   assert.match(script,/activityDetails\(job,job.status === 'running'\)/)
   assert.match(script,/if \(signature === view.signature\) return node;/)
   assert.match(script,/keepToolState\(previous,details\)/)
@@ -255,7 +266,6 @@ test('the page keeps the activity line in the chat stream, labelled and updated 
   assert.match(script,/setAttribute\('aria-label', 'Actividad de la respuesta'\)/)
   assert.doesNotMatch(script,/innerHTML|insertAdjacentHTML/)
 })
-
 test('a missing Claude binary fails the job and signals no other process', async t => {
   const {root, workspace, state, env} = await fixture()
   t.after(() => rm(root, {recursive:true, force:true}))
