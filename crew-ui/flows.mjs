@@ -154,7 +154,8 @@ function view(run, current = run.steps[run.step-1].status, eligible = run.retryA
     canAuthorizeRetry:exhausted(run) && run.retryAuthorization?.attemptId !== run.jobId &&
       !retryProblem(run,current,run.retryAllowed,true),
     after:selection(run.after), completionJobs:(run.completionJobs ?? []).map(({agent,session,status,reason,at}) => ({agent,session,status,reason,at})),
-    sessionId:run.sessionId, ...(run.factoryRepository ? {factoryRepository:run.factoryRepository} : {}), version:run.version ?? runVersion(run), timeline, canRetry:!retryReason, retryReason, attemptId:run.jobId ?? null, canDiscard:flowDiscardable(run),
+    sessionId:run.sessionId, ...(run.factoryRepository ? {factoryRepository:run.factoryRepository} : {}),
+    ...(run.pullRequest ? {pullRequest:run.pullRequest} : {}), version:run.version ?? runVersion(run), timeline, canRetry:!retryReason, retryReason, attemptId:run.jobId ?? null, canDiscard:flowDiscardable(run),
     ...(usesDagu(run) ? {dagu:daguView(run.engine === 'dagu' ? run.dagu : null)} : {})}
 }
 
@@ -614,7 +615,7 @@ export async function requireDecidableDesigns(state) {
 
 // What a launch is checked for before anything is written. These only read, so Crew can also run them before the
 // task exists: see checkStart.
-async function launchable(workspace, state, {flow, task, prompt, model, issue, expectedVersion}) {
+async function launchable(workspace, state, {flow, task, prompt, model, issue, expectedVersion, pullRequest}) {
   const definitions = await definitionsFor(state)
   const spec = Object.hasOwn(definitions, flow) ? specOf(definitions[flow]) : undefined
   const steps = spec?.steps
@@ -625,6 +626,13 @@ async function launchable(workspace, state, {flow, task, prompt, model, issue, e
   if (!name(task) || /^.+-\d+-(dev|review|qa|doc)$/i.test(task) || defaults.includes(task) ||
       typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > 1800 ||
       typeof model !== 'string' || !modelPattern.test(model)) throw Error('Invalid flow launch')
+  if (pullRequest !== undefined) {
+    if (!Number.isSafeInteger(pullRequest) || pullRequest < 1) throw Error('Invalid pull request number')
+    // Any other stage runs on the task's directory, without the pull request, and could publish from it. A design
+    // is refused too: Factory works from the head of the pull request, where it does not exist.
+    if (spec.plan || steps.length !== 1 || steps[0].engine !== 'factory')
+      throw Error('Flow "' + flow + '" cannot run on a pull request: it needs exactly one stage, with engine factory')
+  }
   if (steps.some(step => step.interactive)) await requireDecidableDesigns(state)
   // Without its issue the approval would publish nothing and leave no issue.md, and nobody would be told.
   if (issue === undefined && steps.some(step => step.interactive) && await issueConfig(state))
@@ -649,7 +657,7 @@ export function validateFlowPath(steps, policy) {
 }
 
 // The run a launch would pin, once the task's current status allows its first stage.
-async function draftRun(state, {spec, steps, after, policy, board}, {flow, task, prompt, model, etendo, issue, outside}) {
+async function draftRun(state, {spec, steps, after, policy, board}, {flow, task, prompt, model, etendo, issue, outside, pullRequest}) {
   const {taskRetry,taskStatuses,taskTransitions,taskRequireEvidence} = await taskView(state,[task])
   const current = taskStatuses[task]
   const first = steps[0].status
@@ -661,6 +669,7 @@ async function draftRun(state, {spec, steps, after, policy, board}, {flow, task,
     ...(etendo ? {adapter:'etendo'} : {}),
     ...(outside ? {source:outsideSource} : {}),
     ...(issue ? {issue:{...issue}} : {}),
+    ...(pullRequest ? {pullRequest} : {}),
     ...(taskRetry?.globalFlowLimit ? {returnRule:taskRetry} : {}),
     ...(spec.plan ? {planPattern:spec.plan} : {}),
     ...(spec.plan || steps.some(s => s.interactive) ? {plan:planFor(spec.plan ?? defaultPlan, task)} : {})}
@@ -681,8 +690,8 @@ function checkPrompts(run, spec) {
 
 /** Everything startFlow would refuse that can be known now. The task may not exist yet, nor its workspace. */
 export async function checkStart({workspace, state, flow, task, prompt, model = 'sonnet', etendo = false, issue,
-  board, expectedVersion, factoryRepository}) {
-  const input = {flow, task, prompt, model, etendo, issue, expectedVersion}
+  board, expectedVersion, factoryRepository, pullRequest}) {
+  const input = {flow, task, prompt, model, etendo, issue, expectedVersion, pullRequest}
   const launch = await launchable(workspace, state, input)
   const policy = await launchPolicy(state, launch.steps, board)
   if (etendo && factoryRepository) checkNativeFactoryEvidence(launch.steps,policy,board)
@@ -701,9 +710,9 @@ function checkNativeFactoryEvidence(steps,policy,board) {
 }
 
 export async function startFlow({workspace, state, flow, task, prompt, model = 'sonnet', board:binding, etendo = false,
-  expectedVersion, outside = false, issue, factoryRepository, alone = false}) {
+  expectedVersion, outside = false, issue, factoryRepository, pullRequest, alone = false}) {
   if (issue !== undefined && !validIssue(issue)) throw Error('Invalid flow issue')
-  const {spec, steps, after} = await launchable(workspace, state, {flow, task, prompt, model, issue, expectedVersion})
+  const {spec, steps, after} = await launchable(workspace, state, {flow, task, prompt, model, issue, expectedVersion, pullRequest})
   const nativeFactory = etendo && steps.some(step => step.engine === 'factory')
   if (nativeFactory) {
     if (!factoryRepository) throw Error('Choose the repository for the Etendo Factory flow')
@@ -726,7 +735,8 @@ export async function startFlow({workspace, state, flow, task, prompt, model = '
           'A new one is accepted when one of them completes, or when a person discards a blocked one on the Crew page.')
       if (board && (await runs(state)).some(r => r.board?.itemId === board.itemId && r.status !== 'completed'))
         throw Error('Board item already linked to another flow')
-      const {run, current} = await draftRun(state, {spec, steps, after, policy, board}, {flow, task, prompt, model, etendo, issue, outside})
+      const {run, current} = await draftRun(state, {spec, steps, after, policy, board},
+        {flow, task, prompt, model, etendo, issue, outside, pullRequest})
       if (nativeFactory) run.factoryRepository = factoryRepository
       await requireIdle(state,run)
       checkPrompts(run, spec)

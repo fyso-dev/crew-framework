@@ -294,7 +294,7 @@ function renderProjectFlows() {
     for (const [name,steps] of Object.entries(flowTemplates ?? {})) templates.append(flowTemplateCard(name,steps,serial++));
     document.querySelector('#flow-templates-count').textContent = serial ? '· ' + serial : '';
     if (!templates.childElementCount) templates.append(element('p',!hasLoaded ? 'Cargando…' : flowTemplates
-      ? 'Todavía no hay plantillas. Puedes pedirle al operador que cree una.' : 'No se pudieron leer las plantillas. Revisa .crew/flows.json.','muted'));
+      ? flowGuideText().empty : 'No se pudieron leer las plantillas. Revisa .crew/flows.json.','muted'));
     templateSignature = signature;
   }
   const known = new Set(all.map(event => event.session));

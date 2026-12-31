@@ -179,6 +179,61 @@ Cuando hay varias etapas `work`, una puede terminar sin cambios. Si al llegar a 
 
 `crew resume <id>` continúa en la etapa interrumpida: `checks` y `review` no necesitan lanzamientos disponibles, y una revisión solo se repite sobre el candidato controlado: si cambió dentro del alcance, incluso si restauraste el mismo contenido, primero vuelven a correr los controles, sin worker. Un `work` interrumpido se relanza si los lanzamientos restantes alcanzan. Después de una pausa por rechazo o por `flow-attempts-exhausted`, `resume` exige que hayas cambiado el candidato dentro del alcance, y controla y revisa sin lanzar un worker ni reiniciar contadores. Lo que dejó un worker interrumpido no cuenta como ese cambio. La ejecución conserva el flujo con el que empezó aunque cambie la política. En modo `supervised`, el plan se muestra junto con el recorrido y cada instrucción completa, y `crew watch` y `crew status` indican el flujo y la etapa. `crew repair` todavía no admite ejecuciones con flujo propio.
 
+## Validar un PR existente
+
+Factory puede validar un PR abierto y, con un plan aprobado, corregirlo en su propia rama. Lo habilita `task.pullRequest` en una política confiable de `request`, que requiere `scope` y `workflow.flow` y no se combina con `delivery` ni con `workflow.blocks`.
+
+```json
+{
+  "task": {
+    "scope": { "allow": ["tools/app-shell/src/**"], "protected": ["package-lock.json"] },
+    "checks": [["npm", "ci"], ["npm", "test"]],
+    "pullRequest": {
+      "repository": "propietario/repo",
+      "push": true,
+      "commitTitle": "Feature {ticket}: Address review findings",
+      "criteria": ["El cambio cumple lo que describe el PR sin romper lo existente."]
+    },
+    "workflow": {
+      "maxAttempts": 3,
+      "flow": {
+        "name": "validar-pr",
+        "stages": [
+          { "id": "controles", "type": "checks", "onRejected": "plan-arreglo", "maxReturns": 2 },
+          { "id": "revision", "type": "review", "onRejected": "plan-arreglo", "maxReturns": 2 },
+          { "id": "plan-arreglo", "type": "plan", "when": "rejected", "next": "arreglo" },
+          { "id": "arreglo", "type": "work", "when": "rejected", "next": "controles" }
+        ]
+      }
+    }
+  }
+}
+```
+
+| Campo | Regla |
+| --- | --- |
+| `repository` | Obligatorio. Debe coincidir con el destino de publicación de `origin`. |
+| `push` | `false` por defecto: las correcciones aprobadas quedan en el worktree y en `crew patch`. |
+| `commitTitle` | Obligatorio con `push: true`. `{ticket}` se reemplaza por la primera clave `ABC-123` de la rama o del título; si no hay, el pedido no arranca. |
+| `criteria` | De 1 a 12 criterios de aceptación. |
+| `protectedBranches` | Opcional. Ramas donde no publicar: nombres exactos o terminados en `/*`, por ejemplo `["develop","epic/*"]`. |
+
+```sh
+crew request politica.json revision-12 --pull-request 12
+```
+
+El pedido no propone alcance. Lee el PR con `gh` y exige que esté abierto, que su rama sea del mismo repositorio (no un fork), que no sea la base y que no tenga conflictos conocidos. Crew nunca publica en una rama permanente: con `push: true` también rechaza `main`, `master`, la rama por defecto, una rama que GitHub informa como protegida, una que coincide con `protectedBranches` o una cuya protección no se puede leer, y lo vuelve a comprobar justo antes del envío. Con `push: false` esos PR se validan igual. Fija el `head`, el `mergeBase` y los archivos cambiados, y crea el worktree en la rama `crew/<id>` desde ese `head`, sin tocar tu rama ni tus worktrees. Un worker solo puede editar los archivos que el PR cambia y la política permite; un arreglo que necesite otro archivo lo decide una persona. El título y la descripción llegan a los roles como referencia y no cambian alcance, controles, flujo ni permisos.
+
+Los controles ejecutan código del PR en tu máquina. Por eso no se aceptan forks y el repositorio lo fija la política.
+
+Con un PR de origen cambian algunas reglas de los [flujos](#flujos-por-proyecto): la primera etapa es `checks` o `plan` incondicional; hay un solo `plan`, que puede ser condicional (`"when": "rejected"` con `next` a un `work` condicional) y ser el destino de `onRejected`; toda `review` necesita controles aprobados; y en `supervised` ningún `work` corre sin un plan aprobado. Un PR que pasa termina sin aprobación, worker ni commit. La revisión evalúa el PR completo, desde `mergeBase`. Si ningún hallazgo está en un archivo editable, pausa con `pr-out-of-scope` sin lanzar un worker.
+
+Hasta el primer worker, el worktree tiene que ser exactamente el `head` del PR. Si un control escribió un archivo o alguien lo editó durante una pausa, la ejecución se pausa con `pr-worktree-changed` sin lanzar, publicar ni pedir aprobación, y conserva el contenido: descartá esos cambios y usá `crew resume <id>`, o iniciá otra validación. Un rechazo sin worker no se retoma; con el PR corregido se valida de nuevo. Un control que escribe en un archivo del PR mientras corre hace fallar la ejecución sin publicar, aunque después restaure el contenido; el mensaje nombra el control y, cuando los conoce, los archivos.
+
+Al final Factory vuelve a leer el PR. Si se cerró, se mergeó o cambió su `head` o su base, pausa con `pr-changed` y no publica; si no pudo leerlo, pausa con `pr-unavailable` y `crew resume` lo reintenta. Con correcciones y `push: true` repite los controles, respeta el hook previo al envío y avanza la rama con un solo commit cuyo único padre es el `head` validado. No reescribe la historia: si la rama se movió, incluso durante el envío, no la toca. La publicación se registra antes y después del envío, así que una interrupción no duplica ni pierde el commit; `crew publish <id>` la reintenta. `crew requests <id>` agrega `pullRequest.validated` (el SHA que quedó validado) y `pullRequest.pushed`.
+
+Se valida el `head` del PR, no el resultado de mergearlo: el CI del repositorio sigue siendo un control aparte. Desde Crew, `crew start ETP-n --pull-request <n>` corre la misma validación como [etapa de un flujo](../docs/flows.md#validating-an-existing-pull-request).
+
 ## Ver el consumo
 
 Para cada intento de implementación con Claude, el detalle y el resumen usan el modelo validado que informa la sesión o el alias solicitado si ese dato falta o es inválido.
@@ -1159,86 +1214,15 @@ vacía después de limpiarla, omite la fila aunque coincidan proyecto y estado. 
 de muestra. Para una consulta real, la configuración puede invocar un comando
 de confianza de solo lectura que escriba el mismo array JSON en stdout.
 
-## Monitor nativo
+## Monitor de avance
 
-En macOS, instalá [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26)
-y las herramientas de línea de comandos de Xcode. Dejá disponibles localmente
-el toolchain y los paquetes Blood del lock. Desde el repositorio que quieras
-seguir, ejecutá:
+Desde el repositorio que quieras seguir, ejecutá `crew monitor`. Muestra las
+etapas registradas en cada diario como bloques y actualiza la vista cada
+segundo. `crew monitor --defrag` es un alias por compatibilidad. La vista
+incluye ejecuciones abiertas con actividad en las últimas 24 h y las
+terminadas durante la última hora. Si la salida no es una terminal, imprime un
+solo cuadro. Salí con Ctrl+C.
 
-```sh
-crew monitor
-```
-
-Para una vista simple en la terminal, sin Blood ni otras dependencias, usá:
-
-```sh
-crew monitor --defrag
-```
-
-Muestra una fila por ejecución, con el estilo de un desfragmentador de disco.
-Cada bloque es un paso registrado en el diario: el plan, un archivo del
-contrato, un control o la revisión. Los bloques se agrupan si no entran en el
-ancho de la terminal. Incluye las ejecuciones abiertas con actividad en las
-últimas 24 horas y las terminadas en la última hora. Se actualiza cada segundo
-y se cierra con Ctrl+C. Si la salida no es una terminal, imprime un solo cuadro.
-
-También podés usar `node /ruta/a/crew-framework/factory/bin/crew.js monitor` desde ese
-repositorio. Si Blood está fuera del `PATH`, indicá la ruta al ejecutable
-con `CREW_BLOOD`.
-
-Para probar la ventana sin pantalla ni red, usá el mismo toolchain y los
-paquetes del lock disponibles en la caché local. Desde la raíz de Crew Factory:
-
-```sh
-sh test/monitor-native.sh
-```
-
-Desde otro directorio, pasale a `sh` la ruta al script. El runner usa
-`CREW_BLOOD` si lo definís y ejecuta las pruebas en una copia temporal.
-
-- **Cola actual** es la pestaña inicial. Muestra las tareas activas arriba, con la etapa y el intento
-  actuales y las etapas agrupadas por tarea. Incluye otras ejecuciones abiertas.
-  En workflows, el conteo de implementación usa los despachos registrados.
-  En tareas simples, cuenta los intentos con actividad del proveedor, consumo
-  o inicio de un control. El evento de inicio del control muestra
-  **Verificación** con el mismo intento, aunque el diario no tenga un evento
-  de etapa separado. Una pausa antes del despacho o un fallo de arranque
-  aparece como desenlace del intento. Si un ID coincide con una ejecución
-  sin reserva o con otra tarea o base, la cola pide intervención y la
-  ejecución activa conserva su propia fila.
-  Si todavía no existe una cola, la sección de cola queda vacía. Una base Git
-  inválida puede dejar tareas pendientes como bloqueadas.
-- **Actividad** lee los diarios completos y muestra hasta los 100 eventos
-  más recientes de la cola y las ejecuciones, agrupados por tarea. Cada control simple muestra
-  **Verificación** y el intento que lo precedió en el diario. Si falta esa
-  evidencia, las celdas quedan con una raya. Debajo de cada evento compatible
-  muestra un detalle breve del proveedor, del control o del fallo, a partir
-  de etiquetas conocidas y datos numéricos del control. Omite los registros
-  sin un tipo de evento válido y muestra una raya para fechas inválidas.
-- **Costos** muestra los tokens registrados y las estimaciones USD informadas
-  por los proveedores. La caché ya está incluida en la entrada. Los totales
-  muestran la cobertura del costo y, cuando hay datos de tokens incompletos,
-  cuántas ejecuciones están afectadas. Cada fila con un subtotal de tokens indica si faltan campos o
-  sesiones enteras. Ante un intento simple silencioso con despacho ambiguo, una
-  pausa por `worker-launch-unconfirmed` o una recuperación que registre una
-  interrupción con el despacho sin confirmar, la fila conserva el subtotal
-  registrado e indica cobertura de tokens indeterminada. La cobertura incluye
-  ejecuciones con sesiones contabilizables o despachos ambiguos. Los fallos
-  de preparación sin sesiones muestran su desenlace en **Cola actual**.
-  Los valores ausentes se muestran como desconocidos.
-
-Crew reconcilia localmente las ejecuciones huérfanas en estado activo o
-inicial antes de generar cada instantánea, al iniciar y cada 5 s. Las
-ejecuciones con supervisor activo y las publicaciones pendientes siguen su
-curso. Si una recuperación falla, Crew avisa en la terminal y sigue con las
-demás ejecuciones. Si un estado o diario no se puede leer, la instantánea
-omite los detalles de esa ejecución. Si el monitor no puede clasificar una
-reserva con el estado o el diario disponible, la muestra como **Requiere
-intervención** y conserva las demás filas y el total de la cola. Hacé clic en
-**Actualizar** para que la ventana vuelva a leer la instantánea. El monitor
-no consulta PR ni lanza agentes.
-
-Si falla la lectura inicial o falta el ejecutable de Blood, el comando termina
-con un error en la terminal. Si falla una actualización, Crew avisa en la
-terminal y conserva la última instantánea disponible.
+Al iniciar y cada 5 s, Crew intenta recuperar bajo lock las ejecuciones
+huérfanas en estado `active` o `starting`. Si una recuperación falla, avisa
+en la terminal y sigue con las demás.

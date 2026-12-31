@@ -588,7 +588,8 @@ test('a manual action is done only when the owner confirms completion', {skip}, 
 function overlay(body) {
   const copy = join(scratch, 'framework-' + Math.random().toString(16).slice(2, 8))
   mkdirSync(join(copy, 'crew-ui'), {recursive: true})
-  for (const entry of ['crew.mjs', 'VERSION', 'package.json', 'core', 'tools']) cpSync(join(root, entry), join(copy, entry), {recursive: true})
+  for (const entry of ['crew.mjs', 'VERSION', 'package.json', 'core', 'tools', 'factory/package.json', 'factory/src', 'factory/bin'])
+    cpSync(join(root, entry), join(copy, entry), {recursive: true})
   for (const file of readdirSync(join(root, 'crew-ui'))) {
     if (file.endsWith('.mjs') && !file.endsWith('.test.mjs') && file !== 'human-action-launch.mjs') cpSync(join(root, 'crew-ui', file), join(copy, 'crew-ui', file))
   }

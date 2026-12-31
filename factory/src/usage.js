@@ -42,29 +42,8 @@ function money(value, partial, missing = '—') {
   return value == null ? missing : value.toFixed(4) + (partial ? ' parcial' : '')
 }
 
-const simpleWorkerEvidence = new Set(['activity', 'usage', 'check'])
-const workerOutcomes = new Set(['failed', 'paused', 'interrupted', 'review'])
-
-export function workerDispatches(history) {
-  const dispatched = new Set()
-  let pending
-  for (const event of history) {
-    if (event.type === 'attempt') {
-      pending = event.stage === undefined ? event : undefined
-      if (event.stage === 'executing') dispatched.add(event)
-    } else if (pending && simpleWorkerEvidence.has(event.type)) {
-      // Simple tasks record the attempt before preparing the workspace.
-      dispatched.add(pending)
-      pending = undefined
-    } else if (workerOutcomes.has(event.type)) {
-      pending = undefined
-    }
-  }
-  return dispatched
-}
-
-export function usageAttempts(directory, id, history, dispatched) {
-  return [...readRun(directory, id, history, dispatched).rows, ...blockRows(directory, id)]
+export function usageAttempts(directory, id, history) {
+  return [...readRun(directory, id, history).rows, ...blockRows(directory, id)]
 }
 
 // Each block keeps its own journal. Its usage belongs to the run that integrates it.
@@ -73,7 +52,10 @@ function blockRows(directory, id) {
   return runIds(blocks).flatMap(block => readRun(blocks, block).rows.map(row => ({ ...row, id, role: block + ' ' + row.role })))
 }
 
-function readRun(directory, id, history = events(directory, id), dispatched) {
+function readRun(directory, id, history = events(directory, id)) {
+  // Reviewing a pull request can happen before any worker, at attempt zero.
+  const unstarted = history.some(event => event.type === 'plan' && event.pullRequest)
+  const counted = (attempt, event) => validAttempt(attempt) || (unstarted && attempt === 0 && event.type !== 'attempt')
   const workflow = history.some(event => event.workflow || ['planning', 'reviewing'].includes(event.type))
   const legacy = !workflow && !history.some(event => event.type === 'attempt')
   const rows = []
@@ -90,14 +72,14 @@ function readRun(directory, id, history = events(directory, id), dispatched) {
     if (kind) {
       if (current && ['en curso', 'check'].includes(current.status)) current.status = 'etapa reemplazada'
       const attempt = event.attempt ?? 1
-      if (!validAttempt(attempt) || (event.type === 'attempt' && dispatched && !dispatched.has(event))) {
+      if (!counted(attempt, event)) {
         current = undefined
         continue
       }
       const provider = typeof event.provider === 'string' ? event.provider : undefined
       const model = typeof event.model === 'string' ? event.model : undefined
       current = {
-        id, kind, attempt, role: { plan: 'plan', worker: 'impl. ' + attempt, review: 'review ' + attempt }[kind],
+        id, kind, attempt, role: { plan: 'plan', worker: 'impl. ' + attempt, review: attempt ? 'review ' + attempt : 'review' }[kind],
         agent: [provider, model].filter(Boolean).join('/') || '—',
         provider: provider ?? '—', model: model ?? '—', status: 'en curso',
       }
@@ -110,7 +92,7 @@ function readRun(directory, id, history = events(directory, id), dispatched) {
       current.agent = 'claude/' + current.model
     } else if (event.type === 'review-verdict') {
       const attempt = event.attempt ?? current?.attempt ?? 1
-      if (!validAttempt(attempt)) continue
+      if (!counted(attempt, event)) continue
       verdicts.set(attempt, event.verdict)
       if (current?.kind === 'review' && attempt === current.attempt) {
         current.status = event.verdict

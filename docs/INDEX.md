@@ -10,8 +10,6 @@ The [autopilot](autopilot.md) takes one board task at a time to a pull request t
 
 [Session observation](sessions.md) explains live and private trace logs. [Retrieval measurements](context.md) records the lesson recall comparison. The [release validation skill](../skills/validate-release.md) covers package boundaries and isolated upgrades; [distribution.test.mjs](../tests/distribution.test.mjs) exercises those workflows. See [version boundaries](../README.md#version-boundaries) and [index.yaml](index.yaml) for review status. [Launch adapters](launch-adapters.md) documents generic project sessions and the trusted adapter contract.
 
-[Interface prototypes](mockups/INDEX.md) links to nine local simulations of possible Crew workflows.
-
 ## Board operations
 
 - [Monitor a board](board-operations.md) to inspect goal progress, evidence and pending decisions.
@@ -23,7 +21,7 @@ The [autopilot](autopilot.md) takes one board task at a time to a pull request t
 
 [Imported roles](roles.md) describes `crew roles import`, which keeps generated role files in step with an external list.
 
-[Task flows](flows.md) describes the operator contract. [Dagu](dagu.md) covers workflow orchestration, recovery and using an [external service](dagu.md#external-dagu).
+[Implementing a flow](implementing-flows.md) is the step-by-step guide for an agent that adds a flow to a project or makes the plan visible there. [Task flows](flows.md) describes the operator contract. [Dagu](dagu.md) covers workflow orchestration, recovery and using an [external service](dagu.md#external-dagu).
 
 [Usage insights](insights.md) defines the deterministic metrics, rules file and `crew insights --ticket` fact sheet that feed token-saver and continuous improvement.
 

@@ -96,7 +96,7 @@
   #primary-nav .navitem, .nav-tools .seg label, .project-trigger, #operator-details > summary { min-height:44px; }
   button.flow-toggle, #operator-chat .operator-replying button, #ticket-menu > summary, #operator-destination button { min-width:44px; min-height:44px; }
   .flow-run { --run-tog:44px; }
-  #ticket-menu details > summary, #review-queue summary, #archived-sessions > summary { min-height:44px; }
+  #ticket-menu details > summary, #review-queue summary, #archived-sessions > summary, #first-steps-body summary { min-height:44px; }
   .ticket-list .navitem, #task-filter { min-height:44px; }
   #catalog-controls button { height:44px; }
   #task-status, #conversation-role { min-height:44px; }

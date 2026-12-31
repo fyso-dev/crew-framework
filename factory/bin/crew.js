@@ -7,7 +7,7 @@ import { claude } from '../src/claude.js'
 import { acceptQueue, formatQueueRow, queueDirectory, queueStatus, readManifest, refreshQueueStatus, runQueue, withQueueSlot } from '../src/queue.js'
 import { repairRun } from '../src/repair.js'
 import { runInbox } from '../src/intake.js'
-import { readRequestPolicy, startRequest } from '../src/request.js'
+import { readRequestPolicy, startPullRequest, startRequest } from '../src/request.js'
 import { checkFlow } from '../src/flow-check.js'
 import { readProjects, rejectGitOverrides, runProjectsInbox } from '../src/projects.js'
 import { showProjectStatus } from '../src/project-status.js'
@@ -31,6 +31,9 @@ Uso: crew [-C <ruta>] <comando>
                      Espera aprobación con crew approve <id>
                      --allow-auto permite avanzar si la política fija workflow.mode en auto
                      Con - como objetivo, lo lee de la entrada estándar
+  request <proyecto.json> <id> --pull-request <número> [--allow-auto]  Validar un PR abierto
+                     Requiere task.pullRequest. Trae su rama sin tocar las tuyas, corre controles y revisión,
+                     y corrige solo con un plan aprobado. Publica únicamente si pullRequest.push es true
   requests [id]      Leer en JSON los pedidos, su avance y la próxima acción, para otra interfaz
   patch <id>         Imprimir el parche del cambio revisado de un pedido, para git apply
                      Falla si el worktree ya no coincide con lo que aprobó la revisión
@@ -54,11 +57,7 @@ Uso: crew [-C <ruta>] <comando>
   watch <id> --details  Mostrar contenido privado en una ejecución importada del inbox
                      Solo si Crew la reconoce como inbox, la vista habitual abrevia título,
                      plan, indicaciones y mensajes de hallazgos
-  monitor            Abrir la cola, el avance y los costos locales en macOS (Blood 0.0.26)
-                     Abre en Cola actual.
-                     Reconcilia ejecuciones huérfanas antes de cada instantánea local.
-                     Usá Actualizar para releer la instantánea, que se genera cada 5 s.
-  monitor --defrag   Ver el avance por bloques en la terminal, sin Blood
+  monitor [--defrag] Ver el avance por bloques en la terminal
                      Cada bloque es un plan, un archivo, un control o una revisión
                      Se actualiza cada segundo. Salí con Ctrl+C
   approve <id>       Aprobar el plan e iniciar la implementación
@@ -119,13 +118,15 @@ async function main(args) {
   }
   const arity = new Map([
     ['flow', [3]], ['run', [2]], ['status', [1]], ['usage', [1, 2, 3, 4]], ['watch', [1, 2, 3]], ['monitor', [1, 2]], ['pause', [2]],
-    ['request', [4, 5]], ['requests', [1, 2]], ['patch', [2]], ['mcp', [2]], ['inbox', [2, 3]], ['queue', [2, 3, 4]], ['steer', [3]], ['resume', [2]], ['approve', [2]], ['reject', [2]], ['publish', [2]], ['repair', [2, 3]], ['diff', [2]],
+    ['request', [4, 5, 6]], ['requests', [1, 2]], ['patch', [2]], ['mcp', [2]], ['inbox', [2, 3]], ['queue', [2, 3, 4]], ['steer', [3]], ['resume', [2]], ['approve', [2]], ['reject', [2]], ['publish', [2]], ['repair', [2, 3]], ['diff', [2]],
   ])
   const invalidWatch = command === 'watch' && (input?.startsWith('-') ||
     (args.length === 3 && (!input || instruction !== '--details')))
   if (invalidWatch || !arity.get(command)?.includes(args.length) ||
       (command === 'flow' && input !== 'check') ||
-      (command === 'request' && args.length === 5 && args[4] !== '--allow-auto') ||
+      (command === 'request' && (args[3] === '--pull-request'
+        ? args.length < 5 || !/^[1-9][0-9]{0,8}$/.test(args[4]) || (args.length === 6 && args[5] !== '--allow-auto')
+        : args.length > 5 || (args.length === 5 && args[4] !== '--allow-auto'))) ||
       (command === 'monitor' && args.length === 2 && input !== '--defrag') ||
       (command === 'repair' && (!input || input.startsWith('-') || (args.length === 3 && instruction !== '--watch'))) ||
       (command === 'inbox' && (!input || input.startsWith('-') || (args.length === 3 && instruction !== '--once')))) {
@@ -150,13 +151,8 @@ async function main(args) {
         }
       }
     }
-    if (input === '--defrag') {
-      const { startDefrag } = await import('../src/defrag.js')
-      process.exitCode = await startDefrag({ root, directory }, { reconcile })
-      return
-    }
-    const { startMonitor } = await import('../src/monitor.js')
-    process.exitCode = await startMonitor({ root, directory }, reconcile)
+    const { startDefrag } = await import('../src/defrag.js')
+    process.exitCode = await startDefrag({ root, directory }, { reconcile })
     return
   }
   if (command === 'mcp') {
@@ -166,6 +162,13 @@ async function main(args) {
     const config = resolve(input)
     readRequestPolicy(config)
     return serveMcp({ directory, root, config })
+  }
+  if (command === 'request' && args[3] === '--pull-request') {
+    process.exitCode = await startPullRequest({
+      directory, root, policy: readRequestPolicy(input, { allowAuto: args[5] === '--allow-auto' }), id: instruction,
+      number: Number(args[4]), agent: runAgent, onAccepted: () => notify({ accepted: true }),
+    })
+    return
   }
   if (command === 'request') {
     const goal = args[3] === '-' ? readFileSync(0, 'utf8') : args[3]

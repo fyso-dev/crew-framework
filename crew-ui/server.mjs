@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { dashboardSource } from './dashboard-source.mjs'
-import { bindRuns, linkListeners } from './links.mjs'
+import { bindOwned, bindRuns, linkListeners } from './links.mjs'
 import { progress } from './progress.mjs'
 import { recentMetrics, metricsSummary } from './context.mjs'
 import { projectContextMetrics, projectImprovements } from './improvement.mjs'
@@ -655,8 +655,9 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     const empty = {events:[], usage:{}, instructions:{}}
     const codexRoot = process.env.CODEX_HOME && resolve(process.env.CODEX_HOME, 'sessions')
     const claudeRoot = process.env.CLAUDE_CONFIG_DIR && resolve(process.env.CLAUDE_CONFIG_DIR, 'projects')
-    // Etendo also needs the registry, but not the operator's own conversations: those are not tickets or project sessions.
-    const providerScope = etendo ? {owned:readsClaude ? await ownedSessions(state,workspace,{projectChat:false}) : undefined} : {generic:true, owned:readsClaude ? await ownedSessions(state,workspace) : undefined}
+    // The registry, without the operator's own conversations: those are not tickets or project sessions.
+    const owned = readsClaude ? await ownedSessions(state,workspace,{projectChat:false}) : undefined
+    const providerScope = etendo ? {owned} : {generic:true, owned}
     const project = hasCodex ? {roots:etendo ? [workspace] : roots,bindings:factoryOnly ? new Map() : await projectBindings(state)} : undefined
     for (const [id,binding] of factoryBindings) {
       if (binding && !project.bindings.has(id)) project.bindings.set(id,binding)
@@ -691,6 +692,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       }
       codex.limits = historical.limits
     }
+    if (!etendo && readsClaude) bindOwned(crew,owned)
     const claude = readsClaude && !factoryOnly
       ? await (inspectionServices?.claudeEvents ?? claudeEvents)(workspace,crew,claudeRoot || undefined,providerScope) : empty
     const byTime = (a,b) => String(a.time).localeCompare(String(b.time))
@@ -793,8 +795,10 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
           result = {...await inspectDelivery({workspace,state,task,urls,etendo}), links:urls}
         }
       } else {
-        const {previewRepositoryPlan} = await import('./repository-plan.mjs')
-        result = {...await previewRepositoryPlan({workspace,state,task,etendo,adapters:await launchAdapters()}), checkedAt:new Date().toISOString()}
+        const {inspectTaskDiff, previewRepositoryPlan} = await import('./repository-plan.mjs')
+        const options = {workspace,state,task,etendo,adapters:await launchAdapters()}
+        result = kind === 'diff' ? await inspectTaskDiff(options)
+          : {...await previewRepositoryPlan(options), checkedAt:new Date().toISOString()}
       }
       const latest = await currentInspectionTargets(task,coldInspection)
       if (!Object.hasOwn(latest, task) || JSON.stringify(latest[task]) !== JSON.stringify(urls))
@@ -802,7 +806,8 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       return json(200, result)
     } catch (error) {
       if (error.status === 400 || error.status === 409) return json(error.status, {error:error.message})
-      return json(503, {error:kind === 'delivery' ? 'No se pudo consultar la entrega.' : 'No se pudo consultar el plan de repositorios.'})
+      return json(503, {error:kind === 'delivery' ? 'No se pudo consultar la entrega.' : kind === 'diff'
+        ? 'No se pudieron consultar los cambios.' : 'No se pudo consultar el plan de repositorios.'})
     } finally { inspections.delete(kind) }
   }
   let pendingFeed, pendingEvents
@@ -857,7 +862,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     if (req.headers.host !== host) {
       return send(403, 'text/plain', 'Forbidden')
     }
-    const inspection = /^\/task-inspection\/(delivery|repositories)(?:\?|$)/.exec(req.url ?? '')
+    const inspection = /^\/task-inspection\/(delivery|repositories|diff)(?:\?|$)/.exec(req.url ?? '')
     if (inspection) return inspectTask(req,send,host,inspection[1])
     const taskAction = /^\/review-queue\/(pause-task|continue-task|archive-task)\/(ETP-[0-9]+)$/.exec(req.url ?? '');
     if (etendo && (taskAction || ['/review-queue/pause','/review-queue/continue'].includes(req.url))) {

@@ -91,6 +91,7 @@ function render(force = false) {
   if (showCatalog && !catalogController) mountCatalogController();
   if (catalogController) catalogController.update();
   const showSessions = !(showProjectStatus || showBoard || showActions || showFlows || showImprove || showProgress || showOptimization || showCosts || showCatalog);
+  const welcome = renderFirstSteps(showSessions,keys);
   document.querySelector('#conversations').hidden = !showSessions;
   document.querySelector('#optimization').hidden = !showOptimization;
   document.querySelector('#sessions-nav').setAttribute('aria-current', showSessions ? 'page' : 'false');
@@ -112,17 +113,17 @@ function render(force = false) {
   if (!showSessions) nativeDecisionNotices([],null,[]);
   syncOperatorDecisionRevision();
   renderTicketPlacement(Boolean(inspectionContext.plan));
-  document.querySelector('#heading').textContent = showProjectStatus ? 'Estado del proyecto' : showBoard ? 'Tablero' : showActions ? 'Acciones' : showFlows ? 'Flujos' : showImprove ? 'Mejora continua' : showProgress ? 'Seguimiento' : showCatalog ? 'Mi Crew' : showOptimization ? 'Token Saver' : showCosts ? 'Costos' : selected || 'Tu equipo está en marcha';
+  document.querySelector('#heading').textContent = showProjectStatus ? 'Estado del proyecto' : showBoard ? 'Tablero' : showActions ? 'Acciones' : showFlows ? 'Flujos' : showImprove ? 'Mejora continua' : showProgress ? 'Seguimiento' : showCatalog ? 'Mi Crew' : showOptimization ? 'Token Saver' : showCosts ? 'Costos' : welcome ? 'Sesiones' : selected || 'Tu equipo está en marcha';
   const detail = document.querySelector('#heading-detail');
   detail.textContent = detail.title = showSessions && selected ? boardItemTitle(taskKey(selected)) ||
     (typeof autopilotTicket === 'function' && autopilotTicket(taskKey(selected))?.title) || '' : '';
   detail.hidden = !detail.textContent;
-  document.querySelector('#lead').textContent = showProjectStatus || showBoard || showActions ? '' : showFlows ? 'Cada plantilla define los pasos y los roles. El operador puede crearla, editarla o iniciar una ejecución.' : showImprove ? 'Crew aprende de cada ticket: detecta lo que costó de más, propone un cambio chico y comprueba si ayudó.'
+  document.querySelector('#lead').textContent = showProjectStatus || showBoard || showActions ? '' : showFlows ? flowGuideText().lead : showImprove ? 'Crew aprende de cada ticket: detecta lo que costó de más, propone un cambio chico y comprueba si ayudó.'
     : showProgress ? 'Cómo avanza cada ticket, paso a paso, y quién del equipo se encargó.'
     : showCatalog ? 'Tu equipo: agentes, skills, herramientas y conocimiento, con lo que hizo cada uno.'
     : showOptimization ? 'Reviso cuánto contexto lee tu equipo y te propongo un ahorro concreto, sin aflojar ningún control de entrega.'
     : showCosts ? 'Cuánto costó cada tarea, por etapa y por intento, para ver en qué se va el dinero.'
-    : selected ? '' : 'Elige una sesión para ver qué hizo cada agente.';
+    : selected || welcome ? '' : 'Elige una sesión para ver qué hizo cada agente.';
   if (!showSessions) {
     document.querySelector('#crew-strip').hidden = true;
     renderQuestions('');

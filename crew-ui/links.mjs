@@ -1,4 +1,4 @@
-import { baseRunLabel } from './run-label.mjs'
+import { baseRunLabel, matchesRunLabel } from './run-label.mjs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { constants } from 'node:fs'
@@ -39,6 +39,21 @@ export async function bindRuns(events, state) {
     event.boundId = record.conversationId
     event.provider = record.provider
     event.experiment = record.experiment
+  }
+  return events
+}
+
+// Outside Etendo a launch is logged as claude-<first 8 of its session id>; `owned` (Crew's registry) holds the full id.
+export function bindOwned(events, owned) {
+  for (const event of events) {
+    if (event.type !== 'activity' || event.boundId || event.run) continue
+    if (!/^claude-[a-f0-9]{8}$/.test(baseRunLabel(event.action))) continue
+    const ids = [...owned].filter(([id, entry]) => entry.session === event.session &&
+      matchesRunLabel('claude-' + id.slice(0,8),event.action) && (!entry.agent || entry.agent === event.agent))
+    // An ambiguous prefix stays unlinked.
+    if (ids.length !== 1) continue
+    event.boundId = ids[0][0]
+    event.provider = 'claude'
   }
   return events
 }

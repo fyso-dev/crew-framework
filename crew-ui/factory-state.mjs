@@ -277,7 +277,9 @@ export async function factoryView(state,run) {
   const [{evidence,history},previous,request] = await Promise.all([
     factoryJournal(directory,id),previousFactoryRequests(directory,run,id),readFactoryRequest(directory,id),
   ])
-  return {id,attemptId,step,status,live,stage,attempt,approvalMode:snapshot.approvalMode,title:displayText(snapshot.title),reason:displayText(snapshot.reason),
+  const pullRequest = snapshot.pullRequest?.url
+    ? {pullRequest:{number:snapshot.pullRequest.number,url:snapshot.pullRequest.url}} : {}
+  return {id,attemptId,step,status,live,stage,attempt,approvalMode:snapshot.approvalMode,...pullRequest,title:displayText(snapshot.title),reason:displayText(snapshot.reason),
     files:displayList(snapshot.files),criteria:displayList(snapshot.criteria),plan:displayText(snapshot.plan),changedFiles:displayList(snapshot.changedFiles),
     blocks:(blocks ?? []).map(({kind,label,state}) => ({kind,label:displayText(label),state})),usage:usage ?? [],evidence,previous,...factoryRequestDetails(request,history),
     digest:requestDigest(snapshot),decisions:live && !pending ? answersFor(snapshot.action) : [],deciding:Boolean(pending)}

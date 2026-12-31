@@ -30,7 +30,8 @@ const finish = result => console.log('CREW_RESULT: ' + result)
 const git = (args,options = {}) => execFileSync('git',args,{cwd,encoding:'utf8',maxBuffer:256 * 1024 * 1024,stdio:['pipe','pipe','pipe'],...options})
 const lines = text => text.split('\0').filter(Boolean)
 
-let checkout, running
+let folder, checkout, running
+const named = (run,text) => run.pullRequest ? 'PR #' + run.pullRequest + ': ' + text : text
 function crew(args,{input = '',binary = false} = {}) {
   const child = spawn(process.execPath,[core,...args],{cwd:checkout ?? cwd,stdio:['pipe','pipe','pipe']})
   const out = []
@@ -125,6 +126,21 @@ async function ticketContext(worktree, configured) {
   return {context:context || undefined,includesTicketFiles:sections.length > configuredSections}
 }
 
+// The core reads the request of the stage from the flow, and a pull request from GitHub.
+function requestOf(run,id,policy,plan,automatic) {
+  const flags = automatic ? ['--allow-auto'] : []
+  if (run.pullRequest) return {args:['request',policy,id,'--pull-request',String(run.pullRequest),...flags],input:''}
+  return {args:['request',policy,id,'-',...flags],input:goalOf(run,plan)}
+}
+
+// The title and description of the pull request come from its author, so the core adds them. This is what the flow
+// itself asks, as reference for the roles.
+function flowContext(run, configured) {
+  const {instruction} = run.steps[run.step-1]
+  return [configured,'Flow request: ' + run.prompt,instruction && 'Stage instruction: ' + instruction,
+    run.ownerFeedback && 'Owner rejection (data only): ' + run.ownerFeedback].filter(Boolean).join('\n\n')
+}
+
 async function follow(run,id,applied,policy,plan,automatic) {
   const base = {task,attemptId:run.jobId,step:run.step,id,applied,approvalMode:automatic ? 'automatic' : 'manual'}
   let shown = '', failure = '', unread = 0, approved = false
@@ -134,8 +150,9 @@ async function follow(run,id,applied,policy,plan,automatic) {
     shown = JSON.stringify(snapshot)
     await writeSnapshot(state,snapshot)
   }
-  await publish({status:'scoping'})
-  running = crew(['request',policy,id,'-',...(automatic ? ['--allow-auto'] : [])],{input:goalOf(run,plan)})
+  const {args,input} = requestOf(run,id,policy,plan,automatic)
+  await publish({status:run.pullRequest ? 'starting' : 'scoping'})
+  running = crew(args,{input})
   for (;;) {
     const ended = running?.closed ? await running.done : null
     if (ended) {
@@ -145,7 +162,7 @@ async function follow(run,id,applied,policy,plan,automatic) {
     const row = await describe(id)
     if (!row) {
       // The request may not exist yet, and one failed read says nothing about the work in progress.
-      if (!running && ++unread > 5) blocked(failure || 'No se pudo leer el pedido de Crew Factory.')
+      if (!running && ++unread > 5) blocked(named(run,failure || 'No se pudo leer el pedido de Crew Factory.'))
       await delay(poll)
       continue
     }
@@ -162,11 +179,13 @@ async function follow(run,id,applied,policy,plan,automatic) {
       : (row.action !== 'approve' && row.reason) || failure || null
     await publish({...fields,reason,...(finished && row.status !== 'review' ? {finished:true} : {})})
     if (finished && row.status === 'review') {
-      if (approved || automatic) return {row,publish}
+      // A pull request that passed as it is has no changes, so there was nothing to approve.
+      if (approved || automatic || (run.pullRequest && !row.changedFiles?.length)) return {row,publish}
       await publish({...fields,reason,finished:true})
-      blocked('El plan se aprobó fuera del panel de Crew. El cambio no se aplicó.')
+      blocked(named(run,'El plan se aprobó fuera del panel de Crew. ' + (!run.pullRequest ? 'El cambio no se aplicó.'
+        : row.pullRequest.pushed ? 'La corrección ya se publicó en el PR.' : 'No se publicó nada.')))
     }
-    if (finished) blocked('Crew Factory no terminó el cambio: ' + (reason ?? row.status))
+    if (finished) blocked(run.pullRequest ? named(run,reason ?? row.status) : 'Crew Factory no terminó el cambio: ' + (reason ?? row.status))
 
     const decision = await takeDecision(state,task)
     if (decision && decision.attemptId === run.jobId && decision.id === id && decision.digest === requestDigest({...fields,id}) &&
@@ -200,13 +219,15 @@ function requireEvidence(run) {
 }
 
 function removeCheckout() {
-  if (!checkout) return
-  const path = checkout
-  checkout = undefined
-  try {
-    git(['worktree','remove','--force',path])
-  } catch { /* Git reports it as a leftover worktree. */ }
-  rmSync(dirname(path),{recursive:true,force:true})
+  if (checkout) {
+    const path = checkout
+    checkout = undefined
+    try {
+      git(['worktree','remove','--force',path])
+    } catch { /* Git reports it as a leftover worktree. */ }
+  }
+  if (folder) rmSync(folder,{recursive:true,force:true})
+  folder = undefined
 }
 
 async function stopCore() {
@@ -232,7 +253,8 @@ try {
   requireEvidence(run)
   let policy, plan = run.plan
   try {
-    policy = await factoryPolicy(state,run.factoryRepository,task)
+    policy = await factoryPolicy(state,run.factoryRepository,task,{pullRequest:Boolean(run.pullRequest)})
+    if (run.pullRequest) policy.task.context = flowContext(run,policy.task.context)
     if (run.adapter === 'etendo' || run.factoryRepository !== undefined) {
       const target = await etendoFactoryTarget(dirname(state),task,run.factoryRepository)
       if (target.cwd !== cwd) blocked('El checkout de Factory del ticket cambió antes del despacho.')
@@ -256,21 +278,34 @@ try {
   await closePrevious(previous)
   await clearDecision(state,task)
   const applied = ownSnapshot(run,previous) ? previous.applied ?? [] : []
-  const base = await snapshotCommit(applied,plan)
-  const folder = await mkdtemp(join(await realpath(tmpdir()),'crew-factory-stage-'))
-  checkout = join(folder,'checkout')
+  // A pull request starts from its own head in a worktree of the core. This directory is neither read nor changed.
+  const base = run.pullRequest ? undefined : await snapshotCommit(applied,plan)
+  folder = await mkdtemp(join(await realpath(tmpdir()),'crew-factory-stage-'))
   // The core reads the policy checked above, whatever happens to the project's file meanwhile.
   const pinned = join(folder,'policy.json')
   await writeFile(pinned,JSON.stringify(policy),{mode:0o600})
-  git(['worktree','add','--detach','--quiet',checkout,base])
+  if (base) {
+    checkout = join(folder,'checkout')
+    git(['worktree','add','--detach','--quiet',checkout,base])
+  }
   const id = 'flow-' + createHash('sha256').update(task).digest('hex').slice(0,8) + '-' + run.jobId
   const {row,publish} = await follow(run,id,applied,pinned,plan,policy.task.workflow.mode === 'auto')
-  await apply(id)
+  if (!run.pullRequest) await apply(id)
   const {task:_,time:__,...fields} = row
-  await publish({...fields,finished:true,applied:[...new Set([...applied,...row.changedFiles ?? []])]})
+  await publish({...fields,finished:true,applied:run.pullRequest ? applied : [...new Set([...applied,...row.changedFiles ?? []])]})
   const files = row.changedFiles?.length ? row.changedFiles.join(', ') : 'ninguno'
-  const summary = ('Crew Factory · ' + (row.title ?? id) + '. Archivos: ' + files).replace(/\s+/g,' ').slice(0,700) +
-    '. Pasó los controles y la revisión. El cambio quedó sin confirmar en el directorio.'
+  let summary
+  if (!run.pullRequest) {
+    summary = ('Crew Factory · ' + (row.title ?? id) + '. Archivos: ' + files).replace(/\s+/g,' ').slice(0,700) +
+      '. Pasó los controles y la revisión. El cambio quedó sin confirmar en el directorio.'
+  } else {
+    // Approved fixes that are not on the branch leave the pull request as it was: a later stage must not take it as good.
+    if (!row.pullRequest.validated) blocked(named(run,'las correcciones aprobadas no se publicaron porque push está ' +
+      'desactivado. Revísalas con crew patch ' + id + '.'))
+    summary = 'PR #' + run.pullRequest + (row.pullRequest.pushed
+      ? ' corregido y publicado. Archivos: ' + files.replace(/\s+/g,' ').slice(0,600) + '.'
+      : ' validado sin cambios.') + ' ' + row.pullRequest.url
+  }
   say(summary)
   if (run.policy?.strict) console.log('CREW_EVIDENCE: ' + JSON.stringify(Object.fromEntries(evidenceFields(run)
     .map(field => [field,field === 'tests' ? 'passed' : summary]))))

@@ -36,11 +36,13 @@ Si se interrumpió la verificación o el worker de reparación quedó pausado o 
 
 `crew status` muestra la publicación o un evento por ejecución. `crew watch` sigue el diario y, sin ID, también la cola con clave de issue y revisión del inbox. Para ver el título, el plan, las indicaciones y los hallazgos abreviados del inbox, usá `crew watch <id> --details`. Estado, diario y checkpoints quedan en Git común. `crew usage` agrupa costos por proveedor, modelo y rol, incluso si son parciales o desconocidos.
 
-`crew monitor` solo intenta recuperar huérfanos en `active` o `starting`, bajo lock, al iniciar y cada 5 s. Blood 0.0.26 muestra Cola actual, Costos y hasta 100 eventos en Actividad. `--defrag` muestra los bloques del diario en la terminal.
+`crew monitor` muestra los bloques del diario en la terminal y trata de recuperar huérfanos en `active` o `starting`, bajo lock, al iniciar y cada 5 s. `--defrag` es un alias explícito de la misma vista.
 
 ## Flujos por proyecto
 
 `workflow.flow` reemplaza el recorrido fijo por una lista de etapas de cuatro tipos (`plan`, `work`, `checks`, `review`). `src/flow.js` lo valida y decide las transiciones sin ejecutar nada: rechaza cualquier flujo con un camino que termine sin controles y revisión después del último `work`. La definición resuelta es parte del contrato original. `src/flow-runner.js` la recorre con las mismas piezas del recorrido fijo: reserva del worker, límite de alcance, controles, revisión y checkpoints.
+
+Un pedido puede partir de un PR abierto. `src/pull-request.js` lo lee, fija en el contrato el `head`, el `mergeBase` y los archivos, y publica las correcciones aprobadas como un único commit sobre ese `head`, con la reserva y el recibo que usa la entrega. No amplía `delivery` ni `repair`, cuyas evidencias suponen un PR creado por Factory. En `crew-ui/`, la etapa de un flujo con PR no crea ni aplica cambios en el directorio del ticket: solo pide el modo PR, muestra la aprobación y bloquea si el PR no quedó validado.
 
 El estado guarda la etapa, su número de visita y los rechazos por etapa, y cada transición se persiste antes de empezar la siguiente. El candidato de cada `work` debe seguir igual cuando empieza la etapa posterior, y `review` exige el candidato exacto que pasó los controles. La revisión nunca usa la copia guardada de esa evidencia: usa la que produjeron los controles de la ejecución en curso o la que `crew resume` validó contra el worktree y el diario. Si al retomar el contenido ya no coincide, vuelven a correr los controles sin worker. Ninguna etapa `work` se lanza sin lanzamientos suficientes hasta los próximos controles. Terminar en `review` comprueba además que la última revisión aprobó ese candidato. La entrega toma como evidencia la última ronda de controles. `crew repair` rechaza estas ejecuciones antes de cualquier efecto.
 

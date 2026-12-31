@@ -16,7 +16,6 @@ Status is `live`, `experiment` (not part of the product) or `missing` (planned, 
 | `skills/` | Procedures shared by projects | `skills/INDEX.md` | live |
 | `templates/` | Prompts and flow templates that projects adapt | `templates/INDEX.md` | live |
 | `docs/` | Operator guides, designs and measurements | `docs/INDEX.md` | live |
-| `docs/mockups/` | Interface prototypes with simulated data | `docs/mockups/INDEX.md` | experiment |
 | `tests/` | CLI, tools and package tests; dashboard tests live in `crew-ui/` | `tests/INDEX.md` | live |
 | `.crew/` | This repository's own Crew project configuration | `.crew/INDEX.md` | live |
 | `.github/` | CI: runs `npm test` with Dagu | `.github/workflows/ci.yml` | live |
@@ -40,7 +39,6 @@ The dashboard uses `crew-ui/dashboard-source.mjs` to assemble scripts and styles
 
 ## Open
 
-- The interface direction in `docs/mockups/` is undecided.
 - `docs/wip.md`, `docs/github-project.md` and `docs/task-status.md` are not linked from any other guide.
 
 ## Abandoned
@@ -48,3 +46,5 @@ The dashboard uses `crew-ui/dashboard-source.mjs` to assemble scripts and styles
 | What | Replaced by | Leftovers |
 | --- | --- | --- |
 | Deep Chat component | The dashboard's own operator panel in `crew-ui/index.html` | None |
+| Static interface prototypes | The live dashboard in `crew-ui/` | None |
+| Native Factory monitor | The terminal view in `crew-factory monitor` | `--defrag` remains a compatible option |

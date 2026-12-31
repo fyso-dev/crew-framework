@@ -6,7 +6,7 @@ import { runState } from './run-state.js'
 
 const statuses = new Set([
   'ready', 'blocked', 'accepted', 'intervention', 'starting', 'active',
-  'awaiting-approval', 'review', 'failed', 'paused', 'interrupted', 'pending', 'merged',
+  'awaiting-approval', 'review', 'failed', 'paused', 'interrupted', 'pending', 'merged', 'published',
 ])
 const stages = new Set([
   'planning', 'executing', 'checking', 'verifying', 'reviewing',
@@ -17,7 +17,8 @@ const reasons = new Set([
   'operator', 'scope', 'candidate-changed', 'worker-launch-unconfirmed', 'worker-launch-interrupted',
   'worker-spawn-failed', 'check-failed', 'check-repeated', 'check-exhausted', 'check-environment',
   'review-exhausted', 'repair-review-rejected', 'flow-returns-exhausted', 'flow-rejected',
-  'flow-attempts-exhausted',
+  'flow-attempts-exhausted', 'pr-out-of-scope', 'pr-changed', 'pr-unavailable',
+  'pr-worktree-changed',
 ])
 
 function verifiedUrl(root, state, history) {

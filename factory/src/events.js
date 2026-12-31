@@ -77,43 +77,6 @@ function inboxEventKey(queue, runId, { transition = false } = {}) {
       `Issue key: ${task.key}\nIssue URL: ${task.url}\nIssue description: ${task.description}`) return task.key
 }
 
-const providerActivity = new Set([
-  'Codex inició la tarea', 'Codex terminó la tarea',
-  'Ejecutando un comando', 'Comando completado', 'Comando con error',
-  'Claude inició la tarea', 'Claude está editando archivos', 'Claude terminó la tarea',
-])
-const checkExecutables = new Set(['bash', 'git', 'make', 'node', 'npm', 'npx', 'pnpm', 'pytest', 'python', 'python3', 'sh', 'true', 'yarn'])
-
-export function monitorEventDetail({ type, message, command, checkNumber, exitCode }) {
-  // Only render known labels and numeric metadata. Arguments, paths, output
-  // and arbitrary error messages can contain credentials or private context.
-  switch (type) {
-    case 'activity':
-      if (providerActivity.has(message)) return message
-      if (typeof message !== 'string') return
-      if (message.startsWith('Codex aplicó cambios: ')) return 'Codex aplicó cambios'
-      if (message.startsWith('Claude inició la tarea · ')) return 'Claude inició la tarea'
-      return
-    case 'check':
-    case 'checked': {
-      const label = type === 'checked' ? 'Control exitoso' : 'Control'
-      const executable = Array.isArray(command) ? command[0] : undefined
-      return checkExecutables.has(executable) ? label + ' con ' + executable : label
-    }
-    case 'check-failed':
-      return Number.isSafeInteger(checkNumber) && checkNumber > 0 && Number.isSafeInteger(exitCode)
-        ? `Control ${checkNumber} falló (código ${exitCode})` : 'Control fallido'
-    case 'failed':
-      if (message === 'No changes to review') return 'No hay cambios para revisar'
-      if (message === 'Candidate changed during verification') return 'El candidato cambió durante la verificación'
-      if (message === 'Failed to prepare worktree') return 'No se pudo preparar el worktree'
-      if (typeof message === 'string' && /^(?:Check failed: |Check [0-9]+ (?:failed |could not complete ))/.test(message)) {
-        return 'Falló un control de la ejecución'
-      }
-      return 'Falló la ejecución'
-  }
-}
-
 function display(directory, event, { details = false, position } = {}) {
   const { time, id, type, title, files, branch, cwd, command, message } = event
   // Any relevant result has its own publication event.
@@ -165,7 +128,8 @@ function display(directory, event, { details = false, position } = {}) {
     case 'awaiting-approval': if (event.flow) detail = message + '\n' + event.flow; break
   }
   if (event.stage && type !== 'publication') {
-    detail = [event.stage, event.stageId && 'etapa ' + event.stageId, 'intento ' + event.attempt, event.provider,
+    // Validating a pull request starts before any worker, at attempt zero.
+    detail = [event.stage, event.stageId && 'etapa ' + event.stageId, event.attempt !== 0 && 'intento ' + event.attempt, event.provider,
       event.model, detail].filter(Boolean).join(' · ')
   }
   if (position) detail = [detail, position].filter(Boolean).join(' · ')
