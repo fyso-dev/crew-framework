@@ -76,6 +76,14 @@ console.log(query.includes('CrewOpenPulls') ? process.env.OPEN_PULLS ?? '{"data"
   await gh(answer.replace(JSON.stringify(JSON.stringify(board)),JSON.stringify(JSON.stringify(keyed))))
   await writeFile(join(state,'repositories.json'),
     JSON.stringify({repositories:[{repo,path:'schema-forge',base:'main'}]}))
+  // Another ticket's worktree says which checkout a branch would be resumed from.
+  const origin = join(root,'origin'), source = join(root,'source')
+  await mkdir(origin)
+  for (const args of [['init','-q','-b','main'],['-c','user.name=Test','-c','user.email=test@example.invalid',
+    'commit','--allow-empty','-qm','Baseline']]) await exec('git',['-C',origin,...args])
+  await exec('git',['clone','-q',origin,source])
+  for (const path of [['ETP-1'],['ETP-1','schema-forge']])
+    await exec('git',['-C',source,'worktree','add','-q','--detach',join(workspace,'worktrees',...path)])
   assert.equal((await crew('pr-feed','--dry-run')).stdout,'Se iniciaría la tarea ETP-12.\n')
   // An open pull request that no card links is asked to GitHub.
   env.OPEN_PULLS = JSON.stringify({data:{repository:{pullRequests:{pageInfo:{hasNextPage:false},

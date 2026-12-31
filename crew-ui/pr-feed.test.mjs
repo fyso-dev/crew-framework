@@ -47,15 +47,27 @@ async function workspace(t) {
   return {root,state}
 }
 
-/** bin/worktree, which notes each creation it runs and fails half way while a file named `broken` is there. */
+const gitIn = (cwd, ...args) =>
+  exec('git',['-C',cwd,'-c','user.name=Test','-c','user.email=test@example.invalid',...args])
+
+/**
+ * bin/worktree, which notes each creation it runs and fails half way while a file named `broken` is there. As the real
+ * one, it adds a worktree from the source checkout of each repository, cloned here from a local origin.
+ */
 async function worktreeCommand(root) {
+  for (const name of ['core','schema-forge']) {
+    const origin = join(root,'origins',name)
+    await mkdir(origin,{recursive:true})
+    await gitIn(origin,'init','-q','-b','main')
+    await gitIn(origin,'commit','--allow-empty','-qm','Baseline')
+    await exec('git',['clone','-q',origin,join(root,'sources',name)])
+  }
   await mkdir(join(root,'bin'),{recursive:true})
   await writeFile(join(root,'bin','worktree'),'#!/bin/sh\nset -eu\necho "$1" >> attempts\n' +
     'if test -e broken; then mkdir -p "worktrees/$1"; exit 1; fi\n' +
     'if test -e "broken-$1"; then exit 1; fi\n' +
-    'for repo in "worktrees/$1" "worktrees/$1/schema-forge"; do\n  mkdir -p "$repo"\n  git -C "$repo" init -q\n' +
-    '  git -C "$repo" -c user.name=Test -c user.email=test@example.invalid commit --allow-empty -qm Baseline\n' +
-    '  git -C "$repo" update-ref refs/remotes/origin/main HEAD\ndone\n',
+    'for pair in "core:worktrees/$1" "schema-forge:worktrees/$1/schema-forge"; do\n  path="${pair#*:}"\n' +
+    '  test -e "$path/.git" || git -C "sources/${pair%%:*}" worktree add -q --detach "$PWD/$path" origin/main\ndone\n',
     {mode:0o700})
 }
 
@@ -312,7 +324,7 @@ test('one run at a time, until a new head: validated, published, rejected and in
   const request = 'flow-12345678-12345678-1234-1234-1234-123456789012'
   const stage = fields => writeSnapshot(state,{task:'ETP-7',attemptId,id:request,status:'running',action:null,...fields})
   await stage()
-  const journal = join(root,'worktrees','ETP-7','schema-forge','.git','crew-runs')
+  const journal = join(root,'sources','schema-forge','.git','crew-runs')
   await mkdir(journal,{recursive:true})
   await writeFile(join(journal,request + '.jsonl'),'')
   const written = new Date(Date.now() + 170 * 60_000)
@@ -593,7 +605,7 @@ test('the queue starts listed tickets one at a time, waits for a person, moves p
 test('a queued ticket with work or an open pull request of its own is not started', async t => {
   const {root,state} = await workspace(t)
   await worktreeCommand(root)
-  const tickets = [11,12,13,14,15,16,17,19,18].map(number => 'ETP-' + number)
+  const tickets = [11,12,13,14,15,16,17,20,21,22,23,19,18,24].map(number => 'ETP-' + number)
   // ETP-19 works in core, whose checkout holds the other ones and the settings Crew writes.
   const core = 'etendo-ai/etendo_core'
   await writeFile(join(state,'factory.json'),
@@ -604,7 +616,6 @@ test('a queued ticket with work or an open pull request of its own is not starte
     queue:tickets.map(ticket => ({...queued(ticket),...(ticket === 'ETP-19' ? {repository:'core'} : {})}))}}))
   await mkdir(join(state,'pr-feed','briefs'),{recursive:true})
   for (const ticket of tickets) await writeFile(join(root,queued(ticket).brief),'Build it')
-  const source = github(tickets.map(ticket => ({ticket})))
   const checkout = ticket => join(root,'worktrees',ticket,'schema-forge')
   const git = (ticket, ...args) => exec('git',['-C',checkout(ticket),'-c','user.name=Test',
     '-c','user.email=test@example.invalid',...args])
@@ -618,14 +629,29 @@ test('a queued ticket with work or an open pull request of its own is not starte
   await git('ETP-13','checkout','-qb','feature/ETP-13')
   await commit('ETP-13')
   await git('ETP-13','checkout','-q','--detach','refs/remotes/origin/main')
-  await git('ETP-14','update-ref','-d','refs/remotes/origin/main')
+  await git('ETP-14','symbolic-ref','HEAD','refs/heads/nothing')
   await mkdir(join(root,'worktrees','ETP-15'),{recursive:true})
+  // Without a worktree, a branch of the ticket is what bin/worktree would resume, local or in origin.
+  const source = join(root,'sources','schema-forge'), origin = join(root,'origins','schema-forge')
+  // Each with its own message: the same commit in two repositories would be known to both.
+  const work = async (directory, message = 'Earlier') =>
+    (await gitIn(directory,'commit-tree','HEAD^{tree}','-p','HEAD','-m',message)).stdout.trim()
+  await gitIn(source,'branch','feature/ETP-20',await work(source))
+  await gitIn(source,'update-ref','refs/remotes/origin/feature/ETP-21',await work(source))
+  // One head this checkout does not have, and one it has without a ref.
+  await gitIn(origin,'branch','feature/ETP-22',await work(origin,'Only in origin'))
+  await gitIn(origin,'branch','feature/ETP-23',await work(origin,'Fetched'))
+  await gitIn(source,'fetch','-q',origin,'refs/heads/feature/ETP-23')
+  // A branch with nothing of its own holds nothing back.
+  await gitIn(origin,'branch','feature/ETP-24','main')
+  await gitIn(source,'branch','feature/ETP-24','origin/main')
   await rm(join(root,'attempts'))
   // Numbers that only look alike say nothing about a ticket.
   const open = [{head:'feature/ETP-16',title:'Change'},{head:'fix',title:'Revert etp-17 and ETP-99'},
     {head:'feature/ETP-180',title:'ETP-180: other'}].map((pull,index) => ({...pull,url:url(index + 1)}))
   const asked = [], started = []
-  const pass = (extra = {}) => runFeed({workspace:root,state,...source,notify:() => true,
+  const board = github(tickets.map(ticket => ({ticket})))
+  const pass = (extra = {}) => runFeed({workspace:root,state,...board,notify:() => true,
     readOpenPulls:async name => { asked.push(name); return open },
     start:async input => { started.push(input.ticket); return {dagu:{runId:'run'},createdAt:new Date().toISOString()} },
     ...extra})
@@ -635,13 +661,30 @@ test('a queued ticket with work or an open pull request of its own is not starte
   assert.deepEqual(asked,[repo,core],'each list is read once')
   const reasons = [/sin commitear/,/commits que no están en origin\/main/,/commits que no están en origin\/main/,
     /no se puede inspeccionar/,/no se puede inspeccionar/,/PR abierto .*pull\/1$/,/PR abierto .*pull\/2$/]
+  const skipped = (result, ticket) => result.skipped.find(item => item.ticket === ticket)?.reason ?? ''
   for (const [index,reason] of reasons.entries())
-    assert.match(preview.skipped.find(item => item.ticket === tickets[index])?.reason ?? '',reason,tickets[index])
+    assert.match(skipped(preview,tickets[index]),reason,tickets[index])
+  for (const [ticket,reason] of [['ETP-20',/su rama tiene commits/],['ETP-21',/su rama tiene commits/],
+    ['ETP-22',/su rama en origin/],['ETP-23',/su rama en origin/],['ETP-24',/detrás de tarea ETP-19/]])
+    assert.match(skipped(preview,ticket),reason,ticket)
+  assert.equal((await gitIn(source,'for-each-ref','refs/remotes/origin/feature/ETP-22')).stdout,'','no ref is written')
 
   // A list GitHub does not give is a failure, never an empty list.
   await assert.rejects(pass({readOpenPulls:async () => { throw Error('GitHub board source: no') }}),/GitHub board/)
+  await gitIn(source,'remote','set-url','origin',join(root,'gone'))
+  await assert.rejects(pass(),/No se pudo consultar la rama feature\/ETP-16 en origin/)
+  await gitIn(source,'remote','set-url','origin',origin)
   assert.deepEqual(started,[])
   assert.deepEqual([(await pass()).ticket,started],['ETP-19',['ETP-19']])
+
+  // Where the branch would come from has to be one repository, known from the worktree of another ticket.
+  await exec(join(root,'bin','worktree'),['ETP-99'],{cwd:root})
+  await rm(join(root,'worktrees','ETP-99','schema-forge'),{recursive:true})
+  await mkdir(join(root,'worktrees','ETP-99','schema-forge'))
+  await gitIn(join(root,'worktrees','ETP-99','schema-forge'),'init','-q')
+  assert.match(skipped(await pass({dryRun:true}),'ETP-18'),/repositorios distintos/)
+  await rm(join(root,'worktrees'),{recursive:true})
+  assert.match(skipped(await pass({dryRun:true}),'ETP-18'),/no hay worktree de otra tarea/)
 
   await rm(join(state,'repositories.json'))
   await assert.rejects(pass(),/la rama base de schema-forge/)
@@ -657,6 +700,7 @@ test('a queue whose runs end badly stops until a person acts on one of them or o
   await configure(queue)
   await mkdir(join(state,'pr-feed','briefs'),{recursive:true})
   for (const {brief} of queue) await writeFile(join(root,brief),'Build it')
+  await exec(join(root,'bin','worktree'),['ETP-90'],{cwd:root})
   const source = github(queue.map(({ticket}) => ({ticket})))
   const pass = (extra = {}) => runFeed({workspace:root,state,...source,notify:() => true,
     readOpenPulls:async () => [],...extra})

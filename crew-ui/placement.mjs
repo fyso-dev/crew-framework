@@ -23,8 +23,9 @@ const clean = (env = process.env) => {
 }
 
 /** Read-only git. Never takes optional locks, so inspecting a checkout cannot change it. */
-export async function git(cwd, args, {input, env} = {}) {
-  const child = run('git', ['--no-optional-locks', ...args], {cwd, env:clean(env), maxBuffer:256 * 1024 * 1024, encoding:'utf8'})
+export async function git(cwd, args, {input, env, timeout = 0} = {}) {
+  const child = run('git', ['--no-optional-locks', ...args],
+    {cwd, env:clean(env), maxBuffer:256 * 1024 * 1024, encoding:'utf8', timeout})
   if (input !== undefined) child.child.stdin.end(input)
   return (await child).stdout
 }

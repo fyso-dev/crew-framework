@@ -45,6 +45,8 @@ The queue comes after every pull request, except one [whose start failed](#when-
 - if all the pull requests of its card are merged;
 - if it has or had a flow, or a session is working on it: nothing is replaced;
 - if it already has a worktree and the target repository there has uncommitted or untracked files, or its `HEAD` or `feature/ETP-n` has commits that are not in `origin/<base>`, or it cannot be inspected. That work is yours, and the check only reads;
+- if it has no worktree yet and `feature/ETP-n`, which `bin/worktree` would resume, has commits that are not in `origin/<base>`: the local branch, the fetched one, or the one `git ls-remote` shows in `origin`, fetched or not. No answer from `origin` fails the pass. The source checkout is the one the worktrees of other tickets use;
+- if it has no worktree and no other ticket has one of that repository, or theirs come from different repositories, so the branch cannot be looked up: create one worktree with `bin/worktree` to start the queue;
 - if GitHub has an open pull request of that repository whose head branch is `feature/ETP-n` or whose title names the ticket, linked to the card or not. A list GitHub does not give fails the pass.
 
 Each ticket is started once. While its run waits for a plan or an answer, or has stopped moving, the queue waits. It also waits while a session is still working on the ticket, however the run ended: Crew blocks a run it cannot verify too. A completed run is announced. A blocked one is announced, left as it is, and the queue goes on with the next. To repeat a ticket, retry or start it yourself; if you retry a blocked one, the feed waits for it again before starting anything else.

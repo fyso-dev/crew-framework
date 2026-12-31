@@ -303,11 +303,57 @@ async function stillStuck(workspace, config, stuck, cards) {
 }
 
 /**
- * Why the worktree a ticket already has is not one to start in, or '' when there is none or it holds nothing of its
- * own. Somebody's unfinished work there would become part of the run. It is only read.
+ * The source repositories the worktrees of other tickets take this Factory repository from. bin/worktree chooses that
+ * checkout from settings Crew is not told about.
+ */
+async function sourcesOf(workspace, repository) {
+  const names = await readdir(join(workspace,'worktrees'))
+    .catch(error => { if (error.code !== 'ENOENT') throw error; return [] })
+  const found = new Set()
+  for (const ticket of names.filter(name => ticketPattern.test(name))) {
+    const target = await etendoFactoryTarget(workspace,ticket,repository).catch(() => null)
+    if (target) found.add((await git(target.cwd,['rev-parse','--path-format=absolute','--git-common-dir'])).trim())
+  }
+  return [...found]
+}
+
+/**
+ * Why a ticket without a worktree is not one to create it for, or ''. bin/worktree resumes a branch of the ticket, local
+ * or fetched from origin, and whatever is there would become part of the run. It is only read.
+ */
+async function oldBranch(workspace, ticket, repository, base) {
+  const branch = 'feature/' + ticket
+  const sources = await sourcesOf(workspace,repository)
+  if (sources.length !== 1) return 'no se puede saber si ya tiene la rama ' + branch + ': ' +
+    (sources.length ? 'los worktrees de otras tareas son de repositorios distintos'
+      : 'no hay worktree de otra tarea desde el que mirarlo')
+  const [source] = sources
+  const ahead = async (...commits) =>
+    Number(await git(source,['rev-list','--count',...commits,'--not','refs/remotes/origin/' + base])) > 0
+  try {
+    const refs = (await git(source,['for-each-ref','--format=%(refname)','refs/heads/' + branch,
+      'refs/remotes/origin/' + branch])).split('\n').filter(Boolean)
+    if (refs.length && await ahead(...refs)) return 'su rama tiene commits que no están en origin/' + base
+  } catch { return 'no se puede inspeccionar la rama ' + branch }
+  // Asked without writing a ref. No answer is not an empty one, and the reason Git gives may quote a credential.
+  const unread = () => { throw Error('No se pudo consultar la rama ' + branch + ' en origin') }
+  const listed = await git(source,['ls-remote','--heads','origin','refs/heads/' + branch],{timeout:15_000}).catch(unread)
+  for (const row of listed.split('\n').filter(Boolean)) {
+    const [head,ref] = row.split('\t')
+    if (!/^[0-9a-f]{40,64}$/.test(head)) unread()
+    // A head this checkout does not have cannot be compared, and counts as work too.
+    if (ref === 'refs/heads/' + branch && await ahead(head).catch(() => true))
+      return 'su rama en origin tiene commits que no están en origin/' + base + ' o que aún no se han traído'
+  }
+  return ''
+}
+
+/**
+ * Why a ticket has work of its own that a run would take in, in its worktree or in the branch it would be created from,
+ * or ''. It is only read.
  */
 async function ownWork(workspace, ticket, repository, base) {
-  if (!await worktreeExists(workspace,ticket)) return ''
+  if (!await worktreeExists(workspace,ticket)) return oldBranch(workspace,ticket,repository,base)
   try {
     const {cwd,worktree} = await etendoFactoryTarget(workspace,ticket,repository)
     const read = (...args) => git(cwd,['-c','core.fsmonitor=false',...args])
