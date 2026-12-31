@@ -10,6 +10,7 @@ import {dirname, join} from 'node:path'
 import {rolePromptNames, taskPrompt, validateRolePrompts} from '../factory/src/agent-process.js'
 import {planningPrompt, scopePrompt} from '../factory/src/codex.js'
 import {reviewPrompt} from '../factory/src/review.js'
+import {etendoFactoryTarget} from './factory-target.mjs'
 import {requestedRun, requestUsage} from '../factory/src/request.js'
 import {usageAttempts} from '../factory/src/usage.js'
 
@@ -71,9 +72,11 @@ const factoryRequestId = /^flow-[a-f0-9]{8}-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0
 const displayText = value => typeof value === 'string' ? redact(value) : null
 const displayList = value => Array.isArray(value) ? value.map(displayText) : null
 
-async function factoryDirectory(state) {
+async function factoryDirectory(state,run) {
+  const workspace = dirname(state)
+  const cwd = run.factoryRepository === undefined ? workspace : (await etendoFactoryTarget(workspace,run.task,run.factoryRepository)).cwd
   const {stdout} = await exec('git',['rev-parse','--path-format=absolute','--git-common-dir'],
-    {cwd:dirname(state),timeout:2000,maxBuffer:8192})
+    {cwd,timeout:2000,maxBuffer:8192})
   return join(stdout.trim(),'crew-runs')
 }
 
@@ -199,7 +202,7 @@ export async function factoryView(state,run) {
   const live = !snapshot.finished && ['queued','running'].includes(run.status) && snapshot.attemptId === run.jobId
   const pending = live && await readOptional(decisionFile(state,run.task)).catch(() => null)
   const {id,attemptId,step,status,stage,attempt,blocks,usage} = snapshot
-  const directory = await factoryDirectory(state).catch(() => null)
+  const directory = await factoryDirectory(state,run).catch(() => null)
   const [{evidence,history},previous,request] = await Promise.all([
     factoryJournal(directory,id),previousFactoryRequests(directory,run,id),readFactoryRequest(directory,id),
   ])

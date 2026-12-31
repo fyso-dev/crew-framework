@@ -70,6 +70,11 @@ const projectTools = (taskStatusLabels,policy,etendo) => [
     inputSchema:object({flow:{type:'string'}, task:etendo ? {...ticketProperty,pattern:'^ETP-[0-9]+$'} : {type:'string'},
       board:object({ref:{type:'string',description:'owner/repository#number'},itemId:{type:'string',description:'GitHub Projects item ID (PVTI_...)'},type:{type:'string',enum:['Issue','PullRequest']}},['ref','itemId','type']),
       prompt:{type:'string', maxLength:1800}, model:{type:'string'}}, ['flow','task','prompt',...(policy?.requireBoard ? ['board'] : [])])},
+  ...(etendo ? [{name:'crew_start_ticket',
+    description:'Start a native Factory flow for an explicit Etendo ticket. Creates or reuses its worktree and returns the existing run on repeated calls. Use only when the owner requests a launch. The plan still requires human approval.',
+    inputSchema:object({ticket:ticketProperty,flow:{type:'string'},repository:{type:'string'},
+      prompt:{type:'string',maxLength:1800},
+      board:object({ref:{type:'string'},itemId:{type:'string'},type:{type:'string',enum:['Issue','PullRequest']}},['ref','itemId','type'])},['ticket'])}] : []),
   {name:'crew_retry_flow', description:'Retry only on explicit user instruction for this task. Check ui_snapshot.flows for canRetry and the current attemptId. Never retry automatically.',
     inputSchema:object({task:{type:'string'},attemptId:{type:'string'},confirmed:{type:'boolean',enum:[true],description:'True only when the user explicitly requested this retry.'}},['task','attemptId','confirmed'])},
   ...(etendo ? [{name:'crew_recover_flow',
@@ -557,9 +562,15 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           const {requirement,issue,flow,model} = args
           return text(await newTask({workspace,state,requirement,issue,flow,model,continue:args.continue,adapters,env}))
         }
+        if (name === 'crew_start_ticket') {
+          if (!etendo || mode !== 'operator') return fail('Etendo operator required')
+          const {startEtendoTicket} = await import('./start-ticket.mjs')
+          const {ticket,flow,repository,prompt,board} = args
+          return text(await startEtendoTicket({workspace,state,env,ticket,flow,repository,prompt,board}))
+        }
         if (name === 'crew_start_flow' || name === 'crew_save_flow') {
           if (mode !== 'operator') return fail('Operator required')
-          const {startFlow, saveFlow} = await import('./flows.mjs')
+          const {flowTemplates,startFlow,saveFlow} = await import('./flows.mjs')
           if (name === 'crew_save_flow') {
             const {after} = args
             if (after !== undefined && !validAfter(after)) return fail('Invalid completion roles')

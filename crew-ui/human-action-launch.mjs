@@ -68,8 +68,12 @@ export async function launchHumanAction(input,authority) {
     return launchProjectSession({adapters:await reservedAdapters({etendo, env}), workspace:root, state, project:workspaceId(root), session:name, prompt, agent, model, resume:false, env,
       expectedTarget, chatIds:await chatSessions(state, root, name)})
   }
-  const {startFlow} = await import('./flows.mjs')
+  const {flowTemplates,startFlow} = await import('./flows.mjs')
   const {flow, task, prompt, model, board} = payload
+  if (etendo && (await flowTemplates(state))[flow]?.some(step => step.engine === 'factory')) {
+    const {startEtendoTicket} = await import('./start-ticket.mjs')
+    return startEtendoTicket({workspace:root,state,env,ticket:task,flow,prompt,model,board,expectedVersion:browser?.flowVersion})
+  }
   return startFlow({workspace:root,state,etendo,flow,task,prompt,expectedVersion:browser?.flowVersion,
     ...(model !== undefined ? {model} : {}), ...(board !== undefined ? {board} : {})})
 }

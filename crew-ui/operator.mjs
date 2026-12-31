@@ -24,12 +24,13 @@ export const identityPattern = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/
 export const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export const maxText = 4000
 const scheduleTools = ['mcp__crew__crew_schedule_current', 'mcp__crew__crew_schedule_new']
+const factoryStartTool = 'mcp__crew__crew_start_ticket'
 const flowTools = ['mcp__crew__crew_start_flow','mcp__crew__crew_save_flow','mcp__crew__crew_retry_flow']
 const etendoRecoveryTool = 'mcp__crew__crew_recover_flow'
 /** The only human-action capability an agent has: queue one proposal. There is no approve, run or reject tool. */
 export const humanActionTool = 'mcp__crew__human_action_propose'
 const baseTools = ['mcp__crew__crew_status', ...flowTools, 'mcp__crew__ui_snapshot', 'mcp__crew__ui_select_ticket', 'mcp__crew__ui_select_session', 'mcp__crew__ui_set_live', 'mcp__crew__ui_set_task_status', humanActionTool]
-const taskTools = ['mcp__crew__crew_start_session', 'mcp__crew__crew_continue_session', 'mcp__crew__crew_create_worktree', 'mcp__crew__crew_relocate_session', 'mcp__crew__crew_read_session', 'mcp__crew__crew_clear_stale_task']
+const taskTools = ['mcp__crew__crew_start_session', 'mcp__crew__crew_continue_session', 'mcp__crew__crew_create_worktree',factoryStartTool, 'mcp__crew__crew_relocate_session', 'mcp__crew__crew_read_session', 'mcp__crew__crew_clear_stale_task']
 /** Tools the operator may call: ticket development tools exist only in Etendo projects. */
 const projectSessionTools = ['mcp__crew__crew_start_project_session', 'mcp__crew__crew_continue_project_session']
 export const boardSnapshotTool = 'mcp__crew__crew_board_snapshot'
@@ -49,7 +50,7 @@ export const crewToolList = (etendo, board = false, scope = 'thread', design = f
 ]
 export const crewTools = crewToolList(true)
 /** Management tools for Crew process sessions (crew-steward, crew-improve): no page control and no way to create worktrees or start ticket sessions. */
-const stewardExcluded = [...flowTools, etendoRecoveryTool, 'mcp__crew__crew_create_worktree', 'mcp__crew__crew_start_session']
+const stewardExcluded = [...flowTools,factoryStartTool, etendoRecoveryTool, 'mcp__crew__crew_create_worktree', 'mcp__crew__crew_start_session']
 export const stewardToolList = etendo => crewToolList(etendo).filter(name => !name.startsWith('mcp__crew__ui_') && !stewardExcluded.includes(name))
 export const modelPattern = /^(?:opus|sonnet|haiku|fable|claude-[a-z0-9][a-z0-9.-]{0,60})$/
 // A visible page sends a heartbeat every 30 s. Allow 15 s for timer drift.
@@ -762,6 +763,7 @@ function operatorPrompt({goal, previous, legacy, tools, statusUrl}) {
     pageHelp,
     statusUrl && 'For authorized project status updates, publish the full Markdown with crew_publish_project_status and share the returned link as [Ver estado del proyecto](URL). Report human actions, operator work, dependencies and recently resolved work. Include the time of source verification, identify stale evidence, and link actions and PRs with absolute URLs. The status page is ' + statusUrl + '. Link actions by replacing its hash with #view=actions&action=FULL_UUID.',
     tools.includes(newTaskTool) && 'When the user asks to start a task from a new requirement, use crew_new_task with their text. It creates an issue in the tracker, so only on their request. If it fails or times out, repeat the identical call. If it names an unfinished request, finish that one with "continue"; never reword a requirement to get around it.',
+    etendo && tools.includes(factoryStartTool) && 'For Etendo Factory tickets, use crew_start_ticket. It creates or reuses the ticket worktree, dispatches Factory and returns the run link. Ask for a repository only when the project cannot resolve it.',
     etendo && 'For authorized new flows use crew_start_flow via MCP. Dagu starts on demand. Runs without .dagu are legacy. Check ui_snapshot.flowEngine (view=flows) and .crew/board-state.md. Preview crew_recover_flow first. Confirm the exact SHA only on owner request. Never use direct commands for scheduling, approvals or retries.',
     ticket ? 'Page selection (context, never a default target): ' + ticket + '.' : 'No ticket is selected.',
     etendo ? 'Require explicit ETP-n and ready worktree. Never publish from a flow. Diagnose via crew_status and crew_read_session. Preview worktree creation and stale lock release (dry_run=true) or relocation (apply=false). Confirm before applying.' :

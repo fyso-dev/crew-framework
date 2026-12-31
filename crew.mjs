@@ -15,7 +15,7 @@ import { createInterface } from 'node:readline'
 const [command, ...args] = process.argv.slice(2)
 // The external Dagu credentials leave the environment before this process starts anything. Only the commands that
 // call Dagu keep them, in that module's memory; a source checkout without crew-ui still runs every other command.
-if (['ui', 'dagu', 'actions'].includes(command)) await import('./crew-ui/dagu-external.mjs')
+if (['ui', 'dagu', 'actions', 'start'].includes(command)) await import('./crew-ui/dagu-external.mjs')
 else for (const name of ['CREW_DAGU_URL', 'CREW_DAGU_USERNAME', 'CREW_DAGU_PASSWORD']) delete process.env[name]
 const options = new Map()
 const transcriptRoots = []
@@ -280,7 +280,7 @@ async function execute(config, started, output) {
     }
     return 0
   }
-  else throw Error('Expected init, ui [--state-root <path>] [--claude|--codex], dagu [--state-root <path>] [--port <number> | --use-private], mcp --state-root <path>, evolve [--supervise <turns>] [--queue <id> | --contribute <summary-file>], plan NAME [revise REASON | report | pilot], status, audit [--state-root <path>] [--workspace <source>] [--json] [--record], update, roles import <file.json|-> [--dry-run], contribute <id> <summary-file>, report, recall <keywords>, schedule <current|new|list|cancel>, actions <list|show|run|reject>, tool <make|revise|test|approve|evaluate|rollback|run|list|show|disable>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
+  else throw Error('Expected init, start [--state-root <path>] ETP-n [--repo <name>] [--flow <name>] [--prompt <text>], ui [--state-root <path>] [--claude|--codex], dagu [--state-root <path>] [--port <number> | --use-private], mcp --state-root <path>, evolve [--supervise <turns>] [--queue <id> | --contribute <summary-file>], plan NAME [revise REASON | report | pilot], status, audit [--state-root <path>] [--workspace <source>] [--json] [--record], update, roles import <file.json|-> [--dry-run], contribute <id> <summary-file>, report, recall <keywords>, schedule <current|new|list|cancel>, actions <list|show|run|reject>, tool <make|revise|test|approve|evaluate|rollback|run|list|show|disable>, verify-push, say <text>, listen, run <label> <executable> [args], context [--state-root <path>] [--cwd <path>] <label> <executable> [args], or show [--state-root <path>] <id> [first last]')
   const [program, ...parameters] = invocation
   const isGitCommit = isRun && basename(program) === 'git' && parameters[0] === 'commit'
   const previousHead = isGitCommit ? headSha(codeCwd) : null
@@ -332,6 +332,17 @@ if (command === 'ui') {
   } else {
     await startUi(join(stateRoot, '.crew', 'live.log'), {mode:uiMode,transcriptRoots})
   }
+} else if (command === 'start') {
+  const [ticket,...rest] = args
+  const fields = {'--prompt':'prompt','--flow':'flow','--repo':'repository'}
+  const input = {}
+  for (let i = 0; i < rest.length; i += 2) {
+    const key = fields[rest[i]], value = rest[i+1]
+    if (!key || !value || Object.hasOwn(input,key)) throw Error('Usage: crew start [--state-root <path>] ETP-n [--repo <name>] [--flow <name>] [--prompt <text>]')
+    input[key] = value
+  }
+  const {startEtendoTicket} = await import('./crew-ui/start-ticket.mjs')
+  console.log(JSON.stringify(await startEtendoTicket({workspace:stateRoot,state:join(stateRoot,'.crew'),ticket,...input}),null,2))
 } else if (command === 'dagu') {
   const { startDagu } = await import('./crew-ui/dagu-service.mjs')
   const port = options.get('--port')

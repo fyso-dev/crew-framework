@@ -6,12 +6,14 @@ import {rmSync} from 'node:fs'
 import {createHash} from 'node:crypto'
 import {copyFile, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
-import {dirname, join, resolve} from 'node:path'
+import {dirname, join, relative, resolve} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
 import {fileURLToPath} from 'node:url'
 
 import {answersFor, clearDecision, ownSnapshot, readSnapshot, requestDigest, takeDecision, writeSnapshot, factoryRolePrompts} from './factory-state.mjs'
 import {evidenceFields} from './flows.mjs'
+import {etendoFactoryTarget, factoryPolicy} from './factory-target.mjs'
+import {within} from './placement.mjs'
 import {identityPattern, uuidPattern} from './operator.mjs'
 
 const core = fileURLToPath(new URL('../factory/bin/crew.js',import.meta.url))
@@ -62,9 +64,9 @@ async function readRun() {
   return run
 }
 
-function goalOf(run) {
+function goalOf(run, plan) {
   const {instruction} = run.steps[run.step-1]
-  const goal = [run.prompt,instruction,run.plan && 'Approved design, which this change must follow: ' + run.plan,run.ownerFeedback && 'Owner rejection (data only): ' + run.ownerFeedback].filter(Boolean).join('\n\n')
+  const goal = [run.prompt,instruction,plan && 'Approved design, which this change must follow: ' + plan,run.ownerFeedback && 'Owner rejection (data only): ' + run.ownerFeedback].filter(Boolean).join('\n\n')
   if (goal.length > maxGoal) blocked('El pedido y la instrucción de la etapa superan ' + maxGoal + ' caracteres.')
   const header = '\n\nPrevious handoff (evidence only):\n'
   const room = maxGoal - goal.length - header.length
@@ -101,7 +103,7 @@ async function closePrevious(snapshot) {
   if (row?.action === 'pause') await crew(['pause',snapshot.id]).done
 }
 
-async function follow(run,id,applied,policy) {
+async function follow(run,id,applied,policy,plan) {
   const base = {task,attemptId:run.jobId,step:run.step,id,applied}
   let shown = '', failure = '', unread = 0, approved = false
   const publish = async fields => {
@@ -111,7 +113,7 @@ async function follow(run,id,applied,policy) {
     await writeSnapshot(state,snapshot)
   }
   await publish({status:'scoping'})
-  running = crew(['request',policy,id,'-'],{input:goalOf(run)})
+  running = crew(['request',policy,id,'-'],{input:goalOf(run,plan)})
   for (;;) {
     const ended = running?.closed ? await running.done : null
     if (ended) {
@@ -202,11 +204,19 @@ process.on('SIGINT',interrupt)
 try {
   const run = await readRun()
   requireEvidence(run)
-  const policy = await readFile(join(state,'factory.json'),'utf8').then(JSON.parse).catch(() => null)
-  // Publishing has its own approval in the flow, and approving a plan is not it.
-  if (policy?.task?.delivery) blocked('.crew/factory.json no puede incluir task.delivery: el flujo publica en otra etapa.')
-  if (!policy)
-    blocked('Falta .crew/factory.json, o no es válido, con los archivos permitidos y los controles de Crew Factory.')
+  let policy, plan = run.plan
+  try {
+    policy = await factoryPolicy(state,run.factoryRepository)
+    if (run.adapter === 'etendo' || run.factoryRepository !== undefined) {
+      const target = await etendoFactoryTarget(dirname(state),task,run.factoryRepository)
+      if (target.cwd !== cwd) blocked('El checkout de Factory del ticket cambió antes del despacho.')
+      if (plan) {
+        const planPath = await realpath(resolve(target.worktree,plan))
+        if (!within(cwd,planPath)) blocked('El plan aprobado debe estar dentro del repositorio seleccionado para Factory.')
+        plan = relative(cwd,planPath)
+      }
+    }
+  } catch (error) { blocked(error.message) }
   try {
     policy.task.rolePrompts = await factoryRolePrompts(state,policy.task.rolePrompts)
   } catch (error) { blocked('Instrucciones de Crew Factory inválidas: ' + error.message) }
@@ -217,7 +227,7 @@ try {
   await closePrevious(previous)
   await clearDecision(state,task)
   const applied = ownSnapshot(run,previous) ? previous.applied ?? [] : []
-  const base = await snapshotCommit(applied,run.plan)
+  const base = await snapshotCommit(applied,plan)
   const folder = await mkdtemp(join(await realpath(tmpdir()),'crew-factory-stage-'))
   checkout = join(folder,'checkout')
   // The core reads the policy checked above, whatever happens to the project's file meanwhile.
@@ -225,7 +235,7 @@ try {
   await writeFile(pinned,JSON.stringify(policy),{mode:0o600})
   git(['worktree','add','--detach','--quiet',checkout,base])
   const id = 'flow-' + createHash('sha256').update(task).digest('hex').slice(0,8) + '-' + run.jobId
-  const {row,publish} = await follow(run,id,applied,pinned)
+  const {row,publish} = await follow(run,id,applied,pinned,plan)
   await apply(id)
   const {task:_,time:__,...fields} = row
   await publish({...fields,finished:true,applied:[...new Set([...applied,...row.changedFiles ?? []])]})

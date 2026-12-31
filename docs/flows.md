@@ -68,7 +68,7 @@ A code stage can hand its work to [Crew Factory](../factory/README.md), the deve
 }
 ```
 
-`engine` is pinned with the run. It cannot be combined with `model` or `interactive`, or used by the supervisor, and only the generic adapter runs it. The other stages, the queue, Dagu, receipts and history work as usual. `crew_save_flow` accepts the field.
+`engine` is pinned with the run. It cannot be combined with `model` or `interactive`, or used by the supervisor, and it runs through the generic adapter or a validated Etendo ticket checkout. The other stages, the queue, Dagu, receipts and history work as usual. `crew_save_flow` accepts the field.
 
 The project needs Git, with the workspace as the root of the repository, the `codex` command signed in, and `.crew/factory.json` with the files Factory may change and the checks it must pass:
 
@@ -91,6 +91,23 @@ request starts. The Factory rules and the approved task scope still apply.
 Set `task.persistCodexSessions: true` in `.crew/factory.json` to keep Codex
 conversations and open them from the task. This applies to new requests.
 The default is ephemeral. Claude continues to run without session persistence.
+
+For Etendo, call `crew_start_ticket` from the operator, or use
+`crew start ETP-1234 --repo schema-forge --prompt "Verified ticket requirements"`
+from the initialized Etendo workspace. The command returns the Flujos URL and
+reuses an existing ticket run. It calls the workspace's `bin/worktree` when
+the ticket worktree is missing. The same operation is available to confirmed
+Factory flow launches from the page. A supplied prompt is required if the
+worktree has no short verified ticket brief.
+
+For a multi-repository Etendo workspace, configure `defaultFlow`,
+`defaultRepository` and a `repositories` map in `.crew/factory.json`.
+Each map entry has the same `task` policy shown above. Supported keys are
+`core`, `schema-forge`, `schema_forge_core` and
+`modules/com.etendoerp.go`. The selected checkout is pinned to the run.
+An ambiguous repository or template must be selected explicitly. The
+project workflow policy still decides which template and evidence it accepts.
+Factory cannot replace a strict stage that requires artifacts it cannot supply.
 
 The policy cannot include `task.delivery`: approving a plan is not a permission to publish.
 
