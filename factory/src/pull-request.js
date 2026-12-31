@@ -8,8 +8,8 @@ import {
   requireOriginalMode, reserveCommit, verifyCommit,
 } from './delivery.js'
 import { events } from './events.js'
-import { api, git, networkEnv, PushHookError, pushCandidate, pushOrigin } from './github.js'
-import { commitWithHooks } from './hook-commit.js'
+import { api, git, networkEnv, PushHookError, PushHookTimeout, pushCandidate, pushOrigin } from './github.js'
+import { commitWithHooks, removeCommitRepository } from './hook-commit.js'
 import { IssueScopeError, resolveFiles } from './issue-scope.js'
 import { runState } from './run-state.js'
 
@@ -19,7 +19,7 @@ const fetchTimeout = 120_000
 const networkTimeout = 30_000
 const maxCriteria = 12
 const maxTitle = 256
-const policyFields = ['repository', 'push', 'commitTitle', 'criteria', 'protectedBranches', 'commitHooks']
+const policyFields = ['repository', 'push', 'commitTitle', 'criteria', 'protectedBranches', 'commitHooks', 'prePush']
 const longLived = ['main', 'master']
 
 function fail(message) {
@@ -33,7 +33,7 @@ export function validatePullRequestPolicy(value) {
   if (!isRecord(value)) fail('debe ser un objeto')
   const unknown = Object.keys(value).filter(key => !policyFields.includes(key))
   if (unknown.length) fail('campos desconocidos: ' + unknown.join(', '))
-  const { repository, push = false, commitTitle, criteria, protectedBranches, commitHooks } = value
+  const { repository, push = false, commitTitle, criteria, protectedBranches, commitHooks, prePush } = value
   if (typeof repository !== 'string' || /\s/.test(repository) ||
       !/^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?\/[a-z\d_.-]{1,100}$/i.test(repository) ||
       ['/..', '/.'].some(suffix => repository.endsWith(suffix))) {
@@ -42,6 +42,8 @@ export function validatePullRequestPolicy(value) {
   if (typeof push !== 'boolean') fail('push debe ser booleano')
   if (commitHooks !== undefined && typeof commitHooks !== 'boolean') fail('commitHooks debe ser booleano')
   if (commitHooks && !push) fail('commitHooks requiere push: true')
+  if (prePush !== undefined && prePush !== 'ci') fail('prePush solo admite "ci"')
+  if (prePush && !push) fail('prePush requiere push: true')
   if (commitTitle === undefined) {
     if (push) fail('commitTitle es obligatorio con push: true')
   } else if (!isLine(commitTitle) || commitTitle.length > maxTitle) {
@@ -60,6 +62,7 @@ export function validatePullRequestPolicy(value) {
     criteria: criteria.map(criterion => criterion.trim()),
     ...(protectedBranches !== undefined && { protectedBranches: [...protectedBranches] }),
     ...(commitHooks !== undefined && { commitHooks }),
+    ...(prePush !== undefined && { prePush }),
   }
 }
 
@@ -281,6 +284,7 @@ function published(root, pullRequest, sha) {
 }
 
 const moved = 'La rama del PR cambió en el remoto. No se sobrescribió.'
+export const delegatedPrePush = 'El hook pre-push no se ejecutó: se delegó al CI del PR.'
 
 // Adds the approved fixes to the pull request branch as one commit on its
 // validated head. The branch only advances: its history is never rewritten.
@@ -298,6 +302,13 @@ export async function publishToPullRequest({ root, state, save, log, control }) 
   }
   const history = events(runs, task.id)
   requireApproval(history, state)
+  // A commit of hooks that was cut short leaves its private repository behind.
+  removeCommitRepository(root, task.id)
+  const delegated = pullRequest.prePush === 'ci'
+  const publishedHead = sha => log({
+    type: 'pr-head-verified', sha, branch: source.branch,
+    ...(delegated && { prePush: 'ci', message: delegatedPrePush }),
+  })
   const identity = {
     candidate, run: task.id, target: { repository, branch: source.branch, number: source.number },
   }
@@ -307,7 +318,7 @@ export async function publishToPullRequest({ root, state, save, log, control }) 
     verifyCommit(root, saved.sha, candidate)
     // The send can have arrived before Crew recorded it.
     if (published(root, pullRequest, saved.sha)) {
-      log({ type: 'pr-head-verified', sha: saved.sha, branch: source.branch })
+      publishedHead(saved.sha)
       return
     }
   }
@@ -330,7 +341,7 @@ export async function publishToPullRequest({ root, state, save, log, control }) 
   let hooked
   if (pullRequest.commitHooks && !saved && !hasReservation(root, identity)) {
     ({ sha: hooked, expected } = await commitWithHooks(
-      { root, workspace, expected, head: source.head, title: commitTitle, control }))
+      { root, workspace, expected, head: source.head, title: commitTitle, run: task.id, control }))
   }
   const { sha } = saved ?? reserveCommit(root, workspace, identity, undefined, history, () => {
     const commit = hooked ?? buildCommit(root, workspace, candidate, expected.files, commitTitle)
@@ -346,12 +357,18 @@ export async function publishToPullRequest({ root, state, save, log, control }) 
   // The checks can take long enough for someone to push.
   requireSamePR()
   verifyCandidate()
+  if (delegated) log({ type: 'pre-push-delegated', sha, branch: source.branch, message: delegatedPrePush })
   try {
     pushCandidate(root, { repository, branch: source.branch }, null, sha, `
 import { assertUnchanged } from ${JSON.stringify(new URL('./delivery.js', import.meta.url).href)}
 assertUnchanged(...${JSON.stringify([resolve(root), workspace, expected])})
-`, source.head)
+`, source.head, { delegated })
   } catch (error) {
+    if (error instanceof PushHookTimeout) {
+      // The policy is pinned in the run, so the option only applies to a new validation.
+      throw new PushHookError(error.message + ' Si el CI del PR ejecuta esa misma validación, inicia otra con ' +
+        'task.pullRequest.prePush: "ci" en la política.')
+    }
     if (error instanceof PushHookError) throw error
     if (!published(root, pullRequest, sha)) {
       if (remoteHead(root, pullRequest) !== source.head) throw new Error(moved)
@@ -359,5 +376,5 @@ assertUnchanged(...${JSON.stringify([resolve(root), workspace, expected])})
     }
   }
   if (!published(root, pullRequest, sha)) throw new Error('El envío no publicó el commit en la rama del PR')
-  log({ type: 'pr-head-verified', sha, branch: source.branch })
+  publishedHead(sha)
 }

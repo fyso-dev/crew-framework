@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -22,8 +22,9 @@ function command(cwd, program, args, options, error) {
     return execFileSync(program, args, {
       cwd, stdio: ['pipe', 'pipe', 'pipe'], encoding: 'utf8', ...options,
     }).trimEnd()
-  } catch {
-    throw new Error(error)
+  } catch (cause) {
+    // Only the fact of a timeout is kept: the output of the command can hold secrets.
+    throw Object.assign(new Error(error), { timedOut: cause.code === 'ETIMEDOUT' })
   }
 }
 
@@ -63,10 +64,36 @@ export function remoteRefs(root, { repository, base, branch }, parent, sha, prev
 }
 
 export class PushHookError extends Error {}
+export class PushHookTimeout extends PushHookError {}
+
+// The time limit signals git alone, so what its pre-push started is still running.
+function stopHook(pid, wrapper) {
+  try {
+    const rows = execFileSync('/bin/ps', ['-ww', '-ax', '-o', 'pid=,ppid=,command='],
+      { encoding: 'utf8', timeout: 10_000, maxBuffer: 16 * 1024 * 1024 })
+      .split('\n').map(row => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(row)?.slice(1)).filter(Boolean)
+    // The process has to still be the hook that Crew wrote.
+    if (!rows.some(([id, , line]) => Number(id) === pid && line.includes(wrapper))) return
+    const tree = [pid]
+    for (const parent of tree) for (const [id, ppid] of rows) if (Number(ppid) === parent) tree.push(Number(id))
+    for (const id of tree) {
+      try {
+        process.kill(id, 'SIGKILL')
+      } catch {
+        // It already ended.
+      }
+    }
+  } catch {
+    // Without the process table nothing is safe to stop.
+  }
+}
 
 // With a null parent the base is not pinned: an existing pull request is published
 // while other work moves its base. The expected old head is enforced either way.
-export function pushCandidate(root, { base, branch, repository }, parent, sha, verifyCandidate, previous) {
+// delegated: the policy leaves the gate of the pre-push of the repository to CI. The
+// checks of Crew, which run in the same hook, stay.
+export function pushCandidate(root, { base, branch, repository }, parent, sha, verifyCandidate, previous,
+  { delegated = false } = {}) {
   const origin = pushOrigin(root, repository)
   const originalHook = git(root, ['rev-parse', '--path-format=absolute', '--git-path', 'hooks/pre-push'])
   const gitContext = ['PATH', ...git(root, ['rev-parse', '--local-env-vars']).split('\n')]
@@ -92,6 +119,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   [ "$remote_sha" = "$CREW_PUSH_OLD_SHA" ] || exit 1
 done < "$CREW_PUSH_INPUT"
 if [ -x "$CREW_PUSH_HOOK" ]; then
+  echo $$ > "$CREW_PUSH_HOOK_RUNNING" || exit 1
   (
     if [ "\${CREW_GIT_CONFIG_PARAMETERS+x}" ]; then
       export GIT_CONFIG_PARAMETERS="$CREW_GIT_CONFIG_PARAMETERS"
@@ -100,6 +128,7 @@ if [ -x "$CREW_PUSH_HOOK" ]; then
     fi
     "$CREW_PUSH_HOOK" "$@" < "$CREW_PUSH_INPUT"
   ) || { : > "$CREW_PUSH_REJECTED"; exit 1; }
+  rm "$CREW_PUSH_HOOK_RUNNING" || exit 1
 fi
 verify_candidate() {
   : > "$CREW_PUSH_VERIFICATION_FAILED" || exit 1
@@ -125,6 +154,7 @@ verify_base "$2"
 `, { mode: 0o700 })
     const ref = 'refs/heads/' + branch
     const rejected = join(directory, 'rejected')
+    const running = join(directory, 'hook-running')
     const verificationFailed = join(directory, 'verification-failed')
     try {
       git(root, ['-c', 'core.hooksPath=' + directory,
@@ -134,7 +164,8 @@ verify_base "$2"
         env: { ...networkEnv(),
           CREW_PUSH_SHA: sha, CREW_PUSH_OLD_SHA: previous ?? '0'.repeat(sha.length), CREW_PUSH_REF: ref, CREW_PUSH_ORIGIN: origin,
           CREW_PUSH_BASE_REF: parent === null ? '' : 'refs/heads/' + base, CREW_PUSH_PARENT: parent ?? '',
-          CREW_PUSH_INPUT: join(directory, 'input'), CREW_PUSH_HOOK: originalHook,
+          CREW_PUSH_INPUT: join(directory, 'input'), CREW_PUSH_HOOK: delegated ? '' : originalHook,
+          CREW_PUSH_HOOK_RUNNING: running,
           CREW_PUSH_REJECTED: rejected, CREW_GIT_CONFIG_PARAMETERS: process.env.GIT_CONFIG_PARAMETERS,
           CREW_PUSH_NODE: process.execPath, CREW_PUSH_VERIFIER: verifier,
           CREW_PUSH_GIT_CONTEXT: JSON.stringify(gitContext),
@@ -145,6 +176,11 @@ verify_base "$2"
       if (existsSync(rejected)) throw new PushHookError('Configured pre-push hook rejected delivery')
       if (existsSync(verificationFailed)) throw new PushHookError('El candidato aprobado no pasó la verificación previa al envío')
       if (existsSync(verificationFailed + '.base')) throw new PushHookError('La base remota no coincide con el commit padre fijado o no se pudo verificar')
+      if (error.timedOut && existsSync(running)) {
+        stopHook(Number(readFileSync(running, 'utf8')), join(directory, 'pre-push'))
+        throw new PushHookTimeout('El pre-push local no terminó dentro de los ' + networkTimeout / 1000 +
+          ' segundos que tiene el envío, así que no se envió nada.')
+      }
       throw error
     }
   } finally {

@@ -312,7 +312,8 @@ try {
     if (!row.pullRequest.validated) blocked(named(run,'las correcciones aprobadas no se publicaron porque push está ' +
       'desactivado. Revísalas con crew patch ' + id + '.'))
     summary = 'PR #' + run.pullRequest + (row.pullRequest.pushed
-      ? ' corregido y publicado. Archivos: ' + files.replace(/\s+/g,' ').slice(0,600) + '.'
+      ? ' corregido y publicado. Archivos: ' + files.replace(/\s+/g,' ').slice(0,600) + '.' +
+        (row.pullRequest.prePush === 'ci' ? ' El hook pre-push no se ejecutó: se delegó al CI del PR.' : '')
       : ' validado sin cambios.') + ' ' + row.pullRequest.url
   }
   say(summary)

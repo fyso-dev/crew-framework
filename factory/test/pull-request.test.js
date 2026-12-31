@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
+import { captureDeliveryCandidate } from '../src/delivery.js'
+import { commitWithHooks } from '../src/hook-commit.js'
 import { validatePullRequestPolicy } from '../src/pull-request.js'
 import { branch, cli, pullRequestFixture } from '../test-support/pull-request.js'
 import { pullRequestPolicy } from '../test-support/flow.js'
@@ -331,6 +333,34 @@ test('a rejected push hook leaves the branch alone and publish retries the same 
   assert.equal(f.head(), sha)
 })
 
+test('prePush "ci" leaves the gate of the pre-push to CI, and says so', t => {
+  for (const [change, message] of [[{ prePush: 'skip' }, /solo admite "ci"/], [{ prePush: 'ci', push: false }, /push: true/]]) {
+    assert.throws(() => validatePullRequestPolicy({ ...pullRequestPolicy(), ...change }), message)
+  }
+  const f = fixable(t, { policy: policy => { policy.pullRequest.prePush = 'ci' } })
+  writeFileSync(join(f.root, '.git/hooks/pre-push'), '#!/bin/sh\n: > "$FLOW_TEST/pre-push-ran"\nexit 1\n', { mode: 0o755 })
+  const result = approve(f)
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  assert.equal(f.exists('pre-push-ran'), false)
+  assert.equal(f.remoteGit('show', f.head() + ':app.txt'), 'fixed')
+  assert.match(result.stdout, /pre-push-delegated[^\n]*se delegó al CI/)
+  assert.match(f.state().publication.reason, /se delegó al CI del PR/)
+  assert.equal(f.row().pullRequest.prePush, 'ci')
+})
+
+test('a pre-push cut off by the time limit is stopped, sends nothing and names the option', async t => {
+  const f = fixable(t)
+  const head = f.head()
+  writeFileSync(join(f.root, '.git/hooks/pre-push'),
+    '#!/bin/sh\nsleep 300 &\necho $! > "$FLOW_TEST/sleeper"\nwait\n', { mode: 0o755 })
+  // The same publication with a shorter time limit for the push.
+  const result = patchedApproval(f, `if (args?.includes('push')) options = { ...options, timeout: 20000 }`)
+  assert.equal(result.status, 1, result.stdout + result.stderr)
+  assert.match(f.row().reason, /pre-push local no terminó[^]*prePush: "ci"/)
+  assert.equal(f.head(), head)
+  await f.until(() => !alive(sleeper(f)))
+})
+
 // Kills Crew at a moment of the publication.
 const moments = {
   'before the send': "if (args?.includes('push')) die()",
@@ -339,22 +369,27 @@ const moments = {
     if (args?.includes('ls-remote') && fs.existsSync(dir + '/pushes') && state.includes('"publishing"')) die()`,
 }
 
-// Approves the fix in a process that kills itself at the given moment.
-function killedApproval(f, condition) {
-  const preload = join(f.temp, 'kill.cjs')
+// Approves the fix in a process where each synchronous command first passes through the given code.
+function patchedApproval(f, body) {
+  const preload = join(f.temp, 'patch.cjs')
   writeFileSync(preload, `
     const fs = require('node:fs')
     const child = require('node:child_process')
     const dir = ${JSON.stringify(f.temp)}
     const run = child.execFileSync
     const die = () => process.kill(process.pid, 'SIGKILL')
-    child.execFileSync = function (command, args) {
-      ${condition}
-      return run.apply(this, arguments)
+    child.execFileSync = function (command, args, options) {
+      ${body}
+      return run.call(this, command, args, options)
     }
     require('node:module').syncBuiltinESMExports()
   `)
-  const killed = spawnSync(process.execPath, ['--require', preload, cli, 'approve', 'pr'], { cwd: f.root, env: f.env, encoding: 'utf8' })
+  return spawnSync(process.execPath, ['--require', preload, cli, 'approve', 'pr'], { cwd: f.root, env: f.env, encoding: 'utf8' })
+}
+
+// Approves the fix in a process that kills itself at the given moment.
+function killedApproval(f, condition) {
+  const killed = patchedApproval(f, condition)
   assert.equal(killed.signal, 'SIGKILL', killed.stdout + killed.stderr)
 }
 
@@ -390,15 +425,22 @@ function hooked(t, hooks) {
     f.authorGit('push', '-q', 'origin', 'HEAD')
   }
   f.git('config', 'core.hooksPath', '.githooks')
+  f.git('config', 'hooks.marker', 'yes')
+  f.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
   f.script({ work: { arreglo: ['fixed'] } })
   assert.equal(f.request().status, 0)
   return f
 }
 
 // The proof binds the tree, and the stamp differs on every run. Like a formatter
-// with nothing to change, it also rewrites a file with the same content.
+// with nothing to change, it also rewrites a file with the same content. It reads the
+// configuration and the remote branches, and like the fixtures of a test suite it runs
+// git in a temporary directory without clearing the variables that git gave the hook.
 const stamping = {
   'pre-commit': 'echo run >> "$FLOW_TEST/hook-runs"\ncp app.txt copy && mv copy app.txt\n' +
+    '[ "$(git config hooks.marker)" = yes ] && git rev-parse -q --verify origin/main > /dev/null || exit 1\n' +
+    '(d=$(mktemp -d) && cd "$d" && git init -q && git config user.email fixture@test) || exit 1\n' +
+    'git branch from-a-hook\n' +
     'git write-tree > "$(git rev-parse --git-dir)/proof"\n',
   'commit-msg': '[ "$(cat "$(git rev-parse --git-dir)/proof")" = "$(git write-tree)" ] || exit 1\n' +
     'printf \'\\nHooks-Verified: %s %s\\n\' "$(git write-tree)" "$$" >> "$1"\n',
@@ -412,7 +454,7 @@ test('with commitHooks the correction is committed by the repository hooks with 
   const f = hooked(t, stamping)
   const head = f.head()
   const own = () => [f.git('rev-parse', 'HEAD'), f.git('symbolic-ref', 'HEAD'), f.git('status', '--porcelain'),
-    f.git('for-each-ref', 'refs/heads/main'), readFileSync(join(f.root, '.git/config'), 'utf8')]
+    f.git('ls-files', '--stage'), refs(f), readFileSync(join(f.root, '.git/config'), 'utf8')]
   const before = own()
   const result = approve(f)
   assert.equal(result.status, 0, result.stdout + result.stderr)
@@ -430,21 +472,38 @@ test('with commitHooks the correction is committed by the repository hooks with 
   assert.equal(f.git('-C', workspace.cwd, 'symbolic-ref', 'HEAD'), 'refs/heads/crew/pr')
   assert.equal(f.git('-C', workspace.cwd, 'rev-parse', 'HEAD'), head)
   assert.equal(f.git('worktree', 'list').split('\n').length, 2)
+  assert.deepEqual(privateRepositories(f), [])
 })
+
+const privateRepositories = f => readdirSync(join(f.root, '.git')).filter(name => name.startsWith('crew-commit-'))
+
+// The message says how to get the approved correction back, which HEAD does not hold.
+function restoresAsTold(f) {
+  const { reason } = f.row()
+  const [, command] = /ejecuta: (git -C .+? --worktree -- \.)/.exec(reason)
+  const [, added] = /borra lo que agregó el hook: '(.+?)'\./.exec(reason)
+  execFileSync('sh', ['-c', command], { env: f.env })
+  rmSync(join(f.state().workspace.cwd, added))
+  const retried = f.crew('publish', 'pr')
+  assert.equal(retried.status, 0, retried.stdout + retried.stderr)
+  assert.equal(f.remoteGit('show', f.head() + ':app.txt'), 'fixed')
+}
 
 const spoiled = [
   ['a hook fails', { 'pre-commit': 'echo "lint failed, token=abc123def456"\nexit 1\n' },
     /hooks[^]*lint failed, token=\[oculto\]/],
   ['a hook stages other content', { 'pre-commit': 'echo formatted > app.txt\ngit add app.txt\n' },
     /cambió el contenido del commit/],
-  ['a hook writes in the worktree', { 'pre-commit': 'echo formatted > app.txt\necho formatter ran\n' },
-    /modificó archivos del worktree[^]*formatter ran/],
+  ['a hook writes in the worktree', {
+    'pre-commit': '[ -f "$FLOW_TEST/formatted" ] && exit 0\n: > "$FLOW_TEST/formatted"\n' +
+      'echo formatted > app.txt\necho new > report\necho formatter ran\n',
+  }, /modificó archivos del worktree[^]*formatter ran/, restoresAsTold],
   ['a hook changes the title', { 'commit-msg': 'echo "Another title" > "$1"\n' }, /título/],
   ['there is no hook to run', {}, /no hay hooks/],
 ]
 
 test('with commitHooks nothing is published when the hooks fail, change the commit or do not exist', async t => {
-  for (const [name, hooks, reason] of spoiled) {
+  for (const [name, hooks, reason, then] of spoiled) {
     await t.test(name, t => {
       const f = hooked(t, hooks)
       const head = f.head()
@@ -457,8 +516,68 @@ test('with commitHooks nothing is published when the hooks fail, change the comm
       assert.equal(f.pushes(), 0)
       assert.equal(f.state().pullRequestDelivery, undefined)
       assert.equal(f.git('worktree', 'list').split('\n').length, 2)
+      assert.deepEqual(privateRepositories(f), [])
+      then?.(f)
     })
   }
+})
+
+// Waits forever the first time, in a child of its own as a test runner would.
+const stuck = { 'pre-commit': '[ -f "$FLOW_TEST/sleeper" ] && exit 0\nsleep 300 &\necho $! > "$FLOW_TEST/sleeper"\nwait\n' }
+
+const alive = pid => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+const sleeper = f => Number(readFileSync(join(f.temp, 'sleeper'), 'utf8'))
+const started = f => f.exists('sleeper') && sleeper(f) > 0
+
+test('hooks that are cancelled or killed publish nothing, leave no process and the next publication works', async t => {
+  for (const signal of ['SIGTERM', 'SIGKILL']) {
+    await t.test(signal, async t => {
+      const f = hooked(t, stuck)
+      const head = f.head()
+      const child = f.start('approve', 'pr')
+      await f.until(() => started(f), child)
+      child.kill(signal)
+      await child.exited
+      await f.until(() => !alive(sleeper(f)))
+      assert.equal(f.head(), head)
+      assert.equal(f.pushes(), 0)
+      assert.equal(f.git('worktree', 'list').split('\n').length, 2)
+      // A killed Crew cannot clean: the next publication does.
+      assert.equal(privateRepositories(f).length, signal === 'SIGKILL' ? 1 : 0)
+      if (signal === 'SIGTERM') assert.match(f.row().reason, /se canceló/)
+      const retried = f.crew('publish', 'pr')
+      assert.equal(retried.status, 0, retried.stdout + retried.stderr)
+      assert.deepEqual(privateRepositories(f), [])
+      assert.equal(f.pushes(), 1)
+    })
+  }
+})
+
+test('hooks that pass their time limit are stopped with everything they started', async t => {
+  const f = hooked(t, stuck)
+  const { workspace } = f.state()
+  f.git('config', 'user.name', 'Test')
+  f.git('config', 'user.email', 'test@example.test')
+  const config = readFileSync(join(f.root, '.git/config'), 'utf8')
+  writeFileSync(join(workspace.cwd, 'app.txt'), 'fixed')
+  // The hook reads where to write from the environment of the process.
+  process.env.FLOW_TEST = f.temp
+  t.after(() => delete process.env.FLOW_TEST)
+  await assert.rejects(commitWithHooks({
+    root: f.root, workspace, expected: captureDeliveryCandidate(f.root, workspace), head: workspace.base,
+    title: 'Fix it', run: 'pr', limit: 20_000, control: { signal: new AbortController().signal, setGroup() {} },
+  }), /superaron el límite[^]*No se publicó nada/)
+  await f.until(() => !alive(sleeper(f)))
+  assert.deepEqual(privateRepositories(f), [])
+  assert.equal(f.git('worktree', 'list').split('\n').length, 2)
+  assert.equal(readFileSync(join(f.root, '.git/config'), 'utf8'), config)
 })
 
 const reservation = f => readdirSync(join(f.root, '.git')).find(name => /^crew-delivery-.*\.json$/.test(name))
@@ -668,9 +787,9 @@ test('a branch that became protected, or whose protection cannot be read, is not
 
 // Git alone would accept both: the commit descends from an older head, and a deleted branch can be created.
 test('a branch rewound or deleted after the last check is not written by the push', async t => {
-  for (const name of ['rewound', 'deleted']) {
-    await t.test(name, t => {
-      const f = fixable(t)
+  for (const [name, prePush] of [['rewound'], ['deleted'], ['rewound', 'ci']]) {
+    await t.test(name + (prePush ? ' with the pre-push delegated' : ''), t => {
+      const f = fixable(t, prePush && { policy: policy => { policy.pullRequest.prePush = prePush } })
       const older = f.git('rev-parse', 'HEAD')
       const ref = 'refs/heads/' + branch
       writeFileSync(join(f.temp, 'before-push'),
