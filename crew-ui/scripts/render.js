@@ -33,15 +33,17 @@ function render(force = false) {
   }
   for (const event of sessionEvents) if (!flowTasks.has(taskKey(event.session))) noteStart(taskKey(event.session), event.time);
   const started = sessionStarts;
+  // Tasks the autopilot will take are rows too, before they have any event.
+  const queued = typeof autopilotQueued === 'function' ? autopilotQueued() : [];
   // The review queue and the task locks also name tickets that need attention, with or without events.
-  const keys = [...new Set([...sessionEvents].map(e => taskKey(e.session))
+  const named = [...new Set([...sessionEvents].map(e => taskKey(e.session))
     .concat(optimization.reports.map(report => taskKey(report.ticket)),
       (flows ?? []).filter(run => etendo || ['approval','waiting-ci','blocked','waiting-human'].includes(run.status) || ['stopping','stopped'].includes(run.status)).map(run => run.task),
       reviewQueue.filter(item => item.status === 'waiting').map(item => item.ticket),
-      taskLocks.filter(lock => lock.state === 'unknown').map(lock => lock.ticket)))]
+      taskLocks.filter(lock => lock.state === 'unknown').map(lock => lock.ticket), queued))]
     // What was archived stays out, whatever still names it; the selected one is listed.
-    .filter(key => key && (key === selected || !(hiddenSession(key) || closedTickets.has(key))))
-    .sort((a,b) => (started.get(b) ?? -Infinity) - (started.get(a) ?? -Infinity) || String(a).localeCompare(String(b)));
+    .filter(key => key && (key === selected || !(hiddenSession(key) || closedTickets.has(key))));
+  const keys = orderTickets(named,started,queued);
   if (sessionStartsDirty) {
     sessionStartsDirty = false;
     // Keep the newest 1000 so the stored copy stays small.
@@ -115,7 +117,8 @@ function render(force = false) {
   renderTicketPlacement(Boolean(inspectionContext.plan));
   document.querySelector('#heading').textContent = showProjectStatus ? 'Estado del proyecto' : showBoard ? 'Tablero' : showActions ? 'Acciones' : showFlows ? 'Flujos' : showImprove ? 'Mejora continua' : showProgress ? 'Seguimiento' : showCatalog ? 'Mi Crew' : showOptimization ? 'Token Saver' : showCosts ? 'Costos' : welcome ? 'Sesiones' : selected || 'Tu equipo está en marcha';
   const detail = document.querySelector('#heading-detail');
-  detail.textContent = detail.title = showSessions && selected ? boardItemTitle(taskKey(selected)) : '';
+  detail.textContent = detail.title = showSessions && selected ? boardItemTitle(taskKey(selected)) ||
+    (typeof autopilotTicket === 'function' && autopilotTicket(taskKey(selected))?.title) || '' : '';
   detail.hidden = !detail.textContent;
   document.querySelector('#lead').textContent = showProjectStatus || showBoard || showActions ? '' : showFlows ? flowGuideText().lead : showImprove ? 'Crew aprende de cada ticket: detecta lo que costó de más, propone un cambio chico y comprueba si ayudó.'
     : showProgress ? 'Cómo avanza cada ticket, paso a paso, y quién del equipo se encargó.'

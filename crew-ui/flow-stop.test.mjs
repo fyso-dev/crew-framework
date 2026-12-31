@@ -510,6 +510,8 @@ test('the ticket says it is stopped without saying that the reader did it', () =
     const flow = {status,reason:'',steps:[],step:1}
     assert.deepEqual([ticketStatus({flow}).label,ticketStatus({flow}).attention],[label,true])
     assert.equal(ticketNotice({flow,stageName:'Dev'}).title,label)
+    // A place the autopilot had listed for it says nothing any more.
+    assert.equal(ticketStatus({flow,autopilot:{position:1}}).label,label)
   }
 })
 
@@ -786,6 +788,16 @@ test('a second relaunch from another stage is refused instead of answered as don
   await assert.rejects(ask(1),refused(/already relaunched with these instructions from another stage/))
   assert.match(flowReason('This flow was already relaunched with these instructions from another stage'),/desde otra etapa/)
   assert.equal((await ask(2)).step,2)
+})
+
+test('a relaunched flow runs all its stages, also when its pull request had been merged elsewhere', async t => {
+  const p = await project(t)
+  await p.start()
+  await p.stop()
+  // What fix/flow-of-merged-pr leaves on a run so that it ends after its current stage.
+  await p.save({mergedOutside:{at:new Date().toISOString()}})
+  assert.equal((await p.relaunch()).status,'queued')
+  assert.equal((await p.run()).mergedOutside,undefined)
 })
 
 test('a process the agent left in its group is ended when it carries the conversation of the run', async t => {

@@ -1,6 +1,7 @@
 // ticket-notice:start
 function ticketInput(key,flow) {
   return {flow, locks:taskLocks.filter(lock => lock.ticket === key), queue:reviewQueue.find(item => item.ticket === key),
+    autopilot:typeof autopilotTicket === 'function' ? autopilotTicket(key) : undefined,
     taskStatus:taskStatus(key), taskLabel:taskStatusLabels[taskStatus(key)],
     steps:progressData.filter(ticket => taskKey(ticket.session) === key).flatMap(ticket => ticket.steps)};
 }

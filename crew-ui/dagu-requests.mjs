@@ -107,19 +107,19 @@ const operations = {
     const {authorizeFlowRetry} = await import('./flows.mjs')
     return authorizeFlowRetry({state,task,attemptId,reason,source:'supervisor',supervisor:caller.session})
   },
-  async retry({state, workspace, pid, args:{task, attemptId}}) {
+  async retry({state, workspace, pid, args:{task, attemptId, attended}}) {
     await operatorCaller(state,workspace,pid)
     const {retryFlow} = await import('./flows.mjs')
-    return retryFlow({state,task,attemptId,source:'operator'})
+    return retryFlow({state,task,attemptId,source:'operator',attended:attended === true})
   },
-  async recover({state, workspace, pid, args:{task, attemptId, confirmed, commit}}) {
+  async recover({state, workspace, pid, args:{task, attemptId, confirmed, commit, attended}}) {
     const {resolveCaller} = await import('./scheduler.mjs')
     const {recoveryCallerProblem} = await import('./flow-policy.mjs')
     const caller = await resolveCaller({state,pid})
     const problem = await recoveryCallerProblem({state,workspace,caller,task,confirmed,commit})
     if (problem) throw Error(problem)
     const {recoverFlow} = await import('./flows.mjs')
-    return recoverFlow({state,task,attemptId,confirmed,commit,source:'operator'})
+    return recoverFlow({state,task,attemptId,confirmed,commit,source:'operator',attended:attended === true})
   },
 }
 

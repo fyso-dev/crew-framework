@@ -834,12 +834,12 @@ export async function authorizeFlowRetry({state,task,attemptId,source,supervisor
   })
 }
 
-export async function retryFlow({state, task, attemptId, source, alone = false}) {
+export async function retryFlow({state, task, attemptId, source, alone = false, attended = false}) {
   if (!name(task) || !name(attemptId)) throw Error('Explicit task and attempt required')
   if (delegated(state)) {
     if (source !== 'operator')
       throw Error('This server does not hold the external Dagu settings. Retry from the Crew server that has them.')
-    return askServer(state,'retry',{task,attemptId})
+    return askServer(state,'retry',{task,attemptId,attended})
   }
   return withTaskClaim(state, task, async () => {
     const run = await read(file(state,task))
@@ -854,6 +854,7 @@ export async function retryFlow({state, task, attemptId, source, alone = false})
     const actor = ['ui','operator','mcp','autopilot'].includes(source) ? source : 'manual'
     if (recovery) {
       record(run,'exit-recovered',recovery.label + ' execution=' + recovery.execution,actor)
+      if (attended) run.timeline.at(-1).attended = true
       run.status = 'running'
       run.reason = ''
       run.retryAllowed = false
@@ -865,6 +866,7 @@ export async function retryFlow({state, task, attemptId, source, alone = false})
     if (ownerNote === undefined) delete run.ownerNote
     else run.ownerNote = ownerNote
     record(run, 'retry', run.reason, actor)
+    if (attended) run.timeline.at(-1).attended = true
     // The person was told the copy was lost. Their retry writes it again from the record.
     if (run.reason === lostStagePlan) {
       if (!await restoreStagePlan(state,run)) throw Error(lostStagePlan)
@@ -1398,8 +1400,12 @@ async function acceptOutput(state,run,receipt) {
   if (interactive && [...output,last].some(line => humanRecord.test(line)))
     return registerHumanWait(state,run,output,last,launch,receipt?.exit)
   if (!['CREW_RESULT: OK','CREW_RESULT: BLOCKED','CREW_RESULT: REJECTED'].includes(last) ||
-      output.some(line => line.trimStart().startsWith('CREW_RESULT:')))
+      output.some(line => line.trimStart().startsWith('CREW_RESULT:') && (run.policy?.strict || line !== last)))
     return stop(state,run,badResult,formatRetryable(run,[...output,last]))
+  // An agent may answer twice in one stage, such as when a background command ends after its report: without the
+  // strict policy, the same verdict every time is that verdict, and the report is what follows the one before.
+  output = output.reduce((reports,line) => line === last ? [...reports,[]] : (reports.at(-1).push(line),reports),[[]])
+    .findLast(report => report.some(part => part.trim())) ?? []
   if ((await taskView(state,[task])).taskStatuses[task] !== status) return stop(state, run, 'Task status changed')
   if (planned?.problem) return stop(state,run,planned.problem,true)
   const grant = run.grant
@@ -1905,7 +1911,7 @@ export async function restoreDesign({state,task,attemptId,person}) {
 
 // The autopilot names its unblock job by unit: the task of the flow, or that task without its round suffix.
 const unitOf = run => unit => run.task === unit ||
-  (run.task.startsWith(unit + '-r') && /^\d+$/.test(run.task.slice(unit.length + 2)))
+  (run.task.startsWith(unit + '-r') && /^\d{1,3}$/.test(run.task.slice(unit.length + 2)))
 
 // That job works on the task of the flow too, so no other agent may start on it until it ends.
 async function requireNoUnblockJob(state,run) {
@@ -2132,7 +2138,8 @@ export async function relaunchFlow({state,task,runId,from = 1,instruction,source
         (current !== status && taskRequireEvidence.includes(status) && !handoff.trim()))
       refuse('The project does not allow the task to move to that stage')
     const next = {...run,step:from,handoff,reason:'',retryAllowed:false}
-    for (const field of ['jobId','sessionId','blockedReport','needsApproval','ownerFeedback','stop'])
+    // mergedOutside (#168) would end the flow after one stage.
+    for (const field of ['jobId','sessionId','blockedReport','needsApproval','ownerFeedback','stop','mergedOutside'])
       delete next[field]
     if (from < run.step) delete next.evidence
     const planned = run.steps.findIndex(step => step.plan)
@@ -2695,10 +2702,10 @@ async function recoverySnapshot(state,task,attemptId) {
   return {run,commit,stages,operation:push ? 'record-published' : 'return-rejected'}
 }
 
-export async function recoverFlow({state,task,attemptId,confirmed=false,commit,source='operator'}) {
+export async function recoverFlow({state,task,attemptId,confirmed=false,commit,source='operator',attended=false}) {
   if (!name(task) || !/^ETP-[1-9]\d*$/.test(task) || !uuidPattern.test(attemptId) ||
       typeof confirmed !== 'boolean' || source !== 'operator') throw Error('Explicit Etendo task and operator attempt required')
-  if (delegated(state)) return askServer(state,'recover',{task,attemptId,confirmed,commit})
+  if (delegated(state)) return askServer(state,'recover',{task,attemptId,confirmed,commit,attended})
   return withTaskClaim(state,task,async () => {
     const snapshot = async () => recoverySnapshot(state,task,attemptId).catch(error => {
       if (error instanceof SyntaxError || error instanceof TypeError || error.path)
@@ -2724,6 +2731,7 @@ export async function recoverFlow({state,task,attemptId,confirmed=false,commit,s
     run.handoff = run.evidence.summary
     const rows = ' rows='+proof.approvalRows.join(',')
     record(run,operation,proof.pr+' '+commit+' execution='+execution+rows,source)
+    if (attended) run.timeline.at(-1).attended = true
     await finishStage(state,run,published ? 'CREW_RESULT: OK' : 'CREW_RESULT: REJECTED')
     return {...result,flow:view(await read(file(state,task)))}
   })

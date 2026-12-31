@@ -48,7 +48,7 @@ a.stage-step:focus-visible { outline-offset:-2px; }
 .stage-line li:is([data-status=approval],[data-status=approval-requested],[data-status=waiting-human],[data-status=waiting-ci],[data-status=interrupted]) :is(.stage-mark,.stage-name,.stage-state) { color:var(--fy-warn); }
 .stage-line li[data-status=pending] .stage-step { color:var(--fy-mute); font-weight:400; }
 /* Read aloud with the stage name; the mark and color already show it. */
-.stage-said { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+.stage-said, .autopilot-said { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 .stage-toggle { flex:none; }
 .stage-toggle::after { content:""; width:6px; height:6px; margin:0 2px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:translateY(-2px) rotate(45deg); }
 .stage-toggle[aria-expanded=true]::after { transform:translateY(1px) rotate(-135deg); }
@@ -179,6 +179,8 @@ a.stage-step:focus-visible { outline-offset:-2px; }
 .task-header-copy { flex:0 0 auto; min-width:0; }
 @keyframes queue-motion { to { transform:rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { #review-queue .queue-motion { animation:none; } }
+.busy-mark { display:inline-block; flex:none; width:12px; height:12px; margin-inline-end:6px; vertical-align:-2px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; animation:queue-motion .8s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .busy-mark { animation:none; } }
 #operator-chat { position:relative; overflow:visible; min-width:0; display:grid; grid-template-rows:auto auto auto minmax(0,1fr) auto auto auto auto; gap:8px; align-self:start; height:calc(calc(100 * var(--dvh)) - 120px); min-height:360px; }
 #project-nav { min-width:0; overflow-wrap:anywhere; }
 #project-nav > * { flex:none; min-width:0; }
