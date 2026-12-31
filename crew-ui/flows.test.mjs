@@ -851,6 +851,93 @@ test('a lost native push-back response cannot release the same return twice', as
   assert.equal(pushes().length,1)
 })
 
+const blockedByDagu = async (p,cause) => {
+  const run = await p.view()
+  assert.deepEqual([run.status,run.reason],['blocked','Dagu workflow state conflicts with Crew.'])
+  assert.deepEqual([run.timeline.at(-1).event,run.timeline.at(-1).cause],['blocked',cause])
+}
+
+// Reads Dagu hides the run for: one, or every re-read but the last.
+for (const reads of [1,4]) {
+  test('a run hidden for '+reads+' reads after a completion reaches the next step with one mutation',async t => {
+    const p = await project(t,[dev,review])
+    await startFlow(p.options)
+    await p.tick()
+    p.dagu.missingReadsAfterMutation = reads
+    await advanceFlows(p.state)
+    assert.equal(p.dagu.missingReads,0)
+    assert.equal((await p.view()).status,'queued')
+    assert.equal((await p.view()).step,2)
+    await p.tick()
+    assert.deepEqual(p.dispatched.map(job => job.target.agent),['developer','reviewer'])
+    assert.deepEqual(p.dagu.mutations,[{verb:'complete',nodeId:'stage_1',receipt:p.dispatched[0].id,iteration:0}])
+  })
+}
+
+test('a run hidden for one read after a push-back returns to the earlier step with one mutation',async t => {
+  const p = await project(t,[dev,{...review,onRejected:'dev'}])
+  await startFlow(p.options)
+  await p.tick()
+  await p.tick('REJECTED')
+  p.dagu.missingReadsAfterMutation = 1
+  await advanceFlows(p.state)
+  assert.equal(p.dagu.missingReads,0)
+  assert.equal((await p.view()).status,'queued')
+  assert.equal((await p.view()).step,1)
+  await p.tick()
+  assert.deepEqual(p.dispatched.map(job => job.target.agent),['developer','reviewer','developer'])
+  assert.deepEqual(p.dagu.mutations.filter(({verb}) => verb === 'push-back'),
+    [{verb:'push-back',nodeId:'stage_2',receipt:p.dispatched[1].id,iteration:0}])
+})
+
+test('a run hidden for one read while the checkpoint is verified is still launched',async t => {
+  const p = await project(t)
+  await startFlow(p.options)
+  p.dagu.missingReads = 1
+  await p.tick()
+  assert.equal(p.dagu.missingReads,0)
+  assert.equal(p.dispatched.length,1)
+  assert.equal((await p.view()).status,'queued')
+})
+
+test('a run Dagu keeps missing before a launch blocks the flow and launches nothing',async t => {
+  const p = await project(t)
+  await startFlow(p.options)
+  p.dagu.missingReads = Infinity
+  await p.tick()
+  await advanceFlows(p.state)
+  assert.deepEqual(p.dispatched,[])
+  assert.deepEqual(p.dagu.mutations,[])
+  await blockedByDagu(p,'Dagu no longer has the run')
+})
+
+test('a run Dagu keeps missing after a stage blocks the flow and completes nothing',async t => {
+  const p = await project(t,[dev,review])
+  await startFlow(p.options)
+  await p.tick()
+  p.dagu.missingReads = Infinity
+  await advanceFlows(p.state)
+  await p.tick()
+  assert.equal(p.dispatched.length,1)
+  assert.deepEqual(p.dagu.mutations,[])
+  assert.equal(p.dagu.starts.length,1)
+  assert.deepEqual((await listJobs(p.state)).filter(job => job.status === 'pending'),[])
+  await blockedByDagu(p,'Dagu no longer has the run')
+})
+
+test('a conflict keeps its cause and nothing Dagu answered',async t => {
+  const p = await project(t)
+  await startFlow(p.options)
+  await p.tick()
+  // The fixture's own hook restores the real fetch: another one here would put the simulator back after it.
+  const simulated = globalThis.fetch
+  globalThis.fetch = async () => Response.json({message:'private response body'},{status:403})
+  await advanceFlows(p.state)
+  globalThis.fetch = simulated
+  await blockedByDagu(p,'Dagu refused the workflow request')
+  assert.doesNotMatch(await readFile(join(p.state,'flows',task+'.json'),'utf8'),/private response body|127\.0\.0\.1|Basic /)
+})
+
 const crewCli = fileURLToPath(new URL('../crew.mjs',import.meta.url))
 
 async function isolatedNativeDagu(cleanup, workspace) {

@@ -131,10 +131,30 @@ function matchesStage(step, expected) {
     (rewindTo ? humanTask.pushBack?.rewindTo === rewindTo && receiptForm(humanTask.pushBack.form) : !humanTask.pushBack)
 }
 
+// Dagu 2.25.2 resumes a queued run through a new attempt whose status file is empty for a few milliseconds, and answers
+// 404 for a run that exists. A run is missing only once the 404 has repeated through these waits. Tests shorten them.
+export const missingRunWaits = [100, 250, 500, 1000]
+
+async function readEstablishedRun(connection, path) {
+  const read = () => request(connection, path, {allow:[404]})
+  let response = await read()
+  for (const wait of missingRunWaits) {
+    if (response !== allowedError) break
+    await delay(wait)
+    response = await read()
+  }
+  return response
+}
+
+// `allowMissing` is for a start, which may not have created the run yet: its 404 is returned at once, as null.
 async function inspect(context, allowMissing = false) {
   const {connection, path, dagu, definition} = context
-  const response = await request(connection, path, {allow:allowMissing ? [404] : []})
-  if (response === allowedError) return null
+  const response = allowMissing ? await request(connection, path, {allow:[404]}) :
+    await readEstablishedRun(connection, path)
+  if (response === allowedError) {
+    if (allowMissing) return null
+    throw conflict('Dagu no longer has the run')
+  }
   const details = response?.dagRunDetails
   if (details?.name !== dagu.name || details?.dagRunId !== dagu.runId)
     throw conflict('Dagu run identity does not match')
@@ -306,7 +326,7 @@ export async function endDagu(state, run) {
   const receipt = run.jobId ?? dagu.runId
   const dequeue = () => request(connection, `${path}/dequeue`, {allow:[400, 404, 409], empty:true})
   for (let attempt = 0; attempt < 60; attempt++) {
-    const response = await request(connection, path, {allow:[404]})
+    const response = await readEstablishedRun(connection, path)
     if (response === allowedError) return
     const details = response?.dagRunDetails
     if (details?.name !== dagu.name || details?.dagRunId !== dagu.runId)
