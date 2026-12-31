@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `crew pr-feed` makes one pass over your cards of a GitHub project and starts, one at a time, the validation of their open pull requests. `--print-dag` prints the Dagu schedule that repeats it. A completed run of a ticket moves to `.crew/flows/completed/` when the feed validates it again. See [pull request feed](docs/pr-feed.md).
+- `crew pr-feed` makes one pass over your cards of a GitHub project and starts, one at a time, the validation of their open pull requests. `--print-dag` prints the Dagu schedule that repeats it. A completed run of a ticket moves to `.crew/flows/completed/` when the feed validates it again, and `crew audit` counts it as archived. See [pull request feed](docs/pr-feed.md).
 
 - Crew Factory can validate an existing pull request and, with an approved plan, fix it on its own branch: `crew start ETP-n --repo <name> --flow <flow> --pull-request <n>` with a `pullRequest` policy in `.crew/factory.json`, or `crew-factory request <policy> <id> --pull-request <n>`. A pull request that passes gets no worker or commit. Publication is off unless the policy says `"push": true`, adds one commit on the validated head, never overwrites a branch that moved and never writes to `main`, `master`, the default branch, a protected branch or one in `protectedBranches`. The flow has a single Factory stage. See [validating an existing pull request](docs/flows.md#validating-an-existing-pull-request).
 

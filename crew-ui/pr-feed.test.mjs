@@ -23,13 +23,33 @@ const url = (number, name = repo) => `https://github.com/${name}/pull/${number}`
 const settings = {project:{owner:'etendo-ai',number:3},statuses:['Requiere humano','Completado'],assignee:'Owner',
   flow:'validate',repositories:{[repo]:'schema-forge'}}
 
+const factoryStep = {status:'dev',agent:'developer',engine:'factory'}
+const flows = {validate:{steps:[factoryStep],after:[]},
+  two:{steps:[factoryStep,{status:'review',agent:'developer'}],after:[]}}
+const factory = {repositories:{'schema-forge':{pullRequest:{task:{scope:{allow:['src/**'],protected:['package.json']},
+  checks:[['true']],pullRequest:{...pullRequestPolicy(),repository:repo},workflow:{flow:validation()}}}}}}
+
 async function workspace(t) {
   const root = await realpath(await mkdtemp(join(tmpdir(),'crew-pr-feed-')))
   t.after(() => rm(root,{recursive:true,force:true}))
   await exec(process.execPath,[cli,'init'],{cwd:root})
   const state = join(root,'.crew')
   await writeFile(join(state,'pr-feed.json'),JSON.stringify(settings))
+  await mkdir(join(state,'agents'),{recursive:true})
+  await writeFile(join(state,'agents','developer.md'),'# Developer')
+  await writeFile(join(state,'flows.json'),JSON.stringify(flows))
+  await writeFile(join(state,'factory.json'),JSON.stringify(factory))
   return {root,state}
+}
+
+/** bin/worktree, which notes each creation it runs and fails half way while a file named `broken` is there. */
+async function worktreeCommand(root) {
+  await mkdir(join(root,'bin'),{recursive:true})
+  await writeFile(join(root,'bin','worktree'),'#!/bin/sh\nset -eu\necho "$1" >> attempts\n' +
+    'if test -e broken; then mkdir -p "worktrees/$1"; exit 1; fi\n' +
+    'for repo in "worktrees/$1" "worktrees/$1/schema-forge"; do\n  mkdir -p "$repo"\n  git -C "$repo" init -q\n' +
+    '  git -C "$repo" -c user.name=Test -c user.email=test@example.invalid commit --allow-empty -qm Baseline\ndone\n',
+    {mode:0o700})
 }
 
 /** A board and its pull requests, as the two readers return them. Both can be edited between or during passes. */
@@ -41,13 +61,16 @@ function github(cards) {
   return {board,reads,
     pr:number => board.flatMap(card => card.prs).find(pr => pr.number === number),
     readBoard:async () => {
-      await reads.onBoard?.(++reads.board)
+      // Counted apart: an optional call does not evaluate its argument.
+      reads.board++
+      await reads.onBoard?.(reads.board)
       // Board evidence has no branch, title or fork flag.
       return structuredClone(board).map(card => ({...card,
         prs:card.prs.map(({headBranch,title,crossRepository,...pr}) => pr)}))
     },
     readPullRequest:async reference => {
-      await reads.onPull?.(++reads.pulls)
+      reads.pulls++
+      await reads.onPull?.(reads.pulls)
       return structuredClone(board.flatMap(card => card.prs).find(pr => pr.number === reference.number))
     },
   }
@@ -95,10 +118,11 @@ test('only an open pull request of an eligible card, in a mapped repository and 
 
 test('a pass starts nothing when what it read changed, a start is refused, GitHub fails or the autopilot is on', async t => {
   const {root,state} = await workspace(t)
-  const started = []
+  const started = [], intents = []
   const start = async input => {
+    intents.push([input.pullRequest,(await stored(state).catch(() => null))?.active?.number])
     if (input.pullRequest === 1) throw Error('Task or session already reserved by a flow')
-    if (input.pullRequest === 2) return {status:'failed',reason:'bin/worktree failed.\u001b[31m'}
+    if (input.pullRequest === 2) return {status:'failed',reason:'Nothing was created.\u001b[31m'}
     started.push(input)
     return {sessionId:'run-' + input.pullRequest}
   }
@@ -109,6 +133,8 @@ test('a pass starts nothing when what it read changed, a start is refused, GitHu
     ['status',source => { source.reads.onBoard = read => { if (read === 2) source.board[0].status = 'Dev' } },/tarjeta cambió/],
     ['assignee',source => { source.reads.onBoard = read => { if (read === 2) source.board[0].assignees = [] } },/tarjeta cambió/],
     ['head',source => { source.reads.onPull = read => { if (read === 2) source.pr(3).head = sha('b') } },/PR cambió/],
+    ['closed',source => { source.reads.onPull = read => { if (read === 2) source.pr(3).state = 'CLOSED' } },/PR cambió/],
+    ['draft',source => { source.reads.onPull = read => { if (read === 2) source.pr(3).draft = true } },/PR cambió/],
   ]) {
     const source = two()
     edit(source)
@@ -129,11 +155,22 @@ test('a pass starts nothing when what it read changed, a start is refused, GitHu
   assert.equal((await pass(two())).result,'autopilot-on','a link cannot be read')
   await rm(off)
 
-  const refused = await pass(github([{prs:[{number:1},{number:2},{number:3}]}]))
+  // Every candidate refused is said, once: otherwise a broken setting looks like an empty board.
+  const none = () => github([{prs:[{number:1},{number:2}]}])
+  const all = await pass(none())
+  assert.deepEqual([all.result,all.count,all.needsPerson,all.changed],['refused',2,true,true])
+  assert.deepEqual(feedNews(all),['2 PRs no se pudieron iniciar. El primer motivo: La tarea ya está reservada por un flujo.'])
+  assert.deepEqual(feedNews(await pass(none())),[])
+
+  const mixed = github([{prs:[{number:1},{number:2},{number:3}]}])
+  const refused = await pass(mixed)
+  assert.equal(mixed.reads.board,2,'the board is not read again for each candidate')
   assert.equal(refused.result,'started')
   assert.equal(refused.pullRequest.number,3)
   assert.deepEqual(refused.skipped.map(item => item.reason),
-    ['Crew no lo inició: La tarea ya está reservada por un flujo.','Crew no lo inició: bin/worktree failed. [31m'])
+    ['Crew no lo inició: La tarea ya está reservada por un flujo.','Crew no lo inició: Nothing was created. [31m'])
+  // Each intent was on disk before its start, so a pass that dies there leaves a trace.
+  assert.ok(intents.length && intents.every(([number,written]) => number === written))
   assert.deepEqual([started[0].ticket,started[0].repository,started[0].flow,started[0].replaceCompleted],
     ['ETP-3','schema-forge','validate',true])
 
@@ -150,27 +187,27 @@ test('a pass starts nothing when what it read changed, a start is refused, GitHu
   await rm(join(state,'pr-feed','state.json'))
   await symlink(join(state,'pr-feed.json'),join(state,'pr-feed','state.json'))
   await assert.rejects(pass(two()),/enlace simbólico/)
-  for (const change of [{extra:1},{statuses:[]},{statuses:['a"b']},{assignee:undefined},{repositories:{[repo]:'elsewhere'}},
-    {project:{owner:'etendo-ai',number:0}}]) {
+  await rm(join(state,'pr-feed','state.json'))
+  const unread = two()
+  for (const [change,message = /pr-feed\.json no es válido/] of [[{extra:1}],[{statuses:[]}],[{statuses:['a"b']}],
+    [{assignee:undefined}],[{repositories:{[repo]:'elsewhere'}}],[{project:{owner:'etendo-ai',number:0}}],
+    // The policy of another repository would validate a different pull request with the same number.
+    [{repositories:{'etendo-ai/other':'schema-forge'}},/política de pull request en .* es de etendo-ai\/etendo_schema_forge/],
+    [{repositories:{[repo]:'core'}},/Falta la política de pull request/],
+    [{flow:'missing'},/no tiene el flujo missing/],[{flow:'two'},/exactamente una etapa/]]) {
     await writeFile(join(state,'pr-feed.json'),JSON.stringify({...settings,...change}))
-    await assert.rejects(pass(two()),/pr-feed\.json no es válido/,JSON.stringify(change))
+    await assert.rejects(pass(unread),message,JSON.stringify(change))
   }
+  assert.equal(unread.reads.board,0,'a setting is refused before GitHub is read')
+  await writeFile(join(state,'pr-feed.json'),
+    JSON.stringify({...settings,repositories:{[repo.toUpperCase()]:'schema-forge'}}))
+  assert.equal((await pass(two(),{dryRun:true})).result,'started')
 })
 
 test('one run at a time, until a new head: validated, published, rejected and interrupted starts', async t => {
   const {root,state} = await workspace(t)
-  await mkdir(join(state,'agents'),{recursive:true})
-  await mkdir(join(root,'bin'),{recursive:true})
   await mockDagu(t,state)
-  await writeFile(join(state,'agents','developer.md'),'# Developer')
-  await writeFile(join(state,'flows.json'),JSON.stringify({validate:{steps:[{status:'dev',agent:'developer',engine:'factory'}],
-    after:[]}}))
-  await writeFile(join(state,'factory.json'),JSON.stringify({repositories:{'schema-forge':{pullRequest:{task:{
-    scope:{allow:['src/**'],protected:['package.json']},checks:[['true']],pullRequest:pullRequestPolicy(),
-    workflow:{flow:validation()}}}}}}))
-  await writeFile(join(root,'bin','worktree'),'#!/bin/sh\nset -eu\nfor repo in "worktrees/$1" "worktrees/$1/schema-forge"; do\n' +
-    '  mkdir -p "$repo"\n  git -C "$repo" init -q\n' +
-    '  git -C "$repo" -c user.name=Test -c user.email=test@example.invalid commit --allow-empty -qm Baseline\ndone\n',{mode:0o700})
+  await worktreeCommand(root)
   const source = github([{prs:[{number:7}]}])
   let starts = 0
   const pass = (extra = {}) => runFeed({workspace:root,state,...source,
@@ -184,6 +221,23 @@ test('one run at a time, until a new head: validated, published, rejected and in
     await writeSnapshot(state,{task:'ETP-7',attemptId:current.jobId,finished:true,pullRequest:{number:7,url:url(7),...pull}})
     await change({status:'completed'})
   }
+
+  // A person validated a head with `crew start`: the feed records it and does not repeat it.
+  const hand = github([{prs:[{number:9}]}])
+  await startEtendoTicket({workspace:root,state,ticket:'ETP-9',flow:'validate',repository:'schema-forge',pullRequest:9})
+  const manual = join(state,'flows','ETP-9.json')
+  const own = JSON.parse(await readFile(manual,'utf8'))
+  await writeFile(manual,JSON.stringify({...own,status:'completed'}))
+  const record = address => writeSnapshot(state,{task:'ETP-9',attemptId:own.jobId,finished:true,
+    pullRequest:{number:9,url:address,head:sha('f'),validated:sha('a'),pushed:true}})
+  // A record of the same number in another repository says nothing about this pull request.
+  await record(url(9,'etendo-ai/other'))
+  assert.equal((await pass({...hand,dryRun:true})).result,'started')
+  await record(url(9))
+  const byHand = await pass(hand)
+  assert.deepEqual([byHand.result,byHand.settled,starts],['nothing',undefined,0])
+  assert.match(byHand.skipped[0].reason,/corrección que publicó Crew/)
+  assert.equal((await stored(state)).handled[repo + '#9'].outcome,'published')
 
   const [first,second] = await Promise.all([pass(),pass()])
   assert.deepEqual([first.result,second.result].sort(),['busy','started'])
@@ -248,4 +302,37 @@ test('one run at a time, until a new head: validated, published, rejected and in
   const unproven = await pass()
   assert.deepEqual([unproven.settled.outcome,unproven.needsPerson,starts],['blocked',true,4])
   assert.match(feedNews(unproven)[0],/sin un registro de validación/)
+})
+
+test('a failure after the worktree step holds the feed until the worktree or the pull request changes', async t => {
+  const {root,state} = await workspace(t)
+  await mockDagu(t,state)
+  await worktreeCommand(root)
+  await writeFile(join(root,'broken'),'')
+  const source = github([{prs:[{number:7}]},{prs:[{number:8}]}])
+  const pass = () => runFeed({workspace:root,state,...source})
+  const attempts = async () => (await readFile(join(root,'attempts'),'utf8')).trim().split('\n')
+  const outcome = async () => { const done = await pass(); return [done.result,done.ticket,done.changed] }
+
+  const failed = await pass()
+  assert.deepEqual([failed.result,failed.ticket,failed.needsPerson],['failed','ETP-7',true])
+  assert.match(feedNews(failed)[0],/^La pasada falló: .*ETP-7.*bin\/worktree failed/)
+  // The next pass creates nothing, not even for another ticket, and does not repeat the notice.
+  assert.deepEqual(await outcome(),['needs-person','ETP-7',false])
+  assert.deepEqual(await attempts(),['ETP-7'])
+  // Removed: it is tried again, and only it.
+  await rm(join(root,'worktrees','ETP-7'),{recursive:true})
+  assert.deepEqual(await outcome(),['failed','ETP-7',false])
+  // New commits: tried again, over the partial worktree that is still there.
+  source.pr(7).head = sha('b')
+  assert.deepEqual((await outcome()).slice(0,2),['failed','ETP-7'])
+  assert.deepEqual(await attempts(),['ETP-7','ETP-7'])
+  // It left the columns, so the next one is tried.
+  source.board[0].status = 'Dev'
+  assert.deepEqual((await outcome()).slice(0,2),['failed','ETP-8'])
+  // A person finished that worktree: the feed goes on with it.
+  await rm(join(root,'broken'))
+  await exec(join(root,'bin','worktree'),['ETP-8'],{cwd:root})
+  assert.deepEqual((await outcome()).slice(0,2),['started','ETP-8'])
+  assert.equal((await stored(state)).stuck,undefined)
 })

@@ -7,6 +7,8 @@ import {test} from 'node:test'
 import {fileURLToPath} from 'node:url'
 import {promisify} from 'node:util'
 
+import {pullRequestPolicy, validation} from '../factory/test-support/flow.js'
+
 const exec = promisify(execFile)
 const cli = fileURLToPath(new URL('../crew.mjs',import.meta.url))
 const repo = 'etendo-ai/etendo_schema_forge'
@@ -43,6 +45,13 @@ console.log(query.includes('CrewBoardPage') ? ${JSON.stringify(JSON.stringify(bo
   await writeFile(join(bin,'osascript'),'#!/usr/bin/env node\nrequire("fs").appendFileSync(' +
     JSON.stringify(join(root,'notified')) + ',JSON.stringify(process.argv.slice(2))+"\\n")',{mode:0o700})
   await crew('init')
+  const state = join(workspace,'.crew')
+  await writeFile(join(state,'agents','developer.md'),'# Developer')
+  await writeFile(join(state,'flows.json'),JSON.stringify({validate:{steps:[{status:'dev',agent:'developer',
+    engine:'factory'}],after:[]}}))
+  await writeFile(join(state,'factory.json'),JSON.stringify({repositories:{'schema-forge':{pullRequest:{task:{
+    scope:{allow:['src/**'],protected:['package.json']},checks:[['true']],
+    pullRequest:{...pullRequestPolicy(),repository:repo},workflow:{flow:validation()}}}}}}))
   await writeFile(join(workspace,'.crew','pr-feed.json'),JSON.stringify({project:{owner:'etendo-ai',number:3},
     statuses:['Completado'],assignee:'owner',flow:'validate',repositories:{[repo]:'schema-forge'}}))
 
@@ -53,6 +62,14 @@ console.log(query.includes('CrewBoardPage') ? ${JSON.stringify(JSON.stringify(bo
   assert.equal(JSON.parse((await crew('pr-feed','--dry-run','--json')).stdout).pullRequest.number,7)
 
   const notified = async () => (await readFile(join(root,'notified'),'utf8').catch(() => '')).split('\n').filter(Boolean)
+  // A worktree that cannot be created ends the pass as a failure, with the reason and the ticket.
+  await mkdir(join(workspace,'bin'))
+  await writeFile(join(workspace,'bin','worktree'),'#!/bin/sh\nexit 1\n',{mode:0o700})
+  const broken = await failed('pr-feed','--notify')
+  assert.equal(broken.code,1)
+  assert.match(broken.stderr,/La pasada falló: no se pudo iniciar la validación de PR .*ETP-9\): bin\/worktree failed/)
+  await rm(join(root,'notified'))
+
   await gh('process.exit(1)')
   for (let pass = 0; pass < 2; pass++)
     assert.match((await failed('pr-feed','--notify')).stderr,/La pasada falló: no se pudo leer GitHub/)
