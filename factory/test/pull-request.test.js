@@ -372,22 +372,35 @@ test('until the first worker, only the head of the pull request is judged or pub
   })
 })
 
-// The state says a change exists that the records do not explain.
-test('a change is never published for a run without a worker', t => {
-  const f = fixable(t)
-  const head = f.head()
-  const hook = join(f.root, '.git/hooks/pre-push')
-  writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 })
-  approve(f)
-  rmSync(hook)
-  const statePath = join(f.root, '.git/crew-runs/pr/state.json')
-  const state = f.state()
-  delete state.workerAttempts
-  writeFileSync(statePath, JSON.stringify(state))
-  const retried = f.crew('publish', 'pr')
-  assert.equal(retried.status, 1, retried.stdout + retried.stderr)
-  assert.match(f.state().publication.reason, /ningún worker/)
-  assert.equal(f.head(), head)
+// Publication asks for its own proof, whatever the run did to get there.
+const unexplained = [
+  ['no worker', /ningún worker/, f => {
+    const state = f.state()
+    delete state.workerAttempts
+    writeFileSync(join(f.root, '.git/crew-runs/pr/state.json'), JSON.stringify(state))
+  }],
+  ['no approval of the plan', /aprobación del plan/, f => {
+    const kept = f.events().filter(event => event.type !== 'plan-approved' && event.message !== 'Plan aprobado por el operador')
+    writeFileSync(join(f.root, '.git/crew-runs/pr.jsonl'), kept.map(event => JSON.stringify(event) + '\n').join(''))
+  }],
+]
+
+test('a change is never published without a worker and, when supervised, the approval of its plan', async t => {
+  for (const [name, message, forget] of unexplained) {
+    await t.test(name, t => {
+      const f = fixable(t)
+      const head = f.head()
+      const hook = join(f.root, '.git/hooks/pre-push')
+      writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+      approve(f)
+      rmSync(hook)
+      forget(f)
+      const retried = f.crew('publish', 'pr')
+      assert.equal(retried.status, 1, retried.stdout + retried.stderr)
+      assert.match(f.state().publication.reason, message)
+      assert.equal(f.head(), head)
+    })
+  }
 })
 
 // Heads that stay on the branch for a long time, where Crew never pushes.
