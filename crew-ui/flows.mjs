@@ -2102,7 +2102,7 @@ export const endableFlows = ['starting','queued','running','advancing','waiting-
  * working on, or `kept` blocked when strict evidence is owed. False when there is nothing to do.
  */
 export async function closeMergedFlow({state,task,attemptId}) {
-  if (!name(task)) throw Error('Explicit task required')
+  if (!name(task)) throw Error('Invalid flow task')
   return withTaskClaim(state,task,async () => {
     const run = await read(file(state,task))
     if (run?.task !== task || (run.jobId ?? null) !== (attemptId ?? null) || !endableFlows.includes(run.status) ||
