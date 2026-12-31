@@ -93,6 +93,11 @@ function requireThat(condition, detail) {
   if (!condition) throw new Error(`GitHub board source: ${detail}`)
 }
 
+// One card or pull request GitHub will not give fails every refresh: the failure names it, so the owner can act.
+const cardPattern = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+$/
+const about = (error, what) => Object.assign(Error(error.message + ' (' + what + ')'), {paths:error.paths, data:error.data})
+const pullName = ({repo, number, card}) => `pull request ${repo}#${number}` + (card ? `, linked from ${card}` : '')
+
 function cleanConfig(config) {
   const {owner, number, assignee, statusField = 'Status', ticketField,
     prField = 'Linked pull requests', ticketPrefix} = config ?? {}
@@ -130,9 +135,19 @@ async function ghGraphql({workspace, query, variables, timeout}) {
   } catch (error) {
     if (error.code === 'ENOENT') throw new Error('GitHub board source: GitHub CLI or workspace unavailable')
     if (error.killed) throw new Error('GitHub board source: GitHub CLI timed out')
+    // gh exits 1 on a field error but still prints the answer, which says which field GitHub refused.
+    const answer = fieldErrors(error.stdout)
+    if (answer) return answer
     throw new Error('GitHub board source: GitHub CLI request failed')
   }
   try { return JSON.parse(stdout) } catch { throw new Error('GitHub board source: invalid GitHub CLI response') }
+}
+
+function fieldErrors(stdout) {
+  try {
+    const answer = JSON.parse(stdout)
+    return answer?.errors?.length && answer.errors.every(error => Array.isArray(error?.path)) ? answer : null
+  } catch { return null }
 }
 
 function requestReader(workspace, runGraphql) {
@@ -146,9 +161,11 @@ function requestReader(workspace, runGraphql) {
 }
 
 function graphqlData(result) {
-  requireThat(result?.data && (!Object.hasOwn(result, 'errors') ||
-    Array.isArray(result.errors) && result.errors.length === 0), 'GitHub returned incomplete GraphQL data')
-  return result.data
+  if (result?.data && (!Object.hasOwn(result, 'errors') || Array.isArray(result.errors) && result.errors.length === 0))
+    return result.data
+  // Where GitHub refused travels with the failure, for a caller that can say which card or pull request that is.
+  throw Object.assign(Error('GitHub board source: GitHub returned incomplete GraphQL data'),
+    {data:result?.data, paths:Array.isArray(result?.errors) ? result.errors.map(error => error?.path ?? []) : []})
 }
 
 function repoIdentity(repo) {
@@ -335,9 +352,14 @@ async function pullRequests(refs, request, includeMergeState = false) {
       }`
     })
     const data = await request(`query CrewBoardPullRequests(${params.join(', ')}) { ${selections.join('\n')} }`, variables)
+      .catch(error => {
+        const ref = error.paths?.map(path => batch[/^r(\d+)$/.exec(path[0])?.[1]]).find(Boolean)
+        throw ref ? about(error, pullName(ref)) : error
+      })
     batch.forEach((ref, i) => {
       const raw = data['r' + i]?.pullRequest
-      const pr = normalizePullRequest(raw, ref)
+      let pr
+      try { pr = normalizePullRequest(raw, ref) } catch (error) { throw about(error, pullName(ref)) }
       if (includeMergeState) {
         pr.mergeState = raw.mergeStateStatus ?? null
         pr.headBranch = typeof raw.headRefName === 'string' ? raw.headRefName : null
@@ -375,7 +397,12 @@ export async function fetchBoardItems({workspace, config, runGraphql = ghGraphql
   let totalCount
   for (;;) {
     const data = await request(projectQuery, {owner, number, filter, after,
-      statusField, ticketField:ticketField ?? 'Title', readTicket, prField, verifyPrField})
+      statusField, ticketField:ticketField ?? 'Title', readTicket, prField, verifyPrField}).catch(error => {
+      // The path of a refused field inside a card goes through repositoryOwner.projectV2.items.nodes.<n>.
+      const url = error.paths?.map(path => error.data?.repositoryOwner?.projectV2?.items?.nodes?.[path[4]]?.content?.url)
+        .find(value => cardPattern.test(value))
+      throw url ? about(error, 'card ' + url) : error
+    })
     const subject = data.repositoryOwner
     const project = subject?.projectV2
     requireThat(subject?.login?.toLowerCase() === owner.toLowerCase() &&
@@ -403,7 +430,9 @@ export async function fetchBoardItems({workspace, config, runGraphql = ghGraphql
       requireThat(typeof row?.id === 'string' && nodeIdPattern.test(row.id) && !seen.has(row.id),
         'inaccessible or duplicate project item')
       seen.add(row.id)
-      const item = await normalizeRow(row, settings, request)
+      const item = await normalizeRow(row, settings, request).catch(error => {
+        throw cardPattern.test(row.content?.url) ? about(error, 'card ' + row.content.url) : error
+      })
       // The result is sorted by id below, so the board order travels with each item.
       if (item) items.push({...item, position:seen.size - 1})
     }
@@ -415,7 +444,7 @@ export async function fetchBoardItems({workspace, config, runGraphql = ghGraphql
   }
   requireThat(seen.size === totalCount, 'incomplete project item listing')
 
-  const refs = [...new Map(items.flatMap(item => item.refs.map(ref => [ref.key, ref]))).values()]
+  const refs = [...new Map(items.flatMap(item => item.refs.map(ref => [ref.key, {...ref, card:item.url}]))).values()]
   const prs = await pullRequests(refs, request)
   return items.map(({refs, ...item}) => {
     const linked = refs.map(({key,linkVerified}) => ({...prs.get(key), linkVerified}))

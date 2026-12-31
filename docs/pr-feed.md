@@ -29,7 +29,7 @@ crew pr-feed --state-root <workspace> --dry-run   # what it would start; writes 
 crew pr-feed --state-root <workspace>             # one pass
 ```
 
-`--json` prints the whole result. `--notify` shows a macOS notification when something waits for you, when a pull request ends validated or corrected, and on a new failure. The exit code is 0 for any normal outcome, including nothing to do, and 1 for a failure such as GitHub being unreachable or a worktree that cannot be created. An unreadable board is a failure, never an empty board.
+`--json` prints the whole result. `--notify` shows a macOS notification when something waits for you, when a pull request ends validated or corrected, and on a new failure. The exit code is 0 for any normal outcome, including nothing to do, and 1 for a failure such as GitHub being unreachable or a worktree that cannot be created. An unreadable board is a failure, never an empty board. One card or pull request that GitHub will not give, such as a link to a repository you lost access to, fails every pass: the message names it, so you can unlink it or restore access.
 
 `--dry-run` does not ask Crew whether it would accept the start, so a real pass can still refuse it and continue with the next pull request.
 

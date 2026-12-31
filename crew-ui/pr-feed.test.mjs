@@ -1,6 +1,7 @@
 // The pull request feed. GitHub is two stubbed readers, Dagu a fixture and Factory the records its stage leaves.
 import assert from 'node:assert/strict'
 import {execFile} from 'node:child_process'
+import {randomUUID} from 'node:crypto'
 import {mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -174,6 +175,17 @@ test('a pass starts nothing when what it read changed, a start is refused, GitHu
   assert.deepEqual([started[0].ticket,started[0].repository,started[0].flow,started[0].replaceCompleted],
     ['ETP-3','schema-forge','validate',true])
 
+  // An ending is announced even when its pass dies after a refused start had written the state.
+  await mkdir(join(state,'flows','completed'),{recursive:true})
+  await writeFile(join(state,'flows','completed','ETP-9-gone.json'),JSON.stringify({task:'ETP-9'}))
+  await writeFile(join(state,'pr-feed','state.json'),JSON.stringify({version:1,handled:{},active:{repository:repo,number:9,
+    head:sha('a'),ticket:'ETP-9',runId:'gone',startedAt:new Date().toISOString()}}))
+  const cut = github([{prs:[{number:1},{number:3}]}])
+  cut.reads.onPull = read => { if (read === 3) throw Error('GitHub did not answer') }
+  await assert.rejects(pass(cut),/GitHub did not answer/)
+  assert.equal((await pass(github([]))).settled?.outcome,'blocked')
+  assert.equal((await pass(github([]))).settled,undefined)
+
   // Nothing is left of that run, so the next pass reads the board again, and GitHub fails.
   const before = await readFile(join(state,'pr-feed','state.json'))
   const down = two()
@@ -250,6 +262,12 @@ test('one run at a time, until a new head: validated, published, rejected and in
   const same = await pass()
   assert.equal(same.changed,false)
   assert.deepEqual([describeFeed(same),feedNews(same)],[['Sin cambios desde la pasada anterior.'],[]])
+  // A retried attempt that waits again is news again.
+  const {jobId} = await run()
+  await change({jobId:randomUUID()})
+  const retriedWait = await pass()
+  assert.deepEqual([retriedWait.result,retriedWait.changed],['needs-person',true])
+  await change({jobId})
 
   // A correction that Crew pushed is the new head, and it is not validated again.
   await complete({head:sha('a'),validated:sha('b'),pushed:true})
@@ -287,15 +305,19 @@ test('one run at a time, until a new head: validated, published, rejected and in
   assert.equal(starts,3)
   await change({status:'blocked',reason:'Cambió la rama'})
   await discardFlow({state,task:'ETP-7',attemptId:(await run()).jobId})
+  // The process had died before saving the run id, and the owner discarded the run before the next pass.
+  await lose()
   const rejected = await pass()
   assert.equal(rejected.settled.outcome,'rejected')
   assert.match(rejected.skipped[0].reason,/una persona rechazó/)
   assert.deepEqual(feedNews(rejected),[])
 
   source.pr(7).head = sha('e')
-  await lose()
-  assert.equal((await pass()).result,'started','an intent without a run is selected again')
-  assert.equal(starts,4)
+  // Older runs of this pull request are not the one of a later intent.
+  await writeFile(join(state,'pr-feed','state.json'),
+    JSON.stringify({...rest,active:{...intent,startedAt:new Date().toISOString()}}))
+  const again = await pass()
+  assert.deepEqual([again.result,again.settled,starts],['started',undefined,4],'an intent without a run is selected again')
 
   // Completed with no record of Factory: nothing says it is good, so a person looks and it is not repeated.
   await change({status:'completed'})

@@ -172,7 +172,16 @@ test('fails refresh on partial pages, missing PRs and unverifiable head evidence
   await assert.rejects(read([{...page([]), errors:[{message:'private detail'}]}]).items, /incomplete GraphQL/)
   await assert.rejects(read([{data:{repositoryOwner:{login:'example', projectV2:null}}}]).items, /project unavailable/)
   const issue = row('a', {closedByPullRequestsReferences:next([{url:url(10)}])})
-  await assert.rejects(read([page([issue])], {findPr:() => null}).items, /inaccessible referenced pull request/)
+  // Each of these repeats on every refresh, so it names what the owner has to fix or unlink.
+  const card = `https://github.com/${repo}/issues/40`
+  await assert.rejects(read([page([issue])], {findPr:() => null}).items,
+    error => /inaccessible referenced pull request/.test(error.message) &&
+      error.message.endsWith(`(pull request ${repo}#10, linked from ${card})`))
+  await assert.rejects(read([page([row('b', {closedByPullRequestsReferences:next([null])})])]).items,
+    error => error.message.endsWith(`(card ${card})`))
+  const refused = page([issue])
+  refused.errors = [{path:['repositoryOwner','projectV2','items','nodes',0,'content']}]
+  await assert.rejects(read([refused]).items, error => error.message.endsWith(`(card ${card})`))
   await assert.rejects(read([page([issue])], {findPr:number => pr(number, {headRefOid:base})}).items, /missing check evidence/)
   const [unknown] = await read([page([issue])], {
     findPr:number => pr(number, {commits:{nodes:[{commit:{oid:head, committedDate:at, statusCheckRollup:null}}]}})

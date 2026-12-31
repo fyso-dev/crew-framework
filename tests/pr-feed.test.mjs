@@ -78,6 +78,12 @@ console.log(query.includes('CrewBoardPage') ? ${JSON.stringify(JSON.stringify(bo
   const sent = JSON.parse((await notified())[0])
   assert.match(sent.at(-1),/^La pasada falló/)
   assert.ok(!sent.slice(0,-1).join(' ').includes('GitHub'))
+  // gh exits 1 on a refused field and prints the answer: the failure names the pull request to unlink.
+  await gh(`const query = process.argv.find(value => value.startsWith('query='))
+if (query.includes('CrewBoardPage')) console.log(${JSON.stringify(JSON.stringify(board))})
+else { console.log('{"data":{"r0":null},"errors":[{"path":["r0"]}]}'); process.exit(1) }`)
+  assert.match((await failed('pr-feed')).stderr,
+    new RegExp('no se pudo leer GitHub .*pull request ' + repo + '#7, linked from https://github.com/' + repo + '/issues/4'))
   await rm(join(workspace,'.crew','pr-feed.json'))
   assert.match((await failed('pr-feed','--notify')).stderr,/Falta \.crew\/pr-feed\.json/)
   assert.equal((await notified()).length,2)

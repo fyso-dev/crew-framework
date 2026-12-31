@@ -3,7 +3,7 @@
 import {execFile} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {constants} from 'node:fs'
-import {access, lstat, mkdir, open, realpath} from 'node:fs/promises'
+import {access, lstat, mkdir, open, readdir, realpath} from 'node:fs/promises'
 import {delimiter, dirname, isAbsolute, join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {promisify} from 'node:util'
@@ -150,6 +150,20 @@ async function factoryRecord(state, run, repository, number) {
     ? pull : {}
 }
 
+/** The run an interrupted start left, even one that was discarded or replaced before this pass. */
+async function interrupted(state, runs, {repository,number,ticket,previous,startedAt}, factoryRepository) {
+  const ended = []
+  for (const folder of ['completed','discarded']) {
+    const directory = join(state,'flows',folder)
+    const files = await readdir(directory).catch(error => { if (error.code !== 'ENOENT') throw error; return [] })
+    for (const file of files)
+      if (file.startsWith(ticket + '-') && file.endsWith('.json') && !file.endsWith('.design.json'))
+        ended.push(await readPrivate(join(directory,file)))
+  }
+  return [...runs,...ended].find(run => run?.task === ticket && run.pullRequest === number && identity(run) !== previous &&
+    run.factoryRepository === factoryRepository && run.createdAt >= startedAt)
+}
+
 /**
  * What became of the run the feed started, from the run's own records and never from what an agent wrote:
  * {run} while it is unfinished, {outcome, head} once it ended, or null when nothing is left of it.
@@ -282,19 +296,15 @@ async function selectAndStart({config,workspace,state,dryRun,env,readBoard,readP
   return refused.length ? {result:'refused',count:refused.length,reason:refused[0]} : {result:'nothing'}
 }
 
-async function pass(input) {
-  const {state,config,dryRun,now} = input
-  if (await autopilotOn(state)) return {result:'autopilot-on'}
-  const data = await readState(state)
-  const stored = JSON.stringify(data)
+// One run of the feed at a time: follow it up, and only when none is left start the next.
+async function advance(input, data, skipped) {
+  const {state,config,now} = input
   const runs = await flowViews(state)
-  let settled
   if (data.active && !data.active.runId) {
-    // An intent whose pass died. The run is ours if it appeared for this pull request.
-    const {repository,number,ticket,previous} = data.active
-    const run = runs.find(item => item.task === ticket && item.pullRequest === number && identity(item) !== previous &&
-      item.factoryRepository === Object.entries(config.repositories)
-        .find(([name]) => name.toLowerCase() === repository.toLowerCase())?.[1])
+    // An intent whose pass died. The run is ours if it appeared for this pull request since then.
+    const name = Object.entries(config.repositories)
+      .find(([name]) => name.toLowerCase() === data.active.repository.toLowerCase())?.[1]
+    const run = await interrupted(state,runs,data.active,name)
     data.active = run ? {...data.active,runId:identity(run)} : null
   }
   if (data.active) {
@@ -302,27 +312,37 @@ async function pass(input) {
     const pullRequest = {repository,number,url:pullUrl(repository,number)}
     const end = await settle(state,data.active,runs)
     if (end?.run) {
-      if (!dryRun && JSON.stringify(data) !== stored) await save(state,statePath(state),data)
       const {run} = end
       if (!waitsForPerson(run)) return {result:'in-progress',pullRequest,ticket}
       const reason = run.status === 'approval' ? 'espera la aprobación del plan'
         : run.status === 'waiting-human' ? 'espera una respuesta'
         : inert(run.factory?.reason || flowReason(run.reason ?? '')) || 'está detenido'
-      return {result:'needs-person',pullRequest,ticket,reason}
+      // The attempt and what Factory shows tell a new wait from the one already announced.
+      return {result:'needs-person',pullRequest,ticket,reason,attemptId:run.attemptId,digest:run.factory?.digest}
     }
     if (end) {
       data.handled[`${repository.toLowerCase()}#${number}`] =
         {head:end.head,outcome:end.outcome,runId,at:new Date(now()).toISOString()}
-      settled = {outcome:end.outcome,pullRequest,ticket}
+      // Kept until a pass gets to its end: a start writes the state before GitHub is read again.
+      data.unsaid = {outcome:end.outcome,pullRequest,ticket}
     }
     data.active = null
   }
+  return selectAndStart(input,data,runs,skipped)
+}
+
+async function pass(input) {
+  const {state,dryRun} = input
+  if (await autopilotOn(state)) return {result:'autopilot-on'}
+  const data = await readState(state)
+  const stored = JSON.stringify(data)
   const skipped = []
-  const chosen = await selectAndStart(input,data,runs,skipped)
+  const done = await advance(input,data,skipped)
+  const settled = data.unsaid
+  delete data.unsaid
   // Written only after GitHub answered, so a failed read keeps the state as it was.
-  if (!dryRun && !['started','failed'].includes(chosen.result) && JSON.stringify(data) !== stored)
-    await save(state,statePath(state),data)
-  return {...chosen,...(settled ? {settled} : {}),skipped}
+  if (!dryRun && JSON.stringify(data) !== stored) await save(state,statePath(state),data)
+  return {...done,...(settled ? {settled} : {}),skipped}
 }
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -363,7 +383,8 @@ export async function runFeed({workspace, state, dryRun = false, env = process.e
     delete result.stuck
     // The failure and the passes that then wait on it are one situation, said once.
     const said = digest(stuck ? ['stuck',result.pullRequest.url,result.ticket,result.reason]
-      : [result.result,result.pullRequest?.url,result.ticket,result.count,result.reason,result.skipped,result.settled])
+      : [result.result,result.pullRequest?.url,result.ticket,result.count,result.reason,result.attemptId,result.digest,
+        result.skipped,result.settled])
     // A start and an ending are news even when an earlier pass used the same words.
     result.changed = result.result === 'started' || Boolean(result.settled) || (await lastSaid(state)).pass !== said
     if (!dryRun && result.changed) await save(state,lastPath(state),{pass:said})
