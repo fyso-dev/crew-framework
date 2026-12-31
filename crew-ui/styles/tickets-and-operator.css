@@ -59,12 +59,21 @@ a.stage-step:focus-visible { outline-offset:-2px; }
 @container stages (max-width:520px) {
   .stage-toggle-label { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 }
-.stage-bar:not([hidden]) + .stage-timeline:not([hidden]) { border-top:1px solid var(--fy-line); margin-top:4px; padding-top:8px; }
+.stage-bar:not([hidden]) ~ .stage-timeline:not([hidden]) { border-top:1px solid var(--fy-line); margin-top:4px; padding-top:8px; }
 .stage-timeline > :not(.gantt) { padding-inline:8px; }
 .stage-timeline > strong { display:block; font-size:15px; line-height:20px; }
 .stage-timeline .gantt { max-height:calc(22 * var(--dvh)); overflow:auto; }
 /* Asked for, the full timeline gets more room than the one in Seguimiento. */
-.stage-bar:not([hidden]) + .stage-timeline .gantt { max-height:calc(40 * var(--dvh)); }
+.stage-bar:not([hidden]) ~ .stage-timeline .gantt { max-height:calc(40 * var(--dvh)); }
+.stage-work:not([hidden]) { display:grid; gap:12px; border-top:1px solid var(--fy-line); margin-top:4px; padding:8px; }
+.stage-work > * { min-width:0; }
+.stage-work-chart .gantt { max-height:calc(40 * var(--dvh)); overflow:auto; }
+.stage-plan summary { cursor:pointer; padding:4px 0; font-weight:600; }
+.stage-plan :is(table,pre) { max-width:100%; overflow:auto; }
+.gantt-plan-link { border:0; padding:0; background:none; color:inherit; font:inherit; font-weight:500; text-align:left; cursor:pointer; text-decoration:underline; text-underline-offset:3px; }
+@container stages (min-width:900px) {
+  .stage-work:has(details[open]) { grid-template-columns:minmax(0,1fr) minmax(0,1fr); align-items:start; }
+}
 .stage-board .board-sync { border-top:1px solid var(--fy-line); padding:8px 8px 0; margin-top:4px; }
 @media(min-width:851px) {
   main:has(> #task-gantt:where([data-open=true]):not([hidden])) { overflow-y:auto; }
@@ -106,10 +115,10 @@ a.stage-step:focus-visible { outline-offset:-2px; }
 #task-gantt .gantt-axis { min-height:24px; }
 #task-gantt .gantt-track { height:12px; }
 /* The compact chart keeps one line per stage; the full one wraps, so no value is cut off. */
-.stage-bar[hidden] + .stage-timeline .gantt-row > :first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.stage-bar[hidden] ~ .stage-timeline .gantt-row > :first-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 #task-gantt .gantt-row small { display:inline; margin-left:8px; }
 #task-gantt .gantt-row > :last-child { gap:0 8px; }
-.stage-bar[hidden] + .stage-timeline .gantt-row > :last-child { flex-wrap:nowrap; white-space:nowrap; }
+.stage-bar[hidden] ~ .stage-timeline .gantt-row > :last-child { flex-wrap:nowrap; white-space:nowrap; }
 #task-gantt .gantt-row > :last-child small { margin:0; color:var(--fy-mute); }
 @container (max-width:420px) {
   .gantt-row { grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:4px 8px; }

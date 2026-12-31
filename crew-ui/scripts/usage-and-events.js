@@ -189,6 +189,7 @@ function bundleTools(events) {
 const toolBatches = new WeakMap();
 function renderNativeRecord(record, existing) {
   if (record.type === 'factory-evidence') {
+    if (record.check) return renderFactoryCheck(record.check,existing);
     if (!record.technical) return messageBody(record.text);
     const details = element('details',undefined,'tool-batch');
     const summary = element('summary','Registro técnico');
@@ -212,6 +213,26 @@ function renderNativeRecord(record, existing) {
     names.slice(0,3).join(' · ') + (names.length > 3 ? ' · +' + (names.length - 3) : ''),record.calls);
   sync(body, record.calls, toolBatches.get(node),'');
   return node;
+}
+
+function renderFactoryCheck(check, existing) {
+  const card = element('article',undefined,'factory-check');
+  const status = {running:'En ejecución',passed:'Aprobado',failed:'Falló',unconfirmed:'Sin resultado registrado'};
+  const head = element('header');
+  head.append(gearMascot(16),element('strong',status[check.status]),element('code',check.name));
+  card.dataset.status = check.status;
+  const meta = element('small',[
+    'Ejecuta Crew Factory', 'Configurado por el proyecto en .crew/factory.json',
+    check.time && 'Inicio ' + formatTime(check.time), check.end && 'Fin ' + formatTime(check.end),
+    Number.isInteger(check.exitCode) && 'Código ' + check.exitCode,
+  ].filter(Boolean).join(' · '));
+  const details = element('details',undefined,'tool-batch');
+  details.open = existing?.querySelector('details')?.open ?? false;
+  const command = element('pre');
+  command.append(element('code',check.command));
+  details.append(element('summary','Ver comando configurado'),command);
+  card.append(head,meta,details);
+  return card;
 }
 
 function renderLogEvidence(event) {

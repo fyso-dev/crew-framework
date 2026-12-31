@@ -59,6 +59,20 @@ export function factoryConversationSessions({factory}) {
   })))
 }
 
+export function factorySystemActivity({factory}) {
+  const requests = [...(factory.previous ?? []),factory]
+  return requests.flatMap((request,index) => (request.evidence ?? []).filter(event => event.kind === 'system')
+    .map((event,order) => ({...event,key:request.id + ':system:' + event.time + ':' + order,
+      execution:requests.length > 1 ? index+1 : undefined})))
+}
+
+export function factoryCheckName(command) {
+  if (!command.startsWith('node -e ')) return command
+  const npm = /execFileSync\(\s*'npm'\s*,\s*\[((?:\s*'[a-zA-Z0-9@/._:-]+'\s*,?)+)\]/.exec(command)
+  return npm ? ['npm',...Array.from(npm[1].matchAll(/'([^']+)'/g),match => match[1])].join(' ')
+    : 'node -e · Script del proyecto'
+}
+
 function factoryRequestSessions(factory) {
   const agents = {scope:'Agente de alcance',plan:'Planificador',approval:'Usuario',
     file:'Desarrollador',check:'Crew Factory',review:'Revisor'}
@@ -72,6 +86,9 @@ function factoryRequestSessions(factory) {
     return sessions.get(key)
   }
   const evidence = factory.evidence ?? []
+  const activeControl = factory.live && factory.status === 'active' && factory.stage === 'verifying'
+    ? evidence.findLast(event => event.kind === 'check' && event.checkStatus && (event.attempt ?? 1) === (factory.attempt ?? 1))
+    : undefined
   if (factory.files?.length || factory.criteria?.length) {
     const scope = ensure('scope',1)
     if (factory.files?.length) scope.lines.push('Archivos: ' + factory.files.join(', '))
@@ -94,8 +111,19 @@ function factoryRequestSessions(factory) {
     ;(item.sessionIds ??= []).push(session.id)
   }
   for (const event of evidence) {
+    if (event.kind === 'system') continue
     const session = ensure(event.kind,['scope','plan','approval'].includes(event.kind) ? 1 : event.attempt ?? 1)
     session.time ??= event.time
+    if (event.checkStatus && event.command) {
+      const status = event.checkStatus === 'running' && event !== activeControl ? 'unconfirmed' : event.checkStatus
+      const check = {...event,status,name:factoryCheckName(event.command)}
+      ;(session.checks ??= []).push(check)
+      if (status === 'running') {
+        session.activeCheck = check
+        session.status = 'en curso'
+      }
+      continue
+    }
     const technical = event.kind === 'check' || event.kind === 'file' || event.label === 'Actividad'
     const target = technical ? session.technical : session.lines
     const line = [event.label,event.detail].filter(Boolean).join(' · ')
@@ -109,9 +137,9 @@ function factoryRequestSessions(factory) {
   })
 }
 
-export function factoryPlan(factory, element) {
-  const plan = element('section',undefined,'factory-plan')
-  plan.append(element('h4','Plan de implementación'))
+export function factoryPlan(factory, element, {collapsible = false} = {}) {
+  const plan = element(collapsible ? 'details' : 'section',undefined,'factory-plan')
+  plan.append(element(collapsible ? 'summary' : 'h4','Plan de implementación'))
   if (factory.approvalMode === 'automatic') plan.append(element('small','Aprobación automática','muted'))
   plan.append(messageBody(factory.plan))
   return plan

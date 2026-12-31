@@ -40,7 +40,7 @@ process.stdin.setEncoding('utf8').on('data',text => { prompt += text }).on('end'
 })
 `
 
-async function project(t,{steps = [dev],flowPolicy = {}} = {}) {
+async function project(t,{steps = [dev],flowPolicy = {},checks = [[process.execPath,'-e','']]} = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(),'crew-factory-flow-')))
   const workspace = join(root,'ws'), state = join(workspace,'.crew'), bin = join(root,'bin')
   for (const path of [join(workspace,'src'),bin,join(root,'tmp')]) await mkdir(path,{recursive:true})
@@ -63,7 +63,7 @@ async function project(t,{steps = [dev],flowPolicy = {}} = {}) {
   await writeFile(join(state,'workflow.json'),JSON.stringify({flowPolicy}))
   await writeFile(join(state,'flows.json'),JSON.stringify({delivery:{steps,after:[]}}))
   await writeFile(join(state,'factory.json'),JSON.stringify({task:{scope:{allow:['src/**'],deny:[],protected:['test/**']},
-    checks:[[process.execPath,'-e','']],workflow:{mode:'supervised'}}}))
+    checks,workflow:{mode:'supervised'}}}))
 
   const pids = []
   const alive = pid => { try { process.kill(pid,0); return true } catch { return false } }
@@ -83,7 +83,7 @@ async function project(t,{steps = [dev],flowPolicy = {}} = {}) {
   })
   const view = async () => (await flowViews(state))[0]
   return {
-    root, workspace, state, git, view,
+    root, workspace, state, git, view, until,
     core:(...args) => execFileSync(process.execPath,[join(factory,'bin/crew.js'),...args],{cwd:workspace,env,stdio:'pipe'}),
     start:(prompt = 'Add the item to the list') => startFlow({workspace,state,flow:'delivery',task,prompt}),
     async dispatch() {
@@ -118,7 +118,9 @@ test('the local Factory CLI reports its package version', () => {
 })
 
 test('a Factory stage waits for the plan approval, can pause, and leaves the reviewed change for the next stage', async t => {
-  const p = await project(t,{steps:[dev,{status:'review',agent:'reviewer',onRejected:'dev'}],flowPolicy:{strict:true,requiredEvidence:{dev:['tests']}}})
+  const checkCode = "const fs=require('node:fs'); const timer=setInterval(() => { if (!fs.existsSync(process.env.FACTORY_TEST + '/hold-check')) clearInterval(timer) }, 20)"
+  const p = await project(t,{steps:[dev,{status:'review',agent:'reviewer',onRejected:'dev'}],flowPolicy:{strict:true,requiredEvidence:{dev:['tests']}},
+    checks:[[process.execPath,'-e',checkCode]]})
   await writeFile(join(p.workspace,'private.env'),'secret')
   await p.start()
   await p.dispatch()
@@ -142,9 +144,22 @@ test('a Factory stage waits for the plan approval, can pause, and leaves the rev
   await p.decide(active,'pause')
   const paused = await p.offers('resume')
   await rm(join(p.root,'hold'))
+  await writeFile(join(p.root,'hold-check'),'')
   await p.decide(paused,'resume')
 
+  const runningCheck = await p.until(async () => {
+    const view = await p.view()
+    if (view.factory.stage !== 'verifying') return
+    return view.factory.evidence.find(record => record.checkStatus === 'running')
+  },'live project control')
+  assert.match(runningCheck.command,/hold-check/)
+  await rm(join(p.root,'hold-check'))
+
   const next = await p.settle()
+  const passedCheck = next.factory.evidence.find(record => record.checkStatus === 'passed')
+  assert.equal(passedCheck.command,runningCheck.command)
+  assert.equal(passedCheck.time,runningCheck.time)
+  assert.ok(passedCheck.end)
   assert.deepEqual([next.step,next.status],[2,'queued'],next.reason)
   assert.equal(await p.read('src/list.txt'),'base\nedited\n')
   assert.equal(await p.read('src/new.txt'),'new\n')

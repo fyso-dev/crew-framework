@@ -41,6 +41,7 @@ const section = (start, end) => {
 
 class FakeNode {
   children = []
+  dataset = {}
   constructor(tag, text = '') { this.tag = tag; this.text = text }
   get textContent() { return this.text + this.children.map(child => child.textContent).join('') }
   set textContent(value) { this.text = value; this.children = [] }
@@ -197,4 +198,20 @@ test('the supervisor chat keeps author and time on every message', () => {
     assert.equal(node.find('small').textContent, '10:00')
     assert.equal(node.find('button'), undefined)
   }
+})
+
+test('a live Factory check explains who runs it and keeps the configured command folded', () => {
+  const context = {
+    element:(tag,text) => new FakeNode(tag,text),
+    gearMascot:() => new FakeNode('svg'),formatTime:() => '10:00',
+  }
+  runInNewContext(section('function renderFactoryCheck(', 'function renderLogEvidence('),context)
+  const record = {status:'running',name:'npm run test:all',command:'node -e configured-wrapper',time:'2026-01-01T10:00:00Z'}
+  const card = context.renderFactoryCheck(record)
+  assert.equal(card.dataset.status,'running')
+  assert.match(card.find('header').textContent,/En ejecución.*npm run test:all/)
+  assert.match(card.find('small').textContent,/Ejecuta Crew Factory.*Configurado por el proyecto en \.crew\/factory\.json/)
+  const details = card.find('details')
+  assert.equal(details.open,false)
+  assert.equal(details.find('pre').textContent,record.command)
 })

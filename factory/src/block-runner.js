@@ -59,7 +59,7 @@ function hash(value) {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex')
 }
 
-export async function runBlocks({ root, store, state, layout, agent, log, control, reservation }) {
+export async function runBlocks({ root, store, state, layout, agent, log, control, reservation, context }) {
   const { task, workspace, plan } = state
   const { workflow } = task
   const directory = store.blocksDirectory
@@ -109,7 +109,7 @@ export async function runBlocks({ root, store, state, layout, agent, log, contro
         planner: workflow.planner, reviewer: workflow.reviewer,
       },
       ...(task.architecture && { architecture: task.architecture }),
-      ...(task.context !== undefined && { context: task.context }),
+      ...(context !== undefined && { context }),
       ...(task.rolePrompts?.worker && { rolePrompts: { worker: task.rolePrompts.worker } }),
       ...(task.persistCodexSessions !== undefined && { persistCodexSessions: task.persistCodexSessions }),
     }
