@@ -11,6 +11,8 @@ test('a supervised flow runs its stages in order and an approval at first never 
   const started = f.crew('run', f.contract(example(), { workflow: { mode: 'supervised' } }))
   assert.equal(started.status, 0, started.stdout + started.stderr)
   assert.equal(f.state().phase, 'awaiting-approval')
+  // The person approves the plan knowing what runs after it.
+  assert.match(started.stdout, /Flujo codigo-y-docs:[^]*docs \(work\) · claude\/haiku[^]*revision \(review\)/)
   assert.deepEqual(f.route(), ['plan'])
   assert.match(f.agents()[0].prompt, /Keep the public API\.[^]*Update only the affected documentation\./)
 
@@ -25,6 +27,8 @@ test('a supervised flow runs its stages in order and an approval at first never 
   assert.match(review.prompt, /complete candidate against the base/)
   assert.deepEqual(finished(f.events()), [['plan', 1, 'ok'], ['codigo', 1, 'ok'], ['docs', 1, 'ok'],
     ['controles', 1, 'ok'], ['revision', 1, 'ok']])
+  assert.match(f.crew('status').stdout, /codigo-y-docs.*revision/)
+  assert.match(f.crew('watch', 'flow').stdout, /stage-started.*codigo-y-docs.*docs/)
 })
 
 test('rejections return to their target, feed only the first work and repeat checks and review', t => {

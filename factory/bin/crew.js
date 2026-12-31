@@ -8,6 +8,7 @@ import { acceptQueue, formatQueueRow, queueDirectory, queueStatus, readManifest,
 import { repairRun } from '../src/repair.js'
 import { runInbox } from '../src/intake.js'
 import { readRequestPolicy, startRequest } from '../src/request.js'
+import { checkFlow } from '../src/flow-check.js'
 import { readProjects, rejectGitOverrides, runProjectsInbox } from '../src/projects.js'
 import { showProjectStatus } from '../src/project-status.js'
 import { showUsage } from '../src/usage.js'
@@ -20,6 +21,8 @@ Uso: crew [-C <ruta>] <comando>
   -C <ruta>          Ejecutar el comando desde ese directorio
   projects inbox <proyectos.json> [--once]  Sincronizar bases y procesar inboxes en serie
   projects status <proyectos.json> [--json]  Leer el estado local de todos los proyectos
+  flow check <archivo.json>  Validar el workflow.flow de un contrato o de una política
+                     Muestra el recorrido sin crear nada ni llamar a un modelo
   run <tarea.json>   Ejecutar una tarea local de confianza desde HEAD
                      El worker de Codex tiene red. workflow.worker.network: false la quita
                      Sin workflow se usa network en la raíz de la tarea
@@ -115,18 +118,22 @@ async function main(args) {
     return console.log(JSON.parse(readFileSync(manifest, 'utf8')).version)
   }
   const arity = new Map([
-    ['run', [2]], ['status', [1]], ['usage', [1, 2, 3, 4]], ['watch', [1, 2, 3]], ['monitor', [1, 2]], ['pause', [2]],
+    ['flow', [3]], ['run', [2]], ['status', [1]], ['usage', [1, 2, 3, 4]], ['watch', [1, 2, 3]], ['monitor', [1, 2]], ['pause', [2]],
     ['request', [4, 5]], ['requests', [1, 2]], ['patch', [2]], ['mcp', [2]], ['inbox', [2, 3]], ['queue', [2, 3, 4]], ['steer', [3]], ['resume', [2]], ['approve', [2]], ['reject', [2]], ['publish', [2]], ['repair', [2, 3]], ['diff', [2]],
   ])
   const invalidWatch = command === 'watch' && (input?.startsWith('-') ||
     (args.length === 3 && (!input || instruction !== '--details')))
   if (invalidWatch || !arity.get(command)?.includes(args.length) ||
+      (command === 'flow' && input !== 'check') ||
       (command === 'request' && args.length === 5 && args[4] !== '--allow-auto') ||
       (command === 'monitor' && args.length === 2 && input !== '--defrag') ||
       (command === 'repair' && (!input || input.startsWith('-') || (args.length === 3 && instruction !== '--watch'))) ||
       (command === 'inbox' && (!input || input.startsWith('-') || (args.length === 3 && instruction !== '--once')))) {
     throw Error('Uso inválido. Consultá crew --help.')
   }
+
+  // It only reads the file, so it works outside a repository.
+  if (command === 'flow') return console.log(checkFlow(instruction))
 
   const gitPath = (...flags) => execFileSync('git', ['rev-parse', ...flags], { encoding: 'utf8' }).trim()
   const directory = resolve(gitPath('--git-common-dir'), 'crew-runs')

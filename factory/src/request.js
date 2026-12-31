@@ -9,6 +9,7 @@ import { hasEvents, ownerIsLive, runIds } from './events.js'
 import { taskPolicy } from './inbox.js'
 import { IssueScopeError, resolveFiles } from './issue-scope.js'
 import { resolveWorkflow } from './workflow.js'
+import { describeFlow } from './flow.js'
 import { stopOrphan } from './process-group.js'
 import { publicationStatus } from './publication.js'
 import { runState, validateId, withRunBase } from './run-state.js'
@@ -185,6 +186,13 @@ export async function startRequest({ directory, root, policy, id, goal, agent, o
   }, { wait: false, execution: true })
 }
 
+// Whoever approves a plan also sees the stages that will run after it.
+function shownPlan(run) {
+  const flow = run?.task?.workflow?.flow
+  if (!run?.plan) return null
+  return flow ? run.plan + '\n\n' + describeFlow(flow) : run.plan
+}
+
 export async function readRequests(directory, id) {
   const requests = requestDirectory(directory)
   const known = runIds(requests)
@@ -204,7 +212,7 @@ export async function readRequests(directory, id) {
       reason: run?.outcome?.reason ?? run?.outcome?.message ?? request.reason ?? null,
       pr: publicationStatus(run)?.url ?? null,
       ...(id !== undefined && {
-        goal: request.goal, files: request.files ?? null, criteria: request.criteria ?? null, plan: run?.plan ?? null,
+        goal: request.goal, files: request.files ?? null, criteria: request.criteria ?? null, plan: shownPlan(run),
       }),
       ...(status === 'awaiting-approval' && { next: 'Una persona debe revisar los archivos y el plan, y ejecutar: crew approve ' + name }),
     })

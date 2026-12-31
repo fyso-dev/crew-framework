@@ -111,7 +111,7 @@ Con `changes-requested`, Crew entrega los hallazgos al mismo proveedor y modelo 
 
 En modo `supervised` (predeterminado), `crew run` deja el plan pendiente y `crew watch <id>` lo muestra. `crew approve <id>` inicia el worker si el worktree sigue en el commit base y Git lo informa limpio. En modo `auto`, Crew inicia el worker después de obtener el plan y comprobar el worktree. Ambos modos usan el mismo worktree para todo el recorrido.
 
-`maxAttempts` limita los lanzamientos confirmados del worker, incluidos los que inicia `crew resume`. Acepta enteros del 1 al 5 y su valor predeterminado es 2.
+`maxAttempts` limita los lanzamientos confirmados del worker, incluidos los que inicia `crew resume`. Acepta enteros del 1 al 5 (hasta 12 con `workflow.flow`) y su valor predeterminado es 2.
 
 ### Construir por bloques
 
@@ -133,6 +133,51 @@ Con `workflow.blocks`, Crew puede dividir una tarea en partes de archivos separa
 El motor valida la división antes de lanzar workers. Cada archivo tiene un solo bloque responsable, cada criterio está asignado y las dependencias no forman ciclos. Un plan inválido termina en `failed`. Si no hay dos partes independientes o el presupuesto no alcanza, Crew registra el motivo y sigue en serie. En modo `supervised`, `crew approve` aprueba también la división.
 
 Un fallo local vuelve a su bloque. Un hallazgo de la revisión reconstruye el bloque dueño de la ruta y los que dependen de él; los demás se reutilizan. Si falla un control común, un único worker repara el conjunto en serie, y las reparaciones siguientes también son en serie. `crew watch` identifica cada bloque con una letra y `crew usage` suma su consumo al de la tarea.
+
+## Flujos por proyecto
+
+`workflow.flow` define las etapas de una ejecución: qué se planifica, qué implementa cada worker, dónde se controla y revisa, y adónde vuelve un rechazo. Es opcional. Sin ese campo el recorrido es el de siempre. Vive en el contrato de `crew run` o en la política confiable `task` de `inbox`, `request`, `projects inbox` y `mcp`. Quien envía un pedido o escribe una issue no puede elegirlo ni cambiarlo.
+
+```json
+{
+  "workflow": {
+    "mode": "supervised",
+    "maxAttempts": 4,
+    "flow": {
+      "name": "codigo-y-docs",
+      "stages": [
+        { "id": "plan", "type": "plan" },
+        { "id": "codigo", "type": "work", "instruction": "Conservá la API pública." },
+        { "id": "docs", "type": "work", "instruction": "Actualizá solo la documentación afectada.", "worker": { "provider": "claude", "model": "haiku" } },
+        { "id": "controles", "type": "checks", "onRejected": "codigo", "maxReturns": 2 },
+        { "id": "revision", "type": "review", "onRejected": "arreglo" },
+        { "id": "arreglo", "type": "work", "instruction": "Corregí solo los hallazgos.", "when": "rejected", "next": "controles" }
+      ]
+    }
+  }
+}
+```
+
+`name` y cada `id` tienen de 1 a 40 minúsculas, números o guiones y empiezan con una letra. Hay cuatro tipos de etapa:
+
+| `type` | Qué hace | Campos propios |
+| --- | --- | --- |
+| `plan` | Planificador de solo lectura. A lo sumo uno, el primero. El modo `supervised` lo exige | `instruction` |
+| `work` | Lanza un worker. `workflow.worker` es su valor predeterminado | `instruction`, `worker`, `when`, `next` |
+| `checks` | Corre los `checks` de la tarea | `onRejected`, `maxReturns` |
+| `review` | Revisor independiente del candidato completo contra la base | `instruction`, `onRejected`, `maxReturns` |
+
+El orden de las etapas define el recorrido. `onRejected` nombra la etapa `work` que corrige y `maxReturns` (1 a 3, predeterminado 1) cuenta los rechazos de esa etapa en toda la ejecución. Sin `onRejected`, un rechazo pausa. Una etapa con `"when": "rejected"` solo corre cuando un rechazo la nombra, y sigue en `next`, que debe ser una etapa `checks`. `instruction` (hasta 8000 caracteres) se suma al prompt del rol y es obligatoria en cada `work` incondicional cuando hay más de uno.
+
+Crew valida el flujo antes de crear el worktree. Desde cualquier `work`, todo camino pasa por `checks` y después por `review` antes del final, y una `review` necesita controles posteriores al último `work`. La última etapa incondicional es `review`. `maxAttempts` cuenta los lanzamientos de worker de toda la ejecución, acepta hasta 12 y tiene que alcanzar para las etapas `work` incondicionales. `flow` no se combina con `workflow.blocks`. Para validar un contrato o una política y ver su recorrido sin crear nada ni llamar a un modelo:
+
+```sh
+crew flow check .crew/factory.json
+```
+
+Cuando hay varias etapas `work`, una puede terminar sin cambios. Si al llegar a `checks` no hay ningún cambio contra la base, la ejecución falla. Un rechazo vuelve a la etapa nombrada y sigue el orden desde ahí, con los hallazgos solo para ese primer `work`. La ejecución pausa sin lanzar otro worker con `flow-rejected` (no hay `onRejected`), `flow-returns-exhausted` (se agotó `maxReturns`), `check-exhausted` o `review-exhausted` (los lanzamientos restantes no alcanzan para corregir y volver a controlar) o `check-repeated`.
+
+`crew resume <id>` continúa en la etapa interrumpida: `checks` y `review` no necesitan lanzamientos disponibles, y una revisión solo se repite si el candidato es el controlado. Un `work` se relanza si los lanzamientos restantes alcanzan hasta los próximos controles. Después de una pausa por rechazo, `resume` exige que hayas cambiado el candidato dentro del alcance, y vuelve a controlar y revisar sin lanzar un worker ni reiniciar contadores. La ejecución conserva el flujo con el que empezó aunque cambie la política. En modo `supervised`, el plan se muestra junto con el recorrido, y `crew watch` y `crew status` indican el flujo y la etapa. `crew repair` todavía no admite ejecuciones con flujo propio.
 
 ## Ver el consumo
 
@@ -1067,7 +1112,7 @@ actualización de la rama local.
 
 ## Reparar CI del PR original
 
-Ejecutá `crew repair <id>` para inspeccionar una entrega `auto` aprobada y, si hay un fallo confirmado de CI requerida, hacer una reparación con el saldo del `maxAttempts` original. Agregá `--watch` para seguir en primer plano la CI del mismo PR y reparar mientras corresponda. El seguimiento termina cuando el PR queda listo o se integra, hace falta otro intento y se agotó el saldo, se repite un árbol ya entregado o hace falta intervención.
+Las ejecuciones con `workflow.flow` no admiten reparación. Ejecutá `crew repair <id>` para inspeccionar una entrega `auto` aprobada y, si hay un fallo confirmado de CI requerida, hacer una reparación con el saldo del `maxAttempts` original. Agregá `--watch` para seguir en primer plano la CI del mismo PR y reparar mientras corresponda. El seguimiento termina cuando el PR queda listo o se integra, hace falta otro intento y se agotó el saldo, se repite un árbol ya entregado o hace falta intervención.
 
 Crew exige el contrato, el worktree y la evidencia aprobados, y un PR abierto del repositorio original, sin borrador ni conflictos, con base y head esperados. Una revisión que solicita cambios, CI pendiente o exitosa, fallos ajenos al contrato, errores de infraestructura identificables o evidencia ambigua impiden el lanzamiento. El worker recibe nombres de controles del contrato y conclusiones conocidas.
 

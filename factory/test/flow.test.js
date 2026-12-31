@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { resolveFlow } from '../src/flow.js'
 import { readInbox } from '../src/inbox.js'
 import { example, stage } from '../test-support/flow.js'
-import { fixture, scope } from '../test-support/request.js'
+import { cli, fixture, scope } from '../test-support/request.js'
 
 const context = { mode: 'supervised', maxAttempts: 4, worker: { provider: 'codex', model: 'gpt-6-luna' } }
 const resolve = (flow, options) => resolveFlow(flow, { ...context, ...options })
@@ -127,4 +128,29 @@ test('an MCP goal with a flow cannot choose or replace the flow of the policy', 
   const state = JSON.parse(readFileSync(join(f.root, '.git/crew-runs/app-1/state.json'), 'utf8'))
   assert.equal(state.task.workflow.flow.name, 'codigo-y-docs')
   assert.deepEqual(state.task.workflow.flow.stages.map(item => item.id), flow.stages.map(item => item.id))
+})
+
+test('crew flow check shows the route of a contract or a policy without creating anything or calling a model', t => {
+  const f = fixture(t)
+  const checks = [['true']]
+  const files = {
+    contract: { id: 'app', title: 'App', files: ['app.txt'], checks, workflow: { criteria: ['Done'], maxAttempts: 4, flow: example() } },
+    policy: { task: { scope, checks, workflow: { maxAttempts: 4, flow: example() } } },
+    broken: { task: { scope, checks, workflow: { maxAttempts: 4, flow: { ...example(), stages: example().stages.slice(0, 4) } } } },
+  }
+  for (const [name, value] of Object.entries(files)) writeFileSync(join(f.temp, name + '.json'), JSON.stringify(value))
+  const before = readdirSync(f.temp)
+  // It needs no repository.
+  const check = name => spawnSync(process.execPath, [cli, 'flow', 'check', name + '.json'], { cwd: f.temp, env: f.env, encoding: 'utf8' })
+  for (const name of ['contract', 'policy']) {
+    const result = check(name)
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /Flujo codigo-y-docs:[^]*arreglo \(work\)/)
+  }
+  const refused = check('broken')
+  assert.equal(refused.status, 1)
+  assert.match(refused.stderr, /"docs".*review/)
+  assert.deepEqual(readdirSync(f.temp), before)
+  assert.deepEqual(f.agents(), [])
+  assert.doesNotMatch(f.git('worktree', 'list'), /crew-app/)
 })
