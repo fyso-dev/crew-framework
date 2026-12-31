@@ -65,6 +65,8 @@ async function fill({state,config,gh,dryRun}) {
   // `from` may name a frozen column: for this command alone it is not frozen.
   const holding = {...config,frozen:config.frozen.filter(name => !from.includes(name))}
   const flowsOf = key => flows.filter(run => roundOf(run.task,key) && run.status !== 'discarded')
+  // A closed card left in a column the autopilot never touches holds the whole task, also one of `from`.
+  const shut = unit => unit?.cards.find(card => closed(card) && config.frozen.includes(card.status))
   // `half` are the tasks of several cards this command started to move and has not seen through.
   const saved = await readJson(enqueuedPath(state),65536).catch(() => null)
   let {at,half = []} = saved ?? {}
@@ -80,7 +82,7 @@ async function fill({state,config,gh,dryRun}) {
   for (const entry of half) {
     const cards = entry.cards.map(was => ({was,card:board.cards.find(card => card.itemId === was.itemId)}))
     const unit = units.find(unit => cards.some(item => unit.cards.includes(item.card)))
-    if (entry.column !== column || !unit || cards.some(item => !item.card) || excluded(config,unit) || heldBy(holding,unit.cards) ||
+    if (entry.column !== column || !unit || cards.some(item => !item.card) || excluded(config,unit) || heldBy(holding,unit.cards) || shut(unit) ||
         flowsOf(unit.key).length || Object.hasOwn(memory.needs,unit.key) || Object.hasOwn(memory.merged,unit.key) ||
         unit.cards.some(card => !closed(card) && card.status && card.status !== column && !from.includes(card.status))) {
       await drop(entry)
@@ -136,6 +138,7 @@ async function fill({state,config,gh,dryRun}) {
     const elsewhere = open.find(item => item.status && !from.includes(item.status))
     const why = excluded(config,unit ?? alone) || excluded(config,alone) ? 'excluida' : refusal(issue,skipLabels) ||
       (unit && heldBy(holding,unit.cards)) ||
+      (shut(unit) ? 'su tarjeta cerrada ' + shut(unit).repo + '#' + shut(unit).number + ' sigue en ' + shut(unit).status : '') ||
       (elsewhere ? 'en ' + elsewhere.status : '') ||
       (flowsOf(key).length || flowsOf(name + '-' + issue.number).length ? 'ya tiene un flujo' : '') ||
       (Object.hasOwn(memory.needs,key) ? 'espera a una persona' : '') ||
@@ -156,17 +159,21 @@ async function fill({state,config,gh,dryRun}) {
     // Every open card of the task still waiting goes with it: one left in a frozen column would hold the whole task.
     const others = (units.find(unit => unit.key === item.key)?.cards ?? []).filter(card => card.itemId !== item.card?.itemId &&
       !closed(card) && !queue.includes(card.status) && (!card.status || from.includes(card.status)))
-    const refused = others.find(card => card.type === 'issue' && !eligible.some(other => other.card?.itemId === card.itemId))
-    if (refused) {
-      skipped.push({ref:item.ref,why:'otra tarjeta de su tarea no se puede encolar (' + refused.repo + '#' + refused.number + ')'})
+    const refuse = card => {
+      skipped.push({ref:item.ref,why:'otra tarjeta de su tarea no se puede encolar (' + card.repo + '#' + card.number + ')'})
       taken.add(item.key)
-      continue
     }
+    const refused = others.find(card => card.type === 'issue' && !eligible.some(other => other.card?.itemId === card.itemId))
+    if (refused) { refuse(refused); continue }
     if (dryRun) { done(); continue }
     try {
       // Read again right before writing: whatever changed since wins.
       const why = refusal((await gh(issueQuery,{id:item.id}))?.node,skipLabels)
       if (why) { skipped.push({ref:item.ref,why}); continue }
+      let changed
+      for (const card of others) if (!changed && card.type === 'issue' &&
+          refusal((await gh(issueQuery,{id:card.contentId}))?.node,skipLabels)) changed = card
+      if (changed) { refuse(changed); continue }
       // Adding a card that is already there answers with that card, so no run can duplicate one.
       const itemId = item.card?.itemId ??
         (await gh(addCardMutation,{project:board.projectId,content:item.id}))?.addProjectV2ItemById?.item?.id
