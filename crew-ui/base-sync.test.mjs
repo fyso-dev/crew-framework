@@ -12,7 +12,7 @@ import {parseFlowPolicy} from './flow-policy.mjs'
 import {advanceFlows, flowViews, saveFlow, startFlow} from './flows.mjs'
 import {buildInsights, loadRules, renderMarkdown} from './insights.mjs'
 import {writeLaunchRecord, writeJson} from './operator.mjs'
-import {runDue} from './scheduler.mjs'
+import {maxPendingJobs, runDue} from './scheduler.mjs'
 
 const env = {...process.env, GIT_CONFIG_GLOBAL:'/dev/null', GIT_CONFIG_NOSYSTEM:'1',
   GIT_AUTHOR_NAME:'t', GIT_AUTHOR_EMAIL:'t@example.com', GIT_COMMITTER_NAME:'t', GIT_COMMITTER_EMAIL:'t@example.com'}
@@ -93,13 +93,13 @@ async function flow(t, flowPolicy) {
   const workspace = join(git_.root,'project'), state = join(workspace,'.crew')
   await mkdir(join(state,'agents'),{recursive:true})
   if (flowPolicy) await writeJson(join(state,'workflow.json'),{flowPolicy})
-  await mockDagu(t,state)
+  const dagu = await mockDagu(t,state)
   for (const role of ['developer','reviewer']) await writeFile(join(state,'agents',role + '.md'),'# Fixture')
   const options = {workspace,state,flow:'delivery',task,prompt:'Private task description'}
   await saveFlow({...options,mode:'create',steps:stages,after:[]})
   await startFlow(options)
   const dispatched = []
-  const tick = async answer => {
+  const tick = async (answer,beforeAdvance) => {
     await runDue({state, now:() => Date.now()+1000, identity:async () => ({started:'fixture'}), dispatch:async job => {
       dispatched.push(job)
       const {session,agent} = job.target, sessionId = job.nativeId ?? randomUUID()
@@ -111,10 +111,11 @@ async function flow(t, flowPolicy) {
       await writeFile(join(state,'operator-chat',session+'-'+sessionId+'.log'),answer)
       return {session,sessionId,pid}
     }})
+    await beforeAdvance?.()
     await advanceFlows(state)
   }
   const view = async () => (await flowViews(state))[0]
-  return {...git_, state, tick, view, dispatched}
+  return {...git_, state, tick, view, dispatched, dagu}
 }
 
 const done = (...lines) => ['Work done',...lines,'CREW_RESULT: OK',''].join('\n')
@@ -140,6 +141,31 @@ test('an overlapping base sends dev back before review, at most twice', async t 
     [event.event,event.base?.repositories[0].overlap]),
   [['base-refresh',1],['base-refresh',1],['succeeded',1],['succeeded',1]])
   assert.ok(!JSON.stringify(run).includes(p.work))
+})
+
+test('a refresh that cannot be queued yet waits for the next pass', async t => {
+  const p = await flow(t,{baseSync:{stage:'dev'}})
+  const pending = join(p.state,'scheduler','pending')
+  const fillers = Array.from({length:maxPendingJobs},(_,i) => join(pending,'filler-' + i + '.json'))
+  const outages = {
+    'Dagu unavailable': [() => { p.dagu.offline = true }, () => { p.dagu.offline = false }],
+    'queue full': [() => Promise.all(fillers.map(path => writeFile(path,'{}'))), () => Promise.all(fillers.map(path => rm(path)))],
+  }
+  let round = 0
+  for (const [name,[fail,recover]] of Object.entries(outages)) {
+    await p.move('shared.txt',theirs(++round))
+    await p.tick(done(line(p.work)),fail)
+    const waiting = await p.view()
+    assert.equal(waiting.status,'running',name)
+    assert.equal(waiting.timeline.filter(event => event.event === 'base-refresh').length,round-1,name)
+    await recover()
+    await advanceFlows(p.state)
+    const run = await p.view()
+    assert.equal(run.status,'queued',name)
+    assert.equal(run.timeline.filter(event => event.event === 'base-refresh').length,round,name)
+  }
+  await p.tick(done(line(p.work)))
+  assert.deepEqual(agents(p),['developer','developer','developer'])
 })
 
 test('a stage without base lines is blocked and can be retried', async t => {

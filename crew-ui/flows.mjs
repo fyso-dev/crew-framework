@@ -1517,11 +1517,18 @@ async function refreshBase(state,run,{base,stale}) {
   if (sinceRelaunch(run).filter(event => event.event === 'base-refresh').length >= maxRefreshes) return false
   try { stagePrompt({...run,baseRefresh:stale},run.handoff,true) }
   catch (error) { if (error.code !== 'prompt_size') throw error; return false }
-  if (usesDagu(run)) await verifyFlowCheckpoint(state,run)
-  run.baseRefresh = stale
-  record(run,'base-refresh',stale.map(item => item.repository + ' ' + item.base + ': ' + item.files.join(', ')).join('; ').slice(0,1000))
-  run.timeline.at(-1).base = base
-  await enqueue(state,run,run.handoff,true)
+  try {
+    if (usesDagu(run)) await verifyFlowCheckpoint(state,run)
+    run.baseRefresh = stale
+    record(run,'base-refresh',stale.map(item => item.repository + ' ' + item.base + ': ' + item.files.join(', ')).join('; ').slice(0,1000))
+    run.timeline.at(-1).base = base
+    await enqueue(state,run,run.handoff,true)
+  } catch (error) {
+    // Nothing is saved yet, so the stage stays as it was and the next pass reads the same output again.
+    if (['unavailable','queue-full'].includes(error.code)) return true
+    if (error.code !== 'dagu_conflict') throw error
+    await daguConflict(state,run,error.message)
+  }
   return true
 }
 
