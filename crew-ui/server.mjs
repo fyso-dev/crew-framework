@@ -499,8 +499,13 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         return json(400, {error:'Pedido inválido.'})
       const person = identityOf(req)?.user
       const by = person ? {user:person,uid:null} : currentActor()
-      if (resume) await requestContinue(state,body.key,by)
-      else {
+      if (resume) {
+        const before = await view()
+        await requestContinue(state,body.key,by)
+        // A pass now rather than at the next minute, so that the click shows. Switched off, it waits for «Iniciar».
+        await kickAutopilot(state)
+        return json(200, {...await view(),passes:before.passes})
+      } else {
         const before = await view()
         if (body.enabled && !before.available) return json(409, {error:'Falta .crew/autopilot.json.'})
         await setSwitch(state,body.enabled,by)

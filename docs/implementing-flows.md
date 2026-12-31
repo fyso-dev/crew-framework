@@ -184,6 +184,8 @@ An ordinary stage finishes its output with exactly one of these lines:
 | `CREW_RESULT: REJECTED` | Return to `onRejected`, with concrete findings in the text |
 | `CREW_RESULT: BLOCKED` | Stop and tell the person what is missing |
 
+Without `flowPolicy.strict`, an answer given twice, such as after a background command ends, is accepted when every one of those lines is the same and the last one closes the output; what follows the one before is then the report. Different lines, one that does not close the output, or none block the stage.
+
 A plan stage that ends `OK` also gives its plan, between the lines `CREW_PLAN_BEGIN` and `CREW_PLAN_END`, before those last lines.
 
 A stage can also [wait for a GitHub check](flows.md#waiting-for-a-pull-request-check). With `flowPolicy.strict`, a `CREW_EVIDENCE:` line with the required fields goes right before `OK` or `REJECTED`. A Factory stage writes its own ending.

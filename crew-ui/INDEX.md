@@ -18,7 +18,7 @@ In **Estado**, [Steward audit](../docs/audit.md) shows static findings, declarat
 
 `stage-plan.mjs` holds the plan of a [plan stage](../docs/flows.md#a-plan-stage): how it is read from the answer, Crew's copy and what later stages receive. `scripts/stage-plan.js` shows it in the task.
 
-`autopilot.mjs` takes one board task at a time to a mergeable pull request with fixed rules. Its page code is `scripts/autopilot.js`, a second script tag that runs after the main one has started. See [Autopilot](../docs/autopilot.md) and `autopilot.test.mjs`.
+`autopilot.mjs` takes one board task at a time to a mergeable pull request with fixed rules; `autopilot-merge.mjs` merges it when the owner allowed that, `autopilot-parts.mjs` finds a pull request that does only part of an issue, and `autopilot-enqueue.mjs` is the one-shot `crew autopilot enqueue`. Its page code is `scripts/autopilot.js`, a second script tag that runs after the main one has started. See [Autopilot](../docs/autopilot.md) and `autopilot.test.mjs`.
 
 `factory-stage.mjs` is the process of a flow stage that runs [Crew Factory](../docs/flows.md#running-a-stage-with-crew-factory). `factory-state.mjs` holds its private snapshot and the person's decisions, and `factory-card.mjs` draws the request in **Flujos**; the page inlines it.
 

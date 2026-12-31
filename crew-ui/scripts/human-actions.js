@@ -115,6 +115,18 @@ function actionFields(entries) {
   return list;
 }
 const plainField = text => element('span',text);
+function busyMark() {
+  const mark = element('span',undefined,'busy-mark');
+  mark.setAttribute('aria-hidden','true');
+  return mark;
+}
+// A clicked button says at once that it is working, and takes no second click.
+function markBusy(button, label) {
+  if (!button) return;
+  button.disabled = true;
+  button.setAttribute('aria-busy','true');
+  button.replaceChildren(busyMark(),label);
+}
 function humanActionButton(text, handler, css = 'pill line') {
   const button = element('button',text,css);
   button.type = 'button';
@@ -260,8 +272,11 @@ async function sendHumanDecision(action, decision, comment) {
 const decideHumanAction = (event, action, decision) => withHumanDecision(event,action.id,() =>
   sendHumanDecision(action,decision,humanComments.get(action.id)));
 // A failed or expired manual action: the server files a copy, which is reviewed and accepted in the same click.
-const retryHumanAction = (event, action, comment) => withHumanDecision(event,action.id,async () => {
+const retryHumanAction = (event, action, comment, button = event.currentTarget) => withHumanDecision(event,action.id,async () => {
   if (!humanActionList.decisionAvailable) { humanNotice(action.id,{blocked:true}); return; }
+  const working = action.applied === 'needs-person' ? 'Retomando…' : 'Reintentando…';
+  markBusy(button,working);
+  humanNotice(action.id,working);
   try {
     const result = await requestHumanAction('retry',{id:action.id,revision:humanActionList.revision});
     await reloadHumanActions();
@@ -528,7 +543,8 @@ function humanActionCard(action, pending, byPilot = false) {
 function renderHumanActions() {
   const actions = humanActionList?.actions ?? [], now = Date.now();
   const pilot = typeof autopilotState === 'undefined' ? null : autopilotState;
-  const signature = JSON.stringify([pilot?.needs,pilot?.resolved,humanActions?.revision,humanActionList?.revision,humanActionList?.cliPrefix,humanActionList?.helpAvailable,
+  const answered = typeof autopilotAnswered === 'function' ? autopilotAnswered() : [];
+  const signature = JSON.stringify([typeof autopilotAskedShape === 'function' ? autopilotAskedShape() : '',pilot?.needs,pilot?.resolved,humanActions?.revision,humanActionList?.revision,humanActionList?.cliPrefix,humanActionList?.helpAvailable,
     humanActionList?.decisionAvailable,actions.map(action => [action.status,humanActionPending(action,now),
       humanActionKnownTask(action.task),humanActionKnownTask(action.createdBy?.session)])]);
   if (signature === humanActionSignature) return;
@@ -556,8 +572,9 @@ function renderHumanActions() {
   };
   const groups = new Map();
   for (const action of pending) groups.set(action.task,[...(groups.get(action.task) ?? []),action]);
-  const needing = attention.length || waiting.length ? section('Necesitan tu atención',attention,false) : null;
-  if (waiting.length) needing.append(...waiting.map(autopilotNeedCard));
+  const needing = attention.length || waiting.length || answered.length ? section('Necesitan tu atención',attention,false) : null;
+  const asking = [...waiting,...answered];
+  if (asking.length) needing.append(...asking.map(autopilotNeedCard));
   const sections = [...(needing ? [needing] : []),
     ...[...groups].map(([task,items]) => section(task ? 'Tarea ' + showExact(task) : 'Sin tarea',items,true)),
     ...(active.length ? [section('En curso',active,false)] : []),

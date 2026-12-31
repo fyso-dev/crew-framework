@@ -14,7 +14,8 @@ import {mockDagu} from '../tests/fixtures/dagu.mjs'
 
 import {advanceCiWaits, advanceFlows, discardFlow, flowAfter, flowTemplates, flowViews, retryFlow, saveFlow, startFlow, templateVersion} from './flows.mjs'
 import {createHandler} from './mcp-crew.mjs'
-import {writeLaunchRecord} from './operator.mjs'
+import {callerDirectory, writeJson, writeLaunchRecord} from './operator.mjs'
+import {processIdentity} from './processes.mjs'
 import {listJobs, maxPendingJobs, runDue, startScheduler} from './scheduler.mjs'
 import {setTaskStatus, taskView} from './task-status.mjs'
 
@@ -928,4 +929,57 @@ test('native Dagu: discarding a blocked flow ends its waiting run and frees the 
   const ended = await status()
   assert.ok(!['waiting','queued','running','not_started'].includes(ended),ended)
   assert.equal((await startFlow(p.options)).status,'queued')
+})
+
+test('a retry from an operator turn records whether a person was in it',async t => {
+  const p = await project(t)
+  await startFlow(p.options)
+  const read = async () => JSON.parse(await readFile(join(p.state,'flows',task + '.json'),'utf8'))
+  for (const [extra,attended] of [[{scheduled:true},undefined],[{},true]]) {
+    await p.tick('BLOCKED')
+    await advanceFlows(p.state)
+    const chatSession = randomUUID()
+    await writeJson(join(callerDirectory(p.state),process.pid + '.json'),{kind:'operator',pid:process.pid,
+      started:(await processIdentity(process.pid)).started,sessionId:chatSession,ticket:'',...extra})
+    const reply = await createHandler({workspace:p.options.workspace,state:p.state,chatSession})({id:1,method:'tools/call',
+      params:{name:'crew_retry_flow',arguments:{task,attemptId:(await read()).jobId,confirmed:true}}})
+    assert.ok(!reply.result.isError,reply.result.content[0].text)
+    const event = (await read()).timeline.findLast(event => event.event === 'retry')
+    assert.deepEqual([event.source,event.attended],['operator',attended])
+  }
+})
+
+const answered = (...reports) => reports.join('\n') + '\n'
+
+test('the same verdict twice, the last one closing the output, is that verdict with the last report',async t => {
+  for (const [name,output] of [
+    ['two reports',answered('First report','CREW_RESULT: REJECTED','','Second report','CREW_RESULT: REJECTED')],
+    ['nothing said the second time',answered('Second report','CREW_RESULT: REJECTED','','CREW_RESULT: REJECTED')],
+  ]) {
+    const p = await project(t,[dev,{...review,onRejected:'dev',maxReturns:1}])
+    await startFlow(p.options)
+    await p.tick(); await advanceFlows(p.state)
+    await p.tick(() => output); await advanceFlows(p.state)
+    const run = await p.view()
+    assert.deepEqual([run.status === 'blocked',run.step],[false,1],name)
+    await p.tick()
+    assert.match(p.dispatched.at(-1).prompt,/Second report/,name)
+    assert.doesNotMatch(p.dispatched.at(-1).prompt,/First report/,name)
+  }
+})
+
+test('different verdicts, one that does not close the output, or none stay blocked',async t => {
+  for (const [name,output] of [
+    ['different',answered('Report','CREW_RESULT: OK','Again','CREW_RESULT: REJECTED')],
+    ['not at the end',answered('Report','CREW_RESULT: REJECTED','Again','CREW_RESULT: REJECTED','One more thing')],
+    ['an indented quote',answered('Report','  CREW_RESULT: REJECTED','CREW_RESULT: REJECTED')],
+    ['none',answered('Report')],
+  ]) {
+    const p = await project(t,[dev,{...review,onRejected:'dev',maxReturns:1}])
+    await startFlow(p.options)
+    await p.tick(); await advanceFlows(p.state)
+    await p.tick(() => output); await advanceFlows(p.state)
+    const run = await p.view()
+    assert.deepEqual([run.status,run.reason,run.step],['blocked','Missing or ambiguous result',2],name)
+  }
 })
