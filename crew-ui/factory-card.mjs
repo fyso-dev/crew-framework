@@ -86,6 +86,9 @@ function factoryRequestSessions(factory) {
     return sessions.get(key)
   }
   const evidence = factory.evidence ?? []
+  const activeControl = factory.live && factory.status === 'active' && factory.stage === 'verifying'
+    ? evidence.findLast(event => event.kind === 'check' && event.checkStatus && (event.attempt ?? 1) === (factory.attempt ?? 1))
+    : undefined
   if (factory.files?.length || factory.criteria?.length) {
     const scope = ensure('scope',1)
     if (factory.files?.length) scope.lines.push('Archivos: ' + factory.files.join(', '))
@@ -112,9 +115,7 @@ function factoryRequestSessions(factory) {
     const session = ensure(event.kind,['scope','plan','approval'].includes(event.kind) ? 1 : event.attempt ?? 1)
     session.time ??= event.time
     if (event.checkStatus && event.command) {
-      const running = factory.live && factory.status === 'active' && factory.stage === 'verifying' &&
-        (event.attempt ?? 1) === (factory.attempt ?? 1)
-      const status = event.checkStatus === 'running' && !running ? 'unconfirmed' : event.checkStatus
+      const status = event.checkStatus === 'running' && event !== activeControl ? 'unconfirmed' : event.checkStatus
       const check = {...event,status,name:factoryCheckName(event.command)}
       ;(session.checks ??= []).push(check)
       if (status === 'running') {

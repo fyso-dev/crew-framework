@@ -519,6 +519,7 @@ test('Factory conversation shows the configured check currently running', () => 
   const command = "node -e require('node:child_process').execFileSync('npm',['run','test:all','--workspace','@schema-forge/app-shell'])"
   const current = flow({factory:{id:'request',usage:[],live:true,status:'active',stage:'verifying',attempt:1,evidence:[
     {kind:'check',checkStatus:'passed',command:'npm ci --no-audit --no-fund',attempt:1,time:'2026-12-22T10:00:00Z'},
+    {kind:'check',checkStatus:'running',command,attempt:1,time:'2026-12-22T10:00:30Z'},
     {kind:'check',checkStatus:'running',command,attempt:1,time:'2026-12-22T10:01:00Z'},
   ]}})
   const page = fixture(current)
@@ -527,10 +528,12 @@ test('Factory conversation shows the configured check currently running', () => 
   assert.equal(checks.activeCheck.name,'npm run test:all --workspace @schema-forge/app-shell')
   assert.equal(checks.activeCheck.command,command)
   assert.equal(checks.checks[0].status,'passed')
+  assert.equal(checks.checks[1].status,'unconfirmed')
+  assert.equal(checks.checks[2].status,'running')
   current.factory.live = false
   const [archived] = page.ctx.factoryConversationSessions(current)
   assert.equal(archived.activeCheck,undefined)
-  assert.equal(archived.checks[1].status,'unconfirmed')
+  assert.equal(archived.checks[2].status,'unconfirmed')
 })
 
 /** A preview sample open on its ticket, with the stage panel rendered. */
