@@ -31,7 +31,7 @@ test('--help lists run, status and watch', () => {
   assert.match(stdout, /^ +reject <id>/m)
   assert.match(stdout, /^ +mcp <proyecto\.json>[^\n]*sin permiso para aprobar/m)
   assert.match(stdout, /^\s*watch\b/m)
-  assert.match(stdout, /^ +monitor --defrag +Ver el avance por bloques/m)
+  assert.match(stdout, /^ +monitor \[--defrag\] +Ver el avance por bloques/m)
   assert.match(stdout, /^ +repair <id> \[--watch\]/m)
   assert.match(stdout, /inbox <proyecto\.json>[^\n]*\n +Lee el JSON una vez al iniciar\. Reiniciá para aplicar cambios\.\n +Sin --once, espera 60 s después de cada pasada/)
   assert.match(stdout, /diff <id>[^\n]*git diff <base>[^\n]*\n +Omite ediciones solo en el índice si el archivo en disco coincide con la base\n +git rm --cached puede hacer que el archivo en disco aparezca como nuevo/)
@@ -52,7 +52,7 @@ test('repair requires an id and accepts only the watch flag', () => {
   }
 })
 
-test('monitor accepts only the defrag flag and prints one frame without a terminal', t => {
+test('monitor accepts the defrag alias and prints one frame without a terminal', t => {
   for (const args of [['--other'], ['--defrag', 'extra']]) {
     const result = runCli('monitor', ...args)
     assert.equal(result.status, 1)
@@ -62,9 +62,11 @@ test('monitor accepts only the defrag flag and prints one frame without a termin
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
   execFileSync('git', ['init', '-q'], { cwd })
   const cli = fileURLToPath(new URL('../bin/crew.js', import.meta.url))
-  const stdout = execFileSync(process.execPath, [cli, 'monitor', '--defrag'], { cwd, encoding: 'utf8', timeout: 10_000 })
-  assert.match(stdout, /CREW DEFRAG/)
-  assert.doesNotMatch(stdout, /\x1b/)
+  for (const args of [[], ['--defrag']]) {
+    const stdout = execFileSync(process.execPath, [cli, 'monitor', ...args], { cwd, encoding: 'utf8', timeout: 10_000 })
+    assert.match(stdout, /CREW DEFRAG/)
+    assert.doesNotMatch(stdout, /\x1b/)
+  }
 })
 
 test('--version matches package.json', () => {
