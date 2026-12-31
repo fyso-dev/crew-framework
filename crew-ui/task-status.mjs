@@ -90,6 +90,9 @@ async function load(state) {
   } finally { await file.close() }
 }
 
+/** The status of a task named by its own key, without reading every flow to resolve session aliases. */
+export const taskStatusOf = async (state, task) => (await load(state)).tasks.get(task) ?? 'unset'
+
 export async function taskView(state, sessions) {
   const {tasks, history} = await load(state)
   const {key:taskKey,tasks:owned} = await taskOwners(state)

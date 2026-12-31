@@ -4,6 +4,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { baseRunLabel } from '../crew-ui/run-label.mjs'
 import { closedExecutions, executionKey, readHeartbeats } from './run-liveness.mjs'
+import { readLiveText } from './live-log.mjs'
 import { classifyLock } from '../crew-ui/task-locks.mjs'
 
 const defaults = { stage:4, developer:2, stages:{dev:'developer',review:'reviewer',qa:'qa',doc:'doc'}, fixed:[] }
@@ -34,7 +35,7 @@ export async function capacity(state, config, can, requestedAgent) {
   const role = requestedAgent ?? (FIXED.includes(can) ? can : Object.hasOwn(STAGES,key) ? STAGES[key] : null)
   if (can && !role) throw Error('Indicate --stage for a task or use a configured stage or fixed role: ' + can)
   let log = ''
-  try { log = fs.readFileSync(path.join(state,'live.log'),'utf8') }
+  try { log = await readLiveText(state) ?? '' }
   catch (error) { if (error.code !== 'ENOENT' || !fs.existsSync(state)) throw error }
   // Mismo formato de fila y misma evidencia de vida que usa el dashboard de Crew.
   const events = log.split('\n').flatMap(line => {

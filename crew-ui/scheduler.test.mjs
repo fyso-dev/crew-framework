@@ -52,6 +52,24 @@ async function project() {
 const newJob = (p, extra = {}) => scheduleNew({workspace:p.workspace, state:p.state, at:inOneHour(), agent:'developer', model:'sonnet', prompt:'do it', ...extra})
 const recorder = (calls, result = {ok:true}) => async job => { calls.push(job.id); await wait(20); return result }
 
+test('retention runs at start and hourly, not per tick, and its failure never stops dispatch', async t => {
+  const p = await project()
+  t.after(p.close)
+  t.mock.timers.enable({apis:['setInterval']})
+  const errors = t.mock.method(console, 'error', () => {})
+  const job = await newJob(p), calls = [], passes = []
+  const scheduler = startScheduler({state:p.state, workspace:p.workspace, dispatch:recorder(calls), now:later(),
+    intervalMs:1000, retentionMs:hour, retention:async state => { passes.push(state); throw Error('full disk') }})
+  await scheduler.tick()
+  t.mock.timers.tick(5000)
+  assert.equal(passes.length, 1)
+  t.mock.timers.tick(hour)
+  await scheduler.stop()
+  assert.equal(passes.length, 2)
+  assert.deepEqual(calls, [job.id])
+  assert.ok(errors.mock.calls.some(call => call.arguments[0] === 'Crew retention: full disk'))
+})
+
 test('a due time needs an explicit timezone, a real calendar date and the future', () => {
   const now = Date.parse('2030-01-01T00:00:00Z')
   assert.equal(parseDueTime('2030-01-02T10:00:00-03:00', now), Date.parse('2030-01-02T13:00:00Z'))
