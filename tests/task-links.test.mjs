@@ -44,6 +44,10 @@ test('a task is owner/repo#n or a name, and a key belongs to one reference', t =
   assert.throws(() => linkTask(state, 'alpha', {task:'a/app#2'}), /already belongs to task a\/app#1/)
   assert.throws(() => linkTask(state, 'beta', {task:'b/app#1'}), /same key \(app-1\)/)
   assert.throws(() => linkTask(state, 'beta', {task:'app-1'}), /same key/)
+  // A key and a session of the same name cannot stand for different tasks, in either order.
+  assert.throws(() => linkTask(state, 'app-1', {task:'a/app#8'}), /share a name/)
+  linkTask(state, 'docs-2', {task:'a/docs#9'})
+  assert.throws(() => linkTask(state, 'writer', {task:'a/docs#2'}), /share a name/)
   linkTask(state, 'alpha', {stage:'dev'})
   assert.deepEqual(readTaskLinks(state).sessions.get('alpha'), {task:'a/app#1', key:'app-1', stage:'dev'})
   assert.deepEqual(historyFields(state, 'alpha'), {taskRef:'a/app#1', stage:'dev'})
@@ -109,6 +113,7 @@ test('crew report --task counts only the records of that task, and evolution wri
     assert.doesNotMatch(filtered.stdout, /description (two|three)/)
   }
 
+  assert.match(crew(['report', '--task', 'b/app#3']).stdout, /^Tasks 0 /, 'another owner with the same key')
   linkTask(state, 'evolving', {task:'a/app#3', stage:'dev'})
   const outcome = {status:'complete', outcome:'Done', evidence:'proof', next:'none', blocker:null}
   const options = {agent:'developer', model:'sonnet', durationMs:1, usage:null}

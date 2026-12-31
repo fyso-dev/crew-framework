@@ -34,6 +34,11 @@ export function taskKeyOf(value) {
 
 const linkFile = state => join(state, 'sessions', 'task-links.jsonl')
 
+// A task key and a session of the same name are looked up alike, so they cannot stand for different tasks:
+// neither a session named like another task's key, nor a key named like a session of another task.
+const aliased = ({sessions, keys}, session, {task, key}) =>
+  (keys.get(session) ?? task) !== task || (sessions.get(key)?.task ?? task) !== task
+
 /** Sessions with their link, and the reference that owns each key. A damaged row is ignored. */
 export function readTaskLinks(state) {
   const sessions = new Map(), keys = new Map()
@@ -48,7 +53,8 @@ export function readTaskLinks(state) {
         parsed.task !== row.task || (row.stage !== null && !stagePattern.test(row.stage ?? ''))) continue
     const current = sessions.get(row.session)
     // The first row wins, both for a session and for a key.
-    if (current ? current.task !== row.task : (keys.get(parsed.key) ?? row.task) !== row.task) continue
+    if (current ? current.task !== row.task :
+        (keys.get(parsed.key) ?? row.task) !== row.task || aliased({sessions, keys}, row.session, parsed)) continue
     keys.set(parsed.key, row.task)
     sessions.set(row.session, {task:row.task, key:parsed.key, stage:row.stage ?? current?.stage ?? null})
   }
@@ -70,6 +76,9 @@ export function checkTaskLink(state, session, {task, stage} = {}) {
   const owner = keys.get(wanted.key)
   if (owner !== undefined && owner !== wanted.task)
     throw Error('Task ' + wanted.task + ' has the same key (' + wanted.key + ') as ' + owner + ' in this project')
+  if (!current && aliased({sessions, keys}, session, wanted))
+    throw Error('Task ' + wanted.task + ' for session ' + session + ' would share a name with another task: ' +
+      'a task key and a session of the same name must belong to one task')
   return {task:wanted.task, key:wanted.key, stage:stage ?? current?.stage ?? null}
 }
 

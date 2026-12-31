@@ -31,7 +31,7 @@ crew run [--task <task>] [--stage <stage>] <label> <command>
 crew report --task <task>
 ```
 
-- `task` is `owner/repo#n` or a task name. Crew never asks GitHub whether it exists. Statuses, routes and URLs use the key `repo-n`; the page shows the full reference. Two references with the same key, such as `a/app#1` and `b/app#1`, cannot share a project.
+- `task` is `owner/repo#n` or a task name. Crew never asks GitHub whether it exists. Statuses, routes and URLs use the key `repo-n`; the page shows the full reference. Two references with the same key, such as `a/app#1` and `b/app#1`, cannot share a project. A session named like a task key (`app-1`) can only declare that task. `crew report --task` matches a full reference exactly and a short name by key.
 - `stage` is a lowercase code (`plan`, `dev`, `review`, `qa`) and requires a task, given now or recorded before.
 - A session name keeps its first task; only its stage can change. The link is appended to `.crew/sessions/task-links.jsonl`.
 - `crew run`, `crew context` and `crew say` also read `CREW_TASK` and `CREW_STAGE`; the options win. Launched agents receive both, also when continued, and never inherit those of the parent.

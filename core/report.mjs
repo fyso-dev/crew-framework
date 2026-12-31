@@ -64,7 +64,11 @@ for (const [index, record] of records.entries()) {
     for (const [name, usd] of Object.entries(agents))
       if (!nonempty(name) || !(usd === null || (Number.isFinite(usd) && usd >= 0))) throw Error()
     // Every record is still validated; only those of the requested task are counted and listed.
-    if (wantedKey && taskKeyOf(record.taskRef) !== wantedKey) { ids.add(id); continue }
+    // A full reference names its owner, so it matches exactly; a short name matches by key.
+    if (wantedKey && !(wanted.includes('#') ? record.taskRef === wanted : taskKeyOf(record.taskRef) === wantedKey)) {
+      ids.add(id)
+      continue
+    }
     listed++
     for (const [name, usd] of Object.entries(agents)) {
       const cost = costs.get(name) ?? { usd: 0, pending: 0, measured: 0 }
