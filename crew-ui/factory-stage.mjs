@@ -2,9 +2,9 @@
 // so the queue, Dagu, the receipts and the history stay the same. It asks the vendored Crew Factory core (../factory) for
 // the change, waits for the person's decision from the page and leaves the reviewed change uncommitted in its directory.
 import {execFileSync, spawn} from 'node:child_process'
-import {rmSync} from 'node:fs'
+import {constants, rmSync} from 'node:fs'
 import {createHash} from 'node:crypto'
-import {copyFile, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises'
+import {copyFile, mkdtemp, open, readFile, realpath, rm, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {dirname, join, relative, resolve} from 'node:path'
 import {setTimeout as delay} from 'node:timers/promises'
@@ -103,8 +103,29 @@ async function closePrevious(snapshot) {
   if (row?.action === 'pause') await crew(['pause',snapshot.id]).done
 }
 
-async function follow(run,id,applied,policy,plan) {
-  const base = {task,attemptId:run.jobId,step:run.step,id,applied}
+async function ticketContext(worktree, configured) {
+  const folder = join(worktree,'.crew-ticket')
+  if (await realpath(folder).catch(() => null) !== folder) return configured
+  const sections = configured ? [configured] : []
+  for (const name of ['issue.md','brief.md','context.md']) {
+    const handle = await open(join(folder,name),constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+      .catch(error => { if (error.code !== 'ENOENT') throw error })
+    if (!handle) continue
+    try {
+      const stat = await handle.stat()
+      if (!stat.isFile() || stat.size > 12000) throw Error('Contexto de ticket inválido: ' + name)
+      const buffer = Buffer.alloc(12001)
+      const {bytesRead} = await handle.read(buffer,0,buffer.length,0)
+      sections.push(name + '\n' + buffer.subarray(0,bytesRead).toString('utf8'))
+    } finally { await handle.close() }
+  }
+  const context = sections.join('\n\n')
+  if (Buffer.byteLength(context) > 12000) throw Error('El contexto de ticket supera los 12.000 bytes.')
+  return context || undefined
+}
+
+async function follow(run,id,applied,policy,plan,automatic) {
+  const base = {task,attemptId:run.jobId,step:run.step,id,applied,approvalMode:automatic ? 'automatic' : 'manual'}
   let shown = '', failure = '', unread = 0, approved = false
   const publish = async fields => {
     const snapshot = {...base,...fields}
@@ -113,7 +134,7 @@ async function follow(run,id,applied,policy,plan) {
     await writeSnapshot(state,snapshot)
   }
   await publish({status:'scoping'})
-  running = crew(['request',policy,id,'-'],{input:goalOf(run,plan)})
+  running = crew(['request',policy,id,'-',...(automatic ? ['--allow-auto'] : [])],{input:goalOf(run,plan)})
   for (;;) {
     const ended = running?.closed ? await running.done : null
     if (ended) {
@@ -136,7 +157,7 @@ async function follow(run,id,applied,policy,plan) {
     const reason = (row.action !== 'approve' && row.reason) || failure || null
     await publish({...fields,reason,...(finished && row.status !== 'review' ? {finished:true} : {})})
     if (finished && row.status === 'review') {
-      if (approved) return {row,publish}
+      if (approved || automatic) return {row,publish}
       await publish({...fields,reason,finished:true})
       blocked('El plan se aprobó fuera del panel de Crew. El cambio no se aplicó.')
     }
@@ -206,10 +227,11 @@ try {
   requireEvidence(run)
   let policy, plan = run.plan
   try {
-    policy = await factoryPolicy(state,run.factoryRepository)
+    policy = await factoryPolicy(state,run.factoryRepository,task)
     if (run.adapter === 'etendo' || run.factoryRepository !== undefined) {
       const target = await etendoFactoryTarget(dirname(state),task,run.factoryRepository)
       if (target.cwd !== cwd) blocked('El checkout de Factory del ticket cambió antes del despacho.')
+      policy.task.context = await ticketContext(target.worktree,policy.task.context)
       if (plan) {
         const planPath = await realpath(resolve(target.worktree,plan))
         if (!within(cwd,planPath)) blocked('El plan aprobado debe estar dentro del repositorio seleccionado para Factory.')
@@ -235,7 +257,7 @@ try {
   await writeFile(pinned,JSON.stringify(policy),{mode:0o600})
   git(['worktree','add','--detach','--quiet',checkout,base])
   const id = 'flow-' + createHash('sha256').update(task).digest('hex').slice(0,8) + '-' + run.jobId
-  const {row,publish} = await follow(run,id,applied,pinned,plan)
+  const {row,publish} = await follow(run,id,applied,pinned,plan,policy.task.workflow.mode === 'auto')
   await apply(id)
   const {task:_,time:__,...fields} = row
   await publish({...fields,finished:true,applied:[...new Set([...applied,...row.changedFiles ?? []])]})

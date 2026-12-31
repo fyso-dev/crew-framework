@@ -88,6 +88,17 @@ project instructions. Put optional Markdown instructions in
 Each file can contain at most 8000 characters. The stage pins them when a
 request starts. The Factory rules and the approved task scope still apply.
 
+Etendo projects can set `"ticketOverrides": {"ETP-1234": {"planApproval": "automatic"}}`
+in `.crew/factory.json`. The override applies to new attempts of that ticket.
+Other requests still require a person to approve the plan. The task shows the
+plan in Markdown in both modes.
+
+Factory reads `.crew-ticket/issue.md`, `brief.md` and `context.md` when
+present in the Etendo ticket worktree. These reference files and any configured
+`task.context` share a 12,000-byte limit. Use
+`.crew/factory-prompts/{scope,plan,worker,review}.md` for role-specific project
+instructions.
+
 Set `task.persistCodexSessions: true` in `.crew/factory.json` to keep Codex
 conversations and open them from the task. This applies to new requests.
 The default is ephemeral. Claude continues to run without session persistence.

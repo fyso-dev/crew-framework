@@ -109,6 +109,14 @@ function factoryRequestSessions(factory) {
   })
 }
 
+export function factoryPlan(factory, element) {
+  const plan = element('section',undefined,'factory-plan')
+  plan.append(element('h4','Plan de implementación'))
+  if (factory.approvalMode === 'automatic') plan.append(element('small','Aprobación automática','muted'))
+  plan.append(messageBody(factory.plan))
+  return plan
+}
+
 export function factoryCard(item, {element, request, reload, showPlan = true}) {
   const factory = item.factory
   const box = element('section',undefined,'flow-factory')
@@ -122,8 +130,7 @@ export function factoryCard(item, {element, request, reload, showPlan = true}) {
   if (progress.length) box.append(element('small',progress.join(' · ')))
   if (factory.changedFiles?.length)
     box.append(element('p','Archivos cambiados · ' + factory.changedFiles.join(', ')))
-  // Keep the plan visible while a person is deciding.
-  if (showPlan && factory.plan && factory.decisions.includes('approve')) box.append(element('h5','Plan para aprobar'),messageBody(factory.plan))
+  if (showPlan && factory.plan) box.append(factoryPlan(factory,element))
   const key = factory.id + ':' + factory.digest
   const feedback = element('span',factory.deciding ? 'Decisión enviada. La etapa la está aplicando.' : factoryFeedback.get(key) ?? '')
   feedback.setAttribute('role','status')

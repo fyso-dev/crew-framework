@@ -20,7 +20,7 @@ const open = new Set(['scoping', 'starting', 'active', 'awaiting-approval'])
 
 export const requestDirectory = directory => join(directory, '..', 'crew-requests')
 
-export function readRequestPolicy(path) {
+export function readRequestPolicy(path, { allowAuto = false } = {}) {
   let config
   try {
     config = JSON.parse(readFileSync(path, 'utf8'))
@@ -29,8 +29,8 @@ export function readRequestPolicy(path) {
   }
   const policy = taskPolicy(config?.task)
   if (!policy.scope) throw new Error('Pedido: la política requiere task.scope')
-  // The request comes from an agent, so a person always approves its files and plan.
-  policy.workflow.mode = 'supervised'
+  // MCP and plain CLI requests always require human approval.
+  if (!allowAuto || policy.workflow.mode !== 'auto') policy.workflow.mode = 'supervised'
   return policy
 }
 
@@ -137,7 +137,8 @@ export async function startRequest({ directory, root, policy, id, goal, agent, o
       git(root, 'worktree', 'add', '--detach', cwd, base)
       const { scope, ...fixed } = policy
       const { title, files, criteria } = parseProposal(await proposeWithCodex({
-        cwd, goal, scope, instructions: policy.rolePrompts?.scope, persistCodexSessions: policy.persistCodexSessions,
+        cwd, goal, scope, context: policy.context, instructions: policy.rolePrompts?.scope,
+        persistCodexSessions: policy.persistCodexSessions,
         log(event) {
           if (event.type === 'usage') state.usage = event
           if (event.type === 'agent-session') {
