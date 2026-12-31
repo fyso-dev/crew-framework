@@ -801,8 +801,10 @@ async function runTurn({args, cwd, workspace, state, etendo, env, text, limits, 
       child.stdout.destroy(); child.stderr.destroy()
       error ? reject(error) : resolveRun(reader)
     }
+    // A child that failed to spawn has no pid. Signalling it before its error event signals this whole process group.
+    const kill = () => { if (child.pid) child.kill('SIGKILL') }
     const stop = reason => {
-      child.kill('SIGKILL')
+      kill()
       const {outcome, finished} = reader.waiting()
       if (finished && outcome === 'error') return settle(fail('Claude failed', 502))
       if (outcome === 'ok') return settle()
@@ -832,7 +834,7 @@ async function runTurn({args, cwd, workspace, state, etendo, env, text, limits, 
     Promise.resolve().then(() => onSpawn(child)).then(() => {
       if (!settled) child.stdin.end(text)
     }).catch(error => {
-      if (!settled) { child.kill('SIGKILL'); settle(error) }
+      if (!settled) { kill(); settle(error) }
     })
   }).finally(async () => {
     if (crewBin) await rm(crewBin,{recursive:true,force:true}).catch(() => {})

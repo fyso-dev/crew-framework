@@ -1,15 +1,50 @@
-# Crew Framework
+# Map: Crew Framework
 
-[README](README.md) covers the CLI in crew.mjs. [AGENTS](AGENTS.md) directs work on this repository. VERSION identifies the release.
+Crew is a portable Node.js framework for agent teams: a CLI, a reusable protocol and a dashboard that runs task flows. Project state stays private in each project's `.crew/`. Read this map before working. [AGENTS](AGENTS.md) says when to update it and [README](README.md) covers the CLI.
 
-- [Core](core/INDEX.md) contains reusable behavior.
-- [Crew UI and task execution](crew-ui/INDEX.md) cover the dashboard, project scheduler and Dagu workflows.
-- The dashboard starts at [crew-ui/index.html](crew-ui/index.html). [dashboard-source.mjs](crew-ui/dashboard-source.mjs) assembles its scripts and styles.
-- [Crew Factory](factory/README.md) is the development core maintained here. [Task flows](docs/flows.md#running-a-stage-with-crew-factory) explain its stage.
-- [Project](.crew/INDEX.md) identifies this team.
-- [Tests](tests/INDEX.md) verify behavior.
-- [Documentation](docs/INDEX.md) records measurements and design.
-- [watch](watch) shows public agent messages or a private session trace.
-- [debug.mjs](debug.mjs) runs a read-only Codex turn with private tracing.
+## Pieces
 
-Factory's `counter` and `view` CLI templates generated Mi Crew's counter loops and DOM skeleton. During development, you can reuse them with bucket keys and section node IDs. See the [development notes](crew-ui/INDEX.md#mi-crew).
+Status is `live`, `experiment` (not part of the product) or `missing` (planned, the path does not exist yet).
+
+| Piece | What it does | Entry | Status |
+| --- | --- | --- | --- |
+| `crew.mjs` | CLI; dispatches to `tools/` and `crew-ui/` | `crew.mjs` | live |
+| `core/` | Reusable protocol, role contracts and history report | `core/INDEX.md` | live |
+| `crew-ui/` | Dashboard, scheduler, Dagu flows, project operator, MCP and audit | `crew-ui/server.mjs` | live |
+| `factory/` | Crew Factory development core, stages and CLI | `factory/README.md` | live |
+| `tools/` | Modules behind the CLI, evolution queue and standalone maintenance scripts | `tools/INDEX.md` | live |
+| `skills/` | Procedures shared by projects | `skills/INDEX.md` | live |
+| `templates/` | Prompts and flow templates that projects adapt | `templates/INDEX.md` | live |
+| `docs/` | Operator guides, designs and measurements | `docs/INDEX.md` | live |
+| `docs/mockups/` | Interface prototypes with simulated data | `docs/mockups/INDEX.md` | experiment |
+| `tests/` | CLI, tools and package tests; dashboard tests live in `crew-ui/` | `tests/INDEX.md` | live |
+| `.crew/` | This repository's own Crew project configuration | `.crew/INDEX.md` | live |
+| `.github/` | CI: runs `npm test` with Dagu | `.github/workflows/ci.yml` | live |
+| `debug.mjs` | Read-only Codex turn with private tracing | `debug.mjs` | live |
+| `watch` | Shows public agent messages or a private session trace | `watch` | live |
+
+## Flow
+
+1. `crew ui` starts `crew-ui/server.mjs`. A saved flow, a requirement or the operator creates a run.
+2. `crew-ui/scheduler.mjs` claims authorized work. Dagu holds the graph and releases each stage.
+3. `crew-ui/launch.mjs` starts the stage, including [Crew Factory runs](docs/flows.md#running-a-stage-with-crew-factory). Crew checks evidence and approvals before the next stage.
+4. Results stay in the project's private state, where the dashboard, `crew insights` and `crew audit` read them.
+
+## Rules
+
+- Reusable behavior goes in `core/`, `skills/`, `tools/` or `templates/`. Project data goes in `.crew/` and is never packaged.
+- Dagu orders the stages. Crew decides permissions, evidence and approvals.
+- `package.json` lists what ships. A new guide or runtime file outside its patterns must be added there.
+
+The dashboard uses `crew-ui/dashboard-source.mjs` to assemble scripts and styles. Factory’s `counter` and `view` CLI templates can scaffold Mi Crew UI changes. See the [development notes](crew-ui/INDEX.md#mi-crew).
+
+## Open
+
+- The interface direction in `docs/mockups/` is undecided.
+- `docs/wip.md`, `docs/github-project.md` and `docs/task-status.md` are not linked from any other guide.
+
+## Abandoned
+
+| What | Replaced by | Leftovers |
+| --- | --- | --- |
+| Deep Chat component | The dashboard's own operator panel in `crew-ui/index.html` | None |

@@ -394,8 +394,8 @@ test('HTTP endpoints are same-origin, bounded, plain text and Claude-mode only; 
     const html = await (await fetch(origin + '/')).text()
     assert.match(html, /data-operator="1" data-project="[0-9a-f]{16}"/)
     assert.ok(html.includes(`data-project="${project}"`))
-    assert.ok(html.includes('function chatOptions') && !html.includes('__OPERATOR_CHAT__') && !/^export /m.test(html), 'chat module inlined')
-    assert.ok(html.includes('customElements.define("deep-chat"') && !html.includes('__DEEP_CHAT__') && html.indexOf('<script>(()=>{') < html.indexOf('function chatOptions') && !/export\{/.test(html), 'vendored chat component inlined')
+    assert.ok(html.includes('function activityText') && !html.includes('__OPERATOR_CHAT__') && !/^export /m.test(html), 'chat module inlined')
+    assert.doesNotMatch(html, /__DEEP_CHAT__|customElements\.define\("deep-chat"/)
     // Page -> server -> MCP, with a selected ticket that has no worktree, and on the overview.
     const page = (extra = {}) => JSON.stringify({session:'', live:true, ticket:'ETP-1', tickets:['ETP-1', 'ETP-7'], threads:[thread(uuid), thread(sessionId)], ...extra})
     assert.equal((await post('/operator-ui/state', {...good, Origin:'http://evil.example'}, page())).status, 403)
