@@ -11,7 +11,9 @@ import { followsPlan } from './stage-plan.mjs'
 
 export const canonicalTask = session => session.replace(/^(.+-\d+)-(dev|review|qa|doc)$/i, '$1')
 
-export const stageModel = run => run.steps[run.step - 1]?.model ?? run.model
+// A run pinned before routes existed has none: its stages keep the step's model or the launch model, without effort.
+export const stageModel = run => run.routes?.[run.step - 1]?.model ?? run.steps[run.step - 1]?.model ?? run.model
+export const stageEffort = run => run.routes?.[run.step - 1]?.effort
 
 const claimName = task => 'flow-claim-' + createHash('sha256').update(canonicalTask(task)).digest('hex')
 
@@ -274,11 +276,12 @@ export async function verifyReservedJob(state, job, {checkpoint = true} = {}) {
   if (resuming && ((ci && human) || job.flow !== true || Object.hasOwn(job,'completion') || Object.hasOwn(job,'recurrence') ||
       Object.hasOwn(job,'onlyIfBoardChanged'))) deny(invalid)
   if (job.completion === true && !job.flow && run.status === 'completed' && daguComplete(run) && model === 'sonnet' &&
+      job.target.effort === undefined &&
       run.completionJobs?.some(item => item.jobId === job.id && item.agent === agent && item.session === session &&
         ['pending','queued'].includes(item.status))) return
   if (job.flow !== true || job.completion || run.adapter !== job.target.adapter || run.status !== 'queued' || run.jobId !== job.id || run.session !== session ||
       (requiresNativeId && !job.nativeId) || (job.nativeId !== undefined && run.sessionId !== job.nativeId) ||
-      stageModel(run) !== model || run.steps[run.step-1]?.agent !== agent)
+      stageModel(run) !== model || stageEffort(run) !== job.target.effort || run.steps[run.step-1]?.agent !== agent)
     deny('Flow reservation changed')
   if (resuming) {
     const [kind,other,sameResume] = human ? ['humanResume','ciResume',sameHumanResume] : ['ciResume','humanResume',sameCiResume]
@@ -314,7 +317,7 @@ export async function verifyClaimedResume(state,job) {
   if (!claim?.dispatchStartedAt || claim.id !== job.id || claim.flow !== true ||
       claim.origin?.session !== job.origin?.session || claim.nativeId !== job.nativeId || claim.prompt !== job.prompt ||
       Object.hasOwn(claim,other) || Object.hasOwn(job,other) || !sameResume(claim[kind],job[kind]) ||
-      ['kind','agent','model','adapter','session','sessionId'].some(key => claim.target?.[key] !== job.target[key]))
+      ['kind','agent','model','effort','adapter','session','sessionId'].some(key => claim.target?.[key] !== job.target[key]))
     deny(missing)
 }
 

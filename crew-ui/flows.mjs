@@ -11,7 +11,8 @@ import { daguKind, delegated } from './dagu-external.mjs'
 import { askServer } from './dagu-requests.mjs'
 import { bindBoard, boardView, stageBoard, syncBoard, verifyBoardCiWait, verifyBoardExit, verifyBoardWait } from './flow-board.mjs'
 import { ciPullMerged, isCiWait, parseCiWait, pollCiWait, verifyCiHead } from './ci-wait.mjs'
-import { daguComplete, policyFor, stageModel, usesDagu, validHumanResume, verifyFlowCheckpoint, verifyReservedJob, waitingDagu, withTaskClaim } from './flow-policy.mjs'
+import { agentRoute, builtin, efforts, resolveRoute } from './model-routing.mjs'
+import { daguComplete, policyFor, stageEffort, stageModel, usesDagu, validHumanResume, verifyFlowCheckpoint, verifyReservedJob, waitingDagu, withTaskClaim } from './flow-policy.mjs'
 import { redact } from './redact.mjs'
 import { developmentRoles, uuidPattern, identityPattern, maxText, modelPattern, readFlowLaunchRecord, readLaunchRecord, writeJson } from './operator.mjs'
 import { readWorkflow, setTaskStatus, taskView } from './task-status.mjs'
@@ -48,8 +49,8 @@ const read = async path => {
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('Invalid flow data')
   return data
 }
-const publicStep = ({status, agent, retryable = true, onRejected, maxReturns = 1, interactive, model, engine, plan}) =>
-  ({status, agent, retryable, ...(onRejected ? {onRejected} : {}), maxReturns, ...(interactive ? {interactive:true} : {}), ...(model === undefined ? {} : {model}), ...(engine === undefined ? {} : {engine}), ...(plan ? {plan:true} : {})})
+const publicStep = ({status, agent, retryable = true, onRejected, maxReturns = 1, interactive, model, effort, engine, plan}) =>
+  ({status, agent, retryable, ...(onRejected ? {onRejected} : {}), maxReturns, ...(interactive ? {interactive:true} : {}), ...(model === undefined ? {} : {model}), ...(effort === undefined ? {} : {effort}), ...(engine === undefined ? {} : {engine}), ...(plan ? {plan:true} : {})})
 // An instruction a project writes has at most 500 characters. An extension may add one to the standard one.
 const ownInstruction = 500, combinedInstruction = 1001
 
@@ -99,7 +100,7 @@ async function refusedBeforeLaunch(state, run) {
     const job = JSON.parse(await localText(state,join('scheduler','done',jobId + '.json'),65536))
     if (job?.id !== jobId || job.flow !== true || job.nativeId !== sessionId || job.origin?.session !== task ||
         job.target?.kind !== 'new-session' || job.target.session !== session || job.target.agent !== stage.agent ||
-        job.target.model !== stageModel(run) || job.status !== 'failed' ||
+        job.target.model !== stageModel(run) || job.target.effort !== stageEffort(run) || job.status !== 'failed' ||
         !(job.error === 'Task status changed before launch' || (job.error === 'Board synchronization refused before launch' &&
           ['blocked','unknown'].includes(run.board?.status))) ||
         Object.hasOwn(job,'result')) return false
@@ -163,6 +164,7 @@ function view(run, current = run.steps[run.step-1].status, eligible = run.retryA
     returnLimitReached:exhausted(run), retryAuthorization:run.retryAuthorization,
     canAuthorizeRetry:exhausted(run) && run.retryAuthorization?.attemptId !== run.jobId &&
       !retryProblem(run,current,run.retryAllowed,true),
+    ...(run.routes ? {routes:run.routes} : {}),
     after:selection(run.after), completionJobs:(run.completionJobs ?? []).map(({agent,session,status,reason,at}) => ({agent,session,status,reason,at})),
     runId:runKey(run), canStop:stoppableStates.includes(status),
     ...(halted(run) && run.stop ? {stop:{at:run.stop.at,source:run.stop.source,...(run.stop.by ? {by:run.stop.by} : {})}} : {}),
@@ -177,9 +179,10 @@ function shape(flow, steps, limit = ownInstruction) {
   if (!name(flow) || !Array.isArray(steps) || !steps.length || steps.length > 12 ||
       steps.some((s,i) => !s || typeof s !== 'object' || !name(s.agent) || !name(s.status) ||
         ['unset','done','merge','merged','blocked'].includes(s.status) ||
-        Object.keys(s).some(k => !['agent','status','instruction','retryable','onRejected','maxReturns','interactive','model','engine','plan'].includes(k)) ||
-        // Factory runs its own planner, writer and reviewer, so a model or a conversation of the stage would be ignored.
-        (s.engine !== undefined && (s.engine !== 'factory' || s.interactive || s.model !== undefined || s.agent === 'supervisor')) ||
+        Object.keys(s).some(k => !['agent','status','instruction','retryable','onRejected','maxReturns','interactive','model','effort','engine','plan'].includes(k)) ||
+        // Factory runs its own planner, writer and reviewer, so a model, effort or conversation of the stage would be ignored.
+        (s.engine !== undefined && (s.engine !== 'factory' || s.interactive || s.model !== undefined || s.effort !== undefined || s.agent === 'supervisor')) ||
+        (s.effort !== undefined && !efforts.includes(s.effort)) ||
         (s.interactive !== undefined && typeof s.interactive !== 'boolean') ||
         (s.plan !== undefined && typeof s.plan !== 'boolean') ||
         (s.model !== undefined && (typeof s.model !== 'string' || !modelPattern.test(s.model))) ||
@@ -559,7 +562,7 @@ function ciResumePrompt(wait) {
 
 async function enqueue(state,run,handoff = '',retry = false,returningFrom = null,grant = null,expectedStatus,ciResume = null,humanResume = null) {
   const {task,step,steps} = run
-  const model = stageModel(run)
+  const model = stageModel(run), effort = stageEffort(run)
   const {agent,status} = steps[step-1]
   const session = task
   run.session = session
@@ -576,7 +579,7 @@ async function enqueue(state,run,handoff = '',retry = false,returningFrom = null
   const now = Date.now()
   try {
     const {scheduleNew} = await import('./scheduler.mjs')
-    await scheduleNew({workspace:dirname(state), state, session, agent, model, adapter:run.adapter, now, origin:{session:task}, at:new Date(now+1).toISOString(), prompt,
+    await scheduleNew({workspace:dirname(state), state, session, agent, model, effort, adapter:run.adapter, now, origin:{session:task}, at:new Date(now+1).toISOString(), prompt,
       ...(ciResume ? {ciResume} : {}), ...(humanResume ? {humanResume} : {}),
       beforeQueue:async (jobId,sessionId) => {
         // Reserve before publishing. A crash in between blocks instead of resubmitting.
@@ -659,7 +662,7 @@ async function launchable(workspace, state, {flow, task, prompt, model, issue, e
   await validate(workspace, state, flow, steps)
   if (!name(task) || /^.+-\d+-(dev|review|qa|doc)$/i.test(task) || defaults.includes(task) ||
       typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > 1800 ||
-      typeof model !== 'string' || !modelPattern.test(model)) throw Error('Invalid flow launch')
+      (model !== undefined && (typeof model !== 'string' || !modelPattern.test(model)))) throw Error('Invalid flow launch')
   if (pullRequest !== undefined) {
     if (!Number.isSafeInteger(pullRequest) || pullRequest < 1) throw Error('Invalid pull request number')
     // Any other stage runs on the task's directory, without the pull request, and could publish from it. A design
@@ -690,6 +693,14 @@ export function validateFlowPath(steps, policy) {
     throw Error('Management roles cannot execute strict stages')
 }
 
+// Resolved once, so every later attempt uses the same route whatever the project's files say by then.
+// A Factory stage chooses its own models and has no route.
+async function stageRoutes(state, steps, launchModel) {
+  const {taskRoutes = {}, taskRouting} = await readWorkflow(state)
+  return Promise.all(steps.map(async step => step.engine ? null : resolveRoute({step, role:taskRoutes[step.status], launchModel,
+    frontmatter:await agentRoute(dirname(state), step.agent), routing:taskRouting})))
+}
+
 // The run a launch would pin, once the task's current status allows its first stage.
 async function draftRun(state, {spec, steps, after, policy, board}, {flow, task, prompt, model, etendo, issue, outside, pullRequest}) {
   const {taskRetry,taskStatuses,taskTransitions,taskRequireEvidence} = await taskView(state,[task])
@@ -699,7 +710,8 @@ async function draftRun(state, {spec, steps, after, policy, board}, {flow, task,
     throw Error('Transición no permitida por el proyecto' + (steps[0].interactive ? ': ' + current + ' → ' + first : '') + '.')
   if (current !== first && taskRequireEvidence.includes(first))
     throw Error('Esta etapa requiere evidencia mediante el operador.')
-  const run = {task, flow, board, policy, steps, after, model, prompt, step:1, session:task, status:'starting',engine:'dagu',
+  const run = {task, flow, board, policy, steps, after, model:model ?? builtin.model, routes:await stageRoutes(state,steps,model),
+    prompt, step:1, session:task, status:'starting',engine:'dagu',
     ...(etendo ? {adapter:'etendo'} : {}),
     ...(outside ? {source:outsideSource} : {}),
     ...(issue ? {issue:{...issue}} : {}),
@@ -744,7 +756,7 @@ async function archiveCompleted(state,run) {
 }
 
 /** Everything startFlow would refuse that can be known now. The task may not exist yet, nor its workspace. */
-export async function checkStart({workspace, state, flow, task, prompt, model = 'sonnet', etendo = false, issue,
+export async function checkStart({workspace, state, flow, task, prompt, model, etendo = false, issue,
   board, expectedVersion, factoryRepository, pullRequest, replaceCompleted = false}) {
   const input = {flow, task, prompt, model, etendo, issue, expectedVersion, pullRequest}
   const launch = await launchable(workspace, state, input)
@@ -765,7 +777,7 @@ function checkNativeFactoryEvidence(steps,policy,board) {
   }
 }
 
-export async function startFlow({workspace, state, flow, task, prompt, model = 'sonnet', board:binding, etendo = false,
+export async function startFlow({workspace, state, flow, task, prompt, model, board:binding, etendo = false,
   expectedVersion, outside = false, issue, factoryRepository, pullRequest, replaceCompleted = false,
   alone = false, guard}) {
   if (issue !== undefined && !validIssue(issue)) throw Error('Invalid flow issue')
@@ -980,7 +992,8 @@ async function verifyClaimedJob(state, job, snapshot) {
   const task = job.origin?.session
   const run = name(task) && await read(file(state, task))
   if (!run || (run.version && run.version !== runVersion(run)) || run.status !== 'queued' || run.jobId !== job.id || run.task !== task ||
-      run.session !== job.target.session || stageModel(run) !== job.target.model || run.adapter !== job.target.adapter ||
+      run.session !== job.target.session || stageModel(run) !== job.target.model || stageEffort(run) !== job.target.effort ||
+      run.adapter !== job.target.adapter ||
       !sessionNames(run).has(run.session) || job.target.kind !== (run.ciResume || run.humanResume ? 'claude-session' : 'new-session') ||
       (job.nativeId !== undefined && (!uuidPattern.test(job.nativeId) || job.nativeId !== run.sessionId)) ||
       run.steps[run.step-1].agent !== job.target.agent ||
@@ -1095,7 +1108,7 @@ async function stageReceipt(state,run,job) {
   const resume = run[kind]
   if (!uuidPattern.test(id) || (run.sessionId && run.sessionId !== id) || (job.nativeId && job.nativeId !== id) ||
       job.origin?.session !== task || job.target.adapter !== run.adapter || job.target.agent !== steps[step-1].agent ||
-      job.target.model !== stageModel(run) ||
+      job.target.model !== stageModel(run) || job.target.effort !== stageEffort(run) ||
       (resume ? job.target.kind !== 'claude-session' || job.target.sessionId !== id || job.nativeId !== id ||
         run[other] || Object.hasOwn(job,other) || resume.sessionId !== id || resume.round !== job[kind]?.round ||
         resume.previousJobId !== job[kind]?.previousJobId || job[kind]?.sessionId !== id :
@@ -1190,7 +1203,7 @@ export async function verifyCiResume(state,run,job) {
       !uuidPattern.test(job.id) || job.id === prior || !validCiWait(run,prior) ||
       job.flow !== true || job.target?.kind !== 'claude-session' || job.target.session !== run.session ||
       job.target.adapter !== run.adapter || job.target.agent !== run.steps[run.step-1].agent ||
-      job.target.model !== stageModel(run) || job.nativeId !== run.sessionId ||
+      job.target.model !== stageModel(run) || job.target.effort !== stageEffort(run) || job.nativeId !== run.sessionId ||
       job.target.sessionId !== run.sessionId || resume.sessionId !== run.sessionId ||
       job.ciResume?.sessionId !== resume.sessionId || job.ciResume?.previousJobId !== prior ||
       !ciResumeResults.includes(wait.result?.status) ||
@@ -1275,7 +1288,7 @@ export async function verifyHumanResume(state,run,job) {
       Object.hasOwn(job,'ciResume') || !uuidPattern.test(job.id) || job.id === prior || !validHumanWait(run,prior) ||
       job.flow !== true || job.target?.kind !== 'claude-session' || job.target.session !== run.session ||
       job.target.adapter !== run.adapter || job.target.agent !== run.steps[run.step-1].agent ||
-      job.target.model !== stageModel(run) || job.nativeId !== run.sessionId ||
+      job.target.model !== stageModel(run) || job.target.effort !== stageEffort(run) || job.nativeId !== run.sessionId ||
       job.target.sessionId !== run.sessionId || resume.sessionId !== run.sessionId || resume.round !== wait.round ||
       !same(job.humanResume,resume) || job.prompt !== stagePrompt(run,'',false,null,null,resume) ||
       !roundEvent(run,'human-answer',prior,wait.round) || run.timeline.at(-2)?.event !== 'human-answer' ||
@@ -1363,7 +1376,7 @@ async function verifiedRetry(state,run) {
       last.agent !== run.steps[run.step-1].agent) return
   try {
     const job = await read(join(state,'scheduler','done',run.jobId+'.json'))
-    if (job?.nativeId !== run.sessionId || job.target?.model !== stageModel(run)) return
+    if (job?.nativeId !== run.sessionId || job.target?.model !== stageModel(run) || job.target.effort !== stageEffort(run)) return
     const {exit,launch} = await stageReceipt(state,run,job)
     if (exit?.status !== 'success' || !(Date.parse(exit.endedAt) <= Date.parse(last.at))) return
     const text = await stageOutput(state,run,launch,true)

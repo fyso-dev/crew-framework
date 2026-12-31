@@ -165,6 +165,15 @@ test('missing role, stage, transition, provider login or requireBoard is refused
   })
 })
 
+test('a new task without a model follows the project routing', async t => {
+  const p = await project(t,{workflow:{routing:{model:'opus',effort:'high'}}})
+  await p.start()
+  const [job] = await p.pending()
+  assert.deepEqual([job.target.model,job.target.effort],['opus','high'])
+  const [journal] = await p.journals()
+  assert.equal(Object.hasOwn(journal,'model'),false)
+})
+
 test('a new requirement creates the issue, provisions and starts the flow', async t => {
   const p = await project(t)
   const result = await p.start()

@@ -39,7 +39,7 @@ Switching it off starts nothing more. A flow that is already running goes on to 
 | Key | Default | Meaning |
 |---|---|---|
 | `board` | none | `owner` and `number` of the project board. Only cards from that owner's repositories count |
-| `flow`, `model` | `delivery`, `sonnet` | What a new task is started with |
+| `flow`, `model` | `delivery`, none | What a new task is started with. Without a `model`, the [flow routing](flows.md#model-and-effort) decides |
 | `statuses.queue` | `["Dev"]` | Columns it takes new work from. A flow it owns also goes on from `statuses.dev` |
 | `statuses.dev`, `ready`, `blocked`, `merged` | `Dev`, `Review`, `Blocked`, `Merged` | Columns it moves cards to |
 | `statuses.reopen` | `["Review"]` | A card here goes back to `dev` when its pull request conflicts or fails checks. Set `[]` to leave these columns alone |

@@ -21,6 +21,7 @@ import {
   readProjectChat,
 } from './operator.mjs'
 import { maxInstruction } from './flow-stop.mjs'
+import { efforts } from './model-routing.mjs'
 import { operatorTask } from './operator-task.mjs'
 import { currentGrant, recoveryCallerProblem, taskOwners } from './flow-policy.mjs'
 import { handoffLimits, readWorkflow, setTaskStatus } from './task-status.mjs'
@@ -120,6 +121,7 @@ const projectTools = (taskStatusLabels,policy,etendo) => [
         description:'Completion roles. Omit for both on creation or to preserve the selection on update. Use [] to disable both.'},
       steps:{type:'array',minItems:1,maxItems:12,items:object({status:{type:'string'},agent:{type:'string'},instruction:{type:'string',minLength:1,maxLength:500},
         model:{type:'string',pattern:modelPattern.source,description:'Optional Claude model override for this stage'},
+        effort:{type:'string',enum:[...efforts],description:'Optional Claude effort for this stage. Without it the project routing decides'},
         engine:{type:'string',enum:['factory'],description:'Run this code stage with Crew Factory (needs .crew/factory.json and Codex) instead of a Claude session. Its checks have network and must not use --offline'},
         plan:{type:'boolean',description:'This stage writes a plan in its final answer. It is shown in the task and passed to later stages without waiting for approval. At most one, before dev, without engine'},
         retryable:{type:'boolean'},onRejected:{type:'string',description:'Status of an earlier step'},maxReturns:{type:'integer',minimum:1,maximum:3}},['status','agent'])}}, ['flow','mode','steps'])},

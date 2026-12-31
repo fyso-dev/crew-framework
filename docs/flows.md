@@ -17,7 +17,38 @@ The operator reads `ui_snapshot.flowTemplates` and uses `crew_save_flow` with an
 
 Use 1–12 distinct stages. Each step has a configured project development role, workflow status and optional instruction of 1–500 characters. Instructions are worker context, never shell commands interpreted by the flow engine. Roles and transitions must match the project workflow. The first transition is checked against the task at launch. Only explicit rejection routes may go backwards. The flow grants no new permissions and has no merge step.
 
-Use `crew_start_flow` with `flow`, an explicit task key such as `app-42`, a prompt of up to 1800 bytes and optional `model` (default `sonnet`). Crew pins the template and reserves the Dagu run ID under `.crew/flows/` before contacting Dagu. A stage can specify its own `model`, including in an extended template override. Crew pins that choice with the stage, including for retries and continuations. Stages without a model use the flow launch model. One run per task key is retained, including terminal outcomes. Reusing a key is refused. Only discarding frees it: [a design](#approving-a-design) or [a blocked flow](#discarding-a-blocked-flow). While the run is `starting`, the scheduler locates or creates the reserved DAG run. Only the waiting checkpoint can receive a job.
+Use `crew_start_flow` with `flow`, an explicit task key such as `app-42`, a prompt of up to 1800 bytes and optional `model` (see [model and effort](#model-and-effort)). Crew pins the template and reserves the Dagu run ID under `.crew/flows/` before contacting Dagu. One run per task key is retained, including terminal outcomes. Reusing a key is refused. Only discarding frees it: [a design](#approving-a-design) or [a blocked flow](#discarding-a-blocked-flow). While the run is `starting`, the scheduler locates or creates the reserved DAG run. Only the waiting checkpoint can receive a job.
+
+## Model and effort
+
+A project chooses how each stage runs in `.crew/workflow.json`:
+
+```json
+{
+  "routing": {"model": "sonnet", "effort": "medium"},
+  "roles": {
+    "dev": {"agent": "developer", "provider": "claude", "model": "sonnet", "effort": "high"},
+    "review": "reviewer"
+  }
+}
+```
+
+`roles` is keyed by workflow status. A string is the role of that status. An object requires `agent` and accepts `provider`, `model` and `effort`. `routing` is the project default and accepts the same three. A step of a template, also in an extended template override, accepts `model` and `effort`.
+
+Model and effort are resolved separately, the first one found wins:
+
+1. the step of the template
+2. the role entry of the status
+3. the `model` given when the flow is started (there is no launch effort)
+4. `model` and `effort` in the frontmatter of the agent's role file
+5. `routing`
+6. the built-in default: `sonnet`, and no effort, so no `--effort` argument
+
+`effort` is `low`, `medium`, `high` or `xhigh`. `provider` accepts only `claude`. Another value in `workflow.json` or in a step is refused with a message naming the field, and no flow starts. A value Crew does not support in frontmatter, such as `model: inherit`, is skipped, because other tools read those files too.
+
+Crew resolves every stage when the flow starts and pins the result with the run. Retries, rejection returns, CI waits and answers use it, whatever the files say by then. A run started before this setting existed keeps its step and launch models and no effort. Factory stages choose their own models. Completion jobs run with `sonnet`. The ticket shows the pinned provider, model and effort of each stage; **Costos** shows what was measured. Older Crew versions reject an object in `roles` as an invalid workflow, so upgrade every Crew that uses the project before adding one.
+
+## Running a flow
 
 The scheduler must be running for dispatch. Each pass uses Crew's durable jobs, atomic claims, capacity checks and busy retry policy. Every stage, manual retry and rejection return keeps the same Crew session (`CREW_SESSION=app-42`). Ordinary stage jobs start a fresh Claude conversation. Its UUID is reserved alongside the job ID and stays fixed while waiting for capacity. A check wait resumes the same conversation. The worker receives only its assigned context and bounded handoff.
 
