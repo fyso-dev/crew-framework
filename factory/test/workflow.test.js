@@ -51,7 +51,9 @@ function run(prompt) {
     if (scenario === 'dirty-planner') writeFileSync('app.txt', 'premature edit')
     if (scenario !== 'missing-plan') {
       emit({ type: 'item.completed', item: { type: 'agent_message', text: 'private interim message' } })
-      emit({ type: 'item.completed', item: { type: 'agent_message', text: 'Inspect then update app.txt.' } })
+      const text = scenario === 'long-plan' ? 'x'.repeat(4851)
+        : scenario === 'oversized-plan' ? 'x'.repeat(8193) : 'Inspect then update app.txt.'
+      emit({ type: 'item.completed', item: { type: 'agent_message', text } })
     }
     return emit({ type: 'turn.completed', usage: { input_tokens: 100, cached_input_tokens: 40, output_tokens: 10 } })
   }
@@ -513,9 +515,18 @@ test('rejects invalid workflow contracts before preparing the worktree', t => {
   assert.equal(git('worktree', 'list', '--porcelain'), initial)
 })
 
+test('keeps a 4851-character plan intact for supervised approval', t => {
+  const { run, state } = fixture(t, 'long-plan')
+  succeeded(run({ mode: 'supervised' }))
+  const pending = state()
+  assert.equal(pending.phase, 'awaiting-approval')
+  assert.equal(pending.plan, 'x'.repeat(4851))
+})
+
 for (const [scenario, diagnostic] of [
   ['dirty-planner', /cambios previos.*app\.txt/],
   ['missing-plan', /sin entregar un plan breve/],
+  ['oversized-plan', /8193 caracteres y supera el límite de 8192/],
 ]) {
   test('blocks implementation after planning fails: ' + scenario, t => {
     const { run, crew, calls, state, events } = fixture(t, scenario)
