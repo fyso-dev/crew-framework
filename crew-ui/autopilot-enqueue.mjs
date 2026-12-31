@@ -3,7 +3,7 @@
 // their status.
 import {join} from 'node:path'
 import {buildUnits,cardFact,enqueuedPath,excluded,ghRunner,heldBy,closed,moveMutation,readBoard,readConfig,readFlows,
-  readMemory,roundOf,trusted} from './autopilot.mjs'
+  readJson,readMemory,roundOf,trusted} from './autopilot.mjs'
 import {writeJson} from './operator.mjs'
 import {acquireLock} from './task-locks.mjs'
 
@@ -65,9 +65,53 @@ async function fill({state,config,gh,dryRun}) {
   // `from` may name a frozen column: for this command alone it is not frozen.
   const holding = {...config,frozen:config.frozen.filter(name => !from.includes(name))}
   const flowsOf = key => flows.filter(run => roundOf(run.task,key) && run.status !== 'discarded')
+  // `half` are the tasks of several cards this command started to move and has not seen through.
+  const saved = await readJson(enqueuedPath(state),65536).catch(() => null)
+  let {at,half = []} = saved ?? {}
+  const save = () => writeJson(enqueuedPath(state),{...(at ? {at} : {}),...(half.length ? {half} : {})})
+  const drop = async entry => { half = half.filter(other => other !== entry); if (!dryRun) await save() }
+  const move = async id => gh(moveMutation,{project:board.projectId,item:id,field:board.fieldId,option:board.options[column]})
 
-  // Already waiting: a task with a card in a queue column that the autopilot would still take from there.
-  const waiting = units.filter(unit => {
+  const result = {off:false,dryRun,column,max,waiting:0,queued:[],skipped:[]}
+  const {skipped} = result
+  // They are finished first, in the place they already have. Only what is still as this command left it is touched.
+  const pending = new Set()
+  let stuck = 0
+  for (const entry of half) {
+    const cards = entry.cards.map(was => ({was,card:board.cards.find(card => card.itemId === was.itemId)}))
+    const unit = units.find(unit => cards.some(item => unit.cards.includes(item.card)))
+    if (entry.column !== column || !unit || cards.some(item => !item.card) || excluded(config,unit) || heldBy(holding,unit.cards) ||
+        flowsOf(unit.key).length || Object.hasOwn(memory.needs,unit.key) || Object.hasOwn(memory.merged,unit.key) ||
+        unit.cards.some(card => !closed(card) && card.status && card.status !== column && !from.includes(card.status))) {
+      await drop(entry)
+      continue
+    }
+    try {
+      const open = cards.filter(item => !closed(item.card))
+      const facts = await Promise.all(open.map(item => cardFact(gh,item.was.itemId)))
+      const rest = open.map((item,index) => ({...item,now:facts[index]})).filter(item => item.now?.status !== column)
+      // Nothing left to move, or nothing that was moved: then it is a task like any other. A card that is neither where
+      // it was sent nor untouched since was moved by a person.
+      let stop = !rest.length || rest.length === open.length || facts.some(fact => !fact || fact.execution) ||
+        rest.some(({was,now}) => now.status !== was.status || now.statusAt !== was.statusAt)
+      for (const {card} of open) if (!stop && card.type === 'issue')
+        stop = Boolean(refusal((await gh(issueQuery,{id:card.contentId}))?.node,skipLabels))
+      if (stop) { await drop(entry); continue }
+      pending.add(unit.key)
+      if (!dryRun) for (const {was} of rest) await move(was.itemId)
+      const [{card,was}] = rest
+      result.queued.push({ref:card.repo + '#' + card.number,key:unit.key,from:was.status || 'sin estado'})
+      await drop(entry)
+    } catch (error) {
+      pending.add(unit.key)
+      stuck++
+      result.error = error.message
+    }
+  }
+
+  // Already waiting: a task with a card in a queue column that the autopilot would still take from there, and one
+  // that could not be finished just now. Those finished above are counted with what this run queued.
+  const waiting = stuck + units.filter(unit => !pending.has(unit.key)).filter(unit => {
     const open = unit.cards.filter(card => !closed(card))
     if (!open.some(card => queue.includes(card.status)) || excluded(config,unit) || heldBy(config,unit.cards) ||
         Object.hasOwn(memory.needs,unit.key) || Object.hasOwn(memory.merged,unit.key)) return false
@@ -76,7 +120,8 @@ async function fill({state,config,gh,dryRun}) {
     return Boolean(runs.length) || !config.requireUnassigned || !open.some(card => card.assigned)
   }).length
 
-  const eligible = [], skipped = []
+  result.waiting = waiting
+  const eligible = []
   for (const repo of repositories) for (const issue of await openIssues(gh,owner,repo)) {
     const same = item => item.repo.toLowerCase() === repo.toLowerCase() && item.number === issue.number
     const card = board.cards.find(item => item.type === 'issue' && same(item))
@@ -85,7 +130,7 @@ async function fill({state,config,gh,dryRun}) {
     const ref = name + '#' + issue.number
     const key = unit?.key ?? name + '-' + issue.number
     // Already where the autopilot takes work from: counted above, and nothing to say about it.
-    if (card && queue.includes(card.status)) continue
+    if (card && queue.includes(card.status) || pending.has(key)) continue
     const alone = {key,cards:[{repo:name,number:issue.number}]}
     const open = unit?.cards.filter(item => !closed(item)) ?? []
     const elsewhere = open.find(item => item.status && !from.includes(item.status))
@@ -102,7 +147,6 @@ async function fill({state,config,gh,dryRun}) {
   eligible.sort((a,b) => Number(!a.card) - Number(!b.card) || String(a.createdAt).localeCompare(String(b.createdAt)) ||
     a.ref.localeCompare(b.ref))
 
-  const result = {off:false,dryRun,column,max,waiting,queued:[],skipped}
   const taken = new Set()
   for (const item of eligible) {
     // Two issues of one task are one place in the queue.
@@ -134,8 +178,12 @@ async function fill({state,config,gh,dryRun}) {
       if (facts.some((fact,index) => !fact || fact.execution || fact.status !== others[index].status)) {
         skipped.push({ref:item.ref,why:'la tarjeta cambió'}); continue
       }
-      for (const id of [itemId,...others.map(card => card.itemId)])
-        await gh(moveMutation,{project:board.projectId,item:id,field:board.fieldId,option:board.options[column]})
+      const cards = [{itemId,...now},...others.map((card,index) => ({itemId:card.itemId,...facts[index]}))]
+      // With several cards, what is about to be moved is written first: a later run can finish it.
+      const entry = cards.length > 1 ? {column,cards:cards.map(({itemId,status,statusAt}) => ({itemId,status,statusAt}))} : null
+      if (entry) { half = [...half,entry]; await save() }
+      for (const card of cards) await move(card.itemId)
+      if (entry) await drop(entry)
       done()
     } catch (error) {
       // What was already queued stays, and the next run goes on from the board.
@@ -143,7 +191,7 @@ async function fill({state,config,gh,dryRun}) {
       break
     }
   }
-  if (!dryRun && result.queued.length) await writeJson(enqueuedPath(state),{at:new Date().toISOString()})
+  if (!dryRun && result.queued.length) { at = new Date().toISOString(); await save() }
   return result
 }
 

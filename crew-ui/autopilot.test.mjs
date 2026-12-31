@@ -183,7 +183,7 @@ function world() {
     }
     if (query.includes('comments(last')) return {node:{comments:nodes(comments.get(variables.id) ?? [])}}
     const item = cards.find(c => c.itemId === variables.item)
-    return {node:item ? {status:{name:item.status},execution:item.execution ? {name:item.execution} : null} : null}
+    return {node:item ? {status:{name:item.status,updatedAt:item.statusAt},execution:item.execution ? {name:item.execution} : null} : null}
   }
   // What GitHub recorded as the latest push of a pull request's branch.
   const activity = async (who,repo,branch) => {
@@ -3454,6 +3454,53 @@ test('enqueue moves every waiting card of a task, in one place of the queue, or 
   }
 })
 
+/** A task of several issue cards in Plan, and GitHub failing the moves after the first `moved`. */
+async function halfQueued(t,numbers = [1,2],moved = 1) {
+  const p = await enqueueing(t,{max:1})
+  const cards = numbers.map(number => p.board.card('issue',number,'Plan',{links:[5]}))
+  for (const number of numbers) p.board.openIssue(number)
+  p.board.pull(5,{state:'CLOSED'})
+  let done = 0, down = true
+  p.board.gh.before = async query => {
+    if (down && query.includes('updateProjectV2ItemFieldValue') && done++ >= moved) throw Error('GitHub down')
+  }
+  assert.equal((await p.run()).error,'GitHub down')
+  const columns = () => cards.map(card => card.status)
+  return {...p,cards,columns,up:() => { down = false }}
+}
+
+test('a later enqueue run finishes a task left half queued, in the one place it has',async t => {
+  const p = await halfQueued(t)
+  p.board.openIssue(9)
+  assert.deepEqual(p.columns(),['Dev','Plan'])
+  // Still failing: it keeps its place, and nothing else takes it.
+  const failed = await p.run()
+  assert.deepEqual([failed.error,failed.waiting,failed.queued],['GitHub down',1,[]])
+  p.up()
+  const writes = p.board.writes.length
+  const dry = await p.run({dryRun:true})
+  assert.deepEqual([refs(dry.queued),p.board.writes.length],[['app#2'],writes])
+  const result = await p.run()
+  assert.deepEqual([p.columns(),refs(result.queued),why(result),p.board.writes.length],
+    [['Dev','Dev'],['app#2'],{'app#9':'la cola está llena'},writes + 1])
+  const again = await p.run()
+  assert.deepEqual([again.waiting,again.queued,p.board.writes.length],[1,[],writes + 1])
+})
+
+for (const [what,numbers,change] of [
+  ['the queued card moved away',[1,2],p => { p.cards[0].status = 'Review' }],
+  ['the waiting card moved away',[1,2],p => { p.cards[1].status = 'QA' }],
+  ['a queued card put back',[1,2,3],p => { p.cards[1].status = 'Plan' }],
+  ['an issue taken by someone',[1,2],p => { p.board.issues.get('app#2').assigned = 1 }],
+]) test('enqueue does not finish a half queued task after a person acted: ' + what,async t => {
+  const p = await halfQueued(t,numbers,numbers.length - 1)
+  change(p)
+  p.up()
+  const columns = p.columns(), writes = p.board.writes.length
+  for (let i = 0; i < 2; i++) assert.deepEqual((await p.run()).queued,[])
+  assert.deepEqual([p.columns(),p.board.writes.length],[columns,writes])
+})
+
 test('a pull request card of an excluded repository is never the one a task goes by, nor moved',async t => {
   for (const execution of ['','In progress']) {
     const p = await setup(t,{exclude:['biz#*']})
@@ -3473,6 +3520,45 @@ for (const [what,change] of [
 ]) test('an issue without a card that the merge would close is held to the same: ' + what,async t => {
   const p = await mergeable(t,what.includes('number') ? {exclude:['app#2']} : what.includes('repository') ? {exclude:['biz#*']} : {})
   change(p)
+  await p.tick()
+  assert.equal(p.merges().length,0)
+})
+
+test('an issue the merge would close, named by exclude, leaves the task alone, with a card or without one',async t => {
+  // app#2 has no card: the pull request card links it, so it is one of the task's issues.
+  for (const name of ['app#2','app-2']) for (const state of ['OPEN','CLOSED']) {
+    const p = await mergeable(t,{exclude:[name]})
+    p.board.openIssue(2,{state,stateReason:'COMPLETED'})
+    p.card.links = [1,2]; p.pull.closing = [1,2]
+    await p.tick()
+    assert.deepEqual([p.merges().length,p.board.writes.length],[0,0],name + ' ' + state)
+  }
+  // A sibling the owner did not list excludes nothing: open, the merge goes on; closed, the usual condition speaks.
+  for (const state of ['OPEN','CLOSED']) {
+    const p = await mergeable(t,{exclude:['app#3']})
+    p.board.openIssue(2,{state,stateReason:'COMPLETED'})
+    p.card.links = [1,2]; p.pull.closing = [1,2]
+    await p.tick()
+    if (state === 'OPEN') assert.equal(p.merges().length,1)
+    else assert.match((await memory(p.state)).needs['app-1'].reason,/app#2 se cerró/)
+  }
+})
+
+test('enqueue leaves alone a task with an issue without a card that exclude names',async t => {
+  const p = await enqueueing(t,{},{exclude:['app#2']})
+  p.board.card('issue',1,'Plan',{links:[5]}); p.board.card('pr',5,'Plan',{links:[1,2]})
+  p.board.pull(5,{state:'CLOSED'})
+  p.board.openIssue(1)
+  const result = await p.run()
+  assert.deepEqual([result.queued,why(result),p.board.writes.length],[[],{'app#1':'excluida'},0])
+})
+
+test('an issue excluded while the conditions are read is not closed by the merge',async t => {
+  const p = await mergeable(t)
+  p.pull.closing = [1,2]
+  p.board.gh.before = async query => {
+    if (query.includes('mergeCommitAllowed')) await configure(p.state,{merge:{app:['main']},exclude:['app#2']})
+  }
   await p.tick()
   assert.equal(p.merges().length,0)
 })

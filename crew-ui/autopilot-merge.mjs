@@ -4,7 +4,7 @@
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {about,asideOf,buildUnits,cardFact,checkState,closed,crowded,excluded,flowFor,halfSaid,headOf,heldBy,leftOpen,mergedOf,needs,
-  leftRepo,note,plain,readConfig,readFlows,readPull,readSwitch,refOf,requiredFor,suitesQuery,trusted,unsettled} from './autopilot.mjs'
+  leftIssue,note,plain,readConfig,readFlows,readPull,readSwitch,refOf,requiredFor,suitesQuery,trusted,unsettled} from './autopilot.mjs'
 import {findParts,refs,unclear,unclearStep} from './autopilot-parts.mjs'
 import {daguComplete} from './flow-policy.mjs'
 
@@ -228,7 +228,7 @@ export async function mergeGate({config,gh,activity,unit,ref = {repo:unit.prRepo
   // An issue it closes that the task did not have, with no card: its other pull requests are read too.
   const extra = ours.filter(issue => !unit.issueRefs.some(known => refOf(known) === refOf(issue)))
   // Merging closes it too, so `exclude` covers it as it does the task's own.
-  if (extra.some(issue => leftRepo(config,issue.repo) || [refOf(issue),issue.repo + '-' + issue.number].some(name => config.exclude.includes(name))))
+  if (extra.some(issue => leftIssue(config,issue)))
     return wait('la tarea está excluida')
   const more = extra.length ? await lookUp(extra) : null
   if (more) {
@@ -445,7 +445,10 @@ export async function mergePass({state,config,gh,activity,board,pulls,flows,prop
       // Turned off, or the permission withdrawn, while the conditions were being read: nothing is merged.
       const latest = await readConfig(state)
       if (!(await readSwitch(state)).enabled || !latest || !bases(latest,repo).includes(intent.base) || excluded(latest,unit) ||
-          latest.exclude.includes(repo + '#*')) {
+          latest.exclude.includes(repo + '#*') || intent.closes.some(ref => {
+            const [name,issue] = ref.split('#')
+            return leftIssue(latest,{repo:name,number:issue})
+          })) {
         delete memory.merging
         break
       }
