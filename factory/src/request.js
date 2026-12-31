@@ -99,7 +99,9 @@ async function requestStatus(directory, id) {
   const requests = requestDirectory(directory)
   const request = runState(requests, id).read()
   const run = ownRun(directory, id, request)
-  if (run) return publicationStatus(run)?.status ?? run.phase
+  // A published fix of a pull request is as finished as a reviewed change.
+  const publication = publicationStatus(run)?.status
+  if (run) return publication === undefined || publication === 'published' ? run.phase : publication
   const { phase } = request ?? {}
   if (phase !== 'scoping' && phase !== 'starting') return phase
   return await ownerIsLive(requests, id) ? phase : 'interrupted'
@@ -249,7 +251,9 @@ function shownPlan(run) {
 function validation(run) {
   if (run?.phase !== 'review') return { validated: null, pushed: false }
   // Without fixes the head itself passed. Unpublished fixes are not a commit yet.
-  return { validated: run.outcome.candidate.tree ? null : run.task.pullRequest.source.head, pushed: false }
+  if (!run.outcome.candidate.tree) return { validated: run.task.pullRequest.source.head, pushed: false }
+  const pushed = run.publication?.stage === 'published'
+  return { validated: pushed ? run.pullRequestDelivery.sha : null, pushed }
 }
 
 export async function readRequests(directory, id) {

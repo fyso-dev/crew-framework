@@ -321,7 +321,7 @@ function complete(run) {
   }
   delete state.checkpoint.steeringHashes
   delete state.checkpoint.steeringNames
-  if (task.delivery) state.publication = { ...initialPublication }
+  if (task.delivery || (task.pullRequest?.push && checked.candidate.tree)) state.publication = { ...initialPublication }
   const { cwd, branch, files, candidate } = checked
   run.logOutcome(state, store, log, { type: 'review', cwd, branch, files, candidate })
   return 0

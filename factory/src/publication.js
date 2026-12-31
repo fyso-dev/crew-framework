@@ -2,6 +2,7 @@ import { Worker, parentPort, workerData } from 'node:worker_threads'
 import { isDeepStrictEqual } from 'node:util'
 import { deliver, recordedPublication } from './delivery.js'
 import { inspectPR, unavailable } from './pr-status.js'
+import { publishToPullRequest } from './pull-request.js'
 import { stopOrphan } from './process-group.js'
 
 if (workerData?.crewPRInspection) {
@@ -23,6 +24,12 @@ export const initialPublication = {
 }
 
 export function publicationStatus(state) {
+  const pullRequest = state?.task?.pullRequest
+  if (pullRequest) {
+    // Only approved fixes with push enabled are published.
+    if (!pullRequest.push || state.phase !== 'review' || !state.outcome?.candidate?.tree) return
+    return { ...(state.publication ?? initialPublication), url: pullRequest.source.url }
+  }
   if (!state?.task?.delivery) return
   if (state.repair) return {
     stage: 'repair', status: state.phase === 'active' ? 'pending' : 'blocked',
@@ -94,9 +101,40 @@ export async function refreshPublication({ root, state, store, log, inspect = in
   return report.status === 'blocked' ? 1 : 0
 }
 
+async function publishFixes({ root, state, store, log }) {
+  if (state.publication?.stage === 'published') return 0
+  const { number } = state.task.pullRequest.source
+  record(state, store, log, {
+    stage: 'publishing', status: 'pending', ci: 'none', reason: 'Publicando las correcciones en el PR #' + number + '.',
+  })
+  try {
+    await publishToPullRequest({
+      root, state, log, save: () => store.save(state),
+      control: {
+        signal: new AbortController().signal,
+        setGroup(group) {
+          state.group = group
+          store.save(state)
+        },
+      },
+    })
+  } catch (error) {
+    record(state, store, log, {
+      stage: 'failed', status: 'blocked', ci: 'none',
+      reason: error.message + ' Usá crew publish ' + state.task.id,
+    })
+    return 1
+  }
+  record(state, store, log, {
+    stage: 'published', status: 'published', ci: 'none', reason: 'Correcciones publicadas en la rama del PR #' + number + '.',
+  })
+  return 0
+}
+
 export async function publishReviewed({ root, state, store, log, deferInspection = false }) {
   if (state.repair) throw new Error('La reparación requiere crew repair ' + state.task.id)
   if (!publicationStatus(state)) throw new Error('La ejecución no tiene una entrega revisada')
+  if (state.task.pullRequest) return publishFixes({ root, state, store, log })
   const refresh = () => refreshPublication({ root, state, store, log }, true)
   if (state.delivery?.pr) return refresh()
   record(state, store, log, {

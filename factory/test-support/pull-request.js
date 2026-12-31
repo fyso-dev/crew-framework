@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { writeFakeCli } from './fake-cli.js'
 import { agent, check, pullRequestPolicy, validation } from './flow.js'
 
-const cli = fileURLToPath(new URL('../bin/crew.js', import.meta.url))
+export const cli = fileURLToPath(new URL('../bin/crew.js', import.meta.url))
 export const branch = 'feature/ETP-7-new-item'
 
 // Fake GitHub: only the two reads that starting and finishing a validation need.

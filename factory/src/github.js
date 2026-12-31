@@ -64,6 +64,8 @@ export function remoteRefs(root, { repository, base, branch }, parent, sha, prev
 
 export class PushHookError extends Error {}
 
+// With a null parent the base is not pinned: an existing pull request is published
+// while other work moves its base. The expected old head is enforced either way.
 export function pushCandidate(root, { base, branch, repository }, parent, sha, verifyCandidate, previous) {
   const origin = pushOrigin(root, repository)
   const originalHook = git(root, ['rev-parse', '--path-format=absolute', '--git-path', 'hooks/pre-push'])
@@ -105,6 +107,7 @@ verify_candidate() {
   rm "$CREW_PUSH_VERIFICATION_FAILED" || exit 1
 }
 verify_base() {
+  [ -n "$CREW_PUSH_BASE_REF" ] || return 0
   : > "$CREW_PUSH_VERIFICATION_FAILED.base" || exit 1
   advertised=$(git --no-replace-objects ls-remote --refs -- "$1" "$CREW_PUSH_BASE_REF") || exit 1
   [ "$advertised" = "$(printf '%s\t%s' "$CREW_PUSH_PARENT" "$CREW_PUSH_BASE_REF")" ] || exit 1
@@ -130,7 +133,7 @@ verify_base "$2"
         timeout: networkTimeout,
         env: { ...networkEnv(),
           CREW_PUSH_SHA: sha, CREW_PUSH_OLD_SHA: previous ?? '0'.repeat(sha.length), CREW_PUSH_REF: ref, CREW_PUSH_ORIGIN: origin,
-          CREW_PUSH_BASE_REF: 'refs/heads/' + base, CREW_PUSH_PARENT: parent,
+          CREW_PUSH_BASE_REF: parent === null ? '' : 'refs/heads/' + base, CREW_PUSH_PARENT: parent ?? '',
           CREW_PUSH_INPUT: join(directory, 'input'), CREW_PUSH_HOOK: originalHook,
           CREW_PUSH_REJECTED: rejected, CREW_GIT_CONFIG_PARAMETERS: process.env.GIT_CONFIG_PARAMETERS,
           CREW_PUSH_NODE: process.execPath, CREW_PUSH_VERIFIER: verifier,

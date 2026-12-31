@@ -1,12 +1,21 @@
 // Validation of an existing pull request. The policy part is trusted
 // configuration; the source part is what Crew read and pinned at start.
 import { randomUUID } from 'node:crypto'
-import { api, git, networkEnv, pushOrigin } from './github.js'
+import { join, resolve } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
+import {
+  assertUnchanged, buildCommit, captureDeliveryCandidate, hasOperatorApproval, recheckDelivery,
+  requireOriginalMode, reserveCommit, verifyCommit,
+} from './delivery.js'
+import { events } from './events.js'
+import { api, git, networkEnv, PushHookError, pushCandidate, pushOrigin } from './github.js'
 import { IssueScopeError, resolveFiles } from './issue-scope.js'
+import { runState } from './run-state.js'
 
 const maxContext = 12_000
 const ticketKey = /(?<![A-Za-z0-9])[A-Z][A-Z0-9]+-[0-9]+(?![0-9])/
 const fetchTimeout = 120_000
+const networkTimeout = 30_000
 const maxCriteria = 12
 const maxTitle = 256
 const policyFields = ['repository', 'push', 'commitTitle', 'criteria']
@@ -179,4 +188,126 @@ export function pullRequestChange(root, { repository, source }) {
     return 'La rama del PR #' + source.number + ' cambió desde que empezó la validación.' + outcome
   }
   if (pr.base?.ref !== source.base) return 'El PR #' + source.number + ' cambió de rama base.' + outcome
+}
+
+// The log has to show that this exact candidate passed every check and then the
+// review, and that a person approved whatever a worker wrote in supervised mode.
+function requireApproval(history, { task, outcome, lastReview, workerAttempts, plan }) {
+  const { candidate } = outcome
+  const same = isDeepStrictEqual
+  const at = history.findLastIndex(event => event.type === 'review-verdict')
+  const verdict = history[at]
+  const round = history.slice(0, Math.max(at, 0)).findLastIndex(event => event.type === 'verifying')
+  const checked = history.slice(round + 1, at).filter(event => event.type === 'checked')
+  if (lastReview?.verdict !== 'approved' || !same(lastReview.candidate, candidate) ||
+      verdict?.verdict !== 'approved' || !same(verdict.candidate, candidate) || round < 0 ||
+      !same(history.findLast(event => event.type === 'review')?.candidate, candidate) ||
+      !same(checked.map(event => event.command), task.checks) ||
+      checked.some(event => !same(event.candidate, candidate))) {
+    fail('el registro no muestra los controles y la revisión aprobada de este candidato')
+  }
+  if (requireOriginalMode(task, history) === 'supervised' && workerAttempts && !hasOperatorApproval(history, plan)) {
+    fail('falta la aprobación del plan de corrección')
+  }
+}
+
+function remoteHead(root, { repository, source }) {
+  const ref = 'refs/heads/' + source.branch
+  return git(root, ['ls-remote', '--refs', '--', pushOrigin(root, repository), ref],
+    { timeout: networkTimeout, env: networkEnv() })
+    .split('\n').map(line => line.split('\t')).find(([, name]) => name === ref)?.[0]
+}
+
+// Whether the remote branch already holds the commit, even below later ones.
+function published(root, pullRequest, sha) {
+  const head = remoteHead(root, pullRequest)
+  if (head === sha) return true
+  if (!head || head === pullRequest.source.head) return false
+  const fetched = 'refs/crew/fetch/' + randomUUID()
+  try {
+    git(root, ['fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', '--refmap=',
+      pushOrigin(root, pullRequest.repository), 'refs/heads/' + pullRequest.source.branch + ':' + fetched],
+    { env: networkEnv(), timeout: fetchTimeout })
+    git(root, ['merge-base', '--is-ancestor', sha, fetched])
+    return true
+  } catch {
+    return false
+  } finally {
+    git(root, ['update-ref', '-d', fetched])
+  }
+}
+
+const moved = 'La rama del PR cambió en el remoto. No se sobrescribió.'
+
+// Adds the approved fixes to the pull request branch as one commit on its
+// validated head. The branch only advances: its history is never rewritten.
+export async function publishToPullRequest({ root, state, save, log, control }) {
+  const { task, workspace, outcome } = state
+  const pullRequest = task.pullRequest
+  const { repository, commitTitle, source } = pullRequest
+  const candidate = outcome?.candidate
+  const runs = join(git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir']), 'crew-runs')
+  const original = runState(runs, task.id).readInitialPlan()
+  if (!pullRequest.push || state.phase !== 'review' || outcome?.type !== 'review' || !objectId(candidate?.tree) ||
+      candidate.base !== source.head || workspace.base !== source.head || workspace.branch !== 'crew/' + task.id ||
+      !original || !isDeepStrictEqual(original.task, task) || !isDeepStrictEqual(original.workspace, workspace)) {
+    fail('falta la aprobación del candidato actual o el contrato original')
+  }
+  const history = events(runs, task.id)
+  requireApproval(history, state)
+  const identity = {
+    candidate, run: task.id, target: { repository, branch: source.branch, number: source.number },
+  }
+  const saved = state.pullRequestDelivery
+  if (saved) {
+    reserveCommit(root, workspace, identity, saved, history)
+    verifyCommit(root, saved.sha, candidate)
+    // The send can have arrived before Crew recorded it.
+    if (published(root, pullRequest, saved.sha)) {
+      log({ type: 'pr-head-verified', sha: saved.sha, branch: source.branch })
+      return
+    }
+  }
+  // Nothing is sent once the pull request is not the one that was validated.
+  const requireSamePR = () => {
+    if (remoteHead(root, pullRequest) !== source.head) throw new Error(moved)
+    const changed = pullRequestChange(root, pullRequest)
+    if (changed) throw new Error(changed)
+  }
+  requireSamePR()
+  const expected = captureDeliveryCandidate(root, workspace)
+  if (!isDeepStrictEqual(expected.candidate, candidate) || !isDeepStrictEqual(expected.files, outcome.files) ||
+      expected.files.some(file => !task.files.includes(file))) {
+    fail('el worktree difiere del candidato aprobado')
+  }
+  await recheckDelivery({ root, task, checks: task.checks, workspace, expected, control, log })
+  const verifyCandidate = () => assertUnchanged(root, workspace, expected)
+  const { sha } = saved ?? reserveCommit(root, workspace, identity, undefined, history, () => {
+    const commit = buildCommit(root, workspace, candidate, expected.files, commitTitle)
+    verifyCandidate()
+    return { identity, sha: commit }
+  })
+  verifyCommit(root, sha, candidate)
+  if (!saved) {
+    state.pullRequestDelivery = { sha }
+    save()
+    log({ type: 'delivery-commit-saved', sha })
+  }
+  // The checks can take long enough for someone to push.
+  requireSamePR()
+  verifyCandidate()
+  try {
+    pushCandidate(root, { repository, branch: source.branch }, null, sha, `
+import { assertUnchanged } from ${JSON.stringify(new URL('./delivery.js', import.meta.url).href)}
+assertUnchanged(...${JSON.stringify([resolve(root), workspace, expected])})
+`, source.head)
+  } catch (error) {
+    if (error instanceof PushHookError) throw error
+    if (!published(root, pullRequest, sha)) {
+      if (remoteHead(root, pullRequest) !== source.head) throw new Error(moved)
+      throw error
+    }
+  }
+  if (!published(root, pullRequest, sha)) throw new Error('El envío no publicó el commit en la rama del PR')
+  log({ type: 'pr-head-verified', sha, branch: source.branch })
 }
