@@ -24,6 +24,8 @@ The [autopilot](autopilot.md) takes one board task at a time to a pull request a
 
 [Imported roles](roles.md) describes `crew roles import`, which keeps generated role files in step with an external list.
 
+[Good practices](good-practices.md) collects what to do about tests, red checks, stages and pull requests when agents develop, in any project.
+
 [Implementing a flow](implementing-flows.md) is the step-by-step guide for an agent that adds a flow to a project or makes the plan visible there. [Task flows](flows.md) describes the operator contract. [Dagu](dagu.md) covers workflow orchestration, recovery and using an [external service](dagu.md#external-dagu).
 
 [Usage insights](insights.md) defines the deterministic metrics, rules file and `crew insights --ticket` fact sheet that feed token-saver and continuous improvement.
