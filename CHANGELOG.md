@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A Crew Factory run no longer pauses as out of scope because of a temporary file that an editor creates and renames while it writes an allowed file. A new file outside the scope pauses the run when a second read, 250 ms later, still finds it, or when it is left at the end of the worker; a change to a tracked file outside the scope still pauses at once.
 - A flow stage can be an automatic plan stage: `"plan": true`. Its plan is shown in the task under **Ver plan** and every later stage receives it whole, without waiting for approval. A flow has at most one, before `dev`. Flows without the field are unchanged. See [a plan stage](docs/flows.md#a-plan-stage).
 - Add [Implementing a flow](docs/implementing-flows.md), a guide for agents: how to add a flow to a project, what each field means and how to make the plan visible.
 - `crew-factory monitor` now opens the terminal view without a native runtime. Existing `monitor --defrag` commands still work.

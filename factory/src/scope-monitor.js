@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { lstatSync } from 'node:fs'
 import { join } from 'node:path'
-import { changedFiles, trackedBasePaths } from './git.js'
+import { changedEntries, trackedBasePaths } from './git.js'
 
 function pathStamp(cwd, file, ancestors) {
   // The empty relative path represents the worktree root.
@@ -101,15 +101,26 @@ export function trackScopeBoundary(workspace, allowed) {
 
 export function startScopeMonitor(workspace, allowed, { onChange, onViolation, onError, intervalMs = 250 }) {
   let previous = '[]'
+  // New paths outside the scope that one read saw. An editor that writes through a
+  // temporary sibling has renamed it by the next read, so only a path that a second
+  // read finds is reported. None is forgotten: one that comes and goes is caught too.
+  // What is still there when the worker ends is judged by the final scope checks.
+  const seen = new Set()
   const timer = setInterval(() => {
-    let files
+    let entries
     try {
-      files = changedFiles(workspace).sort()
+      entries = changedEntries(workspace)
     } catch (error) {
       stop()
       onError(error)
       return
     }
+    const files = []
+    for (const { file, untracked } of entries) {
+      if (untracked && !allowed.has(file) && !seen.has(file)) seen.add(file)
+      else files.push(file)
+    }
+    files.sort()
     const snapshot = JSON.stringify(files)
     if (snapshot === previous) return
     previous = snapshot
