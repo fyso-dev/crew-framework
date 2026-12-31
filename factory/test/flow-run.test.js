@@ -54,6 +54,9 @@ test('rejections return to their target, feed only the first work and repeat che
   assert.doesNotMatch(docs.prompt, /exited with code/)
   assert.match(fix.prompt, /Finding number 1/)
   assert.equal(review.app, 'implemented')
+  // Without a pull request a later review is as complete and as unaware as the first one.
+  assert.match(review.prompt, /Request changes when a behavior that matters lacks a test/)
+  assert.doesNotMatch(review.prompt, /Finding number|complete review|Request changes only for/)
   assert.deepEqual(finished(f.events()).filter(([id]) => ['controles', 'revision'].includes(id)),
     [['controles', 1, 'rejected'], ['controles', 2, 'ok'], ['revision', 1, 'rejected'], ['controles', 3, 'ok'], ['revision', 2, 'ok']])
   assert.deepEqual(f.state().flow.rejections, { controles: 1, revision: 1 })
