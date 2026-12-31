@@ -145,17 +145,18 @@ export async function stagePlanFile(state, job) {
 }
 
 /** The task link a reserved stage launches with: the one of its session, moved to the stage of the step. None without
- *  a stored link, for a completion job or for Etendo. A link to another task is refused. */
+ *  a stored link, for a completion job or for an Etendo stage. A stage or completion job on a session linked to another
+ *  task is refused: `crew run` reads the stored link again, so leaving it out of the launch would not be enough. */
 export async function stageLink(state, job) {
-  if (job.flow !== true || job.completion) return null
+  if (job.flow !== true && job.completion !== true) return null
   const run = await reservation(state,job.origin?.session)
-  if (run.adapter === 'etendo') return null
+  if (!job.completion && run.adapter === 'etendo') return null
   const session = job.target.session
   const link = readTaskLinks(state).sessions.get(session)
   if (!link) return null
   if (link.key !== run.task)
     deny('Session ' + session + ' already belongs to task ' + link.task + '; the flow of ' + run.task + ' cannot use it')
-  return {...link, stage:run.steps[run.step-1].status}
+  return job.completion ? null : {...link, stage:run.steps[run.step-1].status}
 }
 
 /** The program of a reserved stage: undefined for a Claude session, 'factory' for the Crew Factory core. */

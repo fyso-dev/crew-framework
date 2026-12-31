@@ -260,7 +260,8 @@ test('a stage of an unlinked flow gets no task or stage', async t => {
   assert.equal(readTaskLinks(p.state).sessions.size,0)
 })
 
-test('a completion job of a flow gets no commands', async t => {
+/** Runs the one stage of a flow and dispatches its completion job, after `before` had its turn. */
+async function complete(t, before = () => {}, errors) {
   const p = await project(t,{agentCommands:commands})
   await writeFile(join(p.state,'flows.json'),JSON.stringify({delivery:{steps:[{status:'dev',agent:'developer'}],after:['token-saver']}}))
   await p.start()
@@ -270,9 +271,20 @@ test('a completion job of a flow gets no commands', async t => {
   await writeFile(file,JSON.stringify({...run,status:'completed',dagu:{...run.dagu,status:'succeeded',stepId:null},
     completionJobs:[{agent:'token-saver',session:'token-saver',status:'pending'}]}))
   await advanceFlows(p.state)
-  await p.dispatch()
-  const calls = await p.calls()
+  before(p)
+  await p.dispatch(errors)
+  return p.calls()
+}
+
+test('a completion job of a flow gets no commands', async t => {
+  const calls = await complete(t)
   assert.equal(calls.length,2)
   assert.deepEqual(shell(calls[1]),[])
   assert.equal(calls[1].argv.includes('--disallowedTools'),false)
+})
+
+test('a completion job does not launch on a session linked to another task', async t => {
+  const calls = await complete(t, p => linkTask(p.state,'token-saver',{task:'a/other#9'}),
+    ['Session token-saver already belongs to task a/other#9; the flow of ' + task + ' cannot use it'])
+  assert.equal(calls.length,1)
 })
