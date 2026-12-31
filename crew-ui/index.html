@@ -31,6 +31,35 @@
 <span id="total">Tokens · sin datos</span><button type="button" class="pill line" id="open-operator" aria-controls="operator-chat" aria-expanded="false">Operador</button><span id="connection" role="status">Conectando…</span></div>
 <details id="runner-version" hidden><summary></summary><p></p></details>
 </header>
+<dialog id="first-steps" class="design-dialog" aria-labelledby="first-steps-title">
+<header><h2 id="first-steps-title">Primeros pasos</h2><button type="button" class="pill line" id="first-steps-close" autofocus>Cerrar</button></header>
+<div id="first-steps-body" tabindex="0">
+<h3>1. Haz una primera consulta</h3>
+<p>Si usas Fyso, abre <strong>Agentes</strong> y elige un agente de confianza. En <strong>Perfil → Skills</strong>, activa <strong>crew</strong> y pulsa <strong>Aceptar</strong>. Si la opción está deshabilitada, usa primero <strong>Dar acceso al proyecto</strong> solo si confías en el agente. En <strong>Chat de agentes</strong>, pega el ejemplo y envíaselo a ese mismo agente.</p>
+<p id="first-steps-example" class="first-steps-sample">Consulta crew_flows y dime qué flujos, etapas y roles hay y si hay tareas en curso. No inicies nada ni cambies archivos.</p>
+<div class="first-steps-actions"><button type="button" class="pill soft" id="first-steps-copy">Copiar ejemplo</button><small id="first-steps-feedback" role="status"></small></div>
+<p class="muted">La skill permite iniciar flujos. No lee tickets ni repositorios por sí sola. Las pruebas requieren comandos autorizados para los agentes del flujo.</p>
+<h3>2. Dale el contexto de tu tarea</h3>
+<ul>
+<li><strong>Idea propia.</strong> Describe el objetivo y cómo sabrás que se cumplió. Puedes empezar sin ticket ni integración.</li>
+<li><strong>Ticket.</strong> Comparte el enlace de Jira o GitHub si el agente tiene acceso. Si no, pega el texto relevante sin datos sensibles.</li>
+<li><strong>Repositorio.</strong> Indica <code>dueño/repositorio</code>, la rama base y la ruta de una copia local accesible. Pegar una URL no clona el repositorio.</li>
+</ul>
+<details id="first-steps-idea"><summary>Ejemplo de una idea sin repositorio</summary>
+<p class="first-steps-sample">Quiero una lista de compras compartida. Propón tres criterios de aceptación y cómo verificarlos. No empieces la tarea.</p>
+</details>
+<details id="first-steps-repo"><summary>Ejemplo con repositorio y ticket opcional</summary>
+<p class="first-steps-sample">[Ticket opcional] En ejemplo/tienda, rama base main, copia local en [ruta], un doble clic duplica el pedido. Dame un diagnóstico y propón cómo verificar que se guarda uno solo. No hagas cambios ni inicies el flujo.</p>
+</details>
+<h3>3. Comprueba el resultado y decide</h3>
+<p id="first-steps-delivery"></p>
+<p>Es normal ver cero ejecuciones en <strong>Flujos → Ejecuciones</strong> después de una consulta. Si luego inicias un flujo, sigue allí cada etapa. Completar el flujo no cierra la tarea.</p>
+<details id="first-steps-launch"><summary>Ejemplo solo si decides iniciar el flujo</summary>
+<p>Revisa el alcance, los archivos y las pruebas propuestas. Sustituye los campos entre corchetes antes de enviar.</p>
+<p class="first-steps-sample">Inicia el flujo [plantilla] con la clave [clave nueva] para [objetivo]. Debe cumplir [criterios de aceptación]. Si la clave ya existe, avísame y no reintentes con otra.</p>
+</details>
+</div>
+</dialog>
 <dialog id="design-plan" class="design-dialog" aria-labelledby="design-plan-title">
 <h2 id="design-plan-title">Plan para aprobar</h2>
 <p id="design-plan-note" role="alert" hidden></p>
@@ -69,6 +98,7 @@
 <a class="navitem" id="improve-nav" href="#view=improve"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 17l6-6 4 4 6-6"/><path d="M14 9h6v6"/></svg>Mejora continua<span class="count warn" id="improve-count" hidden></span></a>
 <a class="navitem" id="optimization-nav" href="#view=token-saver"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M13 3 5 14h6l-1 7 8-11h-6z"/></svg>Token Saver</a>
 <a class="navitem" id="costs-nav" href="#view=costs"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M15 9.5c-.5-1-1.7-1.5-3-1.5-1.7 0-3 .9-3 2s1.3 1.7 3 2 3 .9 3 2-1.3 2-3 2c-1.3 0-2.5-.5-3-1.5M12 6.5V8M12 16v1.5"/></svg>Costos</a>
+<button type="button" class="pill ghost" id="first-steps-open" aria-haspopup="dialog" aria-controls="first-steps"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 4 2c-1 .7-1.5 1-1.5 2M12 16h.01"/></svg>Primeros pasos</button>
 </nav>
 <div id="attention" hidden><h2 class="side-title" id="attention-heading">Requieren atención <span class="count" id="attention-total"></span></h2>
 <nav id="attention-list" class="ticket-list" aria-labelledby="attention-heading"></nav>
@@ -131,7 +161,11 @@
 <button class="thread-link" id="open-supervisor" type="button" aria-controls="thread-pane" hidden>Abrir chat del supervisor</button><button class="thread-link" id="design-back" type="button">← Diseño</button></div>
 <details class="live-crew"><summary id="crew-label">Recursos usados (.crew)</summary><ul id="crew-events"></ul></details>
 </div>
-<div class="feed" id="feed"><section id="task-decisions" aria-labelledby="task-decisions-heading" hidden><h3 id="task-decisions-heading">Decisiones registradas</h3><div id="task-decision-list"></div><details id="task-decision-history" hidden><summary id="task-decision-summary">Ver decisiones anteriores</summary><div id="task-decision-older"></div></details></section><section id="factory-conversation" aria-label="Sesiones de Crew Factory" hidden></section><div class="thread-list" id="thread-list"></div>
+<div class="feed" id="feed"><section id="task-decisions" aria-labelledby="task-decisions-heading" hidden><h3 id="task-decisions-heading">Decisiones registradas</h3><div id="task-decision-list"></div><details id="task-decision-history" hidden><summary id="task-decision-summary">Ver decisiones anteriores</summary><div id="task-decision-older"></div></details></section><section id="first-steps-empty" aria-labelledby="first-steps-heading" hidden>
+<h3 id="first-steps-heading">Empieza con una pregunta</h3>
+<p>Cuenta qué quieres lograr y pide una propuesta. Puedes partir de una idea, un ticket o un repositorio.</p>
+<button type="button" class="pill soft" id="first-steps-start" aria-haspopup="dialog" aria-controls="first-steps">Ver primeros pasos</button>
+</section><section id="factory-conversation" aria-label="Sesiones de Crew Factory" hidden></section><div class="thread-list" id="thread-list"></div>
 <details class="timeline-all" id="timeline-all" hidden><summary>Línea de tiempo del registro</summary><div class="timeline" id="timeline"></div></details>
 <details class="timeline" id="log-evidence" hidden><summary>Eventos técnicos</summary><div id="log-events"></div></details>
 </div></section>

@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { dashboardSource } from './dashboard-source.mjs'
-import { bindRuns, linkListeners } from './links.mjs'
+import { bindOwned, bindRuns, linkListeners } from './links.mjs'
 import { progress } from './progress.mjs'
 import { recentMetrics, metricsSummary } from './context.mjs'
 import { projectContextMetrics, projectImprovements } from './improvement.mjs'
@@ -596,8 +596,9 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     const empty = {events:[], usage:{}, instructions:{}}
     const codexRoot = process.env.CODEX_HOME && resolve(process.env.CODEX_HOME, 'sessions')
     const claudeRoot = process.env.CLAUDE_CONFIG_DIR && resolve(process.env.CLAUDE_CONFIG_DIR, 'projects')
-    // Etendo also needs the registry, but not the operator's own conversations: those are not tickets or project sessions.
-    const providerScope = etendo ? {owned:readsClaude ? await ownedSessions(state,workspace,{projectChat:false}) : undefined} : {generic:true, owned:readsClaude ? await ownedSessions(state,workspace) : undefined}
+    // The registry, without the operator's own conversations: those are not tickets or project sessions.
+    const owned = readsClaude ? await ownedSessions(state,workspace,{projectChat:false}) : undefined
+    const providerScope = etendo ? {owned} : {generic:true, owned}
     const project = hasCodex ? {roots:etendo ? [workspace] : roots,bindings:factoryOnly ? new Map() : await projectBindings(state)} : undefined
     for (const [id,binding] of factoryBindings) {
       if (binding && !project.bindings.has(id)) project.bindings.set(id,binding)
@@ -632,6 +633,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       }
       codex.limits = historical.limits
     }
+    if (!etendo && readsClaude) bindOwned(crew,owned)
     const claude = readsClaude && !factoryOnly
       ? await (inspectionServices?.claudeEvents ?? claudeEvents)(workspace,crew,claudeRoot || undefined,providerScope) : empty
     const byTime = (a,b) => String(a.time).localeCompare(String(b.time))
