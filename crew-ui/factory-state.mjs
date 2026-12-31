@@ -4,13 +4,13 @@ import {execFile} from 'node:child_process'
 import {constants} from 'node:fs'
 import {promisify} from 'node:util'
 import {createHash} from 'node:crypto'
-import {link, open, readFile, rm} from 'node:fs/promises'
+import {link, open, readFile, readdir, rm} from 'node:fs/promises'
 import {dirname, join} from 'node:path'
 
 import {rolePromptNames, taskPrompt, validateRolePrompts} from '../factory/src/agent-process.js'
 import {planningPrompt, scopePrompt} from '../factory/src/codex.js'
 import {reviewPrompt} from '../factory/src/review.js'
-import {etendoFactoryTarget} from './factory-target.mjs'
+import {etendoFactoryTarget, factoryRepositories} from './factory-target.mjs'
 import {requestedRun, requestUsage} from '../factory/src/request.js'
 import {usageAttempts} from '../factory/src/usage.js'
 
@@ -91,7 +91,7 @@ async function factoryJournal(directory, id) {
     const buffer = Buffer.alloc(size - offset)
     const {bytesRead} = await handle.read(buffer,0,buffer.length,offset)
     const lines = buffer.subarray(0,bytesRead).toString('utf8').split('\n').slice(offset ? 1 : 0)
-    let stage = 'file', attempt
+    let stage = 'file', attempt, control
     const text = value => typeof value === 'string' ? redact(value.slice(0,1200)) : ''
     for (const line of lines) {
       let event
@@ -101,16 +101,40 @@ async function factoryJournal(directory, id) {
       const add = (kind,label,detail) => evidence.push({kind,label,detail,attempt,time:text(event.time)})
       switch (event.type) {
         case 'planning': stage = 'plan'; break
-        case 'attempt': stage = 'file'; attempt = event.attempt; add(stage,'Implementación iniciada'); break
+        case 'attempt': stage = 'file'; attempt = event.attempt; control = undefined; add(stage,'Implementación iniciada'); break
         case 'verifying': stage = 'check'; break
         case 'reviewing': stage = 'review'; break
         case 'plan-approved': add('approval','Plan aprobado'); break
         case 'scope':
           if (Array.isArray(event.files)) add('file','Archivos detectados',event.files.map(text).filter(Boolean).slice(0,30).join(', '))
           break
+        case 'context-compression': {
+          if (!['compressed','fallback'].includes(event.status) || !Number.isSafeInteger(event.inputBytes) || event.inputBytes < 1) break
+          evidence.push({kind:'system',label:'Compresión de contexto',status:event.status,time:text(event.time),inputBytes:event.inputBytes,
+            ...(event.status === 'compressed' && Number.isSafeInteger(event.outputBytes) && event.outputBytes > 0 ? {outputBytes:event.outputBytes} : {})})
+          break
+        }
         case 'activity': add(stage,'Actividad',text(event.message)); break
-        case 'checked': add('check','Control aprobado',text([event.command].flat().join(' '))); break
-        case 'check-failed': add('check','Control fallido','Control ' + event.checkNumber + ' · código ' + event.exitCode); break
+        case 'check':
+          if (Array.isArray(event.command) && event.command.every(arg => typeof arg === 'string')) {
+            control = {kind:'check',label:'Control iniciado',checkStatus:'running',attempt,
+              time:text(event.time),command:text(event.command.join(' ')),detail:text(event.command.join(' '))}
+            evidence.push(control)
+          }
+          break
+        case 'checked':
+          if (control) {
+            Object.assign(control,{label:'Control aprobado',checkStatus:'passed',end:text(event.time)})
+            control = undefined
+          } else add('check','Control aprobado',text([event.command].flat().join(' ')))
+          break
+        case 'check-failed':
+          if (control) {
+            Object.assign(control,{label:'Control fallido',checkStatus:'failed',end:text(event.time),
+              exitCode:Number.isInteger(event.exitCode) ? event.exitCode : undefined})
+            control = undefined
+          } else add('check','Control fallido','Control ' + event.checkNumber + ' · código ' + event.exitCode)
+          break
         case 'review-verdict': {
           const verdict = event.verdict === 'changes-requested' ? 'Cambios solicitados' : event.verdict === 'approved' ? 'Aprobado' : text(event.verdict)
           add('review',verdict)
@@ -171,7 +195,54 @@ function factoryRequestDetails(request, history) {
 }
 
 const readFactoryRequest = (directory,id) => directory && factoryRequestId.test(id)
-  ? readOptional(join(dirname(directory),'crew-requests',id,'state.json')).catch(() => null) : null
+  ? readFactoryReservation(join(dirname(directory),'crew-requests',id,'state.json')) : null
+
+// Ticket membership comes from the reserved flow and Factory's recorded request identity, not a page or a provider transcript.
+export async function ticketFactoryRequests(state,ticket) {
+  if (!/^ETP-[0-9]+$/.test(ticket ?? '')) return []
+  const archived = join(state,'flows','discarded')
+  const names = (await readdir(archived,{withFileTypes:true}).catch(() => []))
+    .filter(entry => entry.isFile() && entry.name.startsWith(ticket + '-') && sessionPattern.test(entry.name.slice(ticket.length + 1,-5)) && entry.name.endsWith('.json'))
+  const runs = await Promise.all([join(state,'flows',ticket + '.json'), ...names.map(entry => join(archived,entry.name))].map(readFactoryReservation))
+  const prefix = 'flow-' + createHash('sha256').update(ticket).digest('hex').slice(0,8) + '-'
+  const requests = new Map()
+  for (const run of runs.filter(run => run?.task === ticket && run.adapter === 'etendo' && Object.hasOwn(factoryRepositories,run.factoryRepository) &&
+      Array.isArray(run.steps) && Array.isArray(run.timeline))) {
+    const directory = await factoryDirectory(state,run).catch(() => null)
+    for (const event of [...run.timeline].reverse()) {
+      if (!run.steps[event?.step - 1] || run.steps[event.step - 1].engine !== 'factory' ||
+          !sessionPattern.test(event.jobId ?? '') || !sessionPattern.test(event.sessionId ?? '')) continue
+      const id = prefix + event.jobId
+      if (requests.has(id)) continue
+      const lastFailure = run.timeline.findLast(item => item?.jobId === event.jobId && typeof item.reason === 'string' && ['blocked','rejected'].includes(item.event))
+      const fallback = {id,wrapperId:event.sessionId,stageStatus:event.event,reason:displayText(lastFailure?.reason)}
+      requests.set(id,fallback)
+      try {
+        const request = await readFactoryRequest(directory,id)
+        if (!request || request.id !== id) continue
+        const stored = requestedRun(directory,id)
+        const {evidence,history} = await factoryJournal(directory,id)
+        const usage = [...requestUsage(directory,id),...(stored ? usageAttempts(directory,id,history) : [])]
+          .map(({kind,attempt,model,status}) => ({kind,attempt,model,status}))
+        requests.set(id,{...fallback,status:stored?.phase ?? request.phase,
+          reason:displayText(stored?.outcome?.reason ?? request.reason ?? lastFailure?.reason),evidence,usage,...factoryRequestDetails(request,history)})
+      } catch { /* A recorded wrapper can still be diagnosed if its Factory request cannot be read. */ }
+    }
+  }
+  return [...requests.values()]
+}
+
+async function readFactoryReservation(path) {
+  let handle
+  try {
+    handle = await open(path,constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const stat = await handle.stat()
+    if (!stat.isFile() || stat.size > 4 * 1024 * 1024) return null
+    const buffer = Buffer.alloc(stat.size)
+    const {bytesRead} = await handle.read(buffer,0,buffer.length,0)
+    return JSON.parse(buffer.subarray(0,bytesRead).toString('utf8'))
+  } catch { return null } finally { await handle?.close().catch(() => {}) }
+}
 
 async function previousFactoryRequests(directory, run, current) {
   if (!directory) return []

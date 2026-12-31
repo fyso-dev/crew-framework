@@ -126,6 +126,26 @@ function installedCrew(t) {
   return { root, prefix, cli, run, install, npm, tarball }
 }
 
+test('the installed package provides both the Framework and bundled Factory commands', t => {
+  const { root, prefix, run } = installedCrew(t)
+  const workspace = join(root, 'project')
+  mkdirSync(workspace)
+  execFileSync('git', ['init', '-q', '-b', 'main', workspace], { stdio: 'pipe' })
+  const executable = join(prefix, 'bin/crew-factory')
+  const env = { ...process.env, CREW_FACTORY_CHECKOUT: join(root, 'missing-checkout') }
+  const factory = (args, input) => execFileSync(executable, args, { cwd: root, env, input, encoding: 'utf8' })
+  const { version } = JSON.parse(read(join(source, 'factory/package.json')))
+  assert.equal(factory(['--version']).trim(), version)
+  assert.match(factory(['-C', workspace, 'status']), /Sin ejecuciones/)
+  const policy = join(root, 'factory.json')
+  writeFileSync(policy, JSON.stringify({ task: { scope: { allow: ['src/**'], protected: ['test/**'] }, checks: [['true']] } }))
+  const message = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n'
+  const response = JSON.parse(factory(['-C', workspace, 'mcp', policy], message))
+  assert.deepEqual(response.result.tools.map(tool => tool.name), ['crew_status', 'crew_start'])
+  run(workspace, 'init', 'Check both installed entrypoints')
+  assert.match(run(workspace, 'status'), /Check both installed entrypoints|project/)
+})
+
 async function openUi(program, args, options, check) {
   const child = spawn(program, args, {...options, stdio:['ignore','pipe','pipe']})
   const closed = once(child, 'close')

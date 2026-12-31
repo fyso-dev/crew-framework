@@ -73,8 +73,6 @@ const catalogModules = await Promise.all(['catalog-presenter', 'catalog-view', '
 export const mermaidBundle = new URL('./vendor/mermaid/mermaid.min.js', import.meta.url)
 // Inline code only. Images only from data: URLs, which is how a diagram of a plan is shown.
 export const contentSecurityPolicy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
-// Vendored chat component (see vendor/deep-chat/README.md): inlined in its own IIFE-wrapped script, only for the operator page.
-const deepChat = '<script>(()=>{' + (await readFile(new URL('./vendor/deep-chat/deepChat.bundle.js', import.meta.url), 'utf8')).replace(/;?export\{[^}]*\};?\s*$/, ';') + '})()</script>'
 export const template = dashboardSource
   .replace('/*__MARKDOWN__*/', () => markdown)
   .replace('/*__CATALOG__*/', () => catalogModules.join('\n'))
@@ -410,7 +408,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       ...[...(await projectBindings(state)).values()].map(binding => binding.session)])
     return {names, live:new Set(events.filter(event => event.live).map(event => event.session))}
   }
-  const page = template.replace('<!--__DEEP_CHAT__-->', () => operator ? deepChat : '').replace('<html lang="es">', '<html lang="es" data-ui="' +
+  const page = template.replace('<html lang="es">', '<html lang="es" data-ui="' +
     (etendo ? 'etendo' : mode ? 'project-transcripts' : 'project') + '"' + (operator ? ' data-operator="1" data-project="' + project + '"' : '') + '>')
     .replace('<title>Crew · Etendo AI</title>', () => {
       const projectName = etendo ? 'Etendo AI' : navigation ? basename(workspace) : ''

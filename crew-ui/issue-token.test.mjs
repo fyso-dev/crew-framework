@@ -14,7 +14,7 @@ import {promisify} from 'node:util'
 import {fileURLToPath} from 'node:url'
 
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
-import {waitForLaunchCleanup} from '../tests/fixtures/launch-drain.mjs'
+import {untilLockRecorded, waitForLaunchCleanup} from '../tests/fixtures/launch-drain.mjs'
 
 import {createAgentSummaries} from './agent-summary.mjs'
 import {designMessage} from './design-messages.mjs'
@@ -142,7 +142,7 @@ async function etendo(t, issues) {
   for (const name of ['worktree','crew']) {
     await writeFile(script(name),`#!/bin/sh
 printf '%s %s\\n' ${name} "\${JIRA_API_TOKEN-unset}" >> "${p.workspace}/scripts.txt"
-`,{mode:0o755})
+` + (name === 'worktree' ? untilLockRecorded(p.state) : ''),{mode:0o755})
     await chmod(script(name),0o755)
   }
   const ran = async () => (await readFile(join(p.workspace,'scripts.txt'),'utf8')).split('\n').filter(Boolean)

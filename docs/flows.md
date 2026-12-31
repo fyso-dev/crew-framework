@@ -103,6 +103,10 @@ present in the Etendo ticket worktree. These reference files and any configured
 `.crew/factory-prompts/{scope,plan,worker,review}.md` for role-specific project
 instructions.
 
+`task.compressContext: true` opts a workflow into compression of long auxiliary
+`task.context` values. Etendo ticket files are passed intact when present. The
+task conversation shows a collapsible system activity when compression runs.
+
 Set `task.persistCodexSessions: true` in `.crew/factory.json` to keep Codex
 conversations and open them from the task. This applies to new requests.
 The default is ephemeral. Claude continues to run without session persistence.

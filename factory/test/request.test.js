@@ -58,6 +58,61 @@ test('a trusted CLI request can implement an automatic plan with the same refere
   }
 })
 
+for (const [name, compressContext, providerMode, context, attempts] of [
+  ['opt-in long reference', true, null, 'Old catalog findings. '.repeat(300), 1],
+  ['provider failure', true, 'failure', 'Old catalog findings. '.repeat(300), 1],
+  ['oversized output', true, 'oversized', 'Old catalog findings. '.repeat(300), 1],
+  ['short reference', true, null, 'Old catalog findings.', 0],
+  ['default long reference', undefined, null, 'Old catalog findings. '.repeat(300), 0],
+]) {
+  test('context compression handles ' + name, t => {
+    const f = fixture(t, { task: {
+      scope, checks: [[process.execPath, '-e', '']], compressContext, context,
+      rolePrompts: { plan: 'Project planning instruction.' },
+    } })
+    if (providerMode) writeFileSync(join(f.temp, 'compress-' + providerMode), '')
+    const result = f.request('catalog', 'Authorized catalog goal')
+    assert.equal(result.status, 0, result.stdout + result.stderr)
+    assert.equal(f.rows('catalog')[0].status, 'awaiting-approval')
+    const approved = f.crew('approve', 'catalog')
+    assert.equal(approved.status, 0, approved.stdout + approved.stderr)
+    assert.equal(f.rows('catalog')[0].status, 'review')
+    const agents = f.agents()
+    const compressor = agents.filter(({ role }) => role === 'compression')
+    assert.equal(compressor.length, attempts)
+    assert.ok(agents[0].prompt.includes(JSON.stringify(context)))
+    if (attempts) {
+      assert.ok(compressor[0].prompt.includes(JSON.stringify(context)))
+      assert.doesNotMatch(compressor[0].prompt, /Authorized catalog goal|src\/catalogo\.js|The catalog has the new item|Project planning instruction/)
+      assert.ok(compressor[0].args.includes('--ephemeral'))
+      assert.ok(compressor[0].args.includes('gpt-6-luna'))
+      assert.deepEqual(compressor[0].files, [])
+    }
+    const compacted = attempts && !providerMode
+    for (const { prompt } of agents.filter(({ role }) => ['planner', 'worker', 'reviewer'].includes(role))) {
+      assert.ok(prompt.includes('Authorized catalog goal'))
+      assert.ok(prompt.includes('src/catalogo.js'))
+      assert.ok(prompt.includes('The catalog has the new item.'))
+      assert.ok(prompt.includes(JSON.stringify(compacted ? 'Catalog investigations described briefly.' : context)))
+      if (compacted) assert.ok(!prompt.includes('Old catalog findings.'))
+    }
+    const store = join(f.root, '.git/crew-runs')
+    const state = JSON.parse(readFileSync(join(store, 'catalog/state.json'), 'utf8'))
+    assert.equal(state.task.context, context)
+    const journal = readFileSync(join(store, 'catalog.jsonl'), 'utf8')
+    assert.doesNotMatch(journal, /Old catalog findings|Catalog investigations described briefly/)
+    const events = journal.trim().split('\n').map(JSON.parse)
+    const records = events.filter(({ type }) => type === 'context-compression')
+    assert.equal(records.length, attempts)
+    if (attempts) {
+      assert.equal(records[0].status, compacted ? 'compressed' : 'fallback')
+      assert.equal(records[0].inputBytes, Buffer.byteLength(context))
+      assert.equal(records[0].outputBytes, compacted ? Buffer.byteLength('Catalog investigations described briefly.') : undefined)
+      assert.ok(!records[0].stage && !records[0].role && !records[0].sessionId)
+    }
+  })
+}
+
 test('the automatic approval flag still requires explicit auto policy and rejects oversized context', t => {
   const f = fixture(t, { task: { scope, checks: [[process.execPath, '-e', '']] } })
   const supervised = f.crew('request', f.config, 'supervised-1', 'Update catalog', '--allow-auto')

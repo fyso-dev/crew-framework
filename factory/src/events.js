@@ -133,6 +133,11 @@ function display(directory, event, { details = false } = {}) {
       break
     }
     case 'workflow-plan': if (key) detail = key + ' · Plan registrado'; break
+    case 'context-compression':
+      detail = event.status === 'compressed'
+        ? 'Contexto auxiliar comprimido · ' + event.inputBytes + ' → ' + event.outputBytes + ' bytes'
+        : 'Se conserva el contexto auxiliar original · ' + event.inputBytes + ' bytes'
+      break
     case 'workspace': detail = branch + ' · ' + cwd; break
     case 'scope':
     case 'out-of-scope': detail = files.join(', '); break

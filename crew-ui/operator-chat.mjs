@@ -1,11 +1,7 @@
-// Operator chat helpers for the vendored Deep Chat component (vendor/deep-chat). Inlined into the page like
+// Operator chat helpers are inlined into the dashboard page like
 // markdown.mjs (the CSP only allows the page's own script), so every top-level name must stay unique there.
 export const chatRoles = {me:'Tú', operator:'Operador', note:'Aviso'}
 export const chatKind = message => message.me ? 'me' : message.note ? 'note' : 'operator'
-
-// Stored message -> Deep Chat message. Operator replies and notices go through its Markdown renderer
-// (raw HTML stays off); the user's own text is shown as typed.
-export const chatMessage = message => ({role:{me:'user', operator:'ai', note:'note'}[chatKind(message)], text:message.text})
 
 export const chatMaxLength = 4000
 
@@ -27,37 +23,6 @@ export function activityText(turn, {pending = false} = {}) {
   const listed = names.slice(0, 3).map(name => '`' + name + '`').join(', ') + (names.length > 3 ? ' y más' : '')
   const failed = tools.filter(tool => tool.status === 'error').length
   return [head, count + (listed ? ': ' + listed : ''), failed ? failed + ' con error' : '', chatDuration(turn.ms)].filter(Boolean).join(' · ')
-}
-
-export const activityMessage = (turn, options) => ({role:'activity', text:activityText(turn, options)})
-
-/** Deep Chat messages of the thread: each reply is preceded by its own activity line; a running turn ends with one. */
-export function chatStream(messages, pending = null) {
-  const stream = messages.flatMap(item => chatKind(item) === 'operator' ? [activityMessage(item.turn), chatMessage(item)] : [chatMessage(item)])
-  if (pending) stream.push(chatMessage({me:true, text:pending.text}), activityMessage(pending, {pending:true}))
-  return stream
-}
-
-// Everything the widget is configured with. Plain properties on the element: nothing is read from attributes,
-// so the component never builds code from strings and the CSP needs no 'unsafe-eval'.
-export function chatOptions() {
-  const bubble = extra => ({bubble:{maxWidth:'92%', padding:'6px 10px', borderRadius:'var(--fy-r4)', fontSize:'13px', lineHeight:'1.45', ...extra}})
-  return {
-    chatStyle: {width:'100%', height:'100%', border:'1px solid var(--fy-line)', borderRadius:'var(--fy-r4)', backgroundColor:'var(--fy-surface)', fontFamily:'inherit'},
-    messageStyles: {default: {
-      user: bubble({backgroundColor:'var(--fy-accent-fill)', color:'var(--fy-on-accent)'}),
-      ai: bubble({backgroundColor:'var(--fy-accent-soft)', color:'inherit'}),
-      activity: bubble({backgroundColor:'transparent', color:'var(--fy-mute)', fontSize:'11px', padding:'0 4px'}),
-      note: bubble({backgroundColor:'transparent', color:'var(--fy-mute)', fontStyle:'italic', border:'1px dashed var(--fy-line)', fontSize:'12px'}),
-    }},
-    textInput: {characterLimit:chatMaxLength, placeholder:{text:'Mensaje para Crew…'},
-      styles:{container:{borderRadius:'18px', border:'1px solid var(--fy-line)', padding:'6px 12px', fontSize:'13px'}}},
-    inputAreaStyle: {padding:'8px', borderTop:'1px solid var(--fy-line)'},
-    displayLoadingBubble: true,
-    scrollButton: true,
-    remarkable: {html:false, breaks:true, linkTarget:'_blank'},
-    errorMessages: {displayServiceErrorMessages:true, overrides:{default:'No se pudo enviar el mensaje.'}},
-  }
 }
 
 // Width of the chat pane. The pane sits in the third grid column; `fixed` is everything else in the row that is not the main

@@ -180,7 +180,7 @@ test('development launches need an explicit validated ticket and go through bin/
   try {
     const handle = createHandler({workspace, state, env, etendo:true})
     const names = (await rpc(handle, 'tools/list')).result.tools.map(tool => tool.name)
-    assert.deepEqual(names, ['crew_status', 'crew_start_flow', 'crew_retry_flow', 'crew_recover_flow', 'crew_save_flow', 'ui_snapshot', 'ui_select_ticket', 'ui_select_session', 'ui_set_live', 'ui_set_task_status', 'human_action_propose', 'crew_start_session', 'crew_continue_session', 'crew_create_worktree', 'crew_relocate_session', 'crew_read_session', 'crew_clear_stale_task', 'crew_schedule_current', 'crew_schedule_new', 'crew_start_project_session', 'crew_continue_project_session'])
+    assert.deepEqual(names, ['crew_status', 'crew_start_flow', 'crew_start_ticket', 'crew_retry_flow', 'crew_recover_flow', 'crew_save_flow', 'ui_snapshot', 'ui_select_ticket', 'ui_select_session', 'ui_set_live', 'ui_set_task_status', 'human_action_propose', 'crew_start_session', 'crew_continue_session', 'crew_create_worktree', 'crew_relocate_session', 'crew_read_session', 'crew_clear_stale_task', 'crew_schedule_current', 'crew_schedule_new', 'crew_start_project_session', 'crew_continue_project_session'])
     const start = (await rpc(handle, 'tools/list')).result.tools.find(tool => tool.name === 'crew_start_session')
     assert.deepEqual(start.inputSchema.properties.agent.enum, ['qa', 'schema-forge-developer'])
     assert.ok(start.inputSchema.required.includes('ticket'))
@@ -347,7 +347,10 @@ test('MCP stdio protocol round trip', async () => {
     child.stdin.write(JSON.stringify({jsonrpc:'2.0', id:2, method:'tools/list'}) + '\n')
     await until(() => output.length >= 2 && output)
     child.kill()
-    assert.equal(JSON.parse(output[1]).result.tools.length, 21)
+    const tools = JSON.parse(output[1]).result.tools
+    const start = tools.find(tool => tool.name === 'crew_start_ticket')
+    assert.deepEqual(start.inputSchema.required,['ticket'])
+    assert.match(start.description,/Project ticket policy governs plan approval/)
   } finally { await rm(root, {recursive:true, force:true}) }
 })
 
@@ -391,8 +394,8 @@ test('HTTP endpoints are same-origin, bounded, plain text and Claude-mode only; 
     const html = await (await fetch(origin + '/')).text()
     assert.match(html, /data-operator="1" data-project="[0-9a-f]{16}"/)
     assert.ok(html.includes(`data-project="${project}"`))
-    assert.ok(html.includes('function chatOptions') && !html.includes('__OPERATOR_CHAT__') && !/^export /m.test(html), 'chat module inlined')
-    assert.ok(html.includes('customElements.define("deep-chat"') && !html.includes('__DEEP_CHAT__') && html.indexOf('<script>(()=>{') < html.indexOf('function chatOptions') && !/export\{/.test(html), 'vendored chat component inlined')
+    assert.ok(html.includes('function activityText') && !html.includes('__OPERATOR_CHAT__') && !/^export /m.test(html), 'chat module inlined')
+    assert.doesNotMatch(html, /__DEEP_CHAT__|customElements\.define\("deep-chat"/)
     // Page -> server -> MCP, with a selected ticket that has no worktree, and on the overview.
     const page = (extra = {}) => JSON.stringify({session:'', live:true, ticket:'ETP-1', tickets:['ETP-1', 'ETP-7'], threads:[thread(uuid), thread(sessionId)], ...extra})
     assert.equal((await post('/operator-ui/state', {...good, Origin:'http://evil.example'}, page())).status, 403)

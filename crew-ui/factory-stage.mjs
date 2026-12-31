@@ -105,8 +105,9 @@ async function closePrevious(snapshot) {
 
 async function ticketContext(worktree, configured) {
   const folder = join(worktree,'.crew-ticket')
-  if (await realpath(folder).catch(() => null) !== folder) return configured
+  if (await realpath(folder).catch(() => null) !== folder) return {context:configured,includesTicketFiles:false}
   const sections = configured ? [configured] : []
+  const configuredSections = sections.length
   for (const name of ['issue.md','brief.md','context.md']) {
     const handle = await open(join(folder,name),constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
       .catch(error => { if (error.code !== 'ENOENT') throw error })
@@ -121,7 +122,7 @@ async function ticketContext(worktree, configured) {
   }
   const context = sections.join('\n\n')
   if (Buffer.byteLength(context) > 12000) throw Error('El contexto de ticket supera los 12.000 bytes.')
-  return context || undefined
+  return {context:context || undefined,includesTicketFiles:sections.length > configuredSections}
 }
 
 async function follow(run,id,applied,policy,plan,automatic) {
@@ -235,7 +236,9 @@ try {
     if (run.adapter === 'etendo' || run.factoryRepository !== undefined) {
       const target = await etendoFactoryTarget(dirname(state),task,run.factoryRepository)
       if (target.cwd !== cwd) blocked('El checkout de Factory del ticket cambió antes del despacho.')
-      policy.task.context = await ticketContext(target.worktree,policy.task.context)
+      const {context,includesTicketFiles} = await ticketContext(target.worktree,policy.task.context)
+      policy.task.context = context
+      if (includesTicketFiles) policy.task.compressContext = false
       if (plan) {
         const planPath = await realpath(resolve(target.worktree,plan))
         if (!within(cwd,planPath)) blocked('El plan aprobado debe estar dentro del repositorio seleccionado para Factory.')

@@ -8,6 +8,8 @@
 
 - A Crew Factory check that fails with npm's own dependency, network or authentication error now pauses the run without spending another worker attempt. **Reanudar**, or `crew resume`, repeats the checks on the same change. See [environment failures](factory/README.md#fallos-del-entorno).
 
+- Install `crew-factory` alongside `crew` for direct access to the bundled Factory CLI and its MCP server.
+
 - A code stage of a flow can run with **Crew Factory**, the development core now shipped in `factory/`: `"engine":"factory"` in the template and `.crew/factory.json` in the project. **Flujos** shows its plan, blocks, attempts, changed files and tokens, and the person approves or rejects the plan there. Flows without the field are unchanged. It needs the `codex` command. See [running a stage with Crew Factory](docs/flows.md#running-a-stage-with-crew-factory).
 
 - **Acciones** is decided with one click on each card: **Aceptar** or **Rechazar**, with the rest under **Ver detalles**. Accepting a `manual` proposal now queues one job of the project operator that applies it and records the outcome, instead of recording that the owner did the work; a failed or expired one offers **Volver a intentar**. A server without the Claude operator refuses the acceptance and leaves the proposal pending, and the terminal CLI is unchanged. When the browser cannot decide, the page says why and offers **Recargar para decidir** if that helps. See [human actions](docs/human-actions.md#dashboard-decisions-and-agent-help).

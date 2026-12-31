@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 import {runInNewContext} from 'node:vm'
 
@@ -13,6 +14,8 @@ const section = (start, end) => {
   return html.slice(from, to)
 }
 const source = [
+  readFileSync(new URL('./factory-card.mjs',import.meta.url),'utf8').replace(/^export /gm,''),
+  section('function renderFactorySystemActivity', 'function renderNarrative(view)'),
   section('const ticketFeedback', 'let queueSignature;'),
   section('let queueSignature;', 'function renderReviewQueue'),
   section('function completionSummary', 'function flowDiagram'),
@@ -88,6 +91,7 @@ function fixture(run = flow(), {view = ''} = {}) {
     ticketStatus, ticketNotice, retryAction, retryBlocker, flowReason, flowStates, taskKey:key => key, setInterval:() => {},
     taskStatus:() => 'push', taskStatusLabels:{push:'Publicación'}, flowStageName:code => stageLabels[code] ?? code,
     selected:ticket, flows:run ? [run] : [], all:[message(stageSession, '2026-12-22T10:00:00Z')], progressData:[],
+    messageBody:text => new FakeNode('div',text), gearMascot:() => new FakeNode('img'), relativeStamp:value => value,
     taskLocks:[], reviewQueue:[], placements:{}, etendo:true, worktreeReady:[ticket],
     flowOpen:new Map(), runSignature:'built', flowReveal:'',
     flowsView:() => view === 'flows', progressView:() => view === 'progress',
@@ -467,6 +471,69 @@ test('the stage timeline and the worktree panel no longer repeat what the notice
   assert.doesNotMatch(timeline, /Dagu no está|Autorizar/)
   assert.equal(page.node('ticket-worktree').hidden, true)
   assert.doesNotMatch(html, /'Estado incierto', 'placement-flag'|Flujo bloqueado\. Revis/)
+})
+
+test('a Factory plan stays alongside its Gantt and can be reopened from Planificación', () => {
+  const run = flow({task:ticket,status:'running',step:1,steps:[{status:'dev',agent:'developer',engine:'factory'}],timeline:[],
+    factory:{id:'request',status:'active',stage:'executing',plan:'# Alcance',blocks:[],decisions:[],usage:[]}})
+  const page = fixture(run)
+  const draw = () => page.ctx.renderTaskGantt(true)
+  const panel = page.node('task-gantt')
+  draw()
+
+  const work = panel.querySelector('.stage-work')
+  const plan = work.querySelector('details')
+  assert.equal(work.hidden,false)
+  assert.equal(plan.open,true)
+  assert.match(plan.textContent,/# Alcance/)
+  assert.ok(work.querySelector('.gantt'))
+
+  plan.open = false
+  plan.emit('toggle')
+  run.factory = {...run.factory,plan:'# Alcance actualizado'}
+  draw()
+  const updated = work.querySelector('details')
+  assert.equal(updated.open,false)
+  assert.ok(work.querySelector('.gantt'))
+  work.querySelector('.gantt-plan-link').onclick()
+  assert.equal(updated.open,true)
+  assert.equal(FakeNode.active,updated.querySelector('summary'))
+})
+
+test('compression is a folded system record outside the Factory agent sessions', () => {
+  const planned = flow({factory:{id:'request',usage:[],evidence:[
+    {kind:'system',label:'Compresión de contexto',status:'compressed',inputBytes:6800,outputBytes:1800,time:'2026-12-22T10:00:00Z'},
+  ]}})
+  const page = fixture(planned)
+  assert.equal(page.ctx.factoryConversationSessions(planned).length,0)
+  const system = page.ctx.factorySystemActivity(planned)
+  assert.equal(system.length,1)
+  const record = page.ctx.renderFactorySystemActivity(system[0])
+  assert.equal(record.tag,'details')
+  assert.ok(!record.open)
+  assert.match(record.querySelector('summary').textContent,/Sistema · Compresión de contexto/)
+  assert.equal(record.querySelector('code').textContent,'Entrada: 6800 bytes\nSalida: 1800 bytes')
+})
+
+test('Factory conversation shows the configured check currently running', () => {
+  const command = "node -e require('node:child_process').execFileSync('npm',['run','test:all','--workspace','@schema-forge/app-shell'])"
+  const current = flow({factory:{id:'request',usage:[],live:true,status:'active',stage:'verifying',attempt:1,evidence:[
+    {kind:'check',checkStatus:'passed',command:'npm ci --no-audit --no-fund',attempt:1,time:'2026-12-22T10:00:00Z'},
+    {kind:'check',checkStatus:'running',command,attempt:1,time:'2026-12-22T10:00:30Z'},
+    {kind:'check',checkStatus:'running',command,attempt:1,time:'2026-12-22T10:01:00Z'},
+  ]}})
+  const page = fixture(current)
+  const [checks] = page.ctx.factoryConversationSessions(current)
+  assert.equal(checks.status,'en curso')
+  assert.equal(checks.activeCheck.name,'npm run test:all --workspace @schema-forge/app-shell')
+  assert.equal(checks.activeCheck.command,command)
+  assert.equal(checks.checks[0].status,'passed')
+  assert.equal(checks.checks[1].status,'unconfirmed')
+  assert.equal(checks.checks[2].status,'running')
+  current.factory.live = false
+  const [archived] = page.ctx.factoryConversationSessions(current)
+  assert.equal(archived.activeCheck,undefined)
+  assert.equal(archived.checks[2].status,'unconfirmed')
 })
 
 /** A preview sample open on its ticket, with the stage panel rendered. */

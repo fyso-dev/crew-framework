@@ -40,12 +40,19 @@ const dir = process.env.REQUEST_TEST
 let prompt = ''
 process.stdin.setEncoding('utf8').on('data', text => { prompt += text })
 process.stdin.on('end', async () => {
-  const role = prompt.startsWith('Propose the scope') ? 'scope'
+  const role = prompt.startsWith('Compress this reference context') ? 'compression'
+    : prompt.startsWith('Propose the scope') ? 'scope'
     : prompt.startsWith('Review this checked candidate') ? 'reviewer'
     : process.argv.includes('read-only') ? 'planner' : 'worker'
   fs.appendFileSync(dir + '/agents.log', JSON.stringify({ role, prompt, args: process.argv.slice(2), cwd: process.cwd(), files: fs.readdirSync('.') }) + '\n')
   while (role === 'scope' && fs.existsSync(dir + '/hold')) await new Promise(done => setTimeout(done, 20))
   while (role === 'worker' && fs.existsSync(dir + '/hold-worker')) await new Promise(done => setTimeout(done, 20))
+  if (role === 'compression') {
+    if (fs.existsSync(dir + '/compress-failure')) process.exit(1)
+    const text = fs.existsSync(dir + '/compress-oversized') ? 'á'.repeat(1001) : 'Catalog investigations described briefly.'
+    console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text } }))
+    return console.log(JSON.stringify({ type: 'turn.completed' }))
+  }
   if (role === 'worker') fs.appendFileSync('src/catalogo.js', 'edited\n')
   const text = { scope: fs.readFileSync(dir + '/answer', 'utf8'), planner: 'Edit the catalog', reviewer: '{"verdict":"approved","findings":[]}' }[role]
   if (text) console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text } }))

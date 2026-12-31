@@ -11,6 +11,22 @@ npm install --global ./fyso-dev-crew-framework-0.5.2.tgz
 
 The package includes the CLI, versioned core, dashboard, skills, tools, templates, and changelog. It excludes `.crew/` project data and runtime logs.
 
+## Run Crew Factory directly
+
+The Framework package installs `crew-factory` alongside `crew`. Use it to
+run the bundled Factory CLI from a Git project or point it to one with `-C`.
+
+```sh
+crew-factory -C /absolute/path/to/project status
+crew-factory -C /absolute/path/to/project mcp /absolute/path/to/factory.json
+```
+
+Use `crew` for Framework project commands, including the dashboard, Dagu, and
+Framework MCP. Dagu steps can invoke `crew-factory` directly. The
+[Factory command guide](factory/README.md) uses `crew` for the standalone
+Factory package. Substitute `crew-factory` when using the Framework package.
+
+
 ## Start a project
 
 See [agent contracts and the supervisor's Goal](core/roles/README.md) for the system instructions, role identities, MCP limits and acceptance examples. A session starting or a PR merging is not project completion.

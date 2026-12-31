@@ -2,6 +2,8 @@
 
 Write this file and future edits in English. Read the [reusable protocol](core/AGENTS.md) and this project's purpose in `.crew/purpose.md`. This repository is the versioned source for Crew.
 
+Read the [map](INDEX.md) before working. When you add, replace or abandon a piece, update the map in the same change: its status, and under Abandoned what replaced it and what is left. Keep it within 100 lines and leave out function and file lists. Reviewers check that the statuses and descriptions are still true; `tests/map.test.mjs` only checks paths, coverage and length.
+
 Work from the repository root. Run `node crew.mjs init` once per source checkout. In this source checkout, invoke commands as `node crew.mjs`; in installed projects, use the `crew` CLI. Use `crew status` in an installed project to find the installed core path.
 
 For each assigned task, preserve the provided `CREW_SESSION`, `CREW_AGENT`, and `CREW_MODEL` values in every shell. Share the assigned session ID with teammates; do not invent replacement identities. Publish progress, blockers, and final text with `node crew.mjs say`. Use `node crew.mjs listen` for completed agent messages from `codex exec --json`.

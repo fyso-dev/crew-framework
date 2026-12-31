@@ -2,7 +2,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { chatOptions } from './operator-chat.mjs'
 import { template } from './server.mjs'
 import {dashboardSource} from './dashboard-source.mjs'
 
@@ -400,14 +399,6 @@ test('the backdrop has its own copy of its tokens, for browsers where it inherit
   assert.deepEqual(needed.sort(), ['--fy-backdrop', '--fy-backdrop-board'])
   for (const skin of skinNames) for (const name of needed)
     assert.deepEqual(values(declared(skin === skinNames[0] ? '::backdrop' : block(skin) + ' ::backdrop'), name), [skins[skin](name.slice(5))], skin + ' ' + name)
-})
-
-test('the chat styles hold no color of their own, fallbacks included', () => {
-  const {chatStyle, messageStyles, textInput, inputAreaStyle} = chatOptions()
-  const text = JSON.stringify({chatStyle, messageStyles, textInput, inputAreaStyle})
-  assert.doesNotMatch(text, literalColor)
-  assert.equal(messageStyles.default.user.bubble.backgroundColor, 'var(--fy-accent-fill)')
-  assert.equal(messageStyles.default.user.bubble.color, 'var(--fy-on-accent)')
 })
 
 test('white text sits on the fill tokens, never on the text accent or red', () => {
