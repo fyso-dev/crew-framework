@@ -3,7 +3,7 @@
 // read or told counts against merging. A dry run runs the same conditions with a read-only runner and never merges.
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
-import {about,asideOf,buildUnits,cardFact,checkState,closed,crowded,excluded,flowFor,halfSaid,headOf,heldBy,leftOpen,mergedOf,needs,
+import {homelessNeed,about,asideOf,buildUnits,cardFact,checkState,closed,crowded,excluded,flowFor,halfSaid,headOf,heldBy,leftOpen,mergedOf,needs,
   leftIssue,note,plain,readConfig,readFlows,readPull,readSwitch,refOf,requiredFor,suitesQuery,trusted,unsettled} from './autopilot.mjs'
 import {findParts,refs,unclear,unclearStep} from './autopilot-parts.mjs'
 import {daguComplete} from './flow-policy.mjs'
@@ -159,9 +159,8 @@ export async function mergeGate({config,gh,activity,unit,ref = {repo:unit.prRepo
     !mergedOf(unit,memory).some(other => refOf(other) === refOf(item)))
   // Its own, in a repository that cannot be worked on: the task is not whole without it.
   const homeless = found => {
-    const lost = found.ignored.filter(item => item.homeless)
-    return lost.length ? person('El PR ' + refs(lost) + ' es parte del issue y su repositorio no tiene checkout configurado.',
-      'Agrega su checkout a la configuración, o mergéalo a mano junto con los demás.') : null
+    const lost = homelessNeed(found)
+    return lost ? person(...lost) : null
   }
   // An issue closed as cancelled, or with nothing of the task merged, stops the merge.
   const cancelled = found => {

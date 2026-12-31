@@ -10,7 +10,7 @@ import {fileURLToPath} from 'node:url'
 import {promisify} from 'node:util'
 import {ghActivity,mergePass,mergePreview} from './autopilot-merge.mjs'
 import {linkParts,refs,unclear,unclearStep} from './autopilot-parts.mjs'
-import {agentAtWork,discardFlow,noteLine,retryFlow,startFlow} from './flows.mjs'
+import {agentAtWork,closeMergedFlow,discardFlow,endableFlows,mergedOutsideReason,noteLine,retryFlow,startFlow} from './flows.mjs'
 import {withTaskClaim} from './flow-policy.mjs'
 import {applyOutcome} from './human-action-apply.mjs'
 import {readEntries} from './human-action-store.mjs'
@@ -183,8 +183,8 @@ const boardQuery = `query($owner:String!,$number:Int!,$after:String){
     items(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id isArchived ${selection('status')} ${selection('execution')}
       content{__typename
         ... on Issue{id number title state createdAt ${ref} assignees(first:1){totalCount}
-          closedByPullRequestsReferences(first:20,includeClosedPrs:true){pageInfo{hasNextPage} nodes{number state ${ref}}}}
-        ... on PullRequest{id number title state createdAt ${ref} assignees(first:1){totalCount}
+          closedByPullRequestsReferences(first:20,includeClosedPrs:true){pageInfo{hasNextPage} nodes{number state mergedAt ${ref}}}}
+        ... on PullRequest{id number title state createdAt mergedAt ${ref} assignees(first:1){totalCount}
           closingIssuesReferences(first:5){nodes{number ${ref}}}}
       }}}}}}}`
 const pullQuery = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){
@@ -256,7 +256,9 @@ export async function readBoard(gh,config) {
     return [{itemId:item.id,type:pr ? 'pr' : 'issue',repo:node.repository.name,number:node.number,contentId:node.id,
       state:node.state,title:node.title ?? '',createdAt:node.createdAt,assigned:node.assignees?.totalCount > 0,
       status:item.status?.name ?? '',statusAt:item.status?.updatedAt ?? '',execution:item.execution?.name ?? '',
-      links:links.filter(mine).map(link => ({repo:link.repository.name,number:link.number,state:link.state})),
+      links:links.filter(mine).map(link => ({repo:link.repository.name,number:link.number,state:link.state,
+        ...(link.mergedAt ? {mergedAt:link.mergedAt} : {})})),
+      ...(node.mergedAt ? {mergedAt:node.mergedAt} : {}),
       ...(linked?.pageInfo?.hasNextPage ? {moreLinks:true} : {})}]
   })
   return {...project,cards}
@@ -798,6 +800,30 @@ function upkeep({config,unit,pulls,flows,memory}) {
   })
 }
 
+/** When the last of the task's pull requests was merged, of those GitHub gave a time for. */
+const lastMerge = unit => Math.max(...[...unit.found?.merged ?? [],...unit.found?.closing ?? [],
+  ...unit.cards.flatMap(card => [card,...card.links])].map(item => Date.parse(item.mergedAt)).filter(Number.isFinite))
+
+/**
+ * A flow of the autopilot with nothing left to do: every pull request of its task is merged, whoever did it, and no
+ * issue of it is open. One already marked, or already stopped for it, is not asked again.
+ */
+function landed(config,unit,memory,run) {
+  return endableFlows.includes(run?.status) && ownsFlow(memory,unit.key,run) &&
+    !(run.status === 'blocked' ? run.reason?.startsWith(mergedOutsideReason) : run.mergedOutside) &&
+    !excluded(config,unit) && !unsettled(memory,unit.key) && !unclear(unit.found) && !openIssue(unit) &&
+    mergedOf(unit,memory).length > 0 && !unit.targets.length && !asideOf(unit).length && !unit.found?.open.length &&
+    // Started or relaunched after the merge, a person wants it run: it is not ended. Nor when either time is unknown.
+    Date.parse(run.relaunch?.at ?? run.createdAt) < lastMerge(unit)
+}
+
+/** What to ask for when a pull request of the task is open in a repository without a checkout, or null. */
+export function homelessNeed(found) {
+  const lost = found?.ignored.filter(item => item.homeless) ?? []
+  return lost.length ? ['El PR ' + refs(lost) + ' es parte del issue y su repositorio no tiene checkout configurado.',
+    'Agrega su checkout a la configuración, o mergéalo a mano junto con los demás.'] : null
+}
+
 /**
  * One pass over the facts: what to do, without doing it. `memory` gains only what was observed; counters change when an
  * action is carried out. `fresh` says the board was just read, so a card that moved since the last read was moved by someone.
@@ -949,6 +975,15 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
     if (said) Object.assign(item,said,{told:false})
   }
 
+  for (const unit of units) {
+    const run = flowFor(flows,unit.key)
+    if (!landed(config,unit,memory,run)) continue
+    // Not done while one of its own is open where nothing can be worked on: a person is asked, as before a merge.
+    const lost = homelessNeed(unit.found)
+    if (!lost) actions.push({type:'merged',key:unit.key,task:run.task,attemptId:run.jobId})
+    else if (!Object.hasOwn(memory.needs,unit.key)) actions.push(needs(unit,pulls,...lost))
+  }
+
   // A card being resumed is not moved again.
   const resumed = new Set(actions.map(action => action.itemId))
   for (const unit of units) actions.push(...upkeep({config,unit,pulls,flows,memory}).filter(move => !resumed.has(move.itemId)))
@@ -1063,7 +1098,8 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
       new Date(now).toISOString()
     // One entry per task: what its own flow waits for says more than its pull request, so it is never replaced.
     const list = new Map()
-    for (const run of flows.filter(run => run.status === 'waiting-ci')) {
+    for (const run of flows.filter(run => run.status === 'waiting-ci' && !run.mergedOutside &&
+        !actions.some(action => action.type === 'merged' && action.task === run.task))) {
       const unit = units.find(item => roundOf(run.task,item.key))
       const {result,deadlineMs,minutes} = run.ciWait ?? {}
       const entry = {...(unit ? about(unit) : {key:run.task}),
@@ -1359,7 +1395,7 @@ const readProposals = (workspace,state) => {
 }
 
 export function createAutopilot({workspace,state,env = process.env,etendo = false,gh:given,activity:pushes,
-  api = {startFlow,retryFlow,discardFlow,submitJob,listJobs,drainOperatorJobs},now = Date.now}) {
+  api = {startFlow,retryFlow,discardFlow,closeMergedFlow,submitJob,listJobs,drainOperatorJobs},now = Date.now}) {
   const gh = given ?? ghRunner({cwd:workspace,env})
   // Whoever replaces the GitHub runner also says where pushes are read: without them nothing is merged.
   const activity = pushes ?? (given ? async () => null : ghActivity({cwd:workspace,env}))
@@ -1505,6 +1541,18 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
       note(memory,action.repo + '#' + action.number + ': la movió otra persona, no se toca',now())
       return
     }
+    if (action.type === 'merged') {
+      try {
+        const done = await api.closeMergedFlow({state,task:action.task,attemptId:action.attemptId})
+        if (!done) return
+        log('su PR ya está mergeado: ' + (done === 'marked' ? 'el flujo termina al acabar la etapa' :
+          done === 'kept' ? 'el flujo se detiene, faltan sus pruebas' : 'el flujo se cierra'))
+        // Nothing is left to ask a person about.
+        if (done === 'closed') { delete memory.needs[key]; delete memory.rework[key]; delete memory.waiting[key] }
+        cache.at = 0
+      } catch (error) { log('no se pudo cerrar el flujo: ' + error.message) }
+      return
+    }
     if (action.type === 'needs') {
       memory.needs[key] = {reason:action.reason,step:action.step,head:action.head,issue:action.issue,contentId:action.contentId,
         title:action.title,seen:action.seen,
@@ -1633,7 +1681,8 @@ export function startAutopilot(options) {
 const describe = action => action.type === 'move' ? `mover ${action.repo}#${action.number}: ${action.from || 'sin estado'} → ${action.to} (${action.why})` :
   action.type === 'needs' ? `pedir una persona para ${action.key}: ${action.reason} | Paso: ${action.step.slice(0,200)}` :
   action.type === 'start' ? `iniciar flujo ${action.task}` : action.type === 'retry' ? `reintentar la etapa de ${action.task}` :
-  action.type === 'restart' ? `descartar y reiniciar ${action.task}` : `trabajo de desbloqueo para ${action.task}`
+  action.type === 'restart' ? `descartar y reiniciar ${action.task}` : action.type === 'merged' ? `cerrar ${action.task}: su PR está mergeado` :
+  `trabajo de desbloqueo para ${action.task}`
 
 /** What the next pass would do, read from the real board and flow records. It writes nothing anywhere. */
 export async function dryRun({workspace,state = join(workspace,'.crew'),config,gh = ghRunner({cwd:workspace,readOnly:true}),
