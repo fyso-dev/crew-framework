@@ -123,7 +123,7 @@ const emptyMemory = () => ({current:null,passes:0,attempts:{},totals:{},blocks:{
   // requests that did only part of their issue.
   verified:{},rework:{},merged:{},parts:{},mergeFails:{},mergeWaits:{},brakes:{},
   // Merges whose outcome could not be read yet, and the finished tasks found to hold nothing more (autopilot-parts.mjs).
-  unsettled:{},quiet:{}})
+  unsettled:{},quiet:{},resume:{}})
 export async function readMemory(state) { return {...emptyMemory(),...await readJson(memoryPath(state))} }
 
 /** What the page shows. It reads the saved state only: it never calls GitHub. */
@@ -425,9 +425,20 @@ export async function readFlows(state) {
 export const roundOf = (task,key) => task === key ? 1 : task.startsWith(key + '-r') && /^\d{1,3}$/.test(task.slice(key.length + 2)) ?
   Number(task.slice(key.length + 2)) : 0
 export const flowFor = (flows,key) => flows.filter(run => roundOf(run.task,key)).sort((a,b) => roundOf(b.task,key) - roundOf(a.task,key))[0]
-/** How often people acted on the flows of a task: whatever its history signs with someone other than the autopilot. */
+/**
+ * How often a person acted on the flows of a task: on the Crew page, or through an operator turn recorded as attended.
+ * A supervisor's signature, a scheduled or delegated turn, or a record that does not say, is not a person.
+ */
 const personActs = (flows,key) => flows.filter(run => roundOf(run.task,key)).flatMap(run => run.timeline ?? [])
-  .filter(event => event.source && event.source !== 'autopilot' && event.event !== 'starting').length
+  .filter(event => event.attended === true || ['ui','local-ui'].includes(event.source)).length
+/** What is kept with a request to tell later that a person moved the task's flow on, or replaced it. */
+function flowMark(flows,key) {
+  const run = flowFor(flows,key)
+  return {acted:personActs(flows,key),flow:run ? {task:run.task,createdAt:run.createdAt ?? ''} : null}
+}
+/** The request a flow that stands still for a person makes, or nothing. */
+const flowAsks = run => run.status === 'approval' ? ['Hay una aprobación pendiente.','Decide la aprobación de la tarea ' + run.task + ' en la vista Flujos de Crew.'] :
+  run.status === 'waiting-human' ? ['El diseño espera tu respuesta.','Responde en la tarea ' + run.task + ' en Crew.'] : undefined
 const idle = ['completed','discarded','blocked','approval','waiting-human']
 export const isActive = run => Boolean(run) && !idle.includes(run.status)
 // A flow whose checks have answered goes on next, so it counts as working; one still waiting does not.
@@ -791,24 +802,48 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
   }
 
   const leftOut = key => byKey.has(key) && excluded(config,byKey.get(key))
-  for (const {key} of requests) if (Object.hasOwn(memory.needs,key) && !leftOut(key)) {
-    forget(key,'retomada a pedido tuyo')
+  // Kept until the cards are back at work, so a move GitHub refused is tried again.
+  const resume = (key,why) => { forget(key,why); (memory.resume ??= {})[key] = true }
+  for (const {key} of requests) if (Object.hasOwn(memory.needs,key) && !leftOut(key)) resume(key,'retomada a pedido tuyo')
+
+  // So does what a person did since to its flow: decided an approval, answered, retried, or replaced it. While the flow
+  // still stands for a person, or a card is where nothing would take it from, the request stays and says why.
+  for (const [key,item] of Object.entries(memory.needs)) {
+    const mark = flowMark(flows,key)
+    item.acted ??= mark.acted
+    item.flow ??= mark.flow
+    const run = flowFor(flows,key)
+    // Only a person discards a flow that waits for one, so another in its place is theirs.
+    const replaced = item.flow && run?.createdAt > item.flow.createdAt &&
+      !flows.some(other => other.task === item.flow.task && (other.createdAt ?? '') === item.flow.createdAt)
+    if (!replaced && mark.acted <= item.acted) { item.acted = mark.acted; continue }
     const unit = byKey.get(key)
-    // Without a flow there is nothing to continue: the card goes back to where new work is taken from.
-    const to = flowFor(flows,key) || statuses.queue.includes(statuses.dev) ? statuses.dev : statuses.queue[0]
-    const half = unit && unfinishedTask(unit,memory,flowFor(flows,key))
-    for (const card of unit?.cards ?? []) if (!card.execution && card.status !== to && (card.status === statuses.blocked ||
-        half && !workable(config,card.status) && !config.frozen.includes(card.status)))
-      actions.push({type:'move',key,itemId:card.itemId,repo:card.repo,number:card.number,from:card.status,to,why:'la retomas'})
+    if (!unit || excluded(config,unit) || !run || run.status === 'discarded') continue
+    const waits = run.status === 'blocked' ? [reasonText(run),lookStep(run)] : flowAsks(run)
+    if (waits) {
+      const {reason,step,head,cards,seen} = needs(unit,pulls,waits[0] + halfSaid(unit,memory),waits[1])
+      Object.assign(item,mark,reason === item.reason ? {} : {reason,step,head,cards,seen,told:false})
+      continue
+    }
+    if (!unit.cards.every(card => !card.execution &&
+        (closed(card) || workable(config,card.status === statuses.blocked ? statuses.dev : card.status)))) continue
+    resume(key,'siguió su flujo')
+    for (const card of unit.cards) delete memory.cards[card.itemId]?.override
   }
 
-  // So does what a person did to its flow since: decided an approval, answered, retried. The autopilot's own retry does not.
-  for (const [key,item] of Object.entries(memory.needs)) {
-    const acts = personActs(flows,key)
-    item.acted ??= acts
-    if (acts <= item.acted) { item.acted = acts; continue }
-    forget(key,'siguió su flujo')
-    for (const card of byKey.get(key)?.cards ?? []) delete memory.cards[card.itemId]?.override
+  for (const key of Object.keys(memory.resume ?? {})) {
+    const unit = byKey.get(key)
+    const run = flowFor(flows,key)
+    // Without a flow there is nothing to continue: the card goes back to where new work is taken from.
+    const to = run || statuses.queue.includes(statuses.dev) ? statuses.dev : statuses.queue[0]
+    const half = unit && unfinishedTask(unit,memory,run)
+    // A card people are testing stays with them.
+    const moves = !unit || excluded(config,unit) || Object.hasOwn(memory.needs,key) ? [] : unit.cards.filter(card =>
+      !card.execution && card.status !== to && (card.status === statuses.blocked || half && !workable(config,card.status) &&
+        !config.frozen.includes(card.status) && !(inQa(config,card.status) && !closed(card))))
+    if (!moves.length) delete memory.resume[key]
+    for (const card of moves)
+      actions.push({type:'move',key,itemId:card.itemId,repo:card.repo,number:card.number,from:card.status,to,why:'la retomas'})
   }
 
   if (fresh) for (const unit of units) for (const card of unit.cards) {
@@ -844,7 +879,7 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
     if (said) Object.assign(item,said,{told:false})
   }
 
-  // A card the button just moved is not moved again.
+  // A card being resumed is not moved again.
   const resumed = new Set(actions.map(action => action.itemId))
   for (const unit of units) actions.push(...upkeep({config,unit,pulls,flows,memory}).filter(move => !resumed.has(move.itemId)))
 
@@ -997,7 +1032,7 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
   function finish() {
     // A card this pass moves first is in its new column by the time it is sent to Blocked.
     for (const action of actions) if (action.type === 'needs') {
-      action.acted = personActs(flows,action.key)
+      Object.assign(action,flowMark(flows,action.key))
       for (const card of action.cards)
         card.from = actions.find(move => move.type === 'move' && move.itemId === card.itemId)?.to ?? card.from
       for (const move of actions) if (move.type === 'move' && action.seen[move.itemId] !== undefined) action.seen[move.itemId] = move.to
@@ -1153,8 +1188,8 @@ function step({config,unit,pulls,flows,proposals,memory,now}) {
     const action = start(next(),run.handoff)
     return action.type === 'start' ? {...action,signature} : action
   }
-  if (run.status === 'approval') return ask('Hay una aprobación pendiente.','Decide la aprobación de la tarea ' + run.task + ' en la vista Flujos de Crew.')
-  if (run.status === 'waiting-human') return ask('El diseño espera tu respuesta.','Responde en la tarea ' + run.task + ' en Crew.')
+  const waits = flowAsks(run)
+  if (waits) return ask(...waits)
   if (run.status !== 'blocked') return null
 
   const blocked = run.reason === 'CREW_RESULT: BLOCKED'
@@ -1367,7 +1402,9 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
     }
     if (action.type === 'needs') {
       memory.needs[key] = {reason:action.reason,step:action.step,head:action.head,issue:action.issue,contentId:action.contentId,
-        title:action.title,seen:action.seen,acted:action.acted,
+        title:action.title,seen:action.seen,
+        // A request raised after the merge pass carries no mark yet.
+        ...(action.acted === undefined ? flowMark(await readFlows(state),key) : {acted:action.acted,flow:action.flow}),
         cards:action.cards,at:new Date(now()).toISOString(),moved:false,told:false}
       if (memory.current?.key === key) memory.current = null
       log('espera a una persona: ' + action.reason)

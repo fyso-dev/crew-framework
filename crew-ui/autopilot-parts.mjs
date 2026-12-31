@@ -127,7 +127,7 @@ export async function linkParts({gh,activity,config,board,flows,memory,now}) {
     if (!run) {
       // Before its first round, a task is searched only for a pull request `exclude` names by number: that leaves it alone.
       if (closed(card) || ![...config.statuses.queue,config.statuses.dev,...config.statuses.reopen].includes(card.status) ||
-          !config.exclude.some(item => /#\d+$/.test(item))) continue
+          !config.exclude.some(item => /[#-]\d+$/.test(item))) continue
       const found = await findParts({gh,activity,config,key:unit.key,home:unit.repo,issues:unit.issueRefs,flows,now})
       if (excluded(config,{...unit,found})) card.found = found
       continue

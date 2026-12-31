@@ -3131,3 +3131,94 @@ test('a partial pull request excluded by number leaves its whole task alone, wit
   await q.ticks(3)
   assert.deepEqual([q.asked,q.board.writes.length],[[],0])
 })
+
+// A task in the autopilot's care is always progressing, waiting with a reason on the page, or asking a person. Each
+// row starts with a flow that waits for an approval, lets things happen to it between passes, and runs many passes.
+const acted = (event,source,extra = {}) => ({event,source,at:'2026-05-02T02:00:00Z',step:6,status:'dev',...extra})
+const approved = {status:'completed',events:[acted('approval-authorized','local-ui')]}
+for (const [what,flow,expected,around = {}] of [
+  ['approved, and finished before the next pass',approved,'merged'],
+  ['approved and finished while the autopilot was off',approved,'merged',{off:true}],
+  ['approved and finished while GitHub was failing',approved,'merged',{down:true}],
+  ['approved, with GitHub refusing the move once',approved,'merged',{refused:true}],
+  ['approved while a card has Execution, released later',approved,'merged',{execution:true}],
+  ['approved, with the card moved to a column of its own',approved,/aprobación pendiente/,{column:'Ready'}],
+  ['approved and still running',{status:'running',events:approved.events},'running'],
+  ['approved, and asking for another approval before the next pass',{status:'approval',events:approved.events},/aprobación pendiente/],
+  ['answered, then asking again',{status:'waiting-human',events:[acted('human-answer','local-ui')]},/espera tu respuesta/],
+  ['retried by a person, blocked again before the next pass',{status:'blocked',reason:'CREW_RESULT: BLOCKED',events:[acted('retry','ui')]},/no puede avanzar/],
+  ['only signed by a supervisor',{status:'approval',events:[acted('retry-authorized','supervisor')]},/aprobación pendiente/],
+  ['retried by an operator turn with nobody in it',{status:'completed',events:[acted('retry','operator')]},/aprobación pendiente/],
+  ['retried by an operator turn a person asked for',{status:'completed',events:[acted('retry','operator',{attended:true})]},'merged'],
+  ['moved on by itself',{status:'completed',events:[]},/aprobación pendiente/],
+  ['discarded',{gone:true},/aprobación pendiente/],
+  ['discarded, and replaced by one that finished',{replaced:true,status:'completed',events:[]},'merged'],
+  ['discarded, and replaced by one that waits',{replaced:true,status:'waiting-human',events:[]},/espera tu respuesta/],
+]) test('a task in care is never left silent: ' + what,async t => {
+  const p = await mergeable(t)
+  const save = changes => p.save('app-1',finished(p.state,'app-1',5,changes))
+  const passes = async count => { for (let i = 0; i < count; i++) { p.later(); await p.tick() } }
+  p.issue.status = p.card.status = 'Dev'
+  await save({status:'approval',reason:'',createdAt:'2026-05-02T00:00:00.000Z'})
+  await passes(2)
+  assert.equal(p.issue.status,'Blocked')
+
+  const gh = p.board.gh.before
+  if (around.off) await setSwitch(p.state,false,by)
+  if (around.down) p.board.gh.before = () => { throw Error('Bad gateway') }
+  if (around.refused) {
+    let once = true
+    p.board.gh.before = async (query,variables) => {
+      await gh?.(query,variables)
+      if (once && query.includes('updateProjectV2ItemFieldValue')) { once = false; throw Error('Bad gateway') }
+    }
+  }
+  if (around.execution) p.card.execution = 'In progress'
+  if (around.column) p.issue.status = around.column
+  if (flow.gone || flow.replaced) await rm(join(p.state,'flows','app-1.json'))
+  if (!flow.gone) await save({status:flow.status,reason:flow.reason ?? '',timeline:[...ran(straight),...flow.events],
+    ...(flow.replaced ? {createdAt:'2026-05-02T00:00:00.001Z',prompt:'By hand. Existing PR #5.'} : {})})
+  await passes(1)
+  if (around.off) await setSwitch(p.state,true,by)
+  if (around.down) p.board.gh.before = gh
+  if (around.execution) p.card.execution = ''
+
+  for (let i = 0; i < 12; i++) {
+    await passes(1)
+    const saved = await memory(p.state)
+    const need = saved.needs['app-1']
+    const running = saved.view.now?.task.startsWith('app-1') || saved.view.waiting?.some(item => item.key === 'app-1')
+    // Some passes are only on the way there; from the third on, one of these always holds.
+    if (i > 1) assert.ok(need || running || p.issue.status === 'Merged',what + ': silent in ' + p.issue.status)
+  }
+  const saved = await memory(p.state)
+  if (expected === 'merged') assert.deepEqual([p.merges().length,p.issue.status,saved.needs],[1,'Merged',{}])
+  else if (expected === 'running') assert.deepEqual([saved.view.now.task,saved.needs,p.issue.status],['app-1',{},'Dev'])
+  else {
+    assert.match(saved.needs['app-1']?.reason ?? 'no request',expected)
+    assert.equal(p.merges().length,0)
+  }
+})
+
+test('the button leaves a card people are testing where it is',async t => {
+  const p = await pair(t)
+  p.board.gh.before = undefined
+  p.app.state = p.card.state = 'MERGED'
+  p.ext.mergeable = 'CONFLICTING'
+  p.issue.status = 'Blocked'
+  await p.ticks(2)
+  assert.equal((await p.needed()).length,1)
+  p.issue.status = 'QA'
+  await p.ticks()
+  await requestContinue(p.state,'app-1',by)
+  await p.ticks(3)
+  assert.equal(p.issue.status,'QA')
+})
+
+test('a partial pull request excluded as repo-number keeps a task from its first round',async t => {
+  const p = await partial(t,{exclude:['ext-7']},null)
+  await rm(join(p.state,'flows','app-1.json'))
+  p.part(7,{repo:'ext'})
+  await p.ticks(3)
+  assert.deepEqual([p.asked,p.board.writes.length],[[],0])
+})

@@ -790,12 +790,12 @@ export async function authorizeFlowRetry({state,task,attemptId,source,supervisor
   })
 }
 
-export async function retryFlow({state, task, attemptId, source, alone = false}) {
+export async function retryFlow({state, task, attemptId, source, alone = false, attended = false}) {
   if (!name(task) || !name(attemptId)) throw Error('Explicit task and attempt required')
   if (delegated(state)) {
     if (source !== 'operator')
       throw Error('This server does not hold the external Dagu settings. Retry from the Crew server that has them.')
-    return askServer(state,'retry',{task,attemptId})
+    return askServer(state,'retry',{task,attemptId,attended})
   }
   return withTaskClaim(state, task, async () => {
     const run = await read(file(state,task))
@@ -810,6 +810,7 @@ export async function retryFlow({state, task, attemptId, source, alone = false})
     const actor = ['ui','operator','mcp','autopilot'].includes(source) ? source : 'manual'
     if (recovery) {
       record(run,'exit-recovered',recovery.label + ' execution=' + recovery.execution,actor)
+      if (attended) run.timeline.at(-1).attended = true
       run.status = 'running'
       run.reason = ''
       run.retryAllowed = false
@@ -821,6 +822,7 @@ export async function retryFlow({state, task, attemptId, source, alone = false})
     if (ownerNote === undefined) delete run.ownerNote
     else run.ownerNote = ownerNote
     record(run, 'retry', run.reason, actor)
+    if (attended) run.timeline.at(-1).attended = true
     // The person was told the copy was lost. Their retry writes it again from the record.
     if (run.reason === lostStagePlan) {
       if (!await restoreStagePlan(state,run)) throw Error(lostStagePlan)
@@ -2465,10 +2467,10 @@ async function recoverySnapshot(state,task,attemptId) {
   return {run,commit,stages,operation:push ? 'record-published' : 'return-rejected'}
 }
 
-export async function recoverFlow({state,task,attemptId,confirmed=false,commit,source='operator'}) {
+export async function recoverFlow({state,task,attemptId,confirmed=false,commit,source='operator',attended=false}) {
   if (!name(task) || !/^ETP-[1-9]\d*$/.test(task) || !uuidPattern.test(attemptId) ||
       typeof confirmed !== 'boolean' || source !== 'operator') throw Error('Explicit Etendo task and operator attempt required')
-  if (delegated(state)) return askServer(state,'recover',{task,attemptId,confirmed,commit})
+  if (delegated(state)) return askServer(state,'recover',{task,attemptId,confirmed,commit,attended})
   return withTaskClaim(state,task,async () => {
     const snapshot = async () => recoverySnapshot(state,task,attemptId).catch(error => {
       if (error instanceof SyntaxError || error instanceof TypeError || error.path)
@@ -2494,6 +2496,7 @@ export async function recoverFlow({state,task,attemptId,confirmed=false,commit,s
     run.handoff = run.evidence.summary
     const rows = ' rows='+proof.approvalRows.join(',')
     record(run,operation,proof.pr+' '+commit+' execution='+execution+rows,source)
+    if (attended) run.timeline.at(-1).attended = true
     await finishStage(state,run,published ? 'CREW_RESULT: OK' : 'CREW_RESULT: REJECTED')
     return {...result,flow:view(await read(file(state,task)))}
   })
