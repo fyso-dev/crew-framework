@@ -155,9 +155,9 @@ the running environment, its entry can ask the workspace script for a light fold
 `"light"` is the only value, accepted for `schema-forge` and `schema_forge_core`. A ticket
 started on that repository without a folder then runs `bin/worktree ETP-n --light`; an existing
 folder, light or full, is reused. The script must implement the option: an older one refuses it
-and nothing is created. A light creation writes a `LIGHT_WORKTREE/` directory at the root of the
-folder, which holds neither the core's files nor `modules/com.etendoerp.go`: a run on either is
-refused until the folder is removed and created in full. **Crear worktree** and
+and nothing is created. A light folder is marked by `build/local-env/light`, the file
+`local-env worktree --light` writes; its core holds only the root files, so a run on `core`, or on
+a repository the folder lacks, is refused until it is replaced by a full one. **Crear worktree** and
 `crew_create_worktree` always create the full one.
 
 Set `factoryOnly: true` in the Etendo Factory configuration to display only

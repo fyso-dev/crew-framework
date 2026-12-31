@@ -10,9 +10,9 @@ export const factoryRepositories = Object.freeze({
   'modules/com.etendoerp.go':'modules/com.etendoerp.go',
 })
 
-// What a light creation writes (bin/worktree --light). The folder is recognised by the directory the script leaves in it.
+// Who may ask bin/worktree --light, and the file `local-env worktree --light` leaves to mark its folder.
 export const lightRepositories = Object.freeze(['schema-forge','schema_forge_core'])
-const lightMarker = 'LIGHT_WORKTREE'
+const lightMarker = 'build/local-env/light'
 
 export async function etendoFactoryTarget(workspace, ticket, repository) {
   if (typeof repository !== 'string' || !Object.hasOwn(factoryRepositories,repository))
@@ -20,11 +20,11 @@ export async function etendoFactoryTarget(workspace, ticket, repository) {
   const {worktree} = await launchTarget(workspace,ticket)
   const cwd = join(worktree,factoryRepositories[repository])
   const real = await realpath(cwd).catch(() => null)
-  const light = () => lstat(join(worktree,lightMarker)).then(info => info.isDirectory(),() => false)
+  const light = () => lstat(join(worktree,lightMarker)).then(info => info.isFile(),() => false)
   // A light folder holds the root of the core, so it would pass as a checkout with most of its files missing.
   if ((real !== cwd || repository === 'core') && await light())
-    throw Error(ticket + ' has a light worktree, which does not hold ' + repository + '. Check it for work, remove it as ' +
-      'worktrees/' + ticket + '/' + lightMarker + '/README.txt says and create the full one with bin/worktree ' + ticket + '.')
+    throw Error(ticket + ' has a light worktree, which does not hold ' + repository + '. Run bin/worktree ' + ticket +
+      ': it says how to replace it with the full one.')
   if (real !== cwd) throw Error('The selected Factory repository is missing or resolves away from its ticket checkout')
   const top = await git(cwd,['rev-parse','--show-toplevel']).then(path => realpath(path.trim())).catch(() => null)
   if (top !== cwd) throw Error('The selected Factory directory is not an independent Git checkout')

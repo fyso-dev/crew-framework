@@ -39,7 +39,7 @@ test('native Factory start creates the ticket worktree once and pins the reposit
   await writeFile(join(workspace,'bin','worktree'), '#!/bin/sh\nset -eu\n' +
     'printf "%s\\n" "$*" >> invocations\n' +
     'mkdir -p "worktrees/$1/schema-forge"\n' +
-    '[ "${2:-}" != --light ] || mkdir "worktrees/$1/LIGHT_WORKTREE"\n' +
+    '[ "${2:-}" != --light ] || { mkdir -p "worktrees/$1/build/local-env"; : > "worktrees/$1/build/local-env/light"; }\n' +
     'for repo in "worktrees/$1" "worktrees/$1/schema-forge"; do\n' +
     '  git -C "$repo" init -q\n' +
     '  git -C "$repo" -c user.name=Test -c user.email=test@example.invalid commit --allow-empty -qm Baseline\n' +
@@ -121,7 +121,7 @@ test('native Factory start creates the ticket worktree once and pins the reposit
   // Its root is a checkout, but not one of the core; a full folder that lacks a repository says what it always said.
   for (const repository of ['core','modules/com.etendoerp.go'])
     await assert.rejects(etendoFactoryTarget(workspace,'ETP-1236',repository),error => {
-      assert.match(error.message,/ETP-1236 has a light worktree.*README\.txt.*bin\/worktree ETP-1236/)
+      assert.match(error.message,/ETP-1236 has a light worktree.*bin\/worktree ETP-1236/)
       assert.match(designMessage(error.message),/El worktree de ETP-1236 es ligero/)
       return true
     })
