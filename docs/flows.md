@@ -299,6 +299,27 @@ Every step can stop. A verified `CREW_RESULT: REJECTED` triggers Dagu's native p
 
 Only an explicit, unambiguous BLOCKED or REJECTED result from a successfully exited worker permits a manual retry. Set `retryable: false` to disable it. A configured rejection route is a separate transition to another stage. Retry only after a user requests it, with the current task and attempt ID. The operator calls `crew_retry_flow` with `confirmed: true`. The engine rechecks the frozen step, project policy and task status under the run lock, then issues a fresh job ID. Uncertain dispatch, failed launches and missing or conflicting result lines never authorize a retry.
 
+### The result tool and block codes
+
+The agent of a flow stage submits its result with `crew_submit_result`: `result` (`OK`, `BLOCKED` or `REJECTED`), `blockCode` for `BLOCKED`, and under a strict policy the `evidence` of `OK` or `REJECTED`, with the same rules as the `CREW_EVIDENCE` line. An invalid call returns an error that names what is wrong, writes nothing, and can be corrected in the same session. A later valid call replaces the earlier one. Only the verified session of the current attempt may call it. Interactive and Factory stages do not get it, and a [check wait](#waiting-for-a-pull-request-check) is written as lines only.
+
+A valid submission stands when the final line is missing or malformed, and its evidence replaces the `CREW_EVIDENCE` line. An answer that writes another verdict, a check wait, or an approval request beside a result other than `BLOCKED` blocks the stage. That attempt can be retried only when neither side says `REJECTED`. The submission is a claim, never a permission: status, approval, remote head, plan and return limit checks still apply. Without one, the final line works as above. Crew cannot force an agent to call the tool.
+
+Every `blocked` event of the timeline has a `blockCode` and a `blockedOn`, which Crew derives from the code. Older events have neither.
+
+| `blockCode` | `blockedOn` | Set by |
+|---|---|---|
+| `owner-authorization` | `owner` | agent, Crew |
+| `design-decision` | `owner` | agent, Crew |
+| `base-drift` | `agent` | agent |
+| `ci` | `ci` | agent, Crew |
+| `external-access` | `external` | agent |
+| `quality-gate` | `agent` | agent, Crew |
+| `framework` | `framework` | agent, Crew |
+| `no-result` | `agent` | Crew: no result line and nothing submitted |
+| `invalid-result` | `agent` | Crew: invalid or contradictory answer |
+| `unspecified` | `agent` | Crew: `BLOCKED` written without a submitted code |
+
 ## Stopping and relaunching a flow
 
 A person can stop any unfinished flow: **Detener** in the task or on the run in **Flujos**, after one confirmation, or by telling the [operator](../crew-ui/INDEX.md). It works while the flow is starting, queued, running, waiting for CI, for an answer or for an approval, advancing or blocked.

@@ -566,6 +566,7 @@ export function commentBody({reason,step}) {
 }
 
 const reasons = {'Missing or ambiguous result':'El agente terminó sin confirmar el resultado.',
+  'The final answer contradicts the submitted result':'El agente dio dos resultados distintos.',
   'Missing or invalid structured evidence':'El agente terminó sin las pruebas que pide el flujo.',
   'Return limit reached':'La revisión rechazó los cambios demasiadas veces.','CREW_RESULT: BLOCKED':'El agente dice que no puede avanzar.'}
 const reasonText = run => reasons[run.reason] ?? 'El flujo se detuvo: ' + plain(run.reason,150)

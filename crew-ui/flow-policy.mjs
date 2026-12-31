@@ -150,6 +150,48 @@ export async function stageEngine(state, job) {
   return run.steps[run.step-1].engine
 }
 
+/** Whether the current stage may submit its result: a design is decided by a person and Factory writes its own lines. */
+export const submitsResult = run => {
+  const stage = run?.steps?.[run.step-1]
+  return Boolean(stage) && !stage.interactive && stage.engine === undefined
+}
+
+/** The same for the stage a scheduler job reserved. */
+export async function resultToolStage(state, job) {
+  if (job.flow !== true || job.completion) return false
+  return submitsResult(await reservation(state,job.origin?.session))
+}
+
+/** Whether to list crew_submit_result to the session of this task. The call checks its caller itself. */
+export async function offersResultTool(state, task) {
+  try { return submitsResult(await reservation(state,task)) }
+  catch { return false }
+}
+
+/** The run of the stage attempt the verified caller is working on. Unlike a grant, a resumed launch counts: a CI wait
+ *  resumes the conversation. */
+export async function callerAttempt(state, ticket, currentCaller) {
+  const run = await reservation(state,ticket)
+  if (!['queued','running'].includes(run.status) || run.session !== ticket || !uuidPattern.test(run.jobId ?? ''))
+    deny(`This task has no running stage attempt`)
+  if (!submitsResult(run)) deny(`This stage reports its result in its final line only`)
+  const caller = await currentCaller()
+  if (caller?.kind !== 'claude-session' || caller.session !== ticket || caller.sessionId !== run.sessionId ||
+      caller.agent !== run.steps[run.step-1].agent || caller.adapter !== (run.adapter ?? 'generic'))
+    deny(`Only the session of the current stage attempt may submit its result`)
+  const job = await privateJson(join(state,'scheduler','done',run.jobId+'.json'))
+    .catch(error => { if (error.code === 'ENOENT') return null; throw error })
+  if (!job) deny(`Crew has not recorded the dispatch of this attempt yet. Submit again in a moment`)
+  const {readLaunchRecord} = await import('./operator.mjs')
+  const launch = await readLaunchRecord(state,ticket,run.sessionId)
+  if (job.id !== run.jobId || !job.flow || job.status !== 'dispatched' || job.origin?.session !== ticket ||
+      job.target?.session !== ticket || job.target.agent !== caller.agent || job.target.adapter !== run.adapter ||
+      job.result?.session !== ticket || job.result.sessionId !== caller.sessionId || !launch ||
+      launch.flowJobId !== run.jobId || launch.pid !== job.result.pid)
+    deny(`This session was not launched for the current stage attempt`)
+  return run
+}
+
 export async function policyFor(state) {
   const {readWorkflow} = await import('./task-status.mjs')
   const {taskWorkflowError,flowPolicy} = await readWorkflow(state)

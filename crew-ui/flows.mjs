@@ -12,6 +12,7 @@ import { askServer } from './dagu-requests.mjs'
 import { bindBoard, boardView, stageBoard, syncBoard, verifyBoardCiWait, verifyBoardExit, verifyBoardWait } from './flow-board.mjs'
 import { ciPullMerged, isCiWait, parseCiWait, pollCiWait, verifyCiHead } from './ci-wait.mjs'
 import { daguComplete, policyFor, stageModel, usesDagu, validHumanResume, verifyFlowCheckpoint, verifyReservedJob, waitingDagu, withTaskClaim } from './flow-policy.mjs'
+import { blockCodeFor, blockCodes, checkEvidence, contradicts, evidenceFields, readSubmission } from './stage-result.mjs'
 import { redact } from './redact.mjs'
 import { developmentRoles, uuidPattern, identityPattern, maxText, modelPattern, readFlowLaunchRecord, readLaunchRecord, writeJson } from './operator.mjs'
 import { readWorkflow, setTaskStatus, taskView } from './task-status.mjs'
@@ -403,23 +404,20 @@ async function requireFree(state, run) {
   }
 }
 
-async function stop(state, run, reason, retryAllowed = false, cause) {
+async function stop(state, run, reason, retryAllowed = false, cause, blockCode = blockCodeFor(reason)) {
   delete run.grant
   delete run.approval
   run.retryAllowed = retryAllowed
   record(run, 'blocked', reason)
   if (cause) run.timeline.at(-1).cause = cause
+  Object.assign(run.timeline.at(-1),{blockCode,blockedOn:blockCodes[blockCode]})
   run.status = 'blocked'
   run.reason = reason
   await writeJson(file(state, run.task), run)
   return view(run)
 }
 
-export function evidenceFields(run) {
-  const status = run.steps[run.step-1].status
-  return [...new Set(['summary', ...(run.board?.type === 'PullRequest' ? ['head'] : []),
-    ...(run.policy?.requiredEvidence?.[status] ?? [])])]
-}
+export { evidenceFields }
 
 function evidenceExample(run) {
   const values = {tests:'passed',verdict:'approved'}
@@ -433,23 +431,7 @@ function parseEvidence(run, lines, accepted) {
   const records = lines.filter(line => line.trimStart().startsWith('CREW_EVIDENCE:'))
   if (records.length !== 1 || records[0] !== lines.at(-1) || !records[0].startsWith('CREW_EVIDENCE: ') ||
       records[0].length > 8000) throw Error('Missing or ambiguous evidence')
-  const data = JSON.parse(records[0].slice('CREW_EVIDENCE: '.length))
-  const fields = evidenceFields(run)
-  if (!data || Array.isArray(data) || typeof data !== 'object' ||
-      Object.keys(data).some(key => !fields.includes(key)) || fields.some(key =>
-        !Object.hasOwn(data,key) || typeof data[key] !== 'string' || !data[key].trim() ||
-        /^<[^<>\n]+>$/.test(data[key].trim()) || data[key].length > 1000))
-    throw Error('Missing required evidence')
-  if (Object.hasOwn(data,'verdict') && data.verdict !== (accepted ? 'approved' : 'rejected'))
-    throw Error('Inconsistent review verdict')
-  if (Object.hasOwn(data,'tests') && data.tests !== 'passed' && (accepted || data.tests !== 'failed'))
-    throw Error('Inconsistent test outcome')
-  if (run.board?.type === 'PullRequest' && !/^[a-f0-9]{40}$/.test(data.head))
-    throw Error('Invalid head format')
-  if (Object.hasOwn(data,'commit') && (!/^[a-f0-9]{40}$/.test(data.commit) ||
-      (run.board?.type === 'PullRequest' && data.commit !== data.head)))
-    throw Error('Inconsistent commit')
-  return data
+  return checkEvidence(run, JSON.parse(records[0].slice('CREW_EVIDENCE: '.length)), accepted)
 }
 
 // Matches core/roles/designer.md. The person is asked through WAIT_HUMAN, and only the page approves.
@@ -1126,6 +1108,8 @@ async function stageReceipt(state,run,job) {
 }
 
 const badResult = 'Missing or ambiguous result'
+const contradictedResult = 'The final answer contradicts the submitted result'
+const verdictLines = ['CREW_RESULT: OK','CREW_RESULT: BLOCKED','CREW_RESULT: REJECTED']
 const badEvidence = 'Missing or invalid structured evidence'
 const unverifiedExit = 'No verified successful stage exit'
 const invalidCiWait = 'Invalid CI wait request'
@@ -1394,28 +1378,43 @@ async function acceptOutput(state,run,receipt) {
   // A report belongs to the last answer: this one replaces it.
   delete run.blockedReport
   let output = outputLines(text)
-  const last = output.pop()
+  let last = output.pop()
   // Its pull requests were merged while this stage ran: the flow ends here, unless the stage asks a person.
   if (run.mergedOutside && ![...output,last].some(line => humanRecord.test(line) || /^\s*CREW_APPROVAL_REQUEST\b/.test(line)))
     return endMerged(state,run)
+  // A submitted result stands in for a final line that is missing or malformed.
+  const submitted = await readSubmission(state,run)
+  const written = verdictLines.includes(last)
+  if (submitted && !written) {
+    output.push(last)
+    last = 'CREW_RESULT: ' + submitted.result
+  }
   // The plan block is data: nothing in it is read as a line of the protocol, and it is not part of the handoff.
   const planned = steps[step-1].plan && last === 'CREW_RESULT: OK' ? splitStagePlan(output) : null
   if (planned?.rest) output = planned.rest
+  if (submitted) {
+    const lines = [...output,last]
+    if (contradicts(submitted,lines)) return stop(state,run,contradictedResult,
+      submitted.result !== 'REJECTED' && formatRetryable(run,lines),undefined,'invalid-result')
+    // The submitted evidence replaces the written line. A stage that stops keeps what it wrote.
+    output = output.filter(line => (submitted.result === 'BLOCKED' || !/^\s*CREW_EVIDENCE\s*:/.test(line)) &&
+      (written || !line.trimStart().startsWith('CREW_RESULT:')))
+  }
   if (last === 'CREW_RESULT: WAIT_CI' || [...output,last].some(line => ciRecord.test(line)))
     return registerCiWait(state,run,output,last,launch,receipt?.exit)
   // Elsewhere WAIT_HUMAN is just an unknown result.
   const {interactive} = steps[step-1]
   if (interactive && [...output,last].some(line => humanRecord.test(line)))
     return registerHumanWait(state,run,output,last,launch,receipt?.exit)
-  if (!['CREW_RESULT: OK','CREW_RESULT: BLOCKED','CREW_RESULT: REJECTED'].includes(last) ||
-      output.some(line => line.trimStart().startsWith('CREW_RESULT:') && (run.policy?.strict || line !== last)))
+  if (!submitted && (!written ||
+      output.some(line => line.trimStart().startsWith('CREW_RESULT:') && (run.policy?.strict || line !== last))))
     return stop(state,run,badResult,formatRetryable(run,[...output,last]))
   // An agent may answer twice in one stage, such as when a background command ends after its report: without the
   // strict policy, the same verdict every time is that verdict, and the report is what follows the one before.
   output = output.reduce((reports,line) => line === last ? [...reports,[]] : (reports.at(-1).push(line),reports),[[]])
     .findLast(report => report.some(part => part.trim())) ?? []
   if ((await taskView(state,[task])).taskStatuses[task] !== status) return stop(state, run, 'Task status changed')
-  if (planned?.problem) return stop(state,run,planned.problem,true)
+  if (planned?.problem) return stop(state,run,planned.problem,true,undefined,'invalid-result')
   const grant = run.grant
   delete run.grant
   if (output.some(line => /^\s*CREW_APPROVAL_REQUEST\b/.test(line))) {
@@ -1463,7 +1462,7 @@ async function acceptOutput(state,run,receipt) {
     // The handoff keeps the end of the answer; agents say what blocks them first.
     const report = redact(output.join('\n').trim().slice(0,8000)).slice(0,2000)
     if (report) run.blockedReport = report
-    return stop(state, run, last, true)
+    return stop(state, run, last, true, undefined, submitted?.blockCode)
   }
   if (approved) {
     // Crew knows what was approved, so the designer is not asked for evidence.
@@ -1475,7 +1474,7 @@ async function acceptOutput(state,run,receipt) {
     }
   } else if (run.policy?.strict) {
     let evidence
-    try { evidence = parseEvidence(run,output,last === 'CREW_RESULT: OK') }
+    try { evidence = submitted?.evidence ?? parseEvidence(run,output,last === 'CREW_RESULT: OK') }
     catch { return stop(state,run,badEvidence,last !== 'CREW_RESULT: REJECTED' && formatRetryable(run,output)) }
     const blocked = await blockOnInvalidBoardEvidence(state,run,evidence,last === 'CREW_RESULT: OK')
     if (blocked) return blocked
