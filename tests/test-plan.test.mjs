@@ -21,7 +21,7 @@ test('the full plan covers exactly the files in both npm test commands', () => {
 test('documentation keeps repository checks and executable examples keep their runtime test', () => {
   const docs = plan('README.md', 'changes/example.md', 'docs/INDEX.md', 'tests/fixtures/INDEX.md')
   assert.deepEqual(docs.framework.files, [
-    'tests/changed.test.mjs', 'tests/changelog.test.mjs', 'tests/map.test.mjs', 'tests/test-plan.test.mjs',
+    'tests/changed.test.mjs', 'tests/changelog.test.mjs', 'tests/docs.test.mjs', 'tests/map.test.mjs','tests/test-plan.test.mjs',
   ])
   assert.deepEqual(docs.factory.files, ['factory/test/audit-workflow.test.js'])
   const guide = plan('docs/implementing-flows.md')

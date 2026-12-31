@@ -31,3 +31,11 @@ The [autopilot](autopilot.md) takes one board task at a time to a pull request t
 [Usage insights](insights.md) defines the deterministic metrics, rules file and `crew insights --ticket` fact sheet that feed token-saver and continuous improvement.
 
 [Delivery inspection](delivery.md) explains per-PR status and evidence. [Repository preview](launch-adapters.md#repository-preparation-preview) covers local readiness before preparing a checkout.
+
+## Reference
+
+- [Environment variables](environment.md) lists what Crew reads from the environment, with defaults and which ones not to set.
+- [Work in progress](wip.md) describes `crew wip`, which keeps unfinished work visible for each project.
+- [GitHub Projects](github-project.md) covers the board cache and cleanup tools.
+- [Task status and roles](task-status.md) describes the local workflow states, roles and checkpoints.
+- [Learning validation](learning-validation.md) records the comparison of lesson reuse.

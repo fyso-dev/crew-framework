@@ -45,7 +45,7 @@ function suite(patterns, checks) {
 
 export function planTests({ changes, reason }) {
   const framework = suite(['tests/**/*.test.mjs', 'crew-ui/**/*.test.mjs', 'tools/**/*.test.cjs'],
-    ['tests/map.test.mjs', 'tests/changelog.test.mjs', 'tests/test-plan.test.mjs', 'tests/changed.test.mjs'])
+    ['tests/map.test.mjs', 'tests/docs.test.mjs', 'tests/changelog.test.mjs', 'tests/test-plan.test.mjs', 'tests/changed.test.mjs'])
   const factory = suite(['factory/test/**/*.test.js', 'factory/addons/**/test/*.test.mjs'],
     ['factory/test/audit-workflow.test.js'])
   const both = why => { framework.all(why); factory.all(why) }
