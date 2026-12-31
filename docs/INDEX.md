@@ -1,5 +1,7 @@
 # Documentation
 
+[Operator chat](operator-chat.md#global-operator) explains how Global delegates to a task operator, checks the answer and guides the user to the right conversation.
+
 The [Steward audit](audit.md) shows configuration verdicts, project criteria, planned reviews and live and archived flow counts in **Estado**. Independent receipts and historical measurements per accepted product have separate requirements.
 
 The [autopilot](autopilot.md) takes one board task at a time to a pull request a person can merge, and asks for a person when it cannot.
