@@ -310,6 +310,13 @@ export async function resumeRun({ directory, root, id, agent }) {
       !state.workerAttempts && (!state.checkpoint || state.checkpoint.stage === 'planning')
     if (!requireOriginalContract({ root, id, store, state, history, log, allowLegacyPlanning })) return 1
     const flow = state.task.workflow?.flow
+    // After a rejection, or a pause without launches left, only a different
+    // candidate can go on, through the checks and with no worker.
+    const stopped = flow && (state.flow.rejected ?? state.flow.exhausted)
+    // Refused before the worktree is read, so the reason and the action of the run stay as they are.
+    if (stopped && state.task.pullRequest && !state.workerAttempts) {
+      throw new Error('Sin un worker solo se valida el PR tal cual, así que no hay nada para retomar. Con el PR corregido, iniciá otra validación.')
+    }
     let stage = flow && flowStage(flow, state.flow)
     const unrecordedLegacyPlan = mode && recordedPlan === undefined &&
       state.checkpoint?.stage === 'planning' && !state.workerAttempts
@@ -401,12 +408,6 @@ export async function resumeRun({ directory, root, id, agent }) {
         }
         evidence = { ...evidence, files: actual.files }
       }
-    }
-    // After a rejection, or a pause without launches left, only a different
-    // candidate can go on, through the checks and with no worker.
-    const stopped = flow && (state.flow.rejected ?? state.flow.exhausted)
-    if (stopped && state.task.pullRequest && !state.workerAttempts) {
-      throw new Error('Sin un worker solo se valida el PR tal cual, así que no hay nada para retomar. Con el PR corregido, iniciá otra validación.')
     }
     if (stopped) {
       verifyWorkspace(root, state.workspace)

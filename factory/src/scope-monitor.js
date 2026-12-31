@@ -57,10 +57,11 @@ export function trackUnchangedInputs(workspace, allowed, candidateFiles) {
   const files = trackedBasePaths(workspace).filter(file => allowed.has(file) && !changed.has(file))
   return () => {
     const before = scopeStamps(workspace.cwd, files)
+    // The files written since then, which can be none when only a directory changed, or null.
     return () => {
       const after = scopeStamps(workspace.cwd, files)
-      return changedAncestors(before.ancestors, after.ancestors).size > 0 ||
-        before.leaves.some(([, stamp], index) => stamp !== after.leaves[index][1])
+      const written = files.filter((file, index) => before.leaves[index][1] !== after.leaves[index][1])
+      return written.length || changedAncestors(before.ancestors, after.ancestors).size > 0 ? written : null
     }
   }
 }

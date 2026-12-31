@@ -121,6 +121,11 @@ test('a finding outside the files that the policy allows pauses without any work
   assert.equal(f.state().outcome.reason, 'pr-out-of-scope')
   assert.deepEqual(f.route(), ['revision'])
   assert.equal(f.row().action, null)
+  // Editing the worktree does not turn it into a run that can be resumed.
+  writeFileSync(join(f.state().workspace.cwd, 'app.txt'), 'edited by hand')
+  assert.match(f.crew('resume', 'pr').stderr, /nada para retomar/)
+  assert.equal(f.state().outcome.reason, 'pr-out-of-scope')
+  assert.equal(f.row().action, null)
 })
 
 const changes = [
@@ -356,6 +361,29 @@ test('until the first worker, only the head of the pull request is judged or pub
     assert.equal(f.row().pullRequest.validated, head)
     assert.equal(f.pushes(), 0)
   })
+
+  const writes = [
+    ['rewrites a file', 'modificó app\\.txt', writingCheck],
+    ['writes a file and restores it', 'escribió en app\\.txt, aunque el contenido quedó igual', `
+const { readFileSync, writeFileSync } = require('node:fs')
+const before = readFileSync('app.txt')
+writeFileSync('app.txt', 'for a moment')
+writeFileSync('app.txt', before)
+`],
+  ]
+  for (const [name, what, check] of writes) {
+    await t.test('a check that ' + name + ' fails the validation and is named', t => {
+      const f = pullRequestFixture(t)
+      writeFileSync(join(f.temp, 'check.js'), check)
+      f.request()
+      const { phase, outcome } = f.state()
+      assert.equal(phase, 'failed')
+      assert.match(outcome.message, new RegExp('el control 1 \\(.*check\\.js\\) ' + what))
+      assert.equal(f.row().reason, outcome.message)
+      assert.equal(f.row().pullRequest.validated, null)
+      assert.equal(f.pushes(), 0)
+    })
+  }
 
   await t.test('a hand edit while paused, and the fix that a rejection then asks for can be approved', async t => {
     const f = await pausedDuringCheck(t)
