@@ -20,14 +20,14 @@ const refuse = message => { throw Object.assign(Error(message), {status:409}) }
 const digest = bytes => createHash('sha256').update(bytes).digest('hex')
 
 // One component at a time, so a symlink anywhere below the root is refused before anything is opened.
-async function locate(root, path, {create = false} = {}) {
+async function locate(root, path, {create = false, mode} = {}) {
   if (typeof path !== 'string' || isAbsolute(path) || path.includes('\0')) refuse('Unsafe plan path')
   const parts = path.split('/').filter(part => part && part !== '.')
   if (!parts.length || parts.includes('..') || await realpath(root) !== root) refuse('Unsafe plan path')
   let current = root
   for (const part of parts.slice(0, -1)) {
     current = join(current, part)
-    if (create) await mkdir(current).catch(error => { if (error.code !== 'EEXIST') throw error })
+    if (create) await mkdir(current, {mode}).catch(error => { if (error.code !== 'EEXIST') throw error })
     if (!(await lstat(current)).isDirectory()) refuse('Unsafe plan path')
   }
   return join(current, parts.at(-1))
@@ -173,6 +173,17 @@ async function writeAtomic(file, bytes, mode) {
     await rename(temporary, file)
   } finally { await rm(temporary, {force:true}) }
 }
+
+// A file of Crew's own under a trusted root. Every folder on the way is checked, and renaming replaces whatever holds the
+// name, so it never writes through a link.
+export async function writePrivateFile({root, path, text}) {
+  const file = await locate(root, path, {create:true, mode:0o700})
+  if (await realpath(dirname(file)) !== dirname(file)) refuse('Unsafe plan path')
+  await writeAtomic(file, Buffer.from(text, 'utf8'), 0o600)
+}
+
+/** Its bytes, refused through a link, under a second name or above `max`. */
+export const readPrivateFile = ({root, path, max}) => planBytes(root, path, max)
 
 // Crew's own files beside the plan (answers, the recorded conversation), under the same path rules.
 export async function writeBesidePlan({root, path, name, text}) {
