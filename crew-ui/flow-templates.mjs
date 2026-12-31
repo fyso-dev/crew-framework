@@ -42,8 +42,18 @@ export function interactiveProblem(steps) {
   return code >= 0 && code <= talk ? 'the interactive stage must come before dev' : ''
 }
 
+/** At most one stage writes the plan on its own, and it comes before any stage that changes code. Nobody answers it. */
+export function planStageProblem(steps) {
+  const at = steps.findIndex(step => step.plan)
+  if (at < 0) return ''
+  if (steps.filter(step => step.plan).length > 1) return 'only one plan stage is allowed'
+  if (steps[at].interactive || steps[at].engine !== undefined) return 'the plan stage cannot be interactive or use an engine'
+  const code = steps.findIndex(step => step.status === 'dev' || step.engine !== undefined)
+  return code >= 0 && code <= at ? 'the plan stage must come before dev and any Factory stage' : ''
+}
+
 const options = ['extends', 'stages', 'steps', 'plan', 'after']
-const fields = ['agent', 'instruction', 'append', 'retryable', 'onRejected', 'maxReturns', 'interactive', 'model', 'engine']
+const fields = ['agent', 'instruction', 'append', 'retryable', 'onRejected', 'maxReturns', 'interactive', 'model', 'engine', 'plan']
 
 const validPlan = plan => typeof plan === 'string' && plan.length <= 200 && !/[\u0000-\u001f\u007f\\]|^[A-Za-z]:/.test(plan) &&
   plan.split('/').every(part => part && part !== '.' && part !== '..') && !/[{}]/.test(plan.replaceAll('{task}', ''))
@@ -84,6 +94,7 @@ export function resolveTemplate(spec) {
     if (step.model !== undefined && (typeof step.model !== 'string' || !modelPattern.test(step.model)))
       fail('invalid model of ' + status)
     if (step.interactive !== undefined && typeof step.interactive !== 'boolean') fail('interactive of ' + status + ' must be true or false')
+    if (step.plan !== undefined && typeof step.plan !== 'boolean') fail('plan of ' + status + ' must be true or false')
     if (append !== undefined) {
       if (!step.instruction) fail('append of ' + status + ' needs an instruction to add to')
       step.instruction += '\n' + append
@@ -94,7 +105,7 @@ export function resolveTemplate(spec) {
     if (onRejected !== undefined && !stages.slice(0, index).includes(onRejected))
       fail(status + ' returns to ' + onRejected + ', which is not an earlier stage')
   }
-  const problem = interactiveProblem(steps)
+  const problem = interactiveProblem(steps) || planStageProblem(steps)
   if (problem) fail(problem)
   const plan = spec.plan === undefined ? base.plan : spec.plan
   if (!validPlan(plan)) fail('plan must be a relative path inside the task, with no "." or ".." and only {task} as placeholder')

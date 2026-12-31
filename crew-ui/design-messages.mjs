@@ -13,6 +13,7 @@ const messages = {
   'Invalid or stale discard':late, 'Invalid or stale flow discard':'El flujo ya cambió. Revisa la versión vigente.',
   'Only a blocked flow can be discarded.':'Solo se puede descartar un flujo bloqueado.',
   'Unknown design':'No hay un diseño para esta tarea.',
+  'Unknown plan':'Esta tarea no tiene un plan.',
   'Flow history limit reached':'Se alcanzó el límite del historial del flujo.',
   'Task status changed':'Cambió el estado de la tarea.',
   'The reviewed flow version changed':'El flujo cambió después de revisarlo. Revísalo de nuevo.',
@@ -114,6 +115,12 @@ const messages = {
   'Invalid flow options':'Una plantilla de .crew/flows.json tiene opciones desconocidas: solo admite «steps» y «after».',
   'Invalid flow completion roles':'Revisa .crew/flows.json: «after» solo admite mejora-continua y token-saver, sin repetir.',
   'Invalid flow definition':'La plantilla del flujo no es válida. Revisa su entrada en .crew/flows.json.',
+  'Invalid flow definition: only one plan stage is allowed':
+    'La plantilla del flujo no es válida: solo puede tener una etapa de plan.',
+  'Invalid flow definition: the plan stage cannot be interactive or use an engine':
+    'La plantilla del flujo no es válida: la etapa de plan no puede ser interactiva ni usar un engine.',
+  'Invalid flow definition: the plan stage must come before dev and any Factory stage':
+    'La plantilla del flujo no es válida: la etapa de plan tiene que ir antes de dev y de cualquier etapa de Factory.',
   'Invalid flow definition: only one interactive stage is allowed':
     'El flujo solo admite una etapa de diseño. Revisa .crew/flows.json.',
   'Invalid flow definition: the interactive stage must come before dev':

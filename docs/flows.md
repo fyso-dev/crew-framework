@@ -21,7 +21,7 @@ Use `crew_start_flow` with `flow`, an explicit task key such as `app-42`, a prom
 
 The scheduler must be running for dispatch. Each pass uses Crew's durable jobs, atomic claims, capacity checks and busy retry policy. Every stage, manual retry and rejection return keeps the same Crew session (`CREW_SESSION=app-42`). Ordinary stage jobs start a fresh Claude conversation. Its UUID is reserved alongside the job ID and stays fixed while waiting for capacity. A check wait resumes the same conversation. The worker receives only its assigned context and bounded handoff.
 
-The worker receives the task, its stage instruction and a bounded excerpt of the prior handoff. It must finish its own output with exactly one standalone result line. Only `CREW_RESULT: OK` with a matching launch record, successful execution and unchanged task stage advances. `CREW_RESULT: BLOCKED`, missing or ambiguous evidence, invalid transitions, and uncertain dispatch stop the flow. Check the stage logs before any manual recovery. A reservation interrupted before queue publication is never automatically submitted again.
+The worker receives the task, its stage instruction, the plan of a [plan stage](#a-plan-stage) that ran before it and a bounded excerpt of the prior handoff. It must finish its own output with exactly one standalone result line. Only `CREW_RESULT: OK` with a matching launch record, successful execution and unchanged task stage advances. `CREW_RESULT: BLOCKED`, missing or ambiguous evidence, invalid transitions, and uncertain dispatch stop the flow. Check the stage logs before any manual recovery. A reservation interrupted before queue publication is never automatically submitted again.
 
 Inspect `ui_snapshot.flows` for the task, pinned stage list, one-based step, session, reason and state (`starting`, `queued`, `running`, `waiting-ci`, `waiting-human`, `approval`, `advancing`, `blocked`, `completed`). The `dagu` object shows the run name, run ID, checkpoint, iteration and pending operation. During `advancing`, Crew reconciles the saved receipt with Dagu. Never launch a replacement worker to resolve this wait. Successful completion requires Dagu to confirm the final step and leaves the task at that stage. External approval, merge and closure remain separate decisions.
 
@@ -206,6 +206,32 @@ Set `minutes` to an integer from 1 to 180. Crew records one wait per stage attem
 Crew reads the pull request and the check runs of that exact commit, so a run started by `workflow_dispatch` counts. When several runs share the name, one still going keeps the wait pending; otherwise the latest one decides, leaving skipped and neutral runs out when another ran.
 
 A linked pull request requires the same repository and number. In Dev, the stage can request the current head after pushing a new commit. Other stages must use the pinned head. A wait leaves approval, review, and advancement rules in effect.
+
+## A plan stage
+
+A stage with `"plan": true` writes a plan that Crew shows and passes on, and that nobody approves:
+
+```json
+{
+  "delivery": [
+    {"status":"planned","agent":"planner","plan":true},
+    {"status":"dev","agent":"developer"},
+    {"status":"review","agent":"reviewer","onRejected":"dev"}
+  ]
+}
+```
+
+A flow has at most one plan stage. It must come before `dev` and before any Factory stage, and it cannot be `interactive` or have an `engine`. The file, `crew_save_flow` and the launch check this, extended templates included. The field is pinned with the run and changes the flow version. Flows without it behave as before.
+
+**The plan is part of the answer.** The stage is told to put it between a line with only `CREW_PLAN_BEGIN` and a line with only `CREW_PLAN_END`, so it needs no permission to write files. Crew reads the block of a stage that ends `CREW_RESULT: OK`. Nothing inside it counts as a result, evidence, wait or approval line, and it is left out of the handoff. It is Markdown of up to 32768 bytes. A stage that ends `OK` with no block, an empty one, more than one or a longer one is blocked and can be retried.
+
+**Crew keeps it** in the run record and as a private copy at `.crew/flows/plans/<task>.md`, named from the task key and written without following links. A new run of the plan stage replaces both. Discarding the flow moves the copy to `.crew/flows/discarded/`.
+
+**Every later stage receives it whole**, apart from the handoff and marked as reference data that permits nothing: on retries, returns, check waits and after a restart. When it does not fit the 4000 bytes of a stage prompt, the prompt gives the path of the copy and its size, and Crew lets that Claude session read the file. A Factory stage gets it in its reference context, or the path when that context would pass 12000 bytes.
+
+Before each of those stages starts, Crew compares the copy with the record. If it is missing or altered, the flow is `blocked` and says so. A retry writes the copy again from the record.
+
+The task shows **Ver plan** as soon as the plan stage ends, and keeps it after the run completes. It has no approve or reject button. The security of the record is that of the other files under `.crew/flows/`: it is not a boundary against a process running as the same user.
 
 ## Approving a design
 

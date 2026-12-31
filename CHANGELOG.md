@@ -3,11 +3,10 @@
 ## Unreleased
 
 - `crew pr-feed` makes one pass over your cards of a GitHub project and starts, one at a time, the validation of their open pull requests. `--print-dag` prints the Dagu schedule that repeats it. A completed run of a ticket moves to `.crew/flows/completed/` when the feed validates it again, and `crew audit` counts it as archived. It starts nothing while the [autopilot](docs/autopilot.md) is on. See [pull request feed](docs/pr-feed.md).
-
 - `crew pr-feed` can also work through cards without a pull request: an optional `tickets` queue in `.crew/pr-feed.json` starts the listed tickets one at a time, each once, with the brief you write for it. A ticket with work of its own, in its worktree, in its branch in any repository `bin/worktree` prepares or in an open pull request, is skipped; when a repository cannot be checked, no ticket without a worktree starts and you are told once. A blocked run is announced and the queue goes on; it stops after a run that got no plan or two blocked runs in a row, until you act on one or edit the list. Nothing starts while a session still works on the last ticket, you are told if that goes on for an hour after its run ended, and `tickets.minFreeGb` stops every start when the disk is nearly full. See [ticket queue](docs/pr-feed.md#ticket-queue).
-
 - A GitHub board refresh that fails on a card or pull request that GitHub will not give now names it.
-
+- A flow stage can be an automatic plan stage: `"plan": true`. Its plan is shown in the task under **Ver plan** and every later stage receives it whole, without waiting for approval. A flow has at most one, before `dev`. Flows without the field are unchanged. See [a plan stage](docs/flows.md#a-plan-stage).
+- Add [Implementing a flow](docs/implementing-flows.md), a guide for agents: how to add a flow to a project, what each field means and how to make the plan visible.
 - `crew-factory monitor` now opens the terminal view without a native runtime. Existing `monitor --defrag` commands still work.
 - Crew Factory can validate an existing pull request and, with an approved plan, fix it on its own branch: `crew start ETP-n --repo <name> --flow <flow> --pull-request <n>` with a `pullRequest` policy in `.crew/factory.json`, or `crew-factory request <policy> <id> --pull-request <n>`. A pull request that passes gets no worker or commit. Publication is off unless the policy says `"push": true`, adds one commit on the validated head, never overwrites a branch that moved and never writes to `main`, `master`, the default branch, a protected branch or one in `protectedBranches`. The flow has a single Factory stage. See [validating an existing pull request](docs/flows.md#validating-an-existing-pull-request).
 

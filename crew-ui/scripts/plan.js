@@ -98,11 +98,16 @@ document.querySelector('#design-plan-export').append(...planExporters.map(({id, 
   return button;
 }));
 
-// The plan dialog shows one version and approves exactly that one.
-function showPlan(view, note = '', readOnly = false) {
+// The plan dialog shows one version and approves exactly that one. `stage` is the plan of a plan stage, which nobody
+// approves.
+function showPlan(view, note = '', readOnly = false, stage = false) {
   const run = designRun();
-  planShown = {task:run.task, attemptId:view.attemptId, sha256:view.plan.sha256, issueDigest:view.issueDigest, view, note, readOnly};
+  planShown = {task:run.task, attemptId:view.attemptId, sha256:view.plan.sha256, issueDigest:view.issueDigest, view, note, readOnly, stage};
   const body = document.querySelector('#design-plan-body');
+  document.querySelector('#design-plan-title').textContent = stage ? 'Plan' : 'Plan para aprobar';
+  document.querySelector('#design-plan-about').textContent = 'La vista con formato puede ocultar símbolos; ' +
+    (stage ? 'las etapas siguientes reciben el texto original.' : 'lo que se aprueba es el texto original.');
+  body.setAttribute('aria-label', stage ? 'Texto del plan' : 'Contenido a aprobar');
   const parts = [];
   // The header is what the publication writes to the issue, so it is shown as written.
   const header = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(view.plan.text);
@@ -145,6 +150,13 @@ function showPlan(view, note = '', readOnly = false) {
 
 function paintPlanDialog() {
   if (!planShown) return;
+  if (planShown.stage) {
+    say(document.querySelector('#design-plan-note'), planShown.note);
+    document.querySelector('#design-plan-newer').hidden = true;
+    const approve = document.querySelector('#design-plan-approve');
+    approve.hidden = approve.disabled = true;
+    return;
+  }
   const run = designRun(), view = designShown.task === planShown.task ? designShown.view : undefined;
   const newer = Boolean(view?.plan) && (view.plan.sha256 !== planShown.sha256 || view.attemptId !== planShown.attemptId ||
     view.issueDigest !== planShown.issueDigest);
