@@ -93,6 +93,11 @@ export async function findParts({gh,activity,config,key,home,issues,flows,now = 
       if (during(Date.parse(source.createdAt))) ignore('lo menciona sin «Part of»')
       continue
     }
+    // One `exclude` names by number counts whoever made it: it only ever stops work.
+    if (!config.exclude.includes(repo + '#*') && [ref,repo + '-' + number].some(name => config.exclude.includes(name))) {
+      found.outside.push({repo,number,state:source.state})
+      continue
+    }
     const why = !trusted(source.authorAssociation) ? 'su autor no tiene acceso al repositorio' :
       source.isCrossRepository !== false ? 'viene de un fork' :
       targets.length > named.length ? 'dice ser parte de varios issues' :
@@ -118,7 +123,15 @@ export async function linkParts({gh,activity,config,board,flows,memory,now}) {
   for (const unit of buildUnits(board.cards,config)) {
     const card = unit.cards.find(item => item.type === 'issue') ?? unit.card
     const run = flowFor(flows,unit.key)
-    if (!unit.issueRefs.length || excluded(config,unit) || !run) continue
+    if (!unit.issueRefs.length || excluded(config,unit)) continue
+    if (!run) {
+      // Before its first round, a task is searched only for a pull request `exclude` names by number: that leaves it alone.
+      if (closed(card) || ![...config.statuses.queue,config.statuses.dev,...config.statuses.reopen].includes(card.status) ||
+          !config.exclude.some(item => /#\d+$/.test(item))) continue
+      const found = await findParts({gh,activity,config,key:unit.key,home:unit.repo,issues:unit.issueRefs,flows,now})
+      if (excluded(config,{...unit,found})) card.found = found
+      continue
+    }
     const column = card.status === config.statuses.merged
     const over = column || closed(card)
     // Old tasks the autopilot never saw at work are not searched again once they are in the merged column, or closed

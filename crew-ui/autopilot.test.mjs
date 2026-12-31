@@ -2278,7 +2278,7 @@ test('a part the autopilot merged stays merged however late GitHub says so', asy
 })
 
 test('a partial pull request in what is excluded is never merged and starts no round of its own', async t => {
-  for (const [exclude,state] of [[['ext#*'],'OPEN'],[['ext#*'],'MERGED'],[['ext#5'],'OPEN']]) {
+  for (const [exclude,state] of [[['ext#*'],'OPEN'],[['ext#*'],'MERGED']]) {
     const p = await partial(t,{exclude},{repo:'ext',state})
     await p.ticks(3)
     assert.deepEqual([started(p),p.merges().length],[[],0])
@@ -3039,4 +3039,95 @@ test('a pull request found beside the board never renames its task, which keeps 
   assert.deepEqual(buildUnits([card],settings).map(unit => unit.key),['ext-7'])
   const [unit] = buildUnits([{...card,parts:[{repo:'ext',number:3,state:'MERGED'}]}],settings)
   assert.deepEqual([unit.key,unit.prs.map(item => item.number)],['ext-7',[7,3]])
+})
+
+for (const [what,fields,event,source,merged] of [
+  ['an approval decided by a person','approval','approval-authorized','local-ui',true],
+  ['a design question answered','waiting-human','human-answer','local-ui',true],
+  ['a retry by a person','blocked','retry','ui',true],
+  ['a retry by the autopilot','approval','retry','autopilot',false],
+]) test('a request about the flow and ' + what,async t => {
+  const p = await mergeable(t)
+  const waiting = {status:fields,reason:'',timeline:ran(straight)}
+  const save = changes => p.save('app-1',finished(p.state,'app-1',5,changes))
+  if (fields === 'blocked') {
+    Object.assign(waiting,{reason:'CREW_RESULT: BLOCKED'})
+    await mkdir(join(p.state,'autopilot'),{recursive:true})
+    await writeFile(join(p.state,'autopilot','state.json'),JSON.stringify({needs:{'app-1':{reason:'x',step:'y',contentId:'content-app-1',cards:[],told:true}}}))
+  }
+  p.issue.status = p.card.status = 'Dev'
+  await save(waiting)
+  await p.tick()
+  assert.ok((await memory(p.state)).needs['app-1'])
+  const acted = [...ran(straight),{event,source,at:'2026-05-02T02:00:00Z',step:6,status:'dev'}]
+  await save({...waiting,status:'running',timeline:acted})
+  p.later(); await p.tick()
+  await save({timeline:acted})
+  for (let i = 0; i < 3; i++) { p.later(); await p.tick() }
+  assert.equal(p.merges().length,merged ? 1 : 0)
+  assert.equal(Boolean((await memory(p.state)).needs['app-1']),!merged)
+})
+
+test('a half done flow a person started, on an issue assigned to them, is not touched', async t => {
+  for (const [column,assigned] of [['Ready',1],['Plan',0],['Ready',0]]) {
+    const p = await setup(t,{checkouts:{app:'/work/app'},merge:{app:['main']}})
+    p.board.card('issue',1,column,{links:[5],assigned}); p.board.card('pr',5,column)
+    p.board.pull(3,{state:'MERGED',headRef:'crew/3',createdAt:'2026-05-02T00:30:00Z',mentions:['app#1'],body:'Part of acme/app#1'})
+    p.board.pull(5,{headRef:'crew/5',closing:[1],mergeable:'CONFLICTING'})
+    await p.save('app-1',finished(p.state,'app-1',5,{prompt:'Do it.'}))
+    for (let i = 0; i < 3; i++) { await p.tick(); p.later() }
+    assert.deepEqual([p.board.cards.map(card => card.status),p.board.writes.length],[[column,column],0],column + assigned)
+  }
+})
+
+test('an open issue a person drags to Merged after a part was merged stays there', async t => {
+  const p = await partial(t)
+  await p.ticks()
+  assert.equal(p.merges().length,1)
+  p.issue.status = 'Merged'
+  await p.ticks(3)
+  assert.equal(p.issue.status,'Merged')
+  assert.deepEqual(await p.needed(),[])
+})
+
+test('the button brings back a half done task whose closed card is in a column of its own', async t => {
+  const p = await pair(t)
+  await p.ticks()
+  p.ext.mergeable = 'CONFLICTING'
+  p.issue.status = 'Ready'
+  await p.ticks(2)
+  assert.match((await p.needed())[0],/su tarjeta está en Ready/)
+  await requestContinue(p.state,'app-1',by)
+  await p.ticks(2)
+  assert.equal(p.issue.status,'Dev')
+  assert.doesNotMatch(String(await p.needed()),/su tarjeta/)
+})
+
+test('an issue that cannot be read after the merge starts no round until it is read', async t => {
+  const p = await mergeable(t)
+  const before = p.board.gh.before
+  let down = true
+  p.board.gh.before = async (query,variables) => {
+    await before?.(query,variables)
+    if (down && query.includes('stateReason}}}') && p.merges().length) throw Error('Bad gateway')
+  }
+  p.pull.closing = [1]
+  for (let i = 0; i < 3; i++) { await p.tick(); p.later() }
+  let saved = await memory(p.state)
+  assert.deepEqual([p.merges().length,p.asked,saved.parts?.['app-1'],saved.needs],[1,[],undefined,{}])
+  down = false; p.issue.state = 'CLOSED'
+  for (let i = 0; i < 2; i++) { await p.tick(); p.later() }
+  saved = await memory(p.state)
+  assert.deepEqual([saved.merged['app-1'].pr,saved.unsettled,p.issue.status,p.asked],[5,{},'Merged',[]])
+})
+
+test('a partial pull request excluded by number leaves its whole task alone, with a flow or without one', async t => {
+  const p = await pair(t,{exclude:['ext#7']})
+  await p.ticks(3)
+  assert.deepEqual([p.merges(),p.asked,p.board.writes.length],[[],[],0])
+  const q = await partial(t,{exclude:['ext#7']},null)
+  await rm(join(q.state,'flows','app-1.json'))
+  q.part(7,{repo:'ext'})
+  await q.ticks(3)
+  assert.deepEqual([q.asked,q.board.writes.length],[[],0])
 })

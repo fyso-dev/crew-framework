@@ -4,7 +4,7 @@
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {about,asideOf,buildUnits,cardFact,checkState,closed,crowded,excluded,flowFor,halfSaid,headOf,heldBy,leftOpen,mergedOf,needs,
-  note,plain,readConfig,readFlows,readPull,readSwitch,refOf,requiredFor,suitesQuery,trusted} from './autopilot.mjs'
+  note,plain,readConfig,readFlows,readPull,readSwitch,refOf,requiredFor,suitesQuery,trusted,unsettled} from './autopilot.mjs'
 import {findParts,refs,unclear,unclearStep} from './autopilot-parts.mjs'
 import {daguComplete} from './flow-policy.mjs'
 
@@ -165,6 +165,7 @@ export async function mergeGate({config,gh,activity,unit,ref = {repo:unit.prRepo
   if (unit.issueRefs.length) {
     linkedNow = await lookUp(unit.issueRefs)
     if (unclear(linkedNow)) return person(unclear(linkedNow),unclearStep)
+    if (excluded(config,{...unit,found:linkedNow})) return wait('la tarea está excluida')
     if (homeless(linkedNow)) return homeless(linkedNow)
     if (unseen(linkedNow).length) return wait('apareció otro PR de la tarea')
     // One merged here may still be listed as open for a moment.
@@ -222,6 +223,7 @@ export async function mergeGate({config,gh,activity,unit,ref = {repo:unit.prRepo
   const more = extra.length ? await lookUp(extra) : null
   if (more) {
     if (unclear(more)) return person(unclear(more),unclearStep)
+    if (excluded(config,{...unit,found:more})) return wait('la tarea está excluida')
     if (homeless(more)) return homeless(more)
     if (unseen(more).length) return person('El PR ' + repo + '#' + number + ' también cierra ' + refs(extra) +
       ', que tiene otro PR que el piloto no ve (' + refs(unseen(more)) + ').',
@@ -252,7 +254,7 @@ function candidates({config,board,pulls,flows,memory}) {
   return buildUnits(board.cards,config).filter(unit => {
     const reads = unit.targets.map(item => ({...item,pr:pulls.get(refOf(item))}))
     if (!reads.length || reads.some(item => !item.pr) || excluded(config,unit) || flowFor(flows,unit.key)?.status !== 'completed' ||
-        Object.hasOwn(memory.needs,unit.key)) return false
+        Object.hasOwn(memory.needs,unit.key) || unsettled(memory,unit.key)) return false
     // With several, one that goes elsewhere is told to a person.
     return several(unit,memory) || reads[0].pr.state === 'OPEN' && bases(config,reads[0].repo).includes(reads[0].pr.base)
   }).sort((a,b) => a.createdAt.localeCompare(b.createdAt) || a.key.localeCompare(b.key))
@@ -270,6 +272,7 @@ function intentFor(unit,ref,gate) {
 /**
  * Whether a merge leaves nothing of its task to do. It was the last open one, and each issue of the task, read after it,
  * is closed or was closed by a pull request of this round. With one set aside by `exclude`, only a closed issue counts.
+ * null while an issue cannot be read.
  */
 async function finished(gh,owner,memory,intent) {
   // An intent saved by an earlier version says only whether it was whole.
@@ -280,7 +283,7 @@ async function finished(gh,owner,memory,intent) {
     let issue
     try { issue = (await gh(stateQuery,{owner,name:repo,number}))?.repository?.issue }
     catch (error) { if (error.limited) throw error }
-    if (!issue) return false
+    if (!issue) return null
     if (issue.state === 'CLOSED') continue
     const ref = repo + '#' + number
     if (intent.aside || !intent.closes.includes(ref) && (issue.stateReason === 'REOPENED' || !earlier.includes(ref))) return false
@@ -312,6 +315,22 @@ async function outcome(gh,owner,intent) {
   return pull ? {merged:pull.state === 'MERGED' && pull.headRefOid === intent.head,commit:pull.mergeCommit?.oid} : null
 }
 
+/** Records a merge that was made, or keeps it aside while what it left cannot be read. */
+async function conclude({config,gh,memory,board,intent,commit,save,move,now}) {
+  const done = await finished(gh,config.board.owner,memory,intent)
+  if (done === null) {
+    if (!memory.unsettled[intent.key]) note(memory,intent.key + ': mergeado ' + intent.repo + '#' + intent.pr + ', sin poder leer su issue',now())
+    memory.unsettled[intent.key] = {...intent,commit:commit ?? null}
+    delete memory.merging
+    delete memory.mergeWaits[intent.key]
+    return save()
+  }
+  delete memory.unsettled[intent.key]
+  record(memory,intent,commit,done,now())
+  await save()
+  await moveMerged({config,memory,board,key:intent.key,done,move})
+}
+
 /** Moves every card of a merged task, also an issue GitHub leaves open. Upkeep repeats it if this cannot. */
 async function moveMerged({config,memory,board,key,done,move}) {
   // Until the task is done only the merged pull request's card moves, by the facts of the next read.
@@ -335,15 +354,12 @@ export async function mergePass({state,config,gh,activity,board,pulls,flows,prop
   if (memory.merging) {
     const found = await outcome(gh,owner,memory.merging)
     if (!found) return asked
-    if (found.merged) {
-      const {key} = memory.merging
-      const done = await finished(gh,owner,memory,memory.merging)
-      record(memory,memory.merging,found.commit,done,now())
-      await save()
-      await moveMerged({config,memory,board,key,done,move})
-    } else delete memory.merging
+    if (found.merged) await conclude({config,gh,memory,board,intent:memory.merging,commit:found.commit,save,move,now})
+    else delete memory.merging
     await save()
   }
+  for (const intent of Object.values(memory.unsettled))
+    await conclude({config,gh,memory,board,intent,commit:intent.commit,save,move,now})
   const list = candidates({config,board,pulls,flows,memory})
   // Recorded as soon as the flow is seen completed, before anything else can be pushed to the branch.
   for (const unit of list) for (const {repo,number} of unit.targets) {
@@ -434,10 +450,7 @@ export async function mergePass({state,config,gh,activity,board,pulls,flows,prop
         if (found.merged) { failure = null; commit = found.commit }
       }
       if (!failure) {
-        const done = await finished(gh,owner,memory,intent)
-        record(memory,intent,commit,done,now())
-        await save()
-        await moveMerged({config,memory,board,key,done,move})
+        await conclude({config,gh,memory,board,intent,commit,save,move,now})
         continue
       }
       delete memory.merging

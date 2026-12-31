@@ -138,7 +138,9 @@ Off by default. `merge` names, per repository, the base branches the autopilot m
 
 With several pull requests, one is merged per pass and every one still open is checked again before the next. While a base the task was already merged into is red or running its checks, the rest waits. If a later one fails a condition, it stops there: the task stays open and says which are merged and which are not, also when GitHub already closed the issue. Moving the issue card out of `statuses.ready` (or `statuses.merged`, where GitHub may put a closed issue) stops the next merge.
 
-A task the autopilot had at work and that is half done is followed until nothing of it is left open, whoever merged the first pull request and although its issue is closed. If its card is where no work is taken from, such as `statuses.blocked` or a column of your own, a person is asked.
+A task whose flow is the autopilot's, or that it merged something of, and that is half done is followed until nothing of it is left open, although its issue is closed. If its card is where no work is taken from, such as `statuses.blocked` or a column of your own, a person is asked. It is left as it is when a card of it is in a frozen column or has `Execution`, when its issue is assigned and the autopilot did not start it, and while an open card stays where a person moved it and nothing about the task changes.
+
+After a merge, if an issue of the task cannot be read, nothing is done with the task until it can: no round, no move and no request.
 
 A new commit after the flow finished, or unresolved threads, give the task one more round, and then a person. A rejected merge is tried again up to `maxAttempts` times, then asks for a person, as do a review asking for changes, an outside author and a branch rule that blocks the merge. Once no pull request of the task is left open, and its issue is closed or one that closes it was merged, every card of the task goes to `statuses.merged` (not after only [a part](#a-pull-request-that-does-part-of-an-issue)); no issue is closed. Each merge is recorded with task, pull request, head, merge commit and time in the state file and the activity log. A card left in `statuses.blocked` of a task with a pull request into a listed base is not moved to `statuses.ready`.
 
@@ -150,7 +152,7 @@ It moves the card to `Blocked`, writes one comment in Spanish with the reason an
 
 After an unblock job, the step is the one `PASO:` line the job ends with. Without a usable one, it is the first sentence of its answer. The full answer stays in the job's conversation.
 
-Only those two clear the request and the attempt limits: a new commit or anything else an agent does never does. Do the step, then either move the card back to the queue or press **Ya lo hice, continuar**. The button moves the card to `statuses.dev`, or to the first queue column when the task has no flow and `statuses.dev` is not a queue column. A pass runs at once, and the card says what became of the request: started, behind the task in progress, or asked again with the reason. With the autopilot off the request is kept and applied when you press **Iniciar**.
+Those two clear the request and the attempt limits, and so does what a person does to the task's flow: deciding an approval, answering, retrying. A new commit or anything else an agent does never does. Do the step, then either move the card back to the queue or press **Ya lo hice, continuar**. The button moves a blocked card, or a half done task's card from a column of your own, to `statuses.dev`, or to the first queue column when the task has no flow and `statuses.dev` is not a queue column. A pass runs at once, and the card says what became of the request: started, behind the task in progress, or asked again with the reason. With the autopilot off the request is kept and applied when you press **Iniciar**.
 
 ## Board upkeep
 
