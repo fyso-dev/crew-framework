@@ -24,6 +24,13 @@
 #operator-widget #operator-jobs { margin:0 -12px; }
 #feed .tool-group .activity.tool:last-child { border-bottom:0; }
 .thread-row { display:grid; gap:4px; width:100%; min-width:0; box-sizing:border-box; padding:8px 12px; border:0; border-bottom:1px solid var(--fy-line); border-radius:0; background:transparent; color:var(--fy-body); font:inherit; font-size:12px; line-height:16px; text-align:left; text-decoration:none; cursor:pointer; }
+.factory-check { display:grid; gap:6px; padding:8px 12px; border-block-end:1px solid var(--fy-line); min-width:0; }
+.factory-check header { display:flex; gap:8px; align-items:baseline; flex-wrap:wrap; }
+.factory-check header code { overflow-wrap:anywhere; }
+.factory-check[data-status=running] header strong { color:var(--fy-accent); }
+.factory-check[data-status=failed] header strong { color:var(--fy-down); }
+.factory-check > small { color:var(--fy-mute); }
+.factory-check pre { white-space:pre-wrap; overflow-wrap:anywhere; }
 .factory-system-activity .thread-row-head::after { content:""; width:6px; height:6px; margin:0 2px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:translateY(-2px) rotate(45deg); }
 .factory-system-activity[open] .thread-row-head::after { transform:translateY(1px) rotate(-135deg); }
 .factory-system-activity > pre { margin:8px 12px; overflow:auto; white-space:pre-wrap; }

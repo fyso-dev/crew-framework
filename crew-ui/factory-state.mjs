@@ -91,7 +91,7 @@ async function factoryJournal(directory, id) {
     const buffer = Buffer.alloc(size - offset)
     const {bytesRead} = await handle.read(buffer,0,buffer.length,offset)
     const lines = buffer.subarray(0,bytesRead).toString('utf8').split('\n').slice(offset ? 1 : 0)
-    let stage = 'file', attempt
+    let stage = 'file', attempt, control
     const text = value => typeof value === 'string' ? redact(value.slice(0,1200)) : ''
     for (const line of lines) {
       let event
@@ -101,7 +101,7 @@ async function factoryJournal(directory, id) {
       const add = (kind,label,detail) => evidence.push({kind,label,detail,attempt,time:text(event.time)})
       switch (event.type) {
         case 'planning': stage = 'plan'; break
-        case 'attempt': stage = 'file'; attempt = event.attempt; add(stage,'Implementación iniciada'); break
+        case 'attempt': stage = 'file'; attempt = event.attempt; control = undefined; add(stage,'Implementación iniciada'); break
         case 'verifying': stage = 'check'; break
         case 'reviewing': stage = 'review'; break
         case 'plan-approved': add('approval','Plan aprobado'); break
@@ -115,8 +115,26 @@ async function factoryJournal(directory, id) {
           break
         }
         case 'activity': add(stage,'Actividad',text(event.message)); break
-        case 'checked': add('check','Control aprobado',text([event.command].flat().join(' '))); break
-        case 'check-failed': add('check','Control fallido','Control ' + event.checkNumber + ' · código ' + event.exitCode); break
+        case 'check':
+          if (Array.isArray(event.command) && event.command.every(arg => typeof arg === 'string')) {
+            control = {kind:'check',label:'Control iniciado',checkStatus:'running',attempt,
+              time:text(event.time),command:text(event.command.join(' ')),detail:text(event.command.join(' '))}
+            evidence.push(control)
+          }
+          break
+        case 'checked':
+          if (control) {
+            Object.assign(control,{label:'Control aprobado',checkStatus:'passed',end:text(event.time)})
+            control = undefined
+          } else add('check','Control aprobado',text([event.command].flat().join(' ')))
+          break
+        case 'check-failed':
+          if (control) {
+            Object.assign(control,{label:'Control fallido',checkStatus:'failed',end:text(event.time),
+              exitCode:Number.isInteger(event.exitCode) ? event.exitCode : undefined})
+            control = undefined
+          } else add('check','Control fallido','Control ' + event.checkNumber + ' · código ' + event.exitCode)
+          break
         case 'review-verdict': {
           const verdict = event.verdict === 'changes-requested' ? 'Cambios solicitados' : event.verdict === 'approved' ? 'Aprobado' : text(event.verdict)
           add('review',verdict)

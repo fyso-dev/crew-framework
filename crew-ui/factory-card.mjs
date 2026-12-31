@@ -66,6 +66,13 @@ export function factorySystemActivity({factory}) {
       execution:requests.length > 1 ? index+1 : undefined})))
 }
 
+export function factoryCheckName(command) {
+  if (!command.startsWith('node -e ')) return command
+  const npm = /execFileSync\(\s*'npm'\s*,\s*\[((?:\s*'[a-zA-Z0-9@/._:-]+'\s*,?)+)\]/.exec(command)
+  return npm ? ['npm',...Array.from(npm[1].matchAll(/'([^']+)'/g),match => match[1])].join(' ')
+    : 'node -e · Script del proyecto'
+}
+
 function factoryRequestSessions(factory) {
   const agents = {scope:'Agente de alcance',plan:'Planificador',approval:'Usuario',
     file:'Desarrollador',check:'Crew Factory',review:'Revisor'}
@@ -104,6 +111,18 @@ function factoryRequestSessions(factory) {
     if (event.kind === 'system') continue
     const session = ensure(event.kind,['scope','plan','approval'].includes(event.kind) ? 1 : event.attempt ?? 1)
     session.time ??= event.time
+    if (event.checkStatus && event.command) {
+      const running = factory.live && factory.status === 'active' && factory.stage === 'verifying' &&
+        (event.attempt ?? 1) === (factory.attempt ?? 1)
+      const status = event.checkStatus === 'running' && !running ? 'unconfirmed' : event.checkStatus
+      const check = {...event,status,name:factoryCheckName(event.command)}
+      ;(session.checks ??= []).push(check)
+      if (status === 'running') {
+        session.activeCheck = check
+        session.status = 'en curso'
+      }
+      continue
+    }
     const technical = event.kind === 'check' || event.kind === 'file' || event.label === 'Actividad'
     const target = technical ? session.technical : session.lines
     const line = [event.label,event.detail].filter(Boolean).join(' · ')

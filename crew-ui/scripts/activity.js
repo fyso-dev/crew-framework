@@ -55,7 +55,7 @@ function renderFactoryConversation() {
       statuses[session.status] ?? session.status,
     ].filter(Boolean).join(' · ');
     if (context) info.append(element('span',context));
-    const excerpt = session.summary || (session.kind === 'check' ? 'Ver controles registrados'
+    const excerpt = session.activeCheck?.name || session.summary || (session.kind === 'check' ? 'Ver controles registrados'
       : session.technical.length ? 'Ver actividad registrada' : 'Esperando actividad');
     info.append(element('span',excerpt,'thread-row-excerpt'));
     row.append(head,info);

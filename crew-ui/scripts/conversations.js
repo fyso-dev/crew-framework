@@ -94,7 +94,7 @@ function renderNative(threads, force = false) {
     : [active?.session, active && 'Ejecución ' + active.run, active && formatTime(active.time),
     active && (active.provider ?? usage[active.sessionId]?.provider), active && placements[active.sessionId]?.state === 'outside' && 'Fuera del worktree: ' + placements[active.sessionId].path, 'Solo lectura'].filter(Boolean).join(' · ');
   const nativeStatus = document.querySelector('#native-status');
-  const state = active?.step ? executionState(active.step,stageOf(active.sessionId)) : null;
+  const state = factoryRecord?.activeCheck ? ['En ejecución','live'] : active?.step ? executionState(active.step,stageOf(active.sessionId)) : null;
   const stamp = activityStamp(active?.step);
   nativeStatus.hidden = !state;
   // A live region: written only when what it says changes, or every refresh would announce it again.
@@ -109,6 +109,7 @@ function renderNative(threads, force = false) {
   const messages = supervisor ? bundleTools(events) : presentMessages(bundleTools(events));
   const display = factoryRecord ? [
     ...(factoryRecord.lines.length ? [{type:'factory-evidence',key:'text',text:factoryRecord.lines.join('\n\n')}] : []),
+    ...(factoryRecord.checks ?? []).map((check,index) => ({type:'factory-evidence',key:'check:' + index,check})),
     ...(factoryRecord.technical.length ? [{type:'factory-evidence',key:'technical',technical:factoryRecord.technical}] : []),
   ] : globalThis.crewDecisionHistory?.native(messages,active,threads) ?? messages;
   sync(nativeTimeline, display, cache.native, supervisor ? 'Todavía no hay mensajes del supervisor en este ticket.'
