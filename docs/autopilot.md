@@ -76,7 +76,7 @@ When the flow of a task it can take is blocked:
 | A pending approval or a design question | Asks for a person |
 | The same reason a third time on the same head commit | Asks for a person |
 
-The unblock job runs with the limits of a flow stage: the project's `flowPolicy.agentCommands`, no skipped permissions and no Crew tools. A pending `manual` proposal that the blocked task filed goes to the job as data. When the job succeeds, **Acciones** lists that proposal as resolved by the autopilot. Its record is not changed, so it is never counted as the owner's decision. Proposals of other kinds stay for the owner.
+The unblock job runs with the limits of a flow stage: the project's `flowPolicy.agentCommands`, no skipped permissions and no Crew tools. Up to three pending `manual` proposals that the blocked task filed go to the job as data. When the job succeeds, **Acciones** lists those as resolved by the autopilot, with nothing to accept or reject; the others stay pending. Its record is not changed, so it is never counted as the owner's decision. Proposals of other kinds stay for the owner.
 
 Agents say what blocks them first, so Crew keeps the first 2000 characters of a `CREW_RESULT: BLOCKED` answer. The unblock job, the retry, the restart and the step for a person read that start.
 

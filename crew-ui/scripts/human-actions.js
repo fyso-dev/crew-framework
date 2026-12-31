@@ -11,7 +11,8 @@ try { for (const id of JSON.parse(localStorage.getItem(humanDismissedKey) ?? '[]
 // A handed-off action keeps its buttons off for as long as the server refuses a second terminal for it.
 const humanActionOpened = new Map(), humanActionPause = 15000;
 const humanActionStatus = {proposed:['Pendiente','warn'],approved:['Aprobada','warn'],running:['En ejecución','warn'],done:['Hecha','ok'],
-  failed:['Falló','down'],rejected:['Rechazada',''],expired:['Vencida','']};
+  failed:['Falló','down'],rejected:['Rechazada',''],expired:['Vencida',''],
+  resolved:['Resuelta por el piloto','ok']};
 const humanActionKinds = {command:'Comando','crew-session':'Sesión de Crew','crew-flow':'Flujo de Crew',manual:'Tarea manual'};
 // Spanish names for the stored fields. The exact stored name stays in parentheses where the CLI shows it.
 const humanActionLabels = {argv:'Comando (argv)',cwd:'Directorio (cwd)',prompt:'Pedido (prompt)',instructions:'Instrucciones',session:'Sesión',agent:'Agente',
@@ -433,10 +434,11 @@ function humanActionFollowUp(action, state) {
   }
   return buttons;
 }
-function humanActionCard(action, pending) {
+function humanActionCard(action, pending, byPilot = false) {
   const card = element('article',undefined,'action-card');
   if (humanActionId.test(action.id)) card.id = 'human-action-' + action.id;
-  const state = pending ? 'proposed' : action.status === 'proposed' ? 'expired' : action.status;
+  // What the autopilot carried out is still proposed on record: it is shown, with nothing to run or decide.
+  const state = byPilot ? 'resolved' : pending ? 'proposed' : action.status === 'proposed' ? 'expired' : action.status;
   const [label,tone] = humanActionState(action,state);
   const title = element('div',undefined,'action-title');
   title.append(element('h4',showExact(action.title)),element('span',label,'pill ' + tone));
@@ -547,9 +549,9 @@ function renderHumanActions() {
   humanActionNode('actions-summary').textContent = [pending.length + (pending.length === 1 ? ' pendiente' : ' pendientes'),
     attention.length + waiting.length ? attention.length + waiting.length + (attention.length + waiting.length === 1 ? ' necesita atención' : ' necesitan atención') : '',
     active.length ? active.length + ' en curso' : '',rest.length + ' en el historial'].filter(Boolean).join(' · ');
-  const section = (heading,items,isPending) => {
+  const section = (heading,items,isPending,byPilot) => {
     const group = element('section',undefined,'card action-group');
-    group.append(element('h3',heading),...items.map(action => humanActionCard(action,isPending)));
+    group.append(element('h3',heading),...items.map(action => humanActionCard(action,isPending,byPilot)));
     return group;
   };
   const groups = new Map();
@@ -560,7 +562,7 @@ function renderHumanActions() {
     ...[...groups].map(([task,items]) => section(task ? 'Tarea ' + showExact(task) : 'Sin tarea',items,true)),
     ...(active.length ? [section('En curso',active,false)] : []),
     ...(recent.length ? [section('Decididas ahora',recent,false)] : []),
-    ...(handled.length ? [section('Resueltas por el piloto automático: no necesitan tu decisión',handled,true)] : [])];
+    ...(handled.length ? [section('Resueltas por el piloto automático: no necesitan tu decisión',handled,false,true)] : [])];
   humanActionNode('actions-pending').replaceChildren(...sections);
   const history = humanActionNode('actions-history');
   history.hidden = !rest.length;

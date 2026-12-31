@@ -785,14 +785,14 @@ function step({config,unit,pulls,flows,proposals,memory,now}) {
   if (seen === 0 && blocked) {
     if (exhausted(2)) return spent(run)
     const manual = proposals.filter(item => item.kind === 'manual' && item.status === 'proposed' &&
-      item.task === run.task && item.createdBy?.session === run.task)
+      item.task === run.task && item.createdBy?.session === run.task).slice(0,3)
     return {type:'unblock',key:unit.key,task:run.task,attemptId:run.jobId,head,signature,
       commands:run.policy?.agentCommands ?? [],proposals:manual.map(item => item.id),
       data:{task:run.task,repository:config.board.owner + '/' + workRepo(unit),
         issues:unit.issues.map(issue => issueName(config.board.owner,issue)),pr:pr ? {number:pr.number,head:pr.head,branch:pr.headRef} : null,
         stage:run.steps[run.step - 1].status,stageInstruction:run.steps[run.step - 1].instruction,
         blockedExplanation:run.blockedReport ?? String(run.handoff ?? '').slice(-2000),
-        requests:manual.slice(0,3).map(({title,why,payload,expectedProof}) => ({title,why,instructions:payload?.instructions,expectedProof}))}}
+        requests:manual.map(({title,why,payload,expectedProof}) => ({title,why,instructions:payload?.instructions,expectedProof}))}}
   }
   if (exhausted(1)) return spent(run)
   if (seen === 0 && !run.steps[run.step - 1].interactive && run.reason !== 'Return limit reached')

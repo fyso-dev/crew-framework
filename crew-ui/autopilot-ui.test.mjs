@@ -340,3 +340,15 @@ test('a pull request in another repository is named with it',async () => {
   const [list] = page.node('queue-nav-list').all().filter(node => node.tag === 'ol')
   assert.deepEqual(list.children.map(row => row.children[0].textContent),['issues #5 · PR impl #5'])
 })
+
+test('a request the autopilot carried out can be read but not run again',async () => {
+  const page = fixture(state)
+  page.api.actions({pending:1, total:1, revision:'r1'}, {revision:'r1', actions:[action], decisionAvailable:true})
+  page.api.show()
+  await page.api.load()
+  const resolved = page.node('actions-pending').children.at(-1)
+  assert.match(resolved.textContent,/Publicar el paquete/)
+  assert.match(resolved.textContent,/Resuelta por el piloto/)
+  assert.doesNotMatch(resolved.textContent,/Pendiente|Vencida|Si aceptas/)
+  assert.deepEqual(resolved.all().filter(node => node.tag === 'button').map(node => node.textContent),[])
+})

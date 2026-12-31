@@ -1485,3 +1485,14 @@ test('continue puts a task where it is taken again when Dev is not a queue colum
   await p.tick()
   assert.deepEqual(p.asked.at(-1).slice(0,2),['retry','app-1'])
 })
+
+test('the unblock job answers only for the requests it is given',() => {
+  const mine = [1,2,3,4].map(number => ({id:randomUUID(),kind:'manual',status:'proposed',task:'app-1',createdBy:{session:'app-1'},
+    title:'T' + number,why:'W',payload:{instructions:'i'},expectedProof:'p'}))
+  const input = facts([cardOf('issue',1,'Dev')],new Map())
+  input.flows = [runFile('', 'app-1')]
+  input.proposals = mine
+  const [action] = decide(input).actions
+  assert.deepEqual(action.data.requests.map(item => item.title),['T1','T2','T3'])
+  assert.deepEqual(action.proposals,mine.slice(0,3).map(item => item.id))
+})
