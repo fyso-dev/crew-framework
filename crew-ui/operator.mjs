@@ -395,7 +395,7 @@ export async function readProjectChat(state, workspace) {
     const pending = value.pending && typeof value.pending.text === 'string' ? {text:value.pending.text.slice(0, maxText), at:Number(value.pending.at) || 0, ...(observed ? {tools:observed.tools, ...(observed.more ? {more:observed.more} : {})} : {})} : null
     const goalRevision = typeof value.goalRevision === 'string' && /^[0-9a-f]{64}$/.test(value.goalRevision) ? value.goalRevision : undefined
     return {sessions, current, ...(goalRevision ? {goalRevision} : {}), started:value.started !== false, messages:cleanMessages(value.messages), rev:Number.isSafeInteger(value.rev) ? value.rev : 0, pending}
-  } catch (error) { logOnce('operator chat read', error); return {sessions:[], current:'', started:true, messages:undefined, rev:0, pending:null} }
+  } catch (error) { if (error !== 0) logOnce('operator chat read', error); return {sessions:[], current:'', started:true, messages:undefined, rev:0, pending:null} }
 }
 
 /** Read-modify-write of the project thread under its mutex. `change` receives the stored thread and returns the next one (or nothing to mutate in place). */
