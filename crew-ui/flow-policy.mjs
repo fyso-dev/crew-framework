@@ -112,8 +112,9 @@ export async function taskCommands(state, session) {
 }
 
 export function parseFlowPolicy(value = {}, codes) {
-  const {strict = false, requireBoard = false, allowStandalone = true, requiredEvidence = {}, approvalActions = [], allowedPaths, agentCommands} = value
-  if (!record(value) || Object.keys(value).some(key => !['strict','requireBoard','allowStandalone','requiredEvidence','approvalActions','allowedPaths','agentCommands'].includes(key)) ||
+  const {strict = false, requireBoard = false, allowStandalone = true, requiredEvidence = {}, approvalActions = [], allowedPaths, agentCommands, baseSync} = value
+  if (!record(value) || Object.keys(value).some(key => !['strict','requireBoard','allowStandalone','requiredEvidence','approvalActions','allowedPaths','agentCommands','baseSync'].includes(key)) ||
+      (baseSync !== undefined && (!record(baseSync) || Object.keys(baseSync).join() !== 'stage' || !codes.includes(baseSync.stage))) ||
       [strict,requireBoard,allowStandalone].some(flag => typeof flag !== 'boolean') ||
       !Array.isArray(approvalActions) || new Set(approvalActions).size !== approvalActions.length ||
       approvalActions.some(id => typeof id !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(id)) ||
@@ -125,7 +126,7 @@ export function parseFlowPolicy(value = {}, codes) {
   const commands = parseAgentCommands(agentCommands)
   // Left out when empty, so a run pinned before this setting existed still equals the same policy read now.
   return {strict,requireBoard,allowStandalone,requiredEvidence,approvalActions,allowedPaths,
-    ...(commands.length ? {agentCommands:commands} : {})}
+    ...(commands.length ? {agentCommands:commands} : {}), ...(baseSync ? {baseSync:{stage:baseSync.stage}} : {})}
 }
 
 /** The command prefixes the agent of this reserved stage may run, from the policy its run pinned when it started. Never

@@ -114,6 +114,7 @@ export const flowReasons = {
   'Approval HEAD changed or target ambiguous':'El commit cambió o el destino es ambiguo. Revisa el destino y solicita una nueva aprobación.',
   'Missing or invalid structured evidence':'Falta la evidencia obligatoria o su formato es inválido.',
   'Could not verify remote stage evidence':'No se pudo confirmar la evidencia de la etapa en GitHub.',
+  'Missing or invalid base lines':'La etapa no indicó dónde quedó su trabajo para compararlo con la rama base.',
   'Supervisor authorization required for the exhausted return limit':'Se necesita una autorización excepcional del supervisor.',
   'Return limit reached':'Se alcanzó el límite de retornos.',
   'Missing rejection evidence':'Falta evidencia del rechazo.',

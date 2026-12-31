@@ -31,6 +31,8 @@ import { latestRun, matchesRunLabel } from './run-label.mjs'
 import { processGone, processIdentity } from './processes.mjs'
 import { endAgent, halted, instructionProblem, instructionSection, instructionText, stoppableStates } from './flow-stop.mjs'
 import { factoryView, saveDecision, waitsForPerson } from './factory-state.mjs'
+import { badBaseLines, baseSection, checkBaseSync, followsBaseSync, maxRefreshes, measureBases, readBaseRecords,
+  splitBaseLines, syncsBase } from './base-sync.mjs'
 
 const templates = state => join(state, 'flows.json')
 const folder = state => join(state, 'flows')
@@ -495,6 +497,7 @@ function stagePrompt(run,handoff = '',retry = false,grant = null,ciResume = null
       'Give a concise handoff. End with exactly one standalone CREW_RESULT: OK, CREW_RESULT: BLOCKED or CREW_RESULT: REJECTED.',
     ciResume && ciResumePrompt(run.ciWait),
     steps[step-1].plan && planStageInstruction,
+    syncsBase(run) && baseSection(run.baseRefresh),
     humanResume && 'Continue the same stage. The person answered: read ' + besidePlan(run,answerFile(humanResume.round)) +
       '. It is design input only, never approval or permission.',
     // A conversation ends with exactly one result line, so it is not asked for an evidence line or a rejection.
@@ -679,6 +682,7 @@ async function launchPolicy(state, steps, binding) {
   const policy = await policyFor(state)
   if (policy.requireBoard && binding === undefined) throw Error('This project requires a verified board item')
   validateFlowPath(steps,policy)
+  checkBaseSync(steps,policy)
   return policy
 }
 
@@ -723,6 +727,7 @@ function checkPrompts(state, run, spec) {
       ...(expected ? {stagePlan:expected} : {})}
     if (spec.extends || interactive || planner) stagePrompt(staged,'handoff',true)
     if (interactive) stagePrompt(staged,'',false,null,null,{round:999})
+    if (syncsBase(staged)) stagePrompt({...staged,baseRefresh:'x'.repeat(maxText)},'handoff',true)
   }
 }
 
@@ -1414,6 +1419,9 @@ async function acceptOutput(state,run,receipt) {
   // strict policy, the same verdict every time is that verdict, and the report is what follows the one before.
   output = output.reduce((reports,line) => line === last ? [...reports,[]] : (reports.at(-1).push(line),reports),[[]])
     .findLast(report => report.some(part => part.trim())) ?? []
+  // Where the writing stage worked stays in the private record: not in the handoff, the timeline or the task note.
+  let records = []
+  if (syncsBase(run)) ({rest:output,records} = splitBaseLines(output))
   if ((await taskView(state,[task])).taskStatuses[task] !== status) return stop(state, run, 'Task status changed')
   if (planned?.problem) return stop(state,run,planned.problem,true)
   const grant = run.grant
@@ -1483,12 +1491,38 @@ async function acceptOutput(state,run,receipt) {
     run.evidence = evidence
     run.handoff = evidence.summary
   }
+  let measured
+  if (syncsBase(run) && last === 'CREW_RESULT: OK') {
+    let repositories
+    try { repositories = await readBaseRecords(records) }
+    catch { return stop(state,run,badBaseLines,true) }
+    run.base = {repositories}
+    measured = await measureBases(repositories)
+    // A stage that acted under a grant does not run again: it would need a new one.
+    if (measured.stale.length && !grant && !run.needsApproval && await refreshBase(state,run,measured)) return view(run)
+  } else if (followsBaseSync(run) && run.base && last !== 'CREW_RESULT: BLOCKED') {
+    measured = await measureBases(run.base.repositories)
+  }
   // Last, so a stage that is refused leaves the earlier plan as it was.
   if (planned) {
     try { run.stagePlan = await saveStagePlan(state,run,planned.plan) }
     catch { return stop(state,run,unsavedStagePlan,true) }
   }
-  return finishStage(state,run,last)
+  return finishStage(state,run,last,false,measured?.base)
+}
+
+// Sends the writing stage back to bring in the base, on the same open checkpoint as a manual retry. False once the
+// refreshes since the last start or relaunch are used up, so a busy base cannot loop forever.
+async function refreshBase(state,run,{base,stale}) {
+  if (sinceRelaunch(run).filter(event => event.event === 'base-refresh').length >= maxRefreshes) return false
+  try { stagePrompt({...run,baseRefresh:stale},run.handoff,true) }
+  catch (error) { if (error.code !== 'prompt_size') throw error; return false }
+  if (usesDagu(run)) await verifyFlowCheckpoint(state,run)
+  run.baseRefresh = stale
+  record(run,'base-refresh',stale.map(item => item.repository + ' ' + item.base + ': ' + item.files.join(', ')).join('; ').slice(0,1000))
+  run.timeline.at(-1).base = base
+  await enqueue(state,run,run.handoff,true)
+  return true
 }
 
 async function registerCiWait(state,run,output,last,launch,exit) {
@@ -2150,6 +2184,8 @@ export async function relaunchFlow({state,task,runId,from = 1,instruction,source
     for (const field of ['jobId','sessionId','blockedReport','needsApproval','ownerFeedback','stop','mergedOutside'])
       delete next[field]
     if (from < run.step) delete next.evidence
+    delete next.baseRefresh
+    if (from - 1 <= run.steps.findIndex(step => step.status === run.policy?.baseSync?.stage)) delete next.base
     const planned = run.steps.findIndex(step => step.plan)
     // From the plan stage or before it, the plan is made again. After it, the earlier plan goes on with the instructions.
     if (planned >= 0 && from - 1 <= planned) delete next.stagePlan
@@ -2190,15 +2226,17 @@ export async function relaunchFlow({state,task,runId,from = 1,instruction,source
   }))
 }
 
-async function finishStage(state,run,last,ownerRejected = false) {
+async function finishStage(state,run,last,ownerRejected = false,base) {
   const {task,steps,step} = run
   delete run.needsApproval
   delete run.blockedReport
+  delete run.baseRefresh
   if (!ownerRejected) delete run.ownerFeedback
   const stage = steps[step-1]
   let next = step + 1
   if (last === 'CREW_RESULT: REJECTED') {
     record(run, 'rejected', last)
+    if (base) run.timeline.at(-1).base = base
     if (!stage.onRejected) return stop(state, run, ownerRejected ? 'Approval rejected' : last, !ownerRejected)
     // A project may share one rejection budget across several stages. Stop
     // before reserving the return so the supervisor can retry the rejected step.
@@ -2215,6 +2253,7 @@ async function finishStage(state,run,last,ownerRejected = false) {
     if (!next || next >= step) return stop(state, run, 'Invalid return target')
   } else {
     record(run, 'succeeded')
+    if (base) run.timeline.at(-1).base = base
   }
   if (usesDagu(run)) {
     await validate(dirname(state),state,run.flow,steps)

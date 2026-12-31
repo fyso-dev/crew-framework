@@ -13,7 +13,8 @@ const TERMINAL = new Set(['succeeded', 'blocked', 'rejected', 'failed', 'complet
 const PASS = new Set(['succeeded', 'completed'])
 /** Outcome a timeline event settles, or null. A CI result settles a waiting-ci attempt: passed passes, failed fails, anything else (timeout) blocks. */
 function endOutcome(event) {
-  if (TERMINAL.has(event.event)) return event.event
+  // The writing stage sent back for a moved base: its attempt ended, but nothing was judged.
+  if (TERMINAL.has(event.event) || event.event === 'base-refresh') return event.event
   if (event.event !== 'ci-result') return null
   return event.reason === 'passed' ? 'succeeded' : event.reason === 'failed' ? 'failed' : 'blocked'
 }
@@ -154,6 +155,9 @@ export function buildAttempts(flows, window, rules) {
       attempt.stage ??= event.status ?? null
       attempt.sessionId ??= event.sessionId ?? null
       attempt.step ??= event.step ?? null
+      if (Array.isArray(event.base?.repositories)) attempt.base = event.base.repositories
+      const writes = doc.steps?.findIndex?.(step => step.status === doc.policy?.baseSync?.stage) ?? -1
+      if (writes >= 0 && attempt.step - 1 > writes) attempt.afterWriting = true
       attempt.events.push({event: event.event, at: event.at, reason: event.reason, file, fileOrder, index})
     })
   })
@@ -198,6 +202,7 @@ export function buildAttempts(flows, window, rules) {
       outcome, reason: boundedReason(stop?.reason, rules),
       retries: attempt.events.filter(e => e.event === 'retry').length,
       ...(handed ? {handedAt: handed.at} : {}),
+      ...(attempt.base ? {base: attempt.base} : {}), ...(attempt.afterWriting ? {afterWriting: true} : {}),
       source: {file: stop?.file ?? attempt.file, index: stop?.index ?? first.index},
       startMs: ms(startedAt) ?? 0, invalidTime,
     }
@@ -215,13 +220,14 @@ export function buildAttempts(flows, window, rules) {
     if (row.invalidTime) { row.tryIndex = null; continue }
     const key = `${row.ticket}|${row.stage}`
     row.tryIndex = ordinal.get(key) ?? 0
-    ordinal.set(key, row.tryIndex + 1)
+    // A refreshed attempt is not a try of the stage: the one that follows takes its place in first-pass yield.
+    if (row.outcome !== 'base-refresh') ordinal.set(key, row.tryIndex + 1)
   }
   // Owner wait: how long a blocked attempt sat before the next one was queued (same stage); a rejection returns to the previous stage, so any stage counts.
   for (const row of attempts) {
     const minutes = (from, to) => ms(from) === null || ms(to) === null ? null : Math.max(0, (ms(to) - ms(from)) / 60000)
     row.queueMin = row.queuedAt && row.runningAt ? minutes(row.queuedAt, row.runningAt) : null
-    const agentEnd = row.handedAt ?? (TERMINAL.has(row.outcome) ? row.endedAt : null)
+    const agentEnd = row.handedAt ?? (TERMINAL.has(row.outcome) || row.outcome === 'base-refresh' ? row.endedAt : null)
     row.runMin = row.runningAt && agentEnd ? minutes(row.runningAt, agentEnd) : null
     row.ownerWaitMin = null
     if (row.invalidTime || !['blocked', 'rejected'].includes(row.outcome) || !row.endedAt) continue
@@ -232,6 +238,35 @@ export function buildAttempts(flows, window, rules) {
   }
   const delivered = new Set(flowInfo.filter(f => f.status === 'completed').map(f => f.ticket))
   return {attempts, flowInfo, delivered}
+}
+
+// ---------- base drift ----------
+
+const finished = row => row.outcome === 'succeeded' || row.outcome === 'rejected'
+
+/**
+ * Why stages after the writing one ran again, against the previous finished attempt of that stage on the ticket: only the
+ * base moved (another merge base, the same patch), or the work changed too. Null when no attempt was measured.
+ */
+function baseDrift(all) {
+  if (!all.some(row => row.base)) return null
+  const drift = {reruns: 0, baseOnly: 0, mixed: 0, withoutData: 0, refreshes: 0}
+  const previous = new Map()
+  for (const row of all) {
+    if (row.inWindow && row.outcome === 'base-refresh') drift.refreshes++
+    if (!row.afterWriting || !finished(row)) continue
+    const key = `${row.ticket}|${row.stage}`
+    const before = previous.get(key)
+    previous.set(key, row)
+    if (!before || !row.inWindow) continue
+    drift.reruns++
+    const pairs = (row.base ?? []).map(now => [before.base?.find(item => item.name === now.name), now])
+    if (!pairs.length || pairs.some(([old, now]) => !old || old.unread || now.unread)) { drift.withoutData++; continue }
+    if (!pairs.some(([old, now]) => old.mergeBase !== now.mergeBase)) continue
+    if (pairs.every(([old, now]) => old.patchId === now.patchId)) drift.baseOnly++
+    else drift.mixed++
+  }
+  return drift
 }
 
 // ---------- transcripts ----------
@@ -671,7 +706,7 @@ export function detect({rows, stages, tickets, coverage, causes}, rules) {
 // ---------- assembly ----------
 
 const compact = (row, sharedCost) => {
-  const {startMs, inWindow, invalidTime, sessionCostUsd, ...rest} = row
+  const {startMs, inWindow, invalidTime, sessionCostUsd, afterWriting, ...rest} = row
   return {...rest, ...(sharedCost && row.costShared ? {sessionCostUsd} : {}),
     runMin: round(row.runMin, 2), queueMin: round(row.queueMin, 2), ownerWaitMin: round(row.ownerWaitMin, 2)}
 }
@@ -702,7 +737,9 @@ export function buildInsights({files, index = null, rules, window = {since: null
   const observed = rows.map(row => row.queuedAt ?? row.endedAt).filter(Boolean).sort()
   const round4 = value => round(value)
   for (const key of ['transcriptRate', 'modelRate', 'effortRate']) coverage[key] = round4(coverage[key])
+  const drift = baseDrift(all)
   return {
+    ...(drift ? {baseDrift: drift} : {}),
     schema, rulesVersion: rules.version, inputHash, window: {...window, observedFirst: observed[0] ?? null, observedLast: observed.at(-1) ?? null},
     counts: {flowFiles: files.length, unreadableFlowFiles: unreadable, tickets: Object.keys(tickets).length, deliveredTickets: deliveredTickets.length, attempts: rows.length,
       blockedFlows: Object.values(causes.flows).reduce((total, value) => total + value, 0)},
@@ -774,7 +811,9 @@ export function renderMarkdown(insights) {
   for (const [stage, s] of Object.entries(insights.stages)) {
     lines.push(`| ${stage} | ${s.attempts} | ${pct(s.firstPass.fpy)} (${s.firstPass.passed}/${s.firstPass.tickets}) | ${num(s.ownerWait.meanMin)} | ${pct(s.ownerWait.share)} | ${s.tokens.total} | ${pct(s.cacheWriteShare)} | ${num(s.peakInput.p90)} |`)
   }
-  lines.push('', '## Block causes', '', '| Cause | Flows | Attempts |', '|---|---|---|')
+  const drift = insights.baseDrift
+  if (drift) lines.push('', '## Base drift', '', `Re-runs after the writing stage ${drift.reruns}: only the base ${drift.baseOnly}, base and work ${drift.mixed}, without data ${drift.withoutData} · refreshes before review ${drift.refreshes}`)
+  lines.push('', '## Block causes', '','| Cause | Flows | Attempts |', '|---|---|---|')
   const causes = [...new Set([...Object.keys(insights.blockCauses.flows), ...Object.keys(insights.blockCauses.attempts)])].sort()
   for (const cause of causes) lines.push(`| ${cause} | ${insights.blockCauses.flows[cause] ?? 0} | ${insights.blockCauses.attempts[cause] ?? 0} |`)
   lines.push('', `Unclassified flows: ${insights.blockCauses.unclassified.length}`, '', '## Recommendations', '')
