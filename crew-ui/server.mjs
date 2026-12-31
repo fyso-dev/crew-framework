@@ -37,6 +37,7 @@ import { clearStaleTask, reconcileLocks, taskLocks } from './task-locks.mjs'
 import { launchProjectSession } from './launch.mjs'
 import { createAdapterRegistry, loadAdapters } from './launch-adapters.mjs'
 import { runnerMonitor } from './runner-version.mjs'
+import { formatBuild, identity as buildIdentity } from '../tools/build-identity.mjs'
 import * as flowApi from './flows.mjs'
 import {factoryCatalogRoles, factoryRolePrompts} from './factory-state.mjs'
 import { setTaskStatus } from './task-status.mjs'
@@ -85,6 +86,9 @@ export const template = dashboardSource
   .replace('/*__FACTORY_CARD__*/', () => factoryPage)
   .replace('/*__COSTS_SUMMARY__*/', () => costsSummary)
   .replace('/*__CONVERSATIONS__*/', () => conversations)
+// Read once when the server loads, so it names the code it started with and not what the checkout holds later.
+const crewBuild = await buildIdentity().then(({version,revision,dirty}) =>
+  ({version,revision,label:formatBuild({version,revision,dirty})}),() => null)
 const message = /^MODEL (\S+) MESSAGE (.*)$/
 
 async function recentEvents(log, {etendo}) {
@@ -836,7 +840,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     // Counts only: the proposals themselves are loaded by the page on demand.
     const humanQueue = await humanActionQueue()
     const newTasks = await design.openTasks().catch(() => undefined)
-    const body = JSON.stringify({...flowData, ...taskData, runnerVersion:await runnerVersion(),
+    const body = JSON.stringify({...flowData, ...taskData, runnerVersion:await runnerVersion(), crewBuild,
       boardMonitor, schedulePreview:scheduled, taskInspection, repoPlans, ...(humanQueue ? {humanActions:summarizeHumanActions(humanQueue)} : {}), ...(newTasks ? {newTasks} : {}), ...(designOff ? {designOff} : {}),
       events:events.map(({executionId,live,lastActivity,...event}) => event),
       progress:progress(progressEvents,{etendo}), queue, queueControl:etendo ? await reviewQueueControl(state) : null, ...(operator ? {operatorReady:await readyLaunchTickets(workspace)} : {}), ...(etendo ? {...await placementReport(), taskLocks:await lockReport()} : {}), usage:{...codex.usage, ...claude.usage}, instructions, ...(agentSummaries ? {threadSummaries:agentSummaries.snapshot()} : {}),

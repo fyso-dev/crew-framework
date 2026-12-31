@@ -158,6 +158,14 @@ function headSha(cwd) {
   return shaPattern.test(sha) ? sha : null
 }
 
+// Loaded only by the commands that report it; a failure here never stops one.
+async function frameworkBuild() {
+  try {
+    const { formatBuild, identity } = await import('./tools/build-identity.mjs')
+    return formatBuild(await identity())
+  } catch { return version }
+}
+
 function log(event) {
   const time = new Date().toISOString()
   const metadata = isRun ? ' executor=' + executor + ' model=' + model : ''
@@ -234,7 +242,7 @@ function publicMessage(text) {
 async function execute(config, started, output) {
   if (command === 'update') update(version, stateRoot)
   if (command === 'status' || command === 'update') {
-    console.log(JSON.stringify({ ...status(version, stateRoot), stateRoot }, null, 2))
+    console.log(JSON.stringify({ ...status(version, stateRoot), stateRoot, build: await frameworkBuild() }, null, 2))
     return 0
   }
   if (command === 'roles') {
@@ -448,7 +456,8 @@ if (command === 'ui') {
   let code = 1
   try {
     if (isRun && effectiveCwd) {
-      try { recordRunCwd(stateRoot, {time:started, session, agent, label, executionId, cwd:effectiveCwd, pid:process.pid, ...(process.env.CREW_REQUIRE_CWD_WITHIN ? {requiredRoot:process.env.CREW_REQUIRE_CWD_WITHIN} : {})}) }
+      const framework = await frameworkBuild()
+      try { recordRunCwd(stateRoot, {time:started, session, agent, label, executionId, framework, cwd:effectiveCwd, pid:process.pid, ...(process.env.CREW_REQUIRE_CWD_WITHIN ? {requiredRoot:process.env.CREW_REQUIRE_CWD_WITHIN} : {})}) }
       catch { /* Evidence is best effort; the guard above already ran. */ }
     }
     if (isContext) {

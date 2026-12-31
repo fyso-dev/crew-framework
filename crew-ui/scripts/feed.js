@@ -52,6 +52,14 @@ window.addEventListener('hashchange', event => {
 render();
 // A conversation opened by its own link starts at its heading, where Escape works.
 if (chosenSession && !threadPane.hidden) nativeHeading.focus();
+function renderCrewBuild(info) {
+  const box = document.querySelector('#crew-build');
+  const title = 'Crew ' + (info?.version ?? '') + ' · ' + (info?.revision?.slice(0,10) ?? 'commit sin identificar');
+  const summary = box.querySelector('summary'), detail = box.querySelector('p');
+  if (summary.textContent !== title) summary.textContent = title;
+  const text = info?.revision ? info.label : 'No se pudo identificar el commit de este Crew.';
+  if (detail.textContent !== text) detail.textContent = text;
+}
 function renderRunnerVersion(info) {
   const box = document.querySelector('#runner-version');
   box.hidden = !info || !(info.different.length || info.unknown.length);
@@ -98,6 +106,7 @@ async function load() {
     if (res.status !== 304) {
       if (!res.ok) throw new Error();
       const payload = await res.json();
+      renderCrewBuild(payload.crewBuild);
       renderRunnerVersion(payload.runnerVersion);
       taskInspection = payload.taskInspection ?? null;
       repoPlans = payload.repoPlans ?? null;

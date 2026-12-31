@@ -33,6 +33,8 @@ CI runs both complete suites on every pull request and push to main. When the pr
 
 `project.test.mjs` verifies portable initialization, legacy migration, exact compatibility, and safe version updates. `sessions.test.mjs`, `context.test.mjs`, and `debug.test.mjs` cover command logging, retrieval, and private prompt tracing. `contribute.test.mjs` and `distribution.test.mjs` check sanitized proposals and isolated package installation, updates, and history privacy.
 
+`build-identity.test.mjs` covers the sources of the build's commit and packaging from a clean checkout.
+
 `changelog.test.mjs` covers the [release note fragments](../changes/README.md) and validates those in the repository.
 
 `dagu-fixture.test.mjs` checks that a test with several Dagu simulators gives back the original `fetch`.

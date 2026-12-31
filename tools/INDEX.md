@@ -4,6 +4,8 @@ project.mjs initializes and updates the project layout. contribute.mjs prepares 
 
 `changelog.mjs` validates the [release notes](../changes/README.md) in `changes/` and moves them into the changelog at release. It runs from a source checkout.
 
+`build-identity.mjs` names the running build as version plus commit, for the CLI and the dashboard. `package.mjs` packs a clean commit so the installed copy keeps that name.
+
 The runnable Factory source and its tooling live in [factory/](../factory/).
 
 `roles-import.mjs` imports [role definitions](../docs/roles.md) and tracks which files it generated.

@@ -5,9 +5,13 @@ Crew is a portable Node.js framework for agent teams. It installs a small CLI an
 Node.js 22 or later is required. From a source checkout, create and install a package with:
 
 ```sh
-npm pack
-npm install --global ./fyso-dev-crew-framework-0.5.2.tgz
+npm run package
+npm install --global ./dist/fyso-dev-crew-framework-0.5.2-<short-sha>.tgz
 ```
+
+`npm run package` refuses a checkout with uncommitted changes, records the source commit in the packaged `package.json` and writes `dist/crew.json` with the version, commit, file name and SHA-256. Pass another output directory after `--`.
+
+To tell which Crew is running, read `build` in `crew status`, the Crew entry in the dashboard's top bar, or `framework` in a `.crew/sessions/run-cwd.jsonl` record. It reads `<version>+<commit SHA>`, with `-dirty` when tracked files were modified and `-unverified` when Git could not say. Only the version appears when the commit is unknown, as in a plain `npm pack` tarball.
 
 The package includes the CLI, versioned core, dashboard, skills, tools, templates, changelog, and the unreleased entries in `changes/`. It excludes `.crew/` project data and runtime logs.
 
