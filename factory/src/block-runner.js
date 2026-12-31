@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { captureCandidate } from './candidate.js'
 import { inputCommit, integrateOutputs, retainOutput, saveOutput } from './block-git.js'
 import { parseBlockPlan, resolveBlockPlan } from './block-plan.js'
-import { linksOutside, logPlan, runAttempt, ScopeError } from './engine.js'
+import { environmentMessage, linksOutside, logPlan, runAttempt, ScopeError } from './engine.js'
 import { continueRun, runIds } from './events.js'
 import { changedFiles, verifyWorkspace } from './git.js'
 import { authorizeWorkerLaunch, dispatchWorker, runState } from './run-state.js'
@@ -131,30 +131,38 @@ export async function runBlocks({ root, store, state, layout, agent, log, contro
   }
 
   // A changed toolchain keeps the code but repeats the local evidence.
-  async function recheck(childId) {
+  async function recheck(childId, label) {
     const childStore = runState(directory, childId)
     return childStore.withOwner(async () => {
       const child = childStore.read()
-      const checked = await checkWithoutLaunch(childStore, child, continueRun(directory, childId, { display: false }))
+      const checked = await checkWithoutLaunch(childStore, child, continueRun(directory, childId, { display: false }), label)
       return checked?.candidate.tree === child.outcome.candidate.tree
     }, { execution: true })
   }
 
-  async function checkWithoutLaunch(childStore, child, childLog) {
+  async function checkWithoutLaunch(childStore, child, childLog, label) {
     verifyWorkspace(root, child.workspace)
     const checked = await runAttempt({
       task: child.task, workspace: child.workspace, agent: async () => {}, log: childLog,
       control: { signal: abort.signal, setGroup(group) { child.group = group; childStore.save(child) } },
       repairChecks: true, runCheck, checkInterruption: () => abort.signal.throwIfAborted(),
     })
+    delete child.environmentCheck
+    childStore.save(child)
     if (!checked.checkFailure) return checked
     const { checkFailure: feedback, expected } = checked
-    const { checkNumber, exitCode } = feedback
+    const { checkNumber, exitCode, environment } = feedback
     const failure = { attempt: child.workerAttempts, checkNumber, exitCode, candidate: expected.candidate }
+    const message = 'Check ' + checkNumber + ' failed with exit code ' + exitCode
+    // The code is not at fault, so the block is neither rebuilt nor repaired.
+    if (environment) {
+      childLog({ type: 'check-failed', ...failure, environment, message })
+      throw new BlockStop('check-environment', 'Bloque ' + label + ': ' + environmentMessage(feedback) + ' y retomá la ejecución.')
+    }
     child.checkFailures = [...child.checkFailures ?? [], failure]
     child.pendingCheckRepair = { feedback, expected, repeated: false }
     childStore.save(child)
-    childLog({ type: 'check-failed', ...failure, message: 'Check ' + checkNumber + ' failed with exit code ' + exitCode })
+    childLog({ type: 'check-failed', ...failure, message })
   }
 
   // Launches left by a crash must be known before any block can spend the shared budget.
@@ -195,7 +203,7 @@ export async function runBlocks({ root, store, state, layout, agent, log, contro
         // The worker already finished, so an interrupted check does not need another launch.
         if (child.checkpoint?.stage === 'verifying' && !child.pendingCheckRepair && existsSync(child.workspace.cwd)) {
           report(block, 'verificando')
-          checked = await checkWithoutLaunch(childStore, child, childLog)
+          checked = await checkWithoutLaunch(childStore, child, childLog, block.label)
         }
         if (!checked) requireAttempt(child, block)
       }
@@ -260,7 +268,7 @@ export async function runBlocks({ root, store, state, layout, agent, log, contro
     let childId = block.label + '-' + record.generation
     if (record.output) {
       const current = environment()
-      if (record.environment === current || await recheck(childId)) {
+      if (record.environment === current || await recheck(childId, block.label)) {
         record.environment = current
         store.save(state)
         report(block, 'reutilizado')

@@ -7,7 +7,7 @@ import { planWithCodex, reviewWithCodex, validSessionId } from './codex.js'
 import { hasOperatorApproval, requireOriginalMode } from './delivery.js'
 import { execFileSync } from 'node:child_process'
 import { isDeepStrictEqual } from 'node:util'
-import { resolveTask, logPlan, runAttempt, ScopeError, snapshot } from './engine.js'
+import { environmentMessage, resolveTask, logPlan, runAttempt, ScopeError, snapshot } from './engine.js'
 import { continueRun, events, hasEvent, hasEvents, latestPhase, openRun, reconcileEventTail, runIds } from './events.js'
 import { changedFiles, planWorkspace, prepareWorkspace, showDiff, verifyWorkspace } from './git.js'
 import { closed } from './pr-status.js'
@@ -261,6 +261,11 @@ function requireOriginalContract({ root, id, store, state, history, log, allowLe
   return true
 }
 
+// The environment blocked the checks of this candidate, so they can run again without a worker.
+export function pendingRecheck({ environmentCheck, workspace }) {
+  return Boolean(environmentCheck) && captureCandidate(workspace).candidate.digest === environmentCheck.digest
+}
+
 export async function resumeRun({ directory, root, id, agent }) {
   const store = runState(directory, id)
   const requested = await store.readForResume()
@@ -332,6 +337,8 @@ export async function resumeRun({ directory, root, id, agent }) {
         throw new Error('El checkpoint de revisión no corresponde al worktree o intento registrado')
       }
       const dispatch = history.findLastIndex(event => event.type === 'attempt' && event.stage === 'executing')
+      // Checks can repeat without a new launch, so only their last round counts.
+      const round = Math.max(dispatch, history.findLastIndex(event => event.type === 'verifying'))
       const launch = history[dispatch]
       const actual = captureCandidate(workspace)
       requireSameCandidate(evidence, actual)
@@ -351,7 +358,7 @@ export async function resumeRun({ directory, root, id, agent }) {
         throw new Error('Las indicaciones del operador no coinciden con el despacho del worker.')
       }
       if (evidence) {
-        const checked = history.slice(dispatch + 1).filter(event => event.type === 'checked')
+        const checked = history.slice(round + 1).filter(event => event.type === 'checked')
         if (!isDeepStrictEqual(evidence.candidate, actual.candidate) ||
             !isDeepStrictEqual(checked.map(event => event.command), state.task.checks) ||
             checked.some(event => !isDeepStrictEqual(event.candidate, actual.candidate))) {
@@ -360,7 +367,8 @@ export async function resumeRun({ directory, root, id, agent }) {
         evidence = { ...evidence, files: actual.files }
       }
     }
-    if (!evidence && state.task.workflow && state.workerAttempts >= state.task.workflow.maxAttempts) {
+    if (!evidence && !pendingRecheck(state) && state.task.workflow &&
+        state.workerAttempts >= state.task.workflow.maxAttempts) {
       throw new Error('Se alcanzó workflow.maxAttempts. El worktree sigue disponible para inspección.')
     }
     if (state.pendingCheckRepair?.repeated) {
@@ -556,6 +564,8 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
       delete state.checkpoint.reservation
       state.checkpoint.attempt = state.workerAttempts ?? 0
     }
+    let recheck = !checked && pendingRecheck(state)
+    if (!recheck) delete state.environmentCheck
     state.attempt++
     state.phase = 'active'
     state.outcome = null
@@ -651,12 +661,18 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
         }
         checked = await runAttempt({
           task: attemptTask, workspace, log, control, checkInterruption,
-          agent: inBlocks ? ({ reservation }) => runBlocks({
+          agent: recheck ? async () => {} : inBlocks ? ({ reservation }) => runBlocks({
             root, store, state, layout, agent, log, control, reservation,
           }) : persistentWorker ? input => agent({ ...input, log: workerLog }) : agent,
           runCheck: block?.runCheck,
           repairChecks: Boolean(workflow),
           onExecuting(scopeBaseline, scopeAncestors) {
+            // No worker is launched, so there is nothing to reserve.
+            if (recheck) {
+              Object.assign(state.checkpoint, { scopeBaseline, scopeAncestors })
+              store.save(state)
+              return
+            }
             if (remoteRepair) {
               remoteRepair.verify()
               checkInterruption()
@@ -719,6 +735,8 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
           },
         })
         checkInterruption()
+        recheck = false
+        delete state.environmentCheck
         if (persistentWorker && workerSessionId) {
           state.workerSession = {
             id: workerSessionId, attempt: state.workerAttempts, provider: worker.provider, model: worker.model,
@@ -729,8 +747,23 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
         if (checked.checkFailure) {
           const { checkFailure: feedback, expected } = checked
           checked = undefined
-          const { checkNumber, exitCode } = feedback
+          const { checkNumber, exitCode, environment } = feedback
           const { candidate } = expected
+          const message = 'Check ' + checkNumber + ' failed with exit code ' + exitCode
+          if (environment) {
+            // No worker edit can fix it: the attempt is neither repaired nor compared with later failures.
+            const failure = { attempt: state.workerAttempts, checkNumber, exitCode, candidate, environment }
+            state.environmentCheck = candidate
+            store.save(state)
+            log({ type: 'check-failed', ...failure, message })
+            const next = remoteRepair ? ' y usá crew repair ' + task.id
+              : block ? ' y retomá la ejecución' : ' y usá crew resume ' + task.id
+            logOutcome(state, store, log, {
+              type: 'paused', reason: 'check-environment', ...failure, cwd: workspace.cwd,
+              message: environmentMessage(feedback) + next + ' para repetir los controles sin lanzar otro worker.',
+            })
+            return 1
+          }
           const failures = state.checkFailures ??= []
           const repeated = failures.some(failure => failure.candidate.digest === candidate.digest &&
             failure.checkNumber === checkNumber && failure.exitCode === exitCode)
@@ -738,7 +771,6 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
           failures.push(failure)
           state.pendingCheckRepair = { feedback, expected, repeated }
           store.save(state)
-          const message = 'Check ' + checkNumber + ' failed with exit code ' + exitCode
           log({ type: 'check-failed', ...failure, message })
           if (remoteRepair || repeated || state.workerAttempts >= workflow.maxAttempts) {
             const reason = remoteRepair ? 'repair-check-failed' : repeated ? 'check-repeated' : 'check-exhausted'

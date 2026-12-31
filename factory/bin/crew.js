@@ -64,6 +64,7 @@ Uso: crew [-C <ruta>] <comando>
   steer <id> <texto> Guardar una instrucción para el próximo intento
   resume <id>        Retomar el trabajo existente en el worktree
                      Si se confirmó un fallo de arranque del worker, corregí el ejecutable y reintentá
+                     Con check-environment, corregí el entorno: repite los controles sin lanzar el worker
   publish <id>       Reintentar la publicación o consultar el PR existente
                      delivery.requiredChecks usa {pr} (número) y {baseSha} (SHA reservado) para estados de commit.
                      Si continúa la publicación, repite los controles originales

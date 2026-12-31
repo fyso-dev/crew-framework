@@ -193,6 +193,27 @@ test('a rejected plan stops the stage, and its retry starts from the comment and
   await assert.rejects(p.read('src/new.txt'),{code:'ENOENT'})
 })
 
+test('a check blocked by the environment asks for Reanudar, which repeats it without another worker', async t => {
+  const p = await project(t)
+  const offline = join(p.root,'offline')
+  const check = 'if (require("node:fs").existsSync(' + JSON.stringify(offline) + ')) ' +
+    '{ console.error("npm error code ENOTCACHED"); process.exit(1) }'
+  await writeFile(join(p.state,'factory.json'),JSON.stringify({task:{scope:{allow:['src/**'],deny:[],protected:['test/**']},
+    checks:[[process.execPath,'-e',check]]}}))
+  await writeFile(offline,'')
+  await p.start()
+  await p.dispatch()
+  await p.decide(await p.offers('approve'),'approve')
+  const paused = await p.offers('resume')
+  assert.match(paused.factory.reason,/npm ENOTCACHED.*pulsa Reanudar/)
+  assert.doesNotMatch(paused.factory.reason,/crew resume/)
+  await rm(offline)
+  await p.decide(paused,'resume')
+  await p.settle()
+  assert.equal(await p.read('src/list.txt'),'base\nedited\n')
+  assert.equal((await p.agents()).filter(agent => agent.role === 'worker').length,1)
+})
+
 test('a plan approved outside the page never reaches the project', async t => {
   const p = await project(t)
   await p.start()

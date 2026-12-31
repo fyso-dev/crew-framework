@@ -111,6 +111,24 @@ function failureExcerpt(captures, allowed, cwd) {
   return diagnostic
 }
 
+// npm's own error line. A test that quotes it inside other text does not match.
+const environmentLine = /^npm (?:error|ERR!) code (ENOTCACHED|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|E401|E403)\r?$/m
+
+// Only the matched code leaves this function, never the output around it.
+function environmentCode(tails) {
+  for (const tail of tails) {
+    // A clipped tail starts mid-line, so its first line cannot count.
+    const lines = tail.length > 4096 ? tail.slice(tail.indexOf('\n') + 1) : tail
+    const code = environmentLine.exec(lines)?.[1]
+    if (code) return code
+  }
+}
+
+export function environmentMessage({ checkNumber, environment }) {
+  return 'El control ' + checkNumber + ' falló por un problema del entorno (npm ' + environment +
+    ': dependencias, red o autenticación), no por el cambio de código. Corregí el entorno'
+}
+
 function captureRepairStream(stream, capture) {
   const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
   const validator = new TextDecoder('utf-8', { ignoreBOM: true, fatal: true })
@@ -143,10 +161,13 @@ async function check(cwd, [program, ...args], control, collectOutput, repairChec
   const { child, completion } = spawnGroup(program, args, { cwd, withStderr: true, control })
   let capturedLength = 0
   const captures = []
+  // Each stream keeps its own tail, so the other one cannot push an npm error out of it.
+  const tails = new Map()
   for (const stream of [child.stdout, child.stderr]) {
     if (collectOutput) {
       let startsMidLine = false
       const capture = text => {
+        tails.set(stream, ((tails.get(stream) ?? '') + text).slice(-4097))
         captures.push({ stream, output: text, startsMidLine })
         startsMidLine = !text.endsWith('\n')
         capturedLength += text.length
@@ -171,7 +192,7 @@ async function check(cwd, [program, ...args], control, collectOutput, repairChec
   control?.signal.throwIfAborted()
   const output = captures.map(chunk => chunk.output).join('')
   // A numeric exit from the guard itself is not an exit from the check.
-  return { code, signal, error, output, captures, reported: child.exitCode === null }
+  return { code, signal, error, output, captures, tails: [...tails.values()], reported: child.exitCode === null }
 }
 
 export function resolveTask(task) {
@@ -257,14 +278,21 @@ export async function runAttempt({
       verifyScopeBoundary()
       onCheckBoundary?.(boundary.ancestors())
     }
-    const { code, signal, error, output, captures, reported } = result
+    const { code, signal, error, output, captures, tails, reported } = result
     requireSameCandidate(expected, snapshot(workspace, allowed, log))
     if (error || signal || !reported || code !== 0) {
       if (task.workflow) {
         const checkNumber = index + 1
         if (!error && !signal && reported && Number.isInteger(code) && code !== 0) {
           if (repairChecks) {
-            return { checkFailure: { checkNumber, exitCode: code, excerpt: failureExcerpt(captures, allowed, workspace.cwd) }, expected }
+            const environment = environmentCode(tails)
+            return {
+              checkFailure: {
+                checkNumber, exitCode: code, excerpt: failureExcerpt(captures, allowed, workspace.cwd),
+                ...(environment && { environment }),
+              },
+              expected,
+            }
           }
           throw new Error('Check ' + checkNumber + ' failed with exit code ' + code)
         }

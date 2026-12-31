@@ -137,6 +137,21 @@ function fixture(t, scenario = 'success', interruptAfterCheckFailure) {
       require('node:module').syncBuiltinESMExports()
     `)
   }
+  if (scenario === 'crash-first-review') {
+    writeFileSync(preload, `
+      const fs = require('node:fs')
+      const append = fs.appendFileSync
+      fs.appendFileSync = (file, data, ...args) => {
+        append(file, data, ...args)
+        const crashed = ${JSON.stringify(join(root, 'crashed'))}
+        if (typeof data === 'string' && data.includes('"type":"reviewing"') && !fs.existsSync(crashed)) {
+          fs.writeFileSync(crashed, '')
+          process.exit(99)
+        }
+      }
+      require('node:module').syncBuiltinESMExports()
+    `)
+  }
   if (interruptAfterCheckFailure) {
     writeFileSync(preload, `
       const fs = require('node:fs')
@@ -154,7 +169,8 @@ function fixture(t, scenario = 'success', interruptAfterCheckFailure) {
   }
 
   function crew(...args) {
-    const interrupt = (interruptAfterCheckFailure || scenario === 'legacy-startup') && args[0] === 'run'
+    const interrupt = scenario === 'crash-first-review' ||
+      (interruptAfterCheckFailure || scenario === 'legacy-startup') && args[0] === 'run'
     const result = spawnSync(process.execPath, [cli, ...args], {
       cwd: repo, encoding: 'utf8', timeout: 45_000,
       env: {
@@ -895,6 +911,53 @@ test('reports the first implementation check failure when its attempt exhausts t
   assert.equal(result.status, 1, result.stdout + result.stderr)
   assert.match(result.stdout + result.stderr, /Check 1 failed/)
   assert.equal(state().outcome.reason, 'check-exhausted')
+})
+
+// Fails the way npm does when the environment is broken, until someone fixes it.
+const environmentCheck = fixed => [process.execPath, '-e', `
+  if (!require('node:fs').existsSync(${JSON.stringify(fixed)})) {
+    console.error('npm error code ENOTCACHED')
+    console.error('npm error ' + 'secret'.toUpperCase())
+    process.exit(1)
+  }`]
+
+test('an environment failure pauses after one launch and resume repeats only the checks', t => {
+  const { repo, crew, run, state, calls, events } = fixture(t, 'crash-first-review')
+  const fixed = join(repo, '.git', 'environment-fixed')
+  const checks = [[process.execPath, '-e', verifyImplementation], environmentCheck(fixed)]
+  const paused = run({ mode: 'auto', maxAttempts: 2 }, 'flow', checks)
+  assert.equal(paused.status, 1, paused.stdout + paused.stderr)
+  assert.equal(state().outcome.reason, 'check-environment')
+  assert.match(state().outcome.message, /control 2 .*ENOTCACHED.*no por el cambio de código.*crew resume flow/)
+  assert.equal(calls().length, 2)
+  assert.doesNotMatch(paused.stdout + paused.stderr + events() + JSON.stringify(state()), /SECRET/)
+
+  assert.equal(crew('resume', 'flow').status, 1)
+  assert.equal(state().outcome.reason, 'check-environment')
+  assert.equal(calls().length, 2)
+
+  writeFileSync(fixed, '')
+  // The supervisor dies as the review starts, after the checks ran a second time.
+  assert.equal(crew('resume', 'flow').status, 99)
+  succeeded(crew('resume', 'flow'))
+  assert.equal(state().phase, 'review')
+  assert.equal(state().workerAttempts, 1)
+  assert.deepEqual(calls().map(call => call.args.includes('read-only')), [true, false, true])
+})
+
+test('output that only quotes an npm error still gets its repair attempt, without network when disabled', t => {
+  const { run, calls, state } = fixture(t, 'check-repair')
+  const quoting = `if (require('node:fs').readFileSync('app.txt', 'utf8') !== 'implemented') {
+    console.error('# npm error code ENOTCACHED')
+    console.error('expected "npm error code E401"')
+    process.exit(7)
+  }`
+  const checks = [[process.execPath, '-e', ''], [process.execPath, '-e', quoting]]
+  succeeded(run({ mode: 'auto', maxAttempts: 2, worker: { network: false } }, 'flow', checks))
+  assert.equal(state().workerAttempts, 2)
+  const workers = calls().filter(call => !call.args.includes('read-only'))
+  assert.equal(workers.length, 2)
+  for (const { args } of workers) assert.ok(args.includes('sandbox_workspace_write.network_access=false'))
 })
 
 test('resume records failure for an unresolved index during interrupted check repair', t => {

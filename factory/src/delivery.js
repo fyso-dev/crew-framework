@@ -287,7 +287,9 @@ export function originalChecks(history, attempt, candidate, checks) {
   const review = history.findLastIndex(event => event.type === 'reviewing')
   const verdict = history.findLastIndex(event => event.type === 'review-verdict')
   const matches = event => event?.attempt === attempt && isDeepStrictEqual(event.candidate, candidate)
-  const checked = history.slice(start + 1, review).filter(event => event.type === 'checked')
+  // Checks can repeat without a new launch, so only their last round counts.
+  const round = history.findLastIndex((event, index) => event.type === 'verifying' && index < review)
+  const checked = history.slice(Math.max(start, round) + 1, review).filter(event => event.type === 'checked')
   if (start < 0 || review <= start || verdict <= review || history[start].attempt !== attempt ||
       !matches(history[review]) || !matches(history[verdict]) || history[verdict].verdict !== 'approved' ||
       !isDeepStrictEqual(plan?.checks, checks) ||
@@ -454,8 +456,9 @@ assertUnchanged(...${JSON.stringify([resolve(root), workspace, expected])})
 }
 
 export async function recheckDelivery({ root, task, checks, workspace, expected, control, log }) {
-  const { runAttempt } = await import('./engine.js')
+  const { environmentMessage, runAttempt } = await import('./engine.js')
   const verifyCandidate = () => assertUnchanged(root, workspace, expected)
+  let failure = 'Delivery check failed'
   try {
     let checked = 0
     const result = await runAttempt({
@@ -465,10 +468,11 @@ export async function recheckDelivery({ root, task, checks, workspace, expected,
         if (event.type === 'checked') log({ type: 'delivery-check-passed', check: ++checked })
       },
     })
-    if (result.checkFailure || checked !== checks.length) throw new Error('Delivery check failed')
+    if (result.checkFailure?.environment) failure = environmentMessage(result.checkFailure)
+    if (result.checkFailure || checked !== checks.length) throw new Error(failure)
   } catch {
     verifyCandidate()
-    throw new Error('Delivery check failed')
+    throw new Error(failure)
   }
   verifyCandidate()
 }
