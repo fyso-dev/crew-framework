@@ -203,6 +203,8 @@ export function buildAttempts(flows, window, rules) {
       retries: attempt.events.filter(e => e.event === 'retry').length,
       ...(handed ? {handedAt: handed.at} : {}),
       ...(attempt.base ? {base: attempt.base} : {}), ...(attempt.afterWriting ? {afterWriting: true} : {}),
+      // A later `completed` or `blocked` changes the outcome, but the stage still gave its result.
+      ...(attempt.afterWriting && attempt.events.some(e => ['succeeded', 'rejected'].includes(endOutcome(e))) ? {finished: true} : {}),
       source: {file: stop?.file ?? attempt.file, index: stop?.index ?? first.index},
       startMs: ms(startedAt) ?? 0, invalidTime,
     }
@@ -242,8 +244,6 @@ export function buildAttempts(flows, window, rules) {
 
 // ---------- base drift ----------
 
-const finished = row => row.outcome === 'succeeded' || row.outcome === 'rejected'
-
 /**
  * Why stages after the writing one ran again, against the previous finished attempt of that stage on the ticket: only the
  * base moved (another merge base, the same patch), or the work changed too. Null when no attempt was measured.
@@ -254,7 +254,7 @@ function baseDrift(all) {
   const previous = new Map()
   for (const row of all) {
     if (row.inWindow && row.outcome === 'base-refresh') drift.refreshes++
-    if (!row.afterWriting || !finished(row)) continue
+    if (!row.finished) continue
     const key = `${row.ticket}|${row.stage}`
     const before = previous.get(key)
     previous.set(key, row)

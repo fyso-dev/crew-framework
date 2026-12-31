@@ -175,6 +175,15 @@ test('insights tells the re-runs only the base caused from those where the work 
   assert.equal(result.stages.dev.firstPass.passed,1)
   assert.match(renderMarkdown(result),/## Base drift/)
   assert.ok(!Object.hasOwn(insights([event('a',1,'succeeded'),event('b',2,'succeeded')]),'baseDrift'))
+  // The last stage records `completed` and a spent return limit records `blocked` on the attempt that gave the result.
+  for (const [result,after] of [['succeeded','completed'],['rejected','blocked']]) {
+    const ended = insights([
+      event('a',2,'rejected',{mergeBase:'1',patchId:'p'}),
+      event('b',2,result,{mergeBase:'2',patchId:'p'}),
+      event('b',2,after),
+    ])
+    assert.deepEqual([ended.baseDrift.reruns,ended.baseDrift.baseOnly],[1,1],after)
+  }
 })
 
 test('without the setting nothing is asked or recorded', async t => {
