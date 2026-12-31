@@ -71,7 +71,7 @@ const projectTools = (taskStatusLabels,policy,etendo) => [
       board:object({ref:{type:'string',description:'owner/repository#number'},itemId:{type:'string',description:'GitHub Projects item ID (PVTI_...)'},type:{type:'string',enum:['Issue','PullRequest']}},['ref','itemId','type']),
       prompt:{type:'string', maxLength:1800}, model:{type:'string'}}, ['flow','task','prompt',...(policy?.requireBoard ? ['board'] : [])])},
   ...(etendo ? [{name:'crew_start_ticket',
-    description:'Start a native Factory flow for an explicit Etendo ticket. Creates or reuses its worktree and returns the existing run on repeated calls. Use only when the owner requests a launch. The plan still requires human approval.',
+    description:'Start a native Factory flow for an explicit Etendo ticket (CLI: crew start ETP-n). Creates or reuses its worktree, defaults to the project flow and repository, and returns the existing run on repeated calls. Use only when the owner requests a launch. If intake is unavailable, pass verified requirements in prompt. Project ticket policy governs plan approval.',
     inputSchema:object({ticket:ticketProperty,flow:{type:'string'},repository:{type:'string'},
       prompt:{type:'string',maxLength:1800},
       board:object({ref:{type:'string'},itemId:{type:'string'},type:{type:'string',enum:['Issue','PullRequest']}},['ref','itemId','type'])},['ticket'])}] : []),
