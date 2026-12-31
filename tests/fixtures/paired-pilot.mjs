@@ -22,9 +22,14 @@ if (live && spawnSync('codex',['login','status'],{stdio:'ignore',timeout:15000})
 }
 const experiment = randomUUID()
 const fx = planned()
-const agent = process.env.CREW_AGENT ?? 'operator'
+const agent = live ? process.env.CREW_AGENT ?? 'operator' : 'operator'
 const env = {...process.env,CREW_SESSION:process.env.CREW_SESSION ?? experiment,CREW_AGENT:agent,CREW_MODEL:model}
-if (!live) env.PATH = [join(fx.root,'bin'),process.env.PATH].join(delimiter)
+if (!live) {
+  env.PATH = [join(fx.root,'bin'),process.env.PATH].join(delimiter)
+  // The controlled trial must not depend on the role or guards of the calling session.
+  delete env.CREW_EVOLVING
+  delete env.CREW_REQUIRE_CWD_WITHIN
+}
 
 // Only this controlled input and a draft reach the worker. The validation
 // references are fixed before training and stay outside the work directory.

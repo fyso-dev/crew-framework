@@ -17,6 +17,13 @@ test('live trials require an explicit model before starting a provider', () => {
   }
 })
 
+test('the controlled pilot ignores the role and guards of the calling session', () => {
+  const env = {...process.env,CREW_AGENT:'reviewer',CREW_EVOLVING:'1',
+    CREW_REQUIRE_CWD_WITHIN:fileURLToPath(new URL('.',import.meta.url))}
+  const result = spawnSync(process.execPath,[pilot],{env,encoding:'utf8',timeout:120000})
+  assert.equal(result.status,0,result.stderr)
+})
+
 test('an external timer sees no treatment and can measure only the current trial', async t => {
   const child = spawn(process.execPath,[pilot,'--observe'],{timeout:120000})
   t.after(() => { if (child.exitCode === null) child.kill() })
