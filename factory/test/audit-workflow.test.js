@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
-const workflow = readFileSync(new URL('../.github/workflows/llmlint.yml', import.meta.url), 'utf8')
-const factory = readFileSync(new URL('../.github/workflows/tests.yml', import.meta.url), 'utf8')
+const workflow = readFileSync(new URL('../../.github/workflows/factory-llmlint.yml', import.meta.url), 'utf8')
+const factory = readFileSync(new URL('../../.github/workflows/factory-tests.yml', import.meta.url), 'utf8')
 
 test('llmlint runs on PR updates with a read-only checkout of the event head', () => {
   assert.match(workflow, /^on:\n  pull_request:\n    types: \[opened, reopened, synchronize, ready_for_review, edited\]\n\n/m)
@@ -24,15 +24,23 @@ test('llmlint invokes only the pinned model-free commands outside the checkout',
     /working-directory: \$\{\{ runner\.temp \}\}\n        env:\n          BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \}\}\n        run: \|\n([\s\S]*?)(?=^      - )/m,
   )
   const cli = 'npx --yes @llmlint/cli@0.4.31'
-  const cwd = '--cwd "$GITHUB_WORKSPACE"'
+  const cwd = '--cwd "$GITHUB_WORKSPACE/factory"'
   const base = '--diff-base "$BASE_SHA"'
   const lines = commands.trim().split('\n').map(line => line.trim())
   assert.deepEqual(lines.slice(0, -3), [
     'cd "$GITHUB_WORKSPACE"',
+    'policy_sha="$BASE_SHA"',
+    'policy_prefix=factory/',
+    '# The migration introduces the subtree and preserves this trusted historical source.',
+    'if ! git cat-file -e "$BASE_SHA:factory/llmlint.yml"; then',
+    'policy_sha=e3a44063ab50a07c4be2f450e06e4117aabaaa80',
+    'policy_prefix=',
+    'git merge-base --is-ancestor "$policy_sha" HEAD',
+    'fi',
     'for path in llmlint.yml llmlint.pr.yml oneharness.toml; do',
-    'git ls-tree "$BASE_SHA" -- "$path" | grep -Eq \'^100644 blob [0-9a-f]{40}[[:space:]]\'',
-    'rm -rf -- "$path"',
-    'git show "$BASE_SHA:$path" > "$path"',
+    'git ls-tree "$policy_sha" -- "$policy_prefix$path" | grep -Eq \'^100644 blob [0-9a-f]{40}[[:space:]]\'',
+    'rm -rf -- "factory/$path"',
+    'git show "$policy_sha:$policy_prefix$path" > "factory/$path"',
     'done',
     'cd - >/dev/null',
   ])
