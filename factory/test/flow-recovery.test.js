@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import test from 'node:test'
 import { example, flowFixture, stage } from '../test-support/flow.js'
 import * as publication from '../test-support/publication.js'
@@ -165,7 +166,7 @@ test('after a rejection only a corrected candidate goes on, through checks and r
   assert.deepEqual(f.state().flow.rejections, { revision: 1 })
 })
 
-publication.test('delivery publishes exactly the approved tree after two check rounds, and CI repair is refused', t => {
+publication.test('delivery publishes exactly the approved tree after two check rounds or a manual fix, and CI repair is refused', t => {
   const f = publication.fixture(t)
   const marker = f.json('marker', 'fail')
   // Fails only the first time, so the second round of checks approves the delivery.
@@ -188,4 +189,23 @@ if (fs.readFileSync(file, 'utf8').includes('fail')) { fs.writeFileSync(file, 'pa
   assert.equal(repair.status, 1)
   assert.match(repair.stderr, /workflow\.flow/)
   assert.equal(readFileSync(f.historyFile('flow'), 'utf8'), before)
+
+  // A rejection with nowhere to return pauses. A person corrects the worktree, and
+  // their content is what gets checked, reviewed and published, with no worker.
+  const manual = publication.fixture(t)
+  const corrected = [process.execPath, '-e', "if (require('fs').readFileSync('app.txt','utf8') !== 'corrected') process.exit(1)"]
+  const paused = manual.crew('run', manual.json('task.json', {
+    ...publication.task, checks: [corrected], delivery: publication.delivery,
+    workflow: { ...publication.task.workflow, maxAttempts: 2, flow: flow() },
+  }))
+  assert.equal(manual.state().outcome.reason, 'flow-rejected', paused.stdout + paused.stderr)
+  assert.equal(manual.state().delivery, undefined)
+  writeFileSync(join(manual.state().workspace.cwd, 'app.txt'), 'corrected')
+  const resumed = manual.crew('resume', 'flow')
+  assert.equal(resumed.status, 0, resumed.stdout + resumed.stderr)
+  const published = manual.state()
+  assert.equal(published.phase, 'review')
+  assert.equal(published.workerAttempts, 1)
+  assert.equal(manual.git('-C', manual.remote, 'rev-parse', published.delivery.pr.sha + '^{tree}'), published.outcome.candidate.tree)
+  assert.equal(manual.git('-C', manual.remote, 'show', 'refs/heads/crew/flow:app.txt'), 'corrected')
 })

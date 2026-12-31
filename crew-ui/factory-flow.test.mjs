@@ -287,7 +287,7 @@ test('a Factory stage runs the flow of .crew/factory.json unchanged, with the ap
   await p.start()
   await p.dispatch()
   const waiting = await p.offers('approve')
-  assert.match(waiting.factory.plan,/Edit the list[^]*Flujo ordenado[^]*codigo \(work\)[^]*Keep the list sorted\.[^]*revision \(review\)/)
+  assert.match(waiting.factory.plan,/Edit the list[^]*Flujo ordenado[^]*hasta 2 lanzamientos de worker[^]*codigo \(work\)[^]*Keep the list sorted\.[^]*revision \(review\)/)
   await p.decide(waiting,'approve')
   const done = await p.settle()
   assert.equal(await p.read('src/list.txt'),'base\nedited\n',done.reason)
