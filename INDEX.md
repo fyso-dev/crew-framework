@@ -12,6 +12,7 @@ Status is `live`, `experiment` (not part of the product) or `missing` (planned, 
 | `core/` | Reusable protocol, role contracts and history report | `core/INDEX.md` | live |
 | `crew-ui/` | Dashboard, scheduler, Dagu flows, autopilot, project operator, MCP and audit | `crew-ui/server.mjs` | live |
 | `factory/` | Crew Factory development core, stages and CLI | `factory/README.md` | live |
+| `changes/` | Unreleased release notes, one file per change; `tools/changelog.mjs` assembles them | `changes/README.md` | live |
 | `tools/` | Modules behind the CLI, evolution queue and standalone maintenance scripts | `tools/INDEX.md` | live |
 | `skills/` | Procedures shared by projects | `skills/INDEX.md` | live |
 | `templates/` | Prompts and flow templates that projects adapt | `templates/INDEX.md` | live |

@@ -6,6 +6,7 @@ Any project Crew manages can start and continue a **named development session** 
 crew_start_project_session    {session, agent, model, prompt}
 crew_continue_project_session {session, agent, model, session_id, prompt}
 crew_status                   {session}      # running task, resumable sessions, where each ran
+crew_wait_session             {session, session_id, timeout_s}   # one bounded wait for its end and last reply
 ```
 
 Example: role `token-saver` on session `crew-optimization` (or `CREW-IMPROVE`).
@@ -33,7 +34,7 @@ Example: role `token-saver` on session `crew-optimization` (or `CREW-IMPROVE`).
 Some session names run Crew itself (triage of sessions and locks, improving Crew documents) rather than ticket work. By default these are `crew-steward` and `crew-improve`; a project replaces the list with `"stewardSessions": ["crew-steward", "crew-improve", ...]` in `.crew/config.json` (an empty array turns the exception off). Names use the session name pattern above and may not be `ETP-n`; other entries are ignored. Matching is case-insensitive (`CREW-IMPROVE`) and the session keeps the name as given. For these names:
 
 - They always use the generic adapter from the project root, never need a ticket worktree, and win over an adapter that would claim the name.
-- Their Crew MCP runs in `steward` mode: `crew_status`, `crew_schedule_current`, `crew_schedule_new`, `crew_start_project_session` and `crew_continue_project_session`, plus, in Etendo projects, the ticket-aware `crew_status {ticket}`, `crew_read_session`, `crew_continue_session`, `crew_relocate_session` and `crew_clear_stale_task`. The page tools (`ui_*`), `crew_create_worktree` and `crew_start_session` are never offered, and the same tools are added to `--allowedTools`.
+- Their Crew MCP runs in `steward` mode: `crew_status`, `crew_schedule_current`, `crew_schedule_new`, `crew_start_project_session`, `crew_continue_project_session` and `crew_wait_session`, plus, in Etendo projects, the ticket-aware `crew_status {ticket}`, `crew_read_session`, `crew_continue_session`, `crew_relocate_session` and `crew_clear_stale_task`. The page tools (`ui_*`), `crew_create_worktree` and `crew_start_session` are never offered, and the same tools are added to `--allowedTools`.
 - They run non-interactively, so a launch passes `--settings` with `permissions.allow` for read-only commands (`git status|log|diff|show|fetch|rev-list|stash list|ls-remote|worktree list`, `gh pr view|diff|checks|list`, `gh issue view`, `jira issue view`, `rtk recall`, `ls`, `cat`, `head`, `tail`, `grep`, `find`) and a `deny` for the `find` actions that write or execute. Pushes, resets, merges and `git -C` stay unlisted, so they still fail instead of asking. The permission mode stays `acceptEdits`; nothing is bypassed.
 
 Every other name keeps the three-tool read-only MCP and no extra settings.
