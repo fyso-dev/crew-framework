@@ -78,6 +78,11 @@ no puede certificar el backend del proveedor. Esta prueba mide el recorrido
 local de Factory con esa interfaz. Quedan fuera el manejo interactivo de
 herramientas, el dashboard, los handoffs, la publicación y el merge.
 
+Un `codex login status` positivo solo verifica la sesión. Un entorno de
+solo lectura puede impedir que arranque el CLI. Los motivos del adaptador
+son diagnósticos acotados. Si una sesión queda sin confirmar, conservá el
+recibo y verificá el entorno sin copiar credenciales ni relanzar esa tarea.
+
 ## Evidencia y recuperación
 
 - `manifest.json` fija la tarea, los criterios, la semilla, el código del

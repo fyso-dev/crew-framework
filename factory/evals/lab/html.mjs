@@ -11,6 +11,16 @@ const when = time => time ? escape(time.slice(0, 19).replace('T', ' ')) + ' UTC'
 const phase = { review: 'Lista', paused: 'Pausada', failed: 'Fallida', interrupted: 'Interrumpida' }
 const review = { approved: 'Aprobó', 'changes-requested': 'Pidió cambios' }
 const actor = { plan: 'Plan', worker: 'Implementación', review: 'Revisión' }
+const reason = {
+  'provider-filesystem': 'El proveedor informó un problema de acceso al sistema de archivos.',
+  'model-unavailable': 'El modelo solicitado no estaba disponible.',
+  'transport': 'El proveedor informó un error de conexión.',
+  'authentication': 'El proveedor no pudo autenticar la sesión.',
+  'quota': 'El proveedor informó un límite de uso.',
+  'timeout': 'Se agotó el presupuesto de tiempo.',
+  'unconfirmed': 'Hay una reserva sin resultado confirmado.',
+  'delivery-unconfirmed': 'La evidencia no permite vincular la revisión con la entrega.',
+}
 const entry = (label, detail) => '<dt>' + label + '</dt><dd>' + detail + '</dd>'
 const row = (label, cells) => '<tr><th scope="row">' + label + '</th>' + cells.map(cell => '<td>' + cell + '</td>').join('') + '</tr>'
 const download = (file, data, label) => '<a download="' + file + '" href="data:application/json;charset=utf-8,' +
@@ -24,7 +34,7 @@ function comparison(pair, tests, item, multiple) {
     '</tr></thead><tbody>' + rows.map(([name, render]) => row(name, pair.map(render))).join('') + '</tbody></table>'
   const metrics = table('Métrica', [
     ['Aceptación', run => verdict(run.accepted)],
-    ['Fase de Factory', run => phase[run.phase] ?? unknown],
+    ['Fase de Factory', run => run.reason === 'not-started' ? 'Sin iniciar' : phase[run.phase] ?? unknown],
     ['Revisión final', run => review[run.reviews?.at(-1)?.verdict] ?? unknown],
     ['Tiempo total', run => value(run.elapsedMs, ' ms')],
     ['Reintentos', run => value(run.retries)],
@@ -69,8 +79,12 @@ export function html(report, results, item) {
   const same = runs[0].engine === runs[1].engine
   const first = runs.find(run => run.accepted === null)
   const scope = simulated
-    ? 'Factory ejecutó el flujo sobre Git con un proveedor simulado. La implementación y los veredictos fueron programados.'
+    ? 'La prueba usa Factory y Git con un proveedor simulado. La implementación y los veredictos están programados.'
     : 'Se solicitó Codex en modo de solo texto. Cada etapa usa una sesión efímera y recibe únicamente el contexto del caso.'
+  const detail = first
+    ? (reason[first.reason] ?? 'Falta un resultado verificable.') +
+      (runs.some(run => run.reason === 'not-started') ? ' La comparación se detuvo antes del siguiente lado.' : '')
+    : 'El control externo comparó las respuestas de cada entrega con los resultados esperados.'
   const next = !compared ? 'Revisá el recibo pendiente antes de iniciar otra tarea. Conservá la reserva para evitar un segundo despacho.' :
     !ok ? 'Revisá el primer criterio fallido y la revisión asociada. Conservá este caso como regresión.' :
     simulated ? 'Para evaluar el modelo, corré un par con inferencia autorizada y registrá cada intervención humana.' :
@@ -113,8 +127,7 @@ export function html(report, results, item) {
       <article class="panel">
         <h2>Qué se ejecutó</h2>
         <p>${scope}</p>
-        <p class="detail">${first ? 'Primera tarea sin confirmar · ' + code(first.reason) :
-          'Un control externo comparó las respuestas del servicio con los resultados esperados cuando hubo entrega.'}</p>
+        <p class="detail">${detail}</p>
       </article>
       <article class="panel accent">
         <div class="eyebrow">Aprendizaje</div>

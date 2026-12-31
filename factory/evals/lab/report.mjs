@@ -107,7 +107,7 @@ export function summary(report) {
   for (const run of report.runs) {
     const failed = Object.entries(run.checks ?? {}).filter(([, pass]) => !pass).map(([id]) => id)
     lines.push([run.arm + ' ' + run.repeat, run.commit, 'Factory ' + field(run.phase),
-      run.reason + (failed.length ? ' (' + failed.join(', ') + ')' : ''), field(run.elapsedMs) + ' ms',
+      run.reason + (failed.length ? ' (' + failed.join(', ') + ')' : ''), run.elapsedMs == null ? 'tiempo sin dato' : run.elapsedMs + ' ms',
       'reintentos ' + field(run.retries), 'intervenciones ' + field(run.interventions),
       'tokens ' + field(run.input) + '/' + field(run.output), 'USD ' + field(run.usd), run.runId].join(' · '))
   }
