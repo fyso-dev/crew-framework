@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A Crew Factory check that uses `--offline` now blocks the stage before any agent runs, and `crew start` refuses it before creating a worktree, instead of failing after the worker when a package version is missing from the cache. Checks have network: use `--prefer-offline` with npm. See [running a stage with Crew Factory](docs/flows.md#running-a-stage-with-crew-factory).
+
+- The Crew Factory Codex worker now has network access by default, also on a resumed session. `"network": false` in `task.workflow.worker` of `.crew/factory.json` disables it; a worker with network can send out whatever it can read. Runs approved earlier stay without network. See [the worker network](factory/README.md#red-del-worker).
+
 - A Crew Factory check that fails with npm's own dependency, network or authentication error now pauses the run without spending another worker attempt. **Reanudar**, or `crew resume`, repeats the checks on the same change. See [environment failures](factory/README.md#fallos-del-entorno).
 
 - A code stage of a flow can run with **Crew Factory**, the development core now shipped in `factory/`: `"engine":"factory"` in the template and `.crew/factory.json` in the project. **Flujos** shows its plan, blocks, attempts, changed files and tokens, and the person approves or rejects the plan there. Flows without the field are unchanged. It needs the `codex` command. See [running a stage with Crew Factory](docs/flows.md#running-a-stage-with-crew-factory).

@@ -22,6 +22,15 @@ export async function etendoFactoryTarget(workspace, ticket, repository) {
   return {root:worktree,worktree,cwd}
 }
 
+// Checks run with the network, and a cache alone lacks whatever a version bump brought. The shape is the core's to judge.
+function requireOnlineChecks(task, repository) {
+  const numbered = Array.isArray(task.checks) ? task.checks.map((command,i) => [i+1,command]) : []
+  for (const [name,command] of [...numbered,...Object.entries(task.workflow?.blocks?.checks ?? {})])
+    if (Array.isArray(command) && command.includes('--offline'))
+      throw Error('El control ' + name + (repository === undefined ? '' : ' de ' + repository) +
+        ' en .crew/factory.json no puede usar --offline: los controles tienen red. Con npm, usa --prefer-offline.')
+}
+
 export async function factoryPolicy(state, repository, ticket) {
   const config = await readFile(join(state,'factory.json'),'utf8').then(JSON.parse).catch(() => null)
   const policies = config?.repositories
@@ -32,6 +41,7 @@ export async function factoryPolicy(state, repository, ticket) {
       : 'Falta la política de Factory para ' + repository + ' en .crew/factory.json.')
   if (Object.hasOwn(policy.task,'delivery'))
     throw Error('.crew/factory.json no puede incluir task.delivery: el flujo publica en otra etapa.')
+  requireOnlineChecks(policy.task,repository)
   const approval = repository === undefined || !ticket || !Object.hasOwn(config.ticketOverrides ?? {},ticket)
     ? undefined : config.ticketOverrides[ticket]?.planApproval
   if (approval !== undefined && !['automatic','manual'].includes(approval))

@@ -238,13 +238,18 @@ test('a decision saved while the stage polls is never lost', async t => {
 })
 
 test('a stage that Factory cannot serve blocks before any agent runs', async t => {
+  // Complete on its own, so each row is blocked only by what it adds.
+  const scope = {allow:['src/**'],deny:[],protected:['test/**']}
   for (const [options,policy] of [
     [{flowPolicy:{strict:true,requiredEvidence:{dev:['commit']}}}],
     // Approving a plan is not a permission to publish.
     [{},{delivery:{repository:'example/demo',title:'Change'}}],
+    // Checks have network, so an offline install is refused before it can fail after the worker.
+    [{},{checks:[['true','--offline']],workflow:{mode:'supervised'}}],
+    [{},{workflow:{blocks:{maxLaunches:4,checks:{quick:['true','--offline']}}}}],
   ]) {
     const p = await project(t,options)
-    if (policy) await writeFile(join(p.state,'factory.json'),JSON.stringify({task:{scope:{allow:['src/**']},checks:[['true']],...policy}}))
+    if (policy) await writeFile(join(p.state,'factory.json'),JSON.stringify({task:{scope,checks:[['true']],...policy}}))
     await p.start()
     await p.dispatch()
     assert.equal((await p.settle()).status,'blocked')

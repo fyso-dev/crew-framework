@@ -47,6 +47,12 @@ test('native Factory start creates the ticket worktree once and pins the reposit
     return true
   })
   const options = {workspace,state,ticket,repository:'schema-forge',prompt:'Fix the behavior with a focused regression.'}
+  const offline = structuredClone(factory)
+  offline.repositories['schema-forge'].task.workflow = {blocks:{checks:{quick:['npm','ci','--offline']}}}
+  await writeFile(join(state,'factory.json'),JSON.stringify(offline))
+  await assert.rejects(startEtendoTicket(options),/control quick de schema-forge.*--prefer-offline/)
+  await assert.rejects(readFile(join(workspace,'invocations')),{code:'ENOENT'},'no worktree for a policy that cannot run')
+  await writeFile(join(state,'factory.json'),JSON.stringify(factory))
   const started = await startEtendoTicket(options)
   assert.equal(started.task,ticket)
   assert.equal(started.factoryRepository,'schema-forge')
