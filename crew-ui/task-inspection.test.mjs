@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -101,6 +102,80 @@ test('global inspection routes resolve targets and repository settings inside th
   assert.equal(invalid.status,400)
   assert.match((await invalid.json()).error,/repositories\.json/)
   assert.deepEqual((await (await post(second,'repositories','TASK-2')).json()).repositories,[])
+})
+
+test('task diff serves only the selected project and separates merge-base edits from local changes', async t => {
+  const {first,second,getEvents,post} = await fixture(t)
+  const git = (...args) => execFileSync('git',args,{cwd:first,encoding:'utf8',env:{
+    PATH:process.env.PATH,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null',
+  }}).trim()
+  const commit = message => git('-c','user.name=Fixture','-c','user.email=fixture@example.com','commit','-qm',message)
+  git('init','-q','-b','main')
+  await writeFile(join(first,'tracked.txt'),'base\n')
+  await writeFile(join(first,'staged.txt'),'base\n')
+  await writeFile(join(first,'.env'),'opaque-initial-value\n')
+  await writeFile(join(first,'.gitattributes'),'tracked.txt filter=fixture diff=fixture\n')
+  git('add','tracked.txt','staged.txt','.env','.gitattributes')
+  commit('base')
+  git('checkout','-qb','feature/TASK-1')
+  await writeFile(join(first,'tracked.txt'),'committed-branch-only\n')
+  git('add','tracked.txt')
+  commit('task changes')
+  git('checkout','-q','main')
+  await writeFile(join(first,'base-only.txt'),'new base branch only\n')
+  git('add','base-only.txt')
+  commit('base diverges')
+  git('update-ref','refs/remotes/origin/main',git('rev-parse','HEAD'))
+  git('checkout','-q','feature/TASK-1')
+  git('remote','add','origin','https://private-credential@github.com/team/app.git')
+  const head = git('rev-parse','HEAD')
+  await writeFile(join(first,'staged.txt'),'staged-only\n')
+  git('add','staged.txt')
+  const index = await readFile(join(first,'.git','index'))
+  await writeFile(join(first,'tracked.txt'),'local-only\nAPI_TOKEN=opaque-secret-value\n')
+  await writeFile(join(first,'.env'),'opaque-value-from-env-file\n')
+  await writeFile(join(first,'untracked.txt'),'untracked-file-contents\n')
+  git('config','filter.fixture.clean','touch filter-executed; cat')
+  git('config','diff.fixture.textconv','touch textconv-executed')
+  git('config','diff.external','touch external-executed')
+  await writeFile(join(first,'.crew','repositories.json'),JSON.stringify({repositories:[
+    {repo:'team/app',path:'.',base:'main'},
+    {repo:'team/missing',path:'missing',base:'main'},
+  ]}))
+  await getEvents(first)
+  assert.equal((await post(first,'diff','TASK-2')).status,404)
+  assert.equal((await post(second,'diff','TASK-1')).status,404)
+  assert.equal((await post(first,'diff','TASK-1',{origin:'https://example.com'})).status,403)
+  assert.equal((await post(first,'diff','TASK-1&base=arbitrary')).status,400)
+  const response = await post(first,'diff','TASK-1')
+  assert.equal(response.status,200)
+  const data = await response.json()
+  assert.equal(data.task,'TASK-1')
+  assert.ok(Number.isFinite(Date.parse(data.checkedAt)))
+  const [app,missing] = data.repositories
+  assert.deepEqual([app.id,app.name,app.branch,app.base,app.status],['team/app','app','feature/TASK-1','main','ready'])
+  assert.match(app.committed.patch,/^\+committed-branch-only$/m)
+  assert.doesNotMatch(app.committed.patch,/base-only|local-only|staged-only/)
+  assert.match(app.local.patch,/^\+local-only$/m)
+  assert.match(app.local.patch,/^\+staged-only$/m)
+  assert.match(app.local.patch,/API_TOKEN=\[oculto\]/)
+  assert.ok(app.local.untracked.includes('untracked.txt'))
+  assert.doesNotMatch(JSON.stringify(data),/opaque-|untracked-file-contents|private-credential|filter-executed|textconv-executed|external-executed/)
+  assert.equal(git('rev-parse','HEAD'),head)
+  assert.deepEqual(await readFile(join(first,'.git','index')),index)
+  assert.equal(missing.status,'missing')
+  assert.equal(missing.committed.patch,null)
+  assert.equal(missing.local.patch,null)
+
+  await writeFile(join(first,'tracked.txt'),'more local changes\n' + 'long local line\n'.repeat(4000))
+  const bounded = await (await post(first,'diff','TASK-1')).json()
+  assert.ok(bounded.repositories[0].local.truncated)
+  assert.ok(bounded.repositories[0].local.patch.length <= 16 * 1024)
+  git('update-ref','-d','refs/remotes/origin/main')
+  const unavailable = await (await post(first,'diff','TASK-1')).json()
+  assert.equal(unavailable.repositories[0].status,'blocked')
+  assert.match(unavailable.repositories[0].reason,/referencia local/)
+  assert.equal(unavailable.repositories[0].committed.patch,null)
 })
 
 test('published native links support independent inspections and concurrent event requests share one build', async t => {
