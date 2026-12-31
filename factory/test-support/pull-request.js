@@ -14,7 +14,7 @@ export const branch = 'feature/ETP-7-new-item'
 
 // Fake GitHub: only the two reads that starting and finishing a validation need.
 // pr.json holds the fields that differ from a normal open pull request.
-const gh = String.raw`
+export const gh = String.raw`
 const fs = require('node:fs')
 const { execFileSync } = require('node:child_process')
 const dir = process.env.FLOW_TEST
@@ -36,7 +36,7 @@ if (args.at(-1) === 'repos/owner/repo') {
 } else process.exit(1)
 `
 
-const ssh = String.raw`
+export const ssh = String.raw`
 const { spawnSync } = require('node:child_process')
 const fs = require('node:fs')
 const args = process.argv.slice(2)

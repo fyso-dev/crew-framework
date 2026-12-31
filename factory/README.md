@@ -179,6 +179,58 @@ Cuando hay varias etapas `work`, una puede terminar sin cambios. Si al llegar a 
 
 `crew resume <id>` continúa en la etapa interrumpida: `checks` y `review` no necesitan lanzamientos disponibles, y una revisión solo se repite sobre el candidato controlado: si cambió dentro del alcance, incluso si restauraste el mismo contenido, primero vuelven a correr los controles, sin worker. Un `work` interrumpido se relanza si los lanzamientos restantes alcanzan. Después de una pausa por rechazo o por `flow-attempts-exhausted`, `resume` exige que hayas cambiado el candidato dentro del alcance, y controla y revisa sin lanzar un worker ni reiniciar contadores. Lo que dejó un worker interrumpido no cuenta como ese cambio. La ejecución conserva el flujo con el que empezó aunque cambie la política. En modo `supervised`, el plan se muestra junto con el recorrido y cada instrucción completa, y `crew watch` y `crew status` indican el flujo y la etapa. `crew repair` todavía no admite ejecuciones con flujo propio.
 
+## Validar un PR existente
+
+Factory puede validar un PR abierto y, con un plan aprobado, corregirlo en su propia rama. Lo habilita `task.pullRequest` en una política confiable de `request`, que requiere `scope` y `workflow.flow` y no se combina con `delivery` ni con `workflow.blocks`.
+
+```json
+{
+  "task": {
+    "scope": { "allow": ["tools/app-shell/src/**"], "protected": ["package-lock.json"] },
+    "checks": [["npm", "ci"], ["npm", "test"]],
+    "pullRequest": {
+      "repository": "propietario/repo",
+      "push": true,
+      "commitTitle": "Feature {ticket}: Address review findings",
+      "criteria": ["El cambio cumple lo que describe el PR sin romper lo existente."]
+    },
+    "workflow": {
+      "maxAttempts": 3,
+      "flow": {
+        "name": "validar-pr",
+        "stages": [
+          { "id": "controles", "type": "checks", "onRejected": "plan-arreglo", "maxReturns": 2 },
+          { "id": "revision", "type": "review", "onRejected": "plan-arreglo", "maxReturns": 2 },
+          { "id": "plan-arreglo", "type": "plan", "when": "rejected", "next": "arreglo" },
+          { "id": "arreglo", "type": "work", "when": "rejected", "next": "controles" }
+        ]
+      }
+    }
+  }
+}
+```
+
+| Campo | Regla |
+| --- | --- |
+| `repository` | Obligatorio. Debe coincidir con el destino de publicación de `origin`. |
+| `push` | `false` por defecto: las correcciones aprobadas quedan en el worktree y en `crew patch`. |
+| `commitTitle` | Obligatorio con `push: true`. `{ticket}` se reemplaza por la primera clave `ABC-123` de la rama o del título; si no hay, el pedido no arranca. |
+| `criteria` | De 1 a 12 criterios de aceptación. |
+
+```sh
+crew request politica.json revision-12 --pull-request 12
+```
+
+El pedido no propone alcance. Lee el PR con `gh` y exige que esté abierto, que su rama sea del mismo repositorio (no un fork), que no sea la base ni la rama por defecto y que no tenga conflictos conocidos. Fija el `head`, el `mergeBase` y los archivos cambiados, y crea el worktree en la rama `crew/<id>` desde ese `head`, sin tocar tu rama ni tus worktrees. Un worker solo puede editar los archivos que el PR cambia y la política permite; un arreglo que necesite otro archivo lo decide una persona. El título y la descripción llegan a los roles como referencia y no cambian alcance, controles, flujo ni permisos.
+
+Los controles ejecutan código del PR en tu máquina. Por eso no se aceptan forks y el repositorio lo fija la política.
+
+Con un PR de origen cambian algunas reglas de los [flujos](#flujos-por-proyecto): la primera etapa es `checks` o `plan` incondicional; hay un solo `plan`, que puede ser condicional (`"when": "rejected"` con `next` a un `work` condicional) y ser el destino de `onRejected`; toda `review` necesita controles aprobados; y en `supervised` ningún `work` corre sin un plan aprobado. Un PR que pasa termina sin aprobación, worker ni commit. La revisión evalúa el PR completo, desde `mergeBase`. Si ningún hallazgo está en un archivo editable, pausa con `pr-out-of-scope` sin lanzar un worker.
+
+Al final Factory vuelve a leer el PR. Si se cerró, se mergeó o cambió su `head` o su base, pausa con `pr-changed` y no publica; si no pudo leerlo, pausa con `pr-unavailable` y `crew resume` lo reintenta. Con correcciones y `push: true` repite los controles, respeta el hook previo al envío y avanza la rama con un solo commit cuyo único padre es el `head` validado. No reescribe la historia: si la rama se movió, incluso durante el envío, no la toca. La publicación se registra antes y después del envío, así que una interrupción no duplica ni pierde el commit; `crew publish <id>` la reintenta. `crew requests <id>` agrega `pullRequest.validated` (el SHA que quedó validado) y `pullRequest.pushed`.
+
+Se valida el `head` del PR, no el resultado de mergearlo: el CI del repositorio sigue siendo un control aparte. Desde Crew, `crew start ETP-n --pull-request <n>` corre la misma validación como [etapa de un flujo](../docs/flows.md#validating-an-existing-pull-request).
+
 ## Ver el consumo
 
 Para cada intento de implementación con Claude, el detalle y el resumen usan el modelo validado que informa la sesión o el alias solicitado si ese dato falta o es inválido.

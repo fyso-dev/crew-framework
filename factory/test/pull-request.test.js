@@ -241,7 +241,7 @@ test('a pull request branch that moved is never overwritten', async t => {
     const row = f.row()
     assert.equal(row.status, 'blocked')
     assert.equal(row.pullRequest.pushed, false)
-    assert.match(f.state().publication.reason, /No se sobrescribió/)
+    assert.match(row.reason, /No se sobrescribió/)
   })
 })
 

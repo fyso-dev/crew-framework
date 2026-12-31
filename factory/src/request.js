@@ -272,7 +272,9 @@ export async function readRequests(directory, id) {
     rows.push({
       task: name, status, title: request.title ?? null, time: request.time,
       stage: checkpoint?.stage ?? null, attempt: run?.workerAttempts ?? null,
-      reason: run?.outcome?.reason ?? run?.outcome?.message ?? request.reason ?? null,
+      // Fixes that could not reach the pull request branch say why.
+      reason: (request.pullRequest && status === 'blocked' && publicationStatus(run)?.reason) ||
+        (run?.outcome?.reason ?? run?.outcome?.message ?? request.reason ?? null),
       pr: publicationStatus(run)?.url ?? null,
       ...(request.pullRequest && { pullRequest: { ...request.pullRequest } }),
       ...(id !== undefined && request.pullRequest && {

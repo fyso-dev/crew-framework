@@ -93,7 +93,7 @@ function fetchCommits(root, origin, branch, base, expected) {
       fail('no se pudieron traer las ramas del PR desde origin')
     }
     const [head, baseHead] = refs.map(ref => git(root, ['rev-parse', '--verify', ref + '^{commit}']))
-    if (head !== expected) fail('la rama del PR cambió mientras se leía. Volvé a iniciar.')
+    if (head !== expected) fail('la rama del PR cambió mientras se leía. Hay que iniciar de nuevo.')
     let mergeBase
     try {
       mergeBase = git(root, ['merge-base', head, baseHead])

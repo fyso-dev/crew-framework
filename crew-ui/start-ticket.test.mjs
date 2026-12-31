@@ -7,6 +7,7 @@ import {test} from 'node:test'
 import {fileURLToPath} from 'node:url'
 import {promisify} from 'node:util'
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
+import {pullRequestPolicy, validation} from '../factory/test-support/flow.js'
 import {startEtendoTicket} from './start-ticket.mjs'
 
 const exec = promisify(execFile)
@@ -71,4 +72,19 @@ test('native Factory start creates the ticket worktree once and pins the reposit
   assert.equal(machine.existing,true)
   assert.equal(machine.dagu.runId,started.dagu.runId)
   assert.equal(await readFile(join(workspace,'invocations'),'utf8'),ticket + '\n')
+
+  // Validating a pull request has its own policy, and the run keeps the number.
+  await assert.rejects(crew(workspace,'start',ticket,'--pull-request','7'),/already has a flow run/)
+  await assert.rejects(crew(workspace,'start','ETP-1235','--repo','core','--pull-request','0'),/Usage: crew start/)
+  await assert.rejects(crew(workspace,'start','ETP-1235','--repo','core','--pull-request','7'),
+    /política de pull request de Factory para core/)
+  assert.equal(await readFile(join(workspace,'invocations'),'utf8'),ticket + '\n','no worktree without the policy')
+  factory.repositories.core = {...factory.repositories.core,pullRequest:{task:{scope:{allow:['src/**'],protected:['package.json']},
+    checks:[['true']],pullRequest:pullRequestPolicy(),workflow:{maxAttempts:3,flow:validation()}}}}
+  await writeFile(join(state,'factory.json'),JSON.stringify(factory))
+  const validating = JSON.parse((await crew(workspace,'start','--json','ETP-1235','--repo','core','--pull-request','7')).stdout)
+  assert.equal(validating.pullRequest,7)
+  assert.equal(validating.factoryRepository,'core')
+  await assert.rejects(crew(workspace,'start','ETP-1235','--pull-request','8'),/already has a flow run/)
+  assert.equal(JSON.parse((await crew(workspace,'start','--json','ETP-1235')).stdout).pullRequest,7)
 })

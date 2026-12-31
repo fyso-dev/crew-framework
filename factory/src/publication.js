@@ -121,7 +121,7 @@ async function publishFixes({ root, state, store, log }) {
   } catch (error) {
     record(state, store, log, {
       stage: 'failed', status: 'blocked', ci: 'none',
-      reason: error.message + ' Usá crew publish ' + state.task.id,
+      reason: error.message + ' Reintento: crew publish ' + state.task.id,
     })
     return 1
   }
