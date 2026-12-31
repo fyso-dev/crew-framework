@@ -118,6 +118,18 @@ function checkedHandoff(data) {
   return data
 }
 
+// Which return of the task this one would be, by the project's `retry` policy.
+const returnAttempt = (entries, retry) => 1 + entries.filter(item => retry.from.includes(item.from) &&
+  (item.requested ?? item.status) === retry.to).length
+
+/** Whether `retry.limit` would escalate a return from `from` to `to` instead of allowing it. */
+export async function returnLimitReached(state, session, from, to) {
+  const {taskRetry:retry} = await readWorkflow(state)
+  if (!retry || !retry.from.includes(from) || retry.to !== to) return false
+  const task = (await taskOwners(state)).key(session)
+  return returnAttempt((await load(state)).history.get(task) ?? [], retry) >= retry.limit
+}
+
 export async function setTaskStatus(state, session, status, handoff, attempt) {
   const note = checkedHandoff(handoff)
   if (typeof session !== 'string' || !identityPattern.test(session) || !valid(status))
@@ -140,9 +152,9 @@ export async function setTaskStatus(state, session, status, handoff, attempt) {
     const entries = history.get(task) ?? []
     const entry = {...note, session, at:new Date().toISOString(), from:current, status}
     if (retry && retry.from.includes(current) && status === retry.to) {
-      entry.attempt = 1 + entries.filter(item => retry.from.includes(item.from) &&
-        (item.requested ?? item.status) === retry.to).length
-      if (entry.attempt >= retry.limit) {
+      entry.attempt = returnAttempt(entries, retry)
+      // A flow's small-fix round (#98) is the one return let through past the limit.
+      if (entry.attempt >= retry.limit && !attempt?.smallFix) {
         entry.requested = status
         entry.status = status = retry.escalate
         entry.blocker = 'Se alcanzó el límite de devoluciones (' + retry.limit + '). ' + (note.blocker ?? '')

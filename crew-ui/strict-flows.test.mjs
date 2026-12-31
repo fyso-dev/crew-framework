@@ -92,7 +92,7 @@ async function fixture(t, stages = steps, after = []) {
   const calls = []
   const view = async () => (await flowViews(state))[0]
   const status = async () => (await taskView(state,[task])).taskStatuses[task]
-  const tick = async (modify = () => {}, result = 'OK') => {
+  const tick = async (modify = () => {}, result = 'OK', declared = '') => {
     await runDue({state,now:() => Date.now()+5000,identity:async () => ({started:'fixture'}),
       dispatch:async job => {
         const {agent,session} = job.target
@@ -106,7 +106,7 @@ async function fixture(t, stages = steps, after = []) {
         const data = {head,summary:'Verified '+stage,...evidence[stage]}
         modify(data)
         await writeFile(join(state,'operator-chat',session+'-'+sessionId+'.log'),
-          'CREW_EVIDENCE: '+JSON.stringify(data)+'\nCREW_RESULT: '+result+'\n')
+          declared+'CREW_EVIDENCE: '+JSON.stringify(data)+'\nCREW_RESULT: '+result+'\n')
         return {session,sessionId,pid}
       }})
     await advanceFlows(state)
@@ -297,6 +297,23 @@ test('uncertain board edits are verified without writing or dispatching twice', 
   await p.tick()
   assert.deepEqual(p.calls,['dev'])
   assert.deepEqual((await p.remote()).edits,['Review'])
+})
+
+test('a strict flow reads a small-fix line before the evidence and needs no authorization', async t => {
+  const p = await fixture(t,steps.map(step => step.status === 'review' ? {...step,smallFixes:1} : step))
+  await startFlow(p.options)
+  const rejected = data => { data.verdict = 'rejected'; data.summary = 'One lint finding' }
+  const line = 'CREW_SMALL_FIX: [{"rule":"no-unused-vars","file":"a.js","fix":"Remove it"}]\n'
+  await p.tick()
+  await p.tick(rejected,'REJECTED')
+  await p.tick()
+  const returned = await p.tick(rejected,'REJECTED',line)
+  assert.equal(returned.status,'queued',returned.reason)
+  assert.equal(returned.step,1)
+  assert.equal(returned.returnLimitReached,false)
+  assert.equal(await p.status(),'dev')
+  await p.tick()
+  assert.equal((await p.tick()).step,3)
 })
 
 test('return limit requires a scoped, single-use supervisor authorization', async t => {

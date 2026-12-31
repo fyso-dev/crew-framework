@@ -53,7 +53,7 @@ export function planStageProblem(steps) {
 }
 
 const options = ['extends', 'stages', 'steps', 'plan', 'after']
-const fields = ['agent', 'instruction', 'append', 'retryable', 'onRejected', 'maxReturns', 'interactive', 'model', 'engine', 'plan']
+const fields = ['agent', 'instruction', 'append', 'retryable', 'onRejected', 'maxReturns', 'smallFixes', 'interactive', 'model', 'engine', 'plan']
 
 const validPlan = plan => typeof plan === 'string' && plan.length <= 200 && !/[\u0000-\u001f\u007f\\]|^[A-Za-z]:/.test(plan) &&
   plan.split('/').every(part => part && part !== '.' && part !== '..') && !/[{}]/.test(plan.replaceAll('{task}', ''))

@@ -131,7 +131,8 @@ function flowAudit(item) {
   for (const event of events) {
     const row = element('li');
     const after = event.event.startsWith('completion-');
-    const label = after ? completionStates[event.event.slice('completion-'.length)] : labels[event.event];
+    const label = after ? completionStates[event.event.slice('completion-'.length)]
+      : event.smallFix ? 'Rechazado · vuelve por última vez para ajustes menores' : labels[event.event];
     row.append(element('small',[flowDate(event.at),event.session,event.source].filter(Boolean).join(' · ')),
       element('strong',label ?? event.event),after ? ' · Acción posterior · ' + (completionNames[event.agent] ?? event.agent)
         : ' · Paso ' + event.step + ' · ' + event.agent);

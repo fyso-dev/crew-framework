@@ -14,7 +14,8 @@ import { ciPullMerged, isCiWait, parseCiWait, pollCiWait, verifyCiHead } from '.
 import { daguComplete, policyFor, stageModel, usesDagu, validHumanResume, verifyFlowCheckpoint, verifyReservedJob, waitingDagu, withTaskClaim } from './flow-policy.mjs'
 import { redact } from './redact.mjs'
 import { developmentRoles, uuidPattern, identityPattern, maxText, modelPattern, readFlowLaunchRecord, readLaunchRecord, writeJson } from './operator.mjs'
-import { readWorkflow, setTaskStatus, taskView } from './task-status.mjs'
+import { readWorkflow, returnLimitReached, setTaskStatus, taskView } from './task-status.mjs'
+import { smallFixOffer, smallFixRefused, smallFixSection, smallFixUsed, takeSmallFix } from './small-fix.mjs'
 import { claudeProjectsRoot, launchTarget, nativeTranscript } from './placement.mjs'
 import { classifyLock } from './task-locks.mjs'
 import { approvalPrompt, auditDecision, parseApproval, staleHead, verifyApprovalGrant, verifyRequest } from './approvals.mjs'
@@ -48,8 +49,8 @@ const read = async path => {
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('Invalid flow data')
   return data
 }
-const publicStep = ({status, agent, retryable = true, onRejected, maxReturns = 1, interactive, model, engine, plan}) =>
-  ({status, agent, retryable, ...(onRejected ? {onRejected} : {}), maxReturns, ...(interactive ? {interactive:true} : {}), ...(model === undefined ? {} : {model}), ...(engine === undefined ? {} : {engine}), ...(plan ? {plan:true} : {})})
+const publicStep = ({status, agent, retryable = true, onRejected, maxReturns = 1, smallFixes, interactive, model, engine, plan}) =>
+  ({status, agent, retryable, ...(onRejected ? {onRejected} : {}), maxReturns, ...(smallFixes === undefined ? {} : {smallFixes}),...(interactive ? {interactive:true} : {}), ...(model === undefined ? {} : {model}), ...(engine === undefined ? {} : {engine}), ...(plan ? {plan:true} : {})})
 // An instruction a project writes has at most 500 characters. An extension may add one to the standard one.
 const ownInstruction = 500, combinedInstruction = 1001
 
@@ -177,7 +178,9 @@ function shape(flow, steps, limit = ownInstruction) {
   if (!name(flow) || !Array.isArray(steps) || !steps.length || steps.length > 12 ||
       steps.some((s,i) => !s || typeof s !== 'object' || !name(s.agent) || !name(s.status) ||
         ['unset','done','merge','merged','blocked'].includes(s.status) ||
-        Object.keys(s).some(k => !['agent','status','instruction','retryable','onRejected','maxReturns','interactive','model','engine','plan'].includes(k)) ||
+        Object.keys(s).some(k => !['agent','status','instruction','retryable','onRejected','maxReturns','smallFixes','interactive','model','engine','plan'].includes(k)) ||
+        (s.smallFixes !== undefined && (!Number.isInteger(s.smallFixes) || s.smallFixes < 1 || s.smallFixes > 5 ||
+          s.onRejected === undefined)) ||
         // Factory runs its own planner, writer and reviewer, so a model or a conversation of the stage would be ignored.
         (s.engine !== undefined && (s.engine !== 'factory' || s.interactive || s.model !== undefined || s.agent === 'supervisor')) ||
         (s.interactive !== undefined && typeof s.interactive !== 'boolean') ||
@@ -502,6 +505,8 @@ function stagePrompt(run,handoff = '',retry = false,grant = null,ciResume = null
       (evidenceFields(run).includes('verdict') ? ' Use verdict="rejected".' : ' Omit verdict.') +
       (evidenceFields(run).includes('tests') ? ' Set tests to "passed" or "failed".' : '') + ' Missing evidence: BLOCKED.',
     run.policy?.strict && !interactive && evidenceExample(run),
+    smallFixOffer(run),
+    smallFixSection(run),
   ].filter(Boolean)
   const stagePlan = followsPlan(run) && run.stagePlan ? pointedStagePlan(run) : ''
   let taskSections = [
@@ -600,7 +605,10 @@ async function enqueue(state,run,handoff = '',retry = false,returningFrom = null
     // The task claim prevents verification and launch until publication and
     // the conditional local transition have both succeeded.
     if (!retry) {
-      const result = await setTaskStatus(state,task,status,note,{flowTask:task,attemptId:run.jobId,expectedStatus:current})
+      // The one return of a small-fix round is recorded and counted like any other, but not escalated.
+      const smallFix = returningFrom?.smallFix && returningFrom.smallFix.attemptId === returningFrom.jobId
+      const result = await setTaskStatus(state,task,status,note,
+        {flowTask:task,attemptId:run.jobId,expectedStatus:current,...(smallFix ? {smallFix:true} : {})})
       if (result.status !== status) return stop(state,run,'Workflow redirected the stage')
     }
   } catch (error) {
@@ -1414,6 +1422,10 @@ async function acceptOutput(state,run,receipt) {
   // strict policy, the same verdict every time is that verdict, and the report is what follows the one before.
   output = output.reduce((reports,line) => line === last ? [...reports,[]] : (reports.at(-1).push(line),reports),[[]])
     .findLast(report => report.some(part => part.trim())) ?? []
+  // A declared small-fix line is read here and is never part of the handoff or the evidence.
+  const {smallFixes} = steps[step-1]
+  const declared = smallFixes && last === 'CREW_RESULT: REJECTED' ? takeSmallFix(output,smallFixes) : null
+  if (declared) output = declared.output
   if ((await taskView(state,[task])).taskStatuses[task] !== status) return stop(state, run, 'Task status changed')
   if (planned?.problem) return stop(state,run,planned.problem,true)
   const grant = run.grant
@@ -1488,7 +1500,7 @@ async function acceptOutput(state,run,receipt) {
     try { run.stagePlan = await saveStagePlan(state,run,planned.plan) }
     catch { return stop(state,run,unsavedStagePlan,true) }
   }
-  return finishStage(state,run,last)
+  return finishStage(state,run,last,false,declared)
 }
 
 async function registerCiWait(state,run,output,last,launch,exit) {
@@ -2147,7 +2159,7 @@ export async function relaunchFlow({state,task,runId,from = 1,instruction,source
       refuse('The project does not allow the task to move to that stage')
     const next = {...run,step:from,handoff,reason:'',retryAllowed:false}
     // mergedOutside (#168) would end the flow after one stage.
-    for (const field of ['jobId','sessionId','blockedReport','needsApproval','ownerFeedback','stop','mergedOutside'])
+    for (const field of ['jobId','sessionId','blockedReport','needsApproval','ownerFeedback','stop','mergedOutside','smallFix'])
       delete next[field]
     if (from < run.step) delete next.evidence
     const planned = run.steps.findIndex(step => step.plan)
@@ -2190,7 +2202,36 @@ export async function relaunchFlow({state,task,runId,from = 1,instruction,source
   }))
 }
 
-async function finishStage(state,run,last,ownerRejected = false) {
+// Every stage of the round must be able to receive the findings.
+function smallFixFits(run,from,to) {
+  return run.steps.slice(from - 1,to).every((stage,index) => {
+    const staged = {...run,step:from + index}
+    // Crew Factory takes at most 4000 characters of request (factory-stage.mjs).
+    if (stage.engine === 'factory' &&
+        [run.prompt,stage.instruction,instructionSection(run),smallFixSection(staged)].filter(Boolean).join('\n\n').length > 4000)
+      return false
+    try { stagePrompt(staged,run.handoff) }
+    catch (error) {
+      if (error.code !== 'prompt_size') throw error
+      return false
+    }
+    return true
+  })
+}
+
+// Grants the one last return of #98. It marks the rejection just recorded, which is also what spends the round.
+function grantSmallFix(run,next,findings) {
+  if (!findings || !run.handoff || smallFixUsed(run)) return false
+  const rejection = run.timeline.at(-1)
+  run.smallFix = {attemptId:run.jobId,step:run.step,findings}
+  rejection.smallFix = findings.length
+  if (smallFixFits(run,next,run.step)) return true
+  delete run.smallFix
+  delete rejection.smallFix
+  return false
+}
+
+async function finishStage(state,run,last,ownerRejected = false,declared = null) {
   const {task,steps,step} = run
   delete run.needsApproval
   delete run.blockedReport
@@ -2203,18 +2244,27 @@ async function finishStage(state,run,last,ownerRejected = false) {
     // A project may share one rejection budget across several stages. Stop
     // before reserving the return so the supervisor can retry the rejected step.
     const rule = run.returnRule
+    let exhausted = false
     if (rule && rule.from.includes(stage.status) && stage.onRejected === rule.to) {
       const rejected = sinceRelaunch(run).filter(event => event.event === 'rejected' &&
         rule.from.includes(steps[event.step-1]?.status) && steps[event.step-1]?.onRejected === rule.to)
-      if (rejected.length >= rule.limit) return stop(state,run,'Return limit reached',true)
+      exhausted = rejected.length >= rule.limit
     }
     const returns = sinceRelaunch(run).filter(e => e.event === 'returned' && e.step === step).length
-    if (returns >= (stage.maxReturns ?? 1)) return stop(state, run, 'Return limit reached', true)
-    if (!run.handoff) return stop(state, run, 'Missing rejection evidence', true)
+    exhausted ||= returns >= (stage.maxReturns ?? 1)
     next = steps.findIndex(s => s.status === stage.onRejected) + 1
+    // The project's own `retry.limit` counts the task history and would escalate the return.
+    const escalates = !exhausted && stage.smallFixes &&
+      await returnLimitReached(state,task,stage.status,stage.onRejected)
+    const granted = (exhausted || escalates) && !ownerRejected && next > 0 && next < step &&
+      grantSmallFix(run,next,declared?.findings)
+    if (exhausted && !granted)
+      return stop(state,run,'Return limit reached',true,declared?.given ? smallFixRefused : undefined)
+    if (!run.handoff) return stop(state, run, 'Missing rejection evidence', true)
     if (!next || next >= step) return stop(state, run, 'Invalid return target')
   } else {
     record(run, 'succeeded')
+    if (run.smallFix?.step === step) delete run.smallFix
   }
   if (usesDagu(run)) {
     await validate(dirname(state),state,run.flow,steps)
