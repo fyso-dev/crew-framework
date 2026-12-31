@@ -55,6 +55,7 @@ import { actionable, idPattern as humanActionId, publicAction, publicQueue, summ
 import { copyCliPrefix, manualCommand, openHumanActionTerminal, TerminalUnavailable } from './human-action-terminal.mjs'
 import { decideHumanActionInBrowser, retryHumanAction, reviewHumanAction } from './human-action-web.mjs'
 import { authenticateHumanBrowser, issueHumanBrowserSession } from './human-action-browser.mjs'
+import { flowReason } from './ticket-status.mjs'
 import { autopilotStatus, kickAutopilot, requestContinue, setSwitch, startAutopilot } from './autopilot.mjs'
 import { currentActor } from './human-action-store.mjs'
 import { decisionListPath, decisionListSelector, listHumanActionDecisions } from './human-action-decisions.mjs'
@@ -1060,7 +1061,8 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     const boardDecision = req.url === '/board-decision'
     const boardRefresh = req.url === '/board-refresh'
     const factoryDecision = req.url === '/flow-factory'
-    const humanDecision = approval || boardDecision || factoryDecision
+    const flowHalt = req.url === '/flow-stop' || req.url === '/flow-relaunch'
+    const humanDecision = approval || boardDecision || factoryDecision || flowHalt
     if (humanDecision || boardRefresh || req.url === '/scheduler-control' || req.url === '/flow-retry' || req.url === '/flow-discard' || req.url === '/task-status' || req.url === '/project-sessions' || req.url === '/project-sessions/start' || req.url === '/session-archive/archive' || req.url === '/session-archive/restore' ||
         req.url === '/session-archive/archive-uuid' || req.url === '/session-archive/restore-uuid') {
       const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
@@ -1162,6 +1164,26 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
             return json(400, {error:'Pedido, intento, comentario o decisión inválidos.'})
           try { return json(200, await flowApi.decideFactory({state,task,attemptId,id,digest,decision,comment,person:person?.user})) }
           catch { return json(409, {error:'No se pudo registrar la decisión. Revisa si cambió el plan o la etapa.'}) }
+        }
+        // A person stops an unfinished flow, or relaunches a stopped one with their instructions.
+        if (flowHalt) {
+          const relaunch = req.url === '/flow-relaunch'
+          if (!body || typeof body !== 'object' || Array.isArray(body) ||
+              Object.keys(body).some(key => !['task','runId',...(relaunch ? ['from','instruction'] : [])].includes(key)) ||
+              typeof body.task !== 'string' || !identityPattern.test(body.task) ||
+              typeof body.runId !== 'string' || !body.runId || body.runId.length > 100 ||
+              (relaunch && (!Number.isSafeInteger(body.from) || typeof body.instruction !== 'string')))
+            return json(400, {error:'Pedido inválido.'})
+          const {task,runId,from,instruction} = body
+          try {
+            const {status,reason} = await (relaunch ?
+              flowApi.relaunchFlow({state,task,runId,from,instruction,source:'local-ui',person:person?.user}) :
+              flowApi.stopFlow({state,task,runId,source:'local-ui',person:person?.user}))
+            return json(200, {task,status,...(reason ? {reason:flowReason(reason)} : {})})
+          } catch (error) {
+            return json(error.status ?? 409, {error:designMessage(error.message,
+              'No se pudo ' + (relaunch ? 'relanzar' : 'detener') + ' el flujo. Actualiza y vuelve a intentar.')})
+          }
         }
         if (req.url === '/flow-retry') {
           if (!body || typeof body !== 'object' || Array.isArray(body) ||

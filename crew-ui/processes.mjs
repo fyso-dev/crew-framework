@@ -33,6 +33,17 @@ export async function processesForSession(sessionId, own = process.pid) {
   } catch { return [] }
 }
 
+/** The live processes of a process group, as {pid, started, command}. Empty when they cannot be listed. */
+export async function groupProcesses(group) {
+  try {
+    const {stdout} = await run('ps', ['-axo', 'pid=,pgid='], {env:psEnv, maxBuffer:8 << 20})
+    const pids = stdout.split('\n').map(line => line.trim().split(/\s+/).map(Number))
+      .filter(([pid, pgid]) => pgid === group && pid > 1).map(([pid]) => pid)
+    const found = await Promise.all(pids.map(async pid => ({pid, ...await processIdentity(pid)})))
+    return found.filter(item => item.command)
+  } catch { return [] }
+}
+
 /**
  * Stops exactly the recorded process: SIGTERM, then SIGKILL after a grace period. The identity is re-verified before
  * every signal, so a process that exited (and a pid that was reused) in between is never signalled.
@@ -54,4 +65,19 @@ export async function stopRecordedProcess(record, {graceMs = 10000, pollMs = 100
     }
   }
   return {state:'still_running', signals}
+}
+
+/** True only when the recorded runner and every process of its group are proven gone. Signals nothing. */
+export async function processGone({pid,started}, {identity = processIdentity, kill = process.kill} = {}) {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return false
+  // A pid is not reused while its process group has members. So a process with this pid that started at another
+  // time proves that the recorded runner is gone, and its group with it.
+  const live = await identity(pid)
+  if (live && started) return live.started !== started
+  // The runner leads its own process group, and a background command it started can outlive it.
+  try { kill(-pid,0); return false }
+  catch (error) { if (error.code !== 'ESRCH') return false }
+  try { kill(pid,0) }
+  catch (error) { return error.code === 'ESRCH' }
+  return false
 }

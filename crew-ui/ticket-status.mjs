@@ -3,8 +3,10 @@
 import { isConversationActivity } from './conversations.mjs'
 
 export const flowStates = {starting:'Iniciando',advancing:'Avanzando',approval:'Por aprobar','waiting-human':'Espera tu respuesta',
-  queued:'En cola',running:'En curso','waiting-ci':'Esperando CI',blocked:'Bloqueado',completed:'Completado'}
-export const flowTones = {approval:'warn','waiting-human':'warn','waiting-ci':'warn',blocked:'down',running:'live',completed:'ok'}
+  queued:'En cola',running:'En curso','waiting-ci':'Esperando CI',blocked:'Bloqueado',completed:'Completado',
+  stopping:'Deteniendo',stopped:'Detenida'}
+export const flowTones = {approval:'warn','waiting-human':'warn','waiting-ci':'warn',blocked:'down',running:'live',completed:'ok',
+  stopping:'warn',stopped:'warn'}
 
 const statusOf = (code, label, tone = '', attention = false) => ({code, label, tone, attention})
 const namedStatus = (code, attention = false) => statusOf(code,
@@ -22,6 +24,8 @@ export const stageResult = (timeline, sessionId) => stageResults(timeline).get(s
 
 /** What needs the person wins over the flow, and the flow over the local task and its processes. */
 export function ticketStatus({flow, locks = [], queue, taskStatus, taskLabel, steps = [], autopilot}) {
+  // A person stopped it: that comes first, whatever the autopilot had listed.
+  if (['stopping','stopped'].includes(flow?.status)) return namedStatus(flow.status,true)
   // What the autopilot will take, at its position. A stopped flow it resumes by itself does not need a person.
   const position = autopilot?.position && (!flow || ['blocked','completed','discarded'].includes(flow.status)) ? autopilot.position : 0
   if (['approval','waiting-human'].includes(flow?.status) || flow?.status === 'blocked' && !position) return namedStatus(flow.status,true)
@@ -130,6 +134,23 @@ export const flowReasons = {
   'Approval prompt too large. No grant issued.':'Las instrucciones con la autorización superan el tamaño permitido. No se autorizó.',
   'Could not read the stage output':'No se pudo leer la salida del paso.',
   'Fresh approval required':'Hace falta una nueva aprobación.',
+  'Invalid or stale stop':'El flujo cambió. Actualiza y vuelve a intentar.',
+  'Invalid or stale relaunch':'El flujo cambió. Actualiza y vuelve a intentar.',
+  'This flow was already relaunched with these instructions from another stage':
+    'Este flujo ya se relanzó con esas indicaciones desde otra etapa.',
+  'The unblock job of the autopilot is still working on this task. Try again when it ends.':
+    'El piloto automático todavía está destrabando esta tarea. Vuelve a intentar cuando termine.',
+  'Only an unfinished flow can be stopped':'Solo se puede detener un flujo sin terminar.',
+  'Only a stopped flow can be relaunched':'Solo se puede relanzar un flujo detenido.',
+  'Only a Dagu flow can be relaunched':'Este flujo no se puede relanzar. Descártalo y vuelve a iniciarlo.',
+  'A relaunch starts from a stage the flow had reached':'Elige una etapa a la que el flujo ya haya llegado.',
+  'The project does not allow the task to move to that stage':'El proyecto no permite volver la tarea a esa etapa.',
+  'The instructions do not fit beside the request of this task. Shorten them.':'Las indicaciones no caben junto al pedido de esta tarea. Acórtalas.',
+  'A flow linked to GitHub Projects is relaunched only from the stage where it stopped, once its item is synchronized':
+    'Un flujo vinculado a GitHub Projects solo se relanza desde la etapa donde se detuvo, con su tarjeta sincronizada.',
+  'Write the instructions for the relaunch':'Escribe las indicaciones para el relanzamiento.',
+  'The instructions hold control characters':'Las indicaciones contienen caracteres no permitidos.',
+  'The instructions are longer than 1500 bytes':'Las indicaciones superan el límite de 1500 bytes. Acórtalas.',
   'Invalid approval grant':'La autorización entregada al paso es inválida.',
   'Could not verify stage or transition':'No se pudo verificar el paso ni la transición.',
   'Dispatch uncertain. Verify manually.':'No se sabe si el paso se inició. Verifícalo a mano.',
@@ -140,9 +161,28 @@ export const flowReasons = {
   'Dispatch uncertain':'No se sabe si la ejecución se inició.',
   'Dispatch did not succeed':'No se pudo iniciar la ejecución.',
 }
+// Why a stop is not proven yet. Several can apply at once, so each is replaced where it appears.
+const stopProblems = [
+  [/Processes remain in process group (\d+) and Crew cannot prove they belong to this flow\. None was signalled\./,
+    'Quedan procesos en el grupo $1 y Crew no puede comprobar que sean de este flujo. No se envió ninguna señal.'],
+  [/Crew could not signal process group (\d+)/, 'Crew no pudo enviar la señal al grupo de procesos $1.'],
+  [/Process group (\d+) is still running after SIGKILL/, 'El grupo de procesos $1 sigue en ejecución aun después de forzar su cierre.'],
+  [/The session lock of the agent is still held/, 'El bloqueo de la sesión del agente sigue tomado.'],
+  [/Another process still uses the agent conversation \(pid ([\d, ]+)\) and Crew cannot prove it belongs to this flow/,
+    'Otro proceso sigue usando la conversación del agente (pid $1) y Crew no puede comprobar que sea de este flujo.'],
+  [/Crew could not cancel the pending job/, 'Crew no pudo cancelar el trabajo pendiente.'],
+  [/The unblock job of the autopilot is still unfinished/,
+    'El trabajo del piloto automático que destraba la tarea no terminó.'],
+  [/The agent ended but processes it started are still running: (.+?)\. Crew cannot prove they belong to this flow and signalled none of them\. End them and the stop completes\./,
+    'El agente terminó, pero siguen en ejecución procesos que dejó: $1. Crew no puede comprobar que sean de este flujo y no les envió ninguna señal. Termínalos y la detención se completa sola.'],
+  [/Crew could not end the Dagu run/, 'Crew no pudo terminar la ejecución de Dagu.'],
+  [/Dagu is unavailable\. Crew ends the run when it answers\./, 'Dagu no responde. Crew termina la ejecución cuando responda.'],
+]
 // Reasons are untrusted text: an unknown one is returned as recorded, for the caller to render as text.
 export function flowReason(reason) {
   if (Object.hasOwn(flowReasons,reason)) return flowReasons[reason]
+  const stopping = stopProblems.reduce((text,[pattern,worded]) => text.replace(pattern,worded), String(reason))
+  if (stopping !== String(reason)) return stopping
   // The one reason that names a file.
   const lost = /^The saved copy of the published issue is missing or damaged\. Restore ([^\n]+)$/.exec(reason)
   return lost ? 'Falta la copia del ticket publicado que guarda Crew, o está dañada, y issue.md ya no conserva ese texto. Restaura ' +
@@ -195,8 +235,12 @@ export function ticketNotice({flow, locks = [], queue, taskStatus, stageName}) {
   }
   if (queue?.status === 'waiting') add('warn', 'Requiere intervención', queue.note || noReason)
   if (!flow && needsPerson(taskStatus)) stopped(taskStatus, flowCause({status:taskStatus}))
+  const halted = flow?.status === 'stopping' || flow?.status === 'stopped'
+  if (halted) add('warn', flowStates[flow.status], flow.status === 'stopped'
+    ? 'Los archivos de la tarea se quedan como están. Puedes relanzarla con indicaciones o descartarla.'
+    : flow.reason ? flowReason(flow.reason) : 'Crew está comprobando que el agente terminó.')
   // A waiting design has its own panel with the question.
-  if (flow && !needsPerson(flow.status) && flow.status !== 'waiting-human') {
+  if (flow && !halted && !needsPerson(flow.status) && flow.status !== 'waiting-human') {
     const title = Object.hasOwn(flowStates,flow.status) ? flowStates[flow.status] : flow.status
     if (flow.reason) add('quiet', title, flowReason(flow.reason))
     else if (flow.status === 'waiting-ci') add('quiet', title,
