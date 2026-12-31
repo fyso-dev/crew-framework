@@ -52,7 +52,9 @@ Only the owner can run or reject a proposal. Do not launch the decision command,
 
 ## What the Crew MCP actually exposes
 
-Use the live `tools/list` and the current human grant together. No listed Crew method merges a PR or writes an issue tracker or project board.
+Use the live `tools/list` and the current human grant together. Creating an issue with `crew_new_task` requires a direct request from the owner. The operator has no MCP tool for merging a PR or moving a board card.
+
+Follow the [operator handoff guide](../../docs/operator-chat.md#global-operator) on every global turn, including replies. Global coordinates across tasks and delegates individual questions to the corresponding ticket thread. The [task operator](../../docs/operator-chat.md#task-operator) uses `crew_status({})` for that task and returns evidence and the next step. A delegated turn cannot grant approval.
 
 For an audit, see the [supervisor procedure](../../docs/audit.md#steward-and-the-supervisor). Verified project-wide operators and Steward can inspect the optional `audit` field of `crew_status({})`. Read the latest attempt and its reason first. Confirm the last complete report's date, revision, coverage and source binding, then check the original evidence. A matching SHA alone leaves local edits unverified. A bound development supervisor keeps its task scope. Leave a finding open until the relevant check and independent review have been verified on the new revision.
 

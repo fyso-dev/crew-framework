@@ -106,6 +106,7 @@ function installedCrew(t) {
       'crew-ui/etendo-flow-proof.mjs',
       'docs/dagu.md',
       'docs/flows.md',
+      'docs/operator-chat.md',
       'docs/roles.md',
       'tools/roles-import.mjs',
       'crew-ui/factory-stage.mjs',
