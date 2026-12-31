@@ -21,9 +21,10 @@ Uso: crew [-C <ruta>] <comando>
   projects inbox <proyectos.json> [--once]  Sincronizar bases y procesar inboxes en serie
   projects status <proyectos.json> [--json]  Leer el estado local de todos los proyectos
   run <tarea.json>   Ejecutar una tarea local de confianza desde HEAD
-  request <proyecto.json> <id> <objetivo>  Pedir una tarea en texto libre
+  request <proyecto.json> <id> <objetivo> [--allow-auto]  Pedir una tarea en texto libre
                      Un agente propone archivos y criterios dentro de task.scope
-                     Siempre espera que una persona apruebe con crew approve <id>
+                     Espera aprobación con crew approve <id>
+                     --allow-auto permite avanzar si la política fija workflow.mode en auto
                      Con - como objetivo, lo lee de la entrada estándar
   requests [id]      Leer en JSON los pedidos, su avance y la próxima acción, para otra interfaz
   patch <id>         Imprimir el parche del cambio revisado de un pedido, para git apply
@@ -112,11 +113,12 @@ async function main(args) {
   }
   const arity = new Map([
     ['run', [2]], ['status', [1]], ['usage', [1, 2, 3, 4]], ['watch', [1, 2, 3]], ['monitor', [1, 2]], ['pause', [2]],
-    ['request', [4]], ['requests', [1, 2]], ['patch', [2]], ['mcp', [2]], ['inbox', [2, 3]], ['queue', [2, 3, 4]], ['steer', [3]], ['resume', [2]], ['approve', [2]], ['reject', [2]], ['publish', [2]], ['repair', [2, 3]], ['diff', [2]],
+    ['request', [4, 5]], ['requests', [1, 2]], ['patch', [2]], ['mcp', [2]], ['inbox', [2, 3]], ['queue', [2, 3, 4]], ['steer', [3]], ['resume', [2]], ['approve', [2]], ['reject', [2]], ['publish', [2]], ['repair', [2, 3]], ['diff', [2]],
   ])
   const invalidWatch = command === 'watch' && (input?.startsWith('-') ||
     (args.length === 3 && (!input || instruction !== '--details')))
   if (invalidWatch || !arity.get(command)?.includes(args.length) ||
+      (command === 'request' && args.length === 5 && args[4] !== '--allow-auto') ||
       (command === 'monitor' && args.length === 2 && input !== '--defrag') ||
       (command === 'repair' && (!input || input.startsWith('-') || (args.length === 3 && instruction !== '--watch'))) ||
       (command === 'inbox' && (!input || input.startsWith('-') || (args.length === 3 && instruction !== '--once')))) {
@@ -158,7 +160,7 @@ async function main(args) {
   if (command === 'request') {
     const goal = args[3] === '-' ? readFileSync(0, 'utf8') : args[3]
     process.exitCode = await startRequest({
-      directory, root, policy: readRequestPolicy(input), id: instruction, goal, agent: runAgent,
+      directory, root, policy: readRequestPolicy(input, { allowAuto: args[4] === '--allow-auto' }), id: instruction, goal, agent: runAgent,
       onAccepted: () => notify({ accepted: true }),
     })
     return

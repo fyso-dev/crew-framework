@@ -109,6 +109,9 @@ export async function runBlocks({ root, store, state, layout, agent, log, contro
         planner: workflow.planner, reviewer: workflow.reviewer,
       },
       ...(task.architecture && { architecture: task.architecture }),
+      ...(task.context !== undefined && { context: task.context }),
+      ...(task.rolePrompts?.worker && { rolePrompts: { worker: task.rolePrompts.worker } }),
+      ...(task.persistCodexSessions !== undefined && { persistCodexSessions: task.persistCodexSessions }),
     }
   }
 
