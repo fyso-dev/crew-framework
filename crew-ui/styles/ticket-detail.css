@@ -133,6 +133,42 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 #task-evidence:not(:has(> :not([hidden]))) { display:none; }
 #task-pull-requests { margin:0; min-width:0; overflow-wrap:anywhere; }
 #task-inspection { width:min(680px,calc(calc(100 * var(--vw)) - 32px)); max-height:calc(calc(100 * var(--dvh)) - 32px); padding:20px; border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-surface); color:var(--fy-text); }
+#task-inspection.branch-diff-dialog { width:min(1160px,calc(calc(100 * var(--vw)) - 32px)); }
+.branch-diff, .branch-diff-content { display:grid; gap:12px; min-width:0; }
+.branch-diff-toolbar { display:flex; flex-wrap:wrap; gap:10px 20px; align-items:end; padding:12px 14px; border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-bg); }
+.branch-diff-toolbar label { display:grid; gap:4px; min-width:0; color:var(--fy-mute); font-size:12px; font-weight:600; }
+.branch-diff-toolbar select { max-width:100%; min-height:var(--fy-control); }
+.branch-diff-modes { display:inline-flex; max-width:100%; padding:2px; border:1px solid var(--fy-line); border-radius:var(--fy-r2); background:var(--fy-surface); }
+.branch-diff-mode { padding:5px 10px; border:0; border-radius:var(--fy-r1); background:transparent; color:var(--fy-mute); font:inherit; font-size:13px; cursor:pointer; }
+.branch-diff-mode[aria-pressed=true] { background:var(--fy-accent-tint); color:var(--fy-accent-hover); font-weight:600; }
+.branch-diff-overview { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px 16px; color:var(--fy-mute); font-size:13px; }
+.branch-diff-comparison { overflow-wrap:anywhere; }
+.branch-diff-comparison code { padding:2px 5px; border-radius:var(--fy-r1); background:var(--fy-track); color:var(--fy-text); }
+.branch-diff-stats, .branch-diff-counts { display:inline-flex; align-items:center; gap:8px; white-space:nowrap; }
+.branch-diff-counts { font-variant-numeric:tabular-nums; font-size:12px; font-weight:600; }
+.branch-diff-positive { color:var(--fy-ok); }
+.branch-diff-negative { color:var(--fy-down); }
+.branch-diff-file { min-width:0; overflow:hidden; border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-surface); }
+.branch-diff-file-header { display:flex; align-items:center; gap:8px; min-height:36px; padding:5px 12px; background:var(--fy-bg); color:var(--fy-text); font-size:13px; font-weight:600; cursor:pointer; }
+.branch-diff-file-header::before { content:""; flex:none; width:6px; height:6px; margin:0 4px 0 1px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(-45deg); }
+.branch-diff-file[open] > .branch-diff-file-header::before { transform:translateY(-2px) rotate(45deg); }
+.branch-diff-file-header > code { flex:1; min-width:0; overflow-wrap:anywhere; font-size:12px; }
+.branch-diff-file[open] > .branch-diff-file-header { border-bottom:1px solid var(--fy-line); }
+.branch-diff-patch { max-height:calc(58 * var(--dvh)); overflow:auto; }
+.branch-diff-lines { min-width:100%; width:max-content; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; line-height:20px; }
+.branch-diff-line { display:grid; grid-template-columns:44px 44px 20px minmax(0,1fr); min-height:20px; }
+.branch-diff-line code { padding-inline:4px 14px; white-space:pre; tab-size:4; font:inherit; }
+.branch-diff-gutter { padding-inline:4px 7px; background:var(--fy-bg); color:var(--fy-mute); text-align:right; user-select:none; }
+.branch-diff-sign { text-align:center; user-select:none; }
+.branch-diff-hunk, .branch-diff-note { display:block; padding-inline:8px; color:var(--fy-mute); background:var(--fy-track); }
+.branch-diff-added { background:var(--fy-ok-bg); }
+.branch-diff-removed { background:var(--fy-down-bg); }
+.branch-diff-added :is(.branch-diff-gutter,.branch-diff-sign) { background:var(--fy-ok-bg); color:var(--fy-ok); }
+.branch-diff-removed :is(.branch-diff-gutter,.branch-diff-sign) { background:var(--fy-down-bg); color:var(--fy-down); }
+#task-inspection :is(.branch-diff-empty,.branch-diff-file-note) { padding:12px; color:var(--fy-mute); }
+.branch-diff-empty { border:1px dashed var(--fy-line); border-radius:var(--fy-r4); }
+.branch-diff-truncated { color:var(--fy-warn); }
+.branch-diff-untracked ul { margin:8px 12px; padding-inline-start:18px; overflow-wrap:anywhere; }
 #task-inspection::backdrop { background:var(--fy-backdrop); }
 #task-inspection header, .inspection-row header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 12px; }
 #task-inspection h2, #task-inspection h3, #task-inspection p { margin:0; }

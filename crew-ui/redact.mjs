@@ -3,7 +3,7 @@
 const hidden = '[oculto]'
 const scanLimit = 24000
 const sensitiveName = /pass(?:word|wd)?|pwd|secret|token|api[-_]?key|access[-_]?key|private[-_]?key|authorization|cookie|credential/i
-const sensitiveSource = /(?:^|[\/\s"'=:])(?:\.env(?:\.[\w-]+)?|\.npmrc|\.netrc|\.pgpass|id_rsa|id_ed25519|[\w.-]+\.(?:pem|p12|pfx|jks)|\.aws\/credentials|(?:credentials|secrets?|auth)\.(?:json|ya?ml|toml|txt|env|properties)|Openbravo\.properties|gradle\.properties)(?![\w-])|\bprintenv\b|\bsecurity\s+find-/
+const sensitiveSource = /(?:^|[\/\s"'=:])(?:\.env(?:\.[\w-]+)?|\.npmrc|\.netrc|\.pgpass|id_rsa|id_ed25519|[\w.-]+\.(?:pem|p12|pfx|jks)|\.aws\/credentials|(?:credentials|secrets?|auth)\.(?:json|ya?ml|toml|txt|env|properties)|Openbravo\.properties|gradle\.properties)(?![\w-])|\bprintenv\b|\bsecurity\s+find-/i
 
 const assignment = /([\w.-]{0,60}(?:pass(?:word|wd)?|pwd|secret|token|api[-_]?key|access[-_]?key|private[-_]?key|authorization|cookie|credential)[\w.-]{0,60})((?:\\?["'])?[ \t]{0,8}[:=][ \t]{0,8})(\\"[^"\\\r\n]*\\"|"(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*'|[^\s,;&"'\\}]+)/gi
 

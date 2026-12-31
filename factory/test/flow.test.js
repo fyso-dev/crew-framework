@@ -4,8 +4,8 @@ import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { resolveFlow } from '../src/flow.js'
-import { readInbox } from '../src/inbox.js'
-import { example, stage } from '../test-support/flow.js'
+import { readInbox, taskPolicy } from '../src/inbox.js'
+import { example, pullRequestPolicy, stage, validation } from '../test-support/flow.js'
 import { cli, fixture, scope } from '../test-support/request.js'
 
 const context = { mode: 'supervised', maxAttempts: 4, worker: { provider: 'codex', model: 'gpt-6-luna' } }
@@ -91,6 +91,97 @@ test('every field and rule violation is refused and names the stage', () => {
   for (const [name, build, message, options] of invalid) {
     assert.throws(() => resolve(build(), options), message, name)
   }
+})
+
+const source = { pullRequest: true }
+const changed = (id, change) => () => {
+  const flow = validation()
+  Object.assign(stage(flow, id), change)
+  return flow
+}
+const conditional = (id, type, next, extra) => ({ id, type, when: 'rejected', next, ...extra })
+
+const invalidForPullRequest = [
+  ['starts with work', () => flowOf(work('w'), checks(), review()), /"w".*checks o plan/],
+  ['starts with review', () => flowOf(review('r'), checks(), review()), /"r".*checks o plan/],
+  ['starts with a conditional plan', () => flowOf(conditional('p', 'plan', 'f'), checks('controles', { onRejected: 'p' }), review(), conditional('f', 'work', 'controles')), /"p".*checks o plan/],
+  ['review before checks', () => flowOf({ id: 'p', type: 'plan' }, review('temprana'), checks(), review()), /"temprana".*checks/],
+  ['a second plan', () => flowOf({ id: 'a', type: 'plan' }, checks('controles', { onRejected: 'p' }), review(), conditional('p', 'plan', 'f'), conditional('f', 'work', 'controles')), /un plan/],
+  ['an unconditional plan later', () => flowOf(checks(), { id: 'p', type: 'plan' }, review()), /"p".*primera/],
+  ['a plan that leads to checks', changed('plan-arreglo', { next: 'controles' }), /"plan-arreglo".*work condicional/],
+  ['a fix that nothing reviews again', () => flowOf(checks('a'), review('r', { onRejected: 'f' }), checks('b'), conditional('f', 'work', 'b')), /review/, { mode: 'auto' }],
+  ['a supervised rejection that skips the plan', changed('revision', { onRejected: 'arreglo' }), /"revision".*plan/],
+  ['supervised work without a plan', () => flowOf(checks(), work('w'), checks('c'), review()), /"w".*plan/],
+]
+
+test('a pull request source changes only the rules that validating existing work needs', () => {
+  const flow = resolve(validation(), source)
+  assert.equal(stage(flow, 'plan-arreglo').next, 'arreglo')
+  assert.equal(stage(flow, 'arreglo').worker.model, 'gpt-6-luna')
+  // Without the source, none of this is allowed.
+  assert.throws(() => resolve(validation()), /plan-arreglo/)
+  // An automatic policy may fix without asking.
+  resolve(changed('revision', { onRejected: 'arreglo' })(), { ...source, mode: 'auto' })
+  for (const [name, build, message, options] of invalidForPullRequest) {
+    assert.throws(() => resolve(build(), { ...source, ...options }), message, name)
+  }
+})
+
+const pullRequestTask = change => {
+  const task = {
+    scope, checks: [['true']], pullRequest: pullRequestPolicy(),
+    workflow: { maxAttempts: 3, flow: validation() },
+  }
+  change?.(task)
+  return task
+}
+
+test('the pull request policy is refused unless every field is safe', () => {
+  assert.equal(taskPolicy(pullRequestTask()).pullRequest.push, true)
+  assert.equal(taskPolicy(pullRequestTask(task => { task.pullRequest = { repository: 'owner/repo', criteria: ['Done'] } })).pullRequest.push, false)
+  const invalid = [
+    ['not an object', task => { task.pullRequest = true }],
+    ['unknown field', task => { task.pullRequest.base = 'main' }],
+    ['missing repository', task => { delete task.pullRequest.repository }],
+    ['invalid repository', task => { task.pullRequest.repository = 'owner' }],
+    ['push that is not boolean', task => { task.pullRequest.push = 'yes' }],
+    ['push without a commit title', task => { delete task.pullRequest.commitTitle }],
+    ['commit title with two lines', task => { task.pullRequest.commitTitle = 'One\nTwo' }],
+    ['long commit title', task => { task.pullRequest.commitTitle = 'a'.repeat(257) }],
+    ['no criteria', task => { task.pullRequest.criteria = [] }],
+    ['too many criteria', task => { task.pullRequest.criteria = Array(13).fill('Done') }],
+    ['empty criterion', task => { task.pullRequest.criteria = [' '] }],
+    ['protected branches that are not a list', task => { task.pullRequest.protectedBranches = 'develop' }],
+    ['a protected pattern other than a trailing /*', task => { task.pullRequest.protectedBranches = ['release-*'] }],
+    ['with delivery', task => { task.delivery = { repository: 'owner/repo', base: 'main', title: 'T' } }],
+    ['with blocks', task => { task.workflow.blocks = {} }],
+    ['without scope', task => { delete task.scope; task.files = ['app.txt'] }],
+    ['without a flow', task => { delete task.workflow.flow }],
+  ]
+  for (const [name, change] of invalid) {
+    assert.throws(() => taskPolicy(pullRequestTask(change)), /pullRequest|blocks/, name)
+  }
+})
+
+test('a pull request policy or contract cannot start anything but a pinned pull request', t => {
+  const task = pullRequestTask()
+  const f = fixture(t, { task })
+  const goal = f.crew('request', f.config, 'por-objetivo', 'Add an item')
+  assert.equal(goal.status, 1)
+  assert.match(goal.stderr, /--pull-request/)
+  assert.throws(() => readInbox(f.root, { source: { type: 'jira', project: 'APP', status: 'Ready', command: ['true'] }, task }), /--pull-request/)
+  // A hand-written contract must not choose the branch that Crew would push to.
+  const contract = join(f.temp, 'contract.json')
+  writeFileSync(contract, JSON.stringify({
+    id: 'escrito', title: 'Escrito', files: ['src/catalogo.js'], checks: task.checks,
+    pullRequest: { ...task.pullRequest, source: { number: 1, url: 'https://github.com/owner/repo/pull/1', branch: 'release', base: 'main',
+      head: f.git('rev-parse', 'HEAD'), mergeBase: f.git('rev-parse', 'HEAD'), files: ['src/catalogo.js'] } },
+    workflow: { ...task.workflow, criteria: ['Done'] },
+  }))
+  const written = f.crew('run', contract)
+  assert.equal(written.status, 1)
+  assert.match(written.stdout + written.stderr, /--pull-request/)
+  assert.deepEqual(f.agents(), [])
 })
 
 test('an automatic policy without a plan is refused before any model call when a person has to approve', t => {

@@ -4,6 +4,8 @@ import { resolveTask } from './engine.js'
 import { validateDelivery } from './delivery.js'
 import { readGitHubProject, validateGitHubProject } from './github-project.js'
 import { IssueScopeError, resolveIssueFiles, validateScope } from './issue-scope.js'
+import { validatePullRequestPolicy } from './pull-request.js'
+import { resolveWorkflow } from './workflow.js'
 import { sectionBullets } from './issue-sections.js'
 
 const repositoryPattern = /^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/
@@ -164,6 +166,7 @@ function trustedDelivery(delivery) {
 export function taskPolicy(template) {
   requireData(isRecord(template), 'invalid task policy')
   const { files, checks, workflow = {}, delivery } = template
+  const reviewsPullRequest = Object.hasOwn(template, 'pullRequest')
   const dynamic = Object.hasOwn(template, 'scope')
   requireData(!dynamic || !Object.hasOwn(template, 'files'), 'task policy must set either files or scope')
   requireData(isRecord(workflow), 'invalid workflow policy')
@@ -176,7 +179,16 @@ export function taskPolicy(template) {
   if (Object.hasOwn(template, 'context')) policy.context = template.context
   if (Object.hasOwn(template, 'compressContext')) policy.compressContext = template.compressContext
   if (Object.hasOwn(template, 'delivery')) policy.delivery = trustedDelivery(delivery)
-  resolveTask({ ...policy, files: dynamic ? ['inbox'] : files, id: 'inbox', title: 'Inbox', workflow: { ...policy.workflow, criteria: ['Inbox'] } })
+  if (reviewsPullRequest) {
+    policy.pullRequest = validatePullRequestPolicy(template.pullRequest)
+    requireData(dynamic, 'pullRequest requires a scope policy')
+    requireData(!policy.delivery, 'pullRequest cannot be combined with delivery')
+    requireData(policy.workflow.blocks === undefined, 'pullRequest cannot be combined with workflow.blocks')
+    requireData(policy.workflow.flow !== undefined, 'pullRequest requires workflow.flow')
+    resolveWorkflow({ ...policy.workflow, criteria: policy.pullRequest.criteria }, { pullRequest: true })
+  } else {
+    resolveTask({ ...policy, files: dynamic ? ['inbox'] : files, id: 'inbox', title: 'Inbox', workflow: { ...policy.workflow, criteria: ['Inbox'] } })
+  }
   return JSON.parse(JSON.stringify(policy))
 }
 
@@ -202,6 +214,7 @@ export function validateInbox(config) {
   const source = config?.source
   requireData(typeof source?.type === 'string' && Object.hasOwn(sources, source.type), 'invalid source type')
   const policy = taskPolicy(config.task)
+  requireData(!policy.pullRequest, 'a pullRequest policy is only started with crew request --pull-request')
   sources[source.type].validate(source)
   return policy
 }

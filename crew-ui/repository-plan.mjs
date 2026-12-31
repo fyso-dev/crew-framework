@@ -8,12 +8,14 @@ import { resolveProjectAdapter } from './launch.mjs'
 import { createAdapterRegistry } from './launch-adapters.mjs'
 import { identityPattern, ticketPattern } from './operator.mjs'
 import { within } from './placement.mjs'
+import { readsSecrets, redact } from './redact.mjs'
 import { ticketRepoNames } from './ticket-settings.mjs'
 
 const readFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
 const maxPolicySize = 64 * 1024
 const execute = promisify(execFile)
 const record = value => value && typeof value === 'object' && !Array.isArray(value)
+const commitId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 const repoName = /^[\w-][\w.-]*\/[\w-][\w.-]*$/
 const relativePath = path => typeof path === 'string' && (path === '.' || path.length <= 300 &&
   path.split('/').every(part => /^[\w. @+-]+$/.test(part) && !['.', '..', '.git'].includes(part.toLowerCase())))
@@ -106,13 +108,16 @@ export async function repositoryDefinitions({workspace, state, task, etendo = fa
   })), legacyFile)
 }
 
+const gitEnv = {PATH:process.env.PATH, LC_ALL:'C', GIT_CONFIG_NOSYSTEM:'1', GIT_CONFIG_GLOBAL:'/dev/null',
+  GIT_ATTR_NOSYSTEM:'1', GIT_TERMINAL_PROMPT:'0', GIT_NO_REPLACE_OBJECTS:'1', GIT_NO_LAZY_FETCH:'1', GIT_ALLOW_PROTOCOL:''}
+
+function gitCommand(cwd, signal, args, maxBuffer) {
+  return execute('git', ['--no-pager', '--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
+    '-c', 'core.attributesFile=/dev/null', ...args], {cwd, signal, maxBuffer, env:gitEnv})
+}
+
 async function git(cwd, signal, args) {
-  const {stdout} = await execute('git', ['--no-pager', '--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args], {
-    cwd, signal, maxBuffer:256 * 1024, env:{PATH:process.env.PATH, LC_ALL:'C', GIT_CONFIG_NOSYSTEM:'1',
-      GIT_CONFIG_GLOBAL:'/dev/null', GIT_TERMINAL_PROMPT:'0', GIT_NO_REPLACE_OBJECTS:'1',
-      GIT_NO_LAZY_FETCH:'1', GIT_ALLOW_PROTOCOL:''},
-  })
-  return stdout.trimEnd()
+  return (await gitCommand(cwd, signal, args, 256 * 1024)).stdout.trimEnd()
 }
 
 const optional = async (command, missingCode = 1) => {
@@ -145,16 +150,14 @@ const originRepo = url => {
   return match && (match[1] + '/' + match[2].replace(/\.git$/, '')).toLowerCase()
 }
 
-async function worktreeStatus(run) {
-  // `status` may apply clean filters while comparing worktree content. Disable
-  // repository-defined filter commands along with fsmonitor and submodule scans.
+async function disableFilters(run) {
+  // Comparing a worktree may invoke a configured clean filter unless its driver is disabled.
   const keys = await optional(run('config', '--null', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|process|required)$'))
   const drivers = new Set(keys?.split('\0').filter(Boolean).map(key => key.replace(/\.[^.]+$/, '')) ?? [])
-  const config = [...drivers].flatMap(key => ['-c', `${key}.clean=`, '-c', `${key}.process=`, '-c', `${key}.required=false`])
-  return run(...config, 'status', '--porcelain=v1', '--untracked-files=no', '--ignore-submodules=all', '--no-renames')
+  return [...drivers].flatMap(key => ['-c', `${key}.clean=`, '-c', `${key}.process=`, '-c', `${key}.required=false`])
 }
 
-async function inspectRepository(workspace, root, expectedBranch, definition) {
+async function inspectRepository(workspace, root, expectedBranch, definition, diff) {
   const {repo, path, base, requireCurrentBase} = definition
   const row = {repo, path, base, branch:null, head:null}
   const result = (status, reason, action) => ({...row, status, reason, action})
@@ -165,7 +168,7 @@ async function inspectRepository(workspace, root, expectedBranch, definition) {
     return blocked('La ruta del repositorio no es un directorio seguro.', 'Revisa la ubicación configurada del repositorio.')
   }
 
-  const signal = AbortSignal.timeout(5000)
+  const signal = diff ? AbortSignal.any([diff.signal, AbortSignal.timeout(2500)]) : AbortSignal.timeout(5000)
   const run = (...args) => git(dir, signal, args)
   try {
     const gitdir = await gitDirectory(workspace, dir)
@@ -173,7 +176,7 @@ async function inspectRepository(workspace, root, expectedBranch, definition) {
       return blocked('La ruta no es la raíz de su propio checkout Git.', 'Revisa la ubicación configurada del repositorio.')
     const branch = await optional(run('symbolic-ref', '--quiet', 'HEAD'))
     const head = await run('rev-parse', '--verify', 'HEAD^{commit}')
-    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) throw Error('invalid HEAD')
+    if (!commitId.test(head)) throw Error('invalid HEAD')
     row.head = head
     if (branch?.startsWith('refs/heads/') && branchName(branch.slice(11))) row.branch = branch.slice(11)
     const remote = await optional(run('remote', 'get-url', '--all', 'origin'), 2)
@@ -182,11 +185,13 @@ async function inspectRepository(workspace, root, expectedBranch, definition) {
     if (!row.branch || (expectedBranch && row.branch !== expectedBranch))
       return blocked('El checkout no está en la rama esperada de la tarea.', 'Confirma la rama de trabajo y preserva los cambios locales antes de cambiarla.')
 
+    if (diff) return await repositoryDiff(row, dir, run, signal, diff.limit)
+
     for (const marker of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer', 'BISECT_START']) {
       const found = await lstat(join(gitdir, marker)).catch(error => { if (error.code !== 'ENOENT') throw error })
       if (found) return blocked('Hay una operación Git en curso.', 'Revisa la operación y preserva los cambios locales.')
     }
-    if (await worktreeStatus(run)) return blocked('El checkout tiene cambios locales.', 'Revisa y preserva tu trabajo antes de preparar el repositorio.')
+    if (await run(...await disableFilters(run), 'status', '--porcelain=v1', '--untracked-files=no', '--ignore-submodules=all', '--no-renames')) return blocked('El checkout tiene cambios locales.', 'Revisa y preserva tu trabajo antes de preparar el repositorio.')
     if (requireCurrentBase) {
       const ref = `refs/remotes/origin/${base}`
       if (await optional(run('show-ref', '--verify', '--quiet', ref)) === null)
@@ -201,7 +206,7 @@ async function inspectRepository(workspace, root, expectedBranch, definition) {
 }
 
 /** Inspect each configured checkout without starting or changing a worktree. */
-export async function previewRepositoryPlan({workspace, state, task, etendo = false, adapters = createAdapterRegistry({etendo})}) {
+async function inspectRepositories({workspace, state, task, etendo = false, adapters = createAdapterRegistry({etendo})}, diffSignal) {
   if (typeof task !== 'string' || !identityPattern.test(task)) throw Object.assign(Error('Indica una tarea válida.'), {status:400})
   const definitions = (await repositoryDefinitions({workspace, state, task, etendo})).filter(row => row.path !== null)
   if (!definitions.length) return {task, repositories:[]}
@@ -222,10 +227,72 @@ export async function previewRepositoryPlan({workspace, state, task, etendo = fa
     return {task, repositories:definitions.map(({repo, path, base}) => ({repo, path, base, branch:null, head:null,
       status:missing ? 'missing' : 'blocked', reason, action}))}
   }
+  const diff = diffSignal && {signal:diffSignal, limit:Math.min(16 * 1024, Math.floor(256 * 1024 / definitions.length / 3))}
   const repositories = []
   for (let offset = 0; offset < definitions.length; offset += 4) {
     const batch = definitions.slice(offset, offset + 4)
-    repositories.push(...await Promise.all(batch.map(definition => inspectRepository(workspaceReal, root, branch, definition))))
+    repositories.push(...await Promise.all(batch.map(definition => inspectRepository(workspaceReal, root, branch, definition, diff))))
   }
   return {task, repositories}
+}
+
+export const previewRepositoryPlan = options => inspectRepositories(options)
+
+const commonDiff = ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames',
+  '--no-relative', '--ignore-submodules=all', '--unified=3', '-O/dev/null']
+
+async function limitedGit(cwd, signal, args, limit, delimiter) {
+  try {
+    const {stdout} = await gitCommand(cwd, signal, args, limit)
+    return {text:stdout, truncated:false}
+  } catch (error) {
+    if (error.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || Buffer.byteLength(error.stdout ?? '') < limit - 4) throw error
+    // Drop the last partial line/name before exposing any of it.
+    return {text:error.stdout.slice(0, error.stdout.lastIndexOf(delimiter) + 1), truncated:true}
+  }
+}
+
+function displayPatch({text, truncated}, limit) {
+  // With quoted Git paths, the header still contains a recognizable sensitive filename.
+  // Suppress the full file section when it would expose a known credential file.
+  const sections = text.split(/(?=^diff --git )/m).map(section =>
+    readsSecrets(section.split('\n', 1)[0]) ? 'Archivo con credenciales omitido.\n' : section)
+  const clean = redact(sections.join('')).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '')
+  const overLimit = clean.length > limit
+  const patch = overLimit ? clean.slice(0, clean.lastIndexOf('\n', limit) + 1) : clean
+  return {patch, truncated:truncated || overLimit}
+}
+
+async function repositoryDiff(row, dir, run, signal, limit) {
+  const base = await optional(run('rev-parse', '--verify', '--quiet', `refs/remotes/origin/${row.base}^{commit}`))
+  if (!base) return {...row, status:'blocked', reason:`No hay una referencia local de origin/${row.base}.`}
+  if (!commitId.test(base)) throw Error('invalid base commit')
+  const mergeBase = await optional(run('merge-base', base, row.head))
+  if (!mergeBase) return {...row, status:'blocked', reason:'La rama y su base no tienen historial común disponible.'}
+  if (!commitId.test(mergeBase)) throw Error('invalid merge base')
+  const filters = await disableFilters(run)
+  const diff = (...revs) => limitedGit(dir, signal, [...filters, ...commonDiff, ...revs, '--'], limit, '\n')
+  const committed = displayPatch(await diff(mergeBase, row.head), limit)
+  const local = displayPatch(await diff(row.head), limit)
+  const names = await limitedGit(dir, signal, ['ls-files', '--others', '--exclude-standard', '-z', '--'], limit, '\0')
+  if (await run('rev-parse', '--verify', 'HEAD^{commit}') !== row.head ||
+      await optional(run('symbolic-ref', '--quiet', 'HEAD')) !== `refs/heads/${row.branch}`) {
+    return {...row, status:'blocked', reason:'La rama cambió durante la consulta. Vuelve a consultar.'}
+  }
+  const untracked = names.text.split('\0').filter(Boolean)
+  return {...row, status:'ready', committed, local:{...local,
+    untracked:untracked.slice(0, 100).map(name => readsSecrets(name) ? '[archivo sensible]' :
+      redact(name).replace(/[\x00-\x1f\x7f]/g, '').slice(0, 300)),
+    ...(names.truncated || untracked.length > 100 || untracked.some(name => name.length > 300) ? {untrackedTruncated:true} : {})}}
+}
+
+/** Read committed edits since the merge base, and the tracked worktree changes compared with HEAD. */
+export async function inspectTaskDiff(options) {
+  const {task, repositories} = await inspectRepositories(options, AbortSignal.timeout(8000))
+  return {task, checkedAt:new Date().toISOString(), repositories:repositories.map(row => ({
+    id:row.repo, name:row.repo.split('/').at(-1), base:row.base, branch:row.branch, status:row.status,
+    ...(row.reason ? {reason:row.reason} : {}),
+    committed:row.committed ?? {patch:null, truncated:false},
+    local:row.local ?? {patch:null, truncated:false, untracked:[]},
+  }))}
 }

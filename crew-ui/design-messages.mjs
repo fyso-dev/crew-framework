@@ -129,9 +129,12 @@ const messages = {
   'Flow prompt too large':'La instrucción de la etapa supera el máximo. Acorta las instrucciones en .crew/flows.json.',
   'This project requires a verified board item':'El proyecto exige un ítem del tablero verificado y esta tarea no lo tiene.',
   'Board item already linked to another flow':'El ítem del tablero ya está vinculado a otro flujo.',
+  'Choose the repository for the Etendo Factory flow':'Elige el repositorio para iniciar el flujo de Factory en Etendo.',
+  'A Factory repository requires an Etendo Factory flow':'Para elegir un repositorio, selecciona un flujo de Etendo con una etapa de Factory.',
   // The run of the flow.
   'Invalid flow launch':'No se puede iniciar la etapa con esos datos. Actualiza y vuelve a intentar.',
   'Invalid flow issue':'El ticket del flujo no es válido.',
+  'Invalid pull request number':'El número del pull request no es válido.',
   'Invalid flow owner':'El flujo de esta tarea no es válido. Actualiza y vuelve a intentar.',
   'Ambiguous flow session':'Dos flujos reclaman la misma sesión. Revisa .crew/flows/.',
   'Invalid flow task':'El estado del flujo no es válido. Revisa .crew/flows/.',

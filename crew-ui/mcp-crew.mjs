@@ -349,7 +349,9 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
       const global = await globalOperator(true).catch(()=>false)
       if (global) all.push(...threadTools)
       if (statusUrl && (global || (!env.CREW_MCP_OPERATOR_SCOPE && await canPublishProjectStatus(true).catch(()=>false))))
-        all.push(publishProjectStatusDefinition)
+        all.push({...publishProjectStatusDefinition, description:publishProjectStatusDefinition.description +
+          ' Include human actions, operator work, dependencies, recent resolutions, verification time and stale evidence. ' +
+          'Use absolute PR and action links. Replace the hash of ' + statusUrl + ' with #view=actions&action=FULL_UUID for actions.'})
       if (await listsNewTask()) all.push(newTaskTool)
       return reply({tools:steward ? all.filter(tool => stewardAllowed.has(tool.name)) : all})
     }

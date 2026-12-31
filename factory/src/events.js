@@ -105,7 +105,10 @@ export function monitorEventDetail({ type, message, command, checkNumber, exitCo
         ? `Control ${checkNumber} falló (código ${exitCode})` : 'Control fallido'
     case 'failed':
       if (message === 'No changes to review') return 'No hay cambios para revisar'
-      if (message === 'Candidate changed during verification') return 'El candidato cambió durante la verificación'
+      if (message === 'Candidate changed during verification' ||
+          (typeof message === 'string' && message.startsWith('El candidato cambió durante la verificación'))) {
+        return 'El candidato cambió durante la verificación'
+      }
       if (message === 'Failed to prepare worktree') return 'No se pudo preparar el worktree'
       if (typeof message === 'string' && /^(?:Check failed: |Check [0-9]+ (?:failed |could not complete ))/.test(message)) {
         return 'Falló un control de la ejecución'
@@ -165,7 +168,8 @@ function display(directory, event, { details = false, position } = {}) {
     case 'awaiting-approval': if (event.flow) detail = message + '\n' + event.flow; break
   }
   if (event.stage && type !== 'publication') {
-    detail = [event.stage, event.stageId && 'etapa ' + event.stageId, 'intento ' + event.attempt, event.provider,
+    // Validating a pull request starts before any worker, at attempt zero.
+    detail = [event.stage, event.stageId && 'etapa ' + event.stageId, event.attempt !== 0 && 'intento ' + event.attempt, event.provider,
       event.model, detail].filter(Boolean).join(' · ')
   }
   if (position) detail = [detail, position].filter(Boolean).join(' · ')

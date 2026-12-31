@@ -31,14 +31,18 @@ function requireOnlineChecks(task, repository) {
         ' en .crew/factory.json no puede usar --offline: los controles tienen red. Con npm, usa --prefer-offline.')
 }
 
-export async function factoryPolicy(state, repository, ticket) {
+// Validating an existing pull request has its own policy beside the development one, under `pullRequest`.
+export async function factoryPolicy(state, repository, ticket, {pullRequest = false} = {}) {
   const config = await readFile(join(state,'factory.json'),'utf8').then(JSON.parse).catch(() => null)
   const policies = config?.repositories
-  const policy = repository === undefined ? config : policies && Object.hasOwn(policies,repository) ? policies[repository] : null
-  if (!policy?.task || typeof policy.task !== 'object' || Array.isArray(policy.task))
+  const project = repository === undefined ? config : policies && Object.hasOwn(policies,repository) ? policies[repository] : null
+  const policy = pullRequest ? project?.pullRequest : project
+  const kind = pullRequest ? ' de pull request' : ''
+  if (!policy?.task || typeof policy.task !== 'object' || Array.isArray(policy.task) || (pullRequest && !policy.task.pullRequest))
     throw Error(repository === undefined
-      ? 'Falta .crew/factory.json, o no es válido, con los archivos permitidos y los controles de Crew Factory.'
-      : 'Falta la política de Factory para ' + repository + ' en .crew/factory.json.')
+      ? pullRequest ? 'Falta la política de pull request (pullRequest.task.pullRequest) en .crew/factory.json.'
+        : 'Falta .crew/factory.json, o no es válido, con los archivos permitidos y los controles de Crew Factory.'
+      : 'Falta la política' + kind + ' de Factory para ' + repository + ' en .crew/factory.json.')
   if (Object.hasOwn(policy.task,'delivery'))
     throw Error('.crew/factory.json no puede incluir task.delivery: el flujo publica en otra etapa.')
   requireOnlineChecks(policy.task,repository)
