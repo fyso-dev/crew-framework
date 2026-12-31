@@ -48,6 +48,9 @@ con las claves opcionales `scope`, `plan`, `worker` y `review`. Cada valor
 es texto de hasta 8000 caracteres. Factory incorpora las instrucciones al
 prompt del rol correspondiente y fija el contrato durante la ejecución.
 Los controles, el alcance y las aprobaciones se siguen aplicando desde el motor.
+Cada rol recibe la indicación de leer el `AGENTS.md` raíz y los aplicables a
+los archivos que inspecciona o modifica. En cada directorio, usa `CLAUDE.md`
+cuando falta `AGENTS.md`.
 
 Por defecto Codex trabaja en modo efímero. Configurá `persistCodexSessions: true`
 en el contrato o en la política `task` para conservar sus conversaciones locales.
@@ -558,9 +561,12 @@ crew approve app-42
 
 Un agente de solo lectura propone título, archivos y criterios sobre una copia
 limpia del commit actual. Crew valida las rutas con `task.scope` antes de crear
-la tarea. Si una queda afuera, rechaza la propuesta completa. Después planifica y
-espera: la tarea es siempre `supervised`, aunque la política diga `auto`. Al
-aprobar, aceptás los archivos, los criterios y el plan que muestra `crew watch`.
+la tarea. Si una queda afuera, rechaza la propuesta completa. Por defecto
+planifica y espera. Al aprobar, aceptás los archivos, los criterios y el plan
+que muestra `crew watch`. En una invocación local de confianza, agregá
+`--allow-auto` al final del comando y fijá `"workflow": { "mode": "auto" }`
+dentro de `task` para iniciar la implementación después de validar el plan.
+Los pedidos por MCP siempre requieren aprobación humana.
 
 `proyecto.json` usa la misma sección `task` que el inbox, con
 [`scope`](#alcance-por-issue) obligatorio. `source` no hace falta:
@@ -575,7 +581,10 @@ aprobar, aceptás los archivos, los criterios y el plan que muestra `crew watch`
 }
 ```
 
-El objetivo admite hasta 4000 caracteres. Un pedido fallido o interrumpido antes
+El objetivo admite hasta 4000 caracteres. Podés incorporar antecedentes del
+ticket o decisiones del proyecto como texto en `task.context` (hasta 12000
+bytes UTF-8). Los cuatro roles reciben ese texto como referencia dentro del
+alcance y los controles del contrato. Un pedido fallido o interrumpido antes
 de crear la tarea se puede repetir con el mismo ID. Puede haber hasta tres
 pedidos en curso o esperando aprobación. La propuesta usa Codex y su consumo queda
 guardado con el pedido: lo muestra `crew requests <id>`, pero `crew usage` todavía no lo suma.

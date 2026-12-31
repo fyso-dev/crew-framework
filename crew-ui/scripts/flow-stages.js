@@ -296,8 +296,9 @@ function stagePanel(panel) {
   const timeline = element('div',undefined,'stage-timeline');
   timeline.id = 'stage-timeline';
   const board = element('div',undefined,'stage-board');
-  panel.append(bar,timeline,board);
-  return stageNodes = {bar,count,line,toggle,timeline,board};
+  const planPanel = element('div',undefined,'stage-plan');
+  panel.append(bar,planPanel,timeline,board);
+  return stageNodes = {bar,count,line,toggle,timeline,board,planPanel};
 }
 function stageMark(row) {
   if (['blocked','rejected','failed'].includes(row.status)) return '!';
@@ -352,7 +353,7 @@ function renderTaskGantt(visible) {
   dagu.textContent = item && !progressView() && item.dagu ? daguRunDetails(item.dagu) : '';
   dagu.hidden = !dagu.textContent;
   if (!item) { stageTicket = undefined; return; }
-  const {bar,count,line,toggle,timeline,board} = stagePanel(panel);
+  const {bar,count,line,toggle,timeline,board,planPanel} = stagePanel(panel);
   const showFactory = item.steps[item.step - 1]?.engine === 'factory' || item.steps.every(step => step.engine === 'factory');
   const factoryStages = showFactory ? factoryFlowProgress(item.factory,item.status) : null;
   const completedFactoryStages = factoryStages?.filter(stage => stage.state === 'done').length;
@@ -380,7 +381,7 @@ function renderTaskGantt(visible) {
     factoryStages ?? stages.map(({name,status,sessionId,attempts,current}) => [name,status,sessionId,attempts,current])]);
   if (lineSignature !== stageLineSignature) {
     const scroll = line.scrollLeft;
-    line.classList.toggle('run-factory-stages',showFactory);
+    line.className = showFactory ? 'stage-line run-factory-stages' : 'stage-line';
     line.setAttribute('aria-label',showFactory ? 'Etapas de Crew Factory' : 'Etapas del flujo ' + item.flow + ' · Paso ' + item.step + ' de ' + item.steps.length);
     const entries = showFactory ? factoryStageEntries(factoryStages,element) : stages.map(row => stageItem(item.task,row));
     replaceKeepingFocus(line,entries,toggle);
@@ -407,6 +408,13 @@ function renderTaskGantt(visible) {
   const known = new Set(all.map(event => event.session));
   const signature = JSON.stringify([compact,item,relatedExecutions(item),taskStatusLabels,known.has(item.session),item.timeline?.map(event => [known.has(event.session),!!event.sessionId && all.some(e => e.sessionId === event.sessionId)])]);
   if (signature === taskGanttSignature) return;
+  const plan = showFactory && item.factory?.plan;
+  planPanel.hidden = !plan;
+  const planSignature = plan ? JSON.stringify([item.task,plan,item.factory.approvalMode]) : '';
+  if (planPanel.dataset.plan !== planSignature) {
+    planPanel.replaceChildren(...(plan ? [factoryPlan(item.factory,element)] : []));
+    planPanel.dataset.plan = planSignature;
+  }
   const scroll = timeline.querySelector('.gantt')?.scrollTop ?? 0;
   const chart = flowGantt(item,known,compact);
   const detail = showFactory

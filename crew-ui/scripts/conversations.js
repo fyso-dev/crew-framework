@@ -59,8 +59,9 @@ function renderNative(threads, force = false) {
   followListPlace();
   if (!open) listKept = false;
   const active = chosenSession ? threads.find(thread => thread.sessionId === chosenSession) : undefined;
+  const factoryRecord = !active && chosenSession?.startsWith('factory:') && selectedFactoryRecord(selected,chosenSession);
   const newTab = document.querySelector('#thread-new-tab');
-  const threadTicket = supervisor ? selected : active && taskKey(active.session);
+  const threadTicket = supervisor || factoryRecord ? selected : active && taskKey(active.session);
   newTab.hidden = !threadTicket;
   if (threadTicket) newTab.href = '#' + new URLSearchParams({ticket:threadTicket,session:chosenSession});
   if (supervisor || active) rememberThread();
@@ -78,15 +79,19 @@ function renderNative(threads, force = false) {
     nativeFeed.scrollHeight - nativeFeed.scrollTop - nativeFeed.clientHeight < 120);
   // Only what this refresh draws moves the reader: an assignment or a tool group opened since the last one does not.
   const height = nativeFeed.scrollHeight;
-  const agent = supervisor ? 'supervisor' : active?.agent ?? null;
-  if (agent !== nativeMascotName) {
-    nativeMascotName = agent;
-    document.querySelector('#native-mascot').replaceChildren(...(agent ? [mascot(agent,24)] : []));
+  const agent = supervisor ? 'supervisor' : active?.agent ?? factoryRecord?.agent ?? null;
+  const avatar = factoryRecord?.kind === 'check' ? 'factory-check' : agent;
+  if (avatar !== nativeMascotName) {
+    nativeMascotName = avatar;
+    document.querySelector('#native-mascot').replaceChildren(...(agent ? [avatar === 'factory-check' ? gearMascot(24) : mascot(agent,24)] : []));
   }
   const heading = document.querySelector('#native-heading');
   const title = supervisor ? 'Conversación del supervisor' : agent ? roleLabel(agent) : 'Conversación del agente';
   if (heading.textContent !== title) heading.textContent = title;
-  document.querySelector('#native-subtitle').textContent = supervisor ? '' : [active?.session, active && 'Ejecución ' + active.run, active && formatTime(active.time),
+  document.querySelector('#native-subtitle').textContent = supervisor ? '' : factoryRecord
+    ? [selected,factoryRecord.label,factoryRecord.execution && 'Ejecución ' + factoryRecord.execution,
+      'Intento ' + factoryRecord.attempt,factoryRecord.model,'Registro de Factory'].filter(Boolean).join(' · ')
+    : [active?.session, active && 'Ejecución ' + active.run, active && formatTime(active.time),
     active && (active.provider ?? usage[active.sessionId]?.provider), active && placements[active.sessionId]?.state === 'outside' && 'Fuera del worktree: ' + placements[active.sessionId].path, 'Solo lectura'].filter(Boolean).join(' · ');
   const nativeStatus = document.querySelector('#native-status');
   const state = active?.step ? executionState(active.step,stageOf(active.sessionId)) : null;
@@ -102,11 +107,15 @@ function renderNative(threads, force = false) {
   const events = supervisor ? supervisorMessages : active?.events.filter(event => activity.checked || event.type === 'message').map(event =>
     event.agent === 'Usuario' ? event : {...event,agent:active.agent}) ?? [];
   const messages = supervisor ? bundleTools(events) : presentMessages(bundleTools(events));
-  const display = globalThis.crewDecisionHistory?.native(messages,active,threads) ?? messages;
+  const display = factoryRecord ? [
+    ...(factoryRecord.lines.length ? [{type:'factory-evidence',key:'text',text:factoryRecord.lines.join('\n\n')}] : []),
+    ...(factoryRecord.technical.length ? [{type:'factory-evidence',key:'technical',technical:factoryRecord.technical}] : []),
+  ] : globalThis.crewDecisionHistory?.native(messages,active,threads) ?? messages;
   sync(nativeTimeline, display, cache.native, supervisor ? 'Todavía no hay mensajes del supervisor en este ticket.'
-    : active ? 'Esta ejecución todavía no tiene mensajes para mostrar.'
+    : factoryRecord ? 'Todavía no hay evidencia registrada.' : active ? 'Esta ejecución todavía no tiene mensajes para mostrar.'
     : !hasLoaded ? 'Buscando la conversación…' : 'Esta conversación no está disponible en el registro reciente.', renderNativeRecord,
-    row => row.type === 'human-decision' ? 'decision:' + row.row.id : recordKey(row));
+    row => row.type === 'human-decision' ? 'decision:' + row.row.id
+      : row.type === 'factory-evidence' ? chosenSession + ':' + row.key : recordKey(row));
   renderUsage(active?.sessionId, threads.map(thread => ({id:thread.sessionId})));
   renderInstructions(active && {id:active.sessionId});
   renderQuestions(!etendo && open ? selected : '');

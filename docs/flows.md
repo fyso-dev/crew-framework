@@ -68,7 +68,7 @@ A code stage can hand its work to [Crew Factory](../factory/README.md), the deve
 }
 ```
 
-`engine` is pinned with the run. It cannot be combined with `model` or `interactive`, or used by the supervisor, and only the generic adapter runs it. The other stages, the queue, Dagu, receipts and history work as usual. `crew_save_flow` accepts the field.
+`engine` is pinned with the run. It cannot be combined with `model` or `interactive`, or used by the supervisor, and it runs through the generic adapter or a validated Etendo ticket checkout. The other stages, the queue, Dagu, receipts and history work as usual. `crew_save_flow` accepts the field.
 
 The project needs Git, with the workspace as the root of the repository, the `codex` command signed in, and `.crew/factory.json` with the files Factory may change and the checks it must pass:
 
@@ -88,9 +88,40 @@ project instructions. Put optional Markdown instructions in
 Each file can contain at most 8000 characters. The stage pins them when a
 request starts. The Factory rules and the approved task scope still apply.
 
+Etendo projects can set `"ticketOverrides": {"ETP-1234": {"planApproval": "automatic"}}`
+in `.crew/factory.json`. The override applies to new attempts of that ticket.
+Other requests still require a person to approve the plan. The task shows the
+plan in Markdown in both modes.
+
+Factory reads `.crew-ticket/issue.md`, `brief.md` and `context.md` when
+present in the Etendo ticket worktree. These reference files and any configured
+`task.context` share a 12,000-byte limit. Use
+`.crew/factory-prompts/{scope,plan,worker,review}.md` for role-specific project
+instructions.
+
 Set `task.persistCodexSessions: true` in `.crew/factory.json` to keep Codex
 conversations and open them from the task. This applies to new requests.
 The default is ephemeral. Claude continues to run without session persistence.
+
+For Etendo, call `crew_start_ticket` from the operator, or use
+`crew start ETP-1234 --repo schema-forge --prompt "Verified ticket requirements"`
+from the initialized Etendo workspace. The command returns the Flujos URL and
+reuses an existing ticket run. Add `--json` for the structured result, including the next action. It calls the workspace's `bin/worktree` when
+the ticket worktree is missing. The same operation is available to confirmed
+Factory flow launches from the page. A supplied prompt is required if the
+worktree has no short verified ticket brief and Jira intake is unavailable.
+
+For a multi-repository Etendo workspace, configure `defaultFlow`,
+`defaultRepository` and a `repositories` map in `.crew/factory.json`.
+Each map entry has the same `task` policy shown above. Supported keys are
+`core`, `schema-forge`, `schema_forge_core` and
+`modules/com.etendoerp.go`. The selected checkout is pinned to the run.
+An ambiguous repository or template must be selected explicitly. The
+project workflow policy still decides which template and evidence it accepts.
+Factory cannot replace a strict stage that requires artifacts it cannot supply.
+Set `factoryOnly: true` in the Etendo Factory configuration to display only
+native Factory transcripts in the Etendo feed. Archive older project state
+outside `.crew` before moving an existing project to a fresh history.
 
 The policy cannot include `task.delivery`: approving a plan is not a permission to publish.
 

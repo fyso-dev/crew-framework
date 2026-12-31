@@ -154,7 +154,7 @@ function view(run, current = run.steps[run.step-1].status, eligible = run.retryA
     canAuthorizeRetry:exhausted(run) && run.retryAuthorization?.attemptId !== run.jobId &&
       !retryProblem(run,current,run.retryAllowed,true),
     after:selection(run.after), completionJobs:(run.completionJobs ?? []).map(({agent,session,status,reason,at}) => ({agent,session,status,reason,at})),
-    sessionId:run.sessionId, version:run.version ?? runVersion(run), timeline, canRetry:!retryReason, retryReason, attemptId:run.jobId ?? null, canDiscard:flowDiscardable(run),
+    sessionId:run.sessionId, ...(run.factoryRepository ? {factoryRepository:run.factoryRepository} : {}), version:run.version ?? runVersion(run), timeline, canRetry:!retryReason, retryReason, attemptId:run.jobId ?? null, canDiscard:flowDiscardable(run),
     ...(usesDagu(run) ? {dagu:daguView(run.engine === 'dagu' ? run.dagu : null)} : {})}
 }
 
@@ -651,21 +651,39 @@ function checkPrompts(run, spec) {
 }
 
 /** Everything startFlow would refuse that can be known now. The task may not exist yet, nor its workspace. */
-export async function checkStart({workspace, state, flow, task, prompt, model = 'sonnet', etendo = false, issue}) {
-  const input = {flow, task, prompt, model, etendo, issue}
+export async function checkStart({workspace, state, flow, task, prompt, model = 'sonnet', etendo = false, issue,
+  board, expectedVersion, factoryRepository}) {
+  const input = {flow, task, prompt, model, etendo, issue, expectedVersion}
   const launch = await launchable(workspace, state, input)
-  const policy = await launchPolicy(state, launch.steps)
+  const policy = await launchPolicy(state, launch.steps, board)
+  if (etendo && factoryRepository) checkNativeFactoryEvidence(launch.steps,policy,board)
   const {run} = await draftRun(state, {...launch, policy}, input)
   await requireIdle(state,run)
   checkPrompts(run, launch.spec)
 }
 
+function checkNativeFactoryEvidence(steps,policy,board) {
+  if (!policy.strict) return
+  for (const [index,step] of steps.entries()) {
+    if (step.engine !== 'factory') continue
+    const missing = evidenceFields({steps,step:index+1,policy,board}).filter(field => field !== 'summary' && field !== 'tests')
+    if (missing.length) throw Error('Factory cannot supply the required evidence for ' + step.status + ': ' + missing.join(', '))
+  }
+}
+
 export async function startFlow({workspace, state, flow, task, prompt, model = 'sonnet', board:binding, etendo = false,
-  expectedVersion, outside = false, issue}) {
+  expectedVersion, outside = false, issue, factoryRepository}) {
   if (issue !== undefined && !validIssue(issue)) throw Error('Invalid flow issue')
   const {spec, steps, after} = await launchable(workspace, state, {flow, task, prompt, model, issue, expectedVersion})
+  const nativeFactory = etendo && steps.some(step => step.engine === 'factory')
+  if (nativeFactory) {
+    if (!factoryRepository) throw Error('Choose the repository for the Etendo Factory flow')
+    const {etendoFactoryTarget} = await import('./factory-target.mjs')
+    await etendoFactoryTarget(workspace,task,factoryRepository)
+  } else if (factoryRepository !== undefined) throw Error('A Factory repository requires an Etendo Factory flow')
   if (etendo) await launchTarget(workspace,task)
   const policy = await launchPolicy(state, steps, binding)
+  if (nativeFactory) checkNativeFactoryEvidence(steps,policy,binding)
   const board = await bindBoard(state,binding,steps)
   return withTaskClaim(state, task, async () => {
     const run = await withTaskClaim(state, ':reserve', async () => {
@@ -678,6 +696,7 @@ export async function startFlow({workspace, state, flow, task, prompt, model = '
       if (board && (await runs(state)).some(r => r.board?.itemId === board.itemId && r.status !== 'completed'))
         throw Error('Board item already linked to another flow')
       const {run, current} = await draftRun(state, {spec, steps, after, policy, board}, {flow, task, prompt, model, etendo, issue, outside})
+      if (nativeFactory) run.factoryRepository = factoryRepository
       await requireIdle(state,run)
       checkPrompts(run, spec)
       run.dagu = {...newDaguRun(),service:outside ? unassigned : daguKind(state),pending:{kind:'start',expectedStatus:current}}

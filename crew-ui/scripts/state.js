@@ -68,6 +68,7 @@ function ticketFromUrl() {
 function sessionFromUrl() {
   const id = new URLSearchParams(location.hash.slice(1)).get('session') ?? '';
   if (id === 'supervisor' && !etendo && ticketFromUrl()) return id;
+  if (ticketFromUrl() && /^factory:flow-[a-f0-9]{8}-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}:(?:scope|plan|approval|file|check|review):[1-9][0-9]*$/.test(id)) return id;
   return /^[a-f0-9-]{36}$/i.test(id) ? id : '';
 }
 let optimization = {reports:[]};

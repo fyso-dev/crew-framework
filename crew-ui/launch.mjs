@@ -19,6 +19,7 @@ import {
 } from './operator.mjs'
 import { contained, createAdapterRegistry, etendoAdapter, genericAdapter, loadAdapters } from './launch-adapters.mjs'
 import { extensionUse } from './flow-templates.mjs'
+import { etendoFactoryTarget } from './factory-target.mjs'
 import { claudeProjectsRoot, launchTarget } from './placement.mjs'
 import { withoutIssueToken } from './issue-origin.mjs'
 import { processIdentity } from './processes.mjs'
@@ -141,7 +142,8 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
   ;(adapter.validateScope ?? genericAdapter.validateScope)(scope)
   if (typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > maxText) throw Error('Invalid prompt')
   if (!(await developmentRoles(workspace)).includes(agent)) throw Error('Expected a configured development role')
-  if (engine === 'factory' && adapter.id !== 'generic') throw Error('The factory engine runs only through the generic adapter')
+  if (engine === 'factory' && (resume || !['generic','etendo'].includes(adapter.id)))
+    throw Error('The Factory engine requires a new reserved stage with a supported project adapter')
   if (typeof model !== 'string' || !modelPattern.test(model)) throw Error('Invalid model')
   if (newSessionId !== undefined && (resume || !uuidPattern.test(newSessionId))) throw Error('Invalid new session id')
   if (resume && (!uuidPattern.test(sessionId ?? '') || chatIds.includes(sessionId))) throw Error(`Unknown Claude session for this ${adapter.id === 'etendo' ? 'ticket' : 'session name'}`)
@@ -153,7 +155,16 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
   }
   // Validated before the lock and before any process: a scope without a usable directory fails here, explicitly.
   let target
-  try { target = await adapter.target({workspace, scope}) } catch (error) { throw adapter.id === 'etendo' || error.code ? error : Error(`Launch adapter "${adapter.id}" refused ${scope}: ${error.message}`) }
+  try {
+    if (engine === 'factory' && adapter.id === 'etendo') {
+      const run = JSON.parse(await readFile(join(state,'flows',scope + '.json'),'utf8'))
+      if (run.task !== scope || run.jobId !== flowJob?.id) throw Error('Factory stage reservation changed')
+      target = await etendoFactoryTarget(workspace,scope,run.factoryRepository)
+    } else target = await adapter.target({workspace, scope})
+  } catch (error) {
+    if (adapter.id === 'etendo' || error.code) throw error
+    throw Error(`Launch adapter "${adapter.id}" refused ${scope}: ${error.message}`)
+  }
   // Nothing an adapter returns is trusted: the root and the directory must be real directories inside this project.
   const workspaceReal = await realpath(workspace)
   const root = await contained(workspaceReal, target.root, 'Launch root')
