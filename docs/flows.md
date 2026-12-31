@@ -304,7 +304,7 @@ Only an explicit, unambiguous BLOCKED or REJECTED result from a successfully exi
 A project can cap the context of a session and the tokens of a ticket with the optional `limits` key of `.crew/workflow.json`. Every setting is off until you add it. Upgrade Crew first: an older version rejects the unknown key and disables status editing.
 
 ```json
-{"limits": {"sessionInputTokens": 400000, "ticketTokens": 20000000, "ticketMedianRatio": 2}}
+{"limits": {"sessionInputTokens": 400000, "ticketTokens": 20000000, "ticketMedianRatio": 2, "commandOutputChars": 12000}}
 ```
 
 | Key | Meaning |
@@ -312,12 +312,13 @@ A project can cap the context of a session and the tokens of a ticket with the o
 | `sessionInputTokens` | Largest input of a single request (input, cache read and cache write) in the ticket's previous stage attempt |
 | `ticketTokens` | Total tokens of the ticket, archived and discarded runs included: input, cache read, cache write and output |
 | `ticketMedianRatio` | Budget as a multiple of the median of delivered tickets, read from the stored `.crew/optimization/insights.json`. It applies from 5 delivered tickets with tokens |
+| `commandOutputChars` | Characters of a successful command's output that stay in the context, from 4000 to 128000. Claude Code saves longer output to a file and gives the session its path and a preview |
 
 A ticket includes all its rounds: `<key>`, `<key>-r2`, `<key>-r3` count together, share what a person accepted and have one split proposal.
 
 With both ticket settings, the lower budget applies. Limits are read at each launch, so a change applies to open flows.
 
-The limits are checked between agents. A running session is never interrupted, so one long session can end well over a limit before the flow pauses. A missing or oversized transcript counts as unknown and never blocks by itself. An answer to a design is never held back.
+The caps are checked between agents. A running session is never interrupted, so one long session can end well over a limit before the flow pauses. A missing or oversized transcript counts as unknown and never blocks by itself. An answer to a design is never held back.
 
 A flow over a limit is `blocked` before its next agent starts, and shows the tokens used and allowed. A person continues it with the retry button or `crew_retry_flow`:
 
@@ -326,7 +327,14 @@ A flow over a limit is `blocked` before its next agent starts, and shows the tok
 
 The autopilot never continues such a flow: it asks the owner.
 
-These settings do not change what Claude Code itself does inside a session, such as compaction or the size of tool outputs.
+### Inside a Claude session
+
+New and resumed Claude Code sessions also get these settings. Factory and Codex sessions do not.
+
+- **Compaction:** with `sessionInputTokens`, Crew sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW` to 90% of the cap, between 100000 and 400000, so a long session compacts before it reaches the cap. A value already in the environment is kept. It wins over `autoCompactWindow` in personal settings; to use a lower window, set the variable. Compaction drops detail from the conversation.
+- **Command output:** `commandOutputChars` sets the `bashOutputMaxChars` setting. It needs Claude Code 2.1.261 or later. Without it, Claude Code already saves output over about 30000 characters to a file.
+
+Claude Code cannot compact below a window of 100000, so with a cap near or under that, the pause between agents is the safeguard. Compaction that a person turned off stays off. A failed command's output and MCP or file read results keep the limits of Claude Code. An old session resumed in a subdirectory, which already has its own settings file, does not get the command output size.
 
 ## Stopping and relaunching a flow
 

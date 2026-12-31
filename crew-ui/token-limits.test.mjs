@@ -14,7 +14,7 @@ import {buildInsights, loadRules, readFlowInputs, renderMarkdown} from './insigh
 import {writeLaunchRecord} from './operator.mjs'
 import {runDue} from './scheduler.mjs'
 import {workflow} from './task-status.mjs'
-import {limitBreach, sessionCapReason, ticketBudget, ticketBudgetReason} from './token-limits.mjs'
+import {launchLimits, limitBreach, sessionCapReason,ticketBudget, ticketBudgetReason} from './token-limits.mjs'
 
 const task = 'sample-42'
 const flow = 'delivery'
@@ -70,6 +70,17 @@ test('limits are validated like the rest of workflow.json', () => {
   assert.equal(workflow({}).taskLimits,undefined)
   for (const limits of [null,[],{toolOutputKiB:30},{ticketTokens:-1},{ticketTokens:0},{sessionInputTokens:1.5},{ticketMedianRatio:'2'}])
     assert.throws(() => workflow({limits}),/Invalid workflow limits/)
+})
+
+test('command output size has the range Claude Code accepts, and the cap sets the compaction window', () => {
+  for (const commandOutputChars of [4000,128000])
+    assert.deepEqual(workflow({limits:{commandOutputChars}}).taskLimits,{commandOutputChars})
+  for (const commandOutputChars of [3999,128001,4000.5,'30000'])
+    assert.throws(() => workflow({limits:{commandOutputChars}}),/Invalid workflow limits/)
+  assert.deepEqual([400000,800000,50000,undefined].map(sessionInputTokens => launchLimits({sessionInputTokens}).compactWindow),
+    [360000,400000,100000,null])
+  assert.deepEqual(launchLimits({commandOutputChars:8000}),{compactWindow:null,settings:{bashOutputMaxChars:8000}})
+  assert.deepEqual(launchLimits(),{compactWindow:null,settings:null})
 })
 
 test('the lower budget applies, and the median needs five delivered tickets', async t => {

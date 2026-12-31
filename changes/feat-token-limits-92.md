@@ -3,3 +3,5 @@
   Upgrade Crew before adding the key: older versions reject it.
 - `crew insights` prints the peak input p50, p90, max and attempts over the cap per stage. Its rules version is now 1.0.1,
   so open improvement trials close as `expired`.
+- With `sessionInputTokens`, new and resumed Claude Code sessions compact before they reach the cap.
+- `limits.commandOutputChars` sets how much of a command's output stays in the context before Claude Code saves it to a file.

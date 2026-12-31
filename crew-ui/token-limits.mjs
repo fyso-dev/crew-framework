@@ -1,5 +1,6 @@
 // Context cap per session and token budget per ticket. Limits are checked between agents: a flow over one
-// pauses before its next agent starts. A running session is never interrupted.
+// pauses before its next agent starts. A running session is never interrupted; at launch, the cap also sets
+// when Claude Code compacts it.
 import {readFileSync} from 'node:fs'
 import {homedir} from 'node:os'
 import {dirname, join} from 'node:path'
@@ -9,7 +10,11 @@ export const sessionCapReason = 'Session input cap exceeded'
 export const ticketBudgetReason = 'Ticket token budget exceeded'
 export const limitReasons = [sessionCapReason, ticketBudgetReason]
 
-const keys = ['sessionInputTokens', 'ticketTokens', 'ticketMedianRatio']
+const keys = ['sessionInputTokens', 'ticketTokens', 'ticketMedianRatio', 'commandOutputChars']
+// What Claude Code accepts for bashOutputMaxChars.
+const outputChars = [4000, 128000]
+// Claude Code raises a smaller window to the minimum. The maximum is its own default on 1M models.
+const compactWindows = [100000, 400000]
 const minDelivered = 5
 const proposalDays = 14
 
@@ -19,7 +24,18 @@ export function parseLimits(limits) {
   if (!limits || typeof limits !== 'object' || Array.isArray(limits) || Object.entries(limits).some(([key, value]) =>
     !keys.includes(key) || !(key === 'ticketMedianRatio' ? Number.isFinite(value) : Number.isSafeInteger(value)) || value <= 0))
     throw Error('Invalid workflow limits')
+  const {commandOutputChars: chars} = limits
+  if (chars !== undefined && (chars < outputChars[0] || chars > outputChars[1])) throw Error('Invalid workflow limits')
   return Object.keys(limits).length ? {...limits} : null
+}
+
+/** What the limits change in a Claude Code launch: its compaction window and its settings. */
+export function launchLimits({sessionInputTokens: cap, commandOutputChars: chars} = {}) {
+  const [min, max] = compactWindows
+  return {
+    compactWindow: cap ? Math.max(min, Math.min(max, Math.floor(0.9 * cap))) : null,
+    settings: chars ? {bashOutputMaxChars: chars} : null,
+  }
 }
 
 // Read from the stored insights: transcripts of other tickets are never recomputed at launch.
