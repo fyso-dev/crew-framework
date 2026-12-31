@@ -7,7 +7,8 @@
     "node": ">=22"
   },
   "bin": {
-    "crew": "crew.mjs"
+    "crew": "crew.mjs",
+    "crew-factory": "factory/bin/crew.js"
   },
   "files": [
     "crew.mjs",
