@@ -410,7 +410,8 @@ test('three columns above 1100 px, the operator as a drawer below, both below 85
 test('on a phone the ticket comes first: one scrolling column and one line for the current stage', () => {
   const narrow = media('max-width:850px')
   assert.match(narrow, /main \{ overflow-y:auto; \}/)
-  assert.match(narrow, /\.stage-line li:not\(\[data-current\]\), \.stage-line li \+ li::before \{ display:none; \}/)
+  // The Factory strip shows its own stages and scrolls independently.
+  assert.match(narrow, /\.stage-line:not\(\.run-factory-stages\) li:not\(\[data-current\]\), \.stage-line li \+ li::before \{ display:none; \}/)
   assert.match(narrow, /\.stage-line:not\(:has\(li\[data-current\]\)\) li:last-child \{ display:flex; \}/)
   assert.match(narrow, /\.stage-count \{ display:block; \}/)
   assert.doesNotMatch(css, /@media\(min-width:851px\) and \(max-width:920px\)/)

@@ -76,11 +76,15 @@ The project needs Git, with the workspace as the root of the repository, the `co
 {
   "task": {
     "scope": {"allow":["src/**","test/**"], "deny":[], "protected":["package.json"]},
-    "checks": [["npm","test"]],
+    "checks": [["npm","ci","--prefer-offline"], ["npm","test"]],
     "workflow": {"mode":"supervised"}
   }
 }
 ```
+
+The checks run as normal processes, with network and the person's environment, including their package registry credentials. Factory works in a fresh worktree without `node_modules`, so a project with dependencies needs an install check before the ones that use them, such as `["npm","ci","--prefer-offline"]`. A check with `--offline` blocks the stage before any agent runs: it fails as soon as a needed package version is missing from the cache. A check that fails with npm's own dependency, network or authentication error pauses the stage without another worker attempt: fix the environment and press **Reanudar** to repeat the checks on the same change. See [environment failures](../factory/README.md#fallos-del-entorno).
+
+The Codex worker has network access by default. `task.workflow.worker.network` (boolean, default `true`) set to `false` disables it. The planner and the reviewer stay read-only and without network. A worker with network can send out whatever it can read.
 
 In **Mi Crew**, Factory role cards show the prompt structure and the current
 project instructions. Put optional Markdown instructions in
@@ -127,6 +131,8 @@ Set `factoryOnly: true` in the Etendo Factory configuration to display only
 native Factory transcripts in the Etendo feed. Archive older project state
 outside `.crew` before moving an existing project to a fresh history.
 
+`task.workflow.flow` replaces the fixed plan, implementation, checks and review route with the project's own stages, such as two workers in order and a repair stage for review findings. The page shows the route with the plan to approve, and a run that pauses shows why. It does not show each Factory stage. Check the file with `crew-factory flow check .crew/factory.json`. See [project flows](../factory/README.md#flujos-por-proyecto).
+
 The policy cannot include `task.delivery`: approving a plan is not a permission to publish.
 
 1. Factory proposes the files, the acceptance criteria and a plan. Nothing is written yet, and the run shows **Por aprobar**.
@@ -150,6 +156,8 @@ CREW_RESULT: WAIT_CI
 ```
 
 Set `minutes` to an integer from 1 to 180. Crew records one wait per stage attempt and leaves its Dagu checkpoint open. The scheduler polls GitHub about every 30 seconds until the deadline. During `waiting-ci`, the stage occupies no agent capacity and the flow view shows the check name and deadline. An unambiguous success, a known terminal non-success or an elapsed deadline queues a continuation of the same Claude conversation in the same stage. The worker receives the observed outcome and supplies the usual stage result and required evidence. A changed head or closed PR blocks the flow. Missing or ambiguous checks and GitHub read errors keep the wait pending until the deadline.
+
+Crew reads the pull request and the check runs of that exact commit, so a run started by `workflow_dispatch` counts. When several runs share the name, one still going keeps the wait pending; otherwise the latest one decides, leaving skipped and neutral runs out when another ran.
 
 A linked pull request requires the same repository and number. In Dev, the stage can request the current head after pushing a new commit. Other stages must use the pinned head. A wait leaves approval, review, and advancement rules in effect.
 

@@ -114,7 +114,7 @@ export function monitorEventDetail({ type, message, command, checkNumber, exitCo
   }
 }
 
-function display(directory, event, { details = false } = {}) {
+function display(directory, event, { details = false, position } = {}) {
   const { time, id, type, title, files, branch, cwd, command, message } = event
   // Any relevant result has its own publication event.
   if (type === 'publication-inspection' || type === 'agent-session') return
@@ -125,8 +125,14 @@ function display(directory, event, { details = false } = {}) {
   // Queue transitions keep the original message in the event log.
   let detail = transition && key ? key + ' · ' + message : message
   switch (type) {
-    case 'plan': detail = [key || title, JSON.stringify(files), event.provider, event.model || 'modelo por defecto',
-      !key && event.workflow?.criteria && 'Criterios: ' + event.workflow.criteria.join(' | ')].filter(Boolean).join(' · '); break
+    case 'plan': {
+      const network = event.network ?? event.workflow?.worker?.network
+      detail = [key || title, JSON.stringify(files), event.provider, event.model || 'modelo por defecto',
+        network !== undefined && (network ? 'worker con red' : 'worker sin red'),
+        !key && event.workflow?.criteria && 'Criterios: ' + event.workflow.criteria.join(' | '),
+        event.workflow?.flow && 'flujo ' + event.workflow.flow.name].filter(Boolean).join(' · ')
+      break
+    }
     case 'workflow-plan': if (key) detail = key + ' · Plan registrado'; break
     case 'context-compression':
       detail = event.status === 'compressed'
@@ -151,13 +157,22 @@ function display(directory, event, { details = false } = {}) {
     case 'block': detail = [event.block, !key && event.name, event.status, event.detail].filter(Boolean).join(' · '); break
     case 'publication': detail = publicationDetails(event); break
     case 'review': detail = 'Listo para revisar · ' + cwd; break
+    case 'stage-started':
+    case 'stage-finished':
+      detail = [event.flow, event.stageId + ' (' + event.stageType + ')', 'visita ' + event.visit, event.result]
+        .filter(Boolean).join(' · ')
+      break
+    case 'awaiting-approval': if (event.flow) detail = message + '\n' + event.flow; break
   }
   if (event.stage && type !== 'publication') {
-    detail = [event.stage, 'intento ' + event.attempt, event.provider, event.model, detail].filter(Boolean).join(' · ')
+    detail = [event.stage, event.stageId && 'etapa ' + event.stageId, 'intento ' + event.attempt, event.provider,
+      event.model, detail].filter(Boolean).join(' · ')
   }
+  if (position) detail = [detail, position].filter(Boolean).join(' · ')
   const cleanLine = line => line.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')
   const value = String(detail ?? '')
-  const rendered = type === 'workflow-plan' ? value.split('\n').map(cleanLine).join('\n    ') : cleanLine(value)
+  const multiline = type === 'workflow-plan' || (type === 'awaiting-approval' && event.flow)
+  const rendered = multiline ? value.split('\n').map(cleanLine).join('\n    ') : cleanLine(value)
   // Stored in UTC, shown in the local time zone.
   console.log(new Date(time).toTimeString().slice(0, 8) + '  ' + id + '  ' + type + '  ' + rendered)
 }
@@ -252,12 +267,15 @@ export function showRuns(directory) {
     const history = events(directory, id)
     const phase = phaseEvent(history)
     const last = phase && terminal.has(phase.type) ? phase : history.at(-1)
-    const publication = publicationStatus(runState(directory, id).read())
+    const state = runState(directory, id).read()
+    const publication = publicationStatus(state)
+    const flow = state?.task?.workflow?.flow
+    const position = flow && state.flow && 'flujo ' + flow.name + ' · etapa ' + state.flow.stage
     if (publication) {
-      display(directory, { time: last?.time ?? new Date().toISOString(), id, type: 'publication', ...publication })
+      display(directory, { time: last?.time ?? new Date().toISOString(), id, type: 'publication', ...publication }, { position })
     } else if (last) {
       const stage = history.findLast(event => active.has(event.type) && event.stage)
-      display(directory, stage ? { stage: stage.stage, attempt: stage.attempt, provider: stage.provider, model: stage.model, ...last } : last)
+      display(directory, stage ? { stage: stage.stage, attempt: stage.attempt, provider: stage.provider, model: stage.model, ...last } : last, { position })
     }
   }
 }

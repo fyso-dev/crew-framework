@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { dashboardSource } from './dashboard-source.mjs'
-import { bindRuns, linkListeners } from './links.mjs'
+import { bindOwned, bindRuns, linkListeners } from './links.mjs'
 import { progress } from './progress.mjs'
 import { recentMetrics, metricsSummary } from './context.mjs'
 import { projectContextMetrics, projectImprovements } from './improvement.mjs'
@@ -55,6 +55,8 @@ import { actionable, idPattern as humanActionId, publicAction, publicQueue, summ
 import { copyCliPrefix, manualCommand, openHumanActionTerminal, TerminalUnavailable } from './human-action-terminal.mjs'
 import { decideHumanActionInBrowser, retryHumanAction, reviewHumanAction } from './human-action-web.mjs'
 import { authenticateHumanBrowser, issueHumanBrowserSession } from './human-action-browser.mjs'
+import { autopilotStatus, kickAutopilot, requestContinue, setSwitch, startAutopilot } from './autopilot.mjs'
+import { currentActor } from './human-action-store.mjs'
 import { decisionListPath, decisionListSelector, listHumanActionDecisions } from './human-action-decisions.mjs'
 import { createCostsReader } from './costs-reader.mjs'
 import { admit, hostedConfig, hostedSettings, identityOf, listenHosted, localPeer, originFor } from './request-boundary.mjs'
@@ -462,6 +464,58 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
   const design = createDesignRoutes({workspace, state, adapters:launchAdapters, services:designServices})
   const handoffs = new Map()
   let handingOff = false
+  // The same request, origin and browser-session checks as a decision on a human action.
+  async function autopilotRoute(req, send, host) {
+    const origin = originFor(req,host)
+    const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
+    const resume = req.url === '/human-actions/autopilot/continue'
+    const post = resume || req.method === 'POST'
+    const single = name => req.headersDistinct[name]?.length === 1
+    if (!localPeer(req) || !single('host') || !single('x-crew-request') ||
+        req.headers['x-crew-request'] !== 'human-actions' || req.headers['sec-fetch-site'] !== 'same-origin' ||
+        (req.headers.origin !== undefined ? !single('origin') || req.headers.origin !== origin : post) ||
+        (post && (!single('content-type') || String(req.headers['content-type']).split(';')[0].trim() !== 'application/json'))) {
+      req.resume(); return json(403, {error:'Forbidden'})
+    }
+    if (req.method !== (post ? 'POST' : 'GET')) { req.resume(); return json(405, {error:'Method not allowed'}) }
+    const view = async () => operator ? {...await autopilotStatus(state),running:schedulerRunning()} : {available:false}
+    try {
+      if (!post) { req.resume(); return json(200, await view()) }
+      if (!operator) { req.resume(); return json(404, {error:'El piloto automático no está disponible en este servidor.'}) }
+      if (identityOf(req)?.approvals === false) { req.resume(); return json(403, {error:approvalsOff}) }
+      if (!authenticateHumanBrowser({workspace,state,origin,req})) {
+        req.resume(); return json(403, {error:'Recarga la página del proyecto para decidir desde Crew.', reload:true})
+      }
+      const chunks = []; let size = 0
+      for await (const chunk of req) {
+        size += chunk.length
+        if (size > 1024) { req.destroy(); return }
+        chunks.push(chunk)
+      }
+      let body
+      try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return json(400, {error:'Pedido inválido.'}) }
+      const field = resume ? 'key' : 'enabled'
+      if (!body || Object.keys(body).join() !== field || typeof body[field] !== (resume ? 'string' : 'boolean'))
+        return json(400, {error:'Pedido inválido.'})
+      const person = identityOf(req)?.user
+      const by = person ? {user:person,uid:null} : currentActor()
+      if (resume) await requestContinue(state,body.key,by)
+      else {
+        const before = await view()
+        if (body.enabled && !before.available) return json(409, {error:'Falta .crew/autopilot.json.'})
+        await setSwitch(state,body.enabled,by)
+        if (body.enabled) {
+          // A pass now rather than at the next minute. A wait after a failure still holds.
+          const kicked = await kickAutopilot(state)
+          const after = await view()
+          return json(200, {...after,passes:before.passes,immediate:kicked && !after.error?.waiting})
+        }
+      }
+      return json(200, await view())
+    } catch (error) {
+      return json(error.status ?? 500, {error:error.status ? error.message : 'No se pudo completar la acción.'})
+    }
+  }
   async function humanActionRoute(req, send, host) {
     const origin = originFor(req,host)
     const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
@@ -596,8 +650,9 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     const empty = {events:[], usage:{}, instructions:{}}
     const codexRoot = process.env.CODEX_HOME && resolve(process.env.CODEX_HOME, 'sessions')
     const claudeRoot = process.env.CLAUDE_CONFIG_DIR && resolve(process.env.CLAUDE_CONFIG_DIR, 'projects')
-    // Etendo also needs the registry, but not the operator's own conversations: those are not tickets or project sessions.
-    const providerScope = etendo ? {owned:readsClaude ? await ownedSessions(state,workspace,{projectChat:false}) : undefined} : {generic:true, owned:readsClaude ? await ownedSessions(state,workspace) : undefined}
+    // The registry, without the operator's own conversations: those are not tickets or project sessions.
+    const owned = readsClaude ? await ownedSessions(state,workspace,{projectChat:false}) : undefined
+    const providerScope = etendo ? {owned} : {generic:true, owned}
     const project = hasCodex ? {roots:etendo ? [workspace] : roots,bindings:factoryOnly ? new Map() : await projectBindings(state)} : undefined
     for (const [id,binding] of factoryBindings) {
       if (binding && !project.bindings.has(id)) project.bindings.set(id,binding)
@@ -632,6 +687,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       }
       codex.limits = historical.limits
     }
+    if (!etendo && readsClaude) bindOwned(crew,owned)
     const claude = readsClaude && !factoryOnly
       ? await (inspectionServices?.claudeEvents ?? claudeEvents)(workspace,crew,claudeRoot || undefined,providerScope) : empty
     const byTime = (a,b) => String(a.time).localeCompare(String(b.time))
@@ -1167,6 +1223,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         return json(200, {session, archived:true})
       } catch (error) { return json(error.status ?? 500, {error:error.status ? error.message : 'No se pudo completar la acción.'}) }
     }
+    if (['/human-actions/autopilot','/human-actions/autopilot/continue'].includes(req.url)) return autopilotRoute(req,send,host)
     if (['/human-actions','/human-actions/terminal','/human-actions/review','/human-actions/decide','/human-actions/retry'].includes(req.url) ||
         req.url.split('?',1)[0] === decisionListPath)
       return humanActionRoute(req,send,host)
@@ -1259,7 +1316,11 @@ function projectScheduler({workspace, state, etendo, operator, mode, env}) {
       'Start the server with them, or run "crew dagu --use-private" once the server that had them has stopped.')
     return null
   }
-  return startScheduler({state, dagu:projectDagu(workspace), dispatch:createDispatcher({workspace, state, etendo, operator, env})})
+  const scheduler = startScheduler({state, dagu:projectDagu(workspace), dispatch:createDispatcher({workspace, state, etendo, operator, env})})
+  if (!operator) return scheduler
+  // The autopilot belongs to the server that runs the schedule: the flows it starts need it.
+  const autopilot = startAutopilot({workspace, state, env, etendo})
+  return {...scheduler, stop:async () => { await autopilot.stop(); await scheduler.stop() }}
 }
 
 export async function startUi(logPath, options = {}) {

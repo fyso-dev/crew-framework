@@ -7,7 +7,8 @@ import { readRequests, requestedRun, requestUsage } from './request.js'
 import { usageAttempts } from './usage.js'
 
 // A person has to edit the worktree or start another request, so a resume would only fail again.
-const stuck = run => ['check-repeated', 'check-exhausted', 'review-exhausted'].includes(run.outcome?.reason)
+const stuck = run => ['check-repeated', 'check-exhausted', 'review-exhausted', 'flow-returns-exhausted', 'flow-rejected',
+  'flow-attempts-exhausted'].includes(run.outcome?.reason)
 
 const actionFor = run => run?.phase === 'awaiting-approval' ? 'approve'
   : ['active', 'starting'].includes(run?.phase) ? 'pause'
@@ -24,6 +25,10 @@ export async function describeRequests(directory, id) {
       ...row,
       reason: run?.outcome?.message ?? pauseReasons[row.reason] ?? row.reason,
       action: actionFor(run),
+      // An interface with its own buttons words this pause without naming terminal commands.
+      ...(run?.outcome?.reason === 'check-environment' && {
+        environment: { checkNumber: run.outcome.checkNumber, code: run.outcome.environment },
+      }),
       blocks: runBlocks(history),
       ...(id !== undefined && {
         base: run?.workspace?.base ?? null,

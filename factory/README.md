@@ -66,6 +66,14 @@ corrección, Crew puede continuar la conversación de implementación de Codex
 cuando coinciden el intento, el modelo, el worktree y el candidato. Si
 falta esa evidencia, abre una sesión nueva. Claude conserva su modo efímero.
 
+## Red del worker
+
+El worker de Codex corre en el sandbox `workspace-write` con la red habilitada por defecto, así puede consultar o instalar dependencias. Crew pasa el valor de forma explícita en cada lanzamiento, también al reanudar una sesión del worker, por lo que la política de la tarea tiene prioridad sobre `~/.codex/config.toml`. Para quitarla usá `workflow.worker.network: false`, o `"network": false` en la raíz de una tarea sin `workflow`. El planificador, la revisión y la propuesta de alcance siguen en solo lectura y sin red. El worker de Claude no tiene una herramienta de shell, así que la opción no le aplica y Crew no la registra. Los controles son procesos locales comunes y ya tienen red.
+
+**Riesgo:** con la red habilitada, el worker puede enviar afuera todo lo que puede leer, incluidas las credenciales de tu directorio personal, como tokens en `~/.npmrc` o claves, y usarlas contra servicios externos. El sandbox limita dónde escribe, no lo que lee. Usá `false` si no confiás en la tarea, el repositorio o sus dependencias.
+
+El plan muestra `worker con red` o `worker sin red`. Las ejecuciones registradas antes de que existiera la opción se aprobaron sin red y siguen así al aprobarlas, reanudarlas o repararlas.
+
 ## Planificación y revisión
 
 Agregá un objeto `workflow` a la tarea para planificar, implementar y revisar el candidato.
@@ -91,11 +99,19 @@ Si un control termina con código distinto de cero y Crew comprueba que el candi
 
 Un fallo con el mismo digest del candidato, número de control y código de salida que uno anterior pausa la ejecución con `check-repeated`. Corregí el candidato dentro del alcance antes de usar `crew resume`. Para reanudar tiene que quedar al menos un intento del worker. Si Crew detecta que cambió el digest del candidato, `resume` descarta el diagnóstico pendiente del fallo repetido antes de iniciar la sesión. Si el fallo es nuevo y ya se agotaron los intentos, Crew pausa con `check-exhausted` y conserva el worktree para inspección.
 
+### Fallos del entorno
+
+Si la salida de un control que falla en un workflow trae la línea de error de npm (`npm error code …` o `npm ERR! code …`) con `ENOTCACHED`, `ENOTFOUND`, `EAI_AGAIN`, `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `E401` o `E403`, el worker no puede arreglarlo. Crew no gasta otro intento: pausa con `check-environment` e informa el número de control y el código, sin registrar la salida. El intento que ya corrió sigue contado. Crew busca esa línea completa en los últimos 4096 caracteres de stdout y de stderr, así que un test que solo menciona el código sigue el camino habitual.
+
+Corregí el entorno (red, credenciales o caché de npm) y usá `crew resume <id>`. Si el candidato no cambió, Crew repite los controles sin lanzar el worker, incluso con `maxAttempts` agotado. Si cambió, retoma como cualquier otra pausa y necesita un intento disponible. Con bloques, repite el control del bloque afectado. En una reparación de CI usá `crew repair <id>`, que repite los controles solo si el candidato no cambió. Si el fallo aparece al verificar una entrega, la publicación queda en `blocked` con el mismo diagnóstico y se reintenta con `crew publish <id>`.
+
+Los controles que instalan dependencias no deben usar `--offline`: cuando falta un paquete en la caché local, por ejemplo después de subir una versión, `npm ci --offline` falla con `ENOTCACHED`. Usá `npm ci --prefer-offline`.
+
 Con `changes-requested`, Crew entrega los hallazgos al mismo proveedor y modelo de implementación en otro turno, con el plan, el alcance y el worktree originales. Cada implementación consume un intento de `maxAttempts`. Crew vuelve a ejecutar todos los controles y abre otra revisión si pasan. Si se agota el presupuesto, el estado queda en `paused` con motivo `review-exhausted` y el worktree queda disponible para intervención. Un fallo de revisión, una respuesta inválida o un cambio del candidato bloquean la entrega.
 
 En modo `supervised` (predeterminado), `crew run` deja el plan pendiente y `crew watch <id>` lo muestra. `crew approve <id>` inicia el worker si el worktree sigue en el commit base y Git lo informa limpio. En modo `auto`, Crew inicia el worker después de obtener el plan y comprobar el worktree. Ambos modos usan el mismo worktree para todo el recorrido.
 
-`maxAttempts` limita los lanzamientos confirmados del worker, incluidos los que inicia `crew resume`. Acepta enteros del 1 al 5 y su valor predeterminado es 2.
+`maxAttempts` limita los lanzamientos confirmados del worker, incluidos los que inicia `crew resume`. Acepta enteros del 1 al 5 (hasta 12 con `workflow.flow`) y su valor predeterminado es 2.
 
 ### Construir por bloques
 
@@ -117,6 +133,51 @@ Con `workflow.blocks`, Crew puede dividir una tarea en partes de archivos separa
 El motor valida la división antes de lanzar workers. Cada archivo tiene un solo bloque responsable, cada criterio está asignado y las dependencias no forman ciclos. Un plan inválido termina en `failed`. Si no hay dos partes independientes o el presupuesto no alcanza, Crew registra el motivo y sigue en serie. En modo `supervised`, `crew approve` aprueba también la división.
 
 Un fallo local vuelve a su bloque. Un hallazgo de la revisión reconstruye el bloque dueño de la ruta y los que dependen de él; los demás se reutilizan. Si falla un control común, un único worker repara el conjunto en serie, y las reparaciones siguientes también son en serie. `crew watch` identifica cada bloque con una letra y `crew usage` suma su consumo al de la tarea.
+
+## Flujos por proyecto
+
+`workflow.flow` define las etapas de una ejecución: qué se planifica, qué implementa cada worker, dónde se controla y revisa, y adónde vuelve un rechazo. Es opcional. Sin ese campo el recorrido es el de siempre. Vive en el contrato de `crew run` o en la política confiable `task` de `inbox`, `request`, `projects inbox` y `mcp`. Quien envía un pedido o escribe una issue no puede elegirlo ni cambiarlo.
+
+```json
+{
+  "workflow": {
+    "mode": "supervised",
+    "maxAttempts": 4,
+    "flow": {
+      "name": "codigo-y-docs",
+      "stages": [
+        { "id": "plan", "type": "plan" },
+        { "id": "codigo", "type": "work", "instruction": "Conservá la API pública." },
+        { "id": "docs", "type": "work", "instruction": "Actualizá solo la documentación afectada.", "worker": { "provider": "claude", "model": "haiku" } },
+        { "id": "controles", "type": "checks", "onRejected": "codigo", "maxReturns": 2 },
+        { "id": "revision", "type": "review", "onRejected": "arreglo" },
+        { "id": "arreglo", "type": "work", "instruction": "Corregí solo los hallazgos.", "when": "rejected", "next": "controles" }
+      ]
+    }
+  }
+}
+```
+
+`name` y cada `id` tienen de 1 a 40 minúsculas, números o guiones y empiezan con una letra. Hay cuatro tipos de etapa:
+
+| `type` | Qué hace | Campos propios |
+| --- | --- | --- |
+| `plan` | Planificador de solo lectura. A lo sumo uno, el primero. El modo `supervised` lo exige | `instruction` |
+| `work` | Lanza un worker. `workflow.worker` es su valor predeterminado | `instruction`, `worker`, `when`, `next` |
+| `checks` | Corre los `checks` de la tarea | `onRejected`, `maxReturns` |
+| `review` | Revisor independiente del candidato completo contra la base | `instruction`, `onRejected`, `maxReturns` |
+
+El orden de las etapas define el recorrido. `onRejected` nombra la etapa `work` que corrige y `maxReturns` (1 a 3, predeterminado 1) cuenta los rechazos de esa etapa en toda la ejecución. Sin `onRejected`, un rechazo pausa. Una etapa con `"when": "rejected"` solo corre cuando un rechazo la nombra, y sigue en `next`, que debe ser una etapa `checks`. `instruction` (hasta 8000 caracteres) se suma al prompt del rol y es obligatoria en cada `work` incondicional cuando hay más de uno.
+
+Crew valida el flujo antes de crear el worktree. Desde cualquier `work`, todo camino pasa por `checks` y después por `review` antes del final, y una `review` necesita controles posteriores al último `work`. La última etapa incondicional es `review`. `maxAttempts` cuenta los lanzamientos de worker de toda la ejecución, acepta hasta 12 y tiene que alcanzar para las etapas `work` incondicionales. `flow` no se combina con `workflow.blocks`. Para validar un contrato o una política y ver su recorrido sin crear nada ni llamar a un modelo:
+
+```sh
+crew flow check .crew/factory.json
+```
+
+Cuando hay varias etapas `work`, una puede terminar sin cambios. Si al llegar a `checks` no hay ningún cambio contra la base, la ejecución falla. Un rechazo vuelve a la etapa nombrada y sigue el orden desde ahí, con los hallazgos solo para ese primer `work`. La ejecución pausa sin lanzar otro worker con `flow-rejected` (no hay `onRejected`), `flow-returns-exhausted` (se agotó `maxReturns`), `check-exhausted` o `review-exhausted` (los lanzamientos restantes no alcanzan para corregir y volver a controlar) o `check-repeated`. Ninguna etapa `work` se lanza si los lanzamientos restantes no alcanzan hasta los próximos controles: en ese caso la pausa es `flow-attempts-exhausted`.
+
+`crew resume <id>` continúa en la etapa interrumpida: `checks` y `review` no necesitan lanzamientos disponibles, y una revisión solo se repite sobre el candidato controlado: si cambió dentro del alcance, incluso si restauraste el mismo contenido, primero vuelven a correr los controles, sin worker. Un `work` interrumpido se relanza si los lanzamientos restantes alcanzan. Después de una pausa por rechazo o por `flow-attempts-exhausted`, `resume` exige que hayas cambiado el candidato dentro del alcance, y controla y revisa sin lanzar un worker ni reiniciar contadores. Lo que dejó un worker interrumpido no cuenta como ese cambio. La ejecución conserva el flujo con el que empezó aunque cambie la política. En modo `supervised`, el plan se muestra junto con el recorrido y cada instrucción completa, y `crew watch` y `crew status` indican el flujo y la etapa. `crew repair` todavía no admite ejecuciones con flujo propio.
 
 ## Ver el consumo
 
@@ -149,7 +210,7 @@ En macOS y Linux, la supervisión usa sockets Unix, un canal heredado para el tr
 
 Mientras otro supervisor siga a cargo, Crew rechaza `crew resume <id>`. Seguí la ejecución con `crew watch <id>` o pedí `crew pause <id>`. Antes de reanudar, esperá el evento `paused` y a que termine el comando que supervisaba la ejecución. El evento puede registrarse antes de que Crew libere el reclamo del supervisor. Si Crew todavía informa que hay un supervisor activo, volvé a intentar `crew resume <id>` cuando ese comando haya terminado. Si la preparación se pausa o se interrumpe y el despacho queda en `prepared`, queda disponible el mismo intento, incluso si es el último. Esa preparación no agrega una fila de implementación en `crew usage` ni suma un intento en `crew usage --summary`. Un reintento elegible conserva los hallazgos de control o revisión. Con `worker-launch-interrupted` y evidencia `prepared`, usá `crew resume <id>`. Con `worker-spawn-failed`, corregí el ejecutable y reintentá con el mismo comando. Ante `worker-launch-unconfirmed` o una interrupción con evidencia `launching` sin recibo concluyente, Crew bloquea el relanzamiento. Inspeccioná el worktree y la actividad antes de iniciar otra ejecución. El lanzador guarda el recibo `dispatched` cuando `spawn` devuelve un PID. El recibo solo confirma el arranque del proceso. Ese despacho consume el intento aunque el supervisor se interrumpa antes de registrar el lanzamiento en el log.
 
-Para reanudar una revisión interrumpida, Crew valida el contrato y worktree originales, el plan registrado y su aprobación si corresponde. El candidato, incluido el índice, debe coincidir con el checkpoint y con todos los controles aprobados en orden después del despacho. Los nombres y hashes de las indicaciones deben coincidir con los del despacho y los archivos deben seguir disponibles con ese contenido. Con esa evidencia, Crew reutiliza los controles y puede abrir otra sesión de revisión aun con el presupuesto del worker agotado. Cada evento `reviewing` abre una fila de etapa en `crew usage`. Puede registrarse antes de que arranque el revisor, por ejemplo si falla la recuperación de las indicaciones. Si el despacho legado carece del registro de indicaciones, hace falta otro lanzamiento y repetir los controles con presupuesto disponible.
+Para reanudar una revisión interrumpida, Crew valida el contrato y worktree originales, el plan registrado y su aprobación si corresponde. El candidato, incluido el índice, debe coincidir con el checkpoint y con todos los controles aprobados en orden en la última ronda de verificación posterior al despacho. Los nombres y hashes de las indicaciones deben coincidir con los del despacho y los archivos deben seguir disponibles con ese contenido. Con esa evidencia, Crew reutiliza los controles y puede abrir otra sesión de revisión aun con el presupuesto del worker agotado. Cada evento `reviewing` abre una fila de etapa en `crew usage`. Puede registrarse antes de que arranque el revisor, por ejemplo si falla la recuperación de las indicaciones. Si el despacho legado carece del registro de indicaciones, hace falta otro lanzamiento y repetir los controles con presupuesto disponible.
 
 Al retomar una implementación o verificación interrumpida, normalmente hace falta otro intento. Si la ejecución se interrumpió o fue pausada por el operador y hay una línea de base guardada, Crew compara los metadatos protegidos salvo que el checkpoint traiga evidencia de revisión. Decide esa omisión antes de validar la evidencia, incluso si después la descarta y relanza el worker porque falta el registro de indicaciones del despacho. Si cambiaron, pausa con `scope` y borra esa línea de base. La pausa conserva el diagnóstico pendiente en `executing` y conserva los fallos repetidos en cualquier etapa. En las demás etapas descarta el diagnóstico de un fallo aún no repetido. Inspeccioná el worktree, corregí cualquier cambio fuera de alcance y volvé a ejecutar `crew resume <id>`.
 
@@ -1051,7 +1112,7 @@ actualización de la rama local.
 
 ## Reparar CI del PR original
 
-Ejecutá `crew repair <id>` para inspeccionar una entrega `auto` aprobada y, si hay un fallo confirmado de CI requerida, hacer una reparación con el saldo del `maxAttempts` original. Agregá `--watch` para seguir en primer plano la CI del mismo PR y reparar mientras corresponda. El seguimiento termina cuando el PR queda listo o se integra, hace falta otro intento y se agotó el saldo, se repite un árbol ya entregado o hace falta intervención.
+Las ejecuciones con `workflow.flow` no admiten reparación. Ejecutá `crew repair <id>` para inspeccionar una entrega `auto` aprobada y, si hay un fallo confirmado de CI requerida, hacer una reparación con el saldo del `maxAttempts` original. Agregá `--watch` para seguir en primer plano la CI del mismo PR y reparar mientras corresponda. El seguimiento termina cuando el PR queda listo o se integra, hace falta otro intento y se agotó el saldo, se repite un árbol ya entregado o hace falta intervención.
 
 Crew exige el contrato, el worktree y la evidencia aprobados, y un PR abierto del repositorio original, sin borrador ni conflictos, con base y head esperados. Una revisión que solicita cambios, CI pendiente o exitosa, fallos ajenos al contrato, errores de infraestructura identificables o evidencia ambigua impiden el lanzamiento. El worker recibe nombres de controles del contrato y conclusiones conocidas.
 

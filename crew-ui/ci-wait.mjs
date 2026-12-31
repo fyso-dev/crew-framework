@@ -72,14 +72,36 @@ function checkConclusion(row) {
   }
 }
 
-async function readPullRequest(wait, fields, timeout, run) {
+async function readGitHub(args, timeout, run, maxBuffer = 512 * 1024) {
   try {
-    const {stdout} = await run('gh',['pr','view',String(wait.pr),'--repo',wait.repo,'--json',fields],{
-      timeout,maxBuffer:512 * 1024,encoding:'utf8',
+    const {stdout} = await run('gh',args,{
+      timeout,maxBuffer,encoding:'utf8',
       env:{...process.env,GH_HOST:'github.com',GH_PROMPT_DISABLED:'1'},
     })
     return JSON.parse(stdout)
   } catch { return undefined }
+}
+
+const readPullRequest = (wait, fields, timeout, run) =>
+  readGitHub(['pr','view',String(wait.pr),'--repo',wait.repo,'--json',fields],timeout,run)
+
+// A pull request's rollup leaves out runs started by workflow_dispatch; the commit's check runs have them.
+async function readCheckRuns(wait, timeout, run) {
+  const found = await readGitHub(['api','--method','GET','repos/'+wait.repo+'/commits/'+wait.sha+'/check-runs',
+    '--raw-field','check_name='+wait.check,'--raw-field','per_page=100'],timeout,run,4 * 1024 * 1024)
+  const rows = found?.check_runs
+  if (!Array.isArray(rows) || !(rows.length >= found.total_count) || rows.some(row => typeof row?.status !== 'string'))
+    return undefined
+  return rows.filter(row => row.name === wait.check && row.head_sha === wait.sha)
+}
+
+/** Several runs may share a name: one still going wins over any that ended, and otherwise the latest one decides. */
+function runsConclusion(runs) {
+  if (runs.some(row => row.status !== 'completed')) return
+  const ran = runs.filter(row => !['skipped','neutral'].includes(row.conclusion))
+  const latest = (ran.length ? ran : runs)
+    .sort((a,b) => String(a.started_at).localeCompare(String(b.started_at)) || a.id - b.id).at(-1)
+  return checkConclusion({name:latest.name,status:'COMPLETED',conclusion:String(latest.conclusion).toUpperCase()})
 }
 
 function compareHead(pull, sha) {
@@ -111,5 +133,13 @@ export async function pollCiWait(wait, now = Date.now(), run = execute) {
   if (head.status !== 'current') return head
   if (!Array.isArray(pull.statusCheckRollup) || pull.statusCheckRollup.some(row => !checkName(row))) return pending
   const matches = pull.statusCheckRollup.filter(row => checkName(row) === check)
-  return matches.length === 1 ? checkConclusion(matches[0]) ?? pending : pending
+  const left = timeLeft - (performance.now() - startedAt)
+  const runs = await readCheckRuns(wait,Math.max(1,Math.floor(Math.min(15_000,left))),run)
+  if (performance.now() - startedAt >= timeLeft) return timeout
+  // Without them a passing run in the rollup could be an old one.
+  if (!runs) return pending
+  if (!runs.length) return matches.length === 1 ? checkConclusion(matches[0]) ?? pending : pending
+  // A commit status of the same name is another report of it: any failure stands, and all must have passed.
+  const results = [runsConclusion(runs),...matches.filter(row => row.context !== undefined).map(checkConclusion)]
+  return results.find(result => result?.status === 'failed') ?? (results.every(Boolean) ? results[0] : pending)
 }

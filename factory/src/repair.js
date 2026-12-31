@@ -12,7 +12,7 @@ import { inspectPR, llmlintAdvisories } from './pr-status.js'
 import { refreshPublication } from './publication.js'
 import { withQueueSlot } from './queue.js'
 import { runState } from './run-state.js'
-import { executeAttempt, matchesOriginalContract, recover } from './supervisor.js'
+import { executeAttempt, matchesOriginalContract, pendingRecheck, recover } from './supervisor.js'
 
 const inspect = (root, pr, parent, checks, options) => inspectPR(root, pr, parent, checks, { ...options, repair: true })
 
@@ -197,6 +197,14 @@ async function repairOnce({ root, directory, id, agent, store }) {
         state.group = null
         store.save(state)
       }
+      if (state.phase === 'paused' && state.environmentCheck) {
+        verifyWorkspace(root, workspace)
+        if (pendingRecheck(state)) {
+          const remoteRepair = { facts: state.repair.facts }
+          const result = await executeAttempt({ root, store, state, agent, log, remoteRepair })
+          if (result || state.phase !== 'review') throw new Error('La reparación requiere intervención.')
+        }
+      }
       if (!releaseUndispatchedRepair(root, state, store, history, workerStatus)) {
         return await completeRepair({ root, directory, state, store, log })
       }
@@ -243,6 +251,10 @@ async function repairOnce({ root, directory, id, agent, store }) {
 
 export async function repairRun({ root, directory, id, agent, watch = false }) {
   const store = runState(directory, id)
+  // Repair assumes the fixed route, so it must not touch a run with its own.
+  if (store.read()?.task?.workflow?.flow) {
+    throw new Error('crew repair todavía no admite ejecuciones con workflow.flow propio. Corregí el PR a mano.')
+  }
   while (true) {
     const result = await withQueueSlot(directory, id, () =>
       store.withOwner(() => repairOnce({ root, directory, id, agent, store }), { execution: true, wait: false }))

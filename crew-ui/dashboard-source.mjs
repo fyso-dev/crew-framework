@@ -29,6 +29,7 @@ export const dashboardSource = read('./index.html')
     './scripts/flow-stages.js',
     './scripts/flow-runs.js',
     './scripts/ticket-controls.js',
+    './scripts/first-steps.js',
     './scripts/sidebar-and-inspection.js',
     './scripts/render.js',
     './scripts/improvements-and-progress.js',
@@ -48,3 +49,5 @@ export const dashboardSource = read('./index.html')
     './scripts/new-task.js',
     './scripts/start.js',
   ].map(read).join(''))
+  // Its own script tag, after the main one has started.
+  .replace('/* crew-include:autopilot */', () => read('./scripts/autopilot.js'))

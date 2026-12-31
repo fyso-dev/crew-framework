@@ -8,7 +8,9 @@ import { planWithCodex, reviewWithCodex, validSessionId } from './codex.js'
 import { hasOperatorApproval, requireOriginalMode } from './delivery.js'
 import { execFileSync } from 'node:child_process'
 import { isDeepStrictEqual } from 'node:util'
-import { resolveTask, logPlan, runAttempt, ScopeError, snapshot } from './engine.js'
+import { environmentMessage, resolveTask, logPlan, runAttempt, ScopeError, snapshot } from './engine.js'
+import { describeFlow, launchShortage, checksAfter, checksBefore } from './flow.js'
+import { enterStage, flowStage, initialFlowState, runFlow, sameCandidate } from './flow-runner.js'
 import { continueRun, events, hasEvent, hasEvents, latestPhase, openRun, reconcileEventTail, runIds } from './events.js'
 import { changedFiles, planWorkspace, prepareWorkspace, showDiff, verifyWorkspace } from './git.js'
 import { closed } from './pr-status.js'
@@ -33,6 +35,7 @@ export async function startRun({ directory, root, task, agent, deferInspection }
     }
     const state = { task, workspace, phase: 'starting', attempt: 0, group: null, workspaceReady: false }
     state.task.architecture = pinnedArchitecture(root, workspace.base)
+    if (task.workflow?.flow) state.flow = initialFlowState(task.workflow.flow)
     store.save(state, { initial: true })
     const log = openRun(directory, task.id)
     logPlan(task, log)
@@ -47,8 +50,8 @@ function knownState(store) {
 }
 
 function logOutcome(state, store, log, event) {
-  const { stage, attempt, provider, model } = state.checkpoint ?? {}
-  if (stage) event = { ...event, stage, attempt, provider, model }
+  const { stage, attempt, provider, model, stageId } = state.checkpoint ?? {}
+  if (stage) event = { ...event, stage, attempt, provider, model, ...(stageId && { stageId }) }
   if (event.type === 'paused' && event.reason === 'scope' && state.checkpoint) {
     delete state.checkpoint.scopeBaseline
     delete state.checkpoint.scopeAncestors
@@ -63,8 +66,8 @@ function logWorkflowPlan(state, log) {
   log({ type: 'workflow-plan', message: state.plan })
 }
 
-function logWorkerPreparing({ stage, attempt, provider, model }, log) {
-  log({ type: 'worker-preparing', stage, attempt, provider, model, message: 'Preparando el worker' })
+function logWorkerPreparing({ stage, attempt, provider, model, stageId }, log) {
+  log({ type: 'worker-preparing', stage, attempt, provider, model, ...(stageId && { stageId }), message: 'Preparando el worker' })
 }
 
 const MAX_ARCHITECTURE_BYTES = 16 * 1024
@@ -84,7 +87,7 @@ function pinnedArchitecture(root, base) {
 const unconfirmedWorker = 'El despacho del worker quedó sin confirmar. Revisá la ejecución antes de iniciar otra.'
 
 function reconcileWorker(state, store, log, alreadyLogged = () => false) {
-  const { stage, attempt, provider, model, reservation } = state.checkpoint ?? {}
+  const { stage, attempt, provider, model, reservation, stageId } = state.checkpoint ?? {}
   if (stage !== 'executing') return
   const dispatched = state.workerAttempts ?? 0
   if (reservation === undefined && attempt === dispatched) return // Older checkpoints charged upfront.
@@ -99,7 +102,9 @@ function reconcileWorker(state, store, log, alreadyLogged = () => false) {
   }
   // Append before clearing the reservation so recovery can repair either side
   // of an interrupted write without charging or logging the launch twice.
-  if (!logged) log({ type: 'attempt', stage, attempt, provider, model, ...(steering !== undefined && { steering }) })
+  if (!logged) {
+    log({ type: 'attempt', stage, attempt, provider, model, ...(stageId && { stageId }), ...(steering !== undefined && { steering }) })
+  }
   state.workerAttempts = attempt
   delete state.pendingCheckRepair
   delete state.checkpoint.reservation
@@ -262,6 +267,11 @@ function requireOriginalContract({ root, id, store, state, history, log, allowLe
   return true
 }
 
+// The environment blocked the checks of this candidate, so they can run again without a worker.
+export function pendingRecheck({ environmentCheck, workspace }) {
+  return Boolean(environmentCheck) && captureCandidate(workspace).candidate.digest === environmentCheck.digest
+}
+
 export async function resumeRun({ directory, root, id, agent }) {
   const store = runState(directory, id)
   const requested = await store.readForResume()
@@ -291,6 +301,8 @@ export async function resumeRun({ directory, root, id, agent }) {
     const allowLegacyPlanning = mode === 'supervised' && recordedPlan === undefined &&
       !state.workerAttempts && (!state.checkpoint || state.checkpoint.stage === 'planning')
     if (!requireOriginalContract({ root, id, store, state, history, log, allowLegacyPlanning })) return 1
+    const flow = state.task.workflow?.flow
+    let stage = flow && flowStage(flow, state.flow)
     const unrecordedLegacyPlan = mode && recordedPlan === undefined &&
       state.checkpoint?.stage === 'planning' && !state.workerAttempts
     if (unrecordedLegacyPlan) {
@@ -304,14 +316,17 @@ export async function resumeRun({ directory, root, id, agent }) {
     if (mode === 'supervised' && !operatorApproved && state.workerAttempts) {
       throw new Error('Falta la aprobación del operador para el plan registrado')
     }
-    let evidence = mode && state.checkpoint?.stage === 'reviewing'
-      ? state.checkpoint.evidence : undefined
+    // A flow keeps its checked candidate itself: only a review stage repeats on it.
+    let evidence = flow ? (stage.type === 'review' && !state.flow.rejected ? state.flow.checked : undefined)
+      : mode && state.checkpoint?.stage === 'reviewing' ? state.checkpoint.evidence : undefined
     if (evidence || state.workspaceReady || existsSync(state.workspace.cwd)) {
       verifyWorkspace(root, state.workspace)
       const allowed = new Set(state.task.files)
       const checkpoint = state.checkpoint
       const stoppedMidAttempt = state.phase === 'interrupted' || state.outcome?.reason === 'operator'
-      if (!evidence && stoppedMidAttempt && checkpoint?.scopeBaseline &&
+      // A flow can hold a checked candidate before the review checkpoint exists.
+      const reviewing = evidence && checkpoint?.stage === 'reviewing'
+      if (!reviewing && stoppedMidAttempt && checkpoint?.scopeBaseline &&
           scopeBaselineChanged(state.workspace, allowed, checkpoint)) {
         if (checkpoint.stage !== 'executing' && !state.pendingCheckRepair?.repeated) delete state.pendingCheckRepair
         logOutcome(state, store, log, {
@@ -323,9 +338,18 @@ export async function resumeRun({ directory, root, id, agent }) {
       const outside = changedFiles(state.workspace).filter(file => !allowed.has(file))
       if (outside.length) throw new ScopeError(outside)
     }
+    // A review only judges what passed the checks. Any other content in scope goes
+    // back to them, with no worker.
+    if (flow && evidence && !sameCandidate(evidence, state.workspace)) {
+      evidence = undefined
+      stage = checksBefore(flow, stage.id)
+      enterStage(state.flow, stage.id)
+      delete state.flow.checked
+    }
     if (evidence) {
       const { workspace, workerAttempts, checkpoint } = state
-      if (!state.workspaceReady || !state.plan ||
+      const planMissing = !state.plan && (!flow || flow.stages[0].type === 'plan')
+      if (!state.workspaceReady || planMissing ||
           !Number.isInteger(workerAttempts) || workerAttempts < 1 ||
           workerAttempts !== checkpoint.attempt ||
           evidence.cwd !== workspace.cwd || evidence.branch !== workspace.branch ||
@@ -333,6 +357,8 @@ export async function resumeRun({ directory, root, id, agent }) {
         throw new Error('El checkpoint de revisión no corresponde al worktree o intento registrado')
       }
       const dispatch = history.findLastIndex(event => event.type === 'attempt' && event.stage === 'executing')
+      // Checks can repeat without a new launch, so only their last round counts.
+      const round = Math.max(dispatch, history.findLastIndex(event => event.type === 'verifying'))
       const launch = history[dispatch]
       const actual = captureCandidate(workspace)
       requireSameCandidate(evidence, actual)
@@ -352,7 +378,7 @@ export async function resumeRun({ directory, root, id, agent }) {
         throw new Error('Las indicaciones del operador no coinciden con el despacho del worker.')
       }
       if (evidence) {
-        const checked = history.slice(dispatch + 1).filter(event => event.type === 'checked')
+        const checked = history.slice(round + 1).filter(event => event.type === 'checked')
         if (!isDeepStrictEqual(evidence.candidate, actual.candidate) ||
             !isDeepStrictEqual(checked.map(event => event.command), state.task.checks) ||
             checked.some(event => !isDeepStrictEqual(event.candidate, actual.candidate))) {
@@ -361,7 +387,24 @@ export async function resumeRun({ directory, root, id, agent }) {
         evidence = { ...evidence, files: actual.files }
       }
     }
-    if (!evidence && state.task.workflow && state.workerAttempts >= state.task.workflow.maxAttempts) {
+    // After a rejection, or a pause without launches left, only a different
+    // candidate can go on, through the checks and with no worker.
+    const stopped = flow && (state.flow.rejected ?? state.flow.exhausted)
+    if (stopped) {
+      verifyWorkspace(root, state.workspace)
+      const { digest, tree } = captureCandidate(state.workspace).candidate
+      const { rejected } = state.flow
+      if (digest === stopped.candidate.digest || (tree && tree === stopped.candidate.tree)) {
+        throw new Error('El candidato no cambió desde ' + (rejected ? 'el rechazo.' : 'la pausa. ' +
+          launchShortage(flow, stopped.stage, state.task.workflow.maxAttempts, state.workerAttempts)) +
+          ' Corregí el worktree antes de reanudar.')
+      }
+      stage = rejected ? checksBefore(flow, stopped.stage) : checksAfter(flow, stopped.stage)
+      enterStage(state.flow, stage.id)
+      for (const field of ['rejected', 'exhausted', 'feedback', 'candidate', 'checked']) delete state.flow[field]
+    }
+    if (!flow && !evidence && !pendingRecheck(state) && state.task.workflow &&
+        state.workerAttempts >= state.task.workflow.maxAttempts) {
       throw new Error('Se alcanzó workflow.maxAttempts. El worktree sigue disponible para inspección.')
     }
     if (state.pendingCheckRepair?.repeated) {
@@ -518,13 +561,58 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
   }
   function checkpoint(stage, attempt, { provider, model }, context = {}) {
     state.checkpoint = { stage, attempt, provider, model, ...context }
-    const { evidence } = context
+    const { evidence, stageId } = context
     store.save(state)
     if (stage === 'executing') {
       logWorkerPreparing(state.checkpoint, log)
     } else {
-      log({ type: stage, stage, attempt, provider, model, ...(evidence && { candidate: evidence.candidate }) })
+      log({ type: stage, stage, attempt, provider, model, ...(stageId && { stageId }), ...(evidence && { candidate: evidence.candidate }) })
     }
+  }
+  // Reserves the next worker launch and records it before the dispatch.
+  function reserveLaunch(worker, steeringEntries, context) {
+    const attempt = (state.workerAttempts ?? 0) + 1
+    const steering = {
+      steeringHashes: steeringEntries.map(steeringHash),
+      steeringNames: steeringEntries.map(entry => entry.name),
+    }
+    const receipt = store.reserveWorker(attempt, state.attempt, steering)
+    // A flow keeps the launch guidance for checks that repeat without a worker.
+    if (state.flow) state.flow.steering = steering
+    // Persist the checkpoint and retire the pre-dispatch proof together.
+    if (remoteRepair) delete state.repair.preDispatch
+    checkpoint('executing', attempt, worker, { reservation: receipt.record.token, ...context, ...steering })
+    let logged = false
+    const reconcile = () => {
+      workerStatus = undefined
+      workerStatus = reconcileWorker(state, store, event => {
+        log(event)
+        logged = true
+      }, () => logged)
+    }
+    return {
+      receipt,
+      reconcile,
+      onDispatch() {
+        reconcile()
+        if (state.checkpoint.reservation) throw new Error('Falta confirmar el despacho del worker.')
+      },
+    }
+  }
+  const awaitApproval = () => {
+    const flow = workflow.flow && describeFlow(workflow.flow, workflow.maxAttempts)
+    logOutcome(state, store, log, {
+      type: 'awaiting-approval', message: 'Usá crew approve ' + task.id + ' para iniciar la implementación',
+      ...(flow && { flow }),
+    })
+    return 0
+  }
+  function watchScope() {
+    stopMonitor ??= startScopeMonitor(workspace, allowed, {
+      onChange: files => log({ type: 'scope', files }),
+      onViolation: pauseForScope,
+      onError: error => requestStop('workspace', error.message),
+    })
   }
   const allowed = new Set(task.files)
   let pollPause
@@ -557,12 +645,14 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
       delete state.checkpoint.reservation
       state.checkpoint.attempt = state.workerAttempts ?? 0
     }
+    let recheck = !checked && pendingRecheck(state)
+    if (!recheck) delete state.environmentCheck
     state.attempt++
     state.phase = 'active'
     state.outcome = null
     store.save(state)
     if (!workflow) log({ type: 'attempt', attempt: state.attempt, provider: task.provider, model: task.model })
-    if (workflow && !state.plan) {
+    if (workflow && !state.plan && !workflow.flow) {
       checkpoint('planning', state.attempt, workflow.planner)
     }
     pollPause = setInterval(() => {
@@ -596,6 +686,14 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
       }
       if (state.contextSummary) roleTask = { ...task, context: state.contextSummary }
     }
+    if (workflow?.flow) {
+      if (remoteRepair || block) throw new Error('Las ejecuciones con workflow.flow no admiten reparación ni bloques')
+      return await runFlow({
+        root, store, state, agent, log, control, roleTask, operatorApproved, checkInterruption, checkpoint,
+        reserveLaunch, logOutcome, awaitApproval, watchScope, requireCleanWorkspace, resolveSteering,
+        reusableWorkerSession, worktreeIdentity, checked,
+      })
+    }
     if (workflow && !state.plan) {
       checkInterruption()
       const steering = store.steeringEntries().map(entry => entry.instruction)
@@ -611,19 +709,10 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
       store.save(state)
     }
     checkInterruption()
-    if (workflow?.mode === 'supervised' && !operatorApproved) {
-      logOutcome(state, store, log, {
-        type: 'awaiting-approval', message: 'Usá crew approve ' + task.id + ' para iniciar la implementación',
-      })
-      return 0
-    }
+    if (workflow?.mode === 'supervised' && !operatorApproved) return awaitApproval()
     const layout = remoteRepair ? undefined : blockLayout(task, state.plan)
     const parallel = layout?.mode === 'parallel'
-    stopMonitor = startScopeMonitor(workspace, allowed, {
-      onChange: files => log({ type: 'scope', files }),
-      onViolation: pauseForScope,
-      onError: error => requestStop('workspace', error.message),
-    })
+    watchScope()
     while (true) {
       checkInterruption()
       if (!checked) {
@@ -669,12 +758,18 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
         }
         checked = await runAttempt({
           task: attemptTask, workspace, log, control, checkInterruption,
-          agent: inBlocks ? ({ reservation }) => runBlocks({
+          agent: recheck ? async () => {} : inBlocks ? ({ reservation }) => runBlocks({
             root, store, state, layout, agent, log, control, reservation, context: roleTask.context,
           }) : persistentWorker ? input => agent({ ...input, log: workerLog }) : agent,
           runCheck: block?.runCheck,
           repairChecks: Boolean(workflow),
           onExecuting(scopeBaseline, scopeAncestors) {
+            // No worker is launched, so there is nothing to reserve.
+            if (recheck) {
+              Object.assign(state.checkpoint, { scopeBaseline, scopeAncestors })
+              store.save(state)
+              return
+            }
             if (remoteRepair) {
               remoteRepair.verify()
               checkInterruption()
@@ -682,38 +777,9 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
             const steeringEntries = (block?.steering ?? store).steeringEntries()
             attemptTask.steering = steeringEntries.map(entry => entry.instruction)
             if (workflow) {
-              const attempt = (state.workerAttempts ?? 0) + 1
               if (workflow.blocks && !inBlocks) requireLaunchBudget(store.blocksDirectory, state)
-              block?.beforeLaunch(attempt)
-              const steering = {
-                steeringHashes: steeringEntries.map(steeringHash),
-                steeringNames: steeringEntries.map(entry => entry.name),
-              }
-              const receipt = store.reserveWorker(attempt, state.attempt, steering)
-              // Persist the checkpoint and retire the pre-dispatch proof together.
-              if (remoteRepair) delete state.repair.preDispatch
-              checkpoint('executing', attempt, worker, {
-                reservation: receipt.record.token,
-                scopeBaseline,
-                scopeAncestors,
-                ...steering,
-              })
-              let logged = false
-              const reconcile = () => {
-                workerStatus = undefined
-                workerStatus = reconcileWorker(state, store, event => {
-                  log(event)
-                  logged = true
-                }, () => logged)
-              }
-              return {
-                receipt,
-                reconcile,
-                onDispatch() {
-                  reconcile()
-                  if (state.checkpoint.reservation) throw new Error('Falta confirmar el despacho del worker.')
-                },
-              }
+              block?.beforeLaunch((state.workerAttempts ?? 0) + 1)
+              return reserveLaunch(worker, steeringEntries, { scopeBaseline, scopeAncestors })
             }
             state.checkpoint = { scopeBaseline, scopeAncestors }
             store.save(state)
@@ -737,6 +803,8 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
           },
         })
         checkInterruption()
+        recheck = false
+        delete state.environmentCheck
         if (persistentWorker && workerSessionId) {
           state.workerSession = {
             id: workerSessionId, attempt: state.workerAttempts, provider: worker.provider, model: worker.model,
@@ -747,8 +815,23 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
         if (checked.checkFailure) {
           const { checkFailure: feedback, expected } = checked
           checked = undefined
-          const { checkNumber, exitCode } = feedback
+          const { checkNumber, exitCode, environment } = feedback
           const { candidate } = expected
+          const message = 'Check ' + checkNumber + ' failed with exit code ' + exitCode
+          if (environment) {
+            // No worker edit can fix it: the attempt is neither repaired nor compared with later failures.
+            const failure = { attempt: state.workerAttempts, checkNumber, exitCode, candidate, environment }
+            state.environmentCheck = candidate
+            store.save(state)
+            log({ type: 'check-failed', ...failure, message })
+            const next = remoteRepair ? ' y usá crew repair ' + task.id
+              : block ? ' y retomá la ejecución' : ' y usá crew resume ' + task.id
+            logOutcome(state, store, log, {
+              type: 'paused', reason: 'check-environment', ...failure, cwd: workspace.cwd,
+              message: environmentMessage(feedback) + next + ' para repetir los controles sin lanzar otro worker.',
+            })
+            return 1
+          }
           const failures = state.checkFailures ??= []
           const repeated = failures.some(failure => failure.candidate.digest === candidate.digest &&
             failure.checkNumber === checkNumber && failure.exitCode === exitCode)
@@ -756,7 +839,6 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
           failures.push(failure)
           state.pendingCheckRepair = { feedback, expected, repeated }
           store.save(state)
-          const message = 'Check ' + checkNumber + ' failed with exit code ' + exitCode
           log({ type: 'check-failed', ...failure, message })
           if (remoteRepair || repeated || state.workerAttempts >= workflow.maxAttempts) {
             const reason = remoteRepair ? 'repair-check-failed' : repeated ? 'check-repeated' : 'check-exhausted'

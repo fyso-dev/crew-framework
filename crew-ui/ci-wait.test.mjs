@@ -11,7 +11,11 @@ const wait = {...request,deadlineMs:now + 60_000,nextCheckMs:now}
 const board = {type:'PullRequest',ref:'team/Tool#42',head:sha}
 const success = {__typename:'CheckRun',name:'Tests',status:'COMPLETED',conclusion:'SUCCESS'}
 const open = {state:'OPEN',headRefOid:sha,statusCheckRollup:[success]}
-const reply = data => async () => ({stdout:JSON.stringify(data)})
+// The pull request answers `gh pr view`, the commit's check runs answer `gh api`.
+const reply = (data, runs = []) => async (_,args) => ({stdout:JSON.stringify(
+  args[0] === 'api' ? {total_count:runs.length,check_runs:runs} : data)})
+const checkRun = (id, status, conclusion, fields = {}) => ({id,name:'Tests',head_sha:sha,status,conclusion,
+  started_at:'2026-12-30T16:0' + id + ':00Z',...fields})
 
 test('parses one final wait request and binds it to the PR when present', () => {
   assert.deepEqual(parseCiWait(['CI is in progress.',marker(request)],board,now),wait)
@@ -51,7 +55,7 @@ test('rejects ambiguous output, unsupported fields and malformed wait targets', 
 
 test('validates persisted targets and timing before polling', async () => {
   let calls = 0
-  const read = async () => { calls++; return reply(open)() }
+  const read = async (...args) => { calls++; return reply(open)(...args) }
   assert.equal(isCiWait({...wait,attemptId:'internal'},board),true)
   assert.equal(isCiWait(wait,{...board,head:otherSha}),false)
   for (const values of [{nextCheckMs:now-1},{nextCheckMs:wait.deadlineMs+1},{deadlineMs:Infinity},{repo:'-unsafe'}]) {
@@ -66,13 +70,16 @@ test('validates persisted targets and timing before polling', async () => {
 })
 
 test('reads the explicit PR with bounded async options and passes only a successful named check', async () => {
-  let invocation
+  const invocations = []
   const read = async (...args) => {
-    invocation = args
-    return reply(open)()
+    invocations.push(args)
+    return reply(open)(...args)
   }
   assert.deepEqual(await pollCiWait(wait,now,read),{status:'passed',conclusion:'SUCCESS'})
-  const [program,args,options] = invocation
+  assert.equal(invocations.length,2)
+  assert.deepEqual(invocations[1][1],['api','--method','GET','repos/Team/tool/commits/' + sha + '/check-runs',
+    '--raw-field','check_name=Tests','--raw-field','per_page=100'])
+  const [program,args,options] = invocations[0]
   assert.equal(program,'gh')
   assert.deepEqual(args,['pr','view','42','--repo','Team/tool','--json','headRefOid,state,statusCheckRollup'])
   assert.equal(options.timeout,15_000)
@@ -118,9 +125,9 @@ test('keeps missing, ambiguous, malformed, and unavailable evidence pending', as
 
 test('rechecks the exact open PR head at dispatch without reading checks', async () => {
   let args
-  const read = async (_,query) => {
+  const read = async (program,query) => {
     args = query
-    return reply({state:'OPEN',headRefOid:sha})()
+    return reply({state:'OPEN',headRefOid:sha})(program,query)
   }
   assert.equal(await verifyCiHead(wait,read),'current')
   assert.deepEqual(args,['pr','view','42','--repo','Team/tool','--json','headRefOid,state'])
@@ -130,4 +137,45 @@ test('rechecks the exact open PR head at dispatch without reading checks', async
   args = undefined
   assert.equal(await verifyCiHead({...wait,pr:0},read),'unknown')
   assert.equal(args,undefined)
+})
+
+test('a run the pull request rollup leaves out, such as a dispatched one, is read from the commit', async () => {
+  const workers = {__typename:'CheckRun',name:'Workers Builds',status:'COMPLETED',conclusion:'SUCCESS'}
+  const poll = (rollup,runs) => pollCiWait(wait,now,reply({...open,statusCheckRollup:rollup},runs))
+  const passed = {status:'passed',conclusion:'SUCCESS'}, pending = {status:'pending',nextCheckMs:now+30_000}
+  assert.deepEqual(await poll([workers],[checkRun(1,'completed','success')]),passed)
+  assert.deepEqual(await poll([],[checkRun(1,'completed','failure')]),{status:'failed',conclusion:'FAILURE'})
+  for (const status of ['queued','in_progress','waiting'])
+    assert.deepEqual(await poll([success],[checkRun(1,'completed','success'),checkRun(2,status,null)]),pending)
+  // The latest one decides; a skipped one says nothing when another ran.
+  assert.deepEqual(await poll([],[checkRun(2,'completed','failure'),checkRun(1,'completed','success')]),{status:'failed',conclusion:'FAILURE'})
+  assert.deepEqual(await poll([],[checkRun(1,'completed','failure'),checkRun(2,'completed','success')]),passed)
+  assert.deepEqual(await poll([],[checkRun(1,'completed','success'),checkRun(2,'completed','skipped')]),passed)
+  assert.deepEqual(await poll([],[checkRun(1,'completed','skipped')]),{status:'failed',conclusion:'SKIPPED'})
+  // Another check name or commit is not evidence.
+  assert.deepEqual(await poll([workers],[checkRun(1,'completed','success',{name:'tests'}),
+    checkRun(2,'completed','success',{head_sha:otherSha})]),pending)
+  // A commit status of the same name: any failure stands.
+  const status = state => ({__typename:'StatusContext',context:'Tests',state})
+  assert.deepEqual(await poll([status('FAILURE')],[checkRun(1,'completed','success')]),{status:'failed',conclusion:'FAILURE'})
+  assert.deepEqual(await poll([status('PENDING')],[checkRun(1,'completed','success')]),pending)
+  assert.deepEqual(await poll([status('SUCCESS')],[checkRun(1,'completed','success')]),passed)
+})
+
+test('check runs that cannot be read, or not all of them, keep the wait pending', async () => {
+  const pending = {status:'pending',nextCheckMs:now+30_000}
+  for (const answer of [{},{check_runs:null},{total_count:101,check_runs:[checkRun(1,'completed','success')]},
+    {total_count:1,check_runs:[{name:'Tests'}]}])
+    assert.deepEqual(await pollCiWait(wait,now,async (_,args) => ({stdout:JSON.stringify(args[0] === 'api' ? answer : open)})),pending)
+  assert.deepEqual(await pollCiWait(wait,now,async (_,args) => {
+    if (args[0] === 'api') throw Error('rate limited')
+    return {stdout:JSON.stringify(open)}
+  }),pending)
+})
+
+test('a moved head is never passed by the runs of the old commit', async () => {
+  let calls = 0
+  const read = async (...args) => { calls++; return reply({...open,headRefOid:otherSha},[checkRun(1,'completed','success')])(...args) }
+  assert.deepEqual(await pollCiWait(wait,now,read),{status:'stale',conclusion:'HEAD_CHANGED'})
+  assert.equal(calls,1)
 })

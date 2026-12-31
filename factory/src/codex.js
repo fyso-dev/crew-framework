@@ -1,7 +1,7 @@
 import { parseReview, reviewPrompt } from './review.js'
 import { recordUsage } from './usage.js'
 import { readOnlyRole } from './workflow.js'
-import { architectureContext, repositoryInstructions, runAgentProcess, roleInstructions, taskBrief, taskContext, taskPrompt, testStrategy } from './agent-process.js'
+import { architectureContext, repositoryInstructions, runAgentProcess, roleInstructions, stageContext, taskBrief, taskContext, taskPrompt, testStrategy } from './agent-process.js'
 
 export const validSessionId = id => typeof id === 'string' &&
   /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)
@@ -37,7 +37,13 @@ export async function codex({ cwd, task, log, control, reservation }) {
   if (resumeWorkerSession !== undefined && (!task.persistCodexSessions || !validSessionId(resumeWorkerSession))) {
     throw new Error('La sesión de implementación no es válida para reanudar')
   }
-  const args = ['exec', '--json', '--sandbox', 'workspace-write', ...persistenceArgs(task.persistCodexSessions), '--model=' + task.model]
+  // Always explicit, also on a resumed session, so the recorded policy wins over ~/.codex/config.toml.
+  // A run recorded before the option existed was approved without network.
+  const network = (task.workflow ? task.workflow.worker?.network : task.network) === true
+  const args = [
+    'exec', '--json', '--sandbox', 'workspace-write', '-c', 'sandbox_workspace_write.network_access=' + network,
+    ...persistenceArgs(task.persistCodexSessions), '--model=' + task.model,
+  ]
   if (resumeWorkerSession) args.push('resume', resumeWorkerSession)
   args.push('-')
   let resumed = false
@@ -88,6 +94,7 @@ export function planningPrompt(task) {
     'Worker attempt budget: ' + task.workflow.maxAttempts,
     ...(blocks ? blockInstructions(blocks) : []),
     ...roleInstructions(task.rolePrompts?.plan),
+    ...stageContext(task.stage),
     ...architectureContext(task.architecture),
     ...taskContext(task.context),
     ...(task.steering?.length ? ['Operator instructions:', ...task.steering] : []),

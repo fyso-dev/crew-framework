@@ -154,8 +154,12 @@ async function follow(run,id,applied,policy,plan,automatic) {
     // Until the command that produced the plan ends, only a pause can reach the core.
     if (running && row.action !== 'pause') fields.action = null
     const finished = !running && !row.action
-    // While the plan waits, the core's reason names its terminal command. The page has the buttons.
-    const reason = (row.action !== 'approve' && row.reason) || failure || null
+    // While the plan waits or the environment failed, the core's reason names its terminal command. The page has the buttons.
+    const {environment} = row
+    const reason = environment ? 'El control ' + environment.checkNumber + ' falló por un problema del entorno (npm ' +
+        environment.code + ': dependencias, red o autenticación), no por el cambio de código. Corrige el entorno y pulsa ' +
+        'Reanudar: los controles se repiten sin lanzar otro worker.'
+      : (row.action !== 'approve' && row.reason) || failure || null
     await publish({...fields,reason,...(finished && row.status !== 'review' ? {finished:true} : {})})
     if (finished && row.status === 'review') {
       if (approved || automatic) return {row,publish}

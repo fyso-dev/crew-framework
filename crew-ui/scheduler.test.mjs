@@ -583,6 +583,7 @@ test('a CI reservation resumes the same Claude session with a fresh launch and r
   })
   await mkdir(bin)
   await writeFile(join(bin,'gh'), `#!${process.execPath}
+if (process.argv[2] === 'api') { console.log('{"total_count":0,"check_runs":[]}'); process.exit(0) }
 const args = process.argv.slice(2);
 if (args.slice(0,5).join(' ') !== 'pr view 42 --repo team/tool') process.exit(1);
 console.log(JSON.stringify(${JSON.stringify({state:'OPEN',headRefOid:request.sha,statusCheckRollup:[{name:'Tests',status:'COMPLETED',conclusion:'SUCCESS'}]})}));

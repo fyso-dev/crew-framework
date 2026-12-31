@@ -123,6 +123,36 @@ test('repair retries after a pre-dispatch CI change without spending an attempt'
   assert.equal(f.read('pushes'), 'push\npush\n')
 })
 
+test('repair repeats its checks without another worker after an environment failure', t => {
+  const f = fixture(t)
+  const fixed = f.json('fixed.json', false)
+  const contract = f.json('repair-task.json', {
+    ...task, delivery, checks: [[process.execPath, '-e', `
+      const fs = require('fs')
+      if (fs.readFileSync('app.txt', 'utf8') === 'repaired' && !JSON.parse(fs.readFileSync(process.argv[1]))) {
+        console.error('npm error code ETIMEDOUT')
+        process.exit(1)
+      }
+    `, fixed]],
+  })
+  assert.equal(f.crew('run', contract).status, 0)
+  f.json('inspection.json', { conclusion: 'FAILURE' })
+  f.mark('follow-head')
+  assert.equal(f.crew('repair', task.id).status, 1)
+  assert.equal(f.state().outcome.reason, 'check-environment')
+  assert.match(f.state().outcome.message, /ETIMEDOUT.*crew repair flow/)
+  const trace = f.read('trace')
+
+  f.json('fixed.json', true)
+  const retried = f.crew('repair', task.id)
+  assert.equal(retried.status, 0, retried.stdout + retried.stderr)
+  assert.equal(f.state().workerAttempts, 2)
+  assert.equal(f.state().repair, undefined)
+  // Only the independent review ran again.
+  assert.equal(f.read('trace'), trace + 'agent\n')
+  assert.equal(f.read('pushes'), 'push\npush\n')
+})
+
 test('repair retries the reviewed commit after a confirmed pre-push rejection', t => {
   const f = fixture(t)
   const contract = f.json('repair-task.json', {

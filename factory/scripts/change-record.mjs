@@ -40,7 +40,8 @@ function render(id, state, root) {
   const scrub = scrubber(workspace, root)
   const line = value => scrub(value).replace(/\s+/g, ' ').trim()
   const list = (items, empty) => items.length ? items.map(item => '- ' + item) : [empty]
-  const agent = ({ provider, model }) => provider + ' · ' + model
+  const agent = ({ provider, model, network }) => provider + ' · ' + model +
+    (network === undefined ? '' : network ? ' · con red' : ' · sin red')
   const findings = review.findings.map(finding =>
     code(line(finding.path + (finding.line === null ? '' : ':' + finding.line))) + ' · ' + line(finding.message))
   return [

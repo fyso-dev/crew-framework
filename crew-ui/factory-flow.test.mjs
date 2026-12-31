@@ -40,7 +40,7 @@ process.stdin.setEncoding('utf8').on('data',text => { prompt += text }).on('end'
 })
 `
 
-async function project(t,{steps = [dev],flowPolicy = {},checks = [[process.execPath,'-e','']]} = {}) {
+async function project(t,{steps = [dev],flowPolicy = {},checks = [[process.execPath,'-e','']],workflow = {mode:'supervised'}} = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(),'crew-factory-flow-')))
   const workspace = join(root,'ws'), state = join(workspace,'.crew'), bin = join(root,'bin')
   for (const path of [join(workspace,'src'),bin,join(root,'tmp')]) await mkdir(path,{recursive:true})
@@ -63,7 +63,7 @@ async function project(t,{steps = [dev],flowPolicy = {},checks = [[process.execP
   await writeFile(join(state,'workflow.json'),JSON.stringify({flowPolicy}))
   await writeFile(join(state,'flows.json'),JSON.stringify({delivery:{steps,after:[]}}))
   await writeFile(join(state,'factory.json'),JSON.stringify({task:{scope:{allow:['src/**'],deny:[],protected:['test/**']},
-    checks,workflow:{mode:'supervised'}}}))
+    checks,workflow}}))
 
   const pids = []
   const alive = pid => { try { process.kill(pid,0); return true } catch { return false } }
@@ -208,6 +208,27 @@ test('a rejected plan stops the stage, and its retry starts from the comment and
   await assert.rejects(p.read('src/new.txt'),{code:'ENOENT'})
 })
 
+test('a check blocked by the environment asks for Reanudar, which repeats it without another worker', async t => {
+  const p = await project(t)
+  const offline = join(p.root,'offline')
+  const check = 'if (require("node:fs").existsSync(' + JSON.stringify(offline) + ')) ' +
+    '{ console.error("npm error code ENOTCACHED"); process.exit(1) }'
+  await writeFile(join(p.state,'factory.json'),JSON.stringify({task:{scope:{allow:['src/**'],deny:[],protected:['test/**']},
+    checks:[[process.execPath,'-e',check]]}}))
+  await writeFile(offline,'')
+  await p.start()
+  await p.dispatch()
+  await p.decide(await p.offers('approve'),'approve')
+  const paused = await p.offers('resume')
+  assert.match(paused.factory.reason,/npm ENOTCACHED.*pulsa Reanudar/)
+  assert.doesNotMatch(paused.factory.reason,/crew resume/)
+  await rm(offline)
+  await p.decide(paused,'resume')
+  await p.settle()
+  assert.equal(await p.read('src/list.txt'),'base\nedited\n')
+  assert.equal((await p.agents()).filter(agent => agent.role === 'worker').length,1)
+})
+
 test('a plan approved outside the page never reaches the project', async t => {
   const p = await project(t)
   await p.start()
@@ -232,13 +253,18 @@ test('a decision saved while the stage polls is never lost', async t => {
 })
 
 test('a stage that Factory cannot serve blocks before any agent runs', async t => {
+  // Complete on its own, so each row is blocked only by what it adds.
+  const scope = {allow:['src/**'],deny:[],protected:['test/**']}
   for (const [options,policy] of [
     [{flowPolicy:{strict:true,requiredEvidence:{dev:['commit']}}}],
     // Approving a plan is not a permission to publish.
     [{},{delivery:{repository:'example/demo',title:'Change'}}],
+    // Checks have network, so an offline install is refused before it can fail after the worker.
+    [{},{checks:[['true','--offline']],workflow:{mode:'supervised'}}],
+    [{},{workflow:{blocks:{maxLaunches:4,checks:{quick:['true','--offline']}}}}],
   ]) {
     const p = await project(t,options)
-    if (policy) await writeFile(join(p.state,'factory.json'),JSON.stringify({task:{scope:{allow:['src/**']},checks:[['true']],...policy}}))
+    if (policy) await writeFile(join(p.state,'factory.json'),JSON.stringify({task:{scope,checks:[['true']],...policy}}))
     await p.start()
     await p.dispatch()
     assert.equal((await p.settle()).status,'blocked')
@@ -251,4 +277,21 @@ test('the factory engine refuses what it would ignore', async t => {
     const p = await project(t,{steps:[{...dev,...extra}]})
     await assert.rejects(p.start(),/Invalid flow definition/,JSON.stringify(extra))
   }
+})
+
+test('a Factory stage runs the flow of .crew/factory.json unchanged, with the approval mode applied', async t => {
+  const flow = {name:'ordenado',stages:[{id:'plan',type:'plan'},{id:'codigo',type:'work',instruction:'Keep the list sorted.'},
+    {id:'controles',type:'checks'},{id:'revision',type:'review'}]}
+  // The file asks for auto, and the stage still waits for the person.
+  const p = await project(t,{workflow:{mode:'auto',maxAttempts:2,flow}})
+  await p.start()
+  await p.dispatch()
+  const waiting = await p.offers('approve')
+  assert.match(waiting.factory.plan,/Edit the list[^]*Flujo ordenado[^]*hasta 2 lanzamientos de worker[^]*codigo \(work\)[^]*Keep the list sorted\.[^]*revision \(review\)/)
+  await p.decide(waiting,'approve')
+  const done = await p.settle()
+  assert.equal(await p.read('src/list.txt'),'base\nedited\n',done.reason)
+  const agents = await p.agents()
+  assert.deepEqual(agents.map(agent => agent.role),['scope','planner','worker','reviewer'])
+  assert.match(agents[2].prompt,/This is stage "codigo"[^]*Keep the list sorted\./)
 })
