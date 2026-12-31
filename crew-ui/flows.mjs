@@ -1033,7 +1033,7 @@ async function writeIssueBack(state, run) {
   }
 }
 
-async function check(state, run) {
+async function check(state, run, identity) {
   const {task, jobId, steps} = run
   if (run.version && run.version !== runVersion(run)) return stop(state,run,'Pinned template changed')
   if (usesDagu(run) && !waitingDagu(run)) return daguConflict(state,run)
@@ -1063,7 +1063,8 @@ async function check(state, run) {
       job.target?.session === run.session && job.target.agent === run.steps[run.step-1].agent &&
       !await readLaunchRecord(state,run.session,run.sessionId))
     return stop(state,run,staleHead,true)
-  const {error,launch,id,exit} = await stageReceipt(state,run,job)
+  const {error,launch,id,exit:seen} = await stageReceipt(state,run,job)
+  let exit = seen
   if (error) return stop(state,run,error)
   run.sessionId = id
   if (run.status !== 'running') {
@@ -1072,8 +1073,12 @@ async function check(state, run) {
     await writeJson(file(state,task), run)
   }
   if (!exit || exit.status === 'running') {
-    const live = await processIdentity(launch.pid)
+    const live = await identity(launch.pid)
     if (live && (!launch.started || live.started === launch.started)) return
+    // The stage can end between the receipt read and this check: read it again before judging.
+    const fresh = await stageReceipt(state,run,job)
+    if (fresh.error) return stop(state,run,fresh.error)
+    exit = fresh.exit
   }
   if (exit?.status !== 'success') return stop(state,run,'No verified successful stage exit')
   return acceptOutput(state,run,{launch,exit})
@@ -2561,7 +2566,7 @@ export async function advanceCiWaits(state,{now = Date.now,ensureDagu} = {}) {
   try { await pass } finally { ciPasses.delete(state) }
 }
 
-export async function advanceFlows(state, ensureDagu) {
+export async function advanceFlows(state, ensureDagu, {identity = processIdentity} = {}) {
   const active = run => ['queued','running'].includes(run?.status)
   const transitioning = run => ['starting','advancing'].includes(run?.status)
   const following = run => run?.status === 'completed' && daguComplete(run) && run.completionJobs?.some(waiting)
@@ -2621,7 +2626,7 @@ export async function advanceFlows(state, ensureDagu) {
           if (transitioning(run)) await reconcileDagu(state,run)
           else {
             await legacyMetadata(state,run)
-            await check(state, run)
+            await check(state, run, identity)
           }
         } catch {
           // A partially published reservation takes precedence over the

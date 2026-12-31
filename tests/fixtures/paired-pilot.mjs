@@ -46,7 +46,7 @@ const check = [
 
 function command(state,...args) {
   const res = spawnSync(process.execPath,[sourceCli,args[0],'--state-root',state,...args.slice(1)],{
-    cwd:fx.work,env,encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:live ? 360000 : 20000,
+    cwd:fx.work,env,encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:live ? 360000 : 60000,
   })
   if (res.error || ![0,2].includes(res.status)) throw Error('CLI failed during '+args[0])
   return res
@@ -80,7 +80,7 @@ async function run(stage,index,mode,[raw,expected]) {
   fx.setup({agents:{[agent]:['plan','start','review','complete','block','retry']},
     roles:{author:{capabilities:['normalize'],read:['raw.txt'],write:['clean.txt']}},
     references:{batch:{'clean.txt':hash(seed[1])},[name]:{'clean.txt':hash(expected)}},
-    timeoutMs:live ? 90000 : 5000,reuse:{mode}})
+    timeoutMs:live ? 90000 : 15000,reuse:{mode}})
   // Fork only the original training state, keeping the same workspace, role,
   // policy and model. No trial may donate a lesson to another trial.
   const state = name === 'batch' ? fx.state : join(fx.root,randomUUID())

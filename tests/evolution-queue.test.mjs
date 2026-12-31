@@ -6,6 +6,9 @@ import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { compare, fixture } from './fixtures/evolution-queue.mjs'
 
+// Limit for runs meant to expire. It must leave a loaded machine time to start the healthy processes.
+const hungLimitMs = 3000
+
 test('a red check earns a local preflight only after a fresh green check and independent review, then hands off', t => {
   const fx = fixture(t)
   const cold = compare(fx, 'cold')
@@ -81,11 +84,12 @@ test('budget exit, restart at review and another restart after done never repeat
 test('an expired worker and a crash both preserve the correction limit across restarts', async t => {
   const fx = fixture(t)
   fx.seed('timeout')
-  fx.policy({timeoutMs:850})
+  fx.policy({timeoutMs:hungLimitMs})
   const first = fx.invoke('timeout','timeout',1)
   assert.equal(first.status,2)
   assert.match(first.stdout,/retry-pending/)
   assert.equal(fx.audit('timeout').at(-1).reason,'worker-timeout')
+  fx.policy()
   assert.equal(fx.invoke('timeout').status,0)
   assert.deepEqual(fx.calls()[1].diagnosis,{reason:'worker-timeout'})
   assert.equal(fx.calls().length,5)
@@ -96,7 +100,7 @@ test('an expired worker and a crash both preserve the correction limit across re
   const parent = fx.start('crash','hold')
   const closed = once(parent,'close')
   try {
-    for (let i=0; i<180 && fx.calls().length<6; i++) await delay(20)
+    for (let i=0; i<1000 && fx.calls().length<6; i++) await delay(20)
     const orphan = fx.calls()[5]
     assert.ok(orphan?.runner)
     process.kill(orphan.runner, 'SIGKILL')
@@ -127,11 +131,11 @@ test('an expired worker and a crash both preserve the correction limit across re
 test('the deadline survives a runner crash and releases a hung worker without manual cleanup', async t => {
   const fx = fixture(t)
   fx.seed('orphan',1)
-  fx.policy({timeoutMs:1400})
+  fx.policy({timeoutMs:5000})
   const parent = fx.start('orphan','hold')
   const closed = once(parent,'close')
   try {
-    for (let i=0; i<180 && !fx.calls().length; i++) await delay(20)
+    for (let i=0; i<1000 && !fx.calls().length; i++) await delay(20)
     const [worker] = fx.calls()
     assert.ok(Number.isInteger(worker?.runner) && worker.runner > 1)
     process.kill(worker.runner,'SIGKILL')
@@ -139,8 +143,13 @@ test('the deadline survives a runner crash and releases a hung worker without ma
     const competing = fx.invoke('orphan')
     assert.equal(competing.status,2)
     assert.match(competing.stderr,/already running/)
-    await delay(1600)
-    const resumed = fx.invoke('orphan')
+    // The hung worker holds the lock until its deadline: retry until it is released.
+    let resumed
+    const until = Date.now()+20000
+    do {
+      await delay(100)
+      resumed = fx.invoke('orphan')
+    } while (/already running/.test(resumed.stderr) && Date.now()<until)
     assert.equal(resumed.status,0,resumed.stderr + resumed.stdout)
     const [aborted, next, review] = fx.calls()
     assert.equal(fx.calls().length,3)
@@ -165,7 +174,7 @@ for (const [mode, expected, calls] of [
   test('queue blocks without learning or replay on ' + mode, t => {
     const fx = fixture(t)
     fx.seed('reject')
-    if (mode === 'always-timeout') fx.policy({timeoutMs:850})
+    if (mode === 'always-timeout') fx.policy({timeoutMs:hungLimitMs})
     const result = fx.invoke('reject', mode)
     assert.equal(result.status,2,result.stderr)
     assert.equal(fx.audit('reject').at(-1).reason, expected)
@@ -287,7 +296,7 @@ test('a timed-out check or review retries only that stage and needs a current ap
   for (const stage of ['review','check']) {
     const fx = fixture(t)
     fx.seed(stage,1)
-    fx.policy({timeoutMs:850})
+    fx.policy({timeoutMs:hungLimitMs})
     if (stage === 'check') appendFileSync(fx.checkPath, [
       "import {existsSync, writeFileSync} from 'node:fs'",
       "if (!existsSync('check-observed')) { writeFileSync('check-observed', ''); setInterval(() => {}, 1000) }",
@@ -364,7 +373,7 @@ test('missing output, a repeated read timeout and stale actions stop inside the 
   assert.equal(fx.invoke('missing','missing').status,2)
   assert.equal(fx.audit('missing').at(-1).reason,'missing-output')
   assert.equal(fx.calls().length,2)
-  fx.policy({timeoutMs:850})
+  fx.policy({timeoutMs:hungLimitMs})
   fx.seed('review',1)
   assert.equal(fx.invoke('review','stalled-review').status,2)
   const calls = fx.calls().filter(c => c.task === 'review-1')

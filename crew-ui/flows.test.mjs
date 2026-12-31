@@ -289,6 +289,21 @@ for (const mode of ['label','execution','binding','prefix','failed','duplicate']
   })
 }
 
+for (const ended of [true,false]) {
+  test('a process gone after the receipt read '+(ended ? 'with a successful exit advances' : 'without an exit blocks'),async t => {
+    const p = await invocation(t)
+    await writeFile(p.log,p.line('START'))
+    // The stage ends, or dies, between the receipt read and the process check.
+    await advanceFlows(p.state,undefined,{identity:async () => {
+      if (ended) await appendFile(p.log,p.line('END exit=0'))
+      return null
+    }})
+    const view = await p.view()
+    assert.equal(view.step,ended ? 2 : 1)
+    assert.equal(view.status,ended ? 'queued' : 'blocked')
+  })
+}
+
 for (const result of ['OK','UNKNOWN']) {
   test('historical exit recovery rechecks receipt and processes original '+result+' without redispatch',async t => {
     const p = await invocation(t,result)
