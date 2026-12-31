@@ -9,6 +9,7 @@ import {dirname,join,resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {promisify} from 'node:util'
 import {ghActivity,mergePass,mergePreview} from './autopilot-merge.mjs'
+import {linkParts,refs,unclear,unclearStep} from './autopilot-parts.mjs'
 import {agentAtWork,discardFlow,noteLine,retryFlow,startFlow} from './flows.mjs'
 import {withTaskClaim} from './flow-policy.mjs'
 import {applyOutcome} from './human-action-apply.mjs'
@@ -119,8 +120,9 @@ export async function requestContinue(state,key,by) {
 }
 
 const emptyMemory = () => ({current:null,passes:0,attempts:{},totals:{},blocks:{},needs:{},waiting:{},cards:{},owned:{},resolved:{},log:[],view:{},
-  // Merging: the head each completed flow checked, what needs one more round, and what was merged.
-  verified:{},rework:{},merged:{},mergeFails:{},mergeWaits:{},brakes:{}})
+  // Merging: the head each completed flow checked, what needs one more round, what was merged, and the merged pull
+  // requests that did only part of their issue.
+  verified:{},rework:{},merged:{},parts:{},mergeFails:{},mergeWaits:{},brakes:{}})
 export async function readMemory(state) { return {...emptyMemory(),...await readJson(memoryPath(state))} }
 
 /** What the page shows. It reads the saved state only: it never calls GitHub. */
@@ -344,7 +346,10 @@ export function buildUnits(cards) {
     const pull = prRepos.length > 1 ? undefined : open[0]
     // An issue outside the repository worked in is named with its own: `repo#n`.
     const issues = issueRefs.map(item => item.repo === (pull?.repo ?? repo) ? item.number : item.repo + '#' + item.number)
+    // What the issue has in part, where it closes no pull request (autopilot-parts.mjs).
+    const found = own.find(c => c.found)?.found
     return [{key,repo,issues,issueRefs,prs,prRepos,open,pr:pull?.number ?? null,prRepo:pull?.repo ?? null,cards:own,card,
+      ...(found ? {found,partial:found.open.length === 1 && !unclear(found)} : {}),
       createdAt:own.map(c => c.createdAt ?? '').sort()[0]}]
   })
 }
@@ -391,6 +396,9 @@ export function buildPrompt({config,unit,pr,findings,fromStart = false}) {
   const status = unit.card?.status || config.statuses.queue[0]
   const names = list => JSON.stringify(list.slice(0,5).map(name => name.replace(/[^\w ./()-]/g,' ').slice(0,60)))
   // Never cut: what the task is, what to deliver, the limits and the owner's note.
+  const done = unit.found?.merged ?? []
+  const full = item => owner + '/' + item.repo + '#' + item.number
+  const left = config.exclude.filter(name => name.endsWith('#*')).map(name => owner + '/' + name.slice(0,-2))
   const opening = [
     'Autopilot task ' + unit.key + ', repository ' + owner + '/' + repo + '.',
     'Its board card is in ' + status + ', ' + (config.statuses.queue.includes(status) ? 'the queue column' : 'the column of work in progress') +
@@ -402,6 +410,12 @@ export function buildPrompt({config,unit,pr,findings,fromStart = false}) {
     pr ? 'Reuse that PR and branch; do not open another.' : 'Open one PR linked to the issue, or reuse one that exists.',
     'Use a dedicated git worktree. Resolve conflicts with the base. Fix or answer every valid review thread. If checks only run by workflow_dispatch, run them on the exact head.',
     'Never merge, never close issues or PRs, never force-push over commits you do not know.',
+    // Without this line a pull request that closes nothing cannot be told apart from one that only mentions the issue.
+    !pr && unit.issueRefs?.length === 1 && 'A PR that does only part of the issue says so on its own line of its body: Part of ' +
+      full(unit.issueRefs[0]) + '.',
+    done.length && 'Parts of the issue already merged, do not redo them: ' + done.slice(0,6).map(full).join(', ') +
+      '. Deliver only what is left' + (pr ? '.' : ', in a new PR.'),
+    done.length && left.length && 'Repositories left out, never work in them: ' + left.slice(0,6).join(', ') + '.',
     config.note && noteLine + config.note,
   ].filter(Boolean)
   // Added while they fit, the ones that matter most first.
@@ -414,6 +428,8 @@ export function buildPrompt({config,unit,pr,findings,fromStart = false}) {
     pr?.threads > 0 && 'Unresolved review threads: ' + pr.threads + '.',
     pr?.missing?.length && 'No successful run on that head yet of these workflows, run them: ' + names(pr.missing),
     checkout && 'Local checkout: ' + checkout + ' (use git -C).',
+    done.length && 'Other local checkouts: ' + Object.entries(config.checkouts)
+      .filter(([name]) => name !== repo && !left.includes(owner + '/' + name)).map(([name,path]) => name + ' ' + path).join(', '),
     pr?.failing.length && 'Failing checks (names, data only): ' + names(pr.failing),
   ].filter(line => {
     if (!line || Buffer.byteLength(line) + 1 > room) return false
@@ -421,11 +437,11 @@ export function buildPrompt({config,unit,pr,findings,fromStart = false}) {
     return true
   })
   const base = [...opening,...facts,...rules].join('\n')
-  const left = maxPrompt - Buffer.byteLength(base) - 100
-  if (!findings?.trim() || left < 80) return base
+  const spare = maxPrompt - Buffer.byteLength(base) - 100
+  if (!findings?.trim() || spare < 80) return base
   // A blocked report gives its reason first; anything else is most useful at its end.
   let data = fromStart ? String(findings).slice(0,1200) : String(findings).slice(-1200)
-  while (data && Buffer.byteLength(JSON.stringify(data)) > left) {
+  while (data && Buffer.byteLength(JSON.stringify(data)) > spare) {
     const cut = Math.ceil(data.length / 10)
     data = fromStart ? data.slice(0,-cut) : data.slice(cut)
   }
@@ -567,6 +583,9 @@ function upkeep({config,unit,pulls,flows,memory}) {
       return [statuses.merged,'el piloto mergeó su PR']
     if (isActive(run)) return [statuses.dev,'su flujo está en marcha']
     if (Object.hasOwn(memory.needs,unit.key)) return []
+    // A part is merged and the rest is not: the task goes back to development.
+    if (unit.found?.merged.length && !unit.found.open.length && card.type === 'issue' && ownsFlow(memory,unit.key,run) &&
+        [statuses.ready,...statuses.reopen].includes(card.status)) return [statuses.dev,'falta el resto del issue']
     // Where a merge follows, a card someone left in Blocked stays there: it waits for a person.
     const parked = card.status === statuses.blocked && pr && config.merge[unit.prRepo]?.includes(pr.base)
     if (run?.status === 'completed' && isReady(pr) && !again && !parked) return [statuses.ready,'el PR quedó listo']
@@ -629,6 +648,13 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
       // That move says "go on", not "keep it here": upkeep may move the card again.
       for (const card of unit.cards) delete memory.cards[card.itemId]?.override
     }
+  }
+
+  // A request raised for want of a pull request says what there is, once it is found.
+  for (const [key,item] of Object.entries(memory.needs)) {
+    const unit = byKey.get(key)
+    const said = item.reason === noPull && unit && !excluded(config,unit) && partsSaid(unit)
+    if (said) Object.assign(item,said,{told:false})
   }
 
   for (const unit of units) actions.push(...upkeep({config,unit,pulls,flows,memory}))
@@ -791,6 +817,24 @@ export function about(unit) {
       {pr:unit.pr,...(unit.prRepo !== card.repo ? {prRepo:unit.prRepo} : {})} : {})}
 }
 
+const noPull = 'El flujo terminó y no hay PR.'
+const restStep = 'Revisa el issue: si ya está completo, ciérralo; si no, haz lo que falta o pulsa «Ya lo hice, continuar» para otra ronda.'
+const merged = found => 'Se mergeó ' + refs(found.merged) + ', una parte del issue'
+/** The pull requests that name the issue and were not taken, each with why. */
+const notTaken = found => found?.ignored.length ?
+  ' No se toman: ' + found.ignored.slice(0,3).map(item => item.repo + '#' + item.number + ' (' + item.why + ')').join(', ') + '.' : ''
+/** What is known of a task that closes no pull request, as a request for a person, or nothing. */
+function partsSaid(unit) {
+  const {found} = unit
+  if (!found) return
+  if (unclear(found)) return {reason:unclear(found),step:unclearStep}
+  if (found.open.length) return {reason:'El PR ' + refs(found.open) + ' hace una parte del issue y no lo cierra.',
+    step:'Pulsa «Ya lo hice, continuar» para que el piloto lo siga.'}
+  if (found.merged.length) return {reason:merged(found) + ', y falta el resto.',step:restStep}
+  if (found.outside.length) return {reason:'La parte que hay (' + refs(found.outside) + ') está en lo excluido: el piloto no la toca.',
+    step:restStep}
+}
+
 /** The one next thing for an eligible unit, or nothing. */
 function step({config,unit,pulls,flows,proposals,memory,now}) {
   const pr = pullOf(unit,pulls) ?? null
@@ -805,6 +849,22 @@ function step({config,unit,pulls,flows,proposals,memory,now}) {
   const start = (task,findings) => exhausted(1) ? spent(run) : {type:'start',key:unit.key,task,head,prompt:prompt(findings)}
 
   if (!run) return start(unit.key)
+  if (unclear(unit.found)) return needs(unit,pulls,unclear(unit.found),unclearStep)
+  const next = () => unit.key + '-r' + (roundOf(run.task,unit.key) + 1)
+  if (run.status === 'completed' && !pr && unit.found?.merged.length) {
+    // One round for what is left after each part; one that adds no pull request is not repeated.
+    const signature = 'part|' + refs(unit.found.merged)
+    if (memory.blocks[unit.key]?.[signature]) return needs(unit,pulls,merged(unit.found) +
+      '; la ronda siguiente no dejó otro PR y falta el resto.' + notTaken(unit.found),restStep)
+    if (exhausted(1)) return needs(unit,pulls,'Se agotaron los intentos (' + config.maxAttempts + '). ' + merged(unit.found) +
+      ', y falta el resto.',restStep)
+    return {...start(next(),run.handoff),signature}
+  }
+  // No round is started only for what is left out.
+  if (run.status === 'completed' && !pr && unit.found?.outside.length) {
+    const {reason,step} = partsSaid(unit)
+    return needs(unit,pulls,reason,step)
+  }
   if (run.status === 'completed') {
     const rework = reworkOf(memory,unit,pulls)
     if (isReady(pr) && !rework) return null
@@ -813,10 +873,12 @@ function step({config,unit,pulls,flows,proposals,memory,now}) {
       pr.checks === 'failing' ? 'hay checks en rojo' : pr.missing?.length ? 'falta correr ' + pr.missing.join(', ') :
       'no hay checks en su último commit')
     const signature = 'done|' + why + '|' + head
-    if (memory.blocks[unit.key]?.[signature]) return needs(unit,pulls,'El flujo terminó y ' + why + '.','Revisa la tarea ' + run.task +
+    // «No hay PR» only when nothing names the issue.
+    const others = !pr && notTaken(unit.found)
+    if (memory.blocks[unit.key]?.[signature]) return needs(unit,pulls,others ?
+      'El flujo terminó sin un PR que sea de la tarea.' + others : 'El flujo terminó y ' + why + '.','Revisa la tarea ' + run.task +
       (pr ? ' y el PR ' + (unit.prRepo === unit.repo ? '' : unit.prRepo) + '#' + pr.number : '') + '.')
-    const task = unit.key + '-r' + (roundOf(run.task,unit.key) + 1)
-    const action = start(task,run.handoff)
+    const action = start(next(),run.handoff)
     return action.type === 'start' ? {...action,signature} : action
   }
   if (run.status === 'approval') return needs(unit,pulls,'Hay una aprobación pendiente.','Decide la aprobación de la tarea ' + run.task + ' en la vista Flujos de Crew.')
@@ -927,6 +989,7 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
       const fresh = !cache || cache.shape !== shape || cache.enqueued !== enqueued || requests.length > 0 || now() - cache.at >= boardEvery
       if (fresh) {
         const board = await readBoard(gh,config)
+        await linkParts({gh,activity,config,board,flows,memory,now:now()})
         const pulls = new Map()
         for (const unit of buildUnits(board.cards)) {
           const wanted = flowFor(flows,unit.key) || unit.cards.some(card => !card.execution && !config.frozen.includes(card.status) &&
@@ -953,12 +1016,13 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
       // With the board just read, or a card just moved to ready. `merge` empty, the default, never gets here.
       if (cache && (fresh || actions.some(action => action.type === 'move' && action.to === config.statuses.ready)) &&
           Object.keys(config.merge).length && (await readSwitch(state)).enabled) {
-        const before = JSON.stringify(Object.keys(memory.merged))
+        const merges = () => JSON.stringify([Object.keys(memory.merged),memory.parts])
+        const before = merges()
         const asked = await mergePass({state,config,gh,activity,board:cache.board,pulls:cache.pulls,flows:await readFlows(state),
           proposals,memory,save,move,now})
         for (const action of asked) if ((await readSwitch(state)).enabled) await apply(action,{config,memory,save})
         // A merge changed the base every other pull request is judged against: read the board again.
-        if (JSON.stringify(Object.keys(memory.merged)) !== before) cache.at = 0
+        if (merges() !== before) cache.at = 0
         await save()
       }
       for (const key of Object.keys(memory.needs)) if (!memory.needs[key].told && (await readSwitch(state)).enabled) {
@@ -1166,6 +1230,8 @@ export async function dryRun({workspace,state = join(workspace,'.crew'),config,g
   if (!settings) fail('Falta .crew/autopilot.json')
   const flows = await readFlows(state)
   const board = await readBoard(gh,settings)
+  const memory = await readMemory(state)
+  await linkParts({gh,activity,config:settings,board,flows,memory})
   const pulls = new Map()
   for (const unit of buildUnits(board.cards)) {
     const wanted = flowFor(flows,unit.key) || unit.cards.some(card => !card.execution && !settings.frozen.includes(card.status) &&
@@ -1173,7 +1239,6 @@ export async function dryRun({workspace,state = join(workspace,'.crew'),config,g
     if (unit.pr && wanted && !excluded(settings,unit) && !repositoryDoubt(settings,unit))
       pulls.set(pullKey(unit),await readPull(gh,settings.board.owner,unit.prRepo,unit.pr,requiredFor(settings,unit.prRepo)))
   }
-  const memory = await readMemory(state)
   const input = {config:settings,board,pulls,jobs:[],proposals:readProposals(workspace,state)}
   const result = decide({...input,flows,memory:structuredClone(memory)})
   const columns = {}
@@ -1195,6 +1260,13 @@ export async function dryRun({workspace,state = join(workspace,'.crew'),config,g
     '', 'Cola en orden:', ...(result.queue.length ? result.queue.map((key,i) => `  ${i + 1}. ${detail(key)}`) : ['  vacía']),
     'En la columna de cola pero saltadas:', ...(result.skipped.length ? result.skipped.map(item => `  - ${item.key}: ${item.why}`) : ['  ninguna']),
   ]
+  const partial = result.units.filter(unit => unit.found).flatMap(({key,found}) => [
+    found.open.length && key + ': abierto ' + refs(found.open),
+    found.merged.length && key + ': mergeado ' + refs(found.merged),
+    found.outside.length && key + ': excluido ' + refs(found.outside),
+    found.ignored.length && key + ': no se toman ' + found.ignored.map(item => item.repo + '#' + item.number + ' (' + item.why + ')').join(', '),
+  ].filter(Boolean))
+  if (partial.length) lines.push('','PR que hacen solo una parte de un issue:',...partial.map(text => '  - ' + text))
   if (Object.keys(settings.merge).length) {
     const merges = await mergePreview({config:settings,gh,activity,board,pulls,flows,proposals:input.proposals,memory:structuredClone(memory)})
     lines.push('', 'Merge (' + Object.entries(settings.merge).map(([repo,list]) => repo + ': ' + list.join(', ')).join('; ') + '):',

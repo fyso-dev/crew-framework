@@ -77,6 +77,18 @@ The server makes a pass every minute. It reads the board at most every five minu
 
 An issue and the pull requests that close it are one task. A pull request in another repository is read and worked on there, with that repository's `checkouts` and `requiredWorkflows`. A task with open or merged pull requests in several repositories, or with one in another repository that has no checkout, is not taken; a dry run says why. When no agent is working in the project, it takes the next task from the queue: pull requests nearest to ready, then pull requests with conflicts, then issues without one, oldest first. Pull requests from forks are skipped.
 
+### A pull request that does part of an issue
+
+GitHub links a pull request to an issue only when it closes it. For a task that has a flow and no such pull request, the autopilot reads the issue's cross references, and takes a pull request only when all of this holds:
+
+- Its description has a line of its own that says `Part of #n` (in its own repository), `Part of owner/repo#n` or the issue's address, and names no other issue. A mention, a quote or code does not count.
+- Its author is an owner, member or collaborator, it is not from a fork, it closes no other issue, and its repository is in `checkouts`.
+- It was opened while a flow of the task ran, a later round was given it, or, while open, its branch was last pushed during a flow.
+
+One open pull request like that is the task's, in this or another repository, with everything that applies to any other, the [merge](#merge) conditions included (read again right before merging). With several, it asks a person and names them. In an excluded repository it is never merged and no round is started for it.
+
+Merging a part leaves the issue open: its card does not go to `statuses.merged`, the task does not show **Mergeada**, and one more round does what is left, told which parts are merged and which repositories are excluded. This also applies to a part a person merged. A round that adds no pull request is not repeated: a person is asked, with what is merged and what is missing. The rounds count towards `maxAttempts`. The prompt asks agents to write the `Part of` line.
+
 One agent works at a time. A flow that waits for a GitHub check has no agent, so another task starts, with at most three flows waiting. When the check answers and another agent is working, the result is saved and the flow goes on when that agent stops, before a new task is taken. This holds while the autopilot is on, and for the flows it started also after it is switched off. A retry, approval or answer you give yourself is not held back.
 
 While the autopilot is on, each task it will take is a row of the ticket list with the status **En cola** and its position, also in the ticket's own view. When it starts, its card moves to `statuses.dev` at once and the row shows its real stage. A task the autopilot merged says **Mergeada**. Beside the tickets, under **Piloto automático**, you see the running task, what waits for GitHub and since when, and what needs you. **Acciones** also lists the queue in order. With the autopilot off both lists stay, dimmed, as last read. The page never asks GitHub.
@@ -111,7 +123,7 @@ Off by default. `merge` names, per repository, the base branches the autopilot m
 - Every card of the task is in `statuses.ready`, none has `Execution`, the task is not excluded, waits for no person and has no pending proposal in **Acciones**.
 - No check of any listed base of that repository fails or is running. A failing one stops every merge in the repository and shows once under **Necesitan algo de ti**, until it passes.
 
-A new commit after the flow finished, or unresolved threads, give the task one more round, and then a person. A rejected merge is tried again up to `maxAttempts` times, then asks for a person, as do a review asking for changes, an outside author and a branch rule that blocks the merge. After a merge every card of the task goes to `statuses.merged`; no issue is closed. Each merge is recorded with task, pull request, head, merge commit and time in the state file and the activity log. A card left in `statuses.blocked` of a task with a pull request into a listed base is not moved to `statuses.ready`.
+A new commit after the flow finished, or unresolved threads, give the task one more round, and then a person. A rejected merge is tried again up to `maxAttempts` times, then asks for a person, as do a review asking for changes, an outside author and a branch rule that blocks the merge. After a merge every card of the task goes to `statuses.merged` (not after [a part](#a-pull-request-that-does-part-of-an-issue)); no issue is closed. Each merge is recorded with task, pull request, head, merge commit and time in the state file and the activity log. A card left in `statuses.blocked` of a task with a pull request into a listed base is not moved to `statuses.ready`.
 
 The push time comes from GitHub (`GET /repos/{owner}/{repo}/activity`, the one REST call) and the stage time from this machine's clock, with ten seconds of margin: keep the clock synchronized. Branch protection is still your last gate: an account that administers a repository can be allowed by GitHub to bypass it.
 

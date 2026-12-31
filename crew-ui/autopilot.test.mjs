@@ -8,6 +8,7 @@ import {test} from 'node:test'
 import {setTimeout as wait} from 'node:timers/promises'
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {checkedSince,ghActivity,mergeGate} from './autopilot-merge.mjs'
+import {partOf} from './autopilot-parts.mjs'
 import {describe as describeQueue,enqueue,enqueueCli} from './autopilot-enqueue.mjs'
 import {autopilotStatus,buildPrompt,buildUnits,changedNote,checkConfig,checkState,commentBody,createAutopilot,decide,dryRun,ghRunner,kickAutopilot,mark,
   oneAgentOnly,orderUnits,personStep,plain,readPull,readSwitch,requestContinue,setSwitch,startAutopilot,unblockContext} from './autopilot.mjs'
@@ -110,6 +111,15 @@ function world() {
       const branch = branches.get(variables.name + '/' + name) ?? {head:sha('f'),runs:[]}
       return {repository:{ref:{target:{oid:branch.head,statusCheckRollup:{contexts:{pageInfo:{hasNextPage:false},
         nodes:branch.runs.map(([check,status,conclusion]) => ({__typename:'CheckRun',name:check,status,conclusion,startedAt:'2026-01-01T00:00:00'}))}}}}}}
+    }
+    // Every pull request whose text or comments name the issue of a card: its `mentions`.
+    if (query.includes('CROSS_REFERENCED_EVENT')) {
+      const issue = cards.find(c => c.id === variables.id)
+      const found = [...pulls.values()].filter(p => (p.mentions ?? []).includes(issue.repo + '#' + issue.number))
+      return {node:{timelineItems:{pageInfo:{hasNextPage:Boolean(issue.moreReferences),endCursor:'x'},nodes:found.map(p => ({source:{
+        __typename:'PullRequest',number:p.number,state:p.state,createdAt:p.createdAt ?? '2026-01-01T00:00:00Z',isCrossRepository:p.fork,
+        authorAssociation:p.author ?? 'OWNER',headRefName:p.headRef,body:p.body ?? '',
+        closingIssuesReferences:{totalCount:p.closes ?? 0},repository:repository(p.repo ?? 'app')}}))}}}
     }
     if (query.includes('issues(states')) return {repository:{issues:{pageInfo:{hasNextPage:false},
       nodes:[...issues.values()].filter(item => item.repo === variables.name && item.state === 'OPEN')
@@ -1753,6 +1763,7 @@ const ran = (stages,day = '2026-05-02',steps = delivery) => stages.flatMap(([ste
 })
 const straight = [[1,'00:10:00'],[2,'00:20:00'],[3,'01:00:00'],[4,'01:10:00'],[5,'01:20:00'],[6,'01:30:00']]
 const finished = (state,task,number,extra = {}) => runFile(state,task,{status:'completed',reason:'',createdAt:'2026-05-02T00:00:00.000Z',
+  updatedAt:'2026-05-02T01:30:00.000Z',
   prompt:'Autopilot task ' + task + ', repository acme/app.\nExisting PR #' + number + ', branch crew/' + number + ', head x (recheck).',
   steps:delivery,step:6,timeline:ran(straight),...extra})
 
@@ -2045,4 +2056,263 @@ test('a pull request moved to another listed base after its review is not merged
   Object.assign(p.pull,{base:'next',runs:[['Tests','COMPLETED','SUCCESS']]})
   p.later(); await p.tick()
   assert.equal(p.merges().length,0)
+})
+
+// --- Pull requests that do only part of an issue -----------------------------------------------------------------
+
+/** A task whose flow finished with a pull request that closes nothing and says it is part of the issue. */
+async function partial(t,extra = {},found = {}) {
+  const p = await setup(t,{checkouts:{app:'/work/app',ext:'/work/ext'},merge:{app:['main'],ext:['main']},...extra})
+  const issue = p.board.card('issue',1,'Dev')
+  const part = (number,changes = {}) => p.board.pull(changes.repo ? changes.repo + '#' + number : number,{headRef:'crew/' + number,
+    createdAt:'2026-05-02T00:30:00Z',mentions:['app#1'],body:'Part of acme/app#1 (only the first half).',...changes})
+  const round = (task = 'app-1',changes = {}) => p.save(task,finished(p.state,task,0,
+    {prompt:'Autopilot task app-1, repository acme/app.',...changes}))
+  await round()
+  const pull = found === null ? undefined : part(5,found)
+  const merges = () => p.board.writes.filter(item => item.query.includes('mergePullRequest'))
+  const ticks = async (count = 1) => { for (let i = 0; i < count; i++) { p.later(); await p.tick() } }
+  const needed = async () => (await autopilotStatus(p.state)).needs.map(item => item.reason)
+  const queries = () => p.board.calls.filter(query => query.includes('CROSS_REFERENCED_EVENT')).length
+  return {...p,issue,part,round,pull,merges,ticks,needed,queries}
+}
+const started = p => p.asked.map(item => item[1])
+/** The stages of a later round, run after the first one. */
+const later = {createdAt:'2026-05-03T00:00:00Z',updatedAt:'2026-05-03T01:30:00Z',timeline:ran(straight,'2026-05-03')}
+
+test('only a line of its own that says «Part of» counts, never a mention', () => {
+  const of = body => [...partOf(body,'acme','app')]
+  assert.deepEqual(of('Part of #296 (the framework side only; it does not close the issue).'),['acme/app#296'])
+  assert.deepEqual(of('Intro\n\n- **Part of** acme/ext#4\n'),['acme/ext#4'])
+  assert.deepEqual(of('part of https://github.com/Acme/App/issues/7'),['acme/app#7'])
+  assert.deepEqual(of('Part of #1, #2 and acme/ext#3'),['acme/app#1','acme/app#2','acme/ext#3'])
+  assert.deepEqual(of('Part of #1\nPart of #2'),['acme/app#1','acme/app#2'])
+  for (const body of ['See #1.','This is part of #1.','It was never Part of #1','> Part of #1','```\nPart of #1\n```','<!-- Part of #1 -->',
+    '    Part of #1','<!--\nPart of #1\n-->','<!-- unfinished\nPart of #1','Part of the work on #1','Part of #1x','`Part of #1`','~~~\n```\nPart of #1\n~~~',null]) assert.deepEqual(of(body),[],String(body))
+})
+
+test('a finished flow with a partial pull request is followed like any other: ready, merged, and the issue stays open', async t => {
+  const p = await partial(t,{exclude:['biz#*']})
+  await p.tick()
+  // No pointless second round, and nobody is asked: the pull request is the task's.
+  assert.deepEqual(started(p),[])
+  assert.deepEqual(p.merges().map(item => item.variables),[{id:'pull-5',head:sha('a'),method:'MERGE'}])
+  assert.notEqual(p.issue.status,'Merged')
+  const saved = await memory(p.state)
+  assert.deepEqual(saved.parts['app-1'].map(item => [item.repo,item.pr,item.head,item.commit]),[['app',5,sha('a'),sha('c')]])
+  assert.equal(saved.merged['app-1'],undefined)
+  assert.deepEqual((await autopilotStatus(p.state)).merged,[])
+  assert.match(saved.log.map(line => line.text).join('\n'),/app-1: mergeada una parte, app#5/)
+
+  // The rest of the issue gets its own round, which knows what is merged and what is left out.
+  await p.ticks(2)
+  assert.equal(p.issue.status,'Dev')
+  assert.deepEqual(started(p),['app-1-r2'])
+  const [,,prompt] = p.asked[0]
+  assert.match(prompt,/already merged, do not redo them: acme\/app#5\. Deliver only what is left, in a new PR\./)
+  assert.match(prompt,/never work in them: acme\/biz\./)
+  assert.match(prompt,/Other local checkouts: ext \/work\/ext/)
+  assert.match(prompt,/Part of acme\/app#1\./)
+  assert.equal(p.issue.status,'Dev')
+
+  // It ends without a new pull request: a person, with what is merged and what is missing, and no third round.
+  await p.round('app-1-r2',later)
+  await p.ticks(3)
+  assert.deepEqual(started(p),['app-1-r2'])
+  assert.deepEqual(await p.needed(),['Se mergeó app#5, una parte del issue; la ronda siguiente no dejó otro PR y falta el resto.'])
+  assert.equal(p.issue.status,'Blocked')
+
+  // Continuing is the person asking for one more.
+  await requestContinue(p.state,'app-1',by)
+  await p.ticks(2)
+  assert.deepEqual(started(p),['app-1-r2','app-1-r3'])
+})
+
+test('a mention never links: the flow goes on as with no pull request, and what was not taken is named', async t => {
+  const p = await partial(t,{},{body:'See acme/app#1 for context.'})
+  await p.ticks(2)
+  assert.deepEqual(started(p),['app-1-r2'])
+  await p.round('app-1-r2',later)
+  await p.ticks(2)
+  assert.deepEqual(await p.needed(),['El flujo terminó sin un PR que sea de la tarea. No se toman: app#5 (lo menciona sin «Part of»).'])
+  assert.equal(p.merges().length,0)
+
+  // With nothing that names the issue it does say there is none; an old mention is noise.
+  const q = await partial(t,{},{body:'See #1.',createdAt:'2026-01-01T00:00:00Z'})
+  await q.ticks(2)
+  await q.round('app-1-r2',later)
+  await q.ticks(2)
+  assert.deepEqual(await q.needed(),['El flujo terminó y no hay PR.'])
+})
+
+const untaken = {
+  'its author is an outsider':{author:'CONTRIBUTOR'},
+  'it comes from a fork':{fork:true},
+  'it says it is part of several issues':{body:'Part of #1, #2'},
+  'it closes another issue':{closes:1},
+  'it is older than the flow and nobody pushed to it since':{createdAt:'2026-05-01T00:00:00Z',pushedAt:'2026-05-01T00:00:00Z'},
+  'it was opened after the flow ended and nobody was given it':{createdAt:'2026-05-02T05:00:00Z',pushedAt:'2026-05-02T05:00:00Z'},
+  'it names another issue':{body:'Part of #2'},
+  'it was closed without merging':{state:'CLOSED'},
+  'its repository has no checkout':{repo:'other'},
+}
+for (const [name,changes] of Object.entries(untaken)) test('a partial pull request is not taken when ' + name, async t => {
+  const p = await partial(t,{merge:{app:['main'],other:['main']}},changes)
+  await p.ticks(2)
+  assert.equal(p.merges().length,0)
+  assert.deepEqual(started(p),['app-1-r2'])
+  assert.equal(p.issue.status,'Dev')
+})
+
+test('an older pull request counts when the flow pushed to it, or was given it', async t => {
+  // It is the task's, and since the flow was not told of it, one more round checks it before any merge.
+  const pushed = await partial(t,{},{createdAt:'2026-05-01T00:00:00Z'})
+  await pushed.ticks(3)
+  assert.equal(pushed.merges().length,0)
+  assert.match(pushed.asked[0][2],/Existing PR #5/)
+  // Later pushes leave the window: the prompt that named it still ties it to the task.
+  const given = await partial(t,{merge:{}},{createdAt:'2026-05-01T00:00:00Z',pushedAt:'2026-05-20T00:00:00Z'})
+  await given.round('app-1',{prompt:'Autopilot task app-1, repository acme/app.\nExisting PR #5, branch crew/5.'})
+  await given.tick()
+  assert.deepEqual(started(given),[])
+  assert.equal(given.issue.status,'Review')
+})
+
+test('a closed pull request is no candidate, beside the open one or alone', async t => {
+  const p = await partial(t)
+  p.part(6,{state:'CLOSED'})
+  await p.tick()
+  assert.deepEqual(p.merges().map(item => item.variables.id),['pull-5'])
+  assert.deepEqual(await p.needed(),[])
+})
+
+test('several open candidates are never chosen between: a person, who is told which', async t => {
+  const p = await partial(t)
+  p.part(6)
+  await p.ticks(3)
+  assert.deepEqual(await p.needed(),['Varios PR abiertos dicen ser parte del issue (app#5, app#6): no elijo uno.'])
+  assert.deepEqual([started(p),p.merges().length],[[],0])
+
+  const many = await partial(t)
+  many.issue.moreReferences = true
+  await many.ticks(2)
+  assert.deepEqual(await many.needed(),['El issue tiene demasiadas referencias para saber qué PR es el suyo.'])
+  assert.equal(many.merges().length,0)
+})
+
+test('a partial pull request in another repository is read and merged there, and only when it names the issue in full', async t => {
+  const p = await partial(t,{},{repo:'ext'})
+  await p.tick()
+  assert.deepEqual(p.merges().map(item => item.variables.id),['pull-5'])
+  assert.deepEqual((await memory(p.state)).parts['app-1'].map(item => item.repo),['ext'])
+  // There «#1» is that repository's own issue.
+  const q = await partial(t,{},{repo:'ext',body:'Part of #1'})
+  await q.ticks(2)
+  assert.equal(q.merges().length,0)
+})
+
+test('every merge condition also holds for a partial pull request', async t => {
+  for (const spoil of [{threads:1},{draft:true},{mergeable:'CONFLICTING'},{runs:[['Tests','COMPLETED','FAILURE']]},
+    {reviews:['CHANGES_REQUESTED']},{pushedAt:'2026-05-02T01:10:00Z'},{base:'next'}]) {
+    const p = await partial(t,{},spoil)
+    await p.ticks(2)
+    assert.equal(p.merges().length,0,JSON.stringify(spoil))
+  }
+  const outsider = await partial(t)
+  outsider.board.authors.set('app#1','NONE')
+  await outsider.ticks(2)
+  assert.equal(outsider.merges().length,0)
+})
+
+test('right before merging the references are read again', async t => {
+  const gone = await partial(t)
+  gone.board.gh.before = query => { if (query.includes('mergeCommitAllowed')) return; if (query.includes('timelineItems') && gone.queries() > 1) gone.pull.body = 'See #1' }
+  await gone.tick()
+  assert.equal(gone.merges().length,0)
+  const second = await partial(t)
+  second.board.gh.before = query => { if (query.includes('timelineItems') && second.queries() === 2) second.part(6) }
+  await second.tick()
+  assert.equal(second.merges().length,0)
+  assert.match((await second.needed())[0],/Varios PR/)
+})
+
+test('a part the autopilot merged stays merged however late GitHub says so', async t => {
+  const p = await partial(t)
+  await p.tick()
+  p.pull.state = 'OPEN'
+  await p.ticks(2)
+  assert.equal(p.merges().length,1)
+  assert.deepEqual(started(p),['app-1-r2'])
+})
+
+test('a partial pull request in what is excluded is never merged and starts no round of its own', async t => {
+  for (const [exclude,state] of [[['ext#*'],'OPEN'],[['ext#*'],'MERGED'],[['ext#5'],'OPEN']]) {
+    const p = await partial(t,{exclude},{repo:'ext',state})
+    await p.ticks(3)
+    assert.deepEqual([started(p),p.merges().length],[[],0])
+    assert.deepEqual(await p.needed(),['La parte que hay (ext#5) está en lo excluido: el piloto no la toca.'])
+  }
+  // With a part merged elsewhere the rest still gets its round, told to stay out.
+  const p = await partial(t,{exclude:['ext#*']},{state:'MERGED'})
+  p.part(6,{repo:'ext'})
+  await p.ticks(2)
+  assert.deepEqual(started(p),['app-1-r2'])
+  assert.match(p.asked[0][2],/never work in them: acme\/ext/)
+  assert.doesNotMatch(p.asked[0][2],/Other local checkouts: ext/)
+})
+
+test('the rounds for what is left stay within the attempts', async t => {
+  const p = await partial(t,{maxAttempts:1},{state:'MERGED'})
+  await p.ticks(2)
+  assert.deepEqual(started(p),['app-1-r2'])
+  await p.round('app-1-r2',later)
+  p.part(6,{state:'MERGED',createdAt:'2026-05-03T00:30:00Z'})
+  await p.ticks(2)
+  assert.deepEqual(started(p),['app-1-r2'])
+  assert.deepEqual(await p.needed(),['Se agotaron los intentos (1). Se mergeó app#5, app#6, una parte del issue, y falta el resto.'])
+})
+
+test('only a task with a flow and no pull request of its own costs a query, and a closing one behaves as before', async t => {
+  const p = await setup(t,{merge:{app:['main']}})
+  p.board.card('issue',1,'Dev')
+  const closing = p.board.card('issue',2,'Review',{links:[5]})
+  p.board.card('issue',3,'Merged'); p.board.card('issue',4,'Dev',{state:'CLOSED'})
+  p.board.pull(5,{headRef:'crew/5',closing:[2]})
+  for (const number of [2,3,4]) await p.save('app-' + number,finished(p.state,'app-' + number,number === 2 ? 5 : 0))
+  await p.tick()
+  assert.equal(p.board.calls.filter(query => query.includes('CROSS_REFERENCED_EVENT')).length,0)
+  assert.equal((await memory(p.state)).merged['app-2'].pr,5)
+  assert.equal(closing.status,'Merged')
+})
+
+test('the case of agentic-framework#296: asked for no PR, then continued after a person merged the part', async t => {
+  const p = await partial(t,{exclude:['biz#*']},{body:'Part of #1 (the framework side only; it does not close the issue).'})
+  p.issue.status = 'Blocked'
+  await p.round('app-1-r2',{prompt:'Autopilot task app-1, repository acme/app.',createdAt:'2026-05-02T02:00:00Z',updatedAt:'2026-05-02T02:05:00Z'})
+  Object.assign(p.pull,{state:'MERGED'})
+  await mkdir(join(p.state,'autopilot'),{recursive:true})
+  await writeFile(join(p.state,'autopilot','state.json'),JSON.stringify({attempts:{'app-1@none':2},totals:{'app-1':2},
+    blocks:{'app-1':{'done|no hay PR|none':1}},owned:{'app-1':true},needs:{'app-1':{reason:'El flujo terminó y no hay PR.',step:'x',head:'none',
+      issue:{repo:'app',number:1},contentId:p.issue.id,cards:[{itemId:p.issue.itemId,from:'Dev',tried:true}],moved:true,told:true}}}))
+  await p.tick()
+  // What it shows stops being untrue at once, also in the comment.
+  assert.deepEqual(await p.needed(),['Se mergeó app#5, una parte del issue, y falta el resto.'])
+  assert.match(p.board.comments.get(p.issue.id)[0].body,/Se mergeó app#5/)
+  assert.deepEqual(started(p),[])
+  await requestContinue(p.state,'app-1',by)
+  await p.ticks(2)
+  assert.deepEqual(started(p),['app-1-r3'])
+  assert.match(p.asked[0][2],/do not redo them: acme\/app#5/)
+  assert.notEqual(p.issue.status,'Merged')
+})
+
+test('a dry run names the partial pull requests and writes nothing', async t => {
+  const p = await partial(t)
+  p.part(6,{body:'See #1'})
+  const output = await dryRun({workspace:p.workspace,state:p.state,gh:p.board.gh,activity:p.board.activity})
+  assert.match(output,/app-1: abierto app#5/)
+  assert.match(output,/app-1: no se toman app#6 \(lo menciona sin «Part of»\)/)
+  assert.match(output,/app-1 \(app#5\): no: no todas sus tarjetas están en Review/)
+  assert.match(output,/mover app#1: Dev → Review/)
+  assert.equal(p.board.writes.length,0)
 })

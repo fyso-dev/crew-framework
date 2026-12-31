@@ -5,6 +5,7 @@ import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {about,buildUnits,cardFact,checkState,closed,excluded,flowFor,heldBy,needs,note,plain,readConfig,readPull,
   readSwitch,requiredFor,suitesQuery,trusted} from './autopilot.mjs'
+import {findParts,refs,unclear,unclearStep} from './autopilot-parts.mjs'
 import {daguComplete} from './flow-policy.mjs'
 
 const execute = promisify(execFile)
@@ -115,7 +116,7 @@ const again = why => ({again:why})
  * Every condition to merge one task, read now. Answers `ok` with what to merge, or why not: `wait` passes by itself,
  * `again` is something another round of the flow can put right, `person` is not, and `broken` stops the repository.
  */
-export async function mergeGate({config,gh,activity,unit,run,memory,proposals = []}) {
+export async function mergeGate({config,gh,activity,unit,run,memory,proposals = [],flows = []}) {
   const owner = config.board.owner, repo = unit.prRepo, number = unit.pr
   if (excluded(config,unit)) return wait('la tarea está excluida')
   if (Object.hasOwn(memory.needs,unit.key)) return wait('espera a una persona')
@@ -127,6 +128,12 @@ export async function mergeGate({config,gh,activity,unit,run,memory,proposals = 
   }
   if (unit.prRepos.length !== 1 || unit.open.length !== 1) return person('La tarea tiene más de un PR abierto.',
     'Deja abierto solo el PR que se debe mergear.')
+  if (unit.partial) {
+    // Read again: the line that ties it to the issue may be gone, or another one may claim it too.
+    const found = await findParts({gh,activity,config,key:unit.key,card:unit.cards.find(card => card.type === 'issue'),flows})
+    if (unclear(found)) return person(unclear(found),unclearStep)
+    if (refs(found.open) !== repo + '#' + number) return wait('ya no se puede confirmar que sea una parte del issue')
+  }
   const cards = []
   for (const item of unit.cards) {
     const fact = await cardFact(gh,item.itemId)
@@ -201,15 +208,18 @@ const readyOnBoard = (config,unit) => !heldBy(config,unit.cards) &&
   unit.cards.every(card => closed(card) || card.status === config.statuses.ready)
 
 function record(memory,intent,commit,now) {
-  const {key,task,repo,pr,head,base} = intent
-  memory.merged[key] = {task,repo,pr,head,base,commit:commit ?? null,at:new Date(now).toISOString()}
-  for (const old of Object.keys(memory.merged).slice(0,-keptMerges)) delete memory.merged[old]
+  const {key,task,repo,pr,head,base,partial} = intent
+  const merge = {task,repo,pr,head,base,commit:commit ?? null,at:new Date(now).toISOString()}
+  // A part leaves the task open: it is not one of the merged tasks.
+  const kept = partial ? memory.parts : memory.merged
+  kept[key] = partial ? [...kept[key] ?? [],merge] : merge
+  for (const old of Object.keys(kept).slice(0,-keptMerges)) delete kept[old]
   delete memory.merging
   delete memory.rework[key]
   delete memory.waiting[key]
   delete memory.mergeWaits[key]
   for (const id of Object.keys(memory.mergeFails)) if (id.startsWith(key + '@')) delete memory.mergeFails[id]
-  note(memory,key + ': mergeado ' + repo + '#' + pr + ' en ' + base + ' (head ' + head.slice(0,12) +
+  note(memory,key + (partial ? ': mergeada una parte, ' : ': mergeado ') + repo + '#' + pr + ' en ' + base + ' (head ' + head.slice(0,12) +
     ', merge ' + String(commit ?? 'sin confirmar').slice(0,12) + ')',now)
 }
 
@@ -220,7 +230,9 @@ async function outcome(gh,owner,intent) {
 }
 
 /** Moves every card of a merged task, also an issue GitHub leaves open. Upkeep repeats it if this cannot. */
-async function moveMerged({config,memory,board,key,move}) {
+async function moveMerged({config,memory,board,key,partial,move}) {
+  // After a part the issue is not done: only the merged pull request's card moves, by the facts of the next read.
+  if (partial) return
   const unit = buildUnits(board.cards).find(item => item.key === key)
   for (const card of unit?.cards ?? []) {
     if (card.status === config.statuses.merged || card.execution || config.frozen.includes(card.status)) continue
@@ -240,8 +252,8 @@ export async function mergePass({state,config,gh,activity,board,pulls,flows,prop
   if (memory.merging) {
     const found = await outcome(gh,owner,memory.merging)
     if (!found) return asked
-    const {key} = memory.merging
-    if (found.merged) { record(memory,memory.merging,found.commit,now()); await save(); await moveMerged({config,memory,board,key,move}) }
+    const {key,partial} = memory.merging
+    if (found.merged) { record(memory,memory.merging,found.commit,now()); await save(); await moveMerged({config,memory,board,key,partial,move}) }
     else delete memory.merging
     await save()
   }
@@ -263,7 +275,7 @@ export async function mergePass({state,config,gh,activity,board,pulls,flows,prop
     const repo = unit.prRepo, key = unit.key
     if (merged || (checked.has(repo) && brakes[repo])) continue
     const run = flowFor(flows,key)
-    const gate = await mergeGate({config,gh,activity,unit,run,memory,proposals})
+    const gate = await mergeGate({config,gh,activity,unit,run,memory,proposals,flows})
     checked.add(repo)
     if (gate.broken) {
       if (brakes[repo]?.head !== gate.head) note(memory,gate.broken,now())
@@ -282,7 +294,7 @@ export async function mergePass({state,config,gh,activity,board,pulls,flows,prop
       } else ask = {reason:'No se puede mergear: ' + gate.again + '.',step:'Revisa el PR y mergéalo a mano.'}
     }
     if (gate.ok) {
-      const intent = {key,task:run.task,repo,pr:unit.pr,head:gate.ok.head,base:gate.ok.base}
+      const intent = {key,task:run.task,repo,pr:unit.pr,head:gate.ok.head,base:gate.ok.base,...(unit.partial ? {partial:true} : {})}
       memory.merging = intent
       await save()
       // Turned off, or the permission withdrawn, while the conditions were being read: nothing is merged.
@@ -307,7 +319,7 @@ export async function mergePass({state,config,gh,activity,board,pulls,flows,prop
       if (!failure) {
         record(memory,intent,commit,now())
         await save()
-        await moveMerged({config,memory,board,key,move})
+        await moveMerged({config,memory,board,key,partial:intent.partial,move})
         continue
       }
       delete memory.merging
@@ -338,7 +350,7 @@ export async function mergePreview({config,gh,activity,board,pulls,flows,proposa
   const lines = []
   const copy = structuredClone(memory)
   for (const unit of candidates({config,board,pulls,flows,memory:copy})) {
-    const gate = await mergeGate({config,gh,activity,unit,run:flowFor(flows,unit.key),memory:copy,proposals})
+    const gate = await mergeGate({config,gh,activity,unit,run:flowFor(flows,unit.key),memory:copy,proposals,flows})
     lines.push('  - ' + unit.key + ' (' + unit.prRepo + '#' + unit.pr + '): ' + (gate.ok ?
       'se mergearía en ' + gate.ok.base + ' con ' + (gate.ok.method === 'MERGE' ? 'merge commit' : 'squash') :
       'no: ' + (gate.broken ?? gate.wait ?? gate.person ?? gate.again)))
