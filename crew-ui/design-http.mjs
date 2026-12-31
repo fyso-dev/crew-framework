@@ -1,5 +1,5 @@
 // The routes of the design page: read a design, answer, approve, publish, restore, discard, and start a task from a
-// requirement. This is the only way past a design. No MCP tool approves, answers as the owner, restores, discards or
+// requirement. It also serves the read of a plan stage's plan, under the same rules. This is the only way past a design. No MCP tool approves, answers as the owner, restores, discards or
 // closes a request. Every reply is worded in Spanish (design-messages.mjs), never with the engine's own text.
 import {designMessage} from './design-messages.mjs'
 import * as flowApi from './flows.mjs'
@@ -11,7 +11,7 @@ import {identityPattern, uuidPattern} from './operator.mjs'
 import {identityOf, localPeer, originFor} from './request-boundary.mjs'
 import {flowReason} from './ticket-status.mjs'
 
-export const designPath = /^\/(?:flow-design(?:\?|$)|flow-design-decision$|new-task$|new-task-dismiss$)/
+export const designPath = /^\/(?:flow-design(?:\?|$)|flow-design-decision$|flow-plan(?:\?|$)|new-task$|new-task-dismiss$)/
 
 const fields = {answer:['text'], approve:['sha256','issueDigest'], publish:[], restore:[], discard:[]}
 // A reload drops what was typed and not sent. Loading the project in another tab renews the session too.
@@ -170,7 +170,7 @@ export function createDesignRoutes({workspace, state, adapters, services = {}}) 
         const query = new URLSearchParams(req.url.slice(path.length))
         const task = query.get('task')
         if ([...query.keys()].join() !== 'task' || !identityPattern.test(task)) return json(400, {error:'Pedido inválido.'})
-        return json(200, await view(task))
+        return json(200, path === '/flow-plan' ? await flowApi.stagePlanView(state, task) : await view(task))
       }
       const chunks = []; let size = 0
       for await (const chunk of req) {
@@ -188,8 +188,9 @@ export function createDesignRoutes({workspace, state, adapters, services = {}}) 
       return json(200, await post.run(body, person?.user))
     } catch (error) {
       // Worded with or without a status: a plain Error of the engine carries the reason too. Unknown text is never shown.
+      const unread = 'No se pudo leer el ' + (path === '/flow-plan' ? 'plan' : 'diseño') + '. Vuelve a intentar.'
       return json(error.status ?? 500, {...error.detail,
-        error:word(error.message, post ? post.failed : 'No se pudo leer el diseño. Vuelve a intentar.')
+        error:word(error.message, post ? post.failed : unread)
           .replace(word(flowApi.undecidable), turnedOff)})
     }
   }

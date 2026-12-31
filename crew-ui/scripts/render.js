@@ -101,6 +101,7 @@ function render(force = false) {
   // Before the first read there is nothing to show, and the design section below has not run yet.
   if (hasLoaded) {
     renderDesignPanel(showSessions || showProgress);
+    renderStagePlan(showSessions || showProgress);
     renderNewTask(newTasks);
   }
   renderTaskGantt(showSessions || showProgress);

@@ -63,7 +63,7 @@
 <dialog id="design-plan" class="design-dialog" aria-labelledby="design-plan-title">
 <h2 id="design-plan-title">Plan para aprobar</h2>
 <p id="design-plan-note" role="alert" hidden></p>
-<div class="design-view"><button type="button" id="design-plan-raw" class="pill line sm" aria-pressed="false">Ver texto original</button><p class="design-why">La vista con formato puede ocultar símbolos; lo que se aprueba es el texto original.</p><p id="design-plan-dropped" class="design-why" hidden></p></div>
+<div class="design-view"><button type="button" id="design-plan-raw" class="pill line sm" aria-pressed="false">Ver texto original</button><p id="design-plan-about" class="design-why">La vista con formato puede ocultar símbolos; lo que se aprueba es el texto original.</p><p id="design-plan-dropped" class="design-why" hidden></p></div>
 <div id="design-plan-body" tabindex="0" role="group" aria-label="Contenido a aprobar"></div>
 <div class="dialog-actions"><div id="design-plan-export" class="design-actions"></div><button type="button" id="design-plan-close" class="pill line">Cerrar</button><button type="button" id="design-plan-newer" class="pill line" hidden>Ver la versión nueva</button><button type="button" id="design-plan-approve" class="pill soft">Aprobar plan</button></div>
 </dialog>
@@ -130,6 +130,7 @@
 </details></div></div>
 <section id="ticket-notice" hidden></section>
 <section id="task-gantt" hidden></section>
+<section id="stage-plan" class="design-actions" hidden aria-label="Plan de la tarea"><strong>Plan</strong><button type="button" id="stage-plan-open" class="pill line sm" aria-haspopup="dialog">Ver plan</button><p>El flujo continúa sin esperar aprobación.</p><p id="stage-plan-status" role="status"></p></section>
 <p id="design-said" class="design-said" role="status"></p>
 <section id="design-leftover" hidden aria-labelledby="design-leftover-title">
 <h2 id="design-leftover-title">Respuesta al diseñador sin enviar</h2>

@@ -89,7 +89,16 @@ const boardReasons = {
   'Board status changed during the stage':'El estado en el tablero cambió durante el paso.',
   'The reported head is not the verified PR revision':'El commit informado no es la revisión verificada del PR.',
 }
+// Why a plan stage, or a stage after it, stopped.
+const planReasons = {
+  'The plan stage ended without a plan':'La etapa de plan terminó sin entregar el plan entre las líneas CREW_PLAN_BEGIN y CREW_PLAN_END.',
+  'The plan stage did not mark exactly one plan':'La etapa de plan no marcó un único plan: se espera una sola línea CREW_PLAN_BEGIN y después una sola CREW_PLAN_END.',
+  'The plan is longer than 32768 bytes':'El plan supera el límite de 32768 bytes.',
+  'Could not save the stage plan':'Crew no pudo guardar el plan de la etapa. Revisa la carpeta .crew/flows/plans.',
+  'The saved copy of the stage plan is missing or altered':'Falta la copia del plan que guarda Crew, o cambió. Al relanzar el paso, Crew la vuelve a escribir desde el registro del flujo.',
+}
 export const flowReasons = {
+  ...planReasons,
   ...daguReasons,
   ...boardReasons,
   ...designReasons,
