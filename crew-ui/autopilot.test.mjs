@@ -70,14 +70,16 @@ function world() {
     return value
   }
   const repository = repo => ({name:repo,owner:{login:extraOwner.get(repo) ?? owner}})
+  const mergedAt = p => p?.state === 'MERGED' ? p.mergedAt ?? '2026-05-05T00:00:00Z' : null
   const extraOwner = new Map()
   const node = item => ({id:item.itemId,isArchived:false,status:item.status ? {name:item.status,updatedAt:item.statusAt} : null,
     execution:item.execution ? {name:item.execution} : null,
     content:{__typename:item.type === 'pr' ? 'PullRequest' : 'Issue',id:item.id,number:item.number,state:item.state,title:item.title,
       createdAt:item.createdAt,repository:repository(item.repo),assignees:{totalCount:item.assigned},
+      ...(item.type === 'pr' ? {mergedAt:mergedAt(item)} : {}),
       [item.type === 'pr' ? 'closingIssuesReferences' : 'closedByPullRequestsReferences']:
         {pageInfo:{hasNextPage:Boolean(item.moreLinks)},...nodes(item.links.map(n => ({number:Number(String(n).split('#').at(-1)),
-        state:pulls.get(n)?.state ?? 'OPEN',repository:repository(String(n).includes('#') ? n.split('#')[0] : item.repo)})))}}})
+        state:pulls.get(n)?.state ?? 'OPEN',mergedAt:mergedAt(pulls.get(n)),repository:repository(String(n).includes('#') ? n.split('#')[0] : item.repo)})))}}})
   const openIssue = (number,extra = {}) => {
     const repo = extra.repo ?? 'app'
     const item = {id:'content-' + repo + '-' + number,number,title:'t',state:'OPEN',association:'OWNER',assigned:0,labels:[],pulls:[],
@@ -138,9 +140,9 @@ function world() {
       const said = own ?? issues.get(ref)
       return {repository:{issue:{state:said?.state ?? 'OPEN',stateReason:said?.stateReason ?? null,authorAssociation:authors.get(ref) ?? 'OWNER',
         closedByPullRequestsReferences:{pageInfo:{hasNextPage:Boolean(own?.moreLinks)},
-          nodes:[...closing].map(p => ({number:p.number,state:p.state,repository:repository(p.repo)}))},
+          nodes:[...closing].map(p => ({number:p.number,state:p.state,mergedAt:mergedAt(p),repository:repository(p.repo)}))},
         timelineItems:{pageInfo:{hasNextPage:Boolean(own?.moreReferences),endCursor:'x'},nodes:found.map(p => ({source:{
-          __typename:'PullRequest',number:p.number,state:p.state,createdAt:p.createdAt ?? '2026-01-01T00:00:00Z',isCrossRepository:p.fork,
+          __typename:'PullRequest',number:p.number,state:p.state,mergedAt:mergedAt(p),createdAt:p.createdAt ?? '2026-01-01T00:00:00Z',isCrossRepository:p.fork,
           authorAssociation:p.author ?? 'OWNER',headRefName:p.headRef,body:p.body ?? '',
           closingIssuesReferences:{totalCount:p.closes ?? 0},repository:repository(p.repo)}}))}}}}
     }
@@ -3876,7 +3878,8 @@ async function mergedByPerson(t,run = {},found = {}) {
   const issue = p.board.card('issue',1,'Dev',{state:'CLOSED'})
   p.board.pull(5,{state:'MERGED',headRef:'crew/5',createdAt:'2026-05-02T00:30:00Z',mentions:['app#1'],closing:[1],
     body:'Closes #1',...found})
-  await p.save('app-1',runFile(p.state,'app-1',{status:'waiting-ci',reason:'',prompt:'Autopilot task app-1, repository acme/app.',...run}))
+  await p.save('app-1',runFile(p.state,'app-1',{status:'waiting-ci',reason:'',prompt:'Autopilot task app-1, repository acme/app.',
+    createdAt:'2026-05-02T00:00:00Z',...run}))
   return {...p,issue}
 }
 
@@ -3931,4 +3934,26 @@ test('a flow that could not be closed is closed by a later pass, also with its c
   p.api.closeMergedFlow = close
   p.later(); await p.tick()
   assert.equal((await p.load('app-1')).status,'completed')
+})
+
+for (const [name,run,found] of [
+  ['was relaunched after the merge',{relaunch:{at:'2026-05-06T00:00:00Z'}},{}],
+  ['was started after the merge',{createdAt:'2026-05-06T00:00:00Z'},{}],
+  ['cannot be placed before the merge, its time unknown',{},{mergedAt:''}]])
+  test('a waiting flow is left alone when it ' + name, async t => {
+    const p = await mergedByPerson(t,run,found)
+    await p.tick()
+    assert.equal(p.asked.some(item => item[0] === 'merged'),false)
+    assert.equal((await p.load('app-1')).status,'waiting-ci')
+  })
+
+test('an open pull request of the task without a checkout keeps the flow from ending, and a person is asked once', async t => {
+  const p = await mergedByPerson(t)
+  p.board.pull('other#6',{headRef:'crew/6',createdAt:'2026-05-02T00:30:00Z',mentions:['app#1'],body:'Part of acme/app#1'})
+  await p.tick(); p.later(); await p.tick()
+  assert.equal((await p.load('app-1')).status,'waiting-ci')
+  assert.deepEqual((await autopilotStatus(p.state)).needs.map(item => item.reason),
+    ['El PR other#6 es parte del issue y su repositorio no tiene checkout configurado.'])
+  assert.equal(p.asked.some(item => item[0] === 'merged'),false)
+  assert.equal(p.board.comments.get('content-app-1')?.length,1)
 })

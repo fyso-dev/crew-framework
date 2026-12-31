@@ -183,8 +183,8 @@ const boardQuery = `query($owner:String!,$number:Int!,$after:String){
     items(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id isArchived ${selection('status')} ${selection('execution')}
       content{__typename
         ... on Issue{id number title state createdAt ${ref} assignees(first:1){totalCount}
-          closedByPullRequestsReferences(first:20,includeClosedPrs:true){pageInfo{hasNextPage} nodes{number state ${ref}}}}
-        ... on PullRequest{id number title state createdAt ${ref} assignees(first:1){totalCount}
+          closedByPullRequestsReferences(first:20,includeClosedPrs:true){pageInfo{hasNextPage} nodes{number state mergedAt ${ref}}}}
+        ... on PullRequest{id number title state createdAt mergedAt ${ref} assignees(first:1){totalCount}
           closingIssuesReferences(first:5){nodes{number ${ref}}}}
       }}}}}}}`
 const pullQuery = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){
@@ -256,7 +256,9 @@ export async function readBoard(gh,config) {
     return [{itemId:item.id,type:pr ? 'pr' : 'issue',repo:node.repository.name,number:node.number,contentId:node.id,
       state:node.state,title:node.title ?? '',createdAt:node.createdAt,assigned:node.assignees?.totalCount > 0,
       status:item.status?.name ?? '',statusAt:item.status?.updatedAt ?? '',execution:item.execution?.name ?? '',
-      links:links.filter(mine).map(link => ({repo:link.repository.name,number:link.number,state:link.state})),
+      links:links.filter(mine).map(link => ({repo:link.repository.name,number:link.number,state:link.state,
+        ...(link.mergedAt ? {mergedAt:link.mergedAt} : {})})),
+      ...(node.mergedAt ? {mergedAt:node.mergedAt} : {}),
       ...(linked?.pageInfo?.hasNextPage ? {moreLinks:true} : {})}]
   })
   return {...project,cards}
@@ -798,6 +800,10 @@ function upkeep({config,unit,pulls,flows,memory}) {
   })
 }
 
+/** When the last of the task's pull requests was merged, of those GitHub gave a time for. */
+const lastMerge = unit => Math.max(...[...unit.found?.merged ?? [],...unit.found?.closing ?? [],
+  ...unit.cards.flatMap(card => [card,...card.links])].map(item => Date.parse(item.mergedAt)).filter(Number.isFinite))
+
 /**
  * A flow of the autopilot with nothing left to do: every pull request of its task is merged, whoever did it, and no
  * issue of it is open. One already marked, or already stopped for it, is not asked again.
@@ -806,7 +812,16 @@ function landed(config,unit,memory,run) {
   return endableFlows.includes(run?.status) && ownsFlow(memory,unit.key,run) &&
     !(run.status === 'blocked' ? run.reason?.startsWith(mergedOutsideReason) : run.mergedOutside) &&
     !excluded(config,unit) && !unsettled(memory,unit.key) && !unclear(unit.found) && !openIssue(unit) &&
-    mergedOf(unit,memory).length > 0 && !unit.targets.length && !asideOf(unit).length && !unit.found?.open.length
+    mergedOf(unit,memory).length > 0 && !unit.targets.length && !asideOf(unit).length && !unit.found?.open.length &&
+    // Started or relaunched after the merge, a person wants it run: it is not ended. Nor when either time is unknown.
+    Date.parse(run.relaunch?.at ?? run.createdAt) < lastMerge(unit)
+}
+
+/** What to ask for when a pull request of the task is open in a repository without a checkout, or null. */
+export function homelessNeed(found) {
+  const lost = found?.ignored.filter(item => item.homeless) ?? []
+  return lost.length ? ['El PR ' + refs(lost) + ' es parte del issue y su repositorio no tiene checkout configurado.',
+    'Agrega su checkout a la configuración, o mergéalo a mano junto con los demás.'] : null
 }
 
 /**
@@ -962,7 +977,11 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
 
   for (const unit of units) {
     const run = flowFor(flows,unit.key)
-    if (landed(config,unit,memory,run)) actions.push({type:'merged',key:unit.key,task:run.task,attemptId:run.jobId})
+    if (!landed(config,unit,memory,run)) continue
+    // Not done while one of its own is open where nothing can be worked on: a person is asked, as before a merge.
+    const lost = homelessNeed(unit.found)
+    if (!lost) actions.push({type:'merged',key:unit.key,task:run.task,attemptId:run.jobId})
+    else if (!Object.hasOwn(memory.needs,unit.key)) actions.push(needs(unit,pulls,...lost))
   }
 
   // A card being resumed is not moved again.
