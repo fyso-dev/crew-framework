@@ -836,3 +836,36 @@ test('verified scheduled board PM submits one advisory via its own MCP even when
     await p.close()
   }
 })
+
+test('a session reads its own task with the declared commands, also when resumed', async () => {
+  const p = await project()
+  try {
+    const launched = (session, resume) => until(async () => (await p.claude()).find(call => call.session === session && call.argv.includes('--resume') === resume))
+    const rules = call => allowedTools(call.argv).filter(rule => rule.startsWith('Bash('))
+    const run = async session => {
+      const started = await start(p,{session})
+      assert.equal(started.error,false,started.body)
+      return {sessionId:started.data.sessionId, call:await launched(session,false)}
+    }
+    const before = await run('app-7')
+    assert.deepEqual([rules(before.call),before.call.argv.includes('--disallowedTools')],[[],false],'no setting, no change')
+    await p.release('start','app-7')
+    await until(async () => !existsSync(lockPath(p,'session-app-7')))
+
+    await writeFile(join(p.state,'workflow.json'),JSON.stringify({taskCommands:['tracker show {task}']}))
+    for (const [session,key] of [['app-42','app-42'],['ABC-7-qa','ABC-7']]) {
+      const {call} = await run(session)
+      assert.deepEqual(rules(call),['Bash(tracker show ' + key + ':*)'])
+      assert.ok(call.argv.includes('--disallowedTools'),'the file tools cannot widen the list')
+      await p.release('start',session)
+    }
+    assert.deepEqual(rules((await run('notes')).call),[],'a name without a task key gets nothing')
+
+    const resumed = await p.call('crew_continue_project_session',{session:'app-7',agent:'token-saver',model:'sonnet',session_id:before.sessionId,prompt:'go on'})
+    assert.equal(resumed.error,false,resumed.body)
+    assert.deepEqual(rules(await launched('app-7',true)),['Bash(tracker show app-7:*)'])
+
+    await writeFile(join(p.state,'workflow.json'),JSON.stringify({taskCommands:['tracker show all']}))
+    assert.equal((await start(p,{session:'app-9'})).error,true,'an invalid setting starts nothing')
+  } finally { await p.close() }
+})

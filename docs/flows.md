@@ -55,6 +55,24 @@ The run pins the list with the rest of its policy when it starts. Retries, retur
 
 With a non-empty list, Crew also forbids the agent's file editing tools from changing the project's `.crew/workflow.json`, `.crew/flows.json` and `.crew/flows/`, so an edit cannot widen the list. A task whose work is to change those files cannot do it in such a run. These rules bind the file tools only. They are not a barrier against a command, which can write those files or any other.
 
+## Commands about a session's own task
+
+A session often has to read its own task in a tracker. `taskCommands`, a top-level key of `.crew/workflow.json`, lists read-only commands for that, with `{task}` where the task key goes:
+
+```json
+{
+  "taskCommands": ["tracker show {task}"]
+}
+```
+
+`tracker` stands for the project's own tool. Crew has no default entry. At every launch and resume it replaces `{task}` with the key of the session's task and adds each result as a rule `Bash(<command>:*)`, for every role and launch adapter, in flow stages and outside them. A session named `app-42` or `app-42-qa` gets `tracker show app-42`, and no rule for another task. The key must end in `-` and a number; a session with any other name gets nothing. The isolated board reviewer and Factory workers get nothing either.
+
+Entries follow the rules of [`agentCommands`](#commands-a-stage-may-run): at most 20, plain words, nothing that leaves the program open. Each also needs `{task}` after its first word, and an entry such as `node {task}`, where the key would choose what runs, is refused. An invalid entry stops launches, like any other error in the file.
+
+Crew cannot tell whether a command only reads: that is for the project to ensure. Further arguments are allowed, so choose a command whose arguments cannot change anything or reach a task that matters. Authentication is the command's own and does not change.
+
+While the setting is present, the file editing tools of launched sessions cannot change `.crew/workflow.json`, `.crew/flows.json`, `.crew/flows/` and the other files that decide what a session may run.
+
 ## Running a stage with Crew Factory
 
 A code stage can hand its work to [Crew Factory](../factory/README.md), the development core shipped in `factory/`, instead of a Claude session:
@@ -184,7 +202,7 @@ A Factory stage can check an open pull request instead of writing a new change, 
 }
 ```
 
-`crew start ETP-1234 --repo schema-forge --flow validate --pull-request 12` pins the number to the run. The flow, chosen with `--flow` or `defaultFlow`, must have exactly one stage, with `"engine":"factory"`: any other stage would run on the ticket directory, without the pull request, and could publish from it. The ticket requirements are optional here: the title and description of the pull request reach the roles as reference. A run of the ticket that already exists and validates something else is refused.
+`crew start ETP-1234 --repo schema-forge --flow validate --pull-request 12` pins the number to the run. The flow, chosen with `--flow` or `defaultFlow`, must have exactly one stage, with `"engine":"factory"`: any other stage would run on the ticket directory, without the pull request, and could publish from it. The ticket requirements are optional here: the title and description of the pull request reach the roles as reference. A run of the ticket that already exists and validates something else is refused. [`crew pr-feed`](pr-feed.md) starts these validations from a GitHub project, and is the only caller that replaces a completed run.
 
 With `"push": true`, Crew refuses a pull request whose branch is `main`, `master`, the default branch, protected on GitHub, or listed in `pullRequest.protectedBranches` (exact names or a trailing `/*`, such as `["develop","epic/*"]`), and one whose protection it cannot read. It checks again right before the push. With `"push": false` those pull requests are still validated. `push`, the source rules and what gets published are described in [existing pull requests](../factory/README.md#validar-un-pr-existente).
 

@@ -9,7 +9,7 @@ import { mkdir, open, readFile, realpath, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { assertStandalone, guardsSession, policyFor, stageCommands, stageEngine, stagePlanFile, verifyClaimedResume, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
+import { assertStandalone, guardsSession, policyFor, stageCommands, stageEngine, stagePlanFile, taskCommands, verifyClaimedResume, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
 import { capacity, wipConfig } from '../tools/wip.mjs'
 import { agentContext } from '../tools/agent-context.mjs'
 import { goalHeader, goalInput, projectGoal } from '../tools/project-goal.mjs'
@@ -254,13 +254,17 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
     // A role Crew supplies has no project convention behind it. Without a project file its packaged text travels with
     // the launch. With one, only the path does: a project's own role text never enters this privileged channel.
     const roleLines = crewSupplies(agent) ? await crewRole(workspaceReal, agent) : null
+    // Read at every launch, so a resumed session gets them too. The isolated board reviewer has no shell.
+    const ownTask = boardReview ? {configured:false,commands:[]} : await taskCommands(state,scope)
+    const commands = [...new Set([...agentCommands,...ownTask.commands])]
     const instructions = [
       agentContext(supervisor ? 'session-supervisor' : 'session'),
       'Assigned project role (identifier only): ' + agent + '. Crew MCP: ' + sessionTools.join(', ') + '.',
       roleLines,
-      agentCommands.length && 'You may run these shell commands, each with any further arguments: ' +
-        agentCommands.map(command => '`' + command + '`').join(', ') + '. Run one per call. Nobody can approve any other ' +
-        'command in this session: if the stage cannot be verified without one, report it as blocked.',
+      commands.length && 'You may run these shell commands, each with any further arguments: ' +
+        commands.map(command => '`' + command + '`').join(', ') + '. Run one per call.' +
+        (agentCommands.length ? ' Nobody can approve any other command in this session: if the stage cannot be ' +
+          'verified without one, report it as blocked.' : ''),
       'human_action_propose only queues a request for the project owner. It grants nothing, runs nothing and never counts as done; only the owner decides, outside this session. A manual proposal is work an agent applies after the owner accepts: title is the decision in one plain sentence in the owner\'s language without jargon, why two short sentences, instructions complete, self-contained and addressed to that agent.',
       goal && goalHeader(goal),
       supervisor && !goal && 'This scoped session has no attached project Goal. Obtain an approved criterion before steering.',
@@ -275,9 +279,9 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
       await readonlyMcpConfig({workspace, state, flow, supervisor, canAuthorizeRetry, ticket:scope, etendo:adapter.id === 'etendo', env}))
     const label = 'claude-' + id.slice(0, 8)
     // A later stage reads Crew's copy of the plan when it does not fit its prompt, also from a worktree outside it.
-    const allowed = [...sessionTools,...agentCommands.map(command => 'Bash(' + command + ':*)'),
+    const allowed = [...sessionTools,...commands.map(command => 'Bash(' + command + ':*)'),
       ...(planFile ? ['Read(/' + literal(planFile) + ')'] : [])]
-    const denied = agentCommands.length ? await protectedRules(state) : []
+    const denied = agentCommands.length || ownTask.configured ?await protectedRules(state) : []
     // Stewards also carry a fixed read-only command allow list; acceptEdits stays, nothing is bypassed.
     const claude = [claudeBinary(env), '-p', '--model', model, '--permission-mode', 'acceptEdits', '--mcp-config', config,
       ...(boardReview ? ['--tools', '', '--strict-mcp-config'] : []), '--allowedTools', ...allowed, ...(denied.length ? ['--disallowedTools', ...denied] : []), ...(steward ? ['--settings', JSON.stringify(stewardSettings())] : []), ...(prepared?.flags ?? []), ...(resume ? ['--resume', id] : ['--session-id', id])]

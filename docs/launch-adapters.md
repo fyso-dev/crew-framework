@@ -42,8 +42,6 @@ Every other name keeps the three-tool read-only MCP and no extra settings.
 
 Etendo is one adapter (`etendo`, `ETP-n`). Its tools are unchanged: `crew_start_session`, `crew_continue_session`, `crew_create_worktree`, `crew_relocate_session`, `crew_read_session`, `crew_clear_stale_task`. They require an explicit ticket, a validated ticket worktree, the workspace `bin/crew` and the shared ticket settings. The generic tools also accept an `ETP-n` name in an Etendo project, but then the Etendo adapter owns it and all its safeguards apply. In a project that is not Etendo, `ETP-1` is just a session name.
 
-The shared ticket settings (`<worktree>/.claude/settings.local.json`, the same for every role) allow `jira issue view ETP-n`, with or without further arguments, for the worktree's own ticket. No other ticket or Jira command is added, and existing settings are kept. The rule only removes the approval prompt: `jira` still needs its own working login. In a project whose `issues` block uses Jira, Crew removes `JIRA_API_TOKEN` from what it launches, except for flow stages of a role listed in [`issues.tokenRoles`](flows.md), so a `jira` that depends on that variable stays unauthenticated elsewhere.
-
 ## Repository preparation preview
 
 A project can describe its GitHub repositories in `.crew/repositories.json`.

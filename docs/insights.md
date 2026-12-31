@@ -23,7 +23,7 @@ The dashboard's **Costos** view shows the same costs by ticket, stage, model and
 
 | Input | Where |
 |---|---|
-| Flow timelines | `.crew/flows/*.json` and every file in `.crew/flows-archive/` |
+| Flow timelines | `.crew/flows/*.json`, the replaced runs in `.crew/flows/completed/` and every file in `.crew/flows-archive/` |
 | Claude transcripts | `~/.claude/projects/*/<sessionId>.jsonl` and its `subagents/` |
 | Codex rollouts | `~/.codex/sessions/YYYY/MM/DD/rollout-*-<sessionId>.jsonl` |
 | Rules | `crew-ui/insights-rules.json` |

@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { ensureTicketSettings, legacyClaudeFlags, repoRules, ticketRepoDirs, ticketRules } from './ticket-settings.mjs'
+import { ensureTicketSettings, legacyClaudeFlags, repoRules, ticketRepoDirs } from './ticket-settings.mjs'
 
 const cli = fileURLToPath(new URL('./ticket-settings.mjs', import.meta.url))
 const names = ['schema-forge', 'schema_forge_core', 'modules/com.etendoerp.go']
@@ -23,7 +23,7 @@ async function fixture({repos = names} = {}) {
 const read = async file => JSON.parse(await readFile(file, 'utf8'))
 const cleanup = base => rm(base, {recursive:true, force:true, maxRetries:10, retryDelay:100})
 
-test('fresh creation lists exactly the four repositories with read, edit, write and scoped Git, plus reading the ticket', async () => {
+test('fresh creation lists exactly the four repositories with read, edit, write and scoped Git', async () => {
   const f = await fixture()
   try {
     const result = await ensureTicketSettings(f.worktree)
@@ -33,23 +33,17 @@ test('fresh creation lists exactly the four repositories with read, edit, write 
     assert.deepEqual(rest, {}, 'nothing but permissions is written')
     assert.deepEqual(Object.keys(permissions), ['allow'], 'no defaultMode, bypass or deny is written')
     const dirs = [f.worktree, ...names.map(name => join(f.worktree, name))]
-    const jira = ['Bash(jira issue view ETP-1)', 'Bash(jira issue view ETP-1 *)']
-    assert.deepEqual(permissions.allow, [...dirs.flatMap(repoRules), ...jira])
+    assert.deepEqual(permissions.allow, dirs.flatMap(repoRules))
     for (const dir of dirs) {
       for (const rule of [`Read(/${dir}/**)`, `Edit(/${dir}/**)`, `Write(/${dir}/**)`, `Bash(git -C ${dir} *)`]) assert.ok(permissions.allow.includes(rule), rule)
     }
-    // Scope: every rule names one of the four repositories or reads this ticket; no bare wildcard, no global Git or shell rule.
+    // Scope: every rule names one of the four repositories; no bare wildcard, no global Git or shell rule.
     for (const rule of permissions.allow) {
-      assert.ok(jira.includes(rule) || dirs.some(dir => rule.includes(dir + '/**') || rule.includes(`-C ${dir} `)), rule)
+      assert.ok(dirs.some(dir => rule.includes(dir + '/**') || rule.includes(`-C ${dir} `)), rule)
       assert.doesNotMatch(rule, /^Bash\((?:git \*|\*|git:\*)\)$|\.\.|~|\$|`/)
     }
     assert.equal((await stat(f.file)).mode & 0o777, 0o600)
   } finally { await cleanup(f.base) }
-})
-
-test('only a directory named exactly after an Etendo ticket gets a Jira rule', () => {
-  assert.deepEqual(ticketRules('/w/ETP-6703'), ['Bash(jira issue view ETP-6703)', 'Bash(jira issue view ETP-6703 *)'])
-  for (const path of ['/w/ETP-', '/w/etp-1', '/w/ETP-1-copy', '/w/xETP-1', '/w/ETP-1 *', '/w/ABC-1', '/w/ETP-1/schema-forge']) assert.deepEqual(ticketRules(path), [], path)
 })
 
 test('the CLI form is the same generation: one result, idempotent, byte-identical on repeat', async () => {
