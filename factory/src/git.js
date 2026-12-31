@@ -11,12 +11,13 @@ function git(cwd, ...args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
 }
 
-export function planWorkspace(root, id) {
+// A run starts at HEAD, or at the given commit when the work already exists.
+export function planWorkspace(root, id, commit) {
   const repo = realpathSync(root)
   if (git(repo, 'rev-parse', '--show-toplevel').trimEnd() !== repo) {
     throw new Error('Run crew at the repository root')
   }
-  const base = git(repo, 'rev-parse', '--verify', 'HEAD').trim()
+  const base = git(repo, 'rev-parse', '--verify', commit ? commit + '^{commit}' : 'HEAD').trim()
   const branch = 'crew/' + id
   if (git(repo, 'branch', '--list', branch).trim()) throw new Error('Branch already exists: ' + branch)
   const cwd = join(realpathSync(tmpdir()), 'crew-' + id + '-' + randomUUID())

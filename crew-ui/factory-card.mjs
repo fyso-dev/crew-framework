@@ -1,6 +1,7 @@
 // The Crew Factory request of a run, in Flujos. server.mjs inlines this module: the page shares one script scope.
 const factoryStates = {scoping:'Definiendo el alcance',starting:'Iniciando',active:'En ejecución','awaiting-approval':'Espera tu aprobación',
-  paused:'En pausa',interrupted:'Interrumpido',review:'Aprobado por la revisión',failed:'Falló',rejected:'Plan rechazado'}
+  paused:'En pausa',interrupted:'Interrumpido',review:'Aprobado por la revisión',failed:'Falló',rejected:'Plan rechazado',
+  pending:'Publicando',blocked:'Publicación bloqueada'}
 const factoryAnswers = {approve:'Aprobar plan',reject:'Rechazar',pause:'Pausar',resume:'Reanudar'}
 const factoryDrafts = new Map(), factoryDeciding = new Set(), factoryFeedback = new Map()
 const factoryName = (names, value) => Object.hasOwn(names,value) ? names[value] : value
@@ -152,6 +153,13 @@ export function factoryCard(item, {element, request, reload, showPlan = true}) {
   const title = element('h4','Crew Factory · ' + factoryName(factoryStates,factory.status))
   box.append(title)
   if (factory.title) box.append(element('p',factory.title,'factory-title'))
+  if (factory.pullRequest?.url.startsWith('https://github.com/')) {
+    const link = element('a','PR #' + factory.pullRequest.number + ' en GitHub')
+    link.href = factory.pullRequest.url
+    link.target = '_blank'
+    link.rel = 'noreferrer'
+    box.append(link)
+  }
   if (factory.reason) box.append(element('p',factory.reason,'flow-reason'))
   const progress = [factory.attempt && 'Intento · ' + factory.attempt,
     factory.usage.length && 'Consumo · ' + factoryUsage(factory.usage)].filter(value => value && !value.endsWith('· '))

@@ -9,7 +9,7 @@ import { verifyWorkspace } from './git.js'
 import { createPR, findPR, git, PushHookError, pushCandidate, remoteRefs, verifyRepository } from './github.js'
 import { runState } from './run-state.js'
 
-function captureDeliveryCandidate(root, workspace) {
+export function captureDeliveryCandidate(root, workspace) {
   verifyWorkspace(root, workspace)
   return captureCandidate(workspace)
 }
@@ -123,7 +123,7 @@ function matchesVerifiedPR(event, pr) {
   return ['url', 'number', 'sha', 'branch', 'base', 'repository'].every(key => event[key] === pr[key])
 }
 
-function reserveCommit(root, workspace, identity, progress, history, build) {
+export function reserveCommit(root, workspace, identity, progress, history, build) {
   const metadata = commonDirectory(root)
   const filename = reservationFilename(identity)
   const reservation = join(metadata, filename)

@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process'
 import { isDeepStrictEqual } from 'node:util'
 import { environmentMessage, resolveTask, logPlan, runAttempt, ScopeError, snapshot } from './engine.js'
 import { describeFlow, launchShortage, checksAfter, checksBefore } from './flow.js'
-import { enterStage, flowStage, initialFlowState, runFlow, sameCandidate } from './flow-runner.js'
+import { enterStage, flowStage, initialFlowState, pauseIfTouched, runFlow, sameCandidate } from './flow-runner.js'
 import { continueRun, events, hasEvent, hasEvents, latestPhase, openRun, reconcileEventTail, runIds } from './events.js'
 import { changedFiles, planWorkspace, prepareWorkspace, showDiff, verifyWorkspace } from './git.js'
 import { closed } from './pr-status.js'
@@ -19,7 +19,7 @@ import { ProcessGroupInterrupted, stopOrphan } from './process-group.js'
 import { BusyError, runState } from './run-state.js'
 import { scopeBaselineChanged, startScopeMonitor } from './scope-monitor.js'
 
-export async function startRun({ directory, root, task, agent, deferInspection }) {
+export async function startRun({ directory, root, task, agent, deferInspection, pullRequest = false }) {
   const store = runState(directory, task.id)
   return store.withOwner(async () => {
     if (store.read() || hasEvents(directory, task.id)) {
@@ -27,14 +27,19 @@ export async function startRun({ directory, root, task, agent, deferInspection }
     }
     let workspace
     try {
+      // Only crew request reads and checks a pull request, so a written contract cannot name one.
+      if (task?.pullRequest !== undefined && !pullRequest) {
+        throw new Error('Un PR existente solo se valida con crew request <política> <id> --pull-request <número>')
+      }
       task = resolveTask(task)
-      workspace = planWorkspace(root, task.id)
+      workspace = planWorkspace(root, task.id, task.pullRequest?.source.head)
     } catch (error) {
       openRun(directory, task.id)({ type: 'failed', message: error.message })
       return 1
     }
     const state = { task, workspace, phase: 'starting', attempt: 0, group: null, workspaceReady: false }
-    state.task.architecture = pinnedArchitecture(root, workspace.base)
+    // The architecture of a pull request comes from the base it branched from, not from its own changes.
+    state.task.architecture = pinnedArchitecture(root, task.pullRequest?.source.mergeBase ?? workspace.base)
     if (task.workflow?.flow) state.flow = initialFlowState(task.workflow.flow)
     store.save(state, { initial: true })
     const log = openRun(directory, task.id)
@@ -140,7 +145,7 @@ export async function recover(directory, id, store, state, { passiveRecovery = f
           ? original?.task?.workflow ?? (legacySupervised ? state.task.workflow : undefined)
           : undefined
         const originalModeUnknown = !workflow && (!original?.task || !!original.task.workflow)
-        logPlan({ ...state.task, workflow, delivery: undefined }, event => log({
+        logPlan({ ...state.task, workflow, delivery: undefined, pullRequest: undefined }, event => log({
           ...event,
           ...(originalModeUnknown && { originalModeUnknown }),
           workspace: state.workspace,
@@ -257,6 +262,9 @@ export function matchesOriginalContract(root, id, store, state, history, allowLe
 function requireOriginalContract({ root, id, store, state, history, log, allowLegacyPlanning = false }) {
   const plan = history.find(event => event.type === 'plan')
   const matches = matchesOriginalContract(root, id, store, state, history, allowLegacyPlanning)
+  if (state.task.pullRequest && (!matches || !isDeepStrictEqual(plan?.pullRequest, state.task.pullRequest))) {
+    throw new Error('El PR fijado no coincide con el contrato original de la ejecución')
+  }
   if (state.task.delivery && (!matches || !isDeepStrictEqual(plan?.delivery, state.task.delivery))) {
     logOutcome(state, store, log, {
       type: 'failed', message: 'Delivery requires the original task delivery authorization',
@@ -302,6 +310,13 @@ export async function resumeRun({ directory, root, id, agent }) {
       !state.workerAttempts && (!state.checkpoint || state.checkpoint.stage === 'planning')
     if (!requireOriginalContract({ root, id, store, state, history, log, allowLegacyPlanning })) return 1
     const flow = state.task.workflow?.flow
+    // After a rejection, or a pause without launches left, only a different
+    // candidate can go on, through the checks and with no worker.
+    const stopped = flow && (state.flow.rejected ?? state.flow.exhausted)
+    // Refused before the worktree is read, so the reason and the action of the run stay as they are.
+    if (stopped && state.task.pullRequest && !state.workerAttempts) {
+      throw new Error('Sin un worker solo se valida el PR tal cual, así que no hay nada para retomar. Con el PR corregido, iniciá otra validación.')
+    }
     let stage = flow && flowStage(flow, state.flow)
     const unrecordedLegacyPlan = mode && recordedPlan === undefined &&
       state.checkpoint?.stage === 'planning' && !state.workerAttempts
@@ -321,6 +336,7 @@ export async function resumeRun({ directory, root, id, agent }) {
       : mode && state.checkpoint?.stage === 'reviewing' ? state.checkpoint.evidence : undefined
     if (evidence || state.workspaceReady || existsSync(state.workspace.cwd)) {
       verifyWorkspace(root, state.workspace)
+      if (state.workspaceReady && flow && pauseIfTouched({ state, store, log, logOutcome })) return 1
       const allowed = new Set(state.task.files)
       const checkpoint = state.checkpoint
       const stoppedMidAttempt = state.phase === 'interrupted' || state.outcome?.reason === 'operator'
@@ -349,9 +365,11 @@ export async function resumeRun({ directory, root, id, agent }) {
     if (evidence) {
       const { workspace, workerAttempts, checkpoint } = state
       const planMissing = !state.plan && (!flow || flow.stages[0].type === 'plan')
+      // A pull request can be checked and reviewed before its first worker.
+      const launches = state.task.pullRequest ? workerAttempts ?? 0 : workerAttempts
       if (!state.workspaceReady || planMissing ||
-          !Number.isInteger(workerAttempts) || workerAttempts < 1 ||
-          workerAttempts !== checkpoint.attempt ||
+          !Number.isInteger(launches) || launches < (state.task.pullRequest ? 0 : 1) ||
+          launches !== checkpoint.attempt ||
           evidence.cwd !== workspace.cwd || evidence.branch !== workspace.branch ||
           evidence.candidate.base !== workspace.base) {
         throw new Error('El checkpoint de revisión no corresponde al worktree o intento registrado')
@@ -364,10 +382,14 @@ export async function resumeRun({ directory, root, id, agent }) {
       requireSameCandidate(evidence, actual)
       const outside = actual.files.filter(file => !state.task.files.includes(file))
       if (outside.length) throw new ScopeError(outside)
-      if (launch?.attempt !== workerAttempts) {
+      if (launches ? launch?.attempt !== launches : launch) {
         throw new Error('El checkpoint de revisión no corresponde al despacho del worker.')
       }
-      if (!Object.hasOwn(launch, 'steering')) {
+      if (!launches) {
+        if (checkpoint.steeringHashes?.length || checkpoint.steeringNames?.length) {
+          throw new Error('Las indicaciones del operador no coinciden con el despacho del worker.')
+        }
+      } else if (!Object.hasOwn(launch, 'steering')) {
         if (workerAttempts >= state.task.workflow.maxAttempts) {
           throw new Error('Falta el registro de las indicaciones del operador y se alcanzó workflow.maxAttempts. Revisá el worktree.')
         }
@@ -387,16 +409,13 @@ export async function resumeRun({ directory, root, id, agent }) {
         evidence = { ...evidence, files: actual.files }
       }
     }
-    // After a rejection, or a pause without launches left, only a different
-    // candidate can go on, through the checks and with no worker.
-    const stopped = flow && (state.flow.rejected ?? state.flow.exhausted)
     if (stopped) {
       verifyWorkspace(root, state.workspace)
       const { digest, tree } = captureCandidate(state.workspace).candidate
       const { rejected } = state.flow
       if (digest === stopped.candidate.digest || (tree && tree === stopped.candidate.tree)) {
         throw new Error('El candidato no cambió desde ' + (rejected ? 'el rechazo.' : 'la pausa. ' +
-          launchShortage(flow, stopped.stage, state.task.workflow.maxAttempts, state.workerAttempts)) +
+          launchShortage(flow, stopped.stage, state.task.workflow.maxAttempts, state.workerAttempts ?? 0)) +
           ' Corregí el worktree antes de reanudar.')
       }
       stage = rejected ? checksBefore(flow, stopped.stage) : checksAfter(flow, stopped.stage)
@@ -668,7 +687,10 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
     }
     if (block) {
       if (!state.workerAttempts) block.prepare()
-    } else if (workflow && !state.workerAttempts && !state.integrating) requireCleanWorkspace(workspace)
+    } else if (workflow && !state.workerAttempts && !state.integrating && !task.pullRequest) {
+      // A pull request can be fixed by hand before any worker: the checks and the review judge it.
+      requireCleanWorkspace(workspace)
+    }
     let roleTask = task
     const inputBytes = task.context ? Buffer.byteLength(task.context, 'utf8') : 0
     if (workflow && task.compressContext && inputBytes > contextCompressionThreshold) {

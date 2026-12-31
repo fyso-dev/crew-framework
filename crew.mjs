@@ -12,20 +12,23 @@ import { basename, resolve, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createInterface } from 'node:readline'
 
-const startUsage = 'Usage: crew start [--state-root <path>] ETP-n [--repo <name>] [--flow <name>] [--prompt <text>] [--json]'
+const startUsage = 'Usage: crew start [--state-root <path>] ETP-n [--repo <name>] [--flow <name>] [--prompt <text>] ' +
+  '[--pull-request <number>] [--json]'
 const startHelp = [
   startUsage,
   '',
   'Starts or opens the Factory run for an Etendo ticket. Crew creates its worktree when needed.',
   'The selected repository and flow come from the project policy unless specified.',
   'Use --prompt when Jira intake and a verified ticket brief are unavailable.',
+  'Use --pull-request to validate an open pull request with the pull request policy of the repository.',
   'Use --json for the full machine-readable result.',
   '',
   'Example: crew start ETP-6975 --repo schema-forge',
+  'Example: crew start ETP-6975 --repo schema-forge --flow validate --pull-request 12',
 ].join('\n')
 
 function parseStart(args) {
-  const fields = {'--prompt':'prompt','--flow':'flow','--repo':'repository'}
+  const fields = {'--prompt':'prompt','--flow':'flow','--repo':'repository','--pull-request':'pullRequest'}
   const input = {}
   let json = false
   for (let index = 0; index < args.length; index++) {
@@ -36,7 +39,8 @@ function parseStart(args) {
     else if (/^ETP-[0-9]+$/.test(argument) && !input.ticket) input.ticket = argument
     else throw Error(startUsage)
   }
-  if (!input.ticket) throw Error(startUsage)
+  if (!input.ticket || (input.pullRequest !== undefined && !/^[1-9][0-9]{0,8}$/.test(input.pullRequest))) throw Error(startUsage)
+  if (input.pullRequest !== undefined) input.pullRequest = Number(input.pullRequest)
   return {input,json}
 }
 
@@ -44,7 +48,8 @@ function printStart(result) {
   const repository = result.factoryRepository ?? result.repository
   const worktree = result.worktree
   const reason = result.factory?.reason || result.reason
-  const details = [repository && 'Repositorio: ' + repository, worktree && 'Worktree: ' + worktree].filter(Boolean)
+  const details = [repository && 'Repositorio: ' + repository, result.pullRequest && 'PR: #' + result.pullRequest,
+    worktree && 'Worktree: ' + worktree].filter(Boolean)
   console.log([
     result.task + ' · ' + result.stateLabel,
     details.length && details.join(' · '),

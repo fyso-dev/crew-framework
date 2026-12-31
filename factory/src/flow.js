@@ -32,7 +32,7 @@ function stageWorker(value, base, name) {
   }
 }
 
-function resolveStage(value, index, ids, base) {
+function resolveStage(value, index, ids, base, pullRequest) {
   if (!isRecord(value)) fail('la etapa ' + (index + 1) + ' debe ser un objeto')
   const { id, type, instruction, worker, onRejected, maxReturns, when, next } = value
   if (typeof id !== 'string' || !idPattern.test(id)) fail('etapa ' + (index + 1) + ': el id debe tener ' + idRule)
@@ -59,8 +59,10 @@ function resolveStage(value, index, ids, base) {
       fail(name + ': maxReturns debe ser un entero entre 1 y 3')
     }
   }
-  if (when !== undefined && (type !== 'work' || when !== 'rejected')) {
-    fail(name + ': when solo se admite en work y su único valor es rejected')
+  // With a pull request as source, the fix is planned only when something is rejected.
+  const conditionals = pullRequest ? ['work', 'plan'] : ['work']
+  if (when !== undefined && (!conditionals.includes(type) || when !== 'rejected')) {
+    fail(name + ': when solo se admite en ' + conditionals.join(' y ') + ' y su único valor es rejected')
   }
   if ((when === undefined) !== (next === undefined)) {
     fail(name + (when === undefined ? ': next solo se admite junto con when' : ': when exige next'))
@@ -116,13 +118,16 @@ export function checksBefore(flow, stageId) {
 }
 
 function checkReferences(flow) {
-  for (const [index, { id, onRejected, next }] of flow.stages.entries()) {
+  for (const [index, { id, type, onRejected, next }] of flow.stages.entries()) {
     const name = 'la etapa "' + id + '"'
     if (onRejected !== undefined) {
       const position = flow.stages.findIndex(stage => stage.id === onRejected)
       const target = flow.stages[position]
       if (!target) fail(name + ': onRejected nombra una etapa que no existe: ' + onRejected)
-      if (target.type !== 'work') fail(name + ': onRejected debe nombrar una etapa work')
+      // Only a pull request source can define a conditional plan.
+      if (target.type !== 'work' && !(target.type === 'plan' && target.when)) {
+        fail(name + ': onRejected debe nombrar una etapa work')
+      }
       if (!target.when && position > index) {
         fail(name + ': onRejected debe nombrar un work anterior o uno condicional')
       }
@@ -130,7 +135,11 @@ function checkReferences(flow) {
     if (next !== undefined) {
       const target = findStage(flow, next)
       if (!target) fail(name + ': next nombra una etapa que no existe: ' + next)
-      if (target.type !== 'checks') fail(name + ': next debe nombrar una etapa checks')
+      if (type === 'plan') {
+        if (target.type !== 'work' || !target.when) fail(name + ': next de un plan debe nombrar un work condicional')
+      } else if (target.type !== 'checks') {
+        fail(name + ': next debe nombrar una etapa checks')
+      }
     }
   }
 }
@@ -142,6 +151,37 @@ function checkStart(flow) {
   if (!first) fail('la etapa "' + flow.stages[0].id + '": falta una etapa work después del plan')
   if (first.type !== 'work' || first.when) {
     fail('la etapa "' + first.id + '": la primera etapa que no es plan debe ser un work incondicional')
+  }
+}
+
+// The work to validate already exists, so the flow starts by judging it.
+function checkSourceStart(flow) {
+  const plans = flow.stages.filter(stage => stage.type === 'plan')
+  if (plans.length > 1) fail('la etapa "' + plans[1].id + '": solo puede haber un plan')
+  const late = plans.find(stage => !stage.when && stage !== flow.stages[0])
+  if (late) fail('la etapa "' + late.id + '": un plan incondicional es la primera etapa')
+  const first = flow.stages[0]
+  if (first.when || !['plan', 'checks'].includes(first.type)) {
+    fail('la etapa "' + first.id + '": con un PR la primera etapa es checks o plan, sin condición')
+  }
+  let checked = false
+  for (let stage = first; stage && stage.type !== 'work'; stage = nextStage(flow, stage.id, 'ok')) {
+    if (stage.type === 'checks') checked = true
+    if (stage.type === 'review' && !checked) fail('la etapa "' + stage.id + '": una review necesita checks antes')
+  }
+}
+
+// No worker may start without an approved plan. Without an initial one, every
+// work has to be reached through the conditional plan.
+function checkPlanned(flow) {
+  if (flow.stages[0].type === 'plan') return
+  for (const stage of flow.stages) {
+    if (stage.type === 'work' && !stage.when) {
+      fail('la etapa "' + stage.id + '": el modo supervised exige un plan aprobado antes de cada work')
+    }
+    if (stage.onRejected && findStage(flow, stage.onRejected).type === 'work') {
+      fail('la etapa "' + stage.id + '": en modo supervised onRejected debe nombrar el plan, no un work')
+    }
   }
 }
 
@@ -187,7 +227,7 @@ function checkVerification(flow) {
   if (last.type !== 'review') fail('la etapa "' + last.id + '": la última etapa incondicional debe ser review')
 }
 
-export function resolveFlow(value, { mode, maxAttempts, blocks, worker }) {
+export function resolveFlow(value, { mode, maxAttempts, blocks, worker, pullRequest = false }) {
   if (!isRecord(value) || Object.keys(value).some(key => !['name', 'stages'].includes(key))) {
     fail('admite solo name y stages')
   }
@@ -197,9 +237,10 @@ export function resolveFlow(value, { mode, maxAttempts, blocks, worker }) {
     fail('stages debe tener entre 1 y ' + maxStages + ' etapas')
   }
   const ids = new Set()
-  const flow = { name, stages: Array.from(stages, (stage, index) => resolveStage(stage, index, ids, worker)) }
+  const flow = { name, stages: Array.from(stages, (stage, index) => resolveStage(stage, index, ids, worker, pullRequest)) }
   checkReferences(flow)
-  checkStart(flow)
+  if (pullRequest) checkSourceStart(flow)
+  else checkStart(flow)
   checkInstructions(flow)
   checkReachable(flow)
   checkVerification(flow)
@@ -208,7 +249,8 @@ export function resolveFlow(value, { mode, maxAttempts, blocks, worker }) {
     fail('la etapa "' + works.at(-1).id + '": workflow.maxAttempts no alcanza para las ' + works.length + ' etapas work')
   }
   if (blocks !== undefined) fail('no se puede combinar con workflow.blocks')
-  if (mode === 'supervised' && flow.stages[0].type !== 'plan') {
+  if (mode === 'supervised' && pullRequest) checkPlanned(flow)
+  else if (mode === 'supervised' && flow.stages[0].type !== 'plan') {
     fail('la etapa "' + flow.stages[0].id + '": el modo supervised exige que la primera etapa sea plan')
   }
   return flow

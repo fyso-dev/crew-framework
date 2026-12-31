@@ -8,6 +8,7 @@ import { environmentMessage, runChecks, runWorker, scopeGuard, snapshot } from '
 import { checksBefore, launchShortage, launchesUntilChecks, nextStage } from './flow.js'
 import { verifyWorkspace } from './git.js'
 import { initialPublication } from './publication.js'
+import { pullRequestChange } from './pull-request.js'
 
 export function enterStage(flowState, stageId) {
   const visit = (flowState.visits[stageId] ?? 0) + 1
@@ -67,24 +68,51 @@ function candidateChanged(run) {
   return 1
 }
 
+// Until its first worker a validation judges the pull request as it is. Whatever
+// else is in the worktree stays there for the person to look at.
+export function pauseIfTouched({ state, store, log, logOutcome }) {
+  const { task, workspace, workerAttempts } = state
+  if (!task.pullRequest || workerAttempts) return false
+  const { files } = captureCandidate(workspace)
+  if (!files.length) return false
+  delete state.flow.candidate
+  store.save(state)
+  logOutcome(state, store, log, {
+    type: 'paused', reason: 'pr-worktree-changed', cwd: workspace.cwd,
+    // The page shows this message as it is, so it uses neutral Spanish.
+    message: 'El worktree tiene cambios que no hizo ningún worker: ' + files.slice(0, 10).join(', ') +
+      (files.length > 10 ? ' y otros' : '') + '. Crew no los revisa, publica ni borra. Descarta esos cambios en ' +
+      workspace.cwd + ' y usa crew resume ' + task.id + ', o inicia otra validación.',
+  })
+  return true
+}
+
 // The scope boundary as it stands now, for a recovery to compare against.
 const boundary = scope => ({ scopeBaseline: scope.fingerprint(), scopeAncestors: scope.ancestors() })
 
 async function planStage(run, stage) {
   const { state, store, log, control, checkInterruption, scope } = run
   const { task, workspace } = state
-  const visit = state.flow.visit
+  const { visit, feedback } = state.flow
+  // A second rejection reuses the plan that a person already approved.
   if (!state.plan) {
     const stageId = stage.id
     run.checkpoint('planning', state.attempt, task.workflow.planner, { stageId })
     checkInterruption()
     const steering = store.steeringEntries().map(entry => entry.instruction)
+    // The planner of a fix starts from whatever was rejected, not from a clean worktree.
+    const before = task.pullRequest ? captureCandidate(workspace) : undefined
     const plan = await planWithCodex({
       log: run.stageLog, cwd: workspace.cwd, control,
-      task: { ...run.roleTask, steering, stage: stageInfo(run.flow, stage) },
+      task: {
+        ...run.roleTask, steering, stage: stageInfo(run.flow, stage),
+        ...(feedback?.check && { checkFeedback: feedback.check }),
+        ...(feedback?.review && { reviewFeedback: feedback.review }),
+      },
     })
     checkInterruption()
-    run.requireCleanWorkspace(workspace)
+    if (before) requireSameCandidate(before, captureCandidate(workspace))
+    else run.requireCleanWorkspace(workspace)
     scope.verify()
     state.plan = plan
     run.stageLog({ type: 'workflow-plan', message: plan })
@@ -104,7 +132,7 @@ function outOfLaunches(run, stage) {
   store.save(state)
   run.logOutcome(state, store, log, {
     type: 'paused', reason: 'flow-attempts-exhausted', cwd: workspace.cwd,
-    message: launchShortage(run.flow, stage.id, task.workflow.maxAttempts, state.workerAttempts) +
+    message: launchShortage(run.flow, stage.id, task.workflow.maxAttempts, state.workerAttempts ?? 0) +
       // The page shows this message as it is, so it uses neutral Spanish.
       ' Con el worktree corregido, crew resume ' + task.id + ' lo controla sin lanzar otro worker. Worktree: ' +
       workspace.cwd,
@@ -181,9 +209,14 @@ function reject(run, stage, expected, { check, review, repeated, failure, record
   const { visit } = state.flow
   const rejections = state.flow.rejections[stage.id] = (state.flow.rejections[stage.id] ?? 0) + 1
   const target = stage.onRejected
-  const remaining = workflow.maxAttempts - state.workerAttempts
+  const remaining = workflow.maxAttempts - (state.workerAttempts ?? 0)
+  // No worker is launched for a fix that the policy does not let it write.
+  const { files, pullRequest } = state.task
+  const outOfScope = pullRequest && (!files.length ||
+    (review && review.every(finding => !files.includes(finding.path))))
   const reason = repeated ? 'check-repeated'
     : !target ? 'flow-rejected'
+    : outOfScope ? 'pr-out-of-scope'
     : rejections > stage.maxReturns ? 'flow-returns-exhausted'
     : remaining < launchesUntilChecks(flow, target) ? (check ? 'check-exhausted' : 'review-exhausted')
     : undefined
@@ -203,6 +236,8 @@ function reject(run, stage, expected, { check, review, repeated, failure, record
   finishStage(run, stage, visit, 'rejected')
   if (!reason) return
   const detail = {
+    'pr-out-of-scope': review ? 'Los hallazgos están en archivos del PR que la política no permite editar.'
+      : 'La política no permite editar ningún archivo de este PR.',
     'check-repeated': 'El mismo candidato volvió a fallar.',
     'flow-rejected': 'La etapa "' + stage.id + '" rechazó el cambio y no define onRejected.',
     'flow-returns-exhausted': 'La etapa "' + stage.id + '" alcanzó maxReturns (' + stage.maxReturns + ').',
@@ -212,7 +247,10 @@ function reject(run, stage, expected, { check, review, repeated, failure, record
   const { cwd } = state.workspace
   run.logOutcome(state, store, log, {
     type: 'paused', reason, ...failure, cwd,
-    message: detail + ' Se requiere intervención. Worktree: ' + cwd,
+    message: detail + (pullRequest && !state.workerAttempts
+      // Editing the worktree does not help: only the head of the pull request is judged.
+      ? ' Se requiere intervención: con el PR corregido, inicia otra validación.'
+      : ' Se requiere intervención. Worktree: ' + cwd),
   })
   return 1
 }
@@ -228,8 +266,8 @@ async function checksStage(run, stage) {
   delete state.flow.checked
   delete run.checked
   const expected = snapshot(workspace, run.allowed, run.stageLog)
-  if (!expected.files.length) throw new Error('No changes to review')
-  run.checkpoint('verifying', state.workerAttempts, state.flow.worker, {
+  if (!expected.files.length && !task.pullRequest) throw new Error('No changes to review')
+  run.checkpoint('verifying', state.workerAttempts ?? 0, state.flow.worker ?? task.workflow.worker, {
     stageId: stage.id, ...boundary(scope), ...state.flow.steering,
   })
   const result = await runChecks({
@@ -253,7 +291,7 @@ async function checksStage(run, stage) {
   const { checkNumber, exitCode, environment } = feedback
   const { candidate } = expected
   const message = 'Check ' + checkNumber + ' failed with exit code ' + exitCode
-  const failure = { attempt: state.workerAttempts, checkNumber, exitCode, candidate }
+  const failure = { attempt: state.workerAttempts ?? 0, checkNumber, exitCode, candidate }
   if (environment) {
     // No worker edit can fix it, so it is not a rejection.
     state.environmentCheck = candidate
@@ -282,14 +320,31 @@ function complete(run) {
   const { state, store, log } = run
   const { task, lastReview } = state
   const { checked } = run
-  if (!checked || lastReview?.verdict !== 'approved' || lastReview.attempt !== state.workerAttempts ||
+  if (!checked || lastReview?.verdict !== 'approved' || lastReview.attempt !== (state.workerAttempts ?? 0) ||
       !isDeepStrictEqual(lastReview.candidate, checked.candidate)) {
     throw new Error('El flujo terminó sin una revisión aprobada del candidato controlado')
   }
   requireSameCandidate(checked, captureCandidate(state.workspace))
+  if (pauseIfTouched(run)) return 1
+  if (task.pullRequest) {
+    // What was reviewed has to be what would be merged, so the pull request is read again.
+    let changed
+    let reason = 'pr-changed'
+    try {
+      changed = pullRequestChange(run.root, task.pullRequest)
+    } catch {
+      reason = 'pr-unavailable'
+      changed = 'No se pudo leer el PR #' + task.pullRequest.source.number + ' en GitHub. Con crew resume ' +
+        task.id + ' se vuelve a revisar.'
+    }
+    if (changed) {
+      run.logOutcome(state, store, log, { type: 'paused', reason, message: changed, cwd: state.workspace.cwd })
+      return 1
+    }
+  }
   delete state.checkpoint.steeringHashes
   delete state.checkpoint.steeringNames
-  if (task.delivery) state.publication = { ...initialPublication }
+  if (task.delivery || (task.pullRequest?.push && checked.candidate.tree)) state.publication = { ...initialPublication }
   const { cwd, branch, files, candidate } = checked
   run.logOutcome(state, store, log, { type: 'review', cwd, branch, files, candidate })
   return 0
@@ -312,8 +367,9 @@ async function reviewStage(run, stage) {
   }
   delete state.flow.candidate
   const { provider, model } = workflow.reviewer
-  const metadata = { attempt: state.workerAttempts, provider, model, candidate: checked.candidate }
-  run.checkpoint('reviewing', state.workerAttempts, workflow.reviewer, {
+  const attempt = state.workerAttempts ?? 0
+  const metadata = { attempt, provider, model, candidate: checked.candidate }
+  run.checkpoint('reviewing', attempt, workflow.reviewer, {
     stageId: stage.id, evidence: checked, ...state.flow.steering,
   })
   const steering = run.resolveSteering(store, state.checkpoint.steeringHashes, state.checkpoint.steeringNames)
@@ -350,6 +406,8 @@ export async function runFlow(context) {
   const { task, workspace } = state
   const { workflow } = task
   const allowed = new Set(task.files)
+  // Before the first worker of a pull request there is no launch guidance to repeat.
+  if (task.pullRequest) state.flow.steering ??= { steeringHashes: [], steeringNames: [] }
   const run = {
     ...context,
     flow: workflow.flow,
@@ -367,9 +425,16 @@ export async function runFlow(context) {
       enterStage(state.flow, stage.id)
       context.store.save(state)
     }
+    // Before any stage: nothing is launched and no approval is asked over changes nobody made.
+    if (pauseIfTouched(run)) return 1
     if (stage.type !== 'plan') {
-      // Nothing is written before a person approves the plan and the route.
-      if (workflow.mode === 'supervised' && !context.operatorApproved) return context.awaitApproval()
+      // Nothing is written before a person approves the plan and the route. An
+      // existing pull request is judged first, so only its work waits.
+      const gated = !task.pullRequest || stage.type === 'work'
+      if (workflow.mode === 'supervised' && gated && !context.operatorApproved) {
+        if (!state.plan) throw new Error('No hay un plan para aprobar antes de la etapa "' + stage.id + '"')
+        return context.awaitApproval()
+      }
       context.watchScope()
     }
     run.current = stage.id

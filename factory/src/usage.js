@@ -74,6 +74,9 @@ function blockRows(directory, id) {
 }
 
 function readRun(directory, id, history = events(directory, id), dispatched) {
+  // Reviewing a pull request can happen before any worker, at attempt zero.
+  const unstarted = history.some(event => event.type === 'plan' && event.pullRequest)
+  const counted = (attempt, event) => validAttempt(attempt) || (unstarted && attempt === 0 && event.type !== 'attempt')
   const workflow = history.some(event => event.workflow || ['planning', 'reviewing'].includes(event.type))
   const legacy = !workflow && !history.some(event => event.type === 'attempt')
   const rows = []
@@ -90,14 +93,14 @@ function readRun(directory, id, history = events(directory, id), dispatched) {
     if (kind) {
       if (current && ['en curso', 'check'].includes(current.status)) current.status = 'etapa reemplazada'
       const attempt = event.attempt ?? 1
-      if (!validAttempt(attempt) || (event.type === 'attempt' && dispatched && !dispatched.has(event))) {
+      if (!counted(attempt, event) || (event.type === 'attempt' && dispatched && !dispatched.has(event))) {
         current = undefined
         continue
       }
       const provider = typeof event.provider === 'string' ? event.provider : undefined
       const model = typeof event.model === 'string' ? event.model : undefined
       current = {
-        id, kind, attempt, role: { plan: 'plan', worker: 'impl. ' + attempt, review: 'review ' + attempt }[kind],
+        id, kind, attempt, role: { plan: 'plan', worker: 'impl. ' + attempt, review: attempt ? 'review ' + attempt : 'review' }[kind],
         agent: [provider, model].filter(Boolean).join('/') || '—',
         provider: provider ?? '—', model: model ?? '—', status: 'en curso',
       }
@@ -110,7 +113,7 @@ function readRun(directory, id, history = events(directory, id), dispatched) {
       current.agent = 'claude/' + current.model
     } else if (event.type === 'review-verdict') {
       const attempt = event.attempt ?? current?.attempt ?? 1
-      if (!validAttempt(attempt)) continue
+      if (!counted(attempt, event)) continue
       verdicts.set(attempt, event.verdict)
       if (current?.kind === 'review' && attempt === current.attempt) {
         current.status = event.verdict
