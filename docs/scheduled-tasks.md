@@ -67,6 +67,8 @@ In DEV, enable the scheduler separately for each project. Inspect **Flujos** for
 
 A job is claimed by an atomic rename, so several servers on one project do not dispatch it twice. Delivery is at most once. A busy session is never interrupted. Each series occurrence has its own outcome. A failed occurrence or uncertain dispatch does not prevent later occurrences. Busy retries apply until the next occurrence or the end of the series.
 
+A damaged job file (not a JSON object) is never run. The server that claims it keeps it as `.crew/scheduler/pending/<id>.json.bad-<timestamp>` and logs an error; it no longer counts towards the queue limit. A damaged outcome receipt is kept the same way under `done/`, and its job or occurrence ends as `unknown` when its claim is recovered. Crew never deletes these copies or restores from them.
+
 ## Permissions and trust
 
 A scheduled session gets the same flags as any launch (`acceptEdits`). A scheduled operator turn runs like any operator turn, which is **without approval prompts or sandbox**, and unattended.

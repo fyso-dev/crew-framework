@@ -4,9 +4,9 @@ import { agentContext } from '../tools/agent-context.mjs'
 import { goalHeader, goalInput, projectGoal, visibleRequest } from '../tools/project-goal.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, existsSync } from 'node:fs'
-import { lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, symlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { basename, delimiter, isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { publishProjectStatusDefinition } from './project-status.mjs'
@@ -17,6 +17,7 @@ import { extensionUse } from './flow-templates.mjs'
 import { bounded, describeInput, hiddenOutput, readsSecrets, redact } from './redact.mjs'
 import { contentText } from './tools.mjs'
 import { acquireLock, runningTask } from './task-locks.mjs'
+import { peekJson, takeJson, writeJson } from './state-io.mjs'
 
 export const ticketPattern = /^ETP-[0-9]+$/
 // A page selection: Etendo tickets are ETP-n, other projects use any session name the page lists.
@@ -180,23 +181,21 @@ export async function withMutex(state, name, work) {
   try { return await work() } finally { await rm(dir, {recursive:true, force:true}) }
 }
 
-export async function writeJson(path, value) {
-  await mkdir(dirname(path), {recursive:true, mode:0o700})
-  const temporary = path + '.' + process.pid + '.' + randomUUID().slice(0, 8)
-  await writeFile(temporary, JSON.stringify(value), {mode:0o600})
-  await rename(temporary, path)
-}
+export {writeJson}
+
+// A valid session name can be "constructor" or "toString". Only saved entries own a session.
+const registryFrom = stored => Object.assign(Object.create(null), stored)
 
 export async function readRegistry(state) {
-  // A valid session name can be "constructor" or "toString". Only saved entries own a session.
-  const registry = Object.create(null)
-  try { return Object.assign(registry, JSON.parse(await readFile(registryPath(state), 'utf8'))) }
-  catch { return registry }
+  return registryFrom(await peekJson(registryPath(state)))
 }
+
+/** The registry for a writer holding its mutex: a damaged file is kept aside before a new one is written. */
+const takeRegistry = async state => registryFrom(await takeJson(registryPath(state)))
 
 export async function recordSession(state, ticket, kind, id) {
   await withMutex(state, 'registry', async () => {
-    const registry = await readRegistry(state)
+    const registry = await takeRegistry(state)
     const entry = registry[ticket] ??= {chat:[], dev:[]}
     if (!entry[kind].includes(id)) entry[kind] = [...entry[kind], id].slice(-50)
     await writeJson(registryPath(state), registry)
@@ -223,7 +222,7 @@ export async function ownedSessions(state, workspace, {projectChat = true} = {})
 /** Durable link from a mislocated session to the session that continued it in the right worktree. */
 export async function linkRelocation(state, ticket, from, to, recoveryId) {
   await withMutex(state, 'registry', async () => {
-    const registry = await readRegistry(state)
+    const registry = await takeRegistry(state)
     const entry = registry[ticket] ??= {chat:[], dev:[]}
     entry.moved = {...entry.moved, [from]:{to, recoveryId, at:new Date().toISOString()}}
     await writeJson(registryPath(state), registry)
@@ -384,8 +383,11 @@ const cleanMessages = value => Array.isArray(value) ? boundMessages(value.filter
 /** The project thread of this workspace: Claude session ids, the authoritative current one, and the bounded visible transcript.
  * `messages` is undefined for a record written before transcripts were stored (see recoverThread). */
 export async function readProjectChat(state, workspace) {
+  return projectChatFrom(await peekJson(projectChatPath(state)), workspace)
+}
+
+async function projectChatFrom(value, workspace) {
   try {
-    const value = JSON.parse(await readFile(projectChatPath(state), 'utf8'))
     const real = await realpath(workspace)
     if (value?.workspace !== real || !Array.isArray(value.sessions)) throw 0
     const sessions = value.sessions.filter(id => uuidPattern.test(id))
@@ -401,7 +403,7 @@ export async function readProjectChat(state, workspace) {
 async function updateProjectChat(state, workspace, change) {
   const real = await realpath(workspace)
   return withMutex(state, 'project-chat', async () => {
-    const stored = await readProjectChat(state, workspace)
+    const stored = await projectChatFrom(await takeJson(projectChatPath(state)), workspace)
     const next = (await change(stored)) ?? stored
     next.rev = stored.rev + 1
     next.sessions = [...new Set(next.sessions)].slice(-50)
