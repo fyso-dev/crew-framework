@@ -115,12 +115,12 @@ async function liveLogSize(state) {
 
 // File tool rules for the files that decide what a stage may run, so an agent cannot widen its own list with them.
 // They do not bind a command, which can write anywhere the user account can.
-async function protectedRules(state) {
+export async function protectedRules(state) {
   const real = await realpath(state)
   // Rules are gitignore patterns, so a pattern character of the project's path is escaped. Parentheses cannot be: the CLI
   // splits the list after a ")" inside a path, even an escaped one, and drops the rule. Each becomes "?", any one character.
   const literal = path => path.replace(/[\\*?[\]]/g,'\\$&').replace(/[()]/g,'?')
-  return [...new Set([resolve(state),real])].flatMap(root => ['workflow.json','flows.json','factory.json','flows/**'].map(name =>
+  return [...new Set([resolve(state),real])].flatMap(root => ['workflow.json','flows.json','factory.json','flows/**','autopilot.json','autopilot/**'].map(name =>
     'Edit(/' + join(literal(root),name) + ')'))
 }
 

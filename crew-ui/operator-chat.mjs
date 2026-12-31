@@ -162,7 +162,7 @@ export function chatPanelKey(job) {
 }
 
 export function chatRequestAuthor(job) {
-  return job.delegated ? 'Operador global' : job.scheduled ? 'Programado' : chatRoles.me
+  return job.autopilot ? 'Piloto automático' : job.delegated ? 'Operador global' : job.scheduled ? 'Programado' : chatRoles.me
 }
 
 
