@@ -100,5 +100,6 @@ Crew does not own these.
 | `CLAUDE_CONFIG_DIR` | Where Claude Code keeps its sessions. Default `~/.claude`. |
 | `CODEX_HOME` | Where Codex keeps its sessions. |
 | `GH_REPO` | Repository of a `gh` command, to identify the task of a launch. |
+| `GH_TOKEN`, `GITHUB_TOKEN`, `GH_CONFIG_DIR`, `NPM_CONFIG_CACHE` | Read by the Factory pull request audit: the first three sign in `gh` when it fetches the pull request, the last one is the npm cache, also `npm_config_cache`, default `~/.npm`. |
 | `JIRA_API_TOKEN`, `JIRA_CONFIG_FILE`, `JIRA_AUTH_TYPE` | Access to the Jira tracker, with the settings of the `jira` CLI. The configuration file defaults to `~/.config/.jira/.config.yml`. |
 | `SSH_CONNECTION`, `SSH_CLIENT`, `SSH_TTY`, `CI` | Any of them disables the handoff to a local terminal. |
