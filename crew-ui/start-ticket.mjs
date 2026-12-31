@@ -94,7 +94,9 @@ export async function startEtendoTicket({workspace, state, ticket, flow, reposit
     pullRequest,replaceCompleted})
   // A caller that starts many tickets tells a refusal, which created nothing, from a failure from here on.
   onWorktree?.()
-  const worktree = await createTicketWorktree({workspace,state,ticket,env})
+  // factoryPolicy above refused any other value.
+  const light = config.repositories[repository].worktree === 'light'
+  const worktree = await createTicketWorktree({workspace,state,ticket,light,env})
   if (!['created','exists'].includes(worktree.status)) {
     const concurrent = await existing()
     if (concurrent && !replaceable(concurrent)) return sameRun(concurrent)

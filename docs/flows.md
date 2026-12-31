@@ -145,6 +145,21 @@ Each map entry has the same `task` policy shown above. Supported keys are
 An ambiguous repository or template must be selected explicitly. The
 project workflow policy still decides which template and evidence it accepts.
 Factory cannot replace a strict stage that requires artifacts it cannot supply.
+A ticket folder is created in full by default. When the work of a repository does not need
+the running environment, its entry can ask the workspace script for a light folder, beside `task`:
+
+```json
+{"repositories": {"schema-forge": {"worktree": "light", "task": {}}}}
+```
+
+`"light"` is the only value, accepted for `schema-forge` and `schema_forge_core`. A ticket
+started on that repository without a folder then runs `bin/worktree ETP-n --light`; an existing
+folder, light or full, is reused. The script must implement the option: an older one refuses it
+and nothing is created. A light creation writes a `LIGHT_WORKTREE/` directory at the root of the
+folder, which holds neither the core's files nor `modules/com.etendoerp.go`: a run on either is
+refused until the folder is removed and created in full. **Crear worktree** and
+`crew_create_worktree` always create the full one.
+
 Set `factoryOnly: true` in the Etendo Factory configuration to display only
 native Factory transcripts in the Etendo feed. Archive older project state
 outside `.crew` before moving an existing project to a fresh history.

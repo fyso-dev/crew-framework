@@ -1,0 +1,1 @@
+- A repository entry of `.crew/factory.json` can set `"worktree": "light"`: a ticket started on it without a folder runs `bin/worktree ETP-n --light`, so a project whose script supports it creates only what that repository needs. Projects without the key are unchanged. See [running a stage with Crew Factory](docs/flows.md#running-a-stage-with-crew-factory).

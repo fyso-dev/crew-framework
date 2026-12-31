@@ -231,6 +231,9 @@ const patterns = [
     (worktrees[status] ?? 'no se pudo crear') + '). Revisa worktrees/' + task + ' y la salida de bin/worktree ' + task + '.'],
   [/^Ticket (\S+) worktree entry is a symlink/,
     (_, task) => 'worktrees/' + task + ' es un enlace o no es una carpeta. Corrígelo y vuelve a intentar.'],
+  [/^(\S+) has a light worktree, which does not hold (\S+?)\. /, (_, task, repository) => 'El worktree de ' + task +
+    ' es ligero y no incluye ' + repository + '. Revisa que no tenga trabajo, quítalo como indica worktrees/' + task +
+    '/LIGHT_WORKTREE/README.txt y crea el completo con bin/worktree ' + task + '.'],
   [/^Ticket (\S+) has no worktree/, (_, task) => 'Falta el worktree de ' + task + '. Créalo con bin/worktree ' + task + '.'],
   [/^Ticket (\S+) (?:worktree is not usable|directory)/,
     (_, task) => 'El worktree de ' + task + ' no se puede usar. Revisa worktrees/' + task + '.'],

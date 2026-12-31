@@ -9,6 +9,8 @@ import {promisify} from 'node:util'
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {pullRequestPolicy, validation} from '../factory/test-support/flow.js'
 import {startEtendoTicket} from './start-ticket.mjs'
+import {designMessage} from './design-messages.mjs'
+import {etendoFactoryTarget} from './factory-target.mjs'
 import {ticketFactoryRequests, writeSnapshot} from './factory-state.mjs'
 import {flowViews} from './flows.mjs'
 import {readFlowInputs} from './insights.mjs'
@@ -35,8 +37,9 @@ test('native Factory start creates the ticket worktree once and pins the reposit
     task:{scope:{allow:['src/**'],protected:['package.json']},checks:[['true']]},
   }}}))
   await writeFile(join(workspace,'bin','worktree'), '#!/bin/sh\nset -eu\n' +
-    'printf "%s\\n" "$1" >> invocations\n' +
+    'printf "%s\\n" "$*" >> invocations\n' +
     'mkdir -p "worktrees/$1/schema-forge"\n' +
+    '[ "${2:-}" != --light ] || mkdir "worktrees/$1/LIGHT_WORKTREE"\n' +
     'for repo in "worktrees/$1" "worktrees/$1/schema-forge"; do\n' +
     '  git -C "$repo" init -q\n' +
     '  git -C "$repo" -c user.name=Test -c user.email=test@example.invalid commit --allow-empty -qm Baseline\n' +
@@ -99,6 +102,37 @@ test('native Factory start creates the ticket worktree once and pins the reposit
   assert.equal(validating.factoryRepository,'core')
   await assert.rejects(crew(workspace,'start','ETP-1235','--pull-request','8'),/already has a flow run/)
   assert.equal(JSON.parse((await crew(workspace,'start','--json','ETP-1235')).stdout).pullRequest,7)
+
+  // A repository can opt into a light folder. Only that passes --light: every creation above ran without it.
+  const invocations = async () => (await readFile(join(workspace,'invocations'),'utf8')).split('\n').filter(Boolean)
+  assert.deepEqual(await invocations(),[ticket,'ETP-1235'])
+  options.flow = 'bugfix'
+  const forge = factory.repositories['schema-forge']
+  for (const [name,value] of [['schema-forge',true],['schema-forge','full'],['core','light']]) {
+    await writeFile(join(state,'factory.json'),JSON.stringify({...factory,
+      repositories:{...factory.repositories,[name]:{...factory.repositories[name],worktree:value}}}))
+    await assert.rejects(startEtendoTicket({...options,ticket:'ETP-1236',repository:name}),/worktree solo admite "light"/)
+  }
+  await writeFile(join(state,'factory.json'),JSON.stringify({...factory,
+    repositories:{...factory.repositories,'schema-forge':{...forge,worktree:'light'}}}))
+  assert.equal((await startEtendoTicket({...options,ticket:'ETP-1236'})).factoryRepository,'schema-forge')
+  assert.deepEqual(await invocations(),[ticket,'ETP-1235','ETP-1236 --light'])
+
+  // Its root is a checkout, but not one of the core; a full folder that lacks a repository says what it always said.
+  for (const repository of ['core','modules/com.etendoerp.go'])
+    await assert.rejects(etendoFactoryTarget(workspace,'ETP-1236',repository),error => {
+      assert.match(error.message,/ETP-1236 has a light worktree.*README\.txt.*bin\/worktree ETP-1236/)
+      assert.match(designMessage(error.message),/El worktree de ETP-1236 es ligero/)
+      return true
+    })
+  await assert.rejects(etendoFactoryTarget(workspace,ticket,'modules/com.etendoerp.go'),/missing or resolves away/)
+
+  // A project script from before the option creates nothing, and the answer says why.
+  await writeFile(join(workspace,'bin','worktree'),'#!/bin/sh\necho "worktree: unknown option: $2" >&2\nexit 2\n')
+  const old = await startEtendoTicket({...options,ticket:'ETP-1237'})
+  assert.equal(old.status,'failed')
+  assert.match(old.reason,/does not support --light, so nothing was created/)
+  await assert.rejects(readdir(join(workspace,'worktrees','ETP-1237')),{code:'ENOENT'})
 })
 
 test('a completed run gives way to a new validation and stays readable; any other run is left as it is', async t => {

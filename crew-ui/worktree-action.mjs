@@ -1,5 +1,5 @@
 // Explicit "create the ticket worktree" action. It only ever runs the workspace's own bin/worktree with a fixed argument
-// vector (the validated ticket, optionally --dry-run): no caller-supplied path, option or command reaches it.
+// vector (the validated ticket, optionally --light and --dry-run): no caller-supplied path, option or command reaches it.
 // Existing worktrees are kept (idempotent), concurrent calls cannot start two creations, and a creation that was cut off
 // is reported with where it stopped instead of being deleted or retried over it.
 import { spawn } from 'node:child_process'
@@ -37,12 +37,14 @@ export async function readWorktreeJournal(state, ticket) {
  * Creates (or confirms) the worktree of an explicit ticket.
  * status: exists | created | dry_run | in_progress | incomplete | failed. An error is thrown only for invalid requests.
  */
-export async function createTicketWorktree({workspace, state, ticket, dryRun = false, env = process.env, timeoutMs = worktreeTimeoutMs}) {
+export async function createTicketWorktree({workspace, state, ticket, light = false, dryRun = false, env = process.env,
+  timeoutMs = worktreeTimeoutMs}) {
   if (!ticketPattern.test(ticket ?? '')) throw fail('An explicit ticket (ETP-n) is required', 'invalid_ticket', 400)
   const ready = await launchTarget(workspace, ticket).catch(error => ({error}))
   if (!ready.error) return {ticket, status:'exists', created:false, worktree:ready.worktree, cwd:ready.cwd, note:'The worktree already exists and was kept unchanged.'}
   const {root, path} = await script(workspace)
   const childEnv = await withoutIssueToken(state, harnessEnv(env))
+  const args = light === true ? [ticket, '--light'] : [ticket]
   const target = join(root, 'worktrees', ticket)
   const present = await lstat(target).catch(() => null)
   const journal = await readWorktreeJournal(state, ticket)
@@ -57,7 +59,7 @@ export async function createTicketWorktree({workspace, state, ticket, dryRun = f
   }
   if (!['no_worktree'].includes(ready.error.code)) throw ready.error
   if (dryRun) {
-    const output = await execute(path, [ticket, '--dry-run'], {cwd:root, env:childEnv, timeoutMs:120000})
+    const output = await execute(path, [...args, '--dry-run'], {cwd:root, env:childEnv, timeoutMs:120000})
     return {ticket, status:'dry_run', created:false, exitCode:output.code, output:output.text, note:'Preview only: nothing was created.'}
   }
   const lock = await acquireLock(state, ticket, process.pid, 'worktree-' + ticket, {cwd:root})
@@ -66,11 +68,16 @@ export async function createTicketWorktree({workspace, state, ticket, dryRun = f
   try {
     await mkdir(area(state), {recursive:true, mode:0o700})
     await writeJson(journalPath(state, ticket), {ticket, status:'running', startedAt:new Date(started).toISOString(), by:process.pid})
-    const output = await execute(path, [ticket], {cwd:root, env:childEnv, timeoutMs, onSpawn:pid => lock.set(pid).catch(() => {})})
+    const output = await execute(path, args, {cwd:root, env:childEnv, timeoutMs, onSpawn:pid => lock.set(pid).catch(() => {})})
     const done = {ticket, startedAt:new Date(started).toISOString(), durationMs:Date.now() - started, exitCode:output.code, output:output.text}
     if (output.code !== 0) {
       await writeJson(journalPath(state, ticket), {...done, status:'failed'})
-      return {...done, status:'failed', created:false, path:target, note:output.timedOut ? 'bin/worktree timed out. Any partial worktree was left in place.' : 'bin/worktree failed. Any partial worktree was left in place.'}
+      // A script from before --light refuses the option while reading its arguments, before it creates anything.
+      const unsupported = light === true && /unknown (option|argument)\b.*--light/.test(output.text) && !await lstat(target).catch(() => null)
+      const note = unsupported
+        ? 'This bin/worktree does not support --light, so nothing was created. Update it, or remove "worktree": "light" from .crew/factory.json.'
+        : output.timedOut ? 'bin/worktree timed out. Any partial worktree was left in place.' : 'bin/worktree failed. Any partial worktree was left in place.'
+      return {...done, status:'failed', created:false, path:target, note}
     }
     // The creation only counts once the resulting directory passes the same validation a launch uses.
     const verified = await launchTarget(workspace, ticket).catch(error => ({error}))
