@@ -47,7 +47,8 @@ async function ticketPrompt(workspace, state, ticket, supplied, env) {
 
 /** Start the existing project workflow, with Etendo owning checkout creation and Factory owning execution. */
 export async function startEtendoTicket({workspace, state, ticket, flow, repository, prompt, model, board, expectedVersion,
-  pullRequest, env = process.env}) {
+  pullRequest, replaceCompleted = false, env = process.env}) {
+  if (replaceCompleted && pullRequest === undefined) throw Error('Only a pull request validation replaces a completed run')
   if (!ticketPattern.test(ticket ?? '')) throw Error('An explicit ticket (ETP-n) is required')
   workspace = await realpath(workspace)
   if (await realpath(state) !== join(workspace,'.crew')) throw Error('Factory state must belong to the Etendo workspace')
@@ -65,6 +66,8 @@ export async function startEtendoTicket({workspace, state, ticket, flow, reposit
       : null
     return describeTicketStart({...run,existing:true,url:link,...(target ? {worktree:target.worktree,repository:target.cwd} : {})})
   }
+  // A completed run gives way to the new validation: startFlow archives it under the task claim.
+  const replaceable = run => replaceCompleted && run.status === 'completed'
   const prior = await existing()
   // Answering with a run that does something else would read as if the pull request were being validated.
   const sameRun = run => {
@@ -73,7 +76,7 @@ export async function startEtendoTicket({workspace, state, ticket, flow, reposit
         '. Finish or discard it before validating.')
     return reuse(run)
   }
-  if (prior) return sameRun(prior)
+  if (prior && !replaceable(prior)) return sameRun(prior)
 
   const config = await readFile(join(state,'factory.json'),'utf8').then(JSON.parse)
     .catch(() => { throw Error('Configure Etendo Factory repositories in .crew/factory.json before starting a ticket') })
@@ -88,21 +91,21 @@ export async function startEtendoTicket({workspace, state, ticket, flow, reposit
   prompt = pullRequest === undefined ? await ticketPrompt(workspace,state,ticket,prompt,env)
     : prompt?.trim() || ticket + ': validate pull request #' + pullRequest + ' of ' + policy.task.pullRequest.repository
   await checkStart({workspace,state,flow,task:ticket,prompt,model,board,etendo:true,expectedVersion,factoryRepository:repository,
-    pullRequest})
+    pullRequest,replaceCompleted})
   const worktree = await createTicketWorktree({workspace,state,ticket,env})
   if (!['created','exists'].includes(worktree.status)) {
     const concurrent = await existing()
-    if (concurrent) return sameRun(concurrent)
+    if (concurrent && !replaceable(concurrent)) return sameRun(concurrent)
     return describeTicketStart({task:ticket,status:worktree.status,worktree:worktree.worktree ?? worktree.path,reason:worktree.note,url:link})
   }
   const target = await etendoFactoryTarget(workspace,ticket,repository)
   try {
     const run = await startFlow({workspace,state,flow,task:ticket,prompt,model,board,etendo:true,
-      expectedVersion,factoryRepository:repository,pullRequest})
+      expectedVersion,factoryRepository:repository,pullRequest,replaceCompleted})
     return describeTicketStart({...run,existing:false,worktree:worktree.worktree,repository:target.cwd,url:link})
   } catch (error) {
     const concurrent = await existing()
-    if (!concurrent) throw error
+    if (!concurrent || replaceable(concurrent)) throw error
     return sameRun(concurrent)
   }
 }

@@ -659,11 +659,29 @@ function checkPrompts(run, spec) {
   }
 }
 
+// A completed run may give way to a new validation. Follow-ups it has not scheduled yet would be lost with it.
+async function completedRun(state,task) {
+  const run = await read(file(state,task))
+  if (run?.task !== task || run.status !== 'completed') return null
+  if (run.completionJobs?.some(job => job.status === 'pending'))
+    throw Error('The completed flow still has follow-up jobs to schedule. Try again in a moment.')
+  return run
+}
+
+// Kept like a discarded run, so its history stays readable once the task key is taken again.
+async function archiveCompleted(state,run) {
+  const stem = join(folder(state),'completed',run.task + '-' + (run.dagu?.runId ?? run.jobId ?? Date.parse(run.createdAt)))
+  await writeJson(stem + '.json',run)
+  await rename(recordPath(state,run.task),stem + '.design.json').catch(missing)
+  await rm(shownPath(state,run.task),{force:true})
+}
+
 /** Everything startFlow would refuse that can be known now. The task may not exist yet, nor its workspace. */
 export async function checkStart({workspace, state, flow, task, prompt, model = 'sonnet', etendo = false, issue,
-  board, expectedVersion, factoryRepository, pullRequest}) {
+  board, expectedVersion, factoryRepository, pullRequest, replaceCompleted = false}) {
   const input = {flow, task, prompt, model, etendo, issue, expectedVersion, pullRequest}
   const launch = await launchable(workspace, state, input)
+  if (replaceCompleted && pullRequest !== undefined) await completedRun(state,task)
   const policy = await launchPolicy(state, launch.steps, board)
   if (etendo && factoryRepository) checkNativeFactoryEvidence(launch.steps,policy,board)
   const {run} = await draftRun(state, {...launch, policy}, input)
@@ -681,7 +699,7 @@ function checkNativeFactoryEvidence(steps,policy,board) {
 }
 
 export async function startFlow({workspace, state, flow, task, prompt, model = 'sonnet', board:binding, etendo = false,
-  expectedVersion, outside = false, issue, factoryRepository, pullRequest}) {
+  expectedVersion, outside = false, issue, factoryRepository, pullRequest, replaceCompleted = false}) {
   if (issue !== undefined && !validIssue(issue)) throw Error('Invalid flow issue')
   const {spec, steps, after} = await launchable(workspace, state, {flow, task, prompt, model, issue, expectedVersion, pullRequest})
   const nativeFactory = etendo && steps.some(step => step.engine === 'factory')
@@ -696,8 +714,9 @@ export async function startFlow({workspace, state, flow, task, prompt, model = '
   const board = await bindBoard(state,binding,steps)
   return withTaskClaim(state, task, async () => {
     const run = await withTaskClaim(state, ':reserve', async () => {
+      const replaced = replaceCompleted && pullRequest !== undefined ? await completedRun(state,task) : null
       const reserved = await flowTaskKeys(state)
-      if (reserved.has(task)) throw Error('Task or session already reserved by a flow')
+      if (reserved.has(task) && !replaced) throw Error('Task or session already reserved by a flow')
       // Counted inside the reservation claim: two starts cannot both take the last place.
       if (outside && (await runs(state)).filter(r => r.source === outsideSource && r.status !== 'completed').length >= outsideLimit)
         throw Error('This project already has ' + outsideLimit + ' unfinished flows started by outside agents. Nothing was started. ' +
@@ -711,6 +730,8 @@ export async function startFlow({workspace, state, flow, task, prompt, model = '
       checkPrompts(run, spec)
       run.dagu = {...newDaguRun(),service:outside ? unassigned : daguKind(state),pending:{kind:'start',expectedStatus:current}}
       record(run,'starting',undefined,run.source)
+      // Only now that nothing can refuse the new run. The write below takes the old one's place.
+      if (replaced) await archiveCompleted(state,replaced)
       if (run.planPattern) await writeJson(pinnedMark(state,task),{})
       await writeJson(file(state,task),run)
       return run

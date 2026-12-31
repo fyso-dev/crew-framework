@@ -90,6 +90,8 @@ const messages = {
     'El proyecto no declara un origen de tickets. Agrega «issues» a .crew/config.json.',
   'Unknown template':'No existe esa plantilla de flujo. Elige otra o agrégala en .crew/flows.json.',
   'Task or session already reserved by a flow':'La tarea ya está reservada por un flujo.',
+  'The completed flow still has follow-up jobs to schedule. Try again in a moment.':
+    'El flujo completado todavía tiene tareas de cierre por programar. Vuelve a intentar en un momento.',
   'Invalid flow name':'El nombre del flujo no es válido.',
   'Invalid model':'El modelo no es válido.',
   '"continue" uses the saved requirement, flow and model of the request: do not send any of them with it':

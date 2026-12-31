@@ -200,10 +200,14 @@ const readFactoryRequest = (directory,id) => directory && factoryRequestId.test(
 // Ticket membership comes from the reserved flow and Factory's recorded request identity, not a page or a provider transcript.
 export async function ticketFactoryRequests(state,ticket) {
   if (!/^ETP-[0-9]+$/.test(ticket ?? '')) return []
-  const archived = join(state,'flows','discarded')
-  const names = (await readdir(archived,{withFileTypes:true}).catch(() => []))
-    .filter(entry => entry.isFile() && entry.name.startsWith(ticket + '-') && sessionPattern.test(entry.name.slice(ticket.length + 1,-5)) && entry.name.endsWith('.json'))
-  const runs = await Promise.all([join(state,'flows',ticket + '.json'), ...names.map(entry => join(archived,entry.name))].map(readFactoryReservation))
+  const paths = [join(state,'flows',ticket + '.json')]
+  for (const archive of ['discarded','completed']) {
+    const directory = join(state,'flows',archive)
+    paths.push(...(await readdir(directory,{withFileTypes:true}).catch(() => []))
+      .filter(entry => entry.isFile() && entry.name.startsWith(ticket + '-') && sessionPattern.test(entry.name.slice(ticket.length + 1,-5)) && entry.name.endsWith('.json'))
+      .map(entry => join(directory,entry.name)))
+  }
+  const runs = await Promise.all(paths.map(readFactoryReservation))
   const prefix = 'flow-' + createHash('sha256').update(ticket).digest('hex').slice(0,8) + '-'
   const requests = new Map()
   for (const run of runs.filter(run => run?.task === ticket && run.adapter === 'etendo' && Object.hasOwn(factoryRepositories,run.factoryRepository) &&
