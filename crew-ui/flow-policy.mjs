@@ -143,7 +143,7 @@ export async function stagePlanFile(state, job) {
   return followsPlan(run) && run.stagePlan ? run.stagePlan.path : undefined
 }
 
-/** The program of a reserved stage: undefined for a Claude session, 'factory' for the Crew Factory core. */
+/** The program of a reserved stage: undefined for a Claude session, 'factory' for the Crew Factory core, 'local' for a command of the project. */
 export async function stageEngine(state, job) {
   if (job.flow !== true || job.completion) return undefined
   const run = await reservation(state,job.origin?.session)

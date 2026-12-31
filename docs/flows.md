@@ -73,6 +73,34 @@ Crew cannot tell whether a command only reads: that is for the project to ensure
 
 While the setting is present, the file editing tools of launched sessions cannot change `.crew/workflow.json`, `.crew/flows.json`, `.crew/flows/` and the other files that decide what a session may run.
 
+## Running a stage without a model
+
+A step that needs no judgment, such as copying state to a tracker or checking that a file exists, can run a command of the project instead of a Claude session. `.crew/flows.json` selects the engine and `.crew/workflow.json` holds the command of that status:
+
+```json
+{"status":"sync","agent":"workflow","engine":"local","onRejected":"dev"}
+```
+
+```json
+{"localStages": {"sync": ["node", "scripts/sync-state.mjs"]}}
+```
+
+`localStages` maps a status to an argument array of 1 to 20 non-empty strings, each up to 200 characters and without control characters. It runs without a shell, in the stage directory, with the environment a Claude stage would get and `CREW_MODEL=local`. It receives no input and no prompt; `CREW_SESSION` names the task. Only the file defines it: `crew_save_flow` can set `"engine":"local"` but cannot supply a command, and while `localStages` is present the file editing tools of launched sessions cannot change `.crew/workflow.json` or `.crew/flows.json`.
+
+A flow whose local stage has no command does not start. The run pins the commands when it starts, so retries, returns and relaunches use those even if the file changes. `local` cannot be combined with `model`, `interactive` or `plan`, or used by the supervisor. The queue, Dagu, receipts, history and **Detener** work as usual.
+
+| Command ends with | Stage result |
+|---|---|
+| Exit 0 | `OK` |
+| Exit 3 | `REJECTED`, which follows `onRejected` |
+| Any other exit, a signal, or it cannot start | `BLOCKED` |
+
+The end of its standard output and error (16384 characters each) is the stage's handoff or blocked report. Lines starting with `CREW_` are quoted, so the command cannot write its own result. With a strict policy, an `OK` or `REJECTED` command must print the evidence as the last line of its standard output: `CREW_EVIDENCE: {"summary":"..."}` with the fields the stage requires.
+
+There is no fallback to a model. For a case the command cannot decide, block so a person looks, or reject to a model stage. Retries and returns run the command again, so it must be safe to repeat, and it holds its agent slot while it runs, so it should not wait on anything for long.
+
+The command runs with your user account. An earlier stage can change a script of the checkout that the command runs, as with [`agentCommands`](#commands-a-stage-may-run): keep it outside what agents edit if that matters. **Costos** shows these attempts as model `local` with zero tokens and cost.
+
 ## Running a stage with Crew Factory
 
 A code stage can hand its work to [Crew Factory](../factory/README.md), the development core shipped in `factory/`, instead of a Claude session:

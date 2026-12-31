@@ -66,7 +66,7 @@ async function matchesEtendoExec(state, lock, command) {
   const prefix = `node ${cli} run --state-root ${workspace} --cwd ${cwd} -- ${label} `
   if (!command.startsWith(prefix)) return false
   const installedArgs = command.slice(prefix.length)
-  if (installedArgs.endsWith(` --session-id ${sessionId}`) && installedArgs.includes('/factory-stage.mjs --session-id ')) {
+  if (installedArgs.endsWith(` --session-id ${sessionId}`) && /\/(factory|local)-stage\.mjs --session-id /.test(installedArgs)) {
     const launcher = `bash ${join(workspace, 'bin', 'crew')} ${ticket} run -- ${label} ${installedArgs}`
     if (digest(launcher) !== commandHash && digest('/usr/bin/env ' + launcher) !== commandHash) return false
     const receipt = await readLaunchRecord(state, ticket, sessionId)

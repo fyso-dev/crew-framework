@@ -179,7 +179,8 @@ function shape(flow, steps, limit = ownInstruction) {
         ['unset','done','merge','merged','blocked'].includes(s.status) ||
         Object.keys(s).some(k => !['agent','status','instruction','retryable','onRejected','maxReturns','interactive','model','engine','plan'].includes(k)) ||
         // Factory runs its own planner, writer and reviewer, so a model or a conversation of the stage would be ignored.
-        (s.engine !== undefined && (s.engine !== 'factory' || s.interactive || s.model !== undefined || s.agent === 'supervisor')) ||
+        // A local stage runs a command, with no model at all.
+        (s.engine !== undefined && (!['factory','local'].includes(s.engine) || s.interactive || s.plan || s.model !== undefined || s.agent === 'supervisor')) ||
         (s.interactive !== undefined && typeof s.interactive !== 'boolean') ||
         (s.plan !== undefined && typeof s.plan !== 'boolean') ||
         (s.model !== undefined && (typeof s.model !== 'string' || !modelPattern.test(s.model))) ||
@@ -672,7 +673,13 @@ async function launchable(workspace, state, {flow, task, prompt, model, issue, e
   if (issue === undefined && steps.some(step => step.interactive) && await issueConfig(state))
     refuse('A design of this project is published to its issue, so this flow starts from a requirement: ' +
       'use Nueva tarea on the Crew page or crew_new_task')
-  return {spec, steps, after}
+  // The run keeps these commands, so editing workflow.json never changes what a started flow runs.
+  const {localStages:commands = {}} = await readWorkflow(state)
+  const local = steps.filter(step => step.engine === 'local').map(step => step.status)
+  const uncommanded = local.find(status => !Object.hasOwn(commands,status))
+  if (uncommanded) throw Error('The local stage ' + uncommanded + ' has no command: add localStages.' + uncommanded + ' to .crew/workflow.json')
+  const localStages = local.length ? Object.fromEntries(local.map(status => [status,commands[status]])) : undefined
+  return {spec, steps, after, localStages}
 }
 
 async function launchPolicy(state, steps, binding) {
@@ -691,7 +698,7 @@ export function validateFlowPath(steps, policy) {
 }
 
 // The run a launch would pin, once the task's current status allows its first stage.
-async function draftRun(state, {spec, steps, after, policy, board}, {flow, task, prompt, model, etendo, issue, outside, pullRequest}) {
+async function draftRun(state, {spec, steps, after, localStages, policy, board},{flow, task, prompt, model, etendo, issue, outside, pullRequest}) {
   const {taskRetry,taskStatuses,taskTransitions,taskRequireEvidence} = await taskView(state,[task])
   const current = taskStatuses[task]
   const first = steps[0].status
@@ -704,6 +711,7 @@ async function draftRun(state, {spec, steps, after, policy, board}, {flow, task,
     ...(outside ? {source:outsideSource} : {}),
     ...(issue ? {issue:{...issue}} : {}),
     ...(pullRequest ? {pullRequest} : {}),
+    ...(localStages ? {localStages} : {}),
     ...(taskRetry?.globalFlowLimit ? {returnRule:taskRetry} : {}),
     ...(spec.plan ? {planPattern:spec.plan} : {}),
     ...(spec.plan || steps.some(s => s.interactive) ? {plan:planFor(spec.plan ?? defaultPlan, task)} : {})}
@@ -769,7 +777,7 @@ export async function startFlow({workspace, state, flow, task, prompt, model = '
   expectedVersion, outside = false, issue, factoryRepository, pullRequest, replaceCompleted = false,
   alone = false, guard}) {
   if (issue !== undefined && !validIssue(issue)) throw Error('Invalid flow issue')
-  const {spec, steps, after} = await launchable(workspace, state, {flow, task, prompt, model, issue, expectedVersion, pullRequest})
+  const {spec, steps, after, localStages} = await launchable(workspace, state, {flow, task, prompt, model, issue, expectedVersion, pullRequest})
   const nativeFactory = etendo && steps.some(step => step.engine === 'factory')
   if (nativeFactory) {
     if (!factoryRepository) throw Error('Choose the repository for the Etendo Factory flow')
@@ -795,7 +803,7 @@ export async function startFlow({workspace, state, flow, task, prompt, model = '
           'A new one is accepted when one of them completes, or when a person discards a blocked one on the Crew page.')
       if (board && (await runs(state)).some(r => r.board?.itemId === board.itemId && r.status !== 'completed'))
         throw Error('Board item already linked to another flow')
-      const {run, current} = await draftRun(state, {spec, steps, after, policy, board},
+      const {run, current} = await draftRun(state, {spec, steps, after, localStages, policy, board},
         {flow, task, prompt, model, etendo, issue, outside, pullRequest})
       if (nativeFactory) run.factoryRepository = factoryRepository
       await requireIdle(state,run)
