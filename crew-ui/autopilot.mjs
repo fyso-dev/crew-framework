@@ -478,16 +478,20 @@ const closed = card => ['CLOSED','MERGED'].includes(card.state)
 /** A card people are testing. Only a merged or closed one leaves it, unless `reopen` names that column. */
 const inQa = (config,status) => status === config.statuses.qa && !config.statuses.reopen.includes(status)
 
+/** What any card of a task says that keeps the whole of it from being worked on, or ''. */
+const heldBy = (config,cards) => cards.some(card => card.execution) ? 'con Execution' :
+  cards.some(card => config.frozen.includes(card.status)) ? 'en una columna que no se toca' :
+  cards.some(card => !closed(card) && inQa(config,card.status)) ? 'en QA' : ''
+
 /** Why a unit cannot be taken now, or ''. A unit with a flow is already Crew's, so its assignment does not stop it. */
 function skipReason({config,unit,pulls,flows,memory}) {
-  const {statuses,frozen} = config
+  const {statuses} = config
   const pr = pullOf(unit,pulls)
   const run = flowFor(flows,unit.key)
   if (excluded(config,unit)) return 'excluida'
   if (!takeable(config,unit.card.status,unit.key,run,memory)) return 'fuera de la cola (' + (unit.card.status || 'sin estado') + ')'
-  if (unit.cards.some(card => card.execution)) return 'con Execution'
-  if (unit.cards.some(card => frozen.includes(card.status))) return 'en una columna que no se toca'
-  if (unit.cards.some(card => !closed(card) && inQa(config,card.status))) return 'en QA'
+  const held = heldBy(config,unit.cards)
+  if (held) return held
   if (isActive(run)) return run.status === 'waiting-ci' ? 'esperando los checks' : 'su flujo está en marcha'
   if (closed(unit.card) || !unit.open.length && unit.prs.some(item => item.state === 'MERGED')) return 'ya cerrada o mergeada'
   if (Object.hasOwn(memory.needs,unit.key)) return 'espera a una persona'
@@ -976,10 +980,16 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
       await save()
       return
     }
-    // A flow or a job is about to start: the card must still be where the decision saw it.
+    // A flow or a job is about to start: every card of the task must still allow it, and the main one be where it was.
     const unit = buildUnits(cache.board.cards).find(item => item.key === key)
-    const fact = unit && await card(unit.card.itemId)
-    if (!fact || fact.execution || !takeable(config,fact.status,key,flowFor(await readFlows(state),key),memory)) {
+    const cards = []
+    for (const item of unit?.cards ?? []) {
+      const fact = await card(item.itemId)
+      cards.push(fact && {...item,...fact})
+    }
+    const main = cards.find(item => item?.itemId === unit.card.itemId)
+    if (!main || cards.includes(null) || heldBy(config,cards) ||
+        !takeable(config,main.status,key,flowFor(await readFlows(state),key),memory)) {
       cache.at = 0
       log('la tarjeta cambió, no se inicia nada')
       memory.failed = {message:'La tarjeta cambió justo antes de iniciar. Se revisa de nuevo.',pass:memory.passes + 1}

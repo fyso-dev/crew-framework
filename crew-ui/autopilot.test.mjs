@@ -1496,3 +1496,20 @@ test('the unblock job answers only for the requests it is given',() => {
   assert.deepEqual(action.data.requests.map(item => item.title),['T1','T2','T3'])
   assert.deepEqual(action.proposals,mine.slice(0,3).map(item => item.id))
 })
+
+test('a protection a person sets on any card of the task stops what was about to launch',async t => {
+  const launches = {start:null,retry:{reason:'No result'},restart:{reason:'Return limit reached'},unblock:{}}
+  const protections = {execution:card => { card.execution = 'Factory' },frozen:card => { card.status = 'Plan' }}
+  for (const [launch,run] of Object.entries(launches)) for (const [protection,protect] of Object.entries(protections)) {
+    const p = await setup(t)
+    p.board.card('issue',1,'Dev',{links:[5]})
+    const card = p.board.card('pr',5,'Dev')
+    const pull = p.board.pull(5)
+    // The person acts after the board was read, while the pull request is looked up.
+    Object.defineProperty(pull,'mergeable',{get:() => { protect(card); return 'CONFLICTING' }})
+    if (run) await p.save('app-1',runFile(p.state,'app-1',run))
+    await p.tick()
+    assert.deepEqual(p.asked,[],launch + ' with ' + protection)
+    assert.ok((await memory(p.state)).log.some(entry => /la tarjeta cambió/.test(entry.text)),launch + ' with ' + protection)
+  }
+})
