@@ -9,7 +9,7 @@ export async function waitForLaunchCleanup(state) {
     let files
     try { files = await readdir(join(state, 'operator-chat')) }
     catch (error) { if (error.code === 'ENOENT') return; throw error }
-    if (!files.some(name => /\.lock$|\.lockmeta\.json$|^lock-.*\.mutex$/.test(name))) return
+    if (!files.some(name => /\.lock$|\.lockmeta\.json$|^lock-.*\.mutex(\..*)?$/.test(name))) return
     await delay(25)
   }
   throw Error('The fixture launch did not finish releasing its lock')
