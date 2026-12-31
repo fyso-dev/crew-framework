@@ -48,3 +48,5 @@ export const dashboardSource = read('./index.html')
     './scripts/new-task.js',
     './scripts/start.js',
   ].map(read).join(''))
+  // Its own script tag, after the main one has started.
+  .replace('/* crew-include:autopilot */', () => read('./scripts/autopilot.js'))

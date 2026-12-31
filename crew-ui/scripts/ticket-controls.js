@@ -339,14 +339,26 @@ function renderSessionControls(showSessions, keys = []) {
   // Seguimiento has no conversation: its menu is only there for the last delivery.
   document.querySelector('#info').hidden = !showSessions;
   const delivery = !showSessions && progressView() && !!selected && !document.querySelector('#task-handoff').hidden;
-  showTicketMenu(showSessions ? sessionMenuVisible() : delivery, selected);
+  // With the autopilot, «Iniciar» turns it on and the manual form moves to this menu, under the same conditions.
+  const pilot = typeof autopilotState === 'undefined' ? null : autopilotState;
+  const manual = operator && showSessions && !managed && !taskWorkflowError;
+  showTicketMenu(showSessions ? sessionMenuVisible() || Boolean(pilot && manual) : delivery, selected);
   archive.hidden = !generic || sharedTask(selected) || managed;
   archive.textContent = stored ? 'Restaurar' : 'Archivar';
   archive.onclick = managed || sharedTask(selected) ? null : () => setArchived(selected, !stored);
   labelQueueArchive();
   const start = document.querySelector('#open-start-session');
-  start.hidden = !operator || !showSessions || managed || !!taskWorkflowError;
-  start.textContent = standaloneDenied() ? 'Iniciar supervisor' : 'Iniciar';
+  start.hidden = pilot ? !operator || !showSessions : !manual;
+  start.textContent = pilot ? (pilot.enabled ? 'Detener' : 'Iniciar') : standaloneDenied() ? 'Iniciar supervisor' : 'Iniciar';
+  if (pilot) {
+    start.removeAttribute('aria-haspopup');
+    const hint = document.querySelector('#autopilot-hint'), other = document.querySelector('#open-manual-session');
+    hint.hidden = start.hidden;
+    hint.textContent = !pilot.enabled ? 'Toma las tareas de ' + pilot.queue + ' del tablero, de a una.' :
+      pilot.now ? 'Trabajando en ' + pilot.now.task + ' · ' + pilot.now.stage : 'Esperando tareas';
+    other.hidden = !manual;
+    other.textContent = standaloneDenied() ? 'Sesión manual (supervisor)…' : 'Sesión manual…';
+  }
   document.querySelector('#session-controls').hidden = !showSessions;
   const box = document.querySelector('#archived-sessions');
   const signature = JSON.stringify(archived);
@@ -370,7 +382,7 @@ const startDialog = document.querySelector('#start-session');
 {
   const form = document.querySelector('#start-form'), error = document.querySelector('#start-error');
   const submit = document.querySelector('#submit-start');
-  document.querySelector('#open-start-session').onclick = async () => {
+  const openStartForm = async () => {
     error.textContent = '';
     startDialog.showModal();
     try {
@@ -382,6 +394,9 @@ const startDialog = document.querySelector('#start-session');
       if (!roles.length) error.textContent = standaloneDenied() ? 'El proyecto no tiene un supervisor configurado.' : 'Este proyecto no tiene roles en .crew/agents.';
     } catch (failure) { error.textContent = failure.message; }
   };
+  document.querySelector('#open-start-session').onclick = event =>
+    typeof autopilotState !== 'undefined' && autopilotState ? toggleAutopilot(event) : openStartForm();
+  document.querySelector('#open-manual-session').onclick = () => { ticketMenu.open = false; return openStartForm(); };
   document.querySelector('#cancel-start').onclick = () => startDialog.close();
   form.onsubmit = async event => {
     event.preventDefault();

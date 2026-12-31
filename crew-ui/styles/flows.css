@@ -147,6 +147,19 @@
 .action-exact, .action-report { display:grid; gap:8px; }
 .action-details > :not(summary) { margin-top:8px; }
 .action-promise { font-weight:600; }
+#autopilot { display:grid; gap:8px; min-width:0; overflow-wrap:anywhere; }
+#autopilot[hidden] { display:none; }
+#autopilot h3, #autopilot p, #autopilot ul { margin:0; }
+#autopilot h3 { font-size:15px; }
+.autopilot-head { display:flex; flex-wrap:wrap; gap:12px; justify-content:space-between; align-items:center; }
+.autopilot-queue { display:grid; gap:4px; min-width:0; overflow-wrap:anywhere; }
+.autopilot-queue[hidden] { display:none; }
+.autopilot-queue[data-off] { opacity:.6; }
+.autopilot-queue p, .autopilot-queue h4, .autopilot-queue ol, .autopilot-queue ul { margin:0; }
+.autopilot-queue h4 { margin-top:6px; font-size:13px; }
+.autopilot-queue ol, .autopilot-queue ul { display:grid; gap:6px; padding-left:22px; font-size:12px; line-height:16px; }
+.autopilot-queue li span { display:block; color:var(--fy-mute); }
+#queue-nav-list { display:grid; gap:4px; max-height:calc(40 * var(--vh)); overflow:auto; }
 .action-notice { color:var(--fy-mute); }
 .action-notice:empty { display:none; }
 .action-report p { margin:0; }

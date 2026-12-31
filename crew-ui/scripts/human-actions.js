@@ -525,23 +525,27 @@ function humanActionCard(action, pending) {
 }
 function renderHumanActions() {
   const actions = humanActionList?.actions ?? [], now = Date.now();
-  const signature = JSON.stringify([humanActions?.revision,humanActionList?.revision,humanActionList?.cliPrefix,humanActionList?.helpAvailable,
+  const pilot = typeof autopilotState === 'undefined' ? null : autopilotState;
+  const signature = JSON.stringify([pilot?.needs,pilot?.resolved,humanActions?.revision,humanActionList?.revision,humanActionList?.cliPrefix,humanActionList?.helpAvailable,
     humanActionList?.decisionAvailable,actions.map(action => [action.status,humanActionPending(action,now),
       humanActionKnownTask(action.task),humanActionKnownTask(action.createdBy?.session)])]);
   if (signature === humanActionSignature) return;
   humanActionSignature = signature;
   humanNoticeNodes.clear();
-  const pending = actions.filter(action => humanActionPending(action,now));
+  // A request the autopilot already carried out stops asking for a decision, and stays where it can be read.
+  const byPilot = new Set(pilot?.resolved ?? []), waiting = pilot?.needs ?? [];
+  const handled = actions.filter(action => humanActionPending(action,now) && byPilot.has(action.id));
+  const pending = actions.filter(action => humanActionPending(action,now) && !byPilot.has(action.id));
   const active = actions.filter(action => action.status === 'approved' || action.status === 'running');
   const attention = actions.filter(action => action.kind === 'manual' && action.status === 'failed' &&
     !humanDismissed.has(action.id) && !humanActionSuperseded(action,actions));
   for (const action of active) humanWatched.add(action.id);
-  const open = new Set([...pending,...active,...attention]);
+  const open = new Set([...pending,...active,...attention,...handled]);
   // What was decided or ran while the page was open stays where it can be read.
   const recent = actions.filter(action => !open.has(action) && humanWatched.has(action.id));
   const rest = actions.filter(action => !open.has(action) && !recent.includes(action));
   humanActionNode('actions-summary').textContent = [pending.length + (pending.length === 1 ? ' pendiente' : ' pendientes'),
-    attention.length ? attention.length + (attention.length === 1 ? ' necesita atención' : ' necesitan atención') : '',
+    attention.length + waiting.length ? attention.length + waiting.length + (attention.length + waiting.length === 1 ? ' necesita atención' : ' necesitan atención') : '',
     active.length ? active.length + ' en curso' : '',rest.length + ' en el historial'].filter(Boolean).join(' · ');
   const section = (heading,items,isPending) => {
     const group = element('section',undefined,'card action-group');
@@ -550,10 +554,13 @@ function renderHumanActions() {
   };
   const groups = new Map();
   for (const action of pending) groups.set(action.task,[...(groups.get(action.task) ?? []),action]);
-  const sections = [...(attention.length ? [section('Necesitan tu atención',attention,false)] : []),
+  const needing = attention.length || waiting.length ? section('Necesitan tu atención',attention,false) : null;
+  if (waiting.length) needing.append(...waiting.map(autopilotNeedCard));
+  const sections = [...(needing ? [needing] : []),
     ...[...groups].map(([task,items]) => section(task ? 'Tarea ' + showExact(task) : 'Sin tarea',items,true)),
     ...(active.length ? [section('En curso',active,false)] : []),
-    ...(recent.length ? [section('Decididas ahora',recent,false)] : [])];
+    ...(recent.length ? [section('Decididas ahora',recent,false)] : []),
+    ...(handled.length ? [section('Resueltas por el piloto automático: no necesitan tu decisión',handled,true)] : [])];
   humanActionNode('actions-pending').replaceChildren(...sections);
   const history = humanActionNode('actions-history');
   history.hidden = !rest.length;
@@ -616,10 +623,14 @@ function showHumanActions() {
 }
 function renderHumanActionsNav(show) {
   const link = humanActionNode('actions-nav'), count = humanActionNode('actions-nav-count');
-  link.hidden = !(humanActions?.total > 0);
+  const pilot = typeof autopilotState === 'undefined' ? null : autopilotState;
+  link.hidden = !(humanActions?.total > 0 || pilot);
   link.setAttribute('aria-current',show ? 'page' : 'false');
-  count.hidden = !humanActions?.pending;
-  count.textContent = String(humanActions?.pending ?? 0);
+  const answered = new Set(pilot?.resolved ?? []);
+  const asking = Math.max(0,(humanActions?.pending ?? 0) - (humanActionList?.actions ?? []).filter(action => humanActionPending(action) && answered.has(action.id)).length) +
+    (pilot?.needs.length ?? 0);
+  count.hidden = !asking;
+  count.textContent = String(asking);
   humanActionNode('actions').hidden = !show;
 }
 async function requestHumanTerminal(event, action, decision) {
