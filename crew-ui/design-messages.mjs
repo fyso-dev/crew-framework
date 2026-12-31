@@ -173,6 +173,7 @@ const messages = {
   'Invalid workflow roles':'Revisa «roles» en .crew/workflow.json.',
   'Invalid workflow retry policy':'Revisa «retry» en .crew/workflow.json.',
   'Invalid workflow file':'El archivo .crew/workflow.json no es válido.',
+  'Invalid workflow limits':'Revisa «limits» en .crew/workflow.json.',
   'Invalid task status file':'El archivo de estados de las tareas en .crew no es válido. Revísalo.',
   'Invalid task history':'El historial de la tarea en .crew no es válido. Revísalo.',
   // Launch adapters and the ticket worktree.

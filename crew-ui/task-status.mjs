@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { parseFlowPolicy, parseTaskCommands, mergedProof, taskOwners, assertStatusOwner, withTaskClaim } from './flow-policy.mjs'
 import { area, identityPattern, withMutex, writeJson } from './operator.mjs'
 import { extensionUse } from './flow-templates.mjs'
+import { parseLimits } from './token-limits.mjs'
 
 export const taskStatusLabels = Object.freeze({
   unset:'Sin estado', planned:'Planificada', design:'Diseño', dev:'En desarrollo', review:'En revisión',
@@ -29,7 +30,7 @@ function namesDesign({transitions, roles, retry, requireEvidence, flowPolicy}) {
 // `design` is a status of a project only when one of its extended templates uses it or workflow.json names it.
 export function workflow(config, error = null, extended = false) {
   const labels = config.labels ?? taskStatusLabels
-  if (!record(config) || Object.keys(config).some(key => !['labels','transitions','roles','retry','requireEvidence','flowPolicy','taskCommands'].includes(key)) ||
+  if (!record(config) || Object.keys(config).some(key => !['labels','transitions','roles','retry','requireEvidence','flowPolicy','taskCommands','limits'].includes(key)) ||
       !record(labels) || config.labels === null || !Object.keys(labels).some(code => code !== 'unset') ||
       Object.entries(labels).some(([code,label]) => !valid(code) || typeof label !== 'string' || !label.trim() || label.length > 80))
     throw Error('Invalid workflow labels')
@@ -57,7 +58,8 @@ export function workflow(config, error = null, extended = false) {
       !transitions[code].includes(retry.to) || !transitions[code].includes(retry.escalate))))
     throw Error('Invalid workflow retry policy')
   const commands = parseTaskCommands(config.taskCommands)
-  return {...(commands.length ? {taskCommands:commands} : {}), flowPolicy:parseFlowPolicy(config.flowPolicy,codes),taskRequireEvidence:requireEvidence, taskRoles:roles, taskRetry:retry ?? null, taskStatusLabels:names, taskTransitions:transitions, taskWorkflowError:error}
+  const limits = parseLimits(config.limits)
+  return {...(commands.length ? {taskCommands:commands} : {}), ...(limits ? {taskLimits:limits} : {}),flowPolicy:parseFlowPolicy(config.flowPolicy,codes),taskRequireEvidence:requireEvidence, taskRoles:roles, taskRetry:retry ?? null, taskStatusLabels:names, taskTransitions:transitions, taskWorkflowError:error}
 }
 
 export async function readWorkflow(state) {

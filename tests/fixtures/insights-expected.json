@@ -789,7 +789,7 @@
       "value": 0.5
     }
   ],
-  "rulesVersion": "1.0.0",
+  "rulesVersion": "1.0.1",
   "schema": 1,
   "stages": {
     "context": {

@@ -113,6 +113,7 @@ When the flow of a task it can take is blocked:
 | Return limit reached | Discards the flow and starts again with the last findings |
 | `CREW_RESULT: BLOCKED` | Queues one unblock job, retries the stage if it succeeds, then starts again |
 | A pending approval or a design question | Asks for a person |
+| A [token limit](flows.md#token-limits) | Asks for a person; no retry, restart or unblock job |
 | The same reason a third time on the same head commit | Asks for a person |
 
 The unblock job runs with the limits of a flow stage: the project's `flowPolicy.agentCommands`, no skipped permissions and no Crew tools. Up to three pending `manual` proposals that the blocked task filed go to the job as data. When the job succeeds, **Acciones** lists those as resolved by the autopilot, with nothing to accept or reject; the others stay pending. Its record is not changed, so it is never counted as the owner's decision. Proposals of other kinds stay for the owner.
