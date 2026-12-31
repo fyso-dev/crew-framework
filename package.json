@@ -48,7 +48,8 @@
     "docs/mcp-client.md",
     "docs/insights.md",
     "docs/pr-feed.md",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "changes/"
   ],
   "scripts": {
     "dev": "node crew-ui/dev.mjs",
