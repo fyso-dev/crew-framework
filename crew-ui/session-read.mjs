@@ -20,6 +20,7 @@ import { bounded } from './redact.mjs'
 import { contentText, endCall, startCall } from './tools.mjs'
 import { ticketFactoryRequests } from './factory-state.mjs'
 import { codexConversations } from './transcripts.mjs'
+import {fallback} from './log-once.mjs'
 
 export const defaultTail = 20
 export const maxTail = 50
@@ -87,7 +88,7 @@ export async function ticketRuns(state, ticket) {
   // The heartbeat file is named after (execution, start time, session, agent, action), exactly as `crew run` derived it.
   const events = list.map(run => ({executionId:run.executionId, time:run.start, session:ticket, agent:run.agent, action:run.label, text:'START '}))
     .concat(list.filter(run => run.closed).map(run => ({executionId:run.executionId, time:run.end, session:ticket, agent:run.agent, action:run.label, text:run.closed + ' ' })))
-  await readHeartbeats(state, events).catch(() => {})
+  await readHeartbeats(state, events).catch(fallback('run heartbeats'))
   for (const run of list) {
     const beat = events.find(event => event.executionId === run.executionId && event.text === 'START ')
     run.live = Boolean(beat?.live)

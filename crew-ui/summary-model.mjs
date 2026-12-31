@@ -86,6 +86,6 @@ export function runSummary({kind,id,input,state,env = process.env}) {
     console.error(`Crew summary [${kind} ${String(id).slice(0,8)}] ${value ? 'ok' : 'failed'} ${ms} ms${value?.cost !== undefined ? ' $' + value.cost.toFixed(5) : ''} (${calls.length}/${summaryHourlyCap} this hour)`)
     return value && {...value,ms}
   })
-  chain = turn.catch(() => {})
+  chain = turn.catch(() => { /* The caller gets the failure; this only keeps the chain alive. */ })
   return turn
 }

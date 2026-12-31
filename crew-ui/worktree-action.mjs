@@ -12,6 +12,7 @@ import { acquireLock, area, harnessEnv, ticketPattern, writeJson } from './opera
 import { launchTarget, within } from './placement.mjs'
 import { bounded } from './redact.mjs'
 import { ensureTicketSettings } from './ticket-settings.mjs'
+import {fallback} from './log-once.mjs'
 
 const journalPath = (state, ticket) => join(area(state), `worktree-${ticket}.json`)
 const fail = (message, code, status = 409) => Object.assign(Error(message), {code, status})
@@ -66,7 +67,7 @@ export async function createTicketWorktree({workspace, state, ticket, dryRun = f
   try {
     await mkdir(area(state), {recursive:true, mode:0o700})
     await writeJson(journalPath(state, ticket), {ticket, status:'running', startedAt:new Date(started).toISOString(), by:process.pid})
-    const output = await execute(path, [ticket], {cwd:root, env:childEnv, timeoutMs, onSpawn:pid => lock.set(pid).catch(() => {})})
+    const output = await execute(path, [ticket], {cwd:root, env:childEnv, timeoutMs, onSpawn:pid => lock.set(pid).catch(fallback('worktree lock update'))})
     const done = {ticket, startedAt:new Date(started).toISOString(), durationMs:Date.now() - started, exitCode:output.code, output:output.text}
     if (output.code !== 0) {
       await writeJson(journalPath(state, ticket), {...done, status:'failed'})

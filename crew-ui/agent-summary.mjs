@@ -7,6 +7,7 @@ import {join} from 'node:path'
 import {area,writeJson} from './operator.mjs'
 import {redact} from './redact.mjs'
 import {clean,runSummary,summaryInputChars as inputChars,summaryModel as model} from './summary-model.mjs'
+import {fallback} from './log-once.mjs'
 
 export const agentSummaryTiming = {refreshMs:180000, settleMs:90000, activeMs:600000, backfillPerStart:10, retained:400}
 const file = state => join(area(state),'agent-summaries.json')
@@ -30,7 +31,7 @@ export function createAgentSummaries({state,env = process.env,timing = agentSumm
   const ready = readFile(file(state),'utf8').then(text => {
     const data = JSON.parse(text)
     if (data?.sessions && typeof data.sessions === 'object') cache = data.sessions
-  }).catch(() => {}).finally(() => {
+  }).catch(fallback('agent summary cache')).finally(() => {
     loaded = true
     for (const [id,entry] of Object.entries(cache)) if (entry?.title) view[id] = {title:entry.title,summary:entry.summary ?? ''}
   })

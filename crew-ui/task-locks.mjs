@@ -25,6 +25,7 @@ import { basename, dirname, isAbsolute, join } from 'node:path'
 
 import { alive, area, readLaunchRecord, ticketPattern, uuidPattern, withMutex, writeJson } from './operator.mjs'
 import { processIdentity } from './processes.mjs'
+import {fallback} from './log-once.mjs'
 
 export const sharedKinds = ['session', 'create_worktree', 'relocate']
 const shapes = [['session', /^(ETP-[0-9]+)$/], ['create_worktree', /^worktree-(ETP-[0-9]+)$/], ['relocate', /^relocate-(ETP-[0-9]+)$/]]
@@ -286,7 +287,7 @@ function handle(state, name, first, token, deps) {
     /** Removes the lock only while it is still this holder's. A lock cleared or taken over meanwhile is left alone. */
     async release() {
       const drop = async () => { if (await mine()) { await rm(path, {force:true}); await rm(metaFile(state, name), {force:true}) } }
-      try { await withMutex(state, mutexName(name), drop) } catch { await drop().catch(() => {}) }
+      try { await withMutex(state, mutexName(name), drop) } catch { await drop().catch(fallback('task lock release')) }
     },
   }
 }

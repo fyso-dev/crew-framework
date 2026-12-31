@@ -58,8 +58,8 @@ if (document.documentElement.dataset.operator) {
   // Discord-style threads: the global channel shows each root; one thread at a time opens in place of the channel.
   const threadKeyName = 'crew.operator-thread.' + project;
   let openThread = '', settleUntil = 0;
-  try { openThread = sessionStorage.getItem(threadKeyName) || ''; } catch {}
-  const saveThread = () => { try { openThread ? sessionStorage.setItem(threadKeyName,openThread) : sessionStorage.removeItem(threadKeyName); } catch {} };
+  try { openThread = sessionStorage.getItem(threadKeyName) || ''; } catch { /* Browser storage may be blocked; the page works without it. */ }
+  const saveThread = () => { try { openThread ? sessionStorage.setItem(threadKeyName,openThread) : sessionStorage.removeItem(threadKeyName); } catch { /* Browser storage may be blocked; the page works without it. */ } };
   const activePanel = () => panels.get('global');
   // The one global box shows the draft of the open thread ('' is a new message); the others wait here.
   const drafts = new Map();

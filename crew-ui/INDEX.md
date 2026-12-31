@@ -4,6 +4,8 @@
 
 Edit markup in `index.html`, behavior in the relevant file under `scripts/`, and styling in the relevant file under `styles/`. The loader lists the files in their assembly order. The main script pieces share one script scope, with startup in `scripts/start.js` at the end. Keep that order and the separate boot script positions when editing.
 
+A catch that lets work continue reports it with `log-once.mjs` (one stderr line per cause and process) or says inside why the failure is expected.
+
 To smoke-test CSS reload, run `CREW_SCHEDULER=0 CREW_UI_PORT=0 npm run dev -- /path/to/disposable-project` from a disposable copy of the package. Fetch the printed loopback URL with `curl -fsSL`. Add a temporary rule such as `:root { --crew-css-watch-probe: 31415; }` to `crew-ui/styles/base.css`. With the original dev command still running, fetch the newly printed URL and confirm the rule appears. Restore the file and confirm the rule disappears from the response after the next automatic reload, then stop the command.
 
 `request-boundary.mjs` decides which requests reach the dashboard and from which origin, both on loopback and in [hosted mode](../docs/hosted.md).

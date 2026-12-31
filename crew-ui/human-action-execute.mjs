@@ -7,6 +7,7 @@ import { quote } from './human-action-preview.mjs'
 import { parseTime } from './human-action-schema.mjs'
 import { auditText, finishAction, readEntry, startAction } from './human-action-store.mjs'
 import { withoutIssueToken } from './issue-origin.mjs'
+import {fallback} from './log-once.mjs'
 
 const checkTimeoutMs = 30000
 const outputBuffer = 65536
@@ -122,7 +123,7 @@ export async function executeApprovedAction(context, entry, reviewed, {terminal 
   const stop = async (status, reason) => { await finish(status, {reason}); return {started: false} }
   const interrupt = signal => () => {
     const reason = started ? `Interrupted by ${signal} while the action was running; it may be partly done` : `Interrupted by ${signal} before the action started`
-    finish('failed', {reason}).catch(() => {}).finally(() => process.exit(128 + osConstants.signals[signal]))
+    finish('failed', {reason}).catch(fallback('human action result record')).finally(() => process.exit(128 + osConstants.signals[signal]))
   }
   const handlers = terminal ? ['SIGINT','SIGTERM','SIGHUP'].map(signal => [signal,interrupt(signal)]) : []
   const release = () => { for (const [signal, handler] of handlers) process.off(signal, handler) }
@@ -155,7 +156,7 @@ export async function executeApprovedAction(context, entry, reviewed, {terminal 
     await finish(done ? 'done' : 'failed', result)
     return {started: true}
   } catch (error) {
-    await finish('failed',{reason:terminal ? `The run stopped: ${error.message}` : 'The reviewed action stopped'}).catch(() => {})
+    await finish('failed',{reason:terminal ? `The run stopped: ${error.message}` : 'The reviewed action stopped'}).catch(fallback('human action result record'))
     throw error
   } finally { release() }
 }

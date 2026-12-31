@@ -130,11 +130,11 @@ if (command === 'scan') {
   console.log(`Token Saver updated ${updated} reports in ${state}`)
 } else if (command === 'status') {
   let scheduled = false
-  try { launchctl('print', domain + '/' + label); scheduled = true } catch {}
+  try { launchctl('print', domain + '/' + label); scheduled = true } catch { /* print fails when the service is not scheduled. */ }
   console.log(JSON.stringify({scheduled,reports:state,lastScan:get(join(state,'status.json'))},null,2))
 } else if (command === 'start') {
   let running = false
-  try { launchctl('print',domain + '/' + label); running = true } catch {}
+  try { launchctl('print',domain + '/' + label); running = true } catch { /* print fails when the service is not loaded. */ }
   if (!running) {
     mkdirSync(join(homedir(),'Library','LaunchAgents'),{recursive:true})
     const args = [process.execPath,self,workspace,'scan'].map(x => '<string>' + xml(x) + '</string>').join('')

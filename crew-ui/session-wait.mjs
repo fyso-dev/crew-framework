@@ -96,7 +96,7 @@ export async function waitForSession({workspace, state, adapters, etendo = false
   for (;;) {
     outcome = await observe({state, scope, lockName, sessionId})
     if (terminal.has(outcome.state) || signal?.aborted || Date.now() >= deadline) break
-    await delay(Math.min(pollMs, Math.max(deadline - Date.now(), 0)), undefined, {signal}).catch(() => {})
+    await delay(Math.min(pollMs, Math.max(deadline - Date.now(), 0)), undefined, {signal}).catch(() => { /* An abort ends the wait; the loop checks the signal. */ })
   }
 
   let reply, factory

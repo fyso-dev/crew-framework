@@ -32,7 +32,7 @@ const operatorPane = document.querySelector('#operator-chat');
     try {
       const width = Number(localStorage.getItem(pane.key));
       if (Number.isFinite(width) && width > 0) return width;
-    } catch {}
+    } catch { /* Browser storage may be blocked; the page works without it. */ }
     return pane.def;
   }
   const clamp = (pane, value, limit) => Math.round(Math.max(pane.min, Math.min(value,pane.max,limit)));
@@ -55,7 +55,7 @@ const operatorPane = document.querySelector('#operator-chat');
     const refreshPane = pane === conversation ? layoutConversations : layout;
     pane.wanted = read(pane);
     const {bar} = pane;
-    const save = () => { try { localStorage.setItem(pane.key,String(pane.wanted)); } catch {} };
+    const save = () => { try { localStorage.setItem(pane.key,String(pane.wanted)); } catch { /* Browser storage may be blocked; the page works without it. */ } };
     function set(value, persist = true) {
       const width = clamp(pane,value,pane.limit);
       pane.wanted = pane === conversation ? width / pane.room : width;

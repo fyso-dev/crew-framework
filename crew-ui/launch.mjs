@@ -26,6 +26,7 @@ import { processIdentity } from './processes.mjs'
 import { restoreSession } from './session-archive.mjs'
 import { isStewardSession, stewardSessionNames, stewardSettings } from './steward-sessions.mjs'
 import { refreshStewardAudit } from './steward-audit.mjs'
+import {fallback} from './log-once.mjs'
 
 /** Lock name of a scope. Etendo keeps its ticket lock; every other scope has its own namespace, never shared with ticket locks. */
 export const scopeLock = (adapter, scope) => adapter.id === 'etendo' ? scope : 'session-' + scope
@@ -66,11 +67,11 @@ export async function launchProjectSession({adapters, session, ...options}) {
       if (!verdict.ok) throw Error(verdict.reasons.join('; '))
     }
   } catch (error) {
-    await guard?.release().catch(() => {})
+    await guard?.release().catch(fallback('launch guard release'))
     throw Object.assign(error, {code:'busy'})
   }
   try { return await start() }
-  finally { await guard?.release().catch(() => {}) }
+  finally { await guard?.release().catch(fallback('launch guard release')) }
 }
 
 export async function launch(options) {
@@ -205,7 +206,7 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
   const lock = await acquireLock(state, scope, process.pid, scopeLock(adapter, scope), {sessionId:id, agent, model, cwd})
   if (!lock) throw Object.assign(Error(`A task is already running for this ${adapter.id === 'etendo' ? 'ticket' : 'session'}`), {code:'busy'})
   let reviewConfig, reviewInput
-  const removeReviewConfig = async () => { if (reviewConfig) await rm(reviewConfig,{force:true}).catch(() => {}) }
+  const removeReviewConfig = async () => { if (reviewConfig) await rm(reviewConfig,{force:true}).catch(() => { /* Temporary file cleanup is best effort. */ }) }
   try {
     await mkdir(join(state, 'operator-chat'), {recursive:true, mode:0o700})
     const adapterOptions = await adapter.prepare({workspace, scope, target, exception})
@@ -308,7 +309,7 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
     await lock.set(child.pid)
     await recordSession(state, scope, 'dev', id)
     // Starting work under an archived name brings it back to the page. The task is already running, so this never fails the launch.
-    await restoreSession(state, scope).catch(() => {})
+    await restoreSession(state, scope).catch(fallback('session restore after launch'))
     const identity = await processIdentity(child.pid)
     await writeLaunchRecord(state, {...(canAuthorizeRetry ? {trustedSupervisor:true} : {}), ticket:scope, sessionId:id, pid:child.pid, started:identity?.started ?? null, cwd, worktree:target.worktree ?? root, root, adapter:adapter.id, agent, model, label, resume:Boolean(resume), ...(exception ? {exception} : {}),
       ...(flowJobId ? {flowJobId,...offsets} : {}), ...(boardReview ? {boardReview} : {}),

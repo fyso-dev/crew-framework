@@ -154,7 +154,7 @@ async function factoryJournal(directory, id) {
       }
     }
     return {evidence:evidence.slice(-160),history}
-  } catch { return {evidence:[],history:[]} } finally { await handle?.close().catch(() => {}) }
+  } catch { return {evidence:[],history:[]} } finally { await handle?.close().catch(() => { /* Closing a read handle is best effort. */ }) }
 }
 
 const sessionRoles = {scope:'Agente de alcance',plan:'Planificador',worker:'Desarrollador',review:'Revisor'}
@@ -254,7 +254,7 @@ async function readFactoryReservation(path) {
     const buffer = Buffer.alloc(stat.size)
     const {bytesRead} = await handle.read(buffer,0,buffer.length,0)
     return JSON.parse(buffer.subarray(0,bytesRead).toString('utf8'))
-  } catch { return null } finally { await handle?.close().catch(() => {}) }
+  } catch { return null } finally { await handle?.close().catch(() => { /* Closing a read handle is best effort. */ }) }
 }
 
 async function previousFactoryRequests(directory, run, current) {

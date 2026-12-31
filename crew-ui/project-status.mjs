@@ -62,10 +62,10 @@ export async function publishProjectStatus(project,args,url) {
   const path = join(directory,'project-status.md')
   const temporary = path + '.' + randomUUID()
   await writeFile(temporary,args.markdown,{flag:'wx',mode:0o600}).catch(async error => {
-    if (error.code !== 'EEXIST') await rm(temporary,{force:true}).catch(() => {})
+    if (error.code !== 'EEXIST') await rm(temporary,{force:true}).catch(() => { /* Temporary file cleanup is best effort. */ })
     throw error
   })
   try { await rename(temporary,path) }
-  finally { await rm(temporary,{force:true}).catch(() => {}) }
+  finally { await rm(temporary,{force:true}).catch(() => { /* Temporary file cleanup is best effort. */ }) }
   return {url}
 }

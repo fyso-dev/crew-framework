@@ -20,6 +20,7 @@ import {identityPattern,writeJson} from './operator.mjs'
 import {drainOperatorJobs,listJobs,submitJob} from './operator-jobs.mjs'
 import {redact} from './redact.mjs'
 import {acquireLock} from './task-locks.mjs'
+import {fallback} from './log-once.mjs'
 
 const execute = promisify(execFile)
 export const mark = '<!-- crew-autopilot -->'
@@ -1510,7 +1511,7 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
       }
       memory.passes += 1
       await save()
-      if (memory.current?.job?.id) await api.drainOperatorJobs(options).catch(() => {})
+      if (memory.current?.job?.id) await api.drainOperatorJobs(options).catch(fallback('autopilot queue drain'))
     } catch (error) {
       if (memory) {
         const count = (memory.error?.count ?? 0) + 1
@@ -1694,7 +1695,7 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
 
   const tick = () => running ??= pass().finally(() => { running = undefined })
   // What a click asks for: one pass after the one under way, if any, reading the board again. Clicks meanwhile share it.
-  const kick = () => queued ??= Promise.resolve(running).catch(() => {}).then(() => { queued = undefined; cache = undefined; return tick() })
+  const kick = () => queued ??= Promise.resolve(running).catch(() => { /* The pass under way reports its own failure. */ }).then(() => { queued = undefined; cache = undefined; return tick() })
   return {tick,kick}
 }
 

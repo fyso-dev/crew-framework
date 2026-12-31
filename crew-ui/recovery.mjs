@@ -24,6 +24,7 @@ import { git, launchTarget, nativeClaudeCwd, nativeTranscript, readRunCwds, sess
 import { processesForSession, processIdentity, sameProcess, stopRecordedProcess } from './processes.mjs'
 import { ticketRepoDirs } from './ticket-settings.mjs'
 import { bounded, redact } from './redact.mjs'
+import {fallback, logOnce} from './log-once.mjs'
 
 const steps = ['planned', 'stopped', 'archived', 'applied', 'started', 'verified']
 const limits = {files:400, fileBytes:8 * 1024 * 1024, totalBytes:64 * 1024 * 1024, transcriptBytes:64 * 1024 * 1024, attributed:2000}
@@ -40,25 +41,25 @@ export const continuation = {
 }
 
 async function readJournal(state, ticket, id) {
-  try { return JSON.parse(await readFile(journalPath(state, ticket, id), 'utf8')) } catch { return null }
+  try { return JSON.parse(await readFile(journalPath(state, ticket, id), 'utf8')) } catch (error) { logOnce('recovery journal', error); return null }
 }
 
 // --- Source inspection (read only) ----------------------------------------------------------------------------------
 
 async function inspectSource(cwd) {
-  const info = await lstat(cwd).catch(() => null)
+  const info = await lstat(cwd).catch(fallback('recovery source check', null))
   if (!info?.isDirectory()) throw fail(`The original directory ${cwd} no longer exists; nothing can be read from it`, 'source_missing')
   let top
   try { top = await realpath((await git(cwd, ['rev-parse', '--show-toplevel'])).trim()) } catch {
     throw fail(`The original directory ${cwd} is not a git checkout; changes cannot be captured safely`, 'source_not_git')
   }
-  const head = await git(top, ['rev-parse', '--verify', 'HEAD']).then(text => text.trim()).catch(() => null)
+  const head = await git(top, ['rev-parse', '--verify', 'HEAD']).then(text => text.trim()).catch(() => null /* No commits yet: reported below. */)
   if (!head) throw fail('The original checkout has no commits; changes cannot be captured safely', 'source_no_head')
-  const branch = await git(top, ['symbolic-ref', '--short', '-q', 'HEAD']).then(text => text.trim()).catch(() => null)
+  const branch = await git(top, ['symbolic-ref', '--short', '-q', 'HEAD']).then(text => text.trim()).catch(() => null /* A detached HEAD has no branch name. */)
   const names = text => text.split('\0').filter(Boolean)
   const tracked = names(await git(top, ['diff', '--name-only', '-z', 'HEAD']))
   const untracked = names(await git(top, ['ls-files', '--others', '--exclude-standard', '-z']))
-  const common = await git(top, ['rev-parse', '--git-common-dir']).then(text => realpath(resolve(top, text.trim()))).catch(() => null)
+  const common = await git(top, ['rev-parse', '--git-common-dir']).then(text => realpath(resolve(top, text.trim()))).catch(fallback('recovery git directory', null))
   return {cwd, top, head, branch, tracked, untracked, common}
 }
 
@@ -66,11 +67,11 @@ async function inspectSource(cwd) {
 async function touchedFiles(transcript, top) {
   const touched = new Set()
   if (!transcript) return touched
-  const text = await readFile(transcript, 'utf8').catch(() => '')
+  const text = await readFile(transcript, 'utf8').catch(fallback('recovery transcript read', ''))
   for (const line of text.split('\n')) {
     if (!/"tool_use"/.test(line)) continue
     let row
-    try { row = JSON.parse(line) } catch { continue }
+    try { row = JSON.parse(line) } catch { continue /* A partial transcript line. */ }
     for (const part of Array.isArray(row?.message?.content) ? row.message.content : []) {
       if (part?.type !== 'tool_use' || !/^(Edit|Write|MultiEdit|NotebookEdit)$/.test(part.name)) continue
       const file = part.input?.file_path ?? part.input?.notebook_path
@@ -93,7 +94,7 @@ async function checkTargetPath(realRoot, path) {
   let current = realRoot
   for (const part of parts.slice(0, -1)) {
     current = join(current, part)
-    const info = await lstat(current).catch(() => null)
+    const info = await lstat(current).catch(fallback('recovery path check', null))
     if (!info) break    // the rest does not exist yet; each directory is checked again right before it is created
     if (info.isSymbolicLink() || !info.isDirectory()) throw fail(`${path} would be written through ${relative(realRoot, current)}, which is a symlink or not a directory in the worktree`, 'apply_conflict')
     if (!within(realRoot, await realpath(current))) throw fail(`${path} resolves outside the worktree`, 'apply_conflict')
@@ -107,7 +108,7 @@ async function prepareTargetPath(realRoot, path) {
   let current = realRoot
   for (const part of parts.slice(0, -1)) {
     current = join(current, part)
-    let info = await lstat(current).catch(() => null)
+    let info = await lstat(current).catch(fallback('recovery path check', null))
     if (!info) { await mkdir(current).catch(error => { if (error.code !== 'EEXIST') throw error }); info = await lstat(current) }
     if (info.isSymbolicLink() || !info.isDirectory() || !within(realRoot, await realpath(current))) throw fail(`${path} would be written outside the worktree`, 'apply_conflict')
   }
@@ -116,16 +117,16 @@ async function prepareTargetPath(realRoot, path) {
 
 async function targetConflicts(target, tracked, untracked, source) {
   const conflicts = []
-  const realRoot = await realpath(target).catch(() => null)
+  const realRoot = await realpath(target).catch(fallback('recovery target check', null))
   if (tracked.length) {
     const dirty = (await git(target, ['status', '--porcelain=v1', '-z', '--', ...tracked.map(path => ':(literal)' + path)])).split('\0').filter(Boolean)
     for (const entry of dirty) conflicts.push({path:entry.slice(3), reason:'has uncommitted changes in the worktree'})
   }
   for (const path of untracked) {
     try { await checkTargetPath(realRoot, path) } catch (error) { conflicts.push({path, reason:error.message}); continue }
-    const existing = await lstat(join(target, path)).catch(() => null)
+    const existing = await lstat(join(target, path)).catch(fallback('recovery target check', null))
     if (!existing) continue
-    const same = existing.isFile() && sha(await readFile(join(target, path))).slice(0, 16) === sha(await readFile(join(source, path)).catch(() => '')).slice(0, 16)
+    const same = existing.isFile() && sha(await readFile(join(target, path))).slice(0, 16) === sha(await readFile(join(source, path)).catch(fallback('recovery source read', ''))).slice(0, 16)
     if (!same) conflicts.push({path, reason:'already exists in the worktree'})
   }
   return conflicts
@@ -174,9 +175,9 @@ export async function gatherPlan({workspace, state, ticket, sessionId, claudeRoo
   const carried = [...attributed.tracked, ...attributed.untracked]
   if (source && carried.length) {
     // The session ran in one repository: its changes are carried into the ticket repository (root, schema-forge, ...) of the same Git repository.
-    const commonOf = dir => git(dir, ['rev-parse', '--git-common-dir']).then(text => realpath(resolve(dir, text.trim()))).catch(() => null)
+    const commonOf = dir => git(dir, ['rev-parse', '--git-common-dir']).then(text => realpath(resolve(dir, text.trim()))).catch(fallback('recovery git directory', null))
     let targetCommon = null
-    for (const repo of (await ticketRepoDirs(target.worktree).catch(() => ({repos:[]}))).repos) {
+    for (const repo of (await ticketRepoDirs(target.worktree).catch(fallback('recovery repository list', {repos:[]}))).repos) {
       const common = await commonOf(repo.path)
       if (common && common === source.common) { target.carryDir = repo.path; targetCommon = common; break }
     }
@@ -208,7 +209,7 @@ async function copyUntracked(top, paths, dir) {
   let total = 0
   for (const path of paths) {
     const from = join(top, path)
-    const info = await lstat(from).catch(() => null)
+    const info = await lstat(from).catch(fallback('recovery file check', null))
     if (!info) skipped.push({path, reason:'vanished'})
     else if (!info.isFile()) skipped.push({path, reason:info.isSymbolicLink() ? 'symlink (not followed)' : 'not a regular file'})
     else if (copied.length >= limits.files) skipped.push({path, reason:'file count limit'})
@@ -227,10 +228,10 @@ async function copyUntracked(top, paths, dir) {
 
 async function transcriptDigest(transcript, id) {
   const turns = []
-  const text = await readFile(transcript, 'utf8').catch(() => '')
+  const text = await readFile(transcript, 'utf8').catch(fallback('recovery transcript read', ''))
   for (const line of text.split('\n')) {
     let row
-    try { row = JSON.parse(line) } catch { continue }
+    try { row = JSON.parse(line) } catch { continue /* A partial transcript line. */ }
     if (row?.sessionId !== id || row.isSidechain || row.isMeta) continue
     const content = row.message?.content
     const parts = typeof content === 'string' ? [content] : Array.isArray(content) ? content.filter(part => part?.type === 'text').map(part => part.text) : []
@@ -282,7 +283,7 @@ export async function verifyArtifact(dir) {
     if (!manifest?.complete) return null
     const now = await hashTree(dir)
     return JSON.stringify(now) === JSON.stringify(manifest.files) ? manifest : null
-  } catch { return null }
+  } catch (error) { logOnce('recovery artifact check', error); return null }
 }
 
 async function buildArtifact({state, ticket, recoveryId, plan}) {
@@ -337,10 +338,10 @@ async function carryChanges({plan, artifact}) {
   }
   for (const path of plan.attributed.untracked) {
     const from = join(artifact.dir, 'untracked', path)
-    const wanted = await readFile(from).catch(() => null)
+    const wanted = await readFile(from).catch(fallback('recovery file read', null))
     if (wanted === null) continue    // skipped when archiving (size or symlink): stays in the original checkout
     const to = await prepareTargetPath(realRoot, path)
-    const exists = await lstat(to).catch(() => null)
+    const exists = await lstat(to).catch(fallback('recovery file check', null))
     if (exists) {
       if (exists.isFile() && !exists.isSymbolicLink() && sha(await readFile(to)) === sha(wanted)) { done.untracked.push(path); continue }
       throw fail(`${path} already exists in the worktree with different content`, 'apply_conflict')
@@ -492,7 +493,7 @@ export async function relocateSession({workspace, state, project, ticket, sessio
     }
     return summary(journal)
   } catch (error) {
-    await save({status:'interrupted', reason:bounded(error.message, 300), where:{original:plan.source.cwd, ...(journal.artifact ? {artifact:journal.artifact.dir} : {}), worktree:plan.target.cwd}}).catch(() => {})
+    await save({status:'interrupted', reason:bounded(error.message, 300), where:{original:plan.source.cwd, ...(journal.artifact ? {artifact:journal.artifact.dir} : {}), worktree:plan.target.cwd}}).catch(fallback('recovery journal write'))
     throw Object.assign(error, {recovery:summary(journal)})
   } finally { await lock.release() }
 }

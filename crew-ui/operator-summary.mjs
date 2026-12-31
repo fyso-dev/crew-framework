@@ -33,7 +33,7 @@ function buildInput(turns) {
 
 /** One pass: finds threads whose latest job is terminal and not yet summarized, newest first, and queues them one at a time.
  * Threads still pending after the first pass of this process (beyond the backfill budget) wait for their next change. */
-export function createSummarizer({state,env = process.env}) {
+export function createSummarizer({state,env = process.env,signal}) {
   let running = false, first = true
   const skipped = new Set()
   async function pass(jobs) {
@@ -61,6 +61,7 @@ export function createSummarizer({state,env = process.env}) {
         first = false
       }
       for (const {thread,turns,latest} of queue) {
+        if (signal?.aborted) break // the server closed: start no further model call
         const input = buildInput(turns)
         const result = await runSummary({kind:'operator',id:thread,input,state,env})
         if (result?.capped) break // hourly cap spent: retried on a later tick
