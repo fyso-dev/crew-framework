@@ -117,6 +117,11 @@ export async function verifyCiHead(wait, run = execute) {
   return compareHead(pull,wait.sha).status
 }
 
+/** Whether GitHub says the pull request of a wait was merged. What cannot be read is not. */
+export async function ciPullMerged(wait, run = execute) {
+  return isCiWait(wait) && (await readPullRequest(wait,'headRefOid,state',15_000,run))?.state === 'MERGED'
+}
+
 export async function pollCiWait(wait, now = Date.now(), run = execute) {
   if (!isCiWait(wait) || !timestamp(now)) throw Error('Invalid stored CI wait')
   const {sha,check,deadlineMs,nextCheckMs} = wait

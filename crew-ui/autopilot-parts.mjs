@@ -2,6 +2,7 @@
 // links nothing: it is taken from the issue's cross references, only when it says so itself and the task's own flow
 // made it. A mention is never enough, and nothing is guessed. Every issue of the task is read, with a card or not: that
 // is also how the pull requests that close an issue without a card are seen.
+import {endableFlows} from './flows.mjs'
 import {buildUnits,closed,excluded,flowFor,isActive,knownTask,refOf,roundOf,trusted} from './autopilot.mjs'
 
 export const partsQuery = `query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){issue(number:$number){
@@ -141,7 +142,8 @@ export async function linkParts({gh,activity,config,board,flows,memory,now}) {
         !knownTask(memory,unit.key,run) && (column || !unit.prs.some(pr => pr.state === 'MERGED')))) continue
     // A task that is over and was found to hold nothing more is not asked about again until something of it changes.
     const signature = [run.jobId,run.updatedAt,card.state,card.status].join('|')
-    if (over && memory.quiet?.[unit.key] === signature) continue
+    // A flow still unfinished is asked about every time: it has yet to be ended with what is found here.
+    if (over && !endableFlows.includes(run.status) && memory.quiet?.[unit.key] === signature) continue
     const found = await findParts({gh,activity,config,key:unit.key,home:unit.repo,issues:unit.issueRefs,flows,now})
     // What the autopilot merged itself is merged, however late GitHub says so.
     const done = [memory.parts?.[unit.key] ?? [],memory.merged?.[unit.key] ?? []].flat().map(part => part.repo + '#' + part.pr)

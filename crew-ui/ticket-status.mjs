@@ -25,6 +25,8 @@ export function ticketStatus({flow, locks = [], queue, taskStatus, taskLabel, st
   // What the autopilot will take, at its position. A stopped flow it resumes by itself does not need a person.
   const position = autopilot?.position && (!flow || ['blocked','completed','discarded'].includes(flow.status)) ? autopilot.position : 0
   if (['approval','waiting-human'].includes(flow?.status) || flow?.status === 'blocked' && !position) return namedStatus(flow.status,true)
+  // Merged by someone while the flow was unfinished: it ends by itself, and says so as soon as it is known.
+  if (flow?.mergedOutside && ['starting','queued','running','advancing','waiting-ci','completed'].includes(flow.status)) return statusOf('merged','Mergeada','ok')
   if (locks.some(lock => lock.state === 'unknown')) return statusOf('uncertain','Estado incierto','warn',true)
   if (queue?.status === 'waiting') return statusOf('queue-waiting','Requiere intervención','warn',true)
   if (position) return statusOf('queued',flowStates.queued + ' · ' + position)

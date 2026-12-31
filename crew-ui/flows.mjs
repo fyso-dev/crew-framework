@@ -9,7 +9,7 @@ import { daguServiceProblem, daguUnavailable, endDagu, newDaguRun, syncDagu, val
 import { daguKind, delegated } from './dagu-external.mjs'
 import { askServer } from './dagu-requests.mjs'
 import { bindBoard, boardView, stageBoard, syncBoard, verifyBoardCiWait, verifyBoardExit, verifyBoardWait } from './flow-board.mjs'
-import { isCiWait, parseCiWait, pollCiWait, verifyCiHead } from './ci-wait.mjs'
+import { ciPullMerged, isCiWait, parseCiWait, pollCiWait, verifyCiHead } from './ci-wait.mjs'
 import { daguComplete, policyFor, stageModel, usesDagu, validHumanResume, verifyFlowCheckpoint, verifyReservedJob, waitingDagu, withTaskClaim } from './flow-policy.mjs'
 import { redact } from './redact.mjs'
 import { developmentRoles, uuidPattern, identityPattern, maxText, modelPattern, readFlowLaunchRecord, readLaunchRecord, writeJson } from './operator.mjs'
@@ -157,6 +157,7 @@ function view(run, current = run.steps[run.step-1].status, eligible = run.retryA
     canAuthorizeRetry:exhausted(run) && run.retryAuthorization?.attemptId !== run.jobId &&
       !retryProblem(run,current,run.retryAllowed,true),
     after:selection(run.after), completionJobs:(run.completionJobs ?? []).map(({agent,session,status,reason,at}) => ({agent,session,status,reason,at})),
+    ...(run.mergedOutside ? {mergedOutside:true} : {}),
     sessionId:run.sessionId, ...(run.factoryRepository ? {factoryRepository:run.factoryRepository} : {}),
     ...(run.pullRequest ? {pullRequest:run.pullRequest} : {}), version:run.version ?? runVersion(run), timeline, canRetry:!retryReason, retryReason, attemptId:run.jobId ?? null, canDiscard:flowDiscardable(run),
     ...(usesDagu(run) ? {dagu:daguView(run.engine === 'dagu' ? run.dagu : null)} : {})}
@@ -1036,7 +1037,10 @@ async function check(state, run) {
       (job.error === issueUnwritable || job.error?.startsWith(issueCopyLost + '. Restore '))) return stop(state,run,job.error,true)
   if (run.ciResume && job?.id === jobId && job.status === 'failed' && !Object.hasOwn(job,'result') &&
       job.nativeId === run.sessionId && job.ciResume?.previousJobId === run.ciResume.previousJobId &&
-      Object.values(ciStopReasons).includes(job.error)) return stop(state,run,job.error)
+      Object.values(ciStopReasons).includes(job.error))
+    // The job that would resume the stage found the pull request closed: merged, the flow is over.
+    return job.error === ciStopReasons.closed && ownPull(run) && await ciPullMerged(run.ciWait) ?
+      endMerged(state,run) : stop(state,run,job.error)
   if (run.grant?.jobId === jobId && job?.id === jobId && job.status === 'failed' &&
       job.error === staleHead && !Object.hasOwn(job,'result') && job.nativeId === run.sessionId &&
       job.target?.session === run.session && job.target.agent === run.steps[run.step-1].agent &&
@@ -1389,6 +1393,9 @@ async function acceptOutput(state,run,receipt) {
   delete run.blockedReport
   let output = outputLines(text)
   const last = output.pop()
+  // Its pull requests were merged while this stage ran: the flow ends here, unless the stage asks a person.
+  if (run.mergedOutside && ![...output,last].some(line => humanRecord.test(line) || /^\s*CREW_APPROVAL_REQUEST\b/.test(line)))
+    return endMerged(state,run)
   // The plan block is data: nothing in it is read as a line of the protocol, and it is not part of the handoff.
   const planned = steps[step-1].plan && last === 'CREW_RESULT: OK' ? splitStagePlan(output) : null
   if (planned?.rest) output = planned.rest
@@ -2061,6 +2068,58 @@ async function completeRun(state,run) {
   return view(run)
 }
 
+// The pull requests of a task were merged outside its flow and nothing is left to do. It ends without another agent: no
+// stage is recorded as passed, no approval as given, and nothing follows it. Under strict policy the evidence the stages
+// owe is not made up: the flow stops and says so. The caller holds the task claim.
+export const mergedOutsideReason = 'El PR se mergeó fuera del flujo'
+
+async function endMerged(state,run) {
+  run.mergedOutside = true
+  delete run.grant; delete run.approval
+  if (run.jobId && await lstat(join(state,'scheduler','pending',run.jobId + '.json')).catch(missing)) {
+    const {cancelJob} = await import('./scheduler.mjs')
+    await cancelJob(state,run.jobId)
+  }
+  if (run.policy?.strict) return stop(state,run,mergedOutsideReason + '. El proyecto pide pruebas de la etapa ' +
+    run.steps[run.step-1].status + ', así que no se da por completada.')
+  if (usesDagu(run)) {
+    await endDagu(state,run)
+    delete run.dagu.pending
+  }
+  record(run,'completed',mergedOutsideReason)
+  Object.assign(run,{status:'completed',reason:mergedOutsideReason,retryAllowed:false,completionJobs:[]})
+  delete run.needsApproval; delete run.ciResume; delete run.humanResume
+  await writeJson(file(state,run.task),run)
+  await rm(pinnedMark(state,run.task),{force:true}).catch(() => {})
+  return view(run)
+}
+
+// A flow that waits for a person, one a person stopped and one that ended are left as they are.
+export const endableFlows = ['starting','queued','running','advancing','waiting-ci','blocked']
+
+/**
+ * Ends the flow of a task whose pull requests are all merged: `closed` now, `marked` to end with the stage an agent is
+ * working on, or `kept` blocked when strict evidence is owed. False when there is nothing to do.
+ */
+export async function closeMergedFlow({state,task,attemptId}) {
+  if (!name(task)) throw Error('Explicit task required')
+  return withTaskClaim(state,task,async () => {
+    const run = await read(file(state,task))
+    if (run?.task !== task || (run.jobId ?? null) !== (attemptId ?? null) || !endableFlows.includes(run.status) ||
+        run.reason?.startsWith(mergedOutsideReason)) return false
+    if (usesDagu(run)) requireService(state,run)
+    try { await requireStopped(state,run) }
+    catch {
+      // An agent works, or may still: it is not touched, and the flow ends with its stage.
+      if (run.mergedOutside) return false
+      run.mergedOutside = true
+      await writeJson(file(state,task),run)
+      return 'marked'
+    }
+    return (await endMerged(state,run)).status === 'completed' ? 'closed' : 'kept'
+  })
+}
+
 async function deferDagu(state,run,reason) {
   if (run.reason !== reason) {
     Object.assign(run,{reason,updatedAt:new Date().toISOString()})
@@ -2192,6 +2251,14 @@ async function ciWaitingRun(state,task) {
   return run
 }
 
+// The pull request the flow was launched for. Another one it waits on says nothing about its own work.
+const ownPull = run => run.board?.type === 'PullRequest' ?
+  String(run.board.ref).toLowerCase() === (run.ciWait.repo + '#' + run.ciWait.pr).toLowerCase() :
+  run.pullRequest === run.ciWait.pr && String(run.factoryRepository).toLowerCase() === run.ciWait.repo.toLowerCase()
+// While a saved result waits for its turn, how often the pull request is looked at again.
+const lookEvery = 60_000
+const looked = new Map()
+
 async function advanceCiWait(state,task,now,ensureDagu) {
   const path = file(state,task)
   const snapshot = await read(path)
@@ -2212,6 +2279,18 @@ async function advanceCiWait(state,task,now,ensureDagu) {
   })
   if (!claimed) return
   const {ciWait:wait} = claimed
+  // Merged while it waits for its turn: there is nothing left to launch it for.
+  const key = join(state,task + ':' + claimed.jobId)
+  if (wait.result && ownPull(claimed) && !(now() < looked.get(key))) {
+    looked.set(key,now() + lookEvery)
+    if (await ciPullMerged(wait)) {
+      await ensureDagu?.()
+      return withTaskClaim(state,task,async () => {
+        const run = await ciWaitingRun(state,task)
+        if (run && JSON.stringify(run) === JSON.stringify(claimed)) await endMerged(state,run)
+      })
+    }
+  }
   if (!wait.result) {
     const result = await pollCiWait(wait,now())
     const recorded = await withTaskClaim(state,task,async () => {
@@ -2221,6 +2300,10 @@ async function advanceCiWait(state,task,now,ensureDagu) {
       delete run.ciWait.poll
       if (result.status === 'pending') run.ciWait.nextCheckMs = result.nextCheckMs
       else {
+        if (result.conclusion === 'MERGED' && ownPull(run)) {
+          await ensureDagu?.()
+          return void await endMerged(state,run)
+        }
         if (Object.hasOwn(ciStopReasons,result.status)) return void await stop(state,run,ciStopReasons[result.status])
         run.ciWait.result = result
         record(run,'ci-result',result.status)

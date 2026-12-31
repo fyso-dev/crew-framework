@@ -1,0 +1,1 @@
+- A flow whose pull requests were merged by hand no longer waits for CI or for its turn: it ends without launching an agent and shows as merged. See [the autopilot](docs/autopilot.md#merge).

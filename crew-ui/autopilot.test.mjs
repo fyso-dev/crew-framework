@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import {acquireLock} from './task-locks.mjs'
+import {ticketStatus} from './ticket-status.mjs'
 import {createHash,randomUUID} from 'node:crypto'
 import {request as httpRequest} from 'node:http'
 import {appendFile,chmod,mkdir,mkdtemp,readFile,readdir,realpath,rm,stat,writeFile} from 'node:fs/promises'
@@ -12,7 +14,7 @@ import {partOf} from './autopilot-parts.mjs'
 import {describe as describeQueue,enqueue,enqueueCli} from './autopilot-enqueue.mjs'
 import {autopilotStatus,buildPrompt,buildUnits,changedNote,checkConfig,checkState,commentBody,createAutopilot,decide,dryRun,ghRunner,kickAutopilot,mark,
   isActive,oneAgentOnly,orderUnits,personStep,plain,readPull,readSwitch,requestContinue,setSwitch,startAutopilot,unblockContext} from './autopilot.mjs'
-import {advanceCiWaits,checkStart,discardFlow,flowViews,retryFlow,saveFlow,startFlow} from './flows.mjs'
+import {closeMergedFlow,advanceCiWaits,checkStart,discardFlow,flowViews,retryFlow,saveFlow,startFlow} from './flows.mjs'
 import {markersPresent} from './human-action-guard.mjs'
 import {createEntry} from './human-action-store.mjs'
 import {writeLaunchRecord} from './operator.mjs'
@@ -206,6 +208,7 @@ function engine(state) {
     retryFlow:async args => { asked.push(['retry',args.task,args.source]); await save(args.task,{...await load(args.task),status:'running',reason:'',jobId:randomUUID()}) },
     discardFlow:async args => { asked.push(['discard',args.task,args.source]); await rm(join(state,'flows',args.task + '.json')) },
     submitJob:async args => { asked.push(['job',args.autopilot,args.scope]); const job = {id:randomUUID(),autopilot:args.autopilot,status:'queued',answer:''}; jobs.push(job); return job },
+    closeMergedFlow:async args => { const done = await closeMergedFlow(args); if (done) asked.push(['merged',args.task,done]); return done },
     listJobs:async () => jobs,
     drainOperatorJobs:async () => {},
   }
@@ -3779,4 +3782,67 @@ test('a block Crew will not retry is restarted on the next pass, and asks a pers
     assert.deepEqual(p.asked.map(item => item[0]).slice(0,then.length),then)
     if (!discards) assert.match((await autopilotStatus(p.state)).needs[0].reason,/Se repite sin avanzar/)
   }
+})
+
+/** The task's flow waits for CI, or whatever `run` says, when a person merges its pull request and the issue closes. */
+async function mergedByPerson(t,run = {},found = {}) {
+  const p = await setup(t,{merge:{app:['main']}})
+  const issue = p.board.card('issue',1,'Dev',{state:'CLOSED'})
+  p.board.pull(5,{state:'MERGED',headRef:'crew/5',createdAt:'2026-05-02T00:30:00Z',mentions:['app#1'],closing:[1],
+    body:'Closes #1',...found})
+  await p.save('app-1',runFile(p.state,'app-1',{status:'waiting-ci',reason:'',prompt:'Autopilot task app-1, repository acme/app.',...run}))
+  return {...p,issue}
+}
+
+test('a person merged the pull request of a flow that waits: it ends, shows as merged and nothing is launched', async t => {
+  const p = await mergedByPerson(t)
+  await p.tick()
+  const run = await p.load('app-1')
+  assert.deepEqual([run.status,run.reason,run.completionJobs],['completed','El PR se mergeó fuera del flujo',[]])
+  assert.equal(ticketStatus({flow:run}).label,'Mergeada')
+  assert.equal(p.issue.status,'Merged')
+  assert.deepEqual((await autopilotStatus(p.state)).waiting,[])
+  p.later(); await p.tick()
+  assert.deepEqual(p.asked.map(item => item[0]),['merged'])
+})
+
+test('with its stage still working the flow is marked once, and shows as merged', async t => {
+  const p = await mergedByPerson(t,{status:'running'})
+  const lock = await acquireLock(p.state,'app-1',process.pid,'session-app-1')
+  await p.tick(); p.later(); await p.tick()
+  await lock.release()
+  const run = await p.load('app-1')
+  assert.deepEqual([run.status,run.mergedOutside,ticketStatus({flow:run}).label],['running',true,'Mergeada'])
+  assert.deepEqual(p.asked,[['merged','app-1','marked']])
+})
+
+for (const [name,found,extra] of [
+  ['another pull request of the task is still open',{},{second:true}],
+  ['its pull request was closed without merging',{state:'CLOSED'},{}]])
+  test('a waiting flow is left alone when ' + name, async t => {
+    const p = await mergedByPerson(t,{},found)
+    if (extra.second) p.board.pull(6,{headRef:'crew/6',createdAt:'2026-05-02T00:30:00Z',mentions:['app#1'],closing:[1],body:'Closes #1'})
+    await p.tick()
+    assert.equal(p.asked.some(item => item[0] === 'merged'),false)
+    assert.notEqual((await p.load('app-1')).status,'completed')
+  })
+
+test('a waiting flow is left alone when the merged one is only a part and the issue stays open', async t => {
+  const p = await partial(t,{},{state:'MERGED'})
+  await p.round('app-1',{status:'waiting-ci',reason:''})
+  await p.tick()
+  assert.equal(p.asked.some(item => item[0] === 'merged'),false)
+  assert.equal((await p.load('app-1')).status,'waiting-ci')
+})
+
+test('a flow that could not be closed is closed by a later pass, also with its card already in Merged', async t => {
+  const p = await mergedByPerson(t)
+  p.issue.status = 'Merged'
+  const close = p.api.closeMergedFlow
+  p.api.closeMergedFlow = async () => { throw Error('Dagu has not ended the run yet') }
+  await p.tick()
+  assert.equal((await p.load('app-1')).status,'waiting-ci')
+  p.api.closeMergedFlow = close
+  p.later(); await p.tick()
+  assert.equal((await p.load('app-1')).status,'completed')
 })
