@@ -341,77 +341,156 @@ function queuedCard(assignee, cards, ticket) {
   return {card,reason}
 }
 
-/** The first ticket of the queue that can start. Each one is started once: repeating it is a person's decision. */
-async function startQueued({config,workspace,state,dryRun,env,start,now,readOpenPulls},data,
-  {cards,runs,skipped,refused,reread,lowDisk,ahead}) {
-  const {flow,queue} = config.tickets
-  // As with pull requests, one whose start failed goes after the others, the oldest failure first.
-  const mark = ticket => 'ticket:' + ticket
-  const rank = ({ticket}) => (data.deferred?.indexOf(mark(ticket)) ?? -1) + 1
-  const openPulls = new Map()
-  let chosen
-  for (const {ticket,repository,brief} of [...queue].sort((a,b) => rank(a) - rank(b))) {
-    const drop = (reason, url) => { skipped.push({ticket,...(url ? {url} : {}),reason:inert(reason)}) }
-    const past = data.tickets?.[ticket]
-    if (past) { drop('la cola ya la inició y ' + startedReasons[past.outcome] + ': repetirla es decisión tuya'); continue }
-    // Whatever already exists for the ticket is somebody's work, and it is never replaced.
-    if (runs.some(run => run.task === ticket)) { drop('ya tiene un flujo en Crew'); continue }
-    if ((await endedRuns(state,ticket)).length) { drop('ya tuvo un flujo en Crew'); continue }
-    if (await taskBusy(state,ticket)) { drop('ya hay una sesión trabajando en ella'); continue }
-    const {card,reason} = queuedCard(config.assignee,cards,ticket)
-    if (reason) { drop(reason,card?.url); continue }
-    const target = await targetOf(workspace,state,ticket,repository)
-    const work = await ownWork(workspace,ticket,repository,target.base)
-    if (work) { drop(work,card.url); continue }
-    // Only a dry run goes past the one that would start.
-    if (ahead) { drop('en cola, detrás de ' + named(ahead),card.url); continue }
-    const fresh = queuedCard(config.assignee,await reread(),ticket)
-    if (fresh.reason || fresh.card.id !== card.id) { drop('la tarjeta cambió mientras se elegía',card.url); continue }
-    // A pull request nobody linked to the card. A list that cannot be read fails the pass: it is not an empty one.
-    if (!openPulls.has(target.repo)) openPulls.set(target.repo,await readOpenPulls(target.repo))
-    const pull = openPulls.get(target.repo).find(pr => pr.head.toLowerCase() === 'feature/' + ticket.toLowerCase() ||
-      [...pr.title.matchAll(ticketKeys)].some(match => match[0].toUpperCase() === ticket))
-    if (pull) { drop('ya tiene el PR abierto ' + pull.url,card.url); continue }
-    const low = await lowDisk()
-    if (low) return low
-    if (dryRun) { chosen = ahead = {result:'started',ticket}; continue }
+const pullMark = (pr, head) => `${pr.repo.toLowerCase()}#${pr.number}@${head}`
+const ticketMark = ticket => 'ticket:' + ticket
 
-    const prompt = await readBrief(workspace,state,brief)
-    const active = {kind:'ticket',ticket,repository,startedAt:new Date(now()).toISOString()}
-    await save(state,statePath(state),{...data,active})
-    let started, refusal, reached = false
-    try {
-      started = await start({workspace,state,ticket,flow,repository,prompt,onWorktree:() => { reached = true },env})
-      // A start can fail after writing its run: one that appeared during this start is followed, never left alone.
-      const ours = reached && started.factoryRepository === repository && !started.pullRequest &&
-        started.createdAt >= active.startedAt
-      // Any other run that was already there is another start's, and the feed does not take it over.
-      if (started.existing && !ours) refusal = 'ya tiene un flujo en Crew'
-      else if (!identity(started)) refusal = started.reason ?? started.stateLabel
-    } catch (error) { refusal = designMessage(error.message,'') || error.message }
-    const others = (data.deferred ?? []).filter(item => item !== mark(ticket))
-    if (refusal === undefined) {
-      data.active = {...active,createdAt:started.createdAt}
-      if (data.deferred) data.deferred = others
-      await save(state,statePath(state),data)
-      return {result:'started',ticket}
-    }
-    // Nothing ran, so the ticket was not started: it holds the feed like a pull request and is tried again.
-    if (reached && !started?.existing && started?.status !== 'in_progress') {
-      data.stuck = {kind:'ticket',ticket,repository,reason:inert(refusal)}
-      data.deferred = [...others,mark(ticket)].slice(-50)
-      await save(state,statePath(state),{...data,active:null})
-      return {result:'failed',ticket,reason:data.stuck.reason,stuck:true}
-    }
-    refused.push({url:card.url,ticket,reason:inert(refusal)})
-    drop('Crew no la inició: ' + refusal,card.url)
-    await save(state,statePath(state),{...data,active:null})
+/**
+ * What starting this queued ticket gives, or nothing to go on with the next. It is started once: repeating it is a
+ * person's decision. `ahead` is what a dry run already found would start.
+ */
+async function tryTicket(turn, {ticket,repository,brief}, ahead) {
+  const {config,workspace,state,dryRun,env,start,now,readOpenPulls,data,cards,runs,skipped,refused,reread,lowDisk,
+    openPulls} = turn
+  const drop = (reason, url) => { skipped.push({ticket,...(url ? {url} : {}),reason:inert(reason)}) }
+  const past = data.tickets?.[ticket]
+  if (past) { drop('la cola ya la inició y ' + startedReasons[past.outcome] + ': repetirla es decisión tuya'); return }
+  // Whatever already exists for the ticket is somebody's work, and it is never replaced.
+  if (runs.some(run => run.task === ticket)) { drop('ya tiene un flujo en Crew'); return }
+  if ((await endedRuns(state,ticket)).length) { drop('ya tuvo un flujo en Crew'); return }
+  if (await taskBusy(state,ticket)) { drop('ya hay una sesión trabajando en ella'); return }
+  const {card,reason} = queuedCard(config.assignee,cards,ticket)
+  if (reason) { drop(reason,card?.url); return }
+  const target = await targetOf(workspace,state,ticket,repository)
+  const work = await ownWork(workspace,ticket,repository,target.base)
+  if (work) { drop(work,card.url); return }
+  // Only a dry run goes past the one that would start.
+  if (ahead) { drop('en cola, detrás de ' + named(ahead),card.url); return }
+  const fresh = queuedCard(config.assignee,await reread(),ticket)
+  if (fresh.reason || fresh.card.id !== card.id) { drop('la tarjeta cambió mientras se elegía',card.url); return }
+  // A pull request nobody linked to the card. A list that cannot be read fails the pass: it is not an empty one.
+  if (!openPulls.has(target.repo)) openPulls.set(target.repo,await readOpenPulls(target.repo))
+  const pull = openPulls.get(target.repo).find(pr => pr.head.toLowerCase() === 'feature/' + ticket.toLowerCase() ||
+    [...pr.title.matchAll(ticketKeys)].some(match => match[0].toUpperCase() === ticket))
+  if (pull) { drop('ya tiene el PR abierto ' + pull.url,card.url); return }
+  const low = await lowDisk()
+  if (low) return low
+  if (dryRun) return {result:'started',ticket}
+
+  const prompt = await readBrief(workspace,state,brief)
+  const active = {kind:'ticket',ticket,repository,startedAt:new Date(now()).toISOString()}
+  await save(state,statePath(state),{...data,active})
+  let started, refusal, reached = false
+  try {
+    started = await start({workspace,state,ticket,flow:config.tickets.flow,repository,prompt,
+      onWorktree:() => { reached = true },env})
+    // A start can fail after writing its run: one that appeared during this start is followed, never left alone.
+    const ours = reached && started.factoryRepository === repository && !started.pullRequest &&
+      started.createdAt >= active.startedAt
+    // Any other run that was already there is another start's, and the feed does not take it over.
+    if (started.existing && !ours) refusal = 'ya tiene un flujo en Crew'
+    else if (!identity(started)) refusal = started.reason ?? started.stateLabel
+  } catch (error) { refusal = designMessage(error.message,'') || error.message }
+  const others = (data.deferred ?? []).filter(item => item !== ticketMark(ticket))
+  if (refusal === undefined) {
+    data.active = {...active,createdAt:started.createdAt}
+    if (data.deferred) data.deferred = others
+    await save(state,statePath(state),data)
+    return {result:'started',ticket}
   }
-  return chosen
+  // Nothing ran, so the ticket was not started: it holds the feed like a pull request and is tried again.
+  if (reached && !started?.existing && started?.status !== 'in_progress') {
+    data.stuck = {kind:'ticket',ticket,repository,reason:inert(refusal)}
+    data.deferred = [...others,ticketMark(ticket)].slice(-50)
+    await save(state,statePath(state),{...data,active:null})
+    return {result:'failed',ticket,reason:data.stuck.reason,stuck:true}
+  }
+  refused.push({url:card.url,ticket,reason:inert(refusal)})
+  drop('Crew no la inició: ' + refusal,card.url)
+  await save(state,statePath(state),{...data,active:null})
+}
+
+/** What starting the validation of this pull request gives, or nothing to go on with the next. */
+async function tryPull(turn, {card,pr}) {
+  const {config,workspace,state,dryRun,env,start,now,readPullRequest,data,runs,skipped,refused,reread,lowDisk,
+    repositories,seen} = turn
+  const key = `${pr.repo.toLowerCase()}#${pr.number}`
+  if (seen.has(key)) return
+  seen.add(key)
+  const drop = reason => { skipped.push({url:pr.url,reason:inert(reason)}) }
+  const handled = head => data.handled[key]?.head === head && handledReasons[data.handled[key].outcome]
+  const closed = pull => pull.state === 'MERGED' ? 'ya está fusionado' : pull.state !== 'OPEN' ? 'está cerrado'
+    : pull.draft ? 'es un borrador' : pull.crossRepository ? 'viene de un fork' : ''
+  const repository = repositories.get(pr.repo.toLowerCase())
+  const early = closed(pr) || (!repository && 'su repositorio no está en .crew/pr-feed.json') || handled(pr.head)
+  if (early) { drop(early); return }
+
+  const reference = {repo:pr.repo,number:pr.number,key}
+  const found = await readPullRequest(reference)
+  const keys = [...new Set([...(found.headBranch ?? '').matchAll(ticketKeys),...(found.title ?? '').matchAll(ticketKeys)]
+    .map(match => match[0].toUpperCase()))]
+  if (closed(found) || handled(found.head)) { drop(closed(found) || handled(found.head)); return }
+  if (keys.length !== 1) {
+    drop(keys.length ? 'la rama y el título nombran varias tareas: ' + keys.join(', ')
+      : 'ni la rama ni el título nombran una tarea ETP')
+    return
+  }
+  const ticket = keys[0]
+  const prior = runs.find(run => run.task === ticket)
+  if (prior && unfinished(prior)) { drop(ticket + ' ya tiene un flujo sin terminar'); return }
+
+  // A person may have validated this head with `crew start --pull-request`, and that is not repeated either.
+  const byHand = prior ? await factoryRecord(state,prior,pr.repo,pr.number) : {}
+  if (byHand.validated === found.head) {
+    data.handled[key] = {head:found.head,outcome:byHand.pushed ? 'published' : 'validated',runId:identity(prior),
+      at:new Date(now()).toISOString()}
+    drop(handled(found.head))
+    return
+  }
+
+  const fresh = (await reread()).find(item => item.id === card.id)
+  if (!fresh || fresh.status !== card.status || !fresh.prs.some(item => item.url === pr.url)) {
+    drop('la tarjeta cambió mientras se elegía')
+    return
+  }
+  const again = await readPullRequest(reference)
+  if (again.head !== found.head || closed(again)) { drop('el PR cambió mientras se elegía'); return }
+
+  const low = await lowDisk()
+  if (low) return low
+  const pullRequest = {repository:pr.repo,number:pr.number,url:pullUrl(pr.repo,pr.number)}
+  if (dryRun) return {result:'started',pullRequest,ticket}
+  // The intent comes first: if the process dies during the start, the next pass looks for its run.
+  const active = {repository:pr.repo,number:pr.number,head:found.head,ticket,startedAt:new Date(now()).toISOString(),
+    ...(prior ? {previous:identity(prior)} : {})}
+  await save(state,statePath(state),{...data,active})
+  let started, refusal, reached = false
+  try {
+    started = await start({workspace,state,ticket,flow:config.flow,repository,pullRequest:pr.number,
+      replaceCompleted:true,onWorktree:() => { reached = true },env})
+    // Without a run, as when the worktree could not be created, nothing started.
+    if (!identity(started) || identity(started) === active.previous) refusal = started.reason ?? started.stateLabel
+  } catch (error) { refusal = designMessage(error.message,'') || error.message }
+  const others = (data.deferred ?? []).filter(item => item !== pullMark(pr,found.head))
+  if (refusal !== undefined && reached) {
+    data.stuck = {repository:pr.repo,number:pr.number,head:found.head,ticket,reason:inert(refusal)}
+    data.deferred = [...others,pullMark(pr,found.head)].slice(-50)
+    await save(state,statePath(state),{...data,active:null})
+    return {result:'failed',pullRequest,ticket,reason:data.stuck.reason,stuck:true}
+  }
+  if (refusal !== undefined) {
+    refused.push({url:pr.url,reason:inert(refusal)})
+    drop('Crew no lo inició: ' + refusal)
+    await save(state,statePath(state),{...data,active:null})
+    return
+  }
+  data.active = {...active,runId:identity(started)}
+  if (data.deferred) data.deferred = others
+  await save(state,statePath(state),data)
+  return {result:'started',pullRequest,ticket}
 }
 
 async function selectAndStart(input,data,runs,skipped) {
-  const {config,workspace,state,dryRun,env,readBoard,readPullRequest,start,now,freeBytes} = input
+  const {config,workspace,dryRun,readBoard,freeBytes} = input
   const repositories = new Map(Object.entries(config.repositories).map(([name,target]) => [name.toLowerCase(),target]))
   const assignee = config.assignee.toLowerCase()
   const eligible = card => card?.type === 'Issue' && config.statuses.includes(card.status) && card.assignees.includes(assignee)
@@ -426,7 +505,7 @@ async function selectAndStart(input,data,runs,skipped) {
     delete data.stuck
   }
   const seen = new Set(), refused = []
-  let second, chosen
+  let second
   // The owner or the author can act while the pass reads, so the board is read again before the first start. It costs
   // many requests, and a refusal is quick enough for later cards to use that read.
   const reread = async () => (second ??= (await readBoard(config)).filter(eligible))
@@ -437,91 +516,23 @@ async function selectAndStart(input,data,runs,skipped) {
     return {result:'needs-person',
       reason:`hay menos de ${minimum} GB libres en el volumen de worktrees, así que no se inicia nada: libera espacio`}
   }
-  // One whose start failed goes after the others, the oldest failure first: its ticket alone may be broken, and a pass
-  // makes one start, so it would keep every other one waiting.
-  const mark = (pr, head) => `${pr.repo.toLowerCase()}#${pr.number}@${head}`
-  const rank = ({pr}) => (data.deferred?.indexOf(mark(pr,pr.head)) ?? -1) + 1
-  const candidates = cards.flatMap(card => card.prs.map(pr => ({card,pr}))).sort((a,b) => rank(a) - rank(b))
-  for (const {card,pr} of candidates) {
-    const key = `${pr.repo.toLowerCase()}#${pr.number}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    const drop = reason => { skipped.push({url:pr.url,reason:inert(reason)}) }
-    const handled = head => data.handled[key]?.head === head && handledReasons[data.handled[key].outcome]
-    const closed = pull => pull.state === 'MERGED' ? 'ya está fusionado' : pull.state !== 'OPEN' ? 'está cerrado'
-      : pull.draft ? 'es un borrador' : pull.crossRepository ? 'viene de un fork' : ''
-    const repository = repositories.get(pr.repo.toLowerCase())
-    const early = closed(pr) || (!repository && 'su repositorio no está en .crew/pr-feed.json') || handled(pr.head)
-    if (early) { drop(early); continue }
-
-    const reference = {repo:pr.repo,number:pr.number,key}
-    const found = await readPullRequest(reference)
-    const keys = [...new Set([...(found.headBranch ?? '').matchAll(ticketKeys),...(found.title ?? '').matchAll(ticketKeys)]
-      .map(match => match[0].toUpperCase()))]
-    if (closed(found) || handled(found.head)) { drop(closed(found) || handled(found.head)); continue }
-    if (keys.length !== 1) {
-      drop(keys.length ? 'la rama y el título nombran varias tareas: ' + keys.join(', ')
-        : 'ni la rama ni el título nombran una tarea ETP')
-      continue
-    }
-    const ticket = keys[0]
-    const prior = runs.find(run => run.task === ticket)
-    if (prior && unfinished(prior)) { drop(ticket + ' ya tiene un flujo sin terminar'); continue }
-
-    // A person may have validated this head with `crew start --pull-request`, and that is not repeated either.
-    const byHand = prior ? await factoryRecord(state,prior,pr.repo,pr.number) : {}
-    if (byHand.validated === found.head) {
-      data.handled[key] = {head:found.head,outcome:byHand.pushed ? 'published' : 'validated',runId:identity(prior),
-        at:new Date(now()).toISOString()}
-      drop(handled(found.head))
-      continue
-    }
-
-    const fresh = (await reread()).find(item => item.id === card.id)
-    if (!fresh || fresh.status !== card.status || !fresh.prs.some(item => item.url === pr.url)) {
-      drop('la tarjeta cambió mientras se elegía')
-      continue
-    }
-    const again = await readPullRequest(reference)
-    if (again.head !== found.head || closed(again)) { drop('el PR cambió mientras se elegía'); continue }
-
-    const low = await lowDisk()
-    if (low) return low
-    const pullRequest = {repository:pr.repo,number:pr.number,url:pullUrl(pr.repo,pr.number)}
-    if (dryRun) { chosen = {result:'started',pullRequest,ticket}; break }
-    // The intent comes first: if the process dies during the start, the next pass looks for its run.
-    const active = {repository:pr.repo,number:pr.number,head:found.head,ticket,startedAt:new Date(now()).toISOString(),
-      ...(prior ? {previous:identity(prior)} : {})}
-    await save(state,statePath(state),{...data,active})
-    let started, refusal, reached = false
-    try {
-      started = await start({workspace,state,ticket,flow:config.flow,repository,pullRequest:pr.number,
-        replaceCompleted:true,onWorktree:() => { reached = true },env})
-      // Without a run, as when the worktree could not be created, nothing started.
-      if (!identity(started) || identity(started) === active.previous) refusal = started.reason ?? started.stateLabel
-    } catch (error) { refusal = designMessage(error.message,'') || error.message }
-    const others = (data.deferred ?? []).filter(item => item !== mark(pr,found.head))
-    if (refusal !== undefined && reached) {
-      data.stuck = {repository:pr.repo,number:pr.number,head:found.head,ticket,reason:inert(refusal)}
-      data.deferred = [...others,mark(pr,found.head)].slice(-50)
-      await save(state,statePath(state),{...data,active:null})
-      return {result:'failed',pullRequest,ticket,reason:data.stuck.reason,stuck:true}
-    }
-    if (refusal !== undefined) {
-      refused.push({url:pr.url,reason:inert(refusal)})
-      drop('Crew no lo inició: ' + refusal)
-      await save(state,statePath(state),{...data,active:null})
-      continue
-    }
-    data.active = {...active,runId:identity(started)}
-    if (data.deferred) data.deferred = others
-    await save(state,statePath(state),data)
-    return {result:'started',pullRequest,ticket}
+  // One whose start failed goes after every other pull request and ticket, the oldest failure first: it may be the only
+  // broken one, and a pass makes one start, so it would keep the others waiting.
+  const rank = ({mark}) => (data.deferred?.indexOf(mark) ?? -1) + 1
+  const pulls = cards.flatMap(card => card.prs.map(pr => ({card,pr,mark:pullMark(pr,pr.head)})))
+  const queue = (config.tickets?.queue ?? []).map(entry => ({entry,mark:ticketMark(entry.ticket)}))
+  const turn = {...input,data,cards,runs,skipped,refused,reread,lowDisk,repositories,seen,openPulls:new Map()}
+  let chosen
+  // The sort is stable: pull requests go before tickets, and each keep their own order.
+  for (const candidate of [...pulls,...queue].sort((a,b) => rank(a) - rank(b))) {
+    // Past the one that would start, a dry run only explains the queue.
+    if (chosen && !candidate.entry) continue
+    const result = candidate.entry ? await tryTicket(turn,candidate.entry,chosen) : await tryPull(turn,candidate)
+    if (!result) continue
+    if (!dryRun || result.result !== 'started') return result
+    chosen = result
   }
-  // The queue comes after every pull request.
-  const queued = config.tickets &&
-    await startQueued(input,data,{cards,runs,skipped,refused,reread,lowDisk,ahead:chosen})
-  if (chosen || queued) return chosen || queued
+  if (chosen) return chosen
   return refused.length ? {result:'refused',count:refused.length,reason:refused[0].reason,refused}
     : {result:'nothing',...(config.tickets ? {queue:true} : {})}
 }

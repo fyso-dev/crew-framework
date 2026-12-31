@@ -433,8 +433,8 @@ test('a ticket that alone cannot get a worktree does not keep the others waiting
   await worktreeCommand(root)
   for (const ticket of ['ETP-7','ETP-8']) await writeFile(join(root,'broken-' + ticket),'')
   const source = github([{prs:[{number:7}]},{prs:[{number:8}]}])
-  const pass = async () => {
-    const done = await runFeed({workspace:root,state,...source,notify:() => true})
+  const pass = async (extra = {}) => {
+    const done = await runFeed({workspace:root,state,...source,notify:() => true,...extra})
     return [done.result,done.ticket,done.news.length]
   }
   // One start per pass, the oldest failure first, and each failure told once although they alternate.
@@ -443,8 +443,17 @@ test('a ticket that alone cannot get a worktree does not keep the others waiting
   // One that never failed goes before both, although it is last on the board.
   source.board.push(...github([{prs:[{number:9}]}]).board.map(card => ({...card,id:'card-9',position:9})))
   assert.deepEqual(await pass(),['started','ETP-9',0])
+  // A queued ticket that never failed goes before them too.
+  await writeFile(join(state,'pr-feed.json'),
+    JSON.stringify({...settings,tickets:{flow:'validate',queue:[queued('ETP-20')]}}))
+  await mkdir(join(state,'pr-feed','briefs'),{recursive:true})
+  await writeFile(join(root,queued('ETP-20').brief),'Build it')
+  source.board.push(...github([{ticket:'ETP-20'}]).board.map(card => ({...card,id:'card-20'})))
+  const run = join(state,'flows','ETP-9.json')
+  await writeFile(run,JSON.stringify({...JSON.parse(await readFile(run,'utf8')),status:'completed'}))
+  assert.deepEqual((await pass({readOpenPulls:async () => []})).slice(0,2),['started','ETP-20'])
   const attempts = await readFile(join(root,'attempts'),'utf8')
-  assert.deepEqual(attempts.trim().split('\n'),['ETP-7','ETP-8','ETP-7','ETP-8','ETP-9'])
+  assert.deepEqual(attempts.trim().split('\n'),['ETP-7','ETP-8','ETP-7','ETP-8','ETP-9','ETP-20'])
 })
 
 test('the queue starts listed tickets one at a time, waits for a person, moves past a failure and replaces nothing', async t => {

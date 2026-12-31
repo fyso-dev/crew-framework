@@ -40,7 +40,7 @@ A pass checks these settings before it reads GitHub and fails if `flow` does not
 - `flow` needs exactly one Factory stage.
 - `minFreeGb` is optional. With less free space (in GiB) on the volume of `worktrees/`, nothing starts, pull request validations included, and you are told once.
 
-The queue comes after every pull request. A ticket starts only if one card that names it is assigned to you, in a configured column, open and without an open pull request; a card with an open one is followed as a pull request. The card is the one whose title names the ticket, or else the one whose body names only it. A ticket is also skipped, with the reason:
+The queue comes after every pull request, except one [whose start failed](#when-a-start-does-not-happen). A ticket starts only if one card that names it is assigned to you, in a configured column, open and without an open pull request; a card with an open one is followed as a pull request. The card is the one whose title names the ticket, or else the one whose body names only it. A ticket is also skipped, with the reason:
 
 - if all the pull requests of its card are merged;
 - if it has or had a flow, or a session is working on it: nothing is replaced;
@@ -79,7 +79,7 @@ The same applies to pull requests and to queued tickets.
 
 - Crew refuses it before touching the worktree: the pass says why and tries the next one. If every one is refused, the result is `refused`, with their number and the first reason.
 - It fails while creating the worktree or later: the pass stops with `failed` and exit code 1. Until this is resolved, later passes start nothing and report `needs-person`, so one broken machine does not leave a partial worktree per pull request or use up the queue. It is resolved once the ticket worktree is usable or there is none, or what it was for moves on: the pull request gets new commits or leaves the configured columns, or the ticket can no longer start or is taken off the queue. A failure that left no worktree behind is therefore tried again on the next pass.
-- A pull request whose start failed this way goes after all the others until it starts or gets new commits, and a ticket after the other tickets until it starts, the oldest failure first. One ticket that cannot get a worktree does not keep the rest waiting. Each pass still makes one start and stops at its first such failure.
+- A pull request or ticket whose start failed this way goes after every other pull request and ticket until it starts, or the pull request gets new commits, the oldest failure first. One ticket that cannot get a worktree does not keep the rest waiting. Each pass still makes one start and stops at its first such failure.
 
 A head is handled once: validated, corrected and published by Crew, or rejected by you (you discarded its run). A head that a run you started with `crew start --pull-request` validated or published counts too, while that run is the ticket's current one. New commits make it eligible again. `.crew/pr-feed/state.json` keeps this; delete it only to start over.
 
