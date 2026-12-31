@@ -40,6 +40,7 @@
     "docs/launch-adapters.md",
     "docs/scheduled-tasks.md",
     "docs/human-actions.md",
+    "docs/authorizations.md",
     "docs/hosted.md",
     "docs/flows.md",
     "docs/implementing-flows.md",

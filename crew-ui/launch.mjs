@@ -119,11 +119,18 @@ async function liveLogSize(state) {
 // splits the list after a ")" inside a path, even an escaped one, and drops the rule. Each becomes "?", any one character.
 const literal = path => path.replace(/[\\*?[\]]/g,'\\$&').replace(/[()]/g,'?')
 
+async function gatesAuthorization(state) {
+  const {readWorkflow} = await import('./task-status.mjs')
+  return Boolean((await readWorkflow(state)).flowPolicy?.authorization)
+}
+
 // File tool rules for the files that decide what a stage may run, so an agent cannot widen its own list with them.
 // They do not bind a command, which can write anywhere the user account can.
 export async function protectedRules(state) {
   const real = await realpath(state)
-  return [...new Set([resolve(state),real])].flatMap(root => ['workflow.json','flows.json','factory.json','flows/**','autopilot.json','autopilot/**'].map(name =>
+  // With the authorization gate, only the owner's command writes the rows that open it.
+  const ledger = await gatesAuthorization(state) ? ['board-state.md','board-state-archive.md'] : []
+  return [...new Set([resolve(state),real])].flatMap(root => ['workflow.json','flows.json','factory.json','flows/**','autopilot.json','autopilot/**',...ledger].map(name =>
     'Edit(/' + join(literal(root),name) + ')'))
 }
 
@@ -281,7 +288,7 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
     // A later stage reads Crew's copy of the plan when it does not fit its prompt, also from a worktree outside it.
     const allowed = [...sessionTools,...commands.map(command => 'Bash(' + command + ':*)'),
       ...(planFile ? ['Read(/' + literal(planFile) + ')'] : [])]
-    const denied = agentCommands.length || ownTask.configured ?await protectedRules(state) : []
+    const denied = agentCommands.length || ownTask.configured || await gatesAuthorization(state) ? await protectedRules(state) : []
     // Stewards also carry a fixed read-only command allow list; acceptEdits stays, nothing is bypassed.
     const claude = [claudeBinary(env), '-p', '--model', model, '--permission-mode', 'acceptEdits', '--mcp-config', config,
       ...(boardReview ? ['--tools', '', '--strict-mcp-config'] : []), '--allowedTools', ...allowed, ...(denied.length ? ['--disallowedTools', ...denied] : []), ...(steward ? ['--settings', JSON.stringify(stewardSettings())] : []), ...(prepared?.flags ?? []), ...(resume ? ['--resume', id] : ['--session-id', id])]

@@ -436,6 +436,10 @@ When the configured rejection return limit is exhausted, inspect the blocked att
 
 The exception permits one retry of the same stage. It preserves the return count, CI requirements and evidence rules. It does not enqueue a job. Check the `retry-authorized` timeline event and the current attempt before separately confirming the retry in Flows or through `crew_retry_flow`. The owner may decline to proceed.
 
+## Owner authorization before a stage
+
+`flowPolicy.authorization` stops a flow before a stage until the owner has authorized the task and its repositories. See [authorizations](authorizations.md).
+
 ## Human approval for one action
 
 Set `flowPolicy.approvalActions` in the project's `.crew/workflow.json` to opt in. The default is an empty array. This option also works when `strict` is false. Each identifier must be unique, start with a lowercase letter and contain only lowercase letters, digits, underscores and hyphens (64 characters maximum). Use exact identifiers, for example `["publish","force-push","jira-transition"]`. There are no wildcards or aliases. A grant to publish does not authorize a merge. Merge requires the explicit `merge` action in the list, a separate human decision and permission under the project's own rules.
