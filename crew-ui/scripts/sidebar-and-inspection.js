@@ -156,18 +156,92 @@ function renderInspectionRepository(repo) {
     ['HEAD local',inspectionSha(repo.head)],
   ],repo.action,repo.reason ? [repo.reason] : []);
 }
-function renderDiffPatch(patch) {
-  const frame = element('pre',undefined,'branch-diff-patch');
-  frame.tabIndex = 0;
-  frame.setAttribute('aria-label','Diff unificado');
-  const code = element('code');
-  const lines = patch.replace(/\n$/,'').split('\n');
-  for (const line of lines) {
-    const kind = line.startsWith('diff --git ') || line.startsWith('+++ ') || line.startsWith('--- ') ? 'file'
-      : line.startsWith('@@') ? 'hunk' : line.startsWith('+') ? 'added' : line.startsWith('-') ? 'removed' : 'context';
-    code.append(element('span',line,'branch-diff-' + kind));
+function branchDiffPath(line) {
+  const value = line.slice(4).split('\t',1)[0];
+  if (value === '/dev/null') return '';
+  if (value.startsWith('"') && value.endsWith('"')) {
+    try { return JSON.parse(value).replace(/^[ab]\//,''); } catch { /* Git may use octal escapes. */ }
   }
-  frame.append(code);
+  return value.replace(/^[ab]\//,'');
+}
+
+function branchDiffFiles(patch) {
+  const files = [];
+  let file, hunk, before, after;
+  for (const line of patch.replace(/\n$/,'').split('\n')) {
+    if (line.startsWith('diff --git ') || line === 'Archivo con credenciales omitido.') {
+      const hidden = !line.startsWith('diff --git ');
+      file = {path:hidden ? 'Archivo protegido' : (line.split(' b/').at(-1) || 'Archivo'),
+        added:0, removed:0, rows:[], note:hidden ? line : ''};
+      files.push(file);
+      hunk = false;
+      continue;
+    }
+    if (!file) {
+      file = {path:'Diff',added:0,removed:0,rows:[],note:''};
+      files.push(file);
+    }
+    const range = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    if (range) {
+      [,before,after] = range.map(Number);
+      hunk = true;
+      file.rows.push({kind:'hunk',text:line});
+    } else if (!hunk && /^(?:---|\+\+\+) /.test(line)) {
+      const path = branchDiffPath(line);
+      if (path) file.path = path;
+    } else if (hunk && line.startsWith('+')) {
+      file.added++;
+      file.rows.push({kind:'added',after:after++,sign:'+',text:line.slice(1)});
+    } else if (hunk && line.startsWith('-')) {
+      file.removed++;
+      file.rows.push({kind:'removed',before:before++,sign:'−',text:line.slice(1)});
+    } else if (hunk && line.startsWith(' ')) {
+      file.rows.push({kind:'context',before:before++,after:after++,text:line.slice(1)});
+    } else if (line.startsWith('\\ ')) {
+      file.rows.push({kind:'note',text:line.slice(2)});
+    } else if (/^Binary files |^GIT binary patch/.test(line)) {
+      file.note = 'Archivo binario modificado.';
+    } else if (/^(?:new file mode|deleted file mode|old mode|new mode) /.test(line)) {
+      file.rows.push({kind:'note',text:line});
+    }
+  }
+  return files;
+}
+
+function branchDiffCounts(added,removed) {
+  const counts = element('span',undefined,'branch-diff-counts');
+  if (added) counts.append(element('span','+' + added,'branch-diff-positive'));
+  if (removed) counts.append(element('span','−' + removed,'branch-diff-negative'));
+  return counts;
+}
+
+function renderDiffFile(file) {
+  const frame = element('details',undefined,'branch-diff-file');
+  frame.open = true;
+  const heading = element('summary',undefined,'branch-diff-file-header');
+  heading.append(element('code',file.path),branchDiffCounts(file.added,file.removed));
+  frame.append(heading);
+  if (file.note) frame.append(element('p',file.note,'branch-diff-file-note'));
+  if (!file.rows.length) return frame;
+  const scroll = element('div',undefined,'branch-diff-patch');
+  scroll.tabIndex = 0;
+  scroll.setAttribute('role','region');
+  scroll.setAttribute('aria-label','Diff de ' + file.path);
+  const lines = element('div',undefined,'branch-diff-lines');
+  for (const row of file.rows) {
+    const line = element('div',undefined,'branch-diff-line branch-diff-' + row.kind);
+    if (row.kind === 'hunk' || row.kind === 'note') line.append(element('code',row.text));
+    else {
+      const before = element('span',row.before === undefined ? '' : String(row.before),'branch-diff-gutter');
+      const after = element('span',row.after === undefined ? '' : String(row.after),'branch-diff-gutter');
+      if (row.before !== undefined) before.setAttribute('aria-label','Antes, línea ' + row.before);
+      if (row.after !== undefined) after.setAttribute('aria-label','Después, línea ' + row.after);
+      line.append(before,after,element('span',row.sign ?? '','branch-diff-sign'),element('code',row.text));
+    }
+    lines.append(line);
+  }
+  scroll.append(lines);
+  frame.append(scroll);
   return frame;
 }
 
@@ -182,36 +256,45 @@ function renderBranchDiff(repositories, current) {
     repo.append(option);
   }
   repoLabel.append(repo);
-  const viewLabel = element('label','Cambios');
-  const view = element('select');
-  for (const [key, label] of [['committed','Commits de la rama'],['local','Sin commit']]) {
-    const option = element('option',label);
-    option.value = key;
-    view.append(option);
-  }
-  viewLabel.append(view);
-  toolbar.append(repoLabel,viewLabel);
+  const modes = element('div',undefined,'branch-diff-modes');
+  modes.setAttribute('role','group');
+  modes.setAttribute('aria-label','Cambios');
+  const choices = [['committed','Commits de la rama'],['local','Sin commit']].map(([mode,label]) => {
+    const button = element('button',label,'branch-diff-mode');
+    button.type = 'button';
+    modes.append(button);
+    return {mode,button};
+  });
+  toolbar.append(repoLabel,modes);
   const body = element('div',undefined,'branch-diff-content');
   const defaultMode = entry => !entry.committed?.patch && (entry.local?.patch || entry.local?.untracked?.length) ? 'local' : 'committed';
   const entry = repositories.find(item => item.id === current.diffRepo) ??
     repositories.find(item => item.committed?.patch || item.local?.patch || item.local?.untracked?.length) ??
     repositories.find(item => item.status === 'ready') ?? repositories[0];
   repo.value = entry.id;
-  view.value = current.diffMode ?? defaultMode(entry);
+  let mode = current.diffMode ?? defaultMode(entry);
   const draw = () => {
     const selected = repositories.find(item => item.id === repo.value) ?? entry;
-    const mode = view.value === 'local' ? 'local' : 'committed';
     current.diffRepo = selected.id;
     current.diffMode = mode;
+    for (const choice of choices) choice.button.setAttribute('aria-pressed',String(choice.mode === mode));
     const diff = selected[mode];
+    const files = diff?.patch ? branchDiffFiles(diff.patch) : [];
+    const bar = element('div',undefined,'branch-diff-overview');
     const comparison = element('p',undefined,'branch-diff-comparison');
     comparison.append(element('code',mode === 'local' ? 'HEAD' : selected.base ?? 'Base sin definir'),
       ' → ',element('code',mode === 'local' ? 'Worktree' : selected.branch ?? 'HEAD'));
-    const content = [comparison];
+    bar.append(comparison);
+    if (files.length) {
+      const stats = element('span',files.length + (files.length === 1 ? ' archivo' : ' archivos'),'branch-diff-stats');
+      stats.append(branchDiffCounts(files.reduce((count,file) => count + file.added,0),files.reduce((count,file) => count + file.removed,0)));
+      bar.append(stats);
+    }
+    const content = [bar];
     if (selected.reason) content.push(element('p',selected.reason,'muted'));
     if (diff?.truncated) content.push(element('p','El diff supera el límite de vista y se muestra parcialmente.','branch-diff-truncated'));
-    if (diff?.patch) content.push(renderDiffPatch(diff.patch));
-    else if (diff?.patch === '' && !diff.truncated) content.push(element('p',mode === 'local' ? 'Sin cambios locales en archivos versionados.' : 'Sin cambios en la rama respecto de la base.'));
+    if (files.length) content.push(...files.map(renderDiffFile));
+    else if (diff?.patch === '' && !diff.truncated) content.push(element('p',mode === 'local' ? 'Sin cambios locales en archivos versionados.' : 'Sin cambios en la rama respecto de la base.','branch-diff-empty'));
     else if (!selected.reason && !diff?.truncated) content.push(element('p','No se pudo obtener este diff.'));
     if (mode === 'local' && diff?.untracked?.length) {
       const list = element('ul');
@@ -220,18 +303,21 @@ function renderBranchDiff(repositories, current) {
         item.append(element('code',path));
         return item;
       }));
-      const extra = element('details',undefined,'branch-diff-untracked');
-      extra.append(element('summary','Archivos sin seguimiento (' + diff.untracked.length + (diff.untrackedTruncated ? '+' : '') + ')'),list);
+      const extra = element('details',undefined,'branch-diff-file branch-diff-untracked');
+      extra.append(element('summary','Archivos sin seguimiento (' + diff.untracked.length + (diff.untrackedTruncated ? '+' : '') + ')','branch-diff-file-header'),list);
       content.push(extra);
     }
     body.replaceChildren(...content);
   };
   repo.onchange = () => {
     const selected = repositories.find(item => item.id === repo.value);
-    if (selected) view.value = defaultMode(selected);
+    if (selected) mode = defaultMode(selected);
     draw();
   };
-  view.onchange = draw;
+  for (const choice of choices) choice.button.onclick = () => {
+    mode = choice.mode;
+    draw();
+  };
   panel.append(toolbar,body);
   draw();
   return panel;
