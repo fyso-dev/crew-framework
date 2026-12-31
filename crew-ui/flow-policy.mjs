@@ -7,6 +7,7 @@ import { askServer } from './dagu-requests.mjs'
 import { validDaguIdentity, verifyDagu } from './dagu.mjs'
 import { uuidPattern } from './operator.mjs'
 import { acquireLock, classifyLock } from './task-locks.mjs'
+import { followsPlan } from './stage-plan.mjs'
 
 export const canonicalTask = session => session.replace(/^(.+-\d+)-(dev|review|qa|doc)$/i, '$1')
 
@@ -107,6 +108,13 @@ export async function stageCommands(state, job) {
   if (job.flow !== true || job.completion || ['supervisor','operator','crew-steward'].includes(job.target.agent)) return []
   const run = await reservation(state,job.origin?.session)
   return run.steps[run.step-1].interactive ? [] : parseAgentCommands(run.policy?.agentCommands)
+}
+
+/** Crew's copy of the plan, for a reserved stage that comes after the plan stage: it may have to read it. */
+export async function stagePlanFile(state, job) {
+  if (job.flow !== true || job.completion) return undefined
+  const run = await reservation(state,job.origin?.session)
+  return followsPlan(run) && run.stagePlan ? run.stagePlan.path : undefined
 }
 
 /** The program of a reserved stage: undefined for a Claude session, 'factory' for the Crew Factory core. */

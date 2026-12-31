@@ -9,7 +9,7 @@ import { mkdir, open, readFile, realpath, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { assertStandalone, guardsSession, policyFor, stageCommands, stageEngine, verifyClaimedResume, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
+import { assertStandalone, guardsSession, policyFor, stageCommands, stageEngine, stagePlanFile, verifyClaimedResume, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
 import { capacity, wipConfig } from '../tools/wip.mjs'
 import { agentContext } from '../tools/agent-context.mjs'
 import { goalHeader, goalInput, projectGoal } from '../tools/project-goal.mjs'
@@ -77,8 +77,9 @@ export async function launch(options) {
   const {state, ticket, flow, flowJob, agent, model, resume, newSessionId} = options
   const policy = await policyFor(state)
   const trustedSupervisor = options.trustedSupervisor === true && agent === 'supervisor' && !flow && !resume && options.adapter?.id === 'generic'
-  // Only a reserved flow stage sets agentCommands and engine: what a caller passes is replaced.
-  const start = (priorLaunch, agentCommands = [], engine) => launchSession({...options,trustedSupervisor,priorLaunch,agentCommands,engine})
+  // Only a reserved flow stage sets agentCommands, engine and planFile: what a caller passes is replaced.
+  const start = (priorLaunch, agentCommands = [], engine, planFile) =>
+    launchSession({...options,trustedSupervisor,priorLaunch,agentCommands,engine,planFile})
   if (!flow && !await guardsSession(state,ticket,policy)) return start()
   if (typeof ticket !== 'string' || !identityPattern.test(ticket)) throw Error('Invalid session')
   return withTaskClaim(state, ticket, async () => {
@@ -90,7 +91,8 @@ export async function launch(options) {
         throw Error('Expected the exact reserved flow attempt')
       if (resume) await verifyClaimedResume(state,flowJob)
       const priorLaunch = await verifyReservedJob(state,flowJob)
-      return start(priorLaunch, await stageCommands(state,flowJob), await stageEngine(state,flowJob))
+      return start(priorLaunch, await stageCommands(state,flowJob), await stageEngine(state,flowJob),
+        await stagePlanFile(state,flowJob))
     } else {
       await assertStandalone(state,ticket,agent,trustedSupervisor)
       if (resume && uuidPattern.test(options.sessionId ?? '') && (await readLaunchRecord(state,ticket,options.sessionId))?.trustedSupervisor)
@@ -113,13 +115,14 @@ async function liveLogSize(state) {
   try { return await fileSize(handle) } finally { await handle.close() }
 }
 
+// Rules are gitignore patterns, so a pattern character of the project's path is escaped. Parentheses cannot be: the CLI
+// splits the list after a ")" inside a path, even an escaped one, and drops the rule. Each becomes "?", any one character.
+const literal = path => path.replace(/[\\*?[\]]/g,'\\$&').replace(/[()]/g,'?')
+
 // File tool rules for the files that decide what a stage may run, so an agent cannot widen its own list with them.
 // They do not bind a command, which can write anywhere the user account can.
 export async function protectedRules(state) {
   const real = await realpath(state)
-  // Rules are gitignore patterns, so a pattern character of the project's path is escaped. Parentheses cannot be: the CLI
-  // splits the list after a ")" inside a path, even an escaped one, and drops the rule. Each becomes "?", any one character.
-  const literal = path => path.replace(/[\\*?[\]]/g,'\\$&').replace(/[()]/g,'?')
   return [...new Set([resolve(state),real])].flatMap(root => ['workflow.json','flows.json','factory.json','flows/**','autopilot.json','autopilot/**'].map(name =>
     'Edit(/' + join(literal(root),name) + ')'))
 }
@@ -137,7 +140,7 @@ async function crewRole(workspace, agent) {
     text.replace(/^---\n[\s\S]*?\n---\n/, '').trim()
 }
 
-async function launchSession({workspace, state, project, ticket, trustedSupervisor, flow = false, flowJob, priorLaunch, adapter = etendoAdapter, etendoProject = adapter.id === 'etendo', prompt, agent, model, sessionId, resume, env, chatIds, newSessionId, expectedTarget, agentCommands, engine, claudeRoot = claudeProjectsRoot(env)}) {
+async function launchSession({workspace, state, project, ticket, trustedSupervisor, flow = false, flowJob, priorLaunch, adapter = etendoAdapter, etendoProject = adapter.id === 'etendo', prompt, agent, model, sessionId, resume, env, chatIds, newSessionId, expectedTarget, agentCommands, engine, planFile, claudeRoot = claudeProjectsRoot(env)}) {
   const scope = ticket
   ;(adapter.validateScope ?? genericAdapter.validateScope)(scope)
   if (typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > maxText) throw Error('Invalid prompt')
@@ -271,7 +274,9 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
     const config = reviewConfig ?? (steward ? await stewardMcpConfig({workspace, state, etendo:etendoProject, env}) :
       await readonlyMcpConfig({workspace, state, flow, supervisor, canAuthorizeRetry, ticket:scope, etendo:adapter.id === 'etendo', env}))
     const label = 'claude-' + id.slice(0, 8)
-    const allowed = [...sessionTools,...agentCommands.map(command => 'Bash(' + command + ':*)')]
+    // A later stage reads Crew's copy of the plan when it does not fit its prompt, also from a worktree outside it.
+    const allowed = [...sessionTools,...agentCommands.map(command => 'Bash(' + command + ':*)'),
+      ...(planFile ? ['Read(/' + literal(planFile) + ')'] : [])]
     const denied = agentCommands.length ? await protectedRules(state) : []
     // Stewards also carry a fixed read-only command allow list; acceptEdits stays, nothing is bypassed.
     const claude = [claudeBinary(env), '-p', '--model', model, '--permission-mode', 'acceptEdits', '--mcp-config', config,

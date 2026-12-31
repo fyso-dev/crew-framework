@@ -17,7 +17,8 @@ const section = (start, end) => {
   assert.ok(from >= 0 && to > from, start + ' … ' + end)
   return html.slice(from, to)
 }
-const source = [section('function buildMarkdown', 'const statusLabels'), section('// design-panel:start', '// design-panel:end')].join('\n')
+const source = [section('function buildMarkdown', 'const statusLabels'), section('// design-panel:start', '// design-panel:end'),
+  section('// stage-plan:start', '// stage-plan:end')].join('\n')
 
 /** The parts of an element the design code uses. */
 class Node {
@@ -78,7 +79,7 @@ class Node {
   shown() { return this.hidden || (this.tag === 'dialog' && !this.open) ? [] : [this, ...this.children.flatMap(child => child.shown())] }
 }
 
-const roots = ['design-history-plan', 'design-history-status', 'design-panel', 'design-plan', 'design-confirm', 'new-task', 'new-task-button', 'new-task-pending', 'heading',
+const roots = ['stage-plan', 'design-history-plan', 'design-history-status', 'design-panel', 'design-plan', 'design-confirm', 'new-task', 'new-task-button', 'new-task-pending', 'heading',
   'design-said', 'design-operator-note', 'design-leftover', 'design-back', 'narrative-heading', 'thread-back', 'native-heading']
 
 /** The elements of the page under `id`, built from its own markup so a missing id or label fails here. */
@@ -166,7 +167,7 @@ function page({flow = run(), design = view(), templates = {planned:steps}, off =
     flows:flow ? [flow] : [], flowTemplates:templates, selected:task, designOff:off,
     reload:async () => { calls.push({path:'reload'}) }, setDrawer:() => {},
   }
-  runInNewContext(source + '\nthis.api = {renderDesignPanel, renderNewTask, planFileName}', ctx)
+  runInNewContext(source + '\nthis.api = {renderDesignPanel, renderStagePlan, renderNewTask, planFileName}', ctx)
   const node = id => doc.querySelector('#' + id)
   const api = {
     ctx, calls, server, node, doc, copied, downloads, printed, drawn,
@@ -644,7 +645,7 @@ test('Ver texto original shows the exact text that is approved, and says when fo
 
 // Formatting can drop symbols no check of the page knows about, so the reminder does not depend on one.
 test('the plan dialog always says that the formatted view can hide symbols', () => {
-  assert.match(html, /id="design-plan-raw"[^>]*>Ver texto original<\/button><p class="design-why">La vista con formato puede ocultar símbolos; lo que se aprueba es el texto original\.<\/p>/)
+  assert.match(html, /id="design-plan-raw"[^>]*>Ver texto original<\/button><p id="design-plan-about" class="design-why">La vista con formato puede ocultar símbolos; lo que se aprueba es el texto original\.<\/p>/)
 })
 
 test('the plan sits in its own labelled block, so its text cannot pass for the changes Crew lists', async () => {
@@ -1520,4 +1521,70 @@ test('the print styles show the copy alone, and only while there is one', () => 
   assert.match(print, /zoom:1 !important/)
   for (const line of print.trim().split('\n'))
     assert.match(line.trim(), /^(:root:has|body:has|#plan-print|--|display:block)/, line)
+})
+
+const stagePlanText = '## Goal\n\n**A limit** <img src=x onerror=alert(1)> [bad](javascript:alert(1)) <script>alert(2)</script>\n'
+const plannedSteps = [{status:'planned', agent:'planner', plan:true}, {status:'dev', agent:'developer'}]
+const plannedRun = extra => run({status:'running', step:2, steps:plannedSteps, humanWait:undefined,
+  stagePlan:{stage:'planned', at:'2026-12-22T10:00:00Z', attemptId:'attempt-1'}, ...extra})
+const plannedView = extra => ({task, attemptId:'attempt-1', stage:'planned', plan:{text:stagePlanText, sha256:'e'.repeat(64)}, ...extra})
+const showStage = async p => { p.ctx.api.renderStagePlan(true); await settle() }
+
+test('Ver plan shows the plan stage\'s plan as safe Markdown, with nothing to approve', async () => {
+  for (const status of ['running', 'completed']) {
+    const p = page({flow:plannedRun({status}), design:plannedView()})
+    await showStage(p)
+    assert.equal(p.node('stage-plan').hidden, false, status)
+    assert.match(p.text('stage-plan'), /Ver plan/)
+    assert.match(p.text('stage-plan'), /continúa sin esperar aprobación/)
+    assert.doesNotMatch(p.text('stage-plan'), /Aprobar|Rechazar/)
+    assert.equal(p.calls.length, 0)
+    await p.click('stage-plan-open')
+    assert.deepEqual(p.reads().map(call => call.path), ['flow-plan?task=' + task])
+    assert.equal(p.node('design-plan').open, true)
+    assert.equal(p.node('design-plan-title').textContent, 'Plan')
+    assert.match(p.text('design-plan'), /las etapas siguientes reciben el texto original/)
+    assert.equal(p.node('design-plan-approve').hidden, true)
+    assert.equal(p.node('design-plan-newer').hidden, true)
+    assert.doesNotMatch(p.text('design-plan'), /Aprobar|Rechazar/)
+    const built = p.node('design-plan-body').all()
+    assert.ok(built.some(item => item.tag === 'strong' && item.textContent === 'A limit'))
+    assert.ok(!built.some(item => ['img', 'script'].includes(item.tag)))
+    assert.ok(!built.some(item => item.tag === 'a' && /javascript/.test(item.href ?? '')))
+    assert.match(p.text('design-plan'), /<script>alert\(2\)<\/script>/)
+    // A later render of the page leaves it open.
+    await p.render()
+    await showStage(p)
+    assert.equal(p.node('design-plan').open, true)
+    p.node('design-plan-approve').emit('click', {isTrusted:true})
+    await settle()
+    assert.equal(p.posts().length, 0)
+  }
+})
+
+test('the plan row follows the ticket, says an altered copy and a failed read, and leaves the design dialog as it was', async () => {
+  const p = page({flow:plannedRun(), design:plannedView({altered:true})})
+  await showStage(p)
+  await p.click('stage-plan-open')
+  assert.match(p.text('design-plan'), /La copia del plan que leen las etapas falta o cambió/)
+  p.node('design-plan').close()
+  p.server.reply = () => Response.json({error:'No se pudo leer el plan.'}, {status:500})
+  await p.click('stage-plan-open')
+  assert.match(p.text('stage-plan'), /No se pudo leer el plan\./)
+  assert.equal(p.node('design-plan').open, false)
+  p.ctx.flows = [plannedRun({stagePlan:undefined})]
+  await showStage(p)
+  assert.equal(p.node('stage-plan').hidden, true)
+  p.ctx.flows = [plannedRun()]
+  p.ctx.api.renderStagePlan(false)
+  assert.equal(p.node('stage-plan').hidden, true)
+
+  const design = page({design:ready()})
+  await design.render()
+  await showStage(design)
+  assert.equal(design.node('stage-plan').hidden, true)
+  await design.click('design-approve')
+  assert.equal(design.node('design-plan-title').textContent, 'Plan para aprobar')
+  assert.match(design.text('design-plan'), /lo que se aprueba es el texto original/)
+  assert.equal(design.node('design-plan-approve').hidden, false)
 })
