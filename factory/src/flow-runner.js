@@ -1,0 +1,364 @@
+// Runs the stages of a trusted flow with the supervisor's own pieces: worker
+// reservation, scope boundary, checks, review and checkpoints. Each transition
+// is saved before the next stage starts, so a recovery neither skips nor repeats one.
+import { isDeepStrictEqual } from 'node:util'
+import { captureCandidate, requireSameCandidate } from './candidate.js'
+import { planWithCodex, reviewWithCodex, validSessionId } from './codex.js'
+import { environmentMessage, runChecks, runWorker, scopeGuard, snapshot } from './engine.js'
+import { checksBefore, launchesUntilChecks, nextStage } from './flow.js'
+import { verifyWorkspace } from './git.js'
+import { initialPublication } from './publication.js'
+
+export function enterStage(flowState, stageId) {
+  const visit = (flowState.visits[stageId] ?? 0) + 1
+  flowState.visits[stageId] = visit
+  Object.assign(flowState, { stage: stageId, visit })
+}
+
+export function initialFlowState(flow) {
+  const flowState = { visits: {}, rejections: {} }
+  enterStage(flowState, flow.stages[0].id)
+  return flowState
+}
+
+export function flowStage(flow, flowState) {
+  const stage = flow.stages.find(item => item.id === flowState?.stage)
+  if (!stage) throw new Error('El estado de la ejecución no registra una etapa de su flujo')
+  return stage
+}
+
+// The work of another candidate proves nothing about this one.
+function sameCandidate(expected, workspace) {
+  try {
+    requireSameCandidate(expected, captureCandidate(workspace))
+    return true
+  } catch {
+    return false
+  }
+}
+
+function stageInfo(flow, { id, type, instruction }) {
+  const work = flow.stages.filter(stage => stage.type === 'work').map(stage => ({
+    id: stage.id,
+    ...(stage.instruction && { instruction: stage.instruction }),
+    ...(stage.when && { onlyAfterRejection: true }),
+  }))
+  return { flow: flow.name, id, type, ...(instruction && { instruction }), work }
+}
+
+function finishStage(run, stage, visit, result) {
+  run.log({
+    type: 'stage-finished', flow: run.flow.name, stageId: stage.id, stageType: stage.type, visit, result,
+  })
+}
+
+// Stops when the worktree no longer holds what the previous stage left. The next
+// resume continues from the files that are there.
+function candidateChanged(run) {
+  const { state, store, log } = run
+  delete state.flow.candidate
+  delete state.flow.checked
+  delete state.flow.feedback
+  store.save(state)
+  run.logOutcome(state, store, log, {
+    type: 'paused', reason: 'candidate-changed',
+    message: 'Candidate changed during verification. Usá crew resume ' + state.task.id + ' para retomar.',
+  })
+  return 1
+}
+
+// The scope boundary as it stands now, for a recovery to compare against.
+const boundary = scope => ({ scopeBaseline: scope.fingerprint(), scopeAncestors: scope.ancestors() })
+
+async function planStage(run, stage) {
+  const { state, store, log, control, checkInterruption, scope } = run
+  const { task, workspace } = state
+  const visit = state.flow.visit
+  if (!state.plan) {
+    const stageId = stage.id
+    run.checkpoint('planning', state.attempt, task.workflow.planner, { stageId })
+    checkInterruption()
+    const steering = store.steeringEntries().map(entry => entry.instruction)
+    const plan = await planWithCodex({
+      log: run.stageLog, cwd: workspace.cwd, control,
+      task: { ...run.roleTask, steering, stage: stageInfo(run.flow, stage) },
+    })
+    checkInterruption()
+    run.requireCleanWorkspace(workspace)
+    scope.verify()
+    state.plan = plan
+    run.stageLog({ type: 'workflow-plan', message: plan })
+  }
+  enterStage(state.flow, nextStage(run.flow, stage.id, 'ok').id)
+  store.save(state)
+  finishStage(run, stage, visit, 'ok')
+}
+
+async function workStage(run, stage) {
+  const { state, store, log, agent, control, checkInterruption, scope } = run
+  const { task, workspace } = state
+  const { workflow } = task
+  const { worker } = stage
+  const { visit, feedback } = state.flow
+  if ((state.workerAttempts ?? 0) >= workflow.maxAttempts) {
+    run.logOutcome(state, store, log, {
+      type: 'paused', reason: 'check-exhausted', cwd: workspace.cwd,
+      message: 'Se alcanzó workflow.maxAttempts. Se requiere intervención. Worktree: ' + workspace.cwd,
+    })
+    return 1
+  }
+  verifyWorkspace(run.root, workspace)
+  scope.verify()
+  if (state.flow.candidate && !sameCandidate(state.flow.candidate, workspace)) return candidateChanged(run)
+
+  const attemptTask = {
+    ...run.roleTask, provider: worker.provider, model: worker.model, workflow: { ...workflow, worker },
+    stage: stageInfo(run.flow, stage),
+    ...(state.plan && { plan: state.plan }),
+    ...(feedback?.check && { checkFeedback: feedback.check }),
+    ...(feedback?.review && { reviewFeedback: feedback.review }),
+  }
+  const persistent = worker.provider === 'codex' && task.persistCodexSessions
+  let workspaceIdentity
+  let sessionId
+  if (persistent) {
+    workspaceIdentity = run.worktreeIdentity(workspace.cwd)
+    const retry = feedback && isDeepStrictEqual(captureCandidate(workspace).candidate, feedback.candidate)
+      ? feedback.candidate : undefined
+    const resume = state.workerSession?.stageId === stage.id &&
+      run.reusableWorkerSession(state, worker, workspaceIdentity, retry)
+    if (resume) attemptTask.resumeWorkerSession = resume
+  }
+  delete state.flow.candidate
+  delete state.flow.checked
+  state.flow.worker = { provider: worker.provider, model: worker.model }
+
+  const steeringEntries = store.steeringEntries()
+  attemptTask.steering = steeringEntries.map(entry => entry.instruction)
+  const reservation = run.reserveLaunch(worker, steeringEntries, { stageId: stage.id, ...boundary(scope) })
+  state.flow.steering = {
+    steeringHashes: state.checkpoint.steeringHashes, steeringNames: state.checkpoint.steeringNames,
+  }
+  const workerLog = event => {
+    if (event.type === 'agent-session' && event.role === 'worker' && event.cwd === workspace.cwd &&
+        validSessionId(event.sessionId)) sessionId = event.sessionId
+    run.stageLog(event)
+  }
+  await runWorker({ task: attemptTask, cwd: workspace.cwd, agent, log: workerLog, control, reservation, scope })
+  checkInterruption()
+  if (state.checkpoint.reservation) throw new Error('Falta confirmar el despacho del worker.')
+  const expected = snapshot(workspace, run.allowed, run.stageLog)
+  if (persistent && sessionId) {
+    state.workerSession = {
+      id: sessionId, stageId: stage.id, attempt: state.workerAttempts, provider: worker.provider,
+      model: worker.model, workspace, workspaceIdentity, candidate: expected.candidate,
+    }
+  }
+  state.flow.candidate = expected
+  delete state.flow.feedback
+  enterStage(state.flow, nextStage(run.flow, stage.id, 'ok').id)
+  store.save(state)
+  finishStage(run, stage, visit, 'ok')
+}
+
+// A rejection either returns to its target or leaves the run paused. The choice
+// is saved with the rejection itself, so a recovery cannot judge the candidate again.
+function reject(run, stage, expected, { check, review, repeated, failure, record }) {
+  const { state, store, log, flow } = run
+  const { workflow } = state.task
+  const { visit } = state.flow
+  const rejections = state.flow.rejections[stage.id] = (state.flow.rejections[stage.id] ?? 0) + 1
+  const target = stage.onRejected
+  const remaining = workflow.maxAttempts - state.workerAttempts
+  const reason = repeated ? 'check-repeated'
+    : !target ? 'flow-rejected'
+    : rejections > stage.maxReturns ? 'flow-returns-exhausted'
+    : remaining < launchesUntilChecks(flow, target) ? (check ? 'check-exhausted' : 'review-exhausted')
+    : undefined
+  const { candidate } = expected
+  delete state.flow.checked
+  if (reason) {
+    delete state.flow.feedback
+    state.flow.rejected = { stage: stage.id, candidate }
+  } else {
+    state.flow.feedback = { candidate, ...(check && { check }), ...(review && { review }) }
+    state.flow.candidate = expected
+    enterStage(state.flow, target)
+  }
+  store.save(state)
+  record()
+  finishStage(run, stage, visit, 'rejected')
+  if (!reason) return
+  const detail = {
+    'check-repeated': 'El mismo candidato volvió a fallar.',
+    'flow-rejected': 'La etapa "' + stage.id + '" rechazó el cambio y no define onRejected.',
+    'flow-returns-exhausted': 'La etapa "' + stage.id + '" alcanzó maxReturns (' + stage.maxReturns + ').',
+    'check-exhausted': 'Los lanzamientos restantes de workflow.maxAttempts no alcanzan para corregir y repetir los controles.',
+    'review-exhausted': 'Los lanzamientos restantes de workflow.maxAttempts no alcanzan para corregir y repetir los controles.',
+  }[reason]
+  const { cwd } = state.workspace
+  run.logOutcome(state, store, log, {
+    type: 'paused', reason, ...failure, cwd,
+    message: detail + ' Se requiere intervención. Worktree: ' + cwd,
+  })
+  return 1
+}
+
+async function checksStage(run, stage) {
+  const { state, store, log, control, checkInterruption, scope } = run
+  const { task, workspace } = state
+  const { visit } = state.flow
+  verifyWorkspace(run.root, workspace)
+  scope.verify()
+  if (state.flow.candidate && !sameCandidate(state.flow.candidate, workspace)) return candidateChanged(run)
+  delete state.flow.candidate
+  delete state.flow.checked
+  const expected = snapshot(workspace, run.allowed, run.stageLog)
+  if (!expected.files.length) throw new Error('No changes to review')
+  run.checkpoint('verifying', state.workerAttempts, state.flow.worker, {
+    stageId: stage.id, ...boundary(scope), ...state.flow.steering,
+  })
+  const result = await runChecks({
+    task: run.roleTask, workspace, expected, scope, log: run.stageLog, control, checkInterruption,
+    repairChecks: true,
+    onCheckBoundary(scopeAncestors) {
+      state.checkpoint.scopeAncestors = scopeAncestors
+      store.save(state)
+    },
+  })
+  checkInterruption()
+  delete state.environmentCheck
+  if (!result.checkFailure) {
+    state.flow.checked = result
+    enterStage(state.flow, nextStage(run.flow, stage.id, 'ok').id)
+    store.save(state)
+    finishStage(run, stage, visit, 'ok')
+    return
+  }
+  const { checkFailure: feedback } = result
+  const { checkNumber, exitCode, environment } = feedback
+  const { candidate } = expected
+  const message = 'Check ' + checkNumber + ' failed with exit code ' + exitCode
+  const failure = { attempt: state.workerAttempts, checkNumber, exitCode, candidate }
+  if (environment) {
+    // No worker edit can fix it, so it is not a rejection.
+    state.environmentCheck = candidate
+    store.save(state)
+    run.stageLog({ type: 'check-failed', ...failure, environment, message })
+    run.logOutcome(state, store, log, {
+      type: 'paused', reason: 'check-environment', ...failure, environment, cwd: workspace.cwd,
+      message: environmentMessage(feedback) + ' y usá crew resume ' + task.id +
+        ' para repetir los controles sin lanzar otro worker.',
+    })
+    return 1
+  }
+  const failures = state.checkFailures ??= []
+  const repeated = failures.some(previous => previous.candidate.digest === candidate.digest &&
+    previous.checkNumber === checkNumber && previous.exitCode === exitCode)
+  failures.push(failure)
+  return reject(run, stage, expected, {
+    check: feedback, repeated, failure,
+    record: () => run.stageLog({ type: 'check-failed', ...failure, message }),
+  })
+}
+
+// The only way out of a flow: the last review approved exactly the candidate
+// that passed the checks, and nothing changed since.
+function complete(run) {
+  const { state, store, log } = run
+  const { task, lastReview, flow: { checked } } = state
+  if (!checked || lastReview?.verdict !== 'approved' || lastReview.attempt !== state.workerAttempts ||
+      !isDeepStrictEqual(lastReview.candidate, checked.candidate)) {
+    throw new Error('El flujo terminó sin una revisión aprobada del candidato controlado')
+  }
+  requireSameCandidate(checked, captureCandidate(state.workspace))
+  delete state.checkpoint.steeringHashes
+  delete state.checkpoint.steeringNames
+  if (task.delivery) state.publication = { ...initialPublication }
+  const { cwd, branch, files, candidate } = checked
+  run.logOutcome(state, store, log, { type: 'review', cwd, branch, files, candidate })
+  return 0
+}
+
+async function reviewStage(run, stage) {
+  const { state, store, control, checkInterruption, scope } = run
+  const { task, workspace } = state
+  const { workflow } = task
+  const { visit, checked } = state.flow
+  verifyWorkspace(run.root, workspace)
+  scope.verify()
+  if (!checked || !sameCandidate(checked, workspace)) {
+    // Only a checked candidate can be reviewed, so the checks run again first.
+    enterStage(state.flow, checksBefore(run.flow, stage.id).id)
+    return candidateChanged(run)
+  }
+  delete state.flow.candidate
+  const { provider, model } = workflow.reviewer
+  const metadata = { attempt: state.workerAttempts, provider, model, candidate: checked.candidate }
+  run.checkpoint('reviewing', state.workerAttempts, workflow.reviewer, {
+    stageId: stage.id, evidence: checked, ...state.flow.steering,
+  })
+  const steering = run.resolveSteering(store, state.checkpoint.steeringHashes, state.checkpoint.steeringNames)
+  let review
+  try {
+    review = await reviewWithCodex({
+      cwd: workspace.cwd, checked, control, log: run.stageLog,
+      task: { ...run.roleTask, steering, stage: stageInfo(run.flow, stage) },
+    })
+  } finally {
+    checkInterruption()
+    requireSameCandidate(checked, captureCandidate(workspace))
+  }
+  scope.verify()
+  state.lastReview = { ...metadata, ...review }
+  delete state.checkpoint.evidence
+  const record = () => run.stageLog({ type: 'review-verdict', ...state.lastReview })
+  if (review.verdict !== 'approved') {
+    return reject(run, stage, checked, { review: review.findings, failure: metadata, record })
+  }
+  const next = nextStage(run.flow, stage.id, 'ok')
+  if (next) enterStage(state.flow, next.id)
+  store.save(state)
+  record()
+  finishStage(run, stage, visit, 'ok')
+  if (!next) return complete(run)
+}
+
+// The closed list of stage types. A stage returns an exit code to stop the run.
+const stageTypes = { plan: planStage, work: workStage, checks: checksStage, review: reviewStage }
+
+export async function runFlow(context) {
+  const { state, log, checkInterruption } = context
+  const { task, workspace } = state
+  const { workflow } = task
+  const allowed = new Set(task.files)
+  const run = {
+    ...context,
+    flow: workflow.flow,
+    allowed,
+    // One boundary spans every stage of this execution.
+    scope: scopeGuard(workspace, allowed, checkInterruption),
+    // A transition moves state.flow on before the last events of a stage are written.
+    stageLog: event => log({ ...event, stageId: run.current }),
+  }
+  while (true) {
+    checkInterruption()
+    let stage = flowStage(run.flow, state.flow)
+    if (stage.type !== 'plan' && !state.plan && run.flow.stages[0].type === 'plan') {
+      stage = run.flow.stages[0]
+      enterStage(state.flow, stage.id)
+      context.store.save(state)
+    }
+    if (stage.type !== 'plan') {
+      // Nothing is written before a person approves the plan and the route.
+      if (workflow.mode === 'supervised' && !context.operatorApproved) return context.awaitApproval()
+      context.watchScope()
+    }
+    run.current = stage.id
+    log({
+      type: 'stage-started', flow: run.flow.name, stageId: stage.id, stageType: stage.type, visit: state.flow.visit,
+    })
+    const exit = await stageTypes[stage.type](run, stage)
+    if (exit !== undefined) return exit
+  }
+}

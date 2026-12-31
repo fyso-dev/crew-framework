@@ -1,7 +1,7 @@
 import { parseReview, reviewPrompt } from './review.js'
 import { recordUsage } from './usage.js'
 import { readOnlyRole } from './workflow.js'
-import { architectureContext, repositoryInstructions, runAgentProcess, roleInstructions, taskBrief, taskContext, taskPrompt, testStrategy } from './agent-process.js'
+import { architectureContext, repositoryInstructions, runAgentProcess, roleInstructions, stageContext, taskBrief, taskContext, taskPrompt, testStrategy } from './agent-process.js'
 
 export const validSessionId = id => typeof id === 'string' &&
   /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)
@@ -94,6 +94,7 @@ export function planningPrompt(task) {
     'Worker attempt budget: ' + task.workflow.maxAttempts,
     ...(blocks ? blockInstructions(blocks) : []),
     ...roleInstructions(task.rolePrompts?.plan),
+    ...stageContext(task.stage),
     ...architectureContext(task.architecture),
     ...taskContext(task.context),
     ...(task.steering?.length ? ['Operator instructions:', ...task.steering] : []),
