@@ -256,7 +256,7 @@ function displayPatch({text, truncated}, limit) {
   // With quoted Git paths, the header still contains a recognizable sensitive filename.
   // Suppress the full file section when it would expose a known credential file.
   const sections = text.split(/(?=^diff --git )/m).map(section =>
-    readsSecrets(section.split('\n', 1)[0].toLowerCase()) ? 'Archivo con credenciales omitido.\n' : section)
+    readsSecrets(section.split('\n', 1)[0]) ? 'Archivo con credenciales omitido.\n' : section)
   const clean = redact(sections.join('')).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '')
   const overLimit = clean.length > limit
   const patch = overLimit ? clean.slice(0, clean.lastIndexOf('\n', limit) + 1) : clean
@@ -281,7 +281,7 @@ async function repositoryDiff(row, dir, run, signal, limit) {
   }
   const untracked = names.text.split('\0').filter(Boolean)
   return {...row, status:'ready', committed, local:{...local,
-    untracked:untracked.slice(0, 100).map(name => readsSecrets(name.toLowerCase()) ? '[archivo sensible]' :
+    untracked:untracked.slice(0, 100).map(name => readsSecrets(name) ? '[archivo sensible]' :
       redact(name).replace(/[\x00-\x1f\x7f]/g, '').slice(0, 300)),
     ...(names.truncated || untracked.length > 100 || untracked.some(name => name.length > 300) ? {untrackedTruncated:true} : {})}}
 }
