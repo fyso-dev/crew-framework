@@ -6,7 +6,9 @@ function ganttIntervals(item) {
   const rows = item.steps.map(() => ({spans:[],status:'pending'}));
   for (const event of item.timeline ?? []) {
     const row = rows[event.step-1];
-    if (!row || !['queued','running','waiting-ci','waiting-human','succeeded','rejected','blocked','approval','approval-requested','completed'].includes(event.event)) continue;
+    // A relaunch runs its stage and the later ones again.
+    if (event.event === 'relaunched') for (const later of rows.slice(event.step-1)) later.status = 'pending';
+    if (!row || !['queued','running','waiting-ci','waiting-human','succeeded','rejected','blocked','approval','approval-requested','completed','stopped'].includes(event.event)) continue;
     const at = Date.parse(event.at);
     const previous = row.spans.at(-1);
     const status = event.event === 'completed' ? 'succeeded' : event.event;
@@ -116,7 +118,7 @@ function flowGantt(item,known,compact = false,revealPlan) {
     for (const span of row.spans) {
       span.node = element('span',undefined,'gantt-piece');
       span.node.dataset.tone = span.kind === 'queued' ? 'queued' : span.end === undefined ? 'running'
-        : span.result === 'interrupted' ? 'interrupted' : ['rejected','blocked'].includes(span.result) ? 'failed' : 'succeeded';
+        : ['interrupted','stopped'].includes(span.result) ? 'interrupted' : ['rejected','blocked'].includes(span.result) ? 'failed' : 'succeeded';
       track.append(span.node);
     }
     row.time = element('small');

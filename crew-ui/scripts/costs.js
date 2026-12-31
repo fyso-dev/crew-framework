@@ -5,7 +5,7 @@
 // The choices and what is expanded last as long as the page does.
 const costsState = {open:false, request:0, loading:false, failed:false, report:null, loadedAt:null, version:0, painted:'',
   period:'0', since:'', until:'', stage:'', stageNames:'', delivery:'', order:'cost', by:'stage', expanded:new Set(), focusable:new Map()};
-const costOutcomes = {succeeded:'Completado', completed:'Completado', blocked:'Bloqueado', rejected:'Rechazado', failed:'Falló',
+const costOutcomes = {succeeded:'Completado', completed:'Completado', blocked:'Bloqueado', stopped:'Detenido', rejected:'Rechazado', failed:'Falló',
   'waiting-ci':'Esperando CI', 'waiting-human':'Espera tu respuesta', answered:'Respondido', open:'Sin cierre'};
 function formatUsd(value) {
   if (value === null || value === undefined) return 'sin dato';

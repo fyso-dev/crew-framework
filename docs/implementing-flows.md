@@ -246,4 +246,4 @@ Read the reason before anything else. Do not start a second run to get past a bl
 
 ## What needs a person
 
-Approving or rejecting a plan, discarding a run, retrying a blocked stage, merging, publishing, widening `scope` and relaxing `flowPolicy`. Prepare the change, explain it in one or two sentences and ask.
+Approving or rejecting a plan, discarding a run, retrying a blocked stage, [stopping a flow and relaunching it](flows.md#stopping-and-relaunching-a-flow), merging, publishing, widening `scope` and relaxing `flowPolicy`. Prepare the change, explain it in one or two sentences and ask.

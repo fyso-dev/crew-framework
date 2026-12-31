@@ -145,6 +145,12 @@ export async function verifiedOperatorJob({workspace,state,sessionId,pid,task,sc
   return {id:current.id,scope:scopeOf(current),threadId:current.thread,...sourceOf(current)}
 }
 
+/** What a person wrote for this job's turn, or '' for a turn that Crew wrote itself. */
+export async function jobMessage({workspace,state,id}) {
+  const job = (await read(state,workspace))?.jobs.find(item => item.id === id)
+  return job && !job.autopilot && !job.appliesAction && !job.actionId && !job.scheduled && !job.delegated ? job.text : ''
+}
+
 export async function isGlobalOperator({workspace,state,sessionId,pid}) {
   return Boolean(await verifiedOperatorJob({workspace,state,sessionId,pid,scope:'global'}))
 }
@@ -467,6 +473,58 @@ async function execute(options,job,slot) {
   }
 }
 
+/** Asks the running job just marked as cancelling to end. Fails when its process cannot be proven to be this job's. */
+async function signalCancelled(job) {
+  const child = live.get(job.id)?.child
+  if (child && child.exitCode===null && child.signalCode===null) {
+    // An unreaped ChildProcess is an exact OS handle. Never signal a bare
+    // pid supplied by the page or one restored without its launch identity.
+    child.kill('SIGTERM')
+    setTimeout(()=>{
+      if (child.exitCode===null && child.signalCode===null) child.kill('SIGKILL')
+    },2000).unref()
+  } else if (job.pid && !child) {
+    const result = await stopRecordedProcess(job,{graceMs:2000})
+    if (result.state!=='stopped' && !await gone(job)) fail('Unable to confirm operator process identity')
+  }
+}
+
+async function autopilotJobsOf({workspace,state},matches) {
+  return ((await read(state,workspace))?.jobs ?? []).filter(job=>job.autopilot && active(job) && matches(job.autopilot))
+}
+/** Is an unblock job of a unit that `matches` accepts queued or at work? */
+export async function autopilotJobsAtWork(options,matches) {
+  return (await autopilotJobsOf(options,matches)).length > 0
+}
+
+/**
+ * Cancels those jobs and says whether all of them ended. A running one is signalled only with its identity proven.
+ * It starts no other job, so a short-lived server may call it.
+ */
+export async function endAutopilotJobs(options,matches,{waitMs = 5000,pollMs = 100} = {}) {
+  let left = await autopilotJobsOf(options,matches)
+  if (!left.length) return true
+  const running = await update(options,({jobs})=>jobs.filter(job=>left.some(item=>item.id===job.id)).filter(job=>{
+    if (job.status==='queued') complete(job,'cancelled')
+    else if (job.status==='running') return Boolean(job.cancelling = true)
+    return false
+  }))
+  for (const job of running) await signalCancelled(job).catch(()=>{})
+  for (let waited = 0;; waited += pollMs) {
+    left = await autopilotJobsOf(options,matches)
+    // A job whose server died has nobody to record its end: the same proof as `drain` asks for.
+    const orphans = []
+    for (const job of left) if (job.status==='running' && !live.has(job.id) && await gone(job.owner) && await gone(job))
+      orphans.push(job.id)
+    if (orphans.length) await update(options,({jobs})=>{
+      for (const job of jobs) if (orphans.includes(job.id) && job.status==='running') complete(job,'cancelled')
+    })
+    if (left.length === orphans.length) return true
+    if (waited >= waitMs) return false
+    await new Promise(resolve=>setTimeout(resolve,pollMs))
+  }
+}
+
 export async function controlJob({workspace,state,id,action,etendo,env=process.env}) {
   if (!uuidPattern.test(id) || !['cancel','prioritize'].includes(action)) fail('Invalid job action',400)
   const options = {workspace,state,etendo,env}
@@ -481,28 +539,13 @@ export async function controlJob({workspace,state,id,action,etendo,env=process.e
     else if (item.status!=='cancelled') fail('Operator job has finished')
     return item
   })
-  if (job.cancelling) {
-    const child = live.get(id)?.child
-    if (child && child.exitCode===null && child.signalCode===null) {
-      // An unreaped ChildProcess is an exact OS handle. Never signal a bare
-      // pid supplied by the page or one restored without its launch identity.
-      child.kill('SIGTERM')
-      setTimeout(()=>{
-        if (child.exitCode===null && child.signalCode===null) child.kill('SIGKILL')
-      },2000).unref()
-    } else if (job.pid && !child) {
-      try {
-        const result = await stopRecordedProcess(job,{graceMs:2000})
-        if (result.state!=='stopped' && !await gone(job)) fail('Unable to confirm operator process identity')
-      } catch (error) {
-        await update(options,({jobs})=>{
-          const item = jobs.find(j=>j.id===id)
-          if (item?.status!=='running' || item.pid!==job.pid) return false
-          delete item.cancelling
-        })
-        throw error
-      }
-    }
+  if (job.cancelling) try { await signalCancelled(job) } catch (error) {
+    await update(options,({jobs})=>{
+      const item = jobs.find(j=>j.id===id)
+      if (item?.status!=='running' || item.pid!==job.pid) return false
+      delete item.cancelling
+    })
+    throw error
   }
   await drainOperatorJobs(options).catch(report)
   return (await listJobs(options)).find(item=>item.id===id) ?? visible(job)

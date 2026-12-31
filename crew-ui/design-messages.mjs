@@ -10,6 +10,17 @@ const messages = {
   // Answer, approve, publish, restore and discard.
   'Invalid or stale answer':'La respuesta llegó tarde: el diseño ya cambió. Revisa la pregunta vigente.',
   'Invalid or stale approval':late, 'Invalid or stale Factory decision':late, 'Invalid or stale publication':late, 'Invalid or stale restore':late,
+  // A person's stop and relaunch, worded once in ticket-status.mjs.
+  ...Object.fromEntries([
+    'Invalid or stale stop', 'Invalid or stale relaunch', 'Only an unfinished flow can be stopped',
+    'Only a stopped flow can be relaunched', 'Only a Dagu flow can be relaunched',
+    'A relaunch starts from a stage the flow had reached', 'The project does not allow the task to move to that stage',
+    'A flow linked to GitHub Projects is relaunched only from the stage where it stopped, once its item is synchronized',
+    'The instructions do not fit beside the request of this task. Shorten them.', 'Write the instructions for the relaunch',
+    'The instructions hold control characters', 'The instructions are longer than 1500 bytes',
+    'This flow was already relaunched with these instructions from another stage',
+    'The unblock job of the autopilot is still working on this task. Try again when it ends.',
+  ].map(message => [message,flowReasons[message]])),
   'Invalid or stale discard':late, 'Invalid or stale flow discard':'El flujo ya cambió. Revisa la versión vigente.',
   'Only a blocked flow can be discarded.':'Solo se puede descartar un flujo bloqueado.',
   'Unknown design':'No hay un diseño para esta tarea.',

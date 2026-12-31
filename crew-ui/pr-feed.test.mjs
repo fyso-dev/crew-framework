@@ -14,7 +14,7 @@ import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {setSwitch} from './autopilot.mjs'
 import {writeSnapshot} from './factory-state.mjs'
 import {factoryRepositories} from './factory-target.mjs'
-import {discardFlow, startFlow} from './flows.mjs'
+import {discardFlow, flowViews, relaunchFlow, startFlow, stopFlow} from './flows.mjs'
 import {describeFeed, noteFailure, runFeed} from './pr-feed.mjs'
 import {startEtendoTicket} from './start-ticket.mjs'
 import {acquireLock} from './task-locks.mjs'
@@ -863,4 +863,42 @@ test('the feed and the autopilot do not both start work', async t => {
   await assert.rejects(startFlow({workspace:root,state,flow:'validate',task:'repo-1',prompt:'Board task',alone:true}),
     /Another flow is working/)
   assert.equal((await pass()).result,'autopilot-on')
+})
+
+test('a validation that a person stops and relaunches is still the run of the feed', async t => {
+  for (const archived of [false,true]) {
+    const {root,state} = await workspace(t)
+    await mockDagu(t,state)
+    await worktreeCommand(root)
+    const source = github([{prs:[{number:7}]}])
+    let starts = 0
+    const pass = () => runFeed({workspace:root,state,...source,
+      start:input => { starts++; return startEtendoTicket(input) },notify:() => true})
+    const path = join(state,'flows','ETP-7.json')
+    const run = async () => JSON.parse(await readFile(path,'utf8'))
+    assert.equal((await pass()).result,'started')
+    const first = (await run()).dagu.runId
+    // Twice between two passes: the second relaunch no longer names the run the feed started.
+    for (let again = 0; again < 2; again++) {
+      const {runId} = (await flowViews(state)).find(item => item.task === 'ETP-7')
+      await stopFlow({state,task:'ETP-7',runId,source:'local-ui'})
+      assert.equal((await pass()).result,'needs-person')
+      await relaunchFlow({state,task:'ETP-7',runId,instruction:'Look at the tests',source:'local-ui'})
+    }
+    const relaunched = await run()
+    assert.notEqual(relaunched.dagu.runId,first)
+    // In the second round no pass sees the relaunched run before it ends and is archived under its new id.
+    if (!archived) assert.equal((await pass()).result,'in-progress')
+    await writeSnapshot(state,{task:'ETP-7',attemptId:relaunched.jobId,finished:true,
+      pullRequest:{number:7,url:url(7),head:sha('a'),validated:sha('a')}})
+    await writeFile(path,JSON.stringify({...relaunched,status:'completed'}))
+    if (archived) {
+      await mkdir(join(state,'flows','completed'),{recursive:true})
+      await rename(path,join(state,'flows','completed','ETP-7-' + relaunched.dagu.runId + '.json'))
+    }
+    const done = await pass()
+    assert.equal(done.settled?.outcome,'validated',String(archived))
+    assert.equal((await stored(state)).handled[repo + '#7'].runId,relaunched.dagu.runId)
+    assert.equal(starts,1,String(archived))
+  }
 })

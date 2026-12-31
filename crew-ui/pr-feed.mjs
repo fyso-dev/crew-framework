@@ -218,7 +218,7 @@ function autopilotGuard(state) {
 
 const identity = run => run.dagu?.runId ?? run.sessionId
 const unfinished = run => run.status !== 'completed'
-const waitsForPerson = run => ['approval','blocked','waiting-human'].includes(run.status) ||
+const waitsForPerson = run => ['approval','blocked','waiting-human','stopped'].includes(run.status) ||
   Boolean(run.factory?.decisions?.includes('resume'))
 const pullUrl = (repository, number) => `https://github.com/${repository}/pull/${number}`
 
@@ -265,18 +265,29 @@ async function interrupted(state, runs, {number,ticket,previous,startedAt}, fact
  * {run} while it is unfinished, {outcome, head} once it ended, or null when nothing is left of it.
  */
 async function settle(state, active, runs) {
-  let run = runs.find(item => item.task === active.ticket && identity(item) === active.runId)
-  if (run && unfinished(run)) return {run}
-  let discarded = false
+  // A relaunch gives a run a new Dagu id and keeps when it was created, so a run is followed by that too.
+  const own = item => item.task === active.ticket && (identity(item) === active.runId ||
+    Boolean(active.createdAt) && item.createdAt === active.createdAt)
+  let run = runs.find(own), discarded = false
+  const listed = Boolean(run)
   if (!run) {
     const name = active.ticket + '-' + active.runId + '.json'
     run = await readPrivate(join(state,'flows','completed',name))
     if (!run) {
       run = await readPrivate(join(state,'flows','discarded',name))
-      if (!run) return null
-      discarded = true
+      discarded = Boolean(run)
     }
   }
+  // After a relaunch that no pass saw, the record that ended is filed under the new id.
+  if (!run) {
+    const ended = (await endedRuns(state,active.ticket)).find(item => own(item.run))
+    if (!ended) return null
+    run = ended.run
+    discarded = ended.folder === 'discarded'
+  }
+  active.runId = identity(run) ?? active.runId
+  active.createdAt ??= run.createdAt
+  if (listed && unfinished(run)) return {run}
   const pull = await factoryRecord(state,run,active.repository,active.number)
   // A pushed correction is the head now, however the run ended.
   const published = Boolean(pull.pushed && pull.validated)
@@ -574,7 +585,7 @@ async function tryPull(turn, {card,pr}) {
     await save(state,statePath(state),{...data,active:null})
     return
   }
-  data.active = {...active,runId:identity(started)}
+  data.active = {...active,runId:identity(started),createdAt:started.createdAt}
   if (data.deferred) data.deferred = others
   await save(state,statePath(state),data)
   return {result:'started',pullRequest,ticket}
@@ -643,7 +654,8 @@ async function holding(state, run, now, about) {
       (minutes < 60 ? minutes + ' minutos' : minutes / 60 + ' horas') + ': comprueba que Crew esté abierto'}
   }
   const reason = run.status === 'approval' ? 'espera la aprobación del plan'
-    : run.status === 'waiting-human' ? 'espera una respuesta' : why(run)
+    : run.status === 'waiting-human' ? 'espera una respuesta'
+    : run.status === 'stopped' ? 'está detenida: falta relanzarla o descartarla' : why(run)
   // The attempt and what Factory shows tell a new wait from the one already announced.
   return {result:'needs-person',...about,reason,attemptId:run.attemptId,digest:run.factory?.digest}
 }
@@ -741,16 +753,16 @@ async function advance(input, data, skipped) {
     const name = Object.entries(config.repositories)
       .find(([name]) => name.toLowerCase() === data.active.repository.toLowerCase())?.[1]
     const run = await interrupted(state,runs,data.active,name)
-    data.active = run ? {...data.active,runId:identity(run)} : null
+    data.active = run ? {...data.active,runId:identity(run),createdAt:run.createdAt} : null
   }
   if (data.active && data.active.kind !== 'ticket') {
-    const {repository,number,ticket,runId} = data.active
+    const {repository,number,ticket} = data.active
     const pullRequest = {repository,number,url:pullUrl(repository,number)}
     const end = await settle(state,data.active,runs)
     if (end?.run) return holding(state,end.run,now,{pullRequest,ticket})
     if (end) {
       data.handled[`${repository.toLowerCase()}#${number}`] =
-        {head:end.head,outcome:end.outcome,runId,at:new Date(now()).toISOString()}
+        {head:end.head,outcome:end.outcome,runId:data.active.runId,at:new Date(now()).toISOString()}
       // Kept until a pass gets to its end: a start writes the state before GitHub is read again.
       data.unsaid = {outcome:end.outcome,pullRequest,ticket}
     }

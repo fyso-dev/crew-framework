@@ -211,8 +211,10 @@ async function poll(context, snapshot, select, allowMissing = false) {
 }
 
 async function start(context) {
-  const {connection, dagu, definition, source} = context
-  if (dagu.status !== 'starting' || source.id !== definition.steps[0].id)
+  const {connection, path, dagu, definition, source} = context
+  // A relaunch starts at a later stage: `from`.
+  const from = dagu.pending.from ?? 1
+  if (dagu.status !== 'starting' || source.id !== definition.steps[from - 1]?.id)
     throw conflict('Dagu start intent does not match the flow')
   let snapshot = await inspect(context, true)
   if (!snapshot) {
@@ -222,11 +224,19 @@ async function start(context) {
     if (response !== allowedError && response?.dagRunId !== dagu.runId) throw conflict('Dagu started a different run')
     snapshot = undefined
   }
-  return poll(context, snapshot, ({checkpoint}) => {
-    if (checkpoint && (checkpoint.stepId !== source.id || checkpoint.iteration !== 0))
+  const reached = ({checkpoint}) => {
+    if (checkpoint && (!(checkpoint.step <= from) || checkpoint.iteration !== 0))
       throw conflict('Dagu start did not reach the first checkpoint')
     return checkpoint
-  }, true)
+  }
+  let checkpoint = await poll(context, snapshot, reached, true)
+  // The earlier checkpoints of the new run are completed, which executes nothing. Safe to repeat after a failure.
+  while (checkpoint.step < from) {
+    const {stepId} = checkpoint
+    await request(connection, `${path}/human-tasks/${stepId}/complete`, {body:{receipt:dagu.runId}, allow:[400, 409]})
+    checkpoint = await poll(context, undefined, next => next.checkpoint?.stepId === stepId ? null : reached(next))
+  }
+  return checkpoint
 }
 
 async function transition(context, intent) {
