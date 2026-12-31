@@ -671,15 +671,21 @@ test('a slow scan never has a second one beside it', async t => {
       active--
     },stop:() => {}},
   })
-  t.after(async () => { release(); await scheduler.stop() })
-  for (let waited = 0; !calls && waited < 15000; waited += 10) await delay(10)
-  await delay(100)
-  assert.equal(scheduler.tick(),scheduler.tick(),'a tick during a scan returns the pass in flight')
-  assert.deepEqual([calls,most],[1,1])
-  release()
-  for (let waited = 0; calls < 2 && waited < 15000; waited += 10) await delay(10)
-  assert.ok(calls >= 2,'a later tick scans again')
-  assert.equal(most,1)
+  // Stop before any cleanup hook: hooks run in order, so the workspace removal
+  // would race a scan, and its failure would skip the hooks that restore mocks.
+  try {
+    for (let waited = 0; !calls && waited < 15000; waited += 10) await delay(10)
+    await delay(100)
+    assert.equal(scheduler.tick(),scheduler.tick(),'a tick during a scan returns the pass in flight')
+    assert.deepEqual([calls,most],[1,1])
+    release()
+    for (let waited = 0; calls < 2 && waited < 15000; waited += 10) await delay(10)
+    assert.ok(calls >= 2,'a later tick scans again')
+    assert.equal(most,1)
+  } finally {
+    release()
+    await scheduler.stop()
+  }
 })
 
 test('a Dagu outage longer than the capacity deadline preserves the queued attempt', async t => {
