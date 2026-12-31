@@ -333,6 +333,9 @@ export const isReady = pr => Boolean(pr) && pr.state === 'OPEN' && !pr.draft && 
 export const refOf = item => item.repo + '#' + item.number
 /** `exclude` leaves the whole repository alone. */
 export const leftRepo = (config,repo) => Boolean(config?.exclude.includes(repo + '#*'))
+/** An issue `exclude` names, by number or with its whole repository: with a card or without one, nothing may close it. */
+export const leftIssue = (config,{repo,number}) => leftRepo(config,repo) ||
+  [repo + '#' + number,repo + '-' + number].some(name => config.exclude.includes(name))
 
 /**
  * An issue and the pull requests that close it are one unit, however many cards they have. `targets` are its open pull
@@ -685,7 +688,7 @@ export function excluded(config,unit) {
   // A pull request named by number leaves its task alone too, with a card or without one.
   if ([...unit.prs ?? [],...unit.found?.outside ?? []].some(item => item.state !== 'CLOSED' && !leftRepo(config,item.repo) &&
       (config.exclude.includes(refOf(item)) || config.exclude.includes(item.repo + '-' + item.number)))) return true
-  if ([...cards,...unit.issueRefs ?? []].some(item => leftRepo(config,item.repo))) return true
+  if (cards.some(card => leftRepo(config,card.repo)) || unit.issueRefs?.some(issue => leftIssue(config,issue))) return true
   const pulls = [...unit.prs ?? [],...unit.cards.filter(card => card.type === 'pr')]
   return pulls.some(item => leftRepo(config,item.repo)) && !pulls.some(item => !leftRepo(config,item.repo) && item.state !== 'CLOSED')
 }
@@ -1361,7 +1364,7 @@ export async function unblockContext({state,key}) {
 /** A card's column and Execution as they are now, or null when it is gone. */
 export async function cardFact(gh,itemId) {
   const node = (await gh(cardQuery,{item:itemId}))?.node
-  return node ? {status:node.status?.name ?? '',execution:node.execution?.name ?? ''} : null
+  return node ? {status:node.status?.name ?? '',statusAt:node.status?.updatedAt ?? '',execution:node.execution?.name ?? ''} : null
 }
 
 /** The proposals of Acciones, or null when the store cannot be read whole: what is pending cannot be told then. */
@@ -1394,7 +1397,7 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
       const names = await readdir(requestPath(state)).catch(() => [])
       const requests = names.filter(name => name.endsWith('.json')).map(name => ({key:name.slice(0,-5),name}))
       const shape = JSON.stringify(flows.map(run => [run.task,run.status,run.step,run.jobId]))
-      const enqueued = (await readJson(enqueuedPath(state),4096).catch(() => null))?.at
+      const enqueued = (await readJson(enqueuedPath(state),65536).catch(() => null))?.at
       const fresh = !cache || cache.shape !== shape || cache.enqueued !== enqueued || requests.length > 0 || now() - cache.at >= boardEvery
       if (fresh) {
         const board = await readBoard(gh,config)

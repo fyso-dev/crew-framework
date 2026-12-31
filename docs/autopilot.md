@@ -48,7 +48,7 @@ Switching it off starts nothing more. A flow that is already running goes on to 
 | `note` | empty | One line of up to 300 bytes about the project, given to every flow the autopilot starts and to every unblock job |
 | `frozen` | `["Plan","Approval","Doc"]` | Columns it never touches |
 | `maxAttempts` | `3` | Starts, retries, restarts and unblock jobs per task and head commit. A task also stops after three times this number across commits |
-| `exclude` | `[]` | Task keys (`repo-12`), cards (`repo#12`) or whole repositories (`repo#*`) to leave alone. A task or issue of an excluded repository gets no work, no move, no comment and no merge. A pull request there, beside others of the task, is [set aside](#pull-requests-in-several-repositories). A pull request named by number (`repo#12`) leaves its whole task alone, with a card or without one |
+| `exclude` | `[]` | Task keys (`repo-12`), cards (`repo#12`) or whole repositories (`repo#*`) to leave alone. A task or issue of an excluded repository gets no work, no move, no comment and no merge. A pull request there, beside others of the task, is [set aside](#pull-requests-in-several-repositories). A pull request or an issue named by number (`repo#12`, `repo-12`) leaves its whole task alone, with a card or without one, so no merge closes that issue |
 | `statuses.queued` | the first of `queue` | The column `enqueue` puts cards in. It must be one of `queue` |
 | `enqueue` | none | [Fill the queue](#fill-the-queue) with open issues: `max`, `from`, `repositories`, `skipLabels` |
 | `merge` | `{}` | Per repository, the base branches it may [merge](#merge) into, such as `{"my-repo": ["main"]}` |
@@ -67,7 +67,7 @@ A card with any value in `Execution` is never touched.
 
 `max` (3) is the most tasks waiting in the queue, those already there included. `from` (`["Plan"]`) are the columns it may take cards from, also a frozen one, for this command only; cards without a status and issues without a card count too. `repositories` defaults to the keys of `checkouts`: no other repository's issues are queued.
 
-An issue is queued only when it is open, its author is an owner, member or collaborator, it has no assignee, label of `skipLabels`, `Execution`, exclusion, open or merged pull request, or flow (a discarded one does not count), and none of its task's cards is in another column. Cards of the board go first, then issues without one, oldest first. Every waiting card of a task moves with it and counts once; when one of its issues cannot be queued, none does. Each issue and card is read again right before writing. Runs can overlap and repeat: one holds a lock, and adding a card that exists returns that card.
+An issue is queued only when it is open, its author is an owner, member or collaborator, it has no assignee, label of `skipLabels`, `Execution`, exclusion, open or merged pull request, or flow (a discarded one does not count), and none of its task's cards is in another column. Cards of the board go first, then issues without one, oldest first. Every waiting card of a task moves with it and counts once; when one of its issues cannot be queued, none does. If GitHub fails between the cards of a task, a later run moves the rest, in the same place of the queue; not when a person moved one of them meanwhile. Each issue and card is read again right before writing. Runs can overlap and repeat: one holds a lock, and adding a card that exists returns that card.
 
 If your board sets a status on every card it receives, name that column in `from`.
 
