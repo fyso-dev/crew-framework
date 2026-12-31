@@ -75,7 +75,10 @@ function fixture(t) {
     process.stdin.on('end', () => {
       fs.appendFileSync(process.env.CREW_FIXTURE + '/trace', 'agent\\n')
       const args = process.argv.slice(2)
-      if (args.includes('read-only')) {
+      if (prompt.startsWith('Review this checked candidate') && fs.existsSync(process.env.CREW_FIXTURE + '/review-failure')) {
+        console.log(JSON.stringify({ type: 'turn.failed', error: { message: 'unexpected status 401 Unauthorized' } }))
+        process.exitCode = 1
+      } else if (args.includes('read-only')) {
         const text = prompt.startsWith('Review this checked candidate')
           ? JSON.stringify({ verdict: 'approved', findings: [] }) : 'Update app.txt.'
         console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text } }))

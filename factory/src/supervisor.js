@@ -16,6 +16,7 @@ import { changedFiles, planWorkspace, prepareWorkspace, showDiff, verifyWorkspac
 import { closed } from './pr-status.js'
 import { initialPublication, interruptPublication, publicationStatus, publishReviewed, refreshPublication } from './publication.js'
 import { ProcessGroupInterrupted, stopOrphan } from './process-group.js'
+import { ProviderError } from './provider-error.js'
 import { BusyError, runState } from './run-state.js'
 import { scopeBaselineChanged, startScopeMonitor } from './scope-monitor.js'
 
@@ -361,6 +362,11 @@ export async function resumeRun({ directory, root, id, agent }) {
       stage = checksBefore(flow, stage.id)
       enterStage(state.flow, stage.id)
       delete state.flow.checked
+    }
+    // The same holds without a flow for a review that the provider left without a verdict.
+    if (!flow && evidence && state.outcome?.reason === 'provider-error' && !sameCandidate(evidence, state.workspace)) {
+      evidence = undefined
+      state.environmentCheck = captureCandidate(state.workspace).candidate
     }
     if (evidence) {
       const { workspace, workerAttempts, checkpoint } = state
@@ -889,11 +895,19 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
         checkpoint('reviewing', state.workerAttempts, workflow.reviewer, { evidence: checked, steeringHashes, steeringNames })
         const steering = resolveSteering(store, steeringHashes, steeringNames)
         let review
+        let unanswered
         try {
-          review = await reviewWithCodex({ cwd, task: { ...roleTask, steering, ...(parallel && { blocks: layout.blocks }) }, checked, control, log })
+          review = await reviewWithCodex({
+            cwd, task: { ...roleTask, steering, ...(parallel && { blocks: layout.blocks }) }, checked, control, log,
+            unchanged: () => sameCandidate(checked, workspace),
+          })
+        } catch (error) {
+          unanswered = error instanceof ProviderError
+          throw error
         } finally {
           checkInterruption()
-          requireSameCandidate(checked, captureCandidate(workspace))
+          // Without a verdict there is nothing to bind to the candidate: a resume compares it again.
+          if (!unanswered) requireSameCandidate(checked, captureCandidate(workspace))
         }
         state.lastReview = { ...metadata, ...review }
         if (review.verdict === 'changes-requested') {
@@ -957,6 +971,17 @@ export async function executeAttempt({ root, store, state, agent, log, checked, 
     }
     if (state.group || error instanceof ProcessGroupInterrupted) {
       logOutcome(state, store, log, { type: 'interrupted', message: error.message })
+      return 1
+    }
+    if (error instanceof ProviderError) {
+      logOutcome(state, store, log, {
+        type: 'paused', reason: 'provider-error',
+        // The page shows this message as it is, so it uses neutral Spanish.
+        message: error.message + (error.attempts > 1 ? ' (' + error.attempts + ' intentos)' : '') +
+          '. Usa crew ' + (remoteRepair ? 'repair ' : 'resume ') + task.id + (state.checkpoint?.stage === 'reviewing'
+            ? ' para repetir la revisión, sin repetir los controles ni lanzar otro worker.'
+            : ' para repetir esta etapa.'),
+      })
       return 1
     }
     logOutcome(state, store, log, { type: 'failed', message: error.message })

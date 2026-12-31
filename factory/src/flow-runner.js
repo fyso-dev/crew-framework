@@ -8,6 +8,7 @@ import { environmentMessage, runChecks, runWorker, scopeGuard, snapshot } from '
 import { checksBefore, launchShortage, launchesUntilChecks, nextStage } from './flow.js'
 import { verifyWorkspace } from './git.js'
 import { initialPublication } from './publication.js'
+import { ProviderError } from './provider-error.js'
 import { pullRequestChange } from './pull-request.js'
 
 export function enterStage(flowState, stageId) {
@@ -384,14 +385,20 @@ async function reviewStage(run, stage) {
   })
   const steering = run.resolveSteering(store, state.checkpoint.steeringHashes, state.checkpoint.steeringNames)
   let review
+  let unanswered
   try {
     review = await reviewWithCodex({
       cwd: workspace.cwd, checked, control, log: run.stageLog,
       task: { ...run.roleTask, steering, stage: stageInfo(run.flow, stage), ...earlierFindings(state, stage) },
+      unchanged: () => sameCandidate(checked, workspace),
     })
+  } catch (error) {
+    unanswered = error instanceof ProviderError
+    throw error
   } finally {
     checkInterruption()
-    requireSameCandidate(checked, captureCandidate(workspace))
+    // Without a verdict there is nothing to bind to the candidate: a resume compares it again.
+    if (!unanswered) requireSameCandidate(checked, captureCandidate(workspace))
   }
   scope.verify()
   state.lastReview = { ...metadata, ...review }

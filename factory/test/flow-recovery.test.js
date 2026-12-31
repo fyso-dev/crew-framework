@@ -209,3 +209,67 @@ if (fs.readFileSync(file, 'utf8').includes('fail')) { fs.writeFileSync(file, 'pa
   assert.equal(manual.git('-C', manual.remote, 'rev-parse', published.delivery.pr.sha + '^{tree}'), published.outcome.candidate.tree)
   assert.equal(manual.git('-C', manual.remote, 'show', 'refs/heads/crew/flow:app.txt'), 'corrected')
 })
+
+// The connection error of a real review, as `codex exec --json` reports it.
+const offline = 'workspace routing discovery timed out'
+
+function failingProvider(t, failures) {
+  const f = flowFixture(t)
+  f.env.CREW_PROVIDER_RETRY_MS = '10'
+  f.script({ work: { work: ['implemented'], codigo: ['implemented'] }, failures })
+  return f
+}
+
+const reviewFlow = () => ({
+  name: 'revisado',
+  stages: [{ id: 'codigo', type: 'work' }, { id: 'controles', type: 'checks' }, { id: 'revision', type: 'review' }],
+})
+
+test('a provider error in a read-only turn is repeated without another worker or round of checks', t => {
+  const f = failingProvider(t, { plan: [offline, null], review: [offline, null] })
+  const run = f.crew('run', f.contract())
+  assert.equal(run.status, 0, run.stdout + run.stderr)
+  assert.equal(f.state().phase, 'review')
+  assert.deepEqual(f.route(), ['plan', 'plan', 'work', 'review', 'review'])
+  assert.equal(f.checksRun(), 1)
+  assert.equal(f.state().workerAttempts, 1)
+})
+
+test('a refused provider request is not repeated and pauses with a redacted reason', t => {
+  const f = failingProvider(t, {
+    review: ['unexpected status 401 Unauthorized: connection failed for token=abcdef123456'],
+  })
+  assert.equal(f.crew('run', f.contract()).status, 1)
+  const { phase, outcome } = f.state()
+  assert.deepEqual([phase, outcome.reason], ['paused', 'provider-error'])
+  assert.match(outcome.message, /401 Unauthorized.*token=\[oculto\]/)
+  assert.doesNotMatch(JSON.stringify(f.events()), /abcdef123456/)
+  assert.deepEqual(f.route(), ['plan', 'work', 'review'])
+})
+
+for (const { name, flow, review, changed } of [
+  { name: 'on the same candidate', review: 'review', changed: false },
+  { name: 'after checking a changed candidate again', review: 'review', changed: true },
+  { name: 'at its flow stage', flow: reviewFlow(), review: 'revision', changed: false },
+]) {
+  test('a review that the provider keeps failing pauses, and resume completes it ' + name, t => {
+    const f = failingProvider(t, { [review]: [offline, offline, offline, null] })
+    // The last attempt is spent, so resuming can only repeat the review.
+    const run = f.crew('run', f.contract(flow, flow ? {} : { workflow: { maxAttempts: 1 } }))
+    assert.equal(run.status, 1, run.stdout + run.stderr)
+    const paused = f.state()
+    assert.deepEqual([paused.phase, paused.outcome.reason], ['paused', 'provider-error'])
+    assert.match(paused.outcome.message, /discovery timed out \(3 intentos\)\. Usa crew resume flow/)
+    const reviews = () => f.agents().filter(agent => agent.stage === review)
+    assert.equal(reviews().length, 3)
+    if (changed) writeFileSync(f.file('app.txt'), 'corrected by a person')
+
+    const resumed = f.crew('resume', 'flow')
+    assert.equal(resumed.status, 0, resumed.stdout + resumed.stderr)
+    assert.equal(f.state().phase, 'review')
+    assert.equal(f.state().workerAttempts, 1)
+    assert.equal(f.checksRun(), changed ? 2 : 1)
+    assert.equal(reviews().length, 4)
+    assert.equal(reviews()[3].app, changed ? 'corrected by a person' : 'implemented')
+  })
+}

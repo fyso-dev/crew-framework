@@ -5,6 +5,7 @@ import {
   assertUnchanged, authorizedDelivery, buildCommit, originalChecks, recordedPublication, recheckDelivery, verifyCommit,
 } from './delivery.js'
 import { continueRun, events } from './events.js'
+import { sameCandidate } from './flow-runner.js'
 import { verifyWorkspace } from './git.js'
 import { PushHookError, pushCandidate, remoteRefs } from './github.js'
 import { stopOrphan } from './process-group.js'
@@ -197,11 +198,19 @@ async function repairOnce({ root, directory, id, agent, store }) {
         state.group = null
         store.save(state)
       }
-      if (state.phase === 'paused' && state.environmentCheck) {
+      const unanswered = state.phase === 'paused' && state.outcome.reason === 'provider-error' &&
+        state.checkpoint?.stage === 'reviewing'
+      if (unanswered || (state.phase === 'paused' && state.environmentCheck)) {
         verifyWorkspace(root, workspace)
-        if (pendingRecheck(state)) {
+        // A review without a verdict repeats on the same candidate. Another one goes back to the checks.
+        let checked
+        if (unanswered) {
+          if (sameCandidate(state.checkpoint.evidence, workspace)) checked = state.checkpoint.evidence
+          else state.environmentCheck = captureCandidate(workspace).candidate
+        }
+        if (checked || pendingRecheck(state)) {
           const remoteRepair = { facts: state.repair.facts }
-          const result = await executeAttempt({ root, store, state, agent, log, remoteRepair })
+          const result = await executeAttempt({ root, store, state, agent, log, remoteRepair, checked })
           if (result || state.phase !== 'review') throw new Error('La reparación requiere intervención.')
         }
       }

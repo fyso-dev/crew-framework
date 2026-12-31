@@ -24,7 +24,7 @@ export async function describeRequests(directory, id) {
     return {
       ...row,
       reason: run?.outcome?.message ?? pauseReasons[row.reason] ?? row.reason,
-      action: actionFor(run),
+      action: actionFor(run) ?? (!run && row.status === 'paused' ? 'resume' : null),
       // An interface with its own buttons words this pause without naming terminal commands.
       ...(run?.outcome?.reason === 'check-environment' && {
         environment: { checkNumber: run.outcome.checkNumber, code: run.outcome.environment },

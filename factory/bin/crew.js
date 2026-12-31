@@ -7,7 +7,7 @@ import { claude } from '../src/claude.js'
 import { acceptQueue, formatQueueRow, queueDirectory, queueStatus, readManifest, refreshQueueStatus, runQueue, withQueueSlot } from '../src/queue.js'
 import { repairRun } from '../src/repair.js'
 import { runInbox } from '../src/intake.js'
-import { readRequestPolicy, startPullRequest, startRequest } from '../src/request.js'
+import { pausedScope, readRequestPolicy, startPullRequest, startRequest } from '../src/request.js'
 import { checkFlow } from '../src/flow-check.js'
 import { readProjects, rejectGitOverrides, runProjectsInbox } from '../src/projects.js'
 import { showProjectStatus } from '../src/project-status.js'
@@ -67,6 +67,7 @@ Uso: crew [-C <ruta>] <comando>
   resume <id>        Retomar el trabajo existente en el worktree
                      Si se confirmó un fallo de arranque del worker, corregí el ejecutable y reintentá
                      Con check-environment, corregí el entorno: repite los controles sin lanzar el worker
+                     Con provider-error, repite la etapa que el proveedor dejó sin respuesta
   publish <id>       Reintentar la publicación o consultar el PR existente
                      delivery.requiredChecks usa {pr} (número) y {baseSha} (SHA reservado) para estados de commit.
                      Si continúa la publicación, repite los controles originales
@@ -230,7 +231,11 @@ async function main(args) {
   if (command === 'approve') {
     process.exitCode = await withQueueSlot(directory, input, () => approveRun({ directory, root, id: input, agent: runAgent }))
   } else if (command === 'resume') {
-    process.exitCode = await withQueueSlot(directory, input, () => resumeRun({ directory, root, id: input, agent: runAgent }))
+    // The provider can fail the scope turn of a request, before there is a run to resume.
+    const request = pausedScope(directory, input)
+    process.exitCode = request
+      ? await startRequest({ directory, root, ...request, agent: runAgent })
+      : await withQueueSlot(directory, input, () => resumeRun({ directory, root, id: input, agent: runAgent }))
   } else {
     const task = JSON.parse(readFileSync(input, 'utf8'))
     process.exitCode = await startRun({ directory, root, task, agent: runAgent })
