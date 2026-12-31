@@ -314,6 +314,8 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
     if (!job) return 'unproven'
     return job.scheduled || job.delegated ? 'unattended' : 'attended'
   }
+  // Kept with an operator's retry: only one a person asked for counts as theirs (autopilot.mjs).
+  const attendedTurn = async () => await turnOrigin().catch(() => 'unproven') === 'attended'
   // Hidden only when nobody is provably there; the call checks for itself. Listing can race the turn's record, so it
   // waits for it a little.
   const listsNewTask = async () => {
@@ -624,7 +626,8 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
             task:args.task,confirmed:args.confirmed === true,commit:args.commit})
           if (problem) return fail(problem)
           const {recoverFlow} = await import('./flows.mjs')
-          return text(await recoverFlow({state,task:args.task,attemptId:args.attemptId,confirmed:args.confirmed === true,commit:args.commit,source:'operator'}))
+          return text(await recoverFlow({state,task:args.task,attemptId:args.attemptId,confirmed:args.confirmed === true,commit:args.commit,source:'operator',
+            attended:await attendedTurn()}))
         }
         if (name === 'crew_retry_flow') {
           if (mode !== 'operator') return fail('Operator required')
@@ -632,7 +635,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           if (confirmed !== true || typeof task !== 'string' || !identityPattern.test(task) ||
               typeof attemptId !== 'string' || !attemptId.trim()) return fail('Explicit retry confirmation, task and attemptId required')
           const {retryFlow} = await import('./flows.mjs')
-          return text(await retryFlow({state,task,attemptId,source:'operator'}))
+          return text(await retryFlow({state,task,attemptId,source:'operator',attended:await attendedTurn()}))
         }
         if (name === newTaskTool.name) {
           if (mode !== 'operator') return fail('Operator required')

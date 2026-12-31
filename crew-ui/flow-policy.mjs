@@ -69,21 +69,47 @@ function runsAnyProgram(command) {
   return !named(args[0])
 }
 
-function parseAgentCommands(value = []) {
+// `probe` is what an entry looks like when it runs, for a setting whose entries are templates.
+function parseAgentCommands(value = [], setting = 'agentCommands', name = 'flowPolicy.agentCommands', probe = command => command) {
   // `detail` is the same reason for the page, which words workflow errors in Spanish.
-  const invalid = (reason,detail) => { throw Object.assign(Error('Invalid flow policy: agentCommands ' + reason), {detail}) }
+  const invalid = (reason,detail) => { throw Object.assign(Error('Invalid flow policy: ' + setting + ' ' + reason), {detail}) }
   if (!Array.isArray(value) || value.length > 20 || new Set(value).size !== value.length)
-    invalid('takes at most 20 unique command prefixes','flowPolicy.agentCommands admite hasta 20 comandos sin repetir.')
+    invalid('takes at most 20 unique command prefixes', name + ' admite hasta 20 comandos sin repetir.')
   for (const command of value) {
-    if (typeof command !== 'string' || command.length > 100 || !commandWords.test(command))
+    if (typeof command !== 'string' || command.length > 100 || !commandWords.test(probe(command)))
       invalid('takes plain words separated by single spaces, up to 100 characters: ' + JSON.stringify(command),
-        'flowPolicy.agentCommands admite palabras simples separadas por un espacio, hasta 100 caracteres: ' + JSON.stringify(command) + '.')
-    if (runsAnyProgram(command))
+        name + ' admite palabras simples separadas por un espacio, hasta 100 caracteres: ' + JSON.stringify(command) + '.')
+    if (runsAnyProgram(probe(command)))
       invalid('cannot allow "' + command + '", it runs any program',
-        'flowPolicy.agentCommands no admite «' + command + '»: permite ejecutar cualquier programa. Nombra qué se ejecuta, ' +
+        name + ' no admite «' + command + '»: permite ejecutar cualquier programa. Nombra qué se ejecuta, ' +
         'por ejemplo «node --test», «python3 -m pytest» o «bash scripts/test.sh».')
   }
   return value
+}
+
+const taskMarker = '{task}'
+// A task key ends in a number, like the tasks canonicalTask recognizes. It never starts like an option.
+const taskKeyPattern = /^(?=.{1,80}$)[A-Za-z0-9][A-Za-z0-9_.-]*-[0-9]+$/
+
+/** The `taskCommands` templates of workflow.json: agentCommands entries that name the session's own task with {task}. */
+export function parseTaskCommands(value = []) {
+  if (!Array.isArray(value) || value.some(command => typeof command !== 'string' ||
+      !command.includes(taskMarker) || command.split(' ')[0].includes(taskMarker)))
+    throw Object.assign(Error('Invalid flow policy: taskCommands needs ' + taskMarker + ' after the program'),
+      {detail:'taskCommands admite comandos con ' + taskMarker + ' después del programa.'})
+  // Checked with the key written as an option, so an entry whose key would choose what runs is refused.
+  return parseAgentCommands(value,'taskCommands','taskCommands',command => command.replaceAll(taskMarker,'-task'))
+}
+
+/** The configured commands for the task of this session. `configured` says whether the project declares any, also
+ *  for a session whose name is no task key and therefore gets none. */
+export async function taskCommands(state, session) {
+  const {readWorkflow} = await import('./task-status.mjs')
+  const {taskCommands:templates = []} = await readWorkflow(state)
+  if (!templates.length) return {configured:false, commands:[]}
+  const task = (await taskOwners(state)).key(session)
+  return {configured:true, commands:taskKeyPattern.test(task) ?
+    templates.map(command => command.replaceAll(taskMarker,task)) : []}
 }
 
 export function parseFlowPolicy(value = {}, codes) {

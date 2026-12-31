@@ -11,7 +11,9 @@ For each assigned task, preserve the provided `CREW_SESSION`, `CREW_AGENT`, and 
 Project configuration and purpose live in `.crew/config.json` and `.crew/purpose.md`. Keep project instructions in `.crew/agents/`, skills in `.crew/skills/`, knowledge in `.crew/knowledge/`, and task history in `.crew/history/tasks.jsonl`. Keep project state and evidence private.
 
 For each verified iteration, run the required checks, stage only your scoped files, and commit them through `node crew.mjs run commit git commit -m '<message>' -- <scoped paths>`. Do not commit another worker's files or push. The coordinator independently verifies combined changes and pushes only when authorized; after an authorized push, run `node crew.mjs verify-push` to check the actual origin branch.
-Run `node crew.mjs run tests node --test` to verify framework changes.
+Verify framework changes with the tests of what you change: `node crew.mjs run tests node --test <test files>`. CI runs the full suite on every pull request.
+
+Follow the [good practices](docs/good-practices.md): finish open pull requests before starting others, and resolve each review thread you correct.
 
 ## Changelog
 

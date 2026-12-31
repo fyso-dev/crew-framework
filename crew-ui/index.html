@@ -105,7 +105,7 @@
 <button type="button" class="pill line" id="attention-all" aria-controls="attention-list" aria-expanded="false" hidden></button></div>
 <button type="button" class="pill soft" id="new-task-button" hidden>Nueva tarea</button>
 <button type="button" class="pill line sm" id="new-task-pending" hidden></button>
-<section id="queue-nav" class="autopilot-queue" aria-labelledby="queue-nav-title" hidden><h2 class="side-title" id="queue-nav-title">En cola</h2><div id="queue-nav-list"></div></section>
+<section id="queue-nav" class="autopilot-queue" aria-labelledby="queue-nav-title" hidden><h2 class="side-title" id="queue-nav-title">Piloto automático</h2><div id="queue-nav-list"></div></section>
 <div class="side-title" id="sessions-heading">Tareas</div>
 <select id="task-filter" aria-label="Filtrar sesiones por estado de tarea" hidden></select>
 <small id="task-workflow-error" role="alert" hidden></small>
@@ -256,10 +256,12 @@
 </section><section id="actions" aria-label="Acciones propuestas" hidden>
 <section id="autopilot" class="card" aria-label="Piloto automático" hidden>
 <div class="autopilot-head"><h3>Piloto automático</h3><label><input type="checkbox" role="switch" id="autopilot-switch"> <span id="autopilot-state">Apagado</span></label></div>
+<p id="autopilot-switch-feedback"></p>
 <p id="autopilot-now"></p><div id="autopilot-queue" class="autopilot-queue"></div><p id="autopilot-needs"></p>
-<p id="autopilot-check" class="action-note"></p><p id="autopilot-feedback" role="status"></p>
+<p id="autopilot-check" class="action-note"></p>
 <details><summary>Actividad</summary><ul id="autopilot-log"></ul></details>
 </section>
+<p id="autopilot-announce" class="autopilot-said" role="status"></p>
 <small class="action-meta" id="actions-summary"></small>
 <p id="actions-feedback" role="status"></p>
 <div id="actions-pending"></div>

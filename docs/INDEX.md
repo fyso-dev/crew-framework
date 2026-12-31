@@ -4,7 +4,7 @@
 
 The [Steward audit](audit.md) shows configuration verdicts, project criteria, planned reviews and live and archived flow counts in **Estado**. Independent receipts and historical measurements per accepted product have separate requirements.
 
-The [autopilot](autopilot.md) takes one board task at a time to a pull request a person can merge, and asks for a person when it cannot.
+The [autopilot](autopilot.md) takes one board task at a time to a pull request that is ready, merges it where you allow it, and asks for a person when it cannot.
 
 [Human actions](human-actions.md) explains agent proposals, owner decisions and verification of outcomes. [Hosted mode](hosted.md) covers serving the dashboard behind a login proxy.
 
@@ -23,6 +23,8 @@ The [autopilot](autopilot.md) takes one board task at a time to a pull request a
 [MCP for outside agents](mcp-client.md) describes `crew mcp`, which lets an agent that Crew did not launch read flow status and start a saved flow.
 
 [Imported roles](roles.md) describes `crew roles import`, which keeps generated role files in step with an external list.
+
+[Good practices](good-practices.md) collects what to do about tests, red checks, stages and pull requests when agents develop, in any project.
 
 [Implementing a flow](implementing-flows.md) is the step-by-step guide for an agent that adds a flow to a project or makes the plan visible there. [Task flows](flows.md) describes the operator contract. [Dagu](dagu.md) covers workflow orchestration, recovery and using an [external service](dagu.md#external-dagu).
 

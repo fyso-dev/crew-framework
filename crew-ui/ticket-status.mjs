@@ -21,10 +21,16 @@ export function stageResults(timeline = []) {
 export const stageResult = (timeline, sessionId) => stageResults(timeline).get(sessionId) ?? ''
 
 /** What needs the person wins over the flow, and the flow over the local task and its processes. */
-export function ticketStatus({flow, locks = [], queue, taskStatus, taskLabel, steps = []}) {
-  if (['blocked','approval','waiting-human'].includes(flow?.status)) return namedStatus(flow.status,true)
+export function ticketStatus({flow, locks = [], queue, taskStatus, taskLabel, steps = [], autopilot}) {
+  // What the autopilot will take, at its position. A stopped flow it resumes by itself does not need a person.
+  const position = autopilot?.position && (!flow || ['blocked','completed','discarded'].includes(flow.status)) ? autopilot.position : 0
+  if (['approval','waiting-human'].includes(flow?.status) || flow?.status === 'blocked' && !position) return namedStatus(flow.status,true)
+  // Merged by someone while the flow was unfinished: it ends by itself, and says so as soon as it is known.
+  if (flow?.mergedOutside && ['starting','queued','running','advancing','waiting-ci','completed'].includes(flow.status)) return statusOf('merged','Mergeada','ok')
   if (locks.some(lock => lock.state === 'unknown')) return statusOf('uncertain','Estado incierto','warn',true)
   if (queue?.status === 'waiting') return statusOf('queue-waiting','Requiere intervención','warn',true)
+  if (position) return statusOf('queued',flowStates.queued + ' · ' + position)
+  if (autopilot?.merged && (!flow || flow.status === 'completed')) return statusOf('merged','Mergeada','ok')
   if (flow) return namedStatus(flow.status)
   if (taskStatus === 'blocked' || taskStatus === 'approval') return namedStatus(taskStatus,true)
   const runs = steps.filter(step => isConversationActivity(step.action))
@@ -33,6 +39,13 @@ export function ticketStatus({flow, locks = [], queue, taskStatus, taskLabel, st
   if (last?.exit === '143') return statusOf('interrupted','Interrumpido','warn')
   if (last) return last.failed ? statusOf('failed','La ejecución falló','down') : statusOf('finished','Terminó')
   return statusOf('task',taskLabel ?? '')
+}
+
+/** Newest start first, so rows do not jump. A task in `queued` that has not started goes first, in the order it will be taken. */
+export function orderTickets(keys, started, queued = []) {
+  const place = key => !started.has(key) && queued.includes(key) ? queued.indexOf(key) : queued.length
+  return [...keys].sort((a,b) => place(a) - place(b) || (started.get(b) ?? -Infinity) - (started.get(a) ?? -Infinity) ||
+    String(a).localeCompare(String(b)))
 }
 
 /** The sidebar's two lists, in the order of `keys`. Attention ignores the filter, which cannot hide a blocker. */

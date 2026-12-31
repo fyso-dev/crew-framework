@@ -105,8 +105,8 @@ if (command === 'start' && args.length === 1 && ['--help','-h'].includes(args[0]
   console.log(startHelp)
   process.exit(0)
 }
-// `roles import` also takes its state root after the document.
-if (command === 'roles' && args.includes('--state-root')) {
+// `roles import` also takes its state root after the document, and `autopilot enqueue` after its name.
+if (['roles','autopilot'].includes(command) && args.includes('--state-root')) {
   const [name, value] = args.splice(args.indexOf('--state-root'), 2)
   if (!value?.trim() || value.startsWith('--')) throw Error(`Expected a path after ${name}`)
   if (options.has(name)) throw Error(`Duplicate option: ${name}`)
@@ -432,6 +432,10 @@ if (command === 'ui') {
   const { startDagu } = await import('./crew-ui/dagu-service.mjs')
   const port = options.get('--port')
   process.exitCode = await startDagu(stateRoot,port === undefined ? args : ['--port',port,...args])
+} else if (command === 'autopilot') {
+  // Run by a scheduler: it prints what it did and writes no session or live-log entry.
+  const { enqueueCli } = await import('./crew-ui/autopilot-enqueue.mjs')
+  process.exitCode = await enqueueCli(stateRoot, args)
 } else if (command === 'mcp') {
   // For agents Crew did not launch. Stdout belongs to the protocol, and no session or live-log entry is made.
   if (args.length || options.size !== 1 || !options.has('--state-root')) throw Error('Usage: crew mcp --state-root <path>')

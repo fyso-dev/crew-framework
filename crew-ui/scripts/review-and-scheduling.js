@@ -24,7 +24,14 @@ function renderTaskPullRequests(ticket, inspectionUrls = []) {
       if (match?.[0] === url && match[2] === type) add(url, match[1], type, match[3]);
     }
   }
-  const signature = JSON.stringify([...links.pull.keys(), ...links.issues.keys()]);
+  // What the autopilot follows for this task, each with how it stands.
+  const states = new Map();
+  if (ticket && typeof autopilotPulls === 'function') for (const item of autopilotPulls(ticket)) {
+    if (!autopilotPullUrl(item.url)) continue;
+    add(item.url, item.url.split('/').slice(3, 5).join('/'), 'pull', item.number);
+    states.set(item.url.toLowerCase(), item.state);
+  }
+  const signature = JSON.stringify([...links.pull.keys(), ...links.issues.keys(), ...states]);
   if (panel.dataset.signature === signature) return;
   panel.dataset.signature = signature;
   const groups = [];
@@ -32,12 +39,13 @@ function renderTaskPullRequests(ticket, inspectionUrls = []) {
     if (!group.size) continue;
     if (groups.length) groups.push(' · ');
     groups.push(label + ' ');
-    for (const {url, label} of group.values()) {
+    for (const [key, {url, label}] of group) {
       const link = element('a', label, 'pill soft session-link');
       link.href = url;
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
       groups.push(link, ' ');
+      if (states.has(key)) groups.push(autopilotPullState(states.get(key)), ' ');
     }
   }
   panel.hidden = !groups.length;

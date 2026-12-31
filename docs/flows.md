@@ -55,6 +55,24 @@ The run pins the list with the rest of its policy when it starts. Retries, retur
 
 With a non-empty list, Crew also forbids the agent's file editing tools from changing the project's `.crew/workflow.json`, `.crew/flows.json` and `.crew/flows/`, so an edit cannot widen the list. A task whose work is to change those files cannot do it in such a run. These rules bind the file tools only. They are not a barrier against a command, which can write those files or any other.
 
+## Commands about a session's own task
+
+A session often has to read its own task in a tracker. `taskCommands`, a top-level key of `.crew/workflow.json`, lists read-only commands for that, with `{task}` where the task key goes:
+
+```json
+{
+  "taskCommands": ["tracker show {task}"]
+}
+```
+
+`tracker` stands for the project's own tool. Crew has no default entry. At every launch and resume it replaces `{task}` with the key of the session's task and adds each result as a rule `Bash(<command>:*)`, for every role and launch adapter, in flow stages and outside them. A session named `app-42` or `app-42-qa` gets `tracker show app-42`, and no rule for another task. The key must end in `-` and a number; a session with any other name gets nothing. The isolated board reviewer and Factory workers get nothing either.
+
+Entries follow the rules of [`agentCommands`](#commands-a-stage-may-run): at most 20, plain words, nothing that leaves the program open. Each also needs `{task}` after its first word, and an entry such as `node {task}`, where the key would choose what runs, is refused. An invalid entry stops launches, like any other error in the file.
+
+Crew cannot tell whether a command only reads: that is for the project to ensure. Further arguments are allowed, so choose a command whose arguments cannot change anything or reach a task that matters. Authentication is the command's own and does not change.
+
+While the setting is present, the file editing tools of launched sessions cannot change `.crew/workflow.json`, `.crew/flows.json`, `.crew/flows/` and the other files that decide what a session may run.
+
 ## Running a stage with Crew Factory
 
 A code stage can hand its work to [Crew Factory](../factory/README.md), the development core shipped in `factory/`, instead of a Claude session:
@@ -201,7 +219,7 @@ CREW_WAIT_CI: {"repo":"team/tool","pr":42,"sha":"1234567890abcdef1234567890abcde
 CREW_RESULT: WAIT_CI
 ```
 
-Set `minutes` to an integer from 1 to 180. Crew records one wait per stage attempt and leaves its Dagu checkpoint open. The scheduler polls GitHub about every 30 seconds until the deadline. During `waiting-ci`, the stage occupies no agent capacity and the flow view shows the check name and deadline. An unambiguous success, a known terminal non-success or an elapsed deadline queues a continuation of the same Claude conversation in the same stage. The worker receives the observed outcome and supplies the usual stage result and required evidence. A changed head or closed PR blocks the flow. Missing or ambiguous checks and GitHub read errors keep the wait pending until the deadline.
+Set `minutes` to an integer from 1 to 180. Crew records one wait per stage attempt and leaves its Dagu checkpoint open. The scheduler polls GitHub about every 30 seconds until the deadline. During `waiting-ci`, the stage occupies no agent capacity and the flow view shows the check name and deadline. An unambiguous success, a known terminal non-success or an elapsed deadline queues a continuation of the same Claude conversation in the same stage. The worker receives the observed outcome and supplies the usual stage result and required evidence. A changed head or closed PR blocks the flow. One exception: when the merged PR is the one the flow was launched for, the flow ends as completed with `El PR se mergeó fuera del flujo` and launches nothing (under [strict policy](#strict-project-policy) it stays blocked, saying that the stage's evidence is missing). Missing or ambiguous checks and GitHub read errors keep the wait pending until the deadline.
 
 Crew reads the pull request and the check runs of that exact commit, so a run started by `workflow_dispatch` counts. When several runs share the name, one still going keeps the wait pending; otherwise the latest one decides, leaving skipped and neutral runs out when another ran.
 
