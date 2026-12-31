@@ -14,6 +14,7 @@ import { daguComplete, policyFor, stageModel, usesDagu, validHumanResume, verify
 import { redact } from './redact.mjs'
 import { developmentRoles, uuidPattern, identityPattern, maxText, modelPattern, readFlowLaunchRecord, readLaunchRecord, writeJson } from './operator.mjs'
 import { readWorkflow, setTaskStatus, taskView } from './task-status.mjs'
+import { readTaskLinks } from '../tools/task-links.mjs'
 import { claudeProjectsRoot, launchTarget, nativeTranscript } from './placement.mjs'
 import { classifyLock } from './task-locks.mjs'
 import { approvalPrompt, auditDecision, parseApproval, staleHead, verifyApprovalGrant, verifyRequest } from './approvals.mjs'
@@ -371,6 +372,8 @@ async function requireIdle(state, run) {
   const sessions = sessionNames(run)
   // Numbered projects may predate flow records entirely.
   if (/-\d+$/.test(run.task)) for (const suffix of ['dev','review','qa','doc']) sessions.add(run.task + '-' + suffix)
+  // A session linked to the task works on it whatever its name is. Etendo tickets take no links.
+  if (run.adapter !== 'etendo') for (const [session, link] of readTaskLinks(state).sessions) if (link.key === run.task) sessions.add(session)
   for (const session of sessions) {
     const lock = await classifyLock(state, run.adapter === 'etendo' && session === run.task ? session : 'session-' + session)
     if (lock && lock.state !== 'stale') throw Object.assign(Error('Task session busy: ' + session), {code:'busy',lock})

@@ -301,9 +301,11 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
     delete childEnv.CREW_STAGE
     if (link) Object.assign(childEnv, {CREW_TASK:link.task, ...(link.stage ? {CREW_STAGE:link.stage} : {})})
     const log = await open(join(state, 'operator-chat', `${scope}-${id}.log`), outputFlags, 0o600)
-    let offsets, child
+    let offsets, child, spawnedAt
     try {
       if (flowJobId) offsets = {outputOffset:await fileSize(log), liveLogOffset:await liveLogSize(state)}
+      // Taken before the spawn: every run this launch logs starts at or after it, and earlier runs started before.
+      spawnedAt = new Date().toISOString()
       child = spawn(run.program, run.args, {cwd, env:childEnv, detached:true, stdio:['pipe', log.fd, log.fd]})
     } finally { await log.close() }
     child.on('error', () => lock.release())
@@ -319,7 +321,7 @@ async function launchSession({workspace, state, project, ticket, trustedSupervis
     const identity = await processIdentity(child.pid)
     await writeLaunchRecord(state, {...(canAuthorizeRetry ? {trustedSupervisor:true} : {}), ticket:scope, sessionId:id, pid:child.pid, started:identity?.started ?? null, cwd, worktree:target.worktree ?? root, root, adapter:adapter.id, agent, model, label, resume:Boolean(resume), ...(exception ? {exception} : {}),
       ...(flowJobId ? {flowJobId,...offsets} : {}), ...(boardReview ? {boardReview} : {}),
-      ...(steward && !gated ? {steward:true} : {}), ...(link ? {task:link.task, ...(link.stage ? {stage:link.stage} : {})} : {}), at:new Date().toISOString()})
+      ...(steward && !gated ? {steward:true} : {}), ...(link ? {task:link.task, ...(link.stage ? {stage:link.stage} : {})} : {}), spawnedAt, at:new Date().toISOString()})
     if (boardReview) child.stdin.end(prompt)
     return {sessionId:id, pid:child.pid, started:true, agent, model, label, cwd, ...(adapter.id === 'etendo' ? {} : {session:scope, adapter:adapter.id}), ...(exception ? {exception} : {})}
   } catch (error) {

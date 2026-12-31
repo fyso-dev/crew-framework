@@ -9,7 +9,7 @@ npm pack
 npm install --global ./fyso-dev-crew-framework-0.5.2.tgz
 ```
 
-The package includes the CLI, versioned core, dashboard, skills, tools, templates, and changelog. It excludes `.crew/` project data and runtime logs.
+The package includes the CLI, versioned core, dashboard, skills, tools, templates, changelog, and the unreleased entries in `changes/`. It excludes `.crew/` project data and runtime logs.
 
 ## Run Crew Factory directly
 
@@ -397,7 +397,7 @@ The offline two-turn fixture uses two operator launches in one-shot mode and one
 
 ## Version boundaries
 
-`VERSION` identifies the installed core. Project settings live in `.crew/config.json`, separate from the reusable framework files. Updates require the same major version and cannot move the project pin backward. Review the [changelog](CHANGELOG.md), [working agreement](core/constitution.md), and [release validation skill](skills/validate-release.md) before adopting a new release.
+`VERSION` identifies the installed core. Project settings live in `.crew/config.json`, separate from the reusable framework files. Updates require the same major version and cannot move the project pin backward. Review the [changelog](CHANGELOG.md), its [unreleased entries](changes/README.md), [working agreement](core/constitution.md), and [release validation skill](skills/validate-release.md) before adopting a new release.
 
 In the source checkout, run `node crew.mjs` in place of the installed `crew` command. The local `./watch` utility can follow public messages or inspect a private debug trace by session ID; traces are not included in packages.
 

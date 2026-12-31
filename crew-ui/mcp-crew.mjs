@@ -34,6 +34,7 @@ import { publishProjectStatus, publishProjectStatusDefinition } from './project-
 import { boardReviewContext, boardReviewSnapshotDefinition, boardSnapshotDefinition, boardSubmitReviewDefinition,
   mcpBoardSnapshot, mcpSubmitBoardReview } from './board-mcp.mjs'
 import { diagnoseSessions, readSession } from './session-read.mjs'
+import { defaultWaitSeconds, maxWaitSeconds, waitForSession } from './session-wait.mjs'
 import { createTicketWorktree, readWorktreeJournal } from './worktree-action.mjs'
 import { operatorRuntime } from './operator-runtime.mjs'
 
@@ -119,6 +120,8 @@ const projectSessionTools = (roles, etendo) => [
     inputSchema:object({session:sessionProperty, agent:{type:'string', enum:roles}, model:{type:'string', description:'opus, sonnet, haiku or a claude-* model id'}, prompt:{type:'string', maxLength:maxText}, ...(etendo ? {} : linkProperties)}, ['session', 'agent', 'model', 'prompt'])},
   {name:'crew_continue_project_session', description:'Continue a Claude session that Crew started under an explicit project session name (see crew_status with session). A session that ran elsewhere or belongs to another name is refused.',
     inputSchema:object({session:sessionProperty, agent:{type:'string', enum:roles}, model:{type:'string'}, session_id:{type:'string'}, prompt:{type:'string', maxLength:maxText}, ...(etendo ? {} : linkProperties)}, ['session', 'agent', 'model', 'session_id', 'prompt'])},
+  {name:'crew_wait_session', description:'Read-only. Wait in one call until a Claude session is completed, failed or interrupted, and return that state with its last reply. When timeout_s runs out it returns the state observed (timedOut true) and leaves the session running. Other tools stay available meanwhile. Pass the full session_id and exactly one of session (a named project session) or ticket (ETP-n, Etendo only).',
+    inputSchema:object({session:sessionProperty, ticket:ticketProperty, session_id:{type:'string'}, timeout_s:{type:'integer', minimum:1, maximum:maxWaitSeconds, description:`Seconds to wait (default ${defaultWaitSeconds}, max ${maxWaitSeconds}).`}}, ['session_id'])},
 ]
 const atProperty = {type:'string', description:'ISO 8601 time with an explicit timezone, in the future, for example 2030-01-02T10:00:00-03:00.'}
 const scheduleTools = roles => [
@@ -351,7 +354,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
     const humanActions = await humanActionSummary({workspace:workspaceReal, state:join(workspaceReal, '.crew'), tasks})
     return humanActions ? {humanActions} : {}
   }
-  return async function handle(request) {
+  return async function handle(request, {signal} = {}) {
     const {id, method, params} = request
     const reply = result => ({jsonrpc:'2.0', id, result})
     if (method === 'initialize') return reply({protocolVersion:params?.protocolVersion ?? '2024-11-05', capabilities:{tools:{}}, serverInfo:{name:'crew', version:'3'}})
@@ -536,6 +539,10 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           // A missing transcript is an explicit error that still carries the bounded status/lifecycle metadata.
           return session.error ? reply({isError:true, content:[{type:'text', text:JSON.stringify(session)}]}) : text(session)
         }
+        if (name === 'crew_wait_session') {
+          return text(await waitForSession({workspace, state, adapters, etendo, ticket:args.ticket, session:args.session, sessionId:args.session_id, timeoutSeconds:args.timeout_s,
+            claudeRoot:claudeProjectsRoot(env), codexRoot:env.CODEX_HOME && join(env.CODEX_HOME,'sessions'), signal}))
+        }
         if (name === 'crew_start_session' || name === 'crew_continue_session') {
           if (!etendo) throw Error('Ticket tools are only available in Etendo projects')
           const at = await explicitTicket(args.ticket)
@@ -703,10 +710,22 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     // Trusted adapters come only from the environment of whoever started Crew, never from a tool argument.
     customAdapters:process.env.CREW_MCP_CUSTOM_ADAPTERS === '1',
     adapters:['flow','readonly','supervisor','board-review'].includes(process.env.CREW_MCP_MODE) ? [] : await loadAdapters(process.env.CREW_LAUNCH_ADAPTERS ?? '')})
+  const send = response => { if (response) process.stdout.write(JSON.stringify(response) + '\n') }
+  const waits = new Map()
   for await (const line of createInterface({input:process.stdin})) {
     let request
     try { request = JSON.parse(line) } catch { continue }
-    const response = await handle(request)
-    if (response) process.stdout.write(JSON.stringify(response) + '\n')
+    if (request?.method === 'notifications/cancelled') waits.get(request.params?.requestId)?.abort()
+    // A wait runs beside the loop, so it does not hold back the calls that follow it. Its answer is matched by id.
+    if (request?.method === 'tools/call' && request.params?.name === 'crew_wait_session') {
+      const controller = new AbortController()
+      waits.set(request.id, controller)
+      void handle(request, {signal:controller.signal}).then(response => {
+        waits.delete(request.id)
+        if (!controller.signal.aborted) send(response)
+      })
+    } else send(await handle(request))
   }
+  // Nobody is left to read the answers once the client closes its side.
+  for (const controller of waits.values()) controller.abort()
 }

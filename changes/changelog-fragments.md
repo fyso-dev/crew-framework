@@ -1,0 +1,1 @@
+- Release notes are now one file per pull request under `changes/`, so pull requests no longer conflict on `CHANGELOG.md`. `node tools/changelog.mjs release X.Y.Z` moves them into it. See [the rule](changes/README.md).

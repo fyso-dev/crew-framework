@@ -13,6 +13,10 @@ Project configuration and purpose live in `.crew/config.json` and `.crew/purpose
 For each verified iteration, run the required checks, stage only your scoped files, and commit them through `node crew.mjs run commit git commit -m '<message>' -- <scoped paths>`. Do not commit another worker's files or push. The coordinator independently verifies combined changes and pushes only when authorized; after an authorized push, run `node crew.mjs verify-push` to check the actual origin branch.
 Run `node crew.mjs run tests node --test` to verify framework changes.
 
+## Changelog
+
+Do not edit `CHANGELOG.md`. Add your release note as one new file, `changes/<slug>.md`, following [the rule](changes/README.md). Only a release moves those files into the changelog. Reviewers reject a pull request that edits its Unreleased section.
+
 ## Keep the framework generic
 
 Crew Framework serves any project. Never add behavior, defaults, permissions, names or documentation that only one project, product, tracker or key scheme needs. A permission rule for `jira issue view` on `ETP-n` tickets is an example of what does not belong here.
