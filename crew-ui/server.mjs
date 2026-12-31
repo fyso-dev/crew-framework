@@ -588,7 +588,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         for (const session of request.sessions ?? []) {
           const id = session.id.toLowerCase()
           if (factoryBindings.has(id)) { factoryBindings.set(id,null); continue }
-          factoryBindings.set(id,{session:run.task,agent:session.agent,factoryCwd:session.cwd,at:session.at})
+          factoryBindings.set(id,{id,session:run.task,agent:session.agent,factoryCwd:session.cwd,at:session.at,starts:new Set()})
         }
       }
     }
