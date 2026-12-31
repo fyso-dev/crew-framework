@@ -61,7 +61,7 @@ async function fill({state,config,gh,dryRun}) {
   const board = await readBoard(gh,config)
   if (!board.options[column]) throw Error('El tablero no tiene la columna ' + column)
   const [flows,memory] = await Promise.all([readFlows(state),readMemory(state)])
-  const units = buildUnits(board.cards)
+  const units = buildUnits(board.cards,config)
   // `from` may name a frozen column: for this command alone it is not frozen.
   const holding = {...config,frozen:config.frozen.filter(name => !from.includes(name))}
   const flowsOf = key => flows.filter(run => roundOf(run.task,key) && run.status !== 'discarded')

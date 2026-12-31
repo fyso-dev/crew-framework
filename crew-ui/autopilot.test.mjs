@@ -67,8 +67,8 @@ function world() {
     content:{__typename:item.type === 'pr' ? 'PullRequest' : 'Issue',id:item.id,number:item.number,state:item.state,title:item.title,
       createdAt:item.createdAt,repository:repository(item.repo),assignees:{totalCount:item.assigned},
       [item.type === 'pr' ? 'closingIssuesReferences' : 'closedByPullRequestsReferences']:
-        nodes(item.links.map(n => ({number:Number(String(n).split('#').at(-1)),state:pulls.get(n)?.state ?? 'OPEN',
-        repository:repository(String(n).includes('#') ? n.split('#')[0] : item.repo)})))}})
+        {pageInfo:{hasNextPage:Boolean(item.moreLinks)},...nodes(item.links.map(n => ({number:Number(String(n).split('#').at(-1)),
+        state:pulls.get(n)?.state ?? 'OPEN',repository:repository(String(n).includes('#') ? n.split('#')[0] : item.repo)})))}}})
   const openIssue = (number,extra = {}) => {
     const repo = extra.repo ?? 'app'
     const item = {id:'content-' + repo + '-' + number,number,title:'t',state:'OPEN',association:'OWNER',assigned:0,labels:[],pulls:[],
@@ -571,9 +571,21 @@ test('a card moved and then sent to Blocked in the same pass is not mistaken for
   assert.deepEqual([p.board.cards[0].status,card.status],['Blocked','Blocked'])
 })
 
-test('continue is refused while the autopilot is off', async t => {
-  const p = await temp(t)
-  await assert.rejects(requestContinue(p.state,'app-1',by),/Enciende/)
+test('continue while the autopilot is off is kept, and applied once it is turned on', async t => {
+  const p = await setup(t)
+  const issue = p.board.card('issue',1,'Blocked')
+  await mkdir(join(p.state,'autopilot'),{recursive:true})
+  await writeFile(join(p.state,'autopilot','state.json'),JSON.stringify({needs:{'app-1':{reason:'x',step:'y',head:'none',
+    issue:{repo:'app',number:1},contentId:issue.id,cards:[],at:'2026-05-01T00:00:00Z',told:true}}}))
+  await setSwitch(p.state,false,by)
+  await requestContinue(p.state,'app-1',by)
+  await p.tick()
+  assert.deepEqual([issue.status,p.asked],['Blocked',[]])
+  await assert.rejects(requestContinue(p.state,'app-9',by),/ya no está esperando/)
+  await setSwitch(p.state,true,by)
+  p.later(); await p.tick()
+  assert.equal(issue.status,'Dev')
+  assert.deepEqual((await memory(p.state)).needs,{})
 })
 
 test('a finished flow: ready goes to Review, running checks wait, red checks get one more round', async t => {
@@ -872,6 +884,13 @@ test('only the owner browser session turns it on; forged requests and agent rout
   assert.equal((await call('human-actions/autopilot',{method:'POST',body:{enabled:true,key:'x'},headers:{cookie}})).status,400)
   assert.equal((await call('human-actions/autopilot/continue',{method:'POST',body:{key:'app-9'},headers:{cookie}})).status,409)
   assert.equal((await call('human-actions/autopilot/continue',{method:'POST',body:{key:'../x'},headers:{cookie}})).status,400)
+  // Accepted: it answers with the passes counted before the request, for the page to know which pass applies it.
+  await mkdir(join(p.state,'autopilot'),{recursive:true})
+  await writeFile(join(p.state,'autopilot','state.json'),JSON.stringify({passes:7,needs:{'app-1':{reason:'x',step:'y',head:'none',at:'t1'}}}))
+  const resumed = await call('human-actions/autopilot/continue',{method:'POST',body:{key:'app-1'},headers:{cookie}})
+  assert.equal(resumed.status,200,resumed.text)
+  assert.deepEqual([resumed.json().passes,resumed.json().enabled,resumed.json().needs[0].at],[7,true,'t1'])
+  assert.equal(JSON.parse(await readFile(join(p.state,'autopilot','requests','app-1.json'),'utf8')).key,'app-1')
   const forged = await call('operator-job',{method:'POST',body:{scope:'thread',text:'x',autopilot:'app-1'},headers:{'x-crew-request':'operator'}})
   assert.equal(forged.status,400,forged.text)
   assert.deepEqual(await listJobs(p),[])
@@ -1487,14 +1506,14 @@ test('a pull request in another repository is read, checked and worked on there'
 test('a task whose repository cannot be told is left alone, with the reason',async t => {
   const p = await setup(t,{checkouts:{app:'/srv/app',web:'/srv/web'}})
   p.board.card('issue',1,'Dev',{repo:'issues',links:['impl#7']})
-  p.board.card('issue',2,'Dev',{links:['app#8','web#9']})
-  for (const key of ['impl#7','app#8','web#9']) p.board.pull(key,{mergeable:'CONFLICTING'})
+  p.board.card('issue',2,'Dev',{links:['app#8','other#9']})
+  for (const key of ['impl#7','app#8','other#9']) p.board.pull(key,{mergeable:'CONFLICTING'})
   await p.tick()
   assert.deepEqual(p.asked,[])
   assert.equal(p.board.calls.filter(query => query.includes('pullRequest(number')).length,0)
   const report = await dryRun({workspace:p.workspace,state:p.state,gh:p.board.gh})
   assert.match(report,/issues-1: su PR está en impl, que no tiene checkout configurado/)
-  assert.match(report,/app-2: sus PR están en varios repositorios \(app, web\)/)
+  assert.match(report,/app-2: su PR está en other, que no tiene checkout configurado/)
 })
 
 test('a flow the autopilot owns goes on from Dev when Dev is not a queue column',async t => {
@@ -1934,7 +1953,7 @@ test('a head that changes after the flow finished is not merged: one more round 
   const p = await mergeable(t)
   p.pull.runs = [['Tests','IN_PROGRESS',null]]
   await p.tick()
-  assert.equal((await memory(p.state)).verified['app-1'].head,sha('a'))
+  assert.equal((await memory(p.state)).verified['app-1 app#5'].head,sha('a'))
   // Someone pushes after the flow ended.
   Object.assign(p.pull,{head:sha('b'),pushedAt:'2026-05-02T03:00:00Z',runs:[['Tests','COMPLETED','SUCCESS']]})
   p.later(); await p.tick()
@@ -2272,15 +2291,18 @@ test('the rounds for what is left stay within the attempts', async t => {
   assert.deepEqual(await p.needed(),['Se agotaron los intentos (1). Se mergeó app#5, app#6, una parte del issue, y falta el resto.'])
 })
 
-test('only a task with a flow and no pull request of its own costs a query, and a closing one behaves as before', async t => {
+test('only a task with a flow that is not finished costs a query, and a closing one behaves as before', async t => {
   const p = await setup(t,{merge:{app:['main']}})
   p.board.card('issue',1,'Dev')
   const closing = p.board.card('issue',2,'Review',{links:[5]})
   p.board.card('issue',3,'Merged'); p.board.card('issue',4,'Dev',{state:'CLOSED'})
   p.board.pull(5,{headRef:'crew/5',closing:[2]})
   for (const number of [2,3,4]) await p.save('app-' + number,finished(p.state,'app-' + number,number === 2 ? 5 : 0))
+  const asked = []
+  p.board.gh.before = (query,variables) => { if (query.includes('CROSS_REFERENCED_EVENT')) asked.push(variables.id) }
   await p.tick()
-  assert.equal(p.board.calls.filter(query => query.includes('CROSS_REFERENCED_EVENT')).length,0)
+  // Once to know its pull requests, and once more right before merging; never for the others.
+  assert.deepEqual(asked,['content-app-2','content-app-2'])
   assert.equal((await memory(p.state)).merged['app-2'].pr,5)
   assert.equal(closing.status,'Merged')
 })
@@ -2315,4 +2337,454 @@ test('a dry run names the partial pull requests and writes nothing', async t => 
   assert.match(output,/app-1 \(app#5\): no: no todas sus tarjetas están en Review/)
   assert.match(output,/mover app#1: Dev → Review/)
   assert.equal(p.board.writes.length,0)
+})
+
+// --- One task, pull requests in several repositories --------------------------------------------------------------
+
+/** A finished task whose issue one pull request closes in app, with another in ext that says it is part of it. */
+async function pair(t,extra = {}) {
+  const p = await setup(t,{checkouts:{app:'/work/app',ext:'/work/ext'},merge:{app:['main'],ext:['main']},...extra})
+  const issue = p.board.card('issue',1,'Review',{links:[5]})
+  const card = p.board.card('pr',5,'Review')
+  const app = p.board.pull(5,{headRef:'crew/5',closing:[1]})
+  const ext = p.board.pull('ext#7',{repo:'ext',headRef:'crew/7',head:sha('b'),createdAt:'2026-05-02T00:30:00Z',mentions:['app#1'],
+    body:'Part of acme/app#1'})
+  const round = (task = 'app-1',changes = {}) => p.save(task,finished(p.state,task,5,changes))
+  await round()
+  const merges = () => p.board.writes.filter(item => item.query.includes('mergePullRequest')).map(item => item.variables.id)
+  const ticks = async (count = 1) => { for (let i = 0; i < count; i++) { p.later(); await p.tick() } }
+  const needed = async () => (await autopilotStatus(p.state)).needs.map(item => item.reason)
+  const shown = async () => ((await autopilotStatus(p.state)).pulls['app-1'] ?? []).map(item => item.repo + '#' + item.number + ' ' + item.state)
+  // As soon as the pull request that closes it is merged, GitHub closes the issue and says so of the card too.
+  const closes = () => { p.board.gh.before = () => { if (app.state === 'MERGED') { issue.state = 'CLOSED'; card.state = 'MERGED' } } }
+  closes()
+  return {...p,issue,card,app,ext,round,merges,ticks,needed,shown,closes}
+}
+
+test('two repositories, both ready: one merge per pass in the order of checkouts, the task done only after the last', async t => {
+  const p = await pair(t)
+  await p.tick()
+  assert.deepEqual(p.merges(),['pull-5'])
+  assert.notEqual(p.issue.status,'Merged')
+  let saved = await memory(p.state)
+  assert.deepEqual(saved.parts['app-1'].map(item => [item.repo,item.pr,item.closes]),[['app',5,true]])
+  assert.equal(saved.merged['app-1'],undefined)
+  assert.deepEqual((await autopilotStatus(p.state)).merged,[])
+  assert.deepEqual(await p.shown(),['app#5 merged','ext#7 ready'])
+
+  // The issue is closed by now, and the task stays open.
+  await p.ticks(1)
+  assert.equal(p.issue.state,'CLOSED')
+  assert.deepEqual(p.merges(),['pull-5','pull-7'])
+  assert.deepEqual([p.issue.status,p.card.status],['Merged','Merged'])
+  saved = await memory(p.state)
+  assert.deepEqual([saved.merged['app-1'].repo,saved.merged['app-1'].pr],['ext',7])
+  assert.deepEqual(await p.shown(),['app#5 merged','ext#7 merged'])
+  assert.deepEqual((await autopilotStatus(p.state)).pulls['app-1'].map(item => item.url),
+    ['https://github.com/acme/app/pull/5','https://github.com/acme/ext/pull/7'])
+  await p.ticks(2)
+  assert.equal(p.merges().length,2)
+  assert.deepEqual([p.asked,await p.needed()],[[],[]])
+
+  // The order is that of the settings.
+  const q = await pair(t,{checkouts:{ext:'/work/ext',app:'/work/app'}})
+  await q.tick()
+  assert.deepEqual(q.merges(),['pull-7'])
+  await q.ticks(1)
+  assert.deepEqual(q.merges(),['pull-7','pull-5'])
+  assert.equal(q.issue.status,'Merged')
+})
+
+for (const [name,spoil,state] of [
+  ['one has a failing check',p => { p.ext.runs = [['Tests','COMPLETED','FAILURE']] },/hay checks en rojo en ext#7|checks en rojo/],
+  ['one conflicts',p => { p.ext.mergeable = 'CONFLICTING' },/conflictos/],
+]) test('two repositories, ' + name + ': neither is ready or merged, and one round works on both', async t => {
+  const p = await pair(t)
+  spoil(p)
+  await p.ticks(3)
+  assert.deepEqual(p.merges(),[])
+  assert.equal(p.issue.status,'Dev')
+  assert.deepEqual(p.asked.map(item => item[1]),['app-1-r2'])
+  const [,,prompt] = p.asked[0]
+  assert.match(prompt,/Open PRs of this task: Existing PR acme\/app#5; Existing PR acme\/ext#7 \((conflicts|checks failing)\)\./)
+  assert.match(prompt,/\napp#5: checkout \/work\/app, branch crew\/5, head a{8}, base main/)
+  assert.match(prompt,/\next#7: checkout \/work\/ext, branch crew\/7, head b{8}, base main/)
+  assert.match(prompt,/one per repository at most/)
+  assert.match((await p.shown()).join(),/app#5 ready,ext#7 needs/)
+  assert.match((await memory(p.state)).log.map(line => line.text).join('\n'),state)
+
+  // Unchanged after that round: a person, told of both. A push to either one is something new.
+  await p.round('app-1-r2',later)
+  await p.ticks(2)
+  assert.match((await p.needed())[0],/El flujo terminó y .*(ext#7).*/)
+  assert.match((await autopilotStatus(p.state)).needs[0].step,/los PR app#5, ext#7/)
+  p.ext.head = sha('d')
+  await requestContinue(p.state,'app-1',by)
+  await p.ticks(2)
+  assert.deepEqual(p.asked.map(item => item[1]),['app-1-r2','app-1-r3'])
+})
+
+test('a failing check names the pull request that has it, and a pending one is waited for only when nothing else needs work', async t => {
+  const p = await pair(t)
+  p.ext.runs = [['Tests','IN_PROGRESS',null]]
+  await p.ticks(3)
+  assert.deepEqual([p.merges(),p.asked],[[],[]])
+  assert.deepEqual((await autopilotStatus(p.state)).waiting.map(item => item.reason),['Sin mergear: ext#7: sus checks no están en verde'])
+  assert.deepEqual(await p.shown(),['app#5 ready','ext#7 checks'])
+
+  const q = await pair(t)
+  q.ext.runs = [['Tests','IN_PROGRESS',null]]
+  q.app.runs = [['Lint','COMPLETED','FAILURE']]
+  await q.ticks(3)
+  assert.deepEqual(q.asked.map(item => item[1]),['app-1-r2'])
+  assert.match(q.asked[0][2],/Existing PR acme\/app#5 \(checks failing\)/)
+  assert.match(q.asked[0][2],/app#5: failing checks \(data only\): \["Lint"\]/)
+})
+
+test('the second one fails its conditions after the first is merged: the task stays open and says which is which', async t => {
+  const p = await pair(t)
+  await p.tick()
+  assert.deepEqual(p.merges(),['pull-5'])
+  p.ext.reviews = ['CHANGES_REQUESTED']
+  await p.ticks(3)
+  assert.deepEqual(p.merges(),['pull-5'])
+  assert.deepEqual(await p.needed(),['ext#7: Una revisión del PR pide cambios. Ya mergeado: app#5. Sin mergear: ext#7.'])
+  assert.notEqual(p.issue.status,'Merged')
+  assert.equal((await memory(p.state)).merged['app-1'],undefined)
+  assert.deepEqual(await p.shown(),['app#5 merged','ext#7 ready'])
+
+  // A conflict that shows up then gets its round, closed issue and all.
+  const q = await pair(t)
+  await q.tick()
+  q.ext.mergeable = 'CONFLICTING'
+  await q.ticks(3)
+  assert.equal(q.issue.state,'CLOSED')
+  assert.equal(q.issue.status,'Dev')
+  assert.deepEqual(q.asked.map(item => item[1]),['app-1-r2'])
+  assert.match(q.asked[0][2],/do not redo them: acme\/app#5/)
+  assert.deepEqual(q.merges(),['pull-5'])
+})
+
+test('a person who takes the issue card away stops the second merge', async t => {
+  const p = await pair(t)
+  await p.tick()
+  p.issue.status = 'Blocked'
+  await p.ticks(3)
+  assert.deepEqual(p.merges(),['pull-5'])
+  // GitHub may move a closed issue to the merged column by itself: the task is still followed there.
+  p.issue.status = 'Merged'
+  await p.ticks(2)
+  assert.deepEqual(p.merges(),['pull-5','pull-7'])
+})
+
+test('a push to one of them after the review keeps both from being merged', async t => {
+  const p = await pair(t)
+  p.ext.pushedAt = '2026-05-02T01:05:00Z'
+  await p.tick()
+  assert.deepEqual(p.merges(),[])
+  assert.match((await autopilotStatus(p.state)).waiting[0].reason,/ext#7: su último commit no pasó por la revisión/)
+  await p.ticks(3)
+  assert.deepEqual(p.merges(),[])
+  assert.deepEqual(p.asked.map(item => item[1]),['app-1-r2'])
+  // The new round was given both and writes before that push: now both are merged.
+  await p.round('app-1-r2',{createdAt:'2026-05-03T00:00:00Z',updatedAt:'2026-05-03T01:30:00Z',timeline:ran(straight,'2026-05-03'),
+    prompt:p.asked[0][2]})
+  await p.ticks(4)
+  assert.deepEqual(p.merges(),['pull-5','pull-7'])
+})
+
+test('a prompt that names a number without a repository means only the task\'s own', async t => {
+  const p = await pair(t)
+  Object.assign(p.ext,{createdAt:'2026-05-01T00:00:00Z'})
+  await p.round('app-1',{prompt:'Autopilot task app-1, repository acme/app.\nExisting PR #5.\nExisting PR #7.'})
+  await p.ticks(1)
+  assert.deepEqual(p.merges(),[])
+  const q = await pair(t)
+  Object.assign(q.ext,{createdAt:'2026-05-01T00:00:00Z'})
+  await q.round('app-1',{prompt:'Autopilot task app-1, repository acme/app.\nExisting PR #5.\nExisting PR acme/ext#7.'})
+  await q.ticks(1)
+  assert.deepEqual(q.merges(),['pull-5'])
+})
+
+test('two open pull requests in one repository ask a person, who is told which', async t => {
+  const parts = await pair(t)
+  parts.board.pull('ext#8',{repo:'ext',headRef:'crew/8',createdAt:'2026-05-02T00:30:00Z',mentions:['app#1'],body:'Part of acme/app#1'})
+  await parts.ticks(3)
+  assert.deepEqual(await parts.needed(),['Varios PR abiertos dicen ser parte del issue (ext#7, ext#8): no elijo uno.'])
+  assert.deepEqual([parts.merges(),parts.asked],[[],[]])
+
+  // One that closes the issue beside one that says it is part of it, without any flow round or merge either.
+  const mixed = await pair(t,{merge:{}})
+  mixed.issue.status = mixed.card.status = 'Dev'
+  mixed.board.pull(9,{headRef:'crew/9',createdAt:'2026-05-02T00:30:00Z',mentions:['app#1'],body:'Part of #1'})
+  await mixed.ticks(3)
+  assert.deepEqual(await mixed.needed(),['La tarea tiene varios PR abiertos en el mismo repositorio (app#9, app#5): no elijo uno.'])
+  assert.deepEqual(mixed.asked,[])
+  // Closing one of the two is enough to go on.
+  mixed.board.pulls.get(9).state = 'CLOSED'
+  await requestContinue(mixed.state,'app-1',by)
+  await mixed.ticks(3)
+  assert.deepEqual(await mixed.needed(),[])
+  assert.equal(mixed.issue.status,'Review')
+})
+
+test('an excluded repository\'s pull request is set aside: not merged, not touched, and the others go on', async t => {
+  const exclude = async extra => {
+    const p = await pair(t,{exclude:['biz#*'],...extra})
+    p.issue.links = [5,'biz#9']
+    const card = p.board.card('pr',9,'Dev',{repo:'biz'})
+    p.board.pull('biz#9',{headRef:'crew/9',mergeable:'CONFLICTING'})
+    return {...p,biz:card}
+  }
+  const p = await exclude()
+  p.ext.state = 'CLOSED'
+  await p.ticks(3)
+  assert.deepEqual(p.merges(),['pull-5'])
+  assert.deepEqual([p.issue.status,p.card.status,p.biz.status],['Merged','Merged','Dev'])
+  assert.deepEqual(await p.shown(),['app#5 merged','biz#9 excluded'])
+  assert.equal(p.board.calls.filter(query => query.includes('pullRequest(number')).length > 0,true)
+
+  const q = await exclude()
+  q.app.runs = [['Tests','COMPLETED','FAILURE']]
+  await q.ticks(2)
+  assert.match(q.asked[0][2],/never work in them: acme\/biz\./)
+  assert.doesNotMatch(q.asked[0][2],/biz#9/)
+  assert.equal(q.biz.status,'Dev')
+
+  // With no other open or merged one the task is left alone.
+  const alone = await exclude()
+  alone.app.state = 'CLOSED'
+  alone.ext.state = 'CLOSED'
+  alone.issue.links = ['biz#9']
+  await alone.ticks(3)
+  assert.deepEqual([alone.merges(),alone.asked,await alone.needed()],[[],[],[]])
+})
+
+test('a restart between the two merges goes on with the second', async t => {
+  const p = await pair(t)
+  await p.tick()
+  assert.deepEqual(p.merges(),['pull-5'])
+  let clock = Date.parse('2026-06-01T01:00:00Z')
+  const again = createAutopilot({workspace:p.workspace,state:p.state,env:{},gh:p.board.gh,activity:p.board.activity,api:p.api,now:() => clock})
+  await again.tick()
+  assert.deepEqual(p.merges(),['pull-5','pull-7'])
+  assert.equal(p.issue.status,'Merged')
+  assert.equal((await memory(p.state)).merged['app-1'].repo,'ext')
+})
+
+test('a server stopped between the intent and the merge asks GitHub what happened before anything else', async t => {
+  const limited = () => Object.assign(Error('stopped'),{limited:true})
+  // Before GitHub got the merge: nothing is recorded, and it is sent again.
+  const p = await pair(t)
+  p.board.gh.before = query => { if (query.includes('mergePullRequest')) throw limited() }
+  await p.tick()
+  let saved = await memory(p.state)
+  assert.deepEqual([saved.merging.repo,saved.merging.pr,saved.merging.done,saved.parts],['app',5,false,{}])
+  p.closes()
+  p.later(60); await p.tick()
+  assert.deepEqual(p.merges(),['pull-5'])
+
+  // After GitHub did it: recorded as the first of two, then the second.
+  const q = await pair(t)
+  q.board.gh.lost = limited()
+  await q.tick()
+  assert.equal((await memory(q.state)).merging.pr,5)
+  delete q.board.gh.lost
+  q.later(60); await q.tick()
+  saved = await memory(q.state)
+  assert.deepEqual([saved.parts['app-1'].map(item => item.pr),saved.merged['app-1'].pr],[[5],7])
+  assert.deepEqual(q.merges(),['pull-5','pull-7'])
+  assert.equal(q.issue.status,'Merged')
+})
+
+test('one that goes to a branch outside merge keeps them all from being merged, and a person is told why', async t => {
+  for (const extra of [{merge:{app:['main']}},{}]) {
+    const p = await pair(t,extra)
+    if (!extra.merge) p.ext.base = 'next'
+    await p.ticks(3)
+    assert.deepEqual(p.merges(),[])
+    assert.deepEqual(await p.needed(),['El PR ext#7 va a la rama ' + (extra.merge ? 'main' : 'next') +
+      ', que no está en la lista de merge: no se mergea ninguno de la tarea.'])
+  }
+})
+
+test('after a merge the rest waits while that base is red, and one that appears while reading is waited for', async t => {
+  const p = await pair(t)
+  await p.tick()
+  p.board.branches.set('app/main',{head:sha('f'),runs:[['Deploy','COMPLETED','FAILURE']]})
+  await p.ticks(2)
+  assert.deepEqual(p.merges(),['pull-5'])
+  assert.deepEqual((await autopilotStatus(p.state)).notices.map(item => item.key),['app'])
+  assert.match((await autopilotStatus(p.state)).waiting[0].reason,/La rama main de app tiene checks en rojo.*Sin mergear: ext#7\./)
+
+  const q = await pair(t)
+  q.board.gh.before = query => { if (query.includes('qualifiedName')) q.board.pull('web#3',{repo:'web',headRef:'crew/3',
+    createdAt:'2026-05-02T00:30:00Z',mentions:['app#1'],body:'Part of acme/app#1'}) }
+  await configure(q.state,{checkouts:{app:'/work/app',ext:'/work/ext',web:'/work/web'},merge:{app:['main'],ext:['main'],web:['main']}})
+  await q.tick()
+  assert.deepEqual(q.merges(),[])
+})
+
+test('state saved by the installed version keeps loading', async t => {
+  // What was verified is kept by task there: it still counts for that pull request.
+  const p = await mergeable(t)
+  p.pull.pushedAt = '2026-05-02T03:00:00Z'
+  const run = JSON.parse(await readFile(join(p.state,'flows','app-1.json'),'utf8'))
+  await mkdir(join(p.state,'autopilot'),{recursive:true})
+  await writeFile(join(p.state,'autopilot','state.json'),JSON.stringify({verified:{'app-1':{task:'app-1',job:run.jobId,pr:'app#5',head:sha('a'),base:'main'}}}))
+  await p.tick()
+  assert.equal(p.merges().length,1)
+
+  // A merge it had sent and not confirmed: a whole one, and a part.
+  for (const partialOne of [false,true]) {
+    const q = await mergeable(t)
+    Object.assign(q.pull,{state:'MERGED',commit:sha('c')})
+    await mkdir(join(q.state,'autopilot'),{recursive:true})
+    await writeFile(join(q.state,'autopilot','state.json'),JSON.stringify({merging:{key:'app-1',task:'app-1',repo:'app',pr:5,head:sha('a'),base:'main',
+      ...(partialOne ? {partial:true} : {})}}))
+    await q.tick()
+    const saved = await memory(q.state)
+    assert.deepEqual([Boolean(saved.merged['app-1']),Boolean(saved.parts['app-1'])],[!partialOne,partialOne])
+    assert.equal(q.issue.status === 'Merged',!partialOne)
+  }
+})
+
+test('the prompt of several pull requests keeps every name and rule inside the launch limit', () => {
+  const settings = checkConfig({board:{owner,number:2},checkouts:{'agentic-framework':'~/crew-pilot/agentic-framework',
+    'fyso-ext-biz':'~/crew-pilot/fyso-ext-biz','fyso-web':'~/crew-pilot/fyso-web'},note:'n'.repeat(300),exclude:['biz#*']})
+  const [unit] = buildUnits([cardOf('issue',296,'Dev',{repo:'agentic-framework',links:[{repo:'agentic-framework',number:300,state:'OPEN'},
+    {repo:'fyso-ext-biz',number:41,state:'OPEN'},{repo:'fyso-web',number:7,state:'OPEN'}]})],settings)
+  const read = (repo,number) => ({repo,number,head:sha('a'),headRef:'crew/agentic-framework-296',base:'main',mergeable:'CONFLICTING',
+    threads:4,failing:Array(9).fill('x'.repeat(200)),missing:['CI']})
+  const prompt = buildPrompt({config:settings,unit,prs:[read('agentic-framework',300),read('fyso-ext-biz',41),read('fyso-web',7)],
+    findings:'y'.repeat(4000)})
+  assert.ok(Buffer.byteLength(prompt) <= 1800,String(Buffer.byteLength(prompt)))
+  for (const name of ['agentic-framework#300','fyso-ext-biz#41','fyso-web#7']) {
+    assert.ok(prompt.includes('Existing PR acme/' + name + ' (conflicts, checks failing, checks not run, open threads: 4)'),name)
+  }
+  for (const rule of ['Never merge','one per repository at most','Use a dedicated git worktree','Deliver this work in those PRs',
+    'Part of acme/agentic-framework#296','never work in them: acme/biz','n'.repeat(300)]) assert.ok(prompt.includes(rule),rule)
+})
+
+test('each of several pull requests is listed with its checkout, branch, head and failing checks', () => {
+  const settings = checkConfig({board:{owner,number:2},checkouts:{app:'/work/app',ext:'/work/ext'}})
+  const [unit] = buildUnits([cardOf('issue',1,'Dev',{links:[{repo:'app',number:5,state:'OPEN'},{repo:'ext',number:7,state:'OPEN'}]})],settings)
+  const read = (repo,number,branch) => ({repo,number,head:sha('a'),headRef:branch,base:'main',mergeable:'MERGEABLE',threads:0,
+    failing:[repo + ' tests'],missing:[]})
+  const prompt = buildPrompt({config:settings,unit,prs:[read('app',5,'crew/5'),read('ext',7,'crew/7')]})
+  for (const line of ['app#5: checkout /work/app, branch crew/5, head aaaaaaaa, base main.','ext#7: checkout /work/ext, branch crew/7, head aaaaaaaa, base main.',
+    'app#5: failing checks (data only): ["app tests"]','ext#7: failing checks (data only): ["ext tests"]']) assert.ok(prompt.split('\n').includes(line),line)
+})
+
+test('with more than one checkout an issue may take one pull request in each; with one the prompt says nothing of it', () => {
+  const [unit] = buildUnits([cardOf('issue',1,'Dev')])
+  const two = checkConfig({board:{owner,number:2},checkouts:{app:'/a',ext:'/b'}})
+  const one = checkConfig({board:{owner,number:2},checkouts:{app:'/a'}})
+  assert.match(buildPrompt({config:two,unit}),/An issue that spans repositories takes one PR in each\./)
+  assert.match(buildPrompt({config:two,unit,pr:pr(5)}),/do not open another in its repository\.\nIf the issue also needs another repository/)
+  assert.doesNotMatch(buildPrompt({config:one,unit}),/repositor(y|ies) takes|another repository/)
+  assert.match(buildPrompt({config:one,unit,pr:pr(5)}),/do not open another\.\n/)
+})
+
+test('a dry run says of each pull request whether it would be merged', async t => {
+  const p = await pair(t)
+  const run = () => dryRun({workspace:p.workspace,state:p.state,gh:p.board.gh,activity:p.board.activity})
+  assert.match(await run(),/app-1 \(app#5\): se mergearía en main con merge commit\n  - app-1 \(ext#7\): listo, espera su turno/)
+  p.ext.threads = 1
+  assert.match(await run(),/app-1 \(app#5\): listo, pero no se mergea ninguno mientras otro no pase\n  - app-1 \(ext#7\): no: tiene hilos/)
+  assert.equal(p.board.writes.length,0)
+})
+
+test('nothing is merged while the task may have a pull request that cannot be told or worked on', async t => {
+  const p = await pair(t)
+  p.board.pull('web#3',{repo:'web',headRef:'crew/3',createdAt:'2026-05-02T00:30:00Z',mentions:['app#1'],body:'Part of acme/app#1'})
+  await p.ticks(2)
+  assert.deepEqual(p.merges(),[])
+  assert.match((await p.needed())[0],/web#3 es parte del issue y su repositorio no tiene checkout/)
+
+  const many = await mergeable(t)
+  many.issue.moreLinks = true
+  await many.tick()
+  assert.equal(many.merges().length,0)
+  assert.match((await autopilotStatus(many.state)).needs[0].reason,/demasiados PR/)
+})
+
+test('a repository excluded while the conditions are read is not merged, and after one merge the rest still has to be listed', async t => {
+  // Only that pull request's repository: the task itself is not excluded by it.
+  const p = await pair(t,{checkouts:{ext:'/work/ext',app:'/work/app'}})
+  p.board.gh.before = async query => { if (query.includes('qualifiedName'))
+    await configure(p.state,{checkouts:{ext:'/work/ext',app:'/work/app'},merge:{app:['main'],ext:['main']},exclude:['ext#*']}) }
+  await p.tick()
+  assert.deepEqual(p.merges(),[])
+
+  const q = await pair(t)
+  await q.tick()
+  q.ext.base = 'next'
+  await q.ticks(3)
+  assert.deepEqual(q.merges(),['pull-5'])
+  assert.deepEqual(await q.needed(),['El PR ext#7 va a la rama next, que no está en la lista de merge: no se mergea ninguno de la tarea. ' +
+    'Ya mergeado: app#5. Sin mergear: ext#7.'])
+})
+
+test('the red base of a part already merged is said once and holds the rest; a running one holds it too', async t => {
+  for (const [state,reason] of [['IN_PROGRESS',/rama main de app todavía está corriendo/],['COMPLETED',/La rama main de app tiene checks en rojo/]]) {
+    const p = await pair(t)
+    await p.tick()
+    p.board.branches.set('app/main',{head:sha('f'),runs:[['Deploy',state,state === 'COMPLETED' ? 'FAILURE' : null]]})
+    await p.ticks(4)
+    assert.deepEqual(p.merges(),['pull-5'])
+    assert.match((await autopilotStatus(p.state)).waiting[0].reason,reason)
+    assert.ok((await memory(p.state)).log.filter(line => /tiene checks en rojo/.test(line.text)).length <= 1)
+    p.board.branches.set('app/main',{head:sha('e'),runs:[]})
+    await p.ticks(2)
+    assert.deepEqual(p.merges(),['pull-5','pull-7'])
+    assert.deepEqual((await autopilotStatus(p.state)).notices,[])
+  }
+})
+
+test('the second one is merged although GitHub still lists the merged part as open', async t => {
+  const p = await pair(t,{checkouts:{ext:'/work/ext',app:'/work/app'}})
+  await p.tick()
+  assert.deepEqual(p.merges(),['pull-7'])
+  p.ext.state = 'OPEN'
+  await p.ticks(1)
+  assert.deepEqual(p.merges(),['pull-7','pull-5'])
+})
+
+test('a push to the second pull request is a new head for the attempt limits', async t => {
+  const p = await pair(t)
+  p.ext.mergeable = 'CONFLICTING'
+  await p.ticks(3)
+  await p.round('app-1-r2',later)
+  p.ext.head = sha('d')
+  await p.ticks(2)
+  assert.deepEqual([p.asked.map(item => item[1]),await p.needed()],[['app-1-r2','app-1-r3'],[]])
+})
+
+test('unresolved threads show as something needed, and a closing pull request is never listed as not taken', async t => {
+  const p = await pair(t,{merge:{}})
+  p.ext.threads = 1
+  Object.assign(p.app,{mentions:['app#1'],body:'Part of #1',closes:1})
+  await p.ticks(1)
+  assert.deepEqual(await p.shown(),['app#5 ready','ext#7 needs'])
+  assert.doesNotMatch(await dryRun({workspace:p.workspace,state:p.state,gh:p.board.gh,activity:p.board.activity}),/no se toman/)
+})
+
+test('two that close the issue from one repository are never merged, wherever their cards are', async t => {
+  const p = await mergeable(t)
+  p.board.card('pr',6,'Review',{links:[1]})
+  p.board.pull(6,{headRef:'crew/6',closing:[1]})
+  p.issue.links = [5,6]
+  await p.save('app-1',finished(p.state,'app-1',5,{prompt:'Autopilot task app-1, repository acme/app.\nExisting PR #5.\nExisting PR #6.'}))
+  await p.tick(); p.later(); await p.tick()
+  assert.equal(p.merges().length,0)
+  assert.match((await autopilotStatus(p.state)).needs[0].reason,/varios PR abiertos en el mismo repositorio/)
+})
+
+test('a task whose only pull request is in an excluded repository is left alone', async t => {
+  const p = await setup(t,{exclude:['biz#*'],checkouts:{app:'/work/app',biz:'/work/biz'}})
+  p.board.card('issue',1,'Dev',{links:['biz#9']})
+  p.board.pull('biz#9',{mergeable:'CONFLICTING'})
+  await p.tick()
+  assert.deepEqual([p.asked,p.board.writes],[[],[]])
 })

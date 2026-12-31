@@ -413,3 +413,296 @@ test('the ticket list and the ticket view take the queued and merged status from
   assert.equal(off.status('app-3').label,'')
   assert.equal(off.status('app-7').label,'Mergeada')
 })
+
+const pulled = (repo,number,state) => ({repo,number,state,url:'https://github.com/acme/' + repo + '/pull/' + number})
+const several = {...state,now:{task:'app-2-r2',stage:'dev'},pulls:{'app-2':[pulled('app',5,'ready'),pulled('ext',7,'checks')],
+  'app-3':[pulled('app',8,'merged'),pulled('ext',9,'needs'),pulled('biz',4,'excluded'),{repo:'x',number:1,state:'ready',url:'javascript:alert(1)'}]},
+  waiting:[{key:'app-2',repo:'app',number:2,pr:5,reason:'Esperando los checks.',url:'https://github.com/acme/app/issues/2'}]}
+
+test('every pull request of a task is shown with its link and state: the current one, the queue and the waiting list', async () => {
+  const page = fixture(several)
+  await page.api.load()
+  const links = node => node.all().filter(item => item.tag === 'a').map(link => link.href)
+  const pulls = node => node.all().filter(item => item.className === 'autopilot-pull').map(item => item.textContent)
+  // A later round goes by its task's pull requests.
+  assert.deepEqual(pulls(page.node('autopilot-now')),['app #5 listo','ext #7 checks en curso'])
+  assert.deepEqual(pulls(page.node('autopilot-queue')),['app #8 mergeado','ext #9 falta algo','biz #4 excluido','app #5 listo','ext #7 checks en curso'])
+  assert.equal(links(page.node('autopilot-queue')).includes('javascript:alert(1)'),false)
+  assert.ok(links(page.node('autopilot-queue')).includes('https://github.com/acme/ext/pull/9'))
+  assert.match(page.node('queue-nav-list').textContent,/En curso: app-2-r2 · dev.*app #5 listo/)
+  // The list says it once.
+  assert.doesNotMatch(page.node('autopilot-queue').textContent,/· PR #5/)
+  assert.deepEqual(page.node('autopilot-now').all().filter(item => item.className?.startsWith('pill')).map(item => item.className),['pill sm ok','pill sm warn'])
+})
+
+test('the ticket shows the state of each pull request beside its link, and follows a change', async () => {
+  const panel = new FakeNode('p')
+  let autopilotState = {pulls:{'app-1':[pulled('app',5,'ready'),pulled('ext',7,'needs')]}}
+  const ctx = {document:{querySelector:() => panel},element:(tag,text,css) => Object.assign(new FakeNode(tag,text ?? ''),css ? {className:css} : {}),
+    all:[],reviewQueue:[],taskKey:value => value,JSON,URL,Map}
+  runInNewContext(between('function renderTaskPullRequests','const ticketFeedback') +
+    between('// Every pull request of a task, as the last pass saw it.','function autopilotRow') +
+    'globalThis.show = state => { autopilotState = state; renderTaskPullRequests("app-1-r2") }; var autopilotState',ctx)
+  ctx.show(autopilotState)
+  assert.equal(panel.hidden,false)
+  assert.equal(panel.textContent,'PR vinculados acme/app #5 listo acme/ext #7 falta algo ')
+  assert.deepEqual(panel.all().filter(item => item.tag === 'a').map(link => link.href),['https://github.com/acme/app/pull/5','https://github.com/acme/ext/pull/7'])
+  ctx.show({pulls:{'app-1':[pulled('app',5,'merged'),pulled('ext',7,'ready')]}})
+  assert.equal(panel.textContent,'PR vinculados acme/app #5 mergeado acme/ext #7 listo ')
+})
+
+test('the pull requests of a task fit a phone: they wrap and each link is a touch target', () => {
+  const css = readFileSync(new URL('./styles/flows.css',import.meta.url),'utf8')
+  const narrow = readFileSync(new URL('./styles/responsive.css',import.meta.url),'utf8')
+  assert.match(css,/\.autopilot-pulls \{ display:flex; flex-wrap:wrap;/)
+  assert.match(css,/\.autopilot-pull \{[^}]*min-width:0; overflow-wrap:anywhere;/)
+  assert.match(narrow,/\.autopilot-pulls a \{[^}]*min-height:44px;/)
+})
+
+// --- What a click says ---------------------------------------------------------------------------------------------
+
+const asked = {key:'app-1',reason:'Falta iniciar sesión.',step:'Inicia sesión en npm.',at:'t1',url:'https://github.com/acme/app/issues/1'}
+const received = 'Pedido recibido. El piloto la retoma en unos segundos.'
+
+/** A server whose answers to a click wait until the test gives them, and whose state the test changes. */
+function clicking(extra = {}) {
+  const nodes = new Map(), posts = [], timers = []
+  const server = {state:{available:true,enabled:true,running:true,now:null,passes:3,queued:[],waiting:[],asks:[],needs:[asked],resolved:[],log:[],queue:'Dev',...extra}}
+  const node = id => {
+    if (!nodes.has(id)) nodes.set(id, Object.assign(new FakeNode(id),{setAttribute(name,value) { this.attributes[name] = value }}))
+    return nodes.get(id)
+  }
+  const document = {hidden:false,querySelector:selector => node(selector.slice(1)),getElementById:id => node(id)}
+  const ctx = {document,Node:FakeNode,JSON,Date,Error,Promise,Set,Map,URLSearchParams,navigator:{},location:{hash:'#view=actions'},
+    taskKey:value => value,taskInspection:null,roleLabel:value => value,showFlowRun() {},
+    element:(tag,text,css) => Object.assign(new FakeNode(tag,text ?? ''),css ? {className:css} : {}),
+    flowDate:value => 'fecha:' + value,setInterval() {},setTimeout:(callback,ms) => timers.push({callback,ms}),
+    fetch:async (path,options) => {
+      let status = 200, body = server.state
+      if (options.method === 'POST') {
+        const answer = await new Promise(resolve => posts.push({path,body:options.body,resolve}))
+        status = answer[0]; body = answer[1]
+      }
+      return {ok:status < 300,status,json:async () => structuredClone(body)}
+    }}
+  runInNewContext(source + `globalThis.api = {load:loadAutopilot,
+    actions() { humanActions = {pending:0,total:0,revision:'r1'}; humanActionList = {revision:'r1',actions:[]}; humanActionAttempt = 'r1'; }};`,ctx)
+  ctx.api.actions()
+  const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(done => setImmediate(done)) }
+  const load = async (changes = {}) => { Object.assign(server.state,changes); await ctx.api.load(); await settle() }
+  const shown = () => node('actions-pending').textContent
+  const find = text => node('actions-pending').all().find(item => item.tag === 'button' && item.textContent === text)
+  const button = () => node('actions-pending').all().find(item => item.tag === 'button' && /Ya lo hice|Retomando/.test(item.textContent))
+  const click = (element,isTrusted = true) => element.onclick({isTrusted,currentTarget:element})
+  const answer = async (status = 200,body = {passes:3,enabled:server.state.enabled}) => { posts.shift().resolve([status,body]); await settle() }
+  const poll = async () => { for (const timer of timers.splice(0)) if (timer.ms === 2000) await timer.callback(); await settle() }
+  const toggle = async enabled => { node('autopilot-switch').onchange({isTrusted:true,target:{checked:enabled}}); await settle() }
+  return {server,node,posts,timers,load,shown,find,button,click,answer,poll,toggle,settle}
+}
+
+/** Loaded, clicked and accepted by the server. */
+async function resumed(extra) {
+  const page = clicking(extra)
+  await page.load()
+  page.click(page.button())
+  await page.answer()
+  return page
+}
+
+test('the button says it is working in the same frame, and a second click does nothing', async () => {
+  const page = clicking()
+  await page.load()
+  const button = page.button()
+  page.click(button)
+  // Nothing has been awaited: this is what the click itself drew.
+  assert.equal(button.disabled,true)
+  assert.equal(button.attributes['aria-busy'],'true')
+  assert.equal(button.textContent,'Retomando…')
+  assert.deepEqual(button.children.map(item => item.className ?? item.tag),['busy-mark','#text'])
+  assert.equal(button.children[0].attributes['aria-hidden'],'true')
+  assert.equal(page.node('autopilot-announce').textContent,'Retomando…')
+  page.click(button)
+  await page.settle()
+  // The card drawn again while the server has not answered is busy too.
+  assert.equal(page.button().disabled,true)
+  page.click(page.button())
+  await page.settle()
+  assert.equal(page.posts.length,1)
+})
+
+test('once accepted the card says so in place, and keeps saying it when the page draws it again', async () => {
+  const page = await resumed()
+  assert.match(page.shown(),new RegExp('Tarea app-1.*' + received))
+  assert.equal(page.button(),undefined)
+  assert.equal(page.node('autopilot-announce').textContent,received)
+  // Another request arrives and everything is drawn again.
+  await page.load({needs:[asked,{key:'app-4',reason:'Otra.',step:'s',at:'t2'}]})
+  assert.match(page.shown(),new RegExp(received + '.*Tarea app-4'))
+})
+
+for (const [name,changes,said] of [
+  ['it started',{needs:[],passes:4,now:{task:'app-1-r2',stage:'dev'}},'Retomada: app-1-r2 está en marcha.'],
+  ['it is behind the task in progress',{needs:[],passes:4,now:{task:'app-9',stage:'dev'}},'Retomada: queda en cola detrás de app-9.'],
+  ['it waits for GitHub',{needs:[],passes:4,waiting:[{key:'app-1',reason:'Esperando los checks de GitHub'}]},'Retomada: Esperando los checks de GitHub.'],
+  ['it will be asked again',{needs:[],passes:4,asks:[{key:'app-1',reason:'Sigue igual.'}]},'El piloto vuelve a pedirte: Sigue igual.'],
+  ['two passes did not take it',{needs:[],passes:5},'Retomada: el piloto ya la revisó y todavía no la empezó.'],
+]) test('the card then says what happened: ' + name, async () => {
+  const page = await resumed()
+  await page.load(changes)
+  assert.ok(page.shown().includes(said),page.shown())
+  assert.equal(page.node('autopilot-announce').textContent,said)
+  assert.doesNotMatch(page.shown(),/Pedido recibido|Falta iniciar sesión/)
+  // It stays until it is closed.
+  await page.load({lastCheck:'later'})
+  assert.ok(page.shown().includes(said))
+  page.click(page.find('Cerrar'))
+  assert.doesNotMatch(page.shown(),/app-1/)
+})
+
+test('asked for again, the card shows the new reason and gives the button back', async () => {
+  const page = await resumed()
+  await page.load({needs:[{...asked,at:'t2',reason:'Falta la clave.'}],passes:4})
+  assert.match(page.shown(),/Falta la clave\..*El piloto vuelve a pedirte: Falta la clave\./)
+  const again = page.button()
+  assert.equal(again.textContent,'Ya lo hice, continuar')
+  assert.notEqual(again.disabled,true)
+  page.click(again)
+  await page.settle()
+  assert.equal(page.posts.length,1)
+})
+
+test('nothing is concluded before a pass has applied the click', async () => {
+  const page = await resumed()
+  // The request is still listed, whatever else runs.
+  await page.load({passes:6,now:{task:'app-9',stage:'dev'}})
+  assert.ok(page.shown().includes(received))
+  // Gone from the list, but no pass has ended since the click.
+  await page.load({needs:[],passes:3})
+  assert.ok(page.shown().includes(received))
+})
+
+test('switched off, the card says the request was saved and needs Iniciar', async () => {
+  const page = await resumed({enabled:false})
+  assert.match(page.shown(),/Pedido guardado\. El piloto está apagado: pulsa Iniciar para retomarla\./)
+  await page.load({lastCheck:'later'})
+  assert.match(page.shown(),/pulsa Iniciar/)
+  // Turned on, it is followed as any other.
+  await page.load({enabled:true})
+  assert.ok(page.shown().includes(received))
+  await page.load({needs:[],passes:4,now:{task:'app-1',stage:'dev'}})
+  assert.match(page.shown(),/Retomada: app-1 está en marcha\./)
+})
+
+test('a refused click gives the button back with the reason beside it', async () => {
+  const page = clicking()
+  await page.load()
+  page.click(page.button())
+  await page.answer(409,{error:'Esa tarea ya no está esperando.'})
+  assert.notEqual(page.button().disabled,true)
+  assert.equal(page.button().textContent,'Ya lo hice, continuar')
+  assert.match(page.shown(),/Ya lo hice, continuarEsa tarea ya no está esperando\./)
+  assert.equal(page.node('autopilot-announce').textContent,'Esa tarea ya no está esperando.')
+  page.click(page.button())
+  await page.settle()
+  assert.equal(page.posts.length,1)
+
+  const reload = clicking()
+  await reload.load()
+  reload.click(reload.button())
+  await reload.answer(403,{error:'Recarga la página.',reload:true})
+  assert.ok(reload.find('Recargar para decidir'))
+})
+
+test('the state is followed every two seconds, and after the limit the card says it is still pending', async () => {
+  const page = await resumed()
+  let reads = 0
+  while (page.timers.some(timer => timer.ms === 2000) && reads < 200) { await page.poll(); reads++ }
+  assert.equal(reads,90)
+  assert.match(page.shown(),/Sigue pendiente: el pedido está guardado y el piloto todavía no respondió\./)
+  // A later read still tells the outcome.
+  await page.load({needs:[],passes:4,now:{task:'app-1',stage:'dev'}})
+  assert.match(page.shown(),/Retomada: app-1 está en marcha\./)
+
+  const answered = await resumed()
+  await answered.poll()
+  Object.assign(answered.server.state,{needs:[],passes:4,now:{task:'app-1',stage:'dev'}})
+  await answered.poll()
+  assert.match(answered.shown(),/está en marcha/)
+  await answered.poll()
+  assert.equal(answered.timers.filter(timer => timer.ms === 2000).length,0,'it stops asking once told')
+})
+
+test('the switch in Acciones answers at once, takes one change, and says what followed', async () => {
+  const page = clicking({enabled:false,needs:[]})
+  await page.load()
+  await page.toggle(true)
+  const box = page.node('autopilot-switch'), label = page.node('autopilot-state')
+  assert.equal(box.disabled,true)
+  assert.equal(box.attributes['aria-busy'],'true')
+  assert.equal(box.checked,false,'the box shows what the server holds')
+  assert.equal(label.textContent,'Encendiendo…')
+  assert.equal(label.children[0].className,'busy-mark')
+  await page.toggle(true)
+  assert.equal(page.posts.length,1)
+  Object.assign(page.server.state,{enabled:true})
+  await page.answer(200,{passes:3})
+  const feedback = () => page.node('autopilot-switch-feedback').textContent
+  assert.equal(box.disabled,false)
+  assert.equal(feedback(),'Encendido. Buscando la próxima tarea…')
+  await page.load({lastCheck:'later'})
+  assert.equal(feedback(),'Encendido. Buscando la próxima tarea…')
+  await page.load({passes:4,started:{task:'app-2',pass:4},now:{task:'app-2',stage:'dev'}})
+  assert.equal(feedback(),'Encendido: empezó app-2.')
+
+  await page.toggle(false)
+  assert.equal(label.textContent,'Apagando…')
+  Object.assign(page.server.state,{enabled:false})
+  await page.answer(200,{})
+  assert.equal(feedback(),'Apagado: no toma tareas nuevas. Si hay una en curso, termina.')
+  await page.load({lastCheck:'even later'})
+  assert.match(feedback(),/^Apagado/)
+  // Turned on from somewhere else: what was said here is old.
+  await page.load({enabled:true})
+  await page.load()
+  assert.equal(feedback(),'')
+})
+
+for (const [name,changes,said] of [
+  ['one already in progress',{now:{task:'app-9',stage:'dev'}},'Encendido: hay una tarea en curso, app-9.'],
+  ['nothing to take',{passes:4},'Encendido: no hay tareas para tomar.'],
+  ['nothing but what needs you',{passes:4,needs:[asked]},'Encendido: no hay tareas para tomar. Necesitan algo de ti: 1.'],
+  ['a failed start',{passes:4,failed:{pass:4,message:'app-2: no se pudo iniciar'}},'Encendido. app-2: no se pudo iniciar'],
+  ['a failed read',{error:{message:'gh falló.'}},'Encendido. No pudo revisar el tablero: gh falló. Se reintentará.'],
+  ['turned off elsewhere',{enabled:false},'El piloto quedó apagado desde otro lugar.'],
+]) test('after turning it on the switch says: ' + name, async () => {
+  const page = clicking({enabled:false,needs:[]})
+  await page.load()
+  await page.toggle(true)
+  page.server.state.enabled = true
+  await page.answer(200,{passes:3})
+  await page.load(changes)
+  assert.equal(page.node('autopilot-switch-feedback').textContent,said)
+})
+
+test('a refused switch comes back with the reason beside it, and a slow one says it is still pending', async () => {
+  const page = clicking({enabled:false,needs:[]})
+  await page.load()
+  await page.toggle(true)
+  await page.answer(409,{error:'Falta .crew/autopilot.json.'})
+  assert.equal(page.node('autopilot-switch').disabled,false)
+  assert.equal(page.node('autopilot-state').textContent,'Apagado')
+  assert.equal(page.node('autopilot-switch-feedback').textContent,'Falta .crew/autopilot.json.')
+
+  await page.toggle(true)
+  page.server.state.enabled = true
+  await page.answer(200,{passes:3})
+  for (let i = 0; i < 90; i++) await page.poll()
+  assert.match(page.node('autopilot-switch-feedback').textContent,/^Sigue pendiente/)
+})
+
+test('the busy mark does not move for who asks for less motion, and announcements have their place', () => {
+  const css = readFileSync(new URL('./styles/tickets-and-operator.css',import.meta.url),'utf8')
+  assert.match(css,/@media \(prefers-reduced-motion: reduce\) \{ \.busy-mark \{ animation:none; \} \}/)
+  assert.match(css,/\.stage-said, \.autopilot-said \{ position:absolute;/)
+  assert.match(html,/<p id="autopilot-announce" class="autopilot-said" role="status"><\/p>/)
+})

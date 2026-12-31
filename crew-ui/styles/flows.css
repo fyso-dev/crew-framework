@@ -150,6 +150,8 @@
 #autopilot { display:grid; gap:8px; min-width:0; overflow-wrap:anywhere; }
 #autopilot[hidden] { display:none; }
 #autopilot h3, #autopilot p, #autopilot ul { margin:0; }
+#autopilot-switch-feedback:empty { display:none; }
+.action-asked { margin:0; font-weight:500; }
 #autopilot h3 { font-size:15px; }
 .autopilot-head { display:flex; flex-wrap:wrap; gap:12px; justify-content:space-between; align-items:center; }
 .autopilot-queue { display:grid; gap:4px; min-width:0; overflow-wrap:anywhere; }
@@ -159,6 +161,10 @@
 .autopilot-queue h4 { margin-top:6px; font-size:13px; }
 .autopilot-queue ol, .autopilot-queue ul { display:grid; gap:6px; padding-left:22px; font-size:12px; line-height:16px; }
 .autopilot-queue li span { display:block; color:var(--fy-mute); }
+.autopilot-pulls { display:flex; flex-wrap:wrap; gap:4px 12px; margin-top:2px; }
+.autopilot-pull { display:inline-flex; align-items:center; gap:4px; min-width:0; overflow-wrap:anywhere; }
+.autopilot-queue li .autopilot-pulls { display:flex; }
+.autopilot-queue li .autopilot-pulls span { display:inline-flex; }
 #queue-nav-list { display:grid; gap:4px; max-height:calc(40 * var(--vh)); overflow:auto; }
 .action-notice { color:var(--fy-mute); }
 .action-notice:empty { display:none; }

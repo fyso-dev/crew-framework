@@ -100,7 +100,7 @@
   .ticket-list .navitem, #task-filter { min-height:44px; }
   #catalog-controls button { height:44px; }
   #task-status, #conversation-role { min-height:44px; }
-  .gantt-row a.session-link, #task-pull-requests a { display:inline-flex; align-items:center; min-height:44px; }
+  .gantt-row a.session-link, #task-pull-requests a, .autopilot-pulls a { display:inline-flex; align-items:center; min-height:44px; }
   #task-review-result summary, .thread-history > summary, .live-crew > summary, .action-commands > summary { min-height:44px; padding-block:13px; }
   .inspection-row h3 a, #board-items a[data-audit-task] { display:inline-flex; align-items:center; min-height:44px; }
 }

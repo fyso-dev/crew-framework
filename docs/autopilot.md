@@ -48,12 +48,12 @@ Switching it off starts nothing more. A flow that is already running goes on to 
 | `note` | empty | One line of up to 300 bytes about the project, given to every flow the autopilot starts and to every unblock job |
 | `frozen` | `["Plan","Approval","Doc"]` | Columns it never touches |
 | `maxAttempts` | `3` | Starts, retries, restarts and unblock jobs per task and head commit. A task also stops after three times this number across commits |
-| `exclude` | `[]` | Task keys (`repo-12`), cards (`repo#12`) or whole repositories (`repo#*`) to leave alone. A task that touches an excluded repository gets no work, no move, no comment and no merge |
+| `exclude` | `[]` | Task keys (`repo-12`), cards (`repo#12`) or whole repositories (`repo#*`) to leave alone. A task or issue of an excluded repository gets no work, no move, no comment and no merge. A pull request there, beside others of the task, is [set aside](#pull-requests-in-several-repositories) |
 | `statuses.queued` | the first of `queue` | The column `enqueue` puts cards in. It must be one of `queue` |
 | `enqueue` | none | [Fill the queue](#fill-the-queue) with open issues: `max`, `from`, `repositories`, `skipLabels` |
 | `merge` | `{}` | Per repository, the base branches it may [merge](#merge) into, such as `{"my-repo": ["main"]}` |
 | `requireUnassigned` | `true` | Do not take an assigned card that has no flow yet |
-| `checkouts` | `{}` | Local checkout of a repository, named in the task prompt. Required for the repository of a pull request that differs from the issue's |
+| `checkouts` | `{}` | Local checkout of a repository, named in the task prompt. Required for the repository of a pull request that differs from the issue's. Their order is the order a task's pull requests are merged in |
 
 A card with any value in `Execution` is never touched.
 
@@ -75,19 +75,29 @@ If your board sets a status on every card it receives, name that column in `from
 
 The server makes a pass every minute. It reads the board at most every five minutes, or sooner when a flow changes, also while a flow works. Passes never overlap, and a failed pass waits longer each time, up to thirty minutes.
 
-An issue and the pull requests that close it are one task. A pull request in another repository is read and worked on there, with that repository's `checkouts` and `requiredWorkflows`. A task with open or merged pull requests in several repositories, or with one in another repository that has no checkout, is not taken; a dry run says why. When no agent is working in the project, it takes the next task from the queue: pull requests nearest to ready, then pull requests with conflicts, then issues without one, oldest first. Pull requests from forks are skipped.
+An issue and the pull requests that close it are one task. A pull request in another repository is read and worked on there, with that repository's `checkouts` and `requiredWorkflows`. A task with an open pull request in another repository that has no checkout is not taken; a dry run says why. When no agent is working in the project, it takes the next task from the queue: pull requests nearest to ready, then pull requests with conflicts, then issues without one, oldest first. Pull requests from forks are skipped.
+
+### Pull requests in several repositories
+
+A task may have one open pull request per repository, in several repositories at once, whether each closes the issue or says `Part of`. Two open ones in the same repository ask a person, who is told which.
+
+- A round is given all of them, with each one's checkout, branch, head and failing checks, within the prompt limit: when space runs out the details are cut, never the names, what is wrong with each, or the rules. With more than one checkout, the prompt allows a new pull request in another repository of the issue.
+- The task is ready only when every one is ready. A conflict, a failing check or a draft in any of them starts a round; it waits for checks only when nothing else needs work. A push to any of them counts as a new head for the attempt limits.
+- They are [merged](#merge) in the order of `checkouts`, one per pass. Nothing in an issue or a description changes that order: put a repository that others depend on first.
+- A pull request in an excluded repository is never worked on or merged, its card is not touched, and it does not hold the others back. With no open or merged one elsewhere, the whole task is left alone.
+- The page shows each with its link and state: ready, checks running, needs something, merged or excluded.
 
 ### A pull request that does part of an issue
 
-GitHub links a pull request to an issue only when it closes it. For a task that has a flow and no such pull request, the autopilot reads the issue's cross references, and takes a pull request only when all of this holds:
+GitHub links a pull request to an issue only when it closes it. For a task that has a flow, the autopilot reads the issue's cross references, and takes a pull request that closes nothing only when all of this holds:
 
 - Its description has a line of its own that says `Part of #n` (in its own repository), `Part of owner/repo#n` or the issue's address, and names no other issue. A mention, a quote or code does not count.
 - Its author is an owner, member or collaborator, it is not from a fork, it closes no other issue, and its repository is in `checkouts`.
 - It was opened while a flow of the task ran, a later round was given it, or, while open, its branch was last pushed during a flow.
 
-One open pull request like that is the task's, in this or another repository, with everything that applies to any other, the [merge](#merge) conditions included (read again right before merging). With several, it asks a person and names them. In an excluded repository it is never merged and no round is started for it.
+One open pull request like that per repository is the task's, with everything that applies to any other, the [merge](#merge) conditions included (read again right before merging). With several in one repository, it asks a person and names them. In an excluded repository it is never merged and no round is started for it.
 
-Merging a part leaves the issue open: its card does not go to `statuses.merged`, the task does not show **Mergeada**, and one more round does what is left, told which parts are merged and which repositories are excluded. This also applies to a part a person merged. A round that adds no pull request is not repeated: a person is asked, with what is merged and what is missing. The rounds count towards `maxAttempts`. The prompt asks agents to write the `Part of` line.
+Merging the last open one when it is a part leaves the issue open: unless a pull request that closes the issue was merged too, its card does not go to `statuses.merged`, the task does not show **Mergeada**, and one more round does what is left, told which parts are merged and which repositories are excluded. This also applies to a part a person merged. A round that adds no pull request is not repeated: a person is asked, with what is merged and what is missing. The rounds count towards `maxAttempts`. The prompt asks agents to write the `Part of` line.
 
 One agent works at a time. A flow that waits for a GitHub check has no agent, so another task starts, with at most three flows waiting. When the check answers and another agent is working, the result is saved and the flow goes on when that agent stops, before a new task is taken. This holds while the autopilot is on, and for the flows it started also after it is switched off. A retry, approval or answer you give yourself is not held back.
 
@@ -115,7 +125,8 @@ A retry and the unblock job get `note` as it is now. If you change or remove it,
 
 Off by default. `merge` names, per repository, the base branches the autopilot may merge into. Only the server's pass merges, only while the autopilot is on, one pull request per pass, with a merge commit when the repository allows it and a squash otherwise. Everything below is read again right before merging, and what cannot be read counts against it:
 
-- The pull request is open, not a draft, not from a fork, into a listed base, without conflicts, and it is the only open one of its task.
+- The pull request is open, not a draft, not from a fork, into a listed base and without conflicts.
+- Every other open pull request of the task passes all of these conditions too, each on its own head, or none is merged. With several, one into a base that is not listed asks a person. So does a task with two open ones in a repository, one of its own in a repository without a checkout, or more linked pull requests than can be read.
 - Its checks are green, `requiredWorkflows` included. A check GitHub refused to start, for billing for example, is not green.
 - No unresolved review thread (a cut list counts as unresolved) and no review asking for changes.
 - The authors of the pull request and of every linked issue are owners, members or collaborators.
@@ -123,7 +134,9 @@ Off by default. `merge` names, per repository, the base branches the autopilot m
 - Every card of the task is in `statuses.ready`, none has `Execution`, the task is not excluded, waits for no person and has no pending proposal in **Acciones**.
 - No check of any listed base of that repository fails or is running. A failing one stops every merge in the repository and shows once under **Necesitan algo de ti**, until it passes.
 
-A new commit after the flow finished, or unresolved threads, give the task one more round, and then a person. A rejected merge is tried again up to `maxAttempts` times, then asks for a person, as do a review asking for changes, an outside author and a branch rule that blocks the merge. After a merge every card of the task goes to `statuses.merged` (not after [a part](#a-pull-request-that-does-part-of-an-issue)); no issue is closed. Each merge is recorded with task, pull request, head, merge commit and time in the state file and the activity log. A card left in `statuses.blocked` of a task with a pull request into a listed base is not moved to `statuses.ready`.
+With several pull requests, one is merged per pass and every one still open is checked again before the next. While a base the task was already merged into is red or running its checks, the rest waits. If a later one fails a condition, it stops there: the task stays open and says which are merged and which are not, also when GitHub already closed the issue. Moving the issue card out of `statuses.ready` (or `statuses.merged`, where GitHub may put a closed issue) stops the next merge.
+
+A new commit after the flow finished, or unresolved threads, give the task one more round, and then a person. A rejected merge is tried again up to `maxAttempts` times, then asks for a person, as do a review asking for changes, an outside author and a branch rule that blocks the merge. Once no pull request of the task is left open, and its issue is closed or one that closes it was merged, every card of the task goes to `statuses.merged` (not after only [a part](#a-pull-request-that-does-part-of-an-issue)); no issue is closed. Each merge is recorded with task, pull request, head, merge commit and time in the state file and the activity log. A card left in `statuses.blocked` of a task with a pull request into a listed base is not moved to `statuses.ready`.
 
 The push time comes from GitHub (`GET /repos/{owner}/{repo}/activity`, the one REST call) and the stage time from this machine's clock, with ten seconds of margin: keep the clock synchronized. Branch protection is still your last gate: an account that administers a repository can be allowed by GitHub to bypass it.
 
@@ -133,11 +146,11 @@ It moves the card to `Blocked`, writes one comment in Spanish with the reason an
 
 After an unblock job, the step is the one `PASO:` line the job ends with. Without a usable one, it is the first sentence of its answer. The full answer stays in the job's conversation.
 
-Do the step, then either move the card back to the queue or press **Ya lo hice, continuar**. The button moves the card to `statuses.dev`, or to the first queue column when the task has no flow and `statuses.dev` is not a queue column.
+Do the step, then either move the card back to the queue or press **Ya lo hice, continuar**. The button moves the card to `statuses.dev`, or to the first queue column when the task has no flow and `statuses.dev` is not a queue column. A pass runs at once, and the card says what became of the request: started, behind the task in progress, or asked again with the reason. With the autopilot off the request is kept and applied when you press **Iniciar**.
 
 ## Board upkeep
 
-From facts only: a merged or closed card goes to `merged`, as do the cards of a task the autopilot merged; a task with a running flow goes to `dev`; a finished flow whose pull request is open, not draft, mergeable and green goes to `ready`. An issue follows its pull request forward; it goes back to `dev` only for a running flow, a conflict or a failing check. Green is judged on the exact head commit: the latest run of each Actions workflow, including runs started by `workflow_dispatch`, plus the other checks and statuses. Nothing may be failing or running, something must have succeeded, and every workflow in `requiredWorkflows` needs a successful run. A skipped or neutral run alone is not a success. If the runs cannot be read, the checks count as pending. If a person moves a card, the autopilot leaves it there until something about the task changes.
+From facts only: a merged or closed card goes to `merged`, as do the cards of a task the autopilot merged; a task with a running flow goes to `dev`; a finished flow whose every open pull request is not draft, mergeable and green goes to `ready`. An issue follows its pull request forward; it goes back to `dev` only for a running flow, a conflict or a failing check. Green is judged on the exact head commit: the latest run of each Actions workflow, including runs started by `workflow_dispatch`, plus the other checks and statuses. Nothing may be failing or running, something must have succeeded, and every workflow in `requiredWorkflows` needs a successful run. A skipped or neutral run alone is not a success. If the runs cannot be read, the checks count as pending. If a person moves a card, the autopilot leaves it there until something about the task changes.
 
 ## Limits
 
