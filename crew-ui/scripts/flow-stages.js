@@ -381,7 +381,7 @@ function renderTaskGantt(visible) {
     factoryStages ?? stages.map(({name,status,sessionId,attempts,current}) => [name,status,sessionId,attempts,current])]);
   if (lineSignature !== stageLineSignature) {
     const scroll = line.scrollLeft;
-    line.classList.toggle('run-factory-stages',showFactory);
+    line.className = showFactory ? 'stage-line run-factory-stages' : 'stage-line';
     line.setAttribute('aria-label',showFactory ? 'Etapas de Crew Factory' : 'Etapas del flujo ' + item.flow + ' · Paso ' + item.step + ' de ' + item.steps.length);
     const entries = showFactory ? factoryStageEntries(factoryStages,element) : stages.map(row => stageItem(item.task,row));
     replaceKeepingFocus(line,entries,toggle);
