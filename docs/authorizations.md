@@ -35,4 +35,4 @@ Only the owner writes. `add` and `close` work at an interactive terminal with a 
 
 ## A moved base
 
-Add `--action base-refresh` to the same row to cover merging the current base, running review and QA again on the new head, and pushing it. Stages of a flow with such a row are told that no new decision is needed for that case. Any other change needs a new authorization. It never allows merging the pull request or force-pushing. Grants of [`approvalActions`](flows.md#human-approval-for-one-action) stay bound to one commit.
+Add `--action base-refresh` to the same row to cover merging the current base, running review and QA again on the new head, and pushing it. Stages of a flow with such a row are told that no new decision is needed for that case. Any other change needs a new authorization. If that row stops covering `base-refresh` while a stage is queued, the stage does not launch; retrying it builds the prompt again. It never allows merging the pull request or force-pushing. Grants of [`approvalActions`](flows.md#human-approval-for-one-action) stay bound to one commit.

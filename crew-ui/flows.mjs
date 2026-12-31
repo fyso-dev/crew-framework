@@ -1017,6 +1017,11 @@ async function verifyClaimedJob(state, job, snapshot) {
   if (gateApplies(run)) {
     const authorization = await checkRun(state,run)
     if (!authorization.covered) throw Error(authorizationMissing + authorization.reason)
+    // The queued prompt already names a base-refresh row. It must still be the one that covers the stage.
+    if (run.authorization?.actions.includes('base-refresh') &&
+        (authorization.row !== run.authorization.row || !authorization.actions.includes('base-refresh')))
+      throw Error(authorizationMissing + 'base-refresh on board-state row ' + run.authorization.row +
+        ' changed after this stage was queued. Retry the stage.')
   }
   if (afterDesign) await writeIssueBack(state,run)
   if (run.board && !run.ciResume && !run.humanResume) {

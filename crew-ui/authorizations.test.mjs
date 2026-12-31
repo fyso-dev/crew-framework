@@ -185,6 +185,20 @@ test('a stage without a covering row stops before any agent, files one action, a
   await tick()
   assert.equal(dispatched.length,3)
   assert.match(dispatched[2].prompt,/Board-state row 2 covers base-refresh/)
+
+  // Narrowing the row while the stage is queued stops the prompt that still claims base-refresh.
+  run = (await flowViews(p.state))[0]
+  await retry(run.attemptId)
+  assert.equal((await asOwner(p,['close','2','--reason','narrowed'])).status,0)
+  assert.equal((await asOwner(p,['add','--task',task,'--repo','acme/app','--repo','acme/api','--action','push'])).status,0)
+  run = await tick()
+  assert.equal(run.status,'blocked')
+  assert.match(run.reason,/^Owner authorization missing: base-refresh on board-state row 2 changed/)
+  assert.equal(dispatched.length,3)
+  await retry(run.attemptId)
+  await tick()
+  assert.equal(dispatched.length,4)
+  assert.doesNotMatch(dispatched[3].prompt,/base-refresh/)
 })
 
 test('coverage needs one approved row with the whole task, every repository and every action',() => {
