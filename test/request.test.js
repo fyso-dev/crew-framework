@@ -40,6 +40,38 @@ test('a free text request waits for a person and then runs in the proposed scope
   assert.equal(f.agents().length, 4)
 })
 
+test('a trusted CLI request can implement an automatic plan with the same reference context across roles', t => {
+  const f = fixture(t, { task: {
+    scope, checks: [[process.execPath, '-e', '']], workflow: { mode: 'auto' },
+    context: 'Issue ETP-6975. Earlier investigation: check the catalog.',
+  } })
+  const result = f.crew('request', f.config, 'trusted-1', 'Update catalog', '--allow-auto')
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  assert.equal(f.rows('trusted-1')[0].status, 'review')
+  const agents = f.agents()
+  assert.deepEqual(agents.map(agent => agent.role), ['scope', 'planner', 'worker', 'reviewer'])
+  for (const { prompt } of agents) {
+    assert.match(prompt, /context.*reference/i)
+    assert.match(prompt, /Issue ETP-6975/)
+    assert.match(prompt, /AGENTS\.md/)
+    assert.match(prompt, /CLAUDE\.md/)
+  }
+})
+
+test('the automatic approval flag still requires explicit auto policy and rejects oversized context', t => {
+  const f = fixture(t, { task: { scope, checks: [[process.execPath, '-e', '']] } })
+  const supervised = f.crew('request', f.config, 'supervised-1', 'Update catalog', '--allow-auto')
+  assert.equal(supervised.status, 0, supervised.stdout + supervised.stderr)
+  assert.equal(f.rows('supervised-1')[0].status, 'awaiting-approval')
+  writeFileSync(f.config, JSON.stringify({ task: {
+    scope, checks: [[process.execPath, '-e', '']], context: 'á'.repeat(6001),
+  } }))
+  const oversized = f.request('oversized')
+  assert.equal(oversized.status, 1)
+  assert.match(oversized.stderr, /context/)
+  assert.equal(f.agents().length, 2)
+})
+
 for (const [name, answer] of [
   ['a denied path', JSON.stringify({ ...proposal, files: ['src/private/key.js'] })],
   ['a protected path', JSON.stringify({ ...proposal, files: ['src/catalogo.js', 'package.json'] })],

@@ -164,10 +164,16 @@ export function resolveTask(task) {
   validate(task)
   const { id, title, files, checks } = task
   const rolePrompts = validateRolePrompts(task.rolePrompts)
+  const { context } = task
+  if (context !== undefined &&
+      (typeof context !== 'string' || !context.trim() || Buffer.byteLength(context, 'utf8') > 12000 || context.includes('\0'))) {
+    throw new Error('context debe ser texto no vacío de hasta 12000 bytes UTF-8 y sin caracteres nulos')
+  }
   if (task.persistCodexSessions !== undefined && typeof task.persistCodexSessions !== 'boolean')
     throw new Error('persistCodexSessions debe ser booleano')
   const instructions = {
     ...(rolePrompts && { rolePrompts }),
+    ...(context !== undefined && { context }),
     ...(task.persistCodexSessions !== undefined && { persistCodexSessions: task.persistCodexSessions }),
   }
   if (task.workflow === undefined) {
