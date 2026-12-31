@@ -1,0 +1,324 @@
+import assert from 'node:assert/strict'
+import { spawn, spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { delimiter, join } from 'node:path'
+import test from 'node:test'
+import { pathToFileURL } from 'node:url'
+import { cli, fixture, proposal, scope } from '../test-support/request.js'
+
+test('a free text request waits for a person and then runs in the proposed scope', t => {
+  const f = fixture(t)
+  const requested = f.request('app-1')
+  assert.equal(requested.status, 0, requested.stdout + requested.stderr)
+  const agents = f.agents()
+  assert.deepEqual(agents.map(agent => agent.role), ['scope', 'planner'])
+  assert.ok(agents[0].args.includes('read-only'))
+  // The proposal never sees untracked files of the checkout.
+  assert.ok(!agents[0].files.includes('private.env'))
+  assert.ok(!existsSync(agents[0].cwd))
+  assert.match(agents[0].prompt, /Add an item to the catalog/)
+  assert.match(agents[1].prompt, /Add an item to the catalog/)
+
+  const [row] = f.rows('app-1')
+  assert.equal(row.status, 'awaiting-approval')
+  assert.deepEqual(row.files, proposal.files)
+  assert.deepEqual(row.criteria, proposal.criteria)
+  assert.equal(row.plan, 'Edit the catalog')
+  assert.match(row.next, /crew approve app-1/)
+
+  // The approval covers the proposed criteria, so the operator has to see them.
+  const shown = f.crew('watch', 'app-1').stdout
+  assert.match(shown, /src\/catalogo\.js/)
+  assert.match(shown, /The catalog has the new item\./)
+
+  const approved = f.crew('approve', 'app-1')
+  assert.equal(approved.status, 0, approved.stdout + approved.stderr)
+  assert.equal(f.rows('app-1')[0].status, 'review')
+  assert.equal(f.request('app-1').status, 1)
+  assert.equal(f.agents().length, 4)
+})
+
+test('a trusted CLI request can implement an automatic plan with the same reference context across roles', t => {
+  const f = fixture(t, { task: {
+    scope, checks: [[process.execPath, '-e', '']], workflow: { mode: 'auto' },
+    context: 'Issue ETP-6975. Earlier investigation: check the catalog.',
+  } })
+  const result = f.crew('request', f.config, 'trusted-1', 'Update catalog', '--allow-auto')
+  assert.equal(result.status, 0, result.stdout + result.stderr)
+  assert.equal(f.rows('trusted-1')[0].status, 'review')
+  const agents = f.agents()
+  assert.deepEqual(agents.map(agent => agent.role), ['scope', 'planner', 'worker', 'reviewer'])
+  for (const { prompt } of agents) {
+    assert.match(prompt, /context.*reference/i)
+    assert.match(prompt, /Issue ETP-6975/)
+    assert.match(prompt, /AGENTS\.md/)
+    assert.match(prompt, /CLAUDE\.md/)
+  }
+})
+
+test('the automatic approval flag still requires explicit auto policy and rejects oversized context', t => {
+  const f = fixture(t, { task: { scope, checks: [[process.execPath, '-e', '']] } })
+  const supervised = f.crew('request', f.config, 'supervised-1', 'Update catalog', '--allow-auto')
+  assert.equal(supervised.status, 0, supervised.stdout + supervised.stderr)
+  assert.equal(f.rows('supervised-1')[0].status, 'awaiting-approval')
+  writeFileSync(f.config, JSON.stringify({ task: {
+    scope, checks: [[process.execPath, '-e', '']], context: 'á'.repeat(6001),
+  } }))
+  const oversized = f.request('oversized')
+  assert.equal(oversized.status, 1)
+  assert.match(oversized.stderr, /context/)
+  assert.equal(f.agents().length, 2)
+})
+
+for (const [name, answer] of [
+  ['a denied path', JSON.stringify({ ...proposal, files: ['src/private/key.js'] })],
+  ['a protected path', JSON.stringify({ ...proposal, files: ['src/catalogo.js', 'package.json'] })],
+  ['a path outside the repository', JSON.stringify({ ...proposal, files: ['../other.js'] })],
+  ['no files', JSON.stringify({ ...proposal, files: [] })],
+  ['unknown fields', JSON.stringify({ ...proposal, checks: [['true']] })],
+  ['text instead of JSON', 'I would edit private-detail'],
+  ['null', 'null'],
+]) {
+  test('a proposal with ' + name + ' starts no task and can be retried', t => {
+    const f = fixture(t, { answer })
+    const rejected = f.request('app-1')
+    assert.equal(rejected.status, 1)
+    assert.match(rejected.stderr, /Pedido: /)
+    assert.doesNotMatch(rejected.stderr, /private-detail/)
+    assert.equal(f.rows('app-1')[0].status, 'failed')
+    assert.equal(f.git('branch', '--list', 'crew/*'), '')
+    assert.equal(f.git('worktree', 'list').split('\n').length, 1)
+    assert.equal(f.agents().length, 1)
+
+    writeFileSync(join(f.temp, 'answer'), JSON.stringify(proposal))
+    assert.equal(f.request('app-1').status, 0)
+    assert.equal(f.rows('app-1')[0].status, 'awaiting-approval')
+  })
+}
+
+test('a request never exposes another run with the same id', t => {
+  const f = fixture(t, { answer: 'null' })
+  assert.equal(f.request('app-1').status, 1)
+  writeFileSync(join(f.temp, 'task.json'), JSON.stringify({
+    id: 'app-1', title: 'Private issue', files: ['src/catalogo.js'], checks: [['true']], workflow: { criteria: ['Private criterion'] },
+  }))
+  assert.equal(f.crew('run', join(f.temp, 'task.json')).status, 0)
+  const [row] = f.rows('app-1')
+  assert.equal(row.status, 'failed')
+  assert.equal(row.plan, null)
+  assert.doesNotMatch(JSON.stringify(row), /Private|Edit the catalog/)
+})
+
+test('another interface can follow a request and take exactly the reviewed change', t => {
+  const f = fixture(t)
+  assert.equal(f.request('app-1').status, 0)
+  const read = (...id) => {
+    const result = f.crew('requests', ...id)
+    assert.equal(result.status, 0, result.stderr)
+    const { version, requests } = JSON.parse(result.stdout)
+    assert.equal(version, 1)
+    return requests
+  }
+  const [waiting] = read('app-1')
+  assert.deepEqual([waiting.status, waiting.action, waiting.plan, waiting.changedFiles], ['awaiting-approval', 'approve', 'Edit the catalog', null])
+  assert.deepEqual(waiting.usage.map(row => [row.kind, row.input, row.output]), [['scope', 7, 3], ['plan', 7, 3]])
+  assert.equal(f.crew('patch', 'app-1').status, 1)
+
+  assert.equal(f.crew('approve', 'app-1').status, 0)
+  const [done] = read('app-1')
+  assert.deepEqual([done.status, done.action, done.changedFiles, done.base], ['review', null, ['src/catalogo.js'], f.git('rev-parse', 'HEAD')])
+  assert.ok(done.blocks.length > 2 && done.blocks.every(block => block.state === 'done'))
+  assert.equal(read()[0].plan, undefined)
+  const patch = f.crew('patch', 'app-1')
+  assert.equal(patch.status, 0, patch.stderr)
+  writeFileSync(join(f.temp, 'change.patch'), patch.stdout)
+  f.git('apply', join(f.temp, 'change.patch'))
+  assert.equal(readFileSync(join(f.root, 'src/catalogo.js'), 'utf8'), 'base\nedited\n')
+
+  // Whatever the worktree holds after the review was not approved.
+  const { cwd } = JSON.parse(readFileSync(join(f.root, '.git/crew-runs/app-1/state.json'), 'utf8')).workspace
+  writeFileSync(join(cwd, 'src/catalogo.js'), 'later\n')
+  const changed = f.crew('patch', 'app-1')
+  assert.equal(changed.status, 1)
+  assert.equal(changed.stdout, '')
+  assert.equal(f.crew('requests', 'missing').status, 1)
+})
+
+test('a rejected plan never runs and frees its place', t => {
+  const f = fixture(t)
+  for (const id of ['app-1', 'app-2', 'app-3']) assert.equal(f.request(id).status, 0)
+  assert.equal(f.request('app-4').status, 1)
+  assert.equal(f.crew('reject', 'app-1').status, 0)
+  assert.equal(f.rows('app-1')[0].status, 'failed')
+  assert.equal(f.crew('approve', 'app-1').status, 1)
+  assert.equal(f.crew('reject', 'app-1').status, 1)
+  assert.ok(!f.agents().some(agent => agent.role === 'worker'))
+  assert.equal(f.request('app-5').status, 0)
+})
+
+test('an exhausted request offers no resume, which could only fail', t => {
+  const f = fixture(t, { task: { scope, checks: [[process.execPath, '-e', 'process.exit(1)']], workflow: { maxAttempts: 1 } } })
+  assert.equal(f.request('app-1').status, 0)
+  assert.equal(f.crew('approve', 'app-1').status, 1)
+  const [row] = JSON.parse(f.crew('requests', 'app-1').stdout).requests
+  assert.deepEqual([row.status, row.action], ['paused', null])
+  assert.ok(row.reason)
+  assert.equal(f.crew('resume', 'app-1').status, 1)
+})
+
+test('a run with other files never passes for the request it copies', t => {
+  const f = fixture(t)
+  assert.equal(f.request('app-1').status, 0)
+  const path = join(f.root, '.git/crew-runs/app-1/state.json')
+  const state = JSON.parse(readFileSync(path, 'utf8'))
+  state.task.files = ['src/other.js']
+  writeFileSync(path, JSON.stringify(state))
+  const [row] = f.rows('app-1')
+  assert.notEqual(row.status, 'awaiting-approval')
+  assert.equal(row.plan, null)
+})
+
+test('a base that moves during the proposal is reported as a failure', async t => {
+  const f = fixture(t)
+  writeFileSync(join(f.temp, 'hold'), '')
+  const mcp = f.mcp()
+  assert.equal((await mcp.tool('crew_start', { task: 'app-1', goal: 'Add an item' })).status, 'scoping')
+  await f.until(() => f.agents().length === 1)
+  f.git('-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgSign=false', 'commit', '-q', '--allow-empty', '-m', 'Move')
+  rmSync(join(f.temp, 'hold'))
+  await f.until(() => f.rows('app-1')[0].status === 'failed')
+  assert.match(f.rows('app-1')[0].reason, /HEAD cambió/)
+  assert.equal(f.request('app-1').status, 0)
+})
+
+test('a locked proposal worktree is kept until the operator unlocks it', async t => {
+  const f = fixture(t, { answer: 'null' })
+  writeFileSync(join(f.temp, 'hold'), '')
+  const mcp = f.mcp()
+  await mcp.tool('crew_start', { task: 'app-1', goal: 'Add an item' })
+  await f.until(() => f.agents().length === 1)
+  const [{ cwd }] = f.agents()
+  f.git('worktree', 'lock', cwd)
+  rmSync(join(f.temp, 'hold'))
+  await f.until(() => f.rows('app-1')[0].status === 'failed')
+  assert.ok(existsSync(join(cwd, 'src/catalogo.js')))
+  assert.match(f.request('app-1').stderr, /worktree/)
+  assert.ok(existsSync(join(cwd, 'src/catalogo.js')))
+  f.git('worktree', 'unlock', cwd)
+  writeFileSync(join(f.temp, 'answer'), JSON.stringify(proposal))
+  assert.equal(f.request('app-1').status, 0)
+  assert.ok(!existsSync(cwd))
+})
+
+test('a request needs a scope policy and a valid id and goal', t => {
+  const f = fixture(t, { task: { files: ['src/catalogo.js'], checks: [['true']] } })
+  assert.match(f.request('app-1').stderr, /requiere task\.scope/)
+  writeFileSync(f.config, JSON.stringify({ task: { scope, checks: [['true']] } }))
+  assert.match(f.request('../app').stderr, /ID de tarea inválido/)
+  assert.match(f.request('app-1', ' \n').stderr, /entre 1 y 4000/)
+  assert.match(f.request('app-1', 'x'.repeat(4001)).stderr, /entre 1 y 4000/)
+  assert.deepEqual(f.agents(), [])
+})
+
+test('an interrupted proposal is reported and leaves nothing behind after a retry', async t => {
+  const f = fixture(t)
+  writeFileSync(join(f.temp, 'hold'), '')
+  const child = spawn(process.execPath, [cli, 'request', f.config, 'app-1', 'Add an item'], {
+    cwd: f.root, env: { ...process.env, PATH: join(f.temp, 'bin') + delimiter + process.env.PATH, REQUEST_TEST: f.temp, TMPDIR: f.temp }, stdio: 'ignore',
+  })
+  await f.until(() => f.agents().length === 1)
+  assert.equal(f.rows('app-1')[0].status, 'scoping')
+  child.kill('SIGKILL')
+  await once(child, 'exit')
+  assert.equal(f.rows('app-1')[0].status, 'interrupted')
+  rmSync(join(f.temp, 'hold'))
+  const retried = f.request('app-1')
+  assert.equal(retried.status, 0, retried.stderr)
+  assert.ok(!existsSync(f.agents()[0].cwd))
+  assert.equal(f.git('worktree', 'list').split('\n').length, 2)
+})
+
+test('the MCP server lists two tools and speaks only the protocol', async t => {
+  const f = fixture(t)
+  const mcp = f.mcp()
+  const { result } = await mcp.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } })
+  assert.equal(result.protocolVersion, '2025-06-18')
+  assert.equal(result.serverInfo.name, 'crew-factory')
+  assert.equal((await mcp.rpc('initialize', { protocolVersion: '1999-01-01' })).result.protocolVersion, '2025-11-25')
+  mcp.send({ jsonrpc: '2.0', method: 'notifications/initialized' })
+  assert.deepEqual((await mcp.rpc('ping')).result, {})
+  assert.deepEqual((await mcp.rpc('tools/list')).result.tools.map(tool => tool.name), ['crew_status', 'crew_start'])
+  assert.equal((await mcp.rpc('resources/list')).error.code, -32601)
+  assert.equal((await mcp.rpc('tools/call', { name: 'crew_approve' })).error.code, -32602)
+  mcp.send('{')
+  assert.equal((await mcp.read()).error.code, -32700)
+  mcp.send('null')
+  assert.equal((await mcp.read()).error.code, -32600)
+  for (const id of [{}, null, 1.5]) {
+    mcp.send({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'crew_start', arguments: { task: 'app-1', goal: 'x' } } })
+    const { id: answered, error } = await mcp.read()
+    assert.deepEqual([answered, error.code], [null, -32600])
+  }
+  assert.deepEqual(await mcp.tool('crew_status', {}), { tasks: [] })
+  for (const input of [{ task: 'app-1' }, { task: 'app-1', goal: 'x', mode: 'auto' }, { task: '../x', goal: 'x' }, { task: 'app-1', goal: 7 }, null]) {
+    assert.ok((await mcp.tool('crew_start', input)).error)
+  }
+  mcp.child.stdin.end()
+  assert.deepEqual(await once(mcp.child, 'exit'), [0, null])
+  assert.deepEqual(f.agents(), [])
+})
+
+test('a command survives an owner that closes while it is being probed, and never assumes it is gone', t => {
+  const f = fixture(t)
+  assert.equal(f.request('app-1').status, 0)
+  // Linux resets a connection still waiting when its listener closes. This does the same on every system.
+  const preload = join(f.temp, 'reset.mjs')
+  writeFileSync(preload, `import net from 'node:net'
+import { syncBuiltinESMExports } from 'node:module'
+const real = net.createConnection
+let left = Number(process.env.RESETS)
+net.createConnection = path => {
+  if (!String(path).startsWith('/tmp/crew-owner-') || left-- <= 0) return real(path)
+  const socket = new net.Socket()
+  process.nextTick(() => socket.destroy(Object.assign(new Error('connect ECONNRESET'), { code: 'ECONNRESET' })))
+  return socket
+}
+syncBuiltinESMExports()
+`)
+  const lease = join(f.root, '.git/crew-runs/app-1', 'owner-' + randomUUID() + '.json')
+  writeFileSync(lease, JSON.stringify({ socket: join(mkdtempSync('/tmp/crew-owner-'), 'socket') }))
+  const reject = resets => spawnSync(process.execPath, [cli, 'reject', 'app-1'], {
+    cwd: f.root, encoding: 'utf8', timeout: 30_000,
+    env: { ...f.env, RESETS: String(resets), NODE_OPTIONS: '--import ' + pathToFileURL(preload).href },
+  })
+  assert.equal(reject(1000).status, 1)
+  assert.ok(existsSync(lease))
+  const retried = reject(1)
+  assert.equal(retried.status, 0, retried.stderr)
+  assert.equal(existsSync(lease), false)
+})
+
+test('a request started by MCP outlives the server and never exceeds the open limit', async t => {
+  const f = fixture(t)
+  writeFileSync(join(f.temp, 'hold'), '')
+  const mcp = f.mcp()
+  for (const id of ['app-1', 'app-2', 'app-3']) {
+    assert.equal((await mcp.tool('crew_start', { task: id, goal: 'Add an item' })).status, 'scoping')
+  }
+  assert.match((await mcp.tool('crew_start', { task: 'app-4', goal: 'Add an item' })).error, /3 pedidos sin terminar/)
+  assert.match((await mcp.tool('crew_start', { task: 'app-1', goal: 'Another goal' })).error, /sigue activa/)
+  await f.until(() => f.agents().length === 3)
+  mcp.child.kill('SIGKILL')
+  await once(mcp.child, 'exit')
+  rmSync(join(f.temp, 'hold'))
+  await f.until(() => f.rows().filter(row => row.status === 'awaiting-approval').length === 3)
+
+  const next = f.mcp()
+  const { tasks: [detail] } = await next.tool('crew_status', { task: 'app-2' })
+  assert.equal(detail.goal, 'Add an item')
+  assert.equal(detail.plan, 'Edit the catalog')
+  assert.ok((await next.tool('crew_status', { task: 'missing' })).error)
+  assert.ok(f.agents().every(agent => ['scope', 'planner'].includes(agent.role)))
+})

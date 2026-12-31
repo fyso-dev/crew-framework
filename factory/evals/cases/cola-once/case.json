@@ -1,0 +1,27 @@
+{
+  "id": "cola-once",
+  "summary": "Feature chica: crew queue run --once drena la cola y termina.",
+  "base": "1afc57047ebf0640431ecde4bf05cc6cee15ca4e",
+  "task": {
+    "title": "Agregar la opción --once a crew queue run <manifiesto> para procesar el trabajo elegible y devolver el control.",
+    "files": [
+      "bin/crew.js",
+      "src/queue.js",
+      "README.md"
+    ],
+    "checks": [
+      [
+        "node",
+        "--test",
+        "test/cli.test.js"
+      ]
+    ],
+    "criteria": [
+      "crew queue run <manifiesto> --once ejecuta todas las tareas elegibles, termina con código 0 aunque queden tareas bloqueadas o esperando aprobación, y no espera más trabajo.",
+      "Sin --once, crew queue run sigue esperando como hasta ahora.",
+      "Cualquier otro flag en esa posición es un error de uso (código distinto de 0) y no inicia ninguna tarea.",
+      "La ayuda de crew --help menciona --once."
+    ]
+  },
+  "expect": "review"
+}

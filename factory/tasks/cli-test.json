@@ -1,0 +1,18 @@
+{
+  "id": "cli-test",
+  "title": "Create test/cli.test.js with Node built-in node:test and assert. Run the real bin/crew.js as a subprocess and verify --help lists run, status and watch, --version matches package.json, and an unknown command exits nonzero. Change only this test file.",
+  "files": [
+    "test/cli.test.js"
+  ],
+  "checks": [
+    [
+      "node",
+      "--test",
+      "test/cli.test.js"
+    ],
+    [
+      "npm",
+      "test"
+    ]
+  ]
+}

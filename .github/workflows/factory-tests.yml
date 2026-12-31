@@ -1,0 +1,39 @@
+name: Factory tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Factory tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm run test:factory
+      - name: Build standalone Factory package
+        run: npm --prefix factory run package -- "$RUNNER_TEMP/factory-package"
+      - name: Validate Factory evals
+        run: |
+          history="$GITHUB_WORKSPACE"
+          # The initial migration PR's base predates Factory history.
+          if ! git cat-file -e origin/main:factory/evals/run.mjs; then
+            source=e3a44063ab50a07c4be2f450e06e4117aabaaa80
+            git merge-base --is-ancestor "$source" HEAD
+            history="$RUNNER_TEMP/factory-eval-history"
+            git clone --quiet --no-checkout --no-local "$GITHUB_WORKSPACE" "$history"
+            git -C "$history" update-ref refs/remotes/origin/main "$source"
+          fi
+          npm --prefix factory run evals:validate -- --repo "$history"

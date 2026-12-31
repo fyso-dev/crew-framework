@@ -83,7 +83,7 @@ function failureDiagnostic(captures) {
   return 'The command exited nonzero. Run the referenced check to locate the failure.'
 }
 
-function failureExcerpt(captures, allowed) {
+function failureExcerpt(captures, allowed, cwd) {
   const diagnostic = failureDiagnostic(captures)
   const partial = new Map()
   for (const { stream, output, startsMidLine } of captures) {
@@ -92,6 +92,20 @@ function failureExcerpt(captures, allowed) {
     // Consider locations in the order their terminating newlines arrived.
     for (const [, file, line, column] of lines.matchAll(/(?:^|\n)test at ([^\p{Cc}\p{Cf}\p{Zl}\p{Zp}:]+):([1-9][0-9]{0,5}):([1-9][0-9]{0,5})(?=\r?\n)/gu)) {
       if (validPath(file) && allowed.has(file)) return diagnostic + ' test at ' + file + ':' + line + ':' + column
+    }
+  }
+  // Keep only locations that map unambiguously to the approved file list.
+  for (const stream of new Set(captures.map(chunk => chunk.stream))) {
+    const chunks = captures.filter(chunk => chunk.stream === stream)
+    const output = (chunks[0].startsMidLine ? ' ' : '') + chunks.map(chunk => chunk.output).join('')
+    for (const [, importer] of output.matchAll(/(?:^|\n)[ \t]*Error \[ERR_MODULE_NOT_FOUND\]: [^\r\n]+ imported from ([^\r\n]+)\r?\n/gu)) {
+      const path = importer.startsWith(cwd + sep) ? importer.slice(cwd.length + 1) : ''
+      if (validPath(path) && allowed.has(path)) return diagnostic + ' Importing file: ' + path
+    }
+    for (const [, path] of output.matchAll(/(?:^|\n)[ \t]*FAIL[ \t]+([^\s\p{Cc}\p{Cf}:]+)(?:[ \t]+[^\n]*)?\r?\n/gu)) {
+      if (!validPath(path)) continue
+      const matches = [...allowed].filter(file => file === path || file.endsWith('/' + path))
+      if (matches.length === 1) return diagnostic + ' Failing suite: ' + matches[0]
     }
   }
   return diagnostic
@@ -244,7 +258,7 @@ export async function runAttempt({
         const checkNumber = index + 1
         if (!error && !signal && reported && Number.isInteger(code) && code !== 0) {
           if (repairChecks) {
-            return { checkFailure: { checkNumber, exitCode: code, excerpt: failureExcerpt(captures, allowed) }, expected }
+            return { checkFailure: { checkNumber, exitCode: code, excerpt: failureExcerpt(captures, allowed, workspace.cwd) }, expected }
           }
           throw new Error('Check ' + checkNumber + ' failed with exit code ' + code)
         }

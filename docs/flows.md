@@ -134,7 +134,7 @@ Factory starts from the workspace as it is, including uncommitted changes to tra
 
 Limits: with a strict policy, the stage supplies only the `summary` and `tests` evidence, and a stage that requires more blocks before any agent runs. A stage process that stops while it works, such as after a restart, blocks the flow, and its retry starts a new request. The Factory branch and worktree of each request remain in the repository. **Costos** does not include Factory usage, which the card shows.
 
-`tools/vendor-factory.mjs` replaces `factory/` from a package built in the Crew Factory repository. `factory/manifest.json` records its version, commit and file hashes. Never edit the files in `factory/`.
+The Factory CLI, tests and documentation live in [`factory/`](../factory/README.md). The Framework release packages the CLI directly from this repository. Run `npm run test:factory` for Factory tests or `npm --prefix factory run package -- <directory>` from a clean checkout to build the standalone Factory CLI.
 
 ## Waiting for a pull request check
 

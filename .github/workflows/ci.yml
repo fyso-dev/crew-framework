@@ -24,6 +24,6 @@ jobs:
           echo "1708a12b0d88bdc2a895b2c1e59667498faace887fe45ba8fe91d5178f16f4e9  $archive" | sha256sum --check -
           tar -xzf "$archive" -C "$RUNNER_TEMP/dagu-bin" dagu
           echo "$RUNNER_TEMP/dagu-bin" >> "$GITHUB_PATH"
-      - run: npm test
+      - run: npm run test:framework
         env:
           CREW_TEST_DAGU: "1"

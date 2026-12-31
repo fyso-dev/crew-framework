@@ -14,7 +14,10 @@
     "debug.mjs",
     "VERSION",
     "core/",
-    "factory/",
+    "factory/bin/",
+    "factory/src/",
+    "factory/package.json",
+    "factory/README.md",
     "crew-ui/*.mjs",
     "!crew-ui/*.test.mjs",
     "crew-ui/*.py",
@@ -45,6 +48,8 @@
   ],
   "scripts": {
     "dev": "node crew-ui/dev.mjs",
-    "test": "node --test"
+    "test": "npm run test:framework && npm run test:factory",
+    "test:framework": "node --test --test-concurrency=4 \"tests/**/*.test.mjs\" \"crew-ui/**/*.test.mjs\" \"tools/**/*.test.cjs\"",
+    "test:factory": "npm --prefix factory test"
   }
 }

@@ -1,4 +1,4 @@
-// A flow stage that runs Crew Factory: real flows, scheduler, launcher, `crew run` and vendored core.
+// A flow stage that runs Crew Factory: real flows, scheduler, launcher, `crew run` and local core.
 // Only Dagu's API and the Codex binary are fixtures.
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
@@ -11,13 +11,12 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {fileURLToPath} from 'node:url'
 
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
-import {fileHashes} from '../tools/vendor-factory.mjs'
 import {advanceFlows, decideFactory, flowViews, retryFlow, startFlow} from './flows.mjs'
 import {saveDecision, takeDecision} from './factory-state.mjs'
 import {createDispatcher, runDue} from './scheduler.mjs'
 
 const crewCli = fileURLToPath(new URL('../crew.mjs',import.meta.url))
-const vendored = fileURLToPath(new URL('../factory/',import.meta.url))
+const factory = fileURLToPath(new URL('../factory/',import.meta.url))
 const task = 'sample-7'
 const dev = {status:'dev',agent:'developer',engine:'factory',instruction:'Keep the format.'}
 
@@ -85,7 +84,7 @@ async function project(t,{steps = [dev],flowPolicy = {}} = {}) {
   const view = async () => (await flowViews(state))[0]
   return {
     root, workspace, state, git, view,
-    core:(...args) => execFileSync(process.execPath,[join(vendored,'bin/crew.js'),...args],{cwd:workspace,env,stdio:'pipe'}),
+    core:(...args) => execFileSync(process.execPath,[join(factory,'bin/crew.js'),...args],{cwd:workspace,env,stdio:'pipe'}),
     start:(prompt = 'Add the item to the list') => startFlow({workspace,state,flow:'delivery',task,prompt}),
     async dispatch() {
       const errors = [], launch = createDispatcher({workspace,state,env})
@@ -113,10 +112,9 @@ async function project(t,{steps = [dev],flowPolicy = {}} = {}) {
   }
 }
 
-test('the vendored core is exactly the pinned package', () => {
-  const {files,version} = JSON.parse(readFileSync(join(vendored,'manifest.json'),'utf8'))
-  assert.deepEqual(fileHashes(vendored),files)
-  assert.equal(execFileSync(process.execPath,[join(vendored,'bin/crew.js'),'--version'],{encoding:'utf8'}).trim(),version)
+test('the local Factory CLI reports its package version', () => {
+  const {version} = JSON.parse(readFileSync(join(factory,'package.json'),'utf8'))
+  assert.equal(execFileSync(process.execPath,[join(factory,'bin/crew.js'),'--version'],{encoding:'utf8'}).trim(),version)
 })
 
 test('a Factory stage waits for the plan approval, can pause, and leaves the reviewed change for the next stage', async t => {

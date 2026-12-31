@@ -1,0 +1,24 @@
+{
+  "id": "rutas-inseguras",
+  "summary": "Bug de seguridad: task.files acepta rutas inseguras.",
+  "base": "1afc57047ebf0640431ecde4bf05cc6cee15ca4e",
+  "task": {
+    "title": "Endurecer la validación de task.files: resolveTask (src/engine.js) debe rechazar rutas que no sean relativas, simples y seguras.",
+    "files": [
+      "src/engine.js"
+    ],
+    "checks": [
+      [
+        "node",
+        "--test",
+        "test/engine.test.js"
+      ]
+    ],
+    "criteria": [
+      "resolveTask lanza un error si alguna entrada de task.files no es un string, es absoluta, está vacía o tiene segmentos vacíos (por ejemplo a//b o dir/).",
+      "También rechaza segmentos \".\", \"..\" o \".git\" (sin distinguir mayúsculas) en cualquier posición, barras invertidas, dos puntos y caracteres de control ASCII (0x00 a 0x1f).",
+      "Sigue aceptando rutas relativas normales, incluidas .gitignore, .github/workflows/tests.yml, src/a.b.js y docs/mi nota.md."
+    ]
+  },
+  "expect": "review"
+}

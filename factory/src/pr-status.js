@@ -185,8 +185,9 @@ export function llmlintAdvisories(root, pr, parent, facts, files, home = homedir
           ids.some(id => typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(id)) ||
           ids.every(id => llmlintAdvisoryRules.has(id))) return null
 
-      const policy = ['llmlint.pr.yml', 'llmlint.yml', 'oneharness.toml'].map(path => [
-        path, execFileSync('git', ['--no-replace-objects', 'show', parent + ':' + path], {
+      const prefix = repository === 'fyso-dev/crew-framework' ? 'factory/' : ''
+      const policy = ['llmlint.pr.yml', 'llmlint.yml', 'oneharness.toml'].map(file => [
+        file, execFileSync('git', ['--no-replace-objects', 'show', parent + ':' + prefix + file], {
           cwd: root, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1024 * 1024, timeout: 5_000,
           env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
         }).toString('base64'),
