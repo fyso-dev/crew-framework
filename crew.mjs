@@ -12,6 +12,48 @@ import { basename, resolve, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createInterface } from 'node:readline'
 
+const startUsage = 'Usage: crew start [--state-root <path>] ETP-n [--repo <name>] [--flow <name>] [--prompt <text>] [--json]'
+const startHelp = [
+  startUsage,
+  '',
+  'Starts or opens the Factory run for an Etendo ticket. Crew creates its worktree when needed.',
+  'The selected repository and flow come from the project policy unless specified.',
+  'Use --prompt when Jira intake and a verified ticket brief are unavailable.',
+  'Use --json for the full machine-readable result.',
+  '',
+  'Example: crew start ETP-6975 --repo schema-forge',
+].join('\n')
+
+function parseStart(args) {
+  const fields = {'--prompt':'prompt','--flow':'flow','--repo':'repository'}
+  const input = {}
+  let json = false
+  for (let index = 0; index < args.length; index++) {
+    const argument = args[index]
+    if (argument === '--json' && !json) json = true
+    else if (Object.hasOwn(fields, argument) && !Object.hasOwn(input, fields[argument]) &&
+        args[index+1]?.trim() && !args[index+1].startsWith('--')) input[fields[argument]] = args[++index]
+    else if (/^ETP-[0-9]+$/.test(argument) && !input.ticket) input.ticket = argument
+    else throw Error(startUsage)
+  }
+  if (!input.ticket) throw Error(startUsage)
+  return {input,json}
+}
+
+function printStart(result) {
+  const repository = result.factoryRepository ?? result.repository
+  const worktree = result.worktree
+  const reason = result.factory?.reason || result.reason
+  const details = [repository && 'Repositorio: ' + repository, worktree && 'Worktree: ' + worktree].filter(Boolean)
+  console.log([
+    result.task + ' · ' + result.stateLabel,
+    details.length && details.join(' · '),
+    reason && 'Motivo: ' + reason,
+    'Próxima acción: ' + result.nextAction,
+    result.url && 'Ver ejecución: ' + result.url,
+  ].filter(Boolean).join('\n'))
+}
+
 const [command, ...args] = process.argv.slice(2)
 // The external Dagu credentials leave the environment before this process starts anything. Only the commands that
 // call Dagu keep them, in that module's memory; a source checkout without crew-ui still runs every other command.
@@ -52,6 +94,10 @@ while ((command === 'ui' && ['--claude', '--codex', '--global'].includes(args[0]
   options.set(name, value)
 }
 if (args[0] === '--') args.shift()
+if (command === 'start' && args.length === 1 && ['--help','-h'].includes(args[0])) {
+  console.log(startHelp)
+  process.exit(0)
+}
 // `roles import` also takes its state root after the document.
 if (command === 'roles' && args.includes('--state-root')) {
   const [name, value] = args.splice(args.indexOf('--state-root'), 2)
@@ -333,16 +379,25 @@ if (command === 'ui') {
     await startUi(join(stateRoot, '.crew', 'live.log'), {mode:uiMode,transcriptRoots})
   }
 } else if (command === 'start') {
-  const [ticket,...rest] = args
-  const fields = {'--prompt':'prompt','--flow':'flow','--repo':'repository'}
-  const input = {}
-  for (let i = 0; i < rest.length; i += 2) {
-    const key = fields[rest[i]], value = rest[i+1]
-    if (!key || !value || Object.hasOwn(input,key)) throw Error('Usage: crew start [--state-root <path>] ETP-n [--repo <name>] [--flow <name>] [--prompt <text>]')
-    input[key] = value
+  let json = false
+  try {
+    const parsed = parseStart(args)
+    json = parsed.json
+    const {startEtendoTicket} = await import('./crew-ui/start-ticket.mjs')
+    const result = await startEtendoTicket({workspace:stateRoot,state:join(stateRoot,'.crew'),...parsed.input})
+    if (json) console.log(JSON.stringify(result,null,2))
+    else printStart(result)
+  } catch (error) {
+    const message = error.message
+    const choice = /^Choose a Factory repository: ([^,]+)(?:, |$)/.exec(message)?.[1]
+    const ticket = args.find(arg => /^ETP-[0-9]+$/.test(arg))
+    const hint = choice && /^[a-zA-Z0-9_./-]+$/.test(choice) && ticket
+      ? 'Elegí un repositorio con --repo. Ejemplo: crew start ' + ticket + ' --repo ' + choice
+      : undefined
+    if (json) console.log(JSON.stringify({status:'error',reason:message,...(hint && {hint})},null,2))
+    else console.error([message,hint].filter(Boolean).join('\n'))
+    process.exitCode = 1
   }
-  const {startEtendoTicket} = await import('./crew-ui/start-ticket.mjs')
-  console.log(JSON.stringify(await startEtendoTicket({workspace:stateRoot,state:join(stateRoot,'.crew'),ticket,...input}),null,2))
 } else if (command === 'dagu') {
   const { startDagu } = await import('./crew-ui/dagu-service.mjs')
   const port = options.get('--port')

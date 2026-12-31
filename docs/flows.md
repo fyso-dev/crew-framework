@@ -95,10 +95,10 @@ The default is ephemeral. Claude continues to run without session persistence.
 For Etendo, call `crew_start_ticket` from the operator, or use
 `crew start ETP-1234 --repo schema-forge --prompt "Verified ticket requirements"`
 from the initialized Etendo workspace. The command returns the Flujos URL and
-reuses an existing ticket run. It calls the workspace's `bin/worktree` when
+reuses an existing ticket run. Add `--json` for the structured result, including the next action. It calls the workspace's `bin/worktree` when
 the ticket worktree is missing. The same operation is available to confirmed
 Factory flow launches from the page. A supplied prompt is required if the
-worktree has no short verified ticket brief.
+worktree has no short verified ticket brief and Jira intake is unavailable.
 
 For a multi-repository Etendo workspace, configure `defaultFlow`,
 `defaultRepository` and a `repositories` map in `.crew/factory.json`.
@@ -108,6 +108,9 @@ Each map entry has the same `task` policy shown above. Supported keys are
 An ambiguous repository or template must be selected explicitly. The
 project workflow policy still decides which template and evidence it accepts.
 Factory cannot replace a strict stage that requires artifacts it cannot supply.
+Set `factoryOnly: true` in the Etendo Factory configuration to display only
+native Factory transcripts in the Etendo feed. Archive older project state
+outside `.crew` before moving an existing project to a fresh history.
 
 The policy cannot include `task.delivery`: approving a plan is not a permission to publish.
 

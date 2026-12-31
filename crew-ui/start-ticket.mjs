@@ -6,7 +6,9 @@ import {checkStart, flowTemplates, flowViews, startFlow} from './flows.mjs'
 import {etendoFactoryTarget, factoryPolicy, factoryRepositories} from './factory-target.mjs'
 import {ticketPattern} from './operator.mjs'
 import {launchTarget} from './placement.mjs'
+import {issueConfig, issueOrigin} from './issue-origin.mjs'
 import {taskPolicy} from '../factory/src/inbox.js'
+import {describeTicketStart} from './start-presentation.mjs'
 import {createTicketWorktree, requireWorktreeCommand} from './worktree-action.mjs'
 
 function select(requested, configured, available, label) {
@@ -15,7 +17,7 @@ function select(requested, configured, available, label) {
   return selected
 }
 
-async function ticketPrompt(workspace, ticket, supplied) {
+async function ticketPrompt(workspace, state, ticket, supplied, env) {
   if (typeof supplied === 'string' && supplied.trim()) return supplied
   const target = await launchTarget(workspace,ticket).catch(() => null)
   if (target) {
@@ -33,7 +35,14 @@ async function ticketPrompt(workspace, ticket, supplied) {
       }
     }
   }
-  throw Error('Provide the verified ticket requirements in prompt, or prepare the ticket brief first.')
+  const config = await issueConfig(state)
+  if (config?.provider === 'jira' && env.JIRA_API_TOKEN) {
+    const issue = await issueOrigin(config,{env}).read(ticket)
+    const text = [issue.key + ' · ' + issue.title,issue.url,issue.body].filter(Boolean).join('\n\n')
+    if (typeof issue.body === 'string' && issue.body.trim() && Buffer.byteLength(text) <= 1800) return text
+    throw Error('The Jira requirements are too long or missing. Provide a verified --prompt or prepare the ticket brief.')
+  }
+  throw Error('Provide the verified ticket requirements with --prompt, or connect Jira for automatic intake.')
 }
 
 /** Start the existing project workflow, with Etendo owning checkout creation and Factory owning execution. */
@@ -50,8 +59,14 @@ export async function startEtendoTicket({workspace, state, ticket, flow, reposit
   url.hash = new URLSearchParams({ticket}).toString()
   const link = url.href
   const existing = async () => (await flowViews(state)).find(run => run.task === ticket)
+  const reuse = async run => {
+    const target = run.factoryRepository
+      ? await etendoFactoryTarget(workspace,ticket,run.factoryRepository).catch(() => null)
+      : null
+    return describeTicketStart({...run,existing:true,url:link,...(target ? {worktree:target.worktree,repository:target.cwd} : {})})
+  }
   const prior = await existing()
-  if (prior) return {...prior,existing:true,url:link}
+  if (prior) return reuse(prior)
 
   const config = await readFile(join(state,'factory.json'),'utf8').then(JSON.parse)
     .catch(() => { throw Error('Configure Etendo Factory repositories in .crew/factory.json before starting a ticket') })
@@ -61,22 +76,22 @@ export async function startEtendoTicket({workspace, state, ticket, flow, reposit
   repository = select(repository,config.defaultRepository,Object.keys(config.repositories ?? {}).filter(key => Object.hasOwn(factoryRepositories,key)),'repository')
   const policy = await factoryPolicy(state,repository)
   if (!taskPolicy(policy.task).scope) throw Error('The Factory repository policy requires task.scope')
-  prompt = await ticketPrompt(workspace,ticket,prompt)
+  prompt = await ticketPrompt(workspace,state,ticket,prompt,env)
   await checkStart({workspace,state,flow,task:ticket,prompt,model,board,etendo:true,expectedVersion,factoryRepository:repository})
   const worktree = await createTicketWorktree({workspace,state,ticket,env})
   if (!['created','exists'].includes(worktree.status)) {
     const concurrent = await existing()
-    if (concurrent) return {...concurrent,existing:true,url:link}
-    return {task:ticket,status:worktree.status,worktree:worktree.worktree ?? worktree.path,reason:worktree.note,url:link}
+    if (concurrent) return reuse(concurrent)
+    return describeTicketStart({task:ticket,status:worktree.status,worktree:worktree.worktree ?? worktree.path,reason:worktree.note,url:link})
   }
   const target = await etendoFactoryTarget(workspace,ticket,repository)
   try {
     const run = await startFlow({workspace,state,flow,task:ticket,prompt,model,board,etendo:true,
       expectedVersion,factoryRepository:repository})
-    return {...run,existing:false,worktree:worktree.worktree,repository:target.cwd,url:link}
+    return describeTicketStart({...run,existing:false,worktree:worktree.worktree,repository:target.cwd,url:link})
   } catch (error) {
     const concurrent = await existing()
     if (!concurrent) throw error
-    return {...concurrent,existing:true,url:link}
+    return reuse(concurrent)
   }
 }

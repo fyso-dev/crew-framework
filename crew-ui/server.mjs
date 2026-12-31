@@ -581,6 +581,8 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
   async function projectFeed() {
     const {archived, hidden, visible, allCrew, crew} = await readCrewFeed()
     const [runs, queue] = await flowAndQueue()
+    const factoryOnly = etendo && await readFile(resolve(state,'factory.json'),'utf8')
+      .then(JSON.parse).then(config => config.factoryOnly === true).catch(() => false)
     const factoryBindings = new Map()
     for (const run of runs ?? []) {
       if (!run.factory || hidden.has(run.task)) continue
@@ -592,20 +594,20 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         }
       }
     }
-    const hasCodex = readsCodex || factoryBindings.size > 0
+    const hasCodex = (!factoryOnly && readsCodex) || factoryBindings.size > 0
     const empty = {events:[], usage:{}, instructions:{}}
     const codexRoot = process.env.CODEX_HOME && resolve(process.env.CODEX_HOME, 'sessions')
     const claudeRoot = process.env.CLAUDE_CONFIG_DIR && resolve(process.env.CLAUDE_CONFIG_DIR, 'projects')
     // Etendo also needs the registry, but not the operator's own conversations: those are not tickets or project sessions.
     const providerScope = etendo ? {owned:readsClaude ? await ownedSessions(state,workspace,{projectChat:false}) : undefined} : {generic:true, owned:readsClaude ? await ownedSessions(state,workspace) : undefined}
-    const project = hasCodex ? {roots:etendo ? [workspace] : roots,bindings:await projectBindings(state)} : undefined
+    const project = hasCodex ? {roots:etendo ? [workspace] : roots,bindings:factoryOnly ? new Map() : await projectBindings(state)} : undefined
     for (const [id,binding] of factoryBindings) {
       if (binding && !project.bindings.has(id)) project.bindings.set(id,binding)
     }
     const worktrees = resolve(workspace,'worktrees')
     const codex = hasCodex ? await codexConversations(worktrees,codexRoot || undefined,crew,{project}) : empty
     const historicalCodex = new Map()
-    if (readsCodex && etendo) {
+    if (!factoryOnly && readsCodex && etendo) {
       // An existing ticket worktree association wins over a conflicting project binding.
       const historical = await codexConversations(worktrees,codexRoot || undefined,crew)
       const exactMarkers = new Map(codex.events.filter(event => event.marker).map(event => [event.sessionId,event.session]))
@@ -632,7 +634,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       }
       codex.limits = historical.limits
     }
-    const claude = readsClaude
+    const claude = readsClaude && !factoryOnly
       ? await (inspectionServices?.claudeEvents ?? claudeEvents)(workspace,crew,claudeRoot || undefined,providerScope) : empty
     const byTime = (a,b) => String(a.time).localeCompare(String(b.time))
     const native = [...codex.events, ...claude.events].filter(visible).sort(byTime)
