@@ -70,6 +70,8 @@ function installedCrew(t) {
       assert.doesNotMatch(path, /(^|\/)\.crew\/|\.log$|\.sqlite(?:-(?:shm|wal|journal))?$/, path)
       assert.doesNotMatch(path, /(^|\/)tests\/|\.test\.[^/]+$/, path)
     }
+    // Unreleased entries live outside CHANGELOG.md until the release, so the package carries them too.
+    for (const name of readdirSync(join(folder, 'changes'))) assert.ok(packed.has('changes/' + name), `npm package is missing changes/${name}`)
     for (const artifact of [
       'templates/board-pm.md',
       'docs/autopilot.md',
