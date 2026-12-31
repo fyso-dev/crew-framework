@@ -11,8 +11,10 @@ const when = time => time ? escape(time.slice(0, 19).replace('T', ' ')) + ' UTC'
 const phase = { review: 'Lista', paused: 'Pausada', failed: 'Fallida', interrupted: 'Interrumpida' }
 const review = { approved: 'Aprobó', 'changes-requested': 'Pidió cambios' }
 const actor = { plan: 'Plan', worker: 'Implementación', review: 'Revisión' }
+const turn = { started: 'inicio sin cierre', failed: 'fallo informado', completed: 'cierre informado', unconfirmed: 'sin confirmar' }
 const reason = {
   'provider-filesystem': 'El proveedor informó un problema de acceso al sistema de archivos.',
+  'provider-exit': 'El CLI del proveedor terminó con error. La salida por sí sola no confirma si hubo inferencia.',
   'model-unavailable': 'El modelo solicitado no estaba disponible.',
   'transport': 'El proveedor informó un error de conexión.',
   'authentication': 'El proveedor no pudo autenticar la sesión.',
@@ -37,12 +39,15 @@ function comparison(pair, tests, item, multiple) {
     ['Fase de Factory', run => run.reason === 'not-started' ? 'Sin iniciar' : phase[run.phase] ?? unknown],
     ['Revisión final', run => review[run.reviews?.at(-1)?.verdict] ?? unknown],
     ['Tiempo total', run => value(run.elapsedMs, ' ms')],
+    ['Tiempo en Factory', run => value(run.factoryMs, ' ms')],
     ['Reintentos', run => value(run.retries)],
     ['Ejecuciones duplicadas', run => value(run.duplicates)],
     ['Intervenciones', run => value(run.interventions)],
     ['Evitables', run => value(run.avoidable)],
     ['Rescates', run => value(run.rescues)],
+    ['Tiempo humano', run => value(run.humanSeconds, ' s')],
     ['Tokens de entrada', run => value(run.input)],
+    ['Entrada en caché', run => value(run.cached)],
     ['Tokens de salida', run => value(run.output)],
     ['Costo en USD', run => value(run.usd)],
   ])
@@ -56,7 +61,8 @@ function comparison(pair, tests, item, multiple) {
 
 function evidence(run) {
   const label = run.arm === 'baseline' ? 'Base' : 'Candidata'
-  const stages = run.attempts.map(row => (actor[row.role] ?? 'Etapa') + (row.finishedAt ? '' : ' (sin confirmar)'))
+  const stages = run.attempts.map(row => (actor[row.role] ?? 'Etapa') +
+    (row.provider ? ' (' + (turn[row.provider.turn] ?? 'sin confirmar') + ')' : row.finishedAt ? '' : ' (sin confirmar)'))
   return '<details id="' + run.runId + '"><summary>' + label + ' · par ' + run.repeat + ' · ' +
     code(run.commit.slice(0, 8)) + '</summary><dl>' + [
       entry('Commit de Crew', code(run.commit)), entry('Motor SHA-256', code(run.engine)),
@@ -156,6 +162,7 @@ export function html(report, results, item) {
       ${entry('Semilla', code(config.seed))}
       ${entry('Harness SHA-256', code(config.harness))}
       ${entry('Criterios SHA-256', code(config.criteria))}
+      ${entry('Caso y controles SHA-256', code(config.rubric))}
     </dl>
     ${runs.map(evidence).join('')}
     <div class="downloads">${download('receipts.json', report, 'Recibos JSON')}${download('test-results.json', results, 'Pruebas JSON')}</div>

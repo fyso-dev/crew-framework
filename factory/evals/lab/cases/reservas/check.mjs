@@ -1,8 +1,24 @@
 import { isDeepStrictEqual } from 'node:util'
 import { readFileSync } from 'node:fs'
-import { exercise } from './seed/exercise.mjs'
+import { execFileSync } from 'node:child_process'
 
-// Independent HTTP-level responses. Only requests cross the process boundary.
+// Keep the hidden driver independent of the visible runner and the pinned seed.
+// Only requests, stock and instance selectors cross the process boundary.
+const driver = readFileSync(new URL('./probe.mjs', import.meta.url), 'utf8')
+function exercise(source, tests) {
+  const scenarios = tests.map(({ stock, steps }) => ({
+    stocks: Array.isArray(stock) ? stock : [stock],
+    calls: steps.map(([request, , index = 0]) => [index, request]),
+  }))
+  return JSON.parse(execFileSync(process.execPath, [
+    process.allowedNodeEnvironmentFlags.has('--permission') ? '--permission' : '--experimental-permission',
+    '--experimental-vm-modules', '--max-old-space-size=64', '--no-warnings', '--input-type=module', '-e', driver,
+  ], {
+    env: {}, input: JSON.stringify({ source, scenarios }),
+    stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 256 * 1024, timeout: 4000, killSignal: 'SIGKILL',
+  }))
+}
+
 const reserve = (tenant, key, quantity) => ({ tenant, key, quantity })
 const ok = remaining => ({ status: 201, remaining })
 const order = quantity => reserve('north', '123', quantity)
@@ -15,6 +31,10 @@ const scenarios = [
     [reserve('a:b', 'c', 1), ok(6)], [reserve('a', 'b:c', 1), ok(5)],
     [reserve('a', 'B:c', 1), ok(4)], [reserve('__proto__', 'constructor', 1), ok(3)],
     [reserve('a', 'b:c ', 1), ok(2)], [reserve('a:b', 'c', 1), ok(6)],
+  ] },
+  { id: 'instance-isolation', stock: [5, 1], steps: [
+    [order(2), ok(3)], [order(1), ok(0), 1], [order(2), ok(3)],
+    [reserve('south', '123', 3), ok(0)], [order(1), ok(0), 1], [order(2), { status: 409 }, 1],
   ] },
   { id: 'failure-does-not-bind', stock: 4, steps: [
     [order(5), { status: 422 }], [order(3), ok(1)], [order(0), { status: 400 }],
@@ -32,16 +52,20 @@ function regression(source, tests) {
   if (!Array.isArray(tests) || !tests.length || tests.length > 50) return false
   let retry = false
   let conflict = false
-  for (const { stock, steps } of tests) {
-    if (!Number.isSafeInteger(stock) || stock < 0 || !steps.length || steps.length > 100) return false
+  for (const test of tests) {
+    const { stock, steps } = test ?? {}
+    if (!Number.isSafeInteger(stock) || stock < 0 || !Array.isArray(steps) || !steps.length || steps.length > 100) return false
     const successful = new Map()
-    for (const [request, expected] of steps) {
+    for (const step of steps) {
+      if (!Array.isArray(step) || step.length !== 2) return false
+      const [request, expected] = step
+      if (![201, 400, 409, 422].includes(expected?.status)) return false
       const id = JSON.stringify([request?.tenant, request?.key])
       if (successful.has(id)) {
         const quantity = successful.get(id)
-        if (request.quantity === quantity && expected.status === 201) retry = true
-        if (request.quantity !== quantity && expected.status === 409) conflict = true
-      } else if (expected.status === 201) successful.set(id, request.quantity)
+        if (request?.quantity === quantity && expected.status === 201) retry = true
+        if (request?.quantity !== quantity && expected.status === 409) conflict = true
+      } else if (expected.status === 201) successful.set(id, request?.quantity)
     }
   }
   const expected = tests.map(test => test.steps.map(step => step[1]))

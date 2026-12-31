@@ -91,6 +91,36 @@ function simulate({ patches, scenario, finding }, role, prompt, slot) {
   ]
 }
 
+// A CLI can return an error after a turn starts, or even after returning usage.
+// Persist positive observations before validating the answer. No raw messages or paths.
+const aliasWarning = /^WARNING: proceeding, even though we could not create PATH aliases:/m
+function observeProvider(prefix, result, events) {
+  const threads = events.filter(e => e?.type === 'thread.started')
+  const terminal = events.filter(e => e?.type === 'turn.completed' || e?.type === 'turn.failed')
+  const starts = events.filter(e => e?.type === 'turn.started').length
+  const turn = starts > 1 || terminal.length > 1 ? 'unconfirmed' : terminal.length
+    ? terminal[0].type.slice('turn.'.length) : starts ? 'started' : 'unconfirmed'
+  save(prefix + '.provider', {
+    exitCode: result.status, returnedAt: new Date().toISOString(), aliasWarning: aliasWarning.test(result.stderr ?? ''),
+    session: threads.length === 1 && validSessionId(threads[0].thread_id) ? sha(threads[0].thread_id) : null, turn,
+  })
+  if (turn === 'completed') recordUsage(({ input, output, cached, usd }) => {
+    save(prefix + '.usage', { input, output, cached, usd })
+  }, 'codex', terminal[0])
+  if (result.status === 0) return
+  const output = [
+    ...(result.stderr ?? '').split('\n').filter(line => !aliasWarning.test(line)),
+    ...events.filter(e => ['error', 'turn.failed'].includes(e?.type)).map(e => e.error?.message ?? e.message),
+  ].join('\n')
+  if (/model .*(not supported|not available|does not exist)|model_not_found/i.test(output)) throw Error('model-unavailable')
+  if (/\b401\b|unauthorized|login required/i.test(output)) throw Error('authentication')
+  if (/\b429\b|rate limit|usage limit/i.test(output)) throw Error('quota')
+  if (/cannot connect|stream disconnected|connection.*failed|error sending request/i.test(output)) throw Error('transport')
+  if (/invalid value|unrecognized|unknown feature|unexpected argument/i.test(output)) throw Error('unsupported-cli')
+  if (/read.only file system|permission denied/i.test(output)) throw Error('provider-filesystem')
+  throw Error('provider-exit')
+}
+
 // Text-only interface. The model receives a snapshot, never the solution, hidden tests or another session.
 function infer({ live, root, visible, files }, role, prompt, slot) {
   const home = join(root, 'session-' + slot)
@@ -107,7 +137,9 @@ function infer({ live, root, visible, files }, role, prompt, slot) {
       'This is how edits are applied. Do not use a code fence or include other keys.', JSON.stringify(files),
     ] : []),
   ].join('\n')
-  const args = [...liveArgs]
+  // The ordinary login stays in CODEX_HOME. Keep writable CLI state inside this
+  // disposable invocation, without copying credentials or editing user config.
+  const args = [...liveArgs, '-c', 'sqlite_home=' + JSON.stringify(home), '-c', 'log_dir=' + JSON.stringify(home)]
   if (role === 'worker') {
     const schema = join(home, 'response.json')
     save(schema, { type: 'object', required: files, additionalProperties: false,
@@ -121,26 +153,13 @@ function infer({ live, root, visible, files }, role, prompt, slot) {
   const events = (result.stdout ?? '').split('\n').filter(Boolean).map(line => {
     try { return JSON.parse(line) } catch { return { type: 'malformed' } }
   })
-  // Even an invalid answer can have a real usage receipt.
+  observeProvider(join(root, String(slot)), result, events)
   const ended = events.filter(e => e?.type === 'turn.completed')
-  if (ended.length === 1) recordUsage(({ input, output, cached, usd }) => {
-    save(join(root, slot + '.usage'), { input, output, cached, usd })
-  }, 'codex', ended[0])
-  if (result.status !== 0) {
-    const output = result.stdout + result.stderr
-    if (/model .*(not supported|not available|does not exist)|model_not_found/i.test(output)) throw Error('model-unavailable')
-    if (/401|unauthorized|login required/i.test(output)) throw Error('authentication')
-    if (/429|rate limit|usage limit/i.test(output)) throw Error('quota')
-    if (/cannot connect|stream disconnected|connection.*failed|error sending request/i.test(output)) throw Error('transport')
-    if (/invalid value|unrecognized|unknown feature|unexpected argument/i.test(output)) throw Error('unsupported-cli')
-    if (/read.only file system|permission denied/i.test(output)) throw Error('provider-filesystem')
-    throw Error('provider-exit')
-  }
   const messages = events.filter(e => e.type === 'item.completed' && e.item?.type === 'agent_message' &&
     e.item.phase !== 'commentary')
   if (events.some(e => ['malformed', 'turn.failed'].includes(e.type) || (e.model && e.model !== model) ||
       ['command_execution', 'file_change', 'mcp_tool_call', 'web_search'].includes(e.item?.type)) ||
-      ended.length !== 1 || !messages.length) throw Error('unconfirmed')
+      events.filter(e => e.type === 'turn.started').length > 1 || ended.length !== 1 || !messages.length) throw Error('unconfirmed')
   if (role === 'worker') {
     const edits = JSON.parse(messages.at(-1).item.text)
     if (!edits || Object.keys(edits).length !== files.length ||

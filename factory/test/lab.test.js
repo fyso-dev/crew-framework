@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { execFile, execFileSync, spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -8,9 +9,10 @@ import { fileURLToPath } from 'node:url'
 import { loadCases, readJson } from '../evals/lib/harness.mjs'
 import { grade } from '../evals/lab/cases/reservas/check.mjs'
 import { exportEvidence } from '../evals/lab/export.mjs'
-import { cleanup, here, prepare, revision, sha } from '../evals/lab/isolation.mjs'
+import { cleanup, harness, here, prepare, revision, sha } from '../evals/lab/isolation.mjs'
 import { install, model } from '../evals/lab/provider.mjs'
 import { compare, seal, totals } from '../evals/lab/report.mjs'
+import { contract, measure } from '../evals/lab/run.mjs'
 
 const factory = fileURLToPath(new URL('..', import.meta.url))
 const cli = join(factory, 'evals/lab.mjs')
@@ -179,6 +181,10 @@ test('independent acceptance rejects a collision despite a green suite and an ap
   assert.equal(report.comparison.baseline.accepted, 0)
   assert.equal(report.comparison.candidate.accepted, 0)
   const projected = join(root, 'shared')
+  const stale = structuredClone(report)
+  stale.config.rubric = sha('different external criteria')
+  assert.throws(() => exportEvidence(stale, projected), /caso local/)
+  assert.equal(existsSync(projected), false)
   report.runs[0].phase = 'secret-marker'
   report.runs[0].attempts[0].error = 'secret-marker'
   report.runs[0].checks.extra = 'secret-marker'
@@ -189,6 +195,57 @@ test('independent acceptance rejects a collision despite a green suite and an ap
   assert.equal(results.tests[0].external['opaque-pairs'], false)
   assert.equal(results.tests[0].visible, true)
   for (const file of readdirSync(projected)) assert.doesNotMatch(readFileSync(join(projected, file), 'utf8'), /secret-marker/)
+})
+
+// Mutate only the simulated worker's answer, leaving the graded case and its seed intact.
+function faultyAnswer(t, alter) {
+  const fx = setup(t)
+  for (const part of ['lab.mjs', 'lab', 'lib']) {
+    cpSync(join(factory, 'evals', part), join(fx.repo, 'factory/evals', part), { recursive: true })
+  }
+  const patch = join(fx.repo, 'factory/evals/lab/cases/reservas/reference.patch')
+  const reference = readFileSync(patch, 'utf8')
+  const fault = alter(reference)
+  assert.notEqual(fault, reference)
+  writeFileSync(patch, fault)
+  const args = [join(fx.repo, 'factory/evals/lab.mjs'), ...fx.args.slice(1)]
+  const report = fx.invoke([], 1, args)
+  assert.ok(report.comparison)
+  assert.equal(report.runs.length, 2)
+  for (const run of report.runs) {
+    assert.equal(run.visible, true)
+    assert.equal(run.reviews[0].verdict, 'approved')
+    assert.equal(run.accepted, false)
+    assert.equal(run.reason, 'acceptance-failed')
+    assert.equal(run.duplicates, 0)
+  }
+  return report.runs.map(run => Object.keys(run.checks).filter(key => !run.checks[key]))
+}
+
+test('two live inventories cannot share state even when each constructor resets the module', t => {
+  const failed = faultyAnswer(t, patch => patch.replace('+1,20 @@', '+1,22 @@')
+    .replace(' export function createInventory(stock) {', [
+      '-export function createInventory(stock) {',
+      '+let stock, orders',
+      '+export function createInventory(initial) {',
+      '+  stock = initial',
+    ].join('\n')).replace('+  const orders =', '+  orders ='))
+  assert.deepEqual(failed, [['instance-isolation'], ['instance-isolation']])
+})
+
+test('a constructor exception in a hidden case rejects the answer and preserves the second arm', t => {
+  const failed = faultyAnswer(t, patch => patch.replace('+1,20 @@', '+1,21 @@')
+    .replace('+  const orders =', "+  if (stock === 7) throw Error('bad stock')\n+  const orders ="))
+  assert.deepEqual(failed, [['opaque-pairs'], ['opaque-pairs']])
+})
+
+test('an unserializable response is a bad answer, not an infrastructure failure', () => {
+  const checks = grade({
+    'service.mjs': 'export function createInventory() { return () => ({ status: 201, remaining: 1n }) }',
+    'README.md': '', 'regression.json': '[]',
+  })
+  assert.equal(checks['instance-isolation'], false)
+  assert.equal(checks['invalid-input'], false)
 })
 
 test('the PR job publishes one pinned offline pair with an HTML download and a separate evidence archive', () => {
@@ -356,6 +413,10 @@ test('text adapter enforces files and call limit with a fake binary and no provi
       'const fs = require("node:fs")',
       'const args = process.argv.slice(2)',
       'const input = fs.readFileSync(0, "utf8")',
+      'for (const option of ["sqlite_home", "log_dir"]) {',
+      '  const value = args.find(arg => arg.startsWith(option + "="))',
+      '  if (!value || JSON.parse(value.slice(option.length + 1)) !== process.cwd()) process.exit(98)',
+      '}',
       'if (!args.includes("--ephemeral") || !args.includes("--ignore-user-config") || !args.includes("read-only") ||',
       '    !args.includes("shell_tool") || !input.includes("service.mjs") || input.includes("opaque-pairs") ||',
       '    process.env.OPENAI_API_KEY || process.env.CREW_SESSION || fs.existsSync("service.mjs")) process.exit(99)',
@@ -381,4 +442,50 @@ test('text adapter enforces files and call limit with a fake binary and no provi
   } finally {
     cleanup(box)
   }
+})
+
+test('provider diagnostics preserve observed turn events and separate an alias warning from a fatal error', async t => {
+  const fx = setup(t)
+  const rev = revision(fx.repo, fx.baseline)
+  const path = join(fx.root, 'diagnostic-stub')
+  const id = randomUUID()
+  const warning = 'WARNING: proceeding, even though we could not create PATH aliases: Read-only file system (os error 30)'
+  async function simulate(events, diagnostic = '') {
+    const fake = '#!' + process.execPath + '\n' + [
+      'require("node:fs").readFileSync(0)',
+      'console.error(' + JSON.stringify(warning + '\n' + diagnostic) + ')',
+      ...events.map(event => 'console.log(' + JSON.stringify(JSON.stringify(event)) + ')'),
+      'process.exitCode = 1',
+    ].join('\n')
+    writeFileSync(path, fake, { mode: 0o700 })
+    const trial = await measure(item, rev, { id: 'lab-' + randomUUID(), ...contract(item, 1) },
+      { maxCalls: 3, timeoutSeconds: 30, harness: harness(item) }, { path, binary: sha(fake), auth: fx.root })
+    assert.equal(trial.accepted, null)
+    assert.equal(trial.attempts.length, 1)
+    assert.equal(trial.attempts[0].finishedAt, null)
+    assert.equal(trial.attempts[0].provider.aliasWarning, true)
+    assert.equal(trial.attempts[0].provider.exitCode, 1)
+    assert.ok(Date.parse(trial.attempts[0].provider.returnedAt))
+    assert.ok(!JSON.stringify(trial).includes(id))
+    assert.doesNotMatch(JSON.stringify(trial), /secret-marker/)
+    return trial.attempts[0]
+  }
+  const unknown = await simulate([], 'ERROR: secret-marker')
+  assert.equal(unknown.error, 'provider-exit')
+  assert.equal(unknown.provider.turn, 'unconfirmed')
+  assert.equal(unknown.session, null)
+  assert.equal(unknown.input, null)
+  const start = [{ type: 'thread.started', thread_id: id }, { type: 'turn.started' }]
+  const failed = await simulate([...start, { type: 'turn.failed', error: { message: '401 Unauthorized secret-marker' } }])
+  assert.equal(failed.error, 'authentication')
+  assert.equal(failed.provider.turn, 'failed')
+  assert.equal(failed.session, sha(id))
+  const interrupted = await simulate(start, 'ERROR: Read-only file system (os error 30)')
+  assert.equal(interrupted.error, 'provider-filesystem')
+  assert.equal(interrupted.provider.turn, 'started')
+  const completed = await simulate([...start, { type: 'turn.completed', usage: { input_tokens: 19, output_tokens: 3 } }])
+  assert.equal(completed.provider.turn, 'completed')
+  assert.equal(completed.input, 19)
+  assert.equal(completed.output, 3)
+  assert.equal(completed.usd, null)
 })

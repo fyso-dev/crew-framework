@@ -38,12 +38,15 @@ function observe(box, task, result, trial) {
     const prefix = join(box.root, String(i + 1))
     const start = readJson(prefix + '.dispatch')
     const done = readJson(prefix + '.done')
+    const provider = readJson(prefix + '.provider')
     const row = rows[i]
     const usage = readJson(prefix + '.usage') ?? row
     return {
       role: start?.role ?? row?.kind, attempt: row?.attempt ?? null,
       startedAt: start?.startedAt ?? null, finishedAt: done?.finishedAt ?? null,
-      session: done?.session ?? null, error: readJson(prefix + '.error')?.reason ?? null,
+      session: done?.session ?? provider?.session ?? null, error: readJson(prefix + '.error')?.reason ?? null,
+      provider: provider ? { turn: provider.turn, returnedAt: provider.returnedAt, exitCode: provider.exitCode,
+        aliasWarning: provider.aliasWarning } : null,
       input: usage?.input ?? null, cached: usage?.cached ?? null, output: usage?.output ?? null, usd: usage?.usd ?? null,
     }
   })

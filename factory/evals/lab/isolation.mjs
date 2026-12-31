@@ -33,6 +33,10 @@ function files(path) {
   })
 }
 
+export function rubric(item) {
+  return fingerprint(files(item.path).map(file => [file, sha(readFileSync(join(item.path, file)))]))
+}
+
 export function harness(item) {
   const inputs = ['../lab.mjs', '../lib/harness.mjs', '../lib/sockets.mjs', 'report.css',
     ...files(here).filter(file => !file.includes('/') && file.endsWith('.mjs')),

@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { loadCases, UsageError } from '../lib/harness.mjs'
-import { fingerprint, here, save } from './isolation.mjs'
+import { fingerprint, here, rubric, save } from './isolation.mjs'
 import { html } from './html.mjs'
 
 // Rebuild shareable evidence from typed fields only. Never copy a directory of private receipts.
@@ -31,6 +31,11 @@ function receipt(run) {
     attempts: run.attempts.map(row => ({
       role: pick(row.role, ['plan', 'worker', 'review']), attempt: number(row.attempt), session: digest(row.session),
       startedAt: date(row.startedAt), finishedAt: date(row.finishedAt), error: pick(row.error, reasons), ...usage(row),
+      provider: row.provider ? {
+        turn: pick(row.provider.turn, ['unconfirmed', 'started', 'completed', 'failed']),
+        returnedAt: date(row.provider.returnedAt), exitCode: number(row.provider.exitCode),
+        aliasWarning: flag(row.provider.aliasWarning),
+      } : null,
     })),
     reviews: run.reviews?.map(row => ({
       verdict: pick(row.verdict, ['approved', 'changes-requested']), attempt: number(row.attempt),
@@ -53,7 +58,9 @@ function markdown({ experiment, actions, config, runs, compared }, item, tests) 
     '- Semilla `' + config.seed + '`', '- Harness SHA-256 `' + config.harness + '`',
     '- Node ' + show(config.node) + ' · Git ' + show(config.git) + (config.version ? ' · ' + config.version : ''),
     '- Memoria ' + config.memory.mode + (config.memory.digest ? ' · ' + config.memory.digest : ''),
-    '- Por lado, hasta ' + config.maxAttempts + ' intentos, ' + config.maxCalls + ' llamadas y ' + config.timeoutSeconds + ' s de Factory.',
+    '- Caso y controles SHA-256 `' + config.rubric + '`',
+    '- Por lado, hasta ' + config.maxAttempts + (config.maxAttempts === 1 ? ' intento, ' : ' intentos, ') +
+      config.maxCalls + ' llamadas y ' + config.timeoutSeconds + ' s de Factory.',
     '', '## Base y candidata', '',
     ...(runs[0].engine && runs[0].engine === runs[1].engine
       ? ['Las dos revisiones contienen el mismo código en bin y src. Este par sirve de control.', ''] : []),
@@ -83,7 +90,8 @@ export function exportEvidence(report, directory) {
   const { config, experiment } = report
   const [item] = loadCases(join(here, 'cases'), [config.case])
   const provider = pick(config.provider, ['codex', 'fixture'])
-  if (!provider || config.seed !== item.base || config.criteria !== fingerprint(item.task.criteria)) {
+  if (!provider || config.seed !== item.base || config.criteria !== fingerprint(item.task.criteria) ||
+      config.rubric !== rubric(item)) {
     throw new UsageError('El caso local no corresponde a este informe')
   }
   const runs = report.runs.map(receipt)
@@ -103,6 +111,7 @@ export function exportEvidence(report, directory) {
   }))
   const evidence = { ...identity, config: {
     seed: item.base, harness: digest(config.harness), task: digest(config.task), criteria: digest(config.criteria),
+    rubric: digest(config.rubric),
     provider, scenario: pick(config.scenario, ['reference', 'repair', 'false-positive']),
     node: /^v\d+\.\d+\.\d+$/.test(config.node) ? config.node : null,
     git: /^git version \d+\.\d+\.\d+$/.test(config.git) ? config.git.slice(12) : null,

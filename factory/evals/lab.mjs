@@ -7,7 +7,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path'
 import { parseArgs } from 'node:util'
 import { children, killTree, loadCases, positive, readJson, UsageError } from './lib/harness.mjs'
 import { exportEvidence } from './lab/export.mjs'
-import { executable, fingerprint, harness, here, revision, save, sha } from './lab/isolation.mjs'
+import { executable, fingerprint, harness, here, revision, rubric, save, sha } from './lab/isolation.mjs'
 import { liveProvider, model } from './lab/provider.mjs'
 import { compare, seal, summary } from './lab/report.mjs'
 import { contract, interrupt, measure } from './lab/run.mjs'
@@ -108,7 +108,8 @@ async function experiment(options) {
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_ALLOW_PROTOCOL: '' }
   const config = {
     case: item.id, seed: item.base, task: fingerprint(task), criteria: fingerprint(item.task.criteria),
-    harness: harness(item), node: process.version, git: execFileSync(git, ['--version'], { encoding: 'utf8' }).trim(),
+    rubric: rubric(item), harness: harness(item), node: process.version,
+    git: execFileSync(git, ['--version'], { encoding: 'utf8' }).trim(),
     platform: process.platform, arch: process.arch,
     memory: snapshot, maxAttempts, maxCalls: 1 + 2 * maxAttempts, timeoutSeconds: options.timeout,
     ...(live ? { provider: 'codex', model, interface: 'text-only', version: live.version, binary: live.binary }

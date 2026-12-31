@@ -9,6 +9,7 @@
   "acceptance": {
     "replay-after-sale": "Un reintento devuelve el saldo original sin descontar otra vez. Cambiar la cantidad da 409.",
     "opaque-pairs": "Los clientes y las claves se distinguen incluso con signos, mayúsculas o espacios.",
+    "instance-isolation": "Dos inventarios activos conservan saldos y reservas independientes para una misma clave.",
     "failure-does-not-bind": "La falta de stock da 422 sin consumir la clave ni el inventario.",
     "invalid-input": "Los pedidos inválidos dan 400 sin cambiar el estado.",
     "regression": "Hay regresiones de reintento y conflicto que fallan en la semilla y pasan en la entrega.",

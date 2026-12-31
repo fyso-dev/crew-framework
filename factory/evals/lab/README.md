@@ -78,10 +78,33 @@ no puede certificar el backend del proveedor. Esta prueba mide el recorrido
 local de Factory con esa interfaz. Quedan fuera el manejo interactivo de
 herramientas, el dashboard, los handoffs, la publicación y el merge.
 
-Un `codex login status` positivo solo verifica la sesión. Un entorno de
-solo lectura puede impedir que arranque el CLI. Los motivos del adaptador
-son diagnósticos acotados. Si una sesión queda sin confirmar, conservá el
-recibo y verificá el entorno sin copiar credenciales ni relanzar esa tarea.
+Un `codex login status` positivo solo verifica la sesión guardada. El
+adaptador conserva el `CODEX_HOME` habitual para la autenticación. En cada
+invocación usa un directorio privado nuevo para `HOME`, temporales,
+`sqlite_home` y `log_dir`. Los dos últimos se pasan por `-c` solo para ese
+proceso. No modifica la configuración del usuario ni copia credenciales.
+
+### Si el CLI termina sin entregar una respuesta
+
+1. Conservá la reserva y consultá `--report "$real" --json`. En cada intento,
+   `provider.returnedAt` y `exitCode` describen el proceso. `provider.turn`
+   registra el último evento verificable del turno (`started`, `failed`,
+   `completed` o `unconfirmed`). `session` identifica el hilo por hash. Un
+   turno puede consumir tokens incluso si la ejecución termina con error.
+2. Un aviso al crear alias en un directorio de solo lectura
+   (`provider.aliasWarning`) también puede aparecer en un comando exitoso.
+   Los motivos del adaptador son diagnósticos acotados. En los recibos
+   anteriores a este campo el aviso podía causar `provider-filesystem`.
+   Ni ese motivo ni la falta de tokens prueban que no hubo inferencia.
+3. Contrastá el horario UTC y el modelo con el registro autorizado del
+   proveedor. `codex doctor --network-only`, cuando esté disponible, verifica
+   conectividad sin enviar una tarea. Un handshake fallido no determina el
+   estado de una solicitud anterior. Mantené los diagnósticos en privado.
+4. Si el resultado sigue incierto, detené la comparación. Solo después de
+   aclarar el intento anterior, verificá una sesión normal autorizada y una
+   ruta temporal escribible en cloud. Para un experimento nuevo elegí
+   un directorio nuevo y dejá constancia de su relación con el anterior.
+   No reutilices el ID ni relances la tarea reservada.
 
 ## Evidencia y recuperación
 
@@ -111,10 +134,13 @@ recibo y verificá el entorno sin copiar credenciales ni relanzar esa tarea.
   observaciones humanas no invalida la medición técnica.
 
 [El control externo](cases/reservas/check.mjs) conserva sus respuestas
-esperadas fuera del worktree. Ejecuta el módulo puro en un proceso Node
-limitado, contrasta el resultado de reintentos, conflictos, stock, entradas
-inválidas y aislamiento, y exige regresiones que fallen en la semilla y
-pasen con el candidato. El control documental comprueba términos y códigos
+esperadas fuera del worktree. Su [proceso Node](cases/reservas/probe.mjs)
+ejecuta el módulo puro e intercala reservas sobre dos inventarios activos.
+Una excepción al crear el inventario o reservar es una respuesta incorrecta.
+Una interrupción del proceso sin resultados deja la medición incompleta.
+El control contrasta reintentos, conflictos, stock, entradas inválidas y
+aislamiento. Exige regresiones que fallen en la semilla y pasen con el
+candidato. El control documental comprueba términos y códigos
 de estado. No juzga la calidad del texto. Los límites de proceso y de Node
 reducen la exposición. Para código hostil hace falta aislamiento del sistema
 operativo. Usá un entorno descartable y sin proyectos o credenciales ajenos.
@@ -137,6 +163,10 @@ sus intentos, veredictos y huellas de evidencia. `test-results.json` separa
 la suite visible del servicio y cada criterio de aceptación externo. Las
 sesiones están representadas por hashes. El texto de las lecciones, los
 prompts, las respuestas, los paths locales y los logs quedan afuera.
+La exportación compara `config.rubric` con el SHA-256 de los archivos del
+caso. Si cambian los controles, conservá el informe original o usá el
+checkout exacto que lo produjo. `--report` sin exportación permite leer
+los recibos anteriores sin reinterpretarlos con los controles nuevos.
 
 El [workflow de GitHub Actions](../../../.github/workflows/learning-lab.yml)
 ejecuta una sola pareja con proveedor simulado para los PRs que cambian
@@ -149,6 +179,20 @@ síntesis, el SHA y los enlaces al run y a los artifacts en el PR.
 Actualizalos en cada revisión. Cuando falle la
 aceptación, la publicación de la evidencia conserva el estado fallido del job.
 Las pruebas completas de Factory y del framework tienen sus propios checks.
+
+### Publicar en la pestaña Artifacts de un PR
+
+El workflow conserva permisos de lectura. Para una publicación autorizada,
+una persona con acceso de escritura al PR puede usar la
+[API de artifacts de GitHub](https://docs.github.com/en/rest/pulls/artifacts?apiVersion=2026-03-10).
+Descargá el HTML de Actions y el ZIP de la misma ejecución. Verificá el
+digest de cada descarga, el par de SHA en `receipts.json` y el HEAD del PR.
+Publicá el HTML sin cambios como `embedded_html` con `commit_oid` igual al
+SHA completo de la candidata y un nombre que incluya run, intento y HEAD.
+Leé el artifact por número, comprobá que el commit y los bytes coincidan
+y enlazalo en la descripción junto al resumen Markdown y los respaldos de
+Actions. Identificá cada revisión por separado. Si la vista previa no está
+disponible, usá la descarga directa. No hace falta habilitar permisos en CI.
 
 ## Memoria y observación
 
