@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {execFile} from 'node:child_process'
-import {mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises'
+import {mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
@@ -9,6 +9,9 @@ import {promisify} from 'node:util'
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {pullRequestPolicy, validation} from '../factory/test-support/flow.js'
 import {startEtendoTicket} from './start-ticket.mjs'
+import {ticketFactoryRequests, writeSnapshot} from './factory-state.mjs'
+import {flowViews} from './flows.mjs'
+import {readFlowInputs} from './insights.mjs'
 
 const exec = promisify(execFile)
 const cli = fileURLToPath(new URL('../crew.mjs',import.meta.url))
@@ -96,4 +99,60 @@ test('native Factory start creates the ticket worktree once and pins the reposit
   assert.equal(validating.factoryRepository,'core')
   await assert.rejects(crew(workspace,'start','ETP-1235','--pull-request','8'),/already has a flow run/)
   assert.equal(JSON.parse((await crew(workspace,'start','--json','ETP-1235')).stdout).pullRequest,7)
+})
+
+test('a completed run gives way to a new validation and stays readable; any other run is left as it is', async t => {
+  const workspace = await realpath(await mkdtemp(join(tmpdir(),'crew-replace-completed-')))
+  t.after(() => rm(workspace,{recursive:true,force:true}))
+  await crew(workspace,'init')
+  const state = join(workspace,'.crew'), ticket = 'ETP-7'
+  await mkdir(join(state,'agents'),{recursive:true})
+  await mkdir(join(workspace,'bin'),{recursive:true})
+  await mockDagu(t,state)
+  await writeFile(join(state,'agents','developer.md'),'# Developer')
+  const single = {steps:[{status:'dev',agent:'developer',engine:'factory'}],after:[]}
+  await writeFile(join(state,'flows.json'),JSON.stringify({validate:single,
+    long:{steps:[...single.steps,{status:'review',agent:'developer'}],after:[]}}))
+  const policy = {task:{scope:{allow:['src/**'],protected:['package.json']},checks:[['true']],pullRequest:pullRequestPolicy(),workflow:{flow:validation()}}}
+  await writeFile(join(state,'factory.json'),JSON.stringify({repositories:{'schema-forge':{pullRequest:policy}}}))
+  await writeFile(join(workspace,'bin','worktree'),'#!/bin/sh\nset -eu\nfor repo in "worktrees/$1" "worktrees/$1/schema-forge"; do\n' +
+    '  mkdir -p "$repo"\n  git -C "$repo" init -q\n' +
+    '  git -C "$repo" -c user.name=Test -c user.email=test@example.invalid commit --allow-empty -qm Baseline\ndone\n',{mode:0o700})
+  const path = join(state,'flows',ticket + '.json')
+  const stored = async () => JSON.parse(await readFile(path,'utf8'))
+  const change = async fields => writeFile(path,JSON.stringify({...await stored(),...fields}))
+  const start = (extra = {}) => startEtendoTicket({workspace,state,ticket,flow:'validate',repository:'schema-forge',
+    pullRequest:7,...extra})
+  const replace = (extra = {}) => start({pullRequest:8,replaceCompleted:true,...extra})
+  await assert.rejects(start({pullRequest:undefined,replaceCompleted:true}),/Only a pull request validation/)
+  const first = await start()
+
+  for (const status of ['queued','running','blocked','approval','waiting-human']) {
+    await change({status})
+    const before = await readFile(path,'utf8')
+    await assert.rejects(replace(),/already has a flow run/,status)
+    assert.equal((await start({replaceCompleted:true})).existing,true,status)
+    assert.equal(await readFile(path,'utf8'),before,status)
+  }
+
+  await change({status:'completed'})
+  const completed = await stored()
+  await writeSnapshot(state,{task:ticket,attemptId:completed.jobId,id:'old-request',finished:true,status:'review'})
+  await assert.rejects(replace({flow:'long'}),/Flow "long" cannot run on a pull request/)
+  await change({completionJobs:[{agent:'token-saver',session:'token-saver',status:'pending'}]})
+  await assert.rejects(replace(),/follow-up jobs/)
+  await change({completionJobs:[]})
+  // crew start does not replace anything.
+  await assert.rejects(start({pullRequest:8}),/already has a flow run/)
+  assert.equal(await readdir(join(state,'flows','completed')).catch(error => error.code),'ENOENT')
+
+  const before = await stored()
+  const second = await replace()
+  assert.deepEqual([second.existing,second.pullRequest],[false,8])
+  assert.notEqual(second.dagu.runId,first.dagu.runId)
+  const archived = join(state,'flows','completed',ticket + '-' + first.dagu.runId + '.json')
+  assert.deepEqual(JSON.parse(await readFile(archived,'utf8')),before)
+  assert.equal((await flowViews(state)).find(run => run.task === ticket).factory,undefined)
+  assert.equal((await ticketFactoryRequests(state,ticket)).length,2)
+  assert.ok(readFlowInputs(state).some(file => file.path.startsWith('flows/completed/')))
 })
