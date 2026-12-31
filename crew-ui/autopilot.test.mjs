@@ -11,7 +11,7 @@ import {checkedSince,ghActivity,mergeGate} from './autopilot-merge.mjs'
 import {partOf} from './autopilot-parts.mjs'
 import {describe as describeQueue,enqueue,enqueueCli} from './autopilot-enqueue.mjs'
 import {autopilotStatus,buildPrompt,buildUnits,changedNote,checkConfig,checkState,commentBody,createAutopilot,decide,dryRun,ghRunner,kickAutopilot,mark,
-  oneAgentOnly,orderUnits,personStep,plain,readPull,readSwitch,requestContinue,setSwitch,startAutopilot,unblockContext} from './autopilot.mjs'
+  isActive,oneAgentOnly,orderUnits,personStep,plain,readPull,readSwitch,requestContinue,setSwitch,startAutopilot,unblockContext} from './autopilot.mjs'
 import {advanceCiWaits,checkStart,discardFlow,flowViews,retryFlow,saveFlow,startFlow} from './flows.mjs'
 import {markersPresent} from './human-action-guard.mjs'
 import {createEntry} from './human-action-store.mjs'
@@ -3221,4 +3221,149 @@ test('a partial pull request excluded as repo-number keeps a task from its first
   p.part(7,{repo:'ext'})
   await p.ticks(3)
   assert.deepEqual([p.asked,p.board.writes.length],[[],0])
+})
+
+// Sequences made from a seed: what people, flows and GitHub do to one task, between passes and without them. However it
+// ends, the task is progressing, waiting with a reason on the page or asking a person, and nothing launches past its cap.
+function seeded(seed) { return bound => (seed = (seed * 48271) % 2147483647) % bound }
+async function sequence(t,seed) {
+  const pick = seeded(seed + 1), one = list => list[pick(list.length)]
+  for (let i = 0; i < 5; i++) pick(2)
+  const p = await mergeable(t,{maxAttempts:2})
+  const path = task => join(p.state,'flows',task + '.json')
+  const latest = async () => {
+    const names = (await readdir(join(p.state,'flows'))).filter(name => name.endsWith('.json')).sort((a,b) => a.length - b.length || a.localeCompare(b))
+    return JSON.parse(await readFile(path(names.at(-1).slice(0,-5)),'utf8'))
+  }
+  const change = async (from,status,event,source) => {
+    const run = await latest()
+    if (run.status !== from) return false
+    const base = finished(p.state,run.task,5)
+    await p.save(run.task,{...base,...(run.createdAt ? run : {}),status,
+      reason:status === 'blocked' ? 'CREW_RESULT: BLOCKED' : '',jobId:run.jobId,
+      timeline:[...run.timeline ?? base.timeline,...(event ? [acted(event,source)] : [])]})
+    return true
+  }
+  let launches = 0, most = 0, down = 0
+  const real = p.board.gh.before
+  p.board.gh.before = async (query,variables) => {
+    await real?.(query,variables)
+    if (down && query.includes('updateProjectV2ItemFieldValue')) { down--; throw Error('Bad gateway') }
+  }
+  const pass = async () => {
+    const before = p.asked.length
+    p.later(31); await p.tick()
+    launches += p.asked.slice(before).filter(([what]) => what !== 'discard').length
+    most = Math.max(most,launches)
+  }
+  // Only what a person does starts the count of launches again.
+  const person = () => { launches = 0 }
+  // A card a person moves while nothing is asked of them is theirs for as long as it stays there.
+  const theirs = new Map()
+  const drag = async column => {
+    const asked = (await memory(p.state).catch(() => null))?.needs['app-1']
+    for (const card of one([[p.issue],[p.card],[p.issue,p.card]])) {
+      card.status = column
+      if (asked) theirs.delete(card)
+      else theirs.set(card,column)
+    }
+    person()
+  }
+  const events = [
+    async () => { if (await change('approval','completed','approval-authorized','local-ui')) person() },
+    async () => { if (await change('approval','running','approval-authorized','local-ui')) person() },
+    async () => { if (await change('waiting-human','running','human-answer','local-ui')) person() },
+    async () => { if (await change('blocked','running','retry','ui')) person() },
+    async () => change('blocked','running','retry','operator'),
+    async () => change('running','completed'),
+    async () => change('running','approval'),
+    async () => change('running','waiting-human'),
+    async () => change('running','blocked'),
+    async () => drag(one(['Dev','Blocked','Review','Ready','Merged'])),
+    async () => drag('Dev'),
+    async () => { await requestContinue(p.state,'app-1',by).then(person,() => {}) },
+    async () => { p.card.execution = 'In progress' },
+    async () => { p.card.execution = p.issue.execution = '' },
+    async () => setSwitch(p.state,false,by),
+    async () => setSwitch(p.state,true,by),
+    async () => { down = 1 },
+    async () => { for (const job of p.jobs) job.status = 'failed' },
+  ]
+  p.issue.status = p.card.status = 'Dev'
+  const start = one(['approval','approval','waiting-human','blocked'])
+  await p.save('app-1',finished(p.state,'app-1',5,{status:start,reason:start === 'blocked' ? 'CREW_RESULT: BLOCKED' : ''}))
+  await pass()
+  const done = [start]
+  for (let i = 0; i < Number(process.env.STEPS ?? 7); i++) {
+    const event = pick(events.length), passes = pick(3) > 0
+    done.push(event + (passes ? '.' : ''))
+    await events[event]()
+    if (passes) await pass()
+  }
+  await setSwitch(p.state,true,by)
+  p.card.execution = p.issue.execution = ''
+  down = 0
+  for (let i = 0; i < 6; i++) await pass()
+  const saved = await memory(p.state), run = await latest()
+  const why = saved.needs['app-1'] ? '' : saved.merged['app-1'] || [...theirs].some(([card,column]) => card.status === column) ||
+    isActive(run) || saved.view.now ||
+    saved.view.waiting?.some(item => item.key === 'app-1') ? '' :
+    'silent: flow ' + run.status + ', cards ' + p.issue.status + '/' + p.card.status
+  return {why,most,done:done.join(' ')}
+}
+
+test('generated sequences: a task is never left silent, and never launched past its cap',async t => {
+  const bad = []
+  for (let seed = 1; seed <= Number(process.env.SEEDS ?? 100); seed++) {
+    const {why,most,done} = await sequence(t,seed)
+    if (why || most > 2) bad.push(seed + ' [' + done + '] ' + (why || most + ' launches'))
+  }
+  assert.deepEqual(bad.slice(0,40),[])
+})
+
+for (const [what,status,off] of [['still running','running'],['already finished','completed'],['finished while the autopilot was off','completed',true]])
+  test('approved and the card dragged back to Dev before the next pass, ' + what,async t => {
+    const p = await mergeable(t)
+    const save = changes => p.save('app-1',finished(p.state,'app-1',5,changes))
+    const passes = async count => { for (let i = 0; i < count; i++) { p.later(); await p.tick() } }
+    p.issue.status = p.card.status = 'Dev'
+    await save({status:'approval',reason:''})
+    await passes(2)
+    if (off) await setSwitch(p.state,false,by)
+    const timeline = [...ran(straight),acted('approval-authorized','local-ui')]
+    await save({status,reason:'',timeline})
+    p.issue.status = 'Dev'
+    await passes(1)
+    if (off) await setSwitch(p.state,true,by)
+    await passes(1)
+    await save({timeline})
+    await passes(4)
+    assert.deepEqual([p.merges().length,p.issue.status,(await memory(p.state)).needs],[1,'Merged',{}])
+  })
+
+test('the button while a card has Execution is done once it is removed, with the request shown meanwhile',async t => {
+  const p = await mergeable(t)
+  p.issue.status = p.card.status = 'Dev'
+  await p.save('app-1',finished(p.state,'app-1',5,{status:'approval',reason:''}))
+  await p.tick()
+  await p.save('app-1',finished(p.state,'app-1',5))
+  p.card.execution = 'In progress'
+  await requestContinue(p.state,'app-1',by)
+  for (let i = 0; i < 3; i++) { p.later(); await p.tick() }
+  assert.deepEqual([(await autopilotStatus(p.state)).needs.length,p.issue.status],[1,'Blocked'])
+  p.card.execution = ''
+  for (let i = 0; i < 4; i++) { p.later(); await p.tick() }
+  assert.deepEqual([(await autopilotStatus(p.state)).needs,p.merges().length,p.issue.status],[[],1,'Merged'])
+})
+
+for (const column of ['Review','Ready','Merged']) test('the button keeps a request about a pending approval while the card is in ' + column,async t => {
+  const p = await mergeable(t)
+  p.issue.status = p.card.status = 'Dev'
+  await p.save('app-1',finished(p.state,'app-1',5,{status:'approval',reason:''}))
+  await p.tick()
+  p.issue.status = p.card.status = column
+  p.later(); await p.tick()
+  await requestContinue(p.state,'app-1',by)
+  for (let i = 0; i < 3; i++) { p.later(); await p.tick() }
+  assert.deepEqual([(await autopilotStatus(p.state)).needs.map(item => item.reason),p.issue.status],[['Hay una aprobación pendiente.'],column])
 })

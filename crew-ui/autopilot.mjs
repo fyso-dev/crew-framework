@@ -802,57 +802,26 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
   }
 
   const leftOut = key => byKey.has(key) && excluded(config,byKey.get(key))
-  // Kept until the cards are back at work, so a move GitHub refused is tried again.
-  const resume = (key,why) => { forget(key,why); (memory.resume ??= {})[key] = true }
-  for (const {key} of requests) if (Object.hasOwn(memory.needs,key) && !leftOut(key)) resume(key,'retomada a pedido tuyo')
-
-  // So does what a person did since to its flow: decided an approval, answered, retried, or replaced it. While the flow
-  // still stands for a person, or a card is where nothing would take it from, the request stays and says why.
-  for (const [key,item] of Object.entries(memory.needs)) {
-    const mark = flowMark(flows,key)
-    item.acted ??= mark.acted
-    item.flow ??= mark.flow
-    const run = flowFor(flows,key)
-    // Only a person discards a flow that waits for one, so another in its place is theirs.
-    const replaced = item.flow && run?.createdAt > item.flow.createdAt &&
-      !flows.some(other => other.task === item.flow.task && (other.createdAt ?? '') === item.flow.createdAt)
-    if (!replaced && mark.acted <= item.acted) { item.acted = mark.acted; continue }
-    const unit = byKey.get(key)
-    if (!unit || excluded(config,unit) || !run || run.status === 'discarded') continue
-    const waits = run.status === 'blocked' ? [reasonText(run),lookStep(run)] : flowAsks(run)
-    if (waits) {
-      const {reason,step,head,cards,seen} = needs(unit,pulls,waits[0] + halfSaid(unit,memory),waits[1])
-      Object.assign(item,mark,reason === item.reason ? {} : {reason,step,head,cards,seen,told:false})
-      continue
-    }
-    if (!unit.cards.every(card => !card.execution &&
-        (closed(card) || workable(config,card.status === statuses.blocked ? statuses.dev : card.status)))) continue
-    resume(key,'siguió su flujo')
-    for (const card of unit.cards) delete memory.cards[card.itemId]?.override
+  const held = unit => unit.cards.some(card => card.execution)
+  // Without a flow there is nothing to continue: the card goes back to where new work is taken from.
+  const backTo = run => run || statuses.queue.includes(statuses.dev) ? statuses.dev : statuses.queue[0]
+  // A card a resumed task puts back to work. One people are testing stays with them.
+  const returns = (unit,run,card) => !card.execution && card.status !== backTo(run) && (card.status === statuses.blocked ||
+    unfinishedTask(unit,memory,run) && !workable(config,card.status) && !config.frozen.includes(card.status) &&
+    !(inQa(config,card.status) && !closed(card)))
+  // Whether every card is where the autopilot goes on from, or is put back there. Anywhere else nothing may happen.
+  const goesOn = (unit,run) => unit.cards.every(card => closed(card) || returns(unit,run,card) ||
+    [statuses.dev,...statuses.queue].includes(card.status) ||
+    (isActive(run) || run?.status === 'completed' && allReady(unit,pulls)) && workable(config,card.status))
+  // The request is kept aside until the cards are back, so a move GitHub refused is tried again.
+  const freed = new Set()
+  const resume = (key,why) => {
+    (memory.resume ??= {})[key] = memory.needs[key]
+    forget(key,why)
+    ;(memory.owned ??= {})[key] = true
   }
-
-  for (const key of Object.keys(memory.resume ?? {})) {
-    const unit = byKey.get(key)
-    const run = flowFor(flows,key)
-    // Without a flow there is nothing to continue: the card goes back to where new work is taken from.
-    const to = run || statuses.queue.includes(statuses.dev) ? statuses.dev : statuses.queue[0]
-    const half = unit && unfinishedTask(unit,memory,run)
-    // A card people are testing stays with them.
-    const moves = !unit || excluded(config,unit) || Object.hasOwn(memory.needs,key) ? [] : unit.cards.filter(card =>
-      !card.execution && card.status !== to && (card.status === statuses.blocked || half && !workable(config,card.status) &&
-        !config.frozen.includes(card.status) && !(inQa(config,card.status) && !closed(card))))
-    if (!moves.length) delete memory.resume[key]
-    for (const card of moves)
-      actions.push({type:'move',key,itemId:card.itemId,repo:card.repo,number:card.number,from:card.status,to,why:'la retomas'})
-  }
-
-  if (fresh) for (const unit of units) for (const card of unit.cards) {
-    const last = memory.cards[card.itemId]
-    const facts = factsOf(unit,card,pulls)
-    const moved = last && last.status !== card.status
-    memory.cards[card.itemId] = {status:card.status,
-      ...(moved ? {override:{facts}} : last?.override?.facts === facts ? {override:last.override} : {})}
-  }
+  const resumedBy = {button:'retomada a pedido tuyo',card:'volvió a la cola',flow:'siguió su flujo'}
+  for (const {key} of requests) if (Object.hasOwn(memory.needs,key) && !leftOut(key)) memory.needs[key].go = 'button'
   // Moving a card back to the queue is the other way to say "done". Only a move says it: a push, or anything else an
   // agent does, never clears the request or the limits.
   if (fresh) for (const [key,item] of Object.entries(memory.needs)) {
@@ -865,12 +834,75 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
       // Saved by an earlier version: it was moved to Blocked, so a card in the queue was moved back.
       !saved && item.moved && card === unit.card) &&
       (takeable(config,card.status,key,run,memory) || card.status === statuses.dev && unfinishedTask(unit,memory,run)))
-    if (!back) { for (const card of unit.cards) item.seen[card.itemId] = card.status; continue }
-    if (repositoryDoubt(config,unit)) continue
-    forget(key,'volvió a la cola')
-    // That move says "go on", not "keep it here": upkeep may move the card again.
-    for (const card of unit.cards) delete memory.cards[card.itemId]?.override
+    for (const card of unit.cards) item.seen[card.itemId] = card.status
+    if (back && !repositoryDoubt(config,unit)) item.go = 'card'
   }
+
+  // So does what a person did since to its flow: decided an approval, answered, retried, or replaced it.
+  for (const [key,item] of Object.entries(memory.needs)) {
+    const mark = flowMark(flows,key)
+    item.acted ??= mark.acted
+    item.flow ??= mark.flow
+    const run = flowFor(flows,key)
+    // Only a person discards a flow that waits for one, so another in its place is theirs.
+    const replaced = item.flow && run?.createdAt > item.flow.createdAt &&
+      !flows.some(other => other.task === item.flow.task && (other.createdAt ?? '') === item.flow.createdAt)
+    if (replaced) item.flow = mark.flow
+    if (replaced || mark.acted > item.acted) item.go ??= 'flow'
+    item.acted = mark.acted
+    if (!item.go) continue
+    const unit = byKey.get(key)
+    if (!unit) {
+      if (item.go === 'button') resume(key,resumedBy.button)
+      continue
+    }
+    if (excluded(config,unit)) continue
+    if (item.go === 'flow') {
+      if (!run || run.status === 'discarded') continue
+      // While the flow still stands for a person, or is blocked, the request stays and says why.
+      const waits = run.status === 'blocked' ? [reasonText(run),lookStep(run)] : flowAsks(run)
+      if (waits) {
+        const {reason,step,head,cards,seen} = needs(unit,pulls,waits[0] + halfSaid(unit,memory),waits[1])
+        Object.assign(item,reason === item.reason ? {} : {reason,step,head,cards,seen,told:false})
+        delete item.go
+        continue
+      }
+    }
+    // Execution says somebody is on it: what was asked for is done once it is gone.
+    if (held(unit)) continue
+    const said = resumedBy[item.go]
+    delete item.go
+    // A card a person left where nothing would take it from keeps the request, with its reason.
+    if (goesOn(unit,run)) resume(key,said)
+  }
+
+  for (const [key,item] of Object.entries(memory.resume ?? {})) {
+    freed.add(key)
+    const unit = byKey.get(key)
+    const run = flowFor(flows,key)
+    const moves = !unit || excluded(config,unit) || Object.hasOwn(memory.needs,key) || held(unit) ? [] :
+      unit.cards.filter(card => returns(unit,run,card))
+    if (!moves.length) {
+      // Before the cards were back, Execution was set or a person took one away: the request returns.
+      if (item.reason && unit && !excluded(config,unit) && !Object.hasOwn(memory.needs,key) && (held(unit) || !goesOn(unit,run)))
+        memory.needs[key] = {...item,seen:Object.fromEntries(unit.cards.map(card => [card.itemId,card.status])),
+          ...(held(unit) ? {go:'button'} : {})}
+      delete memory.resume[key]
+    }
+    for (const card of moves)
+      actions.push({type:'move',key,itemId:card.itemId,repo:card.repo,number:card.number,from:card.status,to:backTo(run),why:'la retomas'})
+  }
+
+  if (fresh) for (const unit of units) for (const card of unit.cards) {
+    const last = memory.cards[card.itemId]
+    const facts = factsOf(unit,card,pulls)
+    const moved = last && last.status !== card.status
+    memory.cards[card.itemId] = {status:card.status,
+      ...(moved ? {override:{facts}} : last?.override?.facts === facts ? {override:last.override} : {})}
+  }
+  // A resumed task goes on wherever a move left its cards, also one seen just now: the move is not "keep it here".
+  for (const key of freed)
+    for (const card of byKey.get(key)?.cards ?? []) delete memory.cards[card.itemId]?.override
 
   // A request raised for want of a pull request says what there is, once it is found.
   for (const [key,item] of Object.entries(memory.needs)) {
