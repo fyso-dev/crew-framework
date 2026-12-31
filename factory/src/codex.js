@@ -37,7 +37,13 @@ export async function codex({ cwd, task, log, control, reservation }) {
   if (resumeWorkerSession !== undefined && (!task.persistCodexSessions || !validSessionId(resumeWorkerSession))) {
     throw new Error('La sesión de implementación no es válida para reanudar')
   }
-  const args = ['exec', '--json', '--sandbox', 'workspace-write', ...persistenceArgs(task.persistCodexSessions), '--model=' + task.model]
+  // Always explicit, also on a resumed session, so the recorded policy wins over ~/.codex/config.toml.
+  // A run recorded before the option existed was approved without network.
+  const network = (task.workflow ? task.workflow.worker?.network : task.network) === true
+  const args = [
+    'exec', '--json', '--sandbox', 'workspace-write', '-c', 'sandbox_workspace_write.network_access=' + network,
+    ...persistenceArgs(task.persistCodexSessions), '--model=' + task.model,
+  ]
   if (resumeWorkerSession) args.push('resume', resumeWorkerSession)
   args.push('-')
   let resumed = false

@@ -76,11 +76,15 @@ The project needs Git, with the workspace as the root of the repository, the `co
 {
   "task": {
     "scope": {"allow":["src/**","test/**"], "deny":[], "protected":["package.json"]},
-    "checks": [["npm","test"]],
+    "checks": [["npm","ci","--prefer-offline"], ["npm","test"]],
     "workflow": {"mode":"supervised"}
   }
 }
 ```
+
+The checks run as normal processes, with network and the person's environment, including their package registry credentials. Factory works in a fresh worktree without `node_modules`, so a project with dependencies needs an install check before the ones that use them, such as `["npm","ci","--prefer-offline"]`. A check with `--offline` blocks the stage before any agent runs: it fails as soon as a needed package version is missing from the cache. A check that fails with npm's own dependency, network or authentication error pauses the stage without another worker attempt: fix the environment and press **Reanudar** to repeat the checks on the same change. See [environment failures](../factory/README.md#fallos-del-entorno).
+
+The Codex worker has network access by default. `task.workflow.worker.network` (boolean, default `true`) set to `false` disables it. The planner and the reviewer stay read-only and without network. A worker with network can send out whatever it can read.
 
 In **Mi Crew**, Factory role cards show the prompt structure and the current
 project instructions. Put optional Markdown instructions in

@@ -212,25 +212,51 @@ test('publish recovers an interrupted delivery without a second push or new agen
   assert.equal(f.read('trace'), agents)
 })
 
-test('a failed publication check leaves the approved review intact and prevents remote writes', t => {
+for (const [output, reason] of [
+  ['', /Delivery check failed/],
+  ['npm error code E401', /El control 1 .*E401.*crew publish flow/],
+]) test('a failed publication check leaves the approved review intact and prevents remote writes: ' + reason, t => {
   const f = fixture(t)
   const marker = f.json('check-count', 0)
   const check = [process.execPath, '-e', `
     const fs = require('node:fs')
     const count = JSON.parse(fs.readFileSync(process.argv[1]))
     fs.writeFileSync(process.argv[1], JSON.stringify(count + 1))
+    if (count) console.error(process.argv[2])
     process.exit(count ? 1 : 0)
-  `, marker]
+  `, marker, output]
   const run = f.crew('run', f.json('task.json', { ...task, delivery, checks: [check] }))
   assert.equal(run.status, 1, run.stdout + run.stderr)
   const state = f.state()
   assert.equal(state.outcome.type, 'review')
   assert.equal(state.lastReview.verdict, 'approved')
   assert.equal(state.publication.status, 'blocked')
-  assert.match(state.publication.reason, /Delivery check failed/)
+  assert.match(state.publication.reason, reason)
   assert.equal(state.delivery, undefined)
   assert.equal(existsSync(f.pr), false)
   assert.throws(() => f.read('pushes'), { code: 'ENOENT' })
+})
+
+test('checks repeated after an environment failure still authorize publication', t => {
+  const f = fixture(t)
+  const fixed = f.json('fixed.json', false)
+  const environment = [process.execPath, '-e', `
+    if (!JSON.parse(require('fs').readFileSync(process.argv[1]))) {
+      console.error('npm error code ECONNRESET')
+      process.exit(1)
+    }
+  `, fixed]
+  // The only attempt is already used, so resume cannot depend on the worker budget.
+  const run = f.crew('run', f.json('task.json', {
+    ...task, delivery, checks: [...task.checks, environment], workflow: { ...task.workflow, maxAttempts: 1 },
+  }))
+  assert.equal(run.status, 1, run.stdout + run.stderr)
+  assert.equal(f.state().outcome.reason, 'check-environment')
+  f.json('fixed.json', true)
+  const resumed = f.crew('resume', task.id)
+  assert.equal(resumed.status, 0, resumed.stdout + resumed.stderr)
+  assert.equal(existsSync(f.pr), true)
+  assert.equal(f.read('trace'), 'agent\n'.repeat(3))
 })
 
 for (const failSecond of [false, true]) {

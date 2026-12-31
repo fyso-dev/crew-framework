@@ -139,6 +139,21 @@ function fixture(t, scenario = 'success', interruptAfterCheckFailure) {
       require('node:module').syncBuiltinESMExports()
     `)
   }
+  if (scenario === 'crash-first-review') {
+    writeFileSync(preload, `
+      const fs = require('node:fs')
+      const append = fs.appendFileSync
+      fs.appendFileSync = (file, data, ...args) => {
+        append(file, data, ...args)
+        const crashed = ${JSON.stringify(join(root, 'crashed'))}
+        if (typeof data === 'string' && data.includes('"type":"reviewing"') && !fs.existsSync(crashed)) {
+          fs.writeFileSync(crashed, '')
+          process.exit(99)
+        }
+      }
+      require('node:module').syncBuiltinESMExports()
+    `)
+  }
   if (interruptAfterCheckFailure) {
     writeFileSync(preload, `
       const fs = require('node:fs')
@@ -156,7 +171,8 @@ function fixture(t, scenario = 'success', interruptAfterCheckFailure) {
   }
 
   function crew(...args) {
-    const interrupt = (interruptAfterCheckFailure || scenario === 'legacy-startup') && args[0] === 'run'
+    const interrupt = scenario === 'crash-first-review' ||
+      (interruptAfterCheckFailure || scenario === 'legacy-startup') && args[0] === 'run'
     const result = spawnSync(process.execPath, [cli, ...args], {
       cwd: repo, encoding: 'utf8', timeout: 45_000,
       env: {
@@ -183,6 +199,15 @@ function fixture(t, scenario = 'success', interruptAfterCheckFailure) {
     },
     state: () => JSON.parse(readFileSync(statePath, 'utf8')),
     saveState: state => writeFileSync(statePath, JSON.stringify(state)),
+    // Rewrites the run as Crew recorded it before the network option existed.
+    forgetNetwork() {
+      for (const name of [join('flow', 'state.json'), join('flow', 'initial-plan.json'), 'flow.jsonl']) {
+        const path = join(directory, name)
+        const recorded = readFileSync(path, 'utf8')
+        assert.match(recorded, /,"network":true/, name)
+        writeFileSync(path, recorded.replaceAll(',"network":true', ''))
+      }
+    },
     events: () => readFileSync(join(directory, 'flow.jsonl'), 'utf8'),
     calls: () => existsSync(trace) ? readFileSync(trace, 'utf8').trim().split('\n').map(JSON.parse) : [],
   }
@@ -232,6 +257,8 @@ test('supervised workflow persists a clean plan and starts the worker only after
   assert.equal(worker.cwd, cwd)
   assert.ok(worker.args.includes('workspace-write'))
   assert.ok(worker.args.includes('--model=gpt-6-luna'))
+  assert.equal(worker.args[worker.args.indexOf('-c') + 1], 'sandbox_workspace_write.network_access=true')
+  for (const { args } of [planner, reviewer]) assert.doesNotMatch(args.join(' '), /network_access/)
   assert.match(worker.prompt, /Inspect then update app\.txt\./)
   assert.match(worker.prompt, /app\.txt contains implemented/)
   assert.doesNotMatch(worker.prompt, /Architecture context from the pinned base/)
@@ -502,6 +529,7 @@ test('rejects invalid workflow contracts before preparing the worktree', t => {
     [{ mode: 'manual' }, /workflow\.mode/],
     [{ worker: { provider: 'astra' } }, /Proveedor inválido/],
     [{ worker: { model: 'gpt-6-astra' } }, /Modelo de Codex inválido/],
+    [{ worker: { network: 'yes' } }, /workflow\.worker\.network debe ser booleano/],
     [{ planner: { model: 'gpt-6-luna' } }, /Configuración inválida en workflow/],
     [{ maxAttempts: 0 }, /workflow\.maxAttempts/],
     [{ maxAttempts: 6 }, /workflow\.maxAttempts/],
@@ -812,21 +840,29 @@ test('shares the 4096-character capture budget across stdout and stderr', t => {
   assert.equal(state().pendingCheckRepair.feedback.excerpt, 'ENOTDIR: a path component was not a directory.')
 })
 
-test('a persistent check repair resumes only the successful worker thread for that candidate', t => {
-  const { run, crew, calls, state } = fixture(t, 'check-repair')
-  const checks = [[process.execPath, '--version'], [process.execPath, '-e', failingImplementationCheck]]
-  succeeded(run({ maxAttempts: 3 }, 'flow', checks, ['app.txt'], { persistCodexSessions: true }))
-  assert.equal(calls().length, 1)
-  succeeded(crew('approve', 'flow'))
+for (const legacy of [false, true]) {
+  const approved = legacy ? 'of a run approved before the network option ' : ''
+  test('a persistent check repair ' + approved + 'resumes only the successful worker thread for that candidate', t => {
+    const { run, crew, calls, state, forgetNetwork } = fixture(t, 'check-repair')
+    const checks = [[process.execPath, '--version'], [process.execPath, '-e', failingImplementationCheck]]
+    succeeded(run({ maxAttempts: 3 }, 'flow', checks, ['app.txt'], { persistCodexSessions: true }))
+    assert.equal(calls().length, 1)
+    if (legacy) forgetNetwork()
+    succeeded(crew('approve', 'flow'))
 
-  const [planner, initial, repair, reviewer] = calls()
-  const threadId = 'f5cb502a-7a40-4f03-9e90-21de2aa79a65'
-  for (const { args } of [planner, initial, reviewer]) assert.ok(!args.includes('resume'))
-  assert.deepEqual(repair.args.slice(-3), ['resume', threadId, '-'])
-  assert.ok(repair.args.includes('workspace-write'))
-  assert.equal(repair.cwd, initial.cwd)
-  assert.equal(state().outcome.type, 'review')
-})
+    const [planner, initial, repair, reviewer] = calls()
+    const threadId = 'f5cb502a-7a40-4f03-9e90-21de2aa79a65'
+    for (const { args } of [planner, initial, reviewer]) assert.ok(!args.includes('resume'))
+    assert.deepEqual(repair.args.slice(-3), ['resume', threadId, '-'])
+    assert.ok(repair.args.includes('workspace-write'))
+    // A resumed session keeps no policy of its own here: every launch states it.
+    for (const { args } of [initial, repair]) {
+      assert.ok(args.includes('sandbox_workspace_write.network_access=' + !legacy))
+    }
+    assert.equal(repair.cwd, initial.cwd)
+    assert.equal(state().outcome.type, 'review')
+  })
+}
 
 test('a persistent retry with a changed candidate starts a fresh worker thread', t => {
   const { run, crew, calls, state } = fixture(t, 'check-repair', 1)
@@ -888,6 +924,53 @@ test('reports the first implementation check failure when its attempt exhausts t
   assert.equal(state().outcome.reason, 'check-exhausted')
 })
 
+// Fails the way npm does when the environment is broken, until someone fixes it.
+const environmentCheck = fixed => [process.execPath, '-e', `
+  if (!require('node:fs').existsSync(${JSON.stringify(fixed)})) {
+    console.error('npm error code ENOTCACHED')
+    console.error('npm error ' + 'secret'.toUpperCase())
+    process.exit(1)
+  }`]
+
+test('an environment failure pauses after one launch and resume repeats only the checks', t => {
+  const { repo, crew, run, state, calls, events } = fixture(t, 'crash-first-review')
+  const fixed = join(repo, '.git', 'environment-fixed')
+  const checks = [[process.execPath, '-e', verifyImplementation], environmentCheck(fixed)]
+  const paused = run({ mode: 'auto', maxAttempts: 2 }, 'flow', checks)
+  assert.equal(paused.status, 1, paused.stdout + paused.stderr)
+  assert.equal(state().outcome.reason, 'check-environment')
+  assert.match(state().outcome.message, /control 2 .*ENOTCACHED.*no por el cambio de código.*crew resume flow/)
+  assert.equal(calls().length, 2)
+  assert.doesNotMatch(paused.stdout + paused.stderr + events() + JSON.stringify(state()), /SECRET/)
+
+  assert.equal(crew('resume', 'flow').status, 1)
+  assert.equal(state().outcome.reason, 'check-environment')
+  assert.equal(calls().length, 2)
+
+  writeFileSync(fixed, '')
+  // The supervisor dies as the review starts, after the checks ran a second time.
+  assert.equal(crew('resume', 'flow').status, 99)
+  succeeded(crew('resume', 'flow'))
+  assert.equal(state().phase, 'review')
+  assert.equal(state().workerAttempts, 1)
+  assert.deepEqual(calls().map(call => call.args.includes('read-only')), [true, false, true])
+})
+
+test('output that only quotes an npm error still gets its repair attempt, without network when disabled', t => {
+  const { run, calls, state } = fixture(t, 'check-repair')
+  const quoting = `if (require('node:fs').readFileSync('app.txt', 'utf8') !== 'implemented') {
+    console.error('# npm error code ENOTCACHED')
+    console.error('expected "npm error code E401"')
+    process.exit(7)
+  }`
+  const checks = [[process.execPath, '-e', ''], [process.execPath, '-e', quoting]]
+  succeeded(run({ mode: 'auto', maxAttempts: 2, worker: { network: false } }, 'flow', checks))
+  assert.equal(state().workerAttempts, 2)
+  const workers = calls().filter(call => !call.args.includes('read-only'))
+  assert.equal(workers.length, 2)
+  for (const { args } of workers) assert.ok(args.includes('sandbox_workspace_write.network_access=false'))
+})
+
 test('resume records failure for an unresolved index during interrupted check repair', t => {
   const { run, crew, git, state, calls } = fixture(t, 'check-repair', 1)
   const checks = [[process.execPath, '-e', failingImplementationCheck]]
@@ -930,7 +1013,7 @@ test('preserves sanitized check feedback when the attempt budget is exhausted', 
 
 for (const changed of [false, true]) {
   test('resume revalidates persisted check feedback before a worker launch (changed=' + changed + ')', t => {
-    const { run, crew, state, saveState, calls, events } = fixture(t, 'check-repair', 1)
+    const { run, crew, state, saveState, calls, events, forgetNetwork } = fixture(t, 'check-repair', 1)
     const commands = checkFeedbackCommands
     const initial = run({ mode: 'auto', maxAttempts: 2 }, 'flow', commands)
     assert.equal(initial.status, 99, initial.stdout + initial.stderr)
@@ -942,6 +1025,7 @@ for (const changed of [false, true]) {
       /private diagnostic|private test name|app\.txt:45:6/)
     current.lastReview = { attempt: 1, verdict: 'changes-requested', findings: [{ message: 'stale review finding' }] }
     saveState(current)
+    if (!changed) forgetNetwork()
     if (changed) {
       writeFileSync(join(current.workspace.cwd, 'app.txt'), 'operator edit')
       assert.equal(crew('resume', 'flow').status, 1)
@@ -972,7 +1056,9 @@ for (const changed of [false, true]) {
       assert.ok(reviewer.prompt.includes(resumed.outcome.candidate.digest))
     } else {
       succeeded(crew('resume', 'flow'))
-      const [, , repair, reviewer] = calls()
+      const [, first, repair, reviewer] = calls()
+      assert.ok(first.args.includes('sandbox_workspace_write.network_access=true'))
+      assert.ok(repair.args.includes('sandbox_workspace_write.network_access=false'))
       assert.match(repair.prompt, /Check 2 in the task brief \(one-based\) exited with code 7/)
       assert.ok(repair.prompt.includes('Check diagnostic: ' + current.pendingCheckRepair.feedback.excerpt))
       assert.doesNotMatch(repair.prompt + reviewer.prompt,

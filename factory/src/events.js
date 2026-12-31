@@ -125,8 +125,13 @@ function display(directory, event, { details = false } = {}) {
   // Queue transitions keep the original message in the event log.
   let detail = transition && key ? key + ' · ' + message : message
   switch (type) {
-    case 'plan': detail = [key || title, JSON.stringify(files), event.provider, event.model || 'modelo por defecto',
-      !key && event.workflow?.criteria && 'Criterios: ' + event.workflow.criteria.join(' | ')].filter(Boolean).join(' · '); break
+    case 'plan': {
+      const network = event.network ?? event.workflow?.worker?.network
+      detail = [key || title, JSON.stringify(files), event.provider, event.model || 'modelo por defecto',
+        network !== undefined && (network ? 'worker con red' : 'worker sin red'),
+        !key && event.workflow?.criteria && 'Criterios: ' + event.workflow.criteria.join(' | ')].filter(Boolean).join(' · ')
+      break
+    }
     case 'workflow-plan': if (key) detail = key + ' · Plan registrado'; break
     case 'context-compression':
       detail = event.status === 'compressed'

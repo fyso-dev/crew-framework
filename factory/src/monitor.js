@@ -34,6 +34,7 @@ const stageEvents = {
 export const pauseReasons = {
   operator: 'Pausa solicitada por el operador',
   'worker-spawn-failed': 'No se pudo iniciar el worker',
+  'check-environment': 'El entorno impidió completar un control',
 }
 const validAttempt = attempt => Number.isSafeInteger(attempt) && attempt > 0
 

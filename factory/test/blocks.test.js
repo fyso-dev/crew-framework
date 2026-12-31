@@ -48,7 +48,7 @@ process.stdin.on('end', async () => {
   }
   const task = JSON.parse(prompt.slice(prompt.lastIndexOf('\n') + 1))
   const launches = seen().filter(event => event.role === 'start' && event.id === task.id).length
-  trace({ role: 'start', id: task.id, prompt })
+  trace({ role: 'start', id: task.id, prompt, network: process.argv.find(arg => arg.includes('network_access')) })
   console.log(JSON.stringify({ type: 'turn.started' }))
   const started = id => seen().some(event => event.role === 'start' && event.id === id)
   if (scenario === 'barrier' && ['A-1', 'B-1'].includes(task.id)) await until(() => started('A-1') && started('B-1'))
@@ -93,6 +93,10 @@ function fixture(t, { blocks = abc, integration = [2], plan, policy = {}, workfl
 const fs = require('node:fs')
 fs.appendFileSync(process.env.BLOCKS_TEST + '/checks', '${name}\\n')
 if (process.env.BLOCKS_SCENARIO === 'hold-check' && !fs.existsSync(process.env.BLOCKS_TEST + '/release')) setTimeout(() => {}, 30000)
+if (process.env.BLOCKS_SCENARIO === 'environment' && '${name}' === 'a') {
+  console.error('npm error code EAI_AGAIN')
+  process.exit(1)
+}
 if (fs.readFileSync('${name}.txt', 'utf8').startsWith('broken')) process.exit(7)`]
   const common = [process.execPath, '-e', `
 const fs = require('node:fs')
@@ -187,8 +191,13 @@ test('independent blocks overlap, dependents wait and one review covers the inte
 })
 
 test('a third independent block waits for capacity', t => {
-  const f = fixture(t, { blocks: [block('a'), block('b'), block('c'), block('d')] })
+  const f = fixture(t, {
+    blocks: [block('a'), block('b'), block('c'), block('d')], workflow: { worker: { network: false } },
+  })
   ok(f.run('barrier'))
+  for (const { network } of f.trace().filter(event => event.role === 'start')) {
+    assert.equal(network, 'sandbox_workspace_write.network_access=false')
+  }
   let active = 0
   let peak = 0
   for (const { role } of f.trace()) {
@@ -351,6 +360,20 @@ test('a changed environment repeats a local check without another launch', t => 
   assert.equal(g.crew('local-failure', ['resume', 'flow'], extra).status, 1)
   assert.equal(g.checks('b'), 2)
   assert.equal(g.starts().length, starts)
+})
+
+test('an environment failure in a block pauses without a repair and resumes without another launch', t => {
+  const f = fixture(t, { workflow: { maxAttempts: 1 } })
+  assert.equal(f.run('environment').status, 1)
+  assert.equal(f.state().outcome.reason, 'check-environment')
+  assert.match(f.state().outcome.message, /Bloque A: El control 1 .*EAI_AGAIN/)
+  assert.deepEqual(f.starts().sort(), ['A-1', 'B-1'])
+  assert.equal(f.crew('environment', ['resume', 'flow']).status, 1)
+  assert.equal(f.state().outcome.reason, 'check-environment')
+  assert.deepEqual(f.starts().sort(), ['A-1', 'B-1'])
+  ok(f.crew('resumed', ['resume', 'flow']))
+  assert.deepEqual(f.starts().sort(), ['A-1', 'B-1', 'C-1'])
+  assert.equal(f.state().phase, 'review')
 })
 
 test('a link to the original checkout stops the run before its check', t => {

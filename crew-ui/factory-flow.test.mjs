@@ -208,6 +208,27 @@ test('a rejected plan stops the stage, and its retry starts from the comment and
   await assert.rejects(p.read('src/new.txt'),{code:'ENOENT'})
 })
 
+test('a check blocked by the environment asks for Reanudar, which repeats it without another worker', async t => {
+  const p = await project(t)
+  const offline = join(p.root,'offline')
+  const check = 'if (require("node:fs").existsSync(' + JSON.stringify(offline) + ')) ' +
+    '{ console.error("npm error code ENOTCACHED"); process.exit(1) }'
+  await writeFile(join(p.state,'factory.json'),JSON.stringify({task:{scope:{allow:['src/**'],deny:[],protected:['test/**']},
+    checks:[[process.execPath,'-e',check]]}}))
+  await writeFile(offline,'')
+  await p.start()
+  await p.dispatch()
+  await p.decide(await p.offers('approve'),'approve')
+  const paused = await p.offers('resume')
+  assert.match(paused.factory.reason,/npm ENOTCACHED.*pulsa Reanudar/)
+  assert.doesNotMatch(paused.factory.reason,/crew resume/)
+  await rm(offline)
+  await p.decide(paused,'resume')
+  await p.settle()
+  assert.equal(await p.read('src/list.txt'),'base\nedited\n')
+  assert.equal((await p.agents()).filter(agent => agent.role === 'worker').length,1)
+})
+
 test('a plan approved outside the page never reaches the project', async t => {
   const p = await project(t)
   await p.start()
@@ -232,13 +253,18 @@ test('a decision saved while the stage polls is never lost', async t => {
 })
 
 test('a stage that Factory cannot serve blocks before any agent runs', async t => {
+  // Complete on its own, so each row is blocked only by what it adds.
+  const scope = {allow:['src/**'],deny:[],protected:['test/**']}
   for (const [options,policy] of [
     [{flowPolicy:{strict:true,requiredEvidence:{dev:['commit']}}}],
     // Approving a plan is not a permission to publish.
     [{},{delivery:{repository:'example/demo',title:'Change'}}],
+    // Checks have network, so an offline install is refused before it can fail after the worker.
+    [{},{checks:[['true','--offline']],workflow:{mode:'supervised'}}],
+    [{},{workflow:{blocks:{maxLaunches:4,checks:{quick:['true','--offline']}}}}],
   ]) {
     const p = await project(t,options)
-    if (policy) await writeFile(join(p.state,'factory.json'),JSON.stringify({task:{scope:{allow:['src/**']},checks:[['true']],...policy}}))
+    if (policy) await writeFile(join(p.state,'factory.json'),JSON.stringify({task:{scope,checks:[['true']],...policy}}))
     await p.start()
     await p.dispatch()
     assert.equal((await p.settle()).status,'blocked')

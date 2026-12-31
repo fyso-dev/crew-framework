@@ -21,6 +21,8 @@ Uso: crew [-C <ruta>] <comando>
   projects inbox <proyectos.json> [--once]  Sincronizar bases y procesar inboxes en serie
   projects status <proyectos.json> [--json]  Leer el estado local de todos los proyectos
   run <tarea.json>   Ejecutar una tarea local de confianza desde HEAD
+                     El worker de Codex tiene red. workflow.worker.network: false la quita
+                     Sin workflow se usa network en la raíz de la tarea
   request <proyecto.json> <id> <objetivo> [--allow-auto]  Pedir una tarea en texto libre
                      Un agente propone archivos y criterios dentro de task.scope
                      Espera aprobación con crew approve <id>
@@ -62,6 +64,7 @@ Uso: crew [-C <ruta>] <comando>
   steer <id> <texto> Guardar una instrucción para el próximo intento
   resume <id>        Retomar el trabajo existente en el worktree
                      Si se confirmó un fallo de arranque del worker, corregí el ejecutable y reintentá
+                     Con check-environment, corregí el entorno: repite los controles sin lanzar el worker
   publish <id>       Reintentar la publicación o consultar el PR existente
                      delivery.requiredChecks usa {pr} (número) y {baseSha} (SHA reservado) para estados de commit.
                      Si continúa la publicación, repite los controles originales

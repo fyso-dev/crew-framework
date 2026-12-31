@@ -144,6 +144,7 @@ test('keeps Codex as the default and explicitly passes its model', t => {
   assert.equal(invocations[0].cwd, workspace.cwd)
   assert.ok(invocations[0].args.includes('--model=gpt-6.2-sol'))
   assert.ok(invocations[0].args.includes('workspace-write'))
+  assert.ok(invocations[0].args.includes('sandbox_workspace_write.network_access=true'))
 })
 
 test('reports Claude authentication and execution failures without fallback or checks', t => {
