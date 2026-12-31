@@ -66,7 +66,24 @@ test('the drift of a checkout decides between up to date, behind, overlapping an
   const [merged] = result.base.repositories
   assert.deepEqual([merged.behind,merged.overlap,merged.mergeBase === first.mergeBase],[0,0,false])
   git(work,'remote','set-url','origin',join(work,'missing.git'))
-  assert.deepEqual((await measure()).base.repositories,[{name:'missing',unread:true}])
+  const [unread] = (await measure()).base.repositories
+  assert.deepEqual(unread,{name:'missing',id:unread.id,unread:true})
+})
+
+test('repositories that share a name are told apart, whatever credentials their remote carries', async t => {
+  const {work} = await repositories(t)
+  const identify = async url => {
+    git(work,'remote','set-url','origin',url)
+    // Nothing listens there, so the entry is unread and still says which repository it is.
+    const [{name,id}] = (await measureBases([{path:work,base:'main'}])).base.repositories
+    assert.match(id,/^[a-f0-9]{16}$/)
+    return {name,id}
+  }
+  const first = await identify('https://127.0.0.1:1/team-a/api.git')
+  const second = await identify('https://127.0.0.1:1/team-b/api.git')
+  assert.deepEqual([first.name,second.name],['api','api'])
+  assert.notEqual(first.id,second.id)
+  assert.deepEqual(await identify('https://user:token@127.0.0.1:1/team-a/api'),first)
 })
 
 test('records that name no usable checkout are refused', async t => {
@@ -210,6 +227,20 @@ test('insights tells the re-runs only the base caused from those where the work 
     ])
     assert.deepEqual([ended.baseDrift.reruns,ended.baseDrift.baseOnly],[1,1],after)
   }
+})
+
+test('insights counts no re-run for a CI wait, and compares repositories that share a name one to one', () => {
+  const doc = {session:'sample-1', policy:{baseSync:{stage:'dev'}}, steps:[{status:'dev'},{status:'review'}]}
+  const base = {repositories:[{name:'api',id:'a',mergeBase:'1',patchId:'p'},{name:'api',id:'b',mergeBase:'2',patchId:'q'}]}
+  let at = 0
+  const event = (id,name,extra) => ({attemptId:id, jobId:id, step:2, status:'review', event:name,
+    at:new Date(Date.UTC(2026,0,1,0,at++)).toISOString(), ...extra})
+  const drift = timeline => buildInsights({rules:loadRules(), files:[{path:'flows/sample-1.json',
+    raw:Buffer.from(JSON.stringify({...doc,timeline}))}]}).baseDrift
+  const waited = drift([event('a','waiting-ci'), event('a','ci-result',{reason:'passed'}), event('b','succeeded',{base})])
+  assert.equal(waited.reruns,0)
+  const again = drift([event('a','rejected',{base}), event('b','succeeded',{base})])
+  assert.deepEqual([again.reruns,again.baseOnly,again.mixed,again.withoutData],[1,0,0,0])
 })
 
 test('without the setting nothing is asked or recorded', async t => {

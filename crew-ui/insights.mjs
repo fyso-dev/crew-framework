@@ -203,8 +203,9 @@ export function buildAttempts(flows, window, rules) {
       retries: attempt.events.filter(e => e.event === 'retry').length,
       ...(handed ? {handedAt: handed.at} : {}),
       ...(attempt.base ? {base: attempt.base} : {}), ...(attempt.afterWriting ? {afterWriting: true} : {}),
-      // A later `completed` or `blocked` changes the outcome, but the stage still gave its result.
-      ...(attempt.afterWriting && attempt.events.some(e => ['succeeded', 'rejected'].includes(endOutcome(e))) ? {finished: true} : {}),
+      // A later `completed` or `blocked` changes the outcome, but the stage still gave its result. A passed CI wait is not
+      // one: the attempt that resumes after it gives the result.
+      ...(attempt.afterWriting && attempt.events.some(e => ['succeeded', 'rejected'].includes(e.event)) ? {finished: true} : {}),
       source: {file: stop?.file ?? attempt.file, index: stop?.index ?? first.index},
       startMs: ms(startedAt) ?? 0, invalidTime,
     }
@@ -260,7 +261,7 @@ function baseDrift(all) {
     previous.set(key, row)
     if (!before || !row.inWindow) continue
     drift.reruns++
-    const pairs = (row.base ?? []).map(now => [before.base?.find(item => item.name === now.name), now])
+    const pairs = (row.base ?? []).map(now => [before.base?.find(item => item.name === now.name && item.id === now.id), now])
     if (!pairs.length || pairs.some(([old, now]) => !old || old.unread || now.unread)) { drift.withoutData++; continue }
     if (!pairs.some(([old, now]) => old.mergeBase !== now.mergeBase)) continue
     if (pairs.every(([old, now]) => old.patchId === now.patchId)) drift.baseOnly++

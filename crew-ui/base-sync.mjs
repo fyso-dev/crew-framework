@@ -2,6 +2,7 @@
 // branch may not be on the remote yet. It saves review rounds and is no safety gate: what git cannot answer is recorded
 // as unread and the flow goes on. The paths are named by an agent and a checkout's configuration can run programs, so
 // this is no security boundary either.
+import {createHash} from 'node:crypto'
 import {realpath} from 'node:fs/promises'
 import {basename, isAbsolute} from 'node:path'
 import {git} from './placement.mjs'
@@ -62,14 +63,17 @@ export async function readBaseRecords(records) {
   return repositories
 }
 
-// The repository's name, never where it is on this machine.
-async function repositoryName(path) {
+// The repository's name, and a digest of its remote to tell apart two with the same name; never where it is on this
+// machine. Credentials are left out of the digest, so rotating them does not change it.
+async function identify(path) {
   const url = await read(path,['config','--get','remote.origin.url']).then(text => text.trim()).catch(() => '')
-  return basename((url || path).replace(/\/+$/,'').replace(/^.*:/,'')).replace(/\.git$/,'') || 'repository'
+  const remote = (url || path).replace(/\/\/[^\/@]*@/,'//').replace(/\/+$/,'').replace(/\.git$/,'')
+  return {name:basename(remote.replace(/^.*:/,'')) || 'repository',
+    id:createHash('sha256').update(remote).digest('hex').slice(0,16)}
 }
 
 async function measure({path, base}) {
-  const name = await repositoryName(path)
+  const {name,id} = await identify(path)
   try {
     const tracking = 'refs/remotes/origin/' + base
     await read(path,['fetch','--quiet','--no-tags','--no-recurse-submodules','origin','+refs/heads/' + base + ':' + tracking],{timeout:60000})
@@ -82,9 +86,9 @@ async function measure({path, base}) {
     const files = (await changed(headSha)).filter(file => theirs.has(file))
     const diff = await read(path,['diff','--no-ext-diff','--no-textconv','--no-color','--binary',mergeBase,headSha,'--'])
     const patchId = diff ? (await read(path,['patch-id','--stable'],{input:diff})).split(' ')[0] || null : null
-    return {entry:{name, baseSha, headSha, mergeBase, behind, overlap:files.length, patchId}, files}
+    return {entry:{name, id, baseSha, headSha, mergeBase, behind, overlap:files.length, patchId}, files}
   } catch {
-    return {entry:{name, unread:true}, files:[]}
+    return {entry:{name, id, unread:true}, files:[]}
   }
 }
 

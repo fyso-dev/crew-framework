@@ -54,7 +54,7 @@ One to five lines, each naming a different Git top level. Missing or invalid lin
 - After two such refreshes since the last start or relaunch, or when the stage acted under an approval grant, the drift is only recorded.
 - Git or the network cannot answer: recorded as `unread`, and the flow goes on. This saves review rounds; it is not a safety gate.
 
-The `succeeded`, `rejected` and `base-refresh` events of the timeline carry `base`, with `headSha`, `baseSha`, `mergeBase`, `behind` (commits of the base missing from the branch), `overlap` (files changed on both sides) and `patchId` for each repository. Later stages are measured the same way when they end, and never held back by it. Entries name the repository, never its local path. [Usage insights](insights.md#base-drift) counts the re-runs caused by a moved base alone.
+The `succeeded`, `rejected` and `base-refresh` events of the timeline carry `base`, with `headSha`, `baseSha`, `mergeBase`, `behind` (commits of the base missing from the branch), `overlap` (files changed on both sides) and `patchId` for each repository. Later stages are measured the same way when they end, and never held back by it. Entries name the repository, never its local path; `id`, a digest of the origin URL without credentials, tells apart repositories that share a name. [Usage insights](insights.md#base-drift) counts the re-runs caused by a moved base alone.
 
 The checkout is one the agent names, and its Git configuration can run programs as the user running Crew. Crew disables hooks, `fsmonitor` and terminal prompts for these commands, but that is not a security boundary.
 
