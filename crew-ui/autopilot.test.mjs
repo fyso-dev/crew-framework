@@ -14,7 +14,7 @@ import {partOf} from './autopilot-parts.mjs'
 import {describe as describeQueue,enqueue,enqueueCli} from './autopilot-enqueue.mjs'
 import {autopilotStatus,buildPrompt,buildUnits,changedNote,checkConfig,checkState,commentBody,createAutopilot,decide,dryRun,ghRunner,kickAutopilot,mark,
   isActive,oneAgentOnly,orderUnits,personStep,plain,readPull,readSwitch,requestContinue,setSwitch,startAutopilot,unblockContext} from './autopilot.mjs'
-import {closeMergedFlow,advanceCiWaits,checkStart,discardFlow,flowViews,retryFlow,saveFlow,startFlow} from './flows.mjs'
+import {closeMergedFlow,advanceCiWaits,checkStart,discardFlow,flowViews,retryFlow,saveFlow,startFlow,stopFlow} from './flows.mjs'
 import {markersPresent} from './human-action-guard.mjs'
 import {createEntry} from './human-action-store.mjs'
 import {writeLaunchRecord} from './operator.mjs'
@@ -1136,7 +1136,7 @@ async function flowsProject(t,settings = {}) {
   const api = {startFlow,retryFlow,discardFlow,listJobs:async () => jobs,drainOperatorJobs:async () => {},
     submitJob:async args => { const job = {id:randomUUID(),autopilot:args.autopilot,status:'queued',answer:''}; jobs.push(job); return job }}
   const pilot = createAutopilot({...p,env:{},gh:board.gh,api})
-  return {...p,board,pilot,jobs,prompts,stage,says:(...lines) => { answer = lines }}
+  return {...p,board,pilot,api,jobs,prompts,stage,says:(...lines) => { answer = lines }}
 }
 
 test('a long blocked answer keeps its start beside the handoff, and the unblock job and the retry read it',async t => {
@@ -1631,6 +1631,35 @@ test('a protection a person sets on any card of the task stops what was about to
     assert.deepEqual(p.asked,[],launch + ' with ' + protection)
     assert.ok((await memory(p.state)).log.some(entry => /la tarjeta cambió/.test(entry.text)),launch + ' with ' + protection)
   }
+})
+
+test('a flow a person stops while the autopilot re-reads its card gets no unblock job', async t => {
+  const p = await flowsProject(t)
+  await p.pilot.tick()
+  await p.stage()
+  let stopped
+  const gh = async (query,variables) => {
+    if (variables.item && !query.startsWith('mutation') && !stopped) {
+      const [flow] = await flowViews(p.state)
+      stopped = await stopFlow({state:p.state,task:'app-1',runId:flow.runId,source:'local-ui'})
+    }
+    return p.board.gh(query,variables)
+  }
+  await createAutopilot({workspace:p.workspace,state:p.state,env:{},gh,api:p.api}).tick()
+  assert.equal(stopped.status,'stopped')
+  assert.deepEqual(p.jobs,[])
+  assert.equal((await memory(p.state)).current?.job ?? null,null)
+})
+
+test('an unblock job is told nothing once its flow is no longer blocked on the same attempt', async t => {
+  const p = await flowsProject(t)
+  await p.pilot.tick()
+  await p.stage()
+  await p.pilot.tick()
+  await unblockContext({state:p.state,key:'app-1'})
+  const [flow] = await flowViews(p.state)
+  await stopFlow({state:p.state,task:'app-1',runId:flow.runId,source:'local-ui'})
+  await assert.rejects(unblockContext({state:p.state,key:'app-1'}),/ya no espera/)
 })
 
 // --- Enqueue -----------------------------------------------------------------------------------------------------
@@ -3908,6 +3937,148 @@ test('a block Crew will not retry is restarted on the next pass, and asks a pers
   }
 })
 
+// --- A flow a person stopped ----------------------------------------------------------------------------------------
+
+/** What a person's stop leaves on a flow record: `events` came before it, and nothing is at work any more. */
+const halting = (flow,status = 'stopped',events = []) => ({...flow,status,reason:'',
+  timeline:[...flow.timeline ?? [],...events,acted('stop-requested','local-ui'),
+    ...(status === 'stopped' ? [acted('stopped','local-ui')] : [])]})
+const flowOf = async p => JSON.parse(await readFile(join(p.state,'flows','app-1.json'),'utf8'))
+const needsOf = async p => Object.keys((await memory(p.state)).needs)
+
+test('finish first never offers a stopped task, and a stopping one is not shown as next',async t => {
+  for (const status of ['stopped','stopping']) {
+    const p = await setup(t)
+    for (const number of [1,2,3]) p.board.card('issue',number,'Dev')
+    // app-1 is at work, so this pass only says what comes after it.
+    await p.save('app-1',runFile(p.state,'app-1',{status:'running',reason:''}))
+    await p.save('app-2',halting(runFile(p.state,'app-2'),status))
+    await p.tick()
+    const {queued,next} = await autopilotStatus(p.state)
+    assert.deepEqual([queued.map(item => item.key),next],[['app-3'],'app-3'],status)
+    assert.deepEqual(p.asked,[],status)
+  }
+  // The dry run sets the flow at work aside to say what comes next. A stopping one is not work that ends and restarts.
+  const p = await setup(t)
+  for (const number of [1,2]) p.board.card('issue',number,'Dev')
+  await p.save('app-1',halting(runFile(p.state,'app-1'),'stopping'))
+  const report = await dryRun({workspace:p.workspace,state:p.state,gh:p.board.gh})
+  assert.match(report.slice(report.indexOf('Cuando termine')),/iniciar flujo app-2/)
+})
+
+test('a stopped flow is left out of the merge step and of every board move',async t => {
+  for (const status of ['stopped','stopping']) {
+    const p = await mergeable(t)
+    await p.save('app-1',halting(await flowOf(p),status))
+    for (const conflicting of [false,true]) {
+      if (conflicting) p.pull.mergeable = 'CONFLICTING'
+      p.later(); await p.tick()
+    }
+    assert.deepEqual([p.merges(),p.board.writes,p.asked,await needsOf(p)],[[],[],[],[]],status)
+  }
+})
+
+test('a stopped flow is not listed as waiting for GitHub',async t => {
+  const p = await setup(t)
+  p.board.card('issue',1,'Dev',{links:[5]})
+  p.board.pull(5,{runs:[['Tests','IN_PROGRESS',null]]})
+  // The autopilot had been waiting for these checks before the round a person stopped.
+  await mkdir(join(p.state,'autopilot'),{recursive:true})
+  await writeFile(join(p.state,'autopilot','state.json'),JSON.stringify({waiting:{'app-1':sha('a')}}))
+  await p.save('app-1',halting(runFile(p.state,'app-1',{prompt:'Autopilot task app-1, repository acme/app.'})))
+  await p.tick()
+  assert.deepEqual((await autopilotStatus(p.state)).waiting,[])
+})
+
+test('a stop answers no request and releases no card in Blocked; the relaunch does both',async t => {
+  const p = await parkedOnRequest(t)
+  await p.save('app-1',halting(await flowOf(p)))
+  await p.passes(3)
+  await p.nothing()
+  assert.deepEqual(await needsOf(p),['app-1'])
+  // Neither does the button or a card moved back: the request waits for the relaunch or the discard.
+  await p.click()
+  await p.passes(3)
+  await p.nothing()
+  assert.deepEqual(await needsOf(p),['app-1'])
+  assert.match((await autopilotStatus(p.state)).log.map(line => line.text).join('\n'),/está detenida: relánzala o descártala/)
+  const flow = await flowOf(p)
+  await p.save('app-1',{...flow,status:'running',relaunch:{at:'2026-05-02T03:00:00Z'},timeline:[...flow.timeline,acted('relaunched','local-ui')]})
+  await p.passes(2)
+  assert.deepEqual([await needsOf(p),p.issue.status,p.card.status],[[],'Dev','Dev'])
+})
+
+test('an act of a person followed by their stop moves nothing',async t => {
+  const p = await parkedOnRequest(t)
+  await p.save('app-1',halting(await flowOf(p),'stopped',[acted('approval-authorized','local-ui')]))
+  await p.passes(3)
+  await p.nothing()
+  assert.deepEqual(await needsOf(p),['app-1'])
+})
+
+test('cards asked back are not moved once the flow is stopped, and the request is kept',async t => {
+  const p = await parkedOnRequest(t)
+  await p.complete()
+  let down = true
+  p.board.gh.before = async query => { if (down && query.includes('updateProjectV2ItemFieldValue')) throw Error('GitHub down') }
+  await p.click()
+  await p.passes(1)
+  assert.deepEqual(Object.keys((await memory(p.state)).resume ?? {}),['app-1'])
+  await p.save('app-1',halting(await flowOf(p)))
+  down = false
+  await p.passes(3)
+  await p.nothing()
+  assert.deepEqual(await needsOf(p),['app-1'])
+})
+
+test('a task left half merged asks nobody while a person holds its flow stopped',async t => {
+  const p = await pair(t)
+  await p.tick()
+  await p.save('app-1',halting(await flowOf(p)))
+  p.issue.status = 'Blocked'
+  await p.ticks(3)
+  assert.deepEqual([p.merges(),await p.needed()],[['pull-5'],[]])
+})
+
+test('what was decided or left to say before a stop is not done after it',async t => {
+  // Decided in this pass: the flows were read before the person stopped, the board after.
+  const late = await mergeable(t)
+  late.issue.status = late.card.status = 'Dev'
+  await late.save('app-1',{...await flowOf(late),status:'approval'})
+  let once = true
+  late.board.gh.before = async query => {
+    if (once && query.includes('repositoryOwner')) { once = false; await late.save('app-1',halting(await flowOf(late))) }
+  }
+  await late.tick()
+  assert.deepEqual([late.board.writes,await needsOf(late)],[[],[]])
+
+  // Asked and not yet said: GitHub refused the move, and the flow was stopped meanwhile.
+  const p = await mergeable(t)
+  p.issue.status = p.card.status = 'Dev'
+  await p.save('app-1',{...await flowOf(p),status:'approval'})
+  let down = true
+  p.board.gh.before = async query => { if (down && query.includes('updateProjectV2ItemFieldValue')) throw Error('GitHub down') }
+  await p.tick()
+  assert.deepEqual(await needsOf(p),['app-1'])
+  await p.save('app-1',halting(await flowOf(p)))
+  down = false
+  p.later(); await p.tick()
+  assert.equal(p.board.writes.length,0)
+})
+
+test('enqueue leaves a stopped task alone: its issue, its place and a half queued record',async t => {
+  const p = await halfQueued(t)
+  await mkdir(join(p.state,'flows'),{recursive:true})
+  for (const task of ['app-1','app-9'])
+    await writeFile(join(p.state,'flows',task + '.json'),JSON.stringify(halting(runFile(p.state,task))))
+  p.board.openIssue(9)
+  p.up()
+  const writes = p.board.writes.length
+  const result = await p.run()
+  assert.deepEqual([p.columns(),result.waiting,result.queued,p.board.writes.length],[['Dev','Plan'],0,[],writes])
+  assert.equal(why(result)['app#9'],'ya tiene un flujo')
+})
+
 /** The task's flow waits for CI, or whatever `run` says, when a person merges its pull request and the issue closes. */
 async function mergedByPerson(t,run = {},found = {}) {
   const p = await setup(t,{merge:{app:['main']}})
@@ -3970,6 +4141,18 @@ test('a flow that could not be closed is closed by a later pass, also with its c
   p.api.closeMergedFlow = close
   p.later(); await p.tick()
   assert.equal((await p.load('app-1')).status,'completed')
+})
+
+test('a stopped flow is not ended for a merged pull request; relaunched before the merge, it is', async t => {
+  const p = await mergedByPerson(t,{status:'stopping'})
+  await p.tick()
+  await p.save('app-1',{...await p.load('app-1'),status:'stopped'})
+  p.later(); await p.tick()
+  assert.deepEqual([(await p.load('app-1')).status,p.asked,await needsOf(p)],['stopped',[],[]])
+  await p.save('app-1',{...await p.load('app-1'),status:'waiting-ci',relaunch:{at:'2026-05-02T01:00:00Z'}})
+  p.later(); await p.tick()
+  assert.equal((await p.load('app-1')).status,'completed')
+  assert.deepEqual(p.asked,[['merged','app-1','closed']])
 })
 
 for (const [name,run,found] of [

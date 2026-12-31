@@ -53,6 +53,10 @@ function simulator({port,password}) {
     offline:false,
     loseStartResponse:false,
     loseMutationResponse:false,
+    // Real Dagu answers 404 for a moment for a run its queue is resuming. How many reads of an existing run to answer
+    // that way: from now on, or once the next transition is accepted.
+    missingReads:0,
+    missingReadsAfterMutation:0,
     inspect:details => details,
   }
   const fetch = async (input,init) => {
@@ -89,6 +93,10 @@ function simulator({port,password}) {
       if (!subresource) {
         assert.equal(request.method,'GET')
         assert.equal(url.search,'')
+        if (control.missingReads) {
+          control.missingReads--
+          return failure(404,'DAG run not found')
+        }
         return Response.json({dagRunDetails:control.inspect(structuredClone(run))})
       }
       if (subresource === 'dequeue') {
@@ -156,6 +164,10 @@ function simulator({port,password}) {
         Object.assign(response,{rewindTo,iteration:node.approvalIteration})
       }
       mutations.push({verb,nodeId,receipt:body.receipt,iteration})
+      if (control.missingReadsAfterMutation) {
+        control.missingReads = control.missingReadsAfterMutation
+        control.missingReadsAfterMutation = 0
+      }
       if (!control.loseMutationResponse) return Response.json(response)
     } catch (error) {
       errors.push(error)
@@ -170,11 +182,23 @@ function simulator({port,password}) {
 const connectionFile = state => join(state,'scheduler','dagu','connection.json')
 
 export async function mockDagu(t,state) {
+  await shortenMissingRunWaits(t)
   const home = join(state,'scheduler','dagu')
   await mkdir(home,{recursive:true,mode:0o700})
   const connection = {port:fixturePort,password:randomBytes(32).toString('hex')}
   await writeFile(connectionFile(state),JSON.stringify(connection),{mode:0o600,flag:'wx'})
   return mockDaguConnection(t,connection)
+}
+
+const shortened = new WeakSet()
+
+// The simulator counts reads, so the time between them proves nothing. Restored for tests that use a real Dagu.
+async function shortenMissingRunWaits(t) {
+  if (shortened.has(t)) return
+  shortened.add(t)
+  const {missingRunWaits} = await import('../../crew-ui/dagu.mjs')
+  const waits = missingRunWaits.splice(0,missingRunWaits.length,...missingRunWaits.map(() => 1))
+  t.after(() => missingRunWaits.splice(0,missingRunWaits.length,...waits))
 }
 
 // What each test replaced, and its simulators. Its hooks run in the order they were registered, so one hook per

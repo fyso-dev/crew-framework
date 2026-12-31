@@ -327,6 +327,20 @@ test('a blocked flow is discarded from the ticket and from Flujos, only after co
   }
 })
 
+test('discarding a flow stopped in its design stage says that its plan files are archived', async () => {
+  for (const interactive of [true,false]) {
+    const stopped = flow({status:'stopped',canDiscard:true,step:1,steps:[{status:'design',agent:'developer',...(interactive ? {interactive:true} : {})}]})
+    const page = fixture(stopped)
+    let asked
+    page.ctx.confirmInPage = async question => { asked = question.text; return false }
+    await page.ctx.discardBlockedFlow(page.ctx.flows[0])
+    if (interactive) {
+      assert.match(asked,/plan y lo que lo acompaña se archivan/)
+      assert.doesNotMatch(asked,/archivos de la tarea se quedan/)
+    } else assert.match(asked,/archivos de la tarea se quedan/)
+  }
+})
+
 test('discarding is offered without a retry, and never without the flag', () => {
   const stuck = fixture(flow({canDiscard:true, canRetry:false}))
   stuck.render()

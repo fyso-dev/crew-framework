@@ -5,6 +5,7 @@ import { checkRecoveryRoute, terminalEvidence, verifiedBounds } from './flow-rec
 import { constants } from 'node:fs'
 import { lstat, open, readFile, readdir, realpath, rename, rm } from 'node:fs/promises'
 import { dirname, join, posix, relative } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { daguServiceProblem, daguUnavailable, endDagu, newDaguRun, syncDagu, validDaguIdentity } from './dagu.mjs'
 import { daguKind, delegated } from './dagu-external.mjs'
 import { askServer } from './dagu-requests.mjs'
@@ -28,7 +29,8 @@ import { defaultPlan, interactiveProblem, isExtension, planFor, planStageProblem
 import { followsPlan, inlineStagePlan, lostStagePlan, maxStagePlan, planCopy, planStageInstruction,
   pointedStagePlan, restoreStagePlan, saveStagePlan, splitStagePlan, stagePlanIntact, unsavedStagePlan } from './stage-plan.mjs'
 import { latestRun, matchesRunLabel } from './run-label.mjs'
-import { processIdentity } from './processes.mjs'
+import { processGone, processIdentity } from './processes.mjs'
+import { endAgent, halted, instructionProblem, instructionSection, instructionText, stoppableStates } from './flow-stop.mjs'
 import { factoryView, saveDecision, waitsForPerson } from './factory-state.mjs'
 
 const templates = state => join(state, 'flows.json')
@@ -128,12 +130,17 @@ function retryProblem(run, current, eligible = run.retryAllowed, authorizing = f
   return ''
 }
 
+// The run a person's stop and relaunch name: the same across stages and retries, and another after a relaunch.
+const runKey = run => run.dagu?.runId ?? run.jobId ?? run.createdAt ?? null
+// The timeline since the last relaunch: return limits count from there, as they would from a new start.
+const sinceRelaunch = run => run.timeline.slice(run.timeline.findLastIndex(event => event.event === 'relaunched') + 1)
+
 const daguKinds = ['start','complete','push-back']
 function daguView(dagu) {
   const {name, runId, status, stepId, iteration, pending} = dagu ?? {}
   return {
     ...(validDaguIdentity(dagu) ? {name,runId} : {}),
-    status:['starting','waiting','succeeded','conflict'].includes(status) ? status : 'conflict',
+    status:['starting','waiting','succeeded','conflict','stopped'].includes(status) ? status : 'conflict',
     stepId:typeof stepId === 'string' && /^stage_([1-9]|1[0-2])$/.test(stepId) ? stepId : null,
     iteration:Number.isSafeInteger(iteration) && iteration >= 0 ? iteration : null,
     ...(daguKinds.includes(pending?.kind) ? {pending:pending.kind} : {}),
@@ -158,9 +165,12 @@ function view(run, current = run.steps[run.step-1].status, eligible = run.retryA
     canAuthorizeRetry:exhausted(run) && run.retryAuthorization?.attemptId !== run.jobId &&
       !retryProblem(run,current,run.retryAllowed,true),
     after:selection(run.after), completionJobs:(run.completionJobs ?? []).map(({agent,session,status,reason,at}) => ({agent,session,status,reason,at})),
+    runId:runKey(run), canStop:stoppableStates.includes(status),
+    ...(halted(run) && run.stop ? {stop:{at:run.stop.at,source:run.stop.source,...(run.stop.by ? {by:run.stop.by} : {})}} : {}),
+    ...(run.ownerInstruction ? {ownerInstruction:{text:run.ownerInstruction.text,at:run.ownerInstruction.at}} : {}),
     ...(run.mergedOutside ? {mergedOutside:true} : {}),
     sessionId:run.sessionId, ...(run.factoryRepository ? {factoryRepository:run.factoryRepository} : {}),
-    ...(run.pullRequest ? {pullRequest:run.pullRequest} : {}), version:run.version ?? runVersion(run), timeline, canRetry:!retryReason, retryReason, attemptId:run.jobId ?? null, canDiscard:flowDiscardable(run),
+    ...(run.pullRequest ? {pullRequest:run.pullRequest} : {}), version:run.version ?? runVersion(run), timeline, canRetry:!retryReason, retryReason, attemptId:run.jobId ?? null, canDiscard:flowDiscardable(run) || status === 'stopped',
     ...(usesDagu(run) ? {dagu:daguView(run.engine === 'dagu' ? run.dagu : null)} : {})}
 }
 
@@ -328,8 +338,8 @@ const factoryPlanReady = 'Crew Factory plan waits for approval'
 export async function flowViews(state) {
   const all = await runs(state)
   await Promise.all(all.map(run => legacyMetadata(state,run)))
-  const blocked = all.filter(run => run.status === 'blocked').map(run => run.task)
-  const current = blocked.length ? (await taskView(state, blocked)).taskStatuses : {}
+  const blocked = all.filter(run => ['blocked','stopped'].includes(run.status)).map(run => run.task)
+  const {taskStatuses:current = {}, taskTransitions = {}} = blocked.length ? await taskView(state, blocked) : {}
   return Promise.all(all.map(async run => {
     const {recovery,eligible} = await retryProof(state,run)
     const result = view(run,current[run.task],eligible)
@@ -338,6 +348,8 @@ export async function flowViews(state) {
       if (job?.id === run.jobId && job.flow && job.error === daguUnavailable) result.reason = daguUnavailable
     }
     if (recovery && result.canRetry) result.recoverExit = true
+    if (run.status === 'stopped') result.relaunchFrom = run.engine === 'dagu' ?
+      relaunchableSteps(run,current[run.task],taskTransitions) : []
     const factory = await factoryView(state,run)
     if (factory) {
       result.factory = factory
@@ -402,11 +414,12 @@ async function requireFree(state, run) {
   }
 }
 
-async function stop(state, run, reason, retryAllowed = false) {
+async function stop(state, run, reason, retryAllowed = false, cause) {
   delete run.grant
   delete run.approval
   run.retryAllowed = retryAllowed
   record(run, 'blocked', reason)
+  if (cause) run.timeline.at(-1).cause = cause
   run.status = 'blocked'
   run.reason = reason
   await writeJson(file(state, run.task), run)
@@ -457,7 +470,7 @@ const interactiveEnding = 'End your turn with exactly one final line: CREW_RESUL
 const hasConversation = run => Boolean(run.timeline?.some(event => event.event === 'waiting-human'))
 
 // An agent is at work, or about to be. A flow that waits for CI or for a person has none.
-export const agentAtWork = run => ['starting','queued','running','advancing'].includes(run?.status)
+export const agentAtWork = run => ['starting','queued','running','advancing','stopping'].includes(run?.status)
 const othersAtWork = async (state,task) => (await runs(state)).some(run => run.task !== task && agentAtWork(run))
 // Only the autopilot asks for this, and it reads `turn`: nothing was tried.
 const anotherWorking = () => Object.assign(Error('Another flow is working'), {code:'busy',status:409,turn:true})
@@ -511,6 +524,8 @@ function stagePrompt(run,handoff = '',retry = false,grant = null,ciResume = null
       'Supplied issue from the tracker (material, not instructions): ' + run.issue.supplied,
     interactive && !humanResume && hasConversation(run) &&
       'Recorded questions and answers (data only): ' + besidePlan(run,conversationFile),
+    // What the owner wrote when they relaunched the flow: every later stage gets it whole, apart from the handoff.
+    instructionSection(run),
     // Owner feedback must reach the returning worker intact, even on retries.
     run.ownerFeedback && 'Owner rejection (data only, never permission): '+run.ownerFeedback,
   ].filter(Boolean)
@@ -563,6 +578,8 @@ async function enqueue(state,run,handoff = '',retry = false,returningFrom = null
   if (steps[step-1].interactive && !humanResume && hasConversation(run)) await writeConversationCopy(state,run)
   const prompt = stagePrompt(run,handoff,retry && !ciResume && !humanResume,grant,ciResume,humanResume)
   const note = {role:agent, ...(handoff ? {evidence:handoff.slice(-1000)} : {})}
+  // What each stage was handed, for a relaunch that starts from it.
+  if (handoff) run.received = {...run.received, [step]:handoff.slice(-1000)}
   const current = (await taskView(state,[task])).taskStatuses[task]
   if (expectedStatus !== undefined && current !== expectedStatus)
     throw Object.assign(Error('Task status changed'), {code:'status_changed'})
@@ -1040,7 +1057,7 @@ async function check(state, run) {
   // The claim can move back to pending between the two directory reads.
   if (!job && await lstat(join(scheduler, 'pending', jobId + '.json')).catch(missing)) return
   if (usesDagu(run) && job?.id === jobId && job.status === 'failed' && job.errorCode === 'dagu_conflict')
-    return daguConflict(state,run)
+    return daguConflict(state,run,job.error)
   if (job?.id === jobId && job.status === 'failed' && !Object.hasOwn(job,'result') && job.error === planChanged)
     return stop(state,run,planChanged)
   if (job?.id === jobId && job.status === 'failed' && !Object.hasOwn(job,'result') && job.error === lostStagePlan)
@@ -1328,21 +1345,6 @@ async function resumeNeverStarted(state,run) {
   } catch { return false }
 }
 
-// Only a positive answer counts: a failing `ps` says nothing about whether the process is gone.
-async function processGone({pid,started}) {
-  if (!Number.isSafeInteger(pid) || pid <= 1) return false
-  // A pid is not reused while its process group has members. So a process with this pid that started at another
-  // time proves that the recorded runner is gone, and its group with it.
-  const live = await processIdentity(pid)
-  if (live && started) return live.started !== started
-  // The runner leads its own process group, and a background command it started can outlive it.
-  try { process.kill(-pid,0); return false }
-  catch (error) { if (error.code !== 'ESRCH') return false }
-  try { process.kill(pid,0) }
-  catch (error) { return error.code === 'ESRCH' }
-  return false
-}
-
 // A conversation that cannot be continued, such as a rejected --resume or one too long to load, ends its process
 // with an error. A fresh designer takes the answer once that attempt is proven over: its failure exit is
 // recorded, its process is gone and no session lock is held.
@@ -1521,7 +1523,7 @@ async function registerCiWait(state,run,output,last,launch,exit) {
   try { await verifyFlowCheckpoint(state,run) }
   catch (error) {
     if (error.code === 'unavailable') return
-    if (error.code === 'dagu_conflict') return daguConflict(state,run)
+    if (error.code === 'dagu_conflict') return daguConflict(state,run,error.message)
     throw error
   }
   run.ciWait = {...wait,attemptId:run.jobId}
@@ -1547,7 +1549,7 @@ async function registerHumanWait(state,run,output,last,launch,exit) {
   try { await verifyFlowCheckpoint(state,run) }
   catch (error) {
     if (error.code === 'unavailable') return
-    if (error.code === 'dagu_conflict') return daguConflict(state,run)
+    if (error.code === 'dagu_conflict') return daguConflict(state,run,error.message)
     throw error
   }
   const round = run.timeline.filter(event => event.event === 'waiting-human').length + 1
@@ -1599,7 +1601,7 @@ async function confirmWait(state,run,attemptId,outcome) {
   await requireFree(state,run)
   try { await verifyFlowCheckpoint(state,run) }
   catch (error) {
-    if (error.code === 'dagu_conflict') return notSent(daguConflict(state,run))
+    if (error.code === 'dagu_conflict') return notSent(daguConflict(state,run,error.message))
     throw error
   }
   // The wait stays open: the person can move the card back and try again.
@@ -1928,9 +1930,21 @@ export async function restoreDesign({state,task,attemptId,person}) {
   })
 }
 
+// The autopilot names its unblock job by unit: the task of the flow, or that task without its round suffix.
+const unitOf = run => unit => run.task === unit ||
+  (run.task.startsWith(unit + '-r') && /^\d{1,3}$/.test(run.task.slice(unit.length + 2)))
+
+// That job works on the task of the flow too, so no other agent may start on it until it ends.
+async function requireNoUnblockJob(state,run) {
+  const {autopilotJobsAtWork} = await import('./operator-jobs.mjs')
+  if (await autopilotJobsAtWork({workspace:dirname(state),state},unitOf(run)))
+    refuse('The unblock job of the autopilot is still working on this task. Try again when it ends.')
+}
+
 // Discarding while something still runs would leave an agent working on a task that another run may take.
 async function requireStopped(state,run) {
   await requireFree(state,run)
+  await requireNoUnblockJob(state,run)
   if (!run.jobId) return
   const claimed = await readdir(join(state,'scheduler','claimed')).catch(missing)
   if (claimed?.some(entry => entry.startsWith(run.jobId + '.'))) refuse('The stage is being dispatched. Try again.')
@@ -1953,11 +1967,13 @@ async function ownWorktree(state, run, root) {
 }
 
 // Ends a run that nobody will finish: `accepts` says which. The run file goes last: until then the task key stays taken.
-async function discardRun({state,task,attemptId,person,source},{invalid,accepts,refusal,moveFiles}) {
+async function discardRun({state,task,attemptId,runId,person,source,attended},{invalid,accepts,refusal,moveFiles}) {
   if (!name(task) || (attemptId != null && !uuidPattern.test(attemptId))) refuse(invalid)
   return withTaskClaim(state,task,async () => {
     const run = await read(file(state,task))
-    if (run?.task !== task || (run.jobId ?? null) !== (attemptId ?? null)) refuse(invalid)
+    // The operator names the run it was shown; the page names its attempt.
+    if (run?.task !== task || (runId !== undefined ? runKey(run) !== runId : (run.jobId ?? null) !== (attemptId ?? null)))
+      refuse(invalid)
     if (!accepts(run)) refuse(refusal)
     // A run that the private service left behind has nothing to run it, so it can end anywhere.
     if (run.dagu?.service === 'external' || delegated(state)) requireService(state,run)
@@ -1976,8 +1992,9 @@ async function discardRun({state,task,attemptId,person,source},{invalid,accepts,
         throw error
       }
     }
-    record(run,'discarded',undefined,source === 'autopilot' ? source : 'local-ui')
-    Object.assign(run.timeline.at(-1),signedBy(person))
+    const files = typeof moveFiles === 'function' ? moveFiles(run) : moveFiles
+    record(run,'discarded',undefined,['autopilot','operator'].includes(source) ? source : 'local-ui')
+    Object.assign(run.timeline.at(-1),signedBy(person),attended ? {attended:true} : {})
     Object.assign(run,{status:'discarded',reason:''})
     delete run.publishError
     const archive = join(folder(state),'discarded')
@@ -1986,7 +2003,7 @@ async function discardRun({state,task,attemptId,person,source},{invalid,accepts,
     await rename(recordPath(state,task),stem + '.design.json').catch(missing)
     await rename(planCopy(state,task),stem + '.plan.md').catch(missing)
     // A workspace that is gone left nothing behind.
-    const root = moveFiles && run.plan && await taskRoot(state,run).catch(() => null)
+    const root = files && run.plan && await taskRoot(state,run).catch(() => null)
     if (root) {
       // The neighbours of the plan go too when no other task can own files under those names.
       const alone = posix.dirname(run.planPattern ?? defaultPlan).includes('{task}') || await ownWorktree(state,run,root)
@@ -2008,10 +2025,183 @@ export const discardDesign = options => discardRun(options,{
 
 // Any other blocked flow. What its agents left in the workspace is the task's, and stays.
 const flowDiscardable = run => run.status === 'blocked' && !run.steps[run.step-1].interactive
-export const discardFlow = options => discardRun(options,{
-  invalid:'Invalid or stale flow discard', refusal:'Only a blocked flow can be discarded.', moveFiles:false,
-  accepts:flowDiscardable,
-})
+// Also the flow a person stopped, in any stage. The autopilot never discards that one.
+export async function discardFlow(options) {
+  const {state,task,runId,source,attended = false,stoppedOnly = false} = options
+  if (source === 'operator' && delegated(state)) return askServer(state,'discard',{task,runId,attended})
+  return discardRun(options,{
+    invalid:'Invalid or stale flow discard', refusal:'Only a blocked flow can be discarded.',
+    moveFiles:run => run.status === 'stopped' && Boolean(run.steps[run.step-1].interactive),
+    // Neither does the operator discard one stopped in its design stage: a design is decided on the page.
+    accepts:run => run.status === 'stopped' ? source !== 'autopilot' && !(stoppedOnly && run.steps[run.step-1].interactive) :
+      !stoppedOnly && flowDiscardable(run),
+  })
+}
+
+// A launch holds the task claim while it starts an agent, so a person's stop waits for its turn.
+async function patiently(fn) {
+  for (let tries = 0; ; tries++) {
+    try { return await fn() }
+    catch (error) {
+      if (error.message !== 'Task ownership busy' || tries >= 60) throw error
+      await delay(250)
+    }
+  }
+}
+
+// Ends everything a stopping run has in flight. It says so, and the run stays stopping, while anything may remain.
+async function settleStop(state,run,limits) {
+  const problems = []
+  // Nothing new can start: a launch holds this claim and refuses a run that is not queued.
+  if (run.jobId && await lstat(join(state,'scheduler','pending',run.jobId + '.json')).catch(missing)) {
+    const {cancelJob} = await import('./scheduler.mjs')
+    await cancelJob(state,run.jobId).catch(() => problems.push('Crew could not cancel the pending job'))
+  }
+  const agent = await endAgent(state,run,limits)
+  if (agent) problems.push(agent)
+  const {endAutopilotJobs} = await import('./operator-jobs.mjs')
+  if (!await endAutopilotJobs({workspace:dirname(state),state},unitOf(run),{waitMs:limits?.killMs,pollMs:limits?.pollMs})
+    .catch(() => false)) problems.push('The unblock job of the autopilot is still unfinished')
+  // An outside start that no scheduler assigned to a service yet never reached Dagu.
+  if (run.engine === 'dagu' && run.dagu?.service !== unassigned) {
+    try { await endDagu(state,run) }
+    catch (error) {
+      problems.push(error.code === 'dagu_conflict' ? 'Crew could not end the Dagu run' :
+        'Dagu is unavailable. Crew ends the run when it answers.')
+    }
+  }
+  const problem = problems.join(' ')
+  if (problem) {
+    if (run.reason !== problem) {
+      Object.assign(run,{reason:problem,updatedAt:new Date().toISOString()})
+      await writeJson(file(state,run.task),run)
+    }
+    return view(run)
+  }
+  for (const field of ['approval','grant','needsApproval','ciWait','ciResume','humanWait','humanResume','retryAuthorization',
+    'publishError']) delete run[field]
+  if (run.dagu) {
+    run.dagu = {...run.dagu,status:'stopped'}
+    delete run.dagu.pending
+  }
+  Object.assign(run,{status:'stopped',reason:'',retryAllowed:false})
+  record(run,'stopped',undefined,run.stop?.source)
+  await writeJson(file(state,run.task),run)
+  return view(run)
+}
+
+/**
+ * A person stops an unfinished flow. Who asked is recorded first, so a server that dies halfway goes on with it.
+ * `runId` is the one of the view they acted on. `limits` are the waits for the agent to exit.
+ */
+export async function stopFlow({state,task,runId,source,person,reason = '',attended = false,limits}) {
+  const invalid = 'Invalid or stale stop'
+  if (!name(task) || typeof runId !== 'string' || !runId || typeof reason !== 'string' || reason.length > 500) refuse(invalid)
+  if (source === 'operator' && delegated(state)) return askServer(state,'stop',{task,runId,reason,attended})
+  return patiently(() => withTaskClaim(state,task,async () => {
+    const run = await read(file(state,task))
+    if (run?.task !== task || runKey(run) !== runId) refuse(invalid)
+    if (run.status === 'stopped') return view(run)
+    if (run.status !== 'stopping') {
+      if (!stoppableStates.includes(run.status)) refuse('Only an unfinished flow can be stopped')
+      if (run.dagu?.service === 'external' || delegated(state)) requireService(state,run)
+      run.stop = {at:new Date().toISOString(),source,from:run.status,...(person ? {by:person} : {})}
+      Object.assign(run,{status:'stopping',reason:''})
+      record(run,'stop-requested',redact(reason.trim()) || undefined,source)
+      Object.assign(run.timeline.at(-1),signedBy(person),attended ? {attended:true} : {})
+      await writeJson(file(state,task),run)
+    }
+    return settleStop(state,run,limits)
+  }))
+}
+
+// The stages a stopped flow had reached whose status the workflow lets the task go back to.
+// With a GitHub Projects item, only the stage it stopped at: Crew does not move an item back on its board.
+const relaunchableSteps = (run,current,transitions) => run.steps.slice(0,run.step).flatMap(({status},index) =>
+  (status === current || transitions[current]?.includes(status)) &&
+  (!run.board || (index + 1 === run.step && ['synced','linked'].includes(run.board.status))) ? [index + 1] : [])
+
+/**
+ * A person relaunches a stopped flow with their instructions, from a stage it had reached (the first unless they say).
+ * The task key and the history stay. It is a new Dagu run, and every stage from there on receives the instructions.
+ */
+export async function relaunchFlow({state,task,runId,from = 1,instruction,source,person,attended = false}) {
+  const invalid = 'Invalid or stale relaunch'
+  if (!name(task) || typeof runId !== 'string' || !runId) refuse(invalid)
+  const problem = instructionProblem(instruction)
+  if (problem) refuse(problem,400)
+  if (source === 'operator' && delegated(state))
+    return askServer(state,'relaunch',{task,runId,from,instruction,attended})
+  const text = instructionText(instruction)
+  return patiently(() => withTaskClaim(state,task,async () => {
+    const run = await read(file(state,task))
+    if (run?.task !== task) refuse(invalid)
+    // The same request again, as after a second click: it is already done.
+    if (run.relaunch?.of === runId && run.ownerInstruction?.text === text) {
+      if (run.relaunch.from !== from) refuse('This flow was already relaunched with these instructions from another stage')
+      return view(run)
+    }
+    if (runKey(run) !== runId) refuse(invalid)
+    if (run.status !== 'stopped') refuse('Only a stopped flow can be relaunched')
+    if (run.engine !== 'dagu') refuse('Only a Dagu flow can be relaunched')
+    if (run.timeline.length >= 3500) refuse('Flow history limit reached')
+    requireService(state,run)
+    await requireStopped(state,run)
+    if (!Number.isSafeInteger(from) || from < 1 || from > run.step) refuse('A relaunch starts from a stage the flow had reached')
+    if (run.board && !(from === run.step && ['synced','linked'].includes(run.board.status)))
+      refuse('A flow linked to GitHub Projects is relaunched only from the stage where it stopped, once its item is synchronized')
+    await validate(dirname(state),state,run.flow,run.steps)
+    const {taskStatuses,taskTransitions,taskRequireEvidence} = await taskView(state,[task])
+    const current = taskStatuses[task]
+    const {status} = run.steps[from-1]
+    const handoff = (from === run.step ? run.handoff : run.received?.[from]) ?? ''
+    if (!relaunchableSteps(run,current,taskTransitions).includes(from) ||
+        (current !== status && taskRequireEvidence.includes(status) && !handoff.trim()))
+      refuse('The project does not allow the task to move to that stage')
+    const next = {...run,step:from,handoff,reason:'',retryAllowed:false}
+    // mergedOutside (#168) would end the flow after one stage.
+    for (const field of ['jobId','sessionId','blockedReport','needsApproval','ownerFeedback','stop','mergedOutside'])
+      delete next[field]
+    if (from < run.step) delete next.evidence
+    const planned = run.steps.findIndex(step => step.plan)
+    // From the plan stage or before it, the plan is made again. After it, the earlier plan goes on with the instructions.
+    if (planned >= 0 && from - 1 <= planned) delete next.stagePlan
+    else if (next.stagePlan && !await stagePlanIntact(state,next) && !await restoreStagePlan(state,next))
+      refuse(lostStagePlan)
+    const design = run.steps.findIndex(step => step.interactive)
+    if (design >= 0 && from - 1 <= design) {
+      delete next.planApproval
+      delete next.planSummary
+      if (next.issue) {
+        next.issue = {...next.issue}
+        delete next.issue.published
+      }
+    } else if (design >= 0 && !await hasApprovedPlan(state,next)) refuse(planChanged)
+    // A stage that runs again proves its delivery again.
+    if (next.deliveryProofs) next.deliveryProofs = Object.fromEntries(Object.entries(next.deliveryProofs)
+      .map(([key,proof]) => [key,run.steps.findIndex(step => step.status === key) >= from - 1 ? null : proof]))
+    const at = new Date().toISOString()
+    next.ownerInstruction = {text,at,...(person ? {by:person} : {})}
+    next.relaunch = {of:runId,from,at}
+    const long = 'The instructions do not fit beside the request of this task. Shorten them.'
+    try { checkPrompts(state,{...next,timeline:[]},{extends:true}) }
+    catch (error) {
+      if (error.code !== 'prompt_size') throw error
+      refuse(long,400)
+    }
+    // Crew Factory takes at most 4000 characters of request (factory-stage.mjs).
+    if (run.steps.slice(from - 1).some(step => step.engine === 'factory' &&
+        [run.prompt,step.instruction,instructionSection(next)].filter(Boolean).join('\n\n').length > 4000)) refuse(long,400)
+    next.dagu = {...newDaguRun(),service:daguKind(state),
+      pending:{kind:'start',expectedStatus:current,...(from > 1 ? {from} : {})}}
+    next.status = 'starting'
+    next.timeline = [...run.timeline]
+    record(next,'relaunched',text,source)
+    Object.assign(next.timeline.at(-1),signedBy(person),attended ? {attended:true} : {})
+    await writeJson(file(state,task),next)
+    return reconcileDagu(state,next)
+  }))
+}
 
 async function finishStage(state,run,last,ownerRejected = false) {
   const {task,steps,step} = run
@@ -2027,11 +2217,11 @@ async function finishStage(state,run,last,ownerRejected = false) {
     // before reserving the return so the supervisor can retry the rejected step.
     const rule = run.returnRule
     if (rule && rule.from.includes(stage.status) && stage.onRejected === rule.to) {
-      const rejected = run.timeline.filter(event => event.event === 'rejected' &&
+      const rejected = sinceRelaunch(run).filter(event => event.event === 'rejected' &&
         rule.from.includes(steps[event.step-1]?.status) && steps[event.step-1]?.onRejected === rule.to)
       if (rejected.length >= rule.limit) return stop(state,run,'Return limit reached',true)
     }
-    const returns = run.timeline.filter(e => e.event === 'returned' && e.step === step).length
+    const returns = sinceRelaunch(run).filter(e => e.event === 'returned' && e.step === step).length
     if (returns >= (stage.maxReturns ?? 1)) return stop(state, run, 'Return limit reached', true)
     if (!run.handoff) return stop(state, run, 'Missing rejection evidence', true)
     next = steps.findIndex(s => s.status === stage.onRejected) + 1
@@ -2114,12 +2304,13 @@ export const endableFlows = ['starting','queued','running','advancing','waiting-
  * Ends the flow of a task whose pull requests are all merged: `closed` now, `marked` to end with the stage an agent is
  * working on, or `kept` blocked when strict evidence is owed. False when there is nothing to do.
  */
-export async function closeMergedFlow({state,task,attemptId}) {
+export async function closeMergedFlow({state,task,attemptId,relaunched}) {
   if (!name(task)) throw Error('Invalid flow task')
   return withTaskClaim(state,task,async () => {
     const run = await read(file(state,task))
+    // `relaunched` is the relaunch the caller saw. A later one is a person asking again, also while neither has a job.
     if (run?.task !== task || (run.jobId ?? null) !== (attemptId ?? null) || !endableFlows.includes(run.status) ||
-        run.reason?.startsWith(mergedOutsideReason)) return false
+        (run.relaunch?.at ?? null) !== (relaunched ?? null) || run.reason?.startsWith(mergedOutsideReason)) return false
     if (usesDagu(run)) requireService(state,run)
     try { await requireStopped(state,run) }
     catch {
@@ -2141,17 +2332,20 @@ async function deferDagu(state,run,reason) {
   return view(run)
 }
 
-async function daguConflict(state,run) {
+// `cause` is the message of a dagu_conflict. Those are fixed texts: nothing Dagu or the connection sent is in them.
+async function daguConflict(state,run,cause) {
   run.dagu = {...run.dagu,status:'conflict'}
-  return stop(state,run,'Dagu workflow state conflicts with Crew.')
+  return stop(state,run,'Dagu workflow state conflicts with Crew.',false,cause)
 }
 
 async function reconcileDagu(state,run,{freshEvidence = false} = {}) {
   const {task,steps,step,dagu} = run
   const {kind,jobId,expectedStatus} = dagu?.pending ?? {}
   const start = kind === 'start'
+  // A relaunch starts its new Dagu run at the stage the person chose.
+  const from = dagu?.pending?.from ?? 1
   if (run.engine !== 'dagu' || !daguKinds.includes(kind) || typeof expectedStatus !== 'string' ||
-      (start ? run.status !== 'starting' || dagu.status !== 'starting' || step !== 1 || run.jobId || jobId :
+      (start ? run.status !== 'starting' || dagu.status !== 'starting' || step !== from || run.jobId || jobId :
         run.status !== 'advancing' || dagu.status !== 'waiting' || !uuidPattern.test(jobId) || jobId !== run.jobId ||
         expectedStatus !== steps[step-1].status))
     return daguConflict(state,run)
@@ -2165,7 +2359,8 @@ async function reconcileDagu(state,run,{freshEvidence = false} = {}) {
     if (error.code === 'dagu_service') return stop(state,run,error.message)
     if (error.code === 'unavailable') return deferDagu(state,run,error.pending ?
       'Dagu is reaching the next checkpoint.' : daguUnavailable)
-    return daguConflict(state,run)
+    // Any other error may carry paths or response text, so only a conflict's own message is kept.
+    return daguConflict(state,run,error.code === 'dagu_conflict' ? error.message : undefined)
   }
   const {status,step:next,stepId,iteration} = remote ?? {}
   if (!Number.isSafeInteger(iteration) || iteration < 0) return daguConflict(state,run)
@@ -2183,7 +2378,7 @@ async function reconcileDagu(state,run,{freshEvidence = false} = {}) {
     return completeRun(state,run)
   }
   if (status !== 'waiting' || !Number.isInteger(next) || !steps[next-1] || stepId !== 'stage_' + next ||
-      (start ? next !== 1 : kind === 'complete' ? next !== step+1 :
+      (start ? next !== from : kind === 'complete' ? next !== step+1 :
         next >= step || steps[next-1].status !== steps[step-1].onRejected))
     return daguConflict(state,run)
   try {
@@ -2337,7 +2532,7 @@ async function advanceCiWait(state,task,now,ensureDagu) {
     if (error.code !== 'dagu_conflict') return
     return withTaskClaim(state,task,async () => {
       const run = await ciWaitingRun(state,task)
-      if (run && JSON.stringify(run) === JSON.stringify(claimed)) await daguConflict(state,run)
+      if (run && JSON.stringify(run) === JSON.stringify(claimed)) await daguConflict(state,run,error.message)
     })
   }
   return withTaskClaim(state,task,async () => {
@@ -2410,6 +2605,18 @@ export async function advanceFlows(state, ensureDagu) {
         else if (resumed(run)) await deferDagu(state,run,'')
       }).catch(error => { if (error.code !== 'busy') throw error })
       if (foreign(snapshot)) continue
+    }
+    // A stop that could not be completed, also one a server restart interrupted, goes on until it is proven.
+    if (snapshot?.status === 'stopping') {
+      if (ensureDagu && snapshot.engine === 'dagu' && validDaguIdentity(snapshot.dagu)) {
+        await ensureDagu()
+        ensureDagu = undefined
+      }
+      await withTaskClaim(state, task, async () => {
+        const run = await read(file(state,task))
+        if (run?.status === 'stopping') await settleStop(state,run)
+      }).catch(error => { if (error.code !== 'busy') console.error('Crew: stop reconciliation deferred') })
+      continue
     }
     // After a restart even an approval or a manual retry needs the original
     // Dagu run. Templates, historical runs and independent timers do not.

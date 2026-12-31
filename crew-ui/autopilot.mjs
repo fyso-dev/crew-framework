@@ -11,6 +11,7 @@ import {promisify} from 'node:util'
 import {ghActivity,mergePass,mergePreview} from './autopilot-merge.mjs'
 import {linkParts,refs,unclear,unclearStep} from './autopilot-parts.mjs'
 import {agentAtWork,closeMergedFlow,discardFlow,endableFlows,mergedOutsideReason,noteLine,retryFlow,startFlow} from './flows.mjs'
+import { halted } from './flow-stop.mjs'
 import {withTaskClaim} from './flow-policy.mjs'
 import {applyOutcome} from './human-action-apply.mjs'
 import {readEntries} from './human-action-store.mjs'
@@ -434,10 +435,12 @@ export const roundOf = (task,key) => task === key ? 1 : task.startsWith(key + '-
 export const flowFor = (flows,key) => flows.filter(run => roundOf(run.task,key)).sort((a,b) => roundOf(b.task,key) - roundOf(a.task,key))[0]
 /**
  * How often a person acted on the flows of a task: on the Crew page, or through an operator turn recorded as attended.
- * A supervisor's signature, a scheduled or delegated turn, or a record that does not say, is not a person.
+ * A supervisor's signature, a scheduled or delegated turn, or a record that does not say, is not a person. Nor does a
+ * stop count: it asks for nothing to go on, and releases no card held in Blocked. The relaunch after it does.
  */
 const personActs = (flows,key) => flows.filter(run => roundOf(run.task,key)).flatMap(run => run.timeline ?? [])
-  .filter(event => event.attended === true || ['ui','local-ui'].includes(event.source)).length
+  .filter(event => !['stop-requested','stopped'].includes(event.event) &&
+    (event.attended === true || ['ui','local-ui'].includes(event.source))).length
 /** What is kept with a request to tell later that a person moved the task's flow on, or replaced it. */
 function flowMark(flows,key) {
   const run = flowFor(flows,key)
@@ -446,7 +449,7 @@ function flowMark(flows,key) {
 /** The request a flow that stands still for a person makes, or nothing. */
 const flowAsks = run => run.status === 'approval' ? ['Hay una aprobación pendiente.','Decide la aprobación de la tarea ' + run.task + ' en la vista Flujos de Crew.'] :
   run.status === 'waiting-human' ? ['El diseño espera tu respuesta.','Responde en la tarea ' + run.task + ' en Crew.'] : undefined
-const idle = ['completed','discarded','blocked','approval','waiting-human']
+const idle = ['completed','discarded','blocked','approval','waiting-human','stopped']
 export const isActive = run => Boolean(run) && !idle.includes(run.status)
 // A flow whose checks have answered goes on next, so it counts as working; one still waiting does not.
 const working = run => isActive(run) && (run.status !== 'waiting-ci' || Boolean(run.ciWait?.result))
@@ -719,6 +722,8 @@ function skipReason({config,unit,pulls,flows,memory}) {
   if (!takeableUnit(config,unit,unit.card.status,run,memory)) return 'fuera de la cola (' + (unit.card.status || 'sin estado') + ')'
   const held = heldBy(config,unit.cards)
   if (held) return held
+  // A person stopped it: nothing restarts, retries or unblocks it until they relaunch it.
+  if (halted(run)) return 'detenida'
   if (isActive(run)) return run.status === 'waiting-ci' ? 'esperando los checks' : 'su flujo está en marcha'
   if (!unfinishedTask(unit,memory,run) && !leftOpen(unit,memory) &&
       (closed(unit.card) || !unit.targets.length && unit.prs.some(item => item.state === 'MERGED')))
@@ -765,7 +770,7 @@ function upkeep({config,unit,pulls,flows,memory}) {
   const broken = reads.find(item => item.pr?.mergeable === 'CONFLICTING') ?? reads.find(item => item.pr?.checks === 'failing')
   const named = () => reads.length > 1 ? 'el PR ' + refOf(broken) : 'el PR'
   const target = card => {
-    if (card.execution || frozen.includes(card.status)) return []
+    if (card.execution || frozen.includes(card.status) || halted(run)) return []
     // Its issue may be closed by the pull request already merged while another is still open.
     if (closed(card) && !(card.type === 'issue' && half)) return [statuses.merged,'cerrada o mergeada']
     if (inQa(config,card.status)) return []
@@ -833,11 +838,25 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
   const units = buildUnits(board.cards,config)
   const byKey = new Map(units.map(unit => [unit.key,unit]))
   const {statuses} = config
-  const forget = (key,why) => {
-    delete memory.needs[key]; delete memory.blocks[key]; delete memory.totals[key]; delete memory.rework?.[key]
+  const startOver = key => {
+    delete memory.blocks[key]; delete memory.totals[key]; delete memory.rework?.[key]
     for (const counts of [memory.attempts,memory.mergeFails ?? {}])
       for (const id of Object.keys(counts)) if (id.startsWith(key + '@')) delete counts[id]
+  }
+  const forget = (key,why) => {
+    delete memory.needs[key]
+    startOver(key)
     note(memory,key + ': ' + why,now)
+  }
+  // A person's relaunch is their act: the attempt limits of the task start over, once. A request that waits for them
+  // is answered by it like by any other act on the flow.
+  for (const run of flows) {
+    const unit = run.relaunch && memory.relaunched?.[run.task] !== run.relaunch.at &&
+      units.find(item => roundOf(run.task,item.key))
+    if (!unit) continue
+    startOver(unit.key)
+    note(memory,unit.key + ': relanzada',now)
+    memory.relaunched = {...memory.relaunched,[run.task]:run.relaunch.at}
   }
 
   const leftOut = key => byKey.has(key) && excluded(config,byKey.get(key))
@@ -915,6 +934,13 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
       continue
     }
     if (excluded(config,unit)) continue
+    if (halted(run)) {
+      if (item.go !== 'flow') {
+        note(memory,key + ': está detenida: relánzala o descártala para seguir',now)
+        delete item.go
+      }
+      continue
+    }
     if (item.go === 'flow') {
       if (!run || run.status === 'discarded') continue
       // While the flow still stands for a person, or is blocked, the request stays and says why.
@@ -939,13 +965,13 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
     freed.add(key)
     const unit = byKey.get(key)
     const run = flowFor(flows,key)
-    const moves = !unit || excluded(config,unit) || Object.hasOwn(memory.needs,key) || held(unit) ? [] :
+    const moves = !unit || excluded(config,unit) || Object.hasOwn(memory.needs,key) || held(unit) || halted(run) ? [] :
       unit.cards.filter(card => returns(unit,run,card))
     if (!moves.length) {
       // Before the cards were back, the task was excluded, Execution was set or a person took one away: the request
       // returns, and still pending in the first two cases.
       const later = unit && (excluded(config,unit) || held(unit))
-      if (item.reason && unit && !Object.hasOwn(memory.needs,key) && (later || !goesOn(unit,run)))
+      if (item.reason && unit && !Object.hasOwn(memory.needs,key) && (later || halted(run) || !goesOn(unit,run)))
         memory.needs[key] = {...item,seen:Object.fromEntries(unit.cards.map(card => [card.itemId,card.status])),
           ...(later ? {go:'button'} : {})}
       delete memory.resume[key]
@@ -980,7 +1006,7 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
     if (!landed(config,unit,memory,run)) continue
     // Not done while one of its own is open where nothing can be worked on: a person is asked, as before a merge.
     const lost = homelessNeed(unit.found)
-    if (!lost) actions.push({type:'merged',key:unit.key,task:run.task,attemptId:run.jobId})
+    if (!lost) actions.push({type:'merged',key:unit.key,task:run.task,attemptId:run.jobId,relaunched:run.relaunch?.at})
     else if (!Object.hasOwn(memory.needs,unit.key)) actions.push(needs(unit,pulls,...lost))
   }
 
@@ -1112,7 +1138,7 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
       const reads = readsOf(unit,pulls)
       const run = flowFor(flows,unit.key)
       const held = reads.find(item => awaited(item.pr))
-      if (!held || !takeableUnit(config,unit,unit.card.status,run,memory) || excluded(config,unit) || Object.hasOwn(memory.needs,unit.key) ||
+      if (!held || halted(run) || !takeableUnit(config,unit,unit.card.status,run,memory) || excluded(config,unit) || Object.hasOwn(memory.needs,unit.key) ||
           (run?.status !== 'completed' && memory.waiting[unit.key] !== headOf(unit,pulls))) continue
       const reason = (held.pr.checks === 'pending' ? 'Esperando los checks de GitHub' : 'Esperando que GitHub calcule si hay conflictos') +
         (reads.length > 1 ? ' de ' + refOf(held) : '')
@@ -1120,7 +1146,7 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
     }
     for (const unit of units) {
       const run = flowFor(flows,unit.key)
-      if (list.has(unit.key) || excluded(config,unit) || Object.hasOwn(memory.needs,unit.key) || !run) continue
+      if (list.has(unit.key) || excluded(config,unit) || Object.hasOwn(memory.needs,unit.key) || !run || halted(run)) continue
       const aside = asideOf(unit)
       const reason = unsettled(memory,unit.key) ? 'Mergeado; todavía no se pudo leer cómo quedó el issue' : !unit.targets.length && aside.length && mergedOf(unit,memory).length && openIssue(unit) ?
         'Falta ' + refs(aside) + ', que está excluido: el issue sigue abierto' :
@@ -1136,7 +1162,9 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
    * copy of what is remembered. Each with what would be done with it.
    */
   function lineUp() {
-    const rest = flows.filter(run => !working(run)), copy = structuredClone(memory)
+    // A stopping one stays, as stopped: it is not work that starts once this ends.
+    const rest = flows.filter(run => !working(run) || halted(run)).map(run => halted(run) ? {...run,status:'stopped'} : run)
+    const copy = structuredClone(memory)
     copy.owned = {...known.owned}
     const asked = new Set(actions.filter(action => action.type === 'needs').map(action => action.key))
     const eligible = later.filter(unit => unit.key !== view.now?.task && !asked.has(unit.key) &&
@@ -1182,7 +1210,7 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
 function stranded({config,unit,pulls,flows,memory,status}) {
   const run = flowFor(flows,unit.key)
   if (excluded(config,unit) || unsettled(memory,unit.key) || Object.hasOwn(memory.needs,unit.key) || isActive(run) ||
-      !unfinishedTask(unit,memory,run) || handsOff(config,unit,run)) return ''
+      halted(run) || !unfinishedTask(unit,memory,run) || handsOff(config,unit,run)) return ''
   // Only what is excluded is left: it is waited for.
   if (!unit.targets.length && asideOf(unit).length) return ''
   // An open card a person moved stays where they put it until something about the task changes.
@@ -1371,12 +1399,18 @@ export async function agentBusy(state,task) {
 
 // --- Doing -----------------------------------------------------------------------------------------------------------
 
+// Is the flow still blocked on the attempt the job was asked for? A person may have stopped, relaunched or discarded it.
+const stillBlocked = (flows,key,attemptId) => {
+  const run = flowFor(flows,key)
+  return run?.status === 'blocked' && run.jobId === attemptId
+}
+
 /** What the unblock job is told. Only while this pass's request stands and the owner keeps the autopilot on. */
 export async function unblockContext({state,key}) {
   if (!(await readSwitch(state)).enabled) fail('El piloto automático está apagado.')
   const memory = await readMemory(state)
   const job = memory.current?.key === key && memory.current.job
-  if (!job) fail('El piloto automático ya no espera este trabajo.')
+  if (!job || !stillBlocked(await readFlows(state),key,job.attemptId)) fail('El piloto automático ya no espera este trabajo.')
   return {commands:job.commands,data:job.data,note:(await readConfig(state))?.note ?? ''}
 }
 
@@ -1469,6 +1503,8 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
         const unit = buildUnits(cache.board.cards,config).find(item => item.key === key)
         // The whole task, such as for its pull request in an excluded repository.
         if (config.exclude.includes(key) || config.exclude.includes(issue?.repo + '#*') || unit && excluded(config,unit)) continue
+        // Nothing is moved or said about a task whose flow a person stopped.
+        if (await stoppedNow(key)) continue
         await settle(memory,config,key,save)
         await save()
       }
@@ -1517,6 +1553,8 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
   }
 
   // Telling GitHub that a person is needed. It is tried again until it works; the comment is found by its mark.
+  const stoppedNow = async key => halted(flowFor(await readFlows(state),key))
+
   async function settle(memory,config,key,save) {
     const item = memory.needs[key]
     for (const target of item.cards) if (!config.frozen.includes(target.from) && !inQa(config,target.from) &&
@@ -1532,6 +1570,13 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
   async function apply(action,{config,memory,save}) {
     const {key} = action
     const log = text => note(memory,key + ': ' + text,now())
+    // A person stopped the flow since this was decided. A move they asked for still happens.
+    if (!action.resume && await stoppedNow(key)) {
+      cache.at = 0
+      log('la detuvieron, no se hace nada')
+      if (memory.view) memory.view.now = null
+      return
+    }
     if (action.type === 'move') {
       if (await move(memory,action.itemId,action.from,action.to)) {
         if (action.to === config.statuses.dev) memory.owned[key] = true
@@ -1543,7 +1588,7 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
     }
     if (action.type === 'merged') {
       try {
-        const done = await api.closeMergedFlow({state,task:action.task,attemptId:action.attemptId})
+        const done = await api.closeMergedFlow({state,task:action.task,attemptId:action.attemptId,relaunched:action.relaunched})
         if (!done) return
         log('su PR ya está mergeado: ' + (done === 'marked' ? 'el flujo termina al acabar la etapa' :
           done === 'kept' ? 'el flujo se detiene, faltan sus pruebas' : 'el flujo se cierra'))
@@ -1608,10 +1653,13 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
       } else if (action.type === 'unblock') {
         memory.current.job = {id:null,attemptId:action.attemptId,commands:action.commands,data:action.data,proposals:action.proposals}
         await save()
-        const job = await withTaskClaim(state,':reserve',async () => {
-          if ((await readFlows(state)).some(agentAtWork)) throw Object.assign(Error('Another flow is working'),{code:'busy',turn:true})
+        // Under the claim of the task too: a person's stop is seen here, or comes once the job exists and ends it.
+        const job = await withTaskClaim(state,':reserve',() => withTaskClaim(state,action.task,async () => {
+          const flows = await readFlows(state)
+          if (flows.some(agentAtWork) || !stillBlocked(flows,key,action.attemptId))
+            throw Object.assign(Error('Another flow is working'),{code:'busy',turn:true})
           return api.submitJob({...options,text:'Piloto automático: destraba la tarea ' + key + '.',scope:'thread',autopilot:key,queueOnly:true})
-        })
+        })).catch(error => { if (error.code === 'busy') error.turn = true; throw error })
         memory.current.job.id = job.id
         log('un agente intenta destrabarla')
       }
@@ -1731,7 +1779,8 @@ export async function dryRun({workspace,state = join(workspace,'.crew'),config,g
   } else lines.push('', 'Merge: desactivado.')
   if (active.length) {
     // The same board with the active flow gone, to see what would be taken next.
-    const later = decide({...input,flows:flows.filter(run => !working(run)),memory:structuredClone(memory)})
+    const later = decide({...input,flows:flows.filter(run => !working(run) || halted(run))
+      .map(run => halted(run) ? {...run,status:'stopped'} : run),memory:structuredClone(memory)})
     lines.push('', 'Cuando termine el flujo en marcha (si todo lo demás sigue igual):',
       ...later.actions.filter(action => action.type !== 'move').map(action => '  - ' + describe(action)))
   }

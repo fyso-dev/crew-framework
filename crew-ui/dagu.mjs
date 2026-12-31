@@ -131,10 +131,30 @@ function matchesStage(step, expected) {
     (rewindTo ? humanTask.pushBack?.rewindTo === rewindTo && receiptForm(humanTask.pushBack.form) : !humanTask.pushBack)
 }
 
+// Dagu 2.25.2 resumes a queued run through a new attempt whose status file is empty for a few milliseconds, and answers
+// 404 for a run that exists. A run is missing only once the 404 has repeated through these waits. Tests shorten them.
+export const missingRunWaits = [100, 250, 500, 1000]
+
+async function readEstablishedRun(connection, path) {
+  const read = () => request(connection, path, {allow:[404]})
+  let response = await read()
+  for (const wait of missingRunWaits) {
+    if (response !== allowedError) break
+    await delay(wait)
+    response = await read()
+  }
+  return response
+}
+
+// `allowMissing` is for a start, which may not have created the run yet: its 404 is returned at once, as null.
 async function inspect(context, allowMissing = false) {
   const {connection, path, dagu, definition} = context
-  const response = await request(connection, path, {allow:allowMissing ? [404] : []})
-  if (response === allowedError) return null
+  const response = allowMissing ? await request(connection, path, {allow:[404]}) :
+    await readEstablishedRun(connection, path)
+  if (response === allowedError) {
+    if (allowMissing) return null
+    throw conflict('Dagu no longer has the run')
+  }
   const details = response?.dagRunDetails
   if (details?.name !== dagu.name || details?.dagRunId !== dagu.runId)
     throw conflict('Dagu run identity does not match')
@@ -211,8 +231,10 @@ async function poll(context, snapshot, select, allowMissing = false) {
 }
 
 async function start(context) {
-  const {connection, dagu, definition, source} = context
-  if (dagu.status !== 'starting' || source.id !== definition.steps[0].id)
+  const {connection, path, dagu, definition, source} = context
+  // A relaunch starts at a later stage: `from`.
+  const from = dagu.pending.from ?? 1
+  if (dagu.status !== 'starting' || source.id !== definition.steps[from - 1]?.id)
     throw conflict('Dagu start intent does not match the flow')
   let snapshot = await inspect(context, true)
   if (!snapshot) {
@@ -222,11 +244,19 @@ async function start(context) {
     if (response !== allowedError && response?.dagRunId !== dagu.runId) throw conflict('Dagu started a different run')
     snapshot = undefined
   }
-  return poll(context, snapshot, ({checkpoint}) => {
-    if (checkpoint && (checkpoint.stepId !== source.id || checkpoint.iteration !== 0))
+  const reached = ({checkpoint}) => {
+    if (checkpoint && (!(checkpoint.step <= from) || checkpoint.iteration !== 0))
       throw conflict('Dagu start did not reach the first checkpoint')
     return checkpoint
-  }, true)
+  }
+  let checkpoint = await poll(context, snapshot, reached, true)
+  // The earlier checkpoints of the new run are completed, which executes nothing. Safe to repeat after a failure.
+  while (checkpoint.step < from) {
+    const {stepId} = checkpoint
+    await request(connection, `${path}/human-tasks/${stepId}/complete`, {body:{receipt:dagu.runId}, allow:[400, 409]})
+    checkpoint = await poll(context, undefined, next => next.checkpoint?.stepId === stepId ? null : reached(next))
+  }
+  return checkpoint
 }
 
 async function transition(context, intent) {
@@ -306,7 +336,7 @@ export async function endDagu(state, run) {
   const receipt = run.jobId ?? dagu.runId
   const dequeue = () => request(connection, `${path}/dequeue`, {allow:[400, 404, 409], empty:true})
   for (let attempt = 0; attempt < 60; attempt++) {
-    const response = await request(connection, path, {allow:[404]})
+    const response = await readEstablishedRun(connection, path)
     if (response === allowedError) return
     const details = response?.dagRunDetails
     if (details?.name !== dagu.name || details?.dagRunId !== dagu.runId)

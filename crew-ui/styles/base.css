@@ -144,6 +144,15 @@ nav { display:flex; flex-direction:column; gap:2px; }
 .flow-approval textarea { width:100%; display:block; resize:vertical; padding:8px 12px; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); }
 .flow-approval button { margin:8px 8px 0 0; }
 .flow-approval [role=status] { display:block; margin-top:4px; font-size:13px; }
+.flow-halt { display:grid; gap:8px; margin:8px 0; min-width:0; }
+.flow-halt-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.flow-halt-form { display:grid; gap:8px; justify-items:start; max-width:80ch; }
+.flow-halt-form label { display:grid; gap:4px; width:100%; min-width:0; font-size:13px; }
+.flow-halt-form textarea { width:100%; resize:vertical; padding:8px 12px; border:1px solid var(--fy-line-2); border-radius:var(--fy-r2); }
+.flow-halt-form select { max-width:100%; }
+.flow-halt-status { margin:0; font-size:13px; }
+.flow-halt-status:empty { position:absolute; }
+.flow-halt-earlier { white-space:pre-wrap; overflow-wrap:anywhere; unicode-bidi:plaintext; }
 .flow-factory { margin:8px 0; padding:12px; border:1px solid var(--fy-line); border-radius:var(--fy-r4); overflow-wrap:anywhere; }
 .flow-factory :is(h4,h5,p,ul) { margin:0; }
 .flow-factory h5 { margin-top:8px; font-size:13px; }
