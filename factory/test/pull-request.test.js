@@ -299,3 +299,166 @@ test('an interrupted publication is resumed from the remote without losing or re
     })
   }
 })
+
+// Writes an allowed file the first time it runs, and waits while hold-check exists.
+const writingCheck = `
+const { appendFileSync, existsSync, writeFileSync } = require('node:fs')
+const dir = process.env.FLOW_TEST
+if (!existsSync(dir + '/written')) {
+  writeFileSync(dir + '/written', '')
+  writeFileSync('app.txt', 'written by a check')
+}
+appendFileSync(dir + '/checks.log', 'x')
+const wait = () => existsSync(dir + '/hold-check') && setTimeout(wait, 20)
+wait()
+`
+
+async function pausedDuringCheck(t, arrange) {
+  const f = pullRequestFixture(t)
+  arrange?.(f)
+  f.mark('hold-check')
+  const child = f.start('request', f.config, 'pr', '--pull-request', '7')
+  await f.until(() => f.checksRun() === 1, child)
+  assert.equal(f.crew('pause', 'pr').status, 0)
+  await child.exited
+  assert.equal(f.state().phase, 'paused', child.output)
+  f.unmark('hold-check')
+  return f
+}
+
+// What Crew must do with content that no worker wrote: keep it, and neither judge nor publish it.
+function refusesTheWorktree(f, head, content) {
+  for (let resume = 0; resume < 2; resume++) {
+    const result = f.crew('resume', 'pr')
+    assert.equal(result.status, 1, result.stdout + result.stderr)
+    const { phase, outcome, workspace } = f.state()
+    assert.deepEqual([phase, outcome.reason], ['paused', 'pr-worktree-changed'])
+    assert.match(outcome.message, /app\.txt[^]*Descarta/)
+    assert.equal(readFileSync(join(workspace.cwd, 'app.txt'), 'utf8'), content)
+  }
+  assert.deepEqual(f.agents(), [])
+  assert.equal(f.pushes(), 0)
+  assert.equal(f.head(), head)
+  assert.equal(f.row().action, 'resume')
+  assert.match(f.crew('approve', 'pr').stderr, /plan pendiente/)
+}
+
+const discard = f => f.git('-C', f.state().workspace.cwd, 'checkout', '--', 'app.txt')
+
+test('until the first worker, only the head of the pull request is judged or published', async t => {
+  await t.test('a check wrote a file before the run was paused', async t => {
+    const f = await pausedDuringCheck(t, f => writeFileSync(join(f.temp, 'check.js'), writingCheck))
+    const head = f.head()
+    refusesTheWorktree(f, head, 'written by a check')
+    discard(f)
+    const resumed = f.crew('resume', 'pr')
+    assert.equal(resumed.status, 0, resumed.stdout + resumed.stderr)
+    assert.equal(f.row().pullRequest.validated, head)
+    assert.equal(f.pushes(), 0)
+  })
+
+  await t.test('a hand edit while paused, and the fix that a rejection then asks for can be approved', async t => {
+    const f = await pausedDuringCheck(t)
+    const head = f.head()
+    f.script({ work: { arreglo: ['fixed'] }, review: rejected })
+    writeFileSync(join(f.state().workspace.cwd, 'app.txt'), 'edited by hand')
+    refusesTheWorktree(f, head, 'edited by hand')
+    discard(f)
+    assert.equal(f.crew('resume', 'pr').status, 0)
+    assert.equal(f.state().phase, 'awaiting-approval')
+    const approved = approve(f)
+    assert.equal(approved.status, 0, approved.stdout + approved.stderr)
+    assert.equal(f.remoteGit('show', f.head() + ':app.txt'), 'fixed')
+  })
+})
+
+// The state says a change exists that the records do not explain.
+test('a change is never published for a run without a worker', t => {
+  const f = fixable(t)
+  const head = f.head()
+  const hook = join(f.root, '.git/hooks/pre-push')
+  writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+  approve(f)
+  rmSync(hook)
+  const statePath = join(f.root, '.git/crew-runs/pr/state.json')
+  const state = f.state()
+  delete state.workerAttempts
+  writeFileSync(statePath, JSON.stringify(state))
+  const retried = f.crew('publish', 'pr')
+  assert.equal(retried.status, 1, retried.stdout + retried.stderr)
+  assert.match(f.state().publication.reason, /ningún worker/)
+  assert.equal(f.head(), head)
+})
+
+// Heads that stay on the branch for a long time, where Crew never pushes.
+const longLived = [
+  ['master', /master/, f => {
+    f.authorGit('push', '-q', 'origin', 'HEAD:refs/heads/master')
+    f.github({ head: { ref: 'master' } })
+  }],
+  ['the default branch', /rama por defecto/, f => writeFileSync(join(f.temp, 'default-branch'), branch)],
+  ['protected on GitHub', /protegida/, f => f.mark('protected')],
+  ['matching a protected prefix', /protectedBranches/, undefined, ['develop', 'feature/*']],
+  ['named as protected', /protectedBranches/, undefined, [branch]],
+  ['whose protection cannot be read', /protegida/, f => f.mark('fail-branches')],
+]
+
+test('push true never takes a long-lived branch, and without push it is still validated', async t => {
+  for (const [name, message, arrange, protectedBranches] of longLived) {
+    await t.test(name, t => {
+      for (const push of [true, false]) {
+        const f = pullRequestFixture(t, {
+          policy: policy => {
+            Object.assign(policy.pullRequest, { push, ...(protectedBranches && { protectedBranches }) })
+            // A branch without a ticket key needs a title that does not ask for one.
+            policy.pullRequest.commitTitle = 'Address review findings'
+          },
+        })
+        arrange?.(f)
+        const result = f.request()
+        if (push) {
+          assert.equal(result.status, 1, name)
+          assert.match(result.stderr, message)
+          assert.equal(f.git('worktree', 'list').split('\n').length, 1)
+          assert.deepEqual(f.agents(), [])
+        } else {
+          assert.equal(result.status, 0, result.stdout + result.stderr)
+          assert.ok(f.row().pullRequest.validated)
+        }
+      }
+    })
+  }
+})
+
+test('a branch that became protected, or whose protection cannot be read, is not pushed to', async t => {
+  for (const marker of ['protected', 'fail-branches']) {
+    await t.test(marker, t => {
+      const f = fixable(t)
+      const head = f.head()
+      f.mark(marker)
+      approve(f)
+      assert.equal(f.head(), head)
+      assert.equal(f.pushes(), 0)
+      assert.equal(f.row().status, 'blocked')
+      assert.match(f.row().reason, /protegida/)
+    })
+  }
+})
+
+// Git alone would accept both: the commit descends from an older head, and a deleted branch can be created.
+test('a branch rewound or deleted after the last check is not written by the push', async t => {
+  for (const name of ['rewound', 'deleted']) {
+    await t.test(name, t => {
+      const f = fixable(t)
+      const older = f.git('rev-parse', 'HEAD')
+      const ref = 'refs/heads/' + branch
+      writeFileSync(join(f.temp, 'before-push'),
+        JSON.stringify(name === 'rewound' ? ['update-ref', ref, older] : ['update-ref', '-d', ref]))
+      approve(f)
+      assert.equal(f.remoteGit('for-each-ref', '--format=%(objectname)', ref), name === 'rewound' ? older : '')
+      assert.equal(f.pushes(), 1)
+      assert.equal(f.row().status, 'blocked')
+      assert.match(f.row().reason, /No se sobrescribió/)
+    })
+  }
+})

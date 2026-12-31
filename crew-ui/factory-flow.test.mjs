@@ -402,3 +402,12 @@ test('a Factory stage blocks with the reason when the pull request cannot end va
     assert.deepEqual(await p.directory(),before,name)
   }
 })
+
+// Any other stage runs on the ticket directory, without the pull request, and could publish from it.
+test('a pull request starts only a flow whose one stage is Factory', async t => {
+  for (const steps of [[dev,{status:'review',agent:'reviewer',onRejected:'dev'}],[{status:'dev',agent:'developer'}]]) {
+    const p = await pullRequestProject(t,{steps})
+    await assert.rejects(p.start(),/Flow "delivery".*exactly one stage.*factory/,JSON.stringify(steps))
+    assert.deepEqual(await flowViews(p.state),[])
+  }
+})

@@ -82,6 +82,15 @@ test('native Factory start creates the ticket worktree once and pins the reposit
   factory.repositories.core = {...factory.repositories.core,pullRequest:{task:{scope:{allow:['src/**'],protected:['package.json']},
     checks:[['true']],pullRequest:pullRequestPolicy(),workflow:{maxAttempts:3,flow:validation()}}}}
   await writeFile(join(state,'factory.json'),JSON.stringify(factory))
+  // The flow of the project can have more stages, also when it is the default one.
+  await writeFile(join(state,'flows.json'),JSON.stringify({bugfix:{steps:[{status:'dev',agent:'developer',engine:'factory'}],after:[]},
+    full:{steps:[{status:'dev',agent:'developer',engine:'factory'},{status:'review',agent:'developer'}],after:[]}}))
+  for (const selected of [['--flow','full'],[]]) {
+    await writeFile(join(state,'factory.json'),JSON.stringify({...factory,defaultFlow:'full'}))
+    await assert.rejects(crew(workspace,'start','ETP-1235','--repo','core','--pull-request','7',...selected),/Flow "full"/)
+  }
+  assert.equal(await readFile(join(workspace,'invocations'),'utf8'),ticket + '\n','no worktree for a flow that cannot validate')
+  await writeFile(join(state,'factory.json'),JSON.stringify({...factory,defaultFlow:'bugfix'}))
   const validating = JSON.parse((await crew(workspace,'start','--json','ETP-1235','--repo','core','--pull-request','7')).stdout)
   assert.equal(validating.pullRequest,7)
   assert.equal(validating.factoryRepository,'core')

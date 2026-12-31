@@ -22,8 +22,13 @@ const args = process.argv.slice(2)
 const repo = { full_name: 'owner/repo' }
 fs.appendFileSync(dir + '/github-calls', args.at(-1) + '\n')
 if (args[0] !== 'api' || !args.includes('github.com') || !args.includes('GET') || fs.existsSync(dir + '/fail-github')) process.exit(1)
+const prefix = 'repos/owner/repo/branches/'
 if (args.at(-1) === 'repos/owner/repo') {
-  console.log(JSON.stringify({ ...repo, default_branch: 'main' }))
+  const named = fs.existsSync(dir + '/default-branch') && fs.readFileSync(dir + '/default-branch', 'utf8')
+  console.log(JSON.stringify({ ...repo, default_branch: named || 'main' }))
+} else if (args.at(-1).startsWith(prefix) && !fs.existsSync(dir + '/fail-branches')) {
+  const name = decodeURIComponent(args.at(-1).slice(prefix.length))
+  console.log(JSON.stringify({ name, protected: fs.existsSync(dir + '/protected') }))
 } else if (args.at(-1) === 'repos/owner/repo/pulls/7') {
   const change = JSON.parse(fs.readFileSync(dir + '/pr.json'))
   const remote = ref => execFileSync('git', ['-C', dir + '/remote', 'rev-parse', 'refs/heads/' + ref], { encoding: 'utf8' }).trim()
@@ -43,7 +48,13 @@ const args = process.argv.slice(2)
 const match = /^(git-upload-pack|git-receive-pack) '\/?owner\/repo\.git'$/.exec(args.at(-1))
 if (!match || !args.includes('git@github.com')) process.exit(1)
 const dir = process.env.FLOW_TEST
-if (match[1] === 'git-receive-pack') fs.appendFileSync(dir + '/pushes', 'push\n')
+if (match[1] === 'git-receive-pack') {
+  fs.appendFileSync(dir + '/pushes', 'push\n')
+  // The author changes the branch just as the push connects, after every check of Crew.
+  if (fs.existsSync(dir + '/before-push')) {
+    spawnSync('git', ['-C', dir + '/remote', ...JSON.parse(fs.readFileSync(dir + '/before-push'))])
+  }
+}
 process.exit(spawnSync(match[1], [dir + '/remote'], { stdio: 'inherit' }).status ?? 1)
 `
 

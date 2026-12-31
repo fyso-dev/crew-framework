@@ -41,6 +41,7 @@ export const pauseReasons = {
   'pr-out-of-scope': 'La corrección está fuera de los archivos que se pueden editar',
   'pr-changed': 'El PR cambió, se cerró o se mergeó durante la validación',
   'pr-unavailable': 'No se pudo leer el PR en GitHub',
+  'pr-worktree-changed': 'El worktree de la validación tiene cambios que no hizo ningún worker',
 }
 const validAttempt = attempt => Number.isSafeInteger(attempt) && attempt > 0
 

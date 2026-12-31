@@ -216,16 +216,19 @@ Factory puede validar un PR abierto y, con un plan aprobado, corregirlo en su pr
 | `push` | `false` por defecto: las correcciones aprobadas quedan en el worktree y en `crew patch`. |
 | `commitTitle` | Obligatorio con `push: true`. `{ticket}` se reemplaza por la primera clave `ABC-123` de la rama o del título; si no hay, el pedido no arranca. |
 | `criteria` | De 1 a 12 criterios de aceptación. |
+| `protectedBranches` | Opcional. Ramas donde no publicar: nombres exactos o terminados en `/*`, por ejemplo `["develop","epic/*"]`. |
 
 ```sh
 crew request politica.json revision-12 --pull-request 12
 ```
 
-El pedido no propone alcance. Lee el PR con `gh` y exige que esté abierto, que su rama sea del mismo repositorio (no un fork), que no sea la base ni la rama por defecto y que no tenga conflictos conocidos. Fija el `head`, el `mergeBase` y los archivos cambiados, y crea el worktree en la rama `crew/<id>` desde ese `head`, sin tocar tu rama ni tus worktrees. Un worker solo puede editar los archivos que el PR cambia y la política permite; un arreglo que necesite otro archivo lo decide una persona. El título y la descripción llegan a los roles como referencia y no cambian alcance, controles, flujo ni permisos.
+El pedido no propone alcance. Lee el PR con `gh` y exige que esté abierto, que su rama sea del mismo repositorio (no un fork), que no sea la base y que no tenga conflictos conocidos. Crew nunca publica en una rama permanente: con `push: true` también rechaza `main`, `master`, la rama por defecto, una rama que GitHub informa como protegida, una que coincide con `protectedBranches` o una cuya protección no se puede leer, y lo vuelve a comprobar justo antes del envío. Con `push: false` esos PR se validan igual. Fija el `head`, el `mergeBase` y los archivos cambiados, y crea el worktree en la rama `crew/<id>` desde ese `head`, sin tocar tu rama ni tus worktrees. Un worker solo puede editar los archivos que el PR cambia y la política permite; un arreglo que necesite otro archivo lo decide una persona. El título y la descripción llegan a los roles como referencia y no cambian alcance, controles, flujo ni permisos.
 
 Los controles ejecutan código del PR en tu máquina. Por eso no se aceptan forks y el repositorio lo fija la política.
 
 Con un PR de origen cambian algunas reglas de los [flujos](#flujos-por-proyecto): la primera etapa es `checks` o `plan` incondicional; hay un solo `plan`, que puede ser condicional (`"when": "rejected"` con `next` a un `work` condicional) y ser el destino de `onRejected`; toda `review` necesita controles aprobados; y en `supervised` ningún `work` corre sin un plan aprobado. Un PR que pasa termina sin aprobación, worker ni commit. La revisión evalúa el PR completo, desde `mergeBase`. Si ningún hallazgo está en un archivo editable, pausa con `pr-out-of-scope` sin lanzar un worker.
+
+Hasta el primer worker, el worktree tiene que ser exactamente el `head` del PR. Si un control escribió un archivo o alguien lo editó durante una pausa, la ejecución se pausa con `pr-worktree-changed` sin lanzar, publicar ni pedir aprobación, y conserva el contenido: descartá esos cambios y usá `crew resume <id>`, o iniciá otra validación. Un rechazo sin worker no se retoma; con el PR corregido se valida de nuevo.
 
 Al final Factory vuelve a leer el PR. Si se cerró, se mergeó o cambió su `head` o su base, pausa con `pr-changed` y no publica; si no pudo leerlo, pausa con `pr-unavailable` y `crew resume` lo reintenta. Con correcciones y `push: true` repite los controles, respeta el hook previo al envío y avanza la rama con un solo commit cuyo único padre es el `head` validado. No reescribe la historia: si la rama se movió, incluso durante el envío, no la toca. La publicación se registra antes y después del envío, así que una interrupción no duplica ni pierde el commit; `crew publish <id>` la reintenta. `crew requests <id>` agrega `pullRequest.validated` (el SHA que quedó validado) y `pullRequest.pushed`.
 

@@ -41,12 +41,17 @@ Intención: [intent.md](intent.md). Se apoya en [flujos dinámicos](../dynamic-f
 | `push` | Opcional, `false` por defecto. Con `false`, las correcciones aprobadas quedan en el worktree y en `crew patch`. |
 | `commitTitle` | Obligatorio con `push: true`. Una línea de hasta 256 caracteres. `{ticket}` se reemplaza por la primera clave `ABC-123` de la rama o del título; si no hay, se rechaza al iniciar. |
 | `criteria` | Obligatorio. Criterios de aceptación, de 1 a 12. |
+| `protectedBranches` | Opcional. Ramas en las que Crew no publica: nombres exactos o terminados en `/*`, por ejemplo `["develop","epic/*"]`. |
 
 ### Inicio
 
 `crew request <política> <id> --pull-request <número> [--allow-auto]` crea el pedido. No llama al proponedor de alcance. Aparece en `crew requests` como cualquier otro, con `pullRequest: { number, url, head }`.
 
-Al iniciar, Factory lee el PR de GitHub y exige que esté abierto, que su rama sea del mismo repositorio, que no sea la rama base ni la rama por defecto y que no tenga conflictos conocidos con la base. Luego trae el commit exacto del head y el de la base, y fija en el contrato: número, URL, rama, base, `head`, `mergeBase` y archivos cambiados.
+Al iniciar, Factory lee el PR de GitHub y exige que esté abierto, que su rama sea del mismo repositorio, que no sea la rama base y que no tenga conflictos conocidos con la base.
+
+### Ramas permanentes
+
+Crew nunca publica en una rama que permanece. Con `push: true` se rechaza el PR si su rama es `main`, `master`, la rama por defecto, la base del PR, una que GitHub informa como protegida o una que coincide con `protectedBranches`. Se comprueba al iniciar y otra vez justo antes del envío. Si no se puede leer la protección, se rechaza. Con `push: false` esos PR se pueden validar. Luego trae el commit exacto del head y el de la base, y fija en el contrato: número, URL, rama, base, `head`, `mergeBase` y archivos cambiados.
 
 El worktree parte de `head`, en una rama local `crew/<id>`. No toca la rama ni los worktrees de la persona.
 
@@ -65,6 +70,12 @@ Cambian solo estas reglas de los flujos dinámicos, y solo con `task.pullRequest
 5. Sigue vigente que después de un `work` hacen falta `checks` y luego `review`.
 
 El plan de corrección recibe los hallazgos o el fallo. Se aprueba una vez: un segundo rechazo usa el mismo plan aprobado con los hallazgos nuevos.
+
+### El worktree antes del primer worker
+
+En todos los modos, hasta que se lanza el primer worker el worktree tiene que ser exactamente el `head` del PR. Se verifica al empezar cada etapa, al retomar y al terminar. Si difiere (un control escribió un archivo, o alguien lo editó durante una pausa), la ejecución se pausa con `pr-worktree-changed` sin lanzar nada, publicar nada ni pedir aprobación. Crew no borra ni restaura ese contenido: la persona descarta los cambios y retoma, o inicia otra validación. Por lo mismo, un rechazo sin worker (`flow-rejected`, `pr-out-of-scope`) no se retoma: con el PR corregido se valida de nuevo.
+
+Además, la publicación exige por sí misma que la ejecución haya lanzado un worker y, en `supervised`, que el plan tenga una aprobación registrada.
 
 ### Controles y revisión
 
@@ -90,7 +101,7 @@ La publicación se registra antes y después del envío. Una interrupción se re
 ### Integración con Crew (`crew-ui/`)
 
 - `.crew/factory.json` acepta `repositories.<nombre>.pullRequest.task`, con la política anterior. `task` sigue igual para el desarrollo.
-- Un flujo con una etapa `engine: "factory"` puede iniciarse sobre un PR: `crew start ETP-n --repo <nombre> --flow <flujo> --pull-request <número>`. El número queda fijado en la ejecución.
+- Un flujo cuya única etapa tiene `engine: "factory"` puede iniciarse sobre un PR (otras etapas correrían en el directorio del ticket, sin el PR, y podrían publicar desde ahí): `crew start ETP-n --repo <nombre> --flow <flujo> --pull-request <número>`. El número queda fijado en la ejecución.
 - La etapa pide a Factory el modo PR. No aplica cambios en el directorio del ticket y no necesita que esté limpio.
 - Con el plan de corrección pendiente, la página ofrece aprobar, rechazar y pausar como hoy. El resumen final dice «PR #N validado sin cambios», «PR #N corregido y publicado» o el motivo del bloqueo.
 - Los mensajes de la página usan español neutro.
@@ -99,7 +110,9 @@ La publicación se registra antes y después del envío. Una interrupción se re
 
 - Un PR correcto termina validado sin worker, commit, publicación ni aprobación.
 - Un PR con hallazgos queda esperando aprobación con el plan de corrección. Aprobado, se corrige, repite controles y revisión, y la rama remota avanza exactamente un commit con `head` como padre.
-- Si la rama remota se mueve en cualquier momento, incluso durante el envío, no se sobrescribe.
+- Si la rama remota se mueve en cualquier momento, incluso durante el envío, no se sobrescribe. Tampoco si se retrocede o se borra después de la última comprobación.
+- Nada que no haya escrito un worker se publica.
+- Con `push: true` no se publica en una rama permanente o protegida.
 - PR cerrado, desde un fork, con conflicto o de otro repositorio: se rechaza antes de crear el worktree.
 - Un worker no puede editar un archivo del PR que la política no permite.
 - El texto del PR no altera política, flujo ni alcance.

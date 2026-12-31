@@ -68,6 +68,25 @@ function candidateChanged(run) {
   return 1
 }
 
+// Until its first worker a validation judges the pull request as it is. Whatever
+// else is in the worktree stays there for the person to look at.
+export function pauseIfTouched({ state, store, log, logOutcome }) {
+  const { task, workspace, workerAttempts } = state
+  if (!task.pullRequest || workerAttempts) return false
+  const { files } = captureCandidate(workspace)
+  if (!files.length) return false
+  delete state.flow.candidate
+  store.save(state)
+  logOutcome(state, store, log, {
+    type: 'paused', reason: 'pr-worktree-changed', cwd: workspace.cwd,
+    // The page shows this message as it is, so it uses neutral Spanish.
+    message: 'El worktree tiene cambios que no hizo ningún worker: ' + files.slice(0, 10).join(', ') +
+      (files.length > 10 ? ' y otros' : '') + '. Crew no los revisa, publica ni borra. Descarta esos cambios en ' +
+      workspace.cwd + ' y usa crew resume ' + task.id + ', o inicia otra validación.',
+  })
+  return true
+}
+
 // The scope boundary as it stands now, for a recovery to compare against.
 const boundary = scope => ({ scopeBaseline: scope.fingerprint(), scopeAncestors: scope.ancestors() })
 
@@ -228,7 +247,10 @@ function reject(run, stage, expected, { check, review, repeated, failure, record
   const { cwd } = state.workspace
   run.logOutcome(state, store, log, {
     type: 'paused', reason, ...failure, cwd,
-    message: detail + ' Se requiere intervención. Worktree: ' + cwd,
+    message: detail + (pullRequest && !state.workerAttempts
+      // Editing the worktree does not help: only the head of the pull request is judged.
+      ? ' Se requiere intervención: con el PR corregido, inicia otra validación.'
+      : ' Se requiere intervención. Worktree: ' + cwd),
   })
   return 1
 }
@@ -303,6 +325,7 @@ function complete(run) {
     throw new Error('El flujo terminó sin una revisión aprobada del candidato controlado')
   }
   requireSameCandidate(checked, captureCandidate(state.workspace))
+  if (pauseIfTouched(run)) return 1
   if (task.pullRequest) {
     // What was reviewed has to be what would be merged, so the pull request is read again.
     let changed
@@ -402,6 +425,8 @@ export async function runFlow(context) {
       enterStage(state.flow, stage.id)
       context.store.save(state)
     }
+    // Before any stage: nothing is launched and no approval is asked over changes nobody made.
+    if (pauseIfTouched(run)) return 1
     if (stage.type !== 'plan') {
       // Nothing is written before a person approves the plan and the route. An
       // existing pull request is judged first, so only its work waits.

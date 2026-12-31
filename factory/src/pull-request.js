@@ -18,7 +18,8 @@ const fetchTimeout = 120_000
 const networkTimeout = 30_000
 const maxCriteria = 12
 const maxTitle = 256
-const policyFields = ['repository', 'push', 'commitTitle', 'criteria']
+const policyFields = ['repository', 'push', 'commitTitle', 'criteria', 'protectedBranches']
+const longLived = ['main', 'master']
 
 function fail(message) {
   throw new Error('pullRequest: ' + message)
@@ -31,7 +32,7 @@ export function validatePullRequestPolicy(value) {
   if (!isRecord(value)) fail('debe ser un objeto')
   const unknown = Object.keys(value).filter(key => !policyFields.includes(key))
   if (unknown.length) fail('campos desconocidos: ' + unknown.join(', '))
-  const { repository, push = false, commitTitle, criteria } = value
+  const { repository, push = false, commitTitle, criteria, protectedBranches } = value
   if (typeof repository !== 'string' || /\s/.test(repository) ||
       !/^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?\/[a-z\d_.-]{1,100}$/i.test(repository) ||
       ['/..', '/.'].some(suffix => repository.endsWith(suffix))) {
@@ -47,9 +48,14 @@ export function validatePullRequestPolicy(value) {
       !Array.from(criteria).every(criterion => typeof criterion === 'string' && criterion.trim())) {
     fail('criteria debe tener entre 1 y ' + maxCriteria + ' criterios no vacíos')
   }
+  if (protectedBranches !== undefined && (!Array.isArray(protectedBranches) || !Array.from(protectedBranches)
+    .every(pattern => typeof pattern === 'string' && validBranch(pattern.replace(/\/\*$/, ''))))) {
+    fail('protectedBranches debe listar nombres de rama, exactos o terminados en /*')
+  }
   return {
     repository, push, ...(commitTitle !== undefined && { commitTitle }),
     criteria: criteria.map(criterion => criterion.trim()),
+    ...(protectedBranches !== undefined && { protectedBranches: [...protectedBranches] }),
   }
 }
 
@@ -109,14 +115,44 @@ function fetchCommits(root, origin, branch, base, expected) {
   }
 }
 
-// Reads the pull request and refuses anything Crew must not check out or write to.
-export function readPullRequest(root, { repository }, number) {
-  const origin = pushOrigin(root, repository)
+// Crew only pushes to the short-lived branch of a pull request, never to one that
+// stays. When in doubt it does not push.
+function requireWritableBranch(root, { repository, protectedBranches = [] }, { branch, base }, defaultBranch) {
+  const refuse = reason => fail('con push: true no se publica en la rama ' + branch + ' porque ' + reason +
+    '. Con push: false se puede validar.')
+  if (longLived.includes(branch)) refuse('main y master son ramas permanentes')
+  if (branch === base) refuse('es la base del PR')
+  if (branch === defaultBranch) refuse('es la rama por defecto')
+  if (protectedBranches.some(pattern => pattern.endsWith('/*')
+    ? branch.startsWith(pattern.slice(0, -1)) : branch === pattern)) {
+    refuse('está en protectedBranches')
+  }
+  let remote
+  try {
+    remote = api(root, ['--method', 'GET', 'repos/' + repository + '/branches/' + encodeURIComponent(branch)])
+  } catch {
+    remote = undefined
+  }
+  if (remote?.name !== branch || typeof remote.protected !== 'boolean') refuse('no se pudo leer si está protegida en GitHub')
+  if (remote.protected) refuse('está protegida en GitHub')
+}
+
+function readRepository(root, repository) {
   const repo = api(root, ['--method', 'GET', 'repos/' + repository])
+  if (repo?.full_name?.toLowerCase() !== repository.toLowerCase() || !isLine(repo.default_branch)) {
+    fail('el repositorio de GitHub no coincide con la política')
+  }
+  return repo
+}
+
+// Reads the pull request and refuses anything Crew must not check out or write to.
+export function readPullRequest(root, policy, number) {
+  const { repository } = policy
+  const origin = pushOrigin(root, repository)
+  const repo = readRepository(root, repository)
   const pr = api(root, ['--method', 'GET', 'repos/' + repository + '/pulls/' + number])
   const url = 'https://github.com/' + repository.toLowerCase() + '/pull/' + number
   const same = value => value?.full_name?.toLowerCase() === repository.toLowerCase()
-  if (!same(repo) || !isLine(repo.default_branch)) fail('el repositorio de GitHub no coincide con la política')
   if (pr?.number !== number || pr.html_url?.toLowerCase() !== url || !same(pr.base?.repo)) {
     fail('GitHub no devolvió el PR #' + number + ' de ' + repository)
   }
@@ -125,8 +161,9 @@ export function readPullRequest(root, { repository }, number) {
   const branch = pr.head.ref
   const base = pr.base.ref
   if (!validBranch(branch) || !validBranch(base) || !objectId(pr.head.sha)) fail('GitHub devolvió una rama o un commit inválido')
-  if (branch === base || branch === repo.default_branch) fail('la rama del PR es la base o la rama por defecto')
+  if (branch === base) fail('la rama del PR es la base o la rama por defecto')
   if (pr.mergeable === false) fail('el PR #' + number + ' tiene conflictos con la base')
+  if (policy.push) requireWritableBranch(root, policy, { branch, base }, repo.default_branch)
   return {
     number, url, branch, base, ...fetchCommits(root, origin, branch, base, pr.head.sha),
     title: clean(pr.title), body: clean(pr.body),
@@ -194,6 +231,8 @@ export function pullRequestChange(root, { repository, source }) {
 // review, and that a person approved whatever a worker wrote in supervised mode.
 function requireApproval(history, { task, outcome, lastReview, workerAttempts, plan }) {
   const { candidate } = outcome
+  // Before its first worker the worktree is the pull request: any change there was made by nobody Crew knows.
+  if (!workerAttempts) fail('la ejecución no lanzó ningún worker, así que no tiene un cambio para publicar')
   const same = isDeepStrictEqual
   const at = history.findLastIndex(event => event.type === 'review-verdict')
   const verdict = history[at]
@@ -206,7 +245,7 @@ function requireApproval(history, { task, outcome, lastReview, workerAttempts, p
       checked.some(event => !same(event.candidate, candidate))) {
     fail('el registro no muestra los controles y la revisión aprobada de este candidato')
   }
-  if (requireOriginalMode(task, history) === 'supervised' && workerAttempts && !hasOperatorApproval(history, plan)) {
+  if (requireOriginalMode(task, history) === 'supervised' && !hasOperatorApproval(history, plan)) {
     fail('falta la aprobación del plan de corrección')
   }
 }
@@ -273,6 +312,7 @@ export async function publishToPullRequest({ root, state, save, log, control }) 
     if (remoteHead(root, pullRequest) !== source.head) throw new Error(moved)
     const changed = pullRequestChange(root, pullRequest)
     if (changed) throw new Error(changed)
+    requireWritableBranch(root, pullRequest, source, readRepository(root, repository).default_branch)
   }
   requireSamePR()
   const expected = captureDeliveryCandidate(root, workspace)

@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process'
 import { isDeepStrictEqual } from 'node:util'
 import { environmentMessage, resolveTask, logPlan, runAttempt, ScopeError, snapshot } from './engine.js'
 import { describeFlow, launchShortage, checksAfter, checksBefore } from './flow.js'
-import { enterStage, flowStage, initialFlowState, runFlow, sameCandidate } from './flow-runner.js'
+import { enterStage, flowStage, initialFlowState, pauseIfTouched, runFlow, sameCandidate } from './flow-runner.js'
 import { continueRun, events, hasEvent, hasEvents, latestPhase, openRun, reconcileEventTail, runIds } from './events.js'
 import { changedFiles, planWorkspace, prepareWorkspace, showDiff, verifyWorkspace } from './git.js'
 import { closed } from './pr-status.js'
@@ -329,6 +329,7 @@ export async function resumeRun({ directory, root, id, agent }) {
       : mode && state.checkpoint?.stage === 'reviewing' ? state.checkpoint.evidence : undefined
     if (evidence || state.workspaceReady || existsSync(state.workspace.cwd)) {
       verifyWorkspace(root, state.workspace)
+      if (state.workspaceReady && flow && pauseIfTouched({ state, store, log, logOutcome })) return 1
       const allowed = new Set(state.task.files)
       const checkpoint = state.checkpoint
       const stoppedMidAttempt = state.phase === 'interrupted' || state.outcome?.reason === 'operator'
@@ -404,6 +405,9 @@ export async function resumeRun({ directory, root, id, agent }) {
     // After a rejection, or a pause without launches left, only a different
     // candidate can go on, through the checks and with no worker.
     const stopped = flow && (state.flow.rejected ?? state.flow.exhausted)
+    if (stopped && state.task.pullRequest && !state.workerAttempts) {
+      throw new Error('Sin un worker solo se valida el PR tal cual, así que no hay nada para retomar. Con el PR corregido, iniciá otra validación.')
+    }
     if (stopped) {
       verifyWorkspace(root, state.workspace)
       const { digest, tree } = captureCandidate(state.workspace).candidate

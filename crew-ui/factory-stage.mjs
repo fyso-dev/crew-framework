@@ -179,8 +179,8 @@ async function follow(run,id,applied,policy,plan,automatic) {
       : (row.action !== 'approve' && row.reason) || failure || null
     await publish({...fields,reason,...(finished && row.status !== 'review' ? {finished:true} : {})})
     if (finished && row.status === 'review') {
-      // A pull request that passed as it is ran no worker, so there was no plan to approve.
-      if (approved || automatic || (run.pullRequest && !row.attempt)) return {row,publish}
+      // A pull request that passed as it is has no changes, so there was nothing to approve.
+      if (approved || automatic || (run.pullRequest && !row.changedFiles?.length)) return {row,publish}
       await publish({...fields,reason,finished:true})
       blocked(named(run,'El plan se aprobó fuera del panel de Crew. ' + (!run.pullRequest ? 'El cambio no se aplicó.'
         : row.pullRequest.pushed ? 'La corrección ya se publicó en el PR.' : 'No se publicó nada.')))

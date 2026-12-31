@@ -599,10 +599,10 @@ async function launchable(workspace, state, {flow, task, prompt, model, issue, e
       typeof model !== 'string' || !modelPattern.test(model)) throw Error('Invalid flow launch')
   if (pullRequest !== undefined) {
     if (!Number.isSafeInteger(pullRequest) || pullRequest < 1) throw Error('Invalid pull request number')
-    if (!steps.some(step => step.engine === 'factory')) throw Error('A pull request requires a flow with a Factory stage')
-    // Factory works from the head of the pull request, where an approved design of this run does not exist.
-    if (spec.plan || steps.some(step => step.interactive))
-      throw Error('A flow with a design stage cannot start on a pull request')
+    // Any other stage runs on the task's directory, without the pull request, and could publish from it. A design
+    // is refused too: Factory works from the head of the pull request, where it does not exist.
+    if (spec.plan || steps.length !== 1 || steps[0].engine !== 'factory')
+      throw Error('Flow "' + flow + '" cannot run on a pull request: it needs exactly one stage, with engine factory')
   }
   if (steps.some(step => step.interactive)) await requireDecidableDesigns(state)
   // Without its issue the approval would publish nothing and leave no issue.md, and nobody would be told.

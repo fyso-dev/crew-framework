@@ -151,6 +151,8 @@ test('the pull request policy is refused unless every field is safe', () => {
     ['no criteria', task => { task.pullRequest.criteria = [] }],
     ['too many criteria', task => { task.pullRequest.criteria = Array(13).fill('Done') }],
     ['empty criterion', task => { task.pullRequest.criteria = [' '] }],
+    ['protected branches that are not a list', task => { task.pullRequest.protectedBranches = 'develop' }],
+    ['a protected pattern other than a trailing /*', task => { task.pullRequest.protectedBranches = ['release-*'] }],
     ['with delivery', task => { task.delivery = { repository: 'owner/repo', base: 'main', title: 'T' } }],
     ['with blocks', task => { task.workflow.blocks = {} }],
     ['without scope', task => { delete task.scope; task.files = ['app.txt'] }],
