@@ -203,6 +203,19 @@ async function autopilot(state) {
   } catch { return 'unreadable' }
 }
 
+/**
+ * Asked where the run is reserved, after a worktree that can take minutes. The autopilot reserves there too and takes
+ * nothing while another run is at work, so whichever comes first is the only one.
+ */
+function autopilotGuard(state) {
+  const guard = async () => {
+    if (await autopilot(state) === 'off') return
+    guard.refused = true
+    throw Error('El piloto automático se encendió')
+  }
+  return guard
+}
+
 const identity = run => run.dagu?.runId ?? run.sessionId
 const unfinished = run => run.status !== 'completed'
 const waitsForPerson = run => ['approval','blocked','waiting-human'].includes(run.status) ||
@@ -427,9 +440,10 @@ async function tryTicket(turn, {ticket,repository,brief}, ahead) {
   const active = {kind:'ticket',ticket,repository,startedAt:new Date(now()).toISOString()}
   await save(state,statePath(state),{...data,active})
   let started, refusal, reached = false
+  const guard = autopilotGuard(state)
   try {
     started = await start({workspace,state,ticket,flow:config.tickets.flow,repository,prompt,
-      onWorktree:() => { reached = true },env})
+      onWorktree:() => { reached = true },guard,env})
     // A start can fail after writing its run: one that appeared during this start is followed, never left alone.
     const ours = reached && started.factoryRepository === repository && !started.pullRequest &&
       started.createdAt >= active.startedAt
@@ -437,6 +451,7 @@ async function tryTicket(turn, {ticket,repository,brief}, ahead) {
     if (started.existing && !ours) refusal = 'ya tiene un flujo en Crew'
     else if (!identity(started)) refusal = started.reason ?? started.stateLabel
   } catch (error) { refusal = designMessage(error.message,'') || error.message }
+  if (guard.refused) return switchedOn(state,data)
   const others = (data.deferred ?? []).filter(item => item !== ticketMark(ticket))
   if (refusal === undefined) {
     data.active = {...active,createdAt:started.createdAt}
@@ -454,6 +469,12 @@ async function tryTicket(turn, {ticket,repository,brief}, ahead) {
   refused.push({url:card.url,ticket,reason:inert(refusal)})
   drop('Crew no la inició: ' + refusal,card.url)
   await save(state,statePath(state),{...data,active:null})
+}
+
+/** Nothing ran: the intent is withdrawn and nothing is held against what was about to start. */
+async function switchedOn(state, data) {
+  await save(state,statePath(state),{...data,active:null})
+  return {result:'autopilot-on'}
 }
 
 /** What starting the validation of this pull request gives, or nothing to go on with the next. */
@@ -511,12 +532,14 @@ async function tryPull(turn, {card,pr}) {
     ...(prior ? {previous:identity(prior)} : {})}
   await save(state,statePath(state),{...data,active})
   let started, refusal, reached = false
+  const guard = autopilotGuard(state)
   try {
     started = await start({workspace,state,ticket,flow:config.flow,repository,pullRequest:pr.number,
-      replaceCompleted:true,onWorktree:() => { reached = true },env})
+      replaceCompleted:true,onWorktree:() => { reached = true },guard,env})
     // Without a run, as when the worktree could not be created, nothing started.
     if (!identity(started) || identity(started) === active.previous) refusal = started.reason ?? started.stateLabel
   } catch (error) { refusal = designMessage(error.message,'') || error.message }
+  if (guard.refused) return switchedOn(state,data)
   const others = (data.deferred ?? []).filter(item => item !== pullMark(pr,found.head))
   if (refusal !== undefined && reached) {
     data.stuck = {repository:pr.repo,number:pr.number,head:found.head,ticket,reason:inert(refusal)}

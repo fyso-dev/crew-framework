@@ -11,8 +11,9 @@ import {promisify} from 'node:util'
 
 import {pullRequestPolicy, validation} from '../factory/test-support/flow.js'
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
+import {setSwitch} from './autopilot.mjs'
 import {writeSnapshot} from './factory-state.mjs'
-import {discardFlow} from './flows.mjs'
+import {discardFlow, startFlow} from './flows.mjs'
 import {describeFeed, noteFailure, runFeed} from './pr-feed.mjs'
 import {startEtendoTicket} from './start-ticket.mjs'
 
@@ -770,4 +771,39 @@ test('a queue whose runs end badly stops until a person acts on one of them or o
   assert.match(died.news[0],/ETP-8.*interrumpió/)
   assert.deepEqual([(await pass()).news,(await stored(state)).stuck.ticket],[[],'ETP-8'])
   await assert.rejects(readFile(path('ETP-9')),{code:'ENOENT'})
+})
+
+test('the feed and the autopilot do not both start work', async t => {
+  const {root,state} = await workspace(t)
+  await mockDagu(t,state)
+  await worktreeCommand(root)
+  await exec(join(root,'bin','worktree'),['ETP-90'],{cwd:root})
+  await writeFile(join(state,'pr-feed.json'),
+    JSON.stringify({...settings,tickets:{flow:'validate',queue:[queued('ETP-8')]}}))
+  await mkdir(join(state,'pr-feed','briefs'),{recursive:true})
+  await writeFile(join(root,queued('ETP-8').brief),'Build it')
+  const source = github([{prs:[{number:7}]},{ticket:'ETP-8'}])
+  const pass = (extra = {}) => runFeed({workspace:root,state,...source,readOpenPulls:async () => [],...extra})
+  const toggle = enabled => setSwitch(state,enabled,{user:'owner'})
+  // Switched on while the worktree was being created: no run, and nothing is held.
+  const late = () => pass({start:async input => { await toggle(true); return startEtendoTicket(input) }})
+  const stopped = async ticket => {
+    await toggle(false)
+    const done = await late()
+    assert.deepEqual([done.result,done.needsPerson],['autopilot-on',false],ticket)
+    await assert.rejects(readFile(join(state,'flows',ticket + '.json')),{code:'ENOENT'})
+    const {active,stuck,deferred} = await stored(state)
+    assert.deepEqual([active,stuck,deferred],[null,undefined,undefined],ticket)
+  }
+  await stopped('ETP-7')
+  source.board[0].status = 'Dev'
+  await stopped('ETP-8')
+  source.board[0].status = 'Completado'
+  // The feed first: the autopilot's own start is refused while that run is at work.
+  await toggle(false)
+  assert.equal((await pass()).ticket,'ETP-7')
+  await toggle(true)
+  await assert.rejects(startFlow({workspace:root,state,flow:'validate',task:'repo-1',prompt:'Board task',alone:true}),
+    /Another flow is working/)
+  assert.equal((await pass()).result,'autopilot-on')
 })

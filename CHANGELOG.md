@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `crew pr-feed` makes one pass over your cards of a GitHub project and starts, one at a time, the validation of their open pull requests. `--print-dag` prints the Dagu schedule that repeats it. A completed run of a ticket moves to `.crew/flows/completed/` when the feed validates it again, and `crew audit` counts it as archived. See [pull request feed](docs/pr-feed.md).
+- `crew pr-feed` makes one pass over your cards of a GitHub project and starts, one at a time, the validation of their open pull requests. `--print-dag` prints the Dagu schedule that repeats it. A completed run of a ticket moves to `.crew/flows/completed/` when the feed validates it again, and `crew audit` counts it as archived. It starts nothing while the [autopilot](docs/autopilot.md) is on. See [pull request feed](docs/pr-feed.md).
 
 - `crew pr-feed` can also work through cards without a pull request: an optional `tickets` queue in `.crew/pr-feed.json` starts the listed tickets one at a time, each once, with the brief you write for it. A ticket with work of its own, in its worktree, in the branch it would be created from or in an open pull request, is skipped. A blocked run is announced and the queue goes on; it stops after a run that got no plan or two blocked runs in a row, until you act on one or edit the list. Nothing starts while a session still works on the last ticket, and `tickets.minFreeGb` stops every start when the disk is nearly full. See [ticket queue](docs/pr-feed.md#ticket-queue).
 
