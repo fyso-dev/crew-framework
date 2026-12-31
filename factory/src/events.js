@@ -105,7 +105,10 @@ export function monitorEventDetail({ type, message, command, checkNumber, exitCo
         ? `Control ${checkNumber} falló (código ${exitCode})` : 'Control fallido'
     case 'failed':
       if (message === 'No changes to review') return 'No hay cambios para revisar'
-      if (message === 'Candidate changed during verification') return 'El candidato cambió durante la verificación'
+      if (message === 'Candidate changed during verification' ||
+          (typeof message === 'string' && message.startsWith('El candidato cambió durante la verificación'))) {
+        return 'El candidato cambió durante la verificación'
+      }
       if (message === 'Failed to prepare worktree') return 'No se pudo preparar el worktree'
       if (typeof message === 'string' && /^(?:Check failed: |Check [0-9]+ (?:failed |could not complete ))/.test(message)) {
         return 'Falló un control de la ejecución'

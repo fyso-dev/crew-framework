@@ -1,5 +1,5 @@
 import { lstatSync, realpathSync } from 'node:fs'
-import { resolve, sep } from 'node:path'
+import { basename, resolve, sep } from 'node:path'
 import { spawnGroup } from './process-group.js'
 import { captureCandidate, requireSameCandidate } from './candidate.js'
 import { validateRolePrompts } from './agent-process.js'
@@ -277,6 +277,24 @@ export async function runWorker({ task, cwd, agent, log, control, reservation, s
   }
 }
 
+// The files that differ between two captures of a worktree, by content or by having been written.
+function writtenSince(before, after) {
+  const stamps = ({ files, stamps }) => new Map(files.map((file, index) => [file, String(stamps?.[index])]))
+  const [first, last] = [stamps(before), stamps(after)]
+  return [...new Set([...first.keys(), ...last.keys()])].filter(file => first.get(file) !== last.get(file))
+}
+
+// A pull request is judged as it is, so a person needs to know which check writes to it.
+// The page shows this message as it is, so it uses neutral Spanish.
+function checkWrote(checkNumber, command, files, sameContent) {
+  const line = [basename(command[0]), ...command.slice(1)].join(' ').replace(/\s+/g, ' ')
+  const names = files.slice(0, 10).join(', ') + (files.length > 10 ? ' y otros' : '') || 'el worktree'
+  return new Error('El candidato cambió durante la verificación: el control ' + checkNumber + ' (' +
+    (line.length > 200 ? line.slice(0, 199) + '…' : line) + ') ' +
+    (sameContent ? 'escribió en ' + names + ', aunque el contenido quedó igual' : 'modificó ' + names) +
+    '. La validación no se publica. Ajusta el control para que no escriba en los archivos del PR e inicia otra validación.')
+}
+
 export async function runChecks({
   task, workspace, expected, scope, log, control, checkInterruption = () => {},
   onCheckBoundary, repairChecks = false, runCheck = action => action(),
@@ -303,7 +321,14 @@ export async function runChecks({
       onCheckBoundary?.(scope.ancestors())
     }
     const { code, signal, error, output, captures, tails, reported } = result
-    requireSameCandidate(expected, snapshot(workspace, allowed, log))
+    const checked = snapshot(workspace, allowed, log)
+    try {
+      requireSameCandidate(expected, checked)
+    } catch (changed) {
+      if (!task.pullRequest) throw changed
+      const sameContent = expected.candidate.digest === checked.candidate.digest
+      throw checkWrote(index + 1, command, writtenSince(expected, checked), sameContent)
+    }
     if (error || signal || !reported || code !== 0) {
       if (task.workflow) {
         const checkNumber = index + 1
@@ -324,7 +349,9 @@ export async function runChecks({
       }
       throw new Error('Check failed: ' + command[0] + ' (' + (error ?? signal ?? code) + ')\n' + output)
     }
-    if (inputsChanged()) {
+    const written = inputsChanged()
+    if (written) {
+      if (task.pullRequest) throw checkWrote(index + 1, command, written, true)
       throw new Error('Candidate changed during verification')
     }
     log({ type: 'checked', command, ...(!task.workflow && { output }), candidate })
