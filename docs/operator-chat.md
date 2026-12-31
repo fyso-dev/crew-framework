@@ -36,6 +36,12 @@ One panel, **Operador**, holds every conversation, and **Para: …** beside the 
 
 The message box above the iPhone keyboard has not been tested on a device.
 
+## First steps
+
+**Primeros pasos**, in the sidebar and on an empty **Sesiones** view, opens the operator on **Global** and sends one setup message in Spanish: check what is ready, change nothing without a yes, one step at a time. Choosing it again reopens that thread. If every turn of it failed or was cancelled, it sends the message again in the same thread. Without the operator it opens a written guide, and nothing is sent.
+
+The session list does not include the operator's own conversations. They stay in the operator panel.
+
 ## Project status
 
 Open **Estado** from the selected project. The view renders the operator's latest Markdown report and shows its publication time. The project link opens the same view after a refresh, when shared in chat or when opened from a different project.
