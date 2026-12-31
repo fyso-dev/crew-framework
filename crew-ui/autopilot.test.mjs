@@ -45,11 +45,17 @@ function world() {
   const issues = new Map(), authors = new Map(), branches = new Map()
   const repositoryRules = {merge:true,squash:true}
   const options = {Plan:'o1',Dev:'o2',Review:'o3',QA:'o4',Approval:'o5',Doc:'o6',Blocked:'o7',Merged:'o8',Ready:'o9'}
+  let changes = 0
   const card = (type,number,status,extra = {}) => {
     const item = {type,number,status,execution:'',state:'OPEN',repo:'app',assigned:0,links:[],title:'t',
       createdAt:'2026-01-' + String(number % 28 + 1).padStart(2,'0'),...extra}
     item.itemId = 'item-' + item.repo + '-' + number
     item.id = 'content-' + item.repo + '-' + number
+    // As GitHub does, each change of the column has its own time, so one that reads as before can still be told.
+    let column = item.status
+    item.statusAt = 'at-' + ++changes
+    Object.defineProperty(item,'status',{enumerable:true,get:() => column,
+      set:value => { if (value !== column) { column = value; item.statusAt = 'at-' + ++changes } }})
     cards.push(item)
     return item
   }
@@ -63,7 +69,7 @@ function world() {
   }
   const repository = repo => ({name:repo,owner:{login:extraOwner.get(repo) ?? owner}})
   const extraOwner = new Map()
-  const node = item => ({id:item.itemId,isArchived:false,status:item.status ? {name:item.status} : null,
+  const node = item => ({id:item.itemId,isArchived:false,status:item.status ? {name:item.status,updatedAt:item.statusAt} : null,
     execution:item.execution ? {name:item.execution} : null,
     content:{__typename:item.type === 'pr' ? 'PullRequest' : 'Issue',id:item.id,number:item.number,state:item.state,title:item.title,
       createdAt:item.createdAt,repository:repository(item.repo),assignees:{totalCount:item.assigned},
@@ -153,9 +159,11 @@ function world() {
     }
     if (query.startsWith('mutation')) {
       writes.push({query,variables})
-      if (query.includes('updateProjectV2ItemFieldValue'))
-        cards.find(c => c.itemId === variables.item).status = Object.keys(options).find(name => options[name] === variables.option)
-      else if (query.includes('addProjectV2ItemById')) {
+      if (query.includes('updateProjectV2ItemFieldValue')) {
+        const moved = cards.find(c => c.itemId === variables.item)
+        moved.status = Object.keys(options).find(name => options[name] === variables.option)
+        return {updateProjectV2ItemFieldValue:{projectV2Item:{id:moved.itemId,fieldValueByName:{updatedAt:moved.statusAt}}}}
+      } else if (query.includes('addProjectV2ItemById')) {
         const issue = [...issues.values()].find(item => item.id === variables.content)
         const known = cards.find(c => c.id === variables.content) ?? card('issue',issue.number,'',{repo:issue.repo,createdAt:issue.createdAt})
         return {addProjectV2ItemById:{item:{id:known.itemId}}}
@@ -3248,29 +3256,42 @@ async function sequence(t,seed) {
     return true
   }
   let launches = 0, most = 0, down = 0
+  // Whether the last thing a person did was to put a card in Blocked: nothing may be merged or launched then.
+  let stopped = false, broken = ''
   const real = p.board.gh.before
   p.board.gh.before = async (query,variables) => {
     await real?.(query,variables)
     if (down && query.includes('updateProjectV2ItemFieldValue')) { down--; throw Error('Bad gateway') }
   }
+  const launched = () => p.asked.filter(([what]) => what !== 'discard').length
   const pass = async () => {
-    const before = p.asked.length
+    const before = [launched(),p.jobs.length,p.merges().length]
     p.later(31); await p.tick()
-    launches += p.asked.slice(before).filter(([what]) => what !== 'discard').length
+    launches += launched() - before[0]
     most = Math.max(most,launches)
+    if (stopped && (launched() > before[0] || p.jobs.length > before[1] || p.merges().length > before[2]))
+      broken ||= 'acted after the card was put in Blocked, at step ' + done.length
   }
   // Only what a person does starts the count of launches again.
-  const person = () => { launches = 0 }
+  const person = () => { launches = 0; stopped = false }
+  const exclude = async names => {
+    const file = join(p.state,'autopilot.json')
+    await writeFile(file,JSON.stringify({...JSON.parse(await readFile(file,'utf8')),exclude:names}))
+  }
   // A card a person moves while nothing is asked of them is theirs for as long as it stays there.
-  const theirs = new Map()
+  const theirs = new Map(), done = []
   const drag = async column => {
     const asked = (await memory(p.state).catch(() => null))?.needs['app-1']
+    let changed = false
     for (const card of one([[p.issue],[p.card],[p.issue,p.card]])) {
+      changed ||= card.status !== column
       card.status = column
       if (asked) theirs.delete(card)
       else theirs.set(card,column)
     }
+    if (!changed) return
     person()
+    stopped = column === 'Blocked'
   }
   const events = [
     async () => { if (await change('approval','completed','approval-authorized','local-ui')) person() },
@@ -3284,6 +3305,10 @@ async function sequence(t,seed) {
     async () => change('running','blocked'),
     async () => drag(one(['Dev','Blocked','Review','Ready','Merged'])),
     async () => drag('Dev'),
+    async () => drag('Blocked'),
+    async () => exclude(['app-1']),
+    async () => exclude([]),
+    async () => { down = 3 },
     async () => { await requestContinue(p.state,'app-1',by).then(person,() => {}) },
     async () => { p.card.execution = 'In progress' },
     async () => { p.card.execution = p.issue.execution = '' },
@@ -3296,8 +3321,8 @@ async function sequence(t,seed) {
   const start = one(['approval','approval','waiting-human','blocked'])
   await p.save('app-1',finished(p.state,'app-1',5,{status:start,reason:start === 'blocked' ? 'CREW_RESULT: BLOCKED' : ''}))
   await pass()
-  const done = [start]
-  for (let i = 0; i < Number(process.env.STEPS ?? 7); i++) {
+  done.push(start)
+  for (let i = 0; i < Number(process.env.STEPS ?? 12); i++) {
     const event = pick(events.length), passes = pick(3) > 0
     done.push(event + (passes ? '.' : ''))
     await events[event]()
@@ -3305,6 +3330,7 @@ async function sequence(t,seed) {
   }
   await setSwitch(p.state,true,by)
   p.card.execution = p.issue.execution = ''
+  await exclude([])
   down = 0
   for (let i = 0; i < 6; i++) await pass()
   const saved = await memory(p.state), run = await latest()
@@ -3312,12 +3338,12 @@ async function sequence(t,seed) {
     isActive(run) || saved.view.now ||
     saved.view.waiting?.some(item => item.key === 'app-1') ? '' :
     'silent: flow ' + run.status + ', cards ' + p.issue.status + '/' + p.card.status
-  return {why,most,done:done.join(' ')}
+  return {why:broken || why,most,done:done.join(' ')}
 }
 
 test('generated sequences: a task is never left silent, and never launched past its cap',async t => {
   const bad = []
-  for (let seed = 1; seed <= Number(process.env.SEEDS ?? 100); seed++) {
+  for (let seed = 1; seed <= Number(process.env.SEEDS ?? 200); seed++) {
     const {why,most,done} = await sequence(t,seed)
     if (why || most > 2) bad.push(seed + ' [' + done + '] ' + (why || most + ' launches'))
   }
@@ -3512,4 +3538,245 @@ test('finishing first does not starve the queue: a round that changes nothing as
   for (let i = 0; i < 2; i++) { p.later(); await p.tick() }
   assert.deepEqual(startedNow(p),['app-1-r2','app-54'])
   assert.match((await autopilotStatus(p.state)).needs[0].reason,/hilos de revisión sin resolver/)
+})
+
+// --- The latest act of a person wins: a card put in Blocked withdraws what was pending ----------------------------------
+
+/** A request raised for an approval, the card in Blocked. `approve` or `complete` ends the flow with a green pull request. */
+const parkedOnRequest = async (t,settings) => {
+  const p = await mergeable(t,settings)
+  const save = changes => p.save('app-1',finished(p.state,'app-1',5,{reason:'',...changes}))
+  const passes = async (count = 2) => { for (let i = 0; i < count; i++) { p.later(); await p.tick() } }
+  const drag = (...columns) => { for (const column of columns) p.issue.status = p.card.status = column }
+  drag('Dev')
+  await save({status:'approval'})
+  await passes()
+  assert.deepEqual([p.issue.status,p.card.status],['Blocked','Blocked'])
+  const complete = () => save({})
+  const approve = () => save({timeline:[...ran(straight),acted('approval-authorized','local-ui')]})
+  const nothing = async () => assert.deepEqual([p.merges().length,p.asked,p.issue.status,p.card.status],[0,[],'Blocked','Blocked'])
+  return {...p,passes,drag,complete,approve,nothing,click:() => requestContinue(p.state,'app-1',by)}
+}
+
+const holds = {
+  execution:[p => { p.card.execution = 'In progress' },p => { p.card.execution = '' }],
+  excluded:[p => configure(p.state,{checkouts:{app:'/work/app'},merge:{app:['main']},exclude:['app-1']}),
+    p => configure(p.state,{checkouts:{app:'/work/app'},merge:{app:['main']}})],
+}
+for (const hold of Object.keys(holds)) for (const act of ['moved to Dev','the button','approved'])
+  for (const [when,off,between] of [['one pass between',false,false],['with the autopilot off',true,false],
+    ['released a pass after the move back',false,true],['never read in between',false,false]]) {
+    test('held by ' + hold + ', ' + act + ', then back to Blocked, ' + when + ': nothing is merged or started',async t => {
+      for (const conflicting of [false,true]) {
+        const p = await parkedOnRequest(t)
+        if (act !== 'approved') await p.complete()
+        if (conflicting) p.pull.mergeable = 'CONFLICTING'
+        const [on,release] = holds[hold]
+        await on(p)
+        if (act === 'moved to Dev') p.drag('Dev')
+        else if (act === 'the button') await p.click()
+        else await p.approve()
+        if (when !== 'never read in between') await p.passes(1)
+        if (off) await setSwitch(p.state,false,by)
+        // The card is already in Blocked unless the act was a move: putting it there again takes it out first.
+        p.drag(...act === 'moved to Dev' ? ['Blocked'] : ['Dev','Blocked'])
+        if (between) await p.passes(1)
+        await release(p)
+        if (off) await setSwitch(p.state,true,by)
+        await p.passes(3)
+        await p.nothing()
+      }
+    })
+  }
+
+for (const [what,change] of [['the card is moved to Dev',p => p.drag('Dev')],['the button is pressed',p => p.click()]])
+  test('after being put in Blocked, a later act counts again: ' + what,async t => {
+    const p = await parkedOnRequest(t)
+    await p.complete()
+    p.card.execution = 'In progress'
+    await p.click()
+    await p.passes(1)
+    p.drag('Dev','Blocked')
+    p.card.execution = ''
+    await p.passes()
+    await p.nothing()
+    await change(p)
+    await p.passes(4)
+    assert.equal(p.merges().length,1)
+  })
+
+for (const merge of [{app:['main']},{}]) for (const act of ['the button','approved']) for (const off of [false,true])
+  test('the cards are back after ' + act + ', and put in Blocked before the next pass' + (off ? ', the autopilot off' : '') +
+      (merge.app ? '' : ', without merge'),async t => {
+    const p = await parkedOnRequest(t,{merge})
+    if (act === 'the button') { await p.complete(); await p.click() } else await p.approve()
+    // No merge in the pass that moves them: its checks still run.
+    p.pull.runs = [['Tests','IN_PROGRESS',null]]
+    await p.passes(1)
+    assert.notEqual(p.issue.status,'Blocked')
+    assert.equal((await memory(p.state)).resume?.['app-1'],undefined)
+    if (off) await setSwitch(p.state,false,by)
+    p.drag('Blocked')
+    p.pull.runs = [['Tests','COMPLETED','SUCCESS']]
+    // Without `merge` what it could do is start a round for the conflicts.
+    if (!merge.app) p.pull.mergeable = 'CONFLICTING'
+    if (off) await setSwitch(p.state,true,by)
+    await p.passes(3)
+    await p.nothing()
+  })
+
+/** GitHub refuses every column change until the returned function is called. */
+const refusing = p => {
+  const real = p.board.gh.before
+  let down = true
+  p.board.gh.before = async (query,variables) => {
+    await real?.(query,variables)
+    if (down && query.includes('updateProjectV2ItemFieldValue')) throw Error('Bad gateway')
+  }
+  return () => { down = false }
+}
+
+test('a move GitHub refused is tried again, unless a person has put the card in Blocked since',async t => {
+  for (const parked of [false,true]) {
+    const p = await parkedOnRequest(t)
+    await p.complete()
+    const up = refusing(p)
+    await p.click()
+    await p.passes(1)
+    assert.ok((await memory(p.state)).resume['app-1'])
+    if (parked) p.drag('Dev','Blocked')
+    // Before the board is read again, it is not moved on what was read earlier.
+    up()
+    p.later(2); await p.tick()
+    if (parked) assert.equal(p.issue.status,'Blocked')
+    await p.passes(4)
+    assert.equal(p.merges().length,parked ? 0 : 1,'parked ' + parked)
+    if (parked) assert.ok((await memory(p.state)).needs['app-1'])
+  }
+})
+
+test('a request is not taken up on a board read before the card was put in Blocked',async t => {
+  const p = await parkedOnRequest(t)
+  await p.complete()
+  const [on,release] = holds.excluded
+  await on(p)
+  p.drag('Dev')
+  await p.passes(1)
+  p.drag('Blocked')
+  await release(p)
+  p.later(2); await p.tick()
+  assert.ok((await memory(p.state)).needs['app-1'])
+  await p.passes()
+  await p.nothing()
+})
+
+test('with no request, a card a person put in Blocked holds its task through a push, and a decision on its flow frees it',async t => {
+  const p = await mergeable(t)
+  const save = changes => p.save('app-1',finished(p.state,'app-1',5,{reason:'',...changes}))
+  p.issue.status = p.card.status = 'Dev'
+  await save({status:'running'})
+  await p.tick()
+  p.issue.status = p.card.status = 'Blocked'
+  p.later(); await p.tick()
+  p.pull.head = sha('b')
+  p.later(); await p.tick()
+  assert.deepEqual([p.issue.status,p.card.status],['Blocked','Blocked'])
+  await save({status:'running',timeline:[...ran(straight),acted('retry','ui')]})
+  p.later(); await p.tick()
+  assert.equal(p.issue.status,'Dev')
+})
+
+test('one card of a task put in Blocked stops a round for it, and the retry after an unblock job',async t => {
+  const p = await mergeable(t)
+  p.issue.status = p.card.status = 'Dev'
+  await p.save('app-1',finished(p.state,'app-1',5,{status:'running',reason:''}))
+  await p.tick()
+  p.card.status = 'Blocked'
+  p.pull.mergeable = 'CONFLICTING'
+  await p.save('app-1',finished(p.state,'app-1',5))
+  for (let i = 0; i < 3; i++) { p.later(); await p.tick() }
+  assert.deepEqual(p.asked,[])
+  const q = await setup(t)
+  q.board.card('issue',1,'Dev',{links:[5]})
+  const card = q.board.card('pr',5,'Dev')
+  q.board.pull(5)
+  await q.save('app-1',runFile(q.state,'app-1',{reason:'CREW_RESULT: BLOCKED'}))
+  await q.tick()
+  assert.equal(q.jobs.length,1)
+  card.status = 'Blocked'
+  Object.assign(q.jobs[0],{status:'done',answer:'Hecho.\nCREW_ACTION: DONE'})
+  for (let i = 0; i < 3; i++) { q.later(); await q.tick() }
+  assert.deepEqual(q.asked.map(item => item[0]),['job'])
+})
+
+test('a refused move keeps the request when the task is excluded meanwhile',async t => {
+  const p = await parkedOnRequest(t)
+  await p.complete()
+  const up = refusing(p)
+  await p.click()
+  await p.passes(1)
+  const [on,release] = holds.excluded
+  await on(p)
+  up()
+  await p.passes()
+  assert.ok((await memory(p.state)).needs['app-1'])
+  await release(p)
+  await p.passes(4)
+  assert.equal(p.merges().length,1)
+})
+
+test('an unblock job still running for a task no longer in hand shows on the page',async t => {
+  const p = await setup(t)
+  p.board.card('issue',1,'Dev')
+  await p.save('app-1',runFile(p.state,'app-1',{reason:'CREW_RESULT: BLOCKED'}))
+  await p.tick()
+  await configure(p.state,{checkouts:{app:'/work/app'},exclude:['app-1']})
+  p.later(); await p.tick()
+  await configure(p.state,{checkouts:{app:'/work/app'}})
+  p.later(); await p.tick()
+  assert.deepEqual((await autopilotStatus(p.state)).now,{task:'app-1',stage:'destrabando'})
+})
+
+test('one card put in Blocked and another moved to Dev between two passes: Blocked wins',async t => {
+  const p = await parkedOnRequest(t)
+  await p.complete()
+  p.issue.status = 'Dev'; p.issue.status = 'Blocked'
+  p.card.status = 'Dev'
+  await p.passes(3)
+  assert.deepEqual([p.merges().length,p.asked,p.issue.status],[0,[],'Blocked'])
+})
+
+test('switched off between two card moves and on again: what is left waits for a board just read',async t => {
+  const p = await parkedOnRequest(t)
+  await p.complete()
+  const real = p.board.gh.before
+  let writes = 0
+  p.board.gh.before = async (query,variables) => {
+    await real?.(query,variables)
+    if (query.includes('updateProjectV2ItemFieldValue') && !writes++) await setSwitch(p.state,false,by)
+  }
+  await p.click()
+  await p.passes(1)
+  assert.deepEqual([p.issue.status,p.card.status],['Dev','Blocked'])
+  p.card.status = 'Dev'; p.card.status = 'Blocked'
+  await setSwitch(p.state,true,by)
+  p.later(1); await p.tick()
+  assert.equal(p.card.status,'Blocked')
+  await p.passes()
+  assert.deepEqual([p.merges().length,p.card.status],[0,'Blocked'])
+  assert.ok((await memory(p.state)).needs['app-1'])
+})
+
+test('a block Crew will not retry is restarted on the next pass, and asks a person when it cannot be either',async t => {
+  for (const [discards,then] of [[true,['retry','discard','start']],[false,['retry','discard']]]) {
+    const p = await setup(t)
+    p.board.card('issue',1,'Dev',{links:[5]})
+    p.board.pull(5)
+    await p.save('app-1',runFile(p.state,'app-1',{reason:'Missing or ambiguous result'}))
+    p.api.retryFlow = async () => { p.asked.push(['retry']); throw Error('No verified retryable result') }
+    if (!discards) p.api.discardFlow = async () => { p.asked.push(['discard']); throw Error('Only a blocked flow can be discarded.') }
+    for (let i = 0; i < 4; i++) { p.later(); await p.tick() }
+    assert.deepEqual(p.asked.map(item => item[0]).slice(0,then.length),then)
+    if (!discards) assert.match((await autopilotStatus(p.state)).needs[0].reason,/Se repite sin avanzar/)
+  }
 })

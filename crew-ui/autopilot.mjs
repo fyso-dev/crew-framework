@@ -175,7 +175,7 @@ function pullsSaid(memory,owner) {
 // --- GitHub ------------------------------------------------------------------------------------------------------
 
 const selection = name => name + ':fieldValueByName(name:"' + (name === 'status' ? 'Status' : 'Execution') +
-  '"){... on ProjectV2ItemFieldSingleSelectValue{name}}'
+  '"){... on ProjectV2ItemFieldSingleSelectValue{name' + (name === 'status' ? ' updatedAt' : '') + '}}'
 const ref = 'repository{name owner{login}}'
 const boardQuery = `query($owner:String!,$number:Int!,$after:String){
   repositoryOwner(login:$owner){... on ProjectV2Owner{projectV2(number:$number){id
@@ -203,7 +203,8 @@ const commentsQuery = `query($id:ID!){node(id:$id){
   ... on PullRequest{comments(last:100){nodes{id body viewerDidAuthor}}}}}`
 // The writes of a pass are these three and the merge in autopilot-merge.mjs. None closes or approves anything.
 export const moveMutation = `mutation($project:ID!,$item:ID!,$field:ID!,$option:String!){updateProjectV2ItemFieldValue(
-  input:{projectId:$project,itemId:$item,fieldId:$field,value:{singleSelectOptionId:$option}}){projectV2Item{id}}}`
+  input:{projectId:$project,itemId:$item,fieldId:$field,value:{singleSelectOptionId:$option}}){projectV2Item{id
+  fieldValueByName(name:"Status"){... on ProjectV2ItemFieldSingleSelectValue{updatedAt}}}}}`
 const addCommentMutation = `mutation($subject:ID!,$body:String!){addComment(input:{subjectId:$subject,body:$body}){commentEdge{node{id}}}}`
 const editCommentMutation = `mutation($id:ID!,$body:String!){updateIssueComment(input:{id:$id,body:$body}){issueComment{id}}}`
 
@@ -254,7 +255,7 @@ export async function readBoard(gh,config) {
     const links = linked?.nodes ?? []
     return [{itemId:item.id,type:pr ? 'pr' : 'issue',repo:node.repository.name,number:node.number,contentId:node.id,
       state:node.state,title:node.title ?? '',createdAt:node.createdAt,assigned:node.assignees?.totalCount > 0,
-      status:item.status?.name ?? '',execution:item.execution?.name ?? '',
+      status:item.status?.name ?? '',statusAt:item.status?.updatedAt ?? '',execution:item.execution?.name ?? '',
       links:links.filter(mine).map(link => ({repo:link.repository.name,number:link.number,state:link.state})),
       ...(linked?.pageInfo?.hasNextPage ? {moreLinks:true} : {})}]
   })
@@ -669,6 +670,9 @@ const takeable = (config,status,key,run,memory) => config.statuses.queue.include
   status === config.statuses.dev && ownsFlow(memory,key,run)
 const takeableUnit = (config,unit,status,run,memory) => takeable(config,status,unit.key,run,memory) ||
   closed(unit.card) && workable(config,status) && unfinishedTask(unit,memory,run) && !handsOff(config,unit,run)
+/** A card a person put in Blocked holds its task while it is there: nothing of it is moved, started or retried. */
+const stoppedBy = (config,memory,cards) => cards.some(card =>
+  !closed(card) && card.status === config.statuses.blocked && memory.cards[card.itemId]?.override)
 /**
  * `exclude` names a task, a card, or with `repo#*` everything of a repository. A task or issue of one is left alone; a
  * pull request there is set aside, and leaves its task alone when it has no open or merged one elsewhere.
@@ -705,6 +709,7 @@ function skipReason({config,unit,pulls,flows,memory}) {
   const reads = readsOf(unit,pulls)
   const run = flowFor(flows,unit.key)
   if (excluded(config,unit)) return 'excluida'
+  if (stoppedBy(config,memory,unit.cards)) return 'una persona la puso en Blocked'
   if (unsettled(memory,unit.key)) return 'merge sin confirmar'
   if (!takeableUnit(config,unit,unit.card.status,run,memory)) return 'fuera de la cola (' + (unit.card.status || 'sin estado') + ')'
   const held = heldBy(config,unit.cards)
@@ -744,7 +749,7 @@ export function orderUnits(units,pulls) {
 /** The board moves that follow from facts alone. A card a person moved keeps their place until the facts change. */
 function upkeep({config,unit,pulls,flows,memory}) {
   const {statuses,frozen} = config
-  if (excluded(config,unit) || unsettled(memory,unit.key)) return []
+  if (excluded(config,unit) || unsettled(memory,unit.key) || stoppedBy(config,memory,unit.cards)) return []
   const reads = readsOf(unit,pulls)
   const ready = allReady(unit,pulls)
   const run = flowFor(flows,unit.key)
@@ -826,7 +831,26 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
     ;(memory.owned ??= {})[key] = true
   }
   const resumedBy = {button:'retomada a pedido tuyo',card:'volvió a la cola',flow:'siguió su flujo'}
-  for (const {key} of requests) if (Object.hasOwn(memory.needs,key) && !leftOut(key)) memory.needs[key].go = 'button'
+  // The latest act of a person wins, and putting a card in Blocked is one. The column may read as before: GitHub's time
+  // of the change says it was set again. The autopilot's own moves are remembered with theirs.
+  const putInBlocked = card => {
+    const last = memory.cards[card.itemId]
+    return Boolean(last) && card.status === statuses.blocked &&
+      (last.status !== card.status || last.at !== undefined && last.at !== card.statusAt)
+  }
+  // It withdraws whatever was pending for the task. What arrives in the same pass cannot be told older, so it goes too.
+  const stopped = new Set(fresh ? units.filter(unit => unit.cards.some(putInBlocked)).map(unit => unit.key) : [])
+  for (const key of stopped) {
+    const sent = memory.resume?.[key]
+    if (sent) { delete memory.resume[key]; if (sent.reason) memory.needs[key] ??= sent }
+    const item = memory.needs[key]
+    if (!item) continue
+    if (sent || item.go || requests.some(request => request.key === key))
+      note(memory,key + ': pasó a Blocked, lo que estaba pendiente queda sin efecto',now)
+    delete item.go
+    Object.assign(item,flowMark(flows,key))
+  }
+  for (const {key} of requests) if (Object.hasOwn(memory.needs,key) && !leftOut(key) && !stopped.has(key)) memory.needs[key].go = 'button'
   // Moving a card back to the queue is the other way to say "done". Only a move says it: a push, or anything else an
   // agent does, never clears the request or the limits.
   if (fresh) for (const [key,item] of Object.entries(memory.needs)) {
@@ -840,7 +864,7 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
       !saved && item.moved && card === unit.card) &&
       (takeable(config,card.status,key,run,memory) || card.status === statuses.dev && unfinishedTask(unit,memory,run)))
     for (const card of unit.cards) item.seen[card.itemId] = card.status
-    if (back && !repositoryDoubt(config,unit)) item.go = 'card'
+    if (back && !stopped.has(key) && !repositoryDoubt(config,unit)) item.go = 'card'
   }
 
   // So does what a person did since to its flow: decided an approval, answered, retried, or replaced it.
@@ -873,37 +897,43 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
         continue
       }
     }
-    // Execution says somebody is on it: what was asked for is done once it is gone.
-    if (held(unit)) continue
+    // Execution says somebody is on it: what was asked for is done once it is gone, as a board just read says.
+    if (!fresh || held(unit)) continue
     const said = resumedBy[item.go]
     delete item.go
     // A card a person left where nothing would take it from keeps the request, with its reason.
     if (goesOn(unit,run)) resume(key,said)
   }
 
-  for (const [key,item] of Object.entries(memory.resume ?? {})) {
+  // Only with the board just read: an older one does not say whether a person has put a card in Blocked since.
+  for (const [key,item] of fresh ? Object.entries(memory.resume ?? {}) : []) {
     freed.add(key)
     const unit = byKey.get(key)
     const run = flowFor(flows,key)
     const moves = !unit || excluded(config,unit) || Object.hasOwn(memory.needs,key) || held(unit) ? [] :
       unit.cards.filter(card => returns(unit,run,card))
     if (!moves.length) {
-      // Before the cards were back, Execution was set or a person took one away: the request returns.
-      if (item.reason && unit && !excluded(config,unit) && !Object.hasOwn(memory.needs,key) && (held(unit) || !goesOn(unit,run)))
+      // Before the cards were back, the task was excluded, Execution was set or a person took one away: the request
+      // returns, and still pending in the first two cases.
+      const later = unit && (excluded(config,unit) || held(unit))
+      if (item.reason && unit && !Object.hasOwn(memory.needs,key) && (later || !goesOn(unit,run)))
         memory.needs[key] = {...item,seen:Object.fromEntries(unit.cards.map(card => [card.itemId,card.status])),
-          ...(held(unit) ? {go:'button'} : {})}
+          ...(later ? {go:'button'} : {})}
       delete memory.resume[key]
     }
     for (const card of moves)
-      actions.push({type:'move',key,itemId:card.itemId,repo:card.repo,number:card.number,from:card.status,to:backTo(run),why:'la retomas'})
+      actions.push({type:'move',key,itemId:card.itemId,repo:card.repo,number:card.number,from:card.status,to:backTo(run),why:'la retomas',
+        resume:true})
   }
 
   if (fresh) for (const unit of units) for (const card of unit.cards) {
     const last = memory.cards[card.itemId]
-    const facts = factsOf(unit,card,pulls)
-    const moved = last && last.status !== card.status
-    memory.cards[card.itemId] = {status:card.status,
-      ...(moved ? {override:{facts}} : last?.override?.facts === facts ? {override:last.override} : {})}
+    const facts = factsOf(unit,card,pulls), acted = personActs(flows,unit.key)
+    const moved = last && (last.status !== card.status || putInBlocked(card))
+    // A move of theirs holds until the facts change. One to Blocked holds until they move it again or act on the flow.
+    const kept = last?.override && (card.status === statuses.blocked ? !(acted > last.override.acted) : last.override.facts === facts)
+    memory.cards[card.itemId] = {status:card.status,...(card.statusAt ? {at:card.statusAt} : {}),
+      ...(moved ? {override:{facts,acted}} : kept ? {override:last.override} : {})}
   }
   // A resumed task goes on wherever a move left its cards, also one seen just now: the move is not "keep it here".
   for (const key of freed)
@@ -967,6 +997,8 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
       const outcome = applyOutcome(job)
       memory.current.job = null
       if (run?.status !== 'blocked' || run.jobId !== pending.attemptId) note(memory,current.key + ': el flujo cambió mientras se destrababa',now)
+      // A person put a card in Blocked meanwhile: the stage is not retried.
+      else if (outcome.success && stoppedBy(config,memory,current.cards)) note(memory,current.key + ': está en Blocked, no se reintenta',now)
       else if (outcome.success) {
         for (const id of pending.proposals ?? []) memory.resolved[id] = {key:current.key,at:now}
         note(memory,current.key + ': causa resuelta, se reintenta la etapa',now)
@@ -985,6 +1017,8 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
     const run = running[0]
     const unit = run && units.find(item => roundOf(run.task,item.key))
     if (run) view.now ??= {task:unit?.key ?? run.task,stage:run.steps[run.step - 1]?.status ?? run.status}
+    // A job whose task is no longer in hand still works, and the page says so.
+    if (unblocking.length) view.now ??= {task:unblocking[0].autopilot,stage:'destrabando'}
     if (unit && !excluded(config,unit) && !memory.current?.job)
       memory.current = {...(memory.current?.key === unit.key ? memory.current : {}),key:unit.key}
     return finish()
@@ -1359,12 +1393,17 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
         delete memory.error
         await save()
         for (const {name} of input.requests) await rm(join(requestPath(state),name),{force:true})
+        const unsent = new Set(actions.filter(action => action.resume))
         for (const action of actions) {
           // Turned off between two actions: nothing more starts.
           if (!(await readSwitch(state)).enabled) break
-          await apply(action,{config,memory,save})
+          if (await apply(action,{config,memory,save})) unsent.delete(action)
           await save()
         }
+        // A request is dropped once its cards are back. A move GitHub refused, or that never ran, keeps it.
+        const waiting = new Set([...unsent].map(action => action.key))
+        for (const {key,resume} of actions) if (resume && !waiting.has(key)) delete memory.resume?.[key]
+        await save()
         return actions
       }
       const merging = Object.keys(config.merge).length > 0
@@ -1420,12 +1459,13 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
       cache.at = 0
       return false
     }
-    await gh(moveMutation,{project:cache.board.projectId,item:itemId,field:cache.board.fieldId,option})
-    memory.cards[itemId] = {status:to}
+    const sent = await gh(moveMutation,{project:cache.board.projectId,item:itemId,field:cache.board.fieldId,option})
+    const at = sent?.updateProjectV2ItemFieldValue?.projectV2Item?.fieldValueByName?.updatedAt
+    memory.cards[itemId] = {status:to,...(at ? {at} : {})}
     // The autopilot's own move is not a person's.
     for (const item of Object.values(memory.needs)) if (item.seen && Object.hasOwn(item.seen,itemId)) item.seen[itemId] = to
     const known = cache.board.cards.find(item => item.itemId === itemId)
-    if (known) known.status = to
+    if (known) Object.assign(known,{status:to,statusAt:at ?? ''})
     return true
   }
 
@@ -1457,7 +1497,9 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
       if (await move(memory,action.itemId,action.from,action.to)) {
         if (action.to === config.statuses.dev) memory.owned[key] = true
         note(memory,action.repo + '#' + action.number + ': ' + action.from + ' → ' + action.to + ' (' + action.why + ')',now())
-      } else note(memory,action.repo + '#' + action.number + ': la movió otra persona, no se toca',now())
+        return true
+      }
+      note(memory,action.repo + '#' + action.number + ': la movió otra persona, no se toca',now())
       return
     }
     if (action.type === 'needs') {
