@@ -68,6 +68,11 @@ Merge, approve, close or comment on PRs; edit issues or the board; push; approve
 | **A single pass in `crew-ui`, scheduled by Dagu (chosen)** | Starts flows through the existing entry point and shows them on the page. |
 | Factory's `inbox` with a `github-project` source | Reads one status, no assignee, and queues new development. Its queue requires tasks that Factory delivers. |
 | A script inside `etendo-ai` | Quick, but untested and outside the versioned source. |
+| The autopilot (PR #137, not merged) | Takes work from the queue to a ready PR. In an Etendo project it cannot start a Factory stage, and it moves cards and comments on them. |
+
+## Relation to the autopilot
+
+PR #137 adds an autopilot for development work. The feed validates PRs that already exist, so both can live in Crew. They must not run in the same project at once: when `.crew/autopilot/switch.json` says the autopilot is on, or cannot be read, the feed starts nothing and reports `autopilot-on`. A missing file means it is off. If #137 merges first, reuse its GitHub reader where it fits instead of adding a second one. It currently reads whether a card is assigned, not to whom.
 
 ## Acceptance
 
@@ -77,6 +82,7 @@ Merge, approve, close or comment on PRs; edit issues or the board; push; approve
 - A crash after the intent neither loses nor duplicates the start.
 - A GitHub failure starts nothing, keeps the state and exits 1.
 - `--dry-run` writes nothing.
+- With the autopilot on, a pass starts nothing.
 - Tests simulate GitHub and Factory and never contact a network.
 
 ## Builder's choice
