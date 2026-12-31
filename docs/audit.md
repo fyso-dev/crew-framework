@@ -178,7 +178,7 @@ Use this procedure when supervising through the Crew MCP.
 
 ## Measurements and limits
 
-`operations.live` and `operations.archived` count local flow records and events separately. `blocked` and `completed` describe the final saved status of each run. Review rejections, QA rejections, push blocks and retries count events. A later delivery outside Crew can coexist with an older blocked record. The same private project may supply activity to several source checkouts. Count that history only once. These observations never change the criteria, create a receipt or enter a per-product denominator.
+`operations.live` and `operations.archived` count local flow records and events separately. `archived` covers `.crew/flows-archive/` and the replaced runs in `.crew/flows/completed/`. `blocked` and `completed` describe the final saved status of each run. Review rejections, QA rejections, push blocks and retries count events. A later delivery outside Crew can coexist with an older blocked record. The same private project may supply activity to several source checkouts. Count that history only once. These observations never change the criteria, create a receipt or enter a per-product denominator.
 
 Each directory contributes up to 128 matching files in name order within 8 MiB, with at most 2 MiB per file, 4,096 events per run and 2,000 directory entries. Runs are identified by task and creation time. The live record wins over an archived copy. Within one directory the most recently updated copy wins. Inspect `omitted`, `unreadable` and `duplicates` before using the counts.
 
