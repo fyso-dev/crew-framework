@@ -45,11 +45,16 @@ The queue comes after every pull request, except one [whose start failed](#when-
 - if all the pull requests of its card are merged;
 - if it has or had a flow, or a session is working on it: nothing is replaced;
 - if it already has a worktree and the target repository there has uncommitted or untracked files, or its `HEAD` or `feature/ETP-n` has commits that are not in `origin/<base>`, or it cannot be inspected. That work is yours, and the check only reads;
-- if it has no worktree yet and `feature/ETP-n`, which `bin/worktree` would resume, has commits that are not in `origin/<base>`: the local branch, the fetched one, or the one `git ls-remote` shows in `origin`, fetched or not. No answer from `origin` fails the pass. The source checkout is the one the worktrees of other tickets use;
-- if it has no worktree and no other ticket has one of that repository, or theirs come from different repositories, so the branch cannot be looked up: create one worktree with `bin/worktree` to start the queue;
+- if it has no worktree yet and `feature/ETP-n` has commits that are not in `origin/<base>` in any repository `bin/worktree` prepares (`.`, `schema-forge`, `schema_forge_core` and `modules/com.etendoerp.go`): the local branch, the fetched one, or the one `git ls-remote` shows in `origin`, fetched or not. `bin/worktree` would resume it and merge the base into it, so the run would take that work in and the branch would move. The skip names the repository. No answer from `origin` fails the pass.
 - if GitHub has an open pull request of that repository whose head branch is `feature/ETP-n` or whose title names the ticket, linked to the card or not. A list GitHub does not give fails the pass.
 
-Each ticket is started once. While its run waits for a plan or an answer, or has stopped moving, the queue waits. It also waits while a session is still working on the ticket, however the run ended: Crew blocks a run it cannot verify too. A completed run is announced. A blocked one is announced, left as it is, and the queue goes on with the next. To repeat a ticket, retry or start it yourself; if you retry a blocked one, the feed waits for it again before starting anything else.
+Each ticket is started once. While its run waits for a plan or an answer, or has stopped moving, the queue waits. It also waits while a session is still working on the ticket, however the run ended: Crew blocks a run it cannot verify too. A session that outlives a completed or discarded run keeps everything waiting, pull requests included: after 60 minutes, or at once when its lock cannot be verified, you are told once which ticket and lock. A completed run is announced. A blocked one is announced, left as it is, and the queue goes on with the next. To repeat a ticket, retry or start it yourself; if you retry a blocked one, the feed waits for it again before starting anything else.
+
+A start that fails is not a run: it [holds the feed](#when-a-start-does-not-happen), and the ticket is tried again. So does a pass that died while `bin/worktree` ran and left half a worktree.
+
+### Where a new worktree would come from
+
+To look up the branches of a ticket without a worktree, every one of those four repositories needs its base in `.crew/repositories.json` (or `.crew/tools/pr-batch.repos.json` without it), and a source checkout, which is the one the worktrees of other tickets use. A repository without any such worktree, or whose worktrees come from different checkouts, cannot be looked up, and that is never read as "no branch": no ticket without a worktree starts, and you are told once which repository and why. Pull requests are still validated, and so are queued tickets that already have a worktree. To start the queue on a clean workspace, create one worktree with `bin/worktree`.
 
 ### When the queue stops
 
@@ -59,8 +64,6 @@ Going on after a broken login or a broken machine would only use up the list. No
 - two queued runs in a row end blocked. A completed run starts the count again.
 
 It is released when you retry or discard one of those runs, or edit `tickets.queue` in `.crew/pr-feed.json`. Pull requests are still validated meanwhile.
-
-A start that fails is not a run: it [holds the feed](#when-a-start-does-not-happen), and the ticket is tried again. So does a pass that died while `bin/worktree` ran and left half a worktree.
 
 ## Run
 

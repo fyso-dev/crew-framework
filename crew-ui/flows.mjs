@@ -369,13 +369,13 @@ async function requireIdle(state, run) {
   if (/-\d+$/.test(run.task)) for (const suffix of ['dev','review','qa','doc']) sessions.add(run.task + '-' + suffix)
   for (const session of sessions) {
     const lock = await classifyLock(state, run.adapter === 'etendo' && session === run.task ? session : 'session-' + session)
-    if (lock && lock.state !== 'stale') throw Object.assign(Error('Task session busy: ' + session), {code:'busy'})
+    if (lock && lock.state !== 'stale') throw Object.assign(Error('Task session busy: ' + session), {code:'busy',lock})
   }
 }
 
-/** Whether a session already works on an Etendo ticket, as a start of its flow would find it. */
+/** The lock of a session that works on an Etendo ticket, as a start of its flow would find it, or false. */
 export const taskBusy = (state, task) => requireIdle(state,{task,adapter:'etendo',steps:[]})
-  .then(() => false,error => { if (error.code !== 'busy') throw error; return true })
+  .then(() => false,error => { if (error.code !== 'busy') throw error; return error.lock })
 
 // For the page a busy session is a conflict, not a failure.
 async function requireFree(state, run) {

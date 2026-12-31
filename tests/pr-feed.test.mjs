@@ -74,16 +74,18 @@ console.log(query.includes('CrewOpenPulls') ? process.env.OPEN_PULLS ?? '{"data"
   await writeFile(settings,JSON.stringify({...JSON.parse(plain),
     tickets:{flow:'validate',minFreeGb:0.001,queue:[{ticket:'ETP-12',repository:'schema-forge',brief:'.crew/brief.md'}]}}))
   await gh(answer.replace(JSON.stringify(JSON.stringify(board)),JSON.stringify(JSON.stringify(keyed))))
-  await writeFile(join(state,'repositories.json'),
-    JSON.stringify({repositories:[{repo,path:'schema-forge',base:'main'}]}))
+  const paths = ['.','schema-forge','schema_forge_core','modules/com.etendoerp.go']
+  await writeFile(join(state,'repositories.json'),JSON.stringify({repositories:paths.map(path =>
+    ({repo:path === 'schema-forge' ? repo : 'etendo-ai/' + (path === '.' ? 'etendo_core' : path.split('/').at(-1)),
+      path,base:'main'}))}))
   // Another ticket's worktree says which checkout a branch would be resumed from.
   const origin = join(root,'origin'), source = join(root,'source')
   await mkdir(origin)
   for (const args of [['init','-q','-b','main'],['-c','user.name=Test','-c','user.email=test@example.invalid',
     'commit','--allow-empty','-qm','Baseline']]) await exec('git',['-C',origin,...args])
   await exec('git',['clone','-q',origin,source])
-  for (const path of [['ETP-1'],['ETP-1','schema-forge']])
-    await exec('git',['-C',source,'worktree','add','-q','--detach',join(workspace,'worktrees',...path)])
+  for (const path of paths)
+    await exec('git',['-C',source,'worktree','add','-q','--detach',join(workspace,'worktrees','ETP-1',path)])
   assert.equal((await crew('pr-feed','--dry-run')).stdout,'Se iniciaría la tarea ETP-12.\n')
   // An open pull request that no card links is asked to GitHub.
   env.OPEN_PULLS = JSON.stringify({data:{repository:{pullRequests:{pageInfo:{hasNextPage:false},

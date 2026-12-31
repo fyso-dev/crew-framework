@@ -331,42 +331,56 @@ async function sourcesOf(workspace, repository) {
 }
 
 /**
- * Why a ticket without a worktree is not one to create it for, or ''. bin/worktree resumes a branch of the ticket, local
- * or fetched from origin, and whatever is there would become part of the run. It is only read.
+ * Where bin/worktree would resume the branch of a ticket from: every repository it prepares, with the source checkout
+ * the worktrees of other tickets use and the base the project declares. `cause` names the first that cannot be looked
+ * up, which no ticket without a worktree can get past.
  */
-async function oldBranch(workspace, ticket, repository, base) {
+async function branchSources(workspace, state, ticket) {
+  const definitions = await repositoryDefinitions({workspace,state,task:ticket,etendo:true})
+  const sources = []
+  for (const [name,path] of Object.entries(factoryRepositories)) {
+    const unknown = why => ({cause:'la cola no puede crear worktrees: en ' + name +
+      ' no se puede saber si ya hay una rama de la tarea, porque ' + why})
+    const base = definitions.find(row => row.path === path)?.base
+    if (!base) return unknown('faltan su repositorio y rama base en .crew/repositories.json')
+    const found = await sourcesOf(workspace,name)
+    if (found.length !== 1) return unknown(found.length ? 'los worktrees de otras tareas son de repositorios distintos'
+      : 'no hay un worktree de otra tarea desde el que mirarlo')
+    sources.push({name,base,source:found[0]})
+  }
+  return {sources}
+}
+
+/**
+ * Why the branch of a ticket in one repository is not one to create its worktree from, or ''. bin/worktree resumes it,
+ * local or fetched from origin, and merges the base into it: whatever is there would become part of the run, and
+ * somebody's branch would move. It is only read.
+ */
+async function oldBranch({name,base,source}, ticket) {
   const branch = 'feature/' + ticket
-  const sources = await sourcesOf(workspace,repository)
-  if (sources.length !== 1) return 'no se puede saber si ya tiene la rama ' + branch + ': ' +
-    (sources.length ? 'los worktrees de otras tareas son de repositorios distintos'
-      : 'no hay worktree de otra tarea desde el que mirarlo')
-  const [source] = sources
   const ahead = async (...commits) =>
     Number(await git(source,['rev-list','--count',...commits,'--not','refs/remotes/origin/' + base])) > 0
   try {
     const refs = (await git(source,['for-each-ref','--format=%(refname)','refs/heads/' + branch,
       'refs/remotes/origin/' + branch])).split('\n').filter(Boolean)
-    if (refs.length && await ahead(...refs)) return 'su rama tiene commits que no están en origin/' + base
-  } catch { return 'no se puede inspeccionar la rama ' + branch }
+    if (refs.length && await ahead(...refs)) return 'en ' + name + ' su rama tiene commits que no están en origin/' + base
+  } catch { return 'en ' + name + ' no se puede inspeccionar la rama ' + branch }
   // Asked without writing a ref. No answer is not an empty one, and the reason Git gives may quote a credential.
-  const unread = () => { throw Error('No se pudo consultar la rama ' + branch + ' en origin') }
+  const unread = () => { throw Error('No se pudo consultar la rama ' + branch + ' en origin de ' + name) }
   const listed = await git(source,['ls-remote','--heads','origin','refs/heads/' + branch],{timeout:15_000}).catch(unread)
   for (const row of listed.split('\n').filter(Boolean)) {
     const [head,ref] = row.split('\t')
     if (!/^[0-9a-f]{40,64}$/.test(head)) unread()
     // A head this checkout does not have cannot be compared, and counts as work too.
     if (ref === 'refs/heads/' + branch && await ahead(head).catch(() => true))
-      return 'su rama en origin tiene commits que no están en origin/' + base + ' o que aún no se han traído'
+      return 'en ' + name + ' su rama en origin tiene commits que no están en origin/' + base +
+        ' o que aún no se han traído'
   }
   return ''
 }
 
-/**
- * Why a ticket has work of its own that a run would take in, in its worktree or in the branch it would be created from,
- * or ''. It is only read.
- */
+/** Why the worktree a ticket already has holds work of its own that a run would take in, or ''. It is only read. */
 async function ownWork(workspace, ticket, repository, base) {
-  if (!await worktreeExists(workspace,ticket)) return oldBranch(workspace,ticket,repository,base)
   try {
     const {cwd,worktree} = await etendoFactoryTarget(workspace,ticket,repository)
     const read = (...args) => git(cwd,['-c','core.fsmonitor=false',...args])
@@ -421,7 +435,14 @@ async function tryTicket(turn, {ticket,repository,brief}, ahead) {
   const {card,reason} = queuedCard(config.assignee,cards,ticket)
   if (reason) { drop(reason,card?.url); return }
   const target = await targetOf(workspace,state,ticket,repository)
-  const work = await ownWork(workspace,ticket,repository,target.base)
+  let work
+  if (await worktreeExists(workspace,ticket)) work = await ownWork(workspace,ticket,repository,target.base)
+  else {
+    // The same for every ticket, so it is looked up once a pass.
+    const {cause,sources} = turn.looked.branches ??= await branchSources(workspace,state,ticket)
+    if (cause) { drop(cause,card.url); return }
+    work = (await Promise.all(sources.map(source => oldBranch(source,ticket)))).filter(Boolean).join('; ')
+  }
   if (work) { drop(work,card.url); return }
   // Only a dry run goes past the one that would start.
   if (ahead) { drop('en cola, detrás de ' + named(ahead),card.url); return }
@@ -606,6 +627,8 @@ async function selectAndStart(input,data,runs,skipped) {
   if (chosen) return chosen
   if (refused.length) return {result:'refused',count:refused.length,reason:refused[0].reason,refused}
   if (halt) return {result:'needs-person',reason:haltReason(data.problems),held:true}
+  const cause = input.looked.branches?.cause
+  if (cause) return {result:'needs-person',reason:cause}
   return {result:'nothing',...(config.tickets ? {queue:true} : {})}
 }
 
@@ -655,6 +678,21 @@ function haltReason({runs}) {
     (unplanned ? [unplanned] : runs).map(run => run.ticket).join(' o ') + ', o edita la cola en .crew/pr-feed.json'
 }
 
+// A session that outlives its run holds the whole feed, and nobody hears of it unless the feed says so: after a while
+// when the session is known to be at work, at once when its lock cannot be verified.
+const lingerLimit = 60 * 60_000
+
+function lingering(lock, run, data, time, ticket) {
+  // A record that is gone does not say when it ended: the wait counts from when the feed first saw it.
+  const since = Date.parse(run?.updatedAt) || Date.parse(data.active.endedAt ??= new Date(time).toISOString())
+  const unverified = lock.state !== 'alive'
+  if (!unverified && time - since < lingerLimit) return {result:'in-progress',ticket}
+  return {result:'needs-person',ticket,reason:'su flujo terminó ' +
+    (unverified ? 'y no se puede comprobar el bloqueo ' + lock.name + ' de una sesión de la tarea'
+      : 'hace más de 60 minutos y una sesión sigue trabajando en la tarea (bloqueo ' + lock.name + ')') +
+    ': no se inicia nada hasta que se libere'}
+}
+
 /** The result while the ticket's run or its agent goes on, or null once both ended. */
 async function followTicket({config,state,now},data,runs) {
   const {ticket,createdAt} = data.active
@@ -669,8 +707,8 @@ async function followTicket({config,state,now},data,runs) {
   const outcome = !run || discarded ? 'rejected' : ['completed','blocked'].includes(run.status) ? run.status : null
   if (!outcome) return holding(state,run,now,{ticket})
   // Crew also blocks a run whose stage it cannot verify, so the agent of an ended run may still be at work.
-  if (await taskBusy(state,ticket))
-    return outcome === 'blocked' ? holding(state,run,now,{ticket}) : {result:'in-progress',ticket}
+  const lock = await taskBusy(state,ticket)
+  if (lock) return outcome === 'blocked' ? holding(state,run,now,{ticket}) : lingering(lock,run,data,now(),ticket)
   data.tickets = {...data.tickets,
     [ticket]:{outcome,createdAt,attemptId:run?.attemptId,at:new Date(now()).toISOString()}}
   if (outcome === 'completed') delete data.problems
@@ -752,7 +790,8 @@ const lastSaid = async state => {
 async function readNotices(state) {
   await refuseLink(home(state),true)
   const data = await readPrivate(noticesPath(state)).catch(() => undefined)
-  return {told:Array.isArray(data?.told) ? data.told : [],pending:Array.isArray(data?.pending) ? data.pending : []}
+  return {told:Array.isArray(data?.told) ? data.told : [],pending:Array.isArray(data?.pending) ? data.pending : [],
+    ...(typeof data?.cause === 'string' ? {cause:data.cause} : {})}
 }
 
 /** The name under which what waits for a person is shown once, or null when nothing waits. */
@@ -774,7 +813,7 @@ function situation(pass, stuck, held) {
  * queue, as no later pass sees it again. What waits for a person is due on every pass until it was shown, and is
  * forgotten by a pass that finds nothing waiting.
  */
-async function deliver(state, pass, {stuck,held}, notify) {
+async function deliver(state, pass, {stuck,held,branches}, notify) {
   const notices = await readNotices(state)
   const before = JSON.stringify(notices)
   const over = pass.settled && pass.settled.outcome !== 'rejected' && ending(pass.settled)
@@ -782,14 +821,20 @@ async function deliver(state, pass, {stuck,held}, notify) {
   const id = situation(pass,stuck,held)
   // A pass that completed ended any failure, so the same one is told again if it comes back.
   notices.told = id ? notices.told.filter(item => !item.startsWith(failurePrefix)) : []
-  const due = id && !notices.told.includes(id) ? sentences[pass.result](pass) : null
+  // A cause that concerns only the queue is remembered apart: passes that attend a pull request do not look it up, and
+  // it is news again only after a lookup that succeeded.
+  const queueCause = branches?.cause !== undefined && pass.reason === branches.cause
+  if (branches && !branches.cause) delete notices.cause
+  const told = queueCause ? notices.cause === id : notices.told.includes(id)
+  const due = id && !told ? sentences[pass.result](pass) : null
   const news = [...notices.pending,...(due ? [due] : [])]
   // Queued on disk before the first notification.
   if (JSON.stringify(notices) !== before) await save(state,noticesPath(state),notices)
   if (!notify) return news
   for (const text of news) {
     if (!await notify(text)) continue
-    if (text === due) notices.told = [...notices.told,id].slice(-50)
+    if (text === due && queueCause) notices.cause = id
+    else if (text === due) notices.told = [...notices.told,id].slice(-50)
     else notices.pending = notices.pending.filter(item => item !== text)
     await save(state,noticesPath(state),notices)
   }
@@ -831,9 +876,11 @@ export async function runFeed({workspace, state, dryRun = false, env = process.e
   // A dry run creates nothing, not even the lock.
   const release = dryRun ? () => {} : await lockPass(state)
   if (!release) return {result:'busy',needsPerson:false,skipped:[],changed:false,news:[]}
+  // What this pass learns about where new worktrees would come from.
+  const looked = {}
   try {
     const done = await pass({config,workspace,state,dryRun,env,readBoard,readPullRequest,readOpenPulls,start,now,
-      freeBytes})
+      freeBytes,looked})
     const result = {skipped:[],...done,...(dryRun ? {dryRun} : {}),
       needsPerson:['needs-person','failed','refused'].includes(done.result) || done.settled?.outcome === 'blocked' ||
         (done.result === 'autopilot-on' && Boolean(done.reason))}
@@ -846,7 +893,7 @@ export async function runFeed({workspace, state, dryRun = false, env = process.e
     // A start and an ending are news even when an earlier pass used the same words.
     result.changed = result.result === 'started' || Boolean(result.settled) || (await lastSaid(state)).pass !== said
     if (!dryRun && result.changed) await save(state,lastPath(state),{pass:said})
-    result.news = dryRun ? [] : await deliver(state,result,{stuck,held},notify)
+    result.news = dryRun ? [] : await deliver(state,result,{stuck,held,branches:looked.branches},notify)
     return result
   } finally { release() }
 }

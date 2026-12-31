@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import {execFile} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
-import {mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, utimes, writeFile} from 'node:fs/promises'
+import {mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, utimes, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
@@ -13,9 +13,11 @@ import {pullRequestPolicy, validation} from '../factory/test-support/flow.js'
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {setSwitch} from './autopilot.mjs'
 import {writeSnapshot} from './factory-state.mjs'
+import {factoryRepositories} from './factory-target.mjs'
 import {discardFlow, startFlow} from './flows.mjs'
 import {describeFeed, noteFailure, runFeed} from './pr-feed.mjs'
 import {startEtendoTicket} from './start-ticket.mjs'
+import {acquireLock} from './task-locks.mjs'
 
 const exec = promisify(execFile)
 const cli = fileURLToPath(new URL('../crew.mjs',import.meta.url))
@@ -31,6 +33,11 @@ const flows = {validate:{steps:[factoryStep],after:[]},
 const task = {scope:{allow:['src/**'],protected:['package.json']},checks:[['true']]}
 const factory = {repositories:{'schema-forge':{task,
   pullRequest:{task:{...task,pullRequest:{...pullRequestPolicy(),repository:repo},workflow:{flow:validation()}}}}}}
+// The four repositories bin/worktree prepares, as a project declares them.
+const repositoryNames = {core:'etendo-ai/etendo_core','schema-forge':repo,
+  schema_forge_core:'etendo-ai/schema_forge_core','modules/com.etendoerp.go':'etendo-ai/com.etendoerp.go'}
+const definitions = Object.entries(factoryRepositories)
+  .map(([name,path]) => ({repo:repositoryNames[name],path,base:'main'}))
 const card = number => 'https://github.com/' + repo + '/issues/' + number
 const queued = ticket => ({ticket,repository:'schema-forge',brief:'.crew/pr-feed/briefs/' + ticket + '.md'})
 
@@ -44,7 +51,7 @@ async function workspace(t) {
   await writeFile(join(state,'agents','developer.md'),'# Developer')
   await writeFile(join(state,'flows.json'),JSON.stringify(flows))
   await writeFile(join(state,'factory.json'),JSON.stringify(factory))
-  await writeFile(join(state,'repositories.json'),JSON.stringify({repositories:[{repo,path:'schema-forge',base:'main'}]}))
+  await writeFile(join(state,'repositories.json'),JSON.stringify({repositories:definitions}))
   return {root,state}
 }
 
@@ -56,7 +63,7 @@ const gitIn = (cwd, ...args) =>
  * one, it adds a worktree from the source checkout of each repository, cloned here from a local origin.
  */
 async function worktreeCommand(root) {
-  for (const name of ['core','schema-forge']) {
+  for (const name of Object.keys(factoryRepositories)) {
     const origin = join(root,'origins',name)
     await mkdir(origin,{recursive:true})
     await gitIn(origin,'init','-q','-b','main')
@@ -64,10 +71,12 @@ async function worktreeCommand(root) {
     await exec('git',['clone','-q',origin,join(root,'sources',name)])
   }
   await mkdir(join(root,'bin'),{recursive:true})
+  const pairs = Object.entries(factoryRepositories)
+    .map(([name,path]) => '"' + name + ':worktrees/$1' + (path === '.' ? '' : '/' + path) + '"')
   await writeFile(join(root,'bin','worktree'),'#!/bin/sh\nset -eu\necho "$1" >> attempts\n' +
     'if test -e broken; then mkdir -p "worktrees/$1"; exit 1; fi\n' +
     'if test -e "broken-$1"; then exit 1; fi\n' +
-    'for pair in "core:worktrees/$1" "schema-forge:worktrees/$1/schema-forge"; do\n  path="${pair#*:}"\n' +
+    'for pair in ' + pairs.join(' ') + '; do\n  path="${pair#*:}"\n' +
     '  test -e "$path/.git" || git -C "sources/${pair%%:*}" worktree add -q --detach "$PWD/$path" origin/main\ndone\n',
     {mode:0o700})
 }
@@ -606,13 +615,11 @@ test('the queue starts listed tickets one at a time, waits for a person, moves p
 test('a queued ticket with work or an open pull request of its own is not started', async t => {
   const {root,state} = await workspace(t)
   await worktreeCommand(root)
-  const tickets = [11,12,13,14,15,16,17,20,21,22,23,19,18,24].map(number => 'ETP-' + number)
+  const tickets = [11,12,13,14,15,16,17,20,21,22,23,25,26,19,18,24].map(number => 'ETP-' + number)
   // ETP-19 works in core, whose checkout holds the other ones and the settings Crew writes.
   const core = 'etendo-ai/etendo_core'
   await writeFile(join(state,'factory.json'),
     JSON.stringify({repositories:{...factory.repositories,core:{task}}}))
-  await writeFile(join(state,'repositories.json'),JSON.stringify({repositories:[
-    {repo,path:'schema-forge',base:'main'},{repo:core,path:'.',base:'main'}]}))
   await writeFile(join(state,'pr-feed.json'),JSON.stringify({...settings,tickets:{flow:'validate',
     queue:tickets.map(ticket => ({...queued(ticket),...(ticket === 'ETP-19' ? {repository:'core'} : {})}))}}))
   await mkdir(join(state,'pr-feed','briefs'),{recursive:true})
@@ -643,6 +650,10 @@ test('a queued ticket with work or an open pull request of its own is not starte
   await gitIn(origin,'branch','feature/ETP-22',await work(origin,'Only in origin'))
   await gitIn(origin,'branch','feature/ETP-23',await work(origin,'Fetched'))
   await gitIn(source,'fetch','-q',origin,'refs/heads/feature/ETP-23')
+  // bin/worktree prepares the same branch in the other repositories of the task too.
+  await gitIn(join(root,'sources','core'),'branch','feature/ETP-25',await work(join(root,'sources','core')))
+  const go = join(root,'origins','modules','com.etendoerp.go')
+  await gitIn(go,'branch','feature/ETP-26',await work(go,'Only in origin'))
   // A branch with nothing of its own holds nothing back.
   await gitIn(origin,'branch','feature/ETP-24','main')
   await gitIn(source,'branch','feature/ETP-24','origin/main')
@@ -665,8 +676,10 @@ test('a queued ticket with work or an open pull request of its own is not starte
   const skipped = (result, ticket) => result.skipped.find(item => item.ticket === ticket)?.reason ?? ''
   for (const [index,reason] of reasons.entries())
     assert.match(skipped(preview,tickets[index]),reason,tickets[index])
-  for (const [ticket,reason] of [['ETP-20',/su rama tiene commits/],['ETP-21',/su rama tiene commits/],
-    ['ETP-22',/su rama en origin/],['ETP-23',/su rama en origin/],['ETP-24',/detrás de tarea ETP-19/]])
+  for (const [ticket,reason] of [['ETP-20',/en schema-forge su rama tiene commits/],
+    ['ETP-21',/en schema-forge su rama tiene commits/],['ETP-22',/en schema-forge su rama en origin/],
+    ['ETP-23',/en schema-forge su rama en origin/],['ETP-25',/en core su rama tiene commits/],
+    ['ETP-26',/en modules\/com\.etendoerp\.go su rama en origin/],['ETP-24',/detrás de tarea ETP-19/]])
     assert.match(skipped(preview,ticket),reason,ticket)
   assert.equal((await gitIn(source,'for-each-ref','refs/remotes/origin/feature/ETP-22')).stdout,'','no ref is written')
 
@@ -678,14 +691,37 @@ test('a queued ticket with work or an open pull request of its own is not starte
   assert.deepEqual(started,[])
   assert.deepEqual([(await pass()).ticket,started],['ETP-19',['ETP-19']])
 
-  // Where the branch would come from has to be one repository, known from the worktree of another ticket.
+  // A branch that cannot be looked up concerns every ticket without a worktree: it is said once, not skipped quietly,
+  // and pull requests go on.
+  const waits = async (reason, news) => {
+    const done = await pass()
+    assert.deepEqual([done.result,done.needsPerson,done.news.length],['needs-person',true,news],String(reason))
+    assert.match(done.reason,reason)
+  }
   await exec(join(root,'bin','worktree'),['ETP-99'],{cwd:root})
-  await rm(join(root,'worktrees','ETP-99','schema-forge'),{recursive:true})
-  await mkdir(join(root,'worktrees','ETP-99','schema-forge'))
-  await gitIn(join(root,'worktrees','ETP-99','schema-forge'),'init','-q')
-  assert.match(skipped(await pass({dryRun:true}),'ETP-18'),/repositorios distintos/)
+  const other = join(root,'worktrees','ETP-99','schema-forge')
+  await rm(other,{recursive:true})
+  await mkdir(other)
+  await gitIn(other,'init','-q')
+  await waits(/en schema-forge .*repositorios distintos/,1)
+  await waits(/repositorios distintos/,0)
+  board.board.push(...github([{prs:[{number:70}]}]).board.map(item => ({...item,id:'card-70'})))
+  assert.equal((await pass()).pullRequest.number,70)
+  board.board.pop()
+  await waits(/repositorios distintos/,0)
+  // Found again and lost again: it is news once more.
+  const kept = join(root,'kept')
+  await rename(join(root,'worktrees','ETP-99'),kept)
+  assert.equal((await pass()).ticket,'ETP-18')
+  await rename(kept,join(root,'worktrees','ETP-99'))
+  await waits(/repositorios distintos/,1)
+  await rm(join(root,'worktrees','ETP-99'),{recursive:true})
+  const declare = list => writeFile(join(state,'repositories.json'),JSON.stringify({repositories:list}))
+  await declare(definitions.filter(row => row.path !== 'schema_forge_core'))
+  await waits(/en schema_forge_core .*repositories\.json/,1)
+  await declare(definitions)
   await rm(join(root,'worktrees'),{recursive:true})
-  assert.match(skipped(await pass({dryRun:true}),'ETP-18'),/no hay worktree de otra tarea/)
+  await waits(/en core .*no hay un worktree de otra tarea/,1)
 
   await rm(join(state,'repositories.json'))
   await assert.rejects(pass(),/la rama base de schema-forge/)
@@ -741,6 +777,22 @@ test('a queue whose runs end badly stops until a person acts on one of them or o
   await change('ETP-1',{status:'running'})
   assert.deepEqual([(await pass()).ticket,(await pass()).result],['ETP-1','in-progress'])
   await end('ETP-1','completed')
+  // The session outlives the run: the feed holds, says so after an hour, and only once.
+  const session = await acquireLock(state,'ETP-1')
+  const after = minutes => pass({now:() => Date.now() + minutes * 60_000})
+  const recent = await after(59)
+  assert.deepEqual([recent.result,recent.news],['in-progress',[]])
+  const long = await after(61)
+  assert.deepEqual([long.result,long.ticket,long.needsPerson,long.news.length],['needs-person','ETP-1',true,1])
+  assert.match(long.news[0],/ETP-1.*más de 60 minutos/)
+  assert.deepEqual((await after(90)).news,[])
+  await session.release()
+  // A lock that cannot be read is nobody's to judge but a person's, and is told at once.
+  await writeFile(join(state,'operator-chat','ETP-1.lock'),'?')
+  const unreadable = await pass()
+  assert.deepEqual([unreadable.result,unreadable.ticket],['needs-person','ETP-1'])
+  assert.match(unreadable.news.join(),/no se puede comprobar/)
+  await rm(join(state,'operator-chat','ETP-1.lock'))
   await started('ETP-2')
 
   // One bad end does not stop it and a completed run resets the count. Two in a row stop it.
@@ -761,8 +813,13 @@ test('a queue whose runs end badly stops until a person acts on one of them or o
   await configure(queue.filter(item => item.ticket !== 'ETP-10'))
   await started('ETP-7')
 
+  // A record taken away does not say when the run ended: the wait counts from when the feed first saw it.
+  await rm(path('ETP-7'))
+  const left = await acquireLock(state,'ETP-7')
+  assert.equal((await after(0)).result,'in-progress')
+  assert.match((await after(61)).news.join(),/ETP-7.*más de 60 minutos/)
+  await left.release()
   // A pass that died inside bin/worktree left an intent and half a worktree: it is told, and nothing replaces it.
-  await end('ETP-7','completed')
   await mkdir(join(root,'worktrees','ETP-8'))
   await writeFile(join(state,'pr-feed','state.json'),JSON.stringify({...await stored(state),
     active:{kind:'ticket',ticket:'ETP-8',repository:'schema-forge',startedAt:new Date().toISOString()}}))
