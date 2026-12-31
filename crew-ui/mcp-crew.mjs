@@ -122,7 +122,7 @@ const scheduleTools = roles => [
       recurrence:object({frequency:{type:'string', enum:['daily','weekly']}, until:{type:'string', pattern:'^\\d{4}-\\d{2}-\\d{2}$', description:'Inclusive end date in the same fixed UTC offset as at.'}}, ['frequency','until']),
       onlyIfBoardChanged:{type:'boolean', description:'Check the configured project board and skip when its revision has not changed.'}}, ['at', 'agent', 'prompt'])},
 ]
-const readSessionTool = {name:'crew_read_session', description:'Etendo only, read-only. Diagnose one Claude development session of an explicit ticket: agent, model, real directory, start/end, run count, final lifecycle (running/completed/failed/interrupted with exit code or cause), the latest recorded error with its run, and the last messages. Needs ticket (ETP-n) and the full session_id UUID (see crew_status sessions[]); a session that is not registered for that ticket is refused. Works for tickets whose worktree no longer exists. Output is redacted and capped (~30k characters).',
+const readSessionTool = {name:'crew_read_session', description:'Etendo only, read-only. Diagnose one Claude session, Factory stage or recorded Factory Codex session of an explicit ticket: agent, model, real directory, start/end, run count, final lifecycle (running/completed/failed/interrupted with exit code or cause), the latest recorded error with its run, and the last messages. Needs ticket (ETP-n) and the full session_id UUID (see crew_status sessions[]); a session that is not registered for that ticket is refused. A Factory wrapper can report a successful exit even when Factory paused; use factory[].status and factory[].reason for its workflow outcome. Output is redacted and capped (~30k characters).',
   inputSchema:object({ticket:ticketProperty, session_id:{type:'string', description:'Full session UUID. Never taken from the page selection.'}, tail:{type:'integer', minimum:1, maximum:50, description:'Final messages to return (default 20, max 50).'},
     include_tools:{type:'boolean', description:'Also return bounded tool calls and results for those messages (default false).'}}, ['ticket', 'session_id'])}
 const worktreeTools = [
@@ -500,7 +500,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
         if (name === 'crew_read_session') {
           if (!etendo) throw Error('Ticket tools are only available in Etendo projects')
           // Authority comes only from Crew's own records for this ticket; the page state and the worktree are not consulted.
-          const session = await readSession({workspace, state, ticket:args.ticket, sessionId:args.session_id, tail:args.tail, includeTools:args.include_tools === true, claudeRoot:claudeProjectsRoot(env)})
+          const session = await readSession({workspace, state, ticket:args.ticket, sessionId:args.session_id, tail:args.tail, includeTools:args.include_tools === true, claudeRoot:claudeProjectsRoot(env), codexRoot:env.CODEX_HOME && join(env.CODEX_HOME,'sessions')})
           // A missing transcript is an explicit error that still carries the bounded status/lifecycle metadata.
           return session.error ? reply({isError:true, content:[{type:'text', text:JSON.stringify(session)}]}) : text(session)
         }

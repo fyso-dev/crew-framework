@@ -4,13 +4,13 @@ import {execFile} from 'node:child_process'
 import {constants} from 'node:fs'
 import {promisify} from 'node:util'
 import {createHash} from 'node:crypto'
-import {link, open, readFile, rm} from 'node:fs/promises'
+import {link, open, readFile, readdir, rm} from 'node:fs/promises'
 import {dirname, join} from 'node:path'
 
 import {rolePromptNames, taskPrompt, validateRolePrompts} from '../factory/src/agent-process.js'
 import {planningPrompt, scopePrompt} from '../factory/src/codex.js'
 import {reviewPrompt} from '../factory/src/review.js'
-import {etendoFactoryTarget} from './factory-target.mjs'
+import {etendoFactoryTarget, factoryRepositories} from './factory-target.mjs'
 import {requestedRun, requestUsage} from '../factory/src/request.js'
 import {usageAttempts} from '../factory/src/usage.js'
 
@@ -171,7 +171,54 @@ function factoryRequestDetails(request, history) {
 }
 
 const readFactoryRequest = (directory,id) => directory && factoryRequestId.test(id)
-  ? readOptional(join(dirname(directory),'crew-requests',id,'state.json')).catch(() => null) : null
+  ? readFactoryReservation(join(dirname(directory),'crew-requests',id,'state.json')) : null
+
+// Ticket membership comes from the reserved flow and Factory's recorded request identity, not a page or a provider transcript.
+export async function ticketFactoryRequests(state,ticket) {
+  if (!/^ETP-[0-9]+$/.test(ticket ?? '')) return []
+  const archived = join(state,'flows','discarded')
+  const names = (await readdir(archived,{withFileTypes:true}).catch(() => []))
+    .filter(entry => entry.isFile() && entry.name.startsWith(ticket + '-') && sessionPattern.test(entry.name.slice(ticket.length + 1,-5)) && entry.name.endsWith('.json'))
+  const runs = await Promise.all([join(state,'flows',ticket + '.json'), ...names.map(entry => join(archived,entry.name))].map(readFactoryReservation))
+  const prefix = 'flow-' + createHash('sha256').update(ticket).digest('hex').slice(0,8) + '-'
+  const requests = new Map()
+  for (const run of runs.filter(run => run?.task === ticket && run.adapter === 'etendo' && Object.hasOwn(factoryRepositories,run.factoryRepository) &&
+      Array.isArray(run.steps) && Array.isArray(run.timeline))) {
+    const directory = await factoryDirectory(state,run).catch(() => null)
+    for (const event of [...run.timeline].reverse()) {
+      if (!run.steps[event?.step - 1] || run.steps[event.step - 1].engine !== 'factory' ||
+          !sessionPattern.test(event.jobId ?? '') || !sessionPattern.test(event.sessionId ?? '')) continue
+      const id = prefix + event.jobId
+      if (requests.has(id)) continue
+      const lastFailure = run.timeline.findLast(item => item?.jobId === event.jobId && typeof item.reason === 'string' && ['blocked','rejected'].includes(item.event))
+      const fallback = {id,wrapperId:event.sessionId,stageStatus:event.event,reason:displayText(lastFailure?.reason)}
+      requests.set(id,fallback)
+      try {
+        const request = await readFactoryRequest(directory,id)
+        if (!request || request.id !== id) continue
+        const stored = requestedRun(directory,id)
+        const {evidence,history} = await factoryJournal(directory,id)
+        const usage = [...requestUsage(directory,id),...(stored ? usageAttempts(directory,id,history) : [])]
+          .map(({kind,attempt,model,status}) => ({kind,attempt,model,status}))
+        requests.set(id,{...fallback,status:stored?.phase ?? request.phase,
+          reason:displayText(stored?.outcome?.reason ?? request.reason ?? lastFailure?.reason),evidence,usage,...factoryRequestDetails(request,history)})
+      } catch { /* A recorded wrapper can still be diagnosed if its Factory request cannot be read. */ }
+    }
+  }
+  return [...requests.values()]
+}
+
+async function readFactoryReservation(path) {
+  let handle
+  try {
+    handle = await open(path,constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const stat = await handle.stat()
+    if (!stat.isFile() || stat.size > 4 * 1024 * 1024) return null
+    const buffer = Buffer.alloc(stat.size)
+    const {bytesRead} = await handle.read(buffer,0,buffer.length,0)
+    return JSON.parse(buffer.subarray(0,bytesRead).toString('utf8'))
+  } catch { return null } finally { await handle?.close().catch(() => {}) }
+}
 
 async function previousFactoryRequests(directory, run, current) {
   if (!directory) return []
