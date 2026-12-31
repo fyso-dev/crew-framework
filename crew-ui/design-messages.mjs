@@ -231,9 +231,8 @@ const patterns = [
     (worktrees[status] ?? 'no se pudo crear') + '). Revisa worktrees/' + task + ' y la salida de bin/worktree ' + task + '.'],
   [/^Ticket (\S+) worktree entry is a symlink/,
     (_, task) => 'worktrees/' + task + ' es un enlace o no es una carpeta. Corrígelo y vuelve a intentar.'],
-  [/^(\S+) has a light worktree, which does not hold (\S+?)\. /, (_, task, repository) => 'El worktree de ' + task +
-    ' es ligero y no incluye ' + repository + '. Ejecuta bin/worktree ' + task +
-    ': indica cómo reemplazarlo por el completo.'],
+  [/^The selected Factory repository is a sparse checkout/, () =>
+    'El repositorio elegido es un checkout parcial (sparse) y le faltan archivos. Usa un checkout completo.'],
   [/^Ticket (\S+) has no worktree/, (_, task) => 'Falta el worktree de ' + task + '. Créalo con bin/worktree ' + task + '.'],
   [/^Ticket (\S+) (?:worktree is not usable|directory)/,
     (_, task) => 'El worktree de ' + task + ' no se puede usar. Revisa worktrees/' + task + '.'],

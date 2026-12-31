@@ -76,10 +76,14 @@ if [[ "\${2:-}" == --dry-run ]]; then echo "plan for $ticket"; exit 0; fi
 [[ -z "\${FAKE_WT_SLEEP:-}" ]] || sleep "$FAKE_WT_SLEEP"
 dest="$workspace/worktrees/$ticket"
 [[ ! -e "$dest" ]] || { echo "worktree: task worktree already exists" >&2; exit 2; }
+[[ -z "\${CREW_REPOSITORY-}" ]] || { echo "worktree: an inherited CREW_REPOSITORY reached the script" >&2; exit 2; }
 mkdir -p "$dest/schema-forge"
-if [[ -n "\${FAKE_WT_FAIL:-}" ]]; then echo 'worktree: could not merge' >&2; exit 2; fi
+if [[ "\${FAKE_WT_FAIL:-}" == 1 ]]; then echo 'worktree: could not merge' >&2; exit 2; fi
 git init -q "$dest"; git init -q "$dest/schema-forge"
 echo "core - feature/$ticket" > "$dest/worktree.conf"
+# The root is a checkout from here on, while the creation goes on.
+while [[ -n "\${FAKE_WT_HOLD:-}" && ! -e "$FAKE_WT_HOLD" ]]; do sleep 0.05; done
+[[ "\${FAKE_WT_FAIL:-}" != late ]] || { echo 'worktree: could not align' >&2; exit 2; }
 echo "Worktree: $dest"
 `
 
@@ -109,7 +113,7 @@ let input = ''; process.stdin.on('data', c => input += c).on('end', () => { fs.a
   const claudeRoot = join(root, 'claude-config', 'projects')
   await mkdir(claudeRoot, {recursive:true})
   const env = {...process.env, CREW_REPO:fileURLToPath(new URL('..', import.meta.url)), CREW_CLAUDE_BIN:fakeClaude, FAKE_ADAPTER_LOG:logs.adapter,
-    FAKE_WT_LOG:logs.worktree, FAKE_CLAUDE_LOG:logs.claude, CLAUDE_CONFIG_DIR:join(root, 'claude-config'), ANTHROPIC_API_KEY:'secret'}
+    FAKE_WT_LOG:logs.worktree, FAKE_CLAUDE_LOG:logs.claude, CLAUDE_CONFIG_DIR:join(root, 'claude-config'), ANTHROPIC_API_KEY:'secret', CREW_REPOSITORY:'inherited'}
   const state = join(workspace, '.crew')
   const dispatch = createHandler({workspace, state, etendo:true, env})
   // This fixture models sequential launches. Log output precedes process exit
@@ -373,6 +377,40 @@ test('#32 a failed or cut-off creation is reported with where it stopped, kept a
     assert.equal(again.path, join(f.workspace, 'worktrees', 'ETP-7'))
     assert.equal((await readFile(f.logs.worktree, 'utf8')).trim().split('\n').length, 1, 'bin/worktree was not run again over the partial worktree')
     assert.match((await start(f.handle, 'ETP-7').then(text)), /nothing was launched/)
+  } finally { await rm(f.root, {recursive:true, force:true, maxRetries:10, retryDelay:150}) }
+})
+
+test('#32 a folder that is already a checkout is not ready while its creation runs or after it was cut short', async () => {
+  const f = await fixture({tickets:[]})
+  try {
+    const release = join(f.root, 'release')
+    const held = createHandler({workspace:f.workspace, state:f.state, etendo:true, env:{...f.env, FAKE_WT_HOLD:release}})
+    const create = async (ticket, handle = f.handle) => payload(await call(handle, 'crew_create_worktree', {ticket}))
+    const first = create('ETP-7', held)
+    await until(() => existsSync(join(f.workspace, 'worktrees', 'ETP-7', 'worktree.conf')))
+    assert.equal((await create('ETP-7')).status, 'in_progress')
+    await writeFile(release, '')
+    assert.equal((await first).status, 'created')
+    assert.equal((await create('ETP-7')).status, 'exists')
+
+    // Nothing recorded its end: the process that ran it went away. The answer never asks to remove the folder.
+    const journal = join(f.state, 'operator-chat', 'worktree-ETP-7.json')
+    await writeFile(journal, JSON.stringify({ticket:'ETP-7', status:'running'}))
+    const cut = await create('ETP-7')
+    assert.equal(cut.status, 'incomplete')
+    assert.doesNotMatch(cut.note, /remove|delete/i)
+    // bin/worktree run by hand records that it completed the folder.
+    await writeFile(journal, JSON.stringify({ticket:'ETP-7', status:'created'}))
+    assert.equal((await create('ETP-7')).status, 'exists')
+    // A held lock blocks whatever the journal says.
+    const lock = await acquireLock(f.state, 'ETP-7', process.pid, 'worktree-ETP-7')
+    assert.equal((await create('ETP-7')).status, 'in_progress')
+    await lock.release()
+
+    // A reported failure does not block a folder that is already a checkout.
+    const failing = createHandler({workspace:f.workspace, state:f.state, etendo:true, env:{...f.env, FAKE_WT_FAIL:'late'}})
+    assert.equal((await create('ETP-8', failing)).status, 'failed')
+    assert.equal((await create('ETP-8')).status, 'exists')
   } finally { await rm(f.root, {recursive:true, force:true, maxRetries:10, retryDelay:150}) }
 })
 

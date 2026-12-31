@@ -1,4 +1,4 @@
-import { lstat, readFile, realpath } from 'node:fs/promises'
+import { readFile, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { git, launchTarget } from './placement.mjs'
@@ -10,24 +10,17 @@ export const factoryRepositories = Object.freeze({
   'modules/com.etendoerp.go':'modules/com.etendoerp.go',
 })
 
-// Who may ask bin/worktree --light, and the file `local-env worktree --light` leaves to mark its folder.
-export const lightRepositories = Object.freeze(['schema-forge','schema_forge_core'])
-const lightMarker = 'build/local-env/light'
-
 export async function etendoFactoryTarget(workspace, ticket, repository) {
   if (typeof repository !== 'string' || !Object.hasOwn(factoryRepositories,repository))
     throw Error('Choose an explicit Etendo Factory repository: ' + Object.keys(factoryRepositories).join(', '))
   const {worktree} = await launchTarget(workspace,ticket)
   const cwd = join(worktree,factoryRepositories[repository])
   const real = await realpath(cwd).catch(() => null)
-  const light = () => lstat(join(worktree,lightMarker)).then(info => info.isFile(),() => false)
-  // A light folder holds the root of the core, so it would pass as a checkout with most of its files missing.
-  if ((real !== cwd || repository === 'core') && await light())
-    throw Error(ticket + ' has a light worktree, which does not hold ' + repository + '. Run bin/worktree ' + ticket +
-      ': it says how to replace it with the full one.')
   if (real !== cwd) throw Error('The selected Factory repository is missing or resolves away from its ticket checkout')
   const top = await git(cwd,['rev-parse','--show-toplevel']).then(path => realpath(path.trim())).catch(() => null)
   if (top !== cwd) throw Error('The selected Factory directory is not an independent Git checkout')
+  if ((await git(cwd,['config','--type=bool','--default=false','--get','core.sparseCheckout'])).trim() === 'true')
+    throw Error('The selected Factory repository is a sparse checkout, so some of its files are missing. Use a complete checkout')
   return {root:worktree,worktree,cwd}
 }
 
@@ -45,9 +38,6 @@ export async function factoryPolicy(state, repository, ticket, {pullRequest = fa
   const config = await readFile(join(state,'factory.json'),'utf8').then(JSON.parse).catch(() => null)
   const policies = config?.repositories
   const project = repository === undefined ? config : policies && Object.hasOwn(policies,repository) ? policies[repository] : null
-  if (repository !== undefined && project?.worktree !== undefined &&
-      (project.worktree !== 'light' || !lightRepositories.includes(repository)))
-    throw Error('worktree solo admite "light", y solo en ' + lightRepositories.join(' y ') + ', en .crew/factory.json.')
   const policy = pullRequest ? project?.pullRequest : project
   const kind = pullRequest ? ' de pull request' : ''
   if (!policy?.task || typeof policy.task !== 'object' || Array.isArray(policy.task) || (pullRequest && !policy.task.pullRequest))

@@ -145,21 +145,19 @@ Each map entry has the same `task` policy shown above. Supported keys are
 An ambiguous repository or template must be selected explicitly. The
 project workflow policy still decides which template and evidence it accepts.
 Factory cannot replace a strict stage that requires artifacts it cannot supply.
-A ticket folder is created in full by default. When the work of a repository does not need
-the running environment, its entry can ask the workspace script for a light folder, beside `task`:
+A ticket started this way also tells the workspace script which repository it
+is for: `bin/worktree ETP-n` receives its key in `CREW_REPOSITORY`, so a script
+may prepare only what that repository needs. The variable is absent when no
+repository was chosen. A selected repository that is a sparse checkout is
+refused.
 
-```json
-{"repositories": {"schema-forge": {"worktree": "light", "task": {}}}}
-```
-
-`"light"` is the only value, accepted for `schema-forge` and `schema_forge_core`. A ticket
-started on that repository without a folder then runs `bin/worktree ETP-n --light`; an existing
-folder, light or full, is reused. The script must implement the option: an older one refuses it
-and nothing is created. A light folder is marked by `build/local-env/light`, the file
-`local-env worktree --light` writes; its core holds only the root files, so a run on `core`, or on
-a repository the folder lacks, is refused until it is replaced by a full one. **Crear worktree** and
-`crew_create_worktree` always create the full one.
-
+A ticket folder is not used while its creation holds the lock
+(`in_progress`), or when a creation was cut short and no end was recorded
+(`incomplete`). A creation that reported a failure does not block a folder that
+is already a checkout. Crew records each creation in
+`.crew/operator-chat/worktree-ETP-n.json` with `"status": "running"`; a
+`bin/worktree` run by hand that completes the folder, `--align-modules`
+included, sets `status` to `created` there.
 Set `factoryOnly: true` in the Etendo Factory configuration to display only
 native Factory transcripts in the Etendo feed. Archive older project state
 outside `.crew` before moving an existing project to a fresh history.

@@ -1,5 +1,6 @@
 // Explicit "create the ticket worktree" action. It only ever runs the workspace's own bin/worktree with a fixed argument
-// vector (the validated ticket, optionally --light and --dry-run): no caller-supplied path, option or command reaches it.
+// vector (the validated ticket, optionally --dry-run): no caller-supplied path, option or command reaches it. A ticket
+// started on a repository also names it in CREW_REPOSITORY, one of the keys Crew accepts.
 // Existing worktrees are kept (idempotent), concurrent calls cannot start two creations, and a creation that was cut off
 // is reported with where it stopped instead of being deleted or retried over it.
 import { spawn } from 'node:child_process'
@@ -9,6 +10,7 @@ import { join } from 'node:path'
 
 import { withoutIssueToken } from './issue-origin.mjs'
 import { acquireLock, area, harnessEnv, ticketPattern, writeJson } from './operator.mjs'
+import { classifyLock } from './task-locks.mjs'
 import { launchTarget, within } from './placement.mjs'
 import { bounded } from './redact.mjs'
 import { ensureTicketSettings } from './ticket-settings.mjs'
@@ -33,33 +35,45 @@ export async function readWorktreeJournal(state, ticket) {
   try { return JSON.parse(await readFile(journalPath(state, ticket), 'utf8')) } catch { return null }
 }
 
+// No end was recorded for the last creation here: it is still going or was cut short. A bin/worktree that completes the
+// folder outside Crew records it by changing this status.
+const unfinished = journal => journal?.status === 'running'
+
 /**
  * Creates (or confirms) the worktree of an explicit ticket.
  * status: exists | created | dry_run | in_progress | incomplete | failed. An error is thrown only for invalid requests.
  */
-export async function createTicketWorktree({workspace, state, ticket, light = false, dryRun = false, env = process.env,
+export async function createTicketWorktree({workspace, state, ticket, repository, dryRun = false, env = process.env,
   timeoutMs = worktreeTimeoutMs}) {
   if (!ticketPattern.test(ticket ?? '')) throw fail('An explicit ticket (ETP-n) is required', 'invalid_ticket', 400)
   const ready = await launchTarget(workspace, ticket).catch(error => ({error}))
-  if (!ready.error) return {ticket, status:'exists', created:false, worktree:ready.worktree, cwd:ready.cwd, note:'The worktree already exists and was kept unchanged.'}
+  const exists = ready.error ? null
+    : {ticket, status:'exists', created:false, worktree:ready.worktree, cwd:ready.cwd, note:'The worktree already exists and was kept unchanged.'}
+  // The root is a checkout before bin/worktree is done, so a folder is ready only without a creation holding its lock or
+  // left in the journal. Both are read after the folder: a creation takes them before it makes it.
+  if (exists) {
+    const holder = await classifyLock(state, 'worktree-' + ticket)
+    if ((!holder || holder.state === 'stale') && !unfinished(await readWorktreeJournal(state, ticket))) return exists
+  }
   const {root, path} = await script(workspace)
-  const childEnv = await withoutIssueToken(state, harnessEnv(env))
-  const args = light === true ? [ticket, '--light'] : [ticket]
+  // Set even without a repository: a value Crew inherited must not reach the script.
+  const childEnv = await withoutIssueToken(state, harnessEnv(env, {CREW_REPOSITORY:repository}))
   const target = join(root, 'worktrees', ticket)
-  const present = await lstat(target).catch(() => null)
-  const journal = await readWorktreeJournal(state, ticket)
-  if (present) {
-    // Something is at the destination but it is not a usable worktree: a creation in flight or one that was cut off.
+  if (exists || await lstat(target).catch(() => null)) {
+    // Something is at the destination that cannot be used as it is: a creation in flight or one that was cut off.
     // bin/worktree refuses to touch an existing destination and so does this action: nothing is deleted or overwritten.
     const lock = await acquireLock(state, ticket, process.pid, 'worktree-' + ticket)
     if (!lock) return {ticket, status:'in_progress', created:false, path:target, note:'A worktree creation for this ticket is still running; check again shortly.'}
+    // Read under the lock: the creation may have ended since the first look.
+    const journal = await readWorktreeJournal(state, ticket)
     await lock.release()
-    return {ticket, status:'incomplete', created:false, path:target, reason:ready.error.message, lastAttempt:journal ?? undefined,
-      note:`${target} exists but is not a usable worktree. Nothing was changed. Inspect it, then remove it yourself or finish it with bin/worktree ${ticket} --align-modules.`}
+    if (exists && !unfinished(journal)) return exists
+    return {ticket, status:'incomplete', created:false, path:target, reason:ready.error?.message, lastAttempt:journal ?? undefined,
+      note:`${target} ${exists ? 'was left by a creation that did not finish' : 'exists but is not a usable worktree'}. Nothing was changed and it may hold work in use. Inspect it and finish it with bin/worktree ${ticket} --align-modules.`}
   }
   if (!['no_worktree'].includes(ready.error.code)) throw ready.error
   if (dryRun) {
-    const output = await execute(path, [...args, '--dry-run'], {cwd:root, env:childEnv, timeoutMs:120000})
+    const output = await execute(path, [ticket, '--dry-run'], {cwd:root, env:childEnv, timeoutMs:120000})
     return {ticket, status:'dry_run', created:false, exitCode:output.code, output:output.text, note:'Preview only: nothing was created.'}
   }
   const lock = await acquireLock(state, ticket, process.pid, 'worktree-' + ticket, {cwd:root})
@@ -68,16 +82,11 @@ export async function createTicketWorktree({workspace, state, ticket, light = fa
   try {
     await mkdir(area(state), {recursive:true, mode:0o700})
     await writeJson(journalPath(state, ticket), {ticket, status:'running', startedAt:new Date(started).toISOString(), by:process.pid})
-    const output = await execute(path, args, {cwd:root, env:childEnv, timeoutMs, onSpawn:pid => lock.set(pid).catch(() => {})})
+    const output = await execute(path, [ticket], {cwd:root, env:childEnv, timeoutMs, onSpawn:pid => lock.set(pid).catch(() => {})})
     const done = {ticket, startedAt:new Date(started).toISOString(), durationMs:Date.now() - started, exitCode:output.code, output:output.text}
     if (output.code !== 0) {
       await writeJson(journalPath(state, ticket), {...done, status:'failed'})
-      // A script from before --light refuses the option while reading its arguments, before it creates anything.
-      const unsupported = light === true && /unknown (option|argument)\b.*--light/.test(output.text) && !await lstat(target).catch(() => null)
-      const note = unsupported
-        ? 'This bin/worktree does not support --light, so nothing was created. Update it, or remove "worktree": "light" from .crew/factory.json.'
-        : output.timedOut ? 'bin/worktree timed out. Any partial worktree was left in place.' : 'bin/worktree failed. Any partial worktree was left in place.'
-      return {...done, status:'failed', created:false, path:target, note}
+      return {...done, status:'failed', created:false, path:target, note:output.timedOut ? 'bin/worktree timed out. Any partial worktree was left in place.' : 'bin/worktree failed. Any partial worktree was left in place.'}
     }
     // The creation only counts once the resulting directory passes the same validation a launch uses.
     const verified = await launchTarget(workspace, ticket).catch(error => ({error}))
