@@ -9,7 +9,7 @@ import { mkdir, open, readFile, realpath, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { assertStandalone, guardsSession, policyFor, stageCommands, stageEngine, stagePlanFile, taskCommands, verifyClaimedResume, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
+import { assertStandalone, guardsSession, policyFor, stageCommands, stageEngine, stageLink, stagePlanFile, taskCommands, verifyClaimedResume, verifyReservedJob, withTaskClaim } from './flow-policy.mjs'
 import { capacity, wipConfig } from '../tools/wip.mjs'
 import { agentContext } from '../tools/agent-context.mjs'
 import { goalHeader, goalInput, projectGoal } from '../tools/project-goal.mjs'
@@ -84,9 +84,10 @@ export async function launch(options) {
   const policy = await policyFor(state)
   const trustedSupervisor = options.trustedSupervisor === true && agent === 'supervisor' && !flow && !resume && options.adapter?.id === 'generic'
   // Only a reserved flow stage sets agentCommands, engine and planFile: what a caller passes is replaced.
+  // Its task link comes from the reservation too, never from what the caller declares.
   const link = flow ? null : checkTaskLink(state, ticket, {task:options.task, stage:options.stage})
-  const start = (priorLaunch, agentCommands = [], engine, planFile) =>
-    launchSession({...options,trustedSupervisor,priorLaunch,agentCommands,engine,planFile,link})
+  const start = (priorLaunch, agentCommands = [], engine, planFile, linked = link) =>
+    launchSession({...options,trustedSupervisor,priorLaunch,agentCommands,engine,planFile,link:linked})
   if (!flow && !await guardsSession(state,ticket,policy,link?.key)) return start()
   if (typeof ticket !== 'string' || !identityPattern.test(ticket)) throw Error('Invalid session')
   return withTaskClaim(state, link?.key ?? ticket, async () => {
@@ -99,7 +100,7 @@ export async function launch(options) {
       if (resume) await verifyClaimedResume(state,flowJob)
       const priorLaunch = await verifyReservedJob(state,flowJob)
       return start(priorLaunch, await stageCommands(state,flowJob), await stageEngine(state,flowJob),
-        await stagePlanFile(state,flowJob))
+        await stagePlanFile(state,flowJob), await stageLink(state,flowJob))
     } else {
       await assertStandalone(state,ticket,agent,trustedSupervisor,link?.key)
       if (resume && uuidPattern.test(options.sessionId ?? '') && (await readLaunchRecord(state,ticket,options.sessionId))?.trustedSupervisor)

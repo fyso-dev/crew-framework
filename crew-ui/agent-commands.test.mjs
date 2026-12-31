@@ -17,6 +17,7 @@ import {createAdapterRegistry} from './launch-adapters.mjs'
 import {launchProjectSession} from './launch.mjs'
 import {createDispatcher, runDue} from './scheduler.mjs'
 import {readWorkflow} from './task-status.mjs'
+import {linkTask, readTaskLinks} from '../tools/task-links.mjs'
 
 const crewCli = fileURLToPath(new URL('../crew.mjs', import.meta.url))
 const codes = ['dev','review','design']
@@ -99,7 +100,7 @@ async function project(t, {steps = [{status:'dev',agent:'developer'}], agentComm
   await writeFile(fake,`#!${process.execPath}
 let input = ''
 process.stdin.on('data',chunk => input += chunk).on('end',() => {
-  require('fs').appendFileSync(${JSON.stringify(log)},JSON.stringify({argv:process.argv.slice(2),stdin:input})+'\\n')
+  require('fs').appendFileSync(${JSON.stringify(log)},JSON.stringify({argv:process.argv.slice(2),stdin:input,task:process.env.CREW_TASK,stage:process.env.CREW_STAGE})+'\\n')
   console.log('Cannot verify.\\nCREW_RESULT: BLOCKED')
 })
 `,{mode:0o755})
@@ -113,12 +114,12 @@ process.stdin.on('data',chunk => input += chunk).on('end',() => {
 
   const calls = async () => (await readFile(log,'utf8').catch(() => '')).split('\n').filter(Boolean).map(JSON.parse)
   const drain = () => waitForLaunchCleanup(state)
-  const dispatch = async () => {
+  const dispatch = async (expected = []) => {
     const errors = []
     const actual = createDispatcher({workspace,state,env})
     await runDue({state,workspace,now:() => Date.now()+1000,
       dispatch:job => actual(job).catch(error => { errors.push(error); throw error })})
-    assert.deepEqual(errors.map(error => error.message),[])
+    assert.deepEqual(errors.map(error => error.message),expected)
     await drain()
   }
   const view = async () => (await flowViews(state))[0]
@@ -230,6 +231,33 @@ test('sessions outside a flow stage get no commands', async t => {
     assert.equal(call.argv.join('\n').includes('npm test'),false)
     assert.equal(call.argv.includes('--disallowedTools'),false)
   }
+})
+
+test('a stage gets the task of its link with the stage of the step, not a stale one', async t => {
+  const p = await project(t)
+  linkTask(p.state,task,{task,stage:'review'})
+  await p.start()
+  await p.dispatch()
+  const [call] = await p.calls()
+  assert.deepEqual([call.task,call.stage],[task,'dev'])
+  assert.equal(readTaskLinks(p.state).sessions.get(task).stage,'dev')
+})
+
+test('a stage does not launch on a session linked to another task after the flow started', async t => {
+  const p = await project(t)
+  await p.start()
+  linkTask(p.state,task,{task:'a/other#9'})
+  await p.dispatch(['Session ' + task + ' already belongs to task a/other#9; the flow of ' + task + ' cannot use it'])
+  assert.deepEqual(await p.calls(),[])
+})
+
+test('a stage of an unlinked flow gets no task or stage', async t => {
+  const p = await project(t)
+  await p.start()
+  await p.dispatch()
+  const [call] = await p.calls()
+  assert.deepEqual([call.task,call.stage],[undefined,undefined])
+  assert.equal(readTaskLinks(p.state).sessions.size,0)
 })
 
 test('a completion job of a flow gets no commands', async t => {
