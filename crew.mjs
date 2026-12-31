@@ -5,7 +5,7 @@ import { startHeartbeat } from './tools/run-liveness.mjs'
 import { assertCwdWithin, realRunCwd, recordRunCwd } from './tools/run-cwd.mjs'
 import { linkTask } from './tools/task-links.mjs'
 import { supervisorContext } from './tools/supervisor-inbox.mjs'
-import { readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
 import { constants as osConstants } from 'node:os'
@@ -374,7 +374,11 @@ async function execute(config, started, output) {
 /** The task and stage this session declares, or the recorded ones. Etendo ticket sessions are never linked. */
 function sessionTaskLink() {
   const task = options.get('--task'), stage = options.get('--stage')
-  if (/^ETP-[0-9]+$/.test(session) && task === undefined && stage === undefined) return null
+  // Only an Etendo workspace, which keeps its own toolchain, reserves these names: there the ticket is the task.
+  if (/^ETP-[0-9]+$/.test(session) && existsSync(join(stateRoot, '.crew', 'toolchain'))) {
+    if (task === undefined && stage === undefined) return null
+    throw Error('An Etendo ticket session cannot declare a task or a stage')
+  }
   return linkTask(join(stateRoot, '.crew'), session,
     {task:task ?? (process.env.CREW_TASK || undefined), stage:stage ?? (process.env.CREW_STAGE || undefined)})
 }

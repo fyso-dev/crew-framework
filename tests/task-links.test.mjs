@@ -1,7 +1,8 @@
 // The session → task/stage link: its formats and conflicts, the CLI that declares it and the history it reaches.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fs, { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -34,7 +35,6 @@ test('a task is owner/repo#n or a name, and a key belongs to one reference', t =
   assert.equal(checkTaskLink(state, 'alpha'), null)
   assert.throws(() => checkTaskLink(state, 'alpha', {stage:'dev'}), /requires a task/)
   assert.throws(() => checkTaskLink(state, 'alpha', {task:'a/app#1', stage:'Dev'}), /Invalid stage/)
-  assert.throws(() => checkTaskLink(state, 'ETP-1', {task:'a/app#1'}), /Etendo/)
   assert.equal(existsSync(join(state, 'sessions', 'task-links.jsonl')), false, 'checking writes nothing')
 
   linkTask(state, 'alpha', {task:'a/app#1', stage:'plan'})
@@ -91,9 +91,37 @@ test('crew run links by option or environment, hands it to the child and refuses
   const message = readFileSync(join(state, 'live.log'), 'utf8').split('\n').find(line => line.includes('MESSAGE Listo'))
   assert.equal(message.includes('a/app#3'), false, 'the log format does not change')
 
+  // Outside an Etendo workspace the name is an ordinary session name.
+  const plain = crew(['say', 'Hola'], {CREW_SESSION:'ETP-8', CREW_TASK:'a/app#3'})
+  assert.equal(plain.status, 0, plain.stderr)
+  assert.equal(readTaskLinks(state).sessions.get('ETP-8').task, 'a/app#3')
+
+  mkdirSync(join(state, 'toolchain'))
   const ticket = crew(['say', 'Hola'], {CREW_SESSION:'ETP-9', CREW_TASK:'a/app#3'})
   assert.equal(ticket.status, 0, ticket.stderr)
   assert.equal(readTaskLinks(state).sessions.has('ETP-9'), false)
+  const declared = crew(['run', '--task', 'a/app#3', 'work', ...printEnv], {CREW_SESSION:'ETP-9'})
+  assert.notEqual(declared.status, 0)
+  assert.match(declared.stderr, /Etendo ticket session cannot declare/)
+})
+
+test('a session that loses the race for its link is refused, also when both declare the same stage', t => {
+  const {state} = project(t)
+  linkTask(state, 'other', {task:'a/app#9'})
+  // Another process links the same session between the check and the reread.
+  const read = fs.readFileSync
+  let reads = 0
+  const restore = () => { fs.readFileSync = read; syncBuiltinESMExports() }
+  t.after(restore)
+  fs.readFileSync = (...args) => {
+    if (++reads === 2) appendFileSync(join(state, 'sessions', 'task-links.jsonl'),
+      JSON.stringify({session:'racer', task:'a/app#2', stage:null}) + '\n')
+    return read(...args)
+  }
+  syncBuiltinESMExports()
+  assert.throws(() => linkTask(state, 'racer', {task:'a/app#1'}), /already belongs to task a\/app#2/)
+  restore()
+  assert.equal(readTaskLinks(state).sessions.get('racer').task, 'a/app#2')
 })
 
 test('crew report --task counts only the records of that task, and evolution writes its reference', t => {

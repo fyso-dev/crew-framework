@@ -7,7 +7,6 @@ import { openStateLog, readStateFile, stateDirectory } from './state-root.mjs'
 const identity = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/
 const reference = /^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/([a-zA-Z0-9_.-]{1,100})#[1-9][0-9]{0,9}$/
 const stagePattern = /^[a-z][a-z0-9_-]{0,39}$/
-const etendoSession = /^ETP-[0-9]+$/
 
 /** The task a session name carries in its suffix. */
 export const canonicalTask = session => session.replace(/^(.+-\d+)-(dev|review|qa|doc)$/i, '$1')
@@ -49,7 +48,7 @@ export function readTaskLinks(state) {
       row = JSON.parse(line)
       parsed = parseTask(row.task)
     } catch { continue }
-    if (typeof row.session !== 'string' || !identity.test(row.session) || etendoSession.test(row.session) ||
+    if (typeof row.session !== 'string' || !identity.test(row.session) ||
         parsed.task !== row.task || (row.stage !== null && !stagePattern.test(row.stage ?? ''))) continue
     const current = sessions.get(row.session)
     // The first row wins, both for a session and for a key.
@@ -66,7 +65,6 @@ export function checkTaskLink(state, session, {task, stage} = {}) {
   const {sessions, keys} = readTaskLinks(state)
   const current = sessions.get(session)
   if (task === undefined && stage === undefined) return current ?? null
-  if (etendoSession.test(session)) throw Error('An Etendo ticket session cannot declare a task or a stage')
   if (stage !== undefined && (typeof stage !== 'string' || !stagePattern.test(stage)))
     throw Error('Invalid stage: use a lowercase code such as dev or review')
   if (task === undefined && !current) throw Error('A stage requires a task')
@@ -87,7 +85,7 @@ export function linkTask(state, session, declared = {}) {
   const link = checkTaskLink(state, session, declared)
   if (!link) return null
   const current = readTaskLinks(state).sessions.get(session)
-  if (current && current.stage === link.stage) return link
+  if (current?.task === link.task && current.stage === link.stage) return link
   if (!identity.test(session)) throw Error('Invalid session')
   const directory = stateDirectory(join(state, 'sessions'), {create:true})
   const fd = openStateLog(join(directory, 'task-links.jsonl'))
