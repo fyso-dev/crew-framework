@@ -192,6 +192,7 @@ const messages = {
   'Dagu has not reached the next checkpoint yet':'Dagu todavía no avanzó. Vuelve a intentar en un momento.',
   'Dagu has not ended the run yet':'Dagu todavía no cerró la ejecución. Vuelve a intentar en un momento.',
   'Dagu refused the workflow request':'Dagu rechazó el pedido del flujo. Revisa la ejecución en Dagu.',
+  'Dagu no longer has the run':'Dagu ya no tiene la ejecución del flujo. Revísala en Dagu.',
   'Unsafe Dagu project directory':'La carpeta de Dagu en .crew/scheduler no es segura. Revisa sus permisos.',
   'Unsafe Dagu connection file':'El archivo de conexión de Dagu en .crew/scheduler no es seguro. Revisa sus permisos.',
   'Invalid Dagu connection file':'El archivo de conexión de Dagu en .crew/scheduler no es válido. Revísalo.',
