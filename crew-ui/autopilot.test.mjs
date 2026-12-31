@@ -3506,6 +3506,30 @@ for (const [what,numbers,change] of [
   assert.deepEqual([p.columns(),p.board.writes.length],[columns,writes])
 })
 
+test('enqueue reads every issue of the task again before moving any',async t => {
+  for (const [what,change] of [['assigned',issue => { issue.assigned = 1 }],['labelled',issue => { issue.labels = ['epic'] }],
+    ['closed',issue => { issue.state = 'CLOSED' }]]) {
+    const p = await enqueueing(t,{skipLabels:['Epic']})
+    const cards = [1,2].map(number => p.board.card('issue',number,'Plan',{links:[5]}))
+    p.board.pull(5,{state:'CLOSED'})
+    p.board.openIssue(1)
+    const sibling = p.board.openIssue(2)
+    p.board.gh.before = async query => { if (query.startsWith('query($id:ID!){node(id:$id){... on Issue{id')) change(sibling) }
+    const result = await p.run()
+    assert.deepEqual([cards.map(card => card.status),result.queued,p.board.writes.length],[['Plan','Plan'],[],0],what)
+    assert.match(why(result)['app#1'],/app#2/,what)
+  }
+})
+
+test('enqueue does not queue a task that a closed card in a frozen column would hold',async t => {
+  const p = await enqueueing(t)
+  p.board.card('issue',1,'Plan',{links:[5]}); p.board.card('issue',2,'Plan',{links:[5],state:'CLOSED'})
+  p.board.pull(5,{state:'CLOSED'})
+  p.board.openIssue(1)
+  const result = await p.run()
+  assert.deepEqual([result.queued,why(result),p.board.writes.length],[[],{'app#1':'su tarjeta cerrada app#2 sigue en Plan'},0])
+})
+
 test('a pull request card of an excluded repository is never the one a task goes by, nor moved',async t => {
   for (const execution of ['','In progress']) {
     const p = await setup(t,{exclude:['biz#*']})
@@ -3566,6 +3590,18 @@ test('an issue excluded while the conditions are read is not closed by the merge
   }
   await p.tick()
   assert.equal(p.merges().length,0)
+})
+
+test('a pull request retargeted between the two reads of the gate is not merged',async t => {
+  const p = await mergeable(t)
+  let last = ''
+  p.board.gh.before = async query => {
+    if (query.includes('pullRequest(number') && !query.includes('mergeCommitAllowed') && last.includes('mergeCommitAllowed'))
+      p.pull.base = 'release'
+    last = query
+  }
+  await p.tick()
+  assert.deepEqual([p.pull.base,p.merges().length],['release',0])
 })
 
 test('a merge settled after its task was excluded is recorded, and its cards left alone',async t => {

@@ -199,7 +199,8 @@ export async function mergeGate({config,gh,activity,unit,ref = {repo:unit.prRepo
   const pull = found?.pullRequest
   const read = await readPull(gh,owner,repo,number,requiredFor(config,repo))
   if (!pull || !read) return wait('no se pudo releer su PR')
-  if (pull.headRefOid !== read.head) return wait('el PR cambió mientras se leía')
+  // The merge pins only the head: a base changed between the two reads is refused here.
+  if (pull.headRefOid !== read.head || pull.baseRefName !== read.base) return wait('el PR cambió mientras se leía')
   if (pull.state !== 'OPEN') return wait('el PR ya no está abierto')
   if (several(unit,memory) && !bases(config,repo).includes(pull.baseRefName)) return unlisted(repo,number,pull.baseRefName)
   if (pull.isDraft !== false) return wait('el PR está en borrador')
