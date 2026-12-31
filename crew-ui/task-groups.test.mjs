@@ -55,6 +55,10 @@ test('declared links group arbitrary names by stage, after registered flows and 
   assert.deepEqual(view.sessionGroups['app-7'],['fix-42-qa','zed','maria','nightly'])
   assert.deepEqual(view.taskRefs,{'app-7':'a/app#7'})
   assert.deepEqual(view.taskStages,{maria:'review','fix-42-qa':'plan',zed:'dev'})
+  linkTask(state,'zed',{stage:'qa'})
+  const moved = await groupedTaskView(state,['zed'])
+  assert.deepEqual(moved.taskStageHistory.zed.map(([,stage]) => stage),['dev','qa'])
+  assert.ok(moved.taskStageHistory.zed.every(([since]) => Number.isFinite(since)))
   assert.deepEqual(view.sessionGroups['fb-54'],['fb-54-dev','fb-54-qa'])
   // The registered flow keeps the session it ran; the link does not move it.
   assert.equal(view.taskKeys['fb-539-review'],'fb-539')
@@ -93,7 +97,9 @@ test('the thread list shows declared stages in order and keeps two stages of one
     URLSearchParams, document:{querySelector:selector => nodes[selector]},
     element:(tag,text,className) => Object.assign(node(),{tag, textContent:text ?? '', className}), mascot:node,
     taskStatusLabels:{planned:'Planificada', dev:'En desarrollo', review:'En revisión'},
-    taskStages:{late:'review', early:'plan', build:'dev'},
+    // 'build' moved to review after its first run: that run keeps the stage it ran in.
+    taskStages:{late:'review', early:'plan', build:'review'},
+    taskStageHistory:{late:[[0,'review']], early:[[0,'plan']], build:[[0,'dev'],[3500,'review']]},
     selected:'app-1', etendo:false, flows:[], roleChoice:'', chosenSession:'', hasLoaded:true, supervisorMessages:[], progressData:[],
     threadRows:new Map(), historyView:{}, threadSummaries:{}, firstStepsEmpty:{hidden:true},
     executionState:() => ['Terminó',''], stageOf:() => '', plainText:text => text, roleLabel:name => name, relativeStamp:() => '',
@@ -101,10 +107,11 @@ test('the thread list shows declared stages in order and keeps two stages of one
   }
   const threads = [['late','developer',1],['build','developer',2],['early','developer',3]].map(([session,agent,n]) =>
     ({session, agent, sessionId:'id-' + session, run:1, time:new Date(n*1000).toISOString(), events:[]}))
+  threads.push({...threads[1], sessionId:'id-build-2', run:2, time:new Date(4000).toISOString()})
   runInNewContext(between('const sessionStage = ','const devVersion') +
     between('function renderThreadList(','globalThis.crewDesignThreads') + '}\nrenderThreadList(threads)', {...context, threads})
   const titles = list.children.filter(row => row.className === 'thread-row').map(row => row.children[0].children[1].textContent)
-  assert.deepEqual(titles,['developer · Planificada · Ejecución 1','developer · En desarrollo · Ejecución 1','developer · En revisión · Ejecución 1'])
+  assert.deepEqual(titles,['developer · Planificada · Ejecución 1','developer · En desarrollo · Ejecución 1','developer · En revisión · Ejecución 2'])
 })
 
 test('task chronology interleaves historical and canonical messages without losing repeated agent threads', () => {

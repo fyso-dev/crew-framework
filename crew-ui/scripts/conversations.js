@@ -180,7 +180,7 @@ function renderThreadList(threads) {
     const last = messages.at(-1);
     const [status,tone] = executionState(thread.step,stageOf(thread.sessionId));
     const mine = last && last.agent !== 'Usuario';
-    const stage = sessionStage(thread.session);
+    const stage = stageAt(thread.session,thread.step?.start ?? time(thread.time));
     return {id:thread.sessionId, session:thread.session, agent:thread.agent, stage,
       title:roleLabel(thread.agent) + (stage ? ' · ' + stageLabel(stage) : '') + ' · Ejecución ' + thread.run,
       status, state:thread.step ? toneStatus[tone] ?? 'none' : 'none', count:messages.length,
@@ -232,7 +232,7 @@ function renderThreadList(threads) {
       if (!isConversationActivity(step.action) || isAutopilot(step.agent)) continue;
       if (roleChoice && step.agent !== roleChoice) continue;
       if (factoryActions.has(step.action) || used.has(step) || (step.conversationId && (linked.has(step.conversationId) || factorySessions.has(step.conversationId)))) continue;
-      const stage = sessionStage(ticket.session), key = roleStage(step.agent,stage);
+      const stage = stageAt(ticket.session,step.start), key = roleStage(step.agent,stage);
       orphans.push({step,stage,key});
       const prior = latestRun.get(key);
       if (!prior || Number(!!step.live) > Number(!!prior.live) || (!!step.live === !!prior.live && step.start >= prior.start)) latestRun.set(key,step);

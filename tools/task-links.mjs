@@ -38,9 +38,10 @@ const linkFile = state => join(state, 'sessions', 'task-links.jsonl')
 const aliased = ({sessions, keys}, session, {task, key}) =>
   (keys.get(session) ?? task) !== task || (sessions.get(key)?.task ?? task) !== task
 
-/** Sessions with their link, and the reference that owns each key. A damaged row is ignored. */
+/** Sessions with their link, the reference that owns each key, and when each session changed stage
+ *  (`history`: [time in ms, stage], in recorded order). A damaged row is ignored. */
 export function readTaskLinks(state) {
-  const sessions = new Map(), keys = new Map()
+  const sessions = new Map(), keys = new Map(), history = new Map()
   const text = readStateFile(linkFile(state), {optional:true}) ?? ''
   for (const line of text.split('\n')) {
     let row, parsed
@@ -56,8 +57,11 @@ export function readTaskLinks(state) {
         (keys.get(parsed.key) ?? row.task) !== row.task || aliased({sessions, keys}, row.session, parsed)) continue
     keys.set(parsed.key, row.task)
     sessions.set(row.session, {task:row.task, key:parsed.key, stage:row.stage ?? current?.stage ?? null})
+    const time = Date.parse(row.time)
+    if (row.stage && row.stage !== current?.stage && Number.isFinite(time))
+      history.set(row.session, [...(history.get(row.session) ?? []), [time, row.stage]])
   }
-  return {sessions, keys}
+  return {sessions, keys, history}
 }
 
 /** What the link of a session would be. Writes nothing and throws on a conflict; null when there is none. */

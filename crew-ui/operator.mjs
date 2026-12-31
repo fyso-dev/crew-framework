@@ -137,8 +137,8 @@ export async function groupedTaskView(state, names) {
     }
   }
   // Explicit links: the full reference of a task, the stage of each session and the sessions ordered by stage.
-  const links = readTaskLinks(state).sessions
-  const taskRefs = {}, taskStages = {}
+  const {sessions:links, history} = readTaskLinks(state)
+  const taskRefs = {}, taskStages = {}, taskStageHistory = {}
   const order = Object.keys(view.taskStatusLabels)
   const rank = session => {
     const stage = taskStages[session]
@@ -151,11 +151,12 @@ export async function groupedTaskView(state, names) {
       if (link?.key !== task) continue
       taskRefs[task] = link.task
       if (link.stage) taskStages[session] = link.stage
+      if (history.has(session)) taskStageHistory[session] = history.get(session)
     }
     // Without a declared stage the observed order stays as it is.
     if (members.some(session => Object.hasOwn(taskStages,session))) members.sort((one,two) => rank(one) - rank(two))
   }
-  return {...view,sessionGroups:Object.fromEntries(groups),taskRefs,taskStages}
+  return {...view,sessionGroups:Object.fromEntries(groups),taskRefs,taskStages,taskStageHistory}
 }
 
 const stageAliases = new Map([['plan','planned'],['doc','docs']])
