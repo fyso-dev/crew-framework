@@ -2,7 +2,7 @@
 
 Crew is a portable Node.js framework for agent teams. It installs a small CLI and reusable core while each project keeps its identity, instructions, history, and session evidence locally in `.crew/`.
 
-Node.js 22 or later is required. From a source checkout, create and install a package with:
+Node.js 22 or later is required. Crew needs a POSIX system (macOS or Linux) with `ps` and `python3` on `PATH`; native Windows is not supported. From a source checkout, create and install a package with:
 
 ```sh
 npm pack

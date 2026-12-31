@@ -1033,7 +1033,7 @@ async function writeIssueBack(state, run) {
   }
 }
 
-async function check(state, run) {
+async function check(state, run, identity = processIdentity) {
   const {task, jobId, steps} = run
   if (run.version && run.version !== runVersion(run)) return stop(state,run,'Pinned template changed')
   if (usesDagu(run) && !waitingDagu(run)) return daguConflict(state,run)
@@ -1072,7 +1072,7 @@ async function check(state, run) {
     await writeJson(file(state,task), run)
   }
   if (!exit || exit.status === 'running') {
-    const live = await processIdentity(launch.pid)
+    const live = await identity(launch.pid, found => !launch.started || found.started === launch.started)
     if (live && (!launch.started || live.started === launch.started)) return
   }
   if (exit?.status !== 'success') return stop(state,run,'No verified successful stage exit')
@@ -2561,7 +2561,7 @@ export async function advanceCiWaits(state,{now = Date.now,ensureDagu} = {}) {
   try { await pass } finally { ciPasses.delete(state) }
 }
 
-export async function advanceFlows(state, ensureDagu) {
+export async function advanceFlows(state, ensureDagu, {identity = processIdentity} = {}) {
   const active = run => ['queued','running'].includes(run?.status)
   const transitioning = run => ['starting','advancing'].includes(run?.status)
   const following = run => run?.status === 'completed' && daguComplete(run) && run.completionJobs?.some(waiting)
@@ -2621,7 +2621,7 @@ export async function advanceFlows(state, ensureDagu) {
           if (transitioning(run)) await reconcileDagu(state,run)
           else {
             await legacyMetadata(state,run)
-            await check(state, run)
+            await check(state, run, identity)
           }
         } catch {
           // A partially published reservation takes precedence over the

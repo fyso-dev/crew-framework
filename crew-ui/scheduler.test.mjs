@@ -1,6 +1,7 @@
 // Scheduled tasks: durable one-shot jobs, verified callers, atomic dispatch and the real launch path with a fake Claude.
 import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawn } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { promisify } from 'node:util'
 import { existsSync } from 'node:fs'
@@ -282,6 +283,85 @@ test('a started scheduler picks up jobs stored before it started and stops clean
     await wait(80)
     assert.equal(calls.length, 1)
   } finally { await p.close() }
+})
+
+test('a dispatch that is still running does not hold up jobs that become due, and stop waits for it', async () => {
+  const p = await project()
+  let release, scheduler
+  const held = new Promise(done => { release = done })
+  try {
+    const first = await newJob(p)
+    const calls = []
+    scheduler = startScheduler({state:p.state, intervalMs:20, now:later(), dispatch:async job => {
+      calls.push(job.id)
+      if (job.id === first.id) await held
+      return {ok:true}
+    }})
+    await until(() => calls)
+    const second = await newJob(p)
+    await until(() => calls.includes(second.id))
+    let stopped = false
+    const stopping = scheduler.stop().then(() => { stopped = true })
+    await wait(80)
+    assert.equal(stopped, false, 'the first dispatch is still running')
+    release()
+    await stopping
+    assert.deepEqual(calls, [first.id, second.id])
+  } finally {
+    release()
+    await scheduler?.stop()
+    await p.close()
+  }
+})
+
+test('a scan that fails does not block the next one', async t => {
+  const p = await project()
+  let scheduler
+  try {
+    const job = await newJob(p)
+    const pending = join(p.state, 'scheduler', 'pending')
+    await rename(pending, pending + '.away')
+    await writeFile(pending, 'not a directory')
+    const errors = t.mock.method(console, 'error', () => {})
+    const calls = []
+    scheduler = startScheduler({state:p.state, dispatch:recorder(calls), intervalMs:20, now:later()})
+    await until(() => errors.mock.calls.some(call => String(call.arguments[0]).startsWith('Crew scheduler:')))
+    await rm(pending)
+    await rename(pending + '.away', pending)
+    await until(() => calls)
+    assert.deepEqual(calls, [job.id])
+  } finally {
+    await scheduler?.stop()
+    await p.close()
+  }
+})
+
+test('one pass with two live claims and nothing due spawns ps once', async () => {
+  const p = await project()
+  const sleepers = [1, 2].map(() => spawn(process.execPath, ['-e', 'setInterval(() => {},1000)'], {stdio:'ignore'}))
+  try {
+    const claimed = join(p.state, 'scheduler', 'claimed')
+    await mkdir(claimed, {recursive:true, mode:0o700})
+    for (const child of sleepers) {
+      const hash = createHash('sha256').update((await processIdentity(child.pid)).started).digest('hex').slice(0, 8)
+      await writeFile(join(claimed, `${randomUUID()}.${child.pid}.${hash}.json`), '{}', {mode:0o600})
+    }
+    const bin = join(p.root, 'bin'), log = join(p.root, 'ps.log')
+    await mkdir(bin)
+    const real = execFileSync('sh', ['-c', 'command -v ps'], {encoding:'utf8'}).trim()
+    await writeFile(join(bin, 'ps'), `#!/bin/sh\necho "$@" >> '${log}'\nexec '${real}' "$@"\n`, {mode:0o755})
+    const module = new URL('./scheduler.mjs', import.meta.url).href
+    // The first pass is the one startScheduler runs on start.
+    await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `const {startScheduler} = await import(${JSON.stringify(module)})
+await startScheduler({state:${JSON.stringify(p.state)}, dispatch:() => {}, intervalMs:3600000}).stop()
+process.stdout.write('stopped', () => process.exit(0))`],
+    {env:cleanEnv({PATH:`${bin}:${process.env.PATH}`}), timeout:30000, killSignal:'SIGKILL'})
+    assert.equal((await readFile(log, 'utf8')).trim().split('\n').length, 1)
+    assert.equal((await readdir(claimed)).length, 2, 'both claimers are alive, so both claims stay')
+  } finally {
+    for (const child of sleepers) child.kill('SIGKILL')
+    await p.close()
+  }
 })
 
 test('the Claude UI server runs due jobs and a log-only server leaves them pending', async () => {
