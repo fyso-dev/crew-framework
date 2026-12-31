@@ -350,6 +350,16 @@ function complete(run) {
   return 0
 }
 
+// A review stage that already gave a verdict on a pull request only verifies from then
+// on, against every finding of the run. One that never did still has to review it all.
+function earlierFindings({ task, flow }, stage) {
+  if (!task.pullRequest || !flow.reviews?.some(review => review.stage === stage.id)) return
+  return {
+    earlierFindings: flow.reviews.flatMap(({ findings }, index) =>
+      findings.map(finding => ({ review: index + 1, ...finding }))),
+  }
+}
+
 async function reviewStage(run, stage) {
   const { state, store, control, checkInterruption, scope } = run
   const { task, workspace } = state
@@ -377,7 +387,7 @@ async function reviewStage(run, stage) {
   try {
     review = await reviewWithCodex({
       cwd: workspace.cwd, checked, control, log: run.stageLog,
-      task: { ...run.roleTask, steering, stage: stageInfo(run.flow, stage) },
+      task: { ...run.roleTask, steering, stage: stageInfo(run.flow, stage), ...earlierFindings(state, stage) },
     })
   } finally {
     checkInterruption()
@@ -385,6 +395,8 @@ async function reviewStage(run, stage) {
   }
   scope.verify()
   state.lastReview = { ...metadata, ...review }
+  // Saved with the verdict itself: later reviews of a pull request are told what was reported.
+  if (task.pullRequest) (state.flow.reviews ??= []).push({ stage: stage.id, findings: review.findings })
   delete state.checkpoint.evidence
   const record = () => run.stageLog({ type: 'review-verdict', ...state.lastReview })
   if (review.verdict !== 'approved') {

@@ -11,7 +11,17 @@ For each assigned task, preserve the provided `CREW_SESSION`, `CREW_AGENT`, and 
 Project configuration and purpose live in `.crew/config.json` and `.crew/purpose.md`. Keep project instructions in `.crew/agents/`, skills in `.crew/skills/`, knowledge in `.crew/knowledge/`, and task history in `.crew/history/tasks.jsonl`. Keep project state and evidence private.
 
 For each verified iteration, run the required checks, stage only your scoped files, and commit them through `node crew.mjs run commit git commit -m '<message>' -- <scoped paths>`. Do not commit another worker's files or push. The coordinator independently verifies combined changes and pushes only when authorized; after an authorized push, run `node crew.mjs verify-push` to check the actual origin branch.
-Run `node crew.mjs run tests node --test` to verify framework changes. Keep project-specific instructions and data separate from reusable core files.
+Run `node crew.mjs run tests node --test` to verify framework changes.
+
+## Keep the framework generic
+
+Crew Framework serves any project. Never add behavior, defaults, permissions, names or documentation that only one project, product, tracker or key scheme needs. A permission rule for `jira issue view` on `ETP-n` tickets is an example of what does not belong here.
+
+- A need tied to one project belongs in that project's own configuration: `.crew/config.json`, `.crew/agents/`, `.crew/skills/`, `.crew/knowledge/` or its own settings files.
+- If the core lacks the extension point, add the generic one and let the project configure it. Name it for what it does, not for the project that asked.
+- The Etendo adapter under `crew-ui/` predates this rule. Fix its defects, but do not add Etendo-only behavior to it.
+- Planner: block an issue that asks for project-specific behavior in the framework and report it as a product decision. Do not plan it.
+- Reviewer: reject a change that introduces it, even when its tests pass.
 
 ## Supervisor
 

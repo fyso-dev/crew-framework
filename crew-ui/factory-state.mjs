@@ -4,7 +4,7 @@ import {execFile} from 'node:child_process'
 import {constants} from 'node:fs'
 import {promisify} from 'node:util'
 import {createHash} from 'node:crypto'
-import {link, open, readFile, readdir, rm} from 'node:fs/promises'
+import {link, open, readFile, readdir, rm, stat} from 'node:fs/promises'
 import {dirname, join} from 'node:path'
 
 import {rolePromptNames, taskPrompt, validateRolePrompts} from '../factory/src/agent-process.js'
@@ -78,6 +78,15 @@ async function factoryDirectory(state,run) {
   const {stdout} = await exec('git',['rev-parse','--path-format=absolute','--git-common-dir'],
     {cwd,timeout:2000,maxBuffer:8192})
   return join(stdout.trim(),'crew-runs')
+}
+
+/** When Factory last wrote about this run, or 0 without a record. An agent at work keeps appending to the journal. */
+export async function factoryActivity(state, run) {
+  const snapshot = await readSnapshot(state,run.task).catch(() => null)
+  if (!ownSnapshot(run,snapshot)) return 0
+  const directory = factoryRequestId.test(snapshot.id) && await factoryDirectory(state,run).catch(() => null)
+  const written = [snapshotFile(state,run.task),...(directory ? [join(directory,snapshot.id + '.jsonl')] : [])]
+  return Math.max(...await Promise.all(written.map(path => stat(path).then(info => info.mtimeMs,() => 0))))
 }
 
 async function factoryJournal(directory, id) {
@@ -200,10 +209,14 @@ const readFactoryRequest = (directory,id) => directory && factoryRequestId.test(
 // Ticket membership comes from the reserved flow and Factory's recorded request identity, not a page or a provider transcript.
 export async function ticketFactoryRequests(state,ticket) {
   if (!/^ETP-[0-9]+$/.test(ticket ?? '')) return []
-  const archived = join(state,'flows','discarded')
-  const names = (await readdir(archived,{withFileTypes:true}).catch(() => []))
-    .filter(entry => entry.isFile() && entry.name.startsWith(ticket + '-') && sessionPattern.test(entry.name.slice(ticket.length + 1,-5)) && entry.name.endsWith('.json'))
-  const runs = await Promise.all([join(state,'flows',ticket + '.json'), ...names.map(entry => join(archived,entry.name))].map(readFactoryReservation))
+  const paths = [join(state,'flows',ticket + '.json')]
+  for (const archive of ['discarded','completed']) {
+    const directory = join(state,'flows',archive)
+    paths.push(...(await readdir(directory,{withFileTypes:true}).catch(() => []))
+      .filter(entry => entry.isFile() && entry.name.startsWith(ticket + '-') && sessionPattern.test(entry.name.slice(ticket.length + 1,-5)) && entry.name.endsWith('.json'))
+      .map(entry => join(directory,entry.name)))
+  }
+  const runs = await Promise.all(paths.map(readFactoryReservation))
   const prefix = 'flow-' + createHash('sha256').update(ticket).digest('hex').slice(0,8) + '-'
   const requests = new Map()
   for (const run of runs.filter(run => run?.task === ticket && run.adapter === 'etendo' && Object.hasOwn(factoryRepositories,run.factoryRepository) &&

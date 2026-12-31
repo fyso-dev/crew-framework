@@ -47,6 +47,7 @@
     "docs/dagu.md",
     "docs/mcp-client.md",
     "docs/insights.md",
+    "docs/pr-feed.md",
     "CHANGELOG.md"
   ],
   "scripts": {

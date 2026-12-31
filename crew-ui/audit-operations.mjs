@@ -54,41 +54,47 @@ function observation(raw,task) {
   return {id:task+'/'+run.createdAt,at:run.updatedAt,status:run.status,counts}
 }
 
-async function inputs(directory,archive) {
+// Where records are and how their files are named: the first group is the task.
+const livePlaces = [['flows',/^(.+)\.json$/]]
+// flows/completed holds runs replaced by a new one, as <task>-<run id>.json beside their design records.
+const archivePlaces = [['flows-archive',/^(.+?)\.json(?:\.archived-[\w.-]+)?$/],
+  ['flows/completed',/^(.+?)-(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|\d+)\.json$/]]
+
+async function inputs(directory,folder,pattern) {
   const names = []
   let count = 0
   for await (const entry of await opendir(directory)) {
     valid(++count <= maxEntries)
-    const match = (archive ? /^(.+?)\.json(?:\.archived-[\w.-]+)?$/ : /^(.+)\.json$/).exec(entry.name)
-    if (match && name(match[1])) names.push({file:entry.name,task:match[1]})
+    const match = pattern.exec(entry.name)
+    if (match && name(match[1])) names.push({folder,file:entry.name,task:match[1]})
   }
   return names.sort((a,b) => a.file < b.file ? -1 : a.file > b.file ? 1 : 0)
 }
 
-async function scan(base,folder,files,live) {
+async function scan(base,places,files,live) {
   const result = empty()
-  const directory = join(base,'.crew',folder)
-  let names
-  try {
-    valid(await realpath(base) === base)
-    await privateFolder(join(base,'.crew'))
-    if (!await lstat(directory).catch(error => { if (error.code !== 'ENOENT') throw error })) return {result}
-    await privateFolder(directory)
-    names = await inputs(directory,!!live)
-  } catch {
-    result.unreadable++
-    return {result}
+  const names = []
+  for (const [folder,pattern] of places) {
+    const directory = join(base,'.crew',folder)
+    try {
+      valid(await realpath(base) === base)
+      await privateFolder(join(base,'.crew'))
+      if (!await lstat(directory).catch(error => { if (error.code !== 'ENOENT') throw error })) continue
+      await privateFolder(directory)
+      names.push(...await inputs(directory,folder,pattern))
+    } catch { result.unreadable++ }
   }
 
   // Independent budgets keep an archive from consuming the live allowance.
   let budget = 8*1024*1024
   const runs = new Map()
-  result.omitted = Math.max(0,names.length-maxFiles)
-  for (const {file,task} of names.slice(0,maxFiles)) {
-    const parts = ['.crew',folder,file]
+  result.omitted = Math.max(0,names.length-(maxFiles-result.unreadable))
+  // Folders that could not be read count against the same limit.
+  for (const {folder,file,task} of names.slice(0,maxFiles-result.unreadable)) {
+    const parts = ['.crew',...folder.split('/'),file]
     try {
       valid(!files?.has(parts.join('/')))
-      const info = await lstat(join(directory,file))
+      const info = await lstat(join(base,...parts))
       valid(info.isFile() && info.uid === process.getuid?.() && info.size <= 2*1024*1024)
       if (info.size > budget) { result.omitted++; continue }
       budget -= info.size
@@ -110,7 +116,7 @@ async function scan(base,folder,files,live) {
 }
 
 export async function readOperations(base,files) {
-  const live = await scan(base,'flows',files)
-  const archive = await scan(base,'flows-archive',files,live.runs ?? new Map())
+  const live = await scan(base,livePlaces,files)
+  const archive = await scan(base,archivePlaces,files,live.runs)
   return {live:live.result,archived:archive.result}
 }
