@@ -30,7 +30,7 @@ A second argument names another settings file, to try settings before saving the
 
 **Iniciar** asks for nothing. A pass runs at once, and the task it starts is opened for you; later tasks appear in the list without moving your selection. The same button then reads **Detener**. The form to start a session by hand is under **Sesión manual…** in the **⋯** menu. If another server owns the project's schedule, the task is taken on its next pass, within a minute. Crew records who turned it on and when, in `.crew/autopilot/switch.json`.
 
-It runs in the server that owns the project scheduler, so `gh` must be signed in for that process, with access to the board (`project` scope) and the repositories.
+It needs the Claude project operator, as with `crew ui --global --claude` or an Etendo project. It runs in the server that owns the project scheduler, so `gh` must be signed in for that process, with access to the board (`project` scope) and the repositories.
 
 Switching it off starts nothing more. A flow that is already running goes on to its end.
 
