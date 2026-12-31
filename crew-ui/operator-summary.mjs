@@ -63,7 +63,7 @@ export function createSummarizer({state,env = process.env,signal}) {
       for (const {thread,turns,latest} of queue) {
         if (signal?.aborted) break // the server closed: start no further model call
         const input = buildInput(turns)
-        const result = await runSummary({kind:'operator',id:thread,input,state,env})
+        const result = await runSummary({kind:'operator',id:thread,input,state,env,signal})
         if (result?.capped) break // hourly cap spent: retried on a later tick
         skipped.add(thread+':'+latest.id) // a failure is not retried until the thread changes again
         if (!result) continue

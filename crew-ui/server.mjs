@@ -391,7 +391,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
   const schedulerRunning = () => schedulerControl?.().running ?? (mode === '--claude' && process.env.CREW_SCHEDULER !== '0')
   const poll = operator && operatorUpdates({workspace,state})
   // Short descriptions of agent sessions (a cheap model, rate-limited). CREW_THREAD_SUMMARIES=0 turns it off.
-  const agentSummaries = mode === '--claude' && process.env.CREW_THREAD_SUMMARIES !== '0' ? createAgentSummaries({state}) : null
+  const agentSummaries = mode === '--claude' && process.env.CREW_THREAD_SUMMARIES !== '0' ? createAgentSummaries({state,signal:lifetime}) : null
   // Loaded on the first launch: trusted adapters come only from the environment of whoever started Crew, as for the MCP.
   let registry
   const launchAdapters = () => registry ??= loadAdapters(process.env.CREW_LAUNCH_ADAPTERS ?? '')

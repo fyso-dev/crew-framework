@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {once} from 'node:events'
-import {mkdir, mkdtemp, realpath, rm, writeFile} from 'node:fs/promises'
+import {mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import test from 'node:test'
@@ -60,6 +60,37 @@ test('closing the global server clears every timer it started', async t => {
   assert.equal(response.status, 200)
   await response.text()
   await closeWithoutTimers(server, timers)
+})
+
+test('closing a project server stops the queued session summaries', async t => {
+  const workspace = await project(t)
+  delete process.env.CLAUDE_CONFIG_DIR
+  const calls = join(workspace, 'calls'), bin = join(workspace, 'claude')
+  await writeFile(bin, '#!/bin/sh\necho call >> "' + calls + '"\nexec sleep 1\n', {mode:0o755})
+  process.env.CREW_CLAUDE_BIN = bin
+  const folder = join(workspace, '.claude', 'projects', workspace.replace(/[^a-zA-Z0-9]/g, '-'))
+  await mkdir(folder, {recursive:true})
+  for (const digit of ['1', '2', '3']) {
+    const base = {cwd:join(workspace, 'worktrees', 'ETP-' + digit), timestamp:new Date().toISOString()}
+    const sessionId = [8, 4, 4, 4, 12].map(length => digit.repeat(length)).join('-')
+    await writeFile(join(folder, sessionId + '.jsonl'), [
+      {...base, sessionId, type:'user', message:{content:'task ' + digit}},
+      {...base, sessionId, type:'assistant', message:{id:'m' + digit, model:'claude-x', content:[{type:'text', text:'done ' + digit}]}},
+    ].map(line => JSON.stringify(line)).join('\n') + '\n')
+  }
+  const timers = trackTimers(t)
+  const server = await startUi(join(workspace, '.crew', 'live.log'), {mode:'--claude', etendo:true})
+  t.after(() => { server.closeAllConnections(); server.close() })
+  if (!server.listening) await once(server, 'listening')
+  const count = async () => (await readFile(calls, 'utf8').catch(() => '')).split('\n').filter(Boolean).length
+  const response = await fetch('http://127.0.0.1:' + server.address().port + '/events')
+  assert.equal(response.status, 200)
+  await response.text()
+  for (let waited = 0; !(await count()) && waited < 5000; waited += 20) await delay(20)
+  assert.equal(await count(), 1, 'the first summary call is running')
+  await closeWithoutTimers(server, timers)
+  await delay(2500) // long enough for the running call to end and the next one to start
+  assert.equal(await count(), 1)
 })
 
 test('closing a project server clears every timer it started', async t => {

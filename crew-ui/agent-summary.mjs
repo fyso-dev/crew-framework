@@ -24,7 +24,7 @@ function buildInput(role,messages) {
   return redact('Sesión del agente «' + role + '». Mensajes (los más recientes al final):\n' + picked.reverse().join('\n')).slice(0,inputChars)
 }
 
-export function createAgentSummaries({state,env = process.env,timing = agentSummaryTiming}) {
+export function createAgentSummaries({state,env = process.env,timing = agentSummaryTiming,signal}) {
   let cache = {}, loaded = false, draining = false, first = true
   const view = {}
   const skipped = new Set()
@@ -44,8 +44,8 @@ export function createAgentSummaries({state,env = process.env,timing = agentSumm
         const hash = createHash('sha256').update(job.input).digest('base64url')
         const prior = cache[job.id]
         if (prior?.hash === hash) { cache[job.id] = {...prior,key:job.key}; continue } // input did not change: no call
-        const result = await runSummary({kind:'agent',id:job.id,input:job.input,state,env})
-        if (result?.capped) break
+        const result = await runSummary({kind:'agent',id:job.id,input:job.input,state,env,signal})
+        if (result?.capped || (!result && signal?.aborted)) break // the server closed: leave the rest of the queue
         skipped.add(job.id+':'+job.key)
         if (!result) continue
         cache[job.id] = {key:job.key,hash,title:result.title,summary:result.summary,at:Date.now(),model,ms:result.ms,...(result.cost !== undefined ? {cost:result.cost} : {})}
@@ -64,7 +64,7 @@ export function createAgentSummaries({state,env = process.env,timing = agentSumm
     snapshot: () => view,
     /** Cheap and synchronous for the caller: looks at the visible events and schedules whatever needs a new description. */
     observe(events,instructions = {},now = Date.now()) {
-      if (!loaded || draining) return
+      if (signal?.aborted || !loaded || draining) return
       const threads = new Map()
       for (const event of events) {
         if (!event.sessionId) continue

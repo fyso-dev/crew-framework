@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
 import {createAgentSummaries, agentSummaryTiming} from './agent-summary.mjs'
+import {runSummary, summaryStats} from './summary-model.mjs'
 
 async function fixture(t, reply) {
   const dir = await mkdtemp(join(tmpdir(),'crew-agent-summary-'))
@@ -30,6 +31,18 @@ test('describes the newest run of a role once and serves it from the snapshot',a
   assert.deepEqual(summaries.snapshot().s1,{title:'Arreglo del login',summary:'Falta el test.'})
   const saved = JSON.parse(await readFile(join(state,'operator-chat','agent-summaries.json'),'utf8'))
   assert.equal(saved.sessions.s1.title,'Arreglo del login')
+})
+
+test('a call still waiting in the shared queue does not start once its signal aborts',async t => {
+  const {state,env} = await fixture(t,'{"title":"Uno","summary":"Dos."}')
+  const controller = new AbortController()
+  const running = runSummary({kind:'agent',id:'first',input:'a',state,env})
+  const waiting = runSummary({kind:'operator',id:'second',input:'b',state,env,signal:controller.signal})
+  const calls = summaryStats.calls
+  controller.abort()
+  assert.equal((await running).title,'Uno')
+  assert.equal(await waiting,null)
+  assert.equal(summaryStats.calls,calls+1)
 })
 
 test('a failing model leaves the snapshot empty and does not retry the same input',async t => {
