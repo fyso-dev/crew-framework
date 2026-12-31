@@ -3,8 +3,8 @@
 // read or told counts against merging. A dry run runs the same conditions with a read-only runner and never merges.
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
-import {about,buildUnits,cardFact,checkState,closed,crowded,excluded,flowFor,halfSaid,headOf,heldBy,leftOpen,mergedOf,needs,
-  note,plain,readConfig,readPull,readSwitch,refOf,requiredFor,suitesQuery,trusted} from './autopilot.mjs'
+import {about,asideOf,buildUnits,cardFact,checkState,closed,crowded,excluded,flowFor,halfSaid,headOf,heldBy,leftOpen,mergedOf,needs,
+  note,plain,readConfig,readFlows,readPull,readSwitch,refOf,requiredFor,suitesQuery,trusted} from './autopilot.mjs'
 import {findParts,refs,unclear,unclearStep} from './autopilot-parts.mjs'
 import {daguComplete} from './flow-policy.mjs'
 
@@ -19,7 +19,7 @@ export const mergeQuery = `query($owner:String!,$name:String!,$number:Int!){repo
     reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved}}
     latestOpinionatedReviews(first:100){pageInfo{hasNextPage} nodes{state}}
     closingIssuesReferences(first:20){pageInfo{hasNextPage} nodes{number authorAssociation repository{name owner{login}}}}}}}`
-export const issueAuthorQuery = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){authorAssociation}}}`
+export const stateQuery = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){state stateReason}}}`
 export const baseQuery = `query($owner:String!,$name:String!,$ref:String!){repository(owner:$owner,name:$name){ref(qualifiedName:$ref){target{
   ... on Commit{oid statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{__typename
     ... on CheckRun{name status conclusion startedAt completedAt checkSuite{workflowRun{workflow{name}}}}
@@ -149,19 +149,31 @@ export async function mergeGate({config,gh,activity,unit,ref = {repo:unit.prRepo
   if (crowded(unit)) return person(crowded(unit),'Deja abierto un solo PR por repositorio.')
   if (unit.cards.some(card => card.moreLinks)) return person('El issue tiene demasiados PR para saber cuáles son los de la tarea.',
     'Revisa sus PR y mergéalos a mano.')
-  if (unit.found) {
-    // Read again: the line that ties a part to the issue may be gone, or another one may claim it too.
-    const found = await findParts({gh,activity,config,key:unit.key,card:unit.cards.find(card => card.type === 'issue'),flows,
-      known:unit.prs.filter(item => !unit.found.open.some(part => refOf(part) === refOf(item))).map(refOf)})
-    if (unclear(found)) return person(unclear(found),unclearStep)
-    // Its own, in a repository that cannot be worked on: the task is not whole without it.
+  // Its issues are read now, card or not: a pull request opened, closed or untied since the board was read, or one the
+  // board never showed, keeps the task from being merged.
+  const lookUp = issues => findParts({gh,activity,config,key:unit.key,home:unit.repo,issues,flows})
+  const openNow = found => [...found.open,...found.closing.filter(item => item.state === 'OPEN')]
+  const unseen = found => openNow(found).filter(item => !unit.open.some(other => refOf(other) === refOf(item)) &&
+    !mergedOf(unit,memory).some(other => refOf(other) === refOf(item)))
+  // Its own, in a repository that cannot be worked on: the task is not whole without it.
+  const homeless = found => {
     const lost = found.ignored.filter(item => item.homeless)
-    if (lost.length) return person('El PR ' + refs(lost) + ' es parte del issue y su repositorio no tiene checkout configurado.',
-      'Agrega su checkout a la configuración, o mergéalo a mano junto con los demás.')
+    return lost.length ? person('El PR ' + refs(lost) + ' es parte del issue y su repositorio no tiene checkout configurado.',
+      'Agrega su checkout a la configuración, o mergéalo a mano junto con los demás.') : null
+  }
+  let linkedNow
+  if (unit.issueRefs.length) {
+    linkedNow = await lookUp(unit.issueRefs)
+    if (unclear(linkedNow)) return person(unclear(linkedNow),unclearStep)
+    if (homeless(linkedNow)) return homeless(linkedNow)
+    if (unseen(linkedNow).length) return wait('apareció otro PR de la tarea')
     // One merged here may still be listed as open for a moment.
-    const merged = mergedOf(unit,memory).map(refOf), now = found.open.map(refOf).filter(part => !merged.includes(part))
-    if (unit.found.open.some(part => !now.includes(refOf(part)))) return wait('ya no se puede confirmar que sea una parte del issue')
-    if (now.some(part => !unit.open.some(item => refOf(item) === part))) return wait('apareció otro PR de la tarea')
+    const still = [...openNow(linkedNow),...mergedOf(unit,memory)].map(refOf)
+    if (unit.targets.some(item => !still.includes(refOf(item)))) return wait('ya no se puede confirmar que sus PR sean de la tarea')
+    const dropped = linkedNow.issues.find(issue => issue.state === 'CLOSED' &&
+      (['NOT_PLANNED','DUPLICATE'].includes(issue.stateReason) || !mergedOf(unit,memory).length))
+    if (dropped) return person('El issue ' + dropped.repo + '#' + dropped.number + ' se cerró sin que se mergeara la tarea.',
+      'Si el trabajo todavía hace falta, reabre el issue; si no, cierra sus PR.')
   }
   const cards = []
   for (const item of unit.cards) {
@@ -201,13 +213,22 @@ export async function mergeGate({config,gh,activity,unit,ref = {repo:unit.prRepo
   const linked = pull.closingIssuesReferences
   if (!linked || linked.pageInfo?.hasNextPage !== false) return person('No se pueden leer todos los issues del PR.',
     'Revisa el PR y mergéalo a mano si corresponde.')
-  const issues = new Map(linked.nodes.map(issue => [issue.repository.owner.login.toLowerCase() + '/' +
-    issue.repository.name + '#' + issue.number,issue.authorAssociation]))
-  for (const issue of unit.issueRefs) {
-    const key = owner.toLowerCase() + '/' + issue.repo + '#' + issue.number
-    if (!issues.has(key)) issues.set(key,(await gh(issueAuthorQuery,{owner,name:issue.repo,number:issue.number}))
-      ?.repository?.issue?.authorAssociation)
+  const login = issue => issue.repository.owner.login.toLowerCase()
+  const issues = new Map(linked.nodes.map(issue => [login(issue) + '/' + issue.repository.name + '#' + issue.number,issue.authorAssociation]))
+  const ours = linked.nodes.filter(issue => login(issue) === owner.toLowerCase())
+    .map(issue => ({repo:issue.repository.name,number:issue.number}))
+  // An issue it closes that the task did not have, with no card: its other pull requests are read too.
+  const extra = ours.filter(issue => !unit.issueRefs.some(known => refOf(known) === refOf(issue)))
+  const more = extra.length ? await lookUp(extra) : null
+  if (more) {
+    if (unclear(more)) return person(unclear(more),unclearStep)
+    if (homeless(more)) return homeless(more)
+    if (unseen(more).length) return person('El PR ' + repo + '#' + number + ' también cierra ' + refs(extra) +
+      ', que tiene otro PR que el piloto no ve (' + refs(unseen(more)) + ').',
+    'Agrega la tarjeta de ese issue al tablero, o mergéalos a mano.')
   }
+  for (const issue of [...linkedNow?.issues ?? [],...more?.issues ?? []])
+    issues.set(owner.toLowerCase() + '/' + issue.repo + '#' + issue.number,issue.author)
   for (const [key,association] of issues) if (!trusted(association)) return outsider('El issue ' + key)
 
   if (checkedSince(run) === null) return person('El flujo ' + plain(run.task,80) + ' no permite saber qué commit se revisó.',
@@ -222,7 +243,8 @@ export async function mergeGate({config,gh,activity,unit,ref = {repo:unit.prRepo
   if (!['CLEAN','HAS_HOOKS','UNSTABLE'].includes(pull.mergeStateStatus)) return wait('GitHub todavía no confirma que se pueda mergear')
   const method = found.mergeCommitAllowed ? 'MERGE' : found.squashMergeAllowed ? 'SQUASH' : null
   if (!method) return person('El repositorio ' + repo + ' no permite merge commit ni squash.','Mergea el PR a mano.')
-  return {ok:{id:pull.id,head:pull.headRefOid,base:pull.baseRefName,method}}
+  return {ok:{id:pull.id,head:pull.headRefOid,base:pull.baseRefName,method,closes:ours.map(refOf),
+    aside:asideOf({...unit,found:linkedNow}).length > 0}}
 }
 
 /** Completed tasks with open pull requests, one of them at least into a listed base, oldest first. */
@@ -238,24 +260,42 @@ function candidates({config,board,pulls,flows,memory}) {
 // What the cached board already rules out is not worth reading again.
 const readyOnBoard = (config,unit,memory) => !heldBy(config,unit.cards) && unit.cards.every(card => inPlace(config,unit,memory,card))
 
-/**
- * What merging this one leaves. The task is finished when no pull request of it stays open and its issue is closed, or
- * one that closes it was merged.
- */
-function intentFor(unit,ref) {
-  const part = item => Boolean(unit.found?.open.some(other => refOf(other) === refOf(item)))
-  const closes = !part(ref) || unit.prs.some(item => item.state === 'MERGED') || unit.cards.some(card => card.type === 'issue' && closed(card))
-  return {...(part(ref) ? {partial:true} : {}),done:unit.targets.length === 1 && closes}
+/** What is kept of a merge before it is sent, to tell afterwards what it left. */
+function intentFor(unit,ref,gate) {
+  const part = unit.found?.open.some(other => refOf(other) === refOf(ref))
+  return {...(part ? {partial:true} : {}),last:unit.targets.length === 1,issues:unit.issueRefs.map(({repo,number}) => ({repo,number})),
+    closes:gate.closes,...(gate.aside ? {aside:true} : {})}
 }
 
-function record(memory,intent,commit,now) {
-  const {key,task,repo,pr,head,base,partial} = intent
-  // An intent saved by an earlier version says only whether it was a part.
-  const done = intent.done ?? !partial
+/**
+ * Whether a merge leaves nothing of its task to do. It was the last open one, and each issue of the task, read after it,
+ * is closed or was closed by a pull request of this round. With one set aside by `exclude`, only a closed issue counts.
+ */
+async function finished(gh,owner,memory,intent) {
+  // An intent saved by an earlier version says only whether it was whole.
+  if (!intent.issues) return intent.done ?? !intent.partial
+  if (!intent.last) return false
+  const earlier = (memory.parts?.[intent.key] ?? []).flatMap(merge => Array.isArray(merge.closes) ? merge.closes : [])
+  for (const {repo,number} of intent.issues) {
+    let issue
+    try { issue = (await gh(stateQuery,{owner,name:repo,number}))?.repository?.issue }
+    catch (error) { if (error.limited) throw error }
+    if (!issue) return false
+    if (issue.state === 'CLOSED') continue
+    const ref = repo + '#' + number
+    if (intent.aside || !intent.closes.includes(ref) && (issue.stateReason === 'REOPENED' || !earlier.includes(ref))) return false
+  }
+  return true
+}
+
+function record(memory,intent,commit,done,now) {
+  const {key,task,repo,pr,head,base,partial,closes} = intent
   const merge = {task,repo,pr,head,base,commit:commit ?? null,at:new Date(now).toISOString()}
-  // What leaves the task open is not one of the merged tasks.
+  // What leaves the task open is not one of the merged tasks, whatever an earlier round of it was.
   const kept = done ? memory.merged : memory.parts
-  kept[key] = done ? merge : [...kept[key] ?? [],{...merge,...(partial ? {} : {closes:true})}]
+  kept[key] = done ? merge : [...kept[key] ?? [],{...merge,...(closes?.length ? {closes} : {})}]
+  if (!done) delete memory.merged[key]
+  delete memory.quiet?.[key]
   for (const old of Object.keys(kept).slice(0,-keptMerges)) delete kept[old]
   delete memory.merging
   delete memory.rework[key]
@@ -295,9 +335,13 @@ export async function mergePass({state,config,gh,activity,board,pulls,flows,prop
   if (memory.merging) {
     const found = await outcome(gh,owner,memory.merging)
     if (!found) return asked
-    const {key,partial,done = !partial} = memory.merging
-    if (found.merged) { record(memory,memory.merging,found.commit,now()); await save(); await moveMerged({config,memory,board,key,done,move}) }
-    else delete memory.merging
+    if (found.merged) {
+      const {key} = memory.merging
+      const done = await finished(gh,owner,memory,memory.merging)
+      record(memory,memory.merging,found.commit,done,now())
+      await save()
+      await moveMerged({config,memory,board,key,done,move})
+    } else delete memory.merging
     await save()
   }
   const list = candidates({config,board,pulls,flows,memory})
@@ -328,6 +372,15 @@ export async function mergePass({state,config,gh,activity,board,pulls,flows,prop
       if (gate.broken) break
       delete brakes[ref.repo]
     }
+    // Reading the others took time: the one to merge is read whole again, last, with the settings and the flow of now.
+    if (gates.length > 1 && gates.every(item => item.gate.ok)) {
+      const latest = await readConfig(state)
+      if (!latest || !(await readSwitch(state)).enabled) break
+      const [{ref}] = gates
+      const flow = flowFor(await readFlows(state),key)
+      gates[0] = {ref,gate:flow?.status !== 'completed' || flow.jobId !== run.jobId ? wait('su flujo cambió') :
+        await mergeGate({config:latest,gh,activity,unit,ref,run:flow,memory,proposals,flows})}
+    }
     const stop = gates.find(item => item.gate.broken)
     if (stop) {
       const {gate} = stop, repo = gate.repo
@@ -357,7 +410,7 @@ export async function mergePass({state,config,gh,activity,board,pulls,flows,prop
       // The order of `checkouts`: the first one now, the others on later passes, each checked again.
       const [{ref,gate}] = gates
       const {repo,number} = ref
-      const intent = {key,task:run.task,repo,pr:number,head:gate.ok.head,base:gate.ok.base,...intentFor(unit,ref)}
+      const intent = {key,task:run.task,repo,pr:number,head:gate.ok.head,base:gate.ok.base,...intentFor(unit,ref,gate.ok)}
       memory.merging = intent
       await save()
       // Turned off, or the permission withdrawn, while the conditions were being read: nothing is merged.
@@ -381,9 +434,10 @@ export async function mergePass({state,config,gh,activity,board,pulls,flows,prop
         if (found.merged) { failure = null; commit = found.commit }
       }
       if (!failure) {
-        record(memory,intent,commit,now())
+        const done = await finished(gh,owner,memory,intent)
+        record(memory,intent,commit,done,now())
         await save()
-        await moveMerged({config,memory,board,key,done:intent.done,move})
+        await moveMerged({config,memory,board,key,done,move})
         continue
       }
       delete memory.merging

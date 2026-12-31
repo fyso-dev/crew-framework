@@ -1,9 +1,12 @@
 // A task's pull request is found by the issues it closes. One that does only part of an issue closes none, so GitHub
 // links nothing: it is taken from the issue's cross references, only when it says so itself and the task's own flow
-// made it. A mention is never enough, and nothing is guessed.
-import {buildUnits,closed,excluded,flowFor,isActive,refOf,roundOf,trusted} from './autopilot.mjs'
+// made it. A mention is never enough, and nothing is guessed. Every issue of the task is read, with a card or not: that
+// is also how the pull requests that close an issue without a card are seen.
+import {buildUnits,closed,excluded,flowFor,isActive,knownTask,refOf,roundOf,trusted} from './autopilot.mjs'
 
-export const partsQuery = `query($id:ID!,$after:String){node(id:$id){... on Issue{
+export const partsQuery = `query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){issue(number:$number){
+  state stateReason authorAssociation
+  closedByPullRequestsReferences(first:20,includeClosedPrs:true){pageInfo{hasNextPage} nodes{number state repository{name owner{login}}}}
   timelineItems(first:100,after:$after,itemTypes:[CROSS_REFERENCED_EVENT]){pageInfo{hasNextPage endCursor} nodes{
     ... on CrossReferencedEvent{source{__typename ... on PullRequest{number state createdAt isCrossRepository authorAssociation
       headRefName body closingIssuesReferences(first:1){totalCount} repository{name owner{login}}}}}}}}}}`
@@ -11,6 +14,8 @@ export const partsQuery = `query($id:ID!,$after:String){node(id:$id){... on Issu
 // GitHub's clock and this one may differ a little.
 const skew = 10 * 1000
 const pages = 10
+// With more issues than this, what the task has cannot be told.
+const maxIssues = 10
 const one = String.raw`(?:(?:[\w.-]+\/[\w.-]+)?#\d+|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+)`
 const line = new RegExp(String.raw`^ {0,3}(?:[-*+] +)?(?:\*\*|__)?part of(?:\*\*|__)?:?(?:\*\*|__)? +(${one}(?: *(?:,|and|&|y) *${one})*)(?![\w-])`,'i')
 
@@ -33,84 +38,112 @@ export function partOf(body,owner,repo) {
 export const refs = list => list.map(item => item.repo + '#' + item.number).join(', ')
 
 /**
- * The open and merged pull requests that do part of the issue of this card. `outside` are those in what `exclude` leaves
- * alone, and `ignored` the ones that name the issue and are not taken, each with why. `known` are the ones GitHub
- * already links to the task, as `repo#n`.
+ * What GitHub says now of the issues of a task: each one's state and author, the pull requests that close them
+ * (`closing`), and the open and merged ones that do part of one. `outside` are those in what `exclude` leaves alone, and
+ * `ignored` the ones that name an issue and are not taken, each with why. `home` is the task's own repository.
  */
-export async function findParts({gh,activity,config,key,card,flows,known = [],now = Date.now()}) {
+export async function findParts({gh,activity,config,key,home,issues,flows,now = Date.now()}) {
   const owner = config.board.owner
+  const mine = node => node?.repository?.owner?.login?.toLowerCase() === owner.toLowerCase()
   const rounds = flows.filter(run => roundOf(run.task,key))
   const during = time => rounds.some(run => time >= Date.parse(run.createdAt) - skew &&
     time <= (isActive(run) ? now : Date.parse(run.updatedAt)) + skew)
   // The prompt the autopilot wrote itself: a round that was given this pull request to work on.
-  const given = (repo,number) => rounds.some(run => new RegExp('Existing PR ' + (repo === card.repo ? '(?:' + owner + '/' +
+  const given = (repo,number) => rounds.some(run => new RegExp('Existing PR ' + (repo === home ? '(?:' + owner + '/' +
     repo.replaceAll('.','\\.') + ')?' : owner + '/' + repo.replaceAll('.','\\.')) + '#' + number + '(?!\\d)').test(String(run.prompt)))
   const pushed = async (repo,branch) => {
     try { return during((await activity(owner,repo,branch))?.at) }
     catch { return false }
   }
-  const target = (owner + '/' + card.repo + '#' + card.number).toLowerCase()
-  const found = {open:[],merged:[],outside:[],ignored:[]}
-  const seen = new Set(known)
-  let after
-  for (let page = 0; page < pages; page++) {
-    const items = (await gh(partsQuery,{id:card.contentId,...(after ? {after} : {})}))?.node?.timelineItems
-    if (!items) return {...found,unread:true}
-    for (const {source} of items.nodes) {
-      if (source?.__typename !== 'PullRequest' || source.repository.owner.login.toLowerCase() !== owner.toLowerCase() ||
-          !['OPEN','MERGED'].includes(source.state)) continue
-      const repo = source.repository.name, number = source.number, ref = repo + '#' + number
-      if (seen.has(ref)) continue
-      seen.add(ref)
-      const ignore = (why,extra) => found.ignored.push({repo,number,why,...extra})
-      const targets = partOf(source.body,source.repository.owner.login,repo)
-      if (!targets.has(target)) {
-        if (during(Date.parse(source.createdAt))) ignore('lo menciona sin «Part of»')
-        continue
-      }
-      const why = !trusted(source.authorAssociation) ? 'su autor no tiene acceso al repositorio' :
-        source.isCrossRepository !== false ? 'viene de un fork' :
-        targets.size > 1 ? 'dice ser parte de varios issues' :
-        source.closingIssuesReferences?.totalCount !== 0 ? 'cierra otro issue' : ''
-      if (why) { ignore(why); continue }
-      if (!during(Date.parse(source.createdAt)) && !given(repo,number) &&
-          !(source.state === 'OPEN' && await pushed(repo,source.headRefName))) { ignore('no es del flujo de esta tarea'); continue }
-      const item = {repo,number,state:source.state}
-      if ([repo + '#*',ref,repo + '-' + number].some(name => config.exclude.includes(name))) found.outside.push(item)
-      else if (!Object.hasOwn(config.checkouts,repo)) ignore('su repositorio no tiene checkout configurado',
-        source.state === 'OPEN' ? {homeless:true} : {})
-      else found[source.state === 'MERGED' ? 'merged' : 'open'].push(item)
-    }
-    if (!items.pageInfo.hasNextPage) return found
-    after = items.pageInfo.endCursor
-  }
+  const own = new Set(issues.map(issue => (owner + '/' + issue.repo + '#' + issue.number).toLowerCase()))
+  const found = {open:[],merged:[],outside:[],ignored:[],closing:[],issues:[]}
   // Not all of it could be read: whether there is another one cannot be told.
-  return {...found,truncated:true}
+  if (issues.length > maxIssues) return {...found,truncated:true}
+  const seen = new Set(), sources = []
+  for (const issue of issues) {
+    let after
+    for (let page = 0;; page++) {
+      if (page >= pages) { found.truncated = true; break }
+      const data = (await gh(partsQuery,{owner,name:issue.repo,number:issue.number,...(after ? {after} : {})}))?.repository?.issue
+      const closing = data?.closedByPullRequestsReferences, items = data?.timelineItems
+      if (!closing || !items) return {...found,unread:true}
+      if (!page) {
+        found.issues.push({repo:issue.repo,number:issue.number,state:data.state,stateReason:data.stateReason ?? null,
+          author:data.authorAssociation})
+        for (const node of closing.nodes.filter(mine)) if (!seen.has(node.repository.name + '#' + node.number)) {
+          seen.add(node.repository.name + '#' + node.number)
+          found.closing.push({repo:node.repository.name,number:node.number,state:node.state})
+        }
+        if (closing.pageInfo?.hasNextPage) found.truncated = true
+      }
+      sources.push(...items.nodes.map(node => node.source))
+      if (!items.pageInfo.hasNextPage) break
+      after = items.pageInfo.endCursor
+    }
+  }
+  for (const source of sources) {
+    if (source?.__typename !== 'PullRequest' || !mine(source) || !['OPEN','MERGED'].includes(source.state)) continue
+    const repo = source.repository.name, number = source.number, ref = repo + '#' + number
+    if (seen.has(ref)) continue
+    seen.add(ref)
+    const ignore = (why,extra) => found.ignored.push({repo,number,why,...extra})
+    const targets = [...partOf(source.body,source.repository.owner.login,repo)]
+    const named = targets.filter(target => own.has(target))
+    if (!named.length) {
+      if (during(Date.parse(source.createdAt))) ignore('lo menciona sin «Part of»')
+      continue
+    }
+    const why = !trusted(source.authorAssociation) ? 'su autor no tiene acceso al repositorio' :
+      source.isCrossRepository !== false ? 'viene de un fork' :
+      targets.length > named.length ? 'dice ser parte de varios issues' :
+      source.closingIssuesReferences?.totalCount !== 0 ? 'cierra otro issue' : ''
+    if (why) { ignore(why); continue }
+    if (!during(Date.parse(source.createdAt)) && !given(repo,number) &&
+        !(source.state === 'OPEN' && await pushed(repo,source.headRefName))) { ignore('no es del flujo de esta tarea'); continue }
+    const item = {repo,number,state:source.state}
+    if ([repo + '#*',ref,repo + '-' + number].some(name => config.exclude.includes(name))) found.outside.push(item)
+    else if (!Object.hasOwn(config.checkouts,repo)) ignore('su repositorio no tiene checkout configurado',
+      source.state === 'OPEN' ? {homeless:true} : {})
+    else found[source.state === 'MERGED' ? 'merged' : 'open'].push(item)
+  }
+  return found
 }
 
 /**
- * Gives each task that has a flow what it has in part: the open ones, one per repository, are linked to its issue card,
- * and from there they are the task's pull requests like the ones that close the issue. Only those tasks cost a query.
+ * Gives each task that has a flow what its issues have beside the board: the pull requests that do part of one, and
+ * the ones that close an issue without a card. They are linked to a card of the task, and from there they are its pull
+ * requests like any other. Only those tasks cost a query, one for each of their issues.
  */
 export async function linkParts({gh,activity,config,board,flows,memory,now}) {
   for (const unit of buildUnits(board.cards,config)) {
-    const card = unit.cards.find(item => item.type === 'issue')
-    if (!card || excluded(config,unit) || !flowFor(flows,unit.key)) continue
-    const mergedHere = [memory.parts?.[unit.key] ?? [],memory.merged?.[unit.key] ?? []].flat()
-    // The autopilot merged the one that closes the issue and another waits: it is followed wherever its card went.
-    const unfinished = mergedHere.some(item => item.closes) && !memory.merged?.[unit.key]
-    // A closed issue may still have an open one beside the one that closed it.
-    if (!unfinished && (card.status === config.statuses.merged || closed(card) && !unit.prs.some(pr => pr.state === 'MERGED'))) continue
-    const found = await findParts({gh,activity,config,key:unit.key,card,flows,known:unit.prs.map(refOf),now})
+    const card = unit.cards.find(item => item.type === 'issue') ?? unit.card
+    const run = flowFor(flows,unit.key)
+    if (!unit.issueRefs.length || excluded(config,unit) || !run) continue
+    const column = card.status === config.statuses.merged
+    const over = column || closed(card)
+    // Old tasks the autopilot never saw at work are not searched again once they are in the merged column, or closed
+    // with nothing merged.
+    // Nor the ones it finished itself.
+    if (over && (Object.hasOwn(memory.merged ?? {},unit.key) ||
+        !knownTask(memory,unit.key,run) && (column || !unit.prs.some(pr => pr.state === 'MERGED')))) continue
+    // A task that is over and was found to hold nothing more is not asked about again until something of it changes.
+    const signature = [run.jobId,run.updatedAt,card.state,card.status].join('|')
+    if (over && memory.quiet?.[unit.key] === signature) continue
+    const found = await findParts({gh,activity,config,key:unit.key,home:unit.repo,issues:unit.issueRefs,flows,now})
     // What the autopilot merged itself is merged, however late GitHub says so.
-    const done = mergedHere.map(part => part.repo + '#' + part.pr)
+    const done = [memory.parts?.[unit.key] ?? [],memory.merged?.[unit.key] ?? []].flat().map(part => part.repo + '#' + part.pr)
     for (const item of found.open.filter(item => done.includes(refOf(item)))) {
       found.open.splice(found.open.indexOf(item),1)
       found.merged.push({...item,state:'MERGED'})
     }
     found.merged.sort((a,b) => a.repo.localeCompare(b.repo) || a.number - b.number)
     card.found = found
-    if (!unclear(found)) card.links = [...card.links,...found.open.map(item => ({...item}))]
+    const linked = new Set(unit.prs.map(refOf))
+    card.parts = [...found.closing.filter(item => item.state !== 'CLOSED' && !linked.has(refOf(item))),
+      ...(unclear(found) ? [] : found.open)]
+    if (over && !unclear(found) && !found.open.length && !found.closing.some(item => item.state === 'OPEN' && !done.includes(refOf(item))) &&
+        found.issues.every(issue => issue.state === 'CLOSED')) (memory.quiet ??= {})[unit.key] = signature
+    else delete memory.quiet?.[unit.key]
   }
 }
 

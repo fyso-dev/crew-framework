@@ -121,7 +121,9 @@ export async function requestContinue(state,key,by) {
 const emptyMemory = () => ({current:null,passes:0,attempts:{},totals:{},blocks:{},needs:{},waiting:{},cards:{},owned:{},resolved:{},log:[],view:{},
   // Merging: the head each completed flow checked, what needs one more round, what was merged, and the merged pull
   // requests that did only part of their issue.
-  verified:{},rework:{},merged:{},parts:{},mergeFails:{},mergeWaits:{},brakes:{}})
+  verified:{},rework:{},merged:{},parts:{},mergeFails:{},mergeWaits:{},brakes:{},
+  // The tasks seen at work, and the finished ones found to hold nothing more (autopilot-parts.mjs).
+  tracked:{},quiet:{}})
 export async function readMemory(state) { return {...emptyMemory(),...await readJson(memoryPath(state))} }
 
 /** What the page shows. It reads the saved state only: it never calls GitHub. */
@@ -340,7 +342,7 @@ export function buildUnits(cards,config) {
   const parent = new Map()
   const root = key => { while (parent.get(key) !== key) { parent.set(key,parent.get(parent.get(key))); key = parent.get(key) } return key }
   const add = key => { if (!parent.has(key)) parent.set(key,key); return key }
-  const prStates = new Map(), issueKeys = new Set(), prKeys = new Set()
+  const prStates = new Map(), issueKeys = new Set(), prKeys = new Set(), beside = new Set()
   for (const card of cards) {
     const own = add(card.repo + '#' + card.number)
     ;(card.type === 'pr' ? prKeys : issueKeys).add(own)
@@ -349,6 +351,14 @@ export function buildUnits(cards,config) {
       const other = add(link.repo + '#' + link.number)
       ;(card.type === 'pr' ? issueKeys : prKeys).add(other)
       if (card.type === 'issue' && !prStates.has(other)) prStates.set(other,link.state)
+      parent.set(root(other),root(own))
+    }
+    // What the issues have beside the board (autopilot-parts.mjs): pull requests all of them.
+    for (const part of card.parts ?? []) {
+      const other = add(refOf(part))
+      if (!prKeys.has(other)) beside.add(other)
+      prKeys.add(other)
+      if (!prStates.has(other)) prStates.set(other,part.state)
       parent.set(root(other),root(own))
     }
   }
@@ -363,7 +373,10 @@ export function buildUnits(cards,config) {
     const prs = keys.filter(key => prKeys.has(key)).map(key => ({...ref(key),state:prStates.get(key)})).sort((a,b) => b.number - a.number)
     const repo = (own.find(card => card.type === 'issue') ?? own[0]).repo
     // The task key takes its number from the repository it names.
-    const key = repo + '-' + (issueRefs.find(item => item.repo === repo) ?? prs.findLast(item => item.repo === repo)).number
+    // A pull request found beside the board never renames a task: its flow and its limits are kept under this name.
+    const named = prs.filter(item => !beside.has(refOf(item)) || cards.some(card => card.links.some(link => refOf(link) === refOf(item))))
+    const key = repo + '-' + (issueRefs.find(item => item.repo === repo) ?? named.findLast(item => item.repo === repo) ??
+      prs.findLast(item => item.repo === repo)).number
     if (!unitKey.test(key) || /^.+-\d+-(dev|review|qa|doc)$/i.test(key)) return []
     const card = own.filter(c => c.type === 'issue' && c.repo === repo).sort((a,b) => a.number - b.number)[0] ?? own[0]
     const open = prs.filter(pr => pr.state === 'OPEN')
@@ -441,7 +454,7 @@ export function buildPrompt({config,unit,pr:given,prs = [],findings,fromStart = 
   const names = list => JSON.stringify(list.slice(0,5).map(name => name.replace(/[^\w ./()-]/g,' ').slice(0,60)))
   // Never cut: what the task is, what to deliver, the limits and the owner's note.
   const done = [...unit.found?.merged ?? [],...(unit.prs ?? []).filter(item => item.state === 'MERGED' &&
-    unit.targets.some(other => other.repo !== item.repo))]
+    (!unit.targets?.length || unit.targets.some(other => other.repo !== item.repo)))]
   const full = item => owner + '/' + item.repo + '#' + item.number
   const left = config.exclude.filter(name => name.endsWith('#*')).map(name => owner + '/' + name.slice(0,-2))
   // The issue may take a pull request in another repository too.
@@ -594,6 +607,32 @@ export const leftOpen = (unit,memory) => {
 /** Which are merged and which are not, for a task in that state. */
 export const halfSaid = (unit,memory) => leftOpen(unit,memory) ?
   ' Ya mergeado: ' + [...new Set(mergedOf(unit,memory).map(refOf))].join(', ') + '. Sin mergear: ' + refs(unit.targets) + '.' : ''
+/** A task the autopilot saw at work, started, or merged something of. */
+export const knownTask = (memory,key,run) => Object.hasOwn(memory.tracked ?? {},key) || Object.hasOwn(memory.parts ?? {},key) ||
+  ownsFlow(memory,key,run)
+/** Whether an issue of the task is still open: as just read, or else as its cards say. */
+const openIssue = unit => unit.found?.issues?.some(issue => issue.state === 'OPEN') ??
+  unit.cards.some(card => card.type === 'issue' && !closed(card))
+const reopened = unit => Boolean(unit.found?.issues?.some(issue => issue.state === 'OPEN' && issue.stateReason === 'REOPENED'))
+const dropped = unit => Boolean(unit.found?.issues?.some(issue => issue.state === 'CLOSED' &&
+  ['NOT_PLANNED','DUPLICATE'].includes(issue.stateReason)))
+/** Something was merged and the issue is still open: the rest is to be done, whatever an older merge says. */
+const pendingRest = (unit,memory) => openIssue(unit) &&
+  (Object.hasOwn(memory.parts ?? {},unit.key) && !Object.hasOwn(memory.merged ?? {},unit.key) || reopened(unit) && unit.found.merged.length > 0)
+/** The open pull requests of the task, less those the autopilot merged and GitHub may still list as open. */
+const stillOpen = (unit,memory) => {
+  const done = [memory.parts?.[unit.key] ?? [],memory.merged?.[unit.key] ?? []].flat().map(item => item.repo + '#' + item.pr)
+  return unit.targets.filter(item => !done.includes(refOf(item)))
+}
+/** A task the autopilot knows that is not whole yet: followed whoever merged the rest, and wherever its closed issue went. */
+export const unfinishedTask = (unit,memory,run) => Boolean(run) && knownTask(memory,unit.key,run) &&
+  (stillOpen(unit,memory).length > 0 && mergedOf(unit,memory).length > 0 || pendingRest(unit,memory))
+/** The open pull requests of the task that `exclude` sets aside. */
+export const asideOf = unit => [...unit.open.filter(item => !unit.targets.includes(item)),
+  ...unit.found?.outside.filter(item => item.state === 'OPEN') ?? []]
+/** The columns where the work of an unfinished task goes on although its issue is closed. */
+const workable = (config,status) => [config.statuses.merged,config.statuses.ready,config.statuses.dev,...config.statuses.queue,
+  ...config.statuses.reopen].includes(status) && !config.frozen.includes(status)
 /** An entry of `unit.issues` with its owner when it names a repository. */
 const issueName = (owner,issue) => typeof issue === 'number' ? issue : owner + '/' + issue
 /** Why a pull request of the task cannot be worked on, or ''. Nothing is guessed. */
@@ -606,6 +645,8 @@ const ownsFlow = (memory,key,run) => Boolean(run) && (Object.hasOwn(memory.owned
 /** The queue admits a task. A flow the autopilot owns also goes on from `dev`, where it moves the cards it works on. */
 const takeable = (config,status,key,run,memory) => config.statuses.queue.includes(status) ||
   status === config.statuses.dev && ownsFlow(memory,key,run)
+const takeableUnit = (config,unit,status,run,memory) => takeable(config,status,unit.key,run,memory) ||
+  closed(unit.card) && workable(config,status) && unfinishedTask(unit,memory,run)
 /**
  * `exclude` names a task, a card, or with `repo#*` everything of a repository. A task or issue of one is left alone; a
  * pull request there is set aside, and leaves its task alone when it has no open or merged one elsewhere.
@@ -613,6 +654,9 @@ const takeable = (config,status,key,run,memory) => config.statuses.queue.include
 export function excluded(config,unit) {
   const cards = unit.cards.filter(card => !(card.type === 'pr' && leftRepo(config,card.repo)))
   if ([unit.key,...cards.map(refOf)].some(key => config.exclude.includes(key))) return true
+  // A pull request named by number leaves its task alone too, with a card or without one.
+  if ((unit.prs ?? []).some(item => item.state !== 'CLOSED' && !leftRepo(config,item.repo) &&
+      (config.exclude.includes(refOf(item)) || config.exclude.includes(item.repo + '-' + item.number)))) return true
   if ([...cards,...unit.issueRefs ?? []].some(item => leftRepo(config,item.repo))) return true
   const pulls = [...unit.prs ?? [],...unit.cards.filter(card => card.type === 'pr')]
   return pulls.some(item => leftRepo(config,item.repo)) && !pulls.some(item => !leftRepo(config,item.repo) && item.state !== 'CLOSED')
@@ -637,11 +681,12 @@ function skipReason({config,unit,pulls,flows,memory}) {
   const reads = readsOf(unit,pulls)
   const run = flowFor(flows,unit.key)
   if (excluded(config,unit)) return 'excluida'
-  if (!takeable(config,unit.card.status,unit.key,run,memory)) return 'fuera de la cola (' + (unit.card.status || 'sin estado') + ')'
+  if (!takeableUnit(config,unit,unit.card.status,run,memory)) return 'fuera de la cola (' + (unit.card.status || 'sin estado') + ')'
   const held = heldBy(config,unit.cards)
   if (held) return held
   if (isActive(run)) return run.status === 'waiting-ci' ? 'esperando los checks' : 'su flujo está en marcha'
-  if (!leftOpen(unit,memory) && (closed(unit.card) || !unit.targets.length && unit.prs.some(item => item.state === 'MERGED')))
+  if (!unfinishedTask(unit,memory,run) && !leftOpen(unit,memory) &&
+      (closed(unit.card) || !unit.targets.length && unit.prs.some(item => item.state === 'MERGED')))
     return 'ya cerrada o mergeada'
   if (Object.hasOwn(memory.needs,unit.key)) return 'espera a una persona'
   const doubt = repositoryDoubt(config,unit)
@@ -691,13 +736,14 @@ function upkeep({config,unit,pulls,flows,memory}) {
     if (inQa(config,card.status)) return []
     if (memory.cards[card.itemId]?.override?.facts === factsOf(unit,card,pulls)) return []
     // Merged, but an issue GitHub leaves open, or a card that could not be moved then.
-    if (memory.merged?.[unit.key] && !unit.targets.length && [...statuses.queue,statuses.dev,statuses.ready,...statuses.reopen].includes(card.status))
+    if (memory.merged?.[unit.key] && !unit.targets.length && !reopened(unit) && [...statuses.queue,statuses.dev,statuses.ready,...statuses.reopen].includes(card.status))
       return [statuses.merged,'el piloto mergeó su PR']
     if (isActive(run)) return [statuses.dev,'su flujo está en marcha']
     if (Object.hasOwn(memory.needs,unit.key)) return []
     // A part is merged and the rest is not: the task goes back to development.
-    if (unit.found?.merged.length && !unit.targets.length && !unit.prs.some(item => item.state === 'MERGED') &&
-        !unit.found.open.length && card.type === 'issue' && ownsFlow(memory,unit.key,run) &&
+    const rest = pendingRest(unit,memory)
+    if ((rest && knownTask(memory,unit.key,run) || unit.found?.merged.length && !unit.prs.some(item => item.state === 'MERGED') &&
+        ownsFlow(memory,unit.key,run)) && !unit.targets.length && !unit.found?.open.length && !asideOf(unit).length && card.type === 'issue' &&
         [statuses.ready,...statuses.reopen].includes(card.status)) return [statuses.dev,'falta el resto del issue']
     // Where a merge follows, a card someone left in Blocked stays there: it waits for a person.
     const parked = card.status === statuses.blocked && reads.some(item => config.merge[item.repo]?.includes(item.pr?.base))
@@ -752,15 +798,23 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
     memory.cards[card.itemId] = {status:card.status,
       ...(moved ? {override:{facts}} : last?.override?.facts === facts ? {override:last.override} : {})}
   }
-  // Moving a card back to the queue is the other way to say "done".
-  for (const [key,item] of Object.entries(memory.needs)) {
+  // Moving a card back to the queue is the other way to say "done". Only a move says it: a push, or anything else an
+  // agent does, never clears the request or the limits.
+  if (fresh) for (const [key,item] of Object.entries(memory.needs)) {
     const unit = byKey.get(key)
-    if (fresh && unit && !repositoryDoubt(config,unit) && takeable(config,unit.card.status,key,flowFor(flows,key),memory) &&
-        (item.moved || item.head !== headOf(unit,pulls))) {
-      forget(key,'volvió a la cola')
-      // That move says "go on", not "keep it here": upkeep may move the card again.
-      for (const card of unit.cards) delete memory.cards[card.itemId]?.override
-    }
+    if (!unit) continue
+    const run = flowFor(flows,key)
+    const saved = Boolean(item.seen)
+    item.seen ??= Object.fromEntries(unit.cards.map(card => [card.itemId,card.status]))
+    const back = unit.cards.some(card => (item.seen[card.itemId] !== undefined && item.seen[card.itemId] !== card.status ||
+      // Saved by an earlier version: it was moved to Blocked, so a card in the queue was moved back.
+      !saved && item.moved && card === unit.card) &&
+      (takeable(config,card.status,key,run,memory) || card.status === statuses.dev && unfinishedTask(unit,memory,run)))
+    if (!back) { for (const card of unit.cards) item.seen[card.itemId] = card.status; continue }
+    if (repositoryDoubt(config,unit)) continue
+    forget(key,'volvió a la cola')
+    // That move says "go on", not "keep it here": upkeep may move the card again.
+    for (const card of unit.cards) delete memory.cards[card.itemId]?.override
   }
 
   // A request raised for want of a pull request says what there is, once it is found.
@@ -770,7 +824,21 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
     if (said) Object.assign(item,said,{told:false})
   }
 
+  if (fresh) for (const unit of units) if (flowFor(flows,unit.key) && unit.targets.length && !closed(unit.card) &&
+      unit.card.status !== statuses.merged && !excluded(config,unit)) (memory.tracked ??= {})[unit.key] = true
+  for (const old of Object.keys(memory.tracked ?? {}).slice(0,-maxTracked)) delete memory.tracked[old]
+
   for (const unit of units) actions.push(...upkeep({config,unit,pulls,flows,memory}))
+
+  // Half done, and nothing here would go on with it: a person is asked.
+  // Judged where this pass leaves the cards, such as back in Dev after the button.
+  const moved = card => actions.findLast(action => action.type === 'move' && action.itemId === card.itemId)?.to ?? card.status
+  for (const unit of units) {
+    const why = stranded({config,unit,flows,memory,status:moved(unit.card)})
+    if (why) actions.push(needs(unit,pulls,'La tarea quedó a medias y ' + why + '.' +
+      (halfSaid(unit,memory) || (unit.targets.length ? ' Sin mergear: ' + refs(unit.targets) + '.' : '')),
+    'Revisa el issue y lo que falta: mueve su tarjeta a Dev o pulsa «Ya lo hice, continuar» para seguir, o ciérralo y mergéalo a mano.'))
+  }
 
   const view = {now:null,next:null}
   const skipped = []
@@ -839,7 +907,9 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
   // With this many waiting for their checks, finishing comes before starting.
   if (waitingCi.length >= maxWaiting) return finish()
 
+  const asking = new Set(actions.filter(action => action.type === 'needs').map(action => action.key))
   for (const unit of current ? [current,...queue.filter(u => u !== current)] : queue) {
+    if (asking.has(unit.key)) continue
     const action = step({config,unit,pulls,flows,proposals,memory,now})
     if (!action) continue
     actions.push(action)
@@ -868,11 +938,21 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
       const reads = readsOf(unit,pulls)
       const run = flowFor(flows,unit.key)
       const held = reads.find(item => awaited(item.pr))
-      if (!held || !takeable(config,unit.card.status,unit.key,run,memory) || excluded(config,unit) || Object.hasOwn(memory.needs,unit.key) ||
+      if (!held || !takeableUnit(config,unit,unit.card.status,run,memory) || excluded(config,unit) || Object.hasOwn(memory.needs,unit.key) ||
           (run?.status !== 'completed' && memory.waiting[unit.key] !== headOf(unit,pulls))) continue
       const reason = (held.pr.checks === 'pending' ? 'Esperando los checks de GitHub' : 'Esperando que GitHub calcule si hay conflictos') +
         (reads.length > 1 ? ' de ' + refOf(held) : '')
       list.set(unit.key,{...about(unit),reason,since:since(unit.key,reason)})
+    }
+    for (const unit of units) {
+      const run = flowFor(flows,unit.key)
+      if (list.has(unit.key) || excluded(config,unit) || Object.hasOwn(memory.needs,unit.key) || !run) continue
+      const aside = asideOf(unit)
+      const reason = !unit.targets.length && aside.length && mergedOf(unit,memory).length && openIssue(unit) ?
+        'Falta ' + refs(aside) + ', que está excluido: el issue sigue abierto' :
+        !isActive(run) && unfinishedTask(unit,memory,run) && (unit.cards.some(card => card.execution) ? 'Queda a medias: una de sus tarjetas tiene Execution' :
+          !closed(unit.card) && inQa(config,unit.card.status) ? 'Queda a medias: su tarjeta está en QA' : '')
+      if (reason) list.set(unit.key,{...about(unit),reason,since:since(unit.key,reason)})
     }
     return [...list.values()]
   }
@@ -898,8 +978,11 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
 
   function finish() {
     // A card this pass moves first is in its new column by the time it is sent to Blocked.
-    for (const action of actions) if (action.type === 'needs') for (const card of action.cards)
-      card.from = actions.find(move => move.type === 'move' && move.itemId === card.itemId)?.to ?? card.from
+    for (const action of actions) if (action.type === 'needs') {
+      for (const card of action.cards)
+        card.from = actions.find(move => move.type === 'move' && move.itemId === card.itemId)?.to ?? card.from
+      for (const move of actions) if (move.type === 'move' && action.seen[move.itemId] !== undefined) action.seen[move.itemId] = move.to
+    }
     const line = lineUp()
     const takes = line.filter(item => item.action.type !== 'needs')
     const resumes = unit => flowFor(flows,unit.key)?.status === 'blocked'
@@ -912,13 +995,29 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
           !Object.hasOwn(memory.needs,unit.key)) return []
       const list = shownPulls(config,unit,pulls)
       // A finished task is shown by its merge records, and still here while one of its pull requests is set aside.
-      return list.length && (unit.card.status !== statuses.merged || list.some(item => item.state === 'excluded')) ? [[unit.key,list]] : []
+      return list.length && (unit.card.status !== statuses.merged || list.some(item => item.state === 'excluded') ||
+        unfinishedTask(unit,memory,flowFor(flows,unit.key))) ? [[unit.key,list]] : []
     }))
     view.hold = waitingCi.length >= maxWaiting ?
       'Hay ' + waitingCi.length + ' tareas esperando checks: no se toma otra hasta que una termine.' : null
     memory.view = {...view,checkedAt:memory.view?.checkedAt ?? null}
     return {actions,view,queue:queue.map(unit => unit.key),skipped,units}
   }
+}
+
+/** Why a half done task would be left without anybody going on with it, or ''. */
+function stranded({config,unit,flows,memory,status}) {
+  const run = flowFor(flows,unit.key)
+  if (excluded(config,unit) || Object.hasOwn(memory.needs,unit.key) || isActive(run) || !unfinishedTask(unit,memory,run)) return ''
+  // Only what is excluded is left: it is waited for.
+  if (!unit.targets.length && asideOf(unit).length || unit.cards.some(card => card.execution)) return ''
+  if (dropped(unit)) return 'su issue se cerró como no planeado o duplicado'
+  const doubt = repositoryDoubt(config,unit)
+  if (doubt) return doubt
+  const {card} = unit
+  const elsewhere = closed(card) ? !workable(config,status) :
+    status === config.statuses.merged || !workable(config,status) && !inQa(config,status)
+  return elsewhere ? 'su tarjeta está en ' + (status || 'sin estado') : ''
 }
 
 /** Each pull request of a task and how it stands: `ready`, `checks`, `needs` something, `merged`, `excluded` or `open`. */
@@ -939,6 +1038,8 @@ export function needs(unit,pulls,reason,step) {
   const card = unit.cards.find(c => c.type === 'issue') ?? unit.card
   return {type:'needs',key:unit.key,head:headOf(unit,pulls),reason,step:plain(scrubbed(unmarked(step))),title:about(unit).title,
     issue:{repo:card.repo,number:card.number},contentId:card.contentId,
+    // Where each card was, to tell a move a person makes later.
+    seen:Object.fromEntries(unit.cards.map(c => [c.itemId,c.status])),
     cards:unit.cards.filter(c => !closed(c)).map(c => ({itemId:c.itemId,from:c.status}))}
 }
 
@@ -951,6 +1052,7 @@ export function about(unit) {
       {pr:unit.pr,...(unit.prRepo !== card.repo ? {prRepo:unit.prRepo} : {})} : {})}
 }
 
+const maxTracked = 500
 const noPull = 'El flujo terminó y no hay PR.'
 const restStep = 'Revisa el issue: si ya está completo, ciérralo; si no, haz lo que falta o pulsa «Ya lo hice, continuar» para otra ronda.'
 const merged = found => 'Se mergeó ' + refs(found.merged) + ', una parte del issue'
@@ -981,7 +1083,7 @@ function step({config,unit,pulls,flows,proposals,memory,now}) {
   const attempts = memory.attempts[unit.key + '@' + head] ?? 0
   // The second limit stops a task that makes a new commit on every try and never finishes.
   const exhausted = extra => attempts + extra > config.maxAttempts || (memory.totals[unit.key] ?? 0) + extra > config.maxAttempts * 3
-  const spent = run => ask('Se agotaron los intentos (' + config.maxAttempts + '). ' + (run ? reasonText(run) : ''),
+  const spent = run => ask('Se agotaron los intentos (' + config.maxAttempts + '). ' + (run?.reason ? reasonText(run) : ''),
     run ? lookStep(run) : 'Revisa la tarea en Crew y resuelve lo que la detiene.')
   const run = flowFor(flows,unit.key)
   const prompt = (findings,fromStart) => buildPrompt({config,unit,pr:reads[0]?.pr,
@@ -992,12 +1094,17 @@ function step({config,unit,pulls,flows,proposals,memory,now}) {
   if (crowded(unit)) return ask(crowded(unit),crowdedStep)
   if (!run) return start(unit.key)
   const next = () => unit.key + '-r' + (roundOf(run.task,unit.key) + 1)
-  if (run.status === 'completed' && !pr && unit.found?.merged.length) {
+  // Only excluded pull requests are still open: they are waited for, with no round for them.
+  if (run.status === 'completed' && !unit.targets.length && unit.open.length) return null
+  // What was merged of the issue, when the rest is still to be done.
+  const parts = unit.found?.merged.length ? unit.found.merged : pendingRest(unit,memory) ? memory.parts?.[unit.key]?.map(item =>
+    ({repo:item.repo,number:item.pr})) ?? [] : []
+  if (run.status === 'completed' && !unit.targets.length && parts.length) {
     // One round for what is left after each part; one that adds no pull request is not repeated.
-    const signature = 'part|' + refs(unit.found.merged)
-    if (memory.blocks[unit.key]?.[signature]) return ask(merged(unit.found) +
+    const signature = 'part|' + refs(parts)
+    if (memory.blocks[unit.key]?.[signature]) return ask(merged({merged:parts}) +
       '; la ronda siguiente no dejó otro PR y falta el resto.' + notTaken(unit.found),restStep)
-    if (exhausted(1)) return ask('Se agotaron los intentos (' + config.maxAttempts + '). ' + merged(unit.found) +
+    if (exhausted(1)) return ask('Se agotaron los intentos (' + config.maxAttempts + '). ' + merged({merged:parts}) +
       ', y falta el resto.',restStep)
     return {...start(next(),run.handoff),signature}
   }
@@ -1199,6 +1306,8 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
     }
     await gh(moveMutation,{project:cache.board.projectId,item:itemId,field:cache.board.fieldId,option})
     memory.cards[itemId] = {status:to}
+    // The autopilot's own move is not a person's.
+    for (const item of Object.values(memory.needs)) if (item.seen && Object.hasOwn(item.seen,itemId)) item.seen[itemId] = to
     const known = cache.board.cards.find(item => item.itemId === itemId)
     if (known) known.status = to
     return true
@@ -1237,7 +1346,7 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
     }
     if (action.type === 'needs') {
       memory.needs[key] = {reason:action.reason,step:action.step,head:action.head,issue:action.issue,contentId:action.contentId,
-        title:action.title,
+        title:action.title,seen:action.seen,
         cards:action.cards,at:new Date(now()).toISOString(),moved:false,told:false}
       if (memory.current?.key === key) memory.current = null
       log('espera a una persona: ' + action.reason)
@@ -1253,7 +1362,7 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
     }
     const main = cards.find(item => item?.itemId === unit.card.itemId)
     if (!main || cards.includes(null) || heldBy(config,cards) ||
-        !takeable(config,main.status,key,flowFor(await readFlows(state),key),memory)) {
+        !takeableUnit(config,unit,main.status,flowFor(await readFlows(state),key),memory)) {
       cache.at = 0
       log('la tarjeta cambió, no se inicia nada')
       memory.failed = {message:'La tarjeta cambió justo antes de iniciar. Se revisa de nuevo.',pass:memory.passes + 1}

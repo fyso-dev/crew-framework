@@ -48,7 +48,7 @@ Switching it off starts nothing more. A flow that is already running goes on to 
 | `note` | empty | One line of up to 300 bytes about the project, given to every flow the autopilot starts and to every unblock job |
 | `frozen` | `["Plan","Approval","Doc"]` | Columns it never touches |
 | `maxAttempts` | `3` | Starts, retries, restarts and unblock jobs per task and head commit. A task also stops after three times this number across commits |
-| `exclude` | `[]` | Task keys (`repo-12`), cards (`repo#12`) or whole repositories (`repo#*`) to leave alone. A task or issue of an excluded repository gets no work, no move, no comment and no merge. A pull request there, beside others of the task, is [set aside](#pull-requests-in-several-repositories) |
+| `exclude` | `[]` | Task keys (`repo-12`), cards (`repo#12`) or whole repositories (`repo#*`) to leave alone. A task or issue of an excluded repository gets no work, no move, no comment and no merge. A pull request there, beside others of the task, is [set aside](#pull-requests-in-several-repositories). A pull request named by number (`repo#12`) leaves its whole task alone, with a card or without one |
 | `statuses.queued` | the first of `queue` | The column `enqueue` puts cards in. It must be one of `queue` |
 | `enqueue` | none | [Fill the queue](#fill-the-queue) with open issues: `max`, `from`, `repositories`, `skipLabels` |
 | `merge` | `{}` | Per repository, the base branches it may [merge](#merge) into, such as `{"my-repo": ["main"]}` |
@@ -84,12 +84,12 @@ A task may have one open pull request per repository, in several repositories at
 - A round is given all of them, with each one's checkout, branch, head and failing checks, within the prompt limit: when space runs out the details are cut, never the names, what is wrong with each, or the rules. With more than one checkout, the prompt allows a new pull request in another repository of the issue.
 - The task is ready only when every one is ready. A conflict, a failing check or a draft in any of them starts a round; it waits for checks only when nothing else needs work. A push to any of them counts as a new head for the attempt limits.
 - They are [merged](#merge) in the order of `checkouts`, one per pass. Nothing in an issue or a description changes that order: put a repository that others depend on first.
-- A pull request in an excluded repository is never worked on or merged, its card is not touched, and it does not hold the others back. With no open or merged one elsewhere, the whole task is left alone.
+- A pull request in an excluded repository is never worked on or merged, its card is not touched, and it does not hold the others back. With no open or merged one elsewhere, the whole task is left alone. While one of them is open and the issue stays open after the others are merged, the task is not done: it waits, says which one is left, and starts no round for it.
 - The page shows each with its link and state: ready, checks running, needs something, merged or excluded.
 
 ### A pull request that does part of an issue
 
-GitHub links a pull request to an issue only when it closes it. For a task that has a flow, the autopilot reads the issue's cross references, and takes a pull request that closes nothing only when all of this holds:
+GitHub links a pull request to an issue only when it closes it. For a task that has a flow, the autopilot reads every issue of the task, with a card or not: the pull requests that close it, and its cross references, where it takes a pull request that closes nothing only when all of this holds:
 
 - Its description has a line of its own that says `Part of #n` (in its own repository), `Part of owner/repo#n` or the issue's address, and names no other issue. A mention, a quote or code does not count.
 - Its author is an owner, member or collaborator, it is not from a fork, it closes no other issue, and its repository is in `checkouts`.
@@ -97,7 +97,7 @@ GitHub links a pull request to an issue only when it closes it. For a task that 
 
 One open pull request like that per repository is the task's, with everything that applies to any other, the [merge](#merge) conditions included (read again right before merging). With several in one repository, it asks a person and names them. In an excluded repository it is never merged and no round is started for it.
 
-Merging the last open one when it is a part leaves the issue open: unless a pull request that closes the issue was merged too, its card does not go to `statuses.merged`, the task does not show **Mergeada**, and one more round does what is left, told which parts are merged and which repositories are excluded. This also applies to a part a person merged. A round that adds no pull request is not repeated: a person is asked, with what is merged and what is missing. The rounds count towards `maxAttempts`. The prompt asks agents to write the `Part of` line.
+Merging the last open one when it is a part leaves the issue open: unless a pull request that closes the issue was merged too, its card does not go to `statuses.merged`, the task does not show **Mergeada**, and one more round does what is left, told which parts are merged and which repositories are excluded. This also applies to a part a person merged, and to an issue that was reopened after an older merge. A task with several issues is done only when each one is closed or was closed by what was just merged. A round that adds no pull request is not repeated: a person is asked, with what is merged and what is missing. The rounds count towards `maxAttempts`. The prompt asks agents to write the `Part of` line.
 
 One agent works at a time. A flow that waits for a GitHub check has no agent, so another task starts, with at most three flows waiting. When the check answers and another agent is working, the result is saved and the flow goes on when that agent stops, before a new task is taken. This holds while the autopilot is on, and for the flows it started also after it is switched off. A retry, approval or answer you give yourself is not held back.
 
@@ -131,10 +131,14 @@ Off by default. `merge` names, per repository, the base branches the autopilot m
 - No unresolved review thread (a cut list counts as unresolved) and no review asking for changes.
 - The authors of the pull request and of every linked issue are owners, members or collaborators.
 - The latest flow of the task is completed and its checking stages saw this exact head. The writing stage is the last one that a later stage returns to with `onRejected` (`dev` in the delivery flow, after context and planning). GitHub must have recorded the head as the branch's latest push before the last time that stage succeeded, every later stage must have succeeded after that, and the flow was given that pull request or it was opened while the flow ran. A push made during review, QA or ship is not verified. The head is recorded in `.crew/autopilot/state.json` when the flow is seen completed. A flow where no stage is returned to is never merged: it asks for a person.
+- The issues it closes are read again, with every pull request that closes or is part of each one: a new one, or one of an issue without a card that the task does not have, stops the merge. An issue closed with nothing of the task merged, or as not planned or duplicate, stops it too and asks a person.
+- With several pull requests, after all of them passed, the one about to be merged is checked whole again, last.
 - Every card of the task is in `statuses.ready`, none has `Execution`, the task is not excluded, waits for no person and has no pending proposal in **Acciones**.
 - No check of any listed base of that repository fails or is running. A failing one stops every merge in the repository and shows once under **Necesitan algo de ti**, until it passes.
 
 With several pull requests, one is merged per pass and every one still open is checked again before the next. While a base the task was already merged into is red or running its checks, the rest waits. If a later one fails a condition, it stops there: the task stays open and says which are merged and which are not, also when GitHub already closed the issue. Moving the issue card out of `statuses.ready` (or `statuses.merged`, where GitHub may put a closed issue) stops the next merge.
+
+A task the autopilot had at work and that is half done is followed until nothing of it is left open, whoever merged the first pull request and although its issue is closed. If its card is where no work is taken from, such as `statuses.blocked` or a column of your own, a person is asked.
 
 A new commit after the flow finished, or unresolved threads, give the task one more round, and then a person. A rejected merge is tried again up to `maxAttempts` times, then asks for a person, as do a review asking for changes, an outside author and a branch rule that blocks the merge. Once no pull request of the task is left open, and its issue is closed or one that closes it was merged, every card of the task goes to `statuses.merged` (not after only [a part](#a-pull-request-that-does-part-of-an-issue)); no issue is closed. Each merge is recorded with task, pull request, head, merge commit and time in the state file and the activity log. A card left in `statuses.blocked` of a task with a pull request into a listed base is not moved to `statuses.ready`.
 
@@ -146,7 +150,7 @@ It moves the card to `Blocked`, writes one comment in Spanish with the reason an
 
 After an unblock job, the step is the one `PASO:` line the job ends with. Without a usable one, it is the first sentence of its answer. The full answer stays in the job's conversation.
 
-Do the step, then either move the card back to the queue or press **Ya lo hice, continuar**. The button moves the card to `statuses.dev`, or to the first queue column when the task has no flow and `statuses.dev` is not a queue column. A pass runs at once, and the card says what became of the request: started, behind the task in progress, or asked again with the reason. With the autopilot off the request is kept and applied when you press **Iniciar**.
+Only those two clear the request and the attempt limits: a new commit or anything else an agent does never does. Do the step, then either move the card back to the queue or press **Ya lo hice, continuar**. The button moves the card to `statuses.dev`, or to the first queue column when the task has no flow and `statuses.dev` is not a queue column. A pass runs at once, and the card says what became of the request: started, behind the task in progress, or asked again with the reason. With the autopilot off the request is kept and applied when you press **Iniciar**.
 
 ## Board upkeep
 
