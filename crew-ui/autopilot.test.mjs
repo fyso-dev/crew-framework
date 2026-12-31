@@ -7,10 +7,13 @@ import {join} from 'node:path'
 import {test} from 'node:test'
 import {setTimeout as wait} from 'node:timers/promises'
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
+import {checkedSince,ghActivity,mergeGate} from './autopilot-merge.mjs'
+import {describe as describeQueue,enqueue,enqueueCli} from './autopilot-enqueue.mjs'
 import {autopilotStatus,buildPrompt,buildUnits,changedNote,checkConfig,checkState,commentBody,createAutopilot,decide,dryRun,ghRunner,kickAutopilot,mark,
   oneAgentOnly,orderUnits,personStep,plain,readPull,readSwitch,requestContinue,setSwitch,startAutopilot,unblockContext} from './autopilot.mjs'
 import {advanceCiWaits,checkStart,discardFlow,flowViews,retryFlow,saveFlow,startFlow} from './flows.mjs'
 import {markersPresent} from './human-action-guard.mjs'
+import {createEntry} from './human-action-store.mjs'
 import {writeLaunchRecord} from './operator.mjs'
 import {chatRequestAuthor} from './operator-chat.mjs'
 import {controlJob,listJobs,submitJob} from './operator-jobs.mjs'
@@ -37,6 +40,9 @@ const configure = async (state,extra = {}) => writeFile(join(state,'autopilot.js
 /** A board in memory that answers the queries and applies the three writes. */
 function world() {
   const cards = [], pulls = new Map(), comments = new Map(), writes = [], calls = []
+  // For enqueueing and merging: open issues by repository, who wrote an issue and each branch's own checks.
+  const issues = new Map(), authors = new Map(), branches = new Map()
+  const repositoryRules = {merge:true,squash:true}
   const options = {Plan:'o1',Dev:'o2',Review:'o3',QA:'o4',Approval:'o5',Doc:'o6',Blocked:'o7',Merged:'o8',Ready:'o9'}
   const card = (type,number,status,extra = {}) => {
     const item = {type,number,status,execution:'',state:'OPEN',repo:'app',assigned:0,links:[],title:'t',
@@ -62,18 +68,56 @@ function world() {
       [item.type === 'pr' ? 'closingIssuesReferences' : 'closedByPullRequestsReferences']:
         nodes(item.links.map(n => ({number:Number(String(n).split('#').at(-1)),state:pulls.get(n)?.state ?? 'OPEN',
         repository:repository(String(n).includes('#') ? n.split('#')[0] : item.repo)})))}})
+  const openIssue = (number,extra = {}) => {
+    const repo = extra.repo ?? 'app'
+    const item = {id:'content-' + repo + '-' + number,number,title:'t',state:'OPEN',association:'OWNER',assigned:0,labels:[],pulls:[],
+      createdAt:'2026-02-' + String(number % 28 + 1).padStart(2,'0'),...extra,repo}
+    issues.set(repo + '#' + number,item)
+    return item
+  }
+  const issueNode = item => ({id:item.id,number:item.number,title:item.title,state:item.state,createdAt:item.createdAt,
+    authorAssociation:item.association,assignees:{totalCount:item.assigned},
+    labels:{pageInfo:{hasNextPage:Boolean(item.moreLabels)},nodes:item.labels.map(name => ({name}))},
+    closedByPullRequestsReferences:{pageInfo:{hasNextPage:Boolean(item.morePulls)},nodes:item.pulls.map(state => ({state}))}})
   const gh = async (query,variables) => {
     calls.push(query)
+    await gh.before?.(query,variables)
     // A query GitHub cannot parse must not pass here.
     for (const [open,close] of [['{','}'],['(',')']]) assert.equal(query.split(open).length,query.split(close).length,'unbalanced query')
     if (gh.fail) throw gh.fail
     if (query.includes('checkSuites')) {
       if (gh.suitesFail) throw gh.suitesFail
-      const list = [...pulls.values()].filter(p => p.head === variables.sha).flatMap(p => p.suites ?? [])
+      const list = [...pulls.values(),...branches.values()].filter(p => p.head === variables.sha).flatMap(p => p.suites ?? [])
       return {repository:{object:{checkSuites:{pageInfo:{hasNextPage:false},nodes:list}}}}
     }
     if (query.includes('repositoryOwner')) return {repositoryOwner:{projectV2:{id:'P',field:{id:'F',options:Object.entries(options).map(([name,id]) => ({name,id}))},
       items:{pageInfo:{hasNextPage:false},nodes:cards.map(node)}}}}
+    if (query.includes('mergeCommitAllowed')) {
+      const p = pulls.get(variables.name + '#' + variables.number) ?? pulls.get(variables.number)
+      return {repository:{mergeCommitAllowed:repositoryRules.merge,squashMergeAllowed:repositoryRules.squash,pullRequest:p && {id:'pull-' + p.number,
+        state:p.state,isDraft:p.draft,mergeable:p.mergeable,mergeStateStatus:p.mergeState ?? 'CLEAN',createdAt:p.createdAt ?? '2026-01-01T00:00:00Z',
+        headRefOid:p.head,headRefName:p.headRef,baseRefName:p.base,isCrossRepository:p.fork,authorAssociation:p.author ?? 'OWNER',
+        reviewDecision:p.decision ?? null,mergeCommit:p.commit ? {oid:p.commit} : null,
+        reviewThreads:{pageInfo:{hasNextPage:Boolean(p.moreThreads)},nodes:Array.from({length:p.threads},() => ({isResolved:false}))},
+        latestOpinionatedReviews:{pageInfo:{hasNextPage:Boolean(p.moreReviews)},nodes:(p.reviews ?? []).map(state => ({state}))},
+        closingIssuesReferences:{pageInfo:{hasNextPage:false},nodes:(p.closing ?? []).map(number => ({number,
+          authorAssociation:authors.get(variables.name + '#' + number) ?? 'OWNER',repository:repository(variables.name)}))}}}}
+    }
+    if (query.includes('issue(number'))
+      return {repository:{issue:{authorAssociation:authors.get(variables.name + '#' + variables.number) ?? 'OWNER'}}}
+    if (query.includes('qualifiedName')) {
+      const name = variables.ref.replace('refs/heads/','')
+      const branch = branches.get(variables.name + '/' + name) ?? {head:sha('f'),runs:[]}
+      return {repository:{ref:{target:{oid:branch.head,statusCheckRollup:{contexts:{pageInfo:{hasNextPage:false},
+        nodes:branch.runs.map(([check,status,conclusion]) => ({__typename:'CheckRun',name:check,status,conclusion,startedAt:'2026-01-01T00:00:00'}))}}}}}}
+    }
+    if (query.includes('issues(states')) return {repository:{issues:{pageInfo:{hasNextPage:false},
+      nodes:[...issues.values()].filter(item => item.repo === variables.name && item.state === 'OPEN')
+        .sort((a,b) => a.createdAt.localeCompare(b.createdAt)).map(issueNode)}}}
+    if (query.includes('closedByPullRequestsReferences(first:30')) {
+      const item = [...issues.values()].find(item => item.id === variables.id)
+      return {node:item ? issueNode(item) : null}
+    }
     if (query.includes('pullRequest(number')) {
       const p = pulls.get(variables.name + '#' + variables.number) ?? pulls.get(variables.number)
       return {repository:{pullRequest:p && {number:p.number,state:p.state,isDraft:p.draft,mergeable:p.mergeable,headRefName:p.headRef,
@@ -86,6 +130,18 @@ function world() {
       writes.push({query,variables})
       if (query.includes('updateProjectV2ItemFieldValue'))
         cards.find(c => c.itemId === variables.item).status = Object.keys(options).find(name => options[name] === variables.option)
+      else if (query.includes('addProjectV2ItemById')) {
+        const issue = [...issues.values()].find(item => item.id === variables.content)
+        const known = cards.find(c => c.id === variables.content) ?? card('issue',issue.number,'',{repo:issue.repo,createdAt:issue.createdAt})
+        return {addProjectV2ItemById:{item:{id:known.itemId}}}
+      } else if (query.includes('mergePullRequest')) {
+        if (gh.refuse) throw gh.refuse
+        const p = [...pulls.values()].find(p => 'pull-' + p.number === variables.id)
+        assert.equal(variables.head,p.head,'the expected head is the one that was checked')
+        Object.assign(p,{state:'MERGED',commit:sha('c'),method:variables.method})
+        if (gh.lost) throw gh.lost
+        return {mergePullRequest:{pullRequest:{mergeCommit:{oid:p.commit}}}}
+      }
       else if (query.includes('addComment('))
         comments.set(variables.subject,[...(comments.get(variables.subject) ?? []),{id:'c' + writes.length,body:variables.body,viewerDidAuthor:true}])
       else if (query.includes('updateIssueComment')) [...comments.values()].flat().find(c => c.id === variables.id).body = variables.body
@@ -96,7 +152,12 @@ function world() {
     const item = cards.find(c => c.itemId === variables.item)
     return {node:item ? {status:{name:item.status},execution:item.execution ? {name:item.execution} : null} : null}
   }
-  return {cards,pulls,comments,writes,calls,card,pull,gh,extraOwner,options}
+  // What GitHub recorded as the latest push of a pull request's branch.
+  const activity = async (who,repo,branch) => {
+    const p = [...pulls.values()].find(p => p.headRef === branch)
+    return p ? {head:p.pushedHead ?? p.head,at:Date.parse(p.pushedAt ?? '2026-05-02T00:30:00Z')} : null
+  }
+  return {cards,pulls,comments,writes,calls,card,pull,gh,extraOwner,options,issues,authors,branches,repositoryRules,openIssue,activity}
 }
 
 const runFile = (state,task,fields = {}) => ({task,flow:'delivery',status:'blocked',reason:'CREW_RESULT: BLOCKED',step:1,
@@ -124,7 +185,7 @@ async function setup(t,extra) {
   await setSwitch(p.state,true,by)
   const board = world(), flows = engine(p.state)
   let clock = Date.parse('2026-06-01T00:00:00Z')
-  const pilot = createAutopilot({workspace:p.workspace,state:p.state,env:{},gh:board.gh,api:flows.api,now:() => clock})
+  const pilot = createAutopilot({workspace:p.workspace,state:p.state,env:{},gh:board.gh,activity:board.activity,api:flows.api,now:() => clock})
   return {...p,...flows,board,pilot,later:(minutes = 6) => { clock += minutes * 60000 },tick:async () => pilot.tick()}
 }
 const memory = async state => JSON.parse(await readFile(join(state,'autopilot','state.json'),'utf8'))
@@ -1512,4 +1573,476 @@ test('a protection a person sets on any card of the task stops what was about to
     assert.deepEqual(p.asked,[],launch + ' with ' + protection)
     assert.ok((await memory(p.state)).log.some(entry => /la tarjeta cambió/.test(entry.text)),launch + ' with ' + protection)
   }
+})
+
+// --- Enqueue -----------------------------------------------------------------------------------------------------
+
+const enqueueing = async (t,settings = {},extra = {}) => {
+  const p = await temp(t)
+  await configure(p.state,{checkouts:{app:'/work/app'},enqueue:{},...extra,...(settings ? {enqueue:settings} : {})})
+  const board = world()
+  const run = (options = {}) => enqueue({workspace:p.workspace,state:p.state,gh:board.gh,...options})
+  return {...p,board,run}
+}
+const refs = list => list.map(item => item.ref)
+const why = result => Object.fromEntries(result.skipped.map(item => [item.ref,item.why]))
+
+test('enqueue is off without its block: nothing is read or written, and no agent exists to launch', async t => {
+  const p = await temp(t)
+  const board = world()
+  assert.deepEqual(await enqueue({workspace:p.workspace,state:p.state,gh:board.gh}),{off:true,why:'falta .crew/autopilot.json'})
+  await configure(p.state)
+  const result = await enqueue({workspace:p.workspace,state:p.state,gh:board.gh})
+  assert.equal(result.off,true)
+  assert.match(describeQueue(result),/desactivado/)
+  assert.deepEqual(board.calls,[])
+  assert.throws(() => checkConfig({board:{owner,number:2},enqueue:{maximum:2}}),/enqueue/)
+  assert.throws(() => checkConfig({board:{owner,number:2},statuses:{queued:'Plan'}}),/queued/)
+  assert.throws(() => checkConfig({board:{owner,number:2},merge:{app:'main'}}),/merge/)
+})
+
+test('enqueue: every condition keeps an issue out', async t => {
+  const p = await enqueueing(t,{max:50,skipLabels:['Epic']},{exclude:['app-9','app#10']})
+  const {board} = p
+  board.openIssue(1,{association:'NONE'})
+  board.openIssue(2,{association:'CONTRIBUTOR'})
+  board.openIssue(3,{assigned:1})
+  board.openIssue(4,{pulls:['OPEN']})
+  board.openIssue(5,{pulls:['MERGED']})
+  board.openIssue(6,{morePulls:true})
+  board.openIssue(7,{labels:['epic']})
+  board.openIssue(8,{moreLabels:true})
+  board.openIssue(9); board.openIssue(10)
+  board.openIssue(11); board.card('issue',11,'Plan',{execution:'run'})
+  board.openIssue(12); board.card('issue',12,'Review')
+  for (const number of [13,14,15,16]) board.openIssue(number)
+  const flows = join(p.state,'flows')
+  await mkdir(flows,{recursive:true})
+  for (const [task,status] of [['app-13','running'],['app-14','blocked'],['app-15-r2','completed'],['app-16','discarded']])
+    await writeFile(join(flows,task + '.json'),JSON.stringify(runFile(p.state,task,{status})))
+  board.openIssue(17,{pulls:['CLOSED'],association:'MEMBER'})
+  board.openIssue(18,{association:'COLLABORATOR'}); board.card('issue',18,'')
+  board.openIssue(19); board.card('issue',19,'Plan')
+  board.openIssue(20); board.openIssue(1,{repo:'other'})
+  const result = await p.run()
+  assert.deepEqual(refs(result.queued),['app#18','app#19','app#16','app#17','app#20'])
+  assert.deepEqual(why(result),{'app#1':'autor externo','app#2':'autor externo','app#3':'asignada','app#4':'con un PR abierto o mergeado',
+    'app#5':'con un PR abierto o mergeado','app#6':'con un PR abierto o mergeado','app#7':'con una etiqueta excluida',
+    'app#8':'con una etiqueta excluida','app#9':'excluida','app#10':'excluida','app#11':'con Execution','app#12':'en Review',
+    'app#13':'ya tiene un flujo','app#14':'ya tiene un flujo','app#15':'ya tiene un flujo'})
+  // Plan is a frozen column that only this command may take from.
+  assert.deepEqual(board.cards.filter(card => card.status === 'Dev').map(card => card.number).sort((a,b) => a - b),[16,17,18,19,20])
+  assert.equal(board.cards.some(card => card.repo === 'other'),false)
+})
+
+test('enqueue fills only up to max, counting what waits: board cards first, then oldest issues; repeating changes nothing', async t => {
+  const p = await enqueueing(t,{max:3,from:['Ready']},{statuses:{queue:['Dev','Todo'],queued:'Todo',dev:'Dev'}})
+  const {board} = p
+  board.options.Todo = 'o10'
+  board.card('issue',1,'Dev')
+  board.openIssue(2,{createdAt:'2025-01-01'})
+  board.openIssue(3,{createdAt:'2025-03-01'}); board.card('issue',3,'Ready',{createdAt:'2025-03-01'})
+  board.openIssue(4,{createdAt:'2025-02-01'})
+  const result = await p.run()
+  assert.equal(result.waiting,1)
+  assert.deepEqual(refs(result.queued),['app#3','app#2'])
+  assert.deepEqual(why(result),{'app#4':'la cola está llena'})
+  assert.deepEqual(board.cards.map(card => [card.number,card.status]),[[1,'Dev'],[3,'Todo'],[2,'Todo']])
+  const writes = board.writes.length
+  const again = await p.run()
+  assert.deepEqual([again.waiting,again.queued,board.writes.length],[3,[],writes])
+  assert.match(describeQueue(again),/3 de 3/)
+})
+
+test('two enqueue runs at once never add a card twice', async t => {
+  const p = await enqueueing(t,{max:5})
+  p.board.openIssue(1); p.board.openIssue(2)
+  const results = await Promise.all([p.run(),p.run()])
+  assert.equal(results.filter(result => result.busy).length,1)
+  assert.deepEqual(p.board.cards.map(card => card.number),[1,2])
+})
+
+test('an enqueue dry run writes nothing, not even the lock', async t => {
+  const p = await enqueueing(t,{})
+  p.board.openIssue(1)
+  const before = (await readdir(p.state,{recursive:true})).sort()
+  const result = await p.run({dryRun:true})
+  assert.deepEqual(refs(result.queued),['app#1'])
+  assert.match(describeQueue(result),/Se encolarían \(Dev\): app#1/)
+  assert.deepEqual([p.board.writes,p.board.cards,(await readdir(p.state,{recursive:true})).sort()],[[],[],before])
+})
+
+test('enqueue reads the issue and the card again right before writing', async t => {
+  const p = await enqueueing(t,{max:9})
+  const taken = p.board.openIssue(1)
+  p.board.openIssue(2); const card = p.board.card('issue',2,'Plan')
+  p.board.openIssue(3); const running = p.board.card('issue',3,'Plan')
+  const shut = p.board.openIssue(4)
+  // Only the second read of an issue, after the list and the board were read.
+  p.board.gh.before = async query => {
+    if (!query.startsWith('query($id:ID!){node(id:$id){... on Issue{id')) return
+    shut.state = 'CLOSED'
+    taken.assigned = 1
+    card.status = 'QA'
+    running.execution = 'x'
+  }
+  const result = await p.run()
+  assert.deepEqual(result.queued,[])
+  assert.deepEqual(why(result),{'app#1':'asignada','app#2':'la tarjeta cambió','app#3':'la tarjeta cambió','app#4':'ya no está abierto'})
+  assert.equal(p.board.writes.length,0)
+})
+
+test('crew autopilot enqueue: off ends well, bad arguments are refused, and the next pass reads the board at once', async t => {
+  const p = await temp(t)
+  await writeFile(join(p.state,'config.json'),JSON.stringify({version:1}))
+  const printed = [], errors = []
+  const io = {log:line => printed.push(line),error:line => errors.push(line)}
+  assert.equal(await enqueueCli(p.workspace,['enqueue'],io),0)
+  assert.match(printed[0],/desactivado/)
+  assert.equal(await enqueueCli(p.workspace,['enqueue','--force'],io),2)
+  assert.equal(await enqueueCli(p.workspace,['start'],io),2)
+  await configure(p.state,{enqueue:{},nonsense:1,statuses:{queued:'x'}})
+  assert.equal(await enqueueCli(p.workspace,['enqueue'],io),1)
+
+  const q = await setup(t,{checkouts:{app:'/work/app'},enqueue:{}})
+  await q.tick()
+  assert.deepEqual(q.asked,[])
+  q.board.openIssue(1)
+  await enqueue({workspace:q.workspace,state:q.state,gh:q.board.gh})
+  q.later(1); await q.tick()
+  assert.deepEqual(q.asked.map(item => item.slice(0,2)),[['start','app-1']])
+})
+
+// --- Queued as the status, and repositories left out -----------------------------------------------------------------
+
+test('a queued task moves to the column of work in progress as soon as it starts', async t => {
+  const p = await setup(t,{statuses:{queue:['Ready'],dev:'Dev'}})
+  p.board.options.Ready = 'o9'
+  const issue = p.board.card('issue',1,'Ready')
+  await p.tick()
+  assert.deepEqual(p.asked.map(item => item[0]),['start'])
+  assert.equal(issue.status,'Dev')
+  assert.equal((await memory(p.state)).cards[issue.itemId].status,'Dev')
+})
+
+test('exclude repo#* leaves every task of that repository alone, its cards as they are', async t => {
+  const p = await setup(t,{exclude:['biz#*'],checkouts:{biz:'/work/biz'}})
+  const closed = p.board.card('issue',1,'Dev',{repo:'biz',state:'CLOSED'})
+  const open = p.board.card('issue',2,'Dev',{repo:'biz'})
+  // A task that only reaches the repository through its pull request is left alone too.
+  const crossed = p.board.card('issue',3,'Dev',{links:['biz#7']})
+  p.board.pull('biz#7',{state:'MERGED'})
+  const free = p.board.card('issue',4,'Dev')
+  await p.tick()
+  assert.deepEqual(p.asked.map(item => item.slice(0,2)),[['start','app-4']])
+  assert.deepEqual([closed.status,open.status,crossed.status,free.status],['Dev','Dev','Dev','Dev'])
+  assert.equal(p.board.writes.length,0)
+})
+
+// --- Merge -------------------------------------------------------------------------------------------------------
+
+// The shape of a real record of the project's delivery flow: the code is written in the third of six stages.
+const delivery = [['context','context'],['planned','planner'],['dev','developer'],['review','reviewer','dev'],['qa','qa','dev'],['ship','ship','dev']]
+  .map(([status,agent,onRejected]) => ({status,agent,instruction:status,...(onRejected ? {onRejected,maxReturns:3} : {})}))
+const built = '2026-05-02T01:00:00.000Z'
+/** The events of stages that ran in this order, each given as [position, time it ended, how it ended]. */
+const ran = (stages,day = '2026-05-02',steps = delivery) => stages.flatMap(([step,time,event = 'succeeded']) => {
+  const base = {step,agent:steps[step - 1].agent,status:steps[step - 1].status,at:day + 'T' + time + 'Z'}
+  return [{...base,event:'queued'},{...base,event:'running'},{...base,event},
+    ...(event === 'rejected' ? [{...base,event:'returned',reason:'dev'}] : [])]
+})
+const straight = [[1,'00:10:00'],[2,'00:20:00'],[3,'01:00:00'],[4,'01:10:00'],[5,'01:20:00'],[6,'01:30:00']]
+const finished = (state,task,number,extra = {}) => runFile(state,task,{status:'completed',reason:'',createdAt:'2026-05-02T00:00:00.000Z',
+  prompt:'Autopilot task ' + task + ', repository acme/app.\nExisting PR #' + number + ', branch crew/' + number + ', head x (recheck).',
+  steps:delivery,step:6,timeline:ran(straight),...extra})
+
+/** A task whose flow is done and whose pull request is green, with its cards in Review: all that a merge needs. */
+async function mergeable(t,extra = {}) {
+  const p = await setup(t,{merge:{app:['main']},...extra})
+  const task = async (issue,number) => {
+    const cards = [p.board.card('issue',issue,'Review',{links:[number]}),p.board.card('pr',number,'Review')]
+    const pull = p.board.pull(number,{headRef:'crew/' + number,closing:[issue]})
+    await p.save('app-' + issue,finished(p.state,'app-' + issue,number))
+    return {cards,pull}
+  }
+  const one = await task(1,5)
+  const merges = () => p.board.writes.filter(item => item.query.includes('mergePullRequest'))
+  return {...p,task,one,issue:one.cards[0],card:one.cards[1],pull:one.pull,merges}
+}
+
+test('a task that passes every condition is merged with a merge commit, its cards moved and the merge recorded', async t => {
+  const p = await mergeable(t)
+  await p.tick()
+  assert.deepEqual(p.merges().map(item => item.variables),[{id:'pull-5',head:sha('a'),method:'MERGE'}])
+  assert.deepEqual([p.issue.status,p.card.status,p.issue.state],['Merged','Merged','OPEN'])
+  const record = (await memory(p.state)).merged['app-1']
+  assert.deepEqual([record.task,record.repo,record.pr,record.head,record.commit,record.base],['app-1','app',5,sha('a'),sha('c'),'main'])
+  assert.ok(record.at)
+  const status = await autopilotStatus(p.state)
+  assert.deepEqual(status.merged,['app-1'])
+  assert.match(status.log.map(line => line.text).join('\n'),/app-1: mergeado app#5/)
+  p.later(); await p.tick()
+  assert.equal(p.merges().length,1)
+  assert.deepEqual(p.asked,[])
+})
+
+test('squash when the repository has no merge commits', async t => {
+  const p = await mergeable(t)
+  p.board.repositoryRules.merge = false
+  await p.tick()
+  assert.equal(p.merges()[0].variables.method,'SQUASH')
+})
+
+test('without merge in the settings nothing is merged and no merge condition is read', async t => {
+  const p = await mergeable(t,{merge:{}})
+  await p.tick()
+  assert.equal(p.merges().length,0)
+  assert.equal(p.board.calls.some(query => query.includes('mergeCommitAllowed')),false)
+  assert.equal(p.card.status,'Review')
+})
+
+const suiteOf = (status,conclusion) => [suite('CI',status,conclusion)]
+const refusals = {
+  'another base is listed':p => configure(p.state,{merge:{app:['release']}}),
+  'it is a draft':p => { p.pull.draft = true },
+  'it comes from a fork':p => { p.pull.fork = true },
+  'it conflicts':p => { p.pull.mergeable = 'CONFLICTING' },
+  'mergeability is not known':p => { p.pull.mergeable = 'UNKNOWN' },
+  'a check fails':p => { p.pull.runs = [['Tests','COMPLETED','FAILURE']] },
+  'a check runs':p => { p.pull.runs = [['Tests','IN_PROGRESS',null]] },
+  'a required workflow has not run':p => configure(p.state,{merge:{app:['main']},requiredWorkflows:{app:['CI']}}),
+  'the runs cannot be read':p => { p.board.gh.suitesFail = Error('forbidden') },
+  'a thread is unresolved':p => { p.pull.threads = 1 },
+  'the thread list is cut short':p => { p.pull.moreThreads = true },
+  'a review asks for changes':p => { p.pull.reviews = ['APPROVED','CHANGES_REQUESTED'] },
+  'the review decision asks for changes':p => { p.pull.decision = 'CHANGES_REQUESTED' },
+  'the review list is cut short':p => { p.pull.moreReviews = true },
+  'its author is an outsider':p => { p.pull.author = 'CONTRIBUTOR' },
+  'a closing issue is from an outsider':p => { p.board.authors.set('app#1','NONE') },
+  'an issue of the board is from an outsider':p => { p.pull.closing = []; p.board.authors.set('app#1','NONE') },
+  'the flow has not completed':p => p.save('app-1',finished(p.state,'app-1',5,{status:'blocked',reason:'x'})),
+  'the flow sends no work back to a stage':p => p.save('app-1',finished(p.state,'app-1',5,{steps:delivery.map(({onRejected,...step}) => step)})),
+  'the flow has no record of when its code was written':p => p.save('app-1',finished(p.state,'app-1',5,{timeline:[]})),
+  'a later stage did not pass after the last writing':p => p.save('app-1',finished(p.state,'app-1',5,
+    {timeline:ran([...straight.slice(0,5),[3,'01:40:00'],[4,'01:50:00'],[6,'02:00:00']])})),
+  'the work was sent back and not written again':p => p.save('app-1',finished(p.state,'app-1',5,
+    {timeline:ran([...straight,[6,'02:00:00','rejected']])})),
+  'the head was pushed during review':p => { p.pull.pushedAt = '2026-05-02T01:05:00Z' },
+  'the head was pushed during ship':p => { p.pull.pushedAt = '2026-05-02T01:25:00Z' },
+  'the head was pushed just as the writing ended':p => { p.pull.pushedAt = '2026-05-02T00:59:55Z' },
+  'GitHub records another latest push':p => { p.pull.pushedHead = sha('b') },
+  'the flow never worked on that pull request':p => p.save('app-1',finished(p.state,'app-1',8)),
+  'the issue card is held by Execution':p => { p.issue.execution = 'run' },
+  'a card is in QA':p => { p.card.status = 'QA' },
+  'a card is frozen':p => { p.card.status = 'Approval' },
+  'a card was left in Blocked':p => { p.card.status = 'Blocked' },
+  'a person moved a card back to development':async p => {
+    p.pull.runs = [['Tests','IN_PROGRESS',null]]
+    await p.tick()
+    p.card.status = 'Dev'
+    p.pull.runs = [['Tests','COMPLETED','SUCCESS']]
+    p.later()
+  },
+  'the task is excluded':p => configure(p.state,{merge:{app:['main']},exclude:['app-1']}),
+  'its repository is excluded':p => configure(p.state,{merge:{app:['main']},exclude:['app#*']}),
+  'a request of the task waits in Acciones':p => createEntry({workspace:p.workspace,state:p.state,createdBy:{session:'app-1',role:'developer'},
+    args:{task:'app-1',title:'Publish',why:'Needed first.',kind:'manual',payload:{instructions:'Publish it'},preconditions:[],
+      expectedProof:'x',expiresAt:'2099-01-01T00:00:00Z'}}),
+  'the task has two open pull requests':p => { p.board.card('pr',4,'Review',{links:[1]}); p.board.pull(4); p.issue.links = [4,5] },
+  'the branch rules block it':p => { p.pull.mergeState = 'BLOCKED' },
+  'GitHub has not settled its state':p => { p.pull.mergeState = 'UNKNOWN' },
+  'no merge method is allowed':p => { p.board.repositoryRules.merge = p.board.repositoryRules.squash = false },
+  'the base branch has a failing check':p => { p.board.branches.set('app/main',{head:sha('f'),runs:[['Deploy','COMPLETED','FAILURE']]}) },
+  'the base branch is still running its checks':p => { p.board.branches.set('app/main',{head:sha('f'),runs:[['Deploy','IN_PROGRESS',null]]}) },
+  'a card changed right before merging':p => { p.board.gh.before = query => { if (query.includes('qualifiedName')) p.issue.execution = 'run' } },
+  'the head changed while it was read':p => { p.board.gh.before = query => {
+    if (query.includes('pullRequest(number') && !query.includes('mergeCommitAllowed') &&
+        p.board.calls.some(item => item.includes('qualifiedName'))) p.pull.head = sha('d')
+  } },
+  'the merge setting was withdrawn while the conditions were read':p => { p.board.gh.before = async query => {
+    if (query.includes('qualifiedName')) await configure(p.state,{merge:{}})
+  } },
+  'it was turned off while the conditions were read':p => { p.board.gh.before = async query => { if (query.includes('qualifiedName')) await setSwitch(p.state,false,by) } },
+}
+
+for (const [name,spoil] of Object.entries(refusals)) test('no merge when ' + name, async t => {
+  const p = await mergeable(t)
+  await spoil(p)
+  await p.tick()
+  p.later(); await p.tick()
+  assert.equal(p.merges().length,0)
+  assert.notEqual(p.card.status,'Merged')
+})
+
+// The first round is rejected by ship and the work goes back to dev, as in the real record.
+const sentBack = [...straight.slice(0,5),[6,'01:30:00','rejected'],[3,'02:00:00'],[4,'02:10:00'],[5,'02:20:00'],[6,'02:30:00']]
+const rounds = {timeline:ran(sentBack)}
+const merged = async p => { await p.tick(); return p.merges().map(item => item.variables.head) }
+
+test('the flow that plans first is merged on the head its writing stage left, not judged by its first stage', async t => {
+  const p = await mergeable(t)
+  // Pushed after context and planning passed, while dev ran.
+  assert.deepEqual(await merged(p),[sha('a')])
+  assert.equal(checkedSince(finished(p.state,'app-1',5)),Date.parse(built))
+})
+
+test('after a rejection the last writing round counts: what it pushed is checked, later pushes are not', async t => {
+  const second = await mergeable(t)
+  await second.save('app-1',finished(second.state,'app-1',5,rounds))
+  // Pushed in the second dev round, after the first round was reviewed.
+  Object.assign(second.pull,{head:sha('b'),pushedAt:'2026-05-02T01:45:00Z'})
+  assert.deepEqual(await merged(second),[sha('b')])
+
+  // The second round changed nothing: the head of the first one is what every later stage saw again.
+  const unchanged = await mergeable(t)
+  await unchanged.save('app-1',finished(unchanged.state,'app-1',5,rounds))
+  assert.deepEqual(await merged(unchanged),[sha('a')])
+
+  for (const pushedAt of ['2026-05-02T02:05:00Z','2026-05-02T02:25:00Z']) {
+    const late = await mergeable(t)
+    await late.save('app-1',finished(late.state,'app-1',5,rounds))
+    late.pull.pushedAt = pushedAt
+    assert.deepEqual(await merged(late),[])
+  }
+})
+
+test('a flow that writes in its first stage is merged too, and one that returns nowhere asks a person', async t => {
+  const steps = [{status:'dev',agent:'developer',instruction:'x'},{status:'review',agent:'reviewer',instruction:'x',onRejected:'dev'}]
+  const first = await mergeable(t)
+  await first.save('app-1',finished(first.state,'app-1',5,{steps,step:2,timeline:ran([[1,'01:00:00'],[2,'01:10:00']],'2026-05-02',steps)}))
+  assert.deepEqual(await merged(first),[sha('a')])
+
+  const none = await mergeable(t)
+  await none.save('app-1',finished(none.state,'app-1',5,{steps:delivery.map(({onRejected,...step}) => step)}))
+  await none.tick(); none.later(); await none.tick()
+  assert.equal(none.merges().length,0)
+  assert.match((await autopilotStatus(none.state)).needs[0].reason,/no permite saber qué commit se revisó/)
+})
+
+test('a head that changes after the flow finished is not merged: one more round checks it, and then a person', async t => {
+  const p = await mergeable(t)
+  p.pull.runs = [['Tests','IN_PROGRESS',null]]
+  await p.tick()
+  assert.equal((await memory(p.state)).verified['app-1'].head,sha('a'))
+  // Someone pushes after the flow ended.
+  Object.assign(p.pull,{head:sha('b'),pushedAt:'2026-05-02T03:00:00Z',runs:[['Tests','COMPLETED','SUCCESS']]})
+  p.later(); await p.tick()
+  assert.equal(p.merges().length,0)
+  assert.match((await autopilotStatus(p.state)).waiting[0].reason,/no pasó por la revisión/)
+  p.later(1); await p.tick()
+  assert.equal(p.card.status,'Dev')
+  p.later(1); await p.tick()
+  assert.deepEqual(p.asked.map(item => item.slice(0,2)),[['start','app-1-r2']])
+  assert.equal((await memory(p.state)).rework['app-1'],undefined)
+  // The new round reviews that head, so it is merged.
+  await p.save('app-1-r2',finished(p.state,'app-1-r2',5,{createdAt:'2026-05-03T00:00:00Z',timeline:ran(straight,'2026-05-03')}))
+  p.later(); await p.tick(); p.later(); await p.tick()
+  assert.deepEqual(p.merges().map(item => item.variables.head),[sha('b')])
+})
+
+test('threads that stay unresolved get one more round and then a person, never a merge', async t => {
+  const p = await mergeable(t)
+  p.pull.threads = 2
+  await p.tick()
+  p.later(1); await p.tick(); p.later(1); await p.tick()
+  assert.deepEqual(p.asked.map(item => item[1]),['app-1-r2'])
+  await p.save('app-1-r2',finished(p.state,'app-1-r2',5,{createdAt:'2026-05-03T00:00:00Z'}))
+  for (let pass = 0; pass < 4; pass++) { p.later(); await p.tick() }
+  assert.match((await autopilotStatus(p.state)).needs[0].reason,/hilos de revisión/)
+  assert.equal(p.asked.length,1)
+  assert.equal(p.merges().length,0)
+})
+
+test('one merge per pass, and the next one is judged again against the new base', async t => {
+  const p = await mergeable(t)
+  const two = await p.task(2,6)
+  await p.tick()
+  assert.deepEqual(p.merges().map(item => item.variables.id),['pull-5'])
+  assert.equal(two.cards[1].status,'Review')
+  // The merge broke the base: nothing more is merged there, and it is said once.
+  p.board.branches.set('app/main',{head:sha('e'),runs:[['Deploy','COMPLETED','FAILURE']]})
+  p.later(1); await p.tick(); p.later(); await p.tick()
+  assert.equal(p.merges().length,1)
+  const status = await autopilotStatus(p.state)
+  assert.deepEqual(status.notices.map(item => item.key),['app'])
+  assert.match(status.notices[0].reason,/rama main de app tiene checks en rojo/)
+  assert.equal(status.log.filter(line => /checks en rojo/.test(line.text)).length,1)
+  p.board.branches.clear()
+  p.later(); await p.tick()
+  assert.deepEqual(p.merges().map(item => item.variables.id),['pull-5','pull-6'])
+  assert.deepEqual((await autopilotStatus(p.state)).notices,[])
+})
+
+test('a rejected merge is tried again within the attempts and then asks for a person', async t => {
+  const p = await mergeable(t,{maxAttempts:2})
+  p.board.gh.refuse = Error('Base branch was modified')
+  await p.tick()
+  assert.equal(p.card.status,'Review')
+  assert.match((await autopilotStatus(p.state)).waiting[0].reason,/rechazó el merge/)
+  p.later(); await p.tick()
+  const status = await autopilotStatus(p.state)
+  assert.match(status.needs[0].reason,/rechazó el merge 2 veces/)
+  assert.equal(p.issue.status,'Blocked')
+  const sent = p.merges().length
+  p.later(); await p.tick()
+  assert.deepEqual([p.merges().length,sent],[2,2])
+  assert.equal((await memory(p.state)).merged['app-1'],undefined)
+})
+
+test('a merge that was done but not answered is recorded from what GitHub says, also after a restart', async t => {
+  const p = await mergeable(t)
+  p.board.gh.lost = Error('timeout')
+  await p.tick()
+  assert.equal((await memory(p.state)).merged['app-1'].commit,sha('c'))
+  assert.equal(p.card.status,'Merged')
+
+  const q = await mergeable(t)
+  const saved = {...facts([],new Map()).memory,merging:{key:'app-1',task:'app-1',repo:'app',pr:5,head:sha('a'),base:'main'}}
+  await mkdir(join(q.state,'autopilot'),{recursive:true})
+  await writeFile(join(q.state,'autopilot','state.json'),JSON.stringify(saved))
+  Object.assign(q.pull,{state:'MERGED',commit:sha('c')})
+  await q.tick()
+  assert.deepEqual([(await memory(q.state)).merged['app-1'].head,(await memory(q.state)).merging],[sha('a'),undefined])
+  assert.equal(q.merges().length,0)
+  assert.deepEqual([q.issue.status,q.card.status],['Merged','Merged'])
+})
+
+test('a dry run says what it would merge and why not, and writes nothing', async t => {
+  const p = await mergeable(t)
+  const two = await p.task(2,6)
+  two.pull.threads = 1
+  const before = (await readdir(p.state,{recursive:true})).sort()
+  const output = await dryRun({workspace:p.workspace,state:p.state,gh:p.board.gh,activity:p.board.activity})
+  assert.match(output,/app-1 \(app#5\): se mergearía en main con merge commit/)
+  assert.match(output,/app-2 \(app#6\): no: tiene hilos de revisión sin resolver/)
+  assert.equal(p.board.writes.length,0)
+  assert.deepEqual((await readdir(p.state,{recursive:true})).sort(),before)
+})
+
+test('the latest push of a branch is read with one GET, and only from a real repository name', async () => {
+  const calls = []
+  const activity = ghActivity({env:{},run:async (command,args) => { calls.push(args); return {stdout:JSON.stringify([{after:sha('a'),timestamp:built}])} }})
+  assert.deepEqual(await activity(owner,'app','crew/x#1'),{head:sha('a'),at:Date.parse(built)})
+  assert.deepEqual(calls[0].slice(0,5),['api','--hostname','github.com','--method','GET'])
+  assert.equal(calls[0][5],'repos/acme/app/activity?per_page=1&ref=refs%2Fheads%2Fcrew%2Fx%231')
+  await assert.rejects(activity(owner,'..','x'),/Invalid repository/)
+  assert.equal(calls.length,1)
+})
+
+test('the merge conditions themselves refuse an excluded task and one waiting for a person, before reading anything', async () => {
+  const [unit] = buildUnits([cardOf('issue',1,'Review',{links:[{repo:'app',number:5,state:'OPEN'}]})])
+  const refused = (extra,needs = {}) => mergeGate({config:checkConfig({board:{owner,number:2},merge:{app:['main']},...extra}),
+    unit,memory:{needs},gh:() => assert.fail('nothing to read')})
+  assert.match((await refused({exclude:['app-1']})).wait,/excluida/)
+  assert.match((await refused({exclude:['app#*']})).wait,/excluida/)
+  assert.match((await refused({},{'app-1':{}})).wait,/persona/)
+})
+
+test('a pull request moved to another listed base after its review is not merged there', async t => {
+  const p = await mergeable(t,{merge:{app:['main','next']}})
+  p.pull.runs = [['Tests','IN_PROGRESS',null]]
+  await p.tick()
+  Object.assign(p.pull,{base:'next',runs:[['Tests','COMPLETED','SUCCESS']]})
+  p.later(); await p.tick()
+  assert.equal(p.merges().length,0)
 })

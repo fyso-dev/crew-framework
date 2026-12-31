@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 import {runInNewContext} from 'node:vm'
 
 import {dashboardSource} from './dashboard-source.mjs'
+import {orderTickets,ticketStatus} from './ticket-status.mjs'
 
 const html = dashboardSource
 const between = (from,to) => html.slice(html.indexOf(from),html.indexOf(to))
@@ -296,26 +298,31 @@ const queueState = {available:true, running:true, enabled:true, now:{task:'app-2
   asks:[{key:'app-9', repo:'app', number:9, reason:'repetido'}, {key:'app-8', repo:'app', number:8, title:'Plan', reason:'Hay una aprobación pendiente.'}],
   hold:'Hay 3 tareas esperando checks: no se toma otra hasta que una termine.'}
 
-test('the queue beside the tickets and in the card: order, titles as text, links, waiting and what needs you', async () => {
-  const page = fixture(queueState)
+test('the queue in the card: order, titles as text, links, waiting and what needs you; beside the tickets no queued task is listed twice', async () => {
+  const page = fixture({...queueState, notices:[{key:'web', reason:'La rama main de web tiene checks en rojo.'}]})
   await page.api.load()
   assert.equal(page.node('queue-nav').hidden, false)
-  const nav = page.node('queue-nav-list')
-  assert.equal(nav.children[0].textContent, 'En curso: app-2 · dev')
-  const lists = nav.all().filter(node => ['ol','ul'].includes(node.tag))
+  const card = page.node('autopilot-queue'), nav = page.node('queue-nav-list')
+  const lists = card.all().filter(node => ['ol','ul'].includes(node.tag))
   assert.deepEqual(lists.map(list => list.tag), ['ol','ul','ul'])
   assert.deepEqual(lists[0].children.map(row => row.children[0].textContent), ['app #3 · PR #40', 'web #5', 'app #6'])
   assert.match(lists[0].children[0].textContent, /<img src=x onerror=alert\(1\)>/)
   assert.match(lists[0].children[1].textContent, /Reanuda su flujo detenido/)
   assert.match(lists[1].textContent, /Esperando los checks de GitHub desde las \d\d:\d\d\./)
-  assert.deepEqual(lists[2].children.map(row => row.children[0].textContent), ['app #9', 'app #8'])
-  assert.match(nav.textContent, /Hay 3 tareas esperando checks/)
-  assert.deepEqual(nav.all().filter(node => node.tag === 'a').map(node => node.href), ['https://github.com/acme/app/issues/3',
+  assert.deepEqual(lists[2].children.map(row => row.children[0].textContent), ['app #9', 'app #8', 'web'])
+  assert.match(card.textContent, /Hay 3 tareas esperando checks/)
+  assert.match(card.textContent, /La rama main de web tiene checks en rojo/)
+  assert.deepEqual(card.all().filter(node => node.tag === 'a').map(node => node.href), ['https://github.com/acme/app/issues/3',
     'https://github.com/acme/web/pull/5', 'https://github.com/acme/app/issues/1', 'https://github.com/acme/app/issues/9'])
   assert.equal(page.node('queue-nav').attributes['data-off'], undefined)
-  // The card lists the same, without the running line it already shows above, and names the queue itself.
-  assert.equal(page.node('autopilot-queue').textContent.replace('En cola', ''), nav.textContent.replace('En curso: app-2 · dev', ''))
+  // The queued tasks are rows of the ticket list, so this section has the rest.
+  assert.equal(nav.children[0].textContent, 'En curso: app-2 · dev')
+  assert.deepEqual(nav.all().filter(node => ['ol','ul'].includes(node.tag)).map(node => node.tag), ['ul','ul'])
+  assert.doesNotMatch(nav.textContent, /web #5|Reanuda su flujo/)
   assert.equal(page.calls.length, 1)
+  const quiet = fixture({...queueState, now:null, needs:[], asks:[], waiting:[], hold:null})
+  await quiet.api.load()
+  assert.equal(quiet.node('queue-nav').hidden, true)
 })
 
 test('off, the last queue stays, dimmed and said to be off; never read and off shows nothing beside the tickets', async () => {
@@ -337,7 +344,7 @@ test('off, the last queue stays, dimmed and said to be off; never read and off s
 test('a pull request in another repository is named with it',async () => {
   const page = fixture({...queueState, queued:[{key:'issues-5', repo:'issues', number:5, type:'issue', title:'x', pr:5, prRepo:'impl'}]})
   await page.api.load()
-  const [list] = page.node('queue-nav-list').all().filter(node => node.tag === 'ol')
+  const [list] = page.node('autopilot-queue').all().filter(node => node.tag === 'ol')
   assert.deepEqual(list.children.map(row => row.children[0].textContent),['issues #5 · PR impl #5'])
 })
 
@@ -351,4 +358,58 @@ test('a request the autopilot carried out can be read but not run again',async (
   assert.match(resolved.textContent,/Resuelta por el piloto/)
   assert.doesNotMatch(resolved.textContent,/Pendiente|Vencida|Si aceptas/)
   assert.deepEqual(resolved.all().filter(node => node.tag === 'button').map(node => node.textContent),[])
+})
+
+// --- Queued and merged as the status of the task --------------------------------------------------------------------
+
+test('the status of a ticket: «En cola» with its place until it starts, then its real stage, and «Mergeada»', () => {
+  const of = input => { const {label,attention} = ticketStatus(input); return [label,attention] }
+  const queued = {position:2}
+  assert.deepEqual(of({autopilot:queued}),['En cola · 2',false])
+  assert.deepEqual(of({autopilot:queued,flow:{status:'blocked'}}),['En cola · 2',false],'the autopilot resumes it by itself')
+  assert.deepEqual(of({autopilot:queued,flow:{status:'completed'}}),['En cola · 2',false])
+  assert.deepEqual(of({flow:{status:'blocked'}}),['Bloqueado',true])
+  assert.deepEqual(of({autopilot:queued,flow:{status:'running'}}),['En curso',false])
+  assert.deepEqual(of({autopilot:queued,flow:{status:'approval'}}),['Por aprobar',true])
+  assert.deepEqual(of({autopilot:{merged:true},flow:{status:'completed'}}),['Mergeada',false])
+  assert.deepEqual(of({autopilot:{merged:true}}),['Mergeada',false])
+  assert.deepEqual(of({autopilot:{merged:true},flow:{status:'running'}}),['En curso',false])
+  // Those still to start go first, in the order they are taken; one that started keeps its place by its start.
+  assert.deepEqual(orderTickets(['old','app-3','new','app-6'],new Map([['old',1],['new',2]]),['app-6','app-3','old']),
+    ['app-6','app-3','new','old'])
+})
+
+test('the ticket list and the ticket view take the queued and merged status from what the server saved', async () => {
+  const inlined = readFileSync(new URL('./ticket-status.mjs',import.meta.url),'utf8').replace(/^(?:import .*\n|export )/gm,'')
+  const server = {...queueState, merged:['app-7'], queued:queueState.queued}
+  const scope = enabled => {
+    const node = new FakeNode('node')
+    const ctx = {document:{hidden:false,querySelector:() => node}, Node:FakeNode, JSON, Date, Error, Promise, Set, Map, URLSearchParams,
+      location:{hash:''}, element:(tag,text,css) => Object.assign(new FakeNode(tag,text ?? ''),css ? {className:css} : {}),
+      flowDate:value => value, setTimeout() {}, setInterval() {}, renderHumanActionsNav() {}, humanActionView:() => false, humanActions:null,
+      renderStartControl() {},
+      taskLocks:[], reviewQueue:[], progressData:[], taskStatus:() => 'unset', taskStatusLabels:{}, taskKey:value => value,
+      flowStageName:value => value, flowReason:value => value, taskFilter:{hidden:true}, etendo:false, selected:'',
+      hasLoaded:false, fetch:async () => ({ok:true,json:async () => structuredClone({...server,enabled})})}
+    for (const view of ['projectStatusView','boardView','flowsView','improvementView','progressView','optimizationView','costsView','catalogView'])
+      ctx[view] = () => false
+    ctx.humanActionNode = () => node
+    runInNewContext(inlined + between('function ticketInput','/** The latest execution') +
+      between('/** One row as data','function sidebarButton') + between('// autopilot:start','// autopilot:end') +
+      ';globalThis.api = {load:loadAutopilot,queued:autopilotQueued,row:(key,flow) => sidebarRow(key,ticketStatus(ticketInput(key,flow)),flow,0),' +
+      'status:key => ticketStatus(ticketInput(key))};',ctx)
+    return ctx.api
+  }
+  const on = scope(true)
+  await on.load()
+  assert.deepEqual([...on.queued()],['app-3','web-5','app-6'])
+  assert.equal(on.row('app-3').label,'En cola · 1')
+  assert.equal(on.status('app-6').label,'En cola · 3')
+  assert.equal(on.row('app-7').label,'Mergeada')
+  assert.equal(on.row('app-3',{task:'app-3',status:'running',step:1,flow:'delivery',steps:[{status:'dev'}]}).label,'En curso')
+  const off = scope(false)
+  await off.load()
+  assert.deepEqual([...off.queued()],[])
+  assert.equal(off.status('app-3').label,'')
+  assert.equal(off.status('app-7').label,'Mergeada')
 })

@@ -1,8 +1,8 @@
 # Autopilot
 
-The autopilot takes one task at a time from a GitHub Projects board to a pull request that a person can merge. It tells the owner only about things a person must do. It is off by default.
+The autopilot takes one task at a time from a GitHub Projects board to a pull request that is ready to merge, and merges it where you [allow it](#merge). It tells the owner only about things a person must do. It is off by default.
 
-Fixed rules in `crew-ui/autopilot.mjs` decide what happens. Models only do the work: the stages of a flow, and one unblock job. The autopilot never merges, closes an issue or approves a pull request.
+Fixed rules in `crew-ui/autopilot.mjs` decide what happens. Models only do the work: the stages of a flow, and one unblock job. The autopilot never closes an issue or approves a pull request. No agent merges: only the server does, and only with [`merge`](#merge) set.
 
 ## Turn it on
 
@@ -24,7 +24,7 @@ Fixed rules in `crew-ui/autopilot.mjs` decide what happens. Models only do the w
 node crew-ui/autopilot.mjs --dry-run /path/to/project
 ```
 
-A second argument names another settings file, to try settings before saving them.
+A second argument names another settings file, to try settings before saving them. With `merge` set, the output also says which finished tasks it would merge, and why not the others.
 
 3. Press **Iniciar** beside the tickets, or switch **Piloto automático** on in **Acciones**. Only the owner's browser session can do this.
 
@@ -48,11 +48,28 @@ Switching it off starts nothing more. A flow that is already running goes on to 
 | `note` | empty | One line of up to 300 bytes about the project, given to every flow the autopilot starts and to every unblock job |
 | `frozen` | `["Plan","Approval","Doc"]` | Columns it never touches |
 | `maxAttempts` | `3` | Starts, retries, restarts and unblock jobs per task and head commit. A task also stops after three times this number across commits |
-| `exclude` | `[]` | Task keys (`repo-12`) or cards (`repo#12`) to leave alone |
+| `exclude` | `[]` | Task keys (`repo-12`), cards (`repo#12`) or whole repositories (`repo#*`) to leave alone. A task that touches an excluded repository gets no work, no move, no comment and no merge |
+| `statuses.queued` | the first of `queue` | The column `enqueue` puts cards in. It must be one of `queue` |
+| `enqueue` | none | [Fill the queue](#fill-the-queue) with open issues: `max`, `from`, `repositories`, `skipLabels` |
+| `merge` | `{}` | Per repository, the base branches it may [merge](#merge) into, such as `{"my-repo": ["main"]}` |
 | `requireUnassigned` | `true` | Do not take an assigned card that has no flow yet |
 | `checkouts` | `{}` | Local checkout of a repository, named in the task prompt. Required for the repository of a pull request that differs from the issue's |
 
 A card with any value in `Execution` is never touched.
+
+## Fill the queue
+
+`crew autopilot enqueue --state-root <project> [--dry-run] [--json]` is one shot, for a scheduler. It adds open issues to the board and puts them in `statuses.queued`. It starts no agent. It does nothing, and ends well, without an `enqueue` block:
+
+```json
+"enqueue": {"max": 3, "from": ["Plan"], "repositories": ["my-repo"], "skipLabels": ["epic"]}
+```
+
+`max` (3) is the most tasks waiting in the queue, those already there included. `from` (`["Plan"]`) are the columns it may take cards from, also a frozen one, for this command only; cards without a status and issues without a card count too. `repositories` defaults to the keys of `checkouts`: no other repository's issues are queued.
+
+An issue is queued only when it is open, its author is an owner, member or collaborator, it has no assignee, label of `skipLabels`, `Execution`, exclusion, open or merged pull request, or flow (a discarded one does not count), and none of its task's cards is in another column. Cards of the board go first, then issues without one, oldest first. Each issue and card is read again right before writing. Runs can overlap and repeat: one holds a lock, and adding a card that exists returns that card.
+
+If your board sets a status on every card it receives, name that column in `from`.
 
 ## How it works
 
@@ -62,7 +79,7 @@ An issue and the pull requests that close it are one task. A pull request in ano
 
 One agent works at a time. A flow that waits for a GitHub check has no agent, so another task starts, with at most three flows waiting. When the check answers and another agent is working, the result is saved and the flow goes on when that agent stops, before a new task is taken. This holds while the autopilot is on, and for the flows it started also after it is switched off. A retry, approval or answer you give yourself is not held back.
 
-Beside the tickets, under **En cola**, and in **Acciones** you see what the last pass read: the running task, the tasks in the order they would be taken, what waits for GitHub and since when, and what needs you. With the autopilot off the list stays, dimmed, as last read. The page never asks GitHub.
+While the autopilot is on, each task it will take is a row of the ticket list with the status **En cola** and its position, also in the ticket's own view. When it starts, its card moves to `statuses.dev` at once and the row shows its real stage. A task the autopilot merged says **Mergeada**. Beside the tickets, under **Piloto automático**, you see the running task, what waits for GitHub and since when, and what needs you. **Acciones** also lists the queue in order. With the autopilot off both lists stay, dimmed, as last read. The page never asks GitHub.
 
 A flow is the autopilot's own when the autopilot started it, launched work on it or moved its card to `statuses.dev`. Such a flow goes on while its card is in the queue or in `statuses.dev`, also when `statuses.dev` is not a queue column. A card a person moves elsewhere stops it.
 
@@ -82,6 +99,22 @@ Agents say what blocks them first, so Crew keeps the first 2000 characters of a 
 
 A retry and the unblock job get `note` as it is now. If you change or remove it, the retried flow is told that it replaces the earlier one.
 
+## Merge
+
+Off by default. `merge` names, per repository, the base branches the autopilot may merge into. Only the server's pass merges, only while the autopilot is on, one pull request per pass, with a merge commit when the repository allows it and a squash otherwise. Everything below is read again right before merging, and what cannot be read counts against it:
+
+- The pull request is open, not a draft, not from a fork, into a listed base, without conflicts, and it is the only open one of its task.
+- Its checks are green, `requiredWorkflows` included. A check GitHub refused to start, for billing for example, is not green.
+- No unresolved review thread (a cut list counts as unresolved) and no review asking for changes.
+- The authors of the pull request and of every linked issue are owners, members or collaborators.
+- The latest flow of the task is completed and its checking stages saw this exact head. The writing stage is the last one that a later stage returns to with `onRejected` (`dev` in the delivery flow, after context and planning). GitHub must have recorded the head as the branch's latest push before the last time that stage succeeded, every later stage must have succeeded after that, and the flow was given that pull request or it was opened while the flow ran. A push made during review, QA or ship is not verified. The head is recorded in `.crew/autopilot/state.json` when the flow is seen completed. A flow where no stage is returned to is never merged: it asks for a person.
+- Every card of the task is in `statuses.ready`, none has `Execution`, the task is not excluded, waits for no person and has no pending proposal in **Acciones**.
+- No check of any listed base of that repository fails or is running. A failing one stops every merge in the repository and shows once under **Necesitan algo de ti**, until it passes.
+
+A new commit after the flow finished, or unresolved threads, give the task one more round, and then a person. A rejected merge is tried again up to `maxAttempts` times, then asks for a person, as do a review asking for changes, an outside author and a branch rule that blocks the merge. After a merge every card of the task goes to `statuses.merged`; no issue is closed. Each merge is recorded with task, pull request, head, merge commit and time in the state file and the activity log. A card left in `statuses.blocked` of a task with a pull request into a listed base is not moved to `statuses.ready`.
+
+The push time comes from GitHub (`GET /repos/{owner}/{repo}/activity`, the one REST call) and the stage time from this machine's clock, with ten seconds of margin: keep the clock synchronized. Branch protection is still your last gate: an account that administers a repository can be allowed by GitHub to bypass it.
+
 ## When it needs a person
 
 It moves the card to `Blocked`, writes one comment in Spanish with the reason and the step, and shows the task in **Acciones** under **Necesitan tu atención**. It updates that same comment later instead of adding more. Then it takes the next task.
@@ -92,9 +125,11 @@ Do the step, then either move the card back to the queue or press **Ya lo hice, 
 
 ## Board upkeep
 
-From facts only: a merged or closed card goes to `merged`; a task with a running flow goes to `dev`; a finished flow whose pull request is open, not draft, mergeable and green goes to `ready`. An issue follows its pull request forward; it goes back to `dev` only for a running flow, a conflict or a failing check. Green is judged on the exact head commit: the latest run of each Actions workflow, including runs started by `workflow_dispatch`, plus the other checks and statuses. Nothing may be failing or running, something must have succeeded, and every workflow in `requiredWorkflows` needs a successful run. A skipped or neutral run alone is not a success. If the runs cannot be read, the checks count as pending. If a person moves a card, the autopilot leaves it there until something about the task changes.
+From facts only: a merged or closed card goes to `merged`, as do the cards of a task the autopilot merged; a task with a running flow goes to `dev`; a finished flow whose pull request is open, not draft, mergeable and green goes to `ready`. An issue follows its pull request forward; it goes back to `dev` only for a running flow, a conflict or a failing check. Green is judged on the exact head commit: the latest run of each Actions workflow, including runs started by `workflow_dispatch`, plus the other checks and statuses. Nothing may be failing or running, something must have succeeded, and every workflow in `requiredWorkflows` needs a successful run. A skipped or neutral run alone is not a success. If the runs cannot be read, the checks count as pending. If a person moves a card, the autopilot leaves it there until something about the task changes.
 
 ## Limits
+
+A refused CI run (billing) is treated as a failing check: the autopilot tries to fix it like any other. Exclude the repository while that lasts.
 
 Agents run as your system user. A shell command in a flow stage or unblock job can write files under `.crew`, including the autopilot's. The same limit applies to the rest of Crew.
 

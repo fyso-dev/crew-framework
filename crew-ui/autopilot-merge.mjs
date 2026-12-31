@@ -1,0 +1,347 @@
+// Merging for the autopilot. Only the server's pass calls this, only while the switch is on, and only into the base
+// branches the owner listed under `merge`. Every condition is read again right before the write, and whatever cannot be
+// read or told counts against merging. A dry run runs the same conditions with a read-only runner and never merges.
+import {execFile} from 'node:child_process'
+import {promisify} from 'node:util'
+import {about,buildUnits,cardFact,checkState,closed,excluded,flowFor,heldBy,needs,note,plain,readConfig,readPull,
+  readSwitch,requiredFor,suitesQuery,trusted} from './autopilot.mjs'
+import {daguComplete} from './flow-policy.mjs'
+
+const execute = promisify(execFile)
+// The push must be this much older than the end of the writing stage: the clock here and GitHub's may differ a little.
+const skew = 10 * 1000
+const keptMerges = 200
+
+export const mergeQuery = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){mergeCommitAllowed squashMergeAllowed
+  pullRequest(number:$number){id state isDraft mergeable mergeStateStatus createdAt headRefOid headRefName baseRefName isCrossRepository
+    authorAssociation reviewDecision mergeCommit{oid}
+    reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved}}
+    latestOpinionatedReviews(first:100){pageInfo{hasNextPage} nodes{state}}
+    closingIssuesReferences(first:20){pageInfo{hasNextPage} nodes{number authorAssociation repository{name owner{login}}}}}}}`
+export const issueAuthorQuery = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){authorAssociation}}}`
+export const baseQuery = `query($owner:String!,$name:String!,$ref:String!){repository(owner:$owner,name:$name){ref(qualifiedName:$ref){target{
+  ... on Commit{oid statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{__typename
+    ... on CheckRun{name status conclusion startedAt completedAt checkSuite{workflowRun{workflow{name}}}}
+    ... on StatusContext{context state createdAt}}}}}}}}}`
+export const mergeMutation = `mutation($id:ID!,$head:GitObjectID!,$method:PullRequestMergeMethod!){mergePullRequest(
+  input:{pullRequestId:$id,expectedHeadOid:$head,mergeMethod:$method}){pullRequest{mergeCommit{oid}}}}`
+
+const repoName = /^(?!\.{1,2}$)[\w.-]{1,100}$/
+
+/** The latest push to a branch, as GitHub recorded it: the one time that says since when a commit has been its head. */
+export function ghActivity({cwd,env = process.env,run = execute} = {}) {
+  return async (owner,repo,branch) => {
+    if (!repoName.test(owner) || !repoName.test(repo)) throw Error('Invalid repository')
+    const {stdout} = await run(env.CREW_GH_BIN || 'gh',['api','--hostname','github.com','--method','GET',
+      'repos/' + owner + '/' + repo + '/activity?per_page=1&ref=' + encodeURIComponent('refs/heads/' + branch)],
+    {cwd,timeout:30000,maxBuffer:1024 * 1024,env:{...env,GH_HOST:'github.com',GH_PROMPT_DISABLED:'1'}})
+    const latest = JSON.parse(stdout)?.[0]
+    return latest ? {head:latest.after,at:Date.parse(latest.timestamp)} : null
+  }
+}
+
+/** The base branches the owner lets the autopilot merge into, none unless listed. */
+export const bases = (config,repo) => Object.hasOwn(config.merge,repo) ? config.merge[repo] : []
+
+/**
+ * The stage that writes the code: the last one a later stage sends the work back to (`onRejected`). Its position from 0,
+ * or -1 when no stage is returned to. A flow may gather context and plan before it, so it need not be the first.
+ */
+const writingStage = steps => Math.max(-1,...steps.map((step,index) => {
+  const target = step.onRejected ? steps.findIndex(other => other.status === step.onRejected) : -1
+  return target < index ? target : -1
+}))
+
+/**
+ * When the checking of a completed flow's code began: the last time its writing stage succeeded, with every later stage
+ * succeeding after it and nothing sent back since. null when the flow does not tell.
+ */
+export function checkedSince(run) {
+  if (run?.status !== 'completed' || !daguComplete(run) || !Array.isArray(run.steps) || !Array.isArray(run.timeline)) return null
+  const writing = writingStage(run.steps)
+  // Positions in the timeline and in its events count from 1.
+  const passed = (events,position) => events.findLastIndex(event => event.event === 'succeeded' && event.step === position)
+  const last = writing < 0 ? -1 : passed(run.timeline,writing + 1)
+  if (last < 0 || run.timeline.findLastIndex(event => event.event === 'returned') > last) return null
+  const after = run.timeline.slice(last + 1)
+  if (run.steps.some((step,index) => index > writing && passed(after,index + 1) < 0)) return null
+  const at = Date.parse(run.timeline[last].at)
+  return Number.isFinite(at) ? at : null
+}
+
+/** The flow was told to work on this pull request, or the pull request was opened while it ran. */
+function workedOn(run,owner,repo,number,createdAt) {
+  const named = new RegExp('Existing PR (?:' + owner + '/' + repo.replaceAll('.','\\.') + ')?#' + number + '(?!\\d)')
+  return named.test(String(run.prompt)) || Date.parse(createdAt) >= Date.parse(run.createdAt) - skew
+}
+
+/**
+ * The head the last stages of a completed flow checked, recorded once: `head` is '' when the current one is not it.
+ * null while it cannot be told, which is asked again.
+ */
+async function verifiedHead({memory,key,run,pull,number,owner,repo,activity}) {
+  const known = memory.verified[key]
+  if (known && known.task === run.task && known.job === run.jobId && known.pr === repo + '#' + number) return known
+  const from = checkedSince(run)
+  if (from === null) return null
+  let push
+  try { push = await activity(owner,repo,pull.headRefName) } catch { return null }
+  // GitHub has not recorded this head yet, or recorded another one since it was read.
+  if (!push || push.head !== pull.headRefOid || !Number.isFinite(push.at)) return null
+  const seen = push.at < from - skew && workedOn(run,owner,repo,number,pull.createdAt)
+  return memory.verified[key] = {task:run.task,job:run.jobId,pr:repo + '#' + number,head:seen ? pull.headRefOid : '',
+    base:pull.baseRefName}
+}
+
+/** A branch's own head: a failing check there stops every merge in its repository. */
+async function baseState(gh,owner,repo,base) {
+  const found = (await gh(baseQuery,{owner,name:repo,ref:'refs/heads/' + base}))?.repository
+  if (!found) return {checks:'pending'}
+  // No such branch: nothing to merge into, and nothing broken.
+  if (!found.ref) return {checks:'none',absent:true}
+  const target = found.ref.target
+  if (!target?.oid) return {checks:'pending'}
+  let suites = null
+  try { suites = (await gh(suitesQuery,{owner,name:repo,sha:target.oid}))?.repository?.object?.checkSuites ?? null }
+  catch (error) { if (error.limited) throw error }
+  return {head:target.oid,...checkState({headRefOid:target.oid,commits:{nodes:[{commit:target}]}},suites)}
+}
+
+const wait = why => ({wait:why})
+const person = (why,step) => ({person:why,step})
+const again = why => ({again:why})
+
+/**
+ * Every condition to merge one task, read now. Answers `ok` with what to merge, or why not: `wait` passes by itself,
+ * `again` is something another round of the flow can put right, `person` is not, and `broken` stops the repository.
+ */
+export async function mergeGate({config,gh,activity,unit,run,memory,proposals = []}) {
+  const owner = config.board.owner, repo = unit.prRepo, number = unit.pr
+  if (excluded(config,unit)) return wait('la tarea está excluida')
+  if (Object.hasOwn(memory.needs,unit.key)) return wait('espera a una persona')
+  for (const base of bases(config,repo)) {
+    const state = await baseState(gh,owner,repo,base)
+    if (state.checks === 'failing') return {broken:'La rama ' + base + ' de ' + repo + ' tiene checks en rojo (' +
+      plain(state.failing.slice(0,3).join(', '),120) + '): no se mergea nada en ese repositorio.',head:state.head}
+    if (state.checks === 'pending') return wait('la rama ' + base + ' todavía está corriendo sus checks, o no se pudieron leer')
+  }
+  if (unit.prRepos.length !== 1 || unit.open.length !== 1) return person('La tarea tiene más de un PR abierto.',
+    'Deja abierto solo el PR que se debe mergear.')
+  const cards = []
+  for (const item of unit.cards) {
+    const fact = await cardFact(gh,item.itemId)
+    if (!fact) return wait('no se pudo releer una de sus tarjetas')
+    cards.push({...item,...fact})
+  }
+  if (heldBy(config,cards)) return wait('una de sus tarjetas está ' + heldBy(config,cards))
+  if (cards.some(card => !closed(card) && card.status !== config.statuses.ready))
+    return wait('no todas sus tarjetas están en ' + config.statuses.ready)
+  if (proposals.some(item => item.status === 'proposed' && !Object.hasOwn(memory.resolved,item.id) &&
+      (item.task === unit.key || String(item.task).startsWith(unit.key + '-r'))))
+    return wait('tiene un pedido pendiente en Acciones')
+
+  const found = (await gh(mergeQuery,{owner,name:repo,number}))?.repository
+  const pull = found?.pullRequest
+  const read = await readPull(gh,owner,repo,number,requiredFor(config,repo))
+  if (!pull || !read) return wait('no se pudo releer su PR')
+  if (pull.headRefOid !== read.head) return wait('el PR cambió mientras se leía')
+  if (pull.state !== 'OPEN') return wait('el PR ya no está abierto')
+  if (pull.isDraft !== false) return wait('el PR está en borrador')
+  if (pull.isCrossRepository !== false) return person('El PR viene de un fork.','Revísalo y mergéalo a mano.')
+  if (!bases(config,repo).includes(pull.baseRefName)) return wait('su rama base no está en la lista de merge')
+  if (pull.mergeable !== 'MERGEABLE') return wait('GitHub no confirma que se pueda mergear sin conflictos')
+  if (read.checks !== 'green') return wait('sus checks no están en verde')
+  const threads = pull.reviewThreads
+  if (!threads || threads.pageInfo?.hasNextPage !== false || threads.nodes.some(thread => thread?.isResolved !== true))
+    return again('tiene hilos de revisión sin resolver')
+  const reviews = pull.latestOpinionatedReviews
+  if (pull.reviewDecision === 'CHANGES_REQUESTED' || !reviews || reviews.pageInfo?.hasNextPage !== false ||
+      reviews.nodes.some(review => !review || review.state === 'CHANGES_REQUESTED'))
+    return person('Una revisión del PR pide cambios.','Resuelve la revisión en GitHub o pide a quien la hizo que la retire.')
+
+  const outsider = who => person(who + ' no es de alguien con acceso al repositorio.','Revisa el PR y mergéalo a mano si corresponde.')
+  if (!trusted(pull.authorAssociation)) return outsider('El PR')
+  const linked = pull.closingIssuesReferences
+  if (!linked || linked.pageInfo?.hasNextPage !== false) return person('No se pueden leer todos los issues del PR.',
+    'Revisa el PR y mergéalo a mano si corresponde.')
+  const issues = new Map(linked.nodes.map(issue => [issue.repository.owner.login.toLowerCase() + '/' +
+    issue.repository.name + '#' + issue.number,issue.authorAssociation]))
+  for (const issue of unit.issueRefs) {
+    const key = owner.toLowerCase() + '/' + issue.repo + '#' + issue.number
+    if (!issues.has(key)) issues.set(key,(await gh(issueAuthorQuery,{owner,name:issue.repo,number:issue.number}))
+      ?.repository?.issue?.authorAssociation)
+  }
+  for (const [key,association] of issues) if (!trusted(association)) return outsider('El issue ' + key)
+
+  if (checkedSince(run) === null) return person('El flujo ' + plain(run.task,80) + ' no permite saber qué commit se revisó.',
+    'Revisa el PR y mergéalo a mano, o usa un flujo cuya revisión pueda devolver el trabajo al desarrollo (onRejected).')
+  const verified = await verifiedHead({memory,key:unit.key,run,pull,number,owner,repo,activity})
+  if (!verified) return wait('no se pudo confirmar qué commit revisó el flujo')
+  if (verified.head !== pull.headRefOid || verified.base !== pull.baseRefName)
+    return again('su último commit no pasó por la revisión del flujo')
+
+  if (pull.mergeStateStatus === 'BLOCKED' || pull.mergeStateStatus === 'BEHIND') return person(
+    'Las reglas de la rama no dejan mergear el PR (' + pull.mergeStateStatus + ').','Completa lo que pide GitHub en el PR.')
+  if (!['CLEAN','HAS_HOOKS','UNSTABLE'].includes(pull.mergeStateStatus)) return wait('GitHub todavía no confirma que se pueda mergear')
+  const method = found.mergeCommitAllowed ? 'MERGE' : found.squashMergeAllowed ? 'SQUASH' : null
+  if (!method) return person('El repositorio ' + repo + ' no permite merge commit ni squash.','Mergea el PR a mano.')
+  return {ok:{id:pull.id,head:pull.headRefOid,base:pull.baseRefName,method}}
+}
+
+/** Completed tasks with an open pull request into a listed base, oldest first. */
+function candidates({config,board,pulls,flows,memory}) {
+  return buildUnits(board.cards).filter(unit => {
+    const pr = unit.pr && pulls.get(unit.prRepo + '#' + unit.pr)
+    return pr && pr.state === 'OPEN' && bases(config,unit.prRepo).includes(pr.base) && !excluded(config,unit) &&
+      flowFor(flows,unit.key)?.status === 'completed' && !Object.hasOwn(memory.needs,unit.key)
+  }).sort((a,b) => a.createdAt.localeCompare(b.createdAt) || a.key.localeCompare(b.key))
+}
+// What the cached board already rules out is not worth reading again.
+const readyOnBoard = (config,unit) => !heldBy(config,unit.cards) &&
+  unit.cards.every(card => closed(card) || card.status === config.statuses.ready)
+
+function record(memory,intent,commit,now) {
+  const {key,task,repo,pr,head,base} = intent
+  memory.merged[key] = {task,repo,pr,head,base,commit:commit ?? null,at:new Date(now).toISOString()}
+  for (const old of Object.keys(memory.merged).slice(0,-keptMerges)) delete memory.merged[old]
+  delete memory.merging
+  delete memory.rework[key]
+  delete memory.waiting[key]
+  delete memory.mergeWaits[key]
+  for (const id of Object.keys(memory.mergeFails)) if (id.startsWith(key + '@')) delete memory.mergeFails[id]
+  note(memory,key + ': mergeado ' + repo + '#' + pr + ' en ' + base + ' (head ' + head.slice(0,12) +
+    ', merge ' + String(commit ?? 'sin confirmar').slice(0,12) + ')',now)
+}
+
+/** What became of a merge that was sent: read from GitHub, whatever the request answered. */
+async function outcome(gh,owner,intent) {
+  const pull = (await gh(mergeQuery,{owner,name:intent.repo,number:intent.pr}))?.repository?.pullRequest
+  return pull ? {merged:pull.state === 'MERGED' && pull.headRefOid === intent.head,commit:pull.mergeCommit?.oid} : null
+}
+
+/** Moves every card of a merged task, also an issue GitHub leaves open. Upkeep repeats it if this cannot. */
+async function moveMerged({config,memory,board,key,move}) {
+  const unit = buildUnits(board.cards).find(item => item.key === key)
+  for (const card of unit?.cards ?? []) {
+    if (card.status === config.statuses.merged || card.execution || config.frozen.includes(card.status)) continue
+    try { await move(memory,card.itemId,card.status,config.statuses.merged) }
+    catch (error) { note(memory,key + ': no se pudo mover una tarjeta: ' + error.message) }
+  }
+}
+
+/**
+ * At most one merge. Returns the requests for a person it raised; what it saw otherwise stays in memory: merges,
+ * what each task waits for, what needs another round and the repositories whose base is broken.
+ */
+export async function mergePass({state,config,gh,activity,board,pulls,flows,proposals,memory,save,move,now}) {
+  const owner = config.board.owner
+  const asked = []
+  // A merge that was sent and never confirmed, such as when the server stopped, is settled before anything else.
+  if (memory.merging) {
+    const found = await outcome(gh,owner,memory.merging)
+    if (!found) return asked
+    const {key} = memory.merging
+    if (found.merged) { record(memory,memory.merging,found.commit,now()); await save(); await moveMerged({config,memory,board,key,move}) }
+    else delete memory.merging
+    await save()
+  }
+  const list = candidates({config,board,pulls,flows,memory})
+  // Recorded as soon as the flow is seen completed, before anything else can be pushed to the branch.
+  for (const unit of list) {
+    const run = flowFor(flows,unit.key), pr = pulls.get(unit.prRepo + '#' + unit.pr)
+    const known = memory.verified[unit.key]
+    if ((known?.task === run.task && known.job === run.jobId) || checkedSince(run) === null || pr.draft) continue
+    const pull = (await gh(mergeQuery,{owner,name:unit.prRepo,number:unit.pr}))?.repository?.pullRequest
+    if (pull) await verifiedHead({memory,key:unit.key,run,pull,number:unit.pr,owner,repo:unit.prRepo,activity})
+  }
+  const waits = {}, brakes = {}
+  // A repository nobody is waiting to merge into has nothing to say.
+  for (const unit of list) if (memory.brakes[unit.prRepo]) brakes[unit.prRepo] = memory.brakes[unit.prRepo]
+  const checked = new Set()
+  let merged = false
+  for (const unit of list.filter(unit => readyOnBoard(config,unit))) {
+    const repo = unit.prRepo, key = unit.key
+    if (merged || (checked.has(repo) && brakes[repo])) continue
+    const run = flowFor(flows,key)
+    const gate = await mergeGate({config,gh,activity,unit,run,memory,proposals})
+    checked.add(repo)
+    if (gate.broken) {
+      if (brakes[repo]?.head !== gate.head) note(memory,gate.broken,now())
+      brakes[repo] = {reason:gate.broken,head:gate.head,at:brakes[repo]?.at ?? new Date(now()).toISOString()}
+      continue
+    }
+    delete brakes[repo]
+    let held = gate.wait, ask = gate.person ? {reason:gate.person,step:gate.step} : null
+    const head = pulls.get(repo + '#' + unit.pr).head
+    if (gate.again) {
+      // Only a card in a column that goes back to development can get another round.
+      if (config.statuses.reopen.includes(config.statuses.ready)) {
+        if (memory.rework[key]?.head !== head) note(memory,key + ': no se mergea, ' + gate.again,now())
+        memory.rework[key] = {head,why:gate.again}
+        held = gate.again
+      } else ask = {reason:'No se puede mergear: ' + gate.again + '.',step:'Revisa el PR y mergéalo a mano.'}
+    }
+    if (gate.ok) {
+      const intent = {key,task:run.task,repo,pr:unit.pr,head:gate.ok.head,base:gate.ok.base}
+      memory.merging = intent
+      await save()
+      // Turned off, or the permission withdrawn, while the conditions were being read: nothing is merged.
+      const latest = await readConfig(state)
+      if (!(await readSwitch(state)).enabled || !latest || !bases(latest,repo).includes(intent.base) || excluded(latest,unit)) {
+        delete memory.merging
+        break
+      }
+      merged = true
+      let failure, commit
+      try { commit = (await gh(mergeMutation,{id:gate.ok.id,head:gate.ok.head,method:gate.ok.method}))?.mergePullRequest?.pullRequest?.mergeCommit?.oid }
+      catch (error) {
+        if (error.limited) throw error
+        failure = error
+      }
+      if (failure) {
+        const found = await outcome(gh,owner,intent)
+        // Without an answer the intent stays, and the next pass asks again.
+        if (!found) continue
+        if (found.merged) { failure = null; commit = found.commit }
+      }
+      if (!failure) {
+        record(memory,intent,commit,now())
+        await save()
+        await moveMerged({config,memory,board,key,move})
+        continue
+      }
+      delete memory.merging
+      const id = key + '@' + intent.head
+      memory.mergeFails[id] = (memory.mergeFails[id] ?? 0) + 1
+      note(memory,key + ': GitHub rechazó el merge (' + memory.mergeFails[id] + '): ' + failure.message,now())
+      held = 'GitHub rechazó el merge; se vuelve a intentar'
+      if (memory.mergeFails[id] >= config.maxAttempts) {
+        delete memory.mergeFails[id]
+        held = undefined
+        ask = {reason:'GitHub rechazó el merge ' + config.maxAttempts + ' veces. ' + plain(failure.message,200),
+          step:'Revisa el PR y mergéalo a mano, o resuelve lo que GitHub indica.'}
+      }
+    }
+    if (ask) asked.push(needs(unit,pulls,ask.reason,ask.step))
+    else if (held) waits[key] = {...about(unit),reason:'Sin mergear: ' + held,
+      since:memory.mergeWaits[key]?.since ?? new Date(now()).toISOString()}
+  }
+  // After a merge the others are judged again, against the new base.
+  memory.mergeWaits = merged ? {...memory.mergeWaits,...waits} : waits
+  if (merged) for (const key of Object.keys(memory.merged)) delete memory.mergeWaits[key]
+  memory.brakes = brakes
+  return asked
+}
+
+/** For a dry run: what the merge step would do, and why it would not. */
+export async function mergePreview({config,gh,activity,board,pulls,flows,proposals,memory}) {
+  const lines = []
+  const copy = structuredClone(memory)
+  for (const unit of candidates({config,board,pulls,flows,memory:copy})) {
+    const gate = await mergeGate({config,gh,activity,unit,run:flowFor(flows,unit.key),memory:copy,proposals})
+    lines.push('  - ' + unit.key + ' (' + unit.prRepo + '#' + unit.pr + '): ' + (gate.ok ?
+      'se mergearía en ' + gate.ok.base + ' con ' + (gate.ok.method === 'MERGE' ? 'merge commit' : 'squash') :
+      'no: ' + (gate.broken ?? gate.wait ?? gate.person ?? gate.again)))
+  }
+  return lines
+}

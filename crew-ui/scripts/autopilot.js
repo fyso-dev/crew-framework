@@ -50,9 +50,21 @@ function autopilotRow(item,why) {
   if (why) row.append(element('span',why));
   return row;
 }
-// What the autopilot recorded as needing a person, and what it will ask for when it gets there.
-const autopilotNeeds = pilot => [...pilot.needs,...(pilot.asks ?? []).filter(item => !pilot.needs.some(other => other.key === item.key))];
-function autopilotLists(pilot,queueTitle) {
+// What the autopilot recorded as needing a person, what it will ask for when it gets there and, per repository, what
+// stops its merges.
+const autopilotNeeds = pilot => [...pilot.needs,...(pilot.asks ?? []).filter(item => !pilot.needs.some(other => other.key === item.key)),
+  ...(pilot.notices ?? [])];
+// The tasks the ticket list shows as «En cola», in the order they will be taken.
+function autopilotQueued() {
+  return autopilotState?.enabled ? (autopilotState.queued ?? []).map(item => item.key) : [];
+}
+// What the ticket list and a ticket's own view say of a task, as the last pass saw it.
+function autopilotTicket(key) {
+  if (autopilotState?.merged?.includes(key)) return {merged:true};
+  const index = autopilotQueued().indexOf(key);
+  return index < 0 ? undefined : {position:index + 1,title:autopilotState.queued[index].title};
+}
+function autopilotLists(pilot,queueTitle,shown = pilot.queued ?? []) {
   const part = (title,tag,items,why) => {
     if (!items.length) return [];
     const list = element(tag);
@@ -60,11 +72,10 @@ function autopilotLists(pilot,queueTitle) {
     return [title ? element('h4',title) : null,list];
   };
   const needs = autopilotNeeds(pilot);
-  const queued = pilot.queued ?? [];
   return [
     pilot.enabled ? null : element('p','Piloto apagado. ' + (pilot.lastCheck ? 'Cola de la última lectura: ' + autopilotTime(pilot.lastCheck) + '.' : '')),
-    queued.length ? null : element('p',pilot.lastCheck ? 'No hay tareas en la cola.' : 'Todavía no leyó el tablero.'),
-    ...part(queueTitle,'ol',queued,item => item.resumes ? 'Reanuda su flujo detenido' : ''),
+    pilot.queued?.length ? null : element('p',pilot.lastCheck ? 'No hay tareas en la cola.' : 'Todavía no leyó el tablero.'),
+    ...part(queueTitle,'ol',shown,item => item.resumes ? 'Reanuda su flujo detenido' : ''),
     pilot.hold ? element('p',showExact(pilot.hold)) : null,
     ...part('En espera','ul',pilot.waiting ?? [],item => showExact(item.reason) +
       (autopilotTime(item.since) ? ' desde ' + autopilotTime(item.since) : '') + '.'),
@@ -77,8 +88,12 @@ function renderQueue() {
   if (!pilot) return;
   const running = pilot.enabled && pilot.now ?
     element('p','En curso: ' + showExact(pilot.now.task) + ' · ' + showExact(pilot.now.stage)) : null;
-  humanActionNode('queue-nav-list').replaceChildren(...[running,...autopilotLists(pilot)].filter(Boolean));
-  // The section beside the tickets is already called «En cola».
+  // While it is on, a queued task is a row of the ticket list: beside it only those the list leaves out, such as archived ones.
+  const unlisted = pilot.enabled ? (pilot.queued ?? []).filter(item => typeof hiddenSession === 'function' &&
+    (hiddenSession(item.key) || closedTickets.has(item.key))) : pilot.queued ?? [];
+  const aside = [running,...autopilotLists(pilot,undefined,unlisted)].filter(Boolean);
+  if (!aside.length) section.hidden = true;
+  humanActionNode('queue-nav-list').replaceChildren(...aside);
   humanActionNode('autopilot-queue').replaceChildren(...autopilotLists(pilot,'En cola'));
   for (const node of [section,humanActionNode('autopilot-queue')]) node.toggleAttribute('data-off',!pilot.enabled);
 }
@@ -92,7 +107,8 @@ async function postAutopilot(path,body) {
 let autopilotShape = '';
 function renderStartControl() {
   const pilot = autopilotState;
-  const shape = JSON.stringify(pilot && [pilot.enabled,pilot.now,pilot.queue]);
+  const shape = JSON.stringify(pilot && [pilot.enabled,pilot.now,pilot.queue,pilot.merged,
+    (pilot.queued ?? []).map(item => [item.key,item.title])]);
   if (shape === autopilotShape) return;
   autopilotShape = shape;
   if (typeof hasLoaded !== 'undefined' && hasLoaded) render();
