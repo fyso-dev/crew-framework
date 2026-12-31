@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto'
 import { startGlobalUi } from './server.mjs'
 import { createAdapterRegistry, etendoAdapter, genericAdapter, loadAdapters } from './launch-adapters.mjs'
 import { createHandler } from './mcp-crew.mjs'
-import { agentRoles, readLaunchRecord, readRegistry, workspaceId, writeUiState } from './operator.mjs'
+import { agentRoles, readLaunchRecord, readRegistry, workspaceId, writeLaunchRecord, writeUiState } from './operator.mjs'
 import { boardScheduleGate, refreshBoardReport } from './board-operations.mjs'
 import { createDispatcher, listJobs, runDue, scheduleNew } from './scheduler.mjs'
 
@@ -260,6 +260,23 @@ test('one call waits for a session to end, without stopping it or holding back o
     await p.release('start')
     const done = (await pending).data
     assert.deepEqual([done.state, done.timedOut, done.exitCode, done.lastMessage.text], ['completed', false, 0, 'all done'])
+
+    // A transcript recorded in a sibling project lands in a folder that matches by prefix: its text stays private.
+    const sibling = `${folder}-other`
+    await mkdir(sibling, {recursive:true})
+    await rm(join(folder, sessionId + '.jsonl'))
+    await writeFile(join(sibling, sessionId + '.jsonl'), JSON.stringify({type:'assistant', sessionId, cwd:p.workspace + '-other', timestamp:new Date().toISOString(),
+      message:{id:'m2', content:[{type:'text', text:'foreign text'}]}}) + '\n')
+    const foreign = (await waitFor()).data
+    assert.deepEqual([foreign.state, foreign.lastMessage], ['completed', null])
+    assert.match(foreign.withheld, /inside this workspace/)
+
+    // A newer launch that died before logging its run, right after the previous END, is not that run's success.
+    const record = await readLaunchRecord(p.state, 'crew-optimization', sessionId)
+    const now = new Date().toISOString()
+    await writeLaunchRecord(p.state, {...record, spawnedAt:now, at:now})
+    const lost = (await waitFor()).data
+    assert.deepEqual([lost.state, lost.exitCode, lost.timedOut], ['failed', null, false], JSON.stringify(lost))
   } finally { await p.close() }
 })
 
