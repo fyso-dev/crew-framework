@@ -1,6 +1,6 @@
 # Implementing a flow: guide for agents
 
-Read this when a person asks you to add a flow to a project, or to make the plan an agent wrote visible there. It gives the steps, what each term means and how to prove the result. [Task flows](flows.md) is the full contract. If the two disagree, `flows.md` wins.
+Read this when a person asks you to add a flow to a project, or to make the plan an agent wrote visible there. It gives the steps, what each term means and how to prove the result. [Task flows](flows.md) is the full contract. If the two disagree, `flows.md` wins. Read [good practices](good-practices.md) for what to write in the instructions.
 
 ## Choose how the plan is shown
 
@@ -106,7 +106,7 @@ A plan stage is an ordinary Claude stage marked `"plan": true`. It writes the pl
 {
   "delivery": [
     {"status": "planned", "agent": "planner", "plan": true, "instruction": "Read the request and the code. Plan the files to change, the acceptance criteria, the checks to run and the risks. Change nothing."},
-    {"status": "dev", "agent": "developer", "instruction": "Follow the plan on a branch, run its checks, commit, push and open the pull request. Do not merge. End with the repository, branch, commit, PR number and what you verified."},
+    {"status": "dev", "agent": "developer", "instruction": "Follow the plan on a branch, run only the tests of what you change, commit, push and open the pull request. Do not merge. End with the repository, branch, commit, PR number and what you verified."},
     {"status": "review", "agent": "reviewer", "onRejected": "dev", "instruction": "Review the pull request against the plan and the request. Do not change code. Reject with concrete findings."},
     {"status": "ship", "agent": "shipper", "onRejected": "dev", "maxReturns": 2, "instruction": "Wait for the check named CI on the head of the pull request. Reject if it fails or a valid review thread is open. Do not change code or merge."}
   ]
