@@ -149,7 +149,7 @@ verify_base "$2"
   }
 }
 
-function api(root, args) {
+export function api(root, args) {
   const output = command(root, 'gh', ['api', '--hostname', 'github.com', ...args],
     { timeout: networkTimeout, env: { ...process.env, GH_PROMPT_DISABLED: '1' } }, 'GitHub PR request failed')
   try {

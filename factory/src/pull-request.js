@@ -1,6 +1,12 @@
 // Validation of an existing pull request. The policy part is trusted
 // configuration; the source part is what Crew read and pinned at start.
+import { randomUUID } from 'node:crypto'
+import { api, git, networkEnv, pushOrigin } from './github.js'
+import { IssueScopeError, resolveFiles } from './issue-scope.js'
 
+const maxContext = 12_000
+const ticketKey = /(?<![A-Za-z0-9])[A-Z][A-Z0-9]+-[0-9]+(?![0-9])/
+const fetchTimeout = 120_000
 const maxCriteria = 12
 const maxTitle = 256
 const policyFields = ['repository', 'push', 'commitTitle', 'criteria']
@@ -56,4 +62,106 @@ export function validatePullRequest(value) {
     fail('falta el PR fijado por Crew o no coincide con la política')
   }
   return { ...resolved, source: Object.fromEntries(sourceFields.map(key => [key, source[key]])) }
+}
+
+const validBranch = value => typeof value === 'string' && !value.startsWith('-') && !value.startsWith('refs/') &&
+  !/[\x00-\x20\x7f~^:?*\[\\]/.test(value) && !value.includes('@{') && !value.includes('..') && !value.endsWith('.') &&
+  value.split('/').every(part => part && !part.startsWith('.') && !part.endsWith('.lock'))
+
+const clean = value => (typeof value === 'string' ? value : '').replace(/\r\n?/g, '\n')
+  .replace(/[\p{Cc}\p{Cf}]/gu, character => /[\n\t]/.test(character) ? character : '').trim()
+
+// Fetches the exact commits into private refs, so no local branch or tag moves.
+function fetchCommits(root, origin, branch, base, expected) {
+  const prefix = 'refs/crew/fetch/' + randomUUID()
+  const refs = [prefix + '-head', prefix + '-base']
+  try {
+    try {
+      git(root, ['fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', '--refmap=', origin,
+        'refs/heads/' + branch + ':' + refs[0], 'refs/heads/' + base + ':' + refs[1]],
+      { env: networkEnv(), timeout: fetchTimeout })
+    } catch {
+      fail('no se pudieron traer las ramas del PR desde origin')
+    }
+    const [head, baseHead] = refs.map(ref => git(root, ['rev-parse', '--verify', ref + '^{commit}']))
+    if (head !== expected) fail('la rama del PR cambió mientras se leía. Volvé a iniciar.')
+    let mergeBase
+    try {
+      mergeBase = git(root, ['merge-base', head, baseHead])
+    } catch {
+      fail('la rama del PR no comparte historia con la base')
+    }
+    const files = git(root, ['diff', '--name-only', '-z', '--no-renames', '--ignore-submodules=none', mergeBase, head, '--'],
+      { maxBuffer: Infinity }).split('\0').filter(Boolean)
+    if (!files.length) fail('el PR no cambia ningún archivo')
+    return { head, mergeBase, files }
+  } finally {
+    for (const ref of refs) git(root, ['update-ref', '-d', ref])
+  }
+}
+
+// Reads the pull request and refuses anything Crew must not check out or write to.
+export function readPullRequest(root, { repository }, number) {
+  const origin = pushOrigin(root, repository)
+  const repo = api(root, ['--method', 'GET', 'repos/' + repository])
+  const pr = api(root, ['--method', 'GET', 'repos/' + repository + '/pulls/' + number])
+  const url = 'https://github.com/' + repository.toLowerCase() + '/pull/' + number
+  const same = value => value?.full_name?.toLowerCase() === repository.toLowerCase()
+  if (!same(repo) || !isLine(repo.default_branch)) fail('el repositorio de GitHub no coincide con la política')
+  if (pr?.number !== number || pr.html_url?.toLowerCase() !== url || !same(pr.base?.repo)) {
+    fail('GitHub no devolvió el PR #' + number + ' de ' + repository)
+  }
+  if (pr.state !== 'open') fail('el PR #' + number + ' está cerrado o mergeado')
+  if (!same(pr.head?.repo)) fail('la rama del PR #' + number + ' está en otro repositorio (fork)')
+  const branch = pr.head.ref
+  const base = pr.base.ref
+  if (!validBranch(branch) || !validBranch(base) || !objectId(pr.head.sha)) fail('GitHub devolvió una rama o un commit inválido')
+  if (branch === base || branch === repo.default_branch) fail('la rama del PR es la base o la rama por defecto')
+  if (pr.mergeable === false) fail('el PR #' + number + ' tiene conflictos con la base')
+  return {
+    number, url, branch, base, ...fetchCommits(root, origin, branch, base, pr.head.sha),
+    title: clean(pr.title), body: clean(pr.body),
+  }
+}
+
+function truncate(text, limit) {
+  let size = 0
+  let result = ''
+  for (const character of text) {
+    size += Buffer.byteLength(character, 'utf8')
+    if (size > limit) break
+    result += character
+  }
+  return result
+}
+
+// The task that validates a pull request. Its title and description are only
+// reference text: the policy alone decides scope, checks, flow and permissions.
+export function pullRequestContract({ root, policy, id, title, source }) {
+  const { scope, pullRequest, context, ...fixed } = policy
+  const { title: prTitle, body, ...pinned } = source
+  let { commitTitle } = pullRequest
+  if (commitTitle?.includes('{ticket}')) {
+    const [ticket] = ticketKey.exec(source.branch) ?? ticketKey.exec(prTitle) ?? []
+    if (!ticket) fail('commitTitle usa {ticket} y no hay una clave ABC-123 en la rama ni en el título del PR')
+    commitTitle = commitTitle.replaceAll('{ticket}', ticket)
+  }
+  // Only the files of the pull request that the policy allows can be edited.
+  const files = source.files.filter(file => {
+    try {
+      resolveFiles({ root, base: source.head, scope, checks: fixed.checks, files: [file] })
+      return true
+    } catch (error) {
+      if (error instanceof IssueScopeError) return false
+      throw error
+    }
+  })
+  const reference = 'Pull request #' + source.number + ', title and description written by its author.\n' +
+    'Title: ' + prTitle + '\nDescription:\n' + body
+  return {
+    ...structuredClone(fixed), id, title, files,
+    context: truncate(context ? context + '\n\n' + reference : reference, maxContext),
+    pullRequest: { ...pullRequest, ...(commitTitle !== undefined && { commitTitle }), source: pinned },
+    workflow: { ...fixed.workflow, criteria: pullRequest.criteria },
+  }
 }

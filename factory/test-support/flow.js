@@ -43,7 +43,7 @@ export const stage = (flow, id) => flow.stages.find(item => item.id === id)
 // What each simulated agent does is read from script.json:
 // work[stage] lists what each visit writes to app.txt (null writes nothing),
 // or [file, content]; review lists the verdicts. The last value repeats.
-const agent = String.raw`
+export const agent = String.raw`
 const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs')
 const dir = process.env.FLOW_TEST
 const args = process.argv.slice(2)
@@ -84,7 +84,7 @@ process.stdin.on('end', async () => {
 `
 
 // A check fails while app.txt says broken, and waits while hold-check exists.
-const check = String.raw`
+export const check = String.raw`
 const { appendFileSync, existsSync, readFileSync } = require('node:fs')
 const dir = process.env.FLOW_TEST
 appendFileSync(dir + '/checks.log', 'x')

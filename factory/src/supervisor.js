@@ -38,7 +38,8 @@ export async function startRun({ directory, root, task, agent, deferInspection, 
       return 1
     }
     const state = { task, workspace, phase: 'starting', attempt: 0, group: null, workspaceReady: false }
-    state.task.architecture = pinnedArchitecture(root, workspace.base)
+    // The architecture of a pull request comes from the base it branched from, not from its own changes.
+    state.task.architecture = pinnedArchitecture(root, task.pullRequest?.source.mergeBase ?? workspace.base)
     if (task.workflow?.flow) state.flow = initialFlowState(task.workflow.flow)
     store.save(state, { initial: true })
     const log = openRun(directory, task.id)
@@ -144,7 +145,7 @@ export async function recover(directory, id, store, state, { passiveRecovery = f
           ? original?.task?.workflow ?? (legacySupervised ? state.task.workflow : undefined)
           : undefined
         const originalModeUnknown = !workflow && (!original?.task || !!original.task.workflow)
-        logPlan({ ...state.task, workflow, delivery: undefined }, event => log({
+        logPlan({ ...state.task, workflow, delivery: undefined, pullRequest: undefined }, event => log({
           ...event,
           ...(originalModeUnknown && { originalModeUnknown }),
           workspace: state.workspace,
@@ -261,6 +262,9 @@ export function matchesOriginalContract(root, id, store, state, history, allowLe
 function requireOriginalContract({ root, id, store, state, history, log, allowLegacyPlanning = false }) {
   const plan = history.find(event => event.type === 'plan')
   const matches = matchesOriginalContract(root, id, store, state, history, allowLegacyPlanning)
+  if (state.task.pullRequest && (!matches || !isDeepStrictEqual(plan?.pullRequest, state.task.pullRequest))) {
+    throw new Error('El PR fijado no coincide con el contrato original de la ejecución')
+  }
   if (state.task.delivery && (!matches || !isDeepStrictEqual(plan?.delivery, state.task.delivery))) {
     logOutcome(state, store, log, {
       type: 'failed', message: 'Delivery requires the original task delivery authorization',
