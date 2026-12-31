@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { readTaskLinks } from '../tools/task-links.mjs'
 
 const tool = fileURLToPath(new URL('../tools/wait-ci.mjs', import.meta.url))
 const cli = fileURLToPath(new URL('../crew.mjs', import.meta.url))
@@ -34,6 +35,23 @@ test('a detached CI watcher releases the selected relative state lock on startup
   for (let i = 0; i < 100 && existsSync(lock); i++) await delay(25)
   assert.equal(existsSync(lock), false)
   assert.equal(existsSync(join(root, 'work/.crew')), false)
+})
+
+test('a CI watcher reports in the linked session without naming the task', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'crew-ci-linked-'))
+  t.after(() => rmSync(root, {recursive:true, force:true}))
+  const env = {CREW_AGENT:'supervisor', CREW_SESSION:'watched', CREW_TASK:'owner/repo#12', CREW_STAGE:'review', PATH:root}
+  const init = spawnSync(process.execPath, [cli, 'init'], {cwd:root, env, encoding:'utf8'})
+  assert.equal(init.status, 0, init.stderr)
+  const child = spawn(process.execPath, [tool, 'watch', root, root, 'owner/repo', '12', sha, 'CI', '1'], {cwd:root, env, stdio:'ignore'})
+  const closed = new Promise(done => child.once('close', done))
+  t.after(async () => { child.kill('SIGKILL'); await closed })
+  const log = () => readFileSync(join(root, '.crew/live.log'), 'utf8')
+  for (let i = 0; i < 200 && !log().includes('Esperando CI'); i++) await delay(25)
+  const row = log().split('\n').find(line => line.includes('Esperando CI'))
+  assert.match(row, /^\S+  watched  /)
+  assert.equal(row.includes('owner/repo#12'), false)
+  assert.deepEqual(readTaskLinks(join(root, '.crew')).sessions.get('watched'), {task:'owner/repo#12', key:'repo-12', stage:'review'})
 })
 
 test('wait-ci rejects invalid input before touching GitHub or state', t => {

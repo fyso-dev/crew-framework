@@ -113,7 +113,7 @@ async function review(configPath, file) {
 let input = ''
 process.stdin.on('data', chunk => input += chunk).on('end', async () => {
   fs.appendFileSync(log, JSON.stringify({argv:process.argv.slice(2), cwd:fs.realpathSync(process.cwd()), stdin:input, session:process.env.CREW_SESSION, agent:process.env.CREW_AGENT, model:process.env.CREW_MODEL,
-    within:process.env.CREW_REQUIRE_CWD_WITHIN ?? null, key:process.env.ANTHROPIC_API_KEY ?? null}) + '\\n')
+    within:process.env.CREW_REQUIRE_CWD_WITHIN ?? null, task:process.env.CREW_TASK ?? null, stage:process.env.CREW_STAGE ?? null, key:process.env.ANTHROPIC_API_KEY ?? null}) + '\\n')
   const configPath = process.argv[process.argv.indexOf('--mcp-config') + 1]
   if (process.env.FAKE_AUDIT_LOG && configPath?.endsWith('mcp-steward.json'))
     await review(configPath,process.env.FAKE_AUDIT_LOG)
@@ -232,6 +232,90 @@ test('a non-Etendo project starts and continues a named session from the project
     assert.deepEqual([second.cwd, second.stdin, second.argv[second.argv.indexOf('--resume') + 1], second.argv.includes('--session-id')], [p.workspace, 'keep going', sessionId, false])
     await p.release('resume')
   } finally { await p.close() }
+})
+
+test('a session declares its task and stage: agent environment, inheritance, status, snapshot, page selection and refusals', async () => {
+  const p = await project()
+  const inherited = {CREW_TASK:process.env.CREW_TASK, CREW_STAGE:process.env.CREW_STAGE}
+  try {
+    const tools = (await p.rpc('tools/list')).result.tools
+    for (const name of ['crew_start_project_session', 'crew_continue_project_session'])
+      assert.deepEqual(Object.keys(tools.find(tool => tool.name === name).inputSchema.properties).slice(-2), ['task', 'stage'])
+    assert.ok(tools.find(tool => tool.name === 'crew_status').inputSchema.properties.task)
+
+    const task = 'acme/widgets#54'
+    const planned = await start(p, {session:'planner', task, stage:'plan'})
+    assert.equal(planned.error, false, planned.body)
+    const [first] = await until(p.claude)
+    assert.deepEqual([first.task, first.stage], [task, 'plan'])
+    const record = await readLaunchRecord(p.state, 'planner', planned.data.sessionId)
+    assert.deepEqual([record.task, record.stage], [task, 'plan'])
+    await p.release('start', 'planner')
+    await until(async () => !existsSync(lockPath(p, 'session-planner')))
+    const coder = await start(p, {session:'coder', task, stage:'dev'})
+    assert.equal(coder.error, false, coder.body)
+
+    const status = (await p.call('crew_status', {task})).data
+    assert.deepEqual([status.taskRef, status.taskKey], [task, 'widgets-54'])
+    assert.deepEqual(status.sessions.map(item => [item.session, item.stage, item.running, item.resumable]),
+      [['planner', 'plan', false, [planned.data.sessionId]], ['coder', 'dev', true, [coder.data.sessionId]]])
+    assert.deepEqual((await p.call('crew_status', {task:'widgets-54'})).data.taskRef, task)
+    for (const bad of [{task:'a/nothing#1'}, {task:'other/widgets#54'}, {task, session:'coder'}])
+      assert.equal((await p.call('crew_status', bad)).error, true, JSON.stringify(bad))
+
+    const snapshot = (await p.call('ui_snapshot')).data
+    assert.deepEqual(snapshot.taskRefs, {'widgets-54':task})
+    assert.deepEqual(snapshot.taskStages, {planner:'plan', coder:'dev'})
+    assert.deepEqual(snapshot.sessionGroups['widgets-54'], ['planner', 'coder'])
+    await writeUiState(p.state, workspaceId(p.workspace), {ticket:'', tickets:['widgets-54'], session:'', live:false, at:Date.now()})
+    const selected = await p.call('ui_select_ticket', {ticket:task})
+    assert.equal(selected.error, false, selected.body)
+    assert.equal(selected.data.queued.ticket, 'widgets-54')
+    assert.equal((await p.call('ui_select_ticket', {ticket:'other/widgets#54'})).error, true)
+
+    // Continuing without naming them inherits what was recorded; a conflict starts no process.
+    const calls = (await p.claude()).length
+    const conflict = await start(p, {session:'planner', task:'acme/widgets#55'})
+    assert.match(conflict.body, /already belongs to task/)
+    assert.equal((await p.claude()).length, calls)
+    const resumed = await p.call('crew_continue_project_session', {session:'planner', agent:'token-saver', model:'sonnet', session_id:planned.data.sessionId, prompt:'go on'})
+    assert.equal(resumed.error, false, resumed.body)
+    const last = (await until(async () => { const all = await p.claude(); return all.length > calls && all })).at(-1)
+    assert.deepEqual([last.task, last.stage], [task, 'plan'])
+    await p.release('resume', 'planner')
+    await p.release('start', 'coder')
+  } finally {
+    for (const [name, value] of Object.entries(inherited)) if (value === undefined) delete process.env[name]
+    await p.close()
+  }
+})
+
+test('a session without a task does not inherit the parent\'s, and Etendo projects take none', async () => {
+  const saved = {CREW_TASK:process.env.CREW_TASK, CREW_STAGE:process.env.CREW_STAGE}
+  Object.assign(process.env, {CREW_TASK:'a/parent#1', CREW_STAGE:'review'})
+  const plain = await project()
+  const etendo = await project({etendo:true})
+  try {
+    assert.equal((await start(plain)).error, false)
+    const [call] = await until(plain.claude)
+    assert.deepEqual([call.task, call.stage], [null, null])
+    await plain.release('start')
+
+    const tools = (await etendo.rpc('tools/list')).result.tools
+    for (const name of ['crew_status', 'crew_start_project_session', 'crew_continue_project_session'])
+      assert.equal(Object.hasOwn(tools.find(tool => tool.name === name).inputSchema.properties, 'task'), false, name)
+    const refused = await start(etendo, {task:'a/app#1'})
+    assert.match(refused.body, /do not accept task/)
+    assert.equal((await etendo.call('crew_status', {task:'a/app#1'})).error, true)
+    assert.deepEqual(await etendo.claude(), [])
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+    await plain.close()
+    await etendo.close()
+  }
 })
 
 test('valid session names that match Object properties keep their own registration and lock', async () => {

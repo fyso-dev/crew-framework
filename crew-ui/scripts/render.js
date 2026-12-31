@@ -112,7 +112,7 @@ function render(force = false) {
   if (!showSessions) nativeDecisionNotices([],null,[]);
   syncOperatorDecisionRevision();
   renderTicketPlacement(Boolean(inspectionContext.plan));
-  document.querySelector('#heading').textContent = showProjectStatus ? 'Estado del proyecto' : showBoard ? 'Tablero' : showActions ? 'Acciones' : showFlows ? 'Flujos' : showImprove ? 'Mejora continua' : showProgress ? 'Seguimiento' : showCatalog ? 'Mi Crew' : showOptimization ? 'Token Saver' : showCosts ? 'Costos' : welcome ? 'Sesiones' : selected || 'Tu equipo está en marcha';
+  document.querySelector('#heading').textContent = showProjectStatus ? 'Estado del proyecto' : showBoard ? 'Tablero' : showActions ? 'Acciones' : showFlows ? 'Flujos' : showImprove ? 'Mejora continua' : showProgress ? 'Seguimiento' : showCatalog ? 'Mi Crew' : showOptimization ? 'Token Saver' : showCosts ? 'Costos' : welcome ? 'Sesiones' : (selected && taskRef(selected)) || 'Tu equipo está en marcha';
   const detail = document.querySelector('#heading-detail');
   detail.textContent = detail.title = showSessions && selected ? boardItemTitle(taskKey(selected)) : '';
   detail.hidden = !detail.textContent;

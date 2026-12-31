@@ -148,13 +148,13 @@ Ticket and session workers are unchanged: they keep `--permission-mode acceptEdi
 | Tool | Projects | Effect |
 |---|---|---|
 | `crew_status` | all | no args: project status (Etendo: ready tickets, page state). `ticket` (Etendo only): that ticket's task, resumable sessions, `bin/crew status`; every session carries `lastState` and a one-line `lastError` (for registry-vouched sessions it includes the latest tool/permission error found in the recent transcript tail, even when the run completed; otherwise null) |
-| `crew_start_project_session` / `crew_continue_project_session` | all | explicit session, configured role, model and prompt; continuation needs a known session ID. Inspect it with `crew_status` using `session`, not `ticket`. |
+| `crew_start_project_session` / `crew_continue_project_session` | all | explicit session, configured role, model and prompt; continuation needs a known session ID. Inspect it with `crew_status` using `session`, not `ticket`. Outside Etendo both take an optional `task` and `stage`, and `crew_status {task}` lists the sessions of a task: see [task and stage](launch-adapters.md#task-and-stage). |
 | `ui_snapshot` | all | Page selection, known tickets, conversations, pending actions and workflow state. Pass `{"view":"flows"}` and an optional `task` to inspect runs without conversation or task history. |
 | `crew_start_flow` | all | Reserve the authorized task and template once. Check its run ID and checkpoint in the flows view. |
 | `crew_retry_flow` | all | Retry a permitted stage on explicit instruction with its current attempt ID. |
 | `crew_recover_flow` | Etendo only | Preview verified [blocked flow recovery](flows.md#etendo-operator-recovery). Applying it requires a current authorized turn and the exact attempt and commit. |
 | `human_action_propose` | all | prepare an item in the [human actions queue](human-actions.md) for the owner to review |
-| `ui_select_ticket` | all | ask the page to open a known ticket, or `none` for the overview |
+| `ui_select_ticket` | all | ask the page to open a known ticket (its key or its `owner/repo#n` reference), or `none` for the overview |
 | `ui_select_session` | all | open a Claude thread of the ticket the page shows, or `none` |
 | `ui_set_live` | all | toggle live follow |
 | `crew_schedule_current` / `crew_schedule_new` | all | resume this thread, or start a new conversation, once at a later time: see [scheduled tasks](scheduled-tasks.md) |

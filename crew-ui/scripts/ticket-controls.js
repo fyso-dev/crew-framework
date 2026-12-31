@@ -4,6 +4,17 @@ const standaloneDenied = () => flowPolicy?.strict && !flowPolicy.allowStandalone
 let taskRequireEvidence = [], taskRoles = {}, taskHistory = {};
 let taskTransitions = {}, taskWorkflowError = null, savingStatus = false;
 let taskRetry = null, sessionGroups = {}, taskStatuses = {}, taskKeys = {}, taskStatusLabels = {};
+let taskRefs = {}, taskStages = {};
+// The full reference of a task declared by its sessions, else the key itself.
+const taskRef = key => Object.hasOwn(taskRefs,key) ? taskRefs[key] : key;
+const sessionStage = session => Object.hasOwn(taskStages,session) ? taskStages[session] : '';
+// A stage is a status code; `plan` and `doc` are the usual short names of two of them.
+const stageStatus = stage => stage === 'plan' ? 'planned' : stage === 'doc' ? 'docs' : stage;
+const stageLabel = stage => taskStatusLabels[stageStatus(stage)] ?? stage;
+const stageRank = stage => {
+  const codes = Object.keys(taskStatusLabels), index = codes.indexOf(stageStatus(stage));
+  return index < 0 ? codes.length : index;
+};
 const devVersion = document.documentElement.dataset.devVersion;
 let operatorEditing = () => false, operatorSelectionChanged = () => {}, operatorTicketOpened = () => {}, operatorTicketArchived = () => {};
 let operatorActivity = () => {}, operatorInView = () => {}, ticketsWaiting = () => {};

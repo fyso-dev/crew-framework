@@ -4,6 +4,8 @@ project.mjs initializes and updates the project layout. contribute.mjs prepares 
 
 The runnable Factory source and its tooling live in [factory/](../factory/).
 
+`task-links.mjs` owns the link between a project session and its [task and stage](../docs/launch-adapters.md#task-and-stage).
+
 `roles-import.mjs` imports [role definitions](../docs/roles.md) and tracks which files it generated.
 
 `evolution-queue.mjs` owns the local journal and transition rules. `queue-check.mjs` validates task inputs and runs trusted checks. `codex-turn.mjs` reads model events and `deadline.mjs` bounds the lifetime of each timed subprocess.

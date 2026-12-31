@@ -12,6 +12,7 @@ import { pathToFileURL } from 'node:url'
 import { clientHandler } from './mcp-client.mjs'
 import { handleProposal, humanActionDefinition, humanActionSummary, sessionTargetFor } from './human-action-mcp.mjs'
 import { withoutIssueToken } from './issue-origin.mjs'
+import { parseTask, readTaskLinks } from '../tools/task-links.mjs'
 import { readStewardAudit } from './steward-audit.mjs'
 import { isStewardSession, stewardSessionNames } from './steward-sessions.mjs'
 
@@ -47,7 +48,10 @@ const threadTools = [
 ]
 const ticketProperty = {type:'string', description:'Explicit Etendo ticket id, ETP-n. Never defaulted from the page selection.'}
 const sessionProperty = {type:'string', description:'Explicit project session name (letters, digits, "_", "." and "-"), for example crew-optimization. Never defaulted from the page selection.'}
-const afterSchema = {type:'array',uniqueItems:true,maxItems:2,items:{type:'string',enum:completionAgents}}
+// Offered only outside Etendo, where the ticket already names the task.
+const linkProperties = {task:{type:'string', description:'Task this session works on: owner/repository#number or a task name. A session keeps its first task.'},
+  stage:{type:'string', description:'Stage code of this session, for example plan, dev, review or qa. Requires a task.'}}
+const afterSchema ={type:'array',uniqueItems:true,maxItems:2,items:{type:'string',enum:completionAgents}}
 const validAfter = after => Array.isArray(after) && after.every(role => completionAgents.includes(role)) && new Set(after).size === after.length
 const supervisorTool = {name:'crew_set_flow_after',description:'Change only the completion roles of an existing flow template. Provide all roles to keep, or [] to disable both. Does not start work or change active runs.',
   inputSchema:object({flow:{type:'string'},after:afterSchema},['flow','after'])}
@@ -61,7 +65,9 @@ const authorizeRetryTool = {name:'crew_authorize_flow_retry',
   description:'Authorize one manual retry of the rejected stage after its return limit. Requires the current blocked attempt, an explicit reason and a supervisor started from the project UI. Does not enqueue work, reset returns or bypass checks.',
   inputSchema:object({task:{type:'string'},attemptId:{type:'string'},reason:{type:'string',minLength:10,maxLength:500}},['task','attemptId','reason'])}
 const projectTools = (taskStatusLabels,policy,etendo) => [
-  {name:'crew_status', description:'Status of this project and the last recorded Steward audit when available (no arguments). In Etendo projects, pass ticket (ETP-n) for that ticket: its running task, resumable sessions and bin/crew status. Pass session for a project task or historical session. Inspect members for exact session names and resumable IDs.', inputSchema:object({ticket:ticketProperty, session:sessionProperty})},
+  {name:'crew_status', description:'Status of this project and the last recorded Steward audit when available (no arguments). In Etendo projects, pass ticket (ETP-n) for that ticket: its running task, resumable sessions and bin/crew status. Pass session for a project task or historical session. Inspect members for exact session names and resumable IDs.' +
+      (etendo ? '' : ' Pass task (owner/repository#number or its key) for the sessions that declared it, with their stage.'),
+    inputSchema:object({ticket:ticketProperty, session:sessionProperty, ...(etendo ? {} : {task:linkProperties.task})})},
   {name:'crew_start_flow', description:'Start one durable Dagu run for an explicit task and a project template from ui_snapshot.flowTemplates. ' +
     'Crew saves the run identity before contacting Dagu. A starting or advancing flow is pending reconciliation. The running scheduler reconciles that same run when Dagu becomes available. ' +
     'Crew submits verified stage results to Dagu, queues work only at a confirmed checkpoint and completes the flow only after Dagu succeeds. Check ui_snapshot.flows for status, Dagu run ID and checkpoint. ' +
@@ -108,11 +114,11 @@ const taskTools = roles => [
   {name:'crew_continue_session', description:'Etendo only. Continue a Claude session of an explicit ticket (from crew_status resumable, or ui_snapshot threads while the page shows that ticket).',
     inputSchema:object({ticket:ticketProperty, agent:{type:'string', enum:roles}, model:{type:'string'}, session_id:{type:'string'}, prompt:{type:'string', maxLength:maxText}}, ['ticket', 'agent', 'model', 'session_id', 'prompt'])},
 ]
-const projectSessionTools = roles => [
+const projectSessionTools = (roles, etendo) => [
   {name:'crew_start_project_session', description:'Use crew_start_flow for staged tasks. For standalone work start a Claude development session with a configured role, named by an explicit session name, from the project root through the core crew run. Works in every project; Etendo tickets keep crew_start_session. Roles: ' + (roles.join(', ') || 'none') + '.',
-    inputSchema:object({session:sessionProperty, agent:{type:'string', enum:roles}, model:{type:'string', description:'opus, sonnet, haiku or a claude-* model id'}, prompt:{type:'string', maxLength:maxText}}, ['session', 'agent', 'model', 'prompt'])},
+    inputSchema:object({session:sessionProperty, agent:{type:'string', enum:roles}, model:{type:'string', description:'opus, sonnet, haiku or a claude-* model id'}, prompt:{type:'string', maxLength:maxText}, ...(etendo ? {} : linkProperties)}, ['session', 'agent', 'model', 'prompt'])},
   {name:'crew_continue_project_session', description:'Continue a Claude session that Crew started under an explicit project session name (see crew_status with session). A session that ran elsewhere or belongs to another name is refused.',
-    inputSchema:object({session:sessionProperty, agent:{type:'string', enum:roles}, model:{type:'string'}, session_id:{type:'string'}, prompt:{type:'string', maxLength:maxText}}, ['session', 'agent', 'model', 'session_id', 'prompt'])},
+    inputSchema:object({session:sessionProperty, agent:{type:'string', enum:roles}, model:{type:'string'}, session_id:{type:'string'}, prompt:{type:'string', maxLength:maxText}, ...(etendo ? {} : linkProperties)}, ['session', 'agent', 'model', 'session_id', 'prompt'])},
 ]
 const atProperty = {type:'string', description:'ISO 8601 time with an explicit timezone, in the future, for example 2030-01-02T10:00:00-03:00.'}
 const scheduleTools = roles => [
@@ -163,6 +169,23 @@ async function sessionStatus({workspace, state, scope, env, adapters}) {
   const liveness = lock?.state ?? 'none'
   return {session:scope, adapter:adapter.id, root, liveness, running:liveness === 'alive', blocked:liveness !== 'none' && liveness !== 'stale',
     task:lock ? {state:lock.state, cause:lock.cause, pid:lock.pid, sessionId:lock.sessionId, agent:lock.agent, model:lock.model, cwd:lock.cwd} : null, resumable:registry.dev, sessions}
+}
+
+/** A declared task across its sessions: stage, liveness and resumable ids of each. */
+async function declaredTaskStatus({task, ...options}) {
+  const {state} = options
+  const wanted = parseTask(task)
+  const links = readTaskLinks(state)
+  const names = await projectSessionNames(state)
+  const view = await groupedTaskView(state,[...new Set([...names,...links.sessions.keys()])])
+  const taskRef = view.taskRefs[wanted.key]
+  const members = view.sessionGroups[wanted.key]
+  // A full reference must be the recorded one: the same key under another owner is a different task.
+  if (!taskRef || !members || (task.includes('#') && taskRef !== wanted.task)) throw Error('Unknown task in this project: ' + task)
+  const statuses = await Promise.all(members.map(session => sessionStatus({...options,scope:session})))
+  return {task:wanted.key, taskRef, taskKey:wanted.key, taskStatus:view.taskStatuses[wanted.key],
+    sessions:statuses.map(({session,liveness,running,resumable,task:lock}) =>
+      ({session, stage:view.taskStages[session] ?? null, liveness, running, resumable, ...(lock?.agent ? {agent:lock.agent} : {})}))}
 }
 
 async function taskSessionStatus(options) {
@@ -346,7 +369,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
       }
       const tickets = etendo ? [...taskTools(roles), ...worktreeTools, readSessionTool, clearStaleTool] : []
       const {taskStatusLabels,flowPolicy} = await readWorkflow(state)
-      const all = [...projectTools(taskStatusLabels,flowPolicy,etendo), humanActionDefinition, ...tickets, ...scheduleTools(roles), ...projectSessionTools(roles), ...boardTools]
+      const all = [...projectTools(taskStatusLabels,flowPolicy,etendo), humanActionDefinition, ...tickets, ...scheduleTools(roles), ...projectSessionTools(roles, etendo), ...boardTools]
       const global = await globalOperator(true).catch(()=>false)
       if (global) all.push(...threadTools)
       if (statusUrl && (global || (!env.CREW_MCP_OPERATOR_SCOPE && await canPublishProjectStatus(true).catch(()=>false))))
@@ -422,6 +445,12 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           const permissions = mode !== 'flow' ? {} : await currentGrant(state,ticket,currentCaller)
             .then(grant => ({grant}), error => ({grant:null, grantProblem:error.message}))
           if (args.session !== undefined && args.ticket !== undefined) throw Error('Pass either ticket or session, not both')
+          if (args.task !== undefined && !readonly) {
+            if (etendo) throw Error('Etendo projects use ticket, not task')
+            if (args.session !== undefined || args.ticket !== undefined) throw Error('Pass task alone, without ticket or session')
+            const status = await declaredTaskStatus({workspace, state, task:args.task, env, adapters})
+            return text({...status, ...await queueField(new Set([status.taskKey, ...status.sessions.map(item => item.session)]))})
+          }
           // A generic session (not an Etendo ticket) reports from Crew's own records only.
           // Read-only sessions are classified by how Crew configured them (Etendo flag), never by what the name looks like.
           if (readonly ? !etendo : args.session !== undefined) {
@@ -515,7 +544,9 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
         }
         if (name === 'crew_start_project_session' || name === 'crew_continue_project_session') {
           const resume = name === 'crew_continue_project_session'
-          return text(await launchProjectSession({adapters, workspace, state, project, session:args.session, prompt:args.prompt, agent:args.agent, model:args.model, sessionId:args.session_id, resume, env, chatIds:await chatIds(args.session)}))
+          if (etendo && (args.task !== undefined || args.stage !== undefined)) throw Error('Etendo projects do not accept task or stage')
+          return text(await launchProjectSession({adapters, workspace, state, project, session:args.session, prompt:args.prompt, agent:args.agent, model:args.model, sessionId:args.session_id, resume, env, chatIds:await chatIds(args.session),
+            task:args.task, stage:args.stage}))
         }
         if (name === 'crew_clear_stale_task') {
           if (!etendo) throw Error('Ticket tools are only available in Etendo projects')
@@ -641,7 +672,12 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
             return text({queued:await queueUiAction(state, project, {type:'set_live', enabled:args.enabled}), note:'Check recentActions in ui_snapshot to see if the page applied it'})
           }
           if (name === 'ui_select_ticket') {
-            const wanted = args.ticket === 'none' ? '' : args.ticket
+            // A full task reference selects the key the page lists it under, only when it is the recorded one.
+            let wanted = args.ticket === 'none' ? '' : args.ticket
+            if (typeof wanted === 'string' && wanted.includes('#')) {
+              const {keys} = readTaskLinks(state)
+              wanted = [...keys].find(([, ref]) => ref === wanted)?.[0] ?? wanted
+            }
             if (wanted !== '' && (!identityPattern.test(wanted ?? '') || !ui.tickets.includes(wanted) && !(etendo && (await readyLaunchTickets(workspace)).includes(wanted))))
               throw Error('Not a ticket of this project; use one from ui_snapshot.tickets')
             return text({queued:await queueUiAction(state, project, {type:'select_ticket', ticket:wanted}), note:'Check recentActions in ui_snapshot to see if the page applied it'})

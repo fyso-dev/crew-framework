@@ -8,8 +8,9 @@ import { validDaguIdentity, verifyDagu } from './dagu.mjs'
 import { uuidPattern } from './operator.mjs'
 import { acquireLock, classifyLock } from './task-locks.mjs'
 import { followsPlan } from './stage-plan.mjs'
+import { canonicalTask, readTaskLinks } from '../tools/task-links.mjs'
 
-export const canonicalTask = session => session.replace(/^(.+-\d+)-(dev|review|qa|doc)$/i, '$1')
+export { canonicalTask }
 
 export const stageModel = run => run.steps[run.step - 1]?.model ?? run.model
 
@@ -171,20 +172,30 @@ export async function verifyFlowCheckpoint(state, run) {
   }
 }
 
-export async function guardsSession(state, session, policy) {
+// The task a session name carries and the one it is linked to, or about to be. A link only adds restrictions:
+// it never releases the reservation that the name falls under.
+const claimedKeys = (state, session, linking) =>
+  [...new Set([canonicalTask(session), linking ?? readTaskLinks(state).sessions.get(session)?.key].filter(Boolean))]
+
+export async function guardsSession(state, session, policy, linking) {
   if (policy.strict || policy.approvalActions.length) return true
   if (!session) return false
-  try {
-    const run = await reservation(state,canonicalTask(session))
-    return usesDagu(run) || gated(run)
+  for (const task of claimedKeys(state,session,linking)) {
+    try {
+      const run = await reservation(state,task)
+      if (usesDagu(run) || gated(run)) return true
+    }
+    catch (error) { if (error.code !== 'ENOENT') throw error }
   }
-  catch (error) { if (error.code !== 'ENOENT') throw error; return false }
+  return false
 }
 
 export async function taskOwners(state) {
   const {flowTaskKeys} = await import('./flows.mjs')
   const keys = await flowTaskKeys(state)
-  const key = session => keys.get(session) ?? canonicalTask(session)
+  const links = readTaskLinks(state).sessions
+  // A registered flow decides first, then the explicit link, then the suffix of the name.
+  const key = session => keys.get(session) ?? links.get(session)?.key ?? canonicalTask(session)
   return {key, owned:task => keys.has(task), tasks:new Set(keys.values())}
 }
 
@@ -227,12 +238,12 @@ export async function assertStatusOwner(state, policy, owners, task, status, att
     deny('El intento no corresponde al paso reservado.')
 }
 
-export async function assertStandalone(state, session, agent, trustedSupervisor = false) {
+export async function assertStandalone(state, session, agent, trustedSupervisor = false, linking) {
   const policy = await policyFor(state)
-  if (!await guardsSession(state,session,policy)) return
+  if (!await guardsSession(state,session,policy,linking)) return
   if (policy.strict && agent === 'supervisor' && !trustedSupervisor) deny('Solo se admite un supervisor iniciado explícitamente desde la interfaz.')
   const owners = await taskOwners(state)
-  if (owners.owned(owners.key(session)) || (!policy.allowStandalone && !trustedSupervisor))
+  if ([owners.key(session),...claimedKeys(state,session,linking)].some(owners.owned) || (!policy.allowStandalone && !trustedSupervisor))
     deny('La tarea requiere una ejecución de flujo.')
 }
 

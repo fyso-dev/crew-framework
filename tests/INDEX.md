@@ -6,6 +6,8 @@
 
 `dagu-fixture.test.mjs` checks that a test with several Dagu simulators gives back the original `fetch`.
 
+`task-links.test.mjs` covers the session task link: formats, conflicts, `crew run`, reporting and history fields.
+
 `roles-import.test.mjs` covers role import ownership, conflicts, refusals, locking and recovery from an interrupted import.
 
 `evolution-queue.test.mjs` covers restart, worker deadlines, dependency handoff, proof validation, correction limits and lesson revocation. The shared `fixtures/evolution-queue.mjs` exercises source and installed entry points. `tool-maker.test.mjs` checks demand-driven generation, offline reuse, data isolation and deactivation.

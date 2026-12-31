@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Outside Etendo, a project session can declare its task and stage (`task`, `stage`): `owner/repo#n` or a task name. Crew records the link, groups and orders those sessions under the task, hands `CREW_TASK` and `CREW_STAGE` to the agent, answers `crew_status {task}` and filters `crew report --task`. A session keeps its first task. Sessions without a task and `ETP-n` tickets behave as before. See [task and stage](docs/launch-adapters.md#task-and-stage).
 - A flow stage can be an automatic plan stage: `"plan": true`. Its plan is shown in the task under **Ver plan** and every later stage receives it whole, without waiting for approval. A flow has at most one, before `dev`. Flows without the field are unchanged. See [a plan stage](docs/flows.md#a-plan-stage).
 - Add [Implementing a flow](docs/implementing-flows.md), a guide for agents: how to add a flow to a project, what each field means and how to make the plan visible.
 - `crew-factory monitor` now opens the terminal view without a native runtime. Existing `monitor --defrag` commands still work.
