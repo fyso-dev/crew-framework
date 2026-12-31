@@ -16,6 +16,8 @@ In **Estado**, [Steward audit](../docs/audit.md) shows static findings, declarat
 
 **Designed flows.** A flow can start from a requirement and talk with a person before any code exists. `flow-templates.mjs` holds the templates Crew ships and how a project extends them. `human-wait.mjs` records the questions and answers of an interactive stage, and `plan-approval.mjs` holds the plan file, its header and its approval. `issue-origin.mjs` reads the `issues` settings and publishes the plan through `issue-jira.mjs` or `issue-github.mjs`. `new-task.mjs` turns a requirement into an issue, a workspace and a design run, with a journal per request. `design-http.mjs` serves the page's routes for all of it and `design-messages.mjs` words their errors in Spanish. See [approving a design](../docs/flows.md#approving-a-design), [new tasks](../docs/launch-adapters.md#new-tasks) and the [dashboard guide](../docs/operator-chat.md#designs-and-new-tasks).
 
+`autopilot.mjs` takes one board task at a time to a mergeable pull request with fixed rules. Its page code is `scripts/autopilot.js`, a second script tag that runs after the main one has started. See [Autopilot](../docs/autopilot.md) and `autopilot.test.mjs`.
+
 `factory-stage.mjs` is the process of a flow stage that runs [Crew Factory](../docs/flows.md#running-a-stage-with-crew-factory). `factory-state.mjs` holds its private snapshot and the person's decisions, and `factory-card.mjs` draws the request in **Flujos**; the page inlines it.
 
 `ticket-status.mjs` decides the one status shown for a ticket and how a flow closed each stage run; the page inlines it.

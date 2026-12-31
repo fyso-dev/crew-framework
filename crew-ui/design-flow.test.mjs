@@ -579,6 +579,7 @@ test('an edited plan blocks a CI resume before launch', async t => {
   process.env.PATH = p.workspace+':'+path
   t.after(() => { process.env.PATH = path })
   await writeFile(join(p.workspace,'gh'),`#!${process.execPath}
+if (process.argv[2] === 'api') { console.log('{"total_count":0,"check_runs":[]}'); process.exit(0) }
 process.stdout.write(JSON.stringify({state:'OPEN',headRefOid:'${sha}',
   statusCheckRollup:[{__typename:'CheckRun',name:'Tests',status:'COMPLETED',conclusion:'SUCCESS'}]}))
 `,{mode:0o700})

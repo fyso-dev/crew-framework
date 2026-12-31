@@ -75,6 +75,7 @@
 <button type="button" class="pill line" id="attention-all" aria-controls="attention-list" aria-expanded="false" hidden></button></div>
 <button type="button" class="pill soft" id="new-task-button" hidden>Nueva tarea</button>
 <button type="button" class="pill line sm" id="new-task-pending" hidden></button>
+<section id="queue-nav" class="autopilot-queue" aria-labelledby="queue-nav-title" hidden><h2 class="side-title" id="queue-nav-title">En cola</h2><div id="queue-nav-list"></div></section>
 <div class="side-title" id="sessions-heading">Tareas</div>
 <select id="task-filter" aria-label="Filtrar sesiones por estado de tarea" hidden></select>
 <small id="task-workflow-error" role="alert" hidden></small>
@@ -87,9 +88,9 @@
 <div id="nav-resizer" role="separator" aria-orientation="vertical" aria-controls="project-nav" aria-label="Ancho de navegación" tabindex="0" title="Arrastra para ajustar el ancho. Doble clic o Enter para restablecer"></div>
 <main>
 <div class="page-head task-header"><div class="task-header-copy"><h1 id="heading" tabindex="-1">Tu equipo está en marcha</h1><span id="heading-detail" hidden></span><span id="ticket-state" class="pill" hidden></span><p class="lead" id="lead"></p><div id="task-evidence"><p id="task-pull-requests" hidden></p><button id="inspect-delivery" type="button" class="pill line sm" aria-haspopup="dialog" hidden>Revisar entrega</button><div id="task-review-result" hidden></div></div><div id="ticket-worktree" hidden aria-live="polite"></div></div>
-<div id="ticket-actions"><div id="ticket-controls"><button type="button" class="pill warn" id="note-warning" hidden>Nota sin guardar</button><div id="task-queue-controls" hidden></div><div id="session-controls" hidden><label id="task-editor" hidden><span id="task-key"></span> <select id="task-status"></select></label><button id="verify-merge" type="button" class="pill soft" hidden>Verificar merge y cerrar</button><small id="session-feedback" role="status"></small><button type="button" class="pill soft" id="open-start-session" aria-haspopup="dialog" hidden>Iniciar</button></div></div>
+<div id="ticket-actions"><div id="ticket-controls"><button type="button" class="pill warn" id="note-warning" hidden>Nota sin guardar</button><div id="task-queue-controls" hidden></div><div id="session-controls" hidden><label id="task-editor" hidden><span id="task-key"></span> <select id="task-status"></select></label><button id="verify-merge" type="button" class="pill soft" hidden>Verificar merge y cerrar</button><small id="session-feedback" role="status"></small><small id="autopilot-hint" hidden></small><button type="button" class="pill soft" id="open-start-session" aria-haspopup="dialog" hidden>Iniciar</button></div></div>
 <details id="ticket-menu" hidden><summary id="ticket-menu-button" aria-label="Más opciones del ticket" title="Más opciones del ticket">⋯</summary>
-<div id="ticket-menu-panel" class="ticket-menu-panel"><small id="flow-lock" hidden></small><button id="design-history-plan" type="button" class="pill line sm" aria-haspopup="dialog" hidden>Ver plan del diseñador</button><small id="design-history-status" role="status" hidden></small><button id="inspect-repositories" type="button" class="pill line sm" aria-haspopup="dialog" hidden>Ver plan de repositorios</button><details id="personal-note" hidden>
+<div id="ticket-menu-panel" class="ticket-menu-panel"><small id="flow-lock" hidden></small><button id="open-manual-session" type="button" class="pill line sm" aria-haspopup="dialog" hidden>Sesión manual…</button><button id="design-history-plan" type="button" class="pill line sm" aria-haspopup="dialog" hidden>Ver plan del diseñador</button><small id="design-history-status" role="status" hidden></small><button id="inspect-repositories" type="button" class="pill line sm" aria-haspopup="dialog" hidden>Ver plan de repositorios</button><details id="personal-note" hidden>
 <summary>Nota personal</summary>
 <textarea rows="4" aria-label="Nota personal de la tarea" aria-describedby="note-scope" autocomplete="off" spellcheck="false"></textarea>
 <div class="note-meta"><span id="note-scope">Solo en este navegador</span><span role="status"></span>
@@ -131,7 +132,8 @@
 <button class="thread-link" id="open-supervisor" type="button" aria-controls="thread-pane" hidden>Abrir chat del supervisor</button><button class="thread-link" id="design-back" type="button">← Diseño</button></div>
 <details class="live-crew"><summary id="crew-label">Recursos usados (.crew)</summary><ul id="crew-events"></ul></details>
 </div>
-<div class="feed" id="feed"><section id="task-decisions" aria-labelledby="task-decisions-heading" hidden><h3 id="task-decisions-heading">Decisiones registradas</h3><div id="task-decision-list"></div><details id="task-decision-history" hidden><summary id="task-decision-summary">Ver decisiones anteriores</summary><div id="task-decision-older"></div></details></section><section id="factory-conversation" aria-label="Sesiones de Crew Factory" hidden></section><div class="thread-list" id="thread-list"></div>
+<div class="feed" id="feed"><section id="task-decisions" aria-labelledby="task-decisions-heading" hidden><h3 id="task-decisions-heading">Decisiones registradas</h3><div id="task-decision-list"></div><details id="task-decision-history" hidden><summary id="task-decision-summary">Ver decisiones anteriores</summary><div id="task-decision-older"></div></details></section><section id="factory-conversation" aria-label="Sesiones de Crew Factory" hidden></section><p id="autopilot-preparing" role="status" hidden>Preparando la tarea…</p>
+<div class="thread-list" id="thread-list"></div>
 <details class="timeline-all" id="timeline-all" hidden><summary>Línea de tiempo del registro</summary><div class="timeline" id="timeline"></div></details>
 <details class="timeline" id="log-evidence" hidden><summary>Eventos técnicos</summary><div id="log-events"></div></details>
 </div></section>
@@ -217,6 +219,12 @@
 <button class="pill line" id="board-more" type="button" hidden>Ver más ítems</button>
 <details id="board-annex" class="card" hidden><summary>Anexo Markdown</summary><pre></pre></details>
 </section><section id="actions" aria-label="Acciones propuestas" hidden>
+<section id="autopilot" class="card" aria-label="Piloto automático" hidden>
+<div class="autopilot-head"><h3>Piloto automático</h3><label><input type="checkbox" role="switch" id="autopilot-switch"> <span id="autopilot-state">Apagado</span></label></div>
+<p id="autopilot-now"></p><div id="autopilot-queue" class="autopilot-queue"></div><p id="autopilot-needs"></p>
+<p id="autopilot-check" class="action-note"></p><p id="autopilot-feedback" role="status"></p>
+<details><summary>Actividad</summary><ul id="autopilot-log"></ul></details>
+</section>
 <small class="action-meta" id="actions-summary"></small>
 <p id="actions-feedback" role="status"></p>
 <div id="actions-pending"></div>
@@ -311,4 +319,6 @@
   <div id="task-inspection-result"></div>
 </dialog>
 <script>/* crew-include:main */</script>
+<script id="autopilot-page">
+/* crew-include:autopilot */</script>
 </html>

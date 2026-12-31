@@ -697,6 +697,8 @@ const elsewhere = new Set([
   'Too many requests are waiting for the Crew server. Nothing was granted or changed.',
   'Invalid answer from the Crew server', 'Verified project caller required', 'Verified operator job required',
   'A verified supervisor started manually from the project UI is required',
+  // Told only to the autopilot, which waits its turn.
+  'Another flow is working',
 ])
 const raisers = ['flows','new-task','plan-approval','issue-origin','issue-jira','issue-github','launch-adapters',
   'worktree-action','flow-policy','flow-templates','task-status','dagu','dagu-local','dagu-external','dagu-requests','human-wait',
