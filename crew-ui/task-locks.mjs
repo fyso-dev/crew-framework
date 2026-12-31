@@ -60,16 +60,29 @@ async function matchesEtendoExec(state, lock, command) {
   if (kind !== 'session' || !uuidPattern.test(sessionId ?? '') || !isAbsolute(state) || basename(state) !== '.crew') return false
   const workspace = dirname(state)
   const worktree = join(workspace, 'worktrees', ticket)
-  if (cwd !== worktree) return false
   const label = 'claude-' + sessionId.slice(0, 8)
   const claude = `-- ${label} claude`
   const cli = join(state, 'toolchain', 'node_modules', '.bin', 'crew')
-  const settings = join(worktree, '.claude', 'settings.local.json')
-  const prefix = `node ${cli} run --state-root ${workspace} --cwd ${worktree} ${claude} --settings ${settings} `
+  const prefix = `node ${cli} run --state-root ${workspace} --cwd ${cwd} -- ${label} `
   if (!command.startsWith(prefix)) return false
+  const installedArgs = command.slice(prefix.length)
+  if (installedArgs.endsWith(` --session-id ${sessionId}`) && installedArgs.includes('/factory-stage.mjs --session-id ')) {
+    const launcher = `bash ${join(workspace, 'bin', 'crew')} ${ticket} run -- ${label} ${installedArgs}`
+    if (digest(launcher) !== commandHash && digest('/usr/bin/env ' + launcher) !== commandHash) return false
+    const receipt = await readLaunchRecord(state, ticket, sessionId)
+    return receipt?.adapter === 'etendo' && receipt.ticket === ticket && receipt.pid === pid &&
+      receipt.started === started && receipt.sessionId === sessionId && receipt.label === label &&
+      receipt.resume === false && uuidPattern.test(receipt.flowJobId ?? '') && receipt.cwd === cwd &&
+      receipt.worktree === worktree && receipt.root === worktree &&
+      (cwd === worktree || cwd.startsWith(worktree + '/'))
+  }
+  if (cwd !== worktree) return false
+  const settings = join(worktree, '.claude', 'settings.local.json')
+  const claudePrefix = prefix + `claude --settings ${settings} `
+  if (!command.startsWith(claudePrefix)) return false
 
   // Preserve the entire Claude argument string, including whitespace in multiline prompts.
-  const args = command.slice(prefix.length)
+  const args = command.slice(claudePrefix.length)
   const resume = args.endsWith(` --resume ${sessionId}`)
   if (!args.startsWith('-p ') || (!resume && !args.endsWith(` --session-id ${sessionId}`))) return false
   const launcher = `bash ${join(workspace, 'bin', 'crew')} ${ticket} run ${claude} ${args}`
