@@ -11,6 +11,9 @@ import {setTimeout as delay} from 'node:timers/promises'
 import {fileURLToPath} from 'node:url'
 
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
+import {writeFakeCli} from '../factory/test-support/fake-cli.js'
+import {pullRequestPolicy, validation} from '../factory/test-support/flow.js'
+import {branch, gh, ssh} from '../factory/test-support/pull-request.js'
 import {advanceFlows, decideFactory, flowViews, retryFlow, startFlow} from './flows.mjs'
 import {saveDecision, takeDecision} from './factory-state.mjs'
 import {createDispatcher, runDue} from './scheduler.mjs'
@@ -44,7 +47,7 @@ async function project(t,{steps = [dev],flowPolicy = {},checks = [[process.execP
   const root = await realpath(await mkdtemp(join(tmpdir(),'crew-factory-flow-')))
   const workspace = join(root,'ws'), state = join(workspace,'.crew'), bin = join(root,'bin')
   for (const path of [join(workspace,'src'),bin,join(root,'tmp')]) await mkdir(path,{recursive:true})
-  const env = {...process.env,PATH:bin + delimiter + process.env.PATH,TMPDIR:join(root,'tmp'),FACTORY_TEST:root,HOME:root,
+  const env = {...process.env,PATH:bin + delimiter + process.env.PATH,TMPDIR:join(root,'tmp'),FACTORY_TEST:root,FLOW_TEST:root,HOME:root,
     CLAUDE_CONFIG_DIR:join(root,'claude'),CREW_CLAUDE_BIN:join(root,'missing-claude'),GIT_CONFIG_GLOBAL:join(root,'gitconfig'),GIT_CONFIG_NOSYSTEM:'1'}
   delete env.CREW_LAUNCH_ADAPTERS
   const git = (...args) => execFileSync('git',args,{cwd:workspace,env,encoding:'utf8'}).trim()
@@ -83,7 +86,7 @@ async function project(t,{steps = [dev],flowPolicy = {},checks = [[process.execP
   })
   const view = async () => (await flowViews(state))[0]
   return {
-    root, workspace, state, git, view, until,
+    root, workspace, state, env, git, view, until,
     core:(...args) => execFileSync(process.execPath,[join(factory,'bin/crew.js'),...args],{cwd:workspace,env,stdio:'pipe'}),
     start:(prompt = 'Add the item to the list') => startFlow({workspace,state,flow:'delivery',task,prompt}),
     async dispatch() {
@@ -287,11 +290,124 @@ test('a Factory stage runs the flow of .crew/factory.json unchanged, with the ap
   await p.start()
   await p.dispatch()
   const waiting = await p.offers('approve')
-  assert.match(waiting.factory.plan,/Edit the list[^]*Flujo ordenado:[^]*codigo \(work\)[^]*revision \(review\)/)
+  assert.match(waiting.factory.plan,/Edit the list[^]*Flujo ordenado[^]*hasta 2 lanzamientos de worker[^]*codigo \(work\)[^]*Keep the list sorted\.[^]*revision \(review\)/)
   await p.decide(waiting,'approve')
   const done = await p.settle()
   assert.equal(await p.read('src/list.txt'),'base\nedited\n',done.reason)
   const agents = await p.agents()
   assert.deepEqual(agents.map(agent => agent.role),['scope','planner','worker','reviewer'])
   assert.match(agents[2].prompt,/This is stage "codigo"[^]*Keep the list sorted\./)
+})
+
+// The project of the flow, with a remote that holds an open pull request changing the list. GitHub and SSH are fixtures,
+// and the person's checkout never has the branch of the pull request.
+async function pullRequestProject(t,{checks = [[process.execPath,'-e','']],push = true,steps} = {}) {
+  const p = await project(t,{...(steps && {steps})})
+  const remote = join(p.root,'remote'), author = join(p.root,'author'), bin = join(p.root,'bin')
+  await appendFile(p.env.GIT_CONFIG_GLOBAL,'\tname = Test\n\temail = test@example.invalid\n')
+  const gitIn = cwd => (...args) => execFileSync('git',args,{cwd,env:p.env,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim()
+  p.git('clone','-q','--bare',p.workspace,remote)
+  p.git('remote','add','origin','git@github.com:owner/repo.git')
+  p.git('clone','-q',remote,author)
+  const authorGit = gitIn(author)
+  const commit = async (files,message) => {
+    for (const [name,content] of Object.entries(files)) await writeFile(join(author,name),content)
+    authorGit('add','-A')
+    authorGit('commit','-qm',message)
+    authorGit('push','-q','origin','HEAD')
+    return authorGit('rev-parse','HEAD')
+  }
+  authorGit('checkout','-qb',branch)
+  await commit({'src/list.txt':'base\nfeature\n','src/new.txt':'first\n'},'Add the feature')
+  writeFakeCli(join(bin,'gh'),gh)
+  writeFakeCli(join(bin,'ssh'),ssh)
+  await writeFile(join(p.root,'pr.json'),'{}')
+  await writeFile(join(p.state,'factory.json'),JSON.stringify({pullRequest:{task:{scope:{allow:['src/**'],deny:[],protected:['test/**']},
+    checks,pullRequest:{...pullRequestPolicy(),push},workflow:{maxAttempts:3,flow:validation()}}}}))
+  // The person's directory has work in progress that the validation must leave alone.
+  await appendFile(join(p.workspace,'src/list.txt'),'uncommitted\n')
+  const directory = async () => [p.git('status','--porcelain','--untracked-files=all'),p.git('rev-parse','HEAD'),
+    p.git('symbolic-ref','HEAD'),await p.read('src/list.txt')]
+  return {
+    ...p, commit, directory, remote:gitIn(remote),
+    start:(pullRequest = 7) => startFlow({workspace:p.workspace,state:p.state,flow:'delivery',task,prompt:'Validate it',pullRequest}),
+    github:value => writeFile(join(p.root,'pr.json'),JSON.stringify(value)),
+    pushes:() => readFile(join(p.root,'pushes'),'utf8').then(text => text.trim().split('\n').length,() => 0),
+    async log() {
+      const {sessionId} = JSON.parse(await readFile(join(p.state,'flows',task + '.json'),'utf8'))
+      return readFile(join(p.state,'operator-chat',task + '-' + sessionId + '.log'),'utf8')
+    },
+  }
+}
+
+// Fails on the pull request as it is, and passes once a worker edited the list.
+const editedCheck = [process.execPath,'-e',"process.exit(require('fs').readFileSync('src/list.txt','utf8').includes('edited')?0:1)"]
+
+test('a Factory stage validates a correct pull request without approval or changes', async t => {
+  const p = await pullRequestProject(t)
+  const head = p.remote('rev-parse',branch), before = await p.directory()
+  await p.start()
+  await p.dispatch()
+  const done = await p.settle()
+  assert.equal(done.status,'completed',await p.log())
+  assert.match(await p.log(),/PR #7 validado sin cambios/)
+  assert.equal(done.pullRequest,7)
+  assert.deepEqual(done.factory.pullRequest,{number:7,url:'https://github.com/owner/repo/pull/7'})
+  assert.deepEqual((await p.agents()).map(agent => agent.role),['reviewer'])
+  assert.equal(p.remote('rev-parse',branch),head)
+  assert.equal(await p.pushes(),0)
+  assert.deepEqual(await p.directory(),before)
+})
+
+test('a Factory stage corrects a pull request only after the approval on the page', async t => {
+  const p = await pullRequestProject(t,{checks:[editedCheck]})
+  const head = p.remote('rev-parse',branch), before = await p.directory()
+  await p.start()
+  await p.dispatch()
+  const waiting = await p.offers('approve')
+  assert.match(waiting.factory.plan,/Edit the list/)
+  assert.ok(!(await p.agents()).some(agent => agent.role === 'worker'))
+  assert.equal(p.remote('rev-parse',branch),head)
+  await p.decide(waiting,'approve')
+  const done = await p.settle()
+  assert.equal(done.status,'completed',await p.log())
+  assert.match(await p.log(),/PR #7 corregido y publicado/)
+  assert.equal(p.remote('rev-parse',branch + '^'),head)
+  assert.match(p.remote('show',branch + ':src/list.txt'),/edited/)
+  assert.deepEqual(await p.directory(),before)
+})
+
+test('a Factory stage blocks with the reason when the pull request cannot end validated', async t => {
+  for (const [name,options,reason] of [
+    ['closed before the start',{},/PR #7.*cerrado o mergeado/],
+    ['publication disabled',{checks:[editedCheck],push:false},/PR #7.*no se publicaron/],
+    ['branch moved while the plan waited',{checks:[editedCheck]},/PR #7.*cambió/],
+  ]) {
+    const p = await pullRequestProject(t,options)
+    const before = await p.directory()
+    let head = p.remote('rev-parse',branch)
+    if (name === 'closed before the start') await p.github({state:'closed'})
+    await p.start()
+    await p.dispatch()
+    if (options.checks) {
+      const waiting = await p.offers('approve')
+      if (name === 'branch moved while the plan waited') head = await p.commit({'src/new.txt':'by the author\n'},'More work')
+      await p.decide(waiting,'approve')
+    }
+    const stopped = await p.settle()
+    assert.equal(stopped.status,'blocked',name)
+    assert.match(await p.log(),reason,name)
+    assert.equal(p.remote('rev-parse',branch),head,name)
+    assert.equal(await p.pushes(),0,name)
+    assert.deepEqual(await p.directory(),before,name)
+  }
+})
+
+// Any other stage runs on the ticket directory, without the pull request, and could publish from it.
+test('a pull request starts only a flow whose one stage is Factory', async t => {
+  for (const steps of [[dev,{status:'review',agent:'reviewer',onRejected:'dev'}],[{status:'dev',agent:'developer'}]]) {
+    const p = await pullRequestProject(t,{steps})
+    await assert.rejects(p.start(),/Flow "delivery".*exactly one stage.*factory/,JSON.stringify(steps))
+    assert.deepEqual(await flowViews(p.state),[])
+  }
 })

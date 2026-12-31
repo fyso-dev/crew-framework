@@ -37,6 +37,11 @@ export const pauseReasons = {
   'check-environment': 'El entorno impidió completar un control',
   'flow-returns-exhausted': 'El flujo alcanzó el límite de rechazos de una etapa',
   'flow-rejected': 'Una etapa rechazó el cambio y el flujo no define cómo seguir',
+  'flow-attempts-exhausted': 'No quedan lanzamientos suficientes para la siguiente etapa del flujo',
+  'pr-out-of-scope': 'La corrección está fuera de los archivos que se pueden editar',
+  'pr-changed': 'El PR cambió, se cerró o se mergeó durante la validación',
+  'pr-unavailable': 'No se pudo leer el PR en GitHub',
+  'pr-worktree-changed': 'El worktree de la validación tiene cambios que no hizo ningún worker',
 }
 const validAttempt = attempt => Number.isSafeInteger(attempt) && attempt > 0
 

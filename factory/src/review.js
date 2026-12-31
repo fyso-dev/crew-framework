@@ -1,4 +1,4 @@
-import { roleInstructions, architectureContext, repositoryInstructions, stageContext, taskBrief, taskContext, testStrategy } from './agent-process.js'
+import { roleInstructions, architectureContext, repositoryInstructions, sourceContext, stageContext, taskBrief, taskContext, testStrategy } from './agent-process.js'
 
 const maxResponse = 8192
 const maxFindings = 8
@@ -8,6 +8,13 @@ export function reviewPrompt(task, { candidate, files }) {
     'Review this checked candidate independently in this read-only worktree.',
     repositoryInstructions,
     'Inspect the base-to-worktree and staged changes, including listed untracked files. The candidate metadata identifies the version Crew checked.',
+    ...(task.pullRequest ? [
+      'Review the whole pull request, not only the changes of this run: inspect git diff ' + task.pullRequest.source.mergeBase +
+        ' in this worktree. The candidate can have no changes of its own.',
+      'Files changed by the pull request, the only paths a finding can name: ' + JSON.stringify(task.pullRequest.source.files),
+      'Only the files of the task brief can be edited to fix a finding.',
+    ] : []),
+    ...sourceContext(task),
     'Evaluate the acceptance criteria and regressions introduced by the change. Crew already ran the listed checks successfully.',
     ...testStrategy,
     'Request changes when a behavior that matters lacks a test, or when an added test is clearly redundant or only checks internal details. Name the test that already covers it or the detail it checks. Do not request changes for test count or style, or for tests that predate this change.',

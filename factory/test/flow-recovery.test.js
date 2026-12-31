@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import test from 'node:test'
 import { example, flowFixture, stage } from '../test-support/flow.js'
 import * as publication from '../test-support/publication.js'
@@ -38,29 +39,73 @@ for (const [held, maxAttempts, route, checksRun] of [
 ]) {
   test('a run interrupted during ' + held + ' resumes in that stage without skipping checks or review', async t => {
     const f = await interrupted(t, held, { maxAttempts })
+    // The saved file list is not evidence: the reviewer and the result use the worktree's.
+    if (held === 'revision') f.tamper(state => { state.flow.checked.files = ['docs.txt'] })
     const resumed = f.crew('resume', 'flow')
     assert.equal(resumed.status, 0, resumed.stdout + resumed.stderr)
     assert.equal(f.state().phase, 'review')
     assert.deepEqual(f.route(), route)
     assert.equal(f.checksRun(), checksRun)
+    assert.deepEqual(f.state().outcome.files, ['app.txt'])
+    assert.deepEqual(JSON.parse(f.agents().at(-1).prompt.split('\n').at(-1)).changedFiles, ['app.txt'])
   })
 }
 
-test('an interrupted work stage is not relaunched without launches left for it', async t => {
-  const f = await interrupted(t, 'codigo', { maxAttempts: 1 })
-  const resumed = f.crew('resume', 'flow')
-  assert.equal(resumed.status, 1)
-  assert.match(resumed.stderr, /maxAttempts/)
+test('an interrupted work stage without launches left pauses, and only a later correction goes on to checks', async t => {
+  const f = flowFixture(t)
+  const route = flow()
+  route.stages.splice(2, 0, { id: 'docs', type: 'work', instruction: 'Document it.' })
+  route.stages[1].instruction = 'Implement it.'
+  f.script({ work: { codigo: ['half done'] } })
+  const started = f.crew('run', f.contract(route, { workflow: { mode: 'supervised', maxAttempts: 2 } }))
+  assert.equal(started.status, 0, started.stdout + started.stderr)
+  f.mark('hold-codigo')
+  const approved = f.start('approve', 'flow')
+  await f.until(() => f.route().includes('codigo') && readFileSync(f.file('app.txt'), 'utf8') === 'half done', approved)
+  assert.equal(f.crew('pause', 'flow').status, 0)
+  await approved.exited
+  f.unmark('hold-codigo')
+
+  // One of two launches is used, and codigo and docs still need two.
+  const numbers = /"codigo" necesita 2 lanzamientos[^]*queda 1 de 2/
+  const first = f.crew('resume', 'flow')
+  assert.equal(first.status, 1, first.stdout + first.stderr)
+  assert.equal(f.state().outcome.reason, 'flow-attempts-exhausted')
+  assert.match(f.state().outcome.message, numbers)
+  // What the interrupted worker left behind is not a person's correction.
+  const unchanged = f.crew('resume', 'flow')
+  assert.equal(unchanged.status, 1)
+  assert.match(unchanged.stderr, /no cambió/)
+  assert.match(unchanged.stderr, numbers)
   assert.deepEqual(f.route(), ['plan', 'codigo'])
+  assert.equal(f.checksRun(), 0)
+
+  writeFileSync(f.file('app.txt'), 'finished by a person')
+  const resumed = f.crew('resume', 'flow')
+  assert.equal(resumed.status, 0, resumed.stdout + resumed.stderr)
+  assert.equal(f.state().phase, 'review')
+  assert.deepEqual(f.route(), ['plan', 'codigo', 'revision'])
+  assert.equal(f.checksRun(), 1)
+  assert.equal(f.agents().at(-1).app, 'finished by a person')
 })
 
-test('a candidate changed during an interrupted review is not reviewed', async t => {
-  const f = await interrupted(t, 'revision')
-  writeFileSync(f.file('app.txt'), 'edited after the checks')
-  assert.equal(f.crew('resume', 'flow').status, 1)
-  assert.deepEqual(f.route(), ['plan', 'codigo', 'revision'])
-  assert.equal(f.state().phase, 'paused')
-})
+// The content alone is not enough: a rewritten file has to pass the checks again.
+for (const [name, content] of [['edited', 'edited after the checks'], ['restored', 'implemented']]) {
+  test('a candidate ' + name + ' during an interrupted review goes back to checks with no worker', async t => {
+    const f = await interrupted(t, 'revision')
+    writeFileSync(f.file('protected.txt'), 'edited by a person')
+    assert.match(f.crew('resume', 'flow').stderr, /Out of scope: protected\.txt/)
+    writeFileSync(f.file('protected.txt'), 'baseline')
+    if (name === 'restored') writeFileSync(f.file('app.txt'), 'something else')
+    writeFileSync(f.file('app.txt'), content)
+    const resumed = f.crew('resume', 'flow')
+    assert.equal(resumed.status, 0, resumed.stdout + resumed.stderr)
+    assert.equal(f.state().phase, 'review')
+    assert.deepEqual(f.route(), ['plan', 'codigo', 'revision', 'revision'])
+    assert.equal(f.checksRun(), 2)
+    assert.equal(f.agents().at(-1).app, content)
+  })
+}
 
 for (const target of ['codigo', 'controles', 'revision', 'arreglo']) {
   test('a kill after saving the transition to ' + target + ' neither skips nor repeats a stage', t => {
@@ -121,7 +166,7 @@ test('after a rejection only a corrected candidate goes on, through checks and r
   assert.deepEqual(f.state().flow.rejections, { revision: 1 })
 })
 
-publication.test('delivery publishes exactly the approved tree after two check rounds, and CI repair is refused', t => {
+publication.test('delivery publishes exactly the approved tree after two check rounds or a manual fix, and CI repair is refused', t => {
   const f = publication.fixture(t)
   const marker = f.json('marker', 'fail')
   // Fails only the first time, so the second round of checks approves the delivery.
@@ -144,4 +189,23 @@ if (fs.readFileSync(file, 'utf8').includes('fail')) { fs.writeFileSync(file, 'pa
   assert.equal(repair.status, 1)
   assert.match(repair.stderr, /workflow\.flow/)
   assert.equal(readFileSync(f.historyFile('flow'), 'utf8'), before)
+
+  // A rejection with nowhere to return pauses. A person corrects the worktree, and
+  // their content is what gets checked, reviewed and published, with no worker.
+  const manual = publication.fixture(t)
+  const corrected = [process.execPath, '-e', "if (require('fs').readFileSync('app.txt','utf8') !== 'corrected') process.exit(1)"]
+  const paused = manual.crew('run', manual.json('task.json', {
+    ...publication.task, checks: [corrected], delivery: publication.delivery,
+    workflow: { ...publication.task.workflow, maxAttempts: 2, flow: flow() },
+  }))
+  assert.equal(manual.state().outcome.reason, 'flow-rejected', paused.stdout + paused.stderr)
+  assert.equal(manual.state().delivery, undefined)
+  writeFileSync(join(manual.state().workspace.cwd, 'app.txt'), 'corrected')
+  const resumed = manual.crew('resume', 'flow')
+  assert.equal(resumed.status, 0, resumed.stdout + resumed.stderr)
+  const published = manual.state()
+  assert.equal(published.phase, 'review')
+  assert.equal(published.workerAttempts, 1)
+  assert.equal(manual.git('-C', manual.remote, 'rev-parse', published.delivery.pr.sha + '^{tree}'), published.outcome.candidate.tree)
+  assert.equal(manual.git('-C', manual.remote, 'show', 'refs/heads/crew/flow:app.txt'), 'corrected')
 })

@@ -32,7 +32,7 @@ function validateFields(value, name, fields) {
   }
 }
 
-export function resolveWorkflow(workflow) {
+export function resolveWorkflow(workflow, { pullRequest = false } = {}) {
   validateFields(workflow, 'workflow', ['criteria', 'mode', 'worker', 'maxAttempts', 'blocks', 'flow'])
   const { criteria, mode = 'supervised', worker = {}, maxAttempts = 2 } = workflow
   if (!Array.isArray(criteria) || !criteria.length ||
@@ -49,7 +49,7 @@ export function resolveWorkflow(workflow) {
   const agent = resolveAgent(worker, true)
   const policy = networkPolicy(agent.provider, worker.network, 'workflow.worker.network')
   const flow = workflow.flow === undefined ? undefined : resolveFlow(workflow.flow, {
-    mode, maxAttempts, blocks: workflow.blocks, worker: { ...agent, network: worker.network },
+    mode, maxAttempts, blocks: workflow.blocks, worker: { ...agent, network: worker.network }, pullRequest,
   })
   return {
     criteria: criteria.map(criterion => criterion.trim()),

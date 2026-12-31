@@ -22,12 +22,28 @@ export const example = () => ({
   ],
 })
 
+// The flow of the specification that validates an existing pull request.
+export const validation = () => ({
+  name: 'validar-pr',
+  stages: [
+    { id: 'controles', type: 'checks', onRejected: 'plan-arreglo', maxReturns: 2 },
+    { id: 'revision', type: 'review', onRejected: 'plan-arreglo', maxReturns: 2 },
+    { id: 'plan-arreglo', type: 'plan', when: 'rejected', next: 'arreglo' },
+    { id: 'arreglo', type: 'work', when: 'rejected', next: 'controles' },
+  ],
+})
+
+export const pullRequestPolicy = () => ({
+  repository: 'owner/repo', push: true, commitTitle: 'Feature {ticket}: Address review findings',
+  criteria: ['The change does what the pull request describes.'],
+})
+
 export const stage = (flow, id) => flow.stages.find(item => item.id === id)
 
 // What each simulated agent does is read from script.json:
 // work[stage] lists what each visit writes to app.txt (null writes nothing),
 // or [file, content]; review lists the verdicts. The last value repeats.
-const agent = String.raw`
+export const agent = String.raw`
 const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs')
 const dir = process.env.FLOW_TEST
 const args = process.argv.slice(2)
@@ -68,7 +84,7 @@ process.stdin.on('end', async () => {
 `
 
 // A check fails while app.txt says broken, and waits while hold-check exists.
-const check = String.raw`
+export const check = String.raw`
 const { appendFileSync, existsSync, readFileSync } = require('node:fs')
 const dir = process.env.FLOW_TEST
 appendFileSync(dir + '/checks.log', 'x')
@@ -139,6 +155,11 @@ export function flowFixture(t) {
       return child
     },
     state: () => JSON.parse(readFileSync(join(runs, 'flow', 'state.json'), 'utf8')),
+    tamper(change) {
+      const state = f.state()
+      change(state)
+      writeFileSync(join(runs, 'flow', 'state.json'), JSON.stringify(state))
+    },
     events: () => lines(join(runs, 'flow.jsonl')),
     agents: () => lines(join(temp, 'agents.log')),
     route: () => f.agents().map(item => item.stage),

@@ -12,6 +12,7 @@ import { resolveWorkflow } from './workflow.js'
 import { describeFlow } from './flow.js'
 import { stopOrphan } from './process-group.js'
 import { publicationStatus } from './publication.js'
+import { pullRequestContract, readPullRequest } from './pull-request.js'
 import { runState, validateId, withRunBase } from './run-state.js'
 import { recoverRuns, startRun } from './supervisor.js'
 
@@ -34,7 +35,9 @@ export function readRequestPolicy(path, { allowAuto = false } = {}) {
   // MCP and plain CLI requests always require human approval.
   if (!allowAuto || policy.workflow.mode !== 'auto') policy.workflow.mode = 'supervised'
   // A flow that is valid as auto can lack the plan that the approval needs.
-  if (policy.workflow.flow) resolveWorkflow({ ...policy.workflow, criteria: ['Pedido'] })
+  if (policy.workflow.flow) {
+    resolveWorkflow({ ...policy.workflow, criteria: ['Pedido'] }, { pullRequest: !!policy.pullRequest })
+  }
   return policy
 }
 
@@ -96,7 +99,9 @@ async function requestStatus(directory, id) {
   const requests = requestDirectory(directory)
   const request = runState(requests, id).read()
   const run = ownRun(directory, id, request)
-  if (run) return publicationStatus(run)?.status ?? run.phase
+  // A published fix of a pull request is as finished as a reviewed change.
+  const publication = publicationStatus(run)?.status
+  if (run) return publication === undefined || publication === 'published' ? run.phase : publication
   const { phase } = request ?? {}
   if (phase !== 'scoping' && phase !== 'starting') return phase
   return await ownerIsLive(requests, id) ? phase : 'interrupted'
@@ -111,19 +116,69 @@ async function requireCapacity(directory) {
   }
 }
 
+// An ID is free when no run and no branch use it. A dead request can leave a worktree.
+async function claimRequest(directory, root, id, store) {
+  if (runState(directory, id).read() || hasEvents(directory, id) || git(root, 'branch', '--list', 'crew/' + id)) {
+    throw new Error('Pedido: el ID ya existe. Elegí otro.')
+  }
+  const previous = store.read()
+  if (previous?.group) await stopOrphan(previous.group)
+  if (previous?.cwd && !removeWorktree(root, previous.cwd)) {
+    throw new Error('Pedido: Git no pudo quitar el worktree anterior: ' + previous.cwd)
+  }
+}
+
+async function startRequestedRun({ directory, root, store, state, task, agent, pullRequest }) {
+  try {
+    return await withRunBase(directory, state.id, state.base, () => startRun({ directory, root, task, agent, pullRequest }))
+  } catch (error) {
+    if (!runState(directory, state.id).read()) store.save({ ...state, phase: 'failed', reason: error.message })
+    throw error
+  }
+}
+
+// A request to validate an existing pull request. Nothing proposes a scope: the
+// pull request says which files changed and the policy which can be edited.
+export async function startPullRequest({ directory, root, policy, id, number, agent, onAccepted = () => {} }) {
+  validateId(id)
+  if (!policy.pullRequest) throw new Error('Pedido: la política no define task.pullRequest')
+  if (!Number.isSafeInteger(number) || number < 1) throw new Error('Pedido: --pull-request requiere el número del PR')
+  const store = runState(requestDirectory(directory), id)
+  return store.withOwner(async () => {
+    await claimRequest(directory, root, id, store)
+    const state = {
+      id, goal: 'Validar el PR #' + number + ' de ' + policy.pullRequest.repository, pullRequest: { number },
+      cwd: null, phase: 'starting', time: new Date().toISOString(), group: null,
+    }
+    let task
+    try {
+      store.save(state)
+      await requireCapacity(directory)
+      onAccepted()
+      const source = readPullRequest(root, policy.pullRequest, number)
+      const title = 'PR #' + number + ': ' + Array.from(source.title.replace(/\s+/g, ' ')).slice(0, 100).join('')
+      task = pullRequestContract({ root, policy, id, title: taskTitle({ title, goal: state.goal }), source })
+      Object.assign(state, {
+        base: source.head, title, files: task.files, criteria: task.workflow.criteria,
+        pullRequest: { number, url: source.url, head: source.head },
+      })
+    } catch (error) {
+      Object.assign(state, { phase: 'failed', reason: error.message })
+      throw error
+    } finally {
+      store.save(state)
+    }
+    return startRequestedRun({ directory, root, store, state, task, agent, pullRequest: true })
+  }, { wait: false, execution: true })
+}
+
 export async function startRequest({ directory, root, policy, id, goal, agent, onAccepted = () => {} }) {
   validateId(id)
+  if (policy.pullRequest) throw new Error('Pedido: esta política valida PR existentes; usá --pull-request <número>')
   goal = validateGoal(goal)
   const store = runState(requestDirectory(directory), id)
   return store.withOwner(async () => {
-    if (runState(directory, id).read() || hasEvents(directory, id) || git(root, 'branch', '--list', 'crew/' + id)) {
-      throw new Error('Pedido: el ID ya existe. Elegí otro.')
-    }
-    const previous = store.read()
-    if (previous?.group) await stopOrphan(previous.group)
-    if (previous?.cwd && !removeWorktree(root, previous.cwd)) {
-      throw new Error('Pedido: Git no pudo quitar el worktree anterior: ' + previous.cwd)
-    }
+    await claimRequest(directory, root, id, store)
     const base = git(root, 'rev-parse', '--verify', 'HEAD^{commit}')
     const cwd = join(realpathSync(tmpdir()), 'crew-request-' + id + '-' + randomUUID())
     const state = { id, goal, base, cwd, phase: 'scoping', time: new Date().toISOString(), group: null }
@@ -177,20 +232,28 @@ export async function startRequest({ directory, root, policy, id, goal, agent, o
       state.group = null
       store.save(state)
     }
-    try {
-      return await withRunBase(directory, id, base, () => startRun({ directory, root, task, agent }))
-    } catch (error) {
-      if (!runState(directory, id).read()) store.save({ ...state, phase: 'failed', reason: error.message })
-      throw error
-    }
+    return startRequestedRun({ directory, root, store, state, task, agent })
   }, { wait: false, execution: true })
 }
 
 // Whoever approves a plan also sees the stages that will run after it.
 function shownPlan(run) {
-  const flow = run?.task?.workflow?.flow
+  const { flow, maxAttempts } = run?.task?.workflow ?? {}
   if (!run?.plan) return null
-  return flow ? run.plan + '\n\n' + describeFlow(flow) : run.plan
+  if (!flow) return run.plan
+  // A code block keeps every instruction as written where the plan is rendered as Markdown.
+  const route = describeFlow(flow, maxAttempts)
+  const fence = '~'.repeat(Math.max(3, ...(route.match(/~+/g) ?? []).map(run => run.length + 1)))
+  return [run.plan, '', fence, route, fence].join('\n')
+}
+
+// Which commit of a pull request is known to be good, and whether Crew wrote it.
+function validation(run) {
+  if (run?.phase !== 'review') return { validated: null, pushed: false }
+  // Without fixes the head itself passed. Unpublished fixes are not a commit yet.
+  if (!run.outcome.candidate.tree) return { validated: run.task.pullRequest.source.head, pushed: false }
+  const pushed = run.publication?.stage === 'published'
+  return { validated: pushed ? run.pullRequestDelivery.sha : null, pushed }
 }
 
 export async function readRequests(directory, id) {
@@ -209,8 +272,14 @@ export async function readRequests(directory, id) {
     rows.push({
       task: name, status, title: request.title ?? null, time: request.time,
       stage: checkpoint?.stage ?? null, attempt: run?.workerAttempts ?? null,
-      reason: run?.outcome?.reason ?? run?.outcome?.message ?? request.reason ?? null,
+      // Fixes that could not reach the pull request branch say why.
+      reason: (request.pullRequest && status === 'blocked' && publicationStatus(run)?.reason) ||
+        (run?.outcome?.reason ?? run?.outcome?.message ?? request.reason ?? null),
       pr: publicationStatus(run)?.url ?? null,
+      ...(request.pullRequest && { pullRequest: { ...request.pullRequest } }),
+      ...(id !== undefined && request.pullRequest && {
+        pullRequest: { ...request.pullRequest, ...validation(run) },
+      }),
       ...(id !== undefined && {
         goal: request.goal, files: request.files ?? null, criteria: request.criteria ?? null, plan: shownPlan(run),
       }),

@@ -146,6 +146,52 @@ Limits: with a strict policy, the stage supplies only the `summary` and `tests` 
 
 The Factory CLI, tests and documentation live in [`factory/`](../factory/README.md). The Framework release packages the CLI directly from this repository. Run `npm run test:factory` for Factory tests or `npm --prefix factory run package -- <directory>` from a clean checkout to build the standalone Factory CLI.
 
+### Validating an existing pull request
+
+A Factory stage can check an open pull request instead of writing a new change, and fix only what the checks or the review reject. It has its own trusted policy, `pullRequest`, beside `task`: in each `repositories` entry of an Etendo workspace, or at the top level of `.crew/factory.json` in a single-repository project.
+
+```json
+{
+  "repositories": {
+    "schema-forge": {
+      "task": { "scope": {"allow":["src/**"]}, "checks": [["npm","test"]] },
+      "pullRequest": {
+        "task": {
+          "scope": {"allow":["src/**"], "protected":["package-lock.json"]},
+          "checks": [["npm","ci","--prefer-offline"], ["npm","test"]],
+          "pullRequest": {
+            "repository": "owner/repo",
+            "push": true,
+            "commitTitle": "Feature {ticket}: Address review findings",
+            "criteria": ["The change does what the pull request describes."]
+          },
+          "workflow": {
+            "maxAttempts": 3,
+            "flow": {
+              "name": "validate-pr",
+              "stages": [
+                {"id":"checks","type":"checks","onRejected":"fix-plan","maxReturns":2},
+                {"id":"review","type":"review","onRejected":"fix-plan","maxReturns":2},
+                {"id":"fix-plan","type":"plan","when":"rejected","next":"fix"},
+                {"id":"fix","type":"work","when":"rejected","next":"checks"}
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+`crew start ETP-1234 --repo schema-forge --flow validate --pull-request 12` pins the number to the run. The flow, chosen with `--flow` or `defaultFlow`, must have exactly one stage, with `"engine":"factory"`: any other stage would run on the ticket directory, without the pull request, and could publish from it. The ticket requirements are optional here: the title and description of the pull request reach the roles as reference. A run of the ticket that already exists and validates something else is refused.
+
+With `"push": true`, Crew refuses a pull request whose branch is `main`, `master`, the default branch, protected on GitHub, or listed in `pullRequest.protectedBranches` (exact names or a trailing `/*`, such as `["develop","epic/*"]`), and one whose protection it cannot read. It checks again right before the push. With `"push": false` those pull requests are still validated. `push`, the source rules and what gets published are described in [existing pull requests](../factory/README.md#validar-un-pr-existente).
+
+The stage does not read, change or require a clean ticket directory: Factory works from the head of the pull request in its own worktree. Until a worker starts, that worktree must stay exactly at that head; if a check or a hand edit changed it, the run pauses with the files and the folder to clean before **Reanudar**. A pull request that passes ends without a plan, a worker or a commit. Otherwise the run shows **Por aprobar** with the plan of the fixes, and the page offers **Aprobar plan**, **Rechazar** and **Pausar** as usual. A `ticketOverrides` entry with `"planApproval": "automatic"` also applies here: with `push: true`, approved fixes are then published without a person.
+
+The stage ends with «PR #N validado sin cambios» or «PR #N corregido y publicado». It blocks, with the reason, in every other case: the pull request is closed, from a fork or conflicting; its branch moved while it was validated; the fixes cannot be published; or `push` is off and there are fixes, which stay in the Factory worktree (`crew patch <id>` from the repository).
+
 ## Waiting for a pull request check
 
 A stage can finish its turn while a named check runs on GitHub. Use the exact repository, PR number, current PR head and check name. End the successful turn with exactly these two standalone lines, replacing the example values with the actual check details. Approval and stage evidence are supplied in separate turns.

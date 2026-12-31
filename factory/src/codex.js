@@ -1,7 +1,7 @@
 import { parseReview, reviewPrompt } from './review.js'
 import { recordUsage } from './usage.js'
 import { readOnlyRole } from './workflow.js'
-import { architectureContext, repositoryInstructions, runAgentProcess, roleInstructions, stageContext, taskBrief, taskContext, taskPrompt, testStrategy } from './agent-process.js'
+import { architectureContext, repositoryInstructions, runAgentProcess, roleInstructions, sourceContext, stageContext, taskBrief, taskContext, taskPrompt, testStrategy } from './agent-process.js'
 
 export const validSessionId = id => typeof id === 'string' &&
   /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)
@@ -98,6 +98,9 @@ export function planningPrompt(task) {
     ...architectureContext(task.architecture),
     ...taskContext(task.context),
     ...(task.steering?.length ? ['Operator instructions:', ...task.steering] : []),
+    ...sourceContext(task),
+    ...(task.checkFeedback ? ['Plan the fix for this failed check:', JSON.stringify(task.checkFeedback)] : []),
+    ...(task.reviewFeedback ? ['Plan the fix for these review findings:', JSON.stringify(task.reviewFeedback)] : []),
     taskBrief(task),
   ].join('\n')
 }
@@ -191,5 +194,6 @@ export async function reviewWithCodex({ cwd, task, checked, control, log }) {
     },
   })
   if (!completed) throw new Error('Codex finalizó sin confirmar la revisión')
-  return parseReview(response, task.files)
+  // With a pull request, a finding can name any file that it changed.
+  return parseReview(response, task.pullRequest?.source.files ?? task.files)
 }
