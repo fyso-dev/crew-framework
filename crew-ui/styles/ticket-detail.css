@@ -137,7 +137,7 @@ main:has(> #progress:not([hidden])) #ticket-actions { grid-area:1 / 2; }
 .branch-diff, .branch-diff-content { display:grid; gap:12px; min-width:0; }
 .branch-diff-toolbar { display:flex; flex-wrap:wrap; gap:10px 20px; align-items:end; padding:12px 14px; border:1px solid var(--fy-line); border-radius:var(--fy-r4); background:var(--fy-bg); }
 .branch-diff-toolbar label { display:grid; gap:4px; min-width:0; color:var(--fy-mute); font-size:12px; font-weight:600; }
-.branch-diff-toolbar select { max-width:100%; min-height:32px; color:var(--fy-text); }
+.branch-diff-toolbar select { max-width:100%; min-height:var(--fy-control); }
 .branch-diff-modes { display:inline-flex; max-width:100%; padding:2px; border:1px solid var(--fy-line); border-radius:var(--fy-r2); background:var(--fy-surface); }
 .branch-diff-mode { padding:5px 10px; border:0; border-radius:var(--fy-r1); background:transparent; color:var(--fy-mute); font:inherit; font-size:13px; cursor:pointer; }
 .branch-diff-mode[aria-pressed=true] { background:var(--fy-accent-tint); color:var(--fy-accent-hover); font-weight:600; }
