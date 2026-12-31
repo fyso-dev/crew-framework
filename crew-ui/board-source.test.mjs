@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {diffBoardItems, fetchBoardItems} from './board-source.mjs'
+import {diffBoardItems, fetchBoardItems, fetchDeliveryPullRequest} from './board-source.mjs'
 
 const at = '2026-12-01T12:00:00Z'
 const later = '2026-12-02T12:00:00Z'
@@ -44,7 +44,7 @@ function pr(number, overrides = {}) {
 
 function read(pages, options = {}) {
   const calls = []
-  return {calls, items:fetchBoardItems({workspace, config:{...config, ...options.config}, runGraphql:async request => {
+  return {calls, items:fetchBoardItems({workspace, config:{...config, ...options.config}, ...options.fetch, runGraphql:async request => {
     calls.push(request)
     const {query, variables} = request
     if (query.includes('CrewBoardPage')) return pages[calls.filter(call => call.query.includes('CrewBoardPage')).length - 1]
@@ -93,6 +93,31 @@ test('reads filtered pages and batches closing, project and mirror PR references
   assert.equal(pullItem.prs[0].linkVerified, true)
   assert.deepEqual(mirrorItem.prs.map(pr => [pr.number,pr.linkVerified]),[[11,false]])
   assert.ok(!Object.hasOwn(result, 'body'))
+})
+
+test('closed cards and a status filter are opt-in, and positions follow the board across pages', async () => {
+  const pages = () => [page([row('z', {state:'CLOSED'})], 'next', 3),
+    page([row('a', {type:'PullRequest', number:10, state:'MERGED'}), row('m')], null, 3)]
+  const open = read(pages())
+  assert.deepEqual((await open.items).map(item => [item.id, item.position]), [['m', 2]])
+  assert.equal(open.calls[0].variables.filter, 'is:open assignee:owner')
+  const all = read(pages(), {fetch:{includeClosed:true, statuses:['Requiere humano', 'Completado']}})
+  assert.deepEqual((await all.items).map(item => [item.id, item.state, item.position]), [['m', 'OPEN', 2], ['z', 'CLOSED', 0]])
+  assert.deepEqual(all.calls.slice(0, 2).map(call => call.variables.filter),
+    Array(2).fill('assignee:owner status:"Requiere humano","Completado"'))
+  for (const statuses of [['Done" is:open'], ['a\nb'], []])
+    await assert.rejects(read(pages(), {fetch:{statuses}}).items, /invalid status names/)
+})
+
+test('a single pull request reports its title and whether it comes from a fork', async () => {
+  const reference = {repo, number:10, key:repo + '#10'}
+  for (const [isCrossRepository, expected] of [[false, false], [true, true], [undefined, true]]) {
+    const result = await fetchDeliveryPullRequest({workspace, reference, runGraphql:async ({query}) => {
+      assert.match(query, /title isCrossRepository/)
+      return {data:{r0:{pullRequest:{...pr(10), headRefName:'feature/ETP-1', title:'ETP-1 Fix', isCrossRepository}}}}
+    }})
+    assert.deepEqual([result.title, result.headBranch, result.crossRepository], ['ETP-1 Fix', 'feature/ETP-1', expected])
+  }
 })
 
 test('uses body keys only after field and title, and leaves ambiguous keys unassigned', async () => {

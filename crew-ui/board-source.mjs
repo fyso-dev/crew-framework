@@ -110,6 +110,14 @@ function cleanConfig(config) {
   return {owner, number, assignee, statusField, ticketField, prField, ticketKey}
 }
 
+// A quote would end the value and widen the server filter.
+function statusFilter(statuses) {
+  if (statuses === undefined) return null
+  requireThat(Array.isArray(statuses) && statuses.length > 0 && statuses.every(name =>
+    typeof name === 'string' && name && !/["\x00-\x1f\x7f]/.test(name)), 'invalid status names')
+  return 'status:' + statuses.map(name => `"${name}"`).join(',')
+}
+
 async function ghGraphql({workspace, query, variables, timeout}) {
   const args = ['api', 'graphql', '--hostname', 'github.com', '-f', 'query=' + query]
   for (const [key, value] of Object.entries(variables)) {
@@ -257,7 +265,7 @@ async function normalizeRow(row, config, request) {
   if (content?.__typename === 'DraftIssue') return null
   requireThat(['Issue', 'PullRequest'].includes(content?.__typename) && ['OPEN', 'CLOSED', 'MERGED'].includes(content.state),
     'inaccessible project content')
-  if (content.state !== 'OPEN') return null
+  if (content.state !== 'OPEN' && !(config.includeClosed && content.state === 'CLOSED')) return null
   const assignees = completeNodes(content.assignees, 'incomplete assignee connection').map(user => {
     requireThat(typeof user?.login === 'string' && loginPattern.test(user.login), 'inaccessible assignee')
     return user.login.toLowerCase()
@@ -323,7 +331,7 @@ async function pullRequests(refs, request, includeMergeState = false) {
       variables['number' + i] = ref.number
       params.push(`$owner${i}:String!, $name${i}:String!, $number${i}:Int!`)
       return `r${i}:repository(owner:$owner${i}, name:$name${i}) {
-        pullRequest(number:$number${i}) { ${pullRequestFields} ${includeMergeState ? 'mergeStateStatus headRefName' : ''} }
+        pullRequest(number:$number${i}) { ${pullRequestFields} ${includeMergeState ? 'mergeStateStatus headRefName title isCrossRepository' : ''} }
       }`
     })
     const data = await request(`query CrewBoardPullRequests(${params.join(', ')}) { ${selections.join('\n')} }`, variables)
@@ -333,6 +341,9 @@ async function pullRequests(refs, request, includeMergeState = false) {
       if (includeMergeState) {
         pr.mergeState = raw.mergeStateStatus ?? null
         pr.headBranch = typeof raw.headRefName === 'string' ? raw.headRefName : null
+        pr.title = typeof raw.title === 'string' ? raw.title : null
+        // Unknown counts as a fork.
+        pr.crossRepository = raw.isCrossRepository !== false
       }
       result.set(ref.key, pr)
     })
@@ -346,11 +357,13 @@ export async function fetchDeliveryPullRequest({workspace, reference, timeout, r
   return (await pullRequests([reference], request, true)).get(reference.key)
 }
 
-export async function fetchBoardItems({workspace, config, runGraphql = ghGraphql}) {
+export async function fetchBoardItems({workspace, config, runGraphql = ghGraphql, includeClosed = false, statuses}) {
   requireThat(typeof workspace === 'string' && isAbsolute(workspace) && typeof runGraphql === 'function',
     'absolute workspace and GraphQL reader required')
-  const settings = cleanConfig(config)
+  const settings = {...cleanConfig(config), includeClosed}
   const {owner, number, assignee, statusField, ticketField, prField} = settings
+  const filter = [includeClosed ? null : 'is:open', `assignee:${assignee}`, statusFilter(statuses)]
+    .filter(Boolean).join(' ')
   const readTicket = ticketField !== undefined
   const verifyPrField = config.prField !== undefined
   const request = requestReader(workspace, runGraphql)
@@ -361,7 +374,7 @@ export async function fetchBoardItems({workspace, config, runGraphql = ghGraphql
   let projectId
   let totalCount
   for (;;) {
-    const data = await request(projectQuery, {owner, number, filter:`is:open assignee:${assignee}`, after,
+    const data = await request(projectQuery, {owner, number, filter, after,
       statusField, ticketField:ticketField ?? 'Title', readTicket, prField, verifyPrField})
     const subject = data.repositoryOwner
     const project = subject?.projectV2
@@ -391,7 +404,8 @@ export async function fetchBoardItems({workspace, config, runGraphql = ghGraphql
         'inaccessible or duplicate project item')
       seen.add(row.id)
       const item = await normalizeRow(row, settings, request)
-      if (item) items.push(item)
+      // The result is sorted by id below, so the board order travels with each item.
+      if (item) items.push({...item, position:seen.size - 1})
     }
     if (!project.items.pageInfo.hasNextPage) break
     after = project.items.pageInfo.endCursor
