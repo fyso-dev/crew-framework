@@ -374,6 +374,37 @@ async function pullRequests(refs, request, includeMergeState = false) {
 }
 
 // Use one GitHub request per PR so incomplete GraphQL data affects only that PR.
+const openPullsQuery = `query CrewOpenPulls($owner:String!, $name:String!, $after:String) {
+  repository(owner:$owner, name:$name) {
+    pullRequests(states:OPEN, first:100, after:$after) {
+      pageInfo { hasNextPage endCursor }
+      nodes { number url title headRefName }
+    }
+  }
+}`
+
+/** Every open pull request of a repository, as {number, url, title, head}. An incomplete listing fails. */
+export async function fetchOpenPullRequests({workspace, repo, runGraphql = ghGraphql}) {
+  const identity = repoIdentity(repo)
+  requireThat(identity, 'invalid repository')
+  const request = requestReader(workspace, runGraphql)
+  const detail = 'incomplete list of open pull requests of ' + repo
+  const pulls = [], cursors = new Set()
+  let after = null
+  for (;;) {
+    const connection = (await request(openPullsQuery, {...identity, after})).repository?.pullRequests
+    const rows = listNodes(connection, detail)
+    for (const pr of rows) {
+      requireThat(pullReference(pr?.url) && typeof pr.title === 'string' && typeof pr.headRefName === 'string', detail)
+      pulls.push({number:pr.number, url:pr.url, title:pr.title, head:pr.headRefName})
+    }
+    if (!connection.pageInfo.hasNextPage) return pulls
+    after = connection.pageInfo.endCursor
+    requireThat(rows.length > 0 && typeof after === 'string' && after && !cursors.has(after), detail)
+    cursors.add(after)
+  }
+}
+
 export async function fetchDeliveryPullRequest({workspace, reference, timeout, runGraphql = ghGraphql}) {
   const request = async (query, variables) => graphqlData(await runGraphql({workspace, query, variables, timeout}))
   return (await pullRequests([reference], request, true)).get(reference.key)

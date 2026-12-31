@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {diffBoardItems, fetchBoardItems, fetchDeliveryPullRequest} from './board-source.mjs'
+import {diffBoardItems, fetchBoardItems, fetchDeliveryPullRequest, fetchOpenPullRequests} from './board-source.mjs'
 
 const at = '2026-12-01T12:00:00Z'
 const later = '2026-12-02T12:00:00Z'
@@ -236,4 +236,19 @@ test('a moving base branch changes evidence without a new PR head and a deleted 
     state:'MERGED', mergedAt:later, mergeCommit:{oid:nextBase}, baseRef:{target:{oid:base}}
   })}).items
   assert.deepEqual(diffBoardItems([merged],mergedWithBase).unchanged,['base-change'])
+})
+
+test('open pull requests are listed across pages, and a listing that is not whole fails', async () => {
+  const pull = number => ({number,url:`https://github.com/owner/repo/pull/${number}`,title:'T' + number,headRefName:'h'})
+  const page = (nodes, next) => ({data:{repository:{pullRequests:{nodes,
+    pageInfo:{hasNextPage:Boolean(next),endCursor:next ?? null}}}}})
+  const list = (...answers) => fetchOpenPullRequests({workspace:'/tmp',repo:'owner/repo',
+    runGraphql:async ({variables}) => { assert.equal(variables.name,'repo'); return answers.shift() }})
+  const pulls = await list(page([pull(1)],'next'),page([pull(2)]))
+  assert.deepEqual(pulls.map(item => [item.number,item.title,item.head]),[[1,'T1','h'],[2,'T2','h']])
+  for (const [name,...answers] of [['no access',{data:{repository:null}}],
+    ['refused field',{data:{repository:null},errors:[{path:['repository']}]}],
+    ['hidden entry',page([null])],
+    ['lost page',page([pull(1)],'next'),page([],'next')]])
+    await assert.rejects(list(...answers),/GitHub board source/,name)
 })

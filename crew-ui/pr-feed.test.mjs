@@ -43,6 +43,7 @@ async function workspace(t) {
   await writeFile(join(state,'agents','developer.md'),'# Developer')
   await writeFile(join(state,'flows.json'),JSON.stringify(flows))
   await writeFile(join(state,'factory.json'),JSON.stringify(factory))
+  await writeFile(join(state,'repositories.json'),JSON.stringify({repositories:[{repo,path:'schema-forge',base:'main'}]}))
   return {root,state}
 }
 
@@ -53,7 +54,8 @@ async function worktreeCommand(root) {
     'if test -e broken; then mkdir -p "worktrees/$1"; exit 1; fi\n' +
     'if test -e "broken-$1"; then exit 1; fi\n' +
     'for repo in "worktrees/$1" "worktrees/$1/schema-forge"; do\n  mkdir -p "$repo"\n  git -C "$repo" init -q\n' +
-    '  git -C "$repo" -c user.name=Test -c user.email=test@example.invalid commit --allow-empty -qm Baseline\ndone\n',
+    '  git -C "$repo" -c user.name=Test -c user.email=test@example.invalid commit --allow-empty -qm Baseline\n' +
+    '  git -C "$repo" update-ref refs/remotes/origin/main HEAD\ndone\n',
     {mode:0o700})
 }
 
@@ -461,6 +463,7 @@ test('the queue starts listed tickets one at a time, waits for a person, moves p
     {ticket:'ETP-7'},{ticket:'ETP-8'}])
   const prompts = []
   const pass = (extra = {}) => runFeed({workspace:root,state,...source,notify:() => true,freeBytes:() => 6 * 1024 ** 3,
+    readOpenPulls:async () => [],
     start:input => { prompts.push([input.ticket,input.prompt]); return startEtendoTicket(input) },...extra})
   const path = ticket => join(state,'flows',ticket + '.json')
   const run = async ticket => JSON.parse(await readFile(path(ticket),'utf8'))
@@ -498,7 +501,7 @@ test('the queue starts listed tickets one at a time, waits for a person, moves p
   assert.deepEqual((await full()).news,[])
   assert.deepEqual(await attempts(),[])
 
-  // A start that fails on the way is told once and does not hold the queue.
+  // A start that fails without leaving a worktree is told once, and the ticket goes after the others.
   const failed = await pass()
   assert.deepEqual([failed.result,failed.ticket],['failed','ETP-10'])
   assert.match(failed.news.join(),/no se pudo iniciar la tarea ETP-10: bin\/worktree failed/)
@@ -525,22 +528,100 @@ test('the queue starts listed tickets one at a time, waits for a person, moves p
   assert.deepEqual([resumed.result,resumed.ticket,resumed.settled.outcome],['in-progress','ETP-7','completed'])
   assert.deepEqual(resumed.news,['Tarea ETP-8 terminada: revisa el resultado en Crew.'])
   await change('ETP-7',{status:'completed'})
+  // The one that never ran is still due. A failure that leaves a partial worktree holds everything, pull requests too.
+  await rm(join(root,'broken-ETP-10'))
+  await writeFile(join(root,'broken'),'')
+  const held = await pass()
+  assert.deepEqual([held.result,held.ticket,held.settled.outcome],['failed','ETP-10','completed'])
+  source.board.push(...github([{prs:[{number:70}]}]).board.map(item => ({...item,id:'card-70'})))
+  const waits = await pass()
+  assert.deepEqual([waits.result,waits.ticket,waits.news],['needs-person','ETP-10',[]])
+  source.board.pop()
+  assert.deepEqual(await attempts(),['ETP-10','ETP-7','ETP-8','ETP-10'])
+  // A person finished that worktree: the ticket starts, as it was never started.
+  await rm(join(root,'broken'))
+  await exec(join(root,'bin','worktree'),['ETP-10'],{cwd:root})
+  assert.deepEqual([(await pass()).ticket,(await stored(state)).stuck],['ETP-10',undefined])
+  await change('ETP-10',{status:'completed'})
+
   const drained = await pass()
   assert.deepEqual([drained.result,drained.settled.outcome],['nothing','completed'])
   assert.match(describeFeed(drained).join('\n'),/tareas de la cola/)
   assert.match(drained.skipped.find(item => item.ticket === 'ETP-10').reason,/la cola ya la inició/)
   assert.deepEqual((await pass()).news,[])
-  assert.deepEqual(await attempts(),['ETP-10','ETP-7','ETP-8'],'each ticket once, and only listed ones')
   assert.equal(await readFile(path('ETP-2'),'utf8'),own)
 
-  // A run that another start made meanwhile is not taken over.
+  // A run that was there before is not taken over. One that this start wrote before failing is followed.
   await rm(join(state,'pr-feed','state.json'))
   await writeFile(join(state,'pr-feed.json'),
     JSON.stringify({...settings,tickets:{flow:'validate',queue:[queued('ETP-4')]}}))
   source.board[3].prs = []
-  const raced = await pass({start:async () => ({existing:true,dagu:{runId:'other'},createdAt:'2026-12-01'})})
+  const written = createdAt => async input => {
+    input.onWorktree()
+    return {existing:true,factoryRepository:'schema-forge',dagu:{runId:'other'},createdAt:createdAt()}
+  }
+  const raced = await pass({start:written(() => '2000-01-01T00:00:00.000Z')})
   assert.deepEqual([raced.result,raced.refused[0].ticket],['refused','ETP-4'])
   assert.match(raced.news[0],/^1 tarea no se pudo iniciar/)
-  const {active,tickets} = await stored(state)
-  assert.deepEqual([active,tickets],[null,undefined])
+  const {active,tickets,stuck} = await stored(state)
+  assert.deepEqual([active,tickets,stuck],[null,undefined,undefined])
+  assert.equal((await pass({start:written(() => new Date().toISOString())})).result,'started')
+  assert.equal((await stored(state)).active.ticket,'ETP-4')
+})
+
+test('a queued ticket with work or an open pull request of its own is not started', async t => {
+  const {root,state} = await workspace(t)
+  await worktreeCommand(root)
+  const tickets = [11,12,13,14,15,16,17,19,18].map(number => 'ETP-' + number)
+  // ETP-19 works in core, whose checkout holds the other ones and the settings Crew writes.
+  const core = 'etendo-ai/etendo_core'
+  await writeFile(join(state,'factory.json'),
+    JSON.stringify({repositories:{...factory.repositories,core:{task}}}))
+  await writeFile(join(state,'repositories.json'),JSON.stringify({repositories:[
+    {repo,path:'schema-forge',base:'main'},{repo:core,path:'.',base:'main'}]}))
+  await writeFile(join(state,'pr-feed.json'),JSON.stringify({...settings,tickets:{flow:'validate',
+    queue:tickets.map(ticket => ({...queued(ticket),...(ticket === 'ETP-19' ? {repository:'core'} : {})}))}}))
+  await mkdir(join(state,'pr-feed','briefs'),{recursive:true})
+  for (const ticket of tickets) await writeFile(join(root,queued(ticket).brief),'Build it')
+  const source = github(tickets.map(ticket => ({ticket})))
+  const checkout = ticket => join(root,'worktrees',ticket,'schema-forge')
+  const git = (ticket, ...args) => exec('git',['-C',checkout(ticket),'-c','user.name=Test',
+    '-c','user.email=test@example.invalid',...args])
+  const commit = ticket => git(ticket,'commit','--allow-empty','-qm','By hand')
+  for (const ticket of [...tickets.slice(0,4),'ETP-19']) await exec(join(root,'bin','worktree'),[ticket],{cwd:root})
+  await mkdir(join(root,'worktrees','ETP-19','.claude'))
+  await writeFile(join(root,'worktrees','ETP-19','.claude','settings.local.json'),'{}')
+  await writeFile(join(checkout('ETP-11'),'notes.txt'),'Half way')
+  await commit('ETP-12')
+  // The commit stays on the ticket branch while the checkout is elsewhere.
+  await git('ETP-13','checkout','-qb','feature/ETP-13')
+  await commit('ETP-13')
+  await git('ETP-13','checkout','-q','--detach','refs/remotes/origin/main')
+  await git('ETP-14','update-ref','-d','refs/remotes/origin/main')
+  await mkdir(join(root,'worktrees','ETP-15'),{recursive:true})
+  await rm(join(root,'attempts'))
+  // Numbers that only look alike say nothing about a ticket.
+  const open = [{head:'feature/ETP-16',title:'Change'},{head:'fix',title:'Revert etp-17 and ETP-99'},
+    {head:'feature/ETP-180',title:'ETP-180: other'}].map((pull,index) => ({...pull,url:url(index + 1)}))
+  const asked = [], started = []
+  const pass = (extra = {}) => runFeed({workspace:root,state,...source,notify:() => true,
+    readOpenPulls:async name => { asked.push(name); return open },
+    start:async input => { started.push(input.ticket); return {dagu:{runId:'run'},createdAt:new Date().toISOString()} },
+    ...extra})
+
+  const preview = await pass({dryRun:true})
+  assert.deepEqual([preview.result,preview.ticket],['started','ETP-19'])
+  assert.deepEqual(asked,[repo,core],'each list is read once')
+  const reasons = [/sin commitear/,/commits que no están en origin\/main/,/commits que no están en origin\/main/,
+    /no se puede inspeccionar/,/no se puede inspeccionar/,/PR abierto .*pull\/1$/,/PR abierto .*pull\/2$/]
+  for (const [index,reason] of reasons.entries())
+    assert.match(preview.skipped.find(item => item.ticket === tickets[index])?.reason ?? '',reason,tickets[index])
+
+  // A list GitHub does not give is a failure, never an empty list.
+  await assert.rejects(pass({readOpenPulls:async () => { throw Error('GitHub board source: no') }}),/GitHub board/)
+  assert.deepEqual(started,[])
+  assert.deepEqual([(await pass()).ticket,started],['ETP-19',['ETP-19']])
+
+  await rm(join(state,'repositories.json'))
+  await assert.rejects(pass(),/la rama base de schema-forge/)
 })

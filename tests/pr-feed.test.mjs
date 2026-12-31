@@ -40,7 +40,9 @@ test('crew pr-feed reads GitHub through gh, notifies a repeated failure once and
   const failed = async (...args) => crew(...args).then(() => assert.fail('it should fail'),error => error)
   const gh = body => writeFile(join(bin,'gh'),'#!/usr/bin/env node\n' + body,{mode:0o700})
   const answer = `const query = process.argv.find(value => value.startsWith('query='))
-console.log(query.includes('CrewBoardPage') ? ${JSON.stringify(JSON.stringify(board))} : ${JSON.stringify(JSON.stringify(pulls))})`
+console.log(query.includes('CrewOpenPulls') ? process.env.OPEN_PULLS ?? '{"data":{"repository":{"pullRequests":' +
+  '{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}'
+  : query.includes('CrewBoardPage') ? ${JSON.stringify(JSON.stringify(board))} : ${JSON.stringify(JSON.stringify(pulls))})`
   await gh(answer)
   const osascript = body => writeFile(join(bin,'osascript'),'#!/usr/bin/env node\n' + body,{mode:0o700})
   const shown = 'require("fs").appendFileSync(' + JSON.stringify(join(root,'notified')) +
@@ -72,7 +74,14 @@ console.log(query.includes('CrewBoardPage') ? ${JSON.stringify(JSON.stringify(bo
   await writeFile(settings,JSON.stringify({...JSON.parse(plain),
     tickets:{flow:'validate',minFreeGb:0.001,queue:[{ticket:'ETP-12',repository:'schema-forge',brief:'.crew/brief.md'}]}}))
   await gh(answer.replace(JSON.stringify(JSON.stringify(board)),JSON.stringify(JSON.stringify(keyed))))
+  await writeFile(join(state,'repositories.json'),
+    JSON.stringify({repositories:[{repo,path:'schema-forge',base:'main'}]}))
   assert.equal((await crew('pr-feed','--dry-run')).stdout,'Se iniciaría la tarea ETP-12.\n')
+  // An open pull request that no card links is asked to GitHub.
+  env.OPEN_PULLS = JSON.stringify({data:{repository:{pullRequests:{pageInfo:{hasNextPage:false},
+    nodes:[{number:8,url:`https://github.com/${repo}/pull/8`,title:'Change',headRefName:'feature/ETP-12'}]}}}})
+  assert.match((await crew('pr-feed','--dry-run')).stdout,/Omitido ETP-12: ya tiene el PR abierto .*pull\/8\./)
+  delete env.OPEN_PULLS
   // The free space is read from the real volume.
   await writeFile(settings,(await readFile(settings,'utf8')).replace('0.001','1000000000'))
   assert.match((await crew('pr-feed','--dry-run')).stdout,/menos de 1000000000 GB libres/)

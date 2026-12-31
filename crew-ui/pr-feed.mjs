@@ -9,13 +9,16 @@ import {fileURLToPath} from 'node:url'
 import {promisify} from 'node:util'
 
 import {taskPolicy} from '../factory/src/inbox.js'
-import {fetchBoardItems, fetchDeliveryPullRequest} from './board-source.mjs'
+import {fetchBoardItems, fetchDeliveryPullRequest, fetchOpenPullRequests} from './board-source.mjs'
 import {designMessage} from './design-messages.mjs'
 import {etendoFactoryTarget, factoryPolicy, factoryRepositories} from './factory-target.mjs'
 import {factoryActivity, ownSnapshot, readSnapshot} from './factory-state.mjs'
 import {flowSpec, flowTemplates, flowViews, taskBusy} from './flows.mjs'
 import {ticketPattern, writeJson} from './operator.mjs'
+import {git} from './placement.mjs'
+import {repositoryDefinitions} from './repository-plan.mjs'
 import {startEtendoTicket} from './start-ticket.mjs'
+import {ticketRepoNames} from './ticket-settings.mjs'
 import {flowReason} from './ticket-status.mjs'
 
 const loginPattern = /^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?$/i
@@ -129,6 +132,13 @@ async function factoryStage(state, flow, use) {
     invalid('el flujo ' + flow + ' no puede ' + use + ': necesita exactamente una etapa con engine factory')
 }
 
+/** The GitHub repository and base branch the project declares for the Factory repository of a ticket. */
+async function targetOf(workspace, state, ticket, repository) {
+  const found = (await repositoryDefinitions({workspace,state,task:ticket,etendo:true}))
+    .find(row => row.path === factoryRepositories[repository])
+  return found ?? invalid(`tickets necesita el repositorio y la rama base de ${repository} en .crew/repositories.json`)
+}
+
 // Checked against what a start will use. A repository mapped to the policy of another one would validate a different
 // pull request, and do it again on every pass.
 async function checkSetup(workspace, state, {flow,repositories,tickets}) {
@@ -142,12 +152,13 @@ async function checkSetup(workspace, state, {flow,repositories,tickets}) {
   }
   if (!tickets) return
   await factoryStage(state,tickets.flow,'ejecutar una tarea')
-  for (const {repository,brief} of tickets.queue) {
+  for (const {ticket,repository,brief} of tickets.queue) {
     const {task} = await factoryPolicy(state,repository)
     let scope
     try { scope = taskPolicy(task).scope } catch {}
     if (!scope) invalid(`la política task de ${repository} en .crew/factory.json no es válida o no tiene scope`)
     await readBrief(workspace,state,brief)
+    await targetOf(workspace,state,ticket,repository)
   }
 }
 
@@ -160,7 +171,7 @@ async function readState(state) {
     typeof value.ticket === 'string'
   const queued = value => record(value) && value.kind === 'ticket' && typeof value.ticket === 'string'
   if (data?.version !== 1 || !record(data.handled) || (active !== null && !about(active) && !queued(active)) ||
-      (stuck !== undefined && !about(stuck)) || (data.deferred !== undefined && !Array.isArray(data.deferred)) ||
+      (stuck !== undefined && !about(stuck) && !queued(stuck)) || (data.deferred !== undefined && !Array.isArray(data.deferred)) ||
       (data.tickets !== undefined && !record(data.tickets)))
     throw Error('.crew/pr-feed/state.json está dañado: revísalo o bórralo')
   return data
@@ -264,20 +275,55 @@ const handledReasons = {
   blocked:'la validación de este commit quedó bloqueada', rejected:'una persona rechazó la validación de este commit',
 }
 
-/**
- * A start that failed on the way holds the whole feed: another pull request would most likely fail the same way and
- * leave one more partial worktree. It is over once the worktree is usable or gone, or the pull request moved on.
- */
-async function stillStuck(workspace, stuck, repository, cards) {
+const worktreeExists = (workspace, ticket) => lstat(join(workspace,'worktrees',ticket))
+  .then(() => true,error => { if (error.code !== 'ENOENT') throw error; return false })
+
+/** The Factory repository a held start would run in again, or undefined once what it was about has moved on. */
+function heldTarget(config, stuck, cards) {
+  if (stuck.kind === 'ticket') {
+    const entry = config.tickets?.queue.find(item => item.ticket === stuck.ticket && item.repository === stuck.repository)
+    return entry && !queuedCard(config.assignee,cards,stuck.ticket).reason ? entry.repository : undefined
+  }
   const listed = cards.flatMap(card => card.prs)
     .find(pr => pr.number === stuck.number && pr.repo.toLowerCase() === stuck.repository.toLowerCase())
-  if (!repository || listed?.state !== 'OPEN' || listed.head !== stuck.head) return false
-  if (!await lstat(join(workspace,'worktrees',stuck.ticket)).catch(() => null)) return false
+  if (listed?.state !== 'OPEN' || listed.head !== stuck.head) return undefined
+  return Object.entries(config.repositories)
+    .find(([name]) => name.toLowerCase() === stuck.repository.toLowerCase())?.[1]
+}
+
+/**
+ * A start that failed on the way holds the whole feed: another one would most likely fail the same way and leave one
+ * more partial worktree. It is over once the worktree is usable or gone, or what it was for moved on.
+ */
+async function stillStuck(workspace, config, stuck, cards) {
+  const repository = heldTarget(config,stuck,cards)
+  if (!repository || !await worktreeExists(workspace,stuck.ticket)) return false
   return !await etendoFactoryTarget(workspace,stuck.ticket,repository).catch(() => null)
 }
 
-const startedReasons = {completed:'ya la terminó', blocked:'quedó bloqueada', rejected:'se descartó',
-  failed:'no se pudo iniciar'}
+/**
+ * Why the worktree a ticket already has is not one to start in, or '' when there is none or it holds nothing of its
+ * own. Somebody's unfinished work there would become part of the run. It is only read.
+ */
+async function ownWork(workspace, ticket, repository, base) {
+  if (!await worktreeExists(workspace,ticket)) return ''
+  try {
+    const {cwd,worktree} = await etendoFactoryTarget(workspace,ticket,repository)
+    const read = (...args) => git(cwd,['-c','core.fsmonitor=false',...args])
+    // At the root of a worktree Crew itself writes the ticket settings, and the other checkouts sit inside it.
+    const expected = cwd === worktree
+      ? ['.claude/settings.local.json',...ticketRepoNames.filter(Boolean).map(name => name + '/')] : []
+    const changes = (await read('status','--porcelain','--untracked-files=all')).split('\n')
+      .filter(change => change && !expected.some(path => change === '?? ' + path))
+    if (changes.length) return 'su worktree tiene cambios sin commitear o archivos sin seguimiento'
+    const branches = (await read('for-each-ref','--format=%(refname)','refs/heads/feature/' + ticket)).split('\n')
+    const ahead = await read('rev-list','--count','HEAD',...branches.filter(Boolean),
+      '--not','refs/remotes/origin/' + base)
+    return Number(ahead) === 0 ? '' : 'su rama tiene commits que no están en origin/' + base
+  } catch { return 'no se puede inspeccionar su worktree' }
+}
+
+const startedReasons = {completed:'ya la terminó', blocked:'quedó bloqueada', rejected:'se descartó'}
 
 /** The card of a queued ticket among the eligible ones, and why it cannot start from it. */
 function queuedCard(assignee, cards, ticket) {
@@ -296,10 +342,15 @@ function queuedCard(assignee, cards, ticket) {
 }
 
 /** The first ticket of the queue that can start. Each one is started once: repeating it is a person's decision. */
-async function startQueued({config,workspace,state,dryRun,env,start,now},data,{cards,runs,skipped,refused,reread,lowDisk,ahead}) {
+async function startQueued({config,workspace,state,dryRun,env,start,now,readOpenPulls},data,
+  {cards,runs,skipped,refused,reread,lowDisk,ahead}) {
   const {flow,queue} = config.tickets
+  // As with pull requests, one whose start failed goes after the others, the oldest failure first.
+  const mark = ticket => 'ticket:' + ticket
+  const rank = ({ticket}) => (data.deferred?.indexOf(mark(ticket)) ?? -1) + 1
+  const openPulls = new Map()
   let chosen
-  for (const {ticket,repository,brief} of queue) {
+  for (const {ticket,repository,brief} of [...queue].sort((a,b) => rank(a) - rank(b))) {
     const drop = (reason, url) => { skipped.push({ticket,...(url ? {url} : {}),reason:inert(reason)}) }
     const past = data.tickets?.[ticket]
     if (past) { drop('la cola ya la inició y ' + startedReasons[past.outcome] + ': repetirla es decisión tuya'); continue }
@@ -309,10 +360,18 @@ async function startQueued({config,workspace,state,dryRun,env,start,now},data,{c
     if (await taskBusy(state,ticket)) { drop('ya hay una sesión trabajando en ella'); continue }
     const {card,reason} = queuedCard(config.assignee,cards,ticket)
     if (reason) { drop(reason,card?.url); continue }
+    const target = await targetOf(workspace,state,ticket,repository)
+    const work = await ownWork(workspace,ticket,repository,target.base)
+    if (work) { drop(work,card.url); continue }
     // Only a dry run goes past the one that would start.
     if (ahead) { drop('en cola, detrás de ' + named(ahead),card.url); continue }
     const fresh = queuedCard(config.assignee,await reread(),ticket)
     if (fresh.reason || fresh.card.id !== card.id) { drop('la tarjeta cambió mientras se elegía',card.url); continue }
+    // A pull request nobody linked to the card. A list that cannot be read fails the pass: it is not an empty one.
+    if (!openPulls.has(target.repo)) openPulls.set(target.repo,await readOpenPulls(target.repo))
+    const pull = openPulls.get(target.repo).find(pr => pr.head.toLowerCase() === 'feature/' + ticket.toLowerCase() ||
+      [...pr.title.matchAll(ticketKeys)].some(match => match[0].toUpperCase() === ticket))
+    if (pull) { drop('ya tiene el PR abierto ' + pull.url,card.url); continue }
     const low = await lowDisk()
     if (low) return low
     if (dryRun) { chosen = ahead = {result:'started',ticket}; continue }
@@ -323,19 +382,26 @@ async function startQueued({config,workspace,state,dryRun,env,start,now},data,{c
     let started, refusal, reached = false
     try {
       started = await start({workspace,state,ticket,flow,repository,prompt,onWorktree:() => { reached = true },env})
-      // A run that was already there is another start's, and the feed does not take it over.
-      if (started.existing) refusal = 'ya tiene un flujo en Crew'
+      // A start can fail after writing its run: one that appeared during this start is followed, never left alone.
+      const ours = reached && started.factoryRepository === repository && !started.pullRequest &&
+        started.createdAt >= active.startedAt
+      // Any other run that was already there is another start's, and the feed does not take it over.
+      if (started.existing && !ours) refusal = 'ya tiene un flujo en Crew'
       else if (!identity(started)) refusal = started.reason ?? started.stateLabel
     } catch (error) { refusal = designMessage(error.message,'') || error.message }
+    const others = (data.deferred ?? []).filter(item => item !== mark(ticket))
     if (refusal === undefined) {
       data.active = {...active,createdAt:started.createdAt}
+      if (data.deferred) data.deferred = others
       await save(state,statePath(state),data)
       return {result:'started',ticket}
     }
+    // Nothing ran, so the ticket was not started: it holds the feed like a pull request and is tried again.
     if (reached && !started?.existing && started?.status !== 'in_progress') {
-      data.tickets = {...data.tickets,[ticket]:{outcome:'failed',reason:inert(refusal),at:active.startedAt}}
+      data.stuck = {kind:'ticket',ticket,repository,reason:inert(refusal)}
+      data.deferred = [...others,mark(ticket)].slice(-50)
       await save(state,statePath(state),{...data,active:null})
-      return {result:'failed',ticket,reason:inert(refusal)}
+      return {result:'failed',ticket,reason:data.stuck.reason,stuck:true}
     }
     refused.push({url:card.url,ticket,reason:inert(refusal)})
     drop('Crew no la inició: ' + refusal,card.url)
@@ -352,9 +418,11 @@ async function selectAndStart(input,data,runs,skipped) {
   const cards = (await readBoard(config)).filter(eligible)
     .sort((a,b) => config.statuses.indexOf(a.status) - config.statuses.indexOf(b.status) || a.position - b.position)
   if (data.stuck) {
-    const {repository,number,ticket,reason} = data.stuck
-    if (await stillStuck(workspace,data.stuck,repositories.get(repository.toLowerCase()),cards))
-      return {result:'needs-person',pullRequest:{repository,number,url:pullUrl(repository,number)},ticket,reason,stuck:true}
+    const {kind,repository,number,ticket,reason} = data.stuck
+    if (await stillStuck(workspace,config,data.stuck,cards))
+      return {result:'needs-person',
+        ...(kind === 'ticket' ? {} : {pullRequest:{repository,number,url:pullUrl(repository,number)}}),
+        ticket,reason,stuck:true}
     delete data.stuck
   }
   const seen = new Set(), refused = []
@@ -571,7 +639,7 @@ async function readNotices(state) {
 /** The name under which what waits for a person is shown once, or null when nothing waits. */
 function situation(pass, stuck) {
   // The failure and the passes that then wait on it are one situation.
-  if (stuck) return digest(['stuck',pass.pullRequest.url,pass.ticket,pass.reason])
+  if (stuck) return digest(['stuck',pass.pullRequest?.url,pass.ticket,pass.reason])
   if (pass.result === 'needs-person')
     return digest([pass.result,pass.pullRequest?.url,pass.ticket,pass.reason,pass.attemptId,pass.digest])
   // Only what was refused: an unrelated draft coming or going changes nothing.
@@ -588,13 +656,8 @@ function situation(pass, stuck) {
 async function deliver(state, pass, stuck, notify) {
   const notices = await readNotices(state)
   const before = JSON.stringify(notices)
-  // A failed ticket start holds nothing, so like an ending no later pass sees it again.
-  const over = [
-    pass.settled && pass.settled.outcome !== 'rejected' && ending(pass.settled),
-    pass.result === 'failed' && !stuck && sentences.failed(pass),
-  ]
-  for (const text of over)
-    if (text && !notices.pending.includes(text)) notices.pending = [...notices.pending,text].slice(-20)
+  const over = pass.settled && pass.settled.outcome !== 'rejected' && ending(pass.settled)
+  if (over && !notices.pending.includes(over)) notices.pending = [...notices.pending,over].slice(-20)
   const id = situation(pass,stuck)
   // A pass that completed ended any failure, so the same one is told again if it comes back.
   notices.told = id ? notices.told.filter(item => !item.startsWith(failurePrefix)) : []
@@ -633,7 +696,7 @@ async function worktreeSpace(workspace) {
  * previous run of the feed ended, when this pass saw it end. A failure to read GitHub or a setting throws.
  */
 export async function runFeed({workspace, state, dryRun = false, env = process.env, readBoard, readPullRequest,
-  start = startEtendoTicket, now = Date.now, freeBytes = worktreeSpace, notify}) {
+  start = startEtendoTicket, now = Date.now, freeBytes = worktreeSpace, readOpenPulls, notify}) {
   workspace = await realpath(workspace)
   if (await realpath(state) !== join(workspace,'.crew')) throw Error('El estado debe ser la carpeta .crew del proyecto')
   state = join(workspace,'.crew')
@@ -643,17 +706,19 @@ export async function runFeed({workspace, state, dryRun = false, env = process.e
   readBoard ??= ({project,assignee,statuses,tickets}) => fetchBoardItems({workspace,
     config:{...project,assignee,...(tickets ? {ticketPrefix:'ETP'} : {})},includeClosed:true,statuses})
   readPullRequest ??= reference => fetchDeliveryPullRequest({workspace,reference,timeout:15_000})
+  readOpenPulls ??= repo => fetchOpenPullRequests({workspace,repo})
   // A dry run creates nothing, not even the lock.
   const release = dryRun ? () => {} : await lockPass(state)
   if (!release) return {result:'busy',needsPerson:false,skipped:[],changed:false,news:[]}
   try {
-    const done = await pass({config,workspace,state,dryRun,env,readBoard,readPullRequest,start,now,freeBytes})
+    const done = await pass({config,workspace,state,dryRun,env,readBoard,readPullRequest,readOpenPulls,start,now,
+      freeBytes})
     const result = {skipped:[],...done,...(dryRun ? {dryRun} : {}),
       needsPerson:['needs-person','failed','refused'].includes(done.result) || done.settled?.outcome === 'blocked' ||
         (done.result === 'autopilot-on' && Boolean(done.reason))}
     const {stuck} = result
     delete result.stuck
-    const said = digest(stuck ? ['stuck',result.pullRequest.url,result.ticket,result.reason]
+    const said = digest(stuck ? ['stuck',result.pullRequest?.url,result.ticket,result.reason]
       : [result.result,result.pullRequest?.url,result.ticket,result.count,result.reason,result.attemptId,result.digest,
         result.skipped,result.settled])
     // A start and an ending are news even when an earlier pass used the same words.
