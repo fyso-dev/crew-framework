@@ -57,11 +57,7 @@ Uso: crew [-C <ruta>] <comando>
   watch <id> --details  Mostrar contenido privado en una ejecución importada del inbox
                      Solo si Crew la reconoce como inbox, la vista habitual abrevia título,
                      plan, indicaciones y mensajes de hallazgos
-  monitor            Abrir la cola, el avance y los costos locales en macOS (Blood 0.0.26)
-                     Abre en Cola actual.
-                     Reconcilia ejecuciones huérfanas antes de cada instantánea local.
-                     Usá Actualizar para releer la instantánea, que se genera cada 5 s.
-  monitor --defrag   Ver el avance por bloques en la terminal, sin Blood
+  monitor [--defrag] Ver el avance por bloques en la terminal
                      Cada bloque es un plan, un archivo, un control o una revisión
                      Se actualiza cada segundo. Salí con Ctrl+C
   approve <id>       Aprobar el plan e iniciar la implementación
@@ -155,13 +151,8 @@ async function main(args) {
         }
       }
     }
-    if (input === '--defrag') {
-      const { startDefrag } = await import('../src/defrag.js')
-      process.exitCode = await startDefrag({ root, directory }, { reconcile })
-      return
-    }
-    const { startMonitor } = await import('../src/monitor.js')
-    process.exitCode = await startMonitor({ root, directory }, reconcile)
+    const { startDefrag } = await import('../src/defrag.js')
+    process.exitCode = await startDefrag({ root, directory }, { reconcile })
     return
   }
   if (command === 'mcp') {
