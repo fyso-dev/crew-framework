@@ -9,7 +9,7 @@ import { recordClaude } from './usage.mjs'
 
 export const schema = 1
 const rulesPath = fileURLToPath(new URL('./insights-rules.json', import.meta.url))
-const TERMINAL = new Set(['succeeded', 'blocked', 'rejected', 'failed', 'completed'])
+const TERMINAL = new Set(['succeeded', 'blocked', 'rejected', 'failed', 'completed', 'stopped'])
 const PASS = new Set(['succeeded', 'completed'])
 /** Outcome a timeline event settles, or null. A CI result settles a waiting-ci attempt: passed passes, failed fails, anything else (timeout) blocks. */
 function endOutcome(event) {

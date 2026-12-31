@@ -90,6 +90,8 @@ After an unblock job, the step is the one `PASO:` line the job ends with. Withou
 
 Do the step, then either move the card back to the queue or press **Ya lo hice, continuar**. The button moves the card to `statuses.dev`, or to the first queue column when the task has no flow and `statuses.dev` is not a queue column.
 
+A flow you [stopped](flows.md#stopping-and-relaunching-a-flow) shows **Detenida por ti**: the autopilot does not restart, retry, unblock or move it until you relaunch it. A relaunch is your act, and the task's attempt limits start over.
+
 ## Board upkeep
 
 From facts only: a merged or closed card goes to `merged`; a task with a running flow goes to `dev`; a finished flow whose pull request is open, not draft, mergeable and green goes to `ready`. An issue follows its pull request forward; it goes back to `dev` only for a running flow, a conflict or a failing check. Green is judged on the exact head commit: the latest run of each Actions workflow, including runs started by `workflow_dispatch`, plus the other checks and statuses. Nothing may be failing or running, something must have succeeded, and every workflow in `requiredWorkflows` needs a successful run. A skipped or neutral run alone is not a success. If the runs cannot be read, the checks count as pending. If a person moves a card, the autopilot leaves it there until something about the task changes.

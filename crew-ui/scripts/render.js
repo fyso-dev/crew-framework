@@ -36,7 +36,7 @@ function render(force = false) {
   // The review queue and the task locks also name tickets that need attention, with or without events.
   const keys = [...new Set([...sessionEvents].map(e => taskKey(e.session))
     .concat(optimization.reports.map(report => taskKey(report.ticket)),
-      (flows ?? []).filter(run => etendo || ['approval','waiting-ci','blocked','waiting-human'].includes(run.status)).map(run => run.task),
+      (flows ?? []).filter(run => etendo || ['approval','waiting-ci','blocked','waiting-human'].includes(run.status) || ['stopping','stopped'].includes(run.status)).map(run => run.task),
       reviewQueue.filter(item => item.status === 'waiting').map(item => item.ticket),
       taskLocks.filter(lock => lock.state === 'unknown').map(lock => lock.ticket)))]
     // What was archived stays out, whatever still names it; the selected one is listed.
@@ -96,6 +96,7 @@ function render(force = false) {
   renderSessionControls(showSessions, keys);
   renderNote(showSessions);
   renderTicketNotice(showSessions || showProgress);
+  renderTicketStop(showSessions || showProgress);
   // Before the first read there is nothing to show, and the design section below has not run yet.
   if (hasLoaded) {
     renderDesignPanel(showSessions || showProgress);

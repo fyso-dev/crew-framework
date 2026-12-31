@@ -11,7 +11,7 @@ import { declaringServer } from './dagu-external.mjs'
 
 const id = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/
 const folder = state => join(state,'scheduler','dagu-requests')
-const lifetimes = {grant:15000, authorize:30000, retry:60000, recover:180000}
+const lifetimes = {grant:15000, authorize:30000, retry:60000, recover:180000, stop:60000, relaunch:60000, discard:60000}
 const longest = Math.max(...Object.values(lifetimes))
 const maxWaiting = 32
 const maxRunning = 4
@@ -76,9 +76,23 @@ async function operatorCaller(state, workspace, pid) {
   return caller
 }
 
+// A person's stop, relaunch and discard of a stopped flow, asked for by their operator turn.
+const operatorFlow = (name, fields) => async ({state, workspace, pid, args}) => {
+  const caller = await operatorCaller(state,workspace,pid)
+  const job = caller.jobThread && await (await import('./operator-jobs.mjs')).verifiedOperatorJob(
+    {workspace,state,sessionId:caller.sessionId,pid:caller.pid,scope:caller.scope})
+  if (caller.scheduled || job?.scheduled || job?.delegated) throw Error('A person has to ask for this in their own turn')
+  const flows = await import('./flows.mjs')
+  return flows[name]({state,...Object.fromEntries(['task','runId','attended',...fields].map(key => [key,args[key]])),
+    source:'operator',...(name === 'discardFlow' ? {stoppedOnly:true} : {})})
+}
+
 // Each operation runs the same function a server-side caller would, with the caller that Crew's records
 // give for the pid the request names. That prevents mistakes; it is not a boundary against the same user.
 const operations = {
+  stop:operatorFlow('stopFlow',['reason']),
+  relaunch:operatorFlow('relaunchFlow',['from','instruction']),
+  discard:operatorFlow('discardFlow',[]),
   async grant({state, pid, args}) {
     const {resolveCaller} = await import('./scheduler.mjs')
     const {currentGrant} = await import('./flow-policy.mjs')

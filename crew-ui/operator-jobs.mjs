@@ -145,6 +145,12 @@ export async function verifiedOperatorJob({workspace,state,sessionId,pid,task,sc
   return {id:current.id,scope:scopeOf(current),threadId:current.thread,...sourceOf(current)}
 }
 
+/** What a person wrote for this job's turn, or '' for a turn that Crew wrote itself. */
+export async function jobMessage({workspace,state,id}) {
+  const job = (await read(state,workspace))?.jobs.find(item => item.id === id)
+  return job && !job.autopilot && !job.appliesAction && !job.actionId && !job.scheduled && !job.delegated ? job.text : ''
+}
+
 export async function isGlobalOperator({workspace,state,sessionId,pid}) {
   return Boolean(await verifiedOperatorJob({workspace,state,sessionId,pid,scope:'global'}))
 }

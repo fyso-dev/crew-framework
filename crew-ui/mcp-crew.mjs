@@ -20,6 +20,7 @@ import {
   ticketPattern, uiThreads, uuidPattern, workspaceId,
   readProjectChat,
 } from './operator.mjs'
+import { maxInstruction } from './flow-stop.mjs'
 import { operatorTask } from './operator-task.mjs'
 import { currentGrant, recoveryCallerProblem } from './flow-policy.mjs'
 import { handoffLimits, readWorkflow, setTaskStatus } from './task-status.mjs'
@@ -58,6 +59,23 @@ const newTaskTool = {name:'crew_new_task', description:'Start a designed task fr
     continue:{type:'string',description:'The request id of an unfinished new task, as a refusal names it. Send no requirement, flow or model with it.'},
     issue:{type:'string',description:'An existing issue of the project tracker. It is read, never created.'},
     flow:{type:'string'},model:{type:'string'}})}
+// A person stops a flow, then relaunches or discards it. All three act only on the person's request in this turn.
+const onRequest = 'Works only while a person is talking to you, never in a scheduled or delegated turn. task and runId come from ui_snapshot.flows. Afterwards tell the person what you did and what the flow is now.'
+const flowHaltTools = [
+  {name:'crew_stop_flow', description:'Stop an unfinished flow when the person rejects or corrects the task in progress, or asks to stop it. It ends the agent working on it and cancels its pending work. The worktree is left alone. While Crew cannot prove the agent ended, the status stays "stopping" and Crew keeps trying: say so. reason is what the person wrote, quoted word for word. Then ask whether to relaunch with their instructions or discard it, unless they already said. ' + onRequest,
+    inputSchema:object({task:{type:'string'},runId:{type:'string'},reason:{type:'string',minLength:1,maxLength:500}},['task','runId','reason'])},
+  {name:'crew_relaunch_flow', description:'Relaunch a stopped flow with the instructions of the person. Every stage from the chosen one receives them as the instruction of the owner. instruction is what the person wrote, quoted word for word, whole lines, at most ' + maxInstruction + ' bytes: never your summary, translation or additions. from is a number of relaunchFrom; omit it to start at the first stage, which plans again. ' + onRequest,
+    inputSchema:object({task:{type:'string'},runId:{type:'string'},instruction:{type:'string',minLength:1,maxLength:maxInstruction},from:{type:'integer',minimum:1,maximum:12}},['task','runId','instruction'])},
+  {name:'crew_discard_stopped_flow', description:'Discard a stopped flow when the person asks for that. The record is kept in the history and the task can start again. A flow stopped in its design stage is discarded only on the Crew page. ' + onRequest,
+    inputSchema:object({task:{type:'string'},runId:{type:'string'}},['task','runId'])},
+]
+// Each non-empty line has to be in the message: case and spacing may differ, nothing else.
+const ownWords = (text,message) => {
+  const flat = value => value.toLowerCase().replace(/\s+/g,' ').trim()
+  const said = flat(message)
+  const lines = String(text).split('\n').map(flat).filter(Boolean)
+  return lines.length > 0 && lines.every(line => said.includes(line))
+}
 const authorizeRetryTool = {name:'crew_authorize_flow_retry',
   description:'Authorize one manual retry of the rejected stage after its return limit. Requires the current blocked attempt, an explicit reason and a supervisor started from the project UI. Does not enqueue work, reset returns or bypass checks.',
   inputSchema:object({task:{type:'string'},attemptId:{type:'string'},reason:{type:'string',minLength:10,maxLength:500}},['task','attemptId','reason'])}
@@ -84,6 +102,7 @@ const projectTools = (taskStatusLabels,policy,etendo) => [
       'Recovery never pushes, merges or grants approval.',
     inputSchema:object({task:{type:'string',pattern:ticketPattern.source},attemptId:{type:'string',pattern:uuidPattern.source},
       confirmed:{type:'boolean'},commit:{type:'string',pattern:'^[0-9a-f]{40}$'}},['task','attemptId'])}] : []),
+  ...flowHaltTools,
   {name:'crew_save_flow', description:'Create or replace a project flow template using configured agents and distinct workflow stages. Inspect ui_snapshot.flowTemplates before updating. Saving does not start work or alter runs already launched.',
     inputSchema:object({flow:{type:'string'},mode:{type:'string',enum:['create','update']},
       after:{...afterSchema,
@@ -273,6 +292,21 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
     const job = await verifiedOperatorJob({workspace,state,sessionId:chatSession,pid:caller.pid,scope:caller.scope})
     if (!job) return 'unproven'
     return job.scheduled || job.delegated ? 'unattended' : 'attended'
+  }
+  // Kept with an operator's retry: only one a person asked for counts as theirs (autopilot.mjs).
+  const attendedTurn = async () => await turnOrigin().catch(() => 'unproven') === 'attended'
+  // What the person wrote in this turn, or '' when nobody did, as in a turn that Crew wrote for itself.
+  const personMessage = async () => {
+    if (!await attendedTurn()) return ''
+    const caller = await resolveCaller({state})
+    if (!caller.jobThread) {
+      // Only the running turn of this conversation: another one may be running beside it, as a per ticket chat.
+      const chat = await readProjectChat(state,workspace)
+      return chat.current === chatSession ? chat.pending?.text ?? '' : ''
+    }
+    const {jobMessage,verifiedOperatorJob} = await import('./operator-jobs.mjs')
+    const job = await verifiedOperatorJob({workspace,state,sessionId:chatSession,pid:caller.pid,scope:caller.scope})
+    return job ? jobMessage({workspace,state,id:job.id}) : ''
   }
   // Hidden only when nobody is provably there; the call checks for itself. Listing can race the turn's record, so it
   // waits for it a little.
@@ -562,6 +596,31 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           const {retryFlow} = await import('./flows.mjs')
           return text(await retryFlow({state,task,attemptId,source:'operator'}))
         }
+        if (flowHaltTools.some(tool => tool.name === name)) {
+          if (mode !== 'operator') return fail('Operator required')
+          const said = await personMessage()
+          if (!said) return fail(name + ' works only on what a person asked for in this turn. A scheduled, delegated or automatic turn ' +
+            'cannot stop, relaunch or discard a flow: say what you would do and let the person ask for it, or use the Crew page')
+          const {task,runId,reason,instruction,from} = args
+          if (typeof task !== 'string' || !identityPattern.test(task) || typeof runId !== 'string' || !runId) return fail('Expected task and runId')
+          const flows = await import('./flows.mjs')
+          const source = 'operator'
+          if (name === 'crew_discard_stopped_flow') {
+            const {status} = await flows.discardFlow({state,task,runId,source,attended:true,stoppedOnly:true})
+            return text({task,status,done:'The stopped flow was discarded. Its record is kept in the history.'})
+          }
+          const words = name === 'crew_stop_flow' ? reason : instruction
+          if (typeof words !== 'string' || !ownWords(words,said))
+            return fail((name === 'crew_stop_flow' ? 'reason' : 'instruction') + ' must be what the person wrote in this turn, ' +
+              'word for word. Ask them for it if they did not say it.')
+          if (name === 'crew_stop_flow') {
+            const result = await flows.stopFlow({state,task,runId,reason,source,attended:true})
+            return text({...result,done:result.status === 'stopped' ? 'The flow is stopped. It can be relaunched with instructions or discarded.' :
+              'The stop is recorded but not proven yet. Crew keeps trying; see reason.'})
+          }
+          const result = await flows.relaunchFlow({state,task,runId,instruction,from,source,attended:true})
+          return text({...result,done:'The flow was relaunched from stage ' + result.step + ' with the instruction.'})
+        }
         if (name === newTaskTool.name) {
           if (mode !== 'operator') return fail('Operator required')
           if (await turnOrigin() !== 'attended') return fail('crew_new_task works only while a person is talking to the operator. ' +
@@ -624,6 +683,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
             return text({...overview,flowNames:await listFlows(state),flows:flows.map(run => ({
               task:run.task,flow:run.flow,step:run.step,status:run.status,attemptId:run.attemptId,
               stage:run.steps[run.step-1].status,agent:run.steps[run.step-1].agent,canRetry:run.canRetry,
+              runId:run.runId,canStop:run.canStop,...(run.relaunchFrom ? {relaunchFrom:run.relaunchFrom} : {}),
               ...(run.retryReason ? {retryReason:run.retryReason} : {}),
               ...(run.reason ? {reason:run.reason} : {}),...(run.dagu ? {dagu:run.dagu} : {}),
             }))})

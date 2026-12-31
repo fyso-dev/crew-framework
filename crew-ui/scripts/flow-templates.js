@@ -20,7 +20,7 @@ function flowStageName(code) {
 function flowCiNotice({check,deadlineMs}) {
   return ciWaitText(check,flowDate(deadlineMs));
 }
-const daguStates = {starting:'Iniciando',waiting:'Esperando resultado',succeeded:'Completado',conflict:'En conflicto'};
+const daguStates = {starting:'Iniciando',waiting:'Esperando resultado',succeeded:'Completado',conflict:'En conflicto',stopped:'Detenida'};
 const daguTransitions = {start:'Inicio pendiente',complete:'Confirmación de etapa pendiente','push-back':'Retorno pendiente'};
 function daguRunDetails({runId,status,stepId,iteration,pending}) {
   const parts = ['Dagu',Object.hasOwn(daguStates,status) ? daguStates[status] : 'Estado sin confirmar'];

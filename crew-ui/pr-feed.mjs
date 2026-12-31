@@ -218,7 +218,7 @@ function autopilotGuard(state) {
 
 const identity = run => run.dagu?.runId ?? run.sessionId
 const unfinished = run => run.status !== 'completed'
-const waitsForPerson = run => ['approval','blocked','waiting-human'].includes(run.status) ||
+const waitsForPerson = run => ['approval','blocked','waiting-human','stopped'].includes(run.status) ||
   Boolean(run.factory?.decisions?.includes('resume'))
 const pullUrl = (repository, number) => `https://github.com/${repository}/pull/${number}`
 
@@ -643,7 +643,8 @@ async function holding(state, run, now, about) {
       (minutes < 60 ? minutes + ' minutos' : minutes / 60 + ' horas') + ': comprueba que Crew esté abierto'}
   }
   const reason = run.status === 'approval' ? 'espera la aprobación del plan'
-    : run.status === 'waiting-human' ? 'espera una respuesta' : why(run)
+    : run.status === 'waiting-human' ? 'espera una respuesta'
+    : run.status === 'stopped' ? 'la detuviste: falta relanzarla o descartarla' : why(run)
   // The attempt and what Factory shows tell a new wait from the one already announced.
   return {result:'needs-person',...about,reason,attemptId:run.attemptId,digest:run.factory?.digest}
 }

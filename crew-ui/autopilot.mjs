@@ -8,6 +8,7 @@ import {dirname,join,resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {promisify} from 'node:util'
 import {agentAtWork,discardFlow,noteLine,retryFlow,startFlow} from './flows.mjs'
+import { halted } from './flow-stop.mjs'
 import {withTaskClaim} from './flow-policy.mjs'
 import {applyOutcome} from './human-action-apply.mjs'
 import {readEntries} from './human-action-store.mjs'
@@ -344,7 +345,7 @@ export async function readFlows(state) {
 const roundOf = (task,key) => task === key ? 1 : task.startsWith(key + '-r') && /^\d{1,3}$/.test(task.slice(key.length + 2)) ?
   Number(task.slice(key.length + 2)) : 0
 const flowFor = (flows,key) => flows.filter(run => roundOf(run.task,key)).sort((a,b) => roundOf(b.task,key) - roundOf(a.task,key))[0]
-const idle = ['completed','discarded','blocked','approval','waiting-human']
+const idle = ['completed','discarded','blocked','approval','waiting-human','stopped']
 export const isActive = run => Boolean(run) && !idle.includes(run.status)
 // A flow whose checks have answered goes on next, so it counts as working; one still waiting does not.
 const working = run => isActive(run) && (run.status !== 'waiting-ci' || Boolean(run.ciWait?.result))
@@ -492,6 +493,8 @@ function skipReason({config,unit,pulls,flows,memory}) {
   if (!takeable(config,unit.card.status,unit.key,run,memory)) return 'fuera de la cola (' + (unit.card.status || 'sin estado') + ')'
   const held = heldBy(config,unit.cards)
   if (held) return held
+  // A person stopped it: nothing restarts, retries or unblocks it until they relaunch it.
+  if (halted(run)) return 'detenida por ti'
   if (isActive(run)) return run.status === 'waiting-ci' ? 'esperando los checks' : 'su flujo está en marcha'
   if (closed(unit.card) || !unit.open.length && unit.prs.some(item => item.state === 'MERGED')) return 'ya cerrada o mergeada'
   if (Object.hasOwn(memory.needs,unit.key)) return 'espera a una persona'
@@ -527,7 +530,7 @@ function upkeep({config,unit,pulls,flows,memory}) {
   const working = [statuses.dev,statuses.ready,...statuses.reopen]
   const prCard = unit.cards.find(card => card.type === 'pr' && card.repo === unit.prRepo && card.number === unit.pr)
   const target = card => {
-    if (card.execution || frozen.includes(card.status)) return []
+    if (card.execution || frozen.includes(card.status) || halted(run)) return []
     if (closed(card)) return [statuses.merged,'cerrada o mergeada']
     if (inQa(config,card.status)) return []
     if (memory.cards[card.itemId]?.override?.facts === factsOf(unit,card,pulls)) return []
@@ -593,6 +596,15 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
   }
 
   for (const unit of units) actions.push(...upkeep({config,unit,pulls,flows,memory}))
+
+  // A person's relaunch is their act: the attempt limits of the task start over, once.
+  for (const run of flows) {
+    const unit = run.relaunch && memory.relaunched?.[run.task] !== run.relaunch.at &&
+      units.find(item => roundOf(run.task,item.key))
+    if (!unit) continue
+    forget(unit.key,'relanzada por ti')
+    memory.relaunched = {...memory.relaunched,[run.task]:run.relaunch.at}
+  }
 
   const view = {now:null,next:null}
   const skipped = []
