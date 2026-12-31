@@ -36,12 +36,15 @@ One pass:
 2. If a run started by the feed is unfinished, start nothing: `in-progress`, or `needs-person` with its reason when it waits for approval or is blocked.
 3. Read every page of the project. Keep open or closed issue cards in the listed statuses assigned to the login, in board order, the first configured status first.
 4. Resolve each card to PRs from GitHub's closing references and from PR links inside the `<!-- board-sync:pr -->` section of the issue body. Links elsewhere in the body do not count.
+   Crew's `board-source.mjs` already reads both. The feed reuses it and adds closed cards: on the real board a card in `Completado` is closed while its PR can still be open.
 5. Keep PRs that are open, not drafts, from the same repository, in `repositories`, and whose branch or title names exactly one ticket key. Report every PR that is dropped, with its reason.
 6. Skip a PR whose current head was already handled: validated, pushed by Crew, blocked or rejected by a person. New commits make it eligible again.
 7. Read the card and PR again. If status, assignee or head changed, continue with the next one.
 8. Record the intent, start the flow with the PR number, record the result and exit.
 
-A ticket that already has an unfinished flow of another origin is skipped. A completed one does not prevent a new validation, and its history is kept.
+A ticket that already has an unfinished flow of another origin is skipped. A completed one does not prevent a new validation, and its history is kept: starting archives the completed run, as a discard does. This also covers one ticket with PRs in two repositories, which are validated one after the other.
+
+A start that Crew refuses (for example, the project does not allow that status change) is reported with its reason, and the pass continues with the next PR.
 
 Exit codes: 0 for any normal outcome, including nothing to do; 1 for a failure such as GitHub being unreachable or an invalid configuration. An unreadable board never counts as an empty one.
 
@@ -55,7 +58,7 @@ One line per relevant change, in neutral Spanish: PR started, validated, correct
 
 ### Schedule
 
-`crew pr-feed --print-dag` prints a Dagu definition: every 10 minutes, no overlap, this workspace and executable by absolute path, a macOS notification only when the pass reports a change that needs the person. The owner installs it in their own Dagu. The command does not write outside `.crew`.
+`crew pr-feed --print-dag` prints a Dagu definition: every 10 minutes, no overlap, this workspace and executable by absolute path, calling `crew pr-feed --notify`, which shows a macOS notification only when the pass reports a new change that needs the person or a new failure. The owner installs it in their own Dagu. The command does not write outside `.crew`.
 
 ## Never
 
