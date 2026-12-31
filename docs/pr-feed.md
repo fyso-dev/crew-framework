@@ -1,12 +1,12 @@
 # Pull request feed
 
-`crew pr-feed` looks at the cards of a GitHub project that are assigned to you and starts, one at a time, a [validation of an existing pull request](flows.md#validating-an-existing-pull-request). It judges nothing: Crew Factory validates, and you approve each correction plan and merge.
+`crew pr-feed` looks at the cards of a GitHub project that are assigned to you and starts, one at a time, a [validation of an existing pull request](flows.md#validating-an-existing-pull-request) and, with a [ticket queue](#ticket-queue), the development of the tickets you list. It judges nothing: Crew Factory works and validates, and you approve each plan and merge.
 
 It never merges, approves, closes or comments on a pull request, never edits issues or the board, never pushes, never approves a plan and never stops or retries a run. It writes only under `.crew`.
 
 ## Configure
 
-The project needs what a validation needs: a `pullRequest` policy per repository in `.crew/factory.json` and a flow with a single Factory stage. Then add `.crew/pr-feed.json`. All fields are required and unknown ones are refused.
+The project needs what a validation needs: a `pullRequest` policy per repository in `.crew/factory.json` and a flow with a single Factory stage. Then add `.crew/pr-feed.json`. These fields are required, `tickets` is the only optional one, and unknown ones are refused.
 
 ```json
 {
@@ -22,6 +22,28 @@ The project needs what a validation needs: a `pullRequest` policy per repository
 
 A pass checks these settings before it reads GitHub and fails if `flow` does not exist or has anything but one Factory stage, or if a mapped name has no `pullRequest` policy or its policy is for another GitHub repository.
 
+## Ticket queue
+
+`tickets` adds work on cards that have no pull request yet. Without it the feed only validates pull requests.
+
+```json
+"tickets": {
+  "flow": "factory",
+  "minFreeGb": 6,
+  "queue": [{"ticket": "ETP-6975", "repository": "schema-forge", "brief": ".crew/pr-feed/briefs/ETP-6975.md"}]
+}
+```
+
+- `queue` is your list, in your order. A card that is not in it never starts.
+- `repository` is a name in `.crew/factory.json` with a `task` policy.
+- `brief` is a file you write inside `.crew`, of up to 1800 bytes and without links. It is the only requirement text the run gets, as with `crew start --prompt`; the text of the GitHub issue is never passed. Keep it while the ticket is listed: every pass checks it.
+- `flow` needs exactly one Factory stage.
+- `minFreeGb` is optional. With less free space (in GiB) on the volume of `worktrees/`, nothing starts, pull request validations included, and you are told once.
+
+The queue comes after every pull request. A ticket starts only if one card that names it is assigned to you, in a configured column, open and without an open pull request; a card with an open one is followed as a pull request. A ticket is skipped, with the reason, if all its pull requests are merged, if it has or had a flow, or if a session is working on it. Nothing is replaced. The card is the one whose title names the ticket, or else the one whose body names only it.
+
+Each ticket is started once. While its run waits for a plan or an answer, or has stopped moving, the queue waits. A completed run is announced. A blocked one, or a start that fails on the way, is announced, left as it is, and the queue goes on with the next: a broken machine can therefore use up one ticket per pass, so read the notices. To repeat a ticket, retry or start it yourself; if you retry a blocked one, the feed waits for it again before starting anything else.
+
 ## Run
 
 ```bash
@@ -36,14 +58,17 @@ crew pr-feed --state-root <workspace>             # one pass
 ## What a pass does
 
 1. If another pass is running, it reports `busy`. If the autopilot is on, or `.crew/autopilot/switch.json` cannot be read, it reports `autopilot-on`; an unreadable switch also waits for you, to repair or delete it.
-2. If the run it started is unfinished, it starts nothing: `in-progress`, or `needs-person` when the plan waits for you or the run is blocked. A blocked run stays until you retry or discard it. A run that has not moved for 30 minutes while starting, queued or advancing is `needs-person` too, and so is a running one after 3 hours without any change in the run or in Factory's record of it: check that Crew is open.
+2. If the run it started is unfinished, it starts nothing: `in-progress`, or `needs-person` when the plan waits for you or the run is blocked. A blocked validation holds the feed until you retry or discard it; a blocked queued ticket does not. A run that has not moved for 30 minutes while starting, queued or advancing is `needs-person` too, and so is a running one after 3 hours without any change in the run or in Factory's record of it: check that Crew is open.
 3. It reads the cards in the configured columns, open or closed, in column order and then board order. Their pull requests are the closing references and the links inside the `<!-- board-sync:pr -->` section of the issue.
 4. It drops, with its reason, every pull request that is closed, a draft, from a fork, in another repository, whose branch and title do not name exactly one `ETP-n`, or whose ticket has an unfinished flow.
 5. It reads the board and the pull request again and starts the flow. A completed run of the same ticket moves to `.crew/flows/completed/`, so a ticket with pull requests in two repositories is validated one after the other.
+6. With no pull request to start, it takes the first ticket of the queue that can start.
 
 The board is read at most twice: the second read happens before the first start and serves the later cards.
 
 ## When a start does not happen
+
+This is about pull requests. A queued ticket that Crew refuses before touching the worktree is reported and tried again on a later pass; one that fails later is not, as described under [Ticket queue](#ticket-queue).
 
 - Crew refuses it before touching the worktree: the pass says why and tries the next pull request. If every one is refused, the result is `refused`, with their number and the first reason.
 - It fails while creating the worktree or later: the pass stops with `failed` and exit code 1. Until this is resolved, later passes start nothing and report `needs-person`, so one broken machine does not leave a partial worktree per pull request. It is resolved once the ticket worktree is usable or there is none, or the pull request gets new commits or leaves the configured columns. A failure that left no worktree behind is therefore tried again on the next pass.

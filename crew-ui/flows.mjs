@@ -373,6 +373,10 @@ async function requireIdle(state, run) {
   }
 }
 
+/** Whether a session already works on an Etendo ticket, as a start of its flow would find it. */
+export const taskBusy = (state, task) => requireIdle(state,{task,adapter:'etendo',steps:[]})
+  .then(() => false,error => { if (error.code !== 'busy') throw error; return true })
+
 // For the page a busy session is a conflict, not a failure.
 async function requireFree(state, run) {
   try { await requireIdle(state,run) }

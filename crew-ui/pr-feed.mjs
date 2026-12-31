@@ -1,19 +1,20 @@
-// One pass of the pull request feed: it takes the owner's board cards and starts at most one validation of an open
-// pull request. It judges nothing about the pull request: Factory does, and a person approves and merges.
+// One pass of the feed: it takes the owner's board cards and starts at most one Factory run, the validation of an open
+// pull request or else the next ticket of the owner's queue. It judges nothing: Factory does, and a person approves.
 import {execFile} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {constants} from 'node:fs'
-import {access, lstat, mkdir, open, readdir, realpath} from 'node:fs/promises'
-import {delimiter, dirname, isAbsolute, join} from 'node:path'
+import {access, lstat, mkdir, open, readdir, realpath, statfs} from 'node:fs/promises'
+import {delimiter, dirname, isAbsolute, join, resolve, sep} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {promisify} from 'node:util'
 
+import {taskPolicy} from '../factory/src/inbox.js'
 import {fetchBoardItems, fetchDeliveryPullRequest} from './board-source.mjs'
 import {designMessage} from './design-messages.mjs'
 import {etendoFactoryTarget, factoryPolicy, factoryRepositories} from './factory-target.mjs'
 import {factoryActivity, ownSnapshot, readSnapshot} from './factory-state.mjs'
-import {flowSpec, flowTemplates, flowViews} from './flows.mjs'
-import {writeJson} from './operator.mjs'
+import {flowSpec, flowTemplates, flowViews, taskBusy} from './flows.mjs'
+import {ticketPattern, writeJson} from './operator.mjs'
 import {startEtendoTicket} from './start-ticket.mjs'
 import {flowReason} from './ticket-status.mjs'
 
@@ -30,13 +31,16 @@ const noticesPath = state => join(home(state),'notices.json')
 // out of the first three. A running stage can be quiet for long inside one check.
 const stalledAfter = {starting:30,queued:30,advancing:30,running:180}
 const failurePrefix = 'failure:'
+// What a flow takes as its prompt, so a brief is never cut.
+const briefLimit = 1800
 
 // Reasons can quote agents and GitHub, and they reach a terminal and a notification.
 const inert = text => String(text ?? '').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu,' ').trim().slice(0,300)
 
 const record = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-const exactly = (value, keys) => record(value) && Object.keys(value).length === keys.length &&
-  keys.every(key => Object.hasOwn(value,key))
+const fields = (value, required, optional = []) => record(value) && required.every(key => Object.hasOwn(value,key)) &&
+  Object.keys(value).every(key => required.includes(key) || optional.includes(key))
+const exactly = (value, keys) => fields(value,keys)
 const line = value => typeof value === 'string' && value.trim() === value && value.length > 0 && value.length <= 100 &&
   !/["\x00-\x1f\x7f]/.test(value)
 
@@ -72,9 +76,9 @@ const invalid = what => { throw Error('.crew/pr-feed.json no es válido: ' + wha
 export async function readFeedConfig(state) {
   const config = await readPrivate(join(state,'pr-feed.json'))
   if (config === undefined) throw Error('Falta .crew/pr-feed.json')
-  if (!exactly(config,['project','statuses','assignee','flow','repositories']))
-    invalid('debe tener exactamente project, statuses, assignee, flow y repositories')
-  const {project,statuses,assignee,flow,repositories} = config
+  if (!fields(config,['project','statuses','assignee','flow','repositories'],['tickets']))
+    invalid('debe tener project, statuses, assignee, flow y repositories, y solo admite además tickets')
+  const {project,statuses,assignee,flow,repositories,tickets} = config
   if (!exactly(project,['owner','number']) || !loginPattern.test(project.owner) ||
       !Number.isSafeInteger(project.number) || project.number < 1) invalid('project necesita owner y number')
   if (!Array.isArray(statuses) || !statuses.length || !statuses.every(line) || new Set(statuses).size !== statuses.length)
@@ -85,22 +89,65 @@ export async function readFeedConfig(state) {
   if (!names.length || new Set(names.map(name => name.toLowerCase())).size !== names.length ||
       !names.every(name => repositoryPattern.test(name) && Object.hasOwn(factoryRepositories,repositories[name])))
     invalid('repositories debe asociar propietario/repo con uno de: ' + Object.keys(factoryRepositories).join(', '))
+  if (tickets !== undefined) checkQueue(tickets)
   return config
+}
+
+function checkQueue(tickets) {
+  if (!fields(tickets,['flow','queue'],['minFreeGb']) || !line(tickets.flow))
+    invalid('tickets necesita flow y queue, y solo admite además minFreeGb')
+  const {minFreeGb,queue} = tickets
+  if (minFreeGb !== undefined && !(Number.isFinite(minFreeGb) && minFreeGb > 0))
+    invalid('tickets.minFreeGb debe ser un número de GB mayor que cero')
+  const entry = item => exactly(item,['ticket','repository','brief']) &&
+    Object.values(item).every(value => typeof value === 'string') && ticketPattern.test(item.ticket) &&
+    Object.hasOwn(factoryRepositories,item.repository)
+  if (!Array.isArray(queue) || !queue.every(entry) || new Set(queue.map(item => item.ticket)).size !== queue.length)
+    invalid('tickets.queue debe listar tareas ETP distintas, cada una con ticket, brief y un repository de: ' +
+      Object.keys(factoryRepositories).join(', '))
+}
+
+/** The requirements of a queued ticket, from a file the owner keeps inside .crew. */
+async function readBrief(workspace, state, brief) {
+  const refuse = () => invalid(`el brief ${inert(brief)} debe ser un archivo de texto dentro de .crew, sin enlaces, ` +
+    `no vacío y de hasta ${briefLimit} bytes`)
+  const path = resolve(workspace,brief)
+  if (!path.startsWith(state + sep) || await realpath(path).catch(() => null) !== path) refuse()
+  const file = await open(path,constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(refuse)
+  try {
+    const info = await file.stat()
+    if (!info.isFile() || info.size > briefLimit) refuse()
+    return (await file.readFile('utf8')).trim() || refuse()
+  } finally { await file.close() }
+}
+
+async function factoryStage(state, flow, use) {
+  if (!Object.hasOwn(await flowTemplates(state),flow)) invalid('el proyecto no tiene el flujo ' + flow)
+  const {steps,plan} = await flowSpec(state,flow)
+  const single = steps.length === 1 && steps[0].engine === 'factory'
+  if (!single || (use === 'validar un PR' && plan))
+    invalid('el flujo ' + flow + ' no puede ' + use + ': necesita exactamente una etapa con engine factory')
 }
 
 // Checked against what a start will use. A repository mapped to the policy of another one would validate a different
 // pull request, and do it again on every pass.
-async function checkSetup(state, {flow,repositories}) {
-  if (!Object.hasOwn(await flowTemplates(state),flow)) invalid('el proyecto no tiene el flujo ' + flow)
-  const {steps,plan} = await flowSpec(state,flow)
-  if (plan || steps.length !== 1 || steps[0].engine !== 'factory')
-    invalid('el flujo ' + flow + ' no puede validar un PR: necesita exactamente una etapa con engine factory')
+async function checkSetup(workspace, state, {flow,repositories,tickets}) {
+  await factoryStage(state,flow,'validar un PR')
   for (const [repository,name] of Object.entries(repositories)) {
     const {task} = await factoryPolicy(state,name,undefined,{pullRequest:true})
     const target = String(task.pullRequest.repository)
     if (target.toLowerCase() !== repository.toLowerCase())
       invalid(`repositories asocia ${repository} con ${name}, pero su política de pull request en ` +
         `.crew/factory.json es de ${inert(target)}`)
+  }
+  if (!tickets) return
+  await factoryStage(state,tickets.flow,'ejecutar una tarea')
+  for (const {repository,brief} of tickets.queue) {
+    const {task} = await factoryPolicy(state,repository)
+    let scope
+    try { scope = taskPolicy(task).scope } catch {}
+    if (!scope) invalid(`la política task de ${repository} en .crew/factory.json no es válida o no tiene scope`)
+    await readBrief(workspace,state,brief)
   }
 }
 
@@ -111,8 +158,10 @@ async function readState(state) {
   const {active,stuck} = record(data) ? data : {}
   const about = value => record(value) && typeof value.repository === 'string' && Number.isSafeInteger(value.number) &&
     typeof value.ticket === 'string'
-  if (data?.version !== 1 || !record(data.handled) || (active !== null && !about(active)) ||
-      (stuck !== undefined && !about(stuck)) || (data.deferred !== undefined && !Array.isArray(data.deferred)))
+  const queued = value => record(value) && value.kind === 'ticket' && typeof value.ticket === 'string'
+  if (data?.version !== 1 || !record(data.handled) || (active !== null && !about(active) && !queued(active)) ||
+      (stuck !== undefined && !about(stuck)) || (data.deferred !== undefined && !Array.isArray(data.deferred)) ||
+      (data.tickets !== undefined && !record(data.tickets)))
     throw Error('.crew/pr-feed/state.json está dañado: revísalo o bórralo')
   return data
 }
@@ -164,17 +213,25 @@ async function stalled(state, run, now) {
   return quiet(await factoryActivity(state,run)) ? minutes : 0
 }
 
-/** The run an interrupted start left, even one that was discarded or replaced before this pass. */
-async function interrupted(state, runs, {repository,number,ticket,previous,startedAt}, factoryRepository) {
+/** The records of a ticket's runs that already ended, as {folder, run}. */
+async function endedRuns(state, ticket) {
   const ended = []
   for (const folder of ['completed','discarded']) {
     const directory = join(state,'flows',folder)
     const files = await readdir(directory).catch(error => { if (error.code !== 'ENOENT') throw error; return [] })
-    for (const file of files)
-      if (file.startsWith(ticket + '-') && file.endsWith('.json') && !file.endsWith('.design.json'))
-        ended.push(await readPrivate(join(directory,file)))
+    for (const file of files) {
+      if (!file.startsWith(ticket + '-') || !file.endsWith('.json') || file.endsWith('.design.json')) continue
+      const run = await readPrivate(join(directory,file))
+      if (run?.task === ticket) ended.push({folder,run})
+    }
   }
-  return [...runs,...ended].find(run => run?.task === ticket && run.pullRequest === number && identity(run) !== previous &&
+  return ended
+}
+
+/** The run an interrupted start left, even one that was discarded or replaced before this pass. */
+async function interrupted(state, runs, {number,ticket,previous,startedAt}, factoryRepository) {
+  const ended = (await endedRuns(state,ticket)).map(item => item.run)
+  return [...runs,...ended].find(run => run.task === ticket && run.pullRequest === number && identity(run) !== previous &&
     run.factoryRepository === factoryRepository && run.createdAt >= startedAt)
 }
 
@@ -219,7 +276,76 @@ async function stillStuck(workspace, stuck, repository, cards) {
   return !await etendoFactoryTarget(workspace,stuck.ticket,repository).catch(() => null)
 }
 
-async function selectAndStart({config,workspace,state,dryRun,env,readBoard,readPullRequest,start,now},data,runs,skipped) {
+const startedReasons = {completed:'ya la terminó', blocked:'quedó bloqueada', rejected:'se descartó',
+  failed:'no se pudo iniciar'}
+
+/** The card of a queued ticket among the eligible ones, and why it cannot start from it. */
+function queuedCard(assignee, cards, ticket) {
+  const named = cards.filter(card => card.ticket === ticket)
+  // A card that only mentions the ticket in its body gives way to one whose title names it.
+  const titled = named.filter(card => [...String(card.title).matchAll(ticketKeys)]
+    .some(match => match[0].toUpperCase() === ticket))
+  const found = titled.length ? titled : named
+  if (!found.length) return {reason:`ninguna tarjeta de ${assignee} en las columnas configuradas la nombra`}
+  if (found.length > 1) return {reason:'la nombran varias tarjetas: ' + found.map(card => card.url).join(', ')}
+  const [card] = found
+  const reason = card.state !== 'OPEN' ? 'su tarjeta está cerrada'
+    : card.prs.some(pr => pr.state === 'OPEN') ? 'tiene un PR abierto, que sigue la validación de PRs'
+      : card.prs.length && card.prs.every(pr => pr.state === 'MERGED') ? 'todos sus PRs están fusionados' : ''
+  return {card,reason}
+}
+
+/** The first ticket of the queue that can start. Each one is started once: repeating it is a person's decision. */
+async function startQueued({config,workspace,state,dryRun,env,start,now},data,{cards,runs,skipped,refused,reread,lowDisk,ahead}) {
+  const {flow,queue} = config.tickets
+  let chosen
+  for (const {ticket,repository,brief} of queue) {
+    const drop = (reason, url) => { skipped.push({ticket,...(url ? {url} : {}),reason:inert(reason)}) }
+    const past = data.tickets?.[ticket]
+    if (past) { drop('la cola ya la inició y ' + startedReasons[past.outcome] + ': repetirla es decisión tuya'); continue }
+    // Whatever already exists for the ticket is somebody's work, and it is never replaced.
+    if (runs.some(run => run.task === ticket)) { drop('ya tiene un flujo en Crew'); continue }
+    if ((await endedRuns(state,ticket)).length) { drop('ya tuvo un flujo en Crew'); continue }
+    if (await taskBusy(state,ticket)) { drop('ya hay una sesión trabajando en ella'); continue }
+    const {card,reason} = queuedCard(config.assignee,cards,ticket)
+    if (reason) { drop(reason,card?.url); continue }
+    // Only a dry run goes past the one that would start.
+    if (ahead) { drop('en cola, detrás de ' + named(ahead),card.url); continue }
+    const fresh = queuedCard(config.assignee,await reread(),ticket)
+    if (fresh.reason || fresh.card.id !== card.id) { drop('la tarjeta cambió mientras se elegía',card.url); continue }
+    const low = await lowDisk()
+    if (low) return low
+    if (dryRun) { chosen = ahead = {result:'started',ticket}; continue }
+
+    const prompt = await readBrief(workspace,state,brief)
+    const active = {kind:'ticket',ticket,repository,startedAt:new Date(now()).toISOString()}
+    await save(state,statePath(state),{...data,active})
+    let started, refusal, reached = false
+    try {
+      started = await start({workspace,state,ticket,flow,repository,prompt,onWorktree:() => { reached = true },env})
+      // A run that was already there is another start's, and the feed does not take it over.
+      if (started.existing) refusal = 'ya tiene un flujo en Crew'
+      else if (!identity(started)) refusal = started.reason ?? started.stateLabel
+    } catch (error) { refusal = designMessage(error.message,'') || error.message }
+    if (refusal === undefined) {
+      data.active = {...active,createdAt:started.createdAt}
+      await save(state,statePath(state),data)
+      return {result:'started',ticket}
+    }
+    if (reached && !started?.existing && started?.status !== 'in_progress') {
+      data.tickets = {...data.tickets,[ticket]:{outcome:'failed',reason:inert(refusal),at:active.startedAt}}
+      await save(state,statePath(state),{...data,active:null})
+      return {result:'failed',ticket,reason:inert(refusal)}
+    }
+    refused.push({url:card.url,ticket,reason:inert(refusal)})
+    drop('Crew no la inició: ' + refusal,card.url)
+    await save(state,statePath(state),{...data,active:null})
+  }
+  return chosen
+}
+
+async function selectAndStart(input,data,runs,skipped) {
+  const {config,workspace,state,dryRun,env,readBoard,readPullRequest,start,now,freeBytes} = input
   const repositories = new Map(Object.entries(config.repositories).map(([name,target]) => [name.toLowerCase(),target]))
   const assignee = config.assignee.toLowerCase()
   const eligible = card => card?.type === 'Issue' && config.statuses.includes(card.status) && card.assignees.includes(assignee)
@@ -232,7 +358,17 @@ async function selectAndStart({config,workspace,state,dryRun,env,readBoard,readP
     delete data.stuck
   }
   const seen = new Set(), refused = []
-  let second
+  let second, chosen
+  // The owner or the author can act while the pass reads, so the board is read again before the first start. It costs
+  // many requests, and a refusal is quick enough for later cards to use that read.
+  const reread = async () => (second ??= (await readBoard(config)).filter(eligible))
+  // Asked only when something is about to start.
+  const lowDisk = async () => {
+    const minimum = config.tickets?.minFreeGb
+    if (minimum === undefined || await freeBytes(workspace) >= minimum * 1024 ** 3) return null
+    return {result:'needs-person',
+      reason:`hay menos de ${minimum} GB libres en el volumen de worktrees, así que no se inicia nada: libera espacio`}
+  }
   // One whose start failed goes after the others, the oldest failure first: its ticket alone may be broken, and a pass
   // makes one start, so it would keep every other one waiting.
   const mark = (pr, head) => `${pr.repo.toLowerCase()}#${pr.number}@${head}`
@@ -273,19 +409,18 @@ async function selectAndStart({config,workspace,state,dryRun,env,readBoard,readP
       continue
     }
 
-    // The owner or the author can act while the pass reads, so both are read again. The board costs many requests:
-    // it is read once more before the first start, and a refusal is quick enough for later cards to use that read.
-    second ??= await readBoard(config)
-    const fresh = second.find(item => item.id === card.id)
-    if (!eligible(fresh) || fresh.status !== card.status || !fresh.prs.some(item => item.url === pr.url)) {
+    const fresh = (await reread()).find(item => item.id === card.id)
+    if (!fresh || fresh.status !== card.status || !fresh.prs.some(item => item.url === pr.url)) {
       drop('la tarjeta cambió mientras se elegía')
       continue
     }
     const again = await readPullRequest(reference)
     if (again.head !== found.head || closed(again)) { drop('el PR cambió mientras se elegía'); continue }
 
+    const low = await lowDisk()
+    if (low) return low
     const pullRequest = {repository:pr.repo,number:pr.number,url:pullUrl(pr.repo,pr.number)}
-    if (dryRun) return {result:'started',pullRequest,ticket}
+    if (dryRun) { chosen = {result:'started',pullRequest,ticket}; break }
     // The intent comes first: if the process dies during the start, the next pass looks for its run.
     const active = {repository:pr.repo,number:pr.number,head:found.head,ticket,startedAt:new Date(now()).toISOString(),
       ...(prior ? {previous:identity(prior)} : {})}
@@ -315,38 +450,79 @@ async function selectAndStart({config,workspace,state,dryRun,env,readBoard,readP
     await save(state,statePath(state),data)
     return {result:'started',pullRequest,ticket}
   }
-  return refused.length ? {result:'refused',count:refused.length,reason:refused[0].reason,refused} : {result:'nothing'}
+  // The queue comes after every pull request.
+  const queued = config.tickets &&
+    await startQueued(input,data,{cards,runs,skipped,refused,reread,lowDisk,ahead:chosen})
+  if (chosen || queued) return chosen || queued
+  return refused.length ? {result:'refused',count:refused.length,reason:refused[0].reason,refused}
+    : {result:'nothing',...(config.tickets ? {queue:true} : {})}
+}
+
+const why = run => inert(run.factory?.reason || flowReason(run.reason ?? '')) || 'está detenido'
+
+/** What a run of the feed that has not ended asks for: nothing yet, or a person. */
+async function holding(state, run, now, about) {
+  if (!waitsForPerson(run)) {
+    const minutes = await stalled(state,run,now())
+    if (!minutes) return {result:'in-progress',...about}
+    return {result:'needs-person',...about,attemptId:run.attemptId,reason:'no avanza desde hace más de ' +
+      (minutes < 60 ? minutes + ' minutos' : minutes / 60 + ' horas') + ': comprueba que Crew esté abierto'}
+  }
+  const reason = run.status === 'approval' ? 'espera la aprobación del plan'
+    : run.status === 'waiting-human' ? 'espera una respuesta' : why(run)
+  // The attempt and what Factory shows tell a new wait from the one already announced.
+  return {result:'needs-person',...about,reason,attemptId:run.attemptId,digest:run.factory?.digest}
+}
+
+/** A blocked ticket the queue moved past that a person set going again: it is a run of the feed once more. */
+function resumed(data, runs) {
+  for (const [ticket,{createdAt}] of Object.entries(data.tickets ?? {}))
+    if (createdAt &&
+        runs.some(run => run.task === ticket && run.createdAt === createdAt && !['completed','blocked'].includes(run.status)))
+      return {kind:'ticket',ticket,createdAt}
+  return null
+}
+
+/** The result while the ticket's run goes on, or null once it ended. A blocked one does not hold the queue. */
+async function followTicket({state,now},data,runs) {
+  const {ticket,createdAt} = data.active
+  const own = run => run.task === ticket && run.createdAt === createdAt
+  let run = runs.find(own), discarded = false
+  if (!run) {
+    const ended = (await endedRuns(state,ticket)).find(item => own(item.run))
+    run = ended?.run
+    discarded = ended?.folder === 'discarded'
+  }
+  // A record that is gone was taken away by a person, and that is not repeated either.
+  const outcome = !run || discarded ? 'rejected' : ['completed','blocked'].includes(run.status) ? run.status : null
+  if (!outcome) return holding(state,run,now,{ticket})
+  data.tickets = {...data.tickets,[ticket]:{outcome,createdAt,at:new Date(now()).toISOString()}}
+  data.unsaid = {outcome,ticket,...(outcome === 'blocked' ? {reason:why(run)} : {})}
+  data.active = null
+  return null
 }
 
 // One run of the feed at a time: follow it up, and only when none is left start the next.
 async function advance(input, data, skipped) {
   const {state,config,now} = input
   const runs = await flowViews(state)
-  if (data.active && !data.active.runId) {
+  if (data.active?.kind === 'ticket' && !data.active.createdAt) {
+    // An intent whose pass died, as below.
+    const {repository} = data.active
+    const run = await interrupted(state,runs,data.active,repository)
+    data.active = run ? {...data.active,createdAt:run.createdAt} : null
+  } else if (data.active && data.active.kind !== 'ticket' && !data.active.runId) {
     // An intent whose pass died. The run is ours if it appeared for this pull request since then.
     const name = Object.entries(config.repositories)
       .find(([name]) => name.toLowerCase() === data.active.repository.toLowerCase())?.[1]
     const run = await interrupted(state,runs,data.active,name)
     data.active = run ? {...data.active,runId:identity(run)} : null
   }
-  if (data.active) {
+  if (data.active && data.active.kind !== 'ticket') {
     const {repository,number,ticket,runId} = data.active
     const pullRequest = {repository,number,url:pullUrl(repository,number)}
     const end = await settle(state,data.active,runs)
-    if (end?.run) {
-      const {run} = end
-      if (!waitsForPerson(run)) {
-        const minutes = await stalled(state,run,now())
-        if (!minutes) return {result:'in-progress',pullRequest,ticket}
-        return {result:'needs-person',pullRequest,ticket,attemptId:run.attemptId,reason:'no avanza desde hace más de ' +
-          (minutes < 60 ? minutes + ' minutos' : minutes / 60 + ' horas') + ': comprueba que Crew esté abierto'}
-      }
-      const reason = run.status === 'approval' ? 'espera la aprobación del plan'
-        : run.status === 'waiting-human' ? 'espera una respuesta'
-        : inert(run.factory?.reason || flowReason(run.reason ?? '')) || 'está detenido'
-      // The attempt and what Factory shows tell a new wait from the one already announced.
-      return {result:'needs-person',pullRequest,ticket,reason,attemptId:run.attemptId,digest:run.factory?.digest}
-    }
+    if (end?.run) return holding(state,end.run,now,{pullRequest,ticket})
     if (end) {
       data.handled[`${repository.toLowerCase()}#${number}`] =
         {head:end.head,outcome:end.outcome,runId,at:new Date(now()).toISOString()}
@@ -354,6 +530,11 @@ async function advance(input, data, skipped) {
       data.unsaid = {outcome:end.outcome,pullRequest,ticket}
     }
     data.active = null
+  }
+  // Following a ticket run that ended clears it, and then a resumed one may be waiting.
+  while ((data.active ??= resumed(data,runs))) {
+    const result = await followTicket(input,data,runs)
+    if (result) return result
   }
   return selectAndStart(input,data,runs,skipped)
 }
@@ -392,7 +573,7 @@ function situation(pass, stuck) {
   // The failure and the passes that then wait on it are one situation.
   if (stuck) return digest(['stuck',pass.pullRequest.url,pass.ticket,pass.reason])
   if (pass.result === 'needs-person')
-    return digest([pass.result,pass.pullRequest.url,pass.ticket,pass.reason,pass.attemptId,pass.digest])
+    return digest([pass.result,pass.pullRequest?.url,pass.ticket,pass.reason,pass.attemptId,pass.digest])
   // Only what was refused: an unrelated draft coming or going changes nothing.
   if (pass.result === 'refused')
     return digest([pass.result,pass.refused.map(({url,reason}) => url + ' ' + reason).sort()])
@@ -407,8 +588,13 @@ function situation(pass, stuck) {
 async function deliver(state, pass, stuck, notify) {
   const notices = await readNotices(state)
   const before = JSON.stringify(notices)
-  const ending = pass.settled && pass.settled.outcome !== 'rejected' && endings[pass.settled.outcome](pass.settled)
-  if (ending && !notices.pending.includes(ending)) notices.pending = [...notices.pending,ending].slice(-20)
+  // A failed ticket start holds nothing, so like an ending no later pass sees it again.
+  const over = [
+    pass.settled && pass.settled.outcome !== 'rejected' && ending(pass.settled),
+    pass.result === 'failed' && !stuck && sentences.failed(pass),
+  ]
+  for (const text of over)
+    if (text && !notices.pending.includes(text)) notices.pending = [...notices.pending,text].slice(-20)
   const id = situation(pass,stuck)
   // A pass that completed ended any failure, so the same one is told again if it comes back.
   notices.told = id ? notices.told.filter(item => !item.startsWith(failurePrefix)) : []
@@ -436,25 +622,32 @@ export async function noteFailure(state, message, notify) {
     await save(state,noticesPath(state),{...notices,told:[...notices.told,id].slice(-50)})
 }
 
+async function worktreeSpace(workspace) {
+  const info = await statfs(join(workspace,'worktrees'))
+    .catch(error => { if (error.code !== 'ENOENT') throw error; return statfs(workspace) })
+  return info.bavail * info.bsize
+}
+
 /**
  * result: busy, autopilot-on, in-progress, needs-person, started, failed, refused or nothing. `settled` says how the
  * previous run of the feed ended, when this pass saw it end. A failure to read GitHub or a setting throws.
  */
 export async function runFeed({workspace, state, dryRun = false, env = process.env, readBoard, readPullRequest,
-  start = startEtendoTicket, now = Date.now, notify}) {
+  start = startEtendoTicket, now = Date.now, freeBytes = worktreeSpace, notify}) {
   workspace = await realpath(workspace)
   if (await realpath(state) !== join(workspace,'.crew')) throw Error('El estado debe ser la carpeta .crew del proyecto')
   state = join(workspace,'.crew')
   const config = await readFeedConfig(state)
-  await checkSetup(state,config)
-  readBoard ??= ({project,assignee,statuses}) =>
-    fetchBoardItems({workspace,config:{...project,assignee},includeClosed:true,statuses})
+  await checkSetup(workspace,state,config)
+  // The queue finds a card by its ticket, so only ETP keys count there.
+  readBoard ??= ({project,assignee,statuses,tickets}) => fetchBoardItems({workspace,
+    config:{...project,assignee,...(tickets ? {ticketPrefix:'ETP'} : {})},includeClosed:true,statuses})
   readPullRequest ??= reference => fetchDeliveryPullRequest({workspace,reference,timeout:15_000})
   // A dry run creates nothing, not even the lock.
   const release = dryRun ? () => {} : await lockPass(state)
   if (!release) return {result:'busy',needsPerson:false,skipped:[],changed:false,news:[]}
   try {
-    const done = await pass({config,workspace,state,dryRun,env,readBoard,readPullRequest,start,now})
+    const done = await pass({config,workspace,state,dryRun,env,readBoard,readPullRequest,start,now,freeBytes})
     const result = {skipped:[],...done,...(dryRun ? {dryRun} : {}),
       needsPerson:['needs-person','failed','refused'].includes(done.result) || done.settled?.outcome === 'blocked' ||
         (done.result === 'autopilot-on' && Boolean(done.reason))}
@@ -471,25 +664,40 @@ export async function runFeed({workspace, state, dryRun = false, env = process.e
   } finally { release() }
 }
 
-const named = ({pullRequest,ticket}) => `PR ${pullRequest.repository}#${pullRequest.number} (${ticket})`
+const named = ({pullRequest,ticket}) =>
+  pullRequest ? `PR ${pullRequest.repository}#${pullRequest.number} (${ticket})` : 'tarea ' + ticket
 const endings = {
   validated:run => named(run) + ' validado sin cambios.',
   published:run => named(run) + ' corregido y publicado.',
   rejected:run => named(run) + ' descartado: no se vuelve a validar hasta que tenga commits nuevos.',
   blocked:run => named(run) + ' terminó sin un registro de validación de Factory: revisa la ejecución en Crew.',
 }
+const ticketEndings = {
+  completed:({ticket}) => 'Tarea ' + ticket + ' terminada: revisa el resultado en Crew.',
+  rejected:({ticket}) => 'Tarea ' + ticket + ' descartada: la cola no la vuelve a iniciar.',
+  blocked:({ticket,reason}) => 'Tarea ' + ticket + ' bloqueada: ' + reason.replace(/\.?$/,'.') +
+    ' Su ejecución queda como está y la cola sigue.',
+}
+const ending = run => (run.pullRequest ? endings : ticketEndings)[run.outcome](run)
 const sentences = {
   busy:() => 'Otra pasada está en curso.',
   'autopilot-on':({reason}) => reason ? 'No se inicia nada: ' + reason + '.'
     : 'El piloto automático está activado: no se inicia nada.',
-  'in-progress':pass => 'Validación en curso: ' + named(pass) + '.',
-  'needs-person':pass => 'Requiere tu atención: ' + named(pass) + ': ' + pass.reason.replace(/\.?$/,'.'),
-  failed:pass => 'La pasada falló: no se pudo iniciar la validación de ' + named(pass) + ': ' +
+  'in-progress':pass => (pass.pullRequest ? 'Validación en curso: ' + named(pass) : 'Tarea en curso: ' + pass.ticket) + '.',
+  'needs-person':pass => 'Requiere tu atención: ' + (pass.ticket ? named(pass) + ': ' : '') +
     pass.reason.replace(/\.?$/,'.'),
-  refused:({count,reason}) => (count === 1 ? '1 PR no se pudo iniciar: '
-    : count + ' PRs no se pudieron iniciar. El primer motivo: ') + reason.replace(/\.?$/,'.'),
-  started:pass => (pass.dryRun ? 'Se iniciaría la validación de ' : 'Validación iniciada: ') + named(pass) + '.',
-  nothing:() => 'No hay PRs para validar.',
+  failed:pass => 'La pasada falló: no se pudo iniciar la ' + (pass.pullRequest ? 'validación de ' : '') + named(pass) +
+    ': ' + pass.reason.replace(/\.?$/,'.'),
+  refused:({count,reason,refused}) => {
+    const tickets = refused.filter(item => item.ticket).length
+    const [one,many] = !tickets ? ['PR','PRs'] : tickets === count ? ['tarea','tareas'] : ['','PRs o tareas']
+    return (count === 1 ? '1 ' + one + ' no se pudo iniciar: '
+      : count + ' ' + many + ' no se pudieron iniciar. El primer motivo: ') + reason.replace(/\.?$/,'.')
+  },
+  started:pass => pass.pullRequest
+    ? (pass.dryRun ? 'Se iniciaría la validación de ' : 'Validación iniciada: ') + named(pass) + '.'
+    : (pass.dryRun ? 'Se iniciaría la tarea ' : 'Tarea iniciada: ') + pass.ticket + '.',
+  nothing:({queue}) => queue ? 'No hay PRs para validar ni tareas de la cola para iniciar.' : 'No hay PRs para validar.',
 }
 
 /** One line per relevant change. A pass that repeats the previous one prints one short line. */
@@ -498,9 +706,9 @@ export function describeFeed(pass) {
   if (!pass.changed && !pass.dryRun && !['busy','failed'].includes(pass.result))
     return ['Sin cambios desde la pasada anterior.']
   return [
-    pass.settled && endings[pass.settled.outcome](pass.settled),
+    pass.settled && ending(pass.settled),
     sentences[pass.result](pass),
-    ...pass.skipped.map(({url,reason}) => 'Omitido ' + url + ': ' + reason.replace(/\.?$/,'.')),
+    ...pass.skipped.map(({ticket,url,reason}) => 'Omitido ' + (ticket ?? url) + ': ' + reason.replace(/\.?$/,'.')),
   ].filter(Boolean)
 }
 

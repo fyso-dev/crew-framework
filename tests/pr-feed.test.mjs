@@ -59,6 +59,25 @@ console.log(query.includes('CrewBoardPage') ? ${JSON.stringify(JSON.stringify(bo
 
   for (const args of [['--nope'],['--print-dag','--json'],['--json','--json']])
     assert.match((await failed('pr-feed',...args)).stderr,/Usage: crew pr-feed/,args.join(' '))
+  // The queue finds its card with the real board reader, where only an ETP key names a ticket.
+  const settings = join(state,'pr-feed.json')
+  const plain = await readFile(settings,'utf8')
+  const keyed = {data:structuredClone(board.data)}
+  Object.assign(keyed.data.repositoryOwner.projectV2.items.nodes[0].content,
+    {state:'OPEN',title:'ETP-12: read UTF-8 files',closedByPullRequestsReferences:{...done,nodes:[]}})
+  await writeFile(join(state,'brief.md'),'Read UTF-8 files')
+  await writeFile(join(state,'factory.json'),JSON.stringify({repositories:{'schema-forge':{
+    ...JSON.parse(await readFile(join(state,'factory.json'),'utf8')).repositories['schema-forge'],
+    task:{scope:{allow:['src/**'],protected:['package.json']},checks:[['true']]}}}}))
+  await writeFile(settings,JSON.stringify({...JSON.parse(plain),
+    tickets:{flow:'validate',minFreeGb:0.001,queue:[{ticket:'ETP-12',repository:'schema-forge',brief:'.crew/brief.md'}]}}))
+  await gh(answer.replace(JSON.stringify(JSON.stringify(board)),JSON.stringify(JSON.stringify(keyed))))
+  assert.equal((await crew('pr-feed','--dry-run')).stdout,'Se iniciaría la tarea ETP-12.\n')
+  // The free space is read from the real volume.
+  await writeFile(settings,(await readFile(settings,'utf8')).replace('0.001','1000000000'))
+  assert.match((await crew('pr-feed','--dry-run')).stdout,/menos de 1000000000 GB libres/)
+  await writeFile(settings,plain)
+  await gh(answer)
   const preview = await crew('pr-feed','--dry-run')
   assert.equal(preview.stdout,'Se iniciaría la validación de PR ' + repo + '#7 (ETP-9).\n')
   assert.equal(JSON.parse((await crew('pr-feed','--dry-run','--json')).stdout).pullRequest.number,7)
