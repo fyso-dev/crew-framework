@@ -358,6 +358,7 @@ async function waitingForCi(t,{strict = false} = {}) {
   t.after(() => { process.env.PATH = path })
   await writeFile(join(workspace,'gh'),`#!${process.execPath}
 const {readFileSync} = require('node:fs')
+if (process.argv[2] === 'api') { console.log('{"total_count":0,"check_runs":[]}'); process.exit(0) }
 const args = process.argv.slice(2)
 if (args.slice(0,5).join(' ') !== 'pr view 42 --repo example/repo') process.exit(2)
 console.log(readFileSync(__dirname+'/pull.json','utf8'))

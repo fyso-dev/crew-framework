@@ -542,7 +542,7 @@ if (document.documentElement.dataset.operator) {
     const head = element('div',undefined,'operator-job-head');
     const time = Number.isFinite(job.at) ? new Date(job.at).toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'}) : '';
     head.append(element('strong',chatJobLabels[job.status] ?? job.status),element('small',time));
-    const input = operatorMessage(job.text,!job.delegated && !job.scheduled,chatRequestAuthor(job));
+    const input = operatorMessage(job.text,!job.delegated && !job.scheduled && !job.autopilot,chatRequestAuthor(job));
     const label = element('div',chatThreadLabel(job),'operator-thread-label');
     label.title = threadKey(job);
     content.replaceChildren();
@@ -887,9 +887,11 @@ if (document.documentElement.dataset.operator) {
         const followTask = !editing && local && local.scrollHeight - local.scrollTop - local.clientHeight < 45;
         if (update.reset) jobs.clear();
         for (const id of update.removed ?? []) jobs.delete(id);
-        // The closing line an accepted action asks its agent for is read by Crew, not by a person.
-        for (const job of update.jobs ?? []) jobs.set(job.id,job.appliesAction && job.answer ?
-          {...job,answer:job.answer.replace(/(?:^|\n)[ \t]*CREW_ACTION: (?:DONE|FAILED|NEEDS_PERSON)\s*$/,'').trimEnd()} : job);
+        // The closing line a job asked its agent for is read by Crew, not by a person.
+        for (const job of update.jobs ?? []) jobs.set(job.id,(job.appliesAction || job.autopilot) && job.answer ?
+          {...job,answer:job.answer.replace(/(?:^|\n)[ \t]*CREW_ACTION: (?:DONE|FAILED|NEEDS_PERSON)\s*$/,'')
+            // The autopilot reads this line too.
+            .replace(job.autopilot ? /(?:^|\n)[ \t*]*PASO\**:[^\n]*\s*$/ : /$^/,'').trimEnd()} : job);
         if (update.reset || update.thread) {
           const server = update.thread ?? {};
           paintHistory(server);

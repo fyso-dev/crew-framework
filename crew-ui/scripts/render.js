@@ -173,5 +173,6 @@ function render(force = false) {
   renderCrewStrip(scoped, view.threads);
   renderProjectActivity(scoped);
   renderNative(view.threads, force);
+  if (typeof renderPreparing === 'function') renderPreparing();
   if (pinned) feed.scrollTop = feed.scrollHeight;
 }

@@ -72,6 +72,7 @@ function installedCrew(t) {
     }
     for (const artifact of [
       'templates/board-pm.md',
+      'docs/autopilot.md',
       'docs/board-operations.md',
       'docs/board-source.md',
       'docs/delivery.md',

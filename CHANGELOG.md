@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add the [autopilot](docs/autopilot.md), off by default. Switched on by the owner with **Iniciar** or from **Acciones**, it takes one task at a time from a GitHub Projects board, starts its flow, retries or unblocks it within fixed limits and keeps the board columns current, until the pull request is ready for a person to merge. It asks for a person with one comment on a blocked card. It never merges, closes an issue or approves a pull request. One agent works at a time: a flow that waits for a GitHub check lets the next task start. The queue, what waits and what needs you show beside the tickets and in **Acciones**. `node crew-ui/autopilot.mjs --dry-run <project>` shows what it would do.
+- Fix a CI wait that stayed pending after its check had succeeded when the run came from `workflow_dispatch`: the check runs of the exact commit are read too.
+- A stage that ends `CREW_RESULT: BLOCKED` keeps the start of its report, so its retry reads why it stopped.
+
 - A Crew Factory project can define its own stages in `task.workflow.flow` of `.crew/factory.json`: which workers implement in what order, where checks and review run, and where a rejection returns. Every change still has to pass the checks and then an approved review. `crew-factory flow check <file.json>` validates a file without creating anything or calling a model. Projects without the field are unchanged. See [project flows](factory/README.md#flujos-por-proyecto).
 
 - A Crew Factory check that uses `--offline` now blocks the stage before any agent runs, and `crew start` refuses it before creating a worktree, instead of failing after the worker when a package version is missing from the cache. Checks have network: use `--prefer-offline` with npm. See [running a stage with Crew Factory](docs/flows.md#running-a-stage-with-crew-factory).
