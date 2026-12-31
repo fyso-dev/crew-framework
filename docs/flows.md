@@ -55,6 +55,91 @@ The run pins the list with the rest of its policy when it starts. Retries, retur
 
 With a non-empty list, Crew also forbids the agent's file editing tools from changing the project's `.crew/workflow.json`, `.crew/flows.json` and `.crew/flows/`, so an edit cannot widen the list. A task whose work is to change those files cannot do it in such a run. These rules bind the file tools only. They are not a barrier against a command, which can write those files or any other.
 
+## Running a stage with Crew Factory
+
+A code stage can hand its work to [Crew Factory](../factory/README.md), the development core shipped in `factory/`, instead of a Claude session:
+
+```json
+{
+  "delivery": [
+    {"status":"dev","agent":"developer","engine":"factory","instruction":"Keep the public API."},
+    {"status":"review","agent":"reviewer","onRejected":"dev"}
+  ]
+}
+```
+
+`engine` is pinned with the run. It cannot be combined with `model` or `interactive`, or used by the supervisor, and it runs through the generic adapter or a validated Etendo ticket checkout. The other stages, the queue, Dagu, receipts and history work as usual. `crew_save_flow` accepts the field.
+
+The project needs Git, with the workspace as the root of the repository, the `codex` command signed in, and `.crew/factory.json` with the files Factory may change and the checks it must pass:
+
+```json
+{
+  "task": {
+    "scope": {"allow":["src/**","test/**"], "deny":[], "protected":["package.json"]},
+    "checks": [["npm","test"]],
+    "workflow": {"mode":"supervised"}
+  }
+}
+```
+
+In **Mi Crew**, Factory role cards show the prompt structure and the current
+project instructions. Put optional Markdown instructions in
+`.crew/factory-prompts/scope.md`, `plan.md`, `worker.md`, or `review.md`.
+Each file can contain at most 8000 characters. The stage pins them when a
+request starts. The Factory rules and the approved task scope still apply.
+
+Etendo projects can set `"ticketOverrides": {"ETP-1234": {"planApproval": "automatic"}}`
+in `.crew/factory.json`. The override applies to new attempts of that ticket.
+Other requests still require a person to approve the plan. The task shows the
+plan in Markdown in both modes.
+
+Factory reads `.crew-ticket/issue.md`, `brief.md` and `context.md` when
+present in the Etendo ticket worktree. These reference files and any configured
+`task.context` share a 12,000-byte limit. Use
+`.crew/factory-prompts/{scope,plan,worker,review}.md` for role-specific project
+instructions.
+
+`task.compressContext: true` opts a workflow into compression of long auxiliary
+`task.context` values. Etendo ticket files are passed intact when present. The
+task conversation shows a collapsible system activity when compression runs.
+
+Set `task.persistCodexSessions: true` in `.crew/factory.json` to keep Codex
+conversations and open them from the task. This applies to new requests.
+The default is ephemeral. Claude continues to run without session persistence.
+
+For Etendo, call `crew_start_ticket` from the operator, or use
+`crew start ETP-1234 --repo schema-forge --prompt "Verified ticket requirements"`
+from the initialized Etendo workspace. The command returns the Flujos URL and
+reuses an existing ticket run. Add `--json` for the structured result, including the next action. It calls the workspace's `bin/worktree` when
+the ticket worktree is missing. The same operation is available to confirmed
+Factory flow launches from the page. A supplied prompt is required if the
+worktree has no short verified ticket brief and Jira intake is unavailable.
+
+For a multi-repository Etendo workspace, configure `defaultFlow`,
+`defaultRepository` and a `repositories` map in `.crew/factory.json`.
+Each map entry has the same `task` policy shown above. Supported keys are
+`core`, `schema-forge`, `schema_forge_core` and
+`modules/com.etendoerp.go`. The selected checkout is pinned to the run.
+An ambiguous repository or template must be selected explicitly. The
+project workflow policy still decides which template and evidence it accepts.
+Factory cannot replace a strict stage that requires artifacts it cannot supply.
+Set `factoryOnly: true` in the Etendo Factory configuration to display only
+native Factory transcripts in the Etendo feed. Archive older project state
+outside `.crew` before moving an existing project to a fresh history.
+
+The policy cannot include `task.delivery`: approving a plan is not a permission to publish.
+
+1. Factory proposes the files, the acceptance criteria and a plan. Nothing is written yet, and the run shows **Por aprobar**.
+2. In **Flujos**, the person opens the run, reads the request and chooses **Aprobar plan** or **Rechazar**. The decision is bound to the attempt and to the plan on screen, and no MCP tool can make it. A plan approved with the core's own command instead blocks the stage, and its change is not applied. A rejection blocks the stage, and its comment reaches the next attempt.
+3. Factory writes in its own worktree, runs the checks and reviews the result. The card shows each block, the attempt, the changed files and the tokens. **Pausar** and **Reanudar** act on the work in progress.
+4. The reviewed change is applied to the workspace, uncommitted, and the flow continues. If the workspace changed in a way that conflicts, nothing is applied and the stage blocks.
+
+Factory starts from the workspace as it is, including uncommitted changes to tracked files. Untracked files stay out, except the approved design of the run and those an earlier attempt of the same run created. So a stage that a reviewer returns continues from its previous change.
+
+Limits: with a strict policy, the stage supplies only the `summary` and `tests` evidence, and a stage that requires more blocks before any agent runs. A stage process that stops while it works, such as after a restart, blocks the flow, and its retry starts a new request. The Factory branch and worktree of each request remain in the repository. **Costos** does not include Factory usage, which the card shows.
+
+The Factory CLI, tests and documentation live in [`factory/`](../factory/README.md). The Framework release packages the CLI directly from this repository. Run `npm run test:factory` for Factory tests or `npm --prefix factory run package -- <directory>` from a clean checkout to build the standalone Factory CLI.
+
 ## Waiting for a pull request check
 
 A stage can finish its turn while a named check runs on GitHub. Use the exact repository, PR number, current PR head and check name. End the successful turn with exactly these two standalone lines, replacing the example values with the actual check details. Approval and stage evidence are supplied in separate turns.

@@ -1,0 +1,1 @@
+mountSkin(document.querySelector('#skin')); mountZoom(document.querySelector('#zoom'));

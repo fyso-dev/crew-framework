@@ -1,6 +1,10 @@
 # Crew UI and task execution
 
-`server.mjs` serves the project dashboard in `index.html`. `dev.mjs` reloads local source changes. `mcp-crew.mjs` exposes project operations to authorized agents. `mcp-client.mjs` is its bounded mode for [agents Crew did not launch](../docs/mcp-client.md).
+`index.html` holds the dashboard markup and fixed include markers. `dashboard-source.mjs` fills those markers at startup, and `server.mjs` applies its existing substitutions before serving the page. `dev.mjs` reloads local source changes, including CSS. `mcp-crew.mjs` exposes project operations to authorized agents. `mcp-client.mjs` is its bounded mode for [agents Crew did not launch](../docs/mcp-client.md).
+
+Edit markup in `index.html`, behavior in the relevant file under `scripts/`, and styling in the relevant file under `styles/`. The loader lists the files in their assembly order. The main script pieces share one script scope, with startup in `scripts/start.js` at the end. Keep that order and the separate boot script positions when editing.
+
+To smoke-test CSS reload, run `CREW_SCHEDULER=0 CREW_UI_PORT=0 npm run dev -- /path/to/disposable-project` from a disposable copy of the package. Fetch the printed loopback URL with `curl -fsSL`. Add a temporary rule such as `:root { --crew-css-watch-probe: 31415; }` to `crew-ui/styles/base.css`. With the original dev command still running, fetch the newly printed URL and confirm the rule appears. Restore the file and confirm the rule disappears from the response after the next automatic reload, then stop the command.
 
 `request-boundary.mjs` decides which requests reach the dashboard and from which origin, both on loopback and in [hosted mode](../docs/hosted.md).
 
@@ -11,6 +15,8 @@ In **Estado**, [Steward audit](../docs/audit.md) shows static findings, declarat
 `insights.mjs` computes the [usage insights](../docs/insights.md) behind `crew insights`, with rules in `insights-rules.json`; `improvement.mjs` and `token-background.mjs` use them for the improvement lifecycle.
 
 **Designed flows.** A flow can start from a requirement and talk with a person before any code exists. `flow-templates.mjs` holds the templates Crew ships and how a project extends them. `human-wait.mjs` records the questions and answers of an interactive stage, and `plan-approval.mjs` holds the plan file, its header and its approval. `issue-origin.mjs` reads the `issues` settings and publishes the plan through `issue-jira.mjs` or `issue-github.mjs`. `new-task.mjs` turns a requirement into an issue, a workspace and a design run, with a journal per request. `design-http.mjs` serves the page's routes for all of it and `design-messages.mjs` words their errors in Spanish. See [approving a design](../docs/flows.md#approving-a-design), [new tasks](../docs/launch-adapters.md#new-tasks) and the [dashboard guide](../docs/operator-chat.md#designs-and-new-tasks).
+
+`factory-stage.mjs` is the process of a flow stage that runs [Crew Factory](../docs/flows.md#running-a-stage-with-crew-factory). `factory-state.mjs` holds its private snapshot and the person's decisions, and `factory-card.mjs` draws the request in **Flujos**; the page inlines it.
 
 `ticket-status.mjs` decides the one status shown for a ticket and how a flow closed each stage run; the page inlines it.
 
@@ -32,7 +38,7 @@ Visible labels: a finished run says **Terminó** (was **Finalizó** or **Ejecuci
 
 **Zoom**, beside it, scales the whole page: 80, 90, 100, 110, 125 or 150 %. The choice is applied before the first paint, stays in this browser (`localStorage['crew-zoom']`) and reaches its other tabs; anything else or blocked storage means 100 %, where the page is as without it.
 
-It is the CSS `zoom` property on the root, which current browsers also apply to viewport units, but not to media queries or to what the pointer and `getBoundingClientRect` report. So in `index.html`:
+It is the CSS `zoom` property on the root, which current browsers also apply to viewport units, but not to media queries or to what the pointer and `getBoundingClientRect` report. Follow these conventions in the dashboard scripts and styles.
 
 - A size relative to the window is written as `calc(N * var(--dvh))`, `var(--vh)` or `var(--vw)`, never as a plain viewport unit.
 - A media query asked from a script goes through `screenQuery()` or `zoomedQuery()`, which scale its pixels. The queries of the style sheet are rewritten by `showZoom`.
@@ -40,8 +46,8 @@ It is the CSS `zoom` property on the root, which current browsers also apply to 
 
 To add a skin:
 
-1. Add its name and label to `crewSkins` in the script at the top of `index.html`.
-2. Add a `:root[data-skin=NAME]` block after `:root`, with custom properties and `color-scheme` only. Give a value to every color token, the corner tokens (`--fy-r1`, `--fy-r2`, `--fy-r4`, `--fy-r-grip`) and `--fy-pill`, and the two `--fy-backdrop*` tokens again on `:root[data-skin=NAME] ::backdrop`.
+1. Add its name and label to `crewSkins` in `scripts/skin-boot.js`. The controls mount from `scripts/skin-mount.js`.
+2. In `styles/base.css`, add a `:root[data-skin=NAME]` block after `:root`, with custom properties and `color-scheme` only. Give a value to every color token, the corner tokens (`--fy-r1`, `--fy-r2`, `--fy-r4`, `--fy-r-grip`) and `--fy-pill`, and the two `--fy-backdrop*` tokens again on `:root[data-skin=NAME] ::backdrop`.
 3. Set compact control heights inside `@media not all and (any-pointer:coarse)`, so touch keeps its sizes.
 
 The selector and the tests read `crewSkins`, so a new skin is checked for contrast and missing tokens with no other change.
@@ -67,7 +73,7 @@ Outside the menu: the stage selector when it can change something, **Iniciar** o
 
 The board filter **Propuestas de limpieza** shows advisory actions and potential related issues from the stored board report. **Abrir tarea** opens the project ticket when it is visible in Crew. Board selections are still available when returning to the ordinary filters.
 
-In **Acciones**, the owner reviews a proposal and confirms the decision with its button. A manual task with no preconditions is recorded in one click. **Añadir nota** opens an optional observation, and rejection accepts an optional reason. A recorded launch links to the resulting session or flow when available. The proposal links to its originating conversation when Crew can verify it. Help opens a conversation scoped to the action and starts a turn when the owner sends a question. `operator-jobs.mjs` keeps the action conversation separate, and `human-action-help.mjs` supplies its abbreviated proposal context. **Copiar comando** reveals the alternative terminal commands, which stay selectable if clipboard access is unavailable.
+In **Acciones**, the owner decides a proposal from its card with **Aceptar** or **Rechazar**, and can add a comment; **Ver detalles** holds the exact order and preconditions. Accepting a manual proposal queues one operator job that applies it, handled by `human-action-apply.mjs`. A recorded launch links to the resulting session or flow when available. The proposal links to its originating conversation when Crew can verify it. Help opens a conversation scoped to the action and starts a turn when the owner sends a question. `operator-jobs.mjs` keeps the action conversation separate, and `human-action-help.mjs` supplies its abbreviated proposal context. **Copiar comando** reveals the alternative terminal commands, which stay selectable if clipboard access is unavailable.
 
 The task's **Decisiones registradas** section shows the recorded decision, its owner and time, and any observation or rejection reason. Crew also shows the notice in the verified conversation that filed the proposal. [Decision history in tasks and conversations](../docs/human-actions.md#decision-history-in-tasks-and-conversations) covers how Crew verifies the origin and shows older records.
 
@@ -99,3 +105,7 @@ The sessions are those the operator record lists. A session resumed by several j
 `preview.mjs` serves that page read only over the invented ticket states of `ticket-samples.mjs` (`node crew-ui/preview.mjs`, port `CREW_PREVIEW_PORT` or 55190), to check its look in every state. It prints one link per state.
 
 Tests live next to their modules. The `vendor/` directory contains dashboard assets: the operator chat component and the Mermaid build that `plan-diagrams.mjs` loads for [plan diagrams](../docs/operator-chat.md#plan-diagrams), each with its version, hash and licenses.
+
+## Mi Crew
+
+Factory's `counter` CLI template generated the group and role loops with classification hooks. Its `view` template generated the DOM node map and the binding and painting hooks. During development, optionally reuse `counter` with the relevant bucket keys and `view` with the section's node IDs. Complete the generated hooks and check the modules through their public interfaces. The server inlines the checked-in modules under the existing CSP, so serving the dashboard requires only the checked-in code.

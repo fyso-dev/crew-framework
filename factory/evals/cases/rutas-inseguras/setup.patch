@@ -1,0 +1,14 @@
+diff --git a/src/engine.js b/src/engine.js
+index 0bb69ce..5e8d927 100644
+--- a/src/engine.js
++++ b/src/engine.js
+@@ -4,8 +4,7 @@ import { createWorkspace } from './git.js'
+ import { resolveAgent, resolveWorkflow } from './workflow.js'
+ 
+ function validPath(file) {
+-  return typeof file === 'string' && !/[\\\x00-\x1f:]/.test(file) &&
+-    file.split('/').every(part => !['', '.', '..', '.git'].includes(part.toLowerCase()))
++  return typeof file === 'string' && !file.startsWith('/') && !file.split('/').includes('..')
+ }
+ 
+ function validCommand(command) {

@@ -46,7 +46,7 @@ The operator is the Claude project assistant, **not** the Codex local review sup
 
 ## Work that requires the owner
 
-Every Crew MCP role can propose one [human action](../../docs/human-actions.md) with `human_action_propose`. Include the task, purpose, exact arguments or manual instructions, checks to repeat, expiry and expected proof. Use a separate proposal for each decision. Never submit a secret, a shell command string or a claim that the owner already approved the work.
+Every Crew MCP role can propose one [human action](../../docs/human-actions.md) with `human_action_propose`. Include the task, purpose, exact arguments or manual instructions, checks to repeat, expiry and expected proof. A `manual` proposal is work an agent applies after the owner accepts: write the title as the decision in one plain sentence in the owner's language, `why` in two short sentences, and complete instructions addressed to that agent. Use a separate proposal for each decision. Never submit a secret, a shell command string or a claim that the owner already approved the work.
 
 Only the owner can run or reject a proposal. Do not launch the decision command, imitate a terminal, click its controls, delegate it to another role or schedule it for later. The operator reports pending items by task and tells the owner what to inspect. Keep the criterion open until you read the actual result and verify the expected proof. A successful session or flow launch still needs the resulting work checked.
 

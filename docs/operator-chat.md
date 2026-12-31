@@ -90,7 +90,7 @@ Both buttons of the dialog export the version on screen and change nothing.
 
 The dialog is open only while the design waits for the person, so an approved plan is exported from the issue it was written to or from its plan file.
 
-To add another format, add one entry to `planExporters` in `crew-ui/index.html`: `{id, label, run}`, where `run` receives the plan on screen (`task`, `text`, `rendered` and `drawn`, which resolves once its diagrams are drawn).
+To add another format, add a `{id, label, run}` entry to `planExporters` in [crew-ui/scripts/plan.js](../crew-ui/scripts/plan.js). The `run` function receives the plan on screen (`task`, `text`, `rendered` and `drawn`, which resolves once its diagrams are drawn).
 
 **Routes.** Only the page uses them; no MCP tool approves, answers as the owner, restores, discards or closes a request.
 
@@ -163,7 +163,7 @@ When reporting status, list pending human actions for the relevant task and poin
 
 ## Browser bridge
 
-The owner opens a proposal in **Acciones** and confirms the decision with its button. A manual task can be recorded in one click when there are no preconditions. Notes and rejection reasons are optional. The operator and the navigation controls below have no ability to approve or run a proposal. An action's help conversation opens separately from the operator chat. It starts a turn only when the owner sends a question. The update stream includes `actionId` on those turns so the page can show them only in the matching action conversation. [The human-action workflow and local owner boundary](human-actions.md#dashboard-decisions-and-agent-help)
+The owner accepts or rejects a proposal in **Acciones** with one click, with an optional comment. Accepting a manual proposal queues one operator job that applies it. The operator and the navigation controls below have no ability to approve or run a proposal. An action's help conversation opens separately from the operator chat. It starts a turn only when the owner sends a question. The update stream includes `actionId` on those turns so the page can show them only in the matching action conversation. [The human-action workflow and local owner boundary](human-actions.md#dashboard-decisions-and-agent-help)
 
 Use the project URL on loopback, same origin, and send `X-Crew-Request: operator`. The browser keeps one long poll open for the visible project.
 

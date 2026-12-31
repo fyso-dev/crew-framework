@@ -8,6 +8,7 @@ import { once } from 'node:events'
 import { runInNewContext } from 'node:vm'
 import { progress } from './progress.mjs'
 import { resolveClaude, bindRuns, linkListeners } from './links.mjs'
+import {dashboardSource} from './dashboard-source.mjs'
 
 const start = {time:'2026-12-14T10:00:00Z',action:'schema-push',type:'activity',text:'START',session:'ETP-1',agent:'workflow'}
 test('legacy matching rejects ambiguous launches and exact binding wins', () => {
@@ -189,7 +190,7 @@ process.exitCode = result.status ?? 1
   assert.deepEqual(watched.after,{started:2,passed:2,failed:0,incomplete:0,blocked:2})
   assert.doesNotMatch(JSON.stringify(delivery),/linked worktree|Fixture|origin|HEAD/)
 
-  const page = await readFile(new URL('./index.html',import.meta.url),'utf8')
+  const page = dashboardSource
   const render = page.slice(page.indexOf('let optimizationSignature'),page.indexOf('let crewSignature'))
   const output = []
   const box = {append:(...items)=>output.push(...items),replaceChildren:(...items)=>output.splice(0,output.length,...items)}

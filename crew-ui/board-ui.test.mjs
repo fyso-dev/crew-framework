@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 import {runInNewContext} from 'node:vm'
+import {dashboardSource} from './dashboard-source.mjs'
 
-const html = await readFile(new URL('./index.html',import.meta.url),'utf8')
+const html = dashboardSource
 const source = html.slice(html.indexOf('let schedulePreview ='),html.indexOf('const retryingFlows ='))
 
 const feed = html.slice(html.indexOf("let etag = '';"),html.indexOf('async function refresh()'))

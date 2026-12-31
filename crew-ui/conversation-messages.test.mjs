@@ -1,11 +1,11 @@
 // How the agent conversation presents its messages.
 import assert from 'node:assert/strict'
-import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 import {runInNewContext} from 'node:vm'
 
 import {excerpt, isAutopilot, isSupervisor, presentMessages} from './conversations.mjs'
 import {parseMarkdown} from './markdown.mjs'
+import {dashboardSource} from './dashboard-source.mjs'
 
 const msg = (agent, text = 'x') => ({type:'message', agent, text}), tools = {type:'tool-batch', calls:[]}
 const flags = list => presentMessages(list).map(r => [!!r.assignment, !!r.continued])
@@ -32,7 +32,7 @@ test('leaves the source records untouched', () => {
   assert.equal('continued' in list[1], false)
 })
 
-const html = await readFile(new URL('./index.html', import.meta.url), 'utf8')
+const html = dashboardSource
 const section = (start, end) => {
   const from = html.indexOf(start), to = html.indexOf(end, from)
   assert.ok(from >= 0 && to > from, start)
@@ -41,6 +41,7 @@ const section = (start, end) => {
 
 class FakeNode {
   children = []
+  dataset = {}
   constructor(tag, text = '') { this.tag = tag; this.text = text }
   get textContent() { return this.text + this.children.map(child => child.textContent).join('') }
   set textContent(value) { this.text = value; this.children = [] }
@@ -146,7 +147,7 @@ test('a request whose summary would lose no words is shown whole', () => {
 })
 
 // Runs renderNative over a fake page and returns the records it hands to sync.
-function drawn(chosenSession, threads, supervisorMessages) {
+function drawn(chosenSession, threads, supervisorMessages, factoryRecord = null) {
   let records
   const context = {
     URLSearchParams, chosenSession, supervisorMessages, presentMessages, followThread:false, visibleThreads:[], renderedSession:'',
@@ -156,6 +157,7 @@ function drawn(chosenSession, threads, supervisorMessages) {
     element:(tag, text, className) => Object.assign(new FakeNode(tag, text), className && {className}),
     threadPane:{}, openSupervisor:{}, switchSupervisor:{}, threadBack:{}, feed:{}, nativeFeed:{}, nativeTimeline:{},
     sync:(container, events) => { records = events },
+    selectedFactoryRecord:() => factoryRecord,
     taskKey:session => session, formatTime:() => '10:00', roleLabel:name => name, mascot:() => new FakeNode('svg'),
     followListPlace() {}, operatorSelectionChanged() {}, rememberThread() {}, renderThreadList() {}, renderUsage() {}, renderInstructions() {},
     renderQuestions() {}, refreshQuestions() {}, updateNativeJump() {}, scrollToEnd() {}, renderNativeRecord() {},
@@ -168,6 +170,16 @@ function drawn(chosenSession, threads, supervisorMessages) {
   ].join('\n'), context)
   return JSON.parse(JSON.stringify(records))
 }
+
+test('a Factory record uses the focused conversation viewer with only its own evidence', () => {
+  const records = drawn('factory:review', [], [{type:'message',text:'Other conversation'}], {
+    agent:'Revisor',label:'Revisión',attempt:2,lines:['**Cambios solicitados**'],technical:['Control aprobado'],
+  })
+  assert.deepEqual(records, [
+    {type:'factory-evidence',key:'text',text:'**Cambios solicitados**'},
+    {type:'factory-evidence',key:'technical',technical:['Control aprobado']},
+  ])
+})
 
 test('the agent thread presents its messages', () => {
   const event = {type:'message', agent:'qa', session:'DEMO-1', sessionId:'s1', time:request.time, text:'x'}
@@ -186,4 +198,20 @@ test('the supervisor chat keeps author and time on every message', () => {
     assert.equal(node.find('small').textContent, '10:00')
     assert.equal(node.find('button'), undefined)
   }
+})
+
+test('a live Factory check explains who runs it and keeps the configured command folded', () => {
+  const context = {
+    element:(tag,text) => new FakeNode(tag,text),
+    gearMascot:() => new FakeNode('svg'),formatTime:() => '10:00',
+  }
+  runInNewContext(section('function renderFactoryCheck(', 'function renderLogEvidence('),context)
+  const record = {status:'running',name:'npm run test:all',command:'node -e configured-wrapper',time:'2026-01-01T10:00:00Z'}
+  const card = context.renderFactoryCheck(record)
+  assert.equal(card.dataset.status,'running')
+  assert.match(card.find('header').textContent,/En ejecución.*npm run test:all/)
+  assert.match(card.find('small').textContent,/Ejecuta Crew Factory.*Configurado por el proyecto en \.crew\/factory\.json/)
+  const details = card.find('details')
+  assert.equal(details.open,false)
+  assert.equal(details.find('pre').textContent,record.command)
 })

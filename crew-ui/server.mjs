@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import { dashboardSource } from './dashboard-source.mjs'
 import { bindRuns, linkListeners } from './links.mjs'
 import { progress } from './progress.mjs'
 import { recentMetrics, metricsSummary } from './context.mjs'
@@ -37,6 +38,7 @@ import { launchProjectSession } from './launch.mjs'
 import { createAdapterRegistry, loadAdapters } from './launch-adapters.mjs'
 import { runnerMonitor } from './runner-version.mjs'
 import * as flowApi from './flows.mjs'
+import {factoryCatalogRoles, factoryRolePrompts} from './factory-state.mjs'
 import { setTaskStatus } from './task-status.mjs'
 import { inspectionBindingChanges, inspectionEventLinks, inspectionRegistryOwners, taskInspectionInputs, taskInspectionRequest } from './task-inspection.mjs'
 import { archiveSession, archiveSessions, archiveView, restoreSession, restoreSessions } from './session-archive.mjs'
@@ -51,7 +53,7 @@ import { validId as validBoardItem } from './board-policy.mjs'
 import * as humanActionStore from './human-actions.mjs'
 import { actionable, idPattern as humanActionId, publicAction, publicQueue, summarize as summarizeHumanActions } from './human-action-view.mjs'
 import { copyCliPrefix, manualCommand, openHumanActionTerminal, TerminalUnavailable } from './human-action-terminal.mjs'
-import { decideHumanActionInBrowser, reviewHumanAction } from './human-action-web.mjs'
+import { decideHumanActionInBrowser, retryHumanAction, reviewHumanAction } from './human-action-web.mjs'
 import { authenticateHumanBrowser, issueHumanBrowserSession } from './human-action-browser.mjs'
 import { decisionListPath, decisionListSelector, listHumanActionDecisions } from './human-action-decisions.mjs'
 import { createCostsReader } from './costs-reader.mjs'
@@ -60,21 +62,26 @@ import { admit, hostedConfig, hostedSettings, identityOf, listenHosted, localPee
 // The Markdown module is inlined so the page stays a single script under the CSP.
 const markdown = (await readFile(new URL('./markdown.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
 const ticketStatus = (await readFile(new URL('./ticket-status.mjs', import.meta.url), 'utf8')).replace(/^(?:import .*\n|export )/gm, '')
+const factoryPage = (await readFile(new URL('./factory-card.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
 const costsSummary = (await readFile(new URL('./costs-summary.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
 const conversations = (await readFile(new URL('./conversations.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
 const operatorChat = (await readFile(new URL('./operator-chat.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
 const planDiagrams = (await readFile(new URL('./plan-diagrams.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')
+const catalogModules = await Promise.all(['catalog-presenter', 'catalog-view', 'catalog-controller'].map(async name =>
+  (await readFile(new URL('./' + name + '.mjs', import.meta.url), 'utf8')).replace(/^export /gm, '')))
 // The vendored diagram library is not inlined: the page reads it when a plan has a diagram (see vendor/mermaid/README.md).
 export const mermaidBundle = new URL('./vendor/mermaid/mermaid.min.js', import.meta.url)
 // Inline code only. Images only from data: URLs, which is how a diagram of a plan is shown.
 export const contentSecurityPolicy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"
 // Vendored chat component (see vendor/deep-chat/README.md): inlined in its own IIFE-wrapped script, only for the operator page.
 const deepChat = '<script>(()=>{' + (await readFile(new URL('./vendor/deep-chat/deepChat.bundle.js', import.meta.url), 'utf8')).replace(/;?export\{[^}]*\};?\s*$/, ';') + '})()</script>'
-export const template = (await readFile(new URL('./index.html', import.meta.url), 'utf8'))
+export const template = dashboardSource
   .replace('/*__MARKDOWN__*/', () => markdown)
+  .replace('/*__CATALOG__*/', () => catalogModules.join('\n'))
   .replace('/*__PLAN_DIAGRAMS__*/', () => planDiagrams)
   .replace('/*__OPERATOR_CHAT__*/', () => operatorChat)
   .replace('/*__TICKET_STATUS__*/', () => ticketStatus)
+  .replace('/*__FACTORY_CARD__*/', () => factoryPage)
   .replace('/*__COSTS_SUMMARY__*/', () => costsSummary)
   .replace('/*__CONVERSATIONS__*/', () => conversations)
 const message = /^MODEL (\S+) MESSAGE (.*)$/
@@ -464,6 +471,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     const post = req.url !== '/human-actions' && !history
     const webReview = req.url === '/human-actions/review'
     const webDecision = req.url === '/human-actions/decide'
+    const webRetry = req.url === '/human-actions/retry'
     const single = name => req.headersDistinct[name]?.length === 1
     // Loopback and origin are request boundaries in addition to browser session and review checks on web decisions.
     if (!localPeer(req) || !single('host') || !single('x-crew-request') ||
@@ -486,7 +494,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       const summary = summarizeHumanActions(queue)
       const cliPrefix = summary.pending ? await copyCliPrefix(workspace) : undefined
       return json(200, {enabled:true,...summary,omitted:queue.omitted,actions:queue.actions,cliPrefix,
-        decisionAvailable:Boolean(authenticateHumanBrowser({workspace,state,origin,req})),helpAvailable:operator})
+        decisionAvailable:Boolean(authenticateHumanBrowser({workspace,state,origin,req})),approvalsDisabled:identityOf(req)?.approvals === false,helpAvailable:operator})
     }
     const limit = webDecision ? 4096 : 1024
     const chunks = []; let size = 0
@@ -499,22 +507,26 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     let body
     try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return json(400, {error:'Pedido inválido.'}) }
     if (!body || typeof body !== 'object' || Array.isArray(body) ||
-        typeof body.id !== 'string' || !humanActionId.test(body.id) || !['run', 'reject'].includes(body.decision))
+        typeof body.id !== 'string' || !humanActionId.test(body.id) || (!webRetry && !['run', 'reject'].includes(body.decision)))
       return json(400, {error:'Pedido inválido.'})
     const fields = Object.keys(body).sort().join()
-    if (webReview || webDecision) {
+    if (webReview || webDecision || webRetry) {
       if (identityOf(req)?.approvals === false) return json(403,{error:approvalsOff})
-      if (webReview ? fields !== 'decision,id,revision' || typeof body.revision !== 'string' || !/^[\w-]{22}$/.test(body.revision) :
+      const revision = typeof body.revision === 'string' && /^[\w-]{22}$/.test(body.revision)
+      if (webRetry ? fields !== 'id,revision' || !revision : webReview ? fields !== 'decision,id,revision' || !revision :
         !['decision,id,token','decision,id,note,token'].includes(fields) || typeof body.token !== 'string' || !/^[\w-]{43}$/.test(body.token) ||
         (body.note !== undefined && (typeof body.note !== 'string' || body.note.length > 500 || body.note.includes('\0'))))
         return json(400,{error:'Pedido inválido.'})
-      const context = {workspace,state,origin,etendo,env:uiEnv(req.socket.localPort),req}
+      const context = {workspace,state,origin,etendo,operator,env:uiEnv(req.socket.localPort),req}
       try {
-        if (webReview) {
+        if (webReview || webRetry) {
           const queue = await humanActionQueue({fresh:true})
           if (!queue) return json(503,{error:'No se pudo leer la cola de acciones.'})
           if (summarizeHumanActions(queue).revision !== body.revision) return json(409,{error:'La cola cambió. Revisa la acción actual.'})
-          return json(200,await reviewHumanAction({...context,listedDigest:queue.digests.get(body.id)},body))
+          if (webReview) return json(200,await reviewHumanAction({...context,listedDigest:queue.digests.get(body.id)},body))
+          const retried = await retryHumanAction(context,body)
+          humanQueueCache.at = 0
+          return json(200,retried)
         }
         const {status,action,run} = await decideHumanActionInBrowser(context,body)
         humanQueueCache.at = 0
@@ -568,16 +580,34 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
   const codexOwners = bindings => new Map([...bindings].map(([id, binding]) => [id,binding.session]))
   async function projectFeed() {
     const {archived, hidden, visible, allCrew, crew} = await readCrewFeed()
+    const [runs, queue] = await flowAndQueue()
+    const factoryOnly = etendo && await readFile(resolve(state,'factory.json'),'utf8')
+      .then(JSON.parse).then(config => config.factoryOnly === true).catch(() => false)
+    const factoryBindings = new Map()
+    for (const run of runs ?? []) {
+      if (!run.factory || hidden.has(run.task)) continue
+      for (const request of [...run.factory.previous,run.factory]) {
+        for (const session of request.sessions ?? []) {
+          const id = session.id.toLowerCase()
+          if (factoryBindings.has(id)) { factoryBindings.set(id,null); continue }
+          factoryBindings.set(id,{id,session:run.task,agent:session.agent,factoryCwd:session.cwd,at:session.at,starts:new Set()})
+        }
+      }
+    }
+    const hasCodex = (!factoryOnly && readsCodex) || factoryBindings.size > 0
     const empty = {events:[], usage:{}, instructions:{}}
     const codexRoot = process.env.CODEX_HOME && resolve(process.env.CODEX_HOME, 'sessions')
     const claudeRoot = process.env.CLAUDE_CONFIG_DIR && resolve(process.env.CLAUDE_CONFIG_DIR, 'projects')
     // Etendo also needs the registry, but not the operator's own conversations: those are not tickets or project sessions.
     const providerScope = etendo ? {owned:readsClaude ? await ownedSessions(state,workspace,{projectChat:false}) : undefined} : {generic:true, owned:readsClaude ? await ownedSessions(state,workspace) : undefined}
-    const project = readsCodex ? {roots:etendo ? [workspace] : roots, bindings:await projectBindings(state)} : undefined
+    const project = hasCodex ? {roots:etendo ? [workspace] : roots,bindings:factoryOnly ? new Map() : await projectBindings(state)} : undefined
+    for (const [id,binding] of factoryBindings) {
+      if (binding && !project.bindings.has(id)) project.bindings.set(id,binding)
+    }
     const worktrees = resolve(workspace,'worktrees')
-    const codex = readsCodex ? await codexConversations(worktrees,codexRoot || undefined,crew,{project}) : empty
+    const codex = hasCodex ? await codexConversations(worktrees,codexRoot || undefined,crew,{project}) : empty
     const historicalCodex = new Map()
-    if (readsCodex && etendo) {
+    if (!factoryOnly && readsCodex && etendo) {
       // An existing ticket worktree association wins over a conflicting project binding.
       const historical = await codexConversations(worktrees,codexRoot || undefined,crew)
       const exactMarkers = new Map(codex.events.filter(event => event.marker).map(event => [event.sessionId,event.session]))
@@ -604,7 +634,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
       }
       codex.limits = historical.limits
     }
-    const claude = readsClaude
+    const claude = readsClaude && !factoryOnly
       ? await (inspectionServices?.claudeEvents ?? claudeEvents)(workspace,crew,claudeRoot || undefined,providerScope) : empty
     const byTime = (a,b) => String(a.time).localeCompare(String(b.time))
     const native = [...codex.events, ...claude.events].filter(visible).sort(byTime)
@@ -619,7 +649,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     const observedCodex = new Map(), observedClaude = new Map()
     for (const event of codex.events) {
       const {sessionId:id, session} = event
-      if (selectedEvents.has(event) && event.provider === 'Codex' && historicalCodex.get(id) !== session)
+      if (selectedEvents.has(event) && event.provider === 'Codex' && !factoryBindings.has(id) && historicalCodex.get(id) !== session)
         observedCodex.set(id,session)
     }
     // A recognized Etendo ticket worktree owns the transcript even if it also has a registry entry.
@@ -635,7 +665,6 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     const events = [...linked, ...selectedNative].sort(byTime)
     const instructions = {...codex.instructions, ...claude.instructions}
     const progressEvents = project && !etendo ? [...linked, ...native.filter(event => event.marker)] : linked
-    const [runs, queue] = await flowAndQueue()
     const taskData = await groupedTaskView(state, events.map(event => event.session)
       .concat(etendo ? (runs ?? []).map(run => run.task) : []))
     return {events, archived, allCrew, codex, claude, visible, native, instructions, progressEvents, runs, taskData, queue, hidden, localEvents:linked,
@@ -968,7 +997,8 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
     const approval = req.url === '/flow-approval'
     const boardDecision = req.url === '/board-decision'
     const boardRefresh = req.url === '/board-refresh'
-    const humanDecision = approval || boardDecision
+    const factoryDecision = req.url === '/flow-factory'
+    const humanDecision = approval || boardDecision || factoryDecision
     if (humanDecision || boardRefresh || req.url === '/scheduler-control' || req.url === '/flow-retry' || req.url === '/flow-discard' || req.url === '/task-status' || req.url === '/project-sessions' || req.url === '/project-sessions/start' || req.url === '/session-archive/archive' || req.url === '/session-archive/restore' ||
         req.url === '/session-archive/archive-uuid' || req.url === '/session-archive/restore-uuid') {
       const json = (status, body) => send(status, 'application/json; charset=utf-8', JSON.stringify(body))
@@ -1059,6 +1089,18 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
             return json(409,{error:'No se pudo registrar la decisión. Revisa si cambió la solicitud, la etapa, la política o el commit.'})
           }
         }
+        if (factoryDecision) {
+          if (!body || typeof body !== 'object' || Array.isArray(body) ||
+              Object.keys(body).some(key => !['task','attemptId','id','digest','decision','comment'].includes(key)))
+            return json(403, {error:'Forbidden'})
+          const {task,attemptId,id,digest,decision,comment = ''} = body
+          if (typeof task !== 'string' || !identityPattern.test(task) || typeof attemptId !== 'string' || !uuidPattern.test(attemptId) ||
+              typeof id !== 'string' || typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest) ||
+              !['approve','reject','pause','resume'].includes(decision) || typeof comment !== 'string' || comment.length > 500)
+            return json(400, {error:'Pedido, intento, comentario o decisión inválidos.'})
+          try { return json(200, await flowApi.decideFactory({state,task,attemptId,id,digest,decision,comment,person:person?.user})) }
+          catch { return json(409, {error:'No se pudo registrar la decisión. Revisa si cambió el plan o la etapa.'}) }
+        }
         if (req.url === '/flow-retry') {
           if (!body || typeof body !== 'object' || Array.isArray(body) ||
               Object.keys(body).some(key => !['task','attemptId'].includes(key)) ||
@@ -1124,7 +1166,7 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         return json(200, {session, archived:true})
       } catch (error) { return json(error.status ?? 500, {error:error.status ? error.message : 'No se pudo completar la acción.'}) }
     }
-    if (['/human-actions','/human-actions/terminal','/human-actions/review','/human-actions/decide'].includes(req.url) ||
+    if (['/human-actions','/human-actions/terminal','/human-actions/review','/human-actions/decide','/human-actions/retry'].includes(req.url) ||
         req.url.split('?',1)[0] === decisionListPath)
       return humanActionRoute(req,send,host)
     if (designPath.test(req.url)) return design.handle(req, send, host)
@@ -1180,6 +1222,14 @@ async function createProjectUi(logPath, {etendo = false, mode, transcriptRoots =
         for (const item of catalog) {
           if (item.group === 'agents') item.lifecycle = report?.roles?.find(role => role.name === item.name)
         }
+        const [templates,runs,promptConfig] = await Promise.all([
+          flowApi.flowTemplates(state).catch(() => ({})),
+          flowApi.flowViews(state).catch(() => []),
+          readFile(resolve(state,'factory.json'),'utf8').then(JSON.parse).catch(() => null)
+            .then(policy => factoryRolePrompts(state,policy?.task?.rolePrompts))
+            .then(prompts => ({prompts})).catch(error => ({error:error.message})),
+        ])
+        catalog.unshift(...factoryCatalogRoles(templates,runs,promptConfig.prompts,promptConfig.error))
         return send(200, 'application/json; charset=utf-8', JSON.stringify(catalog))
       }
       const {body, etag} = await readEvents()

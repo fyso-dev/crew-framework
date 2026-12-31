@@ -70,6 +70,11 @@ const projectTools = (taskStatusLabels,policy,etendo) => [
     inputSchema:object({flow:{type:'string'}, task:etendo ? {...ticketProperty,pattern:'^ETP-[0-9]+$'} : {type:'string'},
       board:object({ref:{type:'string',description:'owner/repository#number'},itemId:{type:'string',description:'GitHub Projects item ID (PVTI_...)'},type:{type:'string',enum:['Issue','PullRequest']}},['ref','itemId','type']),
       prompt:{type:'string', maxLength:1800}, model:{type:'string'}}, ['flow','task','prompt',...(policy?.requireBoard ? ['board'] : [])])},
+  ...(etendo ? [{name:'crew_start_ticket',
+    description:'Start a native Factory flow for an explicit Etendo ticket (CLI: crew start ETP-n). Creates or reuses its worktree, defaults to the project flow and repository, and returns the existing run on repeated calls. Use only when the owner requests a launch. If intake is unavailable, pass verified requirements in prompt. Project ticket policy governs plan approval.',
+    inputSchema:object({ticket:ticketProperty,flow:{type:'string'},repository:{type:'string'},
+      prompt:{type:'string',maxLength:1800},
+      board:object({ref:{type:'string'},itemId:{type:'string'},type:{type:'string',enum:['Issue','PullRequest']}},['ref','itemId','type'])},['ticket'])}] : []),
   {name:'crew_retry_flow', description:'Retry only on explicit user instruction for this task. Check ui_snapshot.flows for canRetry and the current attemptId. Never retry automatically.',
     inputSchema:object({task:{type:'string'},attemptId:{type:'string'},confirmed:{type:'boolean',enum:[true],description:'True only when the user explicitly requested this retry.'}},['task','attemptId','confirmed'])},
   ...(etendo ? [{name:'crew_recover_flow',
@@ -84,6 +89,7 @@ const projectTools = (taskStatusLabels,policy,etendo) => [
         description:'Completion roles. Omit for both on creation or to preserve the selection on update. Use [] to disable both.'},
       steps:{type:'array',minItems:1,maxItems:12,items:object({status:{type:'string'},agent:{type:'string'},instruction:{type:'string',minLength:1,maxLength:500},
         model:{type:'string',pattern:modelPattern.source,description:'Optional Claude model override for this stage'},
+        engine:{type:'string',enum:['factory'],description:'Run this code stage with Crew Factory (needs .crew/factory.json and Codex) instead of a Claude session'},
         retryable:{type:'boolean'},onRejected:{type:'string',description:'Status of an earlier step'},maxReturns:{type:'integer',minimum:1,maximum:3}},['status','agent'])}}, ['flow','mode','steps'])},
   {name:'ui_snapshot', description:'Default returns the full page and project snapshot. For Etendo flow launch or recovery use {view:\'flows\',task?} for a compact flow-only snapshot with engine, scheduler, approvals and current stages. Pending approvals require the user to decide in the UI. Only point to its button.', inputSchema:object({view:{type:'string',enum:['flows']},task:taskProperty})},
   {name:'ui_select_ticket', description:'Ask the open Crew page to show a ticket of this project, or "none" for the project overview.',
@@ -116,7 +122,7 @@ const scheduleTools = roles => [
       recurrence:object({frequency:{type:'string', enum:['daily','weekly']}, until:{type:'string', pattern:'^\\d{4}-\\d{2}-\\d{2}$', description:'Inclusive end date in the same fixed UTC offset as at.'}}, ['frequency','until']),
       onlyIfBoardChanged:{type:'boolean', description:'Check the configured project board and skip when its revision has not changed.'}}, ['at', 'agent', 'prompt'])},
 ]
-const readSessionTool = {name:'crew_read_session', description:'Etendo only, read-only. Diagnose one Claude development session of an explicit ticket: agent, model, real directory, start/end, run count, final lifecycle (running/completed/failed/interrupted with exit code or cause), the latest recorded error with its run, and the last messages. Needs ticket (ETP-n) and the full session_id UUID (see crew_status sessions[]); a session that is not registered for that ticket is refused. Works for tickets whose worktree no longer exists. Output is redacted and capped (~30k characters).',
+const readSessionTool = {name:'crew_read_session', description:'Etendo only, read-only. Diagnose one Claude session, Factory stage or recorded Factory Codex session of an explicit ticket: agent, model, real directory, start/end, run count, final lifecycle (running/completed/failed/interrupted with exit code or cause), the latest recorded error with its run, and the last messages. Needs ticket (ETP-n) and the full session_id UUID (see crew_status sessions[]); a session that is not registered for that ticket is refused. A Factory wrapper can report a successful exit even when Factory paused; use factory[].status and factory[].reason for its workflow outcome. Output is redacted and capped (~30k characters).',
   inputSchema:object({ticket:ticketProperty, session_id:{type:'string', description:'Full session UUID. Never taken from the page selection.'}, tail:{type:'integer', minimum:1, maximum:50, description:'Final messages to return (default 20, max 50).'},
     include_tools:{type:'boolean', description:'Also return bounded tool calls and results for those messages (default false).'}}, ['ticket', 'session_id'])}
 const worktreeTools = [
@@ -494,7 +500,7 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
         if (name === 'crew_read_session') {
           if (!etendo) throw Error('Ticket tools are only available in Etendo projects')
           // Authority comes only from Crew's own records for this ticket; the page state and the worktree are not consulted.
-          const session = await readSession({workspace, state, ticket:args.ticket, sessionId:args.session_id, tail:args.tail, includeTools:args.include_tools === true, claudeRoot:claudeProjectsRoot(env)})
+          const session = await readSession({workspace, state, ticket:args.ticket, sessionId:args.session_id, tail:args.tail, includeTools:args.include_tools === true, claudeRoot:claudeProjectsRoot(env), codexRoot:env.CODEX_HOME && join(env.CODEX_HOME,'sessions')})
           // A missing transcript is an explicit error that still carries the bounded status/lifecycle metadata.
           return session.error ? reply({isError:true, content:[{type:'text', text:JSON.stringify(session)}]}) : text(session)
         }
@@ -556,9 +562,15 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           const {requirement,issue,flow,model} = args
           return text(await newTask({workspace,state,requirement,issue,flow,model,continue:args.continue,adapters,env}))
         }
+        if (name === 'crew_start_ticket') {
+          if (!etendo || mode !== 'operator') return fail('Etendo operator required')
+          const {startEtendoTicket} = await import('./start-ticket.mjs')
+          const {ticket,flow,repository,prompt,board} = args
+          return text(await startEtendoTicket({workspace,state,env,ticket,flow,repository,prompt,board}))
+        }
         if (name === 'crew_start_flow' || name === 'crew_save_flow') {
           if (mode !== 'operator') return fail('Operator required')
-          const {startFlow, saveFlow} = await import('./flows.mjs')
+          const {flowTemplates,startFlow,saveFlow} = await import('./flows.mjs')
           if (name === 'crew_save_flow') {
             const {after} = args
             if (after !== undefined && !validAfter(after)) return fail('Invalid completion roles')

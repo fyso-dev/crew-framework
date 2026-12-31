@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {execFile} from 'node:child_process'
 import {createHash, randomUUID} from 'node:crypto'
-import {lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile} from 'node:fs/promises'
+import {lstat, mkdir, mkdtemp, realpath, rm, symlink, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {dirname, join} from 'node:path'
 import {test} from 'node:test'
@@ -11,6 +11,7 @@ import {runInNewContext} from 'node:vm'
 import {parseMarkdown} from './markdown.mjs'
 import {projectStatusUrl, publishProjectStatus, readProjectStatus} from './project-status.mjs'
 import {startGlobalUi} from './server.mjs'
+import {dashboardSource} from './dashboard-source.mjs'
 
 async function project(t) {
   const workspace = await realpath(await mkdtemp(join(tmpdir(),'crew-project-status-')))
@@ -105,7 +106,7 @@ test('publication MCP requires an active project-wide operator even when a calle
 })
 
 test('status view builds a stable link and renders the latest report through the Markdown parser', async () => {
-  const html = await readFile(new URL('./index.html',import.meta.url),'utf8')
+  const html = dashboardSource
   const start = html.indexOf('function projectStatusView()')
   const end = html.indexOf('\n};',html.indexOf("#project-status-copy').onclick",start))
   const source = html.slice(start,end+3)

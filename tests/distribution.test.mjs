@@ -1,4 +1,3 @@
-import { legacyPackageFixture } from './fixtures/legacy-package.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { reference } from './fixtures/approved-reference.mjs'
@@ -14,6 +13,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { heartbeatInterval, heartbeatLifetime } from '../tools/run-liveness.mjs'
 import { fixture as queueFixture, compare } from './fixtures/evolution-queue.mjs'
 import { planned, worker } from './fixtures/queue-plan.mjs'
+import {dashboardSource} from '../crew-ui/dashboard-source.mjs'
 
 const source = fileURLToPath(new URL('../', import.meta.url))
 const read = file => readFileSync(file, 'utf8')
@@ -105,18 +105,46 @@ function installedCrew(t) {
       'docs/flows.md',
       'docs/roles.md',
       'tools/roles-import.mjs',
+      'crew-ui/factory-stage.mjs',
+      'factory/bin/crew.js',
+      'factory/src/request-output.js',
+      'factory/package.json',
+      'factory/README.md',
       'crew-ui/plan-diagrams.mjs',
       'crew-ui/vendor/mermaid/mermaid.min.js',
       'crew-ui/vendor/mermaid/THIRD-PARTY-LICENSES.txt',
     ]) assert.ok(packed.has(artifact), `npm package is missing ${artifact}`)
+    for (const artifact of packed) {
+      assert.doesNotMatch(artifact, /^factory\/(?:test|test-support|evals|scripts|addons|\.github)\//)
+    }
     const tarball = join(root, pack.filename)
     npm(root, 'install', '--global', '--prefix', prefix, tarball)
     return tarball
   }
-  const tarball = install(legacyPackageFixture(root))
+  const tarball = install(source)
   const run = (cwd, ...args) => execFileSync(cli, args, { cwd, encoding: 'utf8', stdio: 'pipe' })
   return { root, prefix, cli, run, install, npm, tarball }
 }
+
+test('the installed package provides both the Framework and bundled Factory commands', t => {
+  const { root, prefix, run } = installedCrew(t)
+  const workspace = join(root, 'project')
+  mkdirSync(workspace)
+  execFileSync('git', ['init', '-q', '-b', 'main', workspace], { stdio: 'pipe' })
+  const executable = join(prefix, 'bin/crew-factory')
+  const env = { ...process.env, CREW_FACTORY_CHECKOUT: join(root, 'missing-checkout') }
+  const factory = (args, input) => execFileSync(executable, args, { cwd: root, env, input, encoding: 'utf8' })
+  const { version } = JSON.parse(read(join(source, 'factory/package.json')))
+  assert.equal(factory(['--version']).trim(), version)
+  assert.match(factory(['-C', workspace, 'status']), /Sin ejecuciones/)
+  const policy = join(root, 'factory.json')
+  writeFileSync(policy, JSON.stringify({ task: { scope: { allow: ['src/**'], protected: ['test/**'] }, checks: [['true']] } }))
+  const message = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n'
+  const response = JSON.parse(factory(['-C', workspace, 'mcp', policy], message))
+  assert.deepEqual(response.result.tools.map(tool => tool.name), ['crew_status', 'crew_start'])
+  run(workspace, 'init', 'Check both installed entrypoints')
+  assert.match(run(workspace, 'status'), /Check both installed entrypoints|project/)
+})
 
 async function openUi(program, args, options, check) {
   const child = spawn(program, args, {...options, stdio:['ignore','pipe','pipe']})
@@ -372,7 +400,7 @@ async function checkRoleView(html, data, task, threadId) {
 
 function ticketChatFixture() {
   const uiFile = name => read(join(source,'crew-ui',name))
-  const html = uiFile('index.html')
+  const html = dashboardSource
     .replace('/*__OPERATOR_CHAT__*/',() => uiFile('operator-chat.mjs').replace(/^export /gm,''))
     .replace('/*__MARKDOWN__*/',() => uiFile('markdown.mjs').replace(/^export /gm,''))
     .replace('/*__TICKET_STATUS__*/',() => uiFile('ticket-status.mjs').replace(/^(?:import .*\n|export )/gm,''))

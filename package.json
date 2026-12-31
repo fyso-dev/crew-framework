@@ -1,20 +1,56 @@
 {
   "name": "@fyso-dev/crew-framework",
-  "version": "0.6.0",
-  "description": "Crew Factory entry point for Git projects",
+  "version": "0.5.2",
+  "description": "Portable instructions and local evidence for agent teams",
   "type": "module",
   "engines": {
     "node": ">=22"
   },
   "bin": {
-    "crew": "factory.mjs"
+    "crew": "crew.mjs",
+    "crew-factory": "factory/bin/crew.js"
   },
   "files": [
-    "factory.mjs",
-    "tools/factory.mjs",
+    "crew.mjs",
+    "debug.mjs",
+    "VERSION",
+    "core/",
+    "factory/bin/",
+    "factory/src/",
+    "factory/package.json",
+    "factory/README.md",
+    "crew-ui/*.mjs",
+    "!crew-ui/*.test.mjs",
+    "crew-ui/*.py",
+    "crew-ui/insights-rules.json",
+    "crew-ui/index.html",
+    "crew-ui/scripts/*.js",
+    "crew-ui/styles/*.css",
+    "crew-ui/OPENMAUSBOT-LICENSE",
+    "crew-ui/vendor/",
+    "skills/",
+    "tools/",
+    "!tools/*.test.cjs",
+    "templates/",
+    "docs/audit.md",
+    "docs/board-operations.md",
+    "docs/board-source.md",
+    "docs/delivery.md",
+    "docs/launch-adapters.md",
+    "docs/scheduled-tasks.md",
+    "docs/human-actions.md",
+    "docs/hosted.md",
+    "docs/flows.md",
+    "docs/roles.md",
+    "docs/dagu.md",
+    "docs/mcp-client.md",
+    "docs/insights.md",
     "CHANGELOG.md"
   ],
   "scripts": {
-    "test": "node --test"
+    "dev": "node crew-ui/dev.mjs",
+    "test": "npm run test:framework && npm run test:factory",
+    "test:framework": "node --test --test-concurrency=4 \"tests/**/*.test.mjs\" \"crew-ui/**/*.test.mjs\" \"tools/**/*.test.cjs\"",
+    "test:factory": "npm --prefix factory test"
   }
 }

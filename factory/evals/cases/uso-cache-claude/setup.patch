@@ -1,0 +1,42 @@
+diff --git a/src/usage.js b/src/usage.js
+index d4672fb..39b30ee 100644
+--- a/src/usage.js
++++ b/src/usage.js
+@@ -5,21 +5,18 @@ import { validateId } from './run-state.js'
+ const number = new Intl.NumberFormat('es-AR')
+ const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null
+ 
+-// Codex includes cache hits in input_tokens. Claude reports them separately.
+ export function recordUsage(log, provider, event) {
+   const usage = event.usage
+   const claude = provider === 'claude'
+   const cached = count(claude ? usage?.cache_read_input_tokens : usage?.cached_input_tokens)
+-  const created = claude ? count(usage?.cache_creation_input_tokens) : null
+   const input = count(usage?.input_tokens)
+   const output = count(usage?.output_tokens)
+   const usd = claude && Number.isFinite(event.total_cost_usd) && event.total_cost_usd >= 0
+     ? event.total_cost_usd : null
+-  if ([input, output, cached, created, usd].every(value => value === null)) return
++  if ([input, output, cached, usd].every(value => value === null)) return
+   log({
+     type: 'usage', message: 'Consumo registrado · crew usage',
+-    input: input === null ? null : input + (claude ? (cached ?? 0) + (created ?? 0) : 0),
+-    cached, output, usd,
++    input, cached, output, usd,
+   })
+ }
+ 
+diff --git a/test/workflow.test.js b/test/workflow.test.js
+index ac0c349..9bafbed 100644
+--- a/test/workflow.test.js
++++ b/test/workflow.test.js
+@@ -194,9 +194,7 @@ test('auto workflow plans with Codex and uses the configured Claude worker', t =
+   assert.doesNotMatch(events(), /awaiting-approval/)
+   const usage = succeeded(crew('usage', 'flow'))
+   assert.match(usage, /codex\/gpt-6\.2-sol\s+100\s+40\s+10\s+—/)
+-  assert.match(usage, /claude\/sonnet\s+25\s+8\s+7\s+0\.0312/)
+   assert.match(usage, /review 1\s+codex\/gpt-6\.2-sol\s+30\s+5\s+4\s+—\s+approved/)
+-  assert.match(usage, /REGISTRADO\s+155\s+53\s+21\s+0\.0312/)
+   assert.equal(crew('usage', '../invalid').status, 1)
+ })
+ 

@@ -1,0 +1,1183 @@
+# Crew Factory
+
+El código, las pruebas y las herramientas de Factory se mantienen en `factory/`
+del repositorio [Crew Framework](https://github.com/fyso-dev/crew-framework).
+El [repositorio separado de Factory](https://github.com/fyso-dev/crew-factory)
+conserva el historial anterior. Corré los comandos npm de este documento desde
+`factory/` o usá `npm --prefix factory run <comando>` desde la raíz.
+
+Crew ejecuta una tarea local de desarrollo con Codex o Claude Code en una rama y un worktree separados. Muestra la actividad, comprueba el alcance de los cambios y ejecuta los controles del proyecto. La entrega queda disponible para revisión humana.
+
+La [visión del proyecto](VISION.md) describe la dirección de Crew Factory.
+
+`ARCHITECTURE.md` describe la arquitectura actual y la dirección aprobada. En un workflow, el planificador, el worker y el revisor reciben la misma versión como contexto opcional si Crew puede leerla desde el commit base fijado, contiene texto además de espacios en blanco y ocupa como máximo 16 KiB. El contrato de tarea sigue definiendo los criterios y los archivos permitidos.
+
+## Primer uso local
+
+Requiere Git, Node.js 22 o superior y el CLI autenticado del proveedor elegido en el `PATH`. Ejecutá `npm link` para instalar el comando si el nombre `crew` está disponible. También podés usar `node bin/crew.js` desde este repositorio.
+
+En un proyecto Git con al menos un commit, prepará un archivo JSON local de confianza. Por ejemplo, para desarrollar Crew:
+
+```json
+{
+  "id": "watch-help",
+  "title": "Agregar un ejemplo de crew watch a la ayuda en español y verificarlo en el test de ayuda.",
+  "files": ["bin/crew.js", "test/cli.test.js"],
+  "checks": [["npm", "test"]]
+}
+```
+
+Guardalo como `watch-help.json` y ejecutá:
+
+```sh
+crew run watch-help.json
+# Desde otra terminal en el mismo repositorio
+crew status
+crew watch watch-help
+```
+
+Cada ejecución necesita un ID nuevo. El evento `plan` muestra los valores de `provider` y `model` que Crew selecciona. Los valores inválidos se rechazan antes de crear el worktree.
+
+| `provider` | `model` por defecto | Otros modelos admitidos |
+| --- | --- | --- |
+| `codex` (predeterminado) | `gpt-6.2-sol` | `gpt-6-luna` |
+| `claude` | `sonnet` | `opus`, `haiku` |
+
+Para usar Claude, agregá `"provider": "claude"` a la tarea. `model` es opcional. Requiere una sesión local de Claude.ai iniciada con `claude auth login` y una versión con los flags de ejecución restringida que usa Crew, comprobados con Claude Code 2.1.358. La disponibilidad de los alias depende de la cuenta. Crew ejecuta Claude en el worktree con herramientas de lectura y edición de archivos. Crew registra la falla si el proveedor no completa la tarea.
+
+La base es el HEAD local confirmado. El agente recibe el objetivo y las rutas permitidas. Los controles se ejecutan como comandos locales con tus permisos, por lo que debés revisar el JSON y confiar en el código y los comandos antes de correrlos.
+
+## Instrucciones por rol
+
+El contrato local o la política `task` de un pedido acepta `rolePrompts`
+con las claves opcionales `scope`, `plan`, `worker` y `review`. Cada valor
+es texto de hasta 8000 caracteres. Factory incorpora las instrucciones al
+prompt del rol correspondiente y fija el contrato durante la ejecución.
+Los controles, el alcance y las aprobaciones se siguen aplicando desde el motor.
+Cada rol recibe la indicación de leer el `AGENTS.md` raíz y los aplicables a
+los archivos que inspecciona o modifica. En cada directorio, usa `CLAUDE.md`
+cuando falta `AGENTS.md`.
+
+Por defecto Codex trabaja en modo efímero. Configurá `persistCodexSessions: true`
+en el contrato o en la política `task` para conservar sus conversaciones locales.
+Factory registra el identificador y el directorio de cada sesión para que el
+visor pueda asociarla con su tarea. Si un control o la revisión pide una
+corrección, Crew puede continuar la conversación de implementación de Codex
+cuando coinciden el intento, el modelo, el worktree y el candidato. Si
+falta esa evidencia, abre una sesión nueva. Claude conserva su modo efímero.
+
+## Planificación y revisión
+
+Agregá un objeto `workflow` a la tarea para planificar, implementar y revisar el candidato.
+
+```json
+{
+  "workflow": {
+    "criteria": ["La ayuda incluye un ejemplo de crew watch."],
+    "mode": "supervised",
+    "worker": { "provider": "codex", "model": "gpt-6-luna" },
+    "maxAttempts": 2
+  }
+}
+```
+
+`criteria` debe contener al menos un criterio de aceptación no vacío. Podés elegir el proveedor y el modelo en `workflow.worker`. El worker usa Codex con `gpt-6-luna` por defecto, o `sonnet` si elegís Claude. Podés seleccionar explícitamente un modelo admitido de la tabla. El workflow fija Codex con `gpt-6.2-sol` y solo lectura para planificación y revisión.
+
+Crew pide elegir los tests por riesgo. El plan indica qué comportamientos probar y qué falla detectaría cada test. El worker prioriza los flujos completos y quita los tests propios que ya cubre uno más amplio. El revisor puede pedir cambios si falta probar algo importante o si un test nuevo es claramente redundante. Las reglas más estrictas del repositorio y los criterios de aceptación tienen prioridad.
+
+Después de que pasan todos los controles, Crew abre una sesión nueva de Sol en solo lectura. Verifica la identidad del candidato antes y después de la sesión, y registra el veredicto y los hallazgos con el intento y el identificador del candidato. Con `approved`, Crew deja el candidato listo para revisión humana en el estado `review`.
+
+Si un control termina con código distinto de cero y Crew comprueba que el candidato conserva su identidad y respeta el alcance, el workflow puede devolver el fallo al worker y registra `check-failed` con el intento, el número de control, el código de salida y el candidato. Si el control modificó el candidato, la ejecución puede quedar en `failed` sin ese evento. Los eventos del workflow omiten la salida de los controles. Si el fallo es nuevo y queda otro intento, Crew inicia otro turno con el mismo proveedor y modelo, y le pasa un diagnóstico breve y sanitizado con la categoría del error y, si está disponible, el archivo de test permitido, la línea y la columna. Crew vuelve a correr los controles después de la corrección.
+
+Un fallo con el mismo digest del candidato, número de control y código de salida que uno anterior pausa la ejecución con `check-repeated`. Corregí el candidato dentro del alcance antes de usar `crew resume`. Para reanudar tiene que quedar al menos un intento del worker. Si Crew detecta que cambió el digest del candidato, `resume` descarta el diagnóstico pendiente del fallo repetido antes de iniciar la sesión. Si el fallo es nuevo y ya se agotaron los intentos, Crew pausa con `check-exhausted` y conserva el worktree para inspección.
+
+Con `changes-requested`, Crew entrega los hallazgos al mismo proveedor y modelo de implementación en otro turno, con el plan, el alcance y el worktree originales. Cada implementación consume un intento de `maxAttempts`. Crew vuelve a ejecutar todos los controles y abre otra revisión si pasan. Si se agota el presupuesto, el estado queda en `paused` con motivo `review-exhausted` y el worktree queda disponible para intervención. Un fallo de revisión, una respuesta inválida o un cambio del candidato bloquean la entrega.
+
+En modo `supervised` (predeterminado), `crew run` deja el plan pendiente y `crew watch <id>` lo muestra. `crew approve <id>` inicia el worker si el worktree sigue en el commit base y Git lo informa limpio. En modo `auto`, Crew inicia el worker después de obtener el plan y comprobar el worktree. Ambos modos usan el mismo worktree para todo el recorrido.
+
+`maxAttempts` limita los lanzamientos confirmados del worker, incluidos los que inicia `crew resume`. Acepta enteros del 1 al 5 y su valor predeterminado es 2.
+
+### Construir por bloques
+
+Con `workflow.blocks`, Crew puede dividir una tarea en partes de archivos separados y construir hasta dos a la vez. Después las integra, ejecuta los controles de la tarea y pide una sola revisión del conjunto. La entrega sigue siendo un único candidato.
+
+```json
+"blocks": {
+  "maxWorkers": 2,
+  "maxLaunches": 6,
+  "checks": {
+    "csv": ["node", "--test", "test/csv.test.js"],
+    "json": ["node", "--test", "test/json.test.js"]
+  }
+}
+```
+
+`checks` es el catálogo de pruebas rápidas: el planificador solo puede elegirlas por nombre. Las pruebas rápidas corren de a una. `maxWorkers` acepta 1 o 2 y su valor predeterminado es 2. `maxLaunches` es obligatorio, va de 2 a 20 y limita todos los lanzamientos del worker, incluidos reintentos y reparaciones. Al llegar al límite, Crew pausa con motivo `blocks-budget`. `maxAttempts` sigue limitando los intentos de cada bloque y las integraciones del conjunto.
+
+El motor valida la división antes de lanzar workers. Cada archivo tiene un solo bloque responsable, cada criterio está asignado y las dependencias no forman ciclos. Un plan inválido termina en `failed`. Si no hay dos partes independientes o el presupuesto no alcanza, Crew registra el motivo y sigue en serie. En modo `supervised`, `crew approve` aprueba también la división.
+
+Un fallo local vuelve a su bloque. Un hallazgo de la revisión reconstruye el bloque dueño de la ruta y los que dependen de él; los demás se reutilizan. Si falla un control común, un único worker repara el conjunto en serie, y las reparaciones siguientes también son en serie. `crew watch` identifica cada bloque con una letra y `crew usage` suma su consumo al de la tarea.
+
+## Ver el consumo
+
+Para cada intento de implementación con Claude, el detalle y el resumen usan el modelo validado que informa la sesión o el alias solicitado si ese dato falta o es inválido.
+
+Usá `crew usage` para ver el repositorio, `crew usage <id>` para una tarea y `crew usage --watch` para seguir los cambios en otra terminal. Podés combinar el ID con `--watch`. Ctrl+C cierra la vista.
+
+Agregá `--summary` para agrupar por proveedor, modelo y rol, ver la cobertura de costos y consultar las aprobaciones. Por ejemplo, `crew usage --summary --watch`. En el detalle se muestran filas de planificación, implementación y revisión. En historiales legados sin workflow ni evento `attempt`, Crew infiere una fila de implementación a partir de `plan`. Ese evento por sí solo no confirma el inicio de una sesión. Los datos llegan cuando el proveedor emite el resultado del turno. Entrada incluye la caché leída y las escrituras de caché informadas por Claude. El total suma únicamente valores registrados. El guion indica un dato pendiente o ausente. Al registrarse otra etapa, solo la fila vigente puede pasar de `en curso` o `check` a `etapa reemplazada`. El evento `worker-preparing` desvincula esa fila sin crear otra, así que el último worker puede seguir figurando en `check` durante un intento de reparación. El CLI de Claude informa estimaciones en USD al cerrar el turno. `crew usage` suma los importes registrados por sesión y, en el resumen, por proveedor, modelo y rol. El detalle marca el costo de una sesión como `parcial` si suma importes y hay registros de esa sesión sin costo informado. El total `REGISTRADO` también se marca como `parcial` si suma importes y alguna sesión tiene datos de costo faltantes. El resumen muestra `desconocido` si el grupo no tiene datos de costo y `parcial` si hay una suma con datos faltantes. La cobertura cuenta los intentos con costo informado sobre los intentos registrados. Consultá la facturación de tu suscripción con el proveedor.
+
+En `--summary`, `INTENTOS` cuenta las filas de sesión de cada grupo. Los cuatro contadores de aprobación usan el último veredicto de revisión por número de intento. Incluyen ejecuciones con al menos un intento de worker registrado y un evento `reviewing` o `review-verdict`. Si faltan ambos eventos, la inclusión exige contexto de workflow y un evento `attempt` con `stage: executing`. Un `attempt` legado sin etapa aporta al consumo y, por sí solo, deja la ejecución fuera de los cuatro contadores. Un plan todavía sin despacho tampoco entra. «Aprobadas al primer intento» cuenta ejecuciones con aprobación en el intento 1. «Aprobadas tras correcciones» cuenta las que tienen una aprobación posterior y carecen de aprobación en el intento 1. «Intentos worker sin aprobación» cuenta los números de intento de worker distintos por ejecución cuyo veredicto falta o difiere de `approved`. «Ejecuciones sin aprobación» cuenta las ejecuciones incluidas que carecen de un veredicto aprobado.
+
+## Supervisar una ejecución
+
+`crew status` intenta recuperar ejecuciones y fuerza el refresco de los PR elegibles. Muestra una entrada por ejecución si hay estado de publicación o eventos legibles. Para una fase terminal usa el evento de esa fase. Para las demás usa el último evento, que puede incluir un plan de varias líneas. Completa etapa, intento, proveedor y modelo con la última información de etapa registrada cuando está disponible. Cuando hay estado de publicación, muestra en su lugar el estado, la CI, el motivo y el enlace al PR si está disponible. Usá `crew publish <id>` para reintentar una entrega sin PR registrado o refrescar una publicación guardada.
+
+`crew watch` reproduce los eventos de las ejecuciones y las transiciones de la cola y sigue los nuevos hasta Ctrl+C. Durante el seguimiento, `watch` refresca las publicaciones elegibles. Puede consultar GitHub, guardar la inspección en el diario y el estado locales y mostrar la fila actualizada. `crew watch <id>` reproduce el diario desde el comienzo. Sin publicación, si el estado persistido es `review` o `failed`, la reproducción corta en el último evento del diario que coincide con ese estado. Si falta el estado persistido, corta en el primer evento `review` o `failed`, aunque haya eventos posteriores. Sin publicación, también termina en `paused`, `interrupted` o `awaiting-approval` si la fase coincide con el estado persistido o la ejecución carece de ese estado. Con publicación, termina en `blocked`, `ready` o `merged`. También termina si la publicación sigue en `pending` y la fase del diario es `paused`, `interrupted` o `awaiting-approval`. Para una ejecución del inbox, agregá `--details` para ver el título, el plan, las indicaciones y los mensajes de hallazgos que la vista habitual abrevia. La hora es la local. `sin datos` indica que falló la consulta a GitHub, no que el PR tenga un problema. Mientras `watch` siga abierto, vuelve a consultar.
+
+Durante `worker-preparing`, `watch` sigue la autorización local previa al despacho. `usage` todavía no registra un lanzamiento del worker. Crew comprueba que el worktree esté limpio antes y después de planificar. En un workflow, el sondeo de Git empieza una vez terminado el plan y, en modo supervisado, después de la aprobación. Registra las rutas modificadas aunque el proveedor no emita eventos.
+
+```sh
+crew diff watch-help
+crew pause watch-help
+crew steer watch-help "Conservá las opciones existentes y ajustá el ejemplo de uso."
+crew resume watch-help
+```
+
+`pause` solicita la detención. Esperá el evento `paused` para editar el candidato. Si el sondeo detecta rutas fuera de alcance, Crew emite `out-of-scope`, detiene el grupo de procesos que administra y conserva el trabajo. `diff` muestra `git diff <base>` contra la base fijada y agrega un parche de alta por cada archivo sin seguimiento que Git no ignora. Una edición que quedó solo en el índice, con el archivo en disco restaurado a la base, queda fuera del parche. Si ejecutás `git rm --cached` y dejás el original en disco, Git lo considera sin seguimiento y puede volver a aparecer como archivo nuevo. Al retomar, si la comparación de metadatos no dispara una pausa, `resume` rechaza directamente las rutas existentes fuera de alcance. Crew lee las indicaciones de `steer` al iniciar la planificación y al lanzar cada worker. La revisión independiente, incluso reanudada, usa las indicaciones fijadas para ese lanzamiento como contexto subordinado al contrato. Si faltan o cambiaron de identidad o contenido, falla la recuperación de las indicaciones. Las indicaciones posteriores se incorporan en el próximo lanzamiento del worker. `resume` conserva la base y el worktree. Si relanza la implementación, usa el proveedor y modelo del worker. Si recupera la revisión, abre una sesión con el proveedor y modelo configurados para el revisor y reutiliza los controles aprobados.
+
+En macOS y Linux, la supervisión usa sockets Unix, un canal heredado para el traspaso al lanzador, un `/bin/ps` compatible, un guardia del grupo padre y recibos de despacho persistidos. La recuperación se basa en los recibos y las señales observables del sistema. El control de pausa cubre el grupo de procesos que lanza Crew. Los procesos que se separan deliberadamente de ese grupo quedan fuera de ese control. Tras una caída, `status`, `watch` y `resume` pueden registrar la interrupción. Para tareas con workflow, `watch` puede mostrar la etapa, el modelo y el intento junto al estado de la ejecución. Antes de retomar, Crew comprueba que el grupo anterior dejó de estar activo y que el worktree sigue autorizado. Si el sistema reutilizó un número de grupo del guardia o del lanzador y ese grupo sigue activo, la recuperación queda bloqueada aunque el socket haya desaparecido. Volvé a intentar cuando el grupo ya no esté activo.
+
+Mientras otro supervisor siga a cargo, Crew rechaza `crew resume <id>`. Seguí la ejecución con `crew watch <id>` o pedí `crew pause <id>`. Antes de reanudar, esperá el evento `paused` y a que termine el comando que supervisaba la ejecución. El evento puede registrarse antes de que Crew libere el reclamo del supervisor. Si Crew todavía informa que hay un supervisor activo, volvé a intentar `crew resume <id>` cuando ese comando haya terminado. Si la preparación se pausa o se interrumpe y el despacho queda en `prepared`, queda disponible el mismo intento, incluso si es el último. Esa preparación no agrega una fila de implementación en `crew usage` ni suma un intento en `crew usage --summary`. Un reintento elegible conserva los hallazgos de control o revisión. Con `worker-launch-interrupted` y evidencia `prepared`, usá `crew resume <id>`. Con `worker-spawn-failed`, corregí el ejecutable y reintentá con el mismo comando. Ante `worker-launch-unconfirmed` o una interrupción con evidencia `launching` sin recibo concluyente, Crew bloquea el relanzamiento. Inspeccioná el worktree y la actividad antes de iniciar otra ejecución. El lanzador guarda el recibo `dispatched` cuando `spawn` devuelve un PID. El recibo solo confirma el arranque del proceso. Ese despacho consume el intento aunque el supervisor se interrumpa antes de registrar el lanzamiento en el log.
+
+Para reanudar una revisión interrumpida, Crew valida el contrato y worktree originales, el plan registrado y su aprobación si corresponde. El candidato, incluido el índice, debe coincidir con el checkpoint y con todos los controles aprobados en orden después del despacho. Los nombres y hashes de las indicaciones deben coincidir con los del despacho y los archivos deben seguir disponibles con ese contenido. Con esa evidencia, Crew reutiliza los controles y puede abrir otra sesión de revisión aun con el presupuesto del worker agotado. Cada evento `reviewing` abre una fila de etapa en `crew usage`. Puede registrarse antes de que arranque el revisor, por ejemplo si falla la recuperación de las indicaciones. Si el despacho legado carece del registro de indicaciones, hace falta otro lanzamiento y repetir los controles con presupuesto disponible.
+
+Al retomar una implementación o verificación interrumpida, normalmente hace falta otro intento. Si la ejecución se interrumpió o fue pausada por el operador y hay una línea de base guardada, Crew compara los metadatos protegidos salvo que el checkpoint traiga evidencia de revisión. Decide esa omisión antes de validar la evidencia, incluso si después la descarta y relanza el worker porque falta el registro de indicaciones del despacho. Si cambiaron, pausa con `scope` y borra esa línea de base. La pausa conserva el diagnóstico pendiente en `executing` y conserva los fallos repetidos en cualquier etapa. En las demás etapas descarta el diagnóstico de un fallo aún no repetido. Inspeccioná el worktree, corregí cualquier cambio fuera de alcance y volvé a ejecutar `crew resume <id>`.
+
+Si se interrumpió la verificación o el worker de reparación quedó pausado o interrumpido en `executing`, `crew resume` vuelve a comparar el candidato con el asociado al fallo de control pendiente, siempre que el fallo aún no sea repetido y corresponda a la misma base. Esto incluye una pausa `scope` que conservó el diagnóstico en `executing`. Crew comprueba el alcance y el presupuesto antes de comparar. Si el candidato coincide y queda presupuesto, puede relanzar el worker. Si se agotó `maxAttempts`, rechaza la reanudación sin registrar `candidate-changed`. Si supera esas comprobaciones y detecta un cambio en el candidato, descarta el diagnóstico pendiente y pausa con `candidate-changed`. Reemplazar un archivo por otro de idéntico contenido también puede disparar esa pausa por un cambio de metadatos. Ejecutá otro `crew resume <id>` explícito con presupuesto disponible para lanzar el worker y volver a verificar.
+
+## Revisar un resultado local
+
+Para aprobar o despachar, Crew coteja el contrato y el worktree con el recibo inicial. Si el archivo del recibo falta o tiene JSON inválido, exige los eventos originales `plan` y `workspace`, con evidencia independiente de la ruta, la rama y la base. Un historial legado sin evidencia de la base original impide el despacho.
+
+El evento `workspace` muestra la ruta temporal para inspeccionar directamente los cambios. En una ejecución sin `delivery`, la rama y los cambios quedan locales, con commit e integración manuales. Conservá el trabajo que quieras integrar antes de que el sistema limpie el directorio temporal.
+
+El sondeo compara las rutas exactas que informa Git y omite archivos ignorados. El control final del candidato también compara con la base el contenido del worktree y las entradas del índice. Puede detectar una edición que quedó solo en el índice. Antes de ejecutar el worker, Crew toma una instantánea de metadatos de los archivos protegidos, que son las rutas versionadas en la base fuera del alcance, y de sus directorios ancestros. Al terminar el worker y cada control, si la comprobación de interrupción permite continuar, compara los metadatos de los archivos con la línea de base y los de los directorios con la última instantánea aceptada. Un cambio de identidad del directorio o de `ctime` con `mtime` estable puede revelar un movimiento. Si cambian ambas marcas, el movimiento puede parecer actividad permitida en el mismo directorio. La detección depende de los metadatos observables y los checkpoints anteriores solo cubren los archivos protegidos. Para cada control exitoso, antes de registrar `checked`, Crew también compara los metadatos de antes y después del control para las rutas permitidas y versionadas en la base que están ausentes de la lista de cambios del candidato, y para sus ancestros. La lista incluye cambios del índice y del worktree. Mover y restaurar un archivo o un directorio ancestro puede bloquear la verificación si el cambio queda reflejado en los metadatos observados. Estas verificaciones se aplican al candidato en el worktree. Un worktree carece de aislamiento para software hostil. Los cambios fuera del worktree y los cambios transitorios del índice o de archivos sin seguimiento que desaparecen entre muestras quedan fuera de estas comprobaciones. Los registros privados bajo `crew-runs/` del directorio Git común incluyen la tarea, las instrucciones de supervisión y, para tareas sin workflow, extractos de los controles. Evitá incluir secretos.
+
+## Desarrollo
+
+`addons/templates` es una [prueba opcional de plantillas en JavaScript](addons/templates/README.md). Se activa al ejecutar el generador desde el código fuente. El paquete de `crew` y las tareas normales siguen sin cargarlo.
+
+`npm test` ejecuta pruebas locales sin consumir inferencia. `tasks/cli-test.json` conserva la primera tarea que generó las pruebas del CLI, ya integradas. Para nuevas tareas, elegí un objetivo pendiente y un ID propio.
+
+La CLI conecta el motor con Git, los proveedores y el registro de eventos. El motor recibe el agente como función y usa los controles del proyecto. El alcance actual es una tarea local en un repositorio por ejecución.
+
+### Armar el paquete
+
+`npm run package -- <directorio>` empaqueta el commit actual y escribe
+`crew.json` con versión, commit y SHA-256. Rechaza un checkout con cambios. Quien
+lo distribuya puede extraerlo con `tar` y ejecutar `package/bin/crew.js`: no tiene
+dependencias. El directorio predeterminado es `dist`.
+
+## Auditoría
+
+[llmlint](https://github.com/nickderobertis/llmlint) usa las reglas en lenguaje
+natural de `llmlint.yml`. Los informes manuales de `audit:factory` y `audit:pr`
+requieren Codex autenticado y consumen tokens. `audit:factory` genera el informe
+global y también permite evaluar una sola regla.
+
+```sh
+# Validar la configuración y ver el plan sin ejecutar un modelo
+npm run audit:validate
+npm run audit:factory -- --plan-only
+
+# Generar el informe global o evaluar una sola regla
+npm run audit:factory
+npm run audit:factory -- --rule vision_status_is_current
+
+# Auditar los cambios respecto de origin/main, incluidos los que no tienen commit
+git fetch origin
+npm run audit:pr
+```
+
+`audit:pr` suma las reglas de `llmlint.pr.yml`. Tanto este comando como los
+planes de PR seleccionan archivos existentes que cambiaron desde el ancestro
+común con la base y coinciden con los globs de cada regla. En un checkout
+manual, `audit:pr` usa `origin/main` como referencia e incluye cambios locales.
+Las reglas también pueden leer archivos sin cambios para entender el diff.
+
+Los informes manuales devuelven 0 si las reglas evaluadas pasan o si ninguna
+aplica, 1 si alguna falla y 2 si la auditoría no pudo completarse. La ubicación
+del historial depende de XDG y de la plataforma. Consultala con
+`npx --yes @llmlint/cli@0.4.31 history --path`. Los informes conservados están
+en `docs/audits/`.
+
+El job alojado `llmlint rules` valida la configuración y los plugins de la
+base del evento y prepara un plan sin ejecutar un modelo. Usa el head exacto
+del PR, restaura la política desde la base y pasa el SHA de esa base como
+`--diff-base` para calcular el ancestro común. Si cambia la rama base, usa
+la base y el head del nuevo evento. Corre en `pull_request` con permisos de
+solo lectura y sin secretos de modelos. Es informativo. Revisá a mano los
+cambios en `.github/workflows/factory-llmlint.yml` y mantené este job fuera de los
+controles obligatorios de protección de ramas. El juez local usa la suscripción autorizada de Codex, el código y
+la política de su checkout confiable y publica sus propios estados.
+
+GitHub Actions no ejecuta `pull_request` cuando el PR tiene conflictos de
+merge ([documentación de GitHub](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)).
+En ese caso, `audit:prs` local, confiable y en primer plano puede evaluar el
+PR si tiene disponibles los objetos Git y el ancestro común, y la política
+comprometida en la base del PR coincide con la política aprobada comprometida
+en `HEAD` del checkout local confiable. Al resolver el conflicto y subir el
+head actualizado, GitHub dispara `synchronize`.
+
+Para evaluar PR abiertos, ejecutá `audit:prs` desde un checkout limpio y
+confiable, con `gh` autenticado y permiso para publicar estados, y Codex
+autenticado con una suscripción que permita usar `gpt-6.2-sol`. Usá una
+versión de Codex CLI compatible con perfiles de permisos. Antes de evaluar,
+la auditoría comprueba la sesión con `codex login status`. La CLI de Codex
+administra la sesión en el `CODEX_HOME` habitual.
+
+Un solo operador autorizado ejecuta `audit:prs` para este repositorio. Su
+bloqueo local por usuario serializa las barridas. La única escritura remota
+del comando es la publicación de estados de commit.
+
+```sh
+npm run audit:prs             # Recorre todos los PR abiertos una vez
+npm run audit:prs -- 7        # Audita solo el PR 7
+npm run audit:prs -- --watch  # Espera 60 segundos por defecto después de cada barrida
+```
+
+`CREW_AUDIT_WATCH_INTERVAL_MS` ajusta la espera de `--watch` después de
+terminar cada barrida. Acepta un entero positivo de hasta 60000 ms.
+`CREW_AUDIT_JUDGE_TIMEOUT_MS` ajusta el tiempo límite de cada evaluación
+del juez y acepta un entero positivo de hasta 900000 ms. En ambos casos,
+si la variable está ausente o su valor no se convierte en un entero positivo
+dentro del rango (por ejemplo, `1.5`), se usa el tope correspondiente como
+valor por defecto.
+
+Cada barrida relee la política comprometida en el checkout confiable. La
+auditoría reutiliza un veredicto válido para el mismo PR, base, head y
+huella de política sin preparar el snapshot. Al preparar una evaluación
+nueva, coteja la política byte por byte con la de la base del PR y verifica
+que el SHA del head descargado coincida con el del PR.
+El juez local también pasa el SHA de base como
+`--diff-base`: llmlint compara desde el ancestro común hasta la copia de
+trabajo temporal. El snapshot conserva los objetos Git y el índice del
+head, pero materializa solo archivos seleccionados de código, tests,
+tareas, scripts, evaluaciones y documentación, además de `package.json`
+y la política confiable. También materializa los archivos regulares
+`.github/workflows/factory-llmlint.yml` y `.github/workflows/tests.yml` como datos
+inertes. Excluye configuraciones del PR como `scripts/.npmrc`.
+El diff de Git puede mostrar como borrado un archivo que el snapshot omitió
+aunque siga en el head. Llmlint excluye los borrados de los planes. Los globs
+seleccionan entre las rutas cambiadas que siguen presentes en la copia de
+trabajo. Codex tiene acceso de solo lectura al snapshot y al entorno mínimo
+del sistema. El proceso usa `HOME` y directorios XDG temporales, sin
+credenciales de GitHub, con el historial de llmlint desactivado y Codex en
+modo efímero. Los scripts, hooks y configuraciones del PR se mantienen
+inactivos.
+
+Para reutilizar la caché de npm con ese `HOME` temporal, el juez toma el
+primer valor no vacío de `npm_config_cache` y `NPM_CONFIG_CACHE`, en ese
+orden. Si ambas variables están vacías o ausentes, usa `~/.npm` del usuario.
+
+El auditor coteja los IDs únicos del informe con los del plan que llmlint
+genera en el snapshot de confianza con la política aprobada. Incluye las reglas
+omitidas y admite un plan vacío con cero filas. Si faltan reglas o sobran filas,
+el veredicto queda como error reintentable.
+
+El supervisor guarda atómicamente el veredicto válido en el directorio
+privado del usuario (`~/.crew-audit-prs-fyso-dev-crew-framework`) por número
+de PR, SHA de base y SHA de head antes de comunicárselo al proceso principal.
+El veredicto guarda la clasificación, los totales, los IDs incumplidos y
+las ubicaciones saneadas. El informe original y los mensajes del juez se
+descartan, incluso cuando hay que reintentar la publicación.
+El auditor coteja cada regla del informe con el plan de llmlint y exige que
+las reglas omitidas coincidan con las omisiones del plan. Si el plan no
+incluye esa lista, se considera vacía.
+Para ubicar un fallo sin volver a consultar a Sol, abrí el recibo
+`<PR>-<SHA de base>-<SHA de head>.json` en ese directorio.
+`result.locations` puede guardar hasta 20 pares `file` y `line` sugeridos
+por el juez por regla incumplida. El archivo debe ser regular, tener una
+ruta segura y estar presente en el snapshot. La línea debe ser un entero
+entre 1 y 1.000.000 y puede quedar más allá del final del archivo.
+Al reintentar, el auditor valida la estructura de las ubicaciones del
+recibo privado, sus rutas, líneas y límites, y que correspondan a reglas
+incumplidas. Si alguna es inválida, vuelve a evaluar el PR.
+Las lecturas y escrituras de recibos pendientes y publicados tienen un límite
+de 256 KiB. Si el veredicto excede ese límite, el auditor quita las ubicaciones
+y conserva los totales y todos los IDs. Si todavía excede el límite, la
+evaluación devuelve un error reintentable. Los recibos demasiado grandes se
+vuelven a evaluar cuando se consulta su PR.
+Los estados de GitHub solo incluyen el resumen del veredicto.
+
+Si el proceso principal termina durante el juicio y el supervisor alcanza
+a guardar el veredicto, la siguiente ejecución puede recuperarlo. Antes de
+publicar con el contexto `Crew llmlint #N · <SHA de base>`, comprueba que el PR
+siga abierto con la misma base y el mismo head, y que la política conserve
+su huella. El recibo guarda el digest aprobado en `policy` y la versión
+del formato en `version`. Para reutilizar el resultado, el auditor valida
+el veredicto y exige la versión vigente, el repositorio auditado y el
+mismo digest. Un recibo publicado debe indicar el contexto exacto del PR.
+Los recibos que incumplen estos requisitos se vuelven a evaluar.
+Si cambió la política durante el juicio, omite la publicación. Si confirma un
+cierre o un cambio de revisión, descarta el pendiente. La barrida general
+también consulta los PR con pendientes que ya no aparecen en el listado
+abierto.
+
+Si falla una consulta o publicación, conserva el pendiente para reintentar
+sin volver a consultar a Sol. Antes de publicar, incluso después de una
+evaluación nueva, consulta el último estado de ese contexto en el head.
+Si coinciden el estado y la descripción, guarda el recibo vigente sin
+repetir el envío. La deduplicación requiere un solo operador porque GitHub
+separa la consulta de la publicación.
+
+Si falla la evaluación o la política de la base difiere de la aprobada,
+informa el error localmente. Para ese head y contexto,
+publica `error` si el último estado es `success` y carece de un recibo
+vigente que lo respalde. Conserva un `failure` publicado. También conserva
+un `success` si su descripción coincide con un recibo válido de la versión
+vigente para la misma revisión, contexto y política aprobada. Un recibo
+pendiente también puede respaldar ese estado si cumple esos requisitos. Si GitHub ya muestra el mismo
+error, evita duplicarlo.
+Una evaluación posterior completa publica su veredicto si falta el estado
+remoto o si difieren su estado o su descripción.
+
+Los conteos del estado son `T` (total), `A` (aprobadas), `F` (incumplidas),
+`O` (omitidas), `N` (no relevantes) e `I` (ignoradas). `F` incluye
+todos los hallazgos, incluidos los avisos. Solo estos cinco IDs exactos
+son avisos en el auditor confiable de PR.
+
+- `docs_match_implementation`
+- `architecture_covers_main_components`
+- `vision_status_is_current`
+- `user_facing_changes_are_documented`
+- `plans_match_the_change`
+
+Por ejemplo, si solo falla `docs_match_implementation`, la revisión
+publica `success` e informa un aviso. Si también falla
+`task_work_is_isolated`, publica `failure`, muestra primero los IDs
+bloqueantes e informa la cantidad de avisos. Cualquier otro ID incumplido
+bloquea la revisión, incluso si el auditor no lo conoce. La descripción
+puede abreviar la lista de IDs con `+N`. Un informe inválido produce un
+`error` reintentable con totales e IDs sin verificar. Esto incluye un
+campo `violations` presente cuyo valor no sea una lista. Si el campo
+está ausente, el auditor admite la regla sin ubicaciones.
+
+El auditor ejecuta todas las reglas configuradas y aplica la clasificación
+después de validar el informe. Llmlint ejecutado directamente conserva
+su código de salida por cualquier incumplimiento. La auditoría global
+semanal conserva su comportamiento de apertura de issues.
+El control `Factory tests` sigue bloqueando la entrega si fallan los tests.
+
+En una ejecución sin `--watch`, `audit:prs` sale con 1 si encuentra
+fallos bloqueantes o errores y con 0 en los demás casos. Una revisión obsoleta se
+descarta sin publicar y no cuenta como fallo. Si otro proceso o juez
+mantiene ocupado el bloqueo, el comando informa «Auditoría ocupada» y
+omite la barrida con resultado 0. Con `--watch` continúa tras la espera
+configurada, incluso si la barrida se omitió o falló. Si falla la creación
+o validación del directorio privado, sale con código 1 antes del bucle.
+Tras una interrupción, la barrida puede recuperar un bloqueo válido y
+reutilizar un veredicto pendiente si los PID registrados del dueño y del
+juez no están activos. Se ignora el PID del dueño si coincide con el del
+proceso actual. Un PID reutilizado puede mantener ocupado el bloqueo.
+
+`npm test` es un control aparte. La tarea semanal instalada ejecuta
+`audit-issues.mjs --publish`. Solo abre una issue con la etiqueta
+`crew-audit` si la misma regla global falla en dos evaluaciones. Antes de abrirla,
+busca el marcador exacto en el cuerpo de hasta 200 issues abiertas con
+esa etiqueta. Si lo encuentra, omite la creación. Si quedan hallazgos por
+publicar y falta la etiqueta `crew-audit`, el script la crea en GitHub
+antes de abrir las issues. La cuenta de `gh` necesita permisos para abrir
+issues y, si falta la etiqueta, para crearla en el repositorio.
+
+La publicación global puede crear la etiqueta `crew-audit` y abrir issues con esa etiqueta. La autorización de esas issues para entrar a la cola queda a cargo del operador.
+Como operador, verificá el hallazgo y su alcance, escribí los criterios
+de aceptación y, si corresponde, autorizá la corrección aplicando a mano
+la etiqueta configurada, `crew-ready` en el ejemplo. El inbox comprueba
+la etiqueta y los criterios de aceptación sin verificar quién la aplicó.
+En modo `auto`, el trabajo puede empezar sin aprobación manual del plan.
+
+`llmlint.yml`, `llmlint.pr.yml` y `oneharness.toml` definen el examen de la
+factory. No los incluyas en `files` de una tarea de Crew y revisá a mano
+cualquier cambio.
+
+### Auditoría semanal
+
+Corré estos comandos desde el checkout de Crew Factory con Codex y `gh`
+autenticados.
+
+```sh
+npm run audit:issues               # Simula: audita y muestra las issues que crearía
+npm run audit:issues -- --publish  # Crea las issues en GitHub
+npm run audit:schedule -- install  # Programa la publicación semanal en macOS
+npm run audit:schedule -- status
+npm run audit:schedule -- uninstall
+```
+
+`audit:issues` repite las reglas que fallan. Solo propone issues para las que
+fallan dos veces y lista las demás como no confirmadas. Crea una issue por
+regla confirmada solo con `--publish` y busca duplicados por marca entre hasta
+200 issues abiertas con la etiqueta `crew-audit`. Para habilitar una issue en el
+inbox automático, revisá el hallazgo, escribí los criterios de aceptación y
+autorizá la corrección aplicando la etiqueta configurada, `crew-ready` en el
+ejemplo de abajo. El inbox comprueba la etiqueta y los criterios de aceptación
+para alimentar la cola. La identidad de quien aplicó la etiqueta queda sin
+verificar. En modo `auto`, el trabajo puede empezar sin aprobación manual
+del plan. La simulación también consume tokens. Para
+conservar un informe de auditoría, preparalo a mano en `docs/audits/` con el
+commit, el comando, los veredictos y los hallazgos que verificaste.
+
+La tarea programada corre los lunes a las 9 y audita `origin/main` desde un clon
+propio. Se puede instalar cuando los scripts ya están en `main`. Requiere que la máquina tenga sesión iniciada en Codex y GitHub.
+
+### Evals
+
+```sh
+npm run evals:validate             # Comprueba los casos, sin consumir tokens
+npm run evals -- --case <id>       # Ejecuta un caso; sin --case, todos
+```
+
+Los evals miden si la factory sigue resolviendo tareas conocidas al cambiar un
+modelo o un prompt. La ejecución consume tokens. El runner puede omitir la
+evaluación si Crew agota su tiempo o sufre un error de infraestructura. Si el
+caso llega a la evaluación del resultado y el worktree está disponible, intenta
+ejecutar el control oculto, incluso si Crew quedó bloqueado. Si se agota el
+tiempo de ese control durante la evaluación, el candidato entregado no puede
+aprobar. Si hay una entrega y el control termina, verifica el candidato y
+determina si el caso aprueba. Si se esperaba un bloqueo y no hubo entrega, el
+resultado del control es solo informativo. Podés guardar los resultados con `--json <archivo>` y compararlos
+con una corrida previa usando `--baseline <archivo>`. [evals/README.md](evals/README.md) describe los casos y las
+opciones.
+
+### Registro de cambios
+
+`npm run change:record -- <id> [--name <nombre>]` exporta el plan de un workflow
+en estado `review` con veredicto `approved`. Escribe
+`docs/changes/<nombre>/plan.md` sin sobrescribirlo y usa el ID como nombre por
+defecto. El archivo indica si el plan lo aprobó una persona o avanzó en
+modo `auto`. Si la cola ya publicó el árbol revisado, versioná el registro
+en un PR posterior. [docs/changes/README.md](docs/changes/README.md)
+describe el recorrido desde la intención hasta el plan.
+
+## Cola local de tareas
+
+Para cargar tareas a mano, guardá un manifiesto JSON local de confianza. Con `crew inbox`, la política de origen genera las entradas de la cola directamente. Cada entrada incluye un ID
+único, una revisión y el contrato de `crew run` en `task`. El ID del contrato
+es opcional y, si se incluye, debe coincidir con el de la entrada.
+Tanto en `crew run` como en una entrada manual de la cola, `delivery` requiere
+`workflow`.
+
+```json
+{
+  "base": "refs/heads/main",
+  "tasks": [
+    {
+      "id": "watch-help",
+      "revision": "v1",
+      "priority": 10,
+      "task": {
+        "title": "Agregar un ejemplo de crew watch a la ayuda",
+        "files": ["bin/crew.js"],
+        "checks": [["npm", "test"]],
+        "workflow": {
+          "mode": "supervised",
+          "criteria": ["La ayuda incluye un ejemplo ejecutable de crew watch."]
+        }
+      }
+    },
+    {
+      "id": "watch-docs",
+      "revision": "v1",
+      "dependsOn": ["watch-help"],
+      "task": {
+        "title": "Documentar el ejemplo en el README",
+        "files": ["README.md"],
+        "checks": [["npm", "test"]]
+      }
+    }
+  ]
+}
+```
+
+```sh
+crew queue run queue.json
+# Desde otra terminal en el mismo repositorio
+crew queue status
+crew watch ID-DE-EJECUCION
+crew approve ID-DE-EJECUCION
+# Después de integrar el commit exacto en main
+crew queue accept watch-help SHA-COMPLETO
+```
+
+La prioridad más alta va primero. Los empates mantienen el orden del
+manifiesto. La prioridad predeterminada es cero y las dependencias
+predeterminadas son vacías. Crew valida todos los contratos y el grafo antes de
+iniciar una tarea. La base puede ser una referencia local `refs/heads/…` o
+`HEAD` (por defecto). Con `HEAD`, Crew registra la rama actual o el commit si
+el checkout está separado. El HEAD del checkout debe coincidir con la base
+seleccionada al iniciar una tarea. Si la base seleccionada no apunta a un
+commit válido, `crew queue status` puede mostrar tareas pendientes como
+`blocked` en una cola existente.
+`crew queue run` devuelve un error de Git al resolver la base, antes de
+calcular las filas o publicar sus transiciones.
+
+La cola usa una plaza de ejecución por repositorio. Los planes que esperan
+aprobación y las tareas pausadas o fallidas permiten avanzar a las
+independientes. Usá el ID de ejecución que muestra `queue status` con
+`watch`, `approve`, `pause` y `resume`. Si la plaza está ocupada, esperá a
+que termine el intento antes de aprobar o reanudar otra tarea. La cola
+consulta el estado local mientras espera y publica las transiciones en
+`crew watch`. Antes de mostrar las filas, `crew queue status` intenta
+recuperar las ejecuciones reservadas y fuerza el refresco de sus PR elegibles.
+`--once` procesa trabajo elegible hasta que deja de poder seleccionar otra tarea. La inspección final puede liberar una dependiente
+que recién se procesará en la próxima invocación.
+
+Para aprobar un plan con `crew approve`, la tarea tiene que usar un workflow
+`supervised` y estar en `awaiting-approval`. En el ejemplo, `watch-docs`
+puede arrancar cuando su dependencia queda aceptada y su commit está en la
+base seleccionada.
+
+Para aceptar una tarea local sin `delivery`, inspeccioná el resultado en
+`review` e integrá un commit con el árbol exacto revisado y la base reservada
+como **único padre**. Pasale a `crew queue accept` el ID de tarea y el SHA
+completo. El commit debe ser nuevo respecto de la base reservada y alcanzable
+desde la base registrada, que puede ser un SHA fijo si el checkout estaba
+separado al seleccionarla. Antes de lanzar una dependiente, Crew
+comprueba que la base seleccionada incluya el commit aceptado, incluso si
+la aceptación se verificó en una rama retenida. `crew queue accept` rechaza las tareas con `delivery`. Su aceptación
+depende de la verificación del merge del PR que se describe abajo.
+
+Reiniciá con el mismo manifiesto para recuperar las reservas y los estados
+existentes. Retomá las ejecuciones interrumpidas recuperables con `crew resume`. Para cargar
+un manifiesto editado, reiniciá la cola. Cambiar el contrato o la revisión de
+una dependencia requiere una revisión nueva para la tarea afectada. Las
+reservas y aceptaciones se conservan bajo `crew-queue/` en el directorio Git
+común. Si el ID de ejecución ya existe fuera de la cola, la fila queda en
+`intervention`. Una reserva sin estado persistido también queda en
+`intervention`, salvo que el historial termine en la fase `failed`. En ese
+caso muestra `failed`. Inspeccioná el ID y la reserva. Crew deja esa fila
+fuera de la selección automática.
+
+## Pedir una tarea en texto libre
+
+`crew request` sirve cuando todavía no sabés qué archivos hay que tocar:
+
+```sh
+crew request proyecto.json app-42 "Agregar un filtro por fecha al listado"
+crew watch app-42
+crew approve app-42
+```
+
+Un agente de solo lectura propone título, archivos y criterios sobre una copia
+limpia del commit actual. Crew valida las rutas con `task.scope` antes de crear
+la tarea. Si una queda afuera, rechaza la propuesta completa. Por defecto
+planifica y espera. Al aprobar, aceptás los archivos, los criterios y el plan
+que muestra `crew watch`. En una invocación local de confianza, agregá
+`--allow-auto` al final del comando y fijá `"workflow": { "mode": "auto" }`
+dentro de `task` para iniciar la implementación después de validar el plan.
+Los pedidos por MCP siempre requieren aprobación humana.
+
+`proyecto.json` usa la misma sección `task` que el inbox, con
+[`scope`](#alcance-por-issue) obligatorio. `source` no hace falta:
+
+```json
+{
+  "task": {
+    "scope": { "allow": ["src/**"], "protected": ["**/test/**", "package.json"] },
+    "checks": [["npm", "test"]],
+    "workflow": { "maxAttempts": 3 }
+  }
+}
+```
+
+El objetivo admite hasta 4000 caracteres. Podés incorporar antecedentes del
+ticket o decisiones del proyecto como texto en `task.context` (hasta 12000
+bytes UTF-8). Los cuatro roles reciben ese texto como referencia dentro del
+alcance y los controles del contrato.
+
+Si `task.context` contiene únicamente antecedentes auxiliares que admiten una
+versión abreviada, agregá `"compressContext": true` dentro de `task`. En
+`crew run`, el campo está en el objeto raíz del contrato. Reservá esta opción
+para antecedentes descartables. Mantenela desactivada para `issue.md`,
+`brief.md`, transcripciones completas, requerimientos verificados y datos
+que un agente deba citar textualmente.
+
+En tareas con workflow, si el texto supera 6000 bytes UTF-8, Factory intenta
+resumir solo ese campo una vez antes de la planificación. Alcance recibe
+el original. El resumen usa Codex efímero con `gpt-6-luna`, dura hasta 20 segundos y ocupa
+como máximo 2000 bytes UTF-8. Factory conserva el contexto original en el
+estado privado y lo usa si falla el resumen. El evento de sistema
+`context-compression` registra el resultado y los tamaños. Las instrucciones
+del repositorio, los criterios, las rutas autorizadas, el plan y la evidencia
+de verificación siguen llegando íntegros a cada rol que los usa.
+
+Un pedido fallido o interrumpido antes de crear la tarea se puede repetir
+con el mismo ID. Puede haber hasta tres
+pedidos en curso o esperando aprobación. La propuesta usa Codex y su consumo queda
+guardado con el pedido: lo muestra `crew requests <id>`, pero `crew usage` todavía no lo suma.
+
+### Desde otra interfaz
+
+Crew Factory no tiene interfaz web: [Crew Framework](https://github.com/fyso-dev/crew-framework) usa estos comandos.
+
+| Comando | Qué entrega |
+| --- | --- |
+| `crew requests [id]` | JSON con `version` y los últimos 20 pedidos: estado, motivo, bloques y `action`, la próxima acción posible (`approve`, `pause`, `resume` o `null`). Con un ID suma objetivo, archivos, criterios, plan, commit base, archivos cambiados y consumo, incluido el de la propuesta. |
+| `crew reject <id>` | Rechaza el plan pendiente y cierra la ejecución. Libera su lugar entre los pedidos abiertos. |
+| `crew patch <id>` | El parche binario, listo para `git apply`, del cambio que aprobó la revisión. Falla si el pedido no está en `review` o si el worktree cambió después. |
+
+Solo incluyen pedidos de `crew request` y MCP, nunca otras ejecuciones del repositorio.
+
+### Desde otro agente, por MCP
+
+`crew mcp <proyecto.json>` sirve dos herramientas por la entrada y salida estándar:
+
+| Herramienta | Qué hace |
+| --- | --- |
+| `crew_start` | Inicia un pedido con `task` y `goal`, y responde sin esperar el plan. |
+| `crew_status` | Lee los últimos 20 pedidos o el detalle de uno. No muestra otras ejecuciones del repositorio. |
+
+```json
+{
+  "mcpServers": {
+    "crew": { "command": "crew", "args": ["-C", "/ruta/al/repo", "mcp", "/ruta/a/proyecto.json"] }
+  }
+}
+```
+
+El agente no puede aprobar, pausar ni cambiar la política. Guardá
+`proyecto.json` donde ese agente no pueda escribir: define los controles y el
+alcance. El pedido sigue aunque se cierre el servidor MCP.
+
+**Límite:** el modo de solo lectura de Codex impide escribir, pero no leer otros
+archivos de la máquina. Crew le indica quedarse en el worktree, sin garantizarlo,
+y `crew_status` devuelve el texto de la propuesta y del plan. Conectá solo
+agentes a los que ya les confiarías leer lo que lee tu usuario.
+
+## Inbox de varios proyectos
+
+Con una instalación, prepará un [manifiesto de proyectos](docs/changes/projects-inbox/spec.md)
+y ejecutá una pasada o consultá el estado local. Ejemplo con rutas ficticias:
+
+```sh
+crew projects inbox proyectos.json --once
+crew projects status proyectos.json --json
+crew -C /srv/crew/catalogo status
+```
+
+Quitá `--once` para repetir las pasadas. Crew sincroniza cada base por
+avance rápido antes de reservar y conserva la cola y las aprobaciones
+por repo. Consultá el [registro de etapas multirepo](docs/changes/README.md#multirepo-de-crew-factory).
+
+## De una issue de GitHub a un PR
+
+Para recorrer GitHub → inbox → cola → PR en `fyso-dev/crew-framework`, usá un
+solo checkout confiable de `main` con la CLI integrada y el árbol limpio.
+Verificá el destino de push, sincronizá la base y compará los tres SHA
+con los pasos de abajo. Solo después de confirmar que coinciden, ejecutá
+`npm link` desde ese checkout. Prepará la política y etiquetá la issue con
+`crew-ready`. Dejá
+`npm run audit:prs -- --watch` en primer plano en otra terminal del mismo
+checkout. Corré `crew inbox ../crew-project.json --once` y usá el ID que
+muestra `crew queue status` para ver y aprobar el plan supervisado. Después
+seguí el PR, revisá la evidencia y decidí el merge. Si ya tenés el número
+del PR, podés auditarlo de forma puntual con `npm run audit:prs -- 7`
+(reemplazá 7 por el número correspondiente).
+
+Si querés probar una CLI candidata, usá dos checkouts. En cada terminal,
+ajustá estas rutas para invocar esa versión desde el repositorio destino:
+
+```sh
+crew() { node "/ruta/crew-framework-candidato/factory/bin/crew.js" "$@"; }
+cd "/ruta/crew-framework-destino"
+```
+
+El destino debe tener el árbol limpio, `gh` autenticado en `github.com` y
+permisos de escritura. Prepará también las credenciales de Git para que el
+push funcione sin pedir datos durante la ejecución. Para HTTPS, ejecutá
+`gh auth setup-git --hostname github.com`. Para SSH, usá una clave autorizada
+en GitHub y disponible sin interacción, por ejemplo cargada en `ssh-agent`.
+Crew usa el comando fijo `ssh -oBatchMode=yes -oStrictHostKeyChecking=yes`
+para la entrega. La clave de host de GitHub tiene que estar registrada como
+confiable de antemano.
+
+Desde el destino, ejecutá `git remote get-url --push --all origin` y comprobá
+que devuelva una sola URL y que apunte al repositorio configurado en
+`delivery.repository`. En este ejemplo, la URL puede ser
+`https://github.com/fyso-dev/crew-framework.git` o
+`git@github.com:fyso-dev/crew-framework.git`.
+
+Después de verificar que haya una sola URL de push autorizada, actualizá
+la base y compará los tres SHA antes de iniciar inbox y reservar trabajo.
+
+```sh
+push_url=$(git remote get-url --push --all origin) &&
+  git switch main &&
+  git pull --ff-only origin main &&
+  git rev-parse HEAD refs/remotes/origin/main &&
+  git ls-remote --exit-code "$push_url" refs/heads/main
+```
+
+Continuá solo si los comandos terminan bien y `HEAD`, `origin/main` y el
+`main` del destino de push tienen el mismo SHA. La consulta usa la URL
+verificada porque `origin` puede tener un destino distinto para fetch.
+Un `pull --ff-only` puede terminar bien
+con `main` local adelantado, por lo que también hay que comparar los SHA.
+Guardá este archivo como `../crew-project.json` desde el destino. Adaptá el
+repositorio, la rama y los nombres exactos de los controles de GitHub al
+proyecto autorizado.
+
+```json
+{
+  "source": {
+    "type": "github",
+    "repository": "fyso-dev/crew-framework",
+    "label": "crew-ready"
+  },
+  "task": {
+    "files": ["factory/README.md"],
+    "checks": [["npm", "run", "test:factory"]],
+    "workflow": {
+      "mode": "supervised",
+      "worker": { "provider": "codex", "model": "gpt-6-luna" },
+      "maxAttempts": 3
+    },
+    "delivery": {
+      "repository": "fyso-dev/crew-framework",
+      "base": "main",
+      "title": "Documentar el uso de Crew",
+      "requiredChecks": ["Factory tests", "llmlint rules", "Crew llmlint #{pr} · {baseSha}"]
+    }
+  }
+}
+```
+
+Creá una issue abierta con la etiqueta elegida. Por ejemplo, usá el título
+«Mostrar cómo seguir el consumo de una tarea por rol» y este cuerpo:
+
+```markdown
+Agregá un ejemplo para seguir el consumo por rol de una sola tarea.
+
+## Criterios de aceptación
+
+- El README muestra cómo ejecutar `crew usage ID-DE-EJECUCION --summary --watch` con el ID de ejecución que muestra `crew queue status`.
+- El ejemplo indica que ambos comandos se ejecutan desde el checkout destino.
+```
+
+Desde el checkout, elegí una lectura puntual o el sondeo periódico:
+
+```sh
+crew inbox ../crew-project.json --once
+crew inbox ../crew-project.json
+```
+
+Crew lee el JSON del proyecto una vez al iniciar. Reiniciá el inbox para
+aplicar cambios de configuración. Con `--once`, Crew lee las issues, procesa el trabajo elegible y devuelve
+el control. Sin esa opción, espera 60 segundos después de completar cada pasada
+antes de volver a leer las issues. `SIGINT` (Ctrl+C) o `SIGTERM` solicita detener el inbox. Crew
+comprueba esa solicitud antes de reservar la siguiente tarea. Si ya empezó
+un workflow, lo deja avanzar hasta que devuelva el control a la cola. En otra
+terminal, usá `crew queue status` para ver el ID de ejecución,
+`crew watch ID-DE-EJECUCION --details` para ver el plan
+y `crew approve ID-DE-EJECUCION` para iniciar el worker supervisado.
+Para seguir el consumo, corré `crew usage ID-DE-EJECUCION --summary --watch`
+desde el destino con el mismo ID `queue-…`.
+
+Las filas de `crew queue status` muestran `owner/repo#2 · github-…@<12 hex> · queue-… · ready`. En Jira, la
+primera columna es una clave como `ABC-2` y el ID importado empieza con
+`jira-`. Después de `@` se muestran los primeros 12 dígitos hexadecimales de
+la revisión. `queue-…` identifica la ejecución y la última de esas columnas
+es el estado. La CI, el motivo y el enlace al PR aparecen cuando están
+disponibles. Las filas manuales conservan su formato `id@revisión · queue-… · estado`.
+Si `crew watch` termina con `merged` mientras la CI sigue pendiente o falló,
+usá `crew publish <id>` para volver a consultar el PR. Las dependencias quedan
+bloqueadas hasta que se cumplan los requisitos de aceptación de la entrega,
+incluidas la evidencia de la cuenta, la CI aceptada y la integración local verificada.
+
+En las transiciones de la cola, la línea del evento muestra el ID de ejecución
+junto al tipo de evento, seguido de la clave de la issue y la revisión completa.
+Para las issues importadas, la salida habitual oculta el título, la
+descripción, el enlace a la issue, los criterios y el texto del plan, de
+las instrucciones de supervisión y de los hallazgos, incluso al volver a
+consultar una revisión reemplazada.
+Muestra la clave junto al ID de ejecución, `Plan registrado`
+al terminar la planificación, `Instrucción registrada` al usar `steer` y
+el veredicto con la ubicación de los hallazgos. Para leer el plan antes de
+aprobar o consultar las instrucciones y los hallazgos
+durante la supervisión, usá `crew watch ID-DE-EJECUCION --details`.
+La opción exige un solo ID y muestra contenido privado en la terminal.
+Los registros locales guardan la clave, el enlace, el título sanitizado,
+la descripción reducida a una línea de hasta 500 puntos de código Unicode
+y los criterios extraídos.
+
+Si una pasada coincide con un worker iniciado por `crew approve`, el
+sondeo puede terminar con un error de plaza ocupada. Si la lectura devuelve
+entradas importables, la pasada usa `runQueue` en modo `--once` e intenta
+adquirir la plaza aunque todas las revisiones ya estén reservadas y ninguna
+pueda iniciar una ejecución. Cuando la lectura devuelve cero entradas, la
+pasada solo actualiza el seguimiento. Cuando termine el intento del worker,
+volvé a correr `crew inbox ../crew-project.json` con el mismo JSON para
+recuperar la reserva y seguir consultando el PR.
+
+Autorizá cada issue abierta que quieras importar aplicando la etiqueta
+configurada en `source.label` (`crew-ready` en el ejemplo). Para GitHub,
+el inbox comprueba esa etiqueta y exige al menos un ítem con texto bajo
+`## Criterios de aceptación` o `## Acceptance criteria`. Admite viñetas
+(`-`, `+`, `*`), listas numeradas (`1.`, `1)`) y casillas en esos ítems.
+Omite comentarios HTML y bloques de código cercados. Reconoce encabezados,
+marcadores de lista y cercos con hasta tres espacios iniciales. Una línea
+más sangrada puede continuar un ítem si alcanza la sangría inicial más el
+ancho del marcador de lista y los espacios que lo siguen. En `- [ ] Validar`,
+`-` mide un carácter y el espacio siguiente completa el umbral de dos; la
+casilla no se cuenta. Un cerco se cierra con el mismo carácter y
+al menos tantos caracteres como el de apertura, seguido solo de espacios en
+blanco. Un cerco sin cierre puede ocultar los encabezados posteriores.
+Solo abre la sección
+con el encabezado de nivel 2 correspondiente. Otro encabezado de nivel 1 o 2
+la cierra, salvo que vuelva a abrir una sección de aceptación. Los encabezados
+de nivel 3 o superior la dejan abierta. Si no hay ítems con texto en las
+secciones de aceptación, la issue queda fuera de la importación aunque tenga
+la etiqueta. La identidad de quien aplicó la etiqueta queda sin verificar.
+En modo `auto`, Crew puede avanzar sin aprobación manual del plan. El JSON
+local fija archivos, controles, workflow y permiso de publicación. La identidad de origen y la revisión del contenido y
+la política deduplican las pasadas. Volver a leer la misma revisión conserva
+su reserva y su PR mientras espera CI. Un cambio en la issue o en la política
+puede generar una revisión nueva. Una revisión nueva para el mismo ID
+reemplaza a la anterior en `queue status`. Si el ID no aparece en la pasada,
+su fila sigue visible. Solo las revisiones de la lectura actual pueden
+iniciar una ejecución nueva. Cada pasada con entradas importables selecciona
+la base de la cola a partir del checkout actual. Las reservas existentes
+conservan su base.
+
+### Alcance por issue
+
+Para que cada issue pida sus propios archivos, reemplazá `task.files` por
+`task.scope`. Crew rechaza una política que declare ambos.
+
+```json
+"scope": {
+  "allow": ["src/**", "docs/**"],
+  "deny": [".github/**"],
+  "protected": [
+    "**/test/**", "**/*.test.*", "**/*-test.*", "**/*_test.*", "**/test.*", "**/test-*.*",
+    "scripts/**", "package.json"
+  ]
+}
+```
+
+`protected` es obligatorio: declará los archivos que definen o ejecutan los
+controles, incluidos los que descubren solos. Por ejemplo, `npm test` ejecuta
+cualquier archivo nuevo bajo `test/`, y `node --test` también descubre
+`src/catalogo.test.js`. `deny` y `protected` prevalecen sobre
+`allow`. Crew también protege las rutas que aparecen en los comandos de
+`checks` y, con `npm` o `npx`, el manifiesto y sus locks. Los patrones admiten
+`*` dentro de un segmento y `**` como segmento completo.
+
+La issue debe agregar esta sección, con una ruta exacta por viñeta:
+
+```markdown
+## Archivos
+
+- src/catalogo.js
+- src/formato.js
+```
+
+Admite hasta 50 rutas, sin duplicados. Si falta la sección o una ruta es
+inválida, sale por un enlace simbólico o excede la política, Crew omite la
+issue completa y muestra su clave con «Alcance de archivos fuera de política».
+Las demás issues siguen. La lista queda fija en el contrato antes de planificar
+y se ve en el evento `plan` de `crew watch`. Editar la issue después puede crear
+otra revisión, sin ampliar la que ya aprobaste.
+
+### GitHub Projects como fuente
+
+Para elegir issues por el estado de un tablero de organización, cambiá `source`:
+
+```json
+"source": {
+  "type": "github-project",
+  "owner": "fyso-dev",
+  "number": 2,
+  "status": "Listo para Crew",
+  "repository": "fyso-dev/catalogo-ejemplo"
+}
+```
+
+El tablero necesita un campo de selección única llamado `Status` con ese estado
+exacto, y la cuenta de `gh` necesita permiso para leer proyectos (`read:project`).
+Crew solo consulta: no mueve tarjetas ni cambia campos. Importa issues abiertas
+del repositorio configurado y omite PR, borradores y elementos archivados. Si
+una página falla o llega incompleta, no importa nada en esa pasada. La misma
+issue y política conservan su ejecución y su PR al cambiar entre etiqueta y tablero.
+
+Con `delivery`, la autorización para publicar viene del contrato local.
+`delivery.base` debe ser distinta de la rama de entrega `crew/<execution-id>`.
+Después de la aprobación independiente, para publicar el candidato Crew
+comprueba la evidencia, verifica el alcance y la identidad del candidato,
+repite los controles y verifica el destino y la base remota. Luego sube el
+commit inmutable del árbol revisado, con la base reservada como único
+padre, y crea o recupera el PR. En el push, el hook `pre-push` configurado
+y ejecutable corre después de comprobar el destino y que la actualización
+crea la rama de entrega. Si el hook rechaza el push, se detiene el envío.
+Cuando el hook acepta o no hay un hook configurado y ejecutable, Crew
+verifica, en este orden, la identidad del candidato, la base remota, la
+identidad del candidato y la base remota antes de autorizar el envío del
+commit. Después del push, Crew
+vuelve a verificar las refs remotas de base y entrega. Antes de crear un
+PR nuevo, verifica el candidato y esas refs. Antes de registrar el PR,
+vuelve a verificar las refs. El host y el remoto carecen de
+un bloqueo atómico compartido. Una carrera puede dejar creada la rama de
+entrega si Crew detecta el cambio después del push. Al reintentar la entrega,
+Crew coteja la evidencia de aprobación y de los controles originales. Si
+continúa con la publicación, vuelve a ejecutar esos controles. Durante una
+inspección, un evento `delivery-pr-verified` coincidente permite recuperar
+el registro del PR sin leer una reserva ni volver a ejecutar los controles.
+Si solo hay progreso guardado en la ruta de entrega, el SHA debe coincidir
+con una reserva existente y con el candidato aprobado.
+Para reutilizar una reserva legada del worktree, Crew también exige un evento
+de guardado del commit o de verificación del PR que coincida con ese SHA.
+Para publicar, reconciliar o consultar una entrega supervisada, Crew exige la
+aprobación del operador registrada para el plan original. Si
+encuentra el PR, puede registrarlo y retornar antes de verificar el candidato
+actual del worktree, repetir los controles o volver a verificar la base remota.
+Antes de inspeccionar el PR, Crew valida la autorización original y coteja
+la identidad del PR con su evento de verificación. Si el evento falta, exige una reserva
+del directorio Git común o una reserva legada del worktree corroborada por
+el evento de guardado del commit. Si la inspección devuelve `ready`, `pending` o `merged`, Crew registra el
+evento faltante con la identidad verificada. Un resultado `blocked`, incluso
+con identidad confirmada y CI fallida, deja pendiente esa recuperación. Con
+el evento de verificación o la reserva del directorio común, se puede
+consultar sin el worktree. Si el commit local existe, Crew verifica que tenga
+el árbol del candidato y la base reservada como único padre. Si Git lo podó,
+la consulta exige un evento `delivery-pr-verified` que coincida exactamente
+con el PR y un `review-verdict` anterior con la aprobación del candidato
+completo para el mismo intento. Si falta el PR en el estado, el evento
+permite recuperar el PR exacto para consultarlo. La inspección lee evidencia de la ejecución y datos de Git local, y
+registra el resultado en el diario y en el estado local. La consulta a
+GitHub es de solo lectura y comprueba la base mientras el PR sigue abierto.
+En la cola, el PR puede figurar publicado con su primera inspección pendiente
+mientras avanza una tarea independiente. Los refrescos posteriores consultan
+un PR registrado o recuperable. El refresco sin forzar espera al menos cinco
+segundos desde la última inspección. `status` y `queue status` ignoran ese
+intervalo para PR elegibles. Si otro supervisor tiene la ejecución, el
+refresco se saltea. El refresco automático deja de consultar un PR
+en `merged` cuando su CI está en `passed`, o en `none` sin controles
+requeridos. Un PR integrado con CI pendiente o fallida sigue siendo elegible.
+Si la CI de un PR integrado falló, o el PR se cerró sin integrar, el intervalo es de 10 minutos.
+Si la issue de GitHub es del mismo repositorio que
+el PR, el inbox agrega la marca `(#número)` al título configurado cuando
+falta y valida el título final, incluida la marca, con un
+límite de 256 unidades de código UTF-16. Un emoji puede ocupar dos unidades.
+Omití `delivery` para procesar issues y entregar candidatos locales. Si la
+publicación falla o se interrumpe, corré `crew publish ID-DE-EJECUCION` para
+reintentar. Si el PR ya está registrado, el mismo comando consulta su estado, incluso
+si quedó fuera del refresco automático. El código
+de salida es 1 para `blocked` y 0 para `pending`, `ready` o `merged`,
+incluso si el PR integrado tiene CI pendiente o fallida.
+El despacho, incluso en ejecuciones legadas, requiere evidencia independiente
+del contrato original y de la ruta, rama y commit base del worktree. Una
+ejecución legada elegible en modo supervisado puede volver a planificar y
+queda a la espera de aprobación. El plan generado para esa recuperación
+no alcanza para autorizar el despacho.
+Para retomar una ejecución interrumpida que admite recuperación, usá
+`crew resume ID-DE-EJECUCION`.
+
+`crew status`, `crew queue status` y el seguimiento de publicaciones muestran
+el estado de publicación, la CI, el motivo y el enlace al PR cuando está
+disponible. En `crew status`, esta fila reemplaza la fila de ejecución, así
+que no muestra a la vez su etapa, modelo e intento.
+`pending` indica que falta publicar, inspeccionar, esperar la CI o confirmar
+si el PR se puede fusionar. `blocked` indica un impedimento, por ejemplo un error
+de publicación, una base que cambió o una CI fallida. `ready` indica que el PR
+está listo para revisión humana. En las inspecciones actuales, `merged` indica
+que GitHub informó el merge y Crew identificó el commit y validó la evidencia
+de la cuenta. Una fila histórica puede seguir mostrando `merged` con CI
+aceptada y sin esa evidencia. En ese caso, volvé a consultar el PR con
+`crew publish <id>`. Para una fila de cola sin ejecución, `ready`
+indica que la base es válida y que sus dependencias aceptadas están en ella.
+`blocked` puede indicar una dependencia pendiente en esa base o que la base
+seleccionada no apunta a un commit válido, incluso en una tarea sin
+dependencias. Una fila retenida del inbox puede seguir mostrando `ready`.
+La cola solo puede seleccionarla si su revisión sigue en la lectura actual. Crew evalúa todo el `statusCheckRollup` del PR.
+Cualquier fallo del rollup deja un PR abierto en `blocked`. Un PR ya
+integrado puede figurar como `merged` con CI fallida. Sus dependientes esperan
+hasta que se cumplan los requisitos de aceptación. Un control pendiente
+también puede dejar la entrega pendiente. Los nombres fijos de `requiredChecks` aceptan checks
+o estados de commit exitosos. Si un nombre contiene `{pr}` o `{baseSha}`,
+Crew sustituye esos tokens con el número validado del PR y el SHA completo
+del padre reservado, respectivamente, y exige un estado de commit
+`StatusContext` exitoso con ese nombre. Si falta un estado requerido, la
+CI queda pendiente salvo que ya haya un fallo. Las conclusiones `NEUTRAL` y
+`SKIPPED` solo cuentan como aprobadas en checks fuera de los nombres fijos
+requeridos.
+
+Antes de hacer el merge, comprobá que el head del PR sea el SHA publicado
+y aprobado, que el destino sea la rama configurada y que
+la punta de esa rama siga siendo la base reservada, el único padre del
+commit publicado. Podés consultar estos datos con
+`gh pr view URL-DEL-PR --json headRefOid,baseRefName,baseRefOid` y compararlos
+con la entrega de Crew. El operador decide y realiza el merge en GitHub y
+gestiona el cierre de la issue. En las inspecciones actuales, Crew comprueba que `mergedBy` de GitHub
+traiga `is_bot === false` y un login válido. Esa evidencia identifica la
+cuenta registrada. La identidad de quien usó las credenciales queda sin
+verificar. La evidencia ausente, inválida o de bot bloquea la entrega.
+Un registro antiguo puede seguir mostrando `merged` con CI aceptada aunque
+carezca de esa prueba. El seguimiento automático deja de consultar esos
+registros y la fila por sí sola no confirma la evidencia de la cuenta.
+Ejecutá `crew publish <id>` para volver a consultar el PR y verificarla.
+
+En el recorrido alojado de Crew Factory, la issue #3 produjo el PR #5. Otra lectura
+del inbox con CI pendiente reutilizó el PR. La CI pasó 47 de 47 tests y el
+operador hizo el merge. [Evidencia histórica](VISION.md)
+
+Para que la cola libere dependientes de una entrega publicada, el PR tiene
+que conservar el head aprobado y apuntar a la rama configurada. Crew verifica
+el merge y exige evidencia de una cuenta no bot con login válido en
+`mergedBy`, además de CI aprobada o ausencia de controles cuando no hay
+`requiredChecks`. Una fila antigua puede mostrar `merged` y seguir
+bloqueando dependientes aunque la CI esté aceptada y la integración local
+esté verificada. Si falta la evidencia de inspección o difiere del estado
+mostrado, volvé a consultar el PR con `crew publish <id>`. La base local
+registrada para la entrega debe ser `refs/heads/<destino del PR>` y contener
+el commit resultante. La base actual de la dependiente puede ser otra rama
+si contiene ese merge aceptado. Crew también comprueba el árbol revisado y que el primer padre
+sea la base reservada.
+Elegí un método de merge que preserve el árbol revisado y deje como primer
+padre la base reservada. Si el resultado tiene un segundo padre, debe ser
+el head aprobado. Después del merge, actualizá la rama local con
+`git pull --ff-only "$push_url" main` desde `main`, usando la URL de push
+verificada, y consultá `crew queue status`. Un fetch deja pendiente la
+actualización de la rama local.
+
+## Reparar CI del PR original
+
+Ejecutá `crew repair <id>` para inspeccionar una entrega `auto` aprobada y, si hay un fallo confirmado de CI requerida, hacer una reparación con el saldo del `maxAttempts` original. Agregá `--watch` para seguir en primer plano la CI del mismo PR y reparar mientras corresponda. El seguimiento termina cuando el PR queda listo o se integra, hace falta otro intento y se agotó el saldo, se repite un árbol ya entregado o hace falta intervención.
+
+Crew exige el contrato, el worktree y la evidencia aprobados, y un PR abierto del repositorio original, sin borrador ni conflictos, con base y head esperados. Una revisión que solicita cambios, CI pendiente o exitosa, fallos ajenos al contrato, errores de infraestructura identificables o evidencia ambigua impiden el lanzamiento. El worker recibe nombres de controles del contrato y conclusiones conocidas.
+
+Para el estado de Crew llmlint, incluye IDs solo si hay un recibo local privado y publicado que coincide con el PR, la base, el head y la política fijada. El adaptador busca el recibo en `~/.crew-audit-prs-<clave>`, donde la clave es el SHA-256 hexadecimal de `owner/repo` en minúsculas. Crew valida el límite de 256 KiB, la versión y la coherencia de los totales. Acepta recibos legados sin versión del directorio privado identificado por el hash. Los recibos versionados y los del directorio histórico identificado por nombre deben identificar explícitamente el mismo repositorio. Si el recibo trae ubicaciones válidas dentro del alcance del contrato, el worker recibe hasta 20 pares de archivo y línea como sugerencias.
+
+La reparación vuelve a ejecutar los controles y la revisión independiente. Si cambia el árbol y supera las verificaciones, Crew actualiza la rama existente por fast-forward, con el hook vigente y con el head anterior como único padre. La revisión, la CI y la aceptación conservan la base original. El PR conserva su número y el merge queda a cargo del operador.
+
+Si cambia la CI antes del despacho, volvé a ejecutar `crew repair <id>`. Crew puede liberar la reserva y volver a validar el PR cuando la evidencia persistida confirma que el worker no arrancó. `crew watch <id>` sigue mostrando la actividad después de la revisión hasta que el supervisor libera la ejecución.
+
+Si la rama remota ya tiene el head reservado y GitHub todavía muestra el anterior, `--watch` espera la confirmación del mismo PR sin volver a enviar ni lanzar al worker. Si interrumpís el seguimiento, retomalo con `crew repair <id>`. Crew recupera el recibo si GitHub confirma el head exacto, incluso si ya registra un merge humano. Si GitHub confirma el nuevo head y todavía calcula si hay conflictos, `--watch` sigue inspeccionando aun si falló la CI requerida. La evidencia inválida de CI requiere intervención, incluso si hay dos resultados exitosos con el mismo nombre. Si el PR reparado ya se integró, Crew registra el merge y deja la CI pendiente hasta validar la evidencia. Si la inspección posterior al push queda bloqueada, `crew repair <id>` devuelve un código distinto de cero. Si el despacho quedó sin aprobación o el envío sigue inconcluso, revisá el diagnóstico de `crew watch <id>`. `status`, `watch` y `publish` carecen de autorización para lanzar reparaciones.
+
+## Inbox de Jira de solo lectura
+
+En el JSON anterior, reemplazá `source` por este objeto y quitá
+`task.delivery` para producir un resultado local. Guardá la configuración
+como `../crew-jira.json` y la lista normalizada como `../jira-issues.json`.
+El comando se ejecuta desde la raíz del checkout.
+
+```json
+{
+  "type": "jira",
+  "command": ["cat", "../jira-issues.json"],
+  "project": "DEMO",
+  "status": "Listo para Crew"
+}
+```
+
+```json
+[
+  {
+    "key": "DEMO-12",
+    "project": "DEMO",
+    "status": "Listo para Crew",
+    "url": "https://example.atlassian.net/browse/DEMO-12",
+    "title": "Documentar el consumo por rol",
+    "description": "El README muestra cómo seguir el consumo con crew usage ID-DE-EJECUCION --summary --watch y el ID de ejecución que muestra crew queue status."
+  }
+]
+```
+
+Ejecutá `crew inbox ../crew-jira.json --once`. Crew filtra por proyecto y
+estado exactos y usa la descripción como criterio. Si la descripción queda
+vacía después de limpiarla, omite la fila aunque coincidan proyecto y estado. El ejemplo lee un archivo
+de muestra. Para una consulta real, la configuración puede invocar un comando
+de confianza de solo lectura que escriba el mismo array JSON en stdout.
+
+## Monitor nativo
+
+En macOS, instalá [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26)
+y las herramientas de línea de comandos de Xcode. Dejá disponibles localmente
+el toolchain y los paquetes Blood del lock. Desde el repositorio que quieras
+seguir, ejecutá:
+
+```sh
+crew monitor
+```
+
+Para una vista simple en la terminal, sin Blood ni otras dependencias, usá:
+
+```sh
+crew monitor --defrag
+```
+
+Muestra una fila por ejecución, con el estilo de un desfragmentador de disco.
+Cada bloque es un paso registrado en el diario: el plan, un archivo del
+contrato, un control o la revisión. Los bloques se agrupan si no entran en el
+ancho de la terminal. Incluye las ejecuciones abiertas con actividad en las
+últimas 24 horas y las terminadas en la última hora. Se actualiza cada segundo
+y se cierra con Ctrl+C. Si la salida no es una terminal, imprime un solo cuadro.
+
+También podés usar `node /ruta/a/crew-framework/factory/bin/crew.js monitor` desde ese
+repositorio. Si Blood está fuera del `PATH`, indicá la ruta al ejecutable
+con `CREW_BLOOD`.
+
+Para probar la ventana sin pantalla ni red, usá el mismo toolchain y los
+paquetes del lock disponibles en la caché local. Desde la raíz de Crew Factory:
+
+```sh
+sh test/monitor-native.sh
+```
+
+Desde otro directorio, pasale a `sh` la ruta al script. El runner usa
+`CREW_BLOOD` si lo definís y ejecuta las pruebas en una copia temporal.
+
+- **Cola actual** es la pestaña inicial. Muestra las tareas activas arriba, con la etapa y el intento
+  actuales y las etapas agrupadas por tarea. Incluye otras ejecuciones abiertas.
+  En workflows, el conteo de implementación usa los despachos registrados.
+  En tareas simples, cuenta los intentos con actividad del proveedor, consumo
+  o inicio de un control. El evento de inicio del control muestra
+  **Verificación** con el mismo intento, aunque el diario no tenga un evento
+  de etapa separado. Una pausa antes del despacho o un fallo de arranque
+  aparece como desenlace del intento. Si un ID coincide con una ejecución
+  sin reserva o con otra tarea o base, la cola pide intervención y la
+  ejecución activa conserva su propia fila.
+  Si todavía no existe una cola, la sección de cola queda vacía. Una base Git
+  inválida puede dejar tareas pendientes como bloqueadas.
+- **Actividad** lee los diarios completos y muestra hasta los 100 eventos
+  más recientes de la cola y las ejecuciones, agrupados por tarea. Cada control simple muestra
+  **Verificación** y el intento que lo precedió en el diario. Si falta esa
+  evidencia, las celdas quedan con una raya. Debajo de cada evento compatible
+  muestra un detalle breve del proveedor, del control o del fallo, a partir
+  de etiquetas conocidas y datos numéricos del control. Omite los registros
+  sin un tipo de evento válido y muestra una raya para fechas inválidas.
+- **Costos** muestra los tokens registrados y las estimaciones USD informadas
+  por los proveedores. La caché ya está incluida en la entrada. Los totales
+  muestran la cobertura del costo y, cuando hay datos de tokens incompletos,
+  cuántas ejecuciones están afectadas. Cada fila con un subtotal de tokens indica si faltan campos o
+  sesiones enteras. Ante un intento simple silencioso con despacho ambiguo, una
+  pausa por `worker-launch-unconfirmed` o una recuperación que registre una
+  interrupción con el despacho sin confirmar, la fila conserva el subtotal
+  registrado e indica cobertura de tokens indeterminada. La cobertura incluye
+  ejecuciones con sesiones contabilizables o despachos ambiguos. Los fallos
+  de preparación sin sesiones muestran su desenlace en **Cola actual**.
+  Los valores ausentes se muestran como desconocidos.
+
+Crew reconcilia localmente las ejecuciones huérfanas en estado activo o
+inicial antes de generar cada instantánea, al iniciar y cada 5 s. Las
+ejecuciones con supervisor activo y las publicaciones pendientes siguen su
+curso. Si una recuperación falla, Crew avisa en la terminal y sigue con las
+demás ejecuciones. Si un estado o diario no se puede leer, la instantánea
+omite los detalles de esa ejecución. Si el monitor no puede clasificar una
+reserva con el estado o el diario disponible, la muestra como **Requiere
+intervención** y conserva las demás filas y el total de la cola. Hacé clic en
+**Actualizar** para que la ventana vuelva a leer la instantánea. El monitor
+no consulta PR ni lanza agentes.
+
+Si falla la lectura inicial o falta el ejecutable de Blood, el comando termina
+con un error en la terminal. Si falla una actualización, Crew avisa en la
+terminal y conserva la última instantánea disponible.

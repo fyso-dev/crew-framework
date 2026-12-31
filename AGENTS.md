@@ -2,7 +2,7 @@
 
 Write this file and future edits in English. Read the [reusable protocol](core/AGENTS.md) and this project's purpose in `.crew/purpose.md`. This repository is the versioned source for Crew.
 
-Work from the repository root. Run `node crew.mjs init` once per source checkout. Use `node crew.mjs` for source maintenance commands in this repository. In the Factory-only distribution, the installed `crew` command delegates to the configured Crew Factory checkout. Run the same entry point from source with `node factory.mjs`.
+Work from the repository root. Run `node crew.mjs init` once per source checkout. In this source checkout, invoke commands as `node crew.mjs`; in installed projects, use the `crew` CLI. Use `crew status` in an installed project to find the installed core path.
 
 For each assigned task, preserve the provided `CREW_SESSION`, `CREW_AGENT`, and `CREW_MODEL` values in every shell. Share the assigned session ID with teammates; do not invent replacement identities. Publish progress, blockers, and final text with `node crew.mjs say`. Use `node crew.mjs listen` for completed agent messages from `codex exec --json`.
 

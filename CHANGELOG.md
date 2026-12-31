@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-- The distribution exposes the native Crew Factory commands through `crew`. See the [installation guide](README.md).
+- Install `crew-factory` alongside `crew` for direct access to the bundled Factory CLI and its MCP server.
+
+- A code stage of a flow can run with **Crew Factory**, the development core now shipped in `factory/`: `"engine":"factory"` in the template and `.crew/factory.json` in the project. **Flujos** shows its plan, blocks, attempts, changed files and tokens, and the person approves or rejects the plan there. Flows without the field are unchanged. It needs the `codex` command. See [running a stage with Crew Factory](docs/flows.md#running-a-stage-with-crew-factory).
+
+- **Acciones** is decided with one click on each card: **Aceptar** or **Rechazar**, with the rest under **Ver detalles**. Accepting a `manual` proposal now queues one job of the project operator that applies it and records the outcome, instead of recording that the owner did the work; a failed or expired one offers **Volver a intentar**. A server without the Claude operator refuses the acceptance and leaves the proposal pending, and the terminal CLI is unchanged. When the browser cannot decide, the page says why and offers **Recargar para decidir** if that helps. See [human actions](docs/human-actions.md#dashboard-decisions-and-agent-help).
 
 - Add the [Steward audit](docs/audit.md). `crew audit --json` inspects a clean revision. Steward sessions and `--record` save bounded local observations, recurring proposals and available measurements per accepted product for **Estado** and project-wide `crew_status`. A separate private state root can be bound to an owner-selected checkout and exact revision. The UI and verified project-wide MCP report the last attempt separately from historical evidence, without running Git on reads. Existing permissions and gates stay in force.
 

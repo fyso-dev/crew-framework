@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import {readdir, readFile} from 'node:fs/promises'
 import {test} from 'node:test'
+import {dashboardSource} from './dashboard-source.mjs'
 
 // Voseo present and imperative forms, with and without a pronoun attached, and regional words. The list is closed
 // on purpose: a rule over every word ending in a stressed vowel would catch "está", "será" or "además".
@@ -31,7 +32,7 @@ test('the interface has no rioplatense forms', async () => {
   assert.ok(files.length > 20)
   const hits = []
   for (const name of files) {
-    const lines = (await readFile(new URL(name, import.meta.url), 'utf8')).split('\n')
+    const lines = (name === 'index.html' ? dashboardSource : await readFile(new URL(name, import.meta.url), 'utf8')).split('\n')
     lines.forEach((line, index) => {
       for (const word of found(line)) hits.push(name + ':' + (index + 1) + ' ' + word)
     })

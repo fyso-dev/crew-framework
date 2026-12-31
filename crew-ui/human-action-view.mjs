@@ -12,6 +12,16 @@ const openStatuses = new Set(['proposed', 'approved', 'running'])
 /** Finished and refused actions shown after the open ones. Open actions are never dropped. */
 export const historyLimit = 100
 
+/** Why an accepted manual action ended, as recorded. The page tells an agent's work and a step for a person apart by these. */
+export const applyReasons = {done:'Un agente aplicó la solución', needsPerson:'El agente necesita que hagas un paso antes de continuar',
+  failed:'El agente no pudo aplicar la solución', unconfirmed:'El agente terminó sin confirmar el resultado',
+  cancelled:'Se canceló el trabajo del agente', jobFailed:'El trabajo del agente falló: '}
+
+/** 'applied' or 'needs-person' for a manual action that an agent finished that way; nothing for every other record. */
+export const applyState = record => record.kind !== 'manual' ? undefined :
+  record.status === 'done' && record.result?.reason === applyReasons.done ? 'applied' :
+  record.status === 'failed' && record.result?.reason === applyReasons.needsPerson ? 'needs-person' : undefined
+
 const text = (value, max) => typeof value === 'string' ? value.slice(0, max) : ''
 
 /** A proposal is actionable only while proposed and before its expiry; a missing or invalid expiry never is. */
@@ -63,7 +73,9 @@ export function publicCreatedBy(createdBy) {
 export function publicAction(record) {
   if (!record || typeof record !== 'object' || !idPattern.test(record.id) || !statuses.has(record.status)) return null
   const sessionTarget = publicTarget(record)
+  const applied = applyState(record)
   return {
+    ...(applied ? {applied} : {}),
     ...(sessionTarget ? {sessionTarget} : {}),
     id: record.id, status: record.status, createdAt: text(record.createdAt, 40),
     createdBy:publicCreatedBy(record.createdBy),

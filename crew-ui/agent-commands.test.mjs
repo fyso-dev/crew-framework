@@ -142,7 +142,7 @@ const shell = call => values(call.argv,'--allowedTools').filter(rule => rule.sta
 const denied = call => values(call.argv,'--disallowedTools')
 const instructions = call => values(call.argv,'--append-system-prompt')[0]
 const prefixes = ['Bash(node --test:*)','Bash(npm test:*)']
-const stateRules = state => ['workflow.json','flows.json','flows/**'].map(name => 'Edit(/' + join(state,name) + ')')
+const stateRules = state => ['workflow.json','flows.json','factory.json','flows/**'].map(name => 'Edit(/' + join(state,name) + ')')
 const bypass = call => {
   assert.equal(values(call.argv,'--permission-mode')[0],'acceptEdits')
   assert.doesNotMatch(call.argv.join(' '),/bypassPermissions|dangerously-skip-permissions/)

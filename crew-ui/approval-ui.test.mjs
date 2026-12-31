@@ -53,7 +53,7 @@ async function fixture(t) {
   server = await startGlobalUi(workspace,{dev:true,mode:'--claude'})
   const origin = 'http://127.0.0.1:'+server.address().port
   const url = origin+'/projects/'+createHash('sha256').update(workspace).digest('hex').slice(0,16)+'/'
-  const send = (data,headers={},method='POST') => fetch(url+'flow-approval',{method,
+  const send = (data,headers={},method='POST',path='flow-approval') => fetch(url+path,{method,
     headers:{origin,'content-type':'application/json','x-crew-request':'approval',...headers},
     ...(method==='POST' ? {body:JSON.stringify(data)} : {})})
   return {state,workspace,url,requests,send,commit}
@@ -87,4 +87,31 @@ test('only same-origin approval submissions can decide, with no identity overrid
     assert.equal(audit[0].by,'local-ui')
     assert.equal(audit[0].comment,request.comment)
   }
+})
+
+test('a Factory plan is decided only by the page, once, and for the plan it showed',async t => {
+  const {state,url,requests:[{task,attemptId}],send} = await fixture(t)
+  const path = join(state,'flows',task+'.json')
+  const run = JSON.parse(await readFile(path,'utf8'))
+  Object.assign(run,{status:'running',steps:[{status:'review',agent:'reviewer',engine:'factory'}]})
+  delete run.approval
+  await writeFile(path,JSON.stringify(run))
+  await mkdir(join(state,'flows/factory'))
+  await writeFile(join(state,'flows/factory',task+'.json'),JSON.stringify({task,attemptId,step:1,id:'flow-1',status:'awaiting-approval',
+    action:'approve',title:'Update the list',files:['src/a.js'],criteria:['It works'],plan:'Edit src/a.js',blocks:[],usage:[]}))
+  const shown = async () => (await (await fetch(url+'events')).json()).flows.find(item => item.task === task)
+  const {status,factory} = await shown()
+  assert.deepEqual([status,factory.plan,factory.decisions],['approval','Edit src/a.js',['approve','reject']])
+
+  const body = {task,attemptId,id:'flow-1',digest:factory.digest,decision:'approve',comment:''}
+  const decide = (data,headers) => send(data,headers,'POST','flow-factory')
+  for (const headers of [{origin:'https://example.invalid'},{'x-crew-request':'project-session'},{'x-crew-agent':'reviewer'},{'mcp-session-id':'fixture'}])
+    assert.equal((await decide(body,headers)).status,403)
+  assert.equal((await decide({...body,by:'operator'})).status,403)
+  assert.equal((await decide({...body,digest:'x'})).status,400)
+  assert.equal((await decide({...body,digest:'a'.repeat(64)})).status,409)
+  assert.equal((await decide(body)).status,200)
+  assert.equal((await decide(body)).status,409)
+  const after = await shown()
+  assert.deepEqual([after.status,after.factory.deciding,after.factory.decisions],['running',true,[]])
 })

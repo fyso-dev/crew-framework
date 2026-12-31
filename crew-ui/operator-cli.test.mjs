@@ -56,7 +56,8 @@ test('Etendo operator direct, legacy and durable turns resolve only the installe
     assert.equal(response.probe,'inherited probe')
     assert.equal(response.credential,null)
     assert.deepEqual(response.path.split(delimiter).slice(1),p.env.PATH.split(delimiter))
-    assert.match(response.prompt,/authorized new flows.*crew_start_flow.*MCP/i)
+    assert.match(response.prompt,/existing Etendo ticket.*crew_start_ticket.*crew start ETP-n/i)
+    assert.match(response.prompt,/crew_start_flow via MCP for other authorized project flows/i)
     assert.match(response.prompt,/Dagu starts on demand.*without \.dagu.*legacy.*ui_snapshot\.flowEngine/i)
     assert.match(response.prompt,/never.*direct.*schedul.*approv.*retr/i)
   }

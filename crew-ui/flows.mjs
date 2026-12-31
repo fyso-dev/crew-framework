@@ -26,6 +26,7 @@ import { approvePlan, keepIssueText, keptIssueText, missingFields, moveBesidePla
 import { defaultPlan, interactiveProblem, isExtension, planFor, resolveTemplate, pinnedMark } from './flow-templates.mjs'
 import { latestRun, matchesRunLabel } from './run-label.mjs'
 import { processIdentity } from './processes.mjs'
+import { factoryView, saveDecision, waitsForPerson } from './factory-state.mjs'
 
 const templates = state => join(state, 'flows.json')
 const folder = state => join(state, 'flows')
@@ -43,8 +44,8 @@ const read = async path => {
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('Invalid flow data')
   return data
 }
-const publicStep = ({status, agent, retryable = true, onRejected, maxReturns = 1, interactive, model}) =>
-  ({status, agent, retryable, ...(onRejected ? {onRejected} : {}), maxReturns, ...(interactive ? {interactive:true} : {}), ...(model === undefined ? {} : {model})})
+const publicStep = ({status, agent, retryable = true, onRejected, maxReturns = 1, interactive, model, engine}) =>
+  ({status, agent, retryable, ...(onRejected ? {onRejected} : {}), maxReturns, ...(interactive ? {interactive:true} : {}), ...(model === undefined ? {} : {model}), ...(engine === undefined ? {} : {engine})})
 // An instruction a project writes has at most 500 characters. An extension may add one to the standard one.
 const ownInstruction = 500, combinedInstruction = 1001
 
@@ -153,7 +154,7 @@ function view(run, current = run.steps[run.step-1].status, eligible = run.retryA
     canAuthorizeRetry:exhausted(run) && run.retryAuthorization?.attemptId !== run.jobId &&
       !retryProblem(run,current,run.retryAllowed,true),
     after:selection(run.after), completionJobs:(run.completionJobs ?? []).map(({agent,session,status,reason,at}) => ({agent,session,status,reason,at})),
-    sessionId:run.sessionId, version:run.version ?? runVersion(run), timeline, canRetry:!retryReason, retryReason, attemptId:run.jobId ?? null, canDiscard:flowDiscardable(run),
+    sessionId:run.sessionId, ...(run.factoryRepository ? {factoryRepository:run.factoryRepository} : {}), version:run.version ?? runVersion(run), timeline, canRetry:!retryReason, retryReason, attemptId:run.jobId ?? null, canDiscard:flowDiscardable(run),
     ...(usesDagu(run) ? {dagu:daguView(run.engine === 'dagu' ? run.dagu : null)} : {})}
 }
 
@@ -161,7 +162,9 @@ function shape(flow, steps, limit = ownInstruction) {
   if (!name(flow) || !Array.isArray(steps) || !steps.length || steps.length > 12 ||
       steps.some((s,i) => !s || typeof s !== 'object' || !name(s.agent) || !name(s.status) ||
         ['unset','done','merge','merged','blocked'].includes(s.status) ||
-        Object.keys(s).some(k => !['agent','status','instruction','retryable','onRejected','maxReturns','interactive','model'].includes(k)) ||
+        Object.keys(s).some(k => !['agent','status','instruction','retryable','onRejected','maxReturns','interactive','model','engine'].includes(k)) ||
+        // Factory runs its own planner, writer and reviewer, so a model or a conversation of the stage would be ignored.
+        (s.engine !== undefined && (s.engine !== 'factory' || s.interactive || s.model !== undefined || s.agent === 'supervisor')) ||
         (s.interactive !== undefined && typeof s.interactive !== 'boolean') ||
         (s.model !== undefined && (typeof s.model !== 'string' || !modelPattern.test(s.model))) ||
         (s.retryable !== undefined && typeof s.retryable !== 'boolean') ||
@@ -313,6 +316,8 @@ async function legacyMetadata(state, run) {
   }
 }
 
+const factoryPlanReady = 'Crew Factory plan waits for approval'
+
 export async function flowViews(state) {
   const all = await runs(state)
   await Promise.all(all.map(run => legacyMetadata(state,run)))
@@ -326,6 +331,12 @@ export async function flowViews(state) {
       if (job?.id === run.jobId && job.flow && job.error === daguUnavailable) result.reason = daguUnavailable
     }
     if (recovery && result.canRetry) result.recoverExit = true
+    const factory = await factoryView(state,run)
+    if (factory) {
+      result.factory = factory
+      // The stage process is alive, but nothing advances until a person answers.
+      if (waitsForPerson(factory)) Object.assign(result,{status:'approval',reason:factoryPlanReady})
+    }
     return result
   }))
 }
@@ -381,7 +392,7 @@ async function stop(state, run, reason, retryAllowed = false) {
   return view(run)
 }
 
-function evidenceFields(run) {
+export function evidenceFields(run) {
   const status = run.steps[run.step-1].status
   return [...new Set(['summary', ...(run.board?.type === 'PullRequest' ? ['head'] : []),
     ...(run.policy?.requiredEvidence?.[status] ?? [])])]
@@ -640,21 +651,39 @@ function checkPrompts(run, spec) {
 }
 
 /** Everything startFlow would refuse that can be known now. The task may not exist yet, nor its workspace. */
-export async function checkStart({workspace, state, flow, task, prompt, model = 'sonnet', etendo = false, issue}) {
-  const input = {flow, task, prompt, model, etendo, issue}
+export async function checkStart({workspace, state, flow, task, prompt, model = 'sonnet', etendo = false, issue,
+  board, expectedVersion, factoryRepository}) {
+  const input = {flow, task, prompt, model, etendo, issue, expectedVersion}
   const launch = await launchable(workspace, state, input)
-  const policy = await launchPolicy(state, launch.steps)
+  const policy = await launchPolicy(state, launch.steps, board)
+  if (etendo && factoryRepository) checkNativeFactoryEvidence(launch.steps,policy,board)
   const {run} = await draftRun(state, {...launch, policy}, input)
   await requireIdle(state,run)
   checkPrompts(run, launch.spec)
 }
 
+function checkNativeFactoryEvidence(steps,policy,board) {
+  if (!policy.strict) return
+  for (const [index,step] of steps.entries()) {
+    if (step.engine !== 'factory') continue
+    const missing = evidenceFields({steps,step:index+1,policy,board}).filter(field => field !== 'summary' && field !== 'tests')
+    if (missing.length) throw Error('Factory cannot supply the required evidence for ' + step.status + ': ' + missing.join(', '))
+  }
+}
+
 export async function startFlow({workspace, state, flow, task, prompt, model = 'sonnet', board:binding, etendo = false,
-  expectedVersion, outside = false, issue}) {
+  expectedVersion, outside = false, issue, factoryRepository}) {
   if (issue !== undefined && !validIssue(issue)) throw Error('Invalid flow issue')
   const {spec, steps, after} = await launchable(workspace, state, {flow, task, prompt, model, issue, expectedVersion})
+  const nativeFactory = etendo && steps.some(step => step.engine === 'factory')
+  if (nativeFactory) {
+    if (!factoryRepository) throw Error('Choose the repository for the Etendo Factory flow')
+    const {etendoFactoryTarget} = await import('./factory-target.mjs')
+    await etendoFactoryTarget(workspace,task,factoryRepository)
+  } else if (factoryRepository !== undefined) throw Error('A Factory repository requires an Etendo Factory flow')
   if (etendo) await launchTarget(workspace,task)
   const policy = await launchPolicy(state, steps, binding)
+  if (nativeFactory) checkNativeFactoryEvidence(steps,policy,binding)
   const board = await bindBoard(state,binding,steps)
   return withTaskClaim(state, task, async () => {
     const run = await withTaskClaim(state, ':reserve', async () => {
@@ -667,6 +696,7 @@ export async function startFlow({workspace, state, flow, task, prompt, model = '
       if (board && (await runs(state)).some(r => r.board?.itemId === board.itemId && r.status !== 'completed'))
         throw Error('Board item already linked to another flow')
       const {run, current} = await draftRun(state, {spec, steps, after, policy, board}, {flow, task, prompt, model, etendo, issue, outside})
+      if (nativeFactory) run.factoryRepository = factoryRepository
       await requireIdle(state,run)
       checkPrompts(run, spec)
       run.dagu = {...newDaguRun(),service:outside ? unassigned : daguKind(state),pending:{kind:'start',expectedStatus:current}}
@@ -739,6 +769,25 @@ export async function retryFlow({state, task, attemptId, source}) {
 // Only the same-origin local UI route calls this function. A decision never
 // substitutes for a stage result. It either reserves a fresh attempt or takes
 // the existing bounded rejection edge, under the same task claim as dispatch.
+/** A person's answer to the Crew Factory request of the current stage, bound to the attempt and to what the page showed. */
+export async function decideFactory({state,task,attemptId,id,digest,decision,comment = '',person}) {
+  const conflict = () => { throw Object.assign(Error('Invalid or stale Factory decision'),{status:409}) }
+  if (!name(task) || !uuidPattern.test(attemptId) || typeof comment !== 'string' || comment.length > 500 || comment.includes('\0')) conflict()
+  return withTaskClaim(state,task,async () => {
+    const run = await read(file(state,task))
+    if (run?.task !== task || !['queued','running'].includes(run.status) || run.jobId !== attemptId) conflict()
+    const shown = await factoryView(state,run)
+    if (!shown?.decisions.includes(decision) || shown.attemptId !== attemptId || shown.id !== id || shown.digest !== digest) conflict()
+    const note = redact(comment.trim())
+    // History first: the stage never acts on a decision nobody can trace.
+    record(run,'factory-' + decision,note,'local-ui')
+    if (person) run.timeline.at(-1).person = person
+    await writeJson(file(state,task),run)
+    await saveDecision(state,task,{attemptId,id,digest,decision,comment:note})
+    return {task,decision}
+  })
+}
+
 export async function decideApproval({state,task,requestId,attemptId,decision,comment = '',person}) {
   const conflict = () => { throw Object.assign(Error('Invalid or stale approval'),{status:409}) }
   if (!name(task) || !uuidPattern.test(requestId) || !uuidPattern.test(attemptId) ||

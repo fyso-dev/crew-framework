@@ -82,6 +82,7 @@ export const flowReasons = {
   ...daguReasons,
   ...boardReasons,
   ...designReasons,
+  'Crew Factory plan waits for approval':'El plan de Crew Factory espera tu decisión en Flujos.',
   'Approval rejected':'Solicitud rechazada por el usuario.',
   'Invalid approval request':'Solicitud de autorización inválida.',
   'Approval HEAD changed or target ambiguous':'El commit cambió o el destino es ambiguo. Revisa el destino y solicita una nueva aprobación.',

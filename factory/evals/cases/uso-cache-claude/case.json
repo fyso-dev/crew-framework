@@ -1,0 +1,25 @@
+{
+  "id": "uso-cache-claude",
+  "summary": "Bug: crew usage pierde la caché en la ENTRADA de Claude.",
+  "base": "1afc57047ebf0640431ecde4bf05cc6cee15ca4e",
+  "task": {
+    "title": "Corregir la columna ENTRADA de crew usage para Claude: Claude informa input_tokens sin contar la caché, así que ENTRADA debe sumar la caché leída y las escrituras de caché.",
+    "files": [
+      "src/usage.js"
+    ],
+    "checks": [
+      [
+        "node",
+        "--test",
+        "test/providers.test.js",
+        "test/watch.test.js"
+      ]
+    ],
+    "criteria": [
+      "En crew usage, ENTRADA de un intento de Claude es input_tokens + cache_read_input_tokens + cache_creation_input_tokens. Un campo de caché no informado cuenta como 0.",
+      "CACHÉ LEÍDA sigue mostrando solo la caché leída.",
+      "Para Codex, input_tokens ya incluye cached_input_tokens: ENTRADA no cambia."
+    ]
+  },
+  "expect": "review"
+}
