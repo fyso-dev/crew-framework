@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix a CI wait that stayed pending after its check had succeeded when the run came from `workflow_dispatch`: the check runs of the exact commit are read too.
+
 - A Crew Factory check that uses `--offline` now blocks the stage before any agent runs, and `crew start` refuses it before creating a worktree, instead of failing after the worker when a package version is missing from the cache. Checks have network: use `--prefer-offline` with npm. See [running a stage with Crew Factory](docs/flows.md#running-a-stage-with-crew-factory).
 
 - The Crew Factory Codex worker now has network access by default, also on a resumed session. `"network": false` in `task.workflow.worker` of `.crew/factory.json` disables it; a worker with network can send out whatever it can read. Runs approved earlier stay without network. See [the worker network](factory/README.md#red-del-worker).
