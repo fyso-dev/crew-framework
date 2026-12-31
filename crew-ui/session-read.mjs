@@ -97,7 +97,7 @@ export async function ticketRuns(state, ticket) {
 }
 
 /** Session id a run belongs to: an explicit binding first, then the unique known session with the label's 8-hex prefix. */
-async function bindRuns(state, ticket, runs, knownIds) {
+export async function bindRuns(state, ticket, runs, knownIds) {
   const history = (await json(join(state, 'optimization', 'correlation.json')))?.links ?? {}
   const bound = new Map()
   for (const run of runs) {
@@ -198,7 +198,7 @@ async function foreignAndOwnEvidence({state, ticket, sessionId, registry}) {
 }
 
 /** Every native transcript file of this id inside this workspace's Claude project folders. */
-async function findTranscripts(claudeRoot, workspace, sessionId) {
+export async function findTranscripts(claudeRoot, workspace, sessionId) {
   const key = workspace.replace(/[^a-zA-Z0-9]/g, '-')
   const found = new Set()
   for (const entry of await readdir(claudeRoot, {withFileTypes:true}).catch(() => [])) {
@@ -261,7 +261,7 @@ function userText(row) {
   return content.map(part => part.text).filter(text => typeof text === 'string' && !text.startsWith('<')).join('\n')
 }
 
-async function readTranscript({path, sessionId, workspace, tail = transcriptTail}) {
+export async function readTranscript({path, sessionId, workspace, tail = transcriptTail}) {
   const file = await readBounded(path, {tail, head:transcriptHead})
   if (!file) return null
   const result = {messages:[], tools:[], errors:[], first:null, last:null, cwd:firstCwd(file.head || file.text), lastCwd:null, model:null, rows:0, partial:file.cut}

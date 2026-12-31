@@ -180,7 +180,7 @@ test('development launches need an explicit validated ticket and go through bin/
   try {
     const handle = createHandler({workspace, state, env, etendo:true})
     const names = (await rpc(handle, 'tools/list')).result.tools.map(tool => tool.name)
-    assert.deepEqual(names, ['crew_status', 'crew_start_flow', 'crew_start_ticket', 'crew_retry_flow', 'crew_recover_flow', 'crew_save_flow', 'ui_snapshot', 'ui_select_ticket', 'ui_select_session', 'ui_set_live', 'ui_set_task_status', 'human_action_propose', 'crew_start_session', 'crew_continue_session', 'crew_create_worktree', 'crew_relocate_session', 'crew_read_session', 'crew_clear_stale_task', 'crew_schedule_current', 'crew_schedule_new', 'crew_start_project_session', 'crew_continue_project_session'])
+    assert.deepEqual(names, ['crew_status', 'crew_start_flow', 'crew_start_ticket', 'crew_retry_flow', 'crew_recover_flow', 'crew_save_flow', 'ui_snapshot', 'ui_select_ticket', 'ui_select_session', 'ui_set_live', 'ui_set_task_status', 'human_action_propose', 'crew_start_session', 'crew_continue_session', 'crew_create_worktree', 'crew_relocate_session', 'crew_read_session', 'crew_clear_stale_task', 'crew_schedule_current', 'crew_schedule_new', 'crew_start_project_session', 'crew_continue_project_session', 'crew_wait_session'])
     const start = (await rpc(handle, 'tools/list')).result.tools.find(tool => tool.name === 'crew_start_session')
     assert.deepEqual(start.inputSchema.properties.agent.enum, ['qa', 'schema-forge-developer'])
     assert.ok(start.inputSchema.required.includes('ticket'))
@@ -233,7 +233,7 @@ test('a project without Etendo gets navigation and status only, and no ticket to
   const {root, workspace, state, env, logs} = await fixture()
   try {
     const handle = createHandler({workspace, state, env, etendo:false})
-    assert.deepEqual((await rpc(handle, 'tools/list')).result.tools.map(tool => tool.name), ['crew_status', 'crew_start_flow', 'crew_retry_flow', 'crew_save_flow', 'ui_snapshot', 'ui_select_ticket', 'ui_select_session', 'ui_set_live', 'ui_set_task_status', 'human_action_propose', 'crew_schedule_current', 'crew_schedule_new', 'crew_start_project_session', 'crew_continue_project_session'])
+    assert.deepEqual((await rpc(handle, 'tools/list')).result.tools.map(tool => tool.name), ['crew_status', 'crew_start_flow', 'crew_retry_flow', 'crew_save_flow', 'ui_snapshot', 'ui_select_ticket', 'ui_select_session', 'ui_set_live', 'ui_set_task_status', 'human_action_propose', 'crew_schedule_current', 'crew_schedule_new', 'crew_start_project_session', 'crew_continue_project_session', 'crew_wait_session'])
     const status = payload(await call(handle, 'crew_status'))
     assert.equal(status.etendo, false)
     assert.equal(status.readyTickets, undefined)
