@@ -494,7 +494,7 @@ function skipReason({config,unit,pulls,flows,memory}) {
   const held = heldBy(config,unit.cards)
   if (held) return held
   // A person stopped it: nothing restarts, retries or unblocks it until they relaunch it.
-  if (halted(run)) return 'detenida por ti'
+  if (halted(run)) return 'detenida'
   if (isActive(run)) return run.status === 'waiting-ci' ? 'esperando los checks' : 'su flujo está en marcha'
   if (closed(unit.card) || !unit.open.length && unit.prs.some(item => item.state === 'MERGED')) return 'ya cerrada o mergeada'
   if (Object.hasOwn(memory.needs,unit.key)) return 'espera a una persona'
@@ -602,7 +602,7 @@ export function decide({config,board,pulls,flows,jobs,proposals = [],memory,now 
     const unit = run.relaunch && memory.relaunched?.[run.task] !== run.relaunch.at &&
       units.find(item => roundOf(run.task,item.key))
     if (!unit) continue
-    forget(unit.key,'relanzada por ti')
+    forget(unit.key,'relanzada')
     memory.relaunched = {...memory.relaunched,[run.task]:run.relaunch.at}
   }
 
@@ -852,12 +852,18 @@ export async function agentBusy(state,task) {
 
 // --- Doing -----------------------------------------------------------------------------------------------------------
 
+// Is the flow still blocked on the attempt the job was asked for? A person may have stopped, relaunched or discarded it.
+const stillBlocked = (flows,key,attemptId) => {
+  const run = flowFor(flows,key)
+  return run?.status === 'blocked' && run.jobId === attemptId
+}
+
 /** What the unblock job is told. Only while this pass's request stands and the owner keeps the autopilot on. */
 export async function unblockContext({state,key}) {
   if (!(await readSwitch(state)).enabled) fail('El piloto automático está apagado.')
   const memory = await readMemory(state)
   const job = memory.current?.key === key && memory.current.job
-  if (!job) fail('El piloto automático ya no espera este trabajo.')
+  if (!job || !stillBlocked(await readFlows(state),key,job.attemptId)) fail('El piloto automático ya no espera este trabajo.')
   return {commands:job.commands,data:job.data,note:(await readConfig(state))?.note ?? ''}
 }
 
@@ -1036,10 +1042,13 @@ export function createAutopilot({workspace,state,env = process.env,etendo = fals
       } else if (action.type === 'unblock') {
         memory.current.job = {id:null,attemptId:action.attemptId,commands:action.commands,data:action.data,proposals:action.proposals}
         await save()
-        const job = await withTaskClaim(state,':reserve',async () => {
-          if ((await readFlows(state)).some(agentAtWork)) throw Object.assign(Error('Another flow is working'),{code:'busy',turn:true})
+        // Under the claim of the task too: a person's stop is seen here, or comes once the job exists and ends it.
+        const job = await withTaskClaim(state,':reserve',() => withTaskClaim(state,action.task,async () => {
+          const flows = await readFlows(state)
+          if (flows.some(agentAtWork) || !stillBlocked(flows,key,action.attemptId))
+            throw Object.assign(Error('Another flow is working'),{code:'busy',turn:true})
           return api.submitJob({...options,text:'Piloto automático: destraba la tarea ' + key + '.',scope:'thread',autopilot:key,queueOnly:true})
-        })
+        })).catch(error => { if (error.code === 'busy') error.turn = true; throw error })
         memory.current.job.id = job.id
         log('un agente intenta destrabarla')
       }

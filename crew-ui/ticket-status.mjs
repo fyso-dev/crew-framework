@@ -4,7 +4,7 @@ import { isConversationActivity } from './conversations.mjs'
 
 export const flowStates = {starting:'Iniciando',advancing:'Avanzando',approval:'Por aprobar','waiting-human':'Espera tu respuesta',
   queued:'En cola',running:'En curso','waiting-ci':'Esperando CI',blocked:'Bloqueado',completed:'Completado',
-  stopping:'Deteniendo',stopped:'Detenida por ti'}
+  stopping:'Deteniendo',stopped:'Detenida'}
 export const flowTones = {approval:'warn','waiting-human':'warn','waiting-ci':'warn',blocked:'down',running:'live',completed:'ok',
   stopping:'warn',stopped:'warn'}
 
@@ -122,6 +122,10 @@ export const flowReasons = {
   'Fresh approval required':'Hace falta una nueva aprobación.',
   'Invalid or stale stop':'El flujo cambió. Actualiza y vuelve a intentar.',
   'Invalid or stale relaunch':'El flujo cambió. Actualiza y vuelve a intentar.',
+  'This flow was already relaunched with these instructions from another stage':
+    'Este flujo ya se relanzó con esas indicaciones desde otra etapa.',
+  'The unblock job of the autopilot is still working on this task. Try again when it ends.':
+    'El piloto automático todavía está destrabando esta tarea. Vuelve a intentar cuando termine.',
   'Only an unfinished flow can be stopped':'Solo se puede detener un flujo sin terminar.',
   'Only a stopped flow can be relaunched':'Solo se puede relanzar un flujo detenido.',
   'Only a Dagu flow can be relaunched':'Este flujo no se puede relanzar. Descártalo y vuelve a iniciarlo.',
@@ -153,6 +157,10 @@ const stopProblems = [
   [/Another process still uses the agent conversation \(pid ([\d, ]+)\) and Crew cannot prove it belongs to this flow/,
     'Otro proceso sigue usando la conversación del agente (pid $1) y Crew no puede comprobar que sea de este flujo.'],
   [/Crew could not cancel the pending job/, 'Crew no pudo cancelar el trabajo pendiente.'],
+  [/The unblock job of the autopilot is still unfinished/,
+    'El trabajo del piloto automático que destraba la tarea no terminó.'],
+  [/The agent ended but processes it started are still running: (.+?)\. Crew cannot prove they belong to this flow and signalled none of them\. End them and the stop completes\./,
+    'El agente terminó, pero siguen en ejecución procesos que dejó: $1. Crew no puede comprobar que sean de este flujo y no les envió ninguna señal. Termínalos y la detención se completa sola.'],
   [/Crew could not end the Dagu run/, 'Crew no pudo terminar la ejecución de Dagu.'],
   [/Dagu is unavailable\. Crew ends the run when it answers\./, 'Dagu no responde. Crew termina la ejecución cuando responda.'],
 ]

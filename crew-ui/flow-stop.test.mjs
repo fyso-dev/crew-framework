@@ -16,12 +16,13 @@ import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {buildUnits, checkConfig, decide} from './autopilot.mjs'
 import {dashboardSource} from './dashboard-source.mjs'
 import {askServer, serveDaguRequests} from './dagu-requests.mjs'
+import {designMessage} from './design-messages.mjs'
 import {advanceCiWaits, advanceFlows, discardFlow, flowViews, relaunchFlow, startFlow, stopFlow} from './flows.mjs'
 import {instructionProblem, maxInstruction} from './flow-stop.mjs'
 import {markersPresent} from './human-action-guard.mjs'
 import {createHandler} from './mcp-crew.mjs'
 import {area, callerDirectory, stewardToolList, writeJson, writeLaunchRecord} from './operator.mjs'
-import {jobMessage, listJobs, submitJob} from './operator-jobs.mjs'
+import {controlJob, jobMessage, listJobs, submitJob} from './operator-jobs.mjs'
 import {processIdentity} from './processes.mjs'
 import {runDue} from './scheduler.mjs'
 import {startUi} from './server.mjs'
@@ -60,12 +61,26 @@ async function project(t, {steps = [{status:'dev',agent:'developer'},{status:'re
   const prompt = async () => (await json(join(state,'scheduler','pending',(await run()).jobId + '.json'))).prompt
 
   /** A throwaway process group that stands for an agent. It is named by the session only when asked to be. */
-  const sleeper = async (sessionId, {named = true, stubborn = false} = {}) => {
+  const sleeper = async (sessionId, {named = true, stubborn = false, leftover} = {}) => {
+    if (leftover) return leader(sessionId,leftover)
     const code = (stubborn ? 'process.on("SIGTERM",() => {});' : '') + 'process.stdout.write("ready");setInterval(() => {},1000)'
     const child = spawn(process.execPath,['-e',code,'--',named ? sessionId : 'unrelated'],{stdio:['ignore','pipe','ignore'],detached:true})
     children.push(child)
     await new Promise(done => child.stdout.once('data',done))
     child.ended = new Promise(done => child.once('exit',(code,signal) => done(signal ?? code)))
+    return child
+  }
+  /** An agent that, on `leave`, exits with a process of its own still in its group. `member` is that process. */
+  const leader = async (sessionId,leftover) => {
+    const code = 'const child = require("node:child_process").spawn(process.execPath,' +
+      '["-e","setInterval(() => {},1000)","--",process.argv[2]],{stdio:"ignore"});' +
+      'process.stdout.write(String(child.pid));process.stdin.on("end",() => process.exit(0)).resume()'
+    const child = spawn(process.execPath,['-e',code,'--',sessionId,leftover === 'named' ? sessionId : 'unrelated'],
+      {stdio:['pipe','pipe','ignore'],detached:true})
+    children.push(child)
+    child.member = Number(await new Promise(done => child.stdout.once('data',done)))
+    const ended = new Promise(done => child.once('exit',done))
+    child.leave = () => { child.stdin.end(); return ended }
     return child
   }
   const alive = pid => { try { process.kill(pid,0); return true } catch { return false } }
@@ -455,7 +470,8 @@ test('the operator stops and relaunches only with the words of a person who is t
   assert.equal(again.status,'queued')
   assert.equal(again.timeline.find(item => item.event === 'relaunched').attended,true)
   await tool(handle,'crew_stop_flow',{...stopArgs,runId:again.runId})
-  assert.equal(JSON.parse((await tool(handle,'crew_discard_stopped_flow',{task,runId:again.runId})).text).status,'discarded')
+  const gone = await tool(handle,'crew_discard_stopped_flow',{task,runId:again.runId,reason:'Stop it, that is wrong.'})
+  assert.equal(JSON.parse(gone.text).status,'discarded')
 })
 
 test('a turn that Crew wrote itself carries no words of a person', async t => {
@@ -479,7 +495,7 @@ test('the autopilot leaves a stopped flow alone and counts a relaunch as an act 
   for (const status of ['stopped','stopping']) {
     const result = pass({...flow,status})
     assert.deepEqual(result.actions,[],status)
-    assert.equal(result.skipped.find(item => item.key === task)?.why,'detenida por ti',status)
+    assert.equal(result.skipped.find(item => item.key === task)?.why,'detenida',status)
   }
   const relaunched = {...flow,status:'running',relaunch:{at:'2026-12-31T10:00:00.000Z'}}
   pass(relaunched)
@@ -489,8 +505,8 @@ test('the autopilot leaves a stopped flow alone and counts a relaunch as an act 
   assert.equal(memory.totals[task],2,'once for each relaunch')
 })
 
-test('the ticket says who stopped it', () => {
-  for (const [status,label] of [['stopped','Detenida por ti'],['stopping','Deteniendo']]) {
+test('the ticket says it is stopped without saying that the reader did it', () => {
+  for (const [status,label] of [['stopped','Detenida'],['stopping','Deteniendo']]) {
     const flow = {status,reason:'',steps:[],step:1}
     assert.deepEqual([ticketStatus({flow}).label,ticketStatus({flow}).attention],[label,true])
     assert.equal(ticketNotice({flow,stageName:'Dev'}).title,label)
@@ -668,4 +684,133 @@ test('the page routes stop and relaunch only for a browser of the page', async t
   const stale = await call('/flow-stop',{task,runId})
   assert.equal(stale.status,409)
   assert.match(stale.body.error,/El flujo cambió/)
+})
+
+// --- What the review found -------------------------------------------------------------------------------------------
+
+/** The autopilot's unblock job of this task: queued, or with `running` at work as that process for a server that died. */
+async function unblockJob(p, running) {
+  const {id} = await submitJob({workspace:p.workspace,state:p.state,text:'x',scope:'thread',autopilot:task,queueOnly:true})
+  if (running) {
+    const path = join(area(p.state),'jobs.json'), data = await json(path)
+    data.sessions.push(running.sessionId)
+    Object.assign(data.jobs.find(item => item.id === id),{status:'running',sessionId:running.sessionId,spawned:true,
+      pid:running.child.pid,started:(await processIdentity(running.child.pid)).started,owner:{pid:2147483646,started:'gone'},tools:[]})
+    await writeFile(path,JSON.stringify(data))
+  }
+  return id
+}
+const jobStatus = async (p,id) => (await listJobs({workspace:p.workspace,state:p.state})).find(item => item.id === id).status
+const gone = async (p,pid) => { for (let waited = 0; waited < 200 && p.alive(pid); waited++) await new Promise(done => setTimeout(done,20)) }
+
+test('a stop cancels the unblock job of the flow, queued or running', async t => {
+  for (const running of [false,true]) {
+    const p = await project(t)
+    await p.start()
+    await p.finish('BLOCKED')
+    const sessionId = randomUUID()
+    const child = running ? await p.sleeper(sessionId) : null
+    const id = await unblockJob(p,child && {child,sessionId})
+    assert.equal((await p.stop()).status,'stopped',String(running))
+    assert.equal(await jobStatus(p,id),'cancelled',String(running))
+    if (child) assert.equal(await child.ended,'SIGTERM')
+  }
+})
+
+test('an unblock job that cannot be proven ended keeps the flow stopping and is not signalled', async t => {
+  const p = await project(t)
+  await p.start()
+  await p.finish('BLOCKED')
+  const sessionId = randomUUID()
+  const child = await p.sleeper(sessionId,{named:false})
+  const id = await unblockJob(p,{child,sessionId})
+  const result = await p.stop()
+  assert.equal(result.status,'stopping')
+  assert.match(result.reason,/unblock job of the autopilot is still unfinished/)
+  assert.match(flowReason(result.reason),/piloto automático/)
+  assert.equal(p.alive(child.pid),true)
+  process.kill(-child.pid,'SIGKILL')
+  await child.ended
+  await advanceFlows(p.state)
+  assert.equal((await p.run()).status,'stopped')
+  assert.equal(await jobStatus(p,id),'cancelled')
+})
+
+test('relaunch and discard wait while an unblock job of the task is unfinished', async t => {
+  const p = await project(t)
+  await p.start()
+  await p.finish('BLOCKED')
+  const attemptId = (await p.run()).jobId
+  const first = await unblockJob(p)
+  await assert.rejects(discardFlow({state:p.state,task,attemptId}),refused(/autopilot/))
+  await controlJob({workspace:p.workspace,state:p.state,id:first,action:'cancel'})
+  await p.stop()
+  // One that appeared after the stop, as from a server that was already queuing it.
+  const late = await unblockJob(p)
+  await assert.rejects(p.relaunch(),refused(/autopilot/))
+  await assert.rejects(discardFlow({state:p.state,task,attemptId}),refused(/autopilot/))
+  assert.match(designMessage('The unblock job of the autopilot is still working on this task. Try again when it ends.'),/piloto automático/)
+  await controlJob({workspace:p.workspace,state:p.state,id:late,action:'cancel'})
+  assert.equal((await p.relaunch()).status,'queued')
+})
+
+test('the words of a person are whole sentences or lines of their message, never a piece of one', async t => {
+  const p = await project(t)
+  await p.start()
+  const {runId} = await p.view()
+  const said = 'Do NOT stop it. hola\nUse the endpoint. Add no table.\nThanks.'
+  const handle = createHandler({workspace:p.workspace,state:p.state,env:{PATH:process.env.PATH,HOME:p.workspace},
+    chatSession:await talking(p,said)})
+  for (const reason of ['stop it','a','hol','NOT stop it','Use the endpoint. Thanks.','no table.'])
+    assert.match((await tool(handle,'crew_stop_flow',{task,runId,reason})).text,/what the person wrote/,reason)
+  assert.equal((await p.run()).status,'queued')
+  const stopped = JSON.parse((await tool(handle,'crew_stop_flow',{task,runId,reason:'use the endpoint.\nAdd no table'})).text)
+  assert.equal(stopped.status,'stopped')
+  // The same rule for the discard, which any turn a person attends could ask for before.
+  for (const reason of [undefined,'discard it','table'])
+    assert.equal((await tool(handle,'crew_discard_stopped_flow',{task,runId,...(reason ? {reason} : {})})).failed,true,String(reason))
+  assert.equal((await p.run()).status,'stopped')
+  p.dagu.queueCompletions = false
+  assert.equal(JSON.parse((await tool(handle,'crew_relaunch_flow',{task,runId,instruction:said})).text).status,'queued')
+})
+
+test('a second relaunch from another stage is refused instead of answered as done', async t => {
+  const p = await project(t)
+  p.dagu.queueCompletions = false
+  await p.start()
+  await p.finish('OK')
+  await p.stop()
+  const {runId} = await p.view()
+  const ask = from => relaunchFlow({state:p.state,task,runId,from,instruction:'Use the existing endpoint',source:'local-ui'})
+  assert.equal((await ask(2)).step,2)
+  await assert.rejects(ask(1),refused(/already relaunched with these instructions from another stage/))
+  assert.match(flowReason('This flow was already relaunched with these instructions from another stage'),/desde otra etapa/)
+  assert.equal((await ask(2)).step,2)
+})
+
+test('a process the agent left in its group is ended when it carries the conversation of the run', async t => {
+  const p = await project(t)
+  await p.start()
+  const agent = await p.work({leftover:'named'})
+  await agent.leave()
+  assert.equal(p.alive(agent.member),true)
+  assert.equal((await p.stop()).status,'stopped')
+  await gone(p,agent.member)
+  assert.equal(p.alive(agent.member),false)
+})
+
+test('a leftover process that cannot be proven is named for the person, and the stop ends once it is gone', async t => {
+  const p = await project(t)
+  await p.start()
+  const agent = await p.work({leftover:'unnamed'})
+  await agent.leave()
+  const result = await p.stop()
+  assert.equal(result.status,'stopping')
+  assert.match(result.reason,new RegExp('pid ' + agent.member + ' \\(node'))
+  assert.match(flowReason(result.reason),new RegExp('pid ' + agent.member + '.*Termínal'))
+  assert.equal(p.alive(agent.member),true)
+  process.kill(agent.member,'SIGKILL')
+  await gone(p,agent.member)
+  await advanceFlows(p.state)
+  assert.equal((await p.run()).status,'stopped')
 })

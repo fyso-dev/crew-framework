@@ -9,7 +9,7 @@ const states = {
   completed:['Completado','ver el resultado en Crew'],
   blocked:['Bloqueado','revisar el motivo y las opciones en Crew'],
   stopping:['Deteniendo','esperar a que Crew confirme que el agente terminó'],
-  stopped:['Detenida por ti','relanzarla con indicaciones o descartarla en Crew'],
+  stopped:['Detenida','relanzarla con indicaciones o descartarla en Crew'],
   'in_progress':['Creando worktree','esperar a que termine la creación del worktree'],
   incomplete:['Worktree incompleto','revisar el worktree antes de volver a iniciar'],
   failed:['Falló','revisar el motivo antes de volver a iniciar'],

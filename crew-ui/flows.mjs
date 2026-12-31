@@ -1903,9 +1903,21 @@ export async function restoreDesign({state,task,attemptId,person}) {
   })
 }
 
+// The autopilot names its unblock job by unit: the task of the flow, or that task without its round suffix.
+const unitOf = run => unit => run.task === unit ||
+  (run.task.startsWith(unit + '-r') && /^\d+$/.test(run.task.slice(unit.length + 2)))
+
+// That job works on the task of the flow too, so no other agent may start on it until it ends.
+async function requireNoUnblockJob(state,run) {
+  const {autopilotJobsAtWork} = await import('./operator-jobs.mjs')
+  if (await autopilotJobsAtWork({workspace:dirname(state),state},unitOf(run)))
+    refuse('The unblock job of the autopilot is still working on this task. Try again when it ends.')
+}
+
 // Discarding while something still runs would leave an agent working on a task that another run may take.
 async function requireStopped(state,run) {
   await requireFree(state,run)
+  await requireNoUnblockJob(state,run)
   if (!run.jobId) return
   const claimed = await readdir(join(state,'scheduler','claimed')).catch(missing)
   if (claimed?.some(entry => entry.startsWith(run.jobId + '.'))) refuse('The stage is being dispatched. Try again.')
@@ -2020,6 +2032,9 @@ async function settleStop(state,run,limits) {
   }
   const agent = await endAgent(state,run,limits)
   if (agent) problems.push(agent)
+  const {endAutopilotJobs} = await import('./operator-jobs.mjs')
+  if (!await endAutopilotJobs({workspace:dirname(state),state},unitOf(run),{waitMs:limits?.killMs,pollMs:limits?.pollMs})
+    .catch(() => false)) problems.push('The unblock job of the autopilot is still unfinished')
   // An outside start that no scheduler assigned to a service yet never reached Dagu.
   if (run.engine === 'dagu' && run.dagu?.service !== unassigned) {
     try { await endDagu(state,run) }
@@ -2095,7 +2110,10 @@ export async function relaunchFlow({state,task,runId,from = 1,instruction,source
     const run = await read(file(state,task))
     if (run?.task !== task) refuse(invalid)
     // The same request again, as after a second click: it is already done.
-    if (run.relaunch?.of === runId && run.ownerInstruction?.text === text) return view(run)
+    if (run.relaunch?.of === runId && run.ownerInstruction?.text === text) {
+      if (run.relaunch.from !== from) refuse('This flow was already relaunched with these instructions from another stage')
+      return view(run)
+    }
     if (runKey(run) !== runId) refuse(invalid)
     if (run.status !== 'stopped') refuse('Only a stopped flow can be relaunched')
     if (run.engine !== 'dagu') refuse('Only a Dagu flow can be relaunched')

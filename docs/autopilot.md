@@ -90,7 +90,7 @@ After an unblock job, the step is the one `PASO:` line the job ends with. Withou
 
 Do the step, then either move the card back to the queue or press **Ya lo hice, continuar**. The button moves the card to `statuses.dev`, or to the first queue column when the task has no flow and `statuses.dev` is not a queue column.
 
-A flow you [stopped](flows.md#stopping-and-relaunching-a-flow) shows **Detenida por ti**: the autopilot does not restart, retry, unblock or move it until you relaunch it. A relaunch is your act, and the task's attempt limits start over.
+A flow you [stopped](flows.md#stopping-and-relaunching-a-flow) shows **Detenida**: the autopilot does not restart, retry, unblock or move it until you relaunch it. A relaunch is your act, and the task's attempt limits start over.
 
 ## Board upkeep
 

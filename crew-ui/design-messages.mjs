@@ -18,6 +18,8 @@ const messages = {
     'A flow linked to GitHub Projects is relaunched only from the stage where it stopped, once its item is synchronized',
     'The instructions do not fit beside the request of this task. Shorten them.', 'Write the instructions for the relaunch',
     'The instructions hold control characters', 'The instructions are longer than 1500 bytes',
+    'This flow was already relaunched with these instructions from another stage',
+    'The unblock job of the autopilot is still working on this task. Try again when it ends.',
   ].map(message => [message,flowReasons[message]])),
   'Invalid or stale discard':late, 'Invalid or stale flow discard':'El flujo ya cambió. Revisa la versión vigente.',
   'Only a blocked flow can be discarded.':'Solo se puede descartar un flujo bloqueado.',

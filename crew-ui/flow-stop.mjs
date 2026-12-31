@@ -3,7 +3,7 @@
 import {setTimeout as delay} from 'node:timers/promises'
 import {quoted} from './human-wait.mjs'
 import {readLaunchRecord} from './operator.mjs'
-import {processGone, processIdentity, processesForSession, sameProcess} from './processes.mjs'
+import {groupProcesses, processGone, processIdentity, processesForSession, sameProcess, stopRecordedProcess} from './processes.mjs'
 import {redact} from './redact.mjs'
 import {classifyLock} from './task-locks.mjs'
 
@@ -35,6 +35,30 @@ export const instructionSection = run => run.ownerInstruction &&
  * Ends the agent of the run's current attempt. Returns '' once that is proven, else why it is not. Only the process
  * group of the recorded launch is signalled, and only after its leader is shown to be that launch.
  */
+const absent = (pid,kill) => {
+  try { kill(pid,0); return false }
+  catch (error) { return error.code === 'ESRCH' }
+}
+
+/**
+ * The runner exited and something it started is still in its group. The group number alone proves nothing, so a process
+ * is ended only on its own proof, the conversation of this run in its command line, checked again before each signal.
+ * Returns why some remain, naming them for the person, or ''.
+ */
+async function endLeftovers(group,sessionId,{graceMs,pollMs,kill,identity}) {
+  for (const {pid,started,command} of await groupProcesses(group)) if (command.includes(sessionId)) {
+    const {state} = await stopRecordedProcess({pid,started,sessionId},{graceMs,pollMs,kill,identity})
+      .catch(() => ({state:'still_running'}))
+    if (state === 'still_running') return 'Process group ' + group + ' is still running after SIGKILL'
+  }
+  const left = await groupProcesses(group)
+  if (!left.length) return ''
+  const named = left.slice(0,8).map(({pid,command}) =>
+    'pid ' + pid + ' (' + (command.split(' ')[0].split('/').pop().replace(/[^\w.+-]/g,'').slice(0,40) || 'process') + ')')
+  return 'The agent ended but processes it started are still running: ' + named.join(', ') +
+    '. Crew cannot prove they belong to this flow and signalled none of them. End them and the stop completes.'
+}
+
 export async function endAgent(state, run, {graceMs = 10000, killMs = 5000, pollMs = 100, kill = process.kill,
   identity = processIdentity} = {}) {
   const {session, sessionId} = run
@@ -45,16 +69,24 @@ export async function endAgent(state, run, {graceMs = 10000, killMs = 5000, poll
     const gone = () => processGone(launch,{identity,kill})
     if (!await gone()) {
       const proven = launch.ticket === session && launch.sessionId === sessionId && sameProcess(launch,await identity(pid))
-      if (!proven) return 'Processes remain in process group ' + pid +
+      const unproven = 'Processes remain in process group ' + pid +
         ' and Crew cannot prove they belong to this flow. None was signalled.'
-      for (const [signal, limit] of [['SIGTERM',graceMs],['SIGKILL',killMs]]) {
-        try { kill(-pid,signal) }
-        catch (error) { if (error.code !== 'ESRCH') return 'Crew could not signal process group ' + pid }
-        for (let waited = 0; waited < limit && !await gone(); waited += pollMs) await delay(pollMs)
-        // The group number stays taken while the group has members, so it is still the one verified above.
-        if (await gone()) break
+      // With the runner proven gone, what is left of its group can still be proven, process by process.
+      if (!proven) {
+        if (launch.ticket !== session || launch.sessionId !== sessionId || !absent(pid,kill)) return unproven
+        const problem = await endLeftovers(pid,sessionId,{graceMs,pollMs,kill,identity})
+        if (problem) return problem
+        if (!await gone()) return unproven
+      } else {
+        for (const [signal, limit] of [['SIGTERM',graceMs],['SIGKILL',killMs]]) {
+          try { kill(-pid,signal) }
+          catch (error) { if (error.code !== 'ESRCH') return 'Crew could not signal process group ' + pid }
+          for (let waited = 0; waited < limit && !await gone(); waited += pollMs) await delay(pollMs)
+          // The group number stays taken while the group has members, so it is still the one verified above.
+          if (await gone()) break
+        }
+        if (!await gone()) return 'Process group ' + pid + ' is still running after SIGKILL'
       }
-      if (!await gone()) return 'Process group ' + pid + ' is still running after SIGKILL'
     }
   }
   // Without a launch record, or outside its group, something may still work on the conversation. Never signalled.

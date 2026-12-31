@@ -62,19 +62,30 @@ const newTaskTool = {name:'crew_new_task', description:'Start a designed task fr
 // A person stops a flow, then relaunches or discards it. All three act only on the person's request in this turn.
 const onRequest = 'Works only while a person is talking to you, never in a scheduled or delegated turn. task and runId come from ui_snapshot.flows. Afterwards tell the person what you did and what the flow is now.'
 const flowHaltTools = [
-  {name:'crew_stop_flow', description:'Stop an unfinished flow when the person rejects or corrects the task in progress, or asks to stop it. It ends the agent working on it and cancels its pending work. The worktree is left alone. While Crew cannot prove the agent ended, the status stays "stopping" and Crew keeps trying: say so. reason is what the person wrote, quoted word for word. Then ask whether to relaunch with their instructions or discard it, unless they already said. ' + onRequest,
+  {name:'crew_stop_flow', description:'Stop an unfinished flow when the person rejects or corrects the task in progress, or asks to stop it. It ends the agent working on it and cancels its pending work. The worktree is left alone. While Crew cannot prove the agent ended, the status stays "stopping" and Crew keeps trying: say so. reason is what the person wrote, quoted word for word: their whole message, or whole consecutive sentences or lines of it. Then ask whether to relaunch with their instructions or discard it, unless they already said. ' + onRequest,
     inputSchema:object({task:{type:'string'},runId:{type:'string'},reason:{type:'string',minLength:1,maxLength:500}},['task','runId','reason'])},
-  {name:'crew_relaunch_flow', description:'Relaunch a stopped flow with the instructions of the person. Every stage from the chosen one receives them as the instruction of the owner. instruction is what the person wrote, quoted word for word, whole lines, at most ' + maxInstruction + ' bytes: never your summary, translation or additions. from is a number of relaunchFrom; omit it to start at the first stage, which plans again. ' + onRequest,
+  {name:'crew_relaunch_flow', description:'Relaunch a stopped flow with the instructions of the person. Every stage from the chosen one receives them as the instruction of the owner. instruction is what the person wrote, quoted word for word, their whole message or whole consecutive sentences or lines of it, at most ' + maxInstruction + ' bytes: never your summary, translation or additions. from is a number of relaunchFrom; omit it to start at the first stage, which plans again. ' + onRequest,
     inputSchema:object({task:{type:'string'},runId:{type:'string'},instruction:{type:'string',minLength:1,maxLength:maxInstruction},from:{type:'integer',minimum:1,maximum:12}},['task','runId','instruction'])},
-  {name:'crew_discard_stopped_flow', description:'Discard a stopped flow when the person asks for that. The record is kept in the history and the task can start again. A flow stopped in its design stage is discarded only on the Crew page. ' + onRequest,
-    inputSchema:object({task:{type:'string'},runId:{type:'string'}},['task','runId'])},
+  {name:'crew_discard_stopped_flow', description:'Discard a stopped flow when the person asks for that. The record is kept in the history and the task can start again. A flow stopped in its design stage is discarded only on the Crew page. reason is what the person wrote to ask for the discard, quoted word for word as for a stop. ' + onRequest,
+    inputSchema:object({task:{type:'string'},runId:{type:'string'},reason:{type:'string',minLength:1,maxLength:500}},['task','runId','reason'])},
 ]
-// Each non-empty line has to be in the message: case and spacing may differ, nothing else.
+// The text must be whole sentences or lines of what the person wrote, consecutive ones, in their order: a piece of a
+// sentence can say the opposite of the whole.
 const ownWords = (text,message) => {
   const flat = value => value.toLowerCase().replace(/\s+/g,' ').trim()
-  const said = flat(message)
-  const lines = String(text).split('\n').map(flat).filter(Boolean)
-  return lines.length > 0 && lines.every(line => said.includes(line))
+  const bare = value => value.replace(/[.!?…]+$/,'')
+  const units = String(message).split(/\n|(?<=[.!?…])\s+/).map(flat).filter(Boolean)
+  const said = units.join(' '), wanted = bare(flat(String(text)))
+  const starts = new Set(), ends = new Set()
+  let at = 0
+  for (const unit of units) {
+    starts.add(at)
+    ends.add(at + bare(unit).length).add(at + unit.length)
+    at += unit.length + 1
+  }
+  for (let from = said.indexOf(wanted); wanted && from >= 0; from = said.indexOf(wanted,from + 1))
+    if (starts.has(from) && ends.has(from + wanted.length)) return true
+  return false
 }
 const authorizeRetryTool = {name:'crew_authorize_flow_retry',
   description:'Authorize one manual retry of the rejected stage after its return limit. Requires the current blocked attempt, an explicit reason and a supervisor started from the project UI. Does not enqueue work, reset returns or bypass checks.',
@@ -605,14 +616,15 @@ export function createHandler({workspace, state, ticket = '', env = process.env,
           if (typeof task !== 'string' || !identityPattern.test(task) || typeof runId !== 'string' || !runId) return fail('Expected task and runId')
           const flows = await import('./flows.mjs')
           const source = 'operator'
+          const field = name === 'crew_relaunch_flow' ? 'instruction' : 'reason'
+          const words = field === 'instruction' ? instruction : reason
+          if (typeof words !== 'string' || !ownWords(words,said))
+            return fail(field + ' must be what the person wrote in this turn, word for word: their whole message, or whole ' +
+              'sentences or lines of it, consecutive ones. Ask them for it if they did not say it.')
           if (name === 'crew_discard_stopped_flow') {
             const {status} = await flows.discardFlow({state,task,runId,source,attended:true,stoppedOnly:true})
             return text({task,status,done:'The stopped flow was discarded. Its record is kept in the history.'})
           }
-          const words = name === 'crew_stop_flow' ? reason : instruction
-          if (typeof words !== 'string' || !ownWords(words,said))
-            return fail((name === 'crew_stop_flow' ? 'reason' : 'instruction') + ' must be what the person wrote in this turn, ' +
-              'word for word. Ask them for it if they did not say it.')
           if (name === 'crew_stop_flow') {
             const result = await flows.stopFlow({state,task,runId,reason,source,attended:true})
             return text({...result,done:result.status === 'stopped' ? 'The flow is stopped. It can be relaunched with instructions or discarded.' :

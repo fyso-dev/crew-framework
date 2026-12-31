@@ -33,6 +33,17 @@ export async function processesForSession(sessionId, own = process.pid) {
   } catch { return [] }
 }
 
+/** The live processes of a process group, as {pid, started, command}. Empty when they cannot be listed. */
+export async function groupProcesses(group) {
+  try {
+    const {stdout} = await run('ps', ['-axo', 'pid=,pgid='], {env:psEnv, maxBuffer:8 << 20})
+    const pids = stdout.split('\n').map(line => line.trim().split(/\s+/).map(Number))
+      .filter(([pid, pgid]) => pgid === group && pid > 1).map(([pid]) => pid)
+    const found = await Promise.all(pids.map(async pid => ({pid, ...await processIdentity(pid)})))
+    return found.filter(item => item.command)
+  } catch { return [] }
+}
+
 /**
  * Stops exactly the recorded process: SIGTERM, then SIGKILL after a grace period. The identity is re-verified before
  * every signal, so a process that exited (and a pid that was reused) in between is never signalled.

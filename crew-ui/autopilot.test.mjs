@@ -9,7 +9,7 @@ import {setTimeout as wait} from 'node:timers/promises'
 import {mockDagu} from '../tests/fixtures/dagu.mjs'
 import {autopilotStatus,buildPrompt,buildUnits,changedNote,checkConfig,checkState,commentBody,createAutopilot,decide,dryRun,ghRunner,kickAutopilot,mark,
   oneAgentOnly,orderUnits,personStep,plain,readPull,readSwitch,requestContinue,setSwitch,startAutopilot,unblockContext} from './autopilot.mjs'
-import {advanceCiWaits,checkStart,discardFlow,flowViews,retryFlow,saveFlow,startFlow} from './flows.mjs'
+import {advanceCiWaits,checkStart,discardFlow,flowViews,retryFlow,saveFlow,startFlow,stopFlow} from './flows.mjs'
 import {markersPresent} from './human-action-guard.mjs'
 import {writeLaunchRecord} from './operator.mjs'
 import {chatRequestAuthor} from './operator-chat.mjs'
@@ -1018,7 +1018,7 @@ async function flowsProject(t,settings = {}) {
   const api = {startFlow,retryFlow,discardFlow,listJobs:async () => jobs,drainOperatorJobs:async () => {},
     submitJob:async args => { const job = {id:randomUUID(),autopilot:args.autopilot,status:'queued',answer:''}; jobs.push(job); return job }}
   const pilot = createAutopilot({...p,env:{},gh:board.gh,api})
-  return {...p,board,pilot,jobs,prompts,stage,says:(...lines) => { answer = lines }}
+  return {...p,board,pilot,api,jobs,prompts,stage,says:(...lines) => { answer = lines }}
 }
 
 test('a long blocked answer keeps its start beside the handoff, and the unblock job and the retry read it',async t => {
@@ -1512,4 +1512,33 @@ test('a protection a person sets on any card of the task stops what was about to
     assert.deepEqual(p.asked,[],launch + ' with ' + protection)
     assert.ok((await memory(p.state)).log.some(entry => /la tarjeta cambió/.test(entry.text)),launch + ' with ' + protection)
   }
+})
+
+test('a flow a person stops while the autopilot re-reads its card gets no unblock job', async t => {
+  const p = await flowsProject(t)
+  await p.pilot.tick()
+  await p.stage()
+  let stopped
+  const gh = async (query,variables) => {
+    if (variables.item && !query.startsWith('mutation') && !stopped) {
+      const [flow] = await flowViews(p.state)
+      stopped = await stopFlow({state:p.state,task:'app-1',runId:flow.runId,source:'local-ui'})
+    }
+    return p.board.gh(query,variables)
+  }
+  await createAutopilot({workspace:p.workspace,state:p.state,env:{},gh,api:p.api}).tick()
+  assert.equal(stopped.status,'stopped')
+  assert.deepEqual(p.jobs,[])
+  assert.equal((await memory(p.state)).current?.job ?? null,null)
+})
+
+test('an unblock job is told nothing once its flow is no longer blocked on the same attempt', async t => {
+  const p = await flowsProject(t)
+  await p.pilot.tick()
+  await p.stage()
+  await p.pilot.tick()
+  await unblockContext({state:p.state,key:'app-1'})
+  const [flow] = await flowViews(p.state)
+  await stopFlow({state:p.state,task:'app-1',runId:flow.runId,source:'local-ui'})
+  await assert.rejects(unblockContext({state:p.state,key:'app-1'}),/ya no espera/)
 })
