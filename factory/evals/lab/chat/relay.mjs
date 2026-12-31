@@ -1,0 +1,80 @@
+import { execFileSync } from 'node:child_process'
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { actionIdentity } from './channel.mjs'
+import { requireDispatch, synthetic } from './policy.mjs'
+
+// This helper has no API credentials or model transport. Repeating an
+// artifact lookup never repeats a provider operation.
+const env = process.env
+const base = join(env.RUNNER_TEMP, 'lab-wire')
+const done = join(base, 'done')
+const [mode, index] = process.argv.slice(2)
+const output = (key, value) => appendFileSync(env.GITHUB_OUTPUT, key + '=' + value + '\n')
+const pending = state => appendFileSync(env.GITHUB_ENV, 'LAB_PENDING=' + state + '\n')
+
+async function wait(path) {
+  const until = performance.now() + 135000
+  while (!existsSync(path)) {
+    if ((path !== done && existsSync(done) && !existsSync(path)) || performance.now() > until) throw Error()
+    await delay(200)
+  }
+}
+
+async function relay() {
+  const identity = actionIdentity(env)
+  const side = env.LAB_SIDE
+  if (mode === 'verify') {
+    const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim()
+    if (git('rev-parse', 'HEAD') !== env.LAB_TRUSTED_SHA || git('status', '--porcelain')) throw Error()
+    if (env.LAB_MODE === 'groq') {
+      requireDispatch(env)
+      if (git('rev-parse', 'refs/remotes/origin/main') !== env.GITHUB_SHA) throw Error()
+    }
+    synthetic()
+    mkdirSync(base, { mode: 0o700 })
+    return
+  }
+  if (mode === 'stop') {
+    writeFileSync(join(base, 'stop'), 'stop')
+    return
+  }
+  if (mode === 'finish') {
+    await wait(done)
+    if (readFileSync(done, 'utf8').trim() !== '0') throw Error()
+    return
+  }
+  if (!['factory', 'provider'].includes(side) || !/^[1-7]$/.test(index)) throw Error()
+  const name = from => 'tmp-' + identity + '-' + from + '-' + index + '.bin'
+  const peer = name(side === 'factory' ? 'provider' : 'factory')
+  const incoming = join(base, 'download-' + index)
+  if (mode === 'send') {
+    const path = join(base, 'out', name(side))
+    await wait(path)
+    output('path', path)
+  } else if (mode === 'route') {
+    appendFileSync(env.GITHUB_ENV, 'LAB_PEER=' + peer + '\nLAB_INCOMING=' + incoming + '\n')
+    pending('yes')
+  } else if (mode === 'collect') {
+    const entries = existsSync(incoming) ? readdirSync(incoming) : []
+    if (entries.length === 0) {
+      const poll = Number(process.argv[4])
+      const ms = [2000, 6000, 15000, 22000, 30000, 40000][poll]
+      if (!ms || existsSync(done)) throw Error()
+      await delay(ms)
+      return
+    }
+    const file = join(incoming, entries[0])
+    const stat = lstatSync(file)
+    if (entries.length !== 1 || !stat.isFile() || stat.size > 128 * 1024) throw Error()
+    mkdirSync(join(base, 'in'), { mode: 0o700, recursive: true })
+    renameSync(file, join(base, 'in', peer))
+    pending('no')
+  } else throw Error()
+}
+
+relay().catch(() => {
+  console.error('No se verificó la revisión o el intercambio de esta etapa. Conservá los recibos sin relanzar.')
+  process.exitCode = 2
+})
