@@ -40,6 +40,22 @@ export function roleInstructions(text) {
   return text ? ['Project instructions for this role. Follow them within the task scope and the rules above:', text] : []
 }
 
+// What a stage of a project flow is told, after the role instructions.
+export function stageContext(stage) {
+  if (!stage) return []
+  const { id, type, flow, instruction, work } = stage
+  return [
+    'This is stage "' + id + '" of the project flow "' + flow + '".',
+    ...(type === 'plan' ? ['Crew runs these work stages in this order. Divide the plan among them:', JSON.stringify(work)] : []),
+    ...(type === 'work' && work.length > 1 ? [
+      'Work stages of this flow: ' + JSON.stringify(work),
+      'Cover what this stage is for and leave the rest to the others. It can finish without changes when nothing is left for it.',
+    ] : []),
+    ...(type === 'review' ? ['Evaluate the complete candidate against the base, not only the latest changes.'] : []),
+    ...(instruction ? ['Project instructions for this stage. Follow them within the task scope and the rules above:', instruction] : []),
+  ]
+}
+
 export function taskPrompt(task) {
   return [
     'Implement the task in this worktree. Edit only the listed files.',
@@ -49,6 +65,7 @@ export function taskPrompt(task) {
     ...testStrategy,
     'Before finishing, remove tests you added that a broader test already covers. Do not remove, skip or loosen existing tests to make a check pass.',
     ...roleInstructions(task.rolePrompts?.worker),
+    ...stageContext(task.stage),
     ...architectureContext(task.architecture),
     ...taskContext(task.context),
     ...(task.plan ? ['Use this plan within the authorized file list:', task.plan] : []),

@@ -251,6 +251,10 @@ async function repairOnce({ root, directory, id, agent, store }) {
 
 export async function repairRun({ root, directory, id, agent, watch = false }) {
   const store = runState(directory, id)
+  // Repair assumes the fixed route, so it must not touch a run with its own.
+  if (store.read()?.task?.workflow?.flow) {
+    throw new Error('crew repair todavía no admite ejecuciones con workflow.flow propio. Corregí el PR a mano.')
+  }
   while (true) {
     const result = await withQueueSlot(directory, id, () =>
       store.withOwner(() => repairOnce({ root, directory, id, agent, store }), { execution: true, wait: false }))

@@ -35,6 +35,9 @@ export const pauseReasons = {
   operator: 'Pausa solicitada por el operador',
   'worker-spawn-failed': 'No se pudo iniciar el worker',
   'check-environment': 'El entorno impidió completar un control',
+  'flow-returns-exhausted': 'El flujo alcanzó el límite de rechazos de una etapa',
+  'flow-rejected': 'Una etapa rechazó el cambio y el flujo no define cómo seguir',
+  'flow-attempts-exhausted': 'No quedan lanzamientos suficientes para la siguiente etapa del flujo',
 }
 const validAttempt = attempt => Number.isSafeInteger(attempt) && attempt > 0
 

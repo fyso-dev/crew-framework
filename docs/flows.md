@@ -131,6 +131,8 @@ Set `factoryOnly: true` in the Etendo Factory configuration to display only
 native Factory transcripts in the Etendo feed. Archive older project state
 outside `.crew` before moving an existing project to a fresh history.
 
+`task.workflow.flow` replaces the fixed plan, implementation, checks and review route with the project's own stages, such as two workers in order and a repair stage for review findings. The page shows the route with the plan to approve, and a run that pauses shows why. It does not show each Factory stage. Check the file with `crew-factory flow check .crew/factory.json`. See [project flows](../factory/README.md#flujos-por-proyecto).
+
 The policy cannot include `task.delivery`: approving a plan is not a permission to publish.
 
 1. Factory proposes the files, the acceptance criteria and a plan. Nothing is written yet, and the run shows **Por aprobar**.

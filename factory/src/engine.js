@@ -238,31 +238,38 @@ export function logPlan(task, log) {
   })
 }
 
-export async function runAttempt({
-  task, workspace, agent, log, control, checkInterruption = () => {},
-  onExecuting, onVerifying, onCheckBoundary, repairChecks = false, runCheck = action => action(),
-}) {
-  const allowed = new Set(task.files)
-  const { cwd, branch } = workspace
-  checkInterruption()
+// Protected files are compared across every step of an attempt.
+export function scopeGuard(workspace, allowed, checkInterruption = () => {}) {
   const boundary = trackScopeBoundary(workspace, allowed)
-  const reservation = onExecuting?.(boundary.fingerprint(), boundary.ancestors())
-  function verifyScopeBoundary() {
-    checkInterruption()
-    const unexpected = boundary.advance()
-    if (unexpected.length) throw new ScopeError(unexpected)
+  return {
+    fingerprint: boundary.fingerprint,
+    ancestors: boundary.ancestors,
+    verify() {
+      checkInterruption()
+      const unexpected = boundary.advance()
+      if (unexpected.length) throw new ScopeError(unexpected)
+    },
   }
+}
+
+export async function runWorker({ task, cwd, agent, log, control, reservation, scope }) {
   try {
     await agent({ cwd, task: structuredClone(task), log, control, reservation })
   } finally {
     try {
       reservation?.reconcile()
     } finally {
-      verifyScopeBoundary()
+      scope.verify()
     }
   }
-  onVerifying?.(boundary.ancestors())
-  const expected = snapshot(workspace, allowed, log)
+}
+
+export async function runChecks({
+  task, workspace, expected, scope, log, control, checkInterruption = () => {},
+  onCheckBoundary, repairChecks = false, runCheck = action => action(),
+}) {
+  const allowed = new Set(task.files)
+  const { cwd, branch } = workspace
   const { candidate, files } = expected
   if (!files.length) throw new Error('No changes to review')
   const captureInputs = trackUnchangedInputs(workspace, allowed, files)
@@ -278,8 +285,8 @@ export async function runAttempt({
         return check(cwd, command, control, !task.workflow || repairChecks, task.workflow && repairChecks)
       })
     } finally {
-      verifyScopeBoundary()
-      onCheckBoundary?.(boundary.ancestors())
+      scope.verify()
+      onCheckBoundary?.(scope.ancestors())
     }
     const { code, signal, error, output, captures, tails, reported } = result
     requireSameCandidate(expected, snapshot(workspace, allowed, log))
@@ -310,6 +317,22 @@ export async function runAttempt({
   }
   requireSameCandidate(expected, captureCandidate(workspace))
   return { cwd, branch, ...expected }
+}
+
+export async function runAttempt({
+  task, workspace, agent, log, control, checkInterruption = () => {},
+  onExecuting, onVerifying, onCheckBoundary, repairChecks, runCheck,
+}) {
+  const allowed = new Set(task.files)
+  checkInterruption()
+  const scope = scopeGuard(workspace, allowed, checkInterruption)
+  const reservation = onExecuting?.(scope.fingerprint(), scope.ancestors())
+  await runWorker({ task, cwd: workspace.cwd, agent, log, control, reservation, scope })
+  onVerifying?.(scope.ancestors())
+  const expected = snapshot(workspace, allowed, log)
+  return runChecks({
+    task, workspace, expected, scope, log, control, checkInterruption, onCheckBoundary, repairChecks, runCheck,
+  })
 }
 
 export async function runTask({ root, task, agent, log }) {
