@@ -188,9 +188,13 @@ export async function startRequest({ directory, root, policy, id, goal, agent, o
 
 // Whoever approves a plan also sees the stages that will run after it.
 function shownPlan(run) {
-  const flow = run?.task?.workflow?.flow
+  const { flow, maxAttempts } = run?.task?.workflow ?? {}
   if (!run?.plan) return null
-  return flow ? run.plan + '\n\n' + describeFlow(flow) : run.plan
+  if (!flow) return run.plan
+  // A code block keeps every instruction as written where the plan is rendered as Markdown.
+  const route = describeFlow(flow, maxAttempts)
+  const fence = '~'.repeat(Math.max(3, ...(route.match(/~+/g) ?? []).map(run => run.length + 1)))
+  return [run.plan, '', fence, route, fence].join('\n')
 }
 
 export async function readRequests(directory, id) {

@@ -12,7 +12,8 @@ test('a supervised flow runs its stages in order and an approval at first never 
   assert.equal(started.status, 0, started.stdout + started.stderr)
   assert.equal(f.state().phase, 'awaiting-approval')
   // The person approves the plan knowing what runs after it.
-  assert.match(started.stdout, /Flujo codigo-y-docs:[^]*docs \(work\) · claude\/haiku[^]*revision \(review\)/)
+  assert.match(started.stdout, /Flujo codigo-y-docs[^]*hasta 4 lanzamientos[^]*codigo \(work\)[^]*con red[^]*Keep the public API\./)
+  assert.match(started.stdout, /docs \(work\) · claude\/haiku[^]*Update only the affected documentation\.[^]*revision \(review\)[^]*Fix only the findings\./)
   assert.deepEqual(f.route(), ['plan'])
   assert.match(f.agents()[0].prompt, /Keep the public API\.[^]*Update only the affected documentation\./)
 

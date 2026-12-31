@@ -38,29 +38,73 @@ for (const [held, maxAttempts, route, checksRun] of [
 ]) {
   test('a run interrupted during ' + held + ' resumes in that stage without skipping checks or review', async t => {
     const f = await interrupted(t, held, { maxAttempts })
+    // The saved file list is not evidence: the reviewer and the result use the worktree's.
+    if (held === 'revision') f.tamper(state => { state.flow.checked.files = ['docs.txt'] })
     const resumed = f.crew('resume', 'flow')
     assert.equal(resumed.status, 0, resumed.stdout + resumed.stderr)
     assert.equal(f.state().phase, 'review')
     assert.deepEqual(f.route(), route)
     assert.equal(f.checksRun(), checksRun)
+    assert.deepEqual(f.state().outcome.files, ['app.txt'])
+    assert.deepEqual(JSON.parse(f.agents().at(-1).prompt.split('\n').at(-1)).changedFiles, ['app.txt'])
   })
 }
 
-test('an interrupted work stage is not relaunched without launches left for it', async t => {
-  const f = await interrupted(t, 'codigo', { maxAttempts: 1 })
-  const resumed = f.crew('resume', 'flow')
-  assert.equal(resumed.status, 1)
-  assert.match(resumed.stderr, /maxAttempts/)
+test('an interrupted work stage without launches left pauses, and only a later correction goes on to checks', async t => {
+  const f = flowFixture(t)
+  const route = flow()
+  route.stages.splice(2, 0, { id: 'docs', type: 'work', instruction: 'Document it.' })
+  route.stages[1].instruction = 'Implement it.'
+  f.script({ work: { codigo: ['half done'] } })
+  const started = f.crew('run', f.contract(route, { workflow: { mode: 'supervised', maxAttempts: 2 } }))
+  assert.equal(started.status, 0, started.stdout + started.stderr)
+  f.mark('hold-codigo')
+  const approved = f.start('approve', 'flow')
+  await f.until(() => f.route().includes('codigo') && readFileSync(f.file('app.txt'), 'utf8') === 'half done', approved)
+  assert.equal(f.crew('pause', 'flow').status, 0)
+  await approved.exited
+  f.unmark('hold-codigo')
+
+  // One of two launches is used, and codigo and docs still need two.
+  const numbers = /"codigo" necesita 2 lanzamientos[^]*queda 1 de 2/
+  const first = f.crew('resume', 'flow')
+  assert.equal(first.status, 1, first.stdout + first.stderr)
+  assert.equal(f.state().outcome.reason, 'flow-attempts-exhausted')
+  assert.match(f.state().outcome.message, numbers)
+  // What the interrupted worker left behind is not a person's correction.
+  const unchanged = f.crew('resume', 'flow')
+  assert.equal(unchanged.status, 1)
+  assert.match(unchanged.stderr, /no cambió/)
+  assert.match(unchanged.stderr, numbers)
   assert.deepEqual(f.route(), ['plan', 'codigo'])
+  assert.equal(f.checksRun(), 0)
+
+  writeFileSync(f.file('app.txt'), 'finished by a person')
+  const resumed = f.crew('resume', 'flow')
+  assert.equal(resumed.status, 0, resumed.stdout + resumed.stderr)
+  assert.equal(f.state().phase, 'review')
+  assert.deepEqual(f.route(), ['plan', 'codigo', 'revision'])
+  assert.equal(f.checksRun(), 1)
+  assert.equal(f.agents().at(-1).app, 'finished by a person')
 })
 
-test('a candidate changed during an interrupted review is not reviewed', async t => {
-  const f = await interrupted(t, 'revision')
-  writeFileSync(f.file('app.txt'), 'edited after the checks')
-  assert.equal(f.crew('resume', 'flow').status, 1)
-  assert.deepEqual(f.route(), ['plan', 'codigo', 'revision'])
-  assert.equal(f.state().phase, 'paused')
-})
+// The content alone is not enough: a rewritten file has to pass the checks again.
+for (const [name, content] of [['edited', 'edited after the checks'], ['restored', 'implemented']]) {
+  test('a candidate ' + name + ' during an interrupted review goes back to checks with no worker', async t => {
+    const f = await interrupted(t, 'revision')
+    writeFileSync(f.file('protected.txt'), 'edited by a person')
+    assert.match(f.crew('resume', 'flow').stderr, /Out of scope: protected\.txt/)
+    writeFileSync(f.file('protected.txt'), 'baseline')
+    if (name === 'restored') writeFileSync(f.file('app.txt'), 'something else')
+    writeFileSync(f.file('app.txt'), content)
+    const resumed = f.crew('resume', 'flow')
+    assert.equal(resumed.status, 0, resumed.stdout + resumed.stderr)
+    assert.equal(f.state().phase, 'review')
+    assert.deepEqual(f.route(), ['plan', 'codigo', 'revision', 'revision'])
+    assert.equal(f.checksRun(), 2)
+    assert.equal(f.agents().at(-1).app, content)
+  })
+}
 
 for (const target of ['codigo', 'controles', 'revision', 'arreglo']) {
   test('a kill after saving the transition to ' + target + ' neither skips nor repeats a stage', t => {

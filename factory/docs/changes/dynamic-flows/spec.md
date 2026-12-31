@@ -66,7 +66,7 @@ Factory las comprueba antes de crear el worktree. El error nombra la etapa y la 
 2. Todas las etapas son alcanzables. Una etapa condicional debe ser destino de algún `onRejected`.
 3. Hay como máximo una etapa `plan`, y es la primera. El modo `supervised` la exige.
 4. La primera etapa que no es `plan` es `work` incondicional. La entrega 2 relaja esta regla cuando hay un PR de origen.
-5. **Desde cualquier etapa `work`, todo camino hasta el final pasa por `checks` y después por `review`.** Así ningún cambio termina sin verificar y revisar. La última etapa incondicional es `review`.
+5. **Desde cualquier etapa `work`, todo camino hasta el final pasa por `checks` y después por `review`.** Así ningún cambio termina sin verificar y revisar. Cada `review` necesita además `checks` posteriores al último `work` (ajuste). La última etapa incondicional es `review`.
 6. El destino de `onRejected` es una etapa `work` incondicional anterior o una condicional en cualquier posición.
 7. `maxAttempts` alcanza al menos para todas las etapas `work` incondicionales.
 8. `workflow.flow` y `workflow.blocks` no se combinan en esta entrega.
@@ -78,8 +78,9 @@ El orden de `stages` define el recorrido. Un rechazo salta al destino, y desde a
 
 - `workflow.maxAttempts` limita los lanzamientos de workers de toda la ejecución, sumando todas las etapas. Con `flow` acepta de 1 a 12; sin `flow`, sigue de 1 a 5.
 - `maxReturns` cuenta los rechazos de cada etapa en toda la ejecución.
-- Al agotarse cualquiera de los dos, la ejecución queda en `paused` con el worktree disponible. Los motivos son los actuales `check-exhausted` y `review-exhausted`, más `flow-returns-exhausted` para `maxReturns` y `flow-rejected` para un rechazo sin `onRejected`.
+- Al agotarse cualquiera de los dos, la ejecución queda en `paused` con el worktree disponible. Los motivos son los actuales `check-exhausted` y `review-exhausted`, más `flow-returns-exhausted` para `maxReturns`, `flow-rejected` para un rechazo sin `onRejected` y `flow-attempts-exhausted` cuando una etapa `work` no tiene lanzamientos suficientes (ajuste).
 - Ante un rechazo, si los lanzamientos restantes no alcanzan para todas las etapas `work` hasta los próximos `checks`, la ejecución se pausa ahí, sin gastar lanzamientos en un cambio que no podría verificar (ajuste).
+- La misma condición se exige antes de lanzar cualquier etapa `work`, también al retomar una interrumpida. Si no se cumple, la ejecución pausa con `flow-attempts-exhausted` sin lanzar (ajuste).
 - Se conserva la pausa `check-repeated`: el mismo candidato que falla dos veces en el mismo control no se reintenta solo.
 
 ### Qué recibe cada etapa
@@ -92,7 +93,7 @@ Una etapa `work` que no es la única puede terminar sin cambios. Si al llegar a 
 
 ### Aprobación, entrega y reparación
 
-- En `supervised`, la persona aprueba el plan. La vista de aprobación muestra también el flujo resuelto, porque define qué correrá después. Los arreglos posteriores no piden otra aprobación, como hoy.
+- En `supervised`, la persona aprueba el plan. La vista de aprobación muestra también el flujo resuelto, con cada instrucción completa, el worker, la red, las vueltas permitidas y el presupuesto, porque define qué correrá después (ajuste). Los arreglos posteriores no piden otra aprobación, como hoy.
 - `delivery` conserva su contrato: publica el candidato aprobado por la última `review`, sin cambios posteriores. Como evidencia de controles cuenta solo la última ronda de `checks` anterior a esa revisión.
 - `crew repair` rechaza las ejecuciones con `flow` propio con un mensaje claro. La reparación de CI para estos flujos queda para la entrega 2.
 
@@ -104,8 +105,9 @@ Una etapa `work` que no es la única puede terminar sin cambios. Si al llegar a 
   - En `plan`, planifica otra vez.
   - En `work`, relanza la misma etapa y consume otro lanzamiento, como hoy. Nunca lanza un worker mientras el despacho anterior esté sin confirmar.
   - En `checks`, repite todos los controles sin lanzar un worker, aunque no queden lanzamientos.
-  - En `review`, repite la revisión si el candidato es idéntico al controlado.
+  - En `review`, repite la revisión si el candidato es idéntico al controlado. Si cambió dentro del alcance, incluso si se restauró el mismo contenido, vuelve a los `checks` anteriores sin lanzar un worker y después revisa. Un cambio fuera del alcance se rechaza (ajuste).
 - Después de una pausa por rechazo, `crew resume` se niega si el candidato no cambió. Si una persona corrigió el worktree dentro del alcance, vuelve a los `checks` anteriores al rechazo, sin lanzar un worker y sin reiniciar los contadores. Ese cambio también necesita controles y revisión.
+- La pausa `flow-attempts-exhausted` se retoma igual, pero hacia los `checks` posteriores a la etapa `work` que no pudo lanzarse. Lo que haya dejado un worker interrumpido queda registrado con la pausa y no cuenta como corrección (ajuste).
 - `check-environment` se mantiene: repite los controles sin lanzar un worker.
 - Las ejecuciones creadas antes de esta versión se retoman como hoy.
 

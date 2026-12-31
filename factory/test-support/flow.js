@@ -139,6 +139,11 @@ export function flowFixture(t) {
       return child
     },
     state: () => JSON.parse(readFileSync(join(runs, 'flow', 'state.json'), 'utf8')),
+    tamper(change) {
+      const state = f.state()
+      change(state)
+      writeFileSync(join(runs, 'flow', 'state.json'), JSON.stringify(state))
+    },
     events: () => lines(join(runs, 'flow.jsonl')),
     agents: () => lines(join(temp, 'agents.log')),
     route: () => f.agents().map(item => item.stage),

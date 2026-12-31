@@ -94,6 +94,22 @@ export function launchesUntilChecks(flow, stageId) {
   return launches
 }
 
+// The stage itself if it is checks, or the next checks on its ok route.
+export function checksAfter(flow, stageId) {
+  let stage = findStage(flow, stageId)
+  while (stage.type !== 'checks') stage = nextStage(flow, stage.id, 'ok')
+  return stage
+}
+
+// Why no worker can start at a work stage.
+export function launchShortage(flow, stageId, maxAttempts, used) {
+  const needed = launchesUntilChecks(flow, stageId)
+  const left = maxAttempts - used
+  return 'La etapa "' + stageId + '" necesita ' + needed + (needed === 1 ? ' lanzamiento' : ' lanzamientos') +
+    ' de worker hasta los próximos controles y ' + (left === 1 ? 'queda ' : 'quedan ') + left + ' de ' + maxAttempts +
+    ' (workflow.maxAttempts).'
+}
+
 export function checksBefore(flow, stageId) {
   const index = flow.stages.findIndex(stage => stage.id === stageId)
   return flow.stages.slice(0, index + 1).findLast(stage => stage.type === 'checks')
@@ -198,16 +214,20 @@ export function resolveFlow(value, { mode, maxAttempts, blocks, worker }) {
   return flow
 }
 
-export function describeFlow(flow) {
-  return ['Flujo ' + flow.name + ':', ...flow.stages.map((stage, index) => {
+// Everything a person approves: each resolved field that changes what runs.
+export function describeFlow(flow, maxAttempts) {
+  const stages = flow.stages.flatMap((stage, index) => {
     const returns = stage.maxReturns === 1 ? '1 vez' : stage.maxReturns + ' veces'
-    return '  ' + (index + 1) + '. ' + [
+    const network = { true: ', con red', false: ', sin red' }[stage.worker?.network] ?? ''
+    const line = '  ' + (index + 1) + '. ' + [
       stage.id + ' (' + stage.type + ')',
-      stage.worker && stage.worker.provider + '/' + stage.worker.model +
-        (stage.worker.network === false ? ' sin red' : ''),
+      stage.worker && stage.worker.provider + '/' + stage.worker.model + network,
       stage.onRejected && 'si rechaza va a ' + stage.onRejected + ', hasta ' + returns,
       !stage.onRejected && (stage.type === 'checks' || stage.type === 'review') && 'si rechaza, se pausa',
       stage.when && 'solo tras un rechazo, sigue en ' + stage.next,
     ].filter(Boolean).join(' · ')
-  })].join('\n')
+    if (!stage.instruction) return [line]
+    return [line, '     instrucción:', ...stage.instruction.split(/\r\n?|\n/).map(text => '       ' + text)]
+  })
+  return ['Flujo ' + flow.name + ' (hasta ' + maxAttempts + ' lanzamientos de worker):', ...stages].join('\n')
 }
