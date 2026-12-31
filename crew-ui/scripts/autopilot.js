@@ -40,7 +40,7 @@ function autopilotTime(value) {
 }
 function autopilotRow(item,why) {
   const row = element('li');
-  const name = item.repo ? showExact(item.repo) + ' #' + item.number + (item.pr ? ' · PR #' + item.pr : '') : showExact(item.key);
+  const name = item.repo ? showExact(item.repo) + ' #' + item.number + (item.pr ? ' · PR ' + (item.prRepo ? showExact(item.prRepo) + ' ' : '') + '#' + item.pr : '') : showExact(item.key);
   if (/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+$/.test(item.url ?? '')) {
     const link = element('a',name,'session-link');
     link.href = item.url; link.target = '_blank'; link.rel = 'noopener noreferrer';

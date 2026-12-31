@@ -37,7 +37,7 @@ const configure = async (state,extra = {}) => writeFile(join(state,'autopilot.js
 /** A board in memory that answers the queries and applies the three writes. */
 function world() {
   const cards = [], pulls = new Map(), comments = new Map(), writes = [], calls = []
-  const options = {Plan:'o1',Dev:'o2',Review:'o3',QA:'o4',Approval:'o5',Doc:'o6',Blocked:'o7',Merged:'o8'}
+  const options = {Plan:'o1',Dev:'o2',Review:'o3',QA:'o4',Approval:'o5',Doc:'o6',Blocked:'o7',Merged:'o8',Ready:'o9'}
   const card = (type,number,status,extra = {}) => {
     const item = {type,number,status,execution:'',state:'OPEN',repo:'app',assigned:0,links:[],title:'t',
       createdAt:'2026-01-' + String(number % 28 + 1).padStart(2,'0'),...extra}
@@ -47,7 +47,8 @@ function world() {
     return item
   }
   const pull = (number,extra = {}) => {
-    const value = {number,state:'OPEN',draft:false,mergeable:'MERGEABLE',head:sha('a'),headRef:'crew/x',base:'main',fork:false,
+    // A number, or `repo#number` for a pull request of another repository.
+    const value = {number:Number(String(number).split('#').at(-1)),state:'OPEN',draft:false,mergeable:'MERGEABLE',head:sha('a'),headRef:'crew/x',base:'main',fork:false,
       threads:0,runs:[['Tests','COMPLETED','SUCCESS']],...extra}
     pulls.set(number,value)
     return value
@@ -59,7 +60,8 @@ function world() {
     content:{__typename:item.type === 'pr' ? 'PullRequest' : 'Issue',id:item.id,number:item.number,state:item.state,title:item.title,
       createdAt:item.createdAt,repository:repository(item.repo),assignees:{totalCount:item.assigned},
       [item.type === 'pr' ? 'closingIssuesReferences' : 'closedByPullRequestsReferences']:
-        nodes(item.links.map(n => ({number:n,state:pulls.get(n)?.state ?? 'OPEN',repository:repository(item.repo)})))}})
+        nodes(item.links.map(n => ({number:Number(String(n).split('#').at(-1)),state:pulls.get(n)?.state ?? 'OPEN',
+        repository:repository(String(n).includes('#') ? n.split('#')[0] : item.repo)})))}})
   const gh = async (query,variables) => {
     calls.push(query)
     // A query GitHub cannot parse must not pass here.
@@ -73,7 +75,7 @@ function world() {
     if (query.includes('repositoryOwner')) return {repositoryOwner:{projectV2:{id:'P',field:{id:'F',options:Object.entries(options).map(([name,id]) => ({name,id}))},
       items:{pageInfo:{hasNextPage:false},nodes:cards.map(node)}}}}
     if (query.includes('pullRequest(number')) {
-      const p = pulls.get(variables.number)
+      const p = pulls.get(variables.name + '#' + variables.number) ?? pulls.get(variables.number)
       return {repository:{pullRequest:p && {number:p.number,state:p.state,isDraft:p.draft,mergeable:p.mergeable,headRefName:p.headRef,
         headRefOid:p.head,baseRefName:p.base,isCrossRepository:p.fork,
         reviewThreads:nodes(Array.from({length:p.threads},() => ({isResolved:false}))),
@@ -1383,4 +1385,103 @@ test('while a flow works, the queue still follows the board every five minutes',
   // Read again: the new card with a pull request to repair goes first.
   assert.deepEqual(await keys(),['app-3','app-2'])
   assert.deepEqual(p.asked,[])
+})
+
+test('a pull request in another repository is read, checked and worked on there',async t => {
+  const p = await setup(t,{checkouts:{impl:'/srv/impl'},requiredWorkflows:{impl:['CI']}})
+  const issue = p.board.card('issue',12,'Dev',{repo:'issues',links:['impl#34']})
+  const same = p.board.card('issue',5,'Dev',{repo:'issues',links:['impl#5']})
+  p.board.pull(34,{head:sha('b'),headRef:'unrelated'})
+  const pull = p.board.pull('impl#34',{mergeable:'CONFLICTING',head:sha('c')})
+  p.board.pull('impl#5',{mergeable:'CONFLICTING',head:sha('d')})
+  await p.tick()
+  assert.deepEqual(p.asked.map(a => a.slice(0,2)),[['start','issues-5']])
+  assert.match(p.asked[0][2],/^Autopilot task issues-5, repository acme\/impl\./)
+  assert.match(p.asked[0][2],/Issues: acme\/issues#5\./)
+  assert.match(p.asked[0][2],/Existing PR acme\/impl#5, branch crew\/x, head d{40}/)
+  assert.match(p.asked[0][2],/run them: \["CI"\]/)
+  assert.match(p.asked[0][2],/Local checkout: \/srv\/impl /)
+  // The page names the repository of the pull request, also when its number is the card's.
+  assert.deepEqual((await autopilotStatus(p.state)).queued.map(item => [item.key,item.repo,item.number,item.pr,item.prRepo]),
+    [['issues-12','issues',12,34,'impl']])
+  same.status = 'Plan'
+  await p.save('issues-5',runFile(p.state,'issues-5',{status:'discarded'}))
+  await p.save('issues-12',runFile(p.state,'issues-12',{status:'completed',reason:''}))
+  Object.assign(pull,{mergeable:'MERGEABLE',runs:[['CI','COMPLETED','SUCCESS']],
+    suites:[suite('CI','COMPLETED','SUCCESS')]})
+  p.later(); await p.tick()
+  assert.equal(issue.status,'Review')
+})
+
+test('a task whose repository cannot be told is left alone, with the reason',async t => {
+  const p = await setup(t,{checkouts:{app:'/srv/app',web:'/srv/web'}})
+  p.board.card('issue',1,'Dev',{repo:'issues',links:['impl#7']})
+  p.board.card('issue',2,'Dev',{links:['app#8','web#9']})
+  for (const key of ['impl#7','app#8','web#9']) p.board.pull(key,{mergeable:'CONFLICTING'})
+  await p.tick()
+  assert.deepEqual(p.asked,[])
+  assert.equal(p.board.calls.filter(query => query.includes('pullRequest(number')).length,0)
+  const report = await dryRun({workspace:p.workspace,state:p.state,gh:p.board.gh})
+  assert.match(report,/issues-1: su PR está en impl, que no tiene checkout configurado/)
+  assert.match(report,/app-2: sus PR están en varios repositorios \(app, web\)/)
+})
+
+test('a flow the autopilot owns goes on from Dev when Dev is not a queue column',async t => {
+  const p = await setup(t,{statuses:{queue:['Ready']}})
+  const card = p.board.card('issue',1,'Ready',{links:[5]})
+  const pull = p.board.pull(5,{runs:[['Tests','IN_PROGRESS',null]]})
+  // A flow of a person, on a card the autopilot never touched.
+  p.board.card('issue',2,'Dev')
+  await p.save('app-2',runFile(p.state,'app-2',{reason:'No result'}))
+  await p.tick()
+  assert.deepEqual(p.asked.map(a => a.slice(0,2)),[['start','app-1']])
+  p.later(); await p.tick()
+  assert.equal(card.status,'Dev')
+  await p.save('app-1',runFile(p.state,'app-1',{reason:'No result'}))
+  p.later(); await p.tick()
+  assert.deepEqual(p.asked.slice(1).map(a => a.slice(0,2)),[['retry','app-1']])
+  await p.save('app-1',runFile(p.state,'app-1',{status:'completed',reason:''}))
+  p.later(); await p.tick()
+  assert.deepEqual((await autopilotStatus(p.state)).waiting.map(item => item.key),['app-1'])
+  // A person taking the card out of the working columns still stops it.
+  pull.runs = [['Tests','COMPLETED','FAILURE']]
+  card.status = 'Backlog'
+  p.later(); await p.tick()
+  p.later(); await p.tick()
+  assert.equal(p.asked.length,2)
+  assert.equal(card.status,'Backlog')
+})
+
+test('a flow started by the autopilot is its own also without a record of it',async t => {
+  const p = await setup(t,{statuses:{queue:['Ready']}})
+  p.board.card('issue',1,'Dev')
+  await p.save('app-1',runFile(p.state,'app-1',{reason:'No result',prompt:'Autopilot task app-1, repository acme/app.'}))
+  await p.tick()
+  assert.deepEqual(p.asked.map(a => a.slice(0,2)),[['retry','app-1']])
+})
+
+test('continue puts a task where it is taken again when Dev is not a queue column',async t => {
+  const p = await setup(t,{statuses:{queue:['Ready']},maxAttempts:1})
+  const card = p.board.card('issue',1,'Ready')
+  const start = p.api.startFlow
+  p.api.startFlow = async () => { throw Error('Transición no permitida') }
+  for (let i = 0; i < 3; i++) { p.later(); await p.tick() }
+  assert.equal(card.status,'Blocked')
+  // No flow exists yet: it goes back to the queue.
+  p.api.startFlow = start
+  await requestContinue(p.state,'app-1',by)
+  await p.tick()
+  assert.equal(card.status,'Ready')
+  await p.tick()
+  assert.deepEqual(p.asked.map(a => a.slice(0,2)),[['start','app-1']])
+  // With a flow of its own it goes back to Dev and goes on there.
+  await p.save('app-1',runFile(p.state,'app-1',{status:'approval',reason:''}))
+  p.later(); await p.tick()
+  assert.equal(card.status,'Blocked')
+  await p.save('app-1',runFile(p.state,'app-1',{reason:'No result'}))
+  await requestContinue(p.state,'app-1',by)
+  await p.tick()
+  assert.equal(card.status,'Dev')
+  await p.tick()
+  assert.deepEqual(p.asked.at(-1).slice(0,2),['retry','app-1'])
 })

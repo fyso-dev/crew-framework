@@ -40,7 +40,7 @@ Switching it off starts nothing more. A flow that is already running goes on to 
 |---|---|---|
 | `board` | none | `owner` and `number` of the project board. Only cards from that owner's repositories count |
 | `flow`, `model` | `delivery`, `sonnet` | What a new task is started with |
-| `statuses.queue` | `["Dev"]` | Columns it takes work from |
+| `statuses.queue` | `["Dev"]` | Columns it takes new work from. A flow it owns also goes on from `statuses.dev` |
 | `statuses.dev`, `ready`, `blocked`, `merged` | `Dev`, `Review`, `Blocked`, `Merged` | Columns it moves cards to |
 | `statuses.reopen` | `["Review"]` | A card here goes back to `dev` when its pull request conflicts or fails checks. Set `[]` to leave these columns alone |
 | `statuses.qa` | `QA` | Where people test. Only a merged or closed card leaves it, and a task with a card there is not taken, unless `reopen` names it |
@@ -50,7 +50,7 @@ Switching it off starts nothing more. A flow that is already running goes on to 
 | `maxAttempts` | `3` | Starts, retries, restarts and unblock jobs per task and head commit. A task also stops after three times this number across commits |
 | `exclude` | `[]` | Task keys (`repo-12`) or cards (`repo#12`) to leave alone |
 | `requireUnassigned` | `true` | Do not take an assigned card that has no flow yet |
-| `checkouts` | `{}` | Local checkout of a repository, named in the task prompt |
+| `checkouts` | `{}` | Local checkout of a repository, named in the task prompt. Required for the repository of a pull request that differs from the issue's |
 
 A card with any value in `Execution` is never touched.
 
@@ -58,13 +58,15 @@ A card with any value in `Execution` is never touched.
 
 The server makes a pass every minute. It reads the board at most every five minutes, or sooner when a flow changes, also while a flow works. Passes never overlap, and a failed pass waits longer each time, up to thirty minutes.
 
-An issue and the pull requests that close it are one task. When no agent is working in the project, it takes the next task from the queue: pull requests nearest to ready, then pull requests with conflicts, then issues without one, oldest first. Pull requests from forks are skipped.
+An issue and the pull requests that close it are one task. A pull request in another repository is read and worked on there, with that repository's `checkouts` and `requiredWorkflows`. A task with open or merged pull requests in several repositories, or with one in another repository that has no checkout, is not taken; a dry run says why. When no agent is working in the project, it takes the next task from the queue: pull requests nearest to ready, then pull requests with conflicts, then issues without one, oldest first. Pull requests from forks are skipped.
 
 One agent works at a time. A flow that waits for a GitHub check has no agent, so another task starts, with at most three flows waiting. When the check answers and another agent is working, the result is saved and the flow goes on when that agent stops, before a new task is taken. This holds while the autopilot is on, and for the flows it started also after it is switched off. A retry, approval or answer you give yourself is not held back.
 
 Beside the tickets, under **En cola**, and in **Acciones** you see what the last pass read: the running task, the tasks in the order they would be taken, what waits for GitHub and since when, and what needs you. With the autopilot off the list stays, dimmed, as last read. The page never asks GitHub.
 
-When the flow of a task in the queue is blocked:
+A flow is the autopilot's own when the autopilot started it, launched work on it or moved its card to `statuses.dev`. Such a flow goes on while its card is in the queue or in `statuses.dev`, also when `statuses.dev` is not a queue column. A card a person moves elsewhere stops it.
+
+When the flow of a task it can take is blocked:
 
 | What happened | What it does |
 |---|---|
@@ -86,7 +88,7 @@ It moves the card to `Blocked`, writes one comment in Spanish with the reason an
 
 After an unblock job, the step is the one `PASO:` line the job ends with. Without a usable one, it is the first sentence of its answer. The full answer stays in the job's conversation.
 
-Do the step, then either move the card back to the queue or press **Ya lo hice, continuar**.
+Do the step, then either move the card back to the queue or press **Ya lo hice, continuar**. The button moves the card to `statuses.dev`, or to the first queue column when the task has no flow and `statuses.dev` is not a queue column.
 
 ## Board upkeep
 

@@ -333,3 +333,10 @@ test('off, the last queue stays, dimmed and said to be off; never read and off s
   await none.api.load()
   assert.equal(none.node('queue-nav').hidden, true)
 })
+
+test('a pull request in another repository is named with it',async () => {
+  const page = fixture({...queueState, queued:[{key:'issues-5', repo:'issues', number:5, type:'issue', title:'x', pr:5, prRepo:'impl'}]})
+  await page.api.load()
+  const [list] = page.node('queue-nav-list').all().filter(node => node.tag === 'ol')
+  assert.deepEqual(list.children.map(row => row.children[0].textContent),['issues #5 · PR impl #5'])
+})
