@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-import { liveLogPosition, readLiveSince, readLiveText } from '../tools/live-log.mjs'
+import { liveLines, liveLogPosition, readLiveSince, readLiveText } from '../tools/live-log.mjs'
 import { loadProjectConfig } from '../tools/project.mjs'
 import { writeLaunchRecord } from './operator.mjs'
 import { recentLines } from './operator-task.mjs'
@@ -131,6 +131,17 @@ test('a launch still finds its records after a rotation, and only its own', asyn
   await rotateLogs(state,settings)
   assert.equal(await readLiveSince(state,launch),null)
   assert.equal(await readLiveSince(state,{liveLogOffset:0, spawnedAt:'2019-01-01T00:00:00.000Z'}),null)
+})
+
+test('the latest lines include a launch left in the previous segment', async t => {
+  const {state} = await project(t)
+  const live = join(state,'live.log')
+  await writeFile(live,'ETP-1 START\n',{mode:0o600})
+  await rotateLogs(state,{...settings, logBytes:1})
+  await appendFile(live,'ETP-1 END\npartial')
+  assert.deepEqual(await liveLines(state,1024),['ETP-1 START','ETP-1 END'])
+  // The oldest line is cut by the limit, so it is left out.
+  assert.deepEqual(await liveLines(state,20),['ETP-1 END'])
 })
 
 test('rotation waits while a running stage still needs the previous segment', async t => {

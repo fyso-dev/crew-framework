@@ -110,6 +110,15 @@ test('a flow stays indexed until its completion jobs settle, and again when it r
   assert.deepEqual(await marked(p.state),[task])
 })
 
+test('a mark is written in place, so no temporary file is ever taken for a task', async t => {
+  const p = await project(t)
+  await startFlow(p.options)
+  const mark = join(p.state,'flows','active',task), before = await stat(mark)
+  await p.tick()
+  assert.equal((await stat(mark)).ino,before.ino)
+  assert.deepEqual(await marked(p.state),[task])
+})
+
 test('a stage is still accepted when the live log rotated after its launch', async t => {
   const p = await project(t)
   await startFlow(p.options)

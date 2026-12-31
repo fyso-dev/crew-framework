@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual as same } from 'node:util'
 import { checkRecoveryRoute, terminalEvidence, verifiedBounds } from './flow-recovery.mjs'
 import { constants } from 'node:fs'
-import { lstat, open, readFile, readdir, realpath, rename, rm } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, posix, relative } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { daguServiceProblem, daguUnavailable, endDagu, newDaguRun, syncDagu, validDaguIdentity } from './dagu.mjs'
@@ -325,9 +325,15 @@ const activeMark = (state, task) => join(activeFolder(state), task)
 const openRun = run => run.status !== 'completed' || Boolean(run.completionJobs?.some(waiting)) ||
   run.dagu?.service === unassigned
 
+// Written in place, with no temporary file beside it: every name in this folder is read as a task.
+async function markOpen(state, task) {
+  await mkdir(activeFolder(state),{recursive:true,mode:0o700})
+  await writeFile(activeMark(state,task),'{}',{mode:0o600})
+}
+
 // The only writer of flows/<task>.json. The mark comes first: a crash between the two leaves a mark to drop, never a lost run.
 async function writeRun(state, run) {
-  if (openRun(run)) await writeJson(activeMark(state,run.task),{})
+  if (openRun(run)) await markOpen(state,run.task)
   await writeJson(file(state,run.task),run)
 }
 
@@ -338,7 +344,7 @@ async function reindex(state) {
   for (const task of await tasks(state)) {
     // A run that cannot be read stays indexed, so the tick keeps reporting it.
     const open = await read(file(state,task)).then(run => Boolean(run) && openRun(run), () => true)
-    if (open) await writeJson(activeMark(state,task),{})
+    if (open) await markOpen(state,task)
   }
 }
 

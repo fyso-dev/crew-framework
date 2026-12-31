@@ -120,3 +120,12 @@ export const liveTail = (state, limit, {privateFile = false} = {}) => withLiveSe
   const from = Math.max(0, archive.info.size - room)
   return {text:Buffer.concat([await bytes(archive, from), newest]).toString('utf8'), truncated:from > 0}
 })
+
+/** The complete lines within the last `limit` bytes of the log. */
+export async function liveLines(state, limit) {
+  const {text, truncated} = await liveTail(state, limit)
+  const lines = text.split('\n')
+  if (truncated) lines.shift()
+  lines.pop()
+  return lines
+}
